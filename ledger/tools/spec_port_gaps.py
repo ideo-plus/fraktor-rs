@@ -85,11 +85,11 @@ UNCATCHABLE = (
 )
 
 _TYPE_DEF = re.compile(r"\b(?:struct|enum|trait|type)\s+([A-Z]\w*)")
-# 本番のファイルの中の試験だけの部分。インラインの試験モジュールはその波かっこの中まで、
-# `#[cfg(test)]` の付いた型は宣言の頭だけを外す（どちらも実装の根拠にしない）。
-_INLINE_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+\s*\{")
-_TEST_ONLY_ITEM = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?"
-                             r"(?:struct|enum|trait|type)\s+\w+")
+# `#[cfg(test)]` の付いた項目（試験モジュール・試験だけの型や関数）は、本体ごと実装の根拠から外す。
+_CFG_TEST = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*")
+# 波かっこを数えるときに読み飛ばす、コメント・文字列・raw 文字列・文字リテラル。
+_RUST_OPAQUE = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"'
+                          r"|b?'(?:\\.|[^'\\])'")
 _SCALA_CITE = re.compile(r"\b([A-Z]\w*)\.scala\b")
 # 最上位の定義だけを見る（入れ子の小さな型で主題を取り違えない）。
 _SCALA_DEF = re.compile(r"^(?:(?:private\[\w+\]|final|abstract|sealed|case)\s+)*(?:class|trait|object)\s+([A-Z]\w*)",
@@ -160,11 +160,15 @@ class Implementation:
 
 
 def _starts_word(name: str, prefix: str) -> bool:
-    return name == prefix or (name.startswith(prefix) and name[len(prefix)].isupper())
+    """`name` が語 `prefix` で始まるか。頭字語の大小（`TestFSMRef` と `TestFsmRef`）は区別しない。"""
+    if not name.lower().startswith(prefix.lower()):
+        return False
+    return len(name) == len(prefix) or name[len(prefix)].isupper()
 
 
 def _snake(name: str) -> str:
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+    """頭字語の連続を一語にする（`TestFSMRef` は `test_fsm_ref`）。"""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
 
 
 def subject_of(spec: str) -> str:
@@ -176,21 +180,32 @@ def _is_production(path: Path) -> bool:
             and not path.name.endswith(("_test.rs", "_tests.rs")))
 
 
-def _block_end(text: str, open_brace: int) -> int:
-    """`open_brace` の波かっこに対応する閉じかっこの次の位置。文字列の中のかっこは数えない。"""
+def _mask(text: str) -> str:
+    """コメントと文字列を同じ長さの空白に置き換える（位置を保ったまま、構文の記号だけを残す）。"""
+    return _RUST_OPAQUE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def _item_end(masked: str, start: int) -> int:
+    """`start` から始まる項目の終わり（`;` まで、または最初の波かっこに対応する閉じかっこまで）。"""
     depth = 0
-    for match in re.finditer(r'"(?:\\.|[^"\\])*"|[{}]', text[open_brace:]):
-        token = match.group(0)
-        depth += {"{": 1, "}": -1}.get(token, 0)
-        if depth == 0:
-            return open_brace + match.end()
-    return len(text)
+    for index in range(start, len(masked)):
+        char = masked[index]
+        if char == ";" and depth == 0:
+            return index + 1
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return len(masked)
 
 
 def production_text(text: str) -> str:
-    while inline := _INLINE_TEST_MOD.search(text):
-        text = text[:inline.start()] + text[_block_end(text, inline.end() - 1):]
-    return _TEST_ONLY_ITEM.sub("", text)
+    """`#[cfg(test)]` の付いた項目を、本体ごと外した本文。"""
+    while match := _CFG_TEST.search(_mask(text)):
+        text = text[:match.start()] + text[_item_end(_mask(text), match.end()):]
+    return text
 
 
 def index_implementation(crates: Path, pekko: Path) -> Implementation:

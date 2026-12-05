@@ -157,6 +157,28 @@ class SpecPortGapsTest(unittest.TestCase):
         self.assertIn("pub struct Dispatchers;", kept)
         self.assertNotIn("fn f()", kept)
 
+    def test_braces_in_comments_and_strings_do_not_end_a_test_module(self):
+        text = ('#[cfg(test)]\nmod tests {\n    // }\n    /* } */\n    const S: &str = r#"}"#;\n'
+                "    const C: char = '}';\n    struct DispatchersProbe;\n}\npub struct Real;\n")
+        kept = gaps.production_text(text)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("pub struct Real;", kept)
+
+    def test_the_body_of_a_test_only_item_is_removed(self):
+        text = "#[cfg(test)]\ntrait TestOnly { type DispatchersProbe; }\npub struct Real;\n"
+        kept = gaps.production_text(text)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("pub struct Real;", kept)
+
+    def test_acronyms_match_their_camel_case_spelling(self):
+        impl = gaps.Implementation(((1, "TestFsmRef", "fraktor-testkit", "a.rs"),
+                                    (2, "test_fsm_ref_value", "fraktor-testkit", "b.rs")), {})
+        self.assertEqual(impl.find("TestFSMRef", ("fraktor-testkit",), "testkit").name, "TestFsmRef")
+        files_only = gaps.Implementation(((2, "test_fsm_ref_value", "fraktor-testkit", "b.rs"),), {})
+        self.assertEqual(files_only.find("TestFSMRef", ("fraktor-testkit",), "testkit").name,
+                         "test_fsm_ref_value.rs")
+        self.assertIsNone(impl.find("TestFSMRefX", ("fraktor-testkit",), "testkit"))
+
     def test_versioned_source_directories_render_apart(self):
         rows = [gaps.Row(f"actor-tests/src/test/{d}/org/apache/pekko/util/LineNumberSpec.scala",
                          "actor-tests", "LineNumberSpec", "unported", 7, True, 0, 0, None)
