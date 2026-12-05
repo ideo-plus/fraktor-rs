@@ -27,19 +27,17 @@ theorem offer_negative {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : 
 def Kept {C : Type} (s : TokenBucket C) (p : core.result.Result I64
     kernel.token_bucket.token_bucket_error.TokenBucketError × TokenBucket C) : Prop :=
   0 ≤ p.2.available_tokens.val ∧ p.2.available_tokens.val ≤ p.2.capacity.val ∧
-  p.2.capacity = s.capacity ∧ p.2.nanos_between_tokens = s.nanos_between_tokens ∧
-  ∃ k : Int, p.2.last_update.val = Int.bmod (s.last_update.val + k * s.nanos_between_tokens.val) (2 ^ 64)
+  p.2.capacity = s.capacity ∧ p.2.nanos_between_tokens = s.nanos_between_tokens
 
-/-- The part of `offer` after the arrived tokens are counted, with `x` the new last update and
-`ta` the arrived tokens. -/
 theorem bmod_small (v : Int) (h1 : -2 ^ 63 ≤ v) (h2 : v < 2 ^ 63) : v.bmod (2 ^ 64) = v := by
   rw [Int.bmod_def]
   split <;> omega
 
+/-- The part of `offer` after the arrived tokens are counted, with `x` the new last update and
+`ta` the arrived tokens. -/
 theorem tail {C : Type} (s : TokenBucket C) (cost now x ta : I64)
     (ha0 : 0 ≤ s.available_tokens.val) (hac : s.available_tokens.val ≤ s.capacity.val)
-    (hcost : 0 ≤ cost.val) (hta : 0 ≤ ta.val)
-    (hx : ∃ k : Int, x.val = Int.bmod (s.last_update.val + k * s.nanos_between_tokens.val) (2 ^ 64)) :
+    (hcost : 0 ≤ cost.val) (hta : 0 ≤ ta.val) :
     (do
       let i1 ← lift (core.num.I64.saturating_add s.available_tokens ta)
       let i2 ← lift (core.cmp.impls.OrdI64.min i1 s.capacity)
@@ -66,25 +64,19 @@ theorem tail {C : Type} (s : TokenBucket C) (cost now x ta : I64)
   · rename_i hle
     have hle' : cost.val ≤ i2.val := hle
     step*
-    exact ⟨by simp only; omega, by simp only; omega, rfl, rfl, hx⟩
+    exact ⟨by simp only; omega, by simp only; omega, rfl, rfl⟩
   · step*
-    obtain ⟨k, hk⟩ := hx
-    refine ⟨by simp, by simp only; simp; omega, rfl, rfl, k + remaining_cost.val, ?_⟩
-    simp only [core.num.I64.wrapping_add_val_eq, core.num.I64.wrapping_sub_val_eq,
-      core.num.I64.wrapping_mul_val_eq, hk, Int.add_bmod_bmod, Int.sub_bmod_bmod,
-      Int.bmod_sub_bmod]
-    congr 1
-    ring
+    exact ⟨by simp, by simp only; simp; omega, rfl, rfl⟩
 
-/-- The delay of the part of `offer` after the arrived tokens are counted, when the time since
-the last arrival `now - x` lies in `[0, period)` without wrapping and `cost * period` fits in an
-`i64`: zero when the tokens cover the cost, otherwise more than `remaining - 1` periods and at
-most `remaining` periods (`delayNonNegative`, `delayIsEarliest`). -/
-theorem tail_delay {C : Type} (s : TokenBucket C) (cost now x ta : I64)
+/-- Without wrap-around, the part of `offer` after the arrived tokens are counted is the step of
+`offerWith("none", cost)` in `token_bucket.qnt`, with `A = min (available + ta) capacity` the
+tokens after the arrival and `x` the grid point of the last arrival. -/
+theorem tail_exact {C : Type} (s : TokenBucket C) (cost now x ta : I64)
     (ha0 : 0 ≤ s.available_tokens.val) (hac : s.available_tokens.val ≤ s.capacity.val)
     (hcost : 0 ≤ cost.val) (hta : 0 ≤ ta.val)
     (hnx0 : x.val ≤ now.val) (hnx1 : now.val - x.val < s.nanos_between_tokens.val)
-    (hfit : cost.val * s.nanos_between_tokens.val ≤ I64.max) :
+    (hfit : cost.val * s.nanos_between_tokens.val ≤ I64.max)
+    (hfit2 : now.val + cost.val * s.nanos_between_tokens.val ≤ I64.max) :
     (do
       let i1 ← lift (core.num.I64.saturating_add s.available_tokens ta)
       let i2 ← lift (core.cmp.impls.OrdI64.min i1 s.capacity)
@@ -99,46 +91,67 @@ theorem tail_delay {C : Type} (s : TokenBucket C) (cost now x ta : I64)
           let i4 ← lift (core.num.I64.wrapping_add now delay)
           ok (core.result.Result.Ok delay, { s with available_tokens := 0#i64, last_update := i4 }))
       ⦃ (p : core.result.Result I64 kernel.token_bucket.token_bucket_error.TokenBucketError ×
-          TokenBucket C) => ∃ delay : I64, p.1 = core.result.Result.Ok delay ∧ 0 ≤ delay.val ∧
-        (delay.val = 0 ∨ ∃ r : Int, 1 ≤ r ∧ r ≤ cost.val ∧
-          (r - 1) * s.nanos_between_tokens.val < delay.val ∧
-          delay.val ≤ r * s.nanos_between_tokens.val) ⦄ := by
+          TokenBucket C) =>
+        (cost.val ≤ min (s.available_tokens.val + ta.val) s.capacity.val ∧
+          p.1 = core.result.Result.Ok 0#i64 ∧
+          p.2.available_tokens.val = min (s.available_tokens.val + ta.val) s.capacity.val - cost.val ∧
+          p.2.last_update.val = x.val) ∨
+        (min (s.available_tokens.val + ta.val) s.capacity.val < cost.val ∧
+          ∃ delay : I64, p.1 = core.result.Result.Ok delay ∧
+          delay.val = (cost.val - min (s.available_tokens.val + ta.val) s.capacity.val) *
+            s.nanos_between_tokens.val - (now.val - x.val) ∧
+          p.2.available_tokens.val = 0 ∧
+          p.2.last_update.val = x.val + (cost.val - min (s.available_tokens.val + ta.val) s.capacity.val) *
+            s.nanos_between_tokens.val) ⦄ := by
   have hsat := sat_add_val s.available_tokens ta
   have hmin := core.cmp.impls.OrdI64.min_val (core.num.I64.saturating_add s.available_tokens ta) s.capacity
+  have hcapmax := s.capacity.hmax
+  have hxmin := x.hmin
+  simp only [IScalarTy.numBits] at hcapmax hxmin
   simp only [lift, bind_ok]
   generalize core.cmp.impls.OrdI64.min (core.num.I64.saturating_add s.available_tokens ta) s.capacity = i2 at hmin ⊢
   rw [hsat] at hmin
   simp only [I64.min_eq, I64.max_eq] at hmin
+  have hA : i2.val = min (s.available_tokens.val + ta.val) s.capacity.val := by omega
+  rw [← hA]
   have h2lo : 0 ≤ i2.val := by omega
+  have hmax := I64.max_eq
   split
-  · step*
+  · rename_i hle
+    have hle' : cost.val ≤ i2.val := hle
+    step*
   · rename_i hgt
     have hgt' : i2.val < cost.val := by have : ¬ cost.val ≤ i2.val := hgt; omega
     step*
-    refine ⟨_, rfl, ?_⟩
-    have hr1 : 1 ≤ remaining_cost.val := by omega
     have hrc : remaining_cost.val ≤ cost.val := by omega
     have hn : 0 < s.nanos_between_tokens.val := by omega
     have hmul : remaining_cost.val * s.nanos_between_tokens.val ≤ cost.val * s.nanos_between_tokens.val :=
       Int.mul_le_mul_of_nonneg_right hrc (by omega)
     have hpos : s.nanos_between_tokens.val ≤ remaining_cost.val * s.nanos_between_tokens.val := by
-      have := Int.mul_le_mul_of_nonneg_right hr1 (show 0 ≤ s.nanos_between_tokens.val by omega)
+      have := Int.mul_le_mul_of_nonneg_right (show 1 ≤ remaining_cost.val by omega)
+        (show 0 ≤ s.nanos_between_tokens.val by omega)
       simpa using this
-    have hmax := I64.max_eq
-    have hsub : (remaining_cost.val - 1) * s.nanos_between_tokens.val =
-        remaining_cost.val * s.nanos_between_tokens.val - s.nanos_between_tokens.val := by ring
-    simp only [core.num.I64.wrapping_sub_val_eq, core.num.I64.wrapping_mul_val_eq]
-    rw [bmod_small (remaining_cost.val * s.nanos_between_tokens.val) (by omega) (by omega), bmod_small (now.val - x.val) (by omega) (by omega),
-      bmod_small (remaining_cost.val * s.nanos_between_tokens.val - (now.val - x.val)) (by omega) (by omega)]
+    have hd : (core.num.I64.wrapping_sub (core.num.I64.wrapping_mul remaining_cost s.nanos_between_tokens)
+        (core.num.I64.wrapping_sub now x)).val =
+        remaining_cost.val * s.nanos_between_tokens.val - (now.val - x.val) := by
+      simp only [core.num.I64.wrapping_sub_val_eq, core.num.I64.wrapping_mul_val_eq]
+      have e1 := hnx0
+      have e2 := hnx1
+      rw [bmod_small (remaining_cost.val * s.nanos_between_tokens.val) (by omega) (by omega),
+        bmod_small (now.val - x.val) (by omega) (by omega)]
+      exact bmod_small _ (by omega) (by omega)
+    refine Or.inr ⟨hgt', _, rfl, by rw [hd, remaining_cost_post], by simp, ?_⟩
+    simp only [core.num.I64.wrapping_add_val_eq, hd]
+    rw [remaining_cost_post]
     have e1 := hnx0
-    have e2 := hnx1
-    have e3 := hpos
-    have e4 := hsub
-    have e5 := hn
-    exact ⟨by omega, Or.inr ⟨remaining_cost.val, hr1, hrc, by omega, by omega⟩⟩
+    have e2 := hmul
+    have e3 := hfit2
+    rw [← remaining_cost_post]
+    rw [show now.val + (remaining_cost.val * s.nanos_between_tokens.val - (now.val - x.val)) =
+      x.val + remaining_cost.val * s.nanos_between_tokens.val by ring]
+    rw [bmod_small _ (by omega) (by omega), remaining_cost_post]
 
-/-- `0 ≤ available ≤ capacity` (`availableWithinCapacity`) holds after every offer, and the last
-update moves by a whole number of periods, modulo `2^64` (`lastUpdateOnGrid`). This holds for
+/-- `offer` does not panic and keeps `0 ≤ available ≤ capacity` (`availableWithinCapacity`), for
 every clock reading, including readings that make the time differences wrap. -/
 theorem offer_keeps_state {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : TokenBucket C)
     (cost : I64) (d : core.time.Duration) (hclk : inst.monotonic s.clock = ok d)
@@ -146,9 +159,7 @@ theorem offer_keeps_state {C : Type} (inst : fraktor_actor_port.time.Clock C) (s
     (hac : s.available_tokens.val ≤ s.capacity.val) (hcost : 0 ≤ cost.val) :
     TokenBucket.offer inst s cost ⦃ p =>
       0 ≤ p.2.available_tokens.val ∧ p.2.available_tokens.val ≤ p.2.capacity.val ∧
-      p.2.capacity = s.capacity ∧ p.2.nanos_between_tokens = s.nanos_between_tokens ∧
-      (∃ k : Int, p.2.last_update.val =
-        Int.bmod (s.last_update.val + k * s.nanos_between_tokens.val) (2 ^ 64)) ⦄ := by
+      p.2.capacity = s.capacity ∧ p.2.nanos_between_tokens = s.nanos_between_tokens ⦄ := by
   unfold TokenBucket.offer TokenBucket.current_time
   simp only [show ¬ cost < 0#i64 by scalar_tac, ite_false, hclk, core.time.Duration.as_nanos]
   step*
@@ -158,37 +169,113 @@ theorem offer_keeps_state {C : Type} (inst : fraktor_actor_port.time.Clock C) (s
     step*
     split
     · step*
-      refine tail s cost _ _ 1#i64 ha0 hac hcost (by simp) ⟨1, ?_⟩
-      simp [x_post, core.num.I64.wrapping_add_val_eq]
+      exact tail s cost _ _ 1#i64 ha0 hac hcost (by simp)
     · step as ⟨ta, hta⟩
       step as ⟨m, hm⟩
       step as ⟨x, hx⟩
       have hta0 : 0 ≤ ta.val := by rw [hta]; exact Int.tdiv_nonneg (by omega) (by omega)
-      refine tail s cost _ _ ta ha0 hac hcost hta0 ⟨ta.val, ?_⟩
-      simp [hx, hm, core.num.I64.wrapping_add_val_eq, core.num.I64.wrapping_mul_val_eq]
+      exact tail s cost _ _ ta ha0 hac hcost hta0
   · step*
-    exact tail s cost _ _ 0#i64 ha0 hac hcost (by simp) ⟨0, by simp⟩
+    exact tail s cost _ _ 0#i64 ha0 hac hcost (by simp)
 
-/-- Without wrap-around (the caller does not offer before `last_update`, the elapsed time and
-`2 * period` fit in an `i64`, and `cost * period` fits in an `i64`), the returned delay is zero or
-lies in `((remaining - 1) * period, remaining * period]` for some `1 ≤ remaining ≤ cost`
-(`delayNonNegative`, `delayIsEarliest` of `token_bucket.qnt`). -/
-theorem offer_delay {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : TokenBucket C)
+/-- The tokens available after the arrival, `afterArrival` of `token_bucket.qnt`, for an elapsed
+time `e` since the last update. -/
+def afterArrival {C : Type} (s : TokenBucket C) (e : Int) : Int :=
+  min (s.available_tokens.val + e / s.nanos_between_tokens.val) s.capacity.val
+
+theorem ediv_eq_of_bounds (e n q : Int) (hn : 0 < n) (hlo : q * n ≤ e) (hhi : e < (q + 1) * n) :
+    e / n = q := by
+  have h1 := Int.ediv_mul_add_emod e n
+  have h2 := Int.emod_nonneg e (show n ≠ 0 by omega)
+  have h3 := Int.emod_lt_of_pos e hn
+  have hq1 : e / n ≤ q := by
+    by_contra h
+    have : (q + 1) * n ≤ e / n * n := Int.mul_le_mul_of_nonneg_right (by omega) (by omega)
+    omega
+  have hq2 : q ≤ e / n := by
+    by_contra h
+    have : (e / n + 1) * n ≤ q * n := Int.mul_le_mul_of_nonneg_right (by omega) (by omega)
+    have : (e / n + 1) * n = e / n * n + n := by ring
+    omega
+  omega
+
+/-- Without wrap-around (the caller does not offer before `last_update`, and the elapsed time,
+`2 * period`, `cost * period` and `now + cost * period` fit in an `i64`), `offer` takes the step
+`offerWith("none", cost)` of `token_bucket.qnt`: with `e = now - last_update` and
+`A = afterArrival s e`, it either takes `cost` from `A` and moves `last_update` to the last arrival,
+or returns the delay `(cost - A) * period - e % period` and moves `last_update` to the arrival of the
+last needed token. -/
+theorem offer_step {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : TokenBucket C)
     (cost now : I64) (hcur : TokenBucket.current_time inst s = ok now)
     (hn : 0 < s.nanos_between_tokens.val) (ha0 : 0 ≤ s.available_tokens.val)
     (hac : s.available_tokens.val ≤ s.capacity.val) (hcost : 0 ≤ cost.val)
     (hE0 : s.last_update.val ≤ now.val) (hE1 : now.val - s.last_update.val ≤ I64.max)
     (h2n : 2 * s.nanos_between_tokens.val ≤ I64.max)
-    (hfit : cost.val * s.nanos_between_tokens.val ≤ I64.max) :
-    TokenBucket.offer inst s cost ⦃ p => ∃ delay : I64, p.1 = core.result.Result.Ok delay ∧
-      0 ≤ delay.val ∧
-      (delay.val = 0 ∨ ∃ r : Int, 1 ≤ r ∧ r ≤ cost.val ∧
-        (r - 1) * s.nanos_between_tokens.val < delay.val ∧
-        delay.val ≤ r * s.nanos_between_tokens.val) ⦄ := by
+    (hfit : cost.val * s.nanos_between_tokens.val ≤ I64.max)
+    (hfit2 : now.val + cost.val * s.nanos_between_tokens.val ≤ I64.max) :
+    TokenBucket.offer inst s cost ⦃ p =>
+      (cost.val ≤ afterArrival s (now.val - s.last_update.val) ∧
+        p.1 = core.result.Result.Ok 0#i64 ∧
+        p.2.available_tokens.val = afterArrival s (now.val - s.last_update.val) - cost.val ∧
+        p.2.last_update.val = s.last_update.val +
+          (now.val - s.last_update.val) / s.nanos_between_tokens.val * s.nanos_between_tokens.val) ∨
+      (afterArrival s (now.val - s.last_update.val) < cost.val ∧
+        ∃ delay : I64, p.1 = core.result.Result.Ok delay ∧
+        delay.val = (cost.val - afterArrival s (now.val - s.last_update.val)) * s.nanos_between_tokens.val -
+          (now.val - s.last_update.val) % s.nanos_between_tokens.val ∧
+        p.2.available_tokens.val = 0 ∧
+        p.2.last_update.val = s.last_update.val +
+          ((now.val - s.last_update.val) / s.nanos_between_tokens.val +
+            (cost.val - afterArrival s (now.val - s.last_update.val))) * s.nanos_between_tokens.val) ⦄ := by
   have hmax := I64.max_eq
   have hlo := s.last_update.hmin
   have hhi := now.hmax
   simp only [IScalarTy.numBits] at hlo hhi
+  have hq := Int.ediv_mul_add_emod (now.val - s.last_update.val) s.nanos_between_tokens.val
+  have hr0 := Int.emod_nonneg (now.val - s.last_update.val) (show s.nanos_between_tokens.val ≠ 0 by omega)
+  have hr1 := Int.emod_lt_of_pos (now.val - s.last_update.val) hn
+  have hq0 : 0 ≤ (now.val - s.last_update.val) / s.nanos_between_tokens.val :=
+    Int.ediv_nonneg (by omega) (by omega)
+  unfold afterArrival
+  generalize hQ : (now.val - s.last_update.val) / s.nanos_between_tokens.val = Q at hq hq0 ⊢
+  generalize hR : (now.val - s.last_update.val) % s.nanos_between_tokens.val = R at hq hr0 hr1 ⊢
+  have hQn0 : 0 ≤ Q * s.nanos_between_tokens.val := Int.mul_nonneg hq0 (by omega)
+  have finish : ∀ x ta : I64, ta.val = Q → x.val = s.last_update.val + Q * s.nanos_between_tokens.val →
+      (do
+        let i1 ← lift (core.num.I64.saturating_add s.available_tokens ta)
+        let i2 ← lift (core.cmp.impls.OrdI64.min i1 s.capacity)
+        if cost ≤ i2 then do
+            let i3 ← i2 - cost
+            ok (core.result.Result.Ok 0#i64, { s with available_tokens := i3, last_update := x })
+          else do
+            let remaining_cost ← cost - i2
+            let time_since_token_arrival ← lift (core.num.I64.wrapping_sub now x)
+            let i3 ← lift (core.num.I64.wrapping_mul remaining_cost s.nanos_between_tokens)
+            let delay ← lift (core.num.I64.wrapping_sub i3 time_since_token_arrival)
+            let i4 ← lift (core.num.I64.wrapping_add now delay)
+            ok (core.result.Result.Ok delay, { s with available_tokens := 0#i64, last_update := i4 }))
+        ⦃ (p : core.result.Result I64 kernel.token_bucket.token_bucket_error.TokenBucketError ×
+            TokenBucket C) =>
+          (cost.val ≤ min (s.available_tokens.val + Q) s.capacity.val ∧
+            p.1 = core.result.Result.Ok 0#i64 ∧
+            p.2.available_tokens.val = min (s.available_tokens.val + Q) s.capacity.val - cost.val ∧
+            p.2.last_update.val = s.last_update.val + Q * s.nanos_between_tokens.val) ∨
+          (min (s.available_tokens.val + Q) s.capacity.val < cost.val ∧
+            ∃ delay : I64, p.1 = core.result.Result.Ok delay ∧
+            delay.val = (cost.val - min (s.available_tokens.val + Q) s.capacity.val) *
+              s.nanos_between_tokens.val - R ∧
+            p.2.available_tokens.val = 0 ∧
+            p.2.last_update.val = s.last_update.val +
+              (Q + (cost.val - min (s.available_tokens.val + Q) s.capacity.val)) *
+                s.nanos_between_tokens.val) ⦄ := by
+    intro x ta hta hx
+    have h := tail_exact s cost now x ta ha0 hac hcost (by omega) (by omega) (by omega) hfit hfit2
+    rw [hta, hx] at h
+    apply WP.spec_mono h
+    rintro p (⟨h1, h2, h3, h4⟩ | ⟨h1, d, h2, h3, h4, h5⟩)
+    · exact Or.inl ⟨h1, h2, h3, h4⟩
+    · refine Or.inr ⟨h1, d, h2, by rw [h3]; omega, h4, ?_⟩
+      rw [h5]; ring
   unfold TokenBucket.offer
   simp only [show ¬ cost < 0#i64 by scalar_tac, ite_false, hcur, bind_ok]
   step as ⟨E, hE⟩
@@ -206,29 +293,67 @@ theorem offer_delay {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : Tok
     · rename_i hlt
       have hlt' : E.val < t2.val := hlt
       step as ⟨x, hx⟩
-      have hxv : x.val = s.last_update.val + s.nanos_between_tokens.val := by
-        rw [hx, core.num.I64.wrapping_add_val_eq]; exact bmod_small _ (by omega) (by omega)
-      exact tail_delay s cost now x 1#i64 ha0 hac hcost (by simp) (by omega) (by omega) hfit
-    · rename_i hlt
-      have hlt' : ¬ E.val < t2.val := hlt
-      step as ⟨ta, hta⟩
+      have hQ1 : Q = 1 := by
+        rw [← hQ]; exact ediv_eq_of_bounds _ _ 1 hn (by omega) (by omega)
+      apply finish x 1#i64 (by rw [hQ1]; rfl)
+      rw [hx, core.num.I64.wrapping_add_val_eq, hQ1, bmod_small _ (by omega) (by omega)]; ring
+    · step as ⟨ta, hta⟩
       step as ⟨m, hm⟩
       step as ⟨x, hx⟩
-      have htav : ta.val = E.val / s.nanos_between_tokens.val := by
-        rw [hta, Int.tdiv_eq_ediv_of_nonneg (by omega)]
-      have hq := Int.ediv_mul_add_emod E.val s.nanos_between_tokens.val
-      have hr0 := Int.emod_nonneg E.val (show s.nanos_between_tokens.val ≠ 0 by omega)
-      have hr1 := Int.emod_lt_of_pos E.val hn
-      rw [← htav] at hq
-      have hmv : m.val = ta.val * s.nanos_between_tokens.val := by
-        rw [hm, core.num.I64.wrapping_mul_val_eq]; exact bmod_small _ (by omega) (by omega)
-      have hxv : x.val = s.last_update.val + ta.val * s.nanos_between_tokens.val := by
-        rw [hx, core.num.I64.wrapping_add_val_eq, hmv]; exact bmod_small _ (by omega) (by omega)
-      have hta0 : 0 ≤ ta.val := by rw [htav]; exact Int.ediv_nonneg (by omega) (by omega)
-      exact tail_delay s cost now x ta ha0 hac hcost hta0 (by omega) (by omega) hfit
+      have htav : ta.val = Q := by
+        rw [hta, Int.tdiv_eq_ediv_of_nonneg (by omega), hEv, hQ]
+      have hmv : m.val = Q * s.nanos_between_tokens.val := by
+        rw [hm, core.num.I64.wrapping_mul_val_eq, htav]; exact bmod_small _ (by omega) (by omega)
+      apply finish x ta htav
+      rw [hx, core.num.I64.wrapping_add_val_eq, hmv]; exact bmod_small _ (by omega) (by omega)
   · rename_i hlt
     have hlt' : ¬ s.nanos_between_tokens.val ≤ E.val := hlt
+    have hQ0 : Q = 0 := by
+      rw [← hQ]; exact ediv_eq_of_bounds _ _ 0 hn (by omega) (by omega)
     step*
-    exact tail_delay s cost now s.last_update 0#i64 ha0 hac hcost (by simp) (by omega) (by omega) hfit
 
-end TokenBucket.Proofs
+/-- The invariants `availableWithinCapacity`, `lastUpdateOnGrid`, `delayNonNegative` and
+`delayIsEarliest` of `token_bucket.qnt` after one offer without wrap-around, with
+`lastRemaining = cost - afterArrival` the cost the arrived tokens do not cover. -/
+theorem offer_qnt_invariants {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : TokenBucket C)
+    (cost now : I64) (hcur : TokenBucket.current_time inst s = ok now)
+    (hn : 0 < s.nanos_between_tokens.val) (ha0 : 0 ≤ s.available_tokens.val)
+    (hac : s.available_tokens.val ≤ s.capacity.val) (hcost : 0 ≤ cost.val)
+    (hE0 : s.last_update.val ≤ now.val) (hE1 : now.val - s.last_update.val ≤ I64.max)
+    (h2n : 2 * s.nanos_between_tokens.val ≤ I64.max)
+    (hfit : cost.val * s.nanos_between_tokens.val ≤ I64.max)
+    (hfit2 : now.val + cost.val * s.nanos_between_tokens.val ≤ I64.max) :
+    TokenBucket.offer inst s cost ⦃ p => ∃ delay : I64, p.1 = core.result.Result.Ok delay ∧
+      0 ≤ p.2.available_tokens.val ∧ p.2.available_tokens.val ≤ s.capacity.val ∧
+      (∃ k : Int, 0 ≤ k ∧ p.2.last_update.val = s.last_update.val + k * s.nanos_between_tokens.val) ∧
+      0 ≤ delay.val ∧
+      (delay.val = 0 ∨
+        let lastRemaining := cost.val - afterArrival s (now.val - s.last_update.val)
+        (lastRemaining - 1) * s.nanos_between_tokens.val < delay.val ∧
+          delay.val ≤ lastRemaining * s.nanos_between_tokens.val) ⦄ := by
+  have h := offer_step inst s cost now hcur hn ha0 hac hcost hE0 hE1 h2n hfit hfit2
+  apply WP.spec_mono h
+  have hr0 := Int.emod_nonneg (now.val - s.last_update.val) (show s.nanos_between_tokens.val ≠ 0 by omega)
+  have hr1 := Int.emod_lt_of_pos (now.val - s.last_update.val) hn
+  have hq0 : 0 ≤ (now.val - s.last_update.val) / s.nanos_between_tokens.val :=
+    Int.ediv_nonneg (by omega) (by omega)
+  have hA0 : 0 ≤ afterArrival s (now.val - s.last_update.val) := by
+    unfold afterArrival; omega
+  have hA1 : afterArrival s (now.val - s.last_update.val) ≤ s.capacity.val := by
+    unfold afterArrival; omega
+  rintro p (⟨h1, h2, h3, h4⟩ | ⟨h1, d, h2, h3, h4, h5⟩)
+  · exact ⟨0#i64, h2, by omega, by omega, ⟨_, hq0, h4⟩, by simp, Or.inl (by simp)⟩
+  · have hk : 0 ≤ (now.val - s.last_update.val) / s.nanos_between_tokens.val +
+        (cost.val - afterArrival s (now.val - s.last_update.val)) := by omega
+    have hsub : (cost.val - afterArrival s (now.val - s.last_update.val) - 1) * s.nanos_between_tokens.val =
+        (cost.val - afterArrival s (now.val - s.last_update.val)) * s.nanos_between_tokens.val -
+          s.nanos_between_tokens.val := by ring
+    have hpos : s.nanos_between_tokens.val ≤
+        (cost.val - afterArrival s (now.val - s.last_update.val)) * s.nanos_between_tokens.val := by
+      have := Int.mul_le_mul_of_nonneg_right
+        (show 1 ≤ cost.val - afterArrival s (now.val - s.last_update.val) by omega)
+        (show 0 ≤ s.nanos_between_tokens.val by omega)
+      simpa using this
+    refine ⟨d, h2, by omega, by omega, ⟨_, hk, h5⟩, by omega, Or.inr ⟨?_, by omega⟩⟩
+    show _ < _
+    rw [hsub]; omega

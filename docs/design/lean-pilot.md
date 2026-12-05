@@ -257,22 +257,25 @@ Aeneas の版を上げるときは、`AENEAS_TAG` と2つの sha256 を一緒に
 
 ### 証明した性質
 
-`TokenBucket/Proofs.lean`（234 行）の定理は次の3つである。使った公理は標準の3つだけである。
+`TokenBucket/Proofs.lean`（359 行）の定理は次の4つである。使った公理は標準の3つだけである。
 
 | 定理 | 示すこと | `token_bucket.qnt` の対応 |
 |---|---|---|
 | `offer_negative` | `cost < 0` なら、状態を変えずに `NegativeCost` を返す | （仕様の外。Rust の単体試験の範囲） |
-| `offer_keeps_state` | `0 < period`、`0 ≤ available ≤ capacity`、`0 ≤ cost` のとき、時計がどんな値を返しても（時刻の差が `i64` で一回りしても）、`offer` は panic せず、後でも `0 ≤ available ≤ capacity` が成り立つ。`capacity` と `period` は変わらない。`last_update` は、元の値に period の整数倍を足したものに `2^64` を法として等しい | `availableWithinCapacity`、`lastUpdateOnGrid`（`2^64` を法として） |
-| `offer_delay` | 一回りがないとき（呼び出し側が `last_update` より前に offer しない、経過時間と `2 * period` と `cost * period` が `i64` に収まる）、返す delay は0か、ある `1 ≤ r ≤ cost` について `(r - 1) * period < delay ≤ r * period` を満たす | `delayNonNegative`、`delayIsEarliest` |
+| `offer_keeps_state` | `0 < period`、`0 ≤ available ≤ capacity`、`0 ≤ cost` のとき、時計がどんな値を返しても（時刻の差が `i64` で一回りしても）、`offer` は panic せず、後でも `0 ≤ available ≤ capacity` が成り立つ。`capacity` と `period` は変わらない | `availableWithinCapacity` |
+| `offer_step` | 一回りがないとき（呼び出し側が `last_update` より前に offer しない、経過時間・`2 * period`・`cost * period`・`now + cost * period` が `i64` に収まる）、`offer` は `offerWith("none", cost)` の遷移そのものになる。経過時間を `e`、到着後の数を `A = min(available + e / period, capacity)` とすると、`cost ≤ A` なら delay 0・`available = A - cost`・`last_update = last_update + (e / period) * period`。そうでなければ delay `(cost - A) * period - e % period`・`available = 0`・`last_update = last_update + (e / period + cost - A) * period` | `offerWith("none", cost)` |
+| `offer_qnt_invariants` | `offer_step` から、`lastRemaining = cost - A` として4つの不変条件を導く | `availableWithinCapacity`、`lastUpdateOnGrid`、`delayNonNegative`、`delayIsEarliest` |
 
 `offer_keeps_state` は、1回の offer で不変条件が保たれることを示す。`init` の後の状態（`available = capacity`）は前提を満たすので、何回 offer しても成り立つ。
+
+最初の版では、`lastUpdateOnGrid` を一回りを含めて「`2^64` を法として period の整数倍だけ動く」と述べていた。レビューで、period が奇数ならどの値どうしもこの関係を満たすので、意味がないと指摘された。`delayIsEarliest` も、残りの数 `r` を存在量化していたので弱かった。直した版では、一回りのない範囲で `offer` の遷移を等式で示し、`lastRemaining` を実際の残りの数に結びつけた。一回りを含む範囲で示すのは、`availableWithinCapacity` と panic しないことだけである。
 
 ### MBT との比較
 
 | 測るもの | Lean（Aeneas の案） | MBT（`token_bucket.qnt` と `token_bucket_mbt_test.rs`） |
 |---|---|---|
 | 入力の範囲 | `capacity`・`period`・`cost`・状態・時計の値は、`i64` のすべて。delay の性質は一回りしない範囲に限る | `Capacity = 5`、`Period = 3`、開始時刻3通り、`cost` は 0〜12、時間の進みは 0〜20 |
-| 時間の一回り | `availableWithinCapacity` と `lastUpdateOnGrid` は、一回りを含めて示した | 仕様は時刻を上限のない整数で表し、一回りは扱わない（Rust の単体試験が受け持つ） |
+| 時間の一回り | `availableWithinCapacity` と panic しないことは、一回りを含めて示した。遷移の等式と残りの3つの不変条件は、一回りのない範囲に限る | 仕様は時刻を上限のない整数で表し、一回りは扱わない（Rust の単体試験が受け持つ） |
 | 呼び出しの列 | 1回の offer についての性質。列には帰納法で延びる | `init`・時間の進み・offer の列を生成し、Rust で再生する |
 | 負の対照 | 証明が落ちることで示す（`round_up` で確かめた形） | 仕様の壊した版（`naive`・`extra`・`nocap`）を Rust の再生が退ける |
 | 見つけたもの | なし | なし |
@@ -285,8 +288,8 @@ Lean は、1回の offer の算術を全入力で押さえる。MBT は、呼び
 |---|---|
 | 生成された Lean | `Funs` 100 行、`Types` 57 行 |
 | 新しく書いた模型 | なし（`CoreTime.lean` 37 行を `round_up` と共有） |
-| 証明 | 234 行。補題4つ（`saturating_add` の値、範囲の中の `bmod`、offer の後半の2つ）と定理3つ |
-| 手間 | 手元の `lake env lean` で15回ほど直して、約6分で通した（エージェントの作業時間） |
+| 証明 | 359 行。補題5つ（`saturating_add` の値、範囲の中の `bmod`、商の範囲、offer の後半の2つ）と定理4つ |
+| 手間 | 最初の版は手元の `lake env lean` で15回ほど直して約6分、レビューの指摘を受けた書き直しは約2分で通した（エージェントの作業時間） |
 | CI の時間 | `Bits`・`round_up`・`TokenBucket` を合わせて2分23秒（run [47494996540](https://github.com/ideo-plus/fraktor-rs/actions/runs/47494996540)、cache が当たった run）。cache の無い初回は5分40秒だった（#1199 の run [47490560066](https://github.com/ideo-plus/fraktor-rs/actions/runs/47490560066)） |
 
 Aeneas の `saturating_add` には値の補題がなかったので、`sat_add_val` を書いた。
