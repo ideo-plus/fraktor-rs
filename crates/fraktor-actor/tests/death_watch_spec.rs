@@ -508,7 +508,7 @@ fn fail_a_monitor_which_does_not_handle_terminated() {
 fn be_able_to_watch_a_child_with_the_same_name_after_the_old_died() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let test_actor = spec.test_actor();
-  let parent = spec.system_mut().actor_of(Props::new({ move || NkotbWatcher { test_actor: test_actor.clone() } }));
+  let parent = spec.system_mut().actor_of(Props::new(move || NkotbWatcher { test_actor: test_actor.clone() }));
 
   parent.tell("NKOTB", spec.test_actor());
   spec.expect_msg(&"GREEN");

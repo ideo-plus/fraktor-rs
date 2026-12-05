@@ -34,7 +34,6 @@
 // queries the ported cases send.
 
 use core::time::Duration;
-use std::collections::HashSet;
 use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::{
@@ -322,8 +321,12 @@ fn an_actor_selection_identifies_actors_with_wildcard_selection_correctly() {
   };
 
   select(&a.with_child("*"), 1, &probe, &f);
-  let first_two: HashSet<Option<ActorRef>> = (0..2).map(|_| expect_identity(&mut probe, 1)).collect();
-  assert_eq!(first_two, HashSet::from([Some(b1.clone()), Some(b2.clone())]));
+  let first_two: Vec<Option<ActorRef>> = (0..2).map(|_| expect_identity(&mut probe, 1)).collect();
+  let expected = [Some(b1.clone()), Some(b2.clone())];
+  assert!(
+    first_two.len() == expected.len() && expected.iter().all(|identity| first_two.contains(identity)),
+    "expected {expected:?} in any order, got {first_two:?}"
+  );
   probe.expect_no_message(no_message);
 
   select(&a.with_child("b1").with_child("*"), 2, &probe, &f);
