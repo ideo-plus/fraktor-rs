@@ -595,10 +595,11 @@ class RouteContentTests(unittest.TestCase):
             bug_pr_mbt_routes.rust_test_body("fn t() {}\nmod tests { fn t() { b(); } }", "a::tests::t")
 
     def test_rust_bodies_keep_strings_and_drop_comments(self):
-        source = 'fn a() { let s = "}"; // }\n let r = r#"{"#; let c = \'}\'; }\nfn a_b() {}'
+        source = 'fn a() { let s = "/* }"; // }\n let r = r#"{ */"#; let c = \'}\'; }\nfn a_b() {}'
         body = bug_pr_mbt_routes.rust_test_body(source, "a")
         self.assertEqual(body[-1], "}")
-        self.assertIn('"}"', body)
+        self.assertIn('"/* }"', body)
+        self.assertIn('r#"{ */"#', body)
         self.assertNotIn("// }", body)
         self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "missing"))
 

@@ -20,13 +20,14 @@ TARGETS = "ledger/mbt-targets.json"
 QUINT_TOKENS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|\S')
 QUINT_DECLARATIONS = {"run", "val", "def", "action", "pure", "var", "const", "import", "export", "temporal", "assume", "type"}
 RUST_TOKENS = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/"
+    r"//[^\n]*|/\*"
     r'|b?r(#*)"[\s\S]*?"\1'
     r'|b?"(?:\\.|[^"\\])*"'
     r"|b?'(?:\\.|[^\\'])'"
     r"|'[A-Za-z_][A-Za-z_0-9]*"
     r"|[A-Za-z_][A-Za-z_0-9]*|\S"
 )
+RUST_BLOCK_COMMENT_MARKERS = re.compile(r"/\*|\*/")
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = set(OPENERS.values())
 
@@ -82,6 +83,26 @@ class AmbiguousTest(ValueError):
     """More than one function of the file can carry the full test name."""
 
 
+def rust_block_comment_end(source, start):
+    depth = 1
+    for marker in RUST_BLOCK_COMMENT_MARKERS.finditer(source, start):
+        depth += 1 if marker[0] == "/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(source)
+
+
+def rust_tokens(source):
+    position = 0
+    while match := RUST_TOKENS.search(source, position):
+        token = match[0]
+        position = match.end()
+        if token == "/*":
+            position = rust_block_comment_end(source, position)
+        elif not token.startswith("//"):
+            yield token
+
+
 def rust_test_functions(tokens):
     """Yield the in-file mod path, name and body start of every `fn` whose enclosing blocks are all inline mods."""
     scopes = []
@@ -101,7 +122,7 @@ def rust_test_body(source, test):
     The file's own module path is not known, so the function's in-file mod path and name
     must be the whole of `test` or end it at a `::` boundary.
     """
-    tokens = [match[0] for match in RUST_TOKENS.finditer(source) if not match[0].startswith(("//", "/*"))]
+    tokens = list(rust_tokens(source))
     matches = []
     for mods, name, after in rust_test_functions(tokens):
         path = "::".join((*mods, name))
