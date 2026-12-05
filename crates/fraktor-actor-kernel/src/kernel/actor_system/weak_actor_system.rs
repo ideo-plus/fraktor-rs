@@ -430,8 +430,11 @@ impl WeakActorSystem {
   }
 
   /// Asks the guardian of `target` to stop it, from any thread, when `target`
-  /// is a child of `/user` or `/system`. Returns whether the request was
-  /// sent; nothing is sent for any other target.
+  /// is a child of `/user` or `/system`. Returns whether `target` has such a
+  /// guardian and the request was handed to that guardian's route; nothing is
+  /// sent for any other target. Once the system has closed its routes at the
+  /// end of termination, the route drops the request as it drops every
+  /// message posted to the system then, and the call still returns true.
   ///
   /// Mirrors the top-level branches of `ActorSystem.stop`
   /// (`ActorSystem.scala:970-979`), which tell the guardian

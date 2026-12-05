@@ -5365,7 +5365,8 @@ impl SharedTables {
   /// It reads only the guardians and the dead letters handle, which are
   /// fixed when the executor is created, and posts to the guardian's
   /// boundary, so the caller does not need the permit. A guardian that has
-  /// stopped takes the message as a `DeadLetter` when it is delivered.
+  /// stopped takes the message as a `DeadLetter` when it is delivered. Once
+  /// the system has closed its routes, the guardian's gate drops the message.
   pub(crate) fn tell_guardian_to_stop(&self, target: &ActorRef) -> bool {
     let parent = target.path().parent();
     let guardian = if parent == self.user_guardian.path() {
