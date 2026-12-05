@@ -23,6 +23,7 @@ use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 
 mod channel_boundary;
+mod standard_out_logger;
 #[cfg(feature = "tokio")]
 mod tokio_boundary;
 mod wait_driver;
@@ -48,6 +49,7 @@ pub use fraktor_actor_kernel::kernel::pattern::StatusReply;
 pub use fraktor_actor_kernel::kernel::pattern::StatusReplyAck;
 
 pub use channel_boundary::ChannelBoundary;
+pub use standard_out_logger::StandardOutLogger;
 pub use wait_driver::attach_wait_driver;
 
 #[cfg(feature = "tokio")]

@@ -1,5 +1,17 @@
 # 移行注記
 
+## fraktor-actor-port を 0.2.0 にした（#304、項目2132）
+
+`ExecutionHost` に、ログの事象が作られたときの壁時計・スレッド名・時間帯を読む3つのメソッドを足しました。どれも既定の実装が `None` を返すので、自前の host はそのまま組み立てられます。
+
+- `wall_clock_millis()`：Unix 紀元からのミリ秒（Java の `System.currentTimeMillis`）。
+- `current_thread_name()`：呼び出したスレッドの名前（`Thread.currentThread().getName`）。
+- `utc_offset_seconds(epoch_millis)`：その時刻の host の時間帯の UTC からのずれ（秒）。夏時間の切り替えは host の側で追う。
+
+`StdExecutionHost` は、`SystemTime`、`std::thread::current()` の名前（名前の無いスレッドは `ThreadId(N)`）、chrono の `Local` で3つとも返します。`no_std` の host は `None` のままで、ログの行の時刻とスレッド名は空になり、時刻は UTC で書きます。
+
+リンクの記号の名前は版を持つので、`__fraktor_actor_port_execution_host_v0_2_0` と `__fraktor_actor_port_deadline_timer_v0_2_0` に変わりました。0.1.0 の port で定義した host は、この kernel とはリンクしません。`define_execution_host!` で host を定義している crate は、port を 0.2.0 にして組み立て直してください。
+
 ## kernel を crate fraktor-actor-kernel に分けた（#931 S10-3、#950。A2 はオーナーの承認 e38910、公開の仕様 e38904）
 
 `fraktor_actor::kernel` は、新しい crate `fraktor-actor-kernel` の `kernel` モジュールを再公開するようになりました。ask の一族の型と固有メソッドも kernel の crate に移りました。
