@@ -49,8 +49,6 @@ mod throughput;
 mod throughput_deadline;
 mod unbounded_queue;
 
-pub use fraktor_actor_port::WakeSignal;
-
 pub use bounded_control_aware_queue::BoundedControlAwareQueue;
 pub use bounded_queue::BoundedQueue;
 pub use classified_envelope::ClassifiedEnvelope;
