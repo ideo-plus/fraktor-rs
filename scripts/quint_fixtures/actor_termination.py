@@ -24,6 +24,7 @@ RUNS = (
     "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
     "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
     "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
+    "aResumeAnswersOnlyTheFailedChildTest",
     # This ends with sends pending, so the replay steps the actors and sees
     # the order of a parent's sends to its children (#1222).
     "childSuspendAndRecreateGoByNameTest",
@@ -83,6 +84,7 @@ FIXTURE = actor_fixture("actor_termination",
             ("no_set_failed_on_terminate", "NoSetFailedOnTerminate", ("noSetFailedOnTerminateLeavesFailedUnsetTest",)),
             ("recreate_unsuspended", "RecreateUnsuspended",
              ("recreateUnsuspendedRestartsTheSkippedChildTest",)),
+            ("resume_siblings", "ResumeSiblings", ("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest",)),
             ("creation_order_children", "CreationOrderChildren",
              ("childSuspendAndRecreateGoByNameTest",)),
         )

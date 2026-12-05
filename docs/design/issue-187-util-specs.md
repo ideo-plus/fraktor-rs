@@ -1,10 +1,10 @@
 # 設計：#187 util の Index／WildcardIndex／MessageBuffer
 
-[Issue #187](https://github.com/j5ik2o/fraktor-ng-rs/issues/187) の設計の記録である。Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある `IndexSpec`、`WildcardIndexSpec`、`MessageBufferSpec` の 3 本を Rust へ移植し、台帳の対象ノード 3 件を green にする。
+[Issue #187](https://github.com/ideo-plus/fraktor-rs/issues/187) の設計の記録である。Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある `IndexSpec`、`WildcardIndexSpec`、`MessageBufferSpec` の 3 本を Rust へ移植し、台帳の対象ノード 3 件を green にする。
 
 この文書は第 1 段（設計だけ）である。実装は、別の担当がこの設計をレビューして通ってから、第 2 段で red → green の順に行う。この文書自体がドラフト PR の唯一の変更である。台帳は第 2 段で更新する（この段では `status: unported` のまま触らない）。
 
-進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と `docs/goals/issue-177-frequency-sketch.md` に従う。ノード 1 件＝テストファイル 1 件、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。
+進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と `docs/goals/issue-177-frequency-sketch.md` に従う。ノード 1 件＝テストファイル 1 件、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。
 
 ## 1. 何を移植するか
 
@@ -162,7 +162,7 @@ pub enum WildcardIndexError { DoubleWildcardAsSuffix /* 問題の要素を保持
 
 #### 原典との意図した差（WildcardIndex、元帥の決定）
 
-前例は [PR #153](https://github.com/j5ik2o/fraktor-ng-rs/pull/153) の「意図した差」の記録の形である。原典の振る舞いは、設計レビューの担当が原典の `WildcardIndex.scala` を写して sbt（Scala 3.3.4）で実際に動かして確かめた（PR #229 の設計レビュー、H2 の表）。この節の内容は、第 2 段で作るゴール文書 `docs/goals/issue-187-util-specs.md` にも同じく書く。
+前例は [PR #153](https://github.com/ideo-plus/fraktor-rs/pull/153) の「意図した差」の記録の形である。原典の振る舞いは、設計レビューの担当が原典の `WildcardIndex.scala` を写して sbt（Scala 3.3.4）で実際に動かして確かめた（PR #229 の設計レビュー、H2 の表）。この節の内容は、第 2 段で作るゴール文書 `docs/goals/issue-187-util-specs.md` にも同じく書く。
 
 - **差 1：接頭辞子を引くキー。** 原典の何行目か：`actor/src/main/scala/org/apache/pekko/util/WildcardIndex.scala` の 71〜72 行目。`wildcardSuffixChildren.updated(e.stripSuffix("*"), wildcardSuffixChildren.getOrElse(e, ...))` とあり、登録は除いた後のキー（例：`"a"`）で行うのに、既存の部分木を引くときは要素そのもの（例：`"a*"`）で引く。どう違うか：同じ接頭辞パターンを別の続きで再挿入すると、既存の部分木が引けず、前の続きが落ちる。sbt で動かした結果：レビューの Q2 で、`None` になったのは先に入れた側の経路（`["a*","b"]`）であり、再挿入した側（`["a*","c"]`）は `Some(2)` だった。移植は、引くときも除いた後のキーで引き、前の続きを保つ。原典の不具合として扱う。
 - **差 2：接頭辞子しか持たない根の `isEmpty`。** 原典の何行目か：同じファイルの 59 行目（`WildcardTree.isEmpty` は `data.isEmpty && children.isEmpty` で接頭辞子を数えない）が、根の判定（29〜43 行目の `find` の冒頭と、45 行目の `WildcardIndex.isEmpty`）に効いている。どう違うか：接頭辞子しか持たない根は「空」になり、`find` は単一ワイルドカードの木にも二重ワイルドカードの木にも入らず、常に `None` を返す。sbt で動かした結果：レビューの Q1 で、`insert(["a*"], 1)` の後の `find(["a"])` と `find(["ab"])` がどちらも `None`、`isEmpty` が `true` になった。移植で直す範囲（元帥の決定、再レビューの対案）：根の判定（原典の 30 行目に当たる `find` の冒頭の木の選択と、45 行目に当たる `WildcardIndex::is_empty`）だけで接頭辞子を数える。節一般の判定（59 行目）と、二重の木へ移る条件（38 行目）は原典のままにする。理由は、原典と違える範囲は狭いほどよいことと、59 行目で直すと副作用が出ることである。副作用の例（再レビューの S1）：`["x","a*"]` に 1、`["**"]` に 2 を入れた木で `find(["x"])` が、59 行目で直すと `Some(2)` から `None` に変わる（着いた節 `x` が接頭辞子しか持たないため）。根だけで直す版では原典のまま `Some(2)` であり、原典の 8 件はどちらの版でも通ることを再レビューが sbt で確かめた。原典の不具合として扱う。
@@ -253,7 +253,7 @@ impl<I: Ord, M, S> MessageBufferMap<I, M, S> {
 
 ## 4. PBT を足すか
 
-足す。3 つとも、依存を足さない形（固定 seed の SplitMix64 で操作列を作り、単純なモデルと毎手比べる。前例の `frequency_sketch_property_test.rs` と `double_linked_list_model_test.rs` と同じ方針）にする。`proptest` を使うかは [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) の決定に従い、この issue では足さない。PBT は原典外であり、台帳の件数に含めない。
+足す。3 つとも、依存を足さない形（固定 seed の SplitMix64 で操作列を作り、単純なモデルと毎手比べる。前例の `frequency_sketch_property_test.rs` と `double_linked_list_model_test.rs` と同じ方針）にする。`proptest` を使うかは [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) の決定に従い、この issue では足さない。PBT は原典外であり、台帳の件数に含めない。
 
 | 対象 | 性質 | 確かめる不変条件 |
 |:---|:---|:---|

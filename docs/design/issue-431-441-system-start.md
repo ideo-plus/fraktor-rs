@@ -1,7 +1,7 @@
 # 設計：系の起動で TerminatedUnsubscriber と DeadLetterListener を始める（#431・#441）
 
-[#431](https://github.com/j5ik2o/fraktor-ng-rs/issues/431) と
-[#441](https://github.com/j5ik2o/fraktor-ng-rs/issues/441) の設計である。
+[#431](https://github.com/ideo-plus/fraktor-rs/issues/431) と
+[#441](https://github.com/ideo-plus/fraktor-rs/issues/441) の設計である。
 どちらも「系の起動で何を始めるか」の差なので、1 つの設計にした。
 原典は Apache Pekko v2.0.0、fraktor の行は main の 5af2eb3 のものである。
 

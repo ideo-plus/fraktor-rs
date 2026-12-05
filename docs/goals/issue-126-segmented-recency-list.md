@@ -1,6 +1,6 @@
 # ゴール G0issue126：classic SegmentedRecencyListSpec
 
-[Issue #126](https://github.com/j5ik2o/fraktor-ng-rs/issues/126)（Orca 項目123）の対象は、Pekko v1.7.1 の classic `SegmentedRecencyListSpec`。原典は「SegmentedRecencyList must」の下に4ケースを持つ。3ケースは時計なしで段の昇格・降格と上限超過の削除を確かめ、1ケースは1秒ずつ進める制御時計で全段横断の期限切れ削除を確かめる。 [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala#L29-L157) [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/SegmentedRecencyList.scala)
+[Issue #126](https://github.com/ideo-plus/fraktor-rs/issues/126)（Orca 項目123）の対象は、Pekko v1.7.1 の classic `SegmentedRecencyListSpec`。原典は「SegmentedRecencyList must」の下に4ケースを持つ。3ケースは時計なしで段の昇格・降格と上限超過の削除を確かめ、1ケースは1秒ずつ進める制御時計で全段横断の期限切れ削除を確かめる。 [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala#L29-L157) [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/SegmentedRecencyList.scala)
 
 ## 対象ノード
 
@@ -69,7 +69,7 @@ write_tests の作業フェーズは 07:41:16Z に終わり、テスト1ファ�
 ### 独立レビュー（別系統のモデル）
 
 - 実施者: 実装者とは別の、読み取り専用のレビュー担当。モデルは Codex（OpenAI GPT-6.2 Sol）。Orca run 13 の発行記録と、実セッションの turn_context（2026-11-24T08:24:27.211Z）で確かめた。
-- 対象: PR #127 の固定 HEAD `c299ed7b5f69e7f9135ed5065103a2bca5acbbe4`（base `155e8e4dde8eb1364fe8aad18df480ed6058be4e`）。[移植テスト](https://github.com/j5ik2o/fraktor-ng-rs/blob/c299ed7b5f69e7f9135ed5065103a2bca5acbbe4/crates/fraktor-actor/tests/segmented_recency_list_spec.rs)、[移植の実装](https://github.com/j5ik2o/fraktor-ng-rs/blob/c299ed7b5f69e7f9135ed5065103a2bca5acbbe4/crates/fraktor-actor/src/kernel/segmented_recency_list/segmented_recency_list_value.rs)。
+- 対象: PR #127 の固定 HEAD `c299ed7b5f69e7f9135ed5065103a2bca5acbbe4`（base `155e8e4dde8eb1364fe8aad18df480ed6058be4e`）。[移植テスト](https://github.com/ideo-plus/fraktor-rs/blob/c299ed7b5f69e7f9135ed5065103a2bca5acbbe4/crates/fraktor-actor/tests/segmented_recency_list_spec.rs)、[移植の実装](https://github.com/ideo-plus/fraktor-rs/blob/c299ed7b5f69e7f9135ed5065103a2bca5acbbe4/crates/fraktor-actor/src/kernel/segmented_recency_list/segmented_recency_list_value.rs)。
 - 原典: Pekko 固定 SHA `9a54d1294c3ac7821bbed3c940769c3d5027d1ff` の [原典テスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala#L29-L157) と [原典実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/SegmentedRecencyList.scala)。
 - 範囲: 原典4ケースの観測上の等価性。全面的な API 互換性は対象外。テストと台帳の再実行はレビュー担当の範囲外で、本書の実測を使う。
 - 照合した観測・操作ステップ: 2段ケース17、4段ケース19、上限更新ケース12、全段期限切れケース16。

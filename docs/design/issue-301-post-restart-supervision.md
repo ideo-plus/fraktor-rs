@@ -1,6 +1,6 @@
 # #301 再起動失敗を親の監督に戻す
 
-基点は fraktor-ng-rs `d1f905a9c0aac9dfcfb78a8d97f6f60b64163508`、比較対象は Apache Pekko 2.0.0 `9fbd2283b1cf701c90a1223bf621942c191db61f`。引き継ぎ調査は `/tmp/fraktor-301-intake.HBH13r/report.md`。この文書の試験結果はソースから導いた期待値で、実行による判定は独立設計レビュー後に行う。 [#301](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)
+基点は fraktor-rs `d1f905a9c0aac9dfcfb78a8d97f6f60b64163508`、比較対象は Apache Pekko 2.0.0 `9fbd2283b1cf701c90a1223bf621942c191db61f`。引き継ぎ調査は `/tmp/fraktor-301-intake.HBH13r/report.md`。この文書の試験結果はソースから導いた期待値で、実行による判定は独立設計レビュー後に行う。 [#301](https://github.com/ideo-plus/fraktor-rs/issues/301)
 
 ## 原典と基点の差
 
@@ -24,7 +24,7 @@
 
 ### FSM の構築境界
 
-直接 `Props` が返す裸の `Fsm` の初期遷移を、再構築時にセルへ入れる前に実行する。実装の入口は `Actor` の既定 no-op の内部用フックとし、`Fsm` 自身だけが初期化を引き取る。初期化成功後の既定 `post_restart` → `pre_start` による二重実行を防ぎ、普通の起動とラッパーからの `Fsm::pre_start` は現在の入口を通す。裸の初期化で panic した場合、panic 前に予約したタイマー操作を失わないよう `TimerFlushGuard` の仕組みを製品経路で再利用し、候補個体の停止フックは呼ばない。親の Stop 後に新タイマーを進めると対象 ref 宛ての DeadLetter が一件出る。ラッパー自身の `pre_start` 失敗は導入済みの個体で起きるので、ラッパーが停止時に委譲する FSM のフックで新タイマーを取り消す。旧個体が意図して残したタイマーの DeadLetter も検査する。この二つを確認して一時的な `drop_fsm_timers_scheduled_after` を外す。 [#301 の FSM 追記](https://github.com/j5ik2o/fraktor-ng-rs/issues/301#issuecomment-7241873351) · [Rust fsm.rs:842–871,959–983](../../crates/fraktor-actor/src/kernel/actor/fsm.rs#L842-L871) · [fsm_timer_flush.rs](../../crates/fraktor-actor/src/kernel/actor/fsm_timer_flush.rs) · [fsm_test.rs:735–809](../../crates/fraktor-actor/tests/fsm_test.rs#L735-L809)
+直接 `Props` が返す裸の `Fsm` の初期遷移を、再構築時にセルへ入れる前に実行する。実装の入口は `Actor` の既定 no-op の内部用フックとし、`Fsm` 自身だけが初期化を引き取る。初期化成功後の既定 `post_restart` → `pre_start` による二重実行を防ぎ、普通の起動とラッパーからの `Fsm::pre_start` は現在の入口を通す。裸の初期化で panic した場合、panic 前に予約したタイマー操作を失わないよう `TimerFlushGuard` の仕組みを製品経路で再利用し、候補個体の停止フックは呼ばない。親の Stop 後に新タイマーを進めると対象 ref 宛ての DeadLetter が一件出る。ラッパー自身の `pre_start` 失敗は導入済みの個体で起きるので、ラッパーが停止時に委譲する FSM のフックで新タイマーを取り消す。旧個体が意図して残したタイマーの DeadLetter も検査する。この二つを確認して一時的な `drop_fsm_timers_scheduled_after` を外す。 [#301 の FSM 追記](https://github.com/ideo-plus/fraktor-rs/issues/301#issuecomment-7241873351) · [Rust fsm.rs:842–871,959–983](../../crates/fraktor-actor/src/kernel/actor/fsm.rs#L842-L871) · [fsm_timer_flush.rs](../../crates/fraktor-actor/src/kernel/actor/fsm_timer_flush.rs) · [fsm_test.rs:735–809](../../crates/fraktor-actor/tests/fsm_test.rs#L735-L809)
 
 ## 子を持たない最小回帰
 
@@ -63,4 +63,4 @@
 2. 承認後、回帰担当が Pekko の対応例と基点の Rust を同じ外部観測で走らせ、Rust の最初の失敗アサーションとログを保存する。その後、Quint の正負対照と実装を進める。
 3. 実装後に同じ回帰を再実行し、関連する #336・guardian・FSM・G2 と Rust のワークスペース試験を通す。`npm ci` 後に `bash scripts/quint-check-specs.sh` を実行する。最終判定はレビュー、基点の赤、変更後の緑、Quint の対照、必須 CI の記録で行う。
 
-公開 `Directive` の Resume/Escalate、#482 の終了フックの失敗で読む封筒、#486 の停止待ちの失敗参照は別件として扱う。 [#301 の guardian 追記](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)
+公開 `Directive` の Resume/Escalate、#482 の終了フックの失敗で読む封筒、#486 の停止待ちの失敗参照は別件として扱う。 [#301 の guardian 追記](https://github.com/ideo-plus/fraktor-rs/issues/301)

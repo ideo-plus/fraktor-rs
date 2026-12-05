@@ -1,6 +1,6 @@
 # 設計：#188 ImmutableIntMapSpec／TokenBucketSpec
 
-[Issue #188](https://github.com/j5ik2o/fraktor-ng-rs/issues/188) の設計の記録である。Pekko v2.0.0 の actor-tests にある util の `ImmutableIntMapSpec` と `TokenBucketSpec` を Rust へ移植し、台帳の対象ノード2件を green にする。本書は第1段（設計）であり、実装は設計レビューが通ってから第2段で行う。
+[Issue #188](https://github.com/ideo-plus/fraktor-rs/issues/188) の設計の記録である。Pekko v2.0.0 の actor-tests にある util の `ImmutableIntMapSpec` と `TokenBucketSpec` を Rust へ移植し、台帳の対象ノード2件を green にする。本書は第1段（設計）であり、実装は設計レビューが通ってから第2段で行う。
 
 依頼文は「原典の3つの Spec」と書くが、対象の Spec は2つである（`ImmutableIntMapSpec` と `TokenBucketSpec`）。本書は2つで進める。
 
@@ -9,7 +9,7 @@
 - [ImmutableIntMapSpec.scala](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ImmutableIntMapSpec.scala)／[ImmutableIntMap.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/util/ImmutableIntMap.scala)
 - [TokenBucketSpec.scala](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala)／[TokenBucket.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/util/TokenBucket.scala)
 
-移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の [issue-177-frequency-sketch.md](https://github.com/j5ik2o/fraktor-ng-rs/blob/main/docs/design/issue-177-frequency-sketch.md) と [issue-176-double-linked-list.md](https://github.com/j5ik2o/fraktor-ng-rs/blob/main/docs/design/issue-176-double-linked-list.md) である。
+移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の [issue-177-frequency-sketch.md](https://github.com/ideo-plus/fraktor-rs/blob/main/docs/design/issue-177-frequency-sketch.md) と [issue-176-double-linked-list.md](https://github.com/ideo-plus/fraktor-rs/blob/main/docs/design/issue-176-double-linked-list.md) である。
 
 ## 1. 何を移植するか
 
@@ -195,7 +195,7 @@ PBT は足す。原典のケース10（ランダムな操作1000手と参照マ�
 - 固定 seed の SplitMix64 で、`updated`、`remove`、`update_if_absent` の操作列を流し、毎手の後で `BTreeMap<i32, i32>` のモデルと比べる（M1〜M8 のうち観測できるもの：`size`、`keys` の列、各プローブキーの `get` と `contains`、モデルとの等価）。
 - キー域は2通り（0..100 で衝突が多くなる設定と、`i32::MIN`、`i32::MAX`、負を含む広い設定）。値は `i32::MIN` を含む境界値の組から選ぶ。
 - M2（不変性）は型で保証するので PBT の対象から外し、念のため、受け手そのものを操作の後に操作前のモデルと比べる（F7、再レビュー N4）。
-- 外部の依存は足さない（`proptest` を足すかは [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) で決める。前例と同じ）。
+- 外部の依存は足さない（`proptest` を足すかは [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) で決める。前例と同じ）。
 
 ### TokenBucket
 
