@@ -4108,7 +4108,7 @@ nodes:
   cases:
     total: 9
     ported: 1
-    passing: 0
+    passing: 1
     excluded: []
   rust:
     crate: fraktor-actor
