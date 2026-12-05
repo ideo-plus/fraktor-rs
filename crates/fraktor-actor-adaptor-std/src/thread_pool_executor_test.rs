@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Unit tests for the fixed thread pool.
+
+use std::num::NonZeroUsize;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use fraktor_actor_port::DispatcherExecutor;
+
+use super::ThreadPoolExecutor;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn threads(n: usize) -> NonZeroUsize {
+  NonZeroUsize::new(n).unwrap()
+}
+
+fn thread_name() -> String {
+  thread::current().name().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_task_runs_on_a_thread_named_after_the_pool() {
+  let pool = ThreadPoolExecutor::new("sys-pekko.actor.default-dispatcher", threads(2));
+  let (sent, received) = mpsc::channel();
+
+  pool.execute(Box::new(move || sent.send(thread_name()).unwrap())).unwrap();
+
+  let name = received.recv_timeout(WAIT).unwrap();
+  assert!(name == "sys-pekko.actor.default-dispatcher-1" || name == "sys-pekko.actor.default-dispatcher-2", "{name}");
+}
+
+#[test]
+fn the_threads_of_a_pool_run_tasks_at_the_same_time() {
+  let pool = ThreadPoolExecutor::new("pool", threads(2));
+  let (started, starts) = mpsc::channel();
+  let (release_first, first_released) = mpsc::channel::<()>();
+  let (release_second, second_released) = mpsc::channel::<()>();
+  for released in [first_released, second_released] {
+    let started = started.clone();
+    pool
+      .execute(Box::new(move || {
+        started.send(()).unwrap();
+        released.recv_timeout(WAIT).unwrap();
+      }))
+      .unwrap();
+  }
+
+  starts.recv_timeout(WAIT).unwrap();
+  starts.recv_timeout(WAIT).expect("the second task waits for the first: the pool runs one at a time");
+  release_first.send(()).unwrap();
+  release_second.send(()).unwrap();
+}
+
+#[test]
+fn a_pool_of_one_thread_runs_its_tasks_in_order_on_that_thread() {
+  let pool = ThreadPoolExecutor::new("pinned", threads(1));
+  let (sent, received) = mpsc::channel();
+  for i in 0..20 {
+    let sent = sent.clone();
+    pool.execute(Box::new(move || sent.send((i, thread_name())).unwrap())).unwrap();
+  }
+
+  let ran: Vec<_> = (0..20).map(|_| received.recv_timeout(WAIT).unwrap()).collect();
+  assert_eq!(ran.iter().map(|(i, _)| *i).collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
+  assert!(ran.iter().all(|(_, name)| name == "pinned-1"), "{ran:?}");
+}
+
+#[test]
+fn a_pool_that_was_shut_down_refuses_a_task_and_hands_it_back() {
+  let pool = ThreadPoolExecutor::new("pool", threads(1));
+  pool.shutdown();
+  let (sent, received) = mpsc::channel();
+
+  let refused = pool.execute(Box::new(move || sent.send(()).unwrap())).unwrap_err();
+
+  assert!(received.try_recv().is_err(), "the pool ran a task it refused");
+  refused.into_task()();
+  received.try_recv().expect("the refused task is the one handed in");
+}
+
+#[test]
+fn a_shutdown_lets_the_queued_tasks_run_and_then_ends_the_threads() {
+  let pool = ThreadPoolExecutor::new("pool", threads(1));
+  let (gate, gate_open) = mpsc::channel::<()>();
+  let (sent, received) = mpsc::channel();
+  pool.execute(Box::new(move || gate_open.recv_timeout(WAIT).unwrap())).unwrap();
+  for i in 0..3 {
+    let sent = sent.clone();
+    pool.execute(Box::new(move || sent.send(i).unwrap())).unwrap();
+  }
+  drop(sent);
+
+  pool.shutdown();
+  gate.send(()).unwrap();
+
+  let ran: Vec<_> = (0..3).map(|_| received.recv_timeout(WAIT).unwrap()).collect();
+  assert_eq!(ran, vec![0, 1, 2]);
+  assert!(
+    received.recv_timeout(WAIT).is_err(),
+    "every task and with it every sender is gone once the thread has ended"
+  );
+}
+
+#[test]
+fn a_task_that_panics_ends_its_thread_and_the_pool_starts_the_next_one() {
+  let pool = ThreadPoolExecutor::new("pool", threads(1));
+  let (sent, received) = mpsc::channel();
+
+  pool.execute(Box::new(|| panic!("a task panics"))).unwrap();
+  pool.execute(Box::new(move || sent.send(thread_name()).unwrap())).unwrap();
+
+  assert_eq!(received.recv_timeout(WAIT).unwrap(), "pool-2");
+}
+
+#[test]
+fn dropping_the_pool_shuts_it_down_after_its_queued_tasks() {
+  let pool = ThreadPoolExecutor::new("pool", threads(1));
+  let (sent, received) = mpsc::channel();
+  pool.execute(Box::new(move || sent.send(()).unwrap())).unwrap();
+
+  drop(pool);
+
+  received.recv_timeout(WAIT).expect("a task queued before the drop still runs");
+}
