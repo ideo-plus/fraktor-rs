@@ -99,19 +99,24 @@ fn drive_system_for(system: &mut ActorSystem, clock: &ManualClock, total: Durati
   }
 }
 
-/// Records the error events the system publishes, as Pekko's
-/// `EventFilter[Exception](message)` observes them: each entry is the source,
-/// the message, and the name of the cause.
-fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<(String, String, Option<String>)>>> {
+/// One error event as Pekko's `EventFilter[Exception](message)` observes it.
+struct RecordedError {
+  source: String,
+  message: String,
+  cause: Option<String>,
+}
+
+/// Records the error events the system publishes.
+fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<RecordedError>>> {
   let errors = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&errors);
   let probe = system.function_ref("error-probe", move |_: &ActorRef, message: Message| {
     if let Some(error) = message.downcast_ref::<LogError>() {
-      recorded.lock().unwrap().push((
-        error.log_source().to_string(),
-        error.message().to_string(),
-        error.cause_name().map(ToString::to_string),
-      ));
+      recorded.lock().unwrap().push(RecordedError {
+        source: error.log_source().to_string(),
+        message: error.message().to_string(),
+        cause: error.cause_name().map(ToString::to_string),
+      });
     }
   });
   assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<LogError>()).unwrap());
@@ -121,15 +126,15 @@ fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<(String, String, Opt
 
 /// Returns the messages of the errors the default dispatcher reported, after
 /// checking that each carries the type of the panic value as its cause.
-fn dispatcher_failures(errors: &Mutex<Vec<(String, String, Option<String>)>>) -> Vec<String> {
+fn dispatcher_failures(errors: &Mutex<Vec<RecordedError>>) -> Vec<String> {
   errors
     .lock()
     .unwrap()
     .iter()
-    .filter(|(source, _, _)| source == DEFAULT_DISPATCHER_ID)
-    .map(|(_, message, cause)| {
-      assert_eq!(cause.as_deref(), Some(std::any::type_name::<&'static str>()), "{message}");
-      message.clone()
+    .filter(|error| error.source == DEFAULT_DISPATCHER_ID)
+    .map(|error| {
+      assert_eq!(error.cause.as_deref(), Some(std::any::type_name::<&'static str>()), "{}", error.message);
+      error.message.clone()
     })
     .collect()
 }
