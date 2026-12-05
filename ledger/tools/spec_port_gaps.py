@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pekko_baseline
 import rollup
-from spec_port_rust_text import production_text
+from spec_port_rust_text import comments, mask, production_text
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_LEDGER = REPO / "ledger" / "nodes.yaml"
@@ -184,8 +184,11 @@ def index_implementation(crates: Path, pekko: Path) -> Implementation:
         rel = path.relative_to(crates.parent).as_posix()
         crate = path.relative_to(crates).parts[0]
         text = production_text(path.read_text(encoding="utf-8", errors="replace"))
-        entries.update((0, name, crate, rel) for name in _SCALA_CITE.findall(text))
-        entries.update((1, name, crate, rel) for name in _TYPE_DEF.findall(text))
+        if text is None:
+            continue
+        # 引用はコメントからだけ、型の宣言はコメントと文字列を除いたコードからだけ読む。
+        entries.update((0, name, crate, rel) for c in comments(text) for name in _SCALA_CITE.findall(c))
+        entries.update((1, name, crate, rel) for name in _TYPE_DEF.findall(mask(text)))
         entries.add((2, path.stem, crate, rel))
     return Implementation(tuple(sorted(entries)), index_pekko_definitions(pekko))
 
@@ -212,22 +215,17 @@ def build_row(node: dict, impl: Implementation) -> Row | None:
         return None
     cases = node.get("cases") or {}
     spec = pekko.get("class", "")
-    if status == "unported":
-        row = Row(node["id"], pekko["module"], spec, status, _int(pekko.get("test_cases_approx")),
-                  True, 0, 0, None)
-        evidence = impl.find(subject_of(spec), MODULE_CRATES[row.module], row.package)
-        return replace(row, evidence=evidence)
     counts = rollup.case_counts([node])
-    test_file = (node.get("rust") or {}).get("test_file") or ""
     total = cases.get("total")
-    if type(total) is not int:
-        # 移植を始めたばかりで件数を数えていないノードは、台帳の概数で不足を出す。
-        return Row(node["id"], pekko["module"], spec, status, _int(pekko.get("test_cases_approx")),
-                   True, _int(cases.get("ported")), counts["excluded"] + counts["not_built"],
-                   Evidence("試験ファイル", test_file))
-    return Row(node["id"], pekko["module"], spec, status, total, False,
-               _int(cases.get("ported")), counts["excluded"] + counts["not_built"],
-               Evidence("試験ファイル", test_file))
+    # 台帳に数えた件数があればそれを使い、無いとき（未着手や数える前）だけ概数で出す。
+    counted = type(total) is int
+    row = Row(node["id"], pekko["module"], spec, status,
+              total if counted else _int(pekko.get("test_cases_approx")), not counted,
+              _int(cases.get("ported")), counts["excluded"] + counts["not_built"], None)
+    if status == "unported":
+        return replace(row, evidence=impl.find(subject_of(spec), MODULE_CRATES[row.module], row.package))
+    test_file = (node.get("rust") or {}).get("test_file") or ""
+    return replace(row, evidence=Evidence("試験ファイル", test_file))
 
 
 def build_rows(nodes: list[dict], impl: Implementation) -> list[Row]:
@@ -289,7 +287,9 @@ def render_header(tag: str) -> list[str]:
         "- unported のノードは、Spec の主題（クラス名から Spec・Test を外した名前）が fraktor の本番コードに"
         "あるときだけ載せる。根拠は、原典の定義ファイル（`.scala`）を挙げたコメント、名前がその語で始まる型、"
         "その語のファイル名の順に探す。根拠は名前の一致による候補で、実装の確認ではない（型やファイルの"
-        "名前が主題の語で始まるだけのものを含む）。件数は台帳の `test_cases_approx`（概数）",
+        "名前が主題の語で始まるだけのものを含む）",
+        "- 件数は台帳の `cases`（数えた件数）を使い、数えていないノードだけ `test_cases_approx`（概数、「約」と書く）を使う。"
+        "unported でも移植済みの件数が台帳にあれば引く",
         "- 優先度は原典のパッケージで決める: "
         + "。".join(f"{p} は{PRIORITY_REASON[p]}" for p in PRIORITY_ORDER),
         "",

@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import spec_port_gaps as gaps  # noqa: E402
+import spec_port_rust_text as rust_text  # noqa: E402
 
 PEKKO_ACTOR = "actor-tests/src/test/scala/org/apache/pekko"
 DISPATCHERS = f"{PEKKO_ACTOR}/actor/dispatch/DispatchersSpec.scala"
@@ -189,13 +190,56 @@ class SpecPortGapsTest(unittest.TestCase):
         self.assertIn("impl Provider {}", kept)
 
     def test_test_only_configurations_are_removed_and_any_is_kept(self):
-        self.assertEqual(gaps.production_text("#![cfg(test)]\npub struct DispatchersProbe;\n"), "")
+        self.assertIsNone(gaps.production_text("#![cfg(test)]\npub struct DispatchersProbe;\n"))
         text = ('#[cfg(all(test, feature = "std"))]\nstruct DispatchersProbe;\n'
                 "#[cfg(any(test, feature = \"std\"))]\npub struct Shared;\n// #[cfg(test)]\npub struct Real;\n")
         kept = gaps.production_text(text)
         self.assertNotIn("DispatchersProbe", kept)
         self.assertIn("pub struct Shared;", kept)
         self.assertIn("pub struct Real;", kept)
+
+    def test_cfg_conditions_are_evaluated_with_test_false(self):
+        for condition in ("test", " test ", "all(unix, all(test, unix))", "all(test, not(feature = \"x\"))",
+                          "not(not(test))"):
+            self.assertTrue(rust_text.is_test_only(condition), condition)
+        for condition in ("any(test, unix)", "not(test)", "unix", "feature = \"std\"", "all()"):
+            self.assertFalse(rust_text.is_test_only(condition), condition)
+
+    def test_generic_commas_do_not_end_a_test_only_item(self):
+        text = "#[cfg(test)]\nfn helper<T, U>() { struct DispatchersProbe; }\npub struct Real;\n"
+        kept = gaps.production_text(text)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("pub struct Real;", kept)
+
+    def test_an_inner_attribute_in_a_module_removes_only_that_module(self):
+        text = "mod tests {\n    #![cfg(test)]\n    struct DispatchersProbe;\n}\npub struct Dispatchers;\n"
+        kept = gaps.production_text(text)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("pub struct Dispatchers;", kept)
+
+    def test_doc_comments_of_a_test_only_item_are_removed_with_it(self):
+        text = "/// Dispatchers.scala\n#[cfg(test)]\nstruct Probe;\n/// Real.scala\npub struct Real;\n"
+        kept = gaps.production_text(text)
+        self.assertNotIn("Dispatchers.scala", kept)
+        self.assertIn("/// Real.scala", kept)
+
+    def test_strings_are_neither_citations_nor_declarations(self):
+        fixture = Fixture(with_dispatchers=False)
+        self.addCleanup(fixture.close)
+        write(fixture.crates, "fraktor-actor-kernel/src/lib.rs",
+              'const A: &str = "Dispatchers.scala";\nconst B: &str = "struct DispatchersProbe;";\n')
+        write(fixture.crates, "fraktor-actor-kernel/src/kernel/dispatchers.rs",
+              "#![cfg(test)]\npub struct Dispatchers;\n")
+        rows = fixture.rows()
+        self.assertIsNone({r.node_id: r for r in rows}[DISPATCHERS].evidence)
+
+    def test_unported_node_uses_recorded_counts_when_present(self):
+        fixture = Fixture()
+        self.addCleanup(fixture.close)
+        impl = gaps.index_implementation(fixture.crates, fixture.pekko)
+        recorded = node(DISPATCHERS, "unported", approx=18, total=20, ported=1)
+        row = gaps.build_rows([recorded], impl)[0]
+        self.assertEqual((row.total, row.approx, row.ported, row.gap), (20, False, 1, 19))
 
     def test_acronyms_match_their_camel_case_spelling(self):
         impl = gaps.Implementation(((1, "TestFsmRef", "fraktor-testkit", "a.rs"),
