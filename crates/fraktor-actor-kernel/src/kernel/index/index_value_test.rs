@@ -20,9 +20,13 @@
 //!
 //! These pin behaviours the ported spec does not exercise: comparator
 //! equality (not `Eq`) decides set membership and the deduplication of
-//! `values`, and `remove_key` on a missing key returns `None`.
+//! `values`, `remove_key` on a missing key returns `None`, and user code the
+//! index calls (the comparator and the keys' and values' trait
+//! implementations) may read the same index (#1283).
 
 use alloc::{string::String, vec::Vec};
+
+mod index_mbt_test;
 
 use super::Index;
 
@@ -78,6 +82,7 @@ fn removed_values_are_dropped_after_the_lock_is_released() {
     time::Duration,
   };
 
+  #[derive(Clone)]
   struct CallsBack {
     index: Weak<Index<String, CallsBack>>,
   }
@@ -108,4 +113,241 @@ fn removed_values_are_dropped_after_the_lock_is_released() {
     let _ = sender.send(());
   });
   receiver.recv_timeout(Duration::from_secs(30)).expect("a removed value was dropped under the lock");
+}
+
+/// Runs `scenario` on a thread of its own and fails when it does not finish
+/// within 30 seconds, so that a spin on a lock the scenario already holds
+/// fails instead of hanging.
+fn finishes(scenario: impl FnOnce() + Send + 'static) {
+  use std::{
+    sync::mpsc::{channel, RecvTimeoutError},
+    thread,
+    time::Duration,
+  };
+
+  let (sender, receiver) = channel();
+  thread::spawn(move || {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scenario));
+    let _ = sender.send(outcome);
+  });
+  match receiver.recv_timeout(Duration::from_secs(30)) {
+    | Ok(Ok(())) => {},
+    | Ok(Err(payload)) => std::panic::resume_unwind(payload),
+    | Err(RecvTimeoutError::Timeout) => panic!("the index did not return within 30 seconds"),
+    | Err(RecvTimeoutError::Disconnected) => panic!("the scenario thread ended without a result"),
+  }
+}
+
+/// Keys and values whose trait implementations, and a comparator, that read
+/// the index they are in. Only the hook a test names reads, and it counts
+/// the reads that came back.
+mod reads_back {
+  use core::{
+    cmp::Ordering,
+    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
+  };
+  use std::sync::{Arc, OnceLock, Weak};
+
+  use super::super::Index;
+
+  /// The user code that reads the index.
+  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+  pub(super) enum Hook {
+    Comparator,
+    KeyOrd,
+    KeyClone,
+    ValueClone,
+  }
+
+  /// The index the probes read, the hook that reads it, and how many reads
+  /// came back.
+  pub(super) struct Target {
+    index: OnceLock<Weak<Index<Probe, Probe>>>,
+    hook: Hook,
+    pub(super) reads: AtomicUsize,
+  }
+
+  impl Target {
+    pub(super) fn new(hook: Hook) -> Arc<Self> {
+      Arc::new(Self { index: OnceLock::new(), hook, reads: AtomicUsize::new(0) })
+    }
+
+    fn read(&self, from: Hook) {
+      if from != self.hook {
+        return;
+      }
+      if let Some(index) = self.index.get().and_then(Weak::upgrade) {
+        let _ = index.is_empty();
+        self.reads.fetch_add(1, AtomicOrdering::SeqCst);
+      }
+    }
+  }
+
+  /// A key (`key` is true) or a value of the probed index.
+  pub(super) struct Probe {
+    pub(super) id: u8,
+    pub(super) key: bool,
+    pub(super) target: Arc<Target>,
+  }
+
+  impl Clone for Probe {
+    fn clone(&self) -> Self {
+      self.target.read(if self.key { Hook::KeyClone } else { Hook::ValueClone });
+      Self { id: self.id, key: self.key, target: Arc::clone(&self.target) }
+    }
+  }
+
+  impl PartialEq for Probe {
+    fn eq(&self, other: &Self) -> bool {
+      self.target.read(Hook::KeyOrd);
+      self.id == other.id
+    }
+  }
+
+  impl Eq for Probe {}
+
+  impl PartialOrd for Probe {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+      Some(self.cmp(other))
+    }
+  }
+
+  impl Ord for Probe {
+    fn cmp(&self, other: &Self) -> Ordering {
+      self.target.read(Hook::KeyOrd);
+      self.id.cmp(&other.id)
+    }
+  }
+
+  /// An index of probes whose comparator reads the index when `target`'s
+  /// hook is the comparator.
+  pub(super) fn index(target: &Arc<Target>) -> Arc<Index<Probe, Probe>> {
+    let in_comparator = Arc::clone(target);
+    let index = Arc::new(Index::new(4, move |a: &Probe, b: &Probe| {
+      in_comparator.read(Hook::Comparator);
+      a.id.cmp(&b.id)
+    }));
+    assert!(target.index.set(Arc::downgrade(&index)).is_ok(), "the target is set once");
+    index
+  }
+}
+
+/// Calls every method of an index whose `hook` reads the same index, and
+/// checks the answers and that the hook did read.
+fn every_method_returns_when(hook: reads_back::Hook) {
+  finishes(move || {
+    use std::sync::Arc;
+
+    use reads_back::{Probe, Target};
+
+    let target = Target::new(hook);
+    let index = reads_back::index(&target);
+    let key = |id: u8| Probe { id, key: true, target: Arc::clone(&target) };
+    let value = |id: u8| Probe { id, key: false, target: Arc::clone(&target) };
+
+    assert!(index.put(key(1), value(10)));
+    assert!(index.put(key(1), value(20)));
+    assert!(!index.put(key(1), value(20)));
+    assert!(index.put(key(2), value(10)));
+    assert_eq!(index.value_iterator(&key(1)).iter().map(|value| value.id).collect::<Vec<_>>(), [10, 20]);
+    assert_eq!(index.values().iter().map(|value| value.id).collect::<Vec<_>>(), [10, 20]);
+    assert_eq!(index.keys().iter().map(|key| key.id).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(index.find_value(&key(1), |value| value.id == 20).map(|value| value.id), Some(20));
+    let mut pairs = Vec::new();
+    index.for_each(|key, value| pairs.push((key.id, value.id)));
+    assert_eq!(pairs, [(1, 10), (1, 20), (2, 10)]);
+    assert!(index.remove(&key(1), &value(10)));
+    index.remove_value(&value(10));
+    assert_eq!(
+      index.remove_key(&key(1)).map(|values| values.iter().map(|value| value.id).collect::<Vec<_>>()),
+      Some(Vec::from([20]))
+    );
+    assert!(index.is_empty());
+    index.put(key(3), value(30));
+    index.clear();
+    assert!(index.is_empty());
+    assert!(target.reads.load(core::sync::atomic::Ordering::SeqCst) > 0, "the {hook:?} hook read the index");
+  });
+}
+
+// #1283: each kind of user code the index calls reads the same index from
+// inside every method. Before the fix each ran under the index's lock, and
+// the read spun on it forever.
+#[test]
+fn the_comparator_may_read_the_same_index() {
+  every_method_returns_when(reads_back::Hook::Comparator);
+}
+
+#[test]
+fn the_keys_ord_may_read_the_same_index() {
+  every_method_returns_when(reads_back::Hook::KeyOrd);
+}
+
+#[test]
+fn the_keys_clone_may_read_the_same_index() {
+  every_method_returns_when(reads_back::Hook::KeyClone);
+}
+
+#[test]
+fn the_values_clone_may_read_the_same_index() {
+  every_method_returns_when(reads_back::Hook::ValueClone);
+}
+
+// A replaced table releases the values it held once the call that replaced
+// it returns, so the index keeps no stale table alive; the writers need no
+// `Clone` of the values.
+#[test]
+fn replaced_tables_release_their_values() {
+  use std::sync::{Arc, Weak};
+
+  struct Token(Arc<u8>);
+
+  fn token(id: u8) -> (Weak<u8>, Token) {
+    let id = Arc::new(id);
+    (Arc::downgrade(&id), Token(id))
+  }
+
+  let index: Index<u8, Token> = Index::new(4, |a: &Token, b: &Token| a.0.cmp(&b.0));
+  let (kept, value) = token(1);
+  assert!(index.put(1, value));
+  let (duplicate, value) = token(1);
+  assert!(!index.put(1, value));
+  assert!(duplicate.upgrade().is_none(), "a rejected duplicate is released");
+  assert!(index.remove(&1, &Token(Arc::new(1))));
+  assert!(kept.upgrade().is_none(), "a removed value is released");
+  let (kept, value) = token(2);
+  index.put(1, value);
+  index.remove_value(&Token(Arc::new(2)));
+  assert!(kept.upgrade().is_none(), "a value removed from every key is released");
+  let (kept, value) = token(3);
+  index.put(2, value);
+  index.clear();
+  assert!(kept.upgrade().is_none(), "a cleared value is released");
+}
+
+// #1283: a write from the comparator is published, and the enclosing write
+// runs again on the table that includes it, so neither is lost.
+#[test]
+fn a_write_from_the_comparator_is_kept_and_the_enclosing_write_runs_again() {
+  finishes(|| {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock, Weak};
+
+    let slot: Arc<OnceLock<Weak<Index<i32, i32>>>> = Arc::new(OnceLock::new());
+    let in_comparator = Arc::clone(&slot);
+    let written = AtomicBool::new(false);
+    let index = Arc::new(Index::new(4, move |a: &i32, b: &i32| {
+      if let Some(index) = in_comparator.get().and_then(Weak::upgrade) {
+        if !written.swap(true, Ordering::SeqCst) {
+          index.put(2, 99);
+        }
+      }
+      a.cmp(b)
+    }));
+    index.put(1, 10);
+    assert!(slot.set(Arc::downgrade(&index)).is_ok());
+    assert!(index.put(1, 20));
+    assert_eq!(index.value_iterator(&1), [10, 20]);
+    assert_eq!(index.value_iterator(&2), [99]);
+  });
 }
