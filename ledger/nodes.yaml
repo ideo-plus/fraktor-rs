@@ -1773,6 +1773,7 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/BalancingDispatcherSpec.scala
   name: actor-tests:BalancingDispatcherSpec
   # Balancing の dispatcher（#258）待ち。mailbox.rs は名前の一致で、仕事を分け合う実装は無い（#1268）。
+  # 2026-12-06 の確認（main 0bd2eee）：Dispatchers は DispatcherKind::Balancing を登録できるが、共有のキューと仕事の盗みは無く、原典 L63 の have fast actor stealing work from slow actor は書けない。
   kind: test
   pekko:
     module: actor-tests
@@ -2742,16 +2743,16 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
   name: actor-tests:DispatchFailureReportingSpec
   # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
-  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。DispatchFailureReporting と実行の拒否の経路が無く #256 待ち（#1268）。
+  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。report を直接呼ぶ3件は #1386 で移した。
   kind: test
   pekko:
     module: actor-tests
     class: DispatchFailureReportingSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典5件のうち、DispatchFailureReporting.report を直接呼ぶ3件（send a nested failure to stdout even when it crosses event streams・release the guard when an EventStream subscriber throws・keep concurrent reports and their nested stdout output isolated）を移植した（#1386）。原典は Console.withOut でスレッドごとの標準出力を読むが、Rust にスレッドごとの標準出力は無いので、出力を読むケースは試験のバイナリを子のプロセスで走らせてその標準出力を読む。L231 の Console.out と System.out が替わらないことの確かめは、標準出力を差し替えない Rust では比べるものが無い。未移植：実行器が断る間の送信の2件（not recurse into a StackOverflowError・still dispatch normally once the executor accepts again）は、差し替えのできる実行器が系に無く #256 待ち（#1268）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'await-assert']
     premise_flags: []
@@ -2759,16 +2760,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatch_failure_reporting_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dungeon/DispatchSpec.scala
   name: actor-tests:DispatchSpec
+  # 原典 L36 は pekko.actor.serialize-messages の検査。fraktor に直列化の仕組みが無く #1387 待ち（#1268）。除外しない（中将の判断、2026-12-06）。
   kind: test
   pekko:
     module: actor-tests
@@ -2881,7 +2883,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
+    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち（設計 docs/design/issue-234-multithread-executor.md の §8 の表で段5 が持つ）。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち（2026-12-06 の確認：ThreadPoolExecutor は fraktor-actor-adaptor-std にあるが系に配線されていない）。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []

@@ -446,7 +446,7 @@ impl EventStream {
 
   /// Names the caller's execution context for the logging guard: the one
   /// the execution host names, or else the one the boundary names.
-  fn context(&self) -> Option<usize> {
+  pub(crate) fn context(&self) -> Option<usize> {
     crate::kernel::execution_host::context_id()
       .or_else(|| self.boundary.as_ref().and_then(|boundary| boundary.reentry_context_id()))
   }
