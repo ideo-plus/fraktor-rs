@@ -1237,8 +1237,8 @@ pub(crate) struct SharedTables {
   next_delivery: AtomicU64,
   #[cfg(not(target_has_atomic = "64"))]
   next_delivery: IdAllocator,
-  /// The `Terminated` registrations counted as queued for local watchers.
-  /// System termination uses the count to drive pending deliveries.
+  /// The `Terminated` notices already queued for a local watcher, counted so
+  /// the system termination can deliver them before the next branch stops.
   queued_notices: AtomicUsize,
   root_guardian: ActorRef,
   user_guardian: ActorRef,
@@ -5718,10 +5718,15 @@ impl SharedTables {
     let Some(mailbox) = mailbox.filter(|mailbox| !mailbox.is_closed()) else {
       return;
     };
+    let (overflowed, queued) = terminated_keys.split_at(refused_count.min(terminated_keys.len()));
     // Pekko's StashSupport.enqueueFirst calls terminatedQueuedFor even after an overflow.
-    let registration_start = if mailbox.has_bounded_deque() { 0 } else { refused_count };
-    for key in terminated_keys.into_iter().skip(registration_start).flatten() {
-      if death_watch.queue_terminated(key, &mut None) {
+    if mailbox.has_bounded_deque() {
+      for key in overflowed.iter().flatten() {
+        death_watch.retain_rejected(*key, &mut None);
+      }
+    }
+    for key in queued.iter().flatten() {
+      if death_watch.queue_terminated(*key, &mut None) {
         self.queued_notices.fetch_add(1, Ordering::Relaxed);
       }
     }

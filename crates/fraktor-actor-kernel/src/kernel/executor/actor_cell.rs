@@ -182,7 +182,7 @@ impl DeathWatch {
     self.terminated_notices.entry(key).or_insert_with(|| TerminatedNotice::Rejected(message.take()));
   }
 
-  /// Registers `key` and returns whether it now counts as queued.
+  /// Records acceptance and returns whether this key now counts as queued.
   /// Keeps the first value and leaves any unused message with the caller.
   pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: &mut Option<Message>) -> bool {
     match self.terminated_notices.entry(key) {

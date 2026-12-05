@@ -2,7 +2,7 @@
 
 Pekko v2.0.0 は、有界 mailbox の先頭への挿入があふれると通知を dead letters に送る。挿入処理から戻ると、stash は `terminatedQueuedFor(ref, None)` で同じ監視対象を再登録する。`receivedTerminated` は登録を消費してから通知を `receive` に渡す。 [`Mailbox.scala:642-650`](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/dispatch/Mailbox.scala#L642-L650)、[`Stash.scala:270-276`](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/Stash.scala#L270-L276)、[`DeathWatch.scala:82-94`](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala#L82-L94)、[`DeathWatch.scala:118-120`](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala#L118-L120)
 
-`unstash_envelopes` は、容量の事前判定と `Mailbox::send_first` の両方であふれた通知を dead letters に送る。開いている有界 deque では、あふれた通知も既存の `DeathWatch::queue_terminated` で登録し、対象ごとに1件として数える。受信時は `prepare_terminated_message` が登録を消費する。
+`unstash_envelopes` は、容量の事前判定と `Mailbox::send_first` の両方であふれた通知を dead letters に送る。開いている有界 deque では、あふれた通知を `DeathWatch::retain_rejected` で登録し、`DeathWatch::queue_terminated` は実際に mailbox に入った通知を数える。受信時は `prepare_terminated_message` が登録を消費する。
 
 `bounded_stash.qnt` では stash と mailbox の容量を各3、監視対象を1件、送り直しを最大2回とする。生きている受信側への再配送をモデル化し、事前の容量判定後に空きが埋まる経路は購読者が再入する Rust 試験で扱う。
 
