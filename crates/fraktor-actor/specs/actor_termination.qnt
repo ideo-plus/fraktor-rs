@@ -2242,6 +2242,21 @@ module actor_termination {
       .expect(w.g.recreatedUnsuspended and act(w, "c1").restarts == 2 and act(w, "c1").suspend == 0
         and settled and invariant)
 
+  // The run above up to p's failure, where the guardian stops p instead of
+  // restarting it, so no Recreate reaches the unsuspended c1 (the assert of
+  // dungeon/FaultHandling.scala:113, #1150). p's failure names c1, which the
+  // stale Failed envelope leaves unsuspended, and c1 can still be sent to.
+  run aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(sysStep("p", true)).then(sysStep("c1", true))
+      .then(stop("c2")).then(sysStep("c2", true)).then(tellRest("c2"))
+      .then(runSysWith("p", true, DRestart, DStop, false, false))
+      .expect(act(w, "p").failed == "c1" and act(w, "c1").sys == [] and act(w, "c1").suspend == 0
+        and w.g.staleFailedSkipped == Set(refOf(w, "c1")) and invariant)
+      .then(send("c1"))
+
   // Contrast with IgnoreStaleFailedEnvelope (fraktor before #482): p ignores
   // the stale Failed envelope, sets failed = p, suspends c1, and c1 is
   // suspended when Recreate arrives (fails under Fixed in controls).

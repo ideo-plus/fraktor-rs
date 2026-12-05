@@ -15,6 +15,19 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Replays `specs/retry.qnt` against the polled `retry_with` future.
+//!
+//! `retry_matches_quint_spec` replays random traces through `quint-connect`
+//! (the quint job). The named runs come from `tests/retry_traces.json`, written
+//! by `scripts/quint_run_fixtures.py`, and run without the quint CLI: each step
+//! of a run is applied to the future and the state after it compared with the
+//! model's. The last step of a run, `step`, is the `.fail()` that no action is
+//! enabled; the future has completed or been dropped, which the state shows.
+//!
+//! The negative control replays a run of each of three mutants of the spec
+//! (#1159): a rejected attempt waits beyond the budget, the next attempt starts
+//! before the deadline, and a drop while waiting keeps the future waiting. Each
+//! run ends at the step the mutant changes, and the future must differ from the
+//! mutant there, in the phase.
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -31,6 +44,44 @@ use serde::{Deserialize, Deserializer};
 
 use super::super::retry_with;
 use crate::kernel::tests::{pick_i64, run_mbt};
+
+/// A step of a run in the fixture: the action of the run's `.then(...)` chain
+/// and the model's state after it.
+#[derive(Deserialize)]
+struct FixtureStep {
+  action: String,
+  state: RetryState,
+}
+
+/// The runs of the spec, by name. The ITF decoder reads a record only as a
+/// struct; a mutant's fixture holds one of them.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Runs {
+  retry_waits_until_deadline_test: Vec<FixtureStep>,
+  last_failure_at_exhaustion_test: Vec<FixtureStep>,
+  zero_budget_test: Vec<FixtureStep>,
+  cancel_before_first_poll_test: Vec<FixtureStep>,
+  cancel_attempt_test: Vec<FixtureStep>,
+  cancel_wait_test: Vec<FixtureStep>,
+}
+
+impl Runs {
+  fn load(text: &str) -> Self {
+    itf::from_str(text).expect("decode the retry traces")
+  }
+
+  fn all(&self) -> [(&'static str, &[FixtureStep]); 6] {
+    [
+      ("retryWaitsUntilDeadlineTest", self.retry_waits_until_deadline_test.as_slice()),
+      ("lastFailureAtExhaustionTest", self.last_failure_at_exhaustion_test.as_slice()),
+      ("zeroBudgetTest", self.zero_budget_test.as_slice()),
+      ("cancelBeforeFirstPollTest", self.cancel_before_first_poll_test.as_slice()),
+      ("cancelAttemptTest", self.cancel_attempt_test.as_slice()),
+      ("cancelWaitTest", self.cancel_wait_test.as_slice()),
+    ]
+  }
+}
 
 type AttemptResult = core::result::Result<i64, i64>;
 type Retry = Pin<Box<dyn Future<Output = AttemptResult>>>;
@@ -59,7 +110,7 @@ struct Wait {
   deadline: i64,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct RetryState {
   phase: Phase,
@@ -145,6 +196,45 @@ impl RetryDriver {
   }
 }
 
+impl RetryDriver {
+  /// Takes one action of the model other than the initial one.
+  fn apply(&mut self, action: &str) -> Result {
+    match action {
+      | "start" => self.poll(),
+      | "accept" => self.finish_attempt(true),
+      | "reject" => self.finish_attempt(false),
+      | "tick" => {
+        self.observations.borrow_mut().now += 1;
+        self.poll();
+      },
+      | "cancel" => drop(self.retry.take()),
+      | action => return Err(std::io::Error::other(format!("unknown retry action: {action}")).into()),
+    }
+    Ok(())
+  }
+}
+
+/// The first step of `run` after which the future differs from the model:
+/// the action, the model's state and the future's.
+fn first_difference(run: &[FixtureStep]) -> Option<(String, RetryState, RetryState)> {
+  let mut driver = RetryDriver::default();
+  for step in run {
+    match step.action.split_once('(') {
+      | Some(("initWith", budget)) => {
+        driver = RetryDriver::new(budget.trim_end_matches(')').parse().expect("a budget"));
+      },
+      // The run's `.then(step).fail()`: no action is enabled.
+      | None if step.action == "step" => {},
+      | _ => driver.apply(&step.action).expect("an action of the model"),
+    }
+    let rust = RetryState::from_driver(&driver).expect("the state of the future");
+    if rust != step.state {
+      return Some((step.action.clone(), step.state.clone(), rust));
+    }
+  }
+  None
+}
+
 impl State<RetryDriver> for RetryState {
   fn from_driver(driver: &RetryDriver) -> Result<Self> {
     let observations = driver.observations.borrow();
@@ -176,15 +266,7 @@ impl Driver for RetryDriver {
     match step.action_taken.as_str() {
       // Quint 0.32 can label the first frame `step` while retaining the init pick.
       | "init" | "step" => *self = Self::new(usize::try_from(pick_i64(step, "budget")?)?),
-      | "start" => self.poll(),
-      | "accept" => self.finish_attempt(true),
-      | "reject" => self.finish_attempt(false),
-      | "tick" => {
-        self.observations.borrow_mut().now += 1;
-        self.poll();
-      },
-      | "cancel" => drop(self.retry.take()),
-      | action => return Err(std::io::Error::other(format!("unknown retry action: {action}")).into()),
+      | action => self.apply(action)?,
     }
     Ok(())
   }
@@ -223,4 +305,47 @@ fn retry_matches_quint_spec() {
     10,
     RetryDriver::default(),
   );
+}
+
+#[test]
+fn retry_replays_every_run_of_the_spec() {
+  let runs = Runs::load(include_str!("../../../../fraktor-actor/tests/retry_traces.json"));
+  for (run, steps) in runs.all() {
+    assert!(!steps.is_empty(), "{run} is in the fixture");
+    assert_eq!(first_difference(steps), None, "{run}");
+  }
+}
+
+#[test]
+fn retry_rejects_each_mutant_at_the_step_it_changes() {
+  let mutants = [
+    (
+      include_str!("../../../../fraktor-actor/tests/retry_one_attempt_too_many_traces.json"),
+      "zeroBudgetTest",
+      "reject",
+    ),
+    (
+      include_str!("../../../../fraktor-actor/tests/retry_retry_before_the_deadline_traces.json"),
+      "retryWaitsUntilDeadlineTest",
+      "tick",
+    ),
+    (
+      include_str!("../../../../fraktor-actor/tests/retry_cancel_keeps_waiting_traces.json"),
+      "cancelWaitTest",
+      "cancel",
+    ),
+  ];
+  for (traces, run, at) in mutants {
+    let runs = Runs::load(traces);
+    let steps =
+      runs.all().into_iter().find_map(|(name, steps)| (name == run).then_some(steps)).expect("the mutant's run");
+    assert!(!steps.is_empty(), "{run} is in the mutant's fixture");
+    let Some((action, model, rust)) = first_difference(steps) else {
+      panic!("{run}: the future follows the mutant");
+    };
+    assert_eq!(action, at, "{run}: the future differs from the mutant at another step");
+    // The last step is the one the mutant changes.
+    assert_eq!(steps.last().map(|step| step.action.as_str()), Some(at), "{run}");
+    assert_ne!(model.phase, rust.phase, "{run}: the future differs from the mutant in the phase");
+  }
 }

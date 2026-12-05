@@ -21,9 +21,14 @@ RUNS = (
     "aChildStoppedByADecisionIsWaitedForTest",
     "aFailedStartStoppedFromOutsideIsCreatedAgainTest",
     "aStuckParentStoppedAgainEndsTest",
+    "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
+    "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
-ACTOR_FIELDS = ("phase", "inc", "inst", "instance", "postStops", "restarts", "preRestarts", "children", "sys", "stash")
+ACTOR_FIELDS = (
+    "phase", "inc", "inst", "instance", "postStops", "restarts", "preRestarts", "children", "sys", "stash", "suspend",
+    "failed", "fatal",
+)
 
 
 def project_world(world: dict) -> dict:
@@ -69,6 +74,9 @@ FIXTURE = actor_fixture("actor_termination",
              ("restartWhileTerminatingRestartsAStoppingChildTest",)),
             ("no_restop_while_terminating", "NoRestopWhileTerminating",
              ("noRestopWhileTerminatingLeavesTheStuckParentTest",)),
+            ("ignore_stale_failed_envelope", "IgnoreStaleFailedEnvelope",
+             ("aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",)),
+            ("no_set_failed_on_terminate", "NoSetFailedOnTerminate", ("noSetFailedOnTerminateLeavesFailedUnsetTest",)),
         )
     ),
 )
