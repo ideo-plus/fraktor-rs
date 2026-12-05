@@ -17,6 +17,7 @@
 //! The queue of normal messages that a mailbox reads.
 
 use alloc::vec::Vec;
+use core::time::Duration;
 
 use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::MessagePriority;
@@ -62,6 +63,28 @@ pub trait MessageQueue: Send + Sync {
   /// Returns the envelope when a bounded queue is full.
   fn enqueue(&self, envelope: Envelope) -> Result<(), Envelope> {
     self.enqueue_classified(self.classify(envelope))
+  }
+
+  /// Waits until this queue may have room for an envelope it refused as
+  /// full, and answers whether the sender should offer it again.
+  ///
+  /// Pekko has no function of its own for this: its bounded queue waits for
+  /// `pushTimeOut` inside `BlockingQueue.offer(handle, timeout)`
+  /// (`BoundedQueueBasedMessageQueue.enqueue`). A fraktor mailbox offers
+  /// inside its gate, and a sender that waited there would hold up the
+  /// closer and the consumer, so the mailbox calls this outside the gate and
+  /// then offers again inside it, looking at whether it is closed as well as
+  /// at the room.
+  ///
+  /// `spent` is how long this send has already waited; the queue adds the
+  /// time it waits now. A queue that returns `false` has used up its push
+  /// time-out, and the mailbox sends the envelope to dead letters. A queue
+  /// that waits returns after any `dequeue` or `drain` made room, so a
+  /// closing mailbox, which drains its queue, wakes its waiting senders.
+  ///
+  /// The default does not wait and returns `false`: a push time-out of zero.
+  fn wait_for_room(&self, _spent: &mut Duration) -> bool {
+    false
   }
 
   /// Takes the next envelope, if there is one.
