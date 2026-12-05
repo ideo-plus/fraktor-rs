@@ -166,10 +166,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitSpec
     test_cases_approx: 34
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典35件のうち、NoEffects を確かめる3件を #1274 で behavior_test_kit_spec.rs に書き、withTimers と命令を外した縮めた fixture で回して成功した。fixture を原典どおりに戻せる T3（#1335）まで3件を tests_not_counted に置く。残る32件は typed の ActorContext に無い口（spawn・stop・watch は #1333、message adapter・ask は #1334、timers・scheduleOnce は #1335、ログは #1336、Props は #1337、receptionist は #1338）を使うので、その束で移す（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -177,13 +177,23 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 35
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs
+    tests_not_counted:
+    - test: behavior_test_kit_must_allow_expecting_no_effects_by_type
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
+    - test: behavior_test_kit_must_allow_expecting_no_effects
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
+    - test: behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_effect
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest
@@ -195,7 +205,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典18件（うち1件は本体の無い @Disabled）。javadsl の DSL で BehaviorTestKitSpec と同じ振る舞いを確かめる。Scala の版に畳むか、@Disabled の allowAssertionsUsingPartialFunctions と compile だけの canUseTimerScheduledInJavaApi を外すかは、計画の判断2としてオーナーの判断を待つ（#1274）。決まるまで未移植として数える。どのケースも BehaviorTestKitSpec と同じく #1333〜#1338 の口を使う（docs/design/issue-1274-behavior-test-kit-specs.md）。'
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -9273,7 +9283,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典2件（testProcessElementsInTheRightOrder、testAnyMatchAndContains）は、移植済みの StashBufferSpec の process elements in the right order と answer exists and contains correctly と同じ振る舞いを Java の API で確かめる。Scala の StashBufferSpec に畳むかは、#1274 の BehaviorTestKitTest と一緒にオーナーの判断を待つ（#1295、docs/design/issue-1295-stash-specs.md）。決まるまで未移植に数える。'
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9352,7 +9362,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典19件はどれも系に actor を spawn して TestProbe で確かめるので、#1295 では移さない（stub の context に書き換えない、#1273 の ActorContextSpec と同じ扱い）。待つ束は T1 が8件、T1・T5 が1件、T1・T7 が2件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件（ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9360,9 +9370,9 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 19
+    ported: 0
+    passing: 0
     excluded: []
   rust:
     crate: null

@@ -44,6 +44,11 @@ path = "tests/typed/stash_buffer_lock_test.rs"
 name = "stash_buffer_mbt_test"
 path = "tests/typed/stash_buffer_mbt_test.rs"
 
+# The ported specs of Pekko's actor-testkit-typed live under tests/testkit.
+[[test]]
+name = "behavior_test_kit_spec"
+path = "tests/testkit/behavior_test_kit_spec.rs"
+
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
