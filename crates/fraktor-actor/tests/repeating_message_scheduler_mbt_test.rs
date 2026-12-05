@@ -77,6 +77,23 @@ struct Step {
   s: Snapshot,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Runs {
+  fixed_delay_dropped_handle_test: Vec<Step>,
+  fixed_rate_dropped_handle_test: Vec<Step>,
+  explicit_cancellation_test: Option<Vec<Step>>,
+}
+
+impl Runs {
+  fn dropped_handle_traces(&self) -> [(&str, &[Step]); 2] {
+    [
+      ("fixedDelayDroppedHandleTest", &self.fixed_delay_dropped_handle_test),
+      ("fixedRateDroppedHandleTest", &self.fixed_rate_dropped_handle_test),
+    ]
+  }
+}
+
 struct World {
   system: ActorSystem,
   receiver: ActorRef,
@@ -155,20 +172,23 @@ fn replay(steps: &[Step]) -> Result<(), Mismatch<'_>> {
 
 #[test]
 fn repeating_message_scheduler_matches_quint() {
-  let runs: std::collections::BTreeMap<String, Vec<Step>> =
-    itf::from_str(include_str!("repeating_message_scheduler_traces.json")).unwrap();
-  for (name, steps) in runs {
-    assert_eq!(replay(&steps), Ok(()), "{name}");
-  }
+  let runs: Runs = itf::from_str(include_str!("repeating_message_scheduler_traces.json")).unwrap();
+  let failures: Vec<_> = runs
+    .dropped_handle_traces()
+    .into_iter()
+    .filter_map(|(name, steps)| replay(steps).err().map(|failure| (name, failure)))
+    .collect();
+  assert!(failures.is_empty(), "{failures:?}");
+  assert_eq!(replay(&runs.explicit_cancellation_test.expect("the cancellation control")), Ok(()));
 }
 
 #[test]
 fn repeating_message_scheduler_rejects_a_second_dead_letter() {
-  let runs: std::collections::BTreeMap<String, Vec<Step>> =
+  let runs: Runs =
     itf::from_str(include_str!("repeating_message_scheduler_requires_retained_handle_traces.json")).unwrap();
-  for (name, steps) in runs {
+  for (name, steps) in runs.dropped_handle_traces() {
     assert_eq!(
-      replay(&steps),
+      replay(steps),
       Err(Mismatch {
         index: 7,
         action: "advancePeriod",
