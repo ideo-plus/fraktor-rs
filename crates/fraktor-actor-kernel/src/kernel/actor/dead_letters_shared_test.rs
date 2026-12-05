@@ -346,8 +346,8 @@ struct CountingSink {
 }
 
 #[cfg(feature = "test-support")]
-impl crate::kernel::actor::Logging::EventSink for CountingSink {
-  fn publish(&self, _event: &dyn crate::kernel::actor::Logging::LogEvent) {}
+impl crate::kernel::actor::logging::EventSink for CountingSink {
+  fn publish(&self, _event: &dyn crate::kernel::actor::logging::LogEvent) {}
 
   fn publish_dead_letter(&self, _dead_letter: &DeadLetter, _kind: crate::kernel::actor::test_support::DeadLetterKind) {
     self.dead_letters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -368,8 +368,8 @@ struct ReenteringSink {
 }
 
 #[cfg(feature = "test-support")]
-impl crate::kernel::actor::Logging::EventSink for ReenteringSink {
-  fn publish(&self, _event: &dyn crate::kernel::actor::Logging::LogEvent) {}
+impl crate::kernel::actor::logging::EventSink for ReenteringSink {
+  fn publish(&self, _event: &dyn crate::kernel::actor::logging::LogEvent) {}
 
   fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
     self

@@ -20,7 +20,7 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use crate::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
+use crate::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
 use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::message::Envelope;

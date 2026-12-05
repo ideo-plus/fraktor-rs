@@ -61,9 +61,8 @@ use std::{
 
 use fraktor_actor::kernel::{
   actor::{
-    Actor, ActorContext, DeadLetter, Kill,
-    Logging::{Error, LogEvent},
-    PoisonPill, Props, Terminated,
+    logging::{Error, LogEvent},
+    Actor, ActorContext, DeadLetter, Kill, PoisonPill, Props, Terminated,
   },
   actor_path::ActorPath,
   actor_ref::ActorRef,

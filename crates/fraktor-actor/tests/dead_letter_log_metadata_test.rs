@@ -17,7 +17,7 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::Logging::{
+use fraktor_actor::kernel::actor::logging::{
   Debug, Error, EventSink, Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter, Warning,
 };
 use fraktor_actor::kernel::actor::{DeadLetter, Dropped, Props};

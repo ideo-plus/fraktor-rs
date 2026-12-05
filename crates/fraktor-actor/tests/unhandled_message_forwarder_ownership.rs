@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Debug, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor::kernel::actor::UnhandledMessage;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

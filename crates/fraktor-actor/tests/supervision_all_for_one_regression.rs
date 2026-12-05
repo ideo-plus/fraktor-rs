@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::Logging::{Error, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Error, LogEvent};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

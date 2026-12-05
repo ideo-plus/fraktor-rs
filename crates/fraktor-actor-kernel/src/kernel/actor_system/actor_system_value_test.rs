@@ -1371,8 +1371,8 @@ struct RecordingSink {
   events: Arc<Mutex<Vec<RecordedEvent>>>,
 }
 
-impl crate::kernel::actor::Logging::EventSink for RecordingSink {
-  fn publish(&self, event: &dyn crate::kernel::actor::Logging::LogEvent) {
+impl crate::kernel::actor::logging::EventSink for RecordingSink {
+  fn publish(&self, event: &dyn crate::kernel::actor::logging::LogEvent) {
     let cause = event.cause_name().map(alloc::string::String::from);
     self.events.lock().unwrap().push((cause, alloc::string::String::from(event.message())));
   }

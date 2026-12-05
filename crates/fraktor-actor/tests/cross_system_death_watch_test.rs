@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Debug, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, FunctionRef, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

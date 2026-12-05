@@ -64,9 +64,8 @@ use spin::Mutex;
 
 use crate::kernel::{
   actor::{
-    Actor, ActorContext,
-    Logging::{Error, LogEvent},
-    Props, Terminated, UnhandledMessage,
+    logging::{Error, LogEvent},
+    Actor, ActorContext, Props, Terminated, UnhandledMessage,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,

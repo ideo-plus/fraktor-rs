@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::Logging::{Error, EventSink, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

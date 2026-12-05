@@ -21,7 +21,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::fmt;
 
-use crate::kernel::actor::Logging::{
+use crate::kernel::actor::logging::{
   empty_mdc, ActorLogClass, Debug, Error, Info, LogClass, LogEvent, LogLevel, Mdc, Warning,
 };
 use crate::kernel::event::EventStream;

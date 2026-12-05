@@ -19,9 +19,9 @@
 //! (Pekko `TestEventListener.scala:332-338,567,593-599`,
 //! `SupervisorMiscSpec.scala:46`).
 
+use fraktor_actor::kernel::actor::logging;
+use fraktor_actor::kernel::actor::logging::EventSink;
 use fraktor_actor::kernel::actor::Kill;
-use fraktor_actor::kernel::actor::Logging;
-use fraktor_actor::kernel::actor::Logging::EventSink;
 use fraktor_actor::kernel::actor::Props;
 use fraktor_testkit::event_filter::CauseHierarchy;
 use fraktor_testkit::event_filter::EventFilter;
@@ -46,8 +46,8 @@ impl Drop for SpecHarness {
   }
 }
 
-fn error_with_cause(cause_name: &str) -> Logging::Error {
-  Logging::Error::with_cause_name(cause_name, LOG_SOURCE.to_string(), 3, "failure")
+fn error_with_cause(cause_name: &str) -> logging::Error {
+  logging::Error::with_cause_name(cause_name, LOG_SOURCE.to_string(), 3, "failure")
 }
 
 fn publish_error(spec: &FraktorSpec, cause_name: &str) {
@@ -124,12 +124,12 @@ fn r2_reverse_and_sibling_exception_types_do_not_match() {
 
 #[test]
 fn r3_no_cause_matches_throwable_and_no_stack_trace_but_not_exception() {
-  let event = Logging::Error::new(LOG_SOURCE.to_string(), 3, "no cause error");
+  let event = logging::Error::new(LOG_SOURCE.to_string(), 3, "no cause error");
 
   assert!(EventFilter::typed("Throwable").apply(&event));
   assert!(EventFilter::typed("NoStackTrace").apply(&event));
   assert!(EventFilter::error().apply(&event));
-  assert!(EventFilter::typed(Logging::Error::NO_CAUSE_NAME).apply(&event));
+  assert!(EventFilter::typed(logging::Error::NO_CAUSE_NAME).apply(&event));
   assert!(!EventFilter::typed("Exception").apply(&event));
   assert!(!EventFilter::typed("RuntimeException").apply(&event));
 

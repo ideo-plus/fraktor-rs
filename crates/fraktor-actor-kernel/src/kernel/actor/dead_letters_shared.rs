@@ -28,12 +28,12 @@ use core::any::TypeId;
 use spin::Mutex;
 
 #[cfg(feature = "test-support")]
+use crate::kernel::actor::logging::EventSink;
+#[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::DeadLetterKind;
 use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::Identify;
-#[cfg(feature = "test-support")]
-use crate::kernel::actor::Logging::EventSink;
 use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;

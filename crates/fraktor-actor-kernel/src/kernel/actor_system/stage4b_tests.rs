@@ -42,9 +42,8 @@ use std::sync::Mutex;
 use super::stage4b_suspend_counts;
 use crate::kernel::{
   actor::{
-    Actor, ActorContext,
-    Logging::{EventSink, LogEvent},
-    Props,
+    logging::{EventSink, LogEvent},
+    Actor, ActorContext, Props,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,

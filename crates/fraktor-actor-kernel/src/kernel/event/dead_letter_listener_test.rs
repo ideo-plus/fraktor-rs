@@ -22,12 +22,12 @@ use alloc::{
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use crate::kernel::actor::logging::{Info, LogEvent, LogLevel};
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
 use crate::kernel::actor::DeadLetterSettings;
 use crate::kernel::actor::Dropped;
-use crate::kernel::actor::Logging::{Info, LogEvent, LogLevel};
 use crate::kernel::actor::Props;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor_path::ActorPath;

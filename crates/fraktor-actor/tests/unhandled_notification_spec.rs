@@ -34,9 +34,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::EventSink;
-use fraktor_actor::kernel::actor::Logging::LogEvent;
-use fraktor_actor::kernel::actor::Logging::LogLevel;
+use fraktor_actor::kernel::actor::logging::EventSink;
+use fraktor_actor::kernel::actor::logging::LogEvent;
+use fraktor_actor::kernel::actor::logging::LogLevel;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, UnhandledMessage};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

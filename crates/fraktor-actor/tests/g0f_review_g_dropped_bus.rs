@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Debug, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::{ActorEventBus, EventClass};
 

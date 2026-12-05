@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 
-use fraktor_actor::kernel::actor::Logging::{
+use fraktor_actor::kernel::actor::logging::{
   empty_mdc, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning,
 };
 use fraktor_actor::kernel::event::EventClass;

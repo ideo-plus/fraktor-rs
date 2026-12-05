@@ -29,12 +29,12 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::vec::Vec;
 
+use fraktor_actor::kernel::actor::logging::EventSink;
+use fraktor_actor::kernel::actor::logging::LogEvent;
+use fraktor_actor::kernel::actor::logging::LogLevel;
+use fraktor_actor::kernel::actor::logging::Warning;
 use fraktor_actor::kernel::actor::test_support::DeadLetterKind;
 use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::Logging::EventSink;
-use fraktor_actor::kernel::actor::Logging::LogEvent;
-use fraktor_actor::kernel::actor::Logging::LogLevel;
-use fraktor_actor::kernel::actor::Logging::Warning;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 
 use crate::event_filter::CauseHierarchy;

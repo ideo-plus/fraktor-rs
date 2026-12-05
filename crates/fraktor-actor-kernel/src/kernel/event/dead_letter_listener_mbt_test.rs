@@ -39,9 +39,8 @@ use super::{
 };
 use crate::kernel::{
   actor::{
-    Actor, ActorContext,
-    Logging::{Info, LogEvent},
-    Props, SuppressedDeadLetter,
+    logging::{Info, LogEvent},
+    Actor, ActorContext, Props, SuppressedDeadLetter,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,

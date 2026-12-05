@@ -9,6 +9,26 @@
       "step": "ActorSelection ask and resolve_one MBT"
     }
   },
+  "crates/fraktor-actor/specs/actor_termination.qnt": {
+    "actor-termination": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/stage4a/actor_termination_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::stage4a::actor_termination_mbt_test::actor_termination_runs_replay_on_the_system",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "fixture": "crates/fraktor-actor/tests/actor_termination_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "actor-termination-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/stage4a/actor_termination_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::stage4a::actor_termination_mbt_test::actor_termination_replay_rejects_each_broken_mode",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)"
+    }
+  },
   "crates/fraktor-actor/specs/bounded_stash.qnt": {
     "bounded-stash": {
       "source": "crates/fraktor-actor-kernel/src/kernel/executor/bounded_stash_mbt_test.rs",
@@ -228,6 +248,52 @@
       "job": "check",
       "step": "cargo test (port contracts with tokio)",
       "fixture": "crates/fraktor-actor/tests/tokio_tick_shutdown_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
+  "crates/fraktor-testkit/specs/console_reporter.qnt": {
+    "console-reporter-runs": {
+      "source": "crates/fraktor-testkit/tests/console_reporter_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "console_reporter_mbt_test",
+      "test": "console_reporter_replays_the_selected_runs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/console_reporter_traces.json",
+      "generator": "scripts/quint_run_fixtures.py",
+      "excluded_runs": {
+        "aJoinerCannotReleaseTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "aReportHoldingAPlainLockDeadlocksOnItselfTest": "契約を切った run。本物のスレッドでは、デッドロックで止まる（quint test が検査する）",
+        "aReportHoldingTheWriterDeadlocksWithTheThreadTest": "契約を切った run。本物のスレッドでは、デッドロックで止まる（quint test が検査する）",
+        "aWaitingCallerCannotReturnBeforeTheJoinTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "joinCannotReturnBeforeTheThreadLeavesTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "joinCannotReturnWhileAReportPrintsTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "joinCannotReturnWhileTheFinalReportPrintsTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noConsoleCallerReportTakesNoLockTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noConsoleNeverReportsTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noDropWhileHoldingTheWriterTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noReportAfterTheReturnTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noReportWhileHoldingTheWriterTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noSharedLockCannotBeHeldTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noShutdownAfterADropWithoutShutdownTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noShutdownAfterTheDropTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "noShutdownWhileHoldingTheWriterTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "theDropperHoldingTheWriterDeadlocksTest": "契約を切った run。本物のスレッドでは、デッドロックで止まる（quint test が検査する）",
+        "theReportWaitsForTheWriterTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "theStopperHoldingTheWriterDeadlocksOnFinalReportTest": "契約を切った run。本物のスレッドでは、デッドロックで止まる（quint test が検査する）",
+        "theStopperHoldingTheWriterDeadlocksTest": "契約を切った run。本物のスレッドでは、デッドロックで止まる（quint test が検査する）",
+        "theThreadCannotWakeToReportWhileTheStopLockIsHeldTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）",
+        "theThreadCannotWakeToStopWhileTheStopLockIsHeldTest": ".fail() の run。モデルが取らないステップを示すので、再生する状態が無い（quint test が検査する）"
+      }
+    },
+    "console-reporter-mutants": {
+      "source": "crates/fraktor-testkit/tests/console_reporter_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "console_reporter_mbt_test",
+      "test": "console_reporter_rejects_each_mutant",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/console_reporter_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
   }

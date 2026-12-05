@@ -26,7 +26,7 @@
 use core::any::Any;
 use core::fmt;
 
-use fraktor_actor::kernel::actor::Logging;
+use fraktor_actor::kernel::actor::logging;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
@@ -88,29 +88,29 @@ impl TestEventListenerSpecCase {
   }
 
   // `private def errorNoCause = Error(self.path.toString, this.getClass, "this is an error")`
-  fn error_no_cause(&self) -> Logging::Error {
-    Logging::Error::new(self.log_source(), 3, "this is an error")
+  fn error_no_cause(&self) -> logging::Error {
+    logging::Error::new(self.log_source(), 3, "this is an error")
   }
 
   // `private def errorWithCause(cause) = Error(cause, self.path.toString, this.getClass, "this is an error")`
-  fn error_with_cause<C>(&self, cause: C) -> Logging::Error
+  fn error_with_cause<C>(&self, cause: C) -> logging::Error
   where
     C: Any + fmt::Debug + 'static,
   {
-    Logging::Error::with_cause(cause, self.log_source(), 3, "this is an error")
+    logging::Error::with_cause(cause, self.log_source(), 3, "this is an error")
   }
 
   // `private def warningNoCause = Warning(self.path.toString, this.getClass, "this is a warning")`
-  fn warning_no_cause(&self) -> Logging::Warning {
-    Logging::Warning::new(self.log_source(), 3, "this is a warning")
+  fn warning_no_cause(&self) -> logging::Warning {
+    logging::Warning::new(self.log_source(), 3, "this is a warning")
   }
 
   // `private def warningWithCause(cause) = Warning(cause, self.path.toString, this.getClass, "this is a warning", Logging.emptyMDC)`
-  fn warning_with_cause<C>(&self, cause: C) -> Logging::Warning
+  fn warning_with_cause<C>(&self, cause: C) -> logging::Warning
   where
     C: Any + fmt::Debug + 'static,
   {
-    Logging::Warning::with_cause(cause, self.log_source(), 3, "this is a warning", Logging::empty_mdc())
+    logging::Warning::with_cause(cause, self.log_source(), 3, "this is a warning", logging::empty_mdc())
   }
 
   // `self.path.toString`, where `self` is the implicit sender (the test actor).
@@ -181,7 +181,7 @@ fn typed_filter_filters_errors_with_matching_cause() {
 fn no_cause_filter_filters_errors_without_cause() {
   let spec = TestEventListenerSpecCase::new();
 
-  let filter = EventFilter::typed(Logging::Error::NO_CAUSE_NAME);
+  let filter = EventFilter::typed(logging::Error::NO_CAUSE_NAME);
 
   assert!(filter.apply(&spec.error_no_cause()));
 }
@@ -194,7 +194,7 @@ fn no_cause_filter_filters_errors_without_cause() {
 fn no_cause_filter_filters_errors_with_any_cause() {
   let spec = TestEventListenerSpecCase::new();
 
-  let filter = EventFilter::typed(Logging::Error::NO_CAUSE_NAME);
+  let filter = EventFilter::typed(logging::Error::NO_CAUSE_NAME);
 
   assert!(filter.apply(&spec.error_with_cause(AnError::new())));
 }

@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use super::{mpsc, EventStream};
 use crate::kernel::{
-  actor::Logging::{Debug, Error, Info, InitializeLogger, LogLevel, Warning},
+  actor::logging::{Debug, Error, Info, InitializeLogger, LogLevel, Warning},
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::EventClass,

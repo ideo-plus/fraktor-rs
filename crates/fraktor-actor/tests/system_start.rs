@@ -16,7 +16,7 @@
 
 use core::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Props, Terminated,
 };

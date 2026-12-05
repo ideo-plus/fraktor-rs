@@ -21,11 +21,11 @@
 use alloc::boxed::Box;
 
 use crate::kernel::actor::dispatch_settings::MailboxRequirement;
+use crate::kernel::actor::logging::LogPublisher;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::DiagnosticActorAdapter;
 use crate::kernel::actor::DiagnosticActorLogging;
-use crate::kernel::actor::Logging::LogPublisher;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 

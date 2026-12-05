@@ -42,8 +42,8 @@ use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::test_support::ActorHandle;
-use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;

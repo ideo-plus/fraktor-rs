@@ -52,8 +52,8 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
+use fraktor_actor::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel, Warning};
 use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
-use fraktor_actor::kernel::actor::Logging::{Error, EventSink, LogEvent, LogLevel, Warning};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, CurrentState, DeadLetter, DebugSettings, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView,
   PoisonPill, Props, StateTimeout, SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated, Transition,
