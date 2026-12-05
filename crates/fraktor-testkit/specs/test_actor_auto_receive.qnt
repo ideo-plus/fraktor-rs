@@ -17,6 +17,17 @@
 //
 // The observer sends every message, watches the target, and listens to the
 // dead letters addressed to the target.
+//
+// `Identify` and `Kill` may come from a thread that is not driving the system
+// while another thread drives it (#1257). In Pekko they still go to the
+// target's mailbox, so the sender never fails, the identity comes back and the
+// target stops as with a message sent from the driving thread.
+//
+// The target may stop while it handles a message, with another message
+// waiting behind it in its mailbox (#1257). In Pekko `postStop` runs once
+// `receive` has returned, so the message in hand is in the queue and goes to
+// dead letters with it, and the message behind it is left in the mailbox of a
+// stopped actor, which goes to dead letters too.
 module test_actor_auto_receive {
   var running: bool
   var watched: bool
@@ -26,6 +37,7 @@ module test_actor_auto_receive {
   var identified: int
   var unidentified: int
   var sent: int
+  var senderFailed: bool
 
   action init = all {
     running' = true,
@@ -36,6 +48,7 @@ module test_actor_auto_receive {
     identified' = 0,
     unidentified' = 0,
     sent' = 0,
+    senderFailed' = false,
   }
 
   action watchTarget = all {
@@ -44,6 +57,7 @@ module test_actor_auto_receive {
     watched' = true,
     running' = running, queued' = queued, deadLetters' = deadLetters, terminated' = terminated,
     identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed,
   }
 
   action sendMessage = all {
@@ -53,6 +67,7 @@ module test_actor_auto_receive {
     deadLetters' = if (running) deadLetters else deadLetters + 1,
     running' = running, watched' = watched, terminated' = terminated,
     identified' = identified, unidentified' = unidentified,
+    senderFailed' = senderFailed,
   }
 
   action sendIdentify = all {
@@ -62,6 +77,7 @@ module test_actor_auto_receive {
     unidentified' = if (running) unidentified else unidentified + 1,
     queued' = queued,
     running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
+    senderFailed' = senderFailed,
   }
 
   // The stop of a running target, whatever stops it.
@@ -71,6 +87,7 @@ module test_actor_auto_receive {
     deadLetters' = deadLetters + queued,
     terminated' = if (watched) terminated + 1 else terminated,
     queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed,
   }
 
   action sendKill = stop
@@ -79,12 +96,34 @@ module test_actor_auto_receive {
 
   action stopTarget = stop
 
-  action step = any { watchTarget, sendMessage, sendIdentify, sendKill, sendPoisonPill, stopTarget }
+  action sendIdentifyFromAnotherThread = sendIdentify
+
+  action sendKillFromAnotherThread = stop
+
+  // A message reaches the running target, which stops while it handles it,
+  // after a second message has been sent to it. The message in hand enters
+  // the queue once the handling returns; both reach dead letters.
+  action stopWithAMessageInHand = all {
+    running,
+    sent < 4,
+    sent' = sent + 1,
+    running' = false,
+    queued' = queued + 1,
+    deadLetters' = deadLetters + queued + 2,
+    terminated' = if (watched) terminated + 1 else terminated,
+    watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+  }
+
+  action step = any {
+    watchTarget, sendMessage, sendIdentify, sendKill, sendPoisonPill, stopTarget,
+    sendIdentifyFromAnotherThread, sendKillFromAnotherThread, stopWithAMessageInHand,
+  }
 
   val lettersOnlyAfterTheStop = running implies deadLetters == 0
   val queueLeftToDeadLetters = not(running) implies deadLetters >= queued
   val watcherToldOnce = terminated == (if (watched and not(running)) 1 else 0)
-  val invariant = lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce
+  val senderNeverFails = not(senderFailed)
+  val invariant = lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails
 
   run identifyIsAnsweredByTheTargetTest =
     init
@@ -110,4 +149,27 @@ module test_actor_auto_receive {
       .then(sendIdentify)
       .then(stopTarget)
       .expect(not(running) and terminated == 1 and identified == 1 and deadLetters == 1)
+
+  run identifyFromAnotherThreadIsAnsweredTest =
+    init
+      .then(sendMessage)
+      .then(sendIdentifyFromAnotherThread)
+      .then(sendMessage)
+      .expect(running and identified == 1 and deadLetters == 0 and not(senderFailed))
+
+  run killFromAnotherThreadStopsTheWatchedTargetTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(sendKillFromAnotherThread)
+      .then(sendMessage)
+      .expect(not(running) and terminated == 1 and deadLetters == 2 and not(senderFailed))
+
+  run messageInHandGoesToDeadLettersTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(stopWithAMessageInHand)
+      .then(sendMessage)
+      .expect(not(running) and terminated == 1 and deadLetters == 4)
 }
