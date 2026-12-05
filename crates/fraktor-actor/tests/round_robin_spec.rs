@@ -149,7 +149,8 @@ fn count<K: Ord>(replies: &mut BTreeMap<K, usize>, key: K) {
 fn be_able_to_shut_down_its_instance() {
   let mut system = system();
   let latches = Latches::default();
-  let actor = system.actor_of_named(hello_routee(&latches).with_router(round_robin_pool(5)), "round-robin-shutdown").unwrap();
+  let actor =
+    system.actor_of_named(hello_routee(&latches).with_router(round_robin_pool(5)), "round-robin-shutdown").unwrap();
 
   for _ in 0..5 {
     actor.tell("hello", system.dead_letters());
@@ -260,7 +261,11 @@ fn round_robin_group_delivers_messages_in_a_round_robin_fashion() {
     .collect();
   let actor = system
     .actor_of_named(
-      Props::empty().with_group_router(GroupRouterConfig { kind: GroupKind::RoundRobin, paths, router_dispatcher: None }),
+      Props::empty().with_group_router(GroupRouterConfig {
+        kind: GroupKind::RoundRobin,
+        paths,
+        router_dispatcher: None,
+      }),
       "round-robin-group1",
     )
     .unwrap();

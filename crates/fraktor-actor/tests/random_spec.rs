@@ -137,7 +137,8 @@ impl Actor for DeadLetterCollector {
 fn be_able_to_shut_down_its_instance() {
   let mut system = new_system("RandomSpec");
   let latches = Latches::default();
-  let actor = system.actor_of_named(hello_routee(&latches, true).with_router(random_pool(7)), "random-shutdown").unwrap();
+  let actor =
+    system.actor_of_named(hello_routee(&latches, true).with_router(random_pool(7)), "random-shutdown").unwrap();
   let worlds = Arc::new(AtomicUsize::new(0));
   let test_actor = system.actor_of(Props::new({
     let worlds = Arc::clone(&worlds);
