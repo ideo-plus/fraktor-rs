@@ -106,13 +106,12 @@ jobs:
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
         run: npm run check:aislop
-      # The port depends on no fraktor crate, and the adaptors on the port
-      # alone, in every kind of dependency (#931, design §9.4). #930 replaces
-      # this with ArchUnitRust.
-      - name: crate dependency directions (#931)
+      - name: actor Cargo dependency directions (#930)
         run: |
           python3 scripts/check_crate_dependencies_test.py
           python3 scripts/check_crate_dependencies.py
+      - name: actor source dependency directions (#930)
+        run: cargo test --locked --manifest-path tools/actor-architecture/Cargo.toml
       # Each crate that defines the execution host declares `links`, so that
       # Cargo refuses a second one instead of the linker keeping one in
       # silence (#999, design §2.8).
@@ -366,6 +365,10 @@ jobs:
       - name: execution permit traces are current
         if: ${{ matrix.part == 'fixtures' }}
         run: python3 scripts/execution_permit_traces.py --check
+      # The bounds that condition-one-coverage measures against (#1158).
+      - name: condition_one_clones sections are current
+        if: ${{ matrix.part == 'fixtures' }}
+        run: python3 scripts/condition_one_clones_sections.py --check
       - name: quint-connect MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |

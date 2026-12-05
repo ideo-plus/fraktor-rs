@@ -655,14 +655,14 @@ kernel の MBT の単体試験6ファイルは、`include_str!("../../../tests/�
 
 バンドルで次の3つを CI に流す（S11 から）：既定（std）、`--features tokio`、`--no-default-features`（thumbv7em）。
 
-### 9.4 依存の向きの検査（#930 までのつなぎ）
+### 9.4 依存の向きの検査
 
 `cargo metadata` を読む Python のスクリプトを `scripts/` に置き、CI で流す。
 
 - kernel の依存（normal、dev、build）が port と外部だけであること。
 - 2つの adaptor の依存が port と外部だけであること。
 
-#930 の ArchUnitRust が入ったら、このスクリプトは消す。
+分割後の検査は、Cargo.toml の依存宣言と Rust の参照を対象にする。 [#930 の設計](issue-930-actor-dependency-directions.md)
 
 ### 9.5 パスを書いたスクリプト（S6b、S10 で直す）
 

@@ -1,0 +1,164 @@
+# Lean による形式検証の試行（#1148）
+
+Rust の純粋な計算1つから Lean 4 の定義を生成し、性質を証明できるかを試した。手間と得られた保証を測り、Lean による検証を広げるかを判断する材料にする。並行と actor の寿命は、これまでどおり Quint と MBT が受け持つ。
+
+試作の workflow と生成物は、作業ブランチ [`probe/1148-lean-pilot`](https://github.com/ideo-plus/fraktor-rs/tree/probe/1148-lean-pilot)（先端 [6137e56](https://github.com/ideo-plus/fraktor-rs/tree/6137e5616cedb5dc8507d58d2ced1dcbacc89eb1)）だけに置いた。main には入れていない。ブランチの `crates/` は main と同じで、製品のコードは変えていない。
+
+## 結果の要約
+
+- `Bits::ceiling_power_of_two` と `Bits::power_of_two_exponent`（`crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs`）は、Charon と Aeneas を通すと、手で書いた外部の模型なしで 49 行の Lean になった。
+- 性質を2つ証明した（`Proofs.lean`、104 行）。使った公理は Lean の標準の3つ（`propext`、`Classical.choice`、`Quot.sound`）だけである。
+- CI の1回は約6分だった。うち `Bits` の Charon と Aeneas は合わせて10秒以内で、残りの大半は Lean のライブラリの取得と build である。
+- Rust の式を同値に書き換えると、再生成の差分の検査がそれを捉えた。証明の直しは、2回とも10行前後で済んだ。
+- 予備の `round_up` も抽出までは通ったが、`Duration` などの7件が `axiom` のまま残る。証明するには、それらの模型を手で書く必要がある。
+
+## 対象の候補
+
+port と kernel（#931 の分割後の配置）から、割り当て・並行・外部の状態のない計算を探した。port は trait の定義だけで、計算を持たない。kernel から次の5件を挙げる。
+
+| # | 関数 | 不変条件の候補 | 過去の bug と issue | 既存の試験（proptest は使っていない。乱数の性質の試験は自前の SplitMix64 で書く） | 道具で扱える見込み |
+|---|---|---|---|---|---|
+| 1 | `kernel::frequency_sketch::bits::Bits::ceiling_power_of_two`、`power_of_two_exponent` | `1 ≤ v ≤ 2^30` なら結果は2の冪で `v ≤ r < 2v`。`power_of_two_exponent` はどの入力でも桁あふれで panic しない | 移植は #177。容量が0以下の扱いは #205 の後に決めた | `bits_test.rs` の試験4件。うち `bits_follow_their_definitions` は、境界値11件と、固定 seed の SplitMix64 で作った20,000件の入力を元の定義と比べる性質の試験。スケッチ全体の MBT（`frequency_sketch_mbt_test.rs`） | **実測で通った。** 使う演算（`wrapping_sub`、`leading_zeros`、`wrapping_shl`、`as`）は全部 Aeneas の標準の模型にある |
+| 2 | `kernel::scheduler::round_up::round_up`、`wheel_deadline_for_ticks`、`fixed_rate_next_deadline` | 関数ごとに分ける。`round_up`：`delay` か `tick` が0なら `delay` をそのまま返す。それ以外では結果は `tick` の倍数で `delay ≤ r < delay + tick`、あふれたら `Duration::MAX`。`wheel_deadline_for_ticks`：`ticks` か `tick` が0なら `at`、それ以外は起点からの tick の境界、あふれたら `None`。`fixed_rate_next_deadline`：`delay < tick` なら `now` に正の遅延を足した期限（tick の倍数とは限らない）。`delay ≥ tick` では、残りの遅延（`delay - drift` を 1ns 以上に切り上げた値）が1 tick 以上なら tick の境界、1 tick 未満なら `now`。どちらでも、計算か期限があふれたら `None` | #777（受信タイムアウトと FSM タイマーの期限を tick に揃える。#526、#587、#588） | `round_up_test.rs` の試験4件（固定の入力の表。乱数の試験はない）。tick を扱う MBT は `fsm_timing.qnt` と `executor_timer_deadline.qnt` にあるが、`round_up` の式を直接表すかは確かめていない（仕様の中の `tick` の grep での判断） | 抽出は通った。`Duration` の型と `MAX`・`new`・`is_zero`・`as_nanos`、`u128::saturating_mul`、`u64::try_from(u128)` の7件が `axiom` で残る |
+| 3 | `kernel::token_bucket::token_bucket_value::TokenBucket::offer` | どの入力でも `0 ≤ available_tokens ≤ capacity`（原典と違えて `saturating_add` にした箇所が守るもの） | 移植は #188 | `token_bucket.qnt` と `token_bucket_mbt_test.rs`、`token_bucket_value_test.rs`。後者の `the_state_stays_within_the_invariants_for_random_offers` は、64 の seed で乱数の `offer` を流して不変条件を確かめる性質の試験 | 未試行。`&mut self` は Aeneas の後ろ向きの関数で扱える見込み。時計の trait の `monotonic()` が返す `Duration` は `axiom` になる見込み |
+| 4 | `kernel::frequency_sketch::counter_matrix::CounterMatrix::locate`、`new` の mask の計算 | `column < row_width`、`slot + bits ≤ 64` | #177（深さ0で行を作らない直し 76d8d22） | `fast_frequency_sketch_test.rs` と上の MBT | 未試行。`Vec` を持つ構造体なので、`locate` だけを起点にする必要がある |
+| 5 | `kernel::scheduler::wheel_state::WheelState` の添字の式（`(future_tick as usize) & wheel_mask`） | `wheel_size` が2の冪なら添字は `wheel_size` 未満。tick の wrapping の算術 | #610、#777、#938 | `wheel_state_test.rs` | 未試行。構造体が `Arc<TaskHolder>` と `VecDeque` を持つので、式を純粋な関数として切り出さない限り抽出は重い |
+
+外したもの：`IdAllocator` は critical section を使い、外部の状態を持つ。`pattern::retry` は非同期で、算術を持たない。
+
+**推奨は 1、予備は 2 と 3 とする。** 1 は手書きの模型が要らないので、道具の流れそのものの手間を測れる。ただし、過去に bug の出た箇所ではないので、bug を見つける力は測れない。2 は bug の歴史があり、検証の価値が最も高い。手間の主な部分は `Duration` の模型になる。3 は既存の Quint の仕様と同じ不変条件を全入力で示せるので、MBT と比べられる。
+
+## 道具と版
+
+| 道具 | 版 |
+|---|---|
+| Aeneas | [`nightly-2026.12.04-bdd300b`](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.12.04-bdd300b)（GitHub の release。正式の版番号はなく、毎晩のタグだけがある） |
+| Charon | `0.1.332`（commit `c15e066e`）。Aeneas の release の tarball に同梱され、Aeneas の `charon-pin` と一致する |
+| Charon が使う rustc | `nightly-2026-11-25`（`rustc-dev`、`rust-src`、`llvm-tools`）。repo の `stable` とは別に入れる |
+| Lean | `v4.36.0`。Aeneas の Lean ライブラリは Mathlib `v4.36.0` に依存する |
+
+扱える Rust の機能（試作と道具の文書から）：
+
+- `no_std` の crate はそのまま通った。`charon cargo --preset=aeneas --start-from=<パス>` で、起点の項目とそこから参照される項目だけを訳す。crate 全体（linkme、spin、portable-atomic を含む）が Charon の nightly で build できればよい。lint は `--rustc-arg=--cap-lints=warn` で落とさない。
+- 起点は関数ごとに書く。構造体のパス（`...::bits::Bits`）だけを渡すと、メソッドは訳されなかった（実測）。
+- crate を通さず、`#[path]` で対象のファイルだけを読み込む小さな lib を `charon rustc` に渡す形でも、同じ定義が出た（実測）。対象が crate の他の部分に依存しないときの逃げ道になる。
+- 整数の桁あふれは Rust の意味どおりになる。`+`・`-` などの演算は失敗しうる関数（`Result`）になり、証明で「あふれない」ことを示す義務が出る。`wrapping_*` は失敗しない関数になる。
+- trait と generics：README は、generic な型を可変参照で具体化すること（`Self` を含む）を扱えないと書く。それ以外の trait と generics の扱いは、この試作では確かめていない。標準ライブラリの型で模型がないもの（`core::time::Duration` など）は `axiom` になった（実測）。Aeneas は `FunsExternal.lean` などに手で模型を書いて置き換える仕組みを持つ。
+- unsafe と並行は扱えない（README）。
+- ループは Aeneas の README（タグの版）によれば、入れ子のループの中の `return` と外側のループへの `break`・`continue` を扱えない。ループを再帰関数にするかは `-loops-to-rec` と `-loops-no-rec` で選べる。既定の訳し方と停止性の扱いは確かめていない。試作の対象にはループがない。
+
+## 試作の結果
+
+試作は作業ブランチに置いた `.github/workflows/lean-pilot.yml` で流した。push で起動し、必須の CI には入れていない。流れは次のとおりである。
+
+1. Aeneas の release から Aeneas、Charon、Aeneas の Lean ライブラリの build 済みの archive を取る。
+2. Charon の nightly の toolchain を入れる。
+3. `crates/fraktor-actor-kernel` で Charon を流し、`Bits` の3つのメソッドを起点に LLBC を作る。同じ crate で `round_up` も抽出する（証明はしない）。
+4. Aeneas で Lean に訳す。
+5. ブランチに置いた `lean-pilot/lean/FraktorBits/Generated.lean` と、再生成した Lean を `diff` で比べる。違えば失敗する。
+6. Mathlib の cache を取り、`lake build` で証明を確かめる。`sorry` が出たら失敗する。
+
+### run
+
+| run | ブランチの状態 | 結果 |
+|---|---|---|
+| [47472973721](https://github.com/ideo-plus/fraktor-rs/actions/runs/47472973721) | main と同じ `bits.rs`。抽出から証明まで | 成功 |
+| [47473514909](https://github.com/ideo-plus/fraktor-rs/actions/runs/47473514909) | `bits.rs` の式を同値に書き換えた直後 | 差分の検査で失敗（狙いどおり） |
+| [47473711238](https://github.com/ideo-plus/fraktor-rs/actions/runs/47473711238) | 生成物と証明を書き換えに合わせた | 成功 |
+| [47474320762](https://github.com/ideo-plus/fraktor-rs/actions/runs/47474320762) | `bits.rs` を main と同じ式に戻した（ブランチの先端 6137e56） | 成功 |
+
+### 量
+
+| もの | 量 |
+|---|---|
+| 対象の Rust | 3関数、本体は合わせて4行 |
+| 生成された Lean（`Bits`） | 49 行（うち定義は3つ） |
+| 生成された Lean（`round_up`、参考） | 112 行、`axiom` 7件 |
+| 証明（`Proofs.lean`） | 104 行。補題5つと定理2つ |
+| 手で書いた外部の模型 | なし |
+
+### 時間（run 47474320762）
+
+| 段 | 秒 |
+|---|---|
+| Aeneas と Charon の取得 | 6 |
+| Charon の toolchain の導入 | 20 |
+| Charon（`Bits`） | 7 |
+| Charon（`round_up`） | 4 |
+| Aeneas（2つ合わせて） | 2 |
+| Mathlib の cache の取得 | 75 |
+| `lake build` | 231 |
+| job 全体 | 351（5分51秒） |
+
+`lake build` の大半は、Aeneas の Lean ライブラリの 229 モジュールの build だった。release の build 済みの archive を置いたのに、CI では使われなかった。手元（macOS）では同じ手順で archive が使われ、`lake build` は5秒で終わった。原因は調べていない。`.lake` を `actions/cache` に載せれば、2回目からはおよそ4分縮むと見込む（推測、未測）。
+
+### 得られた保証
+
+`Proofs.lean` が示すことは次の2つである。
+
+- `ceiling_spec`：`1 ≤ v ≤ 2^30` を満たすすべての `i32` の `v` で、`ceiling_power_of_two v` は失敗せずに値 `r` を返す。`r` は2の冪で、`v ≤ r < 2v` を満たす。既存の `bits_test.rs` は、境界値11件と生成した20,000件の入力を元の定義と比べる。この証明は範囲の 2^30 個の入力すべてを覆う。
+- `exponent_spec`：すべての `i32` の `v` で、`power_of_two_exponent v` は桁あふれで失敗せず、`32 - leading_zeros(v.wrapping_sub(1))` を返す（`i32::MIN` でも減算はあふれず、ビット列で計算する）。Rust の `32 - x as i32` は debug build であふれると panic するので、この定理は panic しないことの証明になる。
+
+仮定のまま残るもの：
+
+- Charon と Aeneas の翻訳が Rust の意味を保つこと。
+- Aeneas の標準の模型（`leading_zeros` を `Nat.log` で定めた定義など）が Rust の実装と合うこと。模型の側には具体値の `#guard` がある。
+- Charon が使う nightly の rustc の MIR が、repo の stable の rustc と同じ意味を持つこと。抽出は host（x86_64 Linux）の target で行った。
+- `is_power_of_two` と、範囲の外（`v ≤ 0`、`v > 2^30`）の振る舞いには、性質を証明していない。範囲の外の値は doc comment に書いてあるが、証明はしていない。
+
+### 手間
+
+- 道具の下調べと workflow の用意：成功に至るまでに CI の run が2回要った。1回目は、構造体のパスを起点にしてメソッドが訳されず、Aeneas が `-print-unknown-externals` を付けると例外で落ちた（Aeneas の不具合と見られる）。2回目は、ブランチに置いた生成物が手元の仮の抽出のものだったので、差分の検査で落ちた。作業時間は計っていない（未測）。
+- 最初の証明：手元の `lake env lean` で11回ほど直して通した。作業時間は計っていない（未測）。公理の確認（`#print axioms`）は最終版の証明（ブランチの先端）で行った。
+- 手元の Lean の環境：Aeneas の tarball（158 MB）と build 済みの archive（67 MB）を展開し、`lake exe cache get` で Mathlib を取る。手元の build は数秒である。Charon は rustc を呼ぶので、手元では流していない。
+
+### Rust を変えたときの追従
+
+ブランチだけで、`ceiling_power_of_two` のシフト量の式を同値に書き換えて測った。時間は、生成物の差し替えから証明の build が通るまでの、エージェント（Claude）の作業時間である。人の作業時間ではない。
+
+| 回 | Rust の変更 | 生成物の差分 | 証明の直し | build の試行と時間 |
+|---|---|---|---|---|
+| 1 | `0_u32.wrapping_sub(leading_zeros)` を `32 - leading_zeros` に | 1行。`lift (wrapping_sub ...)` が失敗しうる `32#u32 - leading_zeros` になった | 10 行追加、14 行削除。あふれないことの義務が増えた | 3回、約1分 |
+| 2 | main の式に戻す | 1行 | 9 行追加、1 行削除 | 4回、約1分 |
+
+1回目の直しで、シフト量の性質を Rust の式から切り離した補題（`shift_nat`）に移した。2回目は、その補題に Rust の式をつなぐ数行を書くだけで済んだ。証明を Rust の式の形から離しておくと、追従は軽くなる。
+
+再生成の差分の検査は、Rust の変更を2回とも捉えた。Rust の変更が証明に届いたかを人が気にしなくても、CI が知らせる。
+
+ただし、生成物には Rust の行番号（`Source: ... lines 50:2-53:3`）が入る。対象のファイルでコメントだけを変えて行がずれても、差分の検査は落ちる。下の「追従の手間」を数えるときは、定義が変わった差分と行番号だけの差分を分ける。
+
+## 比較の案：Lean の手書きのモデルと対応の試験
+
+Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性質を証明する。Rust との対応は、同じ入力で値を比べる試験で確かめる（たとえば、Lean で計算した入力と出力の表を Rust の単体試験が読む）。
+
+- 良い点：nightly の rustc と Charon が要らない。`Duration` のように模型のない型も、Lean の側で自由に表せる。CI では Lean だけを build すればよい。
+- 悪い点：Rust とモデルの対応は、試験した入力でしか確かめられない。Rust を変えてもモデルを直し忘れれば、証明は通ったまま古くなる。モデルと Rust の2つを保守する。
+- `Bits` のような短い関数では、Aeneas の生成のほうが手間が少なく、対応も強い。`Duration` の模型が要る `round_up` では、手書きのほうが軽くなる可能性がある（推測）。予備の 2 を試すときに、両方を比べる。
+
+## CI に置く形
+
+必須の CI には入れない。次の形を推奨する。
+
+- 起動：`workflow_dispatch` と週1回の定時に加え、対象のファイル（いまは `bits.rs` と Lean の証明の置き場所）を変えた pull request でだけ、`paths` で絞って起動する。
+- 落ちたときの扱い：必須ではないので merge は止めない。差分の検査が落ちたら、生成物を更新し、証明を直す issue を立てる。
+- 版の固定：Aeneas の release のタグを workflow に固定し、Charon と rustc の版は tarball に同梱のものを使う。版を上げるのは手で行う。Aeneas の release は 2026-03 のものまで残っている（2026-12-05 に一覧で確認）。消さないという約束は見当たらないので、本番に置くときは tarball を自前の置き場所か cache に写す。
+- 時間：1回6分前後。`.lake` を cache に載せれば短くなる見込みである（未測）。
+
+試作の workflow はブランチに置いたままにする。main に入れるかは、次の段の判断に含める。
+
+## 広げるかを判断する測り方
+
+対象を1つ足すたびに、次を記録する。
+
+| 測るもの | 記録の仕方 |
+|---|---|
+| 外部の模型の量 | 生成物の `axiom` の数と、置き換えに書いた Lean の行数 |
+| 証明の量 | 証明の行数を、対象の Rust の行数と並べる |
+| CI の時間 | workflow の段ごとの秒（いまの `timings.txt`） |
+| 得られた保証 | 定理が覆う入力の範囲と、既存の試験が見る入力の数 |
+| 追従の手間 | 対象のファイルを変えた PR のうち、差分の検査が落ちた数と、証明の直しの行数 |
+| 見つけたもの | 証明の途中で見つけた bug、または doc comment と実装の食い違いの数 |
+
+次の段の推奨は、予備の 2（`round_up`）を試すことである。bug の歴史がある箇所で、`Duration` の模型を書く手間と、手書きのモデルの案との差が分かる。その結果で、本番の CI に置くか、対象を増やすかを決める。並行と actor の寿命には広げない。
+
+Refs #1148
