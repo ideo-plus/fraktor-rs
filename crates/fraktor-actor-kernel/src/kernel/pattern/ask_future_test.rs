@@ -435,3 +435,22 @@ fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
     "the reply woke the wait at once, not after a sleep slice: {elapsed:?}"
   );
 }
+
+#[test]
+fn a_selection_ask_prefixes_its_temporary_name_with_the_url_encoded_selection_path() {
+  let system = system();
+  let user = system.dead_letters().path().parent().with_child("user");
+  let selection = system.actor_selection(&user.with_child("a b").with_child("x$1"));
+
+  assert_eq!(selection.temp_name_prefix(), "_user_a+b_x%241");
+}
+
+#[test]
+fn an_ask_to_the_root_guardian_returns_a_future_instead_of_panicking() {
+  let system = system();
+  let root = system.resolve_actor_ref(&system.dead_letters().path().parent());
+
+  let ask = root.ask_with_timeout("question", Timeout::new(Duration::from_millis(10)));
+
+  assert!(ask.try_await_result(Duration::ZERO).is_err(), "the root guardian does not answer");
+}
