@@ -1,6 +1,6 @@
 # ゴール G0issue113：ListenerSpec
 
-[Issue #113](https://github.com/j5ik2o/fraktor-ng-rs/issues/113) の対象は Pekko v1.7.1 の `routing.Listeners`。原典は 1 ケースで、broadcaster に 3 名を登録し 1 名を解除した上で、現在の集合への操作で `foo` を届け、別の `foo` の受信を契機に `bar` を配信する。[Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala)、管理本体は [Listeners.scala](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/routing/Listeners.scala)。
+[Issue #113](https://github.com/ideo-plus/fraktor-rs/issues/113) の対象は Pekko v1.7.1 の `routing.Listeners`。原典は 1 ケースで、broadcaster に 3 名を登録し 1 名を解除した上で、現在の集合への操作で `foo` を届け、別の `foo` の受信を契機に `bar` を配信する。[Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala)、管理本体は [Listeners.scala](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/routing/Listeners.scala)。
 
 ## 対象ノード
 

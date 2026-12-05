@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2017-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The constructors of behaviors.
+
+use alloc::{boxed::Box, sync::Arc};
+
+use crate::{
+  behavior::{Behavior, BehaviorInterceptor, InterceptorBehavior, ReceiveBehavior},
+  context::ActorContext,
+};
+
+/// The constructors of behaviors.
+///
+/// Mirrors `org.apache.pekko.actor.typed.scaladsl.Behaviors`. Pekko has a Scala
+/// and a Java DSL; fraktor has this one.
+pub struct Behaviors;
+
+impl Behaviors {
+  /// Returns a behavior that `factory` builds when the actor starts it.
+  ///
+  /// Mirrors `Behaviors.setup`.
+  pub fn setup<T, F>(factory: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Behavior::deferred(Arc::new(factory))
+  }
+
+  /// Returns the behavior that keeps the current behavior.
+  ///
+  /// Mirrors `Behaviors.same`.
+  pub fn same<T: 'static>() -> Behavior<T> {
+    Behavior::same()
+  }
+
+  /// Returns the behavior that keeps the current behavior and reports the
+  /// input as unhandled.
+  ///
+  /// Mirrors `Behaviors.unhandled`.
+  pub fn unhandled<T: 'static>() -> Behavior<T> {
+    Behavior::unhandled()
+  }
+
+  /// Returns the behavior that stops the actor.
+  ///
+  /// Mirrors `Behaviors.stopped`.
+  pub fn stopped<T: 'static>() -> Behavior<T> {
+    Behavior::stopped()
+  }
+
+  /// Returns the behavior that leaves every message and signal unhandled.
+  ///
+  /// Mirrors `Behaviors.empty`.
+  pub fn empty<T: 'static>() -> Behavior<T> {
+    Behavior::empty()
+  }
+
+  /// Returns the behavior that takes every message and signal and keeps
+  /// itself.
+  ///
+  /// Mirrors `Behaviors.ignore`.
+  pub fn ignore<T: 'static>() -> Behavior<T> {
+    Behavior::ignore()
+  }
+
+  /// Returns a behavior that hands each message, with the context, to
+  /// `on_message`.
+  ///
+  /// Mirrors `Behaviors.receive`.
+  pub fn receive<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message))))
+  }
+
+  /// Returns a behavior that hands each message to `on_message`.
+  ///
+  /// Mirrors `Behaviors.receiveMessage`.
+  pub fn receive_message<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(T) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Self::receive(move |_: &mut dyn ActorContext<T>, message: T| on_message(message))
+  }
+
+  /// Returns a behavior that hands each message to `on_message`, and leaves
+  /// it unhandled when `on_message` returns `None`.
+  ///
+  /// Mirrors `Behaviors.receiveMessagePartial`: a message the partial function
+  /// is not defined at is unhandled.
+  pub fn receive_message_partial<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(T) -> Option<Behavior<T>> + Send + Sync + 'static,
+  {
+    Self::receive(move |_: &mut dyn ActorContext<T>, message: T| {
+      on_message(message).unwrap_or_else(Behavior::unhandled)
+    })
+  }
+
+  /// Returns `behavior` wrapped in an interceptor that `interceptor` makes
+  /// when the actor starts the behavior.
+  ///
+  /// Mirrors `Behaviors.intercept`.
+  pub fn intercept<T, I, F>(interceptor: F, behavior: Behavior<T>) -> Behavior<T>
+  where
+    T: 'static,
+    I: BehaviorInterceptor<T> + 'static,
+    F: Fn() -> I + Send + Sync + 'static,
+  {
+    Self::setup(move |ctx: &mut dyn ActorContext<T>| {
+      InterceptorBehavior::new(Arc::new(interceptor()), behavior.clone()).pre_start(ctx)
+    })
+  }
+}

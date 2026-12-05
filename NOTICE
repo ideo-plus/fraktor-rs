@@ -1,4 +1,4 @@
-fraktor-ng-rs
+fraktor-rs
 
 This product is a Rust port of parts of Apache Pekko
 (https://pekko.apache.org/) and contains source code derived from it.

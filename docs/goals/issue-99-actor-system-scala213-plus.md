@@ -1,6 +1,6 @@
 # ゴール G0issue99：ActorSystem がスコープ終了時に終了する
 
-Pekko v1.7.1 の classic ActorSystem のテストを1ケース移植する。原典では `Using(ActorSystem())` を抜けた直後に `whenTerminated.isCompleted` が真になることを確かめている。Rust ではブロックが所有する `ActorSystem` の `Drop` で同じタイミングを検証する。 [Issue #99](https://github.com/j5ik2o/fraktor-ng-rs/issues/99) · [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala-2.13%2B/org/apache/pekko/actor/ActorSystemScala213PlusSpec.scala#L28-L35)
+Pekko v1.7.1 の classic ActorSystem のテストを1ケース移植する。原典では `Using(ActorSystem())` を抜けた直後に `whenTerminated.isCompleted` が真になることを確かめている。Rust ではブロックが所有する `ActorSystem` の `Drop` で同じタイミングを検証する。 [Issue #99](https://github.com/ideo-plus/fraktor-rs/issues/99) · [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala-2.13%2B/org/apache/pekko/actor/ActorSystemScala213PlusSpec.scala#L28-L35)
 
 ## 対象ノード
 

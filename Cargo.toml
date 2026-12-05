@@ -5,7 +5,9 @@ members = [
     "crates/fraktor-actor-adaptor-tokio",
     "crates/fraktor-actor-kernel",
     "crates/fraktor-actor-port",
+    "crates/fraktor-actor-typed",
     "crates/fraktor-testkit",
+    "crates/fraktor-testkit-typed",
 ]
 resolver = "2"
 

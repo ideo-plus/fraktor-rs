@@ -1,6 +1,6 @@
 # ゴール G0issue187：util の IndexSpec、WildcardIndexSpec、MessageBufferSpec
 
-[Issue #187](https://github.com/j5ik2o/fraktor-ng-rs/issues/187) の対象は、Pekko v2.0.0 の actor-tests にある util の 3 つの Spec、IndexSpec（7 件）、WildcardIndexSpec（8 件）、MessageBufferSpec（9 件、うち MessageBufferMap が 2 件）で、計 24 件である。件数は原典の `" in {"` の数で数え直し、issue の目安と一致した。`ignore` と `pending` はない。設計は [../design/issue-187-util-specs.md](../design/issue-187-util-specs.md) にある。
+[Issue #187](https://github.com/ideo-plus/fraktor-rs/issues/187) の対象は、Pekko v2.0.0 の actor-tests にある util の 3 つの Spec、IndexSpec（7 件）、WildcardIndexSpec（8 件）、MessageBufferSpec（9 件、うち MessageBufferMap が 2 件）で、計 24 件である。件数は原典の `" in {"` の数で数え直し、issue の目安と一致した。`ignore` と `pending` はない。設計は [../design/issue-187-util-specs.md](../design/issue-187-util-specs.md) にある。
 
 - [原典 IndexSpec](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/IndexSpec.scala)、[原典 Index](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/Index.scala)
 - [原典 WildcardIndexSpec](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/WildcardIndexSpec.scala)、[原典 WildcardIndex](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/WildcardIndex.scala)

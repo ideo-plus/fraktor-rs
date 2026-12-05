@@ -1,16 +1,16 @@
 # 設計：#200 ReceiveTimeoutSpec（受信タイムアウトの本体と Spec の移植）
 
-[Issue #200](https://github.com/j5ik2o/fraktor-ng-rs/issues/200) の設計の記録である。Pekko v2.0.0 の actor-tests にある actor の `ReceiveTimeoutSpec` を Rust へ移植する。台帳の対象ノードは、ケース9を案Aで #257 の後へ回すため green にはせず、red（15/14/14）のまま本件を完了とする（中将の決定、2026-11-27。§10、§13-1）。本書は第1段（設計だけ）であり、実装とテストの作成と台帳の更新は、設計レビューが通ってから第2段で行う。本書の段では台帳を触らない。進め方の変更（オーナーの指示、2026-11-26）により、第2段ではテストを Claude Opus の担当が先に書いて red で置き、本書の担当は、そのテストを通す実装だけを書く（テストは書き換えない・弱めない・消さない）。
+[Issue #200](https://github.com/ideo-plus/fraktor-rs/issues/200) の設計の記録である。Pekko v2.0.0 の actor-tests にある actor の `ReceiveTimeoutSpec` を Rust へ移植する。台帳の対象ノードは、ケース9を案Aで #257 の後へ回すため green にはせず、red（15/14/14）のまま本件を完了とする（中将の決定、2026-11-27。§10、§13-1）。本書は第1段（設計だけ）であり、実装とテストの作成と台帳の更新は、設計レビューが通ってから第2段で行う。本書の段では台帳を触らない。進め方の変更（オーナーの指示、2026-11-26）により、第2段ではテストを Claude Opus の担当が先に書いて red で置き、本書の担当は、そのテストを通す実装だけを書く（テストは書き換えない・弱めない・消さない）。
 
 原典（Pekko v2.0.0）:
 
 - [ReceiveTimeoutSpec.scala](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala)（352 行）
 - 本体は [ReceiveTimeout.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala) の `dungeon.ReceiveTimeout`（`ActorCell` の dungeon trait）と、[Actor.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/Actor.scala) の `ReceiveTimeout(timeout: FiniteDuration)` と `NotInfluenceReceiveTimeout` と `Identify`、[ActorCell.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala) の `receiveTimeout` と `setReceiveTimeout`、および Scala 2.13 版の `ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout`（`Identify` か `NotInfluenceReceiveTimeout` のどちらかであれば真）である
-- 依存の [Issue #180](https://github.com/j5ik2o/fraktor-ng-rs/issues/180)（TestLatch）は main に入っている。依存する issue はほかに無い
+- 依存の [Issue #180](https://github.com/ideo-plus/fraktor-rs/issues/180)（TestLatch）は main に入っている。依存する issue はほかに無い
 
-移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の `docs/design/issue-177-frequency-sketch.md` と `docs/goals/issue-177-frequency-sketch.md`、および `docs/design/issue-195-deployer.md`（HOCON を型付きの入力に写す忠実さの判断）である。方針は `docs/decisions/pekko-semantics-first.md`（速さより Pekko の意味論を優先する）に従う。Scala・Java の書き方の対応は `docs/decisions/scala-java-to-rust-correspondence.md`（[PR #282](https://github.com/j5ik2o/fraktor-ng-rs/pull/282) で main に入った）を引いた。同文書の Duration の無限の扱い（汎用の無限の代数を持つ型は作らず、使う場所ごとの型で表す）と、`docs/design/issue-185-util-specs.md` の注意（FSM と ReceiveTimeout では `Option<Duration>` を比較に使わず専用の enum にする）に従う。
+移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の `docs/design/issue-177-frequency-sketch.md` と `docs/goals/issue-177-frequency-sketch.md`、および `docs/design/issue-195-deployer.md`（HOCON を型付きの入力に写す忠実さの判断）である。方針は `docs/decisions/pekko-semantics-first.md`（速さより Pekko の意味論を優先する）に従う。Scala・Java の書き方の対応は `docs/decisions/scala-java-to-rust-correspondence.md`（[PR #282](https://github.com/ideo-plus/fraktor-rs/pull/282) で main に入った）を引いた。同文書の Duration の無限の扱い（汎用の無限の代数を持つ型は作らず、使う場所ごとの型で表す）と、`docs/design/issue-185-util-specs.md` の注意（FSM と ReceiveTimeout では `Option<Duration>` を比較に使わず専用の enum にする）に従う。
 
-結論を先に書く。**受信タイムアウトの本体は fraktor-ng-rs にまだ無い。** `crates/fraktor-actor` の中を `receive_timeout`、`ReceiveTimeout`、`NotInfluence`、`setReceiveTimeout` で探した結果は 0 件であり、`ActorContext` にも受信タイムアウトの口は無い。原典の15件のうち14件は、本書が設計する本体（セルの3状態の機械と、実行器が持つ期限の索引）を足せば移植できる。ただし期限の置き場所は、段3（#252、承認済み）の §11.11 の形（セルは `Arc<Mailbox<ActorCell>>` の中、`actors: BTreeMap<(u64, u32), ActorEntry>`、`ManualExecutor`、`AfterRun`）を前提に書き、実装の順は #252 のマージの後とする。初版が書いた「期限を実行器の運転の中で検査する形は作り直しにはならない」という見込みは、独立レビュー H1 のとおり誤りであり撤回する（§3、§14）。残る1件（ケース9、Timers で予定したメッセージ）は案Aで確定し、#234 の段6（#257）の後へ回す。台帳は red のまま 15/14/14 とし、数からは外さない（§9、§10）。§13 の3点は中将が決めた（2026-11-27）。ケース9は red のまま完了とし後続の issue に分けること、ケース3の中の Java API（`getTimeout`）は Rust の `timeout()` で同じ観察を確かめる形で写すこと、kernel の実行器に期限の索引を持たせることは条件つきで採ることである。
+結論を先に書く。**受信タイムアウトの本体は fraktor-rs にまだ無い。** `crates/fraktor-actor` の中を `receive_timeout`、`ReceiveTimeout`、`NotInfluence`、`setReceiveTimeout` で探した結果は 0 件であり、`ActorContext` にも受信タイムアウトの口は無い。原典の15件のうち14件は、本書が設計する本体（セルの3状態の機械と、実行器が持つ期限の索引）を足せば移植できる。ただし期限の置き場所は、段3（#252、承認済み）の §11.11 の形（セルは `Arc<Mailbox<ActorCell>>` の中、`actors: BTreeMap<(u64, u32), ActorEntry>`、`ManualExecutor`、`AfterRun`）を前提に書き、実装の順は #252 のマージの後とする。初版が書いた「期限を実行器の運転の中で検査する形は作り直しにはならない」という見込みは、独立レビュー H1 のとおり誤りであり撤回する（§3、§14）。残る1件（ケース9、Timers で予定したメッセージ）は案Aで確定し、#234 の段6（#257）の後へ回す。台帳は red のまま 15/14/14 とし、数からは外さない（§9、§10）。§13 の3点は中将が決めた（2026-11-27）。ケース9は red のまま完了とし後続の issue に分けること、ケース3の中の Java API（`getTimeout`）は Rust の `timeout()` で同じ観察を確かめる形で写すこと、kernel の実行器に期限の索引を持たせることは条件つきで採ることである。
 
 ## 1. 何を移植するか
 
@@ -50,7 +50,7 @@
 - `RestartingParent` と `RestartingChild`（ケース14）と `StoppingSelfActor`（ケース15）は、テストファイルの中に置く。ケース14は親が子へ転送する形であり、`ActorContext` の転送は `pub(crate)` の `forward` しか無い点に注意が要る。第2段でテストが転送を必要とする場合は、親が受けたメッセージを `tell` で送り直す形（送信者は親に変わるが、原典のケース14は送信者を見ていない）か、転送の口を公開するかを、テストを書く担当と設計レビューで決める。本書は「送り直しで写す」を既定とする。
 - ケース14の `EventFilter.error("boom bang", occurrences = 1)` は、testkit の `EventFilter` が既にあるため、そのまま写せる。
 
-## 2. 本体の現状（fraktor-ng-rs にあるものと無いもの）
+## 2. 本体の現状（fraktor-rs にあるものと無いもの）
 
 `crates/fraktor-actor` と `crates/fraktor-testkit` を探した結果は次のとおりである。
 
@@ -339,9 +339,9 @@ pub fn is_not_influence_receive_timeout(&self, message: &Message) -> bool;
 ## 11. 影響
 
 - **公開 API**：追加は `kernel::actor` の `ReceiveTimeout`、`ReceiveTimeoutSetting`、`NotInfluenceReceiveTimeout`、`Identify` と、`ActorContext` の `set_receive_timeout` と `receive_timeout` と、`ActorSystem` の登録の口 `register_not_influence_receive_timeout` である。分類の関数 `is_not_influence_receive_timeout` は通常の公開 API にはせず、feature `test-support` の下にだけ置く（M1、独立再レビュー R3）。既存の公開 API の変更と削除は無い。
-- **新しいコードファイルのヘッダー**：第2段で足す `crates/**/*.rs` の新しいファイルには、自作のものも含めて Apache-2.0 のヘッダーを付け、Pekko の移植であるファイルには原典の指定を入れる（加藤の決まり、2026-11-26。決まりの見直しは [Issue #241](https://github.com/j5ik2o/fraktor-ng-rs/issues/241) で進行中）。本書のような設計の Markdown には、既存の設計文書にヘッダーが無いため付けない。
+- **新しいコードファイルのヘッダー**：第2段で足す `crates/**/*.rs` の新しいファイルには、自作のものも含めて Apache-2.0 のヘッダーを付け、Pekko の移植であるファイルには原典の指定を入れる（加藤の決まり、2026-11-26。決まりの見直しは [Issue #241](https://github.com/ideo-plus/fraktor-rs/issues/241) で進行中）。本書のような設計の Markdown には、既存の設計文書にヘッダーが無いため付けない。
 - **台帳**：対象は §10 の1ノードだけである。本書の段では触らない。
-- **#181 との重なり**：#181（[PR #275](https://github.com/j5ik2o/fraktor-ng-rs/pull/275)、設計レビュー中）は kernel の FSM にタイマの表と世代を足し、「kernel は時間を数えない」と決めた。本書は FSM の表を使わず、別の汎用タイマ表も作らないが、**kernel の実行器が時間を数える点では #181 と違う線である**（M7。理由は §3）。重なるのは「期限と世代で索引を照合する」という考え方だけであり、数えはセルと FSM で別々に持つ。将来 `Scheduler` の port が段6で入るときは、本書の期限の索引と #181 の発火の出口の両方がその port の利用者になる。その差し替えは段6の側の仕事として、ここに記録する。
+- **#181 との重なり**：#181（[PR #275](https://github.com/ideo-plus/fraktor-rs/pull/275)、設計レビュー中）は kernel の FSM にタイマの表と世代を足し、「kernel は時間を数えない」と決めた。本書は FSM の表を使わず、別の汎用タイマ表も作らないが、**kernel の実行器が時間を数える点では #181 と違う線である**（M7。理由は §3）。重なるのは「期限と世代で索引を照合する」という考え方だけであり、数えはセルと FSM で別々に持つ。将来 `Scheduler` の port が段6で入るときは、本書の期限の索引と #181 の発火の出口の両方がその port の利用者になる。その差し替えは段6の側の仕事として、ここに記録する。
 - **保存済みのデータと上流**：影響は無い。Pekko の上流へ送るものも無い。
 - **守りの仕組み**：CI の必須チェックは変えない。第2段で、移植したテストと PBT と Quint の検査が必須チェックの中で動くようになる。
 - **実行時間**：原典の時間の値を使うため、統合テストに最大で数秒の実時間の待ちが加わる。時間の倍率（dilation）は、待ちの長さ（TestLatch、expectNoMessage）だけに掛かり、`set_receive_timeout` の値には掛からない。原典も同じである（L7）。ケース13で値に倍率を掛ける写し方をしないこと。
