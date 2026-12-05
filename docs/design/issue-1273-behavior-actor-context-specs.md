@@ -40,14 +40,16 @@
 | DeferredScalaBehaviorSpec（514） | ○ | ○ | ○ | ○ | | 回す |
 | InterceptScalaBehaviorSpec（529） | ○ | ○ | ○ | ○ | ○ | 回す |
 | RestarterScalaBehaviorSpec（555） | ○ | ○ | ○ | ○ | ○ | T4 |
-| ImmutableWithSignalJavaBehaviorSpec（561） | ○ | ○ | ○ | ○ | | 判断待ち |
-| ImmutableJavaBehaviorSpec（594） | ○ | ○ | | ○ | | 判断待ち |
-| TransformMessagesJavaBehaviorSpec（623） | ○ | ○ | ○ | ○ | ○ | T1・判断待ち |
-| DeferredJavaBehaviorSpec（635） | ○ | ○ | ○ | ○ | | 判断待ち |
-| TapJavaBehaviorSpec（650） | ○ | ○ | ○ | ○ | ○ | 判断待ち |
-| RestarterJavaBehaviorSpec（676） | ○ | ○ | ○ | ○ | ○ | T4・判断待ち |
+| ImmutableWithSignalJavaBehaviorSpec（561） | ○ | ○ | ○ | ○ | | ImmutableWithSignalScala に畳む |
+| ImmutableJavaBehaviorSpec（594） | ○ | ○ | | ○ | | ImmutableScala に畳む |
+| TransformMessagesJavaBehaviorSpec（623） | ○ | ○ | ○ | ○ | ○ | TransformMessagesScala に畳む（T1） |
+| DeferredJavaBehaviorSpec（635） | ○ | ○ | ○ | ○ | | DeferredScala に畳む |
+| TapJavaBehaviorSpec（650） | ○ | ○ | ○ | ○ | ○ | InterceptScala に畳む |
+| RestarterJavaBehaviorSpec（676） | ○ | ○ | ○ | ○ | ○ | RestarterScala に畳む（T4） |
 
 計画 §4.2 は `FullBehaviorSpec` だけが本物の系を使うとしていた。原典のケースはどれも `BehaviorTestKit` で動き、`FullBehaviorSpec` は `ScalaTestWithActorTestKit` を継ぐだけで系を使わない。そこでこの変種も回す。
+
+**Java の DSL の変種。** fraktor は Scala と Java の DSL を1つにまとめた（`docs/design/issue-1200-actor-typed-t0a.md`）。Java の6変種は Scala の同名の変種と同じ behavior になるので、Scala の変種に畳んだ。オーナーが 2026-12-06 に承認した（元帥経由）。
 
 **同じ形になる変種。** Full・Receive・ImmutableWithSignalScala は、Scala でメッセージを部分関数で受けるか `match` で受けるかだけが違う。fraktor には受け方が1つしか無いので、3つとも同じ関数で作る。変種の表との対応を残すため、変種は3つとも並べた。
 
@@ -57,15 +59,17 @@
 
 ### 数え方
 
-どのケースも、TransformMessages（T1）か Restarter（T4）の変種でも回る。一時的に足りない変種があるケースは移植済みに数えない決まりなので、23本の試験はすべて台帳の `rust.tests_not_counted`（kind: deferred）に置き、`ported` は 0 にした。理由は #1311 と `docs/pekko-differences.md` の一時的な行に書いた。変種が揃うか、Java の変種を畳むことが承認されたら、`tests_not_counted` を外す。
+どのケースも、TransformMessagesScala（T1）か RestarterScala（T4）の変種でも回る。一時的に足りない変種があるケースは移植済みに数えない決まりなので、23本の試験はすべて台帳の `rust.tests_not_counted`（kind: deferred）に置き、`ported` は 0 にした。理由は #1311 と `docs/pekko-differences.md` の一時的な行に書いた。変種が揃ったら、`tests_not_counted` を外す。
 
-残る1件の Lifecycle must "must react to PreStart"（`BehaviorSpec.scala:207-209`）は、原典の本体が ScalaTest の `pending` だけで、typed に `PreStart` の signal は無い。試験は書かず、扱いをオーナーに伺っている。
+残る1件の Lifecycle must "must react to PreStart"（`BehaviorSpec.scala:207-209`）は、原典の本体が ScalaTest の `pending` だけで、確かめる中身が無い。typed に `PreStart` の signal も無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。
 
 ## ActorContextSpec
 
 22件のうち、compile だけを確かめる "be usable from Behavior.interpretMessage" を `actor_context_spec.rs` に移した。原典は `lazy val` を作るだけで動かさないので、移した試験も behavior を作るだけで動かさない。
 
-残る21件は、どれも系に actor を spawn して `TestProbe` で確かめる。`BehaviorTestKit` に書き換えると、試すのが本物の `ActorContext` ではなく stub の context になってしまうので、書き換えない。待つ束は次のとおりである（計画 §4.2）。
+"not allow null messages"（`ActorContextSpec.scala:662-669`）は、JVM の null を送ると `InvalidMessageException` になることを確かめる。Rust の参照と値に null は無く、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。
+
+残る20件は、どれも系に actor を spawn して `TestProbe` で確かめる。`BehaviorTestKit` に書き換えると、試すのが本物の `ActorContext` ではなく stub の context になってしまうので、書き換えない。待つ束は次のとおりである（計画 §4.2）。
 
 | ケース | 待つ束 |
 |:--|:--|
@@ -89,7 +93,6 @@
 | restart and stop a child actor | T4、T5 |
 | reset behavior upon restart | T4、T5 |
 | not reset behavior upon resume | T4、T5 |
-| not allow null messages | オーナーの判断待ち（`ActorContextSpec.scala:662-669`、JVM の null を送る検査。Rust の参照に null は無い） |
 
 原典はこれらを5つのデコレーション（Normal、TransformMessages、Deferred、NestedDeferred、Intercept）で回す。移す時は `BehaviorSpec` と同じく、ケースごとの試験でデコレーションを回す。
 

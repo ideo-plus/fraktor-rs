@@ -6543,7 +6543,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典22件のうち、compile だけを確かめる be usable from Behavior.interpretMessage の1件を #1273 で移した。残る21件は系に actor を spawn して TestProbe で確かめるので、系とテストキットが入る T1 以降に移す（束ごとの内訳は docs/design/issue-1273-behavior-actor-context-specs.md）。not allow null messages は JVM の null を送る検査で、扱いをオーナーに伺っている。'
+    reason: '原典22件のうち、compile だけを確かめる be usable from Behavior.interpretMessage の1件を #1273 で移した。not allow null messages は除外した。残る20件は系に actor を spawn して TestProbe で確かめるので、系とテストキットが入る T1 以降に移す（束ごとの内訳は docs/design/issue-1273-behavior-actor-context-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6554,7 +6554,11 @@ nodes:
     total: 22
     ported: 1
     passing: 1
-    excluded: []
+    excluded:
+    - name: "not allow null messages"
+      reason: "原典（ActorContextSpec.scala:662-669）は JVM の null を送ると InvalidMessageException になることを確かめる。Rust の参照と値に null は無く、null を送るコードが書けないので、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_spec.rs
@@ -7043,7 +7047,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典24件のうち23件を #1273 で behavior_spec.rs に書き、移せる8変種（Full・Receive・ReceiveMessageWithSame・ImmutableWithSignalScala・ImmutableScala・MutableScala・DeferredScala・InterceptScala）で回して成功した。どのケースも transformMessages（T1）・supervise（T4）・Java の DSL（オーナーの判断待ち）の変種でも回るので、変種が揃うまで23件を tests_not_counted に置く（#1311、docs/design/issue-1273-behavior-actor-context-specs.md）。残る1件の Lifecycle must "must react to PreStart" は原典の本体が pending だけで、扱いをオーナーに伺っている。'
+    reason: '原典24件のうち23件を #1273 で behavior_spec.rs に書き、移せる8変種（Full・Receive・ReceiveMessageWithSame・ImmutableWithSignalScala・ImmutableScala・MutableScala・DeferredScala・InterceptScala）で回して成功した。Java の DSL の6変種は Scala の同名の変種に畳んだ（オーナー、2026-12-06）。どのケースも transformMessages（T1）と supervise（T4）の変種でも回るので、変種が揃うまで23件を tests_not_counted に置く（#1311、docs/design/issue-1273-behavior-actor-context-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: []
@@ -7054,80 +7058,84 @@ nodes:
     total: 24
     ported: 0
     passing: 0
-    excluded: []
+    excluded:
+    - name: "must react to PreStart"
+      reason: "原典（BehaviorSpec.scala:207-209）の本体は ScalaTest の pending だけで、確かめる中身が無い。typed に PreStart の signal も無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/behavior_spec.rs
     tests_not_counted:
     - test: lifecycle_must_react_to_post_stop
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: lifecycle_must_react_to_post_stop_after_a_message
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: lifecycle_must_react_to_pre_restart
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: lifecycle_must_react_to_pre_restart_after_a_message
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: lifecycle_must_react_to_terminated
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: lifecycle_must_react_to_terminated_after_a_message
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: lifecycle_must_react_to_a_message_after_terminated
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: messages_must_react_to_two_messages
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: messages_must_react_to_a_message_after_missing_one
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: messages_must_react_to_a_message_after_ignoring_one
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: unhandled_must_return_unhandled
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: stopping_must_stop
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: becoming_must_be_in_state_a
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: becoming_must_switch_to_state_b
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: becoming_must_switch_back_to_state_a
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_post_stop_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_post_stop_after_a_message_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_pre_restart_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_pre_restart_after_a_message_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_terminated_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_terminated_after_a_message_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: become_with_lifecycle_must_react_to_a_message_after_terminated_after_swap
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
     - test: reuse_must_be_reusable
       kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4、Java の DSL はオーナーの判断待ち）が揃うまで数えない（#1311）。"
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
   goal: null
 - id: actor-typed-tests/src/test/java/jdocs/org/apache/pekko/typed/BubblingSampleTest.java
   name: actor-typed-tests:BubblingSampleTest
