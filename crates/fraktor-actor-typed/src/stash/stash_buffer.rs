@@ -25,11 +25,12 @@ use crate::{behavior::Behavior, context::ActorContext, stash::StashOverflowExcep
 
 /// The messages of a buffer and the unstash it is in.
 ///
-/// Each message is shared so that the buffer is only locked to copy the
-/// handles; `Clone` and `PartialEq` of a message run after the lock is
-/// released, so they may use the buffer.
+/// Each message sits behind its own lock, so that the buffer is only locked
+/// to copy the handles: `Clone` and `PartialEq` of a message run after the
+/// buffer's lock is released, so they may use the buffer, and a message only
+/// has to be `Send` for the buffer to be `Send` and `Sync`.
 struct StashState<T: 'static> {
-  messages: VecDeque<Arc<T>>,
+  messages: VecDeque<Arc<Mutex<T>>>,
   capacity: usize,
   /// The behavior of the unstash in progress, which a nested unstash that
   /// starts with `same` continues with.
@@ -107,7 +108,7 @@ impl<T: 'static> StashBuffer<T> {
     if state.messages.len() == state.capacity {
       return Err(StashOverflowException::new::<T>(state.capacity));
     }
-    state.messages.push_back(Arc::new(message));
+    state.messages.push_back(Arc::new(Mutex::new(message)));
     Ok(())
   }
 
@@ -122,7 +123,7 @@ impl<T: 'static> StashBuffer<T> {
   where
     T: PartialEq,
   {
-    self.snapshot().iter().any(|stashed| **stashed == *message)
+    self.snapshot().iter().any(|stashed| *stashed.lock() == *message)
   }
 
   /// Returns the oldest message, or `None` when the buffer is empty.
@@ -133,23 +134,29 @@ impl<T: 'static> StashBuffer<T> {
     T: Clone,
   {
     let head = self.lock().messages.front().cloned();
-    head.map(|message| T::clone(&message))
+    head.map(|message| message.lock().clone())
   }
 
   /// Calls `f` with each message, oldest first.
   ///
   /// `f` sees the messages the buffer held when this was called, and may use
   /// the buffer itself.
-  pub fn for_each(&self, mut f: impl FnMut(&T)) {
-    for message in &self.snapshot() {
-      f(message);
+  pub fn for_each(&self, mut f: impl FnMut(&T))
+  where
+    T: Clone,
+  {
+    for message in self.copies() {
+      f(&message);
     }
   }
 
   /// Returns whether `predicate` holds for a message, testing the oldest
   /// first.
-  pub fn exists(&self, mut predicate: impl FnMut(&T) -> bool) -> bool {
-    self.snapshot().iter().any(|message| predicate(message))
+  pub fn exists(&self, predicate: impl FnMut(&T) -> bool) -> bool
+  where
+    T: Clone,
+  {
+    self.copies().iter().any(predicate)
   }
 
   /// Lets `behavior` handle every message the buffer holds now, oldest first,
@@ -173,11 +180,14 @@ impl<T: 'static> StashBuffer<T> {
   /// results.
   ///
   /// Mirrors `StashBuffer.unstash`. The number is fixed when this is called:
-  /// at most the messages the buffer holds then, so a message the behavior
-  /// stashes while it handles one waits for the next call. The buffer is
-  /// checked before each message, so a clear stops the call. When the
-  /// behavior stops, the messages this call would still have taken go to the
-  /// dead letters.
+  /// at most the messages the buffer holds then. The call takes the head of
+  /// the buffer each time, so a message the behavior stashes while it handles
+  /// one goes behind the messages already there and usually waits for the
+  /// next call. The buffer is checked before each message, so a clear stops
+  /// the call; but when the behavior clears the buffer and then stashes, the
+  /// call goes on with what it stashed, until it has taken its number. When
+  /// the behavior stops, the messages this call would still have taken go to
+  /// the dead letters.
   ///
   /// # Panics
   ///
@@ -276,11 +286,22 @@ impl<T: 'static> StashBuffer<T> {
     T: Clone,
   {
     let head = self.lock().messages.pop_front();
-    head.map(|message| Arc::try_unwrap(message).unwrap_or_else(|shared| T::clone(&shared)))
+    head.map(|message| match Arc::try_unwrap(message) {
+      | Ok(owned) => owned.into_inner(),
+      | Err(shared) => shared.lock().clone(),
+    })
   }
 
-  fn snapshot(&self) -> Vec<Arc<T>> {
+  fn snapshot(&self) -> Vec<Arc<Mutex<T>>> {
     self.lock().messages.iter().cloned().collect()
+  }
+
+  /// Clones each message the buffer holds now, after its lock is released.
+  fn copies(&self) -> Vec<T>
+  where
+    T: Clone,
+  {
+    self.snapshot().iter().map(|message| message.lock().clone()).collect()
   }
 
   fn lock(&self) -> MutexGuard<'_, StashState<T>> {

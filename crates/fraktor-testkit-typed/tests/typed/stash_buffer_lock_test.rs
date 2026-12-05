@@ -15,11 +15,15 @@
 // This file has been modified from the Apache Pekko original.
 
 // A message's `Clone` and `PartialEq` may use the buffer that holds it, so the
-// buffer runs them without holding its lock (#1200).
+// buffer runs them without holding its lock; and a message that is only `Send`
+// still makes a buffer a behavior can capture (#1200).
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc, Mutex,
+use std::{
+  cell::Cell,
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+  },
 };
 
 use fraktor_actor_typed::{
@@ -101,4 +105,19 @@ fn an_unstashed_message_may_read_its_buffer() {
   assert_eq!(handled.load(Ordering::SeqCst), 2);
   assert!(buffer.is_empty());
   home.lock().expect("home").take();
+}
+
+fn send_and_sync<T: Send + Sync>(_: &T) {}
+
+#[test]
+fn a_buffer_of_messages_that_are_only_send_is_send_and_sync() {
+  let buffer = StashBuffer::<Cell<u32>>::new(2);
+  buffer.stash(Cell::new(1));
+  send_and_sync(&buffer);
+  let behavior: Behavior<Cell<u32>> =
+    Behaviors::receive(move |_: &mut dyn ActorContext<Cell<u32>>, message: Cell<u32>| {
+      buffer.stash(message);
+      Behaviors::same()
+    });
+  drop(behavior);
 }
