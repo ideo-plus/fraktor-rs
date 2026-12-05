@@ -366,6 +366,10 @@ jobs:
       - name: execution permit traces are current
         if: ${{ matrix.part == 'fixtures' }}
         run: python3 scripts/execution_permit_traces.py --check
+      # The bounds that condition-one-coverage measures against (#1158).
+      - name: condition_one_clones sections are current
+        if: ${{ matrix.part == 'fixtures' }}
+        run: python3 scripts/condition_one_clones_sections.py --check
       - name: quint-connect MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
