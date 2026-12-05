@@ -15,6 +15,12 @@ RUNS = (
     "aPanickingPreRestartStillRestartsTest",
     "aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest",
     "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
+    # These leave system messages pending before an input, so the replay
+    # steps the actors one run at a time (#347, #348).
+    "aChildStoppedFromOutsideIsNotWaitedForTest",
+    "aChildStoppedByADecisionIsWaitedForTest",
+    "aFailedStartStoppedFromOutsideIsCreatedAgainTest",
+    "aStuckParentStoppedAgainEndsTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = ("phase", "inc", "inst", "instance", "postStops", "restarts", "preRestarts", "children", "sys", "stash")
@@ -29,8 +35,9 @@ def project_world(world: dict) -> dict:
     return {"actors": {"#map": actors}, "notices": notices, **kept}
 
 
-# The runs from `init` that leave nothing pending before each input and at
-# the end, so the system can run until idle between inputs.
+# The runs from `init` that the replay drives on an actor tree: by running
+# the system until idle between inputs, or, for the runs that leave system
+# messages pending before an input, by stepping its actors.
 FIXTURE = actor_fixture("actor_termination",
     runs=RUNS,
     fields=("w",),
@@ -53,6 +60,15 @@ FIXTURE = actor_fixture("actor_termination",
             ("pre_restart_panic_aborts", "PreRestartPanicAborts", ("aPanickingPreRestartStillRestartsTest",)),
             ("pre_restart_panic_fatal", "PreRestartPanicFatal", ("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",)),
             ("untold_escalation", "UntoldEscalation", ("untoldEscalationLeavesTheParentSuspendedTest",)),
+            ("stash_while_terminating", "StashWhileTerminating",
+             ("aFailedStartStoppedFromOutsideIsCreatedAgainTest",)),
+            ("mark_any_stop", "MarkAnyStop", ("markAnyStopWaitsForAChildStoppedFromOutsideTest",)),
+            ("unmarked_stop_decision", "UnmarkedStopDecision",
+             ("unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest",)),
+            ("restart_while_terminating", "RestartWhileTerminating",
+             ("restartWhileTerminatingRestartsAStoppingChildTest",)),
+            ("no_restop_while_terminating", "NoRestopWhileTerminating",
+             ("noRestopWhileTerminatingLeavesTheStuckParentTest",)),
         )
     ),
 )
