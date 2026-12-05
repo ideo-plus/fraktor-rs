@@ -33,15 +33,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownSettings;
-use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationWaitError};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownSettings;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, TerminationWaitError};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use serde::Deserialize;
 
 type Log = Arc<Mutex<Vec<String>>>;

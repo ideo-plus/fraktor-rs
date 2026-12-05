@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::{ActorEventBus, EventClass};
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::{ActorEventBus, EventClass};
 
 #[test]
 fn stopping_a_subscriber_after_dropping_its_bus_does_not_publish_bus_debug() {

@@ -59,19 +59,19 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 #[cfg(feature = "test-support")]
-use fraktor_actor::kernel::actor::test_support::ActorHandle;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, IllegalStateException,
   InvalidActorNameException, Kill, PoisonPill, Props, SuppressedDeadLetter, Terminated,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 const SYSTEM_NAME: &str = "Stop";
 

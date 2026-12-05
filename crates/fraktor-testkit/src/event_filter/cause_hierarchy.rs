@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::string::String;
 use std::sync::OnceLock;
 
-use fraktor_actor::kernel::actor::logging::Error;
+use fraktor_actor_kernel::kernel::actor::logging::Error;
 
 /// Static built-in JVM and Pekko exception hierarchy shared by `EventFilter::apply`.
 static BUILTIN_HIERARCHY: OnceLock<CauseHierarchy> = OnceLock::new();

@@ -36,11 +36,11 @@
 // fields, so the port asserts each of them. The lengths of the answer,
 // authority and additional sections are asserted as in the original.
 //
-// The port's types live at `fraktor_actor::kernel::io::dns`. Until they exist
+// The port's types live at `fraktor_actor_kernel::kernel::io::dns`. Until they exist
 // the file does not compile: that compile error is the intended red for this
 // node.
 
-use fraktor_actor::kernel::io::dns::{Message, RecordClass, RecordType};
+use fraktor_actor_kernel::kernel::io::dns::{Message, RecordClass, RecordType};
 
 // "parse a response that is truncated mid-message"
 #[test]

@@ -42,19 +42,20 @@ use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::test_support::ActorHandle;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{
-  Directive, FailureCatcher, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
+use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::{
+  Directive, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
 };
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::Clock;
 
 const SYSTEM_NAME: &str = "Stop";
 const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";

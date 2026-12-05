@@ -35,17 +35,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, FunctionRef, Kill, PoisonPill, Props, RegisterTerminationHook, Terminated,
   TerminationHook, TerminationHookDone, UnhandledMessage,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
-use fraktor_actor::kernel::event::{EventClass, EventStream};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, RejectedExecutionException};
+use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 /// A record kept outside every system, so ending a system cannot empty it.
 #[derive(Clone, Default)]

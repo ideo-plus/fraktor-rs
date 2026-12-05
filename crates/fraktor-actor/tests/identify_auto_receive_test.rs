@@ -29,17 +29,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorIdentity, DeadLetter, Identify, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
   SuppressedDeadLetter, Terminated, UnhandledMessage,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::timeout::Timeout;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;

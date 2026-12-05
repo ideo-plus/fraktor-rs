@@ -20,16 +20,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{
-  logging::{Info, LogEvent},
+use fraktor_actor_kernel::kernel::actor::logging::{Info, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{
   DeadLetter, DeadLetterLogLimit, DeadLetterSettings, Dropped, Terminated, UnhandledMessage,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestKit;
 

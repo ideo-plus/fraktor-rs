@@ -27,14 +27,17 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use fraktor_actor::adaptor::{attach_wait_driver, ActorNotFound, AskError, ChannelBoundary, ResolveOneFuture};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorIdentity, Identify, PoisonPill, Props, Terminated};
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::timeout::Timeout;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorIdentity, ActorNotFound, Identify, PoisonPill, Props, ResolveOneFuture, Terminated,
+};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::AskError;
+use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;

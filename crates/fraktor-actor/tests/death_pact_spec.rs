@@ -31,15 +31,15 @@ use core::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::logging::{Error, LogEvent};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::logging::{Error, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeathPactException, Kill, Props, Terminated, UnhandledMessage,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::{Directive, FailureKind, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::{Directive, FailureKind, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;

@@ -82,7 +82,7 @@ use std::{
   sync::Arc,
 };
 
-use fraktor_actor::kernel::byte_string::ByteString;
+use fraktor_actor_kernel::kernel::byte_string::ByteString;
 
 // ---------------------------------------------------------------------------
 // Inputs

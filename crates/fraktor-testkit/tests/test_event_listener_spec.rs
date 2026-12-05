@@ -26,7 +26,7 @@
 use core::any::Any;
 use core::fmt;
 
-use fraktor_actor::kernel::actor::logging;
+use fraktor_actor_kernel::kernel::actor::logging;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;

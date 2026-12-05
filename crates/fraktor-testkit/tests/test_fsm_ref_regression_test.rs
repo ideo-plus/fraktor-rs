@@ -45,21 +45,23 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::adaptor::UnwindCatcher;
-use fraktor_actor::kernel::actor::test_support::FsmControl;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::test_support::FsmControl;
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, DeadLetter, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView, Props,
   StateTimeout, SubscribeTransitionCallBack, Transition,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy};
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::{
+  Directive, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy,
+};
+use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
@@ -937,7 +939,7 @@ fn set_state_while_another_thread_runs_receive_is_refused_until_stage_five() {
 // 10.4 (item 2) and section 10.7 (item 10).
 struct Clockless(ChannelBoundary);
 
-impl fraktor_actor::kernel::executor::ShardBoundary for Clockless {
+impl fraktor_actor_kernel::kernel::executor::ShardBoundary for Clockless {
   fn post(&self, envelope: Envelope) {
     self.0.post(envelope);
   }
@@ -1066,7 +1068,7 @@ fn check_public_deadlines(direct: bool) {
     let sender = w.system.dead_letters();
     if direct {
       let outcome = w.system.downgrade().receive_directly(&w.fsm.actor_ref(), Message::new(control), sender);
-      assert!(matches!(outcome, fraktor_actor::kernel::supervision::RunOutcome::Completed));
+      assert!(matches!(outcome, fraktor_actor_port::supervision::RunOutcome::Completed));
     } else {
       w.fsm.tell(control, sender);
       w.settle();
@@ -1215,7 +1217,7 @@ fn check_public_omission(direct: bool) {
     let sender = w.system.dead_letters();
     if direct {
       let outcome = w.system.downgrade().receive_directly(&w.fsm.actor_ref(), Message::new(control), sender);
-      assert!(matches!(outcome, fraktor_actor::kernel::supervision::RunOutcome::Completed));
+      assert!(matches!(outcome, fraktor_actor_port::supervision::RunOutcome::Completed));
     } else {
       w.fsm.tell(control, sender);
       w.settle();

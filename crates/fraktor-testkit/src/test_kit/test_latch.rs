@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::time::Instant;
 
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
 use crate::test_kit_extension::TestKitSettings;
 

@@ -27,14 +27,14 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props, Terminated};
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoisonPill, Props, Terminated};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 
 const SYSTEM_NAME: &str = "UserGuardianHook";
 const HOOK_FAILED_CAUSE: &str = "IllegalStateException";
@@ -168,8 +168,8 @@ fn record_call(log: &HookLog, context: &ActorContext<'_>, child: &ActorRef, sibl
 
 #[test]
 fn unhandled_user_receive_clears_failed_sender_before_later_self_stop() {
-  use fraktor_actor::kernel::actor::{Terminated, UnhandledMessage};
-  use fraktor_actor::kernel::event::EventClass;
+  use fraktor_actor_kernel::kernel::actor::{Terminated, UnhandledMessage};
+  use fraktor_actor_kernel::kernel::event::EventClass;
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let captured = Arc::clone(&calls);
@@ -399,10 +399,11 @@ fn m1_normal_stop_after_supervision_stop_does_not_leak_previous_failed_sender() 
 #[cfg(all(feature = "std", feature = "test-support"))]
 #[test]
 fn failure_in_an_unhandled_callback_is_decided_after_the_guardians_receive() {
-  use fraktor_actor::kernel::actor::test_support::ActorHandle;
-  use fraktor_actor::kernel::actor::UnhandledMessage;
-  use fraktor_actor::kernel::event::EventClass;
-  use fraktor_actor::kernel::supervision::{FailureKind, RunOutcome};
+  use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
+  use fraktor_actor_kernel::kernel::actor::UnhandledMessage;
+  use fraktor_actor_kernel::kernel::event::EventClass;
+  use fraktor_actor_kernel::kernel::supervision::FailureKind;
+  use fraktor_actor_port::supervision::RunOutcome;
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let decisions = Arc::new(Mutex::new(Vec::new()));
@@ -919,7 +920,7 @@ fn resumed_failure_system(calls: &HookLog) -> (ActorSystem, ActorRef, ActorRef) 
 
 #[test]
 fn identify_user_receive_clears_resumed_failure_sender() {
-  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+  use fraktor_actor_kernel::kernel::actor::{ActorIdentity, Identify};
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let (mut system, user, a) = resumed_failure_system(&calls);
@@ -964,7 +965,7 @@ fn poison_pill_user_receive_clears_resumed_failure_sender() {
 
 #[test]
 fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
-  use fraktor_actor::kernel::actor::Kill;
+  use fraktor_actor_kernel::kernel::actor::Kill;
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let (mut system, user, a) = resumed_failure_system(&calls);
@@ -997,7 +998,7 @@ fn guardian_delivery_replay_m1_rejects_a_direct_kill_that_leaves_user_running() 
 /// Replays the direct-user run of `fixture` and fails at the first step whose
 /// state differs.
 fn replay_direct_user(fixture: &str) {
-  use fraktor_actor::kernel::actor::Kill;
+  use fraktor_actor_kernel::kernel::actor::Kill;
 
   #[derive(serde::Deserialize)]
   #[serde(rename_all = "camelCase")]
@@ -1045,7 +1046,7 @@ fn replay_direct_user(fixture: &str) {
 
 #[test]
 fn failed_identify_user_receive_keeps_its_sender_for_termination_hooks() {
-  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+  use fraktor_actor_kernel::kernel::actor::{ActorIdentity, Identify};
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let (mut system, user, a) = resumed_failure_system(&calls);
@@ -1070,9 +1071,9 @@ fn failed_identify_user_receive_keeps_its_sender_for_termination_hooks() {
 #[cfg(all(feature = "std", feature = "test-support"))]
 #[test]
 fn failed_identify_keeps_its_sender_when_the_child_failure_is_still_queued() {
-  use fraktor_actor::kernel::actor::test_support::ActorHandle;
-  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
-  use fraktor_actor::kernel::supervision::RunOutcome;
+  use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
+  use fraktor_actor_kernel::kernel::actor::{ActorIdentity, Identify};
+  use fraktor_actor_port::supervision::RunOutcome;
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let (mut system, user, a) = resumed_failure_system(&calls);

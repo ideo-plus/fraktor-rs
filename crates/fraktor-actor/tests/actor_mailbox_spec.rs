@@ -22,27 +22,23 @@ use std::{
   sync::{mpsc, Arc, Mutex},
 };
 
-use fraktor_actor::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor::{
-      dispatch_settings::{
-        CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
-      },
-      Actor, ActorContext, ActorCreationError, DeadLetter, PoolKind, Props, RouterConfig,
-    },
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    dispatch::{
-      BoundedQueue, ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory,
-      DEFAULT_DISPATCHER_ID,
-    },
-    event::EventClass,
-    message::Message,
-    setup::ActorSystemSetup,
-    sync::LockFactory,
-  },
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
+  CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
 };
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, DeadLetter, PoolKind, Props, RouterConfig,
+};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{
+  BoundedQueue, ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory,
+  DEFAULT_DISPATCHER_ID,
+};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_port::sync::LockFactory;
 
 const DEFAULT: &str = "pekko.actor.default-mailbox";
 const BOUNDED: &str = "pekko.actor.mailbox.bounded-queue-based";

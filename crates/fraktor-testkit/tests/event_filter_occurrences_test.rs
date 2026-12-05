@@ -17,7 +17,7 @@
 use std::panic::catch_unwind;
 use std::panic::AssertUnwindSafe;
 
-use fraktor_actor::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 

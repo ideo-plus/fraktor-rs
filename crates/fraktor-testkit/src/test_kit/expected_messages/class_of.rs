@@ -20,7 +20,7 @@ use core::any::Any;
 use core::fmt;
 use core::marker::PhantomData;
 
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::message::Message;
 
 /// Names a type whose messages a test expects.
 ///

@@ -38,7 +38,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor::kernel::index::Index;
+use fraktor_actor_kernel::kernel::index::Index;
 
 struct SplitMix64(u64);
 

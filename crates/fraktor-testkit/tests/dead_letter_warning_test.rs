@@ -17,9 +17,9 @@
 use std::{process::Command, sync::Arc};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel, Mdc, Warning};
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel, Mdc, Warning};
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_testkit::{
   event_filter::{EventFilter, EventSinkRegistry},
   fraktorspec::FraktorSpec,

@@ -26,7 +26,7 @@ pub use event_sink_registry::EventSinkRegistry;
 
 use std::sync::Arc;
 
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
 impl EventFilter {
   /// Runs `body` while muting the events this filter matches, and

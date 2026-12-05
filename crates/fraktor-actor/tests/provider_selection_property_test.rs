@@ -23,7 +23,7 @@
 // string, long strings, and non-ASCII text. These are not ports of
 // Pekko cases and are not counted in the ledger.
 
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   ProviderSelection, CLUSTER_PROVIDER_FQCN, LOCAL_PROVIDER_FQCN, REMOTE_PROVIDER_FQCN,
 };
 

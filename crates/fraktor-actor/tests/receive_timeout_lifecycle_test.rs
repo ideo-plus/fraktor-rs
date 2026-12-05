@@ -48,15 +48,15 @@ use core::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, Fsm, FsmState, Kill, NotInfluenceReceiveTimeout, PoisonPill, Props, ReceiveTimeout,
   ReceiveTimeoutSetting, StateTimeout,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
+use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::{ReceiveWhile, TestProbe};
 

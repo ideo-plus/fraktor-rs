@@ -34,7 +34,7 @@ use std::io::Write;
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
+use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 use fraktor_testkit::metrics_kit::{
   AveragingGauge, ConsoleReporter, HdrHistogram, KnownOpsInTimespanTimer, Metric, MetricKey, MetricsError, MetricsKit,
   MetricsKitSettings,

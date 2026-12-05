@@ -20,7 +20,7 @@
 // a marker. This case checks the one point the existing regression cannot: an
 // event built by the existing constructors answers no marker.
 
-use fraktor_actor::kernel::actor::logging::{Error, Info};
+use fraktor_actor_kernel::kernel::actor::logging::{Error, Info};
 
 const SPEC_CLASS: &str = "org.apache.pekko.event.MarkerLoggingSpec";
 const SPEC_LOG_CLASS: i32 = 3;

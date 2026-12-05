@@ -97,7 +97,9 @@
 
 #![deny(clippy::unreachable)]
 
-use fraktor_actor::kernel::byte_string::{ByteString, ByteStringInputStream, EndOfStreamError, IndexOutOfBoundsError};
+use fraktor_actor_kernel::kernel::byte_string::{
+  ByteString, ByteStringInputStream, EndOfStreamError, IndexOutOfBoundsError,
+};
 
 // The original's `new UnsynchronizedByteArrayInputStream("abc".getBytes(UTF_8))`.
 fn abc_stream() -> ByteStringInputStream {
