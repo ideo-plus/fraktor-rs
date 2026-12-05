@@ -1054,10 +1054,10 @@ nodes:
     module: actor-tests
     class: ActorSelectionSpec
     test_cases_approx: 28
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典28件のうち9件を移植し、9件が通る（#1269）。残る19件は、移植に要る選択の API が無いので未移植のまま数える。文字列のパスでの選択と ActorContext.actorSelection（#1305）が「An ActorSystem must」の5件、「An ActorContext must」の6件、send messages to string path、forward to selection に要る。任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が send messages directly、send messages with correct sender、drop messages which cannot be delivered と、compare equally、print nicely、have a stringly serializable path に要る。Hash・原典の形の toString・toSerializationFormat（#1307）が compare equally、print nicely、have a stringly serializable path に要る。ActorSelection.forward（#1308）が forward to selection に要る。各 issue が閉じて残りのケースを移すまで red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond', 'receive-while', 'receive-n']
     premise_flags: ['nano-time']
@@ -1065,14 +1065,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 28
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_selection_spec.rs
+  goal: G0issue1269
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSelectionTest.java
   name: actor-tests:ActorSelectionTest
   kind: test
@@ -2534,19 +2534,15 @@ nodes:
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
   name: actor-tests:DeathWatchSpec
-  # 前提（#207 の独立レビュー F1）: 「fail a monitor which does not handle Terminated()」は
-  # Actor.unhandled の Terminated 分岐（DeathPactException と既定の Stop）が要る。未移植で、
-  # 今の ActorContext::unhandled は Terminated も UnhandledMessage として報告し、Failed は来ない。
-  # 移植は https://github.com/ideo-plus/fraktor-rs/issues/219 。待ちの失敗をケースの除外で済ませない。
   kind: test
   pekko:
     module: actor-tests
     class: DeathWatchSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典11件のうち10件を移植し、10件が通る（#1269）。only notify when watching は、監視していないアクターへ InternalActorRef.sendSystemMessage で DeathWatchNotification を送る。試験からその口を使えないので未移植のまま数える（#1309）。#1309 が閉じてこのケースを移すまで red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'last-sender', 'event-filter', 'test-latch', 'receive-while']
     premise_flags: []
@@ -2554,14 +2550,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/death_watch_spec.rs
+  goal: G0issue1269
 - id: actor-tests/src/test/scala/org/apache/pekko/serialization/DecompressionSpec.scala
   name: actor-tests:DecompressionSpec
   kind: test
