@@ -47,7 +47,7 @@ class SelectRustScopeTest(unittest.TestCase):
             scope_for_paths([
                 "docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_pr.sh",
                 "docs/design/issue-206-file-origin.tsv", "docs/baseline/v2.0.0-undocumented-nodes.tsv",
-                "quint-verify.json", "tools/kernel-loom-tests/src/lib.rs",
+                "quint-verify.json", "tools/kernel-loom-tests/src/lib.rs", "NOTICE",
             ], GRAPH),
             set(),
         )
