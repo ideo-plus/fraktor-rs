@@ -145,6 +145,11 @@ impl ActorRef {
     self.kind == ActorRefKind::TemporaryReply
   }
 
+  /// Returns whether this handle is the head of a router.
+  pub(crate) fn is_router_head(&self) -> bool {
+    self.kind == ActorRefKind::RouterHead
+  }
+
   pub(crate) fn dead_letters_owner(&self) -> Option<&Weak<SharedTables>> {
     match &self.endpoint {
       | Endpoint::DeadLetters(dead_letters) => dead_letters.owner.get(),

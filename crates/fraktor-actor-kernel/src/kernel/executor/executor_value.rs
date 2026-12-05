@@ -3094,12 +3094,15 @@ impl SharedTables {
     )
   }
 
-  /// Answers a queue factory that threw while creating an actor.
+  /// Answers a queue factory that threw while creating an actor under
+  /// `parent`.
   ///
-  /// A child is refused with a `ConfigurationException` that keeps the thrown
-  /// value as its cause (`ActorRefProvider.scala:720-725`).
-  fn refuse_queue(origin: SpawnOrigin, problem: String, payload: PanicPayload) -> ActorCreationError {
-    if origin == SpawnOrigin::External {
+  /// The creation is refused with a `ConfigurationException` that keeps the
+  /// thrown value as its cause (`ActorRefProvider.scala:720-725`). A routee
+  /// that a pool's head starts lets the value unwind as before: refusing the
+  /// pool when a routee is refused is #1186.
+  fn refuse_queue(parent: Option<&ActorRef>, problem: String, payload: PanicPayload) -> ActorCreationError {
+    if parent.is_some_and(ActorRef::is_router_head) {
       crate::kernel::execution_host::resume_panic(payload);
     }
     ConfigurationException::with_thrown(problem, ErrorCause::from_payload(payload)).into()
@@ -3980,7 +3983,9 @@ impl SharedTables {
       let (capacities, mailbox) = match self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred)
       {
         | Ok(built) => built,
-        | Err(payload) => return Err(Self::refuse_queue(origin, Self::router_queue_problem(&path, &props), payload)),
+        | Err(payload) => {
+          return Err(Self::refuse_queue(parent.as_ref(), Self::router_queue_problem(&path, &props), payload))
+        },
       };
       let routed =
         Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
@@ -4032,7 +4037,9 @@ impl SharedTables {
     };
     let (capacities, mailbox) = match self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred) {
       | Ok(built) => built,
-      | Err(payload) => return Err(Self::refuse_queue(origin, Self::router_queue_problem(&path, &props), payload)),
+      | Err(payload) => {
+        return Err(Self::refuse_queue(parent.as_ref(), Self::router_queue_problem(&path, &props), payload))
+      },
     };
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
@@ -4129,7 +4136,7 @@ impl SharedTables {
       | Ok(built) => built,
       | Err(payload) => {
         let problem = router_problem.unwrap_or_else(|| Self::queue_problem(&path, &props));
-        return Err(Self::refuse_queue(origin, problem, payload));
+        return Err(Self::refuse_queue(parent.as_ref(), problem, payload));
       },
     };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
