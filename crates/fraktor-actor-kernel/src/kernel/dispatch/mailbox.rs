@@ -593,7 +593,14 @@ impl<C: MailboxCell> Mailbox<C> {
     });
     match held {
       | None => CloseDrain::empty(),
-      | Some((messages, system, cell)) => CloseDrain { messages, system: Vec::from(system), cell },
+      | Some((messages, system, cell)) => {
+        // Senders waiting for room in the drained queue are woken outside
+        // the gate, and each finds the mailbox closed.
+        if !shares_queue {
+          queue.wake_waiting_senders();
+        }
+        CloseDrain { messages, system: Vec::from(system), cell }
+      },
     }
   }
 

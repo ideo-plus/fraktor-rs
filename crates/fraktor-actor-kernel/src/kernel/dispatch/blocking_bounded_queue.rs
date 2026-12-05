@@ -53,8 +53,10 @@ struct Held {
 /// and sends it to dead letters when the offer times out. Here the offer that
 /// does not wait is [`enqueue_classified`](MessageQueue::enqueue_classified),
 /// and the wait is [`wait_for_room`](MessageQueue::wait_for_room), which the
-/// mailbox calls outside its gate. Every dequeue that takes an envelope, and
-/// every drain, wakes all the waiting senders, as `notFull` is signalled.
+/// mailbox calls outside its gate. Every dequeue that takes an envelope wakes
+/// all the waiting senders, as `notFull` is signalled, and so does
+/// [`wake_waiting_senders`](MessageQueue::wake_waiting_senders), which a
+/// closing mailbox calls after its drain, outside its gate.
 ///
 /// The kernel does not block: a waiting sender sleeps on a signal of its own
 /// from the execution host (`ExecutionHost::new_wait_signal`), and measures
@@ -172,10 +174,13 @@ impl MessageQueue for BlockingBoundedQueue {
 
   fn drain(&self) -> Vec<Envelope> {
     // The queue is swapped out whole, so a closed mailbox keeps no buffer
-    // and no envelope is dropped inside the lock. The waiting senders are
-    // woken, so that each goes back to the gate and finds it closed.
-    let (envelopes, waiting) = self.held.with(|held| (mem::take(&mut held.envelopes), mem::take(&mut held.waiting)));
-    Self::wake(waiting);
-    Vec::from(envelopes)
+    // and no envelope is dropped inside the lock. The mailbox drains inside
+    // its gate, so the waiting senders are woken later, by
+    // `wake_waiting_senders`.
+    Vec::from(self.held.with(|held| mem::take(&mut held.envelopes)))
+  }
+
+  fn wake_waiting_senders(&self) {
+    Self::wake(self.held.with(|held| mem::take(&mut held.waiting)));
   }
 }

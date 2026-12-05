@@ -35,14 +35,15 @@ loop
   Closed   → Err（dead letters へ）
   Full     → 門の外で queue.wait_for_room(&mut spent)
              偽（時間切れ）なら Err（dead letters へ）、真ならもう一度申し出る
+             （起こされても、1 回の眠りが切れても、門に戻って申し出る）
 ```
 
 - 待つのは門の外です。門を持ったまま待つと、閉じる側も取り出す側も止まります（§3.2）。
 - 起きた送り手は、門の中で「閉じたか」と「空きがあるか」を両方見直します。空きを別の送り手に取られていれば、残りの時間でもう一度待ちます。
-- 閉じる側は、門の中で列を `drain` します。待てる列の `drain` は、待っている送り手を全員起こします。起きた送り手は門で閉じたことを見て、dead letters へ流します。
+- 閉じる側は、門の中で閉じて列を `drain` し、門を出てから `MessageQueue::wake_waiting_senders` で待っている送り手を全員起こします。待っている送り手の signal を門の中で鳴らさないためです（AGENTS.md の「ロック保持中にコールバックを実行しない」）。起きた送り手は門で閉じたことを見て、dead letters へ流します。`drain` のあとは列が空なので、起こす前に待ちに入ろうとした送り手は空きを見つけて門に戻り、閉じたことを見ます。
 - 列を共有する Balancing の mailbox は、今と同じく門を通らずに列へ積みます。
 
-公開の trait `MessageQueue` に、既定の実装を持つ `wait_for_room(&self, spent: &mut Duration) -> bool` を足します。原典に一対一の関数はありません。原典の待ちは `BlockingQueue.offer(handle, timeout)` の中にあります。fraktor では門の外で待つ口が要るので、別の口にします。既定の実装は待たずに `false` を返します（待ち時間 0）。利用者の列も、原典の `BoundedMessageQueueSemantics` のように待てます。既存のシグネチャは変えません（中将の承認、2026-12-05）。
+公開の trait `MessageQueue` に、既定の実装を持つ `wait_for_room(&self, spent: &mut Duration) -> bool` を足します。原典に一対一の関数はありません。原典の待ちは `BlockingQueue.offer(handle, timeout)` の中にあります。fraktor では門の外で待つ口が要るので、別の口にします。既定の実装は待たずに `false` を返します（待ち時間 0）。利用者の列も、原典の `BoundedMessageQueueSemantics` のように待てます。同じ理由で、閉じたあと門の外で待ちを起こす `wake_waiting_senders(&self)`（既定は何もしない）も足します。原典では `drain` が `notFull` を鳴らします。既存のシグネチャは変えません（中将の承認、2026-12-05）。
 
 ### 3.2 kernel の `BlockingBoundedQueue` と、待ちの port
 
@@ -54,7 +55,7 @@ loop
 | port（既存） | `ExecutionHost::wait_time`、`ExecutionHost::new_wait_signal` | 待つ送り手ごとに 1 つ signal を作り、壁の時計で待った時間を測る |
 | adaptor-std（既存） | `StdExecutionHost` | `Instant` と Condvar の signal |
 
-新しい port の trait は足しません。待つ送り手が自分の signal を列の待ち一覧に入れ、取り出し（`dequeue` が 1 件取ったとき）と `drain` が一覧を全部取り出して鳴らします。これが原典の `notFull` の `signalAll` に当たります。送り手ごとに signal が別なので、1 つの旗を 1 人が取って残りが寝過ごすことはありません（`WakeSignal` の旗は、待った 1 人が下ろします）。鳴らす前の旗は残るので、一覧に入ってから眠るまでの間に鳴っても失いません。
+新しい port の trait は足しません。待つ送り手が自分の signal を列の待ち一覧に入れ、取り出し（`dequeue` が 1 件取ったとき）と `wake_waiting_senders` が一覧を全部取り出して鳴らします。これが原典の `notFull` の `signalAll` に当たります。送り手ごとに signal が別なので、1 つの旗を 1 人が取って残りが寝過ごすことはありません（`WakeSignal` の旗は、待った 1 人が下ろします）。鳴らす前の旗は残るので、一覧に入ってから眠るまでの間に鳴っても失いません。
 
 `wait_for_room` の順序は `LinkedBlockingQueue.offer` に合わせます。
 
@@ -98,7 +99,7 @@ kernel はスレッドを止めません。止まるのは host の signal で�
 | 項目 | 中身 |
 |:---|:---|
 | 状態 | 列（容量 1）、閉じたか、起こした回数 `epoch`、送り手 3 人の段（`Idle`、`Gap`（門を出て待ちに入る前）、`Blocked`、`Retrying`、`Done`）と眠ったときの `epoch`、届いたもの、dead letters |
-| 手 | `offer`（門の中）、`enterWait`（列のロックの中で空きを見るか眠る）、`wake`（起こされた送り手が空きを見直す）、`timeOut`、`dequeue`（全員を起こす）、`close`（閉じて流し、全員を起こす） |
+| 手 | `offer`（門の中）、`enterWait`（列のロックの中で空きを見るか眠る）、`wake`（起こされた送り手が門に戻る）、`sleepEnds`（1 回の眠りが切れて門に戻る）、`timeOut`（門の外で空きが無く時間が切れた送り手を dead letters へ。空きが時間切れより先）、`dequeue`（全員を起こす）、`close`（閉じて流し、全員を起こす。Rust では門を出てから起こすが、模型では 1 手にまとめる） |
 | 不変条件 | `withinCapacity`、`noLateEnqueue`（閉じたら列は空）、`noLossNoDuplication`、`closeWakesWaiters`（閉じたら眠っている送り手は全員起こされている）、`roomWakesWaiters`（空きがあれば同じ） |
 | 負の対照 | `LateEnqueue`（起きた送り手が閉じたかを見ずに積む。`noLateEnqueue` が破れる）、`CloseNoWake`（閉じても起こさない。`closeWakesWaiters` が破れる）。どちらも `run` で破れを確かめる |
 
@@ -111,7 +112,7 @@ Rust の再生は `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_push_
 | コマンド | 結果 |
 |:---|:---|
 | `quint test crates/fraktor-actor/specs/bounded_push_wait.qnt` | 6 件通る |
-| `quint run --invariant=invariant --max-steps=20 --max-samples=10000` | 違反なし |
-| 同じ、`--init=initLateEnqueue` と `--init=initCloseNoWake` | どちらも違反を見つける |
+| `quint run --invariant=invariant --max-steps=20 --max-samples=10000 crates/fraktor-actor/specs/bounded_push_wait.qnt` | 違反なし |
+| `quint run --init=initLateEnqueue --invariant=invariant --max-steps=20 --max-samples=10000 crates/fraktor-actor/specs/bounded_push_wait.qnt`（`--init=initCloseNoWake` も同じ） | どちらも違反を見つける |
 
 Rust の試験は、ローカルの Rust のビルドが止まっている間はブランチの CI で確かめます。結果は PR に書きます。

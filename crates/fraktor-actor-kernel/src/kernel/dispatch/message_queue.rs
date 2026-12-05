@@ -79,13 +79,23 @@ pub trait MessageQueue: Send + Sync {
   /// `spent` is how long this send has already waited; the queue adds the
   /// time it waits now. A queue that returns `false` has used up its push
   /// time-out, and the mailbox sends the envelope to dead letters. A queue
-  /// that waits returns after any `dequeue` or `drain` made room, so a
-  /// closing mailbox, which drains its queue, wakes its waiting senders.
+  /// that waits returns after a `dequeue` made room, and after
+  /// [`wake_waiting_senders`](Self::wake_waiting_senders).
   ///
   /// The default does not wait and returns `false`: a push time-out of zero.
   fn wait_for_room(&self, _spent: &mut Duration) -> bool {
     false
   }
+
+  /// Wakes every sender waiting in [`wait_for_room`](Self::wait_for_room).
+  ///
+  /// Pekko has no function of its own for this either: a closing mailbox
+  /// drains its `LinkedBlockingQueue`, and the drain signals `notFull`. A
+  /// fraktor mailbox drains inside its gate and calls this once it has left
+  /// the gate, so that no signal of a waiting sender runs inside the gate;
+  /// each woken sender then finds the mailbox closed. The default has no
+  /// waiting senders and does nothing.
+  fn wake_waiting_senders(&self) {}
 
   /// Takes the next envelope, if there is one.
   fn dequeue(&self) -> Option<Envelope>;

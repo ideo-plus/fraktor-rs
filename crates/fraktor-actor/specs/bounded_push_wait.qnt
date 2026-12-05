@@ -13,10 +13,12 @@
 // inside the gate and wakes every waiting sender.
 //
 // `epoch` counts the wake-ups: a dequeue and a close each wake every blocked
-// sender. A blocked sender remembers the epoch it blocked at; it may leave the
-// wait only after the epoch moved, and goes back to waiting if the room it was
-// woken for is gone again. Time is abstracted: a waiting sender may time out at
-// any step and its envelope goes to dead letters.
+// sender. A blocked sender remembers the epoch it blocked at. Woken, or at the
+// end of one sleep, it goes back to the gate and offers again; if the room it
+// was woken for is gone, the gate sends it out to wait once more. Time is
+// abstracted: a sender that finds no room outside the gate may find its push
+// time-out used up, and its envelope goes to dead letters. As in
+// `LinkedBlockingQueue.offer`, room comes before the time-out.
 //
 // Each sender sends one envelope, named after the sender.
 module bounded_push_wait {
@@ -85,22 +87,35 @@ module bounded_push_wait {
     }
   }
 
-  // A blocked sender that was woken looks for room again: it goes back to the
-  // gate, or waits again from the current epoch.
+  // A blocked sender that was woken goes back to the gate.
   action wake = {
     val woken = Senders.filter(w => s.senders.get(w).phase == Blocked and s.senders.get(w).epoch != s.epoch)
     all {
       woken != Set(),
       nondet who = woken.oneOf()
-      s' = if (hasRoom(s)) setPhase(s, who, Retrying)
-        else { ...s, senders: s.senders.set(who, { phase: Blocked, epoch: s.epoch }) },
+      s' = setPhase(s, who, Retrying),
     }
   }
 
+  // One sleep of a blocked sender ends without a wake-up (it is at most a
+  // second long, or the push time-out ran out), and the sender goes back to
+  // the gate.
+  action sleepEnds = {
+    val blocked = Senders.filter(w => s.senders.get(w).phase == Blocked)
+    all {
+      blocked != Set(),
+      nondet who = blocked.oneOf()
+      s' = setPhase(s, who, Retrying),
+    }
+  }
+
+  // Outside the gate, a sender that finds no room and whose push time-out is
+  // used up gets its envelope back, and it goes to dead letters.
   action timeOut = {
-    val waiting = Senders.filter(w => s.senders.get(w).phase.in(Set(Gap, Blocked)))
+    val waiting = Senders.filter(w => s.senders.get(w).phase == Gap)
     all {
       waiting != Set(),
+      not(hasRoom(s)),
       nondet who = waiting.oneOf()
       s' = setPhase({ ...s, dead: s.dead.append(who) }, who, Done),
     }
@@ -121,7 +136,7 @@ module bounded_push_wait {
     s' = if (s.mode == CloseNoWake) closedAndDrained(s) else wakeAll(closedAndDrained(s)),
   }
 
-  action step = any { offer, enterWait, wake, timeOut, dequeue, close }
+  action step = any { offer, enterWait, wake, sleepEnds, timeOut, dequeue, close }
 
   pure def count(items: List[str], who: str): int =
     items.foldl(0, (n, x) => if (x == who) n + 1 else n)
@@ -150,8 +165,7 @@ module bounded_push_wait {
   }
   action wakeBy(who: str): bool = all {
     sender(s, who).phase == Blocked, sender(s, who).epoch != s.epoch,
-    s' = if (hasRoom(s)) setPhase(s, who, Retrying)
-      else { ...s, senders: s.senders.set(who, { phase: Blocked, epoch: s.epoch }) },
+    s' = setPhase(s, who, Retrying),
   }
 
   // The consumer makes room while b waits: b is woken and its envelope is taken.
@@ -166,14 +180,15 @@ module bounded_push_wait {
       .then(wakeBy("b")).then(offerBy("b"))
       .expect(invariant and s.queue == List() and s.dead == List("a", "b"))
 
-  // Woken by a dequeue, c finds the room already taken by a, and waits again.
+  // Woken by a dequeue, c finds the room already taken by a at the gate, and
+  // waits again.
   run takenRoomWaitsAgainTest =
     init.then(offerBy("b")).then(offerBy("c")).then(enterWaitBy("c")).then(dequeue)
-      .then(offerBy("a")).then(wakeBy("c"))
+      .then(offerBy("a")).then(wakeBy("c")).then(offerBy("c")).then(enterWaitBy("c"))
       .expect(invariant and sender(s, "c") == { phase: Blocked, epoch: 1 })
 
   run timedOutSenderIsADeadLetterTest =
-    init.then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(timeOut)
+    init.then(offerBy("a")).then(offerBy("b")).then(timeOut)
       .expect(invariant and s.dead == List("b") and s.queue == List("a"))
 
   run lateEnqueueBreaksTheGateTest =

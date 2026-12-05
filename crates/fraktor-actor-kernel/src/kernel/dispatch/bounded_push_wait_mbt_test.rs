@@ -194,6 +194,8 @@ impl<'de> Deserialize<'de> for PushWaitState {
 
 struct Waiting {
   phase: Phase,
+  // The envelope the gate handed back as full, which the sender offers again.
+  envelope: Option<Envelope>,
   signal: Option<(RoomSignal, Arc<AtomicBool>)>,
 }
 
@@ -216,7 +218,10 @@ struct PushWaitDriver {
 impl Default for PushWaitDriver {
   fn default() -> Self {
     let (queue, mailbox) = bounded_mailbox(LONG);
-    let senders = SENDERS.iter().map(|w| ((*w).to_string(), Waiting { phase: Phase::Idle, signal: None })).collect();
+    let senders = SENDERS
+      .iter()
+      .map(|w| ((*w).to_string(), Waiting { phase: Phase::Idle, envelope: None, signal: None }))
+      .collect();
     Self { queue, mailbox, queued: VecDeque::new(), senders, delivered: Vec::new(), dead: Vec::new() }
   }
 }
@@ -231,19 +236,34 @@ impl PushWaitDriver {
   }
 
   fn offer(&mut self, who: &str) -> Result {
-    let sent = SENDERS.iter().copied().find(|w| *w == who).ok_or_else(|| mismatch(format!("unknown sender {who}")))?;
-    let next = match self.mailbox.offer(envelope(sent)) {
+    let held = self.sender(who)?.envelope.take();
+    let envelope = match held {
+      | Some(envelope) => envelope,
+      | None => {
+        envelope(SENDERS.iter().copied().find(|w| *w == who).ok_or_else(|| mismatch(format!("unknown sender {who}")))?)
+      },
+    };
+    let (next, kept) = match self.mailbox.offer(envelope) {
       | Offer::Accepted => {
         self.queued.push_back(who.to_string());
-        Phase::Done
+        (Phase::Done, None)
       },
       | Offer::Closed(refused) => {
         self.dead.push(name(&refused));
-        Phase::Done
+        (Phase::Done, None)
       },
-      | Offer::Full(_) => Phase::Gap,
+      | Offer::Full(refused) => (Phase::Gap, Some(refused)),
     };
-    self.sender(who)?.phase = next;
+    let sender = self.sender(who)?;
+    sender.phase = next;
+    sender.envelope = kept;
+    Ok(())
+  }
+
+  // A sender that leaves its wait goes back to the gate with its envelope.
+  fn back_to_the_gate(&mut self, who: &str) -> Result {
+    self.stop_waiting(who)?;
+    self.sender(who)?.phase = Phase::Retrying;
     Ok(())
   }
 
@@ -257,7 +277,6 @@ impl PushWaitDriver {
   // Outside the gate, the sender looks for room under the queue's own lock,
   // or is put among its waiters with a fresh signal.
   fn look_for_room(&mut self, who: &str) -> Result {
-    self.stop_waiting(who)?;
     let raised = Arc::new(AtomicBool::new(false));
     let signal: RoomSignal = Arc::new(Box::new(Recorded(Arc::clone(&raised))));
     let blocked = self.queue.wait_on(&signal);
@@ -343,13 +362,25 @@ impl Driver for PushWaitDriver {
         if !self.sender(&who)?.woken() {
           return Err(mismatch(format!("{who} woke without a wake-up")).into());
         }
-        self.look_for_room(&who)?;
+        self.back_to_the_gate(&who)?;
+      },
+      | "sleepEnds" => {
+        let who = who()?;
+        if self.sender(&who)?.phase != Phase::Blocked {
+          return Err(mismatch(format!("{who} slept without waiting")).into());
+        }
+        self.back_to_the_gate(&who)?;
       },
       | "timeOut" => {
         let who = who()?;
-        self.stop_waiting(&who)?;
-        self.sender(&who)?.phase = Phase::Done;
-        self.dead.push(who);
+        let full = self.queue.number_of_messages() >= CAPACITY;
+        if self.sender(&who)?.phase != Phase::Gap || !full {
+          return Err(mismatch(format!("{who} timed out with room or while waiting")).into());
+        }
+        let sender = self.sender(&who)?;
+        sender.phase = Phase::Done;
+        let refused = sender.envelope.take().ok_or_else(|| mismatch(format!("{who} holds no envelope")))?;
+        self.dead.push(name(&refused));
       },
       | "dequeue" => self.dequeue()?,
       | "close" => self.close()?,

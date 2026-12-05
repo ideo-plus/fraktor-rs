@@ -17,10 +17,14 @@
 //! The wait of a sender on a full [`BlockingBoundedQueue`], on the test host's
 //! clock and signals, with the sender on a thread of its own.
 
+use std::boxed::Box;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::BlockingBoundedQueue;
+use fraktor_actor_port::WakeSignal;
+
+use super::{BlockingBoundedQueue, RoomSignal};
 use crate::kernel::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::address::Address;
@@ -82,11 +86,12 @@ fn a_waiting_sender_wakes_when_a_dequeue_makes_room() {
 }
 
 #[test]
-fn a_waiting_sender_wakes_when_the_queue_is_drained() {
+fn a_waiting_sender_wakes_when_a_closing_mailbox_wakes_the_drained_queue() {
   let queue = full_queue(LONG);
   let waiter = wait_in_thread(&queue);
   thread::sleep(SETTLE);
   assert_eq!(queue.drain().len(), 1);
+  queue.wake_waiting_senders();
   let (room, took) = waiter.join().expect("the waiter returns");
   assert!(room);
   assert!(took < LONG / 2, "the drain woke the waiter, it took {took:?}");
@@ -116,4 +121,56 @@ fn a_push_time_out_of_zero_never_waits() {
   let started = Instant::now();
   assert!(!queue.wait_for_room(&mut spent));
   assert!(started.elapsed() < LONG / 2);
+}
+
+/// A signal that records whether it was raised.
+struct Recorded(Arc<AtomicBool>);
+
+impl WakeSignal for Recorded {
+  fn notify(&self) {
+    self.0.store(true, Ordering::SeqCst);
+  }
+
+  fn wait(&self, _max: Duration) -> bool {
+    self.0.swap(false, Ordering::SeqCst)
+  }
+}
+
+// Two senders registered on a full queue, each with a signal of its own.
+fn two_waiting(queue: &BlockingBoundedQueue) -> [Arc<AtomicBool>; 2] {
+  [(), ()].map(|()| {
+    let raised = Arc::new(AtomicBool::new(false));
+    let signal: RoomSignal = Arc::new(Box::new(Recorded(Arc::clone(&raised))));
+    assert!(queue.wait_on(&signal), "a full queue puts the sender among its waiters");
+    raised
+  })
+}
+
+fn raised(signals: &[Arc<AtomicBool>; 2]) -> [bool; 2] {
+  signals.each_ref().map(|raised| raised.load(Ordering::SeqCst))
+}
+
+#[test]
+fn a_dequeue_that_takes_an_envelope_wakes_every_waiting_sender() {
+  let queue = full_queue(LONG);
+  let signals = two_waiting(&queue);
+  assert!(queue.dequeue().is_some());
+  assert_eq!(raised(&signals), [true, true]);
+}
+
+#[test]
+fn a_drain_wakes_nobody_until_the_mailbox_wakes_the_waiting_senders() {
+  let queue = full_queue(LONG);
+  let signals = two_waiting(&queue);
+  assert_eq!(queue.drain().len(), 1);
+  assert_eq!(raised(&signals), [false, false], "the drain runs inside the gate and raises no signal");
+  queue.wake_waiting_senders();
+  assert_eq!(raised(&signals), [true, true]);
+}
+
+#[test]
+fn a_sender_that_finds_room_is_not_put_among_the_waiters() {
+  let queue = BlockingBoundedQueue::new(1, LONG, &SpinLockFactory);
+  let signal: RoomSignal = Arc::new(Box::new(Recorded(Arc::new(AtomicBool::new(false)))));
+  assert!(!queue.wait_on(&signal));
 }
