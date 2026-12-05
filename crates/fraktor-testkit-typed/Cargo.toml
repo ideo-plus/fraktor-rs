@@ -22,3 +22,20 @@ path = "tests/typed/terminated_spec.rs"
 [[test]]
 name = "or_else_spec"
 path = "tests/typed/or_else_spec.rs"
+
+[[test]]
+name = "stash_buffer_spec"
+path = "tests/typed/stash_buffer_spec.rs"
+
+[[test]]
+name = "stash_buffer_lock_test"
+path = "tests/typed/stash_buffer_lock_test.rs"
+
+# Replays crates/fraktor-actor-typed/specs/stash_buffer.qnt (#1200).
+[[test]]
+name = "stash_buffer_mbt_test"
+path = "tests/typed/stash_buffer_mbt_test.rs"
+
+[dev-dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
