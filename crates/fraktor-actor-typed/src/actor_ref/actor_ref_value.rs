@@ -24,7 +24,7 @@ use core::{
   hash::{Hash, Hasher},
 };
 
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
 use crate::actor_ref::{any_actor_ref::AnyActorRef, nothing_ref::NothingRef, ActorRefImpl};
 
@@ -48,6 +48,14 @@ impl<T> ActorRef<T> {
   /// Mirrors `ActorRef.tell` and `!`.
   pub fn tell(&self, message: T) {
     self.inner.tell(message);
+  }
+
+  /// Returns the kernel's reference to the actor, when a kernel actor is
+  /// behind this reference.
+  ///
+  /// Mirrors `ActorRefAdapter.toClassic`.
+  pub fn classic_ref(&self) -> Option<ClassicActorRef> {
+    self.inner.classic_ref()
   }
 
   /// Returns the path of the actor.

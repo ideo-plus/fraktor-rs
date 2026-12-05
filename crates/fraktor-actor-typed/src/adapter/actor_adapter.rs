@@ -1,0 +1,116 @@
+//! The kernel actor that runs a typed behavior.
+
+use alloc::sync::Arc;
+use core::convert::Infallible;
+
+use fraktor_actor_kernel::kernel::{
+  actor::{Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated},
+  message::Message,
+  supervision::SupervisorStrategy,
+};
+
+use crate::{
+  actor_ref::ActorRef,
+  adapter::{ActorContextAdapter, CarriedMessage, ClassicRef},
+  behavior::{Behavior, Behaviors, Signal, Terminated},
+};
+
+/// A kernel actor that lets a typed behavior handle its messages and
+/// signals.
+///
+/// Mirrors `ActorAdapter`. The actor starts its behavior in `pre_start`,
+/// hands each typed message and each `Terminated` of an actor it watches to
+/// the behavior, and moves on to the behavior that comes back. When the
+/// behavior returns `stopped`, the actor stops itself and keeps the behavior
+/// it ran before, which is sent `PostStop` once the actor has stopped, as
+/// Pekko's `ComposedStoppingBehavior` does. A typed parent stops a child
+/// that fails: a typed behavior restarts or resumes itself, in its own
+/// actor, under `Behaviors.supervise`.
+pub(crate) struct ActorAdapter<T: 'static> {
+  behavior: Behavior<T>,
+}
+
+impl<T: Send + 'static> ActorAdapter<T> {
+  /// Returns the kernel recipe of an actor that runs `behavior`.
+  pub(crate) fn props(behavior: Behavior<T>) -> Props {
+    Props::new(move || Self { behavior: behavior.clone() })
+  }
+
+  fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) {
+    let current = self.behavior.clone();
+    let mut context = ActorContextAdapter::new(classic, &current);
+    let next = current.interpret_message(&mut context, message);
+    if next.is_unhandled() {
+      classic.unhandled(CarriedMessage::<T>::empty());
+      return;
+    }
+    self.next(classic, &current, next);
+  }
+
+  fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) {
+    let current = self.behavior.clone();
+    let mut context = ActorContextAdapter::new(classic, &current);
+    let next = current.interpret_signal(&mut context, signal);
+    if next.is_unhandled() {
+      return;
+    }
+    self.next(classic, &current, next);
+  }
+
+  /// Moves on to `next`, the behavior `current` returned for an input.
+  ///
+  /// Mirrors `ActorAdapter.next`.
+  fn next(&mut self, classic: &mut ClassicActorContext<'_>, current: &Behavior<T>, next: Behavior<T>) {
+    if !next.is_alive() {
+      classic.stop(&classic.self_ref());
+      return;
+    }
+    let mut context = ActorContextAdapter::new(classic, current);
+    self.behavior = next.canonicalize(current, &mut context);
+  }
+
+  fn terminated(classic: &ClassicActorContext<'_>, terminated: &ClassicTerminated) -> Signal {
+    let actor_ref: ActorRef<Infallible> =
+      ActorRef::new(Arc::new(ClassicRef::new(terminated.target().clone(), classic.dead_letters())));
+    Signal::Terminated(Terminated::new(&actor_ref))
+  }
+}
+
+impl<T: Send + 'static> Actor for ActorAdapter<T> {
+  fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) {
+    if self.behavior.is_alive() {
+      let initial = self.behavior.clone();
+      let mut context = ActorContextAdapter::new(classic, &initial);
+      self.behavior = initial.clone().start(&mut context).validate_as_initial();
+    }
+    if !self.behavior.is_alive() {
+      classic.stop(&classic.self_ref());
+    }
+  }
+
+  fn receive(&mut self, classic: &mut ClassicActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<ClassicTerminated>() {
+      let signal = Self::terminated(classic, terminated);
+      self.handle_signal(classic, &signal);
+    } else if let Some(carried) = message.downcast_ref::<CarriedMessage<T>>() {
+      if let Some(message) = carried.take() {
+        self.handle_message(classic, message);
+      }
+    } else {
+      panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
+    }
+  }
+
+  fn post_stop_with_context(&mut self, classic: &mut ClassicActorContext<'_>) {
+    if !self.behavior.is_deferred() {
+      let current = self.behavior.clone();
+      let mut context = ActorContextAdapter::new(classic, &current);
+      current.interpret_signal(&mut context, &Signal::PostStop);
+    }
+    self.behavior = Behaviors::stopped();
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::stopping_strategy()
+  }
+}
