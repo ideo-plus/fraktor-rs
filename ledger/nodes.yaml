@@ -1499,10 +1499,10 @@ nodes:
     module: actor-tests
     class: AskSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典19件のうち11件を移植し、5件が通る（#1271）。落ちる6件は bug の番号つきの ignore で残し、passing に数えない（#1299 が L41・L50、#1300 が L72、#1301 が L94・L102・L117）。L258・L277 は #1302 をこの移植で直して通した。未移植の8件のうち、L132・L147・L164・L184・L201 はアクターの中で ActorSelection を作る口が無い（#1305）。L110 は ask に sender を渡す口が無い（#1304）。L56（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1510,13 +1510,21 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 19
+    ported: 11
+    passing: 5
+    excluded:
+    - name: "return broken promises on unsupported ActorRefs"
+      reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
+      approved_by: j5ik2o（オーナー。msg_37db0513b262、元帥経由）
+      approved_at: 2026-12-06
+    - name: "return broken promises on < 0 timeout"
+      reason: "v2.0.0 の AskSpec.scala L83-92。負の timeout のケースで、対象が Rust に無い。core::time::Duration は負を表せない。"
+      approved_by: j5ik2o（オーナー。msg_37db0513b262、元帥経由）
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/ask_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
@@ -4480,7 +4488,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "原典8件は gracefulStop・pattern.after・pattern.timeout を試すが、fraktor にどれも無く移植できない（#1271 で確認、#1303）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-latch']
     premise_flags: ['eventually']

@@ -20,6 +20,7 @@
 //! (`AskTimer::LINKED`, #931 S10, A2), so the kernel builds the asks without
 //! the standard library (#950).
 
+use alloc::string::String;
 use core::fmt;
 use core::time::Duration;
 
@@ -128,7 +129,10 @@ impl ActorRef {
   }
 
   fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
-    AskFuture::new(self.start_ask_with(deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)))
+    let path = self.path();
+    AskFuture::new(
+      self.start_ask_with(path.name(), deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)),
+    )
   }
 }
 
@@ -140,9 +144,12 @@ impl ActorSelection {
   /// reply handle is passed as the sender to [`ActorSelection::tell`], and the
   /// returned future completes when the first matching actor replies.
   pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
-    AskFuture::new(
-      self.anchor().start_ask_with(AskDeadline::Unspecified, AskTimer::LINKED, |replier| self.tell(message, replier)),
-    )
+    AskFuture::new(self.anchor().start_ask_with(
+      &self.temp_name_prefix(),
+      AskDeadline::Unspecified,
+      AskTimer::LINKED,
+      |replier| self.tell(message, replier),
+    ))
   }
 
   /// Sends a question to this selection whose result expires after `timeout`,
@@ -152,10 +159,35 @@ impl ActorSelection {
   /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
-    AskFuture::new(self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), AskTimer::LINKED, |replier| {
-      if !timeout.duration().is_zero() {
-        self.tell(message, replier);
+    AskFuture::new(self.anchor().start_ask_with(
+      &self.temp_name_prefix(),
+      AskDeadline::from_timeout(timeout),
+      AskTimer::LINKED,
+      |replier| {
+        if !timeout.duration().is_zero() {
+          self.tell(message, replier);
+        }
+      },
+    ))
+  }
+
+  /// The name prefix of an ask's temporary handle: the selection's path with
+  /// `/` replaced by `_`, URL-encoded as Pekko's `AskableActorSelection` does
+  /// with `URLEncoder.encode(pathString.replace("/", "_"), UTF_8)`.
+  fn temp_name_prefix(&self) -> String {
+    let mut prefix = String::new();
+    for byte in self.path().to_string_without_address().replace('/', "_").bytes() {
+      match byte {
+        | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => prefix.push(char::from(byte)),
+        | b' ' => prefix.push('+'),
+        | _ => {
+          const HEX: &[u8; 16] = b"0123456789ABCDEF";
+          prefix.push('%');
+          prefix.push(char::from(HEX[usize::from(byte >> 4)]));
+          prefix.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        },
       }
-    }))
+    }
+    prefix
   }
 }
