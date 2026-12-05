@@ -34,7 +34,7 @@ use std::{
   thread,
 };
 
-use fraktor_actor::kernel::index::Index;
+use fraktor_actor_kernel::kernel::index::Index;
 
 type StrIndex = Index<String, i32>;
 

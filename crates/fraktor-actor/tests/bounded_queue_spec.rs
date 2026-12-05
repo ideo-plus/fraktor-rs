@@ -22,15 +22,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{BoundedQueue, MessageQueue};
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::sync::SpinLockFactory;
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{BoundedQueue, MessageQueue};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
 
 const SYSTEM_NAME: &str = "BoundedQueueSpec";
 

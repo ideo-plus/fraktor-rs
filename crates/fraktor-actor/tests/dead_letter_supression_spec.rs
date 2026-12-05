@@ -30,13 +30,11 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::DeadLetterSuppression;
-use fraktor_actor::kernel::actor::PoisonPill;
-use fraktor_actor::kernel::actor::SuppressedDeadLetter;
-use fraktor_actor::kernel::actor::Terminated;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::actor::{
+  DeadLetter, DeadLetterSuppression, PoisonPill, SuppressedDeadLetter, Terminated,
+};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
@@ -98,7 +96,7 @@ fn suppress_message_sent_to_a_dead_actor() {
   let mut suppressed_listener = TestProbe::new(spec.system_mut());
   subscribe(&spec, &suppressed_listener, EventClass::of::<SuppressedDeadLetter>());
   let mut all_listener = TestProbe::new(spec.system_mut());
-  subscribe(&spec, &all_listener, EventClass::of::<fraktor_actor::kernel::actor::AllDeadLetters>());
+  subscribe(&spec, &all_listener, EventClass::of::<fraktor_actor_kernel::kernel::actor::AllDeadLetters>());
 
   dead_actor.tell(SuppressedMsg, test_actor.clone());
   dead_actor.tell(NormalMsg, test_actor.clone());
@@ -145,7 +143,7 @@ fn suppress_message_sent_to_dead_letters() {
   let mut suppressed_listener = TestProbe::new(spec.system_mut());
   subscribe(&spec, &suppressed_listener, EventClass::of::<SuppressedDeadLetter>());
   let mut all_listener = TestProbe::new(spec.system_mut());
-  subscribe(&spec, &all_listener, EventClass::of::<fraktor_actor::kernel::actor::AllDeadLetters>());
+  subscribe(&spec, &all_listener, EventClass::of::<fraktor_actor_kernel::kernel::actor::AllDeadLetters>());
 
   dead_letters.tell(SuppressedMsg, test_actor.clone());
   dead_letters.tell(NormalMsg, test_actor.clone());

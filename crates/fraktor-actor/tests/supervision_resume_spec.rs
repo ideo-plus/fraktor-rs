@@ -20,16 +20,17 @@ use core::time::Duration;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureKind, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 

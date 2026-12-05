@@ -25,10 +25,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
 
 use crate::test_kit::expected_messages::ClassOf;
 use crate::test_kit::AutoPilot;
@@ -261,7 +261,7 @@ impl TestKit {
     &mut self,
     props: Props,
     name: Option<&str>,
-    strategy: fraktor_actor::kernel::supervision::SupervisorStrategy,
+    strategy: fraktor_actor_kernel::kernel::supervision::SupervisorStrategy,
   ) -> ActorRef {
     self.base.child_actor_of(props, name, strategy)
   }
@@ -282,13 +282,13 @@ impl TestKit {
   ///
   /// Panics when no message arrives before `max`, or when the next message is not
   /// a `Terminated`.
-  pub fn expect_msg_terminated(&mut self, max: Duration) -> fraktor_actor::kernel::actor::Terminated {
+  pub fn expect_msg_terminated(&mut self, max: Duration) -> fraktor_actor_kernel::kernel::actor::Terminated {
     let max = self.base.settings().dilated(max);
     let Some(received) = self.base.receive_one(max) else {
       panic!("timeout ({max:?}) during expectMsg waiting for Terminated");
     };
     let found = received.message();
-    match found.downcast_ref::<fraktor_actor::kernel::actor::Terminated>() {
+    match found.downcast_ref::<fraktor_actor_kernel::kernel::actor::Terminated>() {
       | Some(terminated) => terminated.clone(),
       | None => panic!("expected Terminated, found {found:?}"),
     }

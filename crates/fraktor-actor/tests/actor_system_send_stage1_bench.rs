@@ -36,9 +36,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
 
 const MESSAGES: usize = 200_000;
 const RUNS: usize = 7;

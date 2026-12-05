@@ -32,7 +32,8 @@
 
 use std::sync::Arc;
 
-use fraktor_actor::{adaptor::ChannelBoundary, kernel::actor_system::ActorSystem};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 

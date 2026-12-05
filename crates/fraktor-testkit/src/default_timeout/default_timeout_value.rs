@@ -16,8 +16,8 @@
 
 //! The implicit timeout a test gets from its settings.
 
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::timeout::Timeout;
 
 use crate::test_kit_extension::TestKitSettings;
 

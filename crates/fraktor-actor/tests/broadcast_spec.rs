@@ -20,10 +20,10 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::deploy::GroupKind;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, GroupRouterConfig, Props};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, GroupRouterConfig, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
 
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))

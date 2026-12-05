@@ -24,7 +24,7 @@
 // the ledger. Inputs come from a fixed-seed SplitMix64, so a failure
 // repeats.
 
-use fraktor_actor::kernel::glob::GlobPattern;
+use fraktor_actor_kernel::kernel::glob::GlobPattern;
 
 fn reference_matches(pattern: &[char], input: &[char]) -> bool {
   if pattern.is_empty() {

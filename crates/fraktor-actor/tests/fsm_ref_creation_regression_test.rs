@@ -22,13 +22,13 @@
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::dispatch_settings::DispatchSettings;
-use fraktor_actor::kernel::actor::{ActorCreationError, Props};
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::DispatchSettings;
+use fraktor_actor_kernel::kernel::actor::{ActorCreationError, Props};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 const SPEC_SYSTEM_NAME: &str = "FsmRefCreationRegression";
 

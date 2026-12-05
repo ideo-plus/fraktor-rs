@@ -37,10 +37,10 @@
 // `a should be > b` / `a should be < b` become `assert!(a > b)` / `assert!(a < b)`.
 //
 // The product's `Version` and `VersionParseError` live at
-// `fraktor_actor::kernel::version`. Until that module exists the file does not
+// `fraktor_actor_kernel::kernel::version`. Until that module exists the file does not
 // compile: that compile error is the intended red for this node.
 
-use fraktor_actor::kernel::version::{Version, VersionParseError};
+use fraktor_actor_kernel::kernel::version::{Version, VersionParseError};
 
 fn version(text: &str) -> Version {
   Version::parse(text).expect("the original constructs this version at parse time")

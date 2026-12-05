@@ -11,6 +11,9 @@ workspace = true
 
 [dependencies]
 fraktor-actor = { path = "../fraktor-actor", features = ["test-support"] }
+fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std" }
+fraktor-actor-kernel = { path = "../fraktor-actor-kernel", features = ["test-support"] }
+fraktor-actor-port = { path = "../fraktor-actor-port" }
 spin = "0.9"
 hdrhistogram = { version = "=7.6.0", default-features = false }
 

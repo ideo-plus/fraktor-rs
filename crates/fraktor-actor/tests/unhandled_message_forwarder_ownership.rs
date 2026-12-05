@@ -19,13 +19,13 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
-use fraktor_actor::kernel::actor::UnhandledMessage;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
+use fraktor_actor_kernel::kernel::actor::UnhandledMessage;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::Message;
 
 /// Records that it was dropped through a shared flag.
 ///

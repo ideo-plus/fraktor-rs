@@ -50,7 +50,7 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 // A hand-driven monotonic clock that keeps its time in nanoseconds.
 struct ManualClock {

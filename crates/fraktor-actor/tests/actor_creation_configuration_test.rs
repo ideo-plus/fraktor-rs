@@ -24,23 +24,19 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor::{
-      dispatch_settings::{DispatchSettings, MailboxDefinition},
-      Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException,
-      InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
-    },
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    dispatch::{DispatcherConfig, DispatcherKind, Dispatchers, DEFAULT_DISPATCHER_ID},
-    event::EventClass,
-    message::Message,
-    setup::ActorSystemSetup,
-    supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy},
-  },
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException,
+  Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
 };
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers, DEFAULT_DISPATCHER_ID};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
 
 const UNKNOWN_DISPATCHER: &str = "missing-dispatcher";
@@ -1127,7 +1123,7 @@ fn context_actor_of_rejects_broken_empty_router_head_aliases_without_reserving()
 
 #[cfg(feature = "test-support")]
 mod test_actor_creation {
-  use fraktor_actor::kernel::actor::test_support::ActorHandle;
+  use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 
   use super::*;
 

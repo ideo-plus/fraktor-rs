@@ -30,10 +30,10 @@
 // the subscription, so `unsubscribe` answers `false`; the port that keeps it
 // answers `true`. That is the observable this test uses.
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::ActorEventBus;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::ActorEventBus;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 

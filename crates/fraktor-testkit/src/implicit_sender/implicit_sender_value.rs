@@ -16,7 +16,7 @@
 
 //! The sender a test uses when it sends a message without naming one.
 
-use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 
 use crate::fraktorspec::FraktorSpec;
 

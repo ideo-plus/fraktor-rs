@@ -74,10 +74,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
+use fraktor_actor_kernel::kernel::message::Message;
 
 /// The original's `TestExtension`: an extension that keeps the system it was
 /// created for. The port keeps the system's name.
@@ -170,10 +170,10 @@ impl ExtensionId for InstanceCountingExtensionId {
 
 // The original's `reference.conf` entry
 // `pekko.library-extensions += "org.apache.pekko.actor.InstanceCountingExtension"`.
-fraktor_actor::library_extension!(InstanceCountingExtensionId);
+fraktor_actor_kernel::library_extension!(InstanceCountingExtensionId);
 // The original's case 6 lists the extension three times; the second offer
 // is a second link-time registration of the same id.
-fraktor_actor::library_extension!(InstanceCountingExtensionId);
+fraktor_actor_kernel::library_extension!(InstanceCountingExtensionId);
 
 /// The start and the stop of the actor [`StartingExtensionId`] starts, in
 /// order.

@@ -32,11 +32,11 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::logging::{Error, InitializeLogger, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::EventStream;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::logging::{Error, InitializeLogger, LogLevel};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventStream;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 // A logger that forwards every log event it receives to a destination set at
@@ -56,7 +56,7 @@ impl Actor for ForwardingLogger {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
       let _ = bus;
-      context.tell(&context.self_ref(), fraktor_actor::kernel::actor::logging::LoggerInitialized);
+      context.tell(&context.self_ref(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
       return;
     }
     if message.is::<Error>() {

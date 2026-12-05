@@ -16,10 +16,8 @@
 
 //! An actor that sends back the messages it receives.
 
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::message::Message;
 
 /// Sends each received message back to its sender, unchanged.
 ///

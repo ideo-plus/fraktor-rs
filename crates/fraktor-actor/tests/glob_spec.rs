@@ -34,7 +34,7 @@
 
 use std::time::Instant;
 
-use fraktor_actor::kernel::glob::GlobPattern;
+use fraktor_actor_kernel::kernel::glob::GlobPattern;
 
 /// The glob meaning, written as a direct recursion. Used as the reference
 /// for the exhaustive case and shared with the property tests by copy.

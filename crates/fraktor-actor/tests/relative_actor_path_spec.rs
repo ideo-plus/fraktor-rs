@@ -24,7 +24,7 @@
 //
 // Original test names are kept as comments next to each ported case.
 
-use fraktor_actor::kernel::address::RelativeActorPath;
+use fraktor_actor_kernel::kernel::address::RelativeActorPath;
 
 fn elements(path: &str) -> Vec<String> {
   RelativeActorPath::try_apply(path).unwrap_or_default()

@@ -35,11 +35,10 @@
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{ActorCreationError, ConfigurationException, Props};
-use fraktor_actor::kernel::actor::{PoolKind, RouterConfig};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::{ActorCreationError, ConfigurationException, PoolKind, Props, RouterConfig};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 const SPEC_SYSTEM_NAME: &str = "ActorConfigurationVerificationSpec";
 
@@ -57,7 +56,7 @@ fn router(pool: PoolKind, router_dispatcher: Option<&str>) -> RouterConfig {
 }
 
 fn expect_configuration_error(
-  result: Result<fraktor_actor::kernel::actor_ref::ActorRef, ActorCreationError>,
+  result: Result<fraktor_actor_kernel::kernel::actor_ref::ActorRef, ActorCreationError>,
 ) -> ConfigurationException {
   match result {
     | Err(ActorCreationError::Configuration(error)) => error,

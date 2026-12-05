@@ -39,7 +39,7 @@ use std::{
   sync::atomic::{AtomicUsize, Ordering},
 };
 
-use fraktor_actor::kernel::frequency_sketch::{FrequencySketch, FrequencySketchSettings};
+use fraktor_actor_kernel::kernel::frequency_sketch::{FrequencySketch, FrequencySketchSettings};
 
 struct LargestRequest;
 

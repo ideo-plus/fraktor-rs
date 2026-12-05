@@ -17,10 +17,13 @@
 use core::time::Duration;
 use std::{io, sync::Arc};
 
-use fraktor_actor::{
-  adaptor::{AskError, AskFuture, ChannelBoundary, ResolveOneFuture},
-  kernel::{actor_ref::ActorRef, actor_system::ActorSystem, timeout::Timeout, Clock},
-};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
+use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_port::Clock;
 use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe};
 use quint_connect::{quint_test, Config, Driver, Result, State, Step};
 use serde::{de::DeserializeOwned, Deserialize};

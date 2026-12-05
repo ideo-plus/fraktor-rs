@@ -44,7 +44,8 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor::kernel::{token_bucket::TokenBucket, Clock};
+use fraktor_actor_kernel::kernel::token_bucket::TokenBucket;
+use fraktor_actor_port::Clock;
 
 #[derive(Clone)]
 struct ManualClock(Arc<AtomicU64>);

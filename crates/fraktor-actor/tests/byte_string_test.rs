@@ -43,7 +43,7 @@
 // exist the file does not compile: that compile error is the intended red for
 // this node.
 
-use fraktor_actor::kernel::byte_string::ByteString;
+use fraktor_actor_kernel::kernel::byte_string::ByteString;
 
 // "testCreation"
 #[test]

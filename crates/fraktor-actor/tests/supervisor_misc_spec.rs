@@ -52,13 +52,13 @@ use core::time::Duration;
 
 use std::sync::Arc;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
@@ -220,7 +220,7 @@ impl Actor for RecreateChildWhenTerminated {
       context.stop(&kid);
       return;
     }
-    if let Some(terminated) = message.downcast_ref::<fraktor_actor::kernel::actor::Terminated>() {
+    if let Some(terminated) = message.downcast_ref::<fraktor_actor_kernel::kernel::actor::Terminated>() {
       let kid = self.kid.clone().expect("the kid was created in pre_start");
       if terminated.target() != &kid {
         return;
@@ -273,7 +273,9 @@ impl Actor for RejectDuplicateChildName {
     };
     context.stop(&kid);
     let result = match context.actor_of(empty_props(), "foo") {
-      | Err(error) if error.is::<fraktor_actor::kernel::actor::InvalidActorNameException>() => String::from("green"),
+      | Err(error) if error.is::<fraktor_actor_kernel::kernel::actor::InvalidActorNameException>() => {
+        String::from("green")
+      },
       | Err(error) => format!("unexpected error: {error}"),
       | Ok(_) => String::from("red"),
     };

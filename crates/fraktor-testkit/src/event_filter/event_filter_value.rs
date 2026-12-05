@@ -19,9 +19,7 @@
 use std::string::String;
 use std::string::ToString;
 
-use fraktor_actor::kernel::actor::logging::Error;
-use fraktor_actor::kernel::actor::logging::LogEvent;
-use fraktor_actor::kernel::actor::logging::LogLevel;
+use fraktor_actor_kernel::kernel::actor::logging::{Error, LogEvent, LogLevel};
 
 use crate::event_filter::CauseHierarchy;
 

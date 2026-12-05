@@ -41,7 +41,7 @@ use std::{
   sync::Once,
 };
 
-use fraktor_actor::kernel::double_linked_list::{DoubleLinkedList, NodeId};
+use fraktor_actor_kernel::kernel::double_linked_list::{DoubleLinkedList, NodeId};
 
 type Value = (u8, u64);
 

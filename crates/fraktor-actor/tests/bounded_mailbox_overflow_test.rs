@@ -21,17 +21,18 @@
 
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, DeadLetterSuppression, Props, SuppressedDeadLetter,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
@@ -331,7 +332,7 @@ fn full_bounded_mailbox_still_accepts_stop_system_message_and_cleans_up() {
 
 mod death_watch_retention {
   use super::*;
-  use fraktor_actor::kernel::actor::{PoisonPill, Terminated};
+  use fraktor_actor_kernel::kernel::actor::{PoisonPill, Terminated};
 
   enum Command {
     Watch,

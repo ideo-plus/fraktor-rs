@@ -31,7 +31,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor::kernel::switch::Switch;
+use fraktor_actor_kernel::kernel::switch::Switch;
 
 #[test]
 fn switch_no_argument_forms_change_state_once() {
