@@ -134,6 +134,29 @@ class SpecPortGapsTest(unittest.TestCase):
         self.assertTrue(errors[0].startswith("#1167"))
         self.assertIn("DispatchersSpec.scala", gaps.render(rows, "v2.0.0").split("## 実装の根拠が見つからない")[1])
 
+    def test_red_node_without_a_counted_total_falls_back_to_the_approximate_count(self):
+        fixture = Fixture()
+        self.addCleanup(fixture.close)
+        impl = gaps.index_implementation(fixture.crates, fixture.pekko)
+        started = node(ROUTING, "red", approx=9, total=None, ported=None)
+        row = gaps.build_rows([started], impl)[0]
+        self.assertEqual((row.gap, row.approx), (9, True))
+        self.assertIn(ROUTING, {r.node_id for r in gaps.gaps([row])})
+
+    def test_test_only_code_in_production_files_is_not_evidence(self):
+        text = ("pub struct Real;\n#[cfg(test)]\n#[derive(Debug)]\npub struct DispatchersFake;\n"
+                "#[cfg(test)]\nmod tests {\n  struct DispatchersInline;\n}\n")
+        kept = gaps.production_text(text)
+        self.assertIn("Real", kept)
+        self.assertNotIn("DispatchersFake", kept)
+        self.assertNotIn("DispatchersInline", kept)
+
+    def test_versioned_source_directories_render_apart(self):
+        rows = [gaps.Row(f"actor-tests/src/test/{d}/org/apache/pekko/util/LineNumberSpec.scala",
+                         "actor-tests", "LineNumberSpec", "unported", 7, True, 0, 0, None)
+                for d in ("scala-2", "scala-3")]
+        self.assertEqual(len({gaps._short(r) for r in rows}), 2)
+
     def test_test_sources_are_not_evidence(self):
         rows, _ = self.found(with_dispatchers=False)
         self.assertIsNone({r.node_id: r for r in rows}[DISPATCHERS].evidence)

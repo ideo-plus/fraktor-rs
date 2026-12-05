@@ -85,6 +85,11 @@ UNCATCHABLE = (
 )
 
 _TYPE_DEF = re.compile(r"\b(?:struct|enum|trait|type)\s+([A-Z]\w*)")
+# 本番のファイルの中の試験だけの部分。インラインの試験モジュールはそこからファイルの末尾まで、
+# `#[cfg(test)]` の付いた型は宣言の頭だけを外す（どちらも実装の根拠にしない）。
+_INLINE_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+\s*\{")
+_TEST_ONLY_ITEM = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?"
+                             r"(?:struct|enum|trait|type)\s+\w+")
 _SCALA_CITE = re.compile(r"\b([A-Z]\w*)\.scala\b")
 # 最上位の定義だけを見る（入れ子の小さな型で主題を取り違えない）。
 _SCALA_DEF = re.compile(r"^(?:(?:private\[\w+\]|final|abstract|sealed|case)\s+)*(?:class|trait|object)\s+([A-Z]\w*)",
@@ -167,8 +172,13 @@ def subject_of(spec: str) -> str:
 
 
 def _is_production(path: Path) -> bool:
-    return ("src" in path.parts and "tests" not in path.parts
+    return ("src" in path.parts and "tests" not in path.parts and path.name != "tests.rs"
             and not path.name.endswith(("_test.rs", "_tests.rs")))
+
+
+def production_text(text: str) -> str:
+    inline = _INLINE_TEST_MOD.search(text)
+    return _TEST_ONLY_ITEM.sub("", text[:inline.start()] if inline else text)
 
 
 def index_implementation(crates: Path, pekko: Path) -> Implementation:
@@ -178,7 +188,7 @@ def index_implementation(crates: Path, pekko: Path) -> Implementation:
             continue
         rel = path.relative_to(crates.parent).as_posix()
         crate = path.relative_to(crates).parts[0]
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = production_text(path.read_text(encoding="utf-8", errors="replace"))
         entries.update((0, name, crate, rel) for name in _SCALA_CITE.findall(text))
         entries.update((1, name, crate, rel) for name in _TYPE_DEF.findall(text))
         entries.add((2, path.stem, crate, rel))
@@ -214,7 +224,13 @@ def build_row(node: dict, impl: Implementation) -> Row | None:
         return replace(row, evidence=evidence)
     counts = rollup.case_counts([node])
     test_file = (node.get("rust") or {}).get("test_file") or ""
-    return Row(node["id"], pekko["module"], spec, status, _int(cases.get("total")), False,
+    total = cases.get("total")
+    if type(total) is not int:
+        # 移植を始めたばかりで件数を数えていないノードは、台帳の概数で不足を出す。
+        return Row(node["id"], pekko["module"], spec, status, _int(pekko.get("test_cases_approx")),
+                   True, _int(cases.get("ported")), counts["excluded"] + counts["not_built"],
+                   Evidence("試験ファイル", test_file))
+    return Row(node["id"], pekko["module"], spec, status, total, False,
                _int(cases.get("ported")), counts["excluded"] + counts["not_built"],
                Evidence("試験ファイル", test_file))
 
@@ -248,7 +264,10 @@ def known_miss_errors(rows: list[Row]) -> list[str]:
 
 
 def _short(row: Row) -> str:
-    return row.node_id.partition("/org/apache/pekko/")[2] or row.node_id
+    """原典のパッケージより後ろ。scala-2 などの版ごとの置き場所は、区別できるよう括弧で足す。"""
+    short = row.node_id.partition("/org/apache/pekko/")[2] or row.node_id
+    source_dir = row.node_id.partition("/src/test/")[2].split("/", 1)[0]
+    return short if source_dir in ("scala", "java", "") else f"{short}（{source_dir}）"
 
 
 def _cases(row: Row) -> str:
