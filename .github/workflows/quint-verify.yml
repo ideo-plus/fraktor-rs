@@ -12,6 +12,17 @@ on:
 permissions:
   contents: read
 
+# One run per PR. A push cancels the run for the older head; the cancelled
+# suite stays on that older head (#1249). Only a push cancels, so a reopen on
+# the same head waits instead. Merge group, schedule and manual runs each get
+# a group of their own and are never cancelled.
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+      && format('quint-verify-pr-{0}', github.event.pull_request.number)
+      || format('quint-verify-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
 jobs:
   changes:
     name: Detect Quint Changes
@@ -70,7 +81,9 @@ jobs:
   gate:
     name: Quint Verify Gate
     needs: [changes, quint-verify-pr]
-    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    # Runs when a needed job fails too, but not in a run a newer push
+    # cancelled (#1249).
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 5

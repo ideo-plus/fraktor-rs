@@ -1,0 +1,24 @@
+# #1249 PR 側の workflow の重複起動を定義で防ぐ
+
+同じ PR、同じ workflow の run は、実行中1本と待ち1本を超えない。これを `.github/workflows` の定義だけで保つ。`j5ik2o/ci` は変えない。
+
+## 前提（2026-12-05 の実測）
+
+- head に cancelled の check run があるとき、キューに入れるかは観測が割れている。#1212 は、RTR の cancelled が8本あり、rollup が FAILURE のままでも、Fraktor CI Gate が緑になった2秒後（08:53:37 → 08:53:39）にキューに入った。#1221 は、必須の3つが 09:06:39 に緑になった。それでも、head に cancelled の RTR が1本だけ残った状態で、09:11 まで入らなかった。そこで、同じ head に cancelled の check run を残さないことを前提にする。
+- 追い越された待ちの run は、check suite が cancelled になるだけで、check run を作らない。rollup にも入らない。これは隔離先で確かめた（ci-gate-sandbox #13、2aff138）。cancelled の suite が5つあっても、rollup の中身に cancelled は無く、外部の Cursor Bugbot を除いてすべて緑だった。
+- `j5ik2o/ci@v1`（2ead62a）の評価は、ほかのチェックを待たない。`wait_for_other_checks` は名前が残っているだけで、モードを選ぶ入力になっている。runner を握って待つという見立ては当たらない。
+- 評価は、ジョブを始めた時点で、PR の今の head とスレッドを読む。待ちを1本に畳んでも、残った run が最新の状態を出す。
+- 直近6時間の RTR は518本で、うち CodeRabbit が起こしたのは307本だった。issue_comment の128本は、ほぼすべてが CodeRabbit の要約のコメントの作成（31件）と編集（約140回）から来ている。評価はこのコメントを無視する。
+- 1件だけのレビューコメントも返信も、`pull_request_review` の `submitted` を伴う。隔離先で5件書くと、`pull_request_review_comment` と `pull_request_review` が5本ずつ起きた。
+
+## 方針
+
+1. RTR と Bug PR MBT は、concurrency を workflow の段に置き、PR ごとの group にする。`cancel-in-progress` は付けない。実行中1本と待ち1本になり、新しい run が来ると、待っていた run はジョブを作る前に消える。
+2. Main PR CI と Quint Verify は、push（`synchronize`）のときだけ、古い head の実行中の run を取り消す。取り消しの跡は古い head にだけ残る。Gate は `if: !cancelled()` にし、取り消された run の Gate が runner の待ちに残らないようにする。
+3. 起動を条件で減らす。
+   - RTR は `pull_request_review_comment` の `created` を外す。
+   - CodeRabbit の要約のコメントの変更は、run ごとに別の group に入れ、ジョブを作らない。
+   - Bug PR MBT の `edited` のうち、タイトルだけの編集とボットによる本文の編集も、同じようにジョブを作らない。
+   - ジョブを作らない run を PR の group に入れると、評価すべき待ちを押し出してしまう。だから group を分ける。
+4. merge_group、schedule、workflow_dispatch の run は、それぞれ別の group に入れ、畳まない。
+5. RTR のジョブの段のキュー（`review-thread-writer-pr-N`、`queue: max`）は残す。PR の status に書く event、手動、merge group の評価が順に動く。event の run は1本までしか入らないので、merge group の評価が待つのは、最大で event の評価1本と手動の評価の分になる。
