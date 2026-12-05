@@ -71,7 +71,7 @@ use crate::kernel::{
   executor::{ActorCell, Executor},
   message::Message,
   setup::ActorSystemSetup,
-  supervision::{Directive, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy},
+  supervision::{Directive, FailureCause, GuardianSupervisorStrategy, SupervisorStrategy},
   sync::Arc,
   tests::{ChannelBoundary, UnwindCatcher},
 };
@@ -198,7 +198,7 @@ impl Answer {
     }
   }
 
-  fn decide(self, child: &ActorRef, failure: FailureKind) -> Directive {
+  fn decide(self, child: &ActorRef, failure: &FailureCause) -> Directive {
     match self {
       | Self::Restart => Directive::Restart,
       | Self::Stop => Directive::Stop,

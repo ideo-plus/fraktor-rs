@@ -2978,6 +2978,8 @@ mod stage4a {
   mod actor_termination_mbt_test;
   // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
+  // Replays specs/failure_cause.qnt on a grandparent, a parent and a child (#714).
+  mod failure_cause_mbt_test;
   // Replays specs/post_restart_supervision.qnt on a parent and its child (#739).
   mod post_restart_supervision_mbt_test;
 

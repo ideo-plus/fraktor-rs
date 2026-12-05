@@ -157,6 +157,26 @@
       "step": "quint-connect MBT"
     }
   },
+  "crates/fraktor-actor/specs/failure_cause.qnt": {
+    "failure-cause": {
+      "fixture": "crates/fraktor-actor/tests/failure_cause_traces.json",
+      "generator": "scripts/quint_run_fixtures.py",
+      "job": "kernel-no-std",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/stage4a/failure_cause_mbt_test.rs",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::stage4a::failure_cause_mbt_test::failure_cause_runs_replay_on_the_system"
+    },
+    "failure-cause-mutants": {
+      "job": "kernel-no-std",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/stage4a/failure_cause_mbt_test.rs",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::stage4a::failure_cause_mbt_test::failure_cause_replay_rejects_each_broken_mode"
+    }
+  },
   "crates/fraktor-actor/specs/fsm_timing.qnt": {
     "fsm-timing-boundaries": {
       "source": "crates/fraktor-actor/tests/fsm_timing_mbt_test.rs",

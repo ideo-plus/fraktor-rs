@@ -535,7 +535,7 @@ fn resume_falls_back_on_initialization_and_post_restart_failures() {
 
   let init_attempts = Arc::new(AtomicUsize::new(0));
   let init_attempts_factory = Arc::clone(&init_attempts);
-  let init_strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, kind| match kind {
+  let init_strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, cause| match cause.kind() {
     | FailureKind::Initialization => Directive::Resume,
     | _ => Directive::Stop,
   });
@@ -557,7 +557,7 @@ fn resume_falls_back_on_initialization_and_post_restart_failures() {
 
   let post_counts = LifecycleCounts::new();
   let post_counts_factory = Arc::clone(&post_counts);
-  let post_strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, kind| match kind {
+  let post_strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, cause| match cause.kind() {
     | FailureKind::MessageHandling => Directive::Restart,
     | FailureKind::PostRestart => Directive::Resume,
     | _ => Directive::Stop,
@@ -612,7 +612,7 @@ fn recreate_on_failed_start_publishes_changing_recreate_into_create_error() {
 
   let attempts = Arc::new(AtomicUsize::new(0));
   let attempts_factory = Arc::clone(&attempts);
-  let strategy = SupervisorStrategy::one_for_one(2).with_decider(|_, kind| match kind {
+  let strategy = SupervisorStrategy::one_for_one(2).with_decider(|_, cause| match cause.kind() {
     | FailureKind::Initialization => Directive::Restart,
     | _ => Directive::Stop,
   });
@@ -655,7 +655,7 @@ fn resume_on_failed_start_publishes_changing_resume_into_create_error() {
 
   let attempts = Arc::new(AtomicUsize::new(0));
   let attempts_factory = Arc::clone(&attempts);
-  let strategy = SupervisorStrategy::one_for_one(2).with_decider(|_, kind| match kind {
+  let strategy = SupervisorStrategy::one_for_one(2).with_decider(|_, cause| match cause.kind() {
     | FailureKind::Initialization => Directive::Resume,
     | _ => Directive::Stop,
   });

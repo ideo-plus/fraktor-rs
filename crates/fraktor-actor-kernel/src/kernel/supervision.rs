@@ -19,6 +19,7 @@
 mod cause_read_busy;
 mod directive;
 mod error_cause;
+mod failure_cause;
 mod failure_kind;
 mod guardian_supervisor_strategy;
 mod restart_history;
@@ -32,6 +33,7 @@ pub use fraktor_actor_port::supervision::RunOutcome;
 pub use cause_read_busy::CauseReadBusy;
 pub use directive::Directive;
 pub(crate) use error_cause::ErrorCause;
+pub use failure_cause::FailureCause;
 pub use failure_kind::FailureKind;
 pub use guardian_supervisor_strategy::GuardianSupervisorStrategy;
 

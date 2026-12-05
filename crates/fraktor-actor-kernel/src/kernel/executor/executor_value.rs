@@ -98,7 +98,7 @@ use crate::kernel::{
     fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
     TaskExecutor,
   },
-  supervision::{Directive, ErrorCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy},
+  supervision::{Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
@@ -7709,7 +7709,7 @@ impl SharedTables {
     let previous = self.inner.with(|s| s.replace_user_guardian_failure_sender(child));
     drop(previous);
     let inputs = self.decision_inputs(&self.user_guardian, &failure, false);
-    let decision = self.choose_decision(child, failure.kind, &inputs);
+    let decision = self.choose_decision(&failure, &inputs);
     if !self.can_decide_user_failure(child, table_parent) {
       return;
     }
@@ -7758,7 +7758,7 @@ impl SharedTables {
       return;
     }
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
-    match self.choose_decision(&failure.child, failure.kind, &inputs) {
+    match self.choose_decision(&failure, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let local = match directive {
           | Directive::Escalate => {
@@ -7815,7 +7815,7 @@ impl SharedTables {
   fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: ActorRef) {
     let parent_is_fn = self.inner.with(|s| s.function_refs.contains(&parent));
     let inputs = self.decision_inputs(&parent, &failure, parent_is_fn);
-    match self.choose_decision(&failure.child, failure.kind, &inputs) {
+    match self.choose_decision(&failure, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let local = match directive {
           | Directive::Escalate => {
@@ -7866,12 +7866,14 @@ impl SharedTables {
 
   /// Chooses the directive for a failure from `inputs`, running a
   /// decider under the catcher when one is chosen.
-  fn choose_decision(&self, child: &ActorRef, kind: FailureKind, inputs: &DecisionInputs) -> Decision {
+  fn choose_decision(&self, failure: &Failure, inputs: &DecisionInputs) -> Decision {
+    let (child, kind) = (&failure.child, failure.kind);
+    let cause = Self::failure_cause(failure);
     let post_restart = kind == FailureKind::PostRestart;
     let spawn_strategy = if post_restart { None } else { inputs.spawn_strategy.clone() };
     if inputs.parent_not_top {
       if let Some(spawn) = spawn_strategy.clone() {
-        return match self.decide_catching(spawn.clone(), child, kind) {
+        return match self.decide_catching(spawn.clone(), child, &cause) {
           | Ok(directive) => {
             let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
             Decision::Apply(directive, spawn, all_for_one)
@@ -7884,7 +7886,7 @@ impl SharedTables {
     let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
     let all_for_one = governing_afo.or_else(|| spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
     if let Some(strategy) = all_for_one {
-      return match self.decide_catching(strategy.clone(), child, kind) {
+      return match self.decide_catching(strategy.clone(), child, &cause) {
         | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
@@ -7904,7 +7906,7 @@ impl SharedTables {
       }
     }
     if let Some(strategy) = decider {
-      return match self.decide_catching(strategy.clone(), child, kind) {
+      return match self.decide_catching(strategy.clone(), child, &cause) {
         | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
@@ -8115,15 +8117,15 @@ impl SharedTables {
     &self,
     strategy: SupervisorStrategy,
     child: &ActorRef,
-    failure: FailureKind,
+    cause: &FailureCause,
   ) -> Result<Directive, DeciderFailure> {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let Some(catcher) = catcher else {
-      return Ok(strategy.decide_for_child(child, failure));
+      return Ok(strategy.decide_for_child(child, cause));
     };
     let mut directive = None;
     let outcome = catcher.run(&mut || {
-      directive = Some(strategy.decide_for_child(child, failure));
+      directive = Some(strategy.decide_for_child(child, cause));
     });
     match outcome {
       | RunOutcome::Completed => Ok(directive.expect("a completed decider answered for its child")),
@@ -8480,6 +8482,93 @@ impl SharedTables {
       event = event.with_captured_cause(cause);
     }
     self.publish_failure_event(event);
+  }
+
+  /// Returns the cause a parent's decider receives for `failure`.
+  ///
+  /// The value is the one the failure carries, shared with the `Error` event
+  /// the parent publishes. An initialization failure and a failed restart are
+  /// the wrappers Pekko raises (`ActorInitializationException`,
+  /// `PostRestartException`) around the actor's own cause; a `Kill` is an
+  /// [`ActorKilledException`].
+  fn failure_cause(failure: &Failure) -> FailureCause {
+    let thrown = |kind| FailureCause::thrown(kind, failure.message.clone(), failure.cause_payload.clone());
+    match failure.kind {
+      | FailureKind::Initialization => {
+        let child = failure.child.path();
+        let origin = failure.initialization_path.as_deref().or(failure.original_actor.as_ref()).unwrap_or(&child);
+        FailureCause::wrapping(
+          FailureKind::Initialization,
+          Self::initialization_cause_message(origin, &failure.message),
+          origin.clone(),
+          thrown(FailureKind::MessageHandling),
+          None,
+        )
+      },
+      | FailureKind::PostRestart => {
+        let (actor_path, original) = match failure.restart_cause.as_deref() {
+          | Some((path, original)) => {
+            (path.clone(), Some(Self::restart_cause_value(path, original, original.message.caused_by())))
+          },
+          | None => (failure.child.path(), None),
+        };
+        FailureCause::wrapping(
+          FailureKind::PostRestart,
+          Self::post_restart_cause_message(failure),
+          actor_path,
+          thrown(FailureKind::MessageHandling),
+          original,
+        )
+      },
+      | FailureKind::Killed => Self::killed_cause(&failure.message, failure.cause_payload.clone()),
+      | kind => thrown(kind),
+    }
+  }
+
+  /// Returns the cause a failed restart of the actor at `actor_path`
+  /// answered, as `PostRestartException.originalCause` holds it.
+  ///
+  /// `chain` is the causes `cause` wraps, nearest first. A restart that
+  /// answered a failed restart itself wraps the head of that chain.
+  fn restart_cause_value(actor_path: &ActorPath, cause: &RestartCause, chain: &[RestartCause]) -> FailureCause {
+    let thrown = |kind| FailureCause::thrown(kind, cause.message.as_str().into(), cause.cause_payload.clone());
+    match cause.cause_name {
+      | ACTOR_INITIALIZATION_CAUSE => {
+        let origin = cause.initialization_path.as_deref().unwrap_or(actor_path);
+        FailureCause::wrapping(
+          FailureKind::Initialization,
+          Self::initialization_cause_message(origin, cause.message.as_str()),
+          origin.clone(),
+          thrown(FailureKind::MessageHandling),
+          None,
+        )
+      },
+      | POST_RESTART_CAUSE => {
+        let head = chain.first();
+        let original = chain.split_first().map(|(head, rest)| Self::restart_cause_value(actor_path, head, rest));
+        let original_type = head.map_or(cause.cause_type, |head| {
+          if head.cause_name == POST_RESTART_CAUSE { head.cause_name } else { head.cause_type }
+        });
+        FailureCause::wrapping(
+          FailureKind::PostRestart,
+          alloc::format!("{actor_path}: exception in postRestart(class {original_type})"),
+          actor_path.clone(),
+          thrown(FailureKind::MessageHandling),
+          original,
+        )
+      },
+      | ACTOR_KILLED_CAUSE => Self::killed_cause(cause.message.as_str(), cause.cause_payload.clone()),
+      | DEATH_PACT_CAUSE => thrown(FailureKind::DeathPact),
+      | ASSERTION_ERROR_CAUSE => thrown(FailureKind::NonException),
+      | _ => thrown(FailureKind::MessageHandling),
+    }
+  }
+
+  /// Returns the cause of a `Kill`, whose value is the
+  /// [`ActorKilledException`] Pekko throws for it.
+  fn killed_cause(message: &str, value: Option<ErrorCause>) -> FailureCause {
+    let value = value.unwrap_or_else(|| ErrorCause::from_payload(Box::new(ActorKilledException::new(message))));
+    FailureCause::thrown(FailureKind::Killed, message.into(), Some(value))
   }
 
   fn root_guardian_cause_message(failure: &Failure) -> String {

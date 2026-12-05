@@ -364,7 +364,7 @@ fn child_created_in_constructor_uses_parent_custom_supervisor_strategy() {
 
   impl Actor for StopOnFailureParent {
     fn supervisor_strategy(&self) -> SupervisorStrategy {
-      SupervisorStrategy::one_for_one(3).with_decider(|_child, kind| match kind {
+      SupervisorStrategy::one_for_one(3).with_decider(|_child, cause| match cause.kind() {
         | FailureKind::MessageHandling => Directive::Stop,
         | _ => Directive::Restart,
       })

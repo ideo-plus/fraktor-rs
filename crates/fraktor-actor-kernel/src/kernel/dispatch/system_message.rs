@@ -139,6 +139,11 @@ impl CauseMessage {
   pub(crate) fn as_str(&self) -> &str {
     &self.text
   }
+
+  /// Returns the causes the reported failure wraps, nearest first.
+  pub(crate) fn caused_by(&self) -> &[RestartCause] {
+    &self.caused_by
+  }
 }
 
 impl From<&str> for CauseMessage {

@@ -413,9 +413,9 @@ fn failure_in_an_unhandled_callback_is_decided_after_the_guardians_receive() {
     let hooks = Arc::clone(&hooks);
     let decided = Arc::clone(&decided);
     SupervisorStrategy::default_strategy()
-      .with_decider(move |child, kind| {
-        decided.lock().unwrap().push((child.clone(), kind));
-        match kind {
+      .with_decider(move |child, cause| {
+        decided.lock().unwrap().push((child.clone(), cause.kind()));
+        match cause.kind() {
           | FailureKind::Initialization => Directive::Stop,
           | _ => Directive::Resume,
         }

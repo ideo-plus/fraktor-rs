@@ -143,6 +143,27 @@ FailureKind::PostRestart => Directive::Stop,
 FailureKind::NonException => Directive::Escalate,
 ```
 
+## fraktor-actor の decider が受け取る失敗の値（#714）
+
+decider の2つ目の引数を、`FailureKind` から `&FailureCause` に変えました。Pekko の `Decider`（`PartialFunction[Throwable, Directive]`）が投げられた値そのものを受け取るのに合わせたものです。`SupervisorStrategy::with_decider` に渡すクロージャと、`SupervisorStrategy::default_decider` の引数が変わります。
+
+区分で判断していたコードは、`cause.kind()` で同じ判断ができます。
+
+```rust
+// 旧
+SupervisorStrategy::one_for_one(3).with_decider(|_, kind| match kind {
+  FailureKind::Initialization => Directive::Stop,
+  _ => Directive::Restart,
+})
+// 新
+SupervisorStrategy::one_for_one(3).with_decider(|_, cause| match cause.kind() {
+  FailureKind::Initialization => Directive::Stop,
+  _ => Directive::Restart,
+})
+```
+
+`default_decider` に委ねるコードは、受け取った `cause` をそのまま渡してください。値で判断するときは、`cause.is::<T>()` と `cause.with_ref::<T, _>(|value| ...)` で、アクターが `panic_any` で投げた値を読めます。初期化の失敗と再起動の失敗は、原典の `ActorInitializationException` と `PostRestartException` に当たる包みで、中の値は `cause.cause()`、再起動の元の原因は `cause.original_cause()` で読めます。
+
 ## fraktor-actor の dead letter listener の登録パス（#460）
 
 dead letter listener の登録名を Pekko v2.0.0 と同じ `deadLetterListener` に変えました。既定の起動でも `start_dead_letter_listener` による明示の置き換えでも、パスは `/system/deadLetterListener` です。型名の `DeadLetterListener` と設定の `DeadLetterSettings` は変わりません。

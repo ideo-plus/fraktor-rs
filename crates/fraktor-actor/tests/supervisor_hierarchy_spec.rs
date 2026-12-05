@@ -27,7 +27,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props, Term
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::{
-  Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
+  Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -36,7 +36,7 @@ use fraktor_testkit::test_kit::TestLatch;
 const SYSTEM_NAME: &str = "SupervisorHierarchySpec";
 const LATCH_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn one_for_one(decider: impl Fn(&ActorRef, FailureKind) -> Directive + Send + Sync + 'static) -> SupervisorStrategy {
+fn one_for_one(decider: impl Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync + 'static) -> SupervisorStrategy {
   SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(decider)
 }
 

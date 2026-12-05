@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+
+use crate::kernel::actor_path::ActorPath;
+use crate::kernel::supervision::ErrorCause;
+use crate::kernel::supervision::FailureCause;
+use crate::kernel::supervision::FailureKind;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Thrown(u32);
+
+fn thrown(value: u32) -> FailureCause {
+  FailureCause::thrown(
+    FailureKind::MessageHandling,
+    String::from("thrown"),
+    Some(ErrorCause::from_payload(Box::new(Thrown(value)))),
+  )
+}
+
+#[test]
+fn a_decider_reads_the_value_the_actor_threw() {
+  let cause = thrown(7);
+
+  assert_eq!(cause.kind(), FailureKind::MessageHandling);
+  assert_eq!(cause.message(), "thrown");
+  assert!(cause.is::<Thrown>());
+  assert!(!cause.is::<String>());
+  assert_eq!(cause.with_ref::<Thrown, _>(|value| value.0), Ok(Some(7)));
+  assert_eq!(cause.with_ref::<String, _>(String::len), Ok(None));
+  assert!(cause.cause().is_none() && cause.original_cause().is_none() && cause.actor_path().is_none());
+}
+
+#[test]
+fn a_clone_shares_the_one_value() {
+  let cause = thrown(1);
+  let escalated = cause.clone();
+
+  let nested = cause.with_ref::<Thrown, _>(|_| escalated.with_ref::<Thrown, _>(|value| value.0));
+
+  assert!(nested.expect("the outer read takes the value").expect("the value is a Thrown").is_err());
+  assert_eq!(escalated.with_ref::<Thrown, _>(|value| value.0), Ok(Some(1)));
+}
+
+// PostRestartException(actor, cause, originalCause) (Actor.scala:247-252).
+#[test]
+fn a_failed_restart_wraps_its_own_cause_and_the_original() {
+  let path = ActorPath::from_string("pekko://test/user/child").expect("the test path is valid");
+  let cause = FailureCause::wrapping(
+    FailureKind::PostRestart,
+    String::from("pekko://test/user/child: exception in postRestart(class Thrown)"),
+    path.clone(),
+    thrown(2),
+    Some(thrown(1)),
+  );
+
+  assert_eq!(cause.kind(), FailureKind::PostRestart);
+  assert!(!cause.is::<Thrown>());
+  assert_eq!(cause.actor_path(), Some(&path));
+  assert_eq!(cause.cause().and_then(|inner| inner.with_ref::<Thrown, _>(|value| value.0).ok().flatten()), Some(2));
+  assert_eq!(
+    cause.original_cause().and_then(|original| original.with_ref::<Thrown, _>(|value| value.0).ok().flatten()),
+    Some(1)
+  );
+}

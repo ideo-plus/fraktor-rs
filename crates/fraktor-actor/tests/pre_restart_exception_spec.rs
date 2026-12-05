@@ -751,10 +751,10 @@ fn factory_failure_on_restart_stops_the_previous_instance_again() {
 fn issue301_custom_stop_is_the_parents_second_decision() {
   let decisions = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&decisions);
-  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
+  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, cause| {
     let mut decisions = recorded.lock().unwrap();
     let directive = if decisions.is_empty() { Directive::Restart } else { Directive::Stop };
-    decisions.push((child.clone(), format!("{kind:?}"), directive));
+    decisions.push((child.clone(), format!("{:?}", cause.kind()), directive));
     directive
   });
   let mut scenario = PostRestartFailure::run(strategy);
@@ -846,13 +846,13 @@ fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions()
   let recorded_decisions = Arc::clone(&decisions);
   let parent = start_supervisor(
     &mut spec,
-    SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
-      let answer = match kind {
+    SupervisorStrategy::one_for_one(3).with_decider(move |child, cause| {
+      let answer = match cause.kind() {
         | FailureKind::Initialization | FailureKind::MessageHandling => Directive::Restart,
         | FailureKind::Killed | FailureKind::DeathPact | FailureKind::PostRestart => Directive::Stop,
         | FailureKind::NonException => Directive::Escalate,
       };
-      recorded_decisions.lock().unwrap().push((child.clone(), kind, answer));
+      recorded_decisions.lock().unwrap().push((child.clone(), cause.kind(), answer));
       answer
     }),
   );
