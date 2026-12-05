@@ -21,7 +21,6 @@ use std::{
   panic::{self, AssertUnwindSafe},
 };
 
-use fraktor_actor_kernel::kernel::{actor_path::RootActorPath, address::Address};
 use fraktor_actor_typed::behavior::{Behavior, Signal};
 
 use crate::behavior_test_kit::{
@@ -52,9 +51,10 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Panics when the started behavior is `same` or `unhandled`.
   pub fn named(initial_behavior: Behavior<T>, name: &str) -> Self {
-    let user = RootActorPath::new(Address::new("pekko", "StubbedActorContext")).with_child("user");
-    let mut context = StubbedActorContext::at(user.with_child(name), next_uid());
+    let path = StubbedActorContext::<T>::user_guardian().with_child(name);
+    let mut context = StubbedActorContext::at(path, next_uid());
     let current = initial_behavior.clone().start(&mut context).validate_as_initial();
+    context.set_current_behavior(current.clone());
     Self { context, current, returned: initial_behavior }
   }
 
@@ -122,6 +122,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     match outcome {
       | Ok((returned, current)) => {
         self.returned = returned;
+        self.context.set_current_behavior(current.clone());
         self.current = current;
       },
       | Err(payload) => {
