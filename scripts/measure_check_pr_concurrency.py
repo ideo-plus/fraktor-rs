@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -38,6 +39,11 @@ from pathlib import Path, PurePosixPath
 REPO = Path(__file__).resolve().parent.parent
 # Prepared once per checkout and only read by the gates, so every run links them.
 SHARED = ("node_modules", "pekko")
+# Each run builds into its worktree's default target directories (setting one
+# would move the tools' CARGO_TARGET_TMPDIR under the ignored /target/), and
+# every run goes through the queue, so these never reach a run.
+RESERVED_ENV = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
+TARGET_DIR_SETTING = re.compile(r"^\s*(build\.)?target-dir\s*=", re.MULTILINE)
 
 
 def git(*args: str) -> str:
@@ -48,6 +54,14 @@ def sample_load(samples: list[tuple[float, float]], started: float, stop: thread
     while not stop.is_set():
         samples.append((round(time.monotonic() - started, 1), os.getloadavg()[0]))
         stop.wait(10)
+
+
+def cargo_configs_setting_target_dir(*directories: Path) -> list[Path]:
+    """Cargo config files a run in any of directories would read that set build.target-dir."""
+    homes = {Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))}
+    homes.update(parent / ".cargo" for directory in directories for parent in (directory, *directory.parents))
+    candidates = sorted(cargo / name for cargo in homes for name in ("config.toml", "config"))
+    return [path for path in candidates if path.is_file() and TARGET_DIR_SETTING.search(path.read_text("utf-8"))]
 
 
 def leader_exited(process: subprocess.Popen) -> bool:
@@ -95,16 +109,18 @@ def main() -> int:
     touch = PurePosixPath(args.touch)
     if touch.is_absolute() or ".." in touch.parts or touch.suffix != ".rs":
         parser.error("--touch は作業ツリーの中の .rs ファイルの相対パスにしてください")
+    overrides = dict(item.split("=", 1) for item in args.env)
+    if reserved := sorted(set(overrides) & set(RESERVED_ENV)):
+        parser.error(f"--env では {'、'.join(reserved)} を指定できません（各実行の target と順番待ちを保つため）")
+    if shared := cargo_configs_setting_target_dir(REPO, Path(args.dir).resolve()):
+        listed = "、".join(map(str, shared))
+        parser.error(f"build.target-dir を設定した Cargo の設定があり、全実行が同じ target を使います: {listed}")
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir)).resolve()
     logs = Path(args.logs).resolve() if args.logs else base / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    # Each run builds into its worktree's default target directories (setting one
-    # would move the tools' CARGO_TARGET_TMPDIR under the ignored /target/), and
-    # every run goes through the queue.
-    inherited = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
-    env = {key: value for key, value in os.environ.items() if key not in inherited}
-    env.update(item.split("=", 1) for item in args.env)
+    env = {key: value for key, value in os.environ.items() if key not in RESERVED_ENV}
+    env.update(overrides)
     excludes = base / "excludes"
     excludes.write_text("".join(f"/{shared}\n" for shared in SHARED), encoding="utf-8")
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.excludesFile", GIT_CONFIG_VALUE_0=str(excludes))
