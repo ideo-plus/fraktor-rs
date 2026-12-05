@@ -29,7 +29,7 @@
 use alloc::sync::Arc;
 use core::time::Duration;
 
-use fraktor_actor::kernel::{actor_system::ActorSystem, executor::ShardBoundary, message::Envelope};
+use fraktor_actor_kernel::kernel::{actor_system::ActorSystem, executor::ShardBoundary, message::Envelope};
 
 /// An implementation from before the method, with an inherent method of the
 /// same name and another signature.

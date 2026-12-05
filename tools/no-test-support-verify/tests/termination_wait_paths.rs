@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationWaitError};
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, TerminationWaitError};
 
 /// Passes a value of the old path's type where the kernel's type is expected;
 /// it only compiles when the two are the same type.
@@ -39,7 +39,7 @@ fn a_value_built_through_the_old_path_is_the_kernel_s_error() {
 fn close_ends_the_system_and_answers_with_the_kernel_s_error_type() {
   let mut system = ActorSystem::new("TerminationWaitPaths", Arc::new(ChannelBoundary::new()));
 
-  let closed: Result<(), fraktor_actor::adaptor::TerminationWaitError> = system.close();
+  let closed: Result<(), TerminationWaitError> = system.close();
 
   assert_eq!(closed, Ok(()));
   assert!(system.when_terminated().is_completed());

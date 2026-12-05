@@ -10,8 +10,8 @@ port は本物の `crates/fraktor-actor-port` を使う。記号の宣言（`exe
 |:--|:--|:--|:--|
 | `kernel/` | `fraktor-actor-kernel` | port | 記号を参照する。`ActorSystem::new`、`with_permit`（panic の捕捉と、再入の permit の使い回し）、`execution_context` |
 | `adaptor-std/` | `fraktor-actor-adaptor-std` | port | `StdExecutionHost` を持つ。feature `execution-host` で記号を定める |
-| `bundle/` | `fraktor-actor` | kernel、port、adaptor-std（`std` のとき） | kernel を再公開する。`std` では `extern crate fraktor_actor_adaptor_std as _;` で adaptor-std をリンクの対象に入れる。no_std では自分で noop の host を定める |
-| `user/` | `link-check-user` | バンドルだけ | 例1（自前の boundary だけ）、例2（自前の boundary の後に標準の `ChannelBoundary`）、thumbv7em のバイナリ |
+| `bundle/` | `fraktor-actor` | kernel、port、adaptor-std（`std` のとき） | kernel を再公開しない。`std` では `extern crate fraktor_actor_adaptor_std as _;` で adaptor-std をリンクの対象に入れる。no_std では自分で noop の host を定める |
+| `user/` | `link-check-user` | kernel、バンドル | 型は kernel から名指しし、バンドルは `extern crate fraktor_actor as _;` でリンクの対象に入れる（例2 は `adaptor::ChannelBoundary` も名指しする）。例1（自前の boundary だけ）、例2（自前の boundary の後に標準の `ChannelBoundary`）、thumbv7em のバイナリ |
 | `port-v0-99-0/` | `fraktor-actor-port` 0.99.0 | なし | 版の違う port。記号の名前の版だけが違う |
 | `single-definer/` | 試作（#999） | 下を参照 | 記号を定めるのをバンドルの1か所に寄せ、`links` を付けた形 |
 | `deadline/` | A2 の対照（#931 S10） | 下を参照 | 期限の時計の記号（`define_execution_host!(Host, deadlines)`）のリンクの対照 |
@@ -22,7 +22,7 @@ port は本物の `crates/fraktor-actor-port` を使う。記号の宣言（`exe
 
 - バンドルだけが記号を定める。`std` では `define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost)`、no_std では自分の noop。2つは `cfg` で排他である。adaptor-std の型を名指しするので、`extern crate … as _` は要らない。
 - バンドルに `links = "fraktor_actor_execution_host"` を付ける。Cargo は `links` に build script を求めるので、空の `build.rs` を置く。
-- `middle/` はバンドルを再公開するライブラリである。`indirect-user/` はそれだけを通してバンドルを使う。`unified-user/` は自分では no_std のバンドルを求め、`middle` が std を求める（feature が統合される）。
+- `middle/` はバンドルの項目を何も名指しせず、`extern crate fraktor_actor as _;` でリンクの対象に入れるだけのライブラリである。`indirect-user/` は型を kernel から名指しし、バンドルにはそれだけを通して届く。バンドルの `adaptor` に届く道が無いので、例2 は組まない。`unified-user/` は自分では no_std のバンドルを求め、`middle` が std を求める（feature が統合される）。
 - `two-bundles/` は版の違う2つのバンドル（0.0.0 と 0.1.0、ソースは同じ）を1つの依存グラフに置く。解決できないので、独自の workspace にし、`Cargo.lock` を持たない。
 
 ### A2 の対照（`deadline/`、#931 S10）

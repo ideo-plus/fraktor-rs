@@ -114,7 +114,7 @@ def single_definer_scenarios() -> list[Scenario]:
         Scenario("single: std+tokio", ("fraktor-actor/tokio",), both, "std", **single),
         Scenario("single: no_std", (), ("example1",), "noop", default_features=False, **single),
         Scenario("single: no_std, thumbv7em", ("embedded",), ("embedded",), LINKED, default_features=False, target=THUMB, **single),
-        Scenario("single: through a library, std", (), both, "std", **indirect),
+        Scenario("single: through a library, std", (), ("example1",), "std", **indirect),
         Scenario("single: through a library, no_std", (), ("example1",), "noop", default_features=False, **indirect),
         Scenario(
             "single: no_std asked directly, std through a library",

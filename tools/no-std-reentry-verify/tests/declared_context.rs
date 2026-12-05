@@ -34,7 +34,7 @@ use std::{
   thread,
 };
 
-use fraktor_actor::kernel::{
+use fraktor_actor_kernel::kernel::{
   actor::{ActorContext, Props},
   actor_system::ActorSystem,
   supervision::SupervisorStrategy,

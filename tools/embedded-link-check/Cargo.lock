@@ -92,6 +92,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "fraktor-actor",
+ "fraktor-actor-kernel",
 ]
 
 [[package]]

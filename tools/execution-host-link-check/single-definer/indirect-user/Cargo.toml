@@ -14,12 +14,8 @@ std = ["fraktor-actor/std"]
 [dependencies]
 # Under the bundle's name, so that the main fixture's binaries build as they are.
 fraktor-actor = { package = "link-check-middle", path = "../middle", default-features = false }
+fraktor-actor-kernel = { path = "../../kernel" }
 
 [[bin]]
 name = "example1"
 path = "../../user/src/bin/example1.rs"
-
-[[bin]]
-name = "example2"
-path = "../../user/src/bin/example2.rs"
-required-features = ["std"]
