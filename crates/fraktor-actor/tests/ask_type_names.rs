@@ -14,28 +14,27 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The nine public types of the ask family, built through their paths under
-//! `fraktor_actor::adaptor` as a user builds them, and the names a log shows
-//! for them (#931 S10 proposals, item 3).
+//! The nine public types of the ask family, and the names a log shows for
+//! them (#931 S10 proposals, item 3).
 //!
 //! S10-3 (#950) moved their definitions into the kernel crate
-//! (`fraktor_actor_kernel::kernel::pattern` and `::actor`). The old import
-//! paths stay and name the same types; a name is the definition's path, so
-//! each name now starts with `fraktor_actor_kernel::kernel::`. Before the move
-//! it started with `fraktor_actor::adaptor::` (fb14591bf).
+//! (`fraktor_actor_kernel::kernel::pattern` and `::actor`). A name is the
+//! definition's path, so each name starts with `fraktor_actor_kernel::kernel::`.
+//! Before the move it started with `fraktor_actor::adaptor::` (fb14591bf).
 
-use core::any::{type_name, TypeId};
+use core::any::type_name;
 use core::time::Duration;
 use std::sync::Arc;
 
-use fraktor_actor::adaptor::{
-  attach_wait_driver, ActorNotFound, AskError, AskFuture, ChannelBoundary, ErrorMessage, ResolveOneFuture,
-  StatusAskError, StatusAskFuture, StatusReply, StatusReplyAck,
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_kernel::kernel::actor::{ActorNotFound, ResolveOneFuture};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::{
+  AskError, AskFuture, ErrorMessage, StatusAskError, StatusAskFuture, StatusReply, StatusReplyAck,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timeout::Timeout;
 
 /// The name of each type, which is the path of its definition in the kernel
 /// crate (#950).
@@ -49,18 +48,8 @@ const ERROR_MESSAGE: &str = "fraktor_actor_kernel::kernel::pattern::error_messag
 const RESOLVE_ONE_FUTURE: &str = "fraktor_actor_kernel::kernel::actor::resolve_one_future::ResolveOneFuture";
 const ACTOR_NOT_FOUND: &str = "fraktor_actor_kernel::kernel::actor::actor_not_found::ActorNotFound";
 
-/// Asserts that the old path names the type the kernel crate defines: the
-/// function coerces one into the other only when they are the same type,
-/// and their `TypeId`s agree.
-macro_rules! assert_same_type {
-  ($old:ty, $definition:ty) => {{
-    let _: fn($old) -> $definition = |value| value;
-    assert_eq!(TypeId::of::<$old>(), TypeId::of::<$definition>());
-  }};
-}
-
 #[test]
-fn the_nine_types_are_built_through_their_old_paths() {
+fn the_nine_types_are_built_and_named_after_their_definitions() {
   let mut system = ActorSystem::new("AskTypeNames", Arc::new(ChannelBoundary::new()));
   attach_wait_driver(&system);
   let silent = system.function_ref("silent", |_: &ActorRef, _: Message| {});
@@ -92,21 +81,6 @@ fn the_nine_types_are_built_through_their_old_paths() {
 }
 
 #[test]
-fn the_old_paths_name_the_types_the_kernel_crate_defines() {
-  use fraktor_actor_kernel::kernel::{actor, pattern};
-
-  assert_same_type!(AskFuture, pattern::AskFuture);
-  assert_same_type!(AskError, pattern::AskError);
-  assert_same_type!(StatusAskFuture, pattern::StatusAskFuture);
-  assert_same_type!(StatusAskError, pattern::StatusAskError);
-  assert_same_type!(StatusReply, pattern::StatusReply);
-  assert_same_type!(StatusReplyAck, pattern::StatusReplyAck);
-  assert_same_type!(ErrorMessage, pattern::ErrorMessage);
-  assert_same_type!(ResolveOneFuture, actor::ResolveOneFuture);
-  assert_same_type!(ActorNotFound, actor::ActorNotFound);
-}
-
-#[test]
 fn a_status_reply_payload_is_reported_under_its_definition() {
   let reported = Message::new(StatusReply::ack()).payload_type_name();
   assert_eq!(reported, STATUS_REPLY);
@@ -119,7 +93,7 @@ fn a_status_reply_payload_is_reported_under_its_definition() {
 fn a_dead_letter_names_a_status_reply_under_its_definition() {
   use core::num::NonZeroU32;
 
-  use fraktor_actor::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Terminated};
+  use fraktor_actor_kernel::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Terminated};
   use fraktor_testkit::event_filter::EventFilter;
   use fraktor_testkit::fraktorspec::FraktorSpec;
   use fraktor_testkit::test_actors::echo_actor_props;

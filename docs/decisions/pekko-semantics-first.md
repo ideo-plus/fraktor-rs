@@ -30,7 +30,7 @@
 
 ## 適用の範囲
 
-すべての移植に適用する。スレッドモデル（[Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234)）に限らない。
+すべての移植に適用する。スレッドモデル（[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234)）に限らない。
 
 ## この決定から出てくること
 

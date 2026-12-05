@@ -1,8 +1,0 @@
-[package]
-name = "fraktor-actor-kernel"
-
-[package.metadata]
-note = """
-[dependencies]
-fraktor-actor-port = { path = "../fraktor-actor-port" }
-end = """

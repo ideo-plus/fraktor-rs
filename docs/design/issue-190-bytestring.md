@@ -1,6 +1,6 @@
 # 設計：#190 util の ByteStringSpec を移植する（分け方と第1群の設計）
 
-[Issue #190](https://github.com/j5ik2o/fraktor-ng-rs/issues/190) の設計の記録である。対象は Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の `actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala`（3933行）である。実行器（#234）には依存しない。この文書は第0段（ケースの分け方）と第1段（最初の群の設計）であり、実装は設計レビューが通ってから第2段で行う。第2段では、テスト（移植テストと PBT）は Claude Opus の担当が先に red で書き、muse はそのテストを通す実装だけを書く。
+[Issue #190](https://github.com/ideo-plus/fraktor-rs/issues/190) の設計の記録である。対象は Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の `actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala`（3933行）である。実行器（#234）には依存しない。この文書は第0段（ケースの分け方）と第1段（最初の群の設計）であり、実装は設計レビューが通ってから第2段で行う。第2段では、テスト（移植テストと PBT）は Claude Opus の担当が先に red で書き、muse はそのテストを通す実装だけを書く。
 
 **#190 の範囲は246件のうち239件である。** 群7の Java 直列化7件（原典2461–2527行）は #190 では移植せず、後続の issue へ分ける。その後続の issue は `actor-tests:PrimitivesSerializationSpec`（`ledger/nodes.yaml` の同名ノード、`status: unported`）を移植する前提になる。7件は除外にせず、台帳の `cases` のどの区分にも書かず、`cases.total` からも外さない（2026-11-27 の元帥の決定。§5.1）。
 
@@ -8,9 +8,9 @@
 
 最初の群である群1は、ほかの群に依存しない。既存の `ByteString`（`crates/fraktor-actor/src/kernel/byte_string/byte_string_value.rs`）の内部表現をオフセット付きチャンク列（`ByteChunk { bytes: Arc<[u8]>, start, len }`）へ拡張したうえで、呼び出し側の配列をコピーせずに包む生成（`from_shared` / `from_shared_range`、原典の `fromArrayUnsafe`）・長さ・要素取得・ゼロコピー切り出し（`take`、`drop`、`slice`、`split_at` など）・同じ配列で隣り合う断片を1つに戻す連結（`concat`）・`is_compact`・`compact`・3引数 `copy_to_array`・UTF-8 と RFC 4648 Base64 変換（`encode_base64` / `decode_base64`）・空の振る舞いを分けた2系統のスライス取得（`as_byte_slices` / `as_non_empty_byte_slices`）・原典準拠の `Display` を足す設計を §4 に書く。足す本体はすべて `core` と `alloc` だけで書けるため、kernel の no_std 性質は変わらない。
 
-後続へ分けるものと適応の扱いは §5 にまとめた。群7の Java 直列化テスト **全7件**（原典2461–2527行）は、`fraktor-ng-rs` の現行コードベースに直列化の枠組み（`SerializationExtension` や `serde` 等）が存在しない。そのため #190 では移植せず、除外にもせず、どの区分にも数えずに後続の issue へ分ける（2026-11-27 の元帥の決定。§5.1）。7件はすべて群7に属するので、群1の第2段はこの扱いに左右されない。同一性検査（`eq` / `theSameInstanceAs`）については、空の実体の一致を確かめるケース（群3の507行・532行、群7の2830–2832行）は空の値等価＋`is_empty()`＋`is_compact()`＋非空断片数0へ適応し、**非空の `eq` / `theSameInstanceAs`**（群1の2231行・2254/2257行・2301行、群7の2534行・2796行・2807行）は値等価へ弱めずバッキング配列のポインタ共有で検証する（§5.2）。それ以外の JVM と Scala の癖（`ByteBuffer`、Base64、負の添字、見つからない場合の `-1` など）は、`docs/decisions/scala-java-to-rust-correspondence.md`、`docs/decisions/pekko-semantics-first.md`、および `docs/goals/issue-130-byte-reading.md` の前例に従い、Rust で同じ振る舞いを作れるものは伺わずに写す。
+後続へ分けるものと適応の扱いは §5 にまとめた。群7の Java 直列化テスト **全7件**（原典2461–2527行）は、`fraktor-rs` の現行コードベースに直列化の枠組み（`SerializationExtension` や `serde` 等）が存在しない。そのため #190 では移植せず、除外にもせず、どの区分にも数えずに後続の issue へ分ける（2026-11-27 の元帥の決定。§5.1）。7件はすべて群7に属するので、群1の第2段はこの扱いに左右されない。同一性検査（`eq` / `theSameInstanceAs`）については、空の実体の一致を確かめるケース（群3の507行・532行、群7の2830–2832行）は空の値等価＋`is_empty()`＋`is_compact()`＋非空断片数0へ適応し、**非空の `eq` / `theSameInstanceAs`**（群1の2231行・2254/2257行・2301行、群7の2534行・2796行・2807行）は値等価へ弱めずバッキング配列のポインタ共有で検証する（§5.2）。それ以外の JVM と Scala の癖（`ByteBuffer`、Base64、負の添字、見つからない場合の `-1` など）は、`docs/decisions/scala-java-to-rust-correspondence.md`、`docs/decisions/pekko-semantics-first.md`、および `docs/goals/issue-130-byte-reading.md` の前例に従い、Rust で同じ振る舞いを作れるものは伺わずに写す。
 
-作業の基点は、最新の `origin/main`（`68a48a7`、[PR #306](https://github.com/j5ik2o/fraktor-ng-rs/pull/306) のマージ）を取り込んだ状態である。`docs/decisions/scala-java-to-rust-correspondence.md` は `origin/main` に取り込み済みであり、この文書はその最新版を参照している。
+作業の基点は、最新の `origin/main`（`68a48a7`、[PR #306](https://github.com/ideo-plus/fraktor-rs/pull/306) のマージ）を取り込んだ状態である。`docs/decisions/scala-java-to-rust-correspondence.md` は `origin/main` に取り込み済みであり、この文書はその最新版を参照している。
 
 ## 1. 件数の数え直し
 
@@ -317,7 +317,7 @@
 
 ### 群7：直列化と数値の読み取りと表現の横断（33件、原典2461–3027行。#190 で移植するのは26件）
 
-既存の本体では、数値の読み取りは `ByteIterator` だけが持ち、`ByteString` は直接の読み取りを持たない。足す本体は、`ByteString` の `read_short`、`read_int`、`read_long`（どちらもバイト順を取り、データが足りない場合は既存の `IndexOutOfBoundsError` を返す `Result` の形）であり、意味論は群4のイテレータの読み取りとそろえる。そのほかに、表現をまたぐ `map`、ビルダーの `size_hint`、範囲外の `apply` の扱い（群1の `get` が `None` を返す形）、非空のゼロコピー共有検証（2534行 `toArrayUnsafe`、2796行・2807行 `slice(0, len) eq bs`）、空の同一性適応（2830–2832行 `ByteString1.apply`）もこの群で扱う。Java 直列化の全7件（2461–2527行）は、現行の `fraktor-ng-rs` に直列化の仕組みが無いため #190 では移植せず、後続の issue へ分ける（除外にせず、どの区分にも数えない。§5.1）。したがって #190 で移植する群7のケースは、下の表の2529行以降の26件である。ビルダーの `result` の受け渡しの5件（2835–2891行）は、ビルダーが一時バッファをどう手放すか（部分使用バッファが `is_compact() == false` の単一断片になる等）を確かめるため、群1の `ByteChunk` と群5のビルダー実装が固まってから扱う。
+既存の本体では、数値の読み取りは `ByteIterator` だけが持ち、`ByteString` は直接の読み取りを持たない。足す本体は、`ByteString` の `read_short`、`read_int`、`read_long`（どちらもバイト順を取り、データが足りない場合は既存の `IndexOutOfBoundsError` を返す `Result` の形）であり、意味論は群4のイテレータの読み取りとそろえる。そのほかに、表現をまたぐ `map`、ビルダーの `size_hint`、範囲外の `apply` の扱い（群1の `get` が `None` を返す形）、非空のゼロコピー共有検証（2534行 `toArrayUnsafe`、2796行・2807行 `slice(0, len) eq bs`）、空の同一性適応（2830–2832行 `ByteString1.apply`）もこの群で扱う。Java 直列化の全7件（2461–2527行）は、現行の `fraktor-rs` に直列化の仕組みが無いため #190 では移植せず、後続の issue へ分ける（除外にせず、どの区分にも数えない。§5.1）。したがって #190 で移植する群7のケースは、下の表の2529行以降の26件である。ビルダーの `result` の受け渡しの5件（2835–2891行）は、ビルダーが一時バッファをどう手放すか（部分使用バッファが `is_compact() == false` の単一断片になる等）を確かめるため、群1の `ByteChunk` と群5のビルダー実装が固まってから扱う。
 
 | 原典の行 | 原典の節（must／when） | ケース |
 |---:|:---|:---|
@@ -554,7 +554,7 @@ pub(crate) struct ByteChunk {
 - 台帳の終わりの形は `ReceiveTimeoutSpec`（#200）の前例と同じにする。#200 は、後続の issue #293 へ分けたケース9を数から外さず、red（15/14/14）のまま完了とした。#190 も red（246/239/239）のまま完了とする（§6）。
 - 直列化の仕組みが入ったときに7件をどう移すか（移植するか、除外を改めて諮るかを含む）は、後続の issue の範囲とする。この設計では決めない。下の表の「後続の issue への注記」は、その判断の材料として残すだけである。
 
-**現行 `fraktor-ng-rs` の調査結果（`origin/main` `68a48a7` 時点で再確認）**：
+**現行 `fraktor-rs` の調査結果（`origin/main` `68a48a7` 時点で再確認）**：
 
 - ワークスペースの2クレート（`crates/fraktor-actor`、`crates/fraktor-testkit`）を全検索した結果、`serde` の依存も、`SerializationExtension` / `Serializer` 等の直列化モジュール・拡張も **一切存在しない**（`crates/` 内に現れる `Serializer` 語は `kernel/io/dns/` の DNS ワイヤ形式パーサのコメント参照のみ）。
 - `docs/goals/issue-192-specs.md:32`（`FunctionRefSpec` の E3）でも「fraktor にはメッセージの直列化が無い」ことが確認されている。また `docs/decisions/crate-structure-comparison.md:58` でも直列化バインディングは後段の任意クレートとして位置づけられている。
@@ -686,7 +686,7 @@ pub(crate) struct ByteChunk {
     - 置換は断片の境界に左右されない。群2 L1861・L1907 のマルチバイト途中切り出しテストとも整合する（両ケースの入力は正当な文字列なので、置換を断片境界で試すのは上の期待値の表と全切断位置のテストである）。
 3. **`grouped(0)` の扱い（§8.3：承認）。** 契約違反として `assert!(size > 0, ...)` で panic する。空の `ByteString` に対する `grouped(0)` でも空判定より先に即 panic することを §4.2・§4.3 に明記し、単体テストの `#[should_panic]` で確かめる。
 4. **Base64 の置き場所と失敗の形（§8.4：修正反映）。** 外部クレートを足さず kernel 内の `core`/`alloc` で実装する方針を維持したうえで、公開 API を原典に合わせて `encode_base64(&self) -> Self` と `decode_base64(&self) -> Option<Self>` に改め、RFC 4648 §4 標準アルファベット・パディング・JDK `Base64.getDecoder()` 互換の受理／拒否規則と、RFC 4648 §10 既知ベクタおよび独立参照エンコーダとの照合を §4.2・§4.3 に明記した。
-5. **群7の Java 直列化（§8.5：元帥の決定（2026-11-27）を反映）。** 対象漏れ4件を補って L2461–2527 の全7件とし、`fraktor-ng-rs` に直列化の仕組みが無いことを確かめた。代替例が無いので `not_built` には入れない。元帥が 2026-11-27 に、7件を除外にせず、台帳の `cases` にも書かず、数から外さずに後続の issue（`actor-tests:PrimitivesSerializationSpec` の移植の前提）へ分けること、#190 は239件を移した時点で red（246/239/239）のまま閉じることを決めた。§5.1 と §6 をこの決定に合わせた。群1の第2段はこの扱いに左右されない。
+5. **群7の Java 直列化（§8.5：元帥の決定（2026-11-27）を反映）。** 対象漏れ4件を補って L2461–2527 の全7件とし、`fraktor-rs` に直列化の仕組みが無いことを確かめた。代替例が無いので `not_built` には入れない。元帥が 2026-11-27 に、7件を除外にせず、台帳の `cases` にも書かず、数から外さずに後続の issue（`actor-tests:PrimitivesSerializationSpec` の移植の前提）へ分けること、#190 は239件を移した時点で red（246/239/239）のまま閉じることを決めた。§5.1 と §6 をこの決定に合わせた。群1の第2段はこの扱いに左右されない。
 6. **同一性検査 `eq` / `theSameInstanceAs` の扱い（§8.6：条件付き承認を反映）。** 空の実体に対する同一性（群3の507行・532行、群7の2830–2832行）は空の値等価＋`is_empty()`＋`is_compact()`＋非空断片数0へ適応し、非空の `eq` / `theSameInstanceAs`（群1の2231行・2254/2257行・2301行、群7の2534行・2796行・2807行）は弱めずバッキング配列のポインタ共有で検証する方針を §4.1・§5.2 に明記した。
 7. **`asByteBuffers` の対応（§8.7：修正反映）。** `ByteBuffer` 型を作らない方針を維持しつつ単一 `slices()` 統合を取り下げ、内部表現を `ByteChunk` 列へ拡張したうえで、空で1要素 `&[]` を返す `as_byte_slices()`（`asByteBuffers` 相当）と、非空断片のみ返し空で0要素となる `as_non_empty_byte_slices()`（`asByteBuffersUnsafe` 相当、ゼロコピー共有検証対応）の2系統に分けた（§4.1・§4.2）。
 
@@ -703,7 +703,7 @@ pub(crate) struct ByteChunk {
 | 高 H-3（群1の `copyToArray` が3引数を要求） | 直した | 群1の §4.2 に3引数版 `copy_to_array(&self, dest: &mut [u8], start: usize, len: usize) -> usize` と飽和クランプ式を置き、群2で足す4引数版 `copy_to_array_from` と明確に分けた |
 | 高 H-4（`split_at`・`is_compact`・`asByteBuffers` 2系統・`ByteChunk` 内部表現・非空 `eq` の欠落） | 直した | §4.1 に `ByteChunk { bytes: Arc<[u8]>, start, len }` の内部表現拡張（`ByteIterator` / `ByteStringBuilder` の追随を含む）とポインタ共有検証を新設し、§4.2 に `split_at`・`is_compact`・`as_byte_slices`・`as_non_empty_byte_slices` を追加した |
 | 高 H-5（`tail`・`init` の原典挙動の事実誤認） | 直した | `ByteString.scala:2269,2271` を照合し、`tail = drop(1)`・`init = dropRight(1)` が空でも例外を投げず空を返す原典どおりの挙動であることを §4.2・§8.1 で訂正した |
-| 高 H-6（Java 直列化の4件漏れと `not_built` 規約違反） | 直した | `fraktor-ng-rs` に直列化の仕組みが無いことを調査確認したうえで、`not_built` を取り下げ、L2461–2527 の全7件をケースごとに整理した。当初は `cases.excluded` の候補としたが、再レビューの H-1 を受けて、元帥の決定（2026-11-27）どおり「除外にせず、どの区分にも数えずに後続の issue へ分ける」形へ §5.1・§6・§8.5 を改めた（§9.2） |
+| 高 H-6（Java 直列化の4件漏れと `not_built` 規約違反） | 直した | `fraktor-rs` に直列化の仕組みが無いことを調査確認したうえで、`not_built` を取り下げ、L2461–2527 の全7件をケースごとに整理した。当初は `cases.excluded` の候補としたが、再レビューの H-1 を受けて、元帥の決定（2026-11-27）どおり「除外にせず、どの区分にも数えずに後続の issue へ分ける」形へ §5.1・§6・§8.5 を改めた（§9.2） |
 | 高 H-7（群1〜6 で `verified_against: v2.0.0` を付けると CI 即死） | 直した | 群1〜6 では `verified_against` を付けない手順へ §6 を書き直した。当初は群7の完了時に `green`＋`v2.0.0` を付けるとしたが、再レビューの H-1 を受けて、#190 の完了時も `red` で `verified_against` なしとし、`green`＋`v2.0.0` は後続の issue で直列化7件を移したときに付ける形へ改めた（§9.2） |
 | 中 M-8（`test_cases_approx`・`premise_flags` の手動変更と群1〜6 の `status` 未規定） | 直した | `test_cases_approx`（121）と `needs.premise_flags` は手で変更しない方針へ §1・§6 を修正し、群1〜6 の `status` を `red` と明記、`verify_green.py` の `--crate fraktor-actor` 明示も注記した |
 | 中 M-9（PBT 生成器の参照行誤記、非コンパクト単一スライス欠落、エッジケース不足） | 直した | 参照行を L43–80 へ訂正し、`ByteChunk`＋`.slice` による5形態生成・固定シードと失敗時シード出力・L2204 全8件と L2381–2397 の `usize` 境界写像を §4.4 に明記した |

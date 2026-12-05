@@ -256,6 +256,13 @@ name = "fraktor-actor-port"
 version = "0.1.0"
 
 [[package]]
+name = "fraktor-actor-typed"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor-kernel",
+]
+
+[[package]]
 name = "fraktor-testkit"
 version = "0.0.0"
 dependencies = [
@@ -266,9 +273,18 @@ dependencies = [
  "hdrhistogram",
  "libc",
  "quint-connect",
+ "regex-lite",
  "serde",
  "serde_json",
  "spin",
+]
+
+[[package]]
+name = "fraktor-testkit-typed"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor-kernel",
+ "fraktor-actor-typed",
 ]
 
 [[package]]
@@ -750,6 +766,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "rustix"

@@ -219,8 +219,8 @@ Arc 型のコストに戻る。ただし cross 50% でも 37〜52M msg/s と Arc
 ## 改訂（2026-11-26）：セルのアクターのメールボックス
 
 決めた人：オーナー（2026-11-26、元帥の項目 420）。オーナーの言葉は「つまり Pekko と似たようなスレッドモデルになる
-ってことね。承認」。問いと経緯は、設計の `docs/design/issue-234-multithread-executor.md`（[Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234)、
-[PR #236](https://github.com/j5ik2o/fraktor-ng-rs/pull/236)）の §3.4 と §9.2（D2）にある。
+ってことね。承認」。問いと経緯は、設計の `docs/design/issue-234-multithread-executor.md`（[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234)、
+[PR #236](https://github.com/ideo-plus/fraktor-rs/pull/236)）の §3.4 と §9.2（D2）にある。
 
 ### なぜ改めたか
 
@@ -234,7 +234,7 @@ Arc 型のコストに戻る。ただし cross 50% でも 37〜52M msg/s と Arc
 - Arc を置いてよいのは、**アクターごとのメールボックスの入れ物**（`Arc<Mailbox>`）だけである。予算は、アクター 1 つに
   Arc 1 つ。ここでの Arc は、kernel の中の別名 `kernel::sync::Arc` を含む。CAS の無い target（thumbv6m、RP2040）では
   `portable_atomic_util::Arc` になる（設計の §3.2 の C3、元帥、2026-11-26）。その target で build できるようにするのは、
-  設計の段 0b（[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243)）である
+  設計の段 0b（[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)）である
 - `ActorRef` は、セルのアクターについて、この `Arc<Mailbox>` を送り先として持ってよい。等しさとハッシュは今までどおり
   id と世代だけで決める
 - アクターの中身（`ActorCell`：振る舞い、状態、子の名前の表など）は、メールボックスの中の 1 か所だけが持つ（単独所有）。

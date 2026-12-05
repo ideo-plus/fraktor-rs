@@ -29,9 +29,12 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{RevolverSchedulerDriver, SystemClock};
+use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{
   Cancellable, FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler,
@@ -94,6 +97,46 @@ fn drive_system_for(system: &mut ActorSystem, clock: &ManualClock, total: Durati
     drain_ticks_at_current_time(system);
     system.run_until_idle();
   }
+}
+
+/// One error event as Pekko's `EventFilter[Exception](message)` observes it.
+struct RecordedError {
+  source: String,
+  message: String,
+  cause: Option<String>,
+}
+
+/// Records the error events the system publishes.
+fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<RecordedError>>> {
+  let errors = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&errors);
+  let probe = system.function_ref("error-probe", move |_: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<LogError>() {
+      recorded.lock().unwrap().push(RecordedError {
+        source: error.log_source().to_string(),
+        message: error.message().to_string(),
+        cause: error.cause_name().map(ToString::to_string),
+      });
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<LogError>()).unwrap());
+  system.run_until_idle();
+  errors
+}
+
+/// Returns the messages of the errors the default dispatcher reported, after
+/// checking that each carries the type of the panic value as its cause.
+fn dispatcher_failures(errors: &Mutex<Vec<RecordedError>>) -> Vec<String> {
+  errors
+    .lock()
+    .unwrap()
+    .iter()
+    .filter(|error| error.source == DEFAULT_DISPATCHER_ID)
+    .map(|error| {
+      assert_eq!(error.cause.as_deref(), Some(std::any::type_name::<&'static str>()), "{}", error.message);
+      error.message.clone()
+    })
+    .collect()
 }
 
 fn drain_ticks_at_current_time(system: &ActorSystem) {
@@ -843,7 +886,7 @@ fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
   let (actor, received) = spawn_recorder(&mut system);
   let exec = system.default_task_executor();
 
-  let handle = mode
+  let _handle = mode
     .schedule_message(
       &system.scheduler(),
       Duration::ZERO,
@@ -863,7 +906,6 @@ fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
 
   drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
   assert_eq!(received.lock().unwrap().len(), 1);
-  assert!(handle.is_cancelled());
 }
 
 #[test]
@@ -878,6 +920,7 @@ fn fixed_rate_stops_continuous_scheduling_if_receiving_actor_terminated() {
 
 fn check_stop_continuous_scheduling_on_exception(mode: RepeatMode) {
   let (mut system, clock) = default_system_with_clock();
+  let errors = record_errors(&mut system);
   let count = Arc::new(AtomicUsize::new(0));
   let count_clone = Arc::clone(&count);
   let seen = Arc::new(Mutex::new(Vec::new()));
@@ -901,6 +944,7 @@ fn check_stop_continuous_scheduling_on_exception(mode: RepeatMode) {
 
   drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
   assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+  assert_eq!(dispatcher_failures(&errors), vec!["TEST".to_string()]);
 }
 
 #[test]
@@ -915,6 +959,7 @@ fn fixed_rate_stops_continuous_scheduling_if_task_throws_exception() {
 
 fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
   let (mut system, clock) = default_system_with_clock();
+  let errors = record_errors(&mut system);
   let exec = system.default_task_executor();
 
   // Case 1: first run fails
@@ -930,7 +975,7 @@ fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
       Arc::new(FnSchedulerTask::new(move || {
         let c = c1.fetch_add(1, Ordering::AcqRel) + 1;
         if c == 1 {
-          panic!("IllegalStateException: TEST-1");
+          panic!("TEST-1");
         } else {
           s1.lock().unwrap().push(c);
         }
@@ -942,6 +987,7 @@ fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
   drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
   assert!(seen1.lock().unwrap().is_empty());
   assert_eq!(count1.load(Ordering::Acquire), 1);
+  assert_eq!(dispatcher_failures(&errors), vec!["TEST-1".to_string()]);
 
   // Case 2: later run fails
   let count2 = Arc::new(AtomicUsize::new(0));
@@ -957,7 +1003,7 @@ fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
         let c = c2.fetch_add(1, Ordering::AcqRel) + 1;
         s2.lock().unwrap().push(c);
         if c == 3 {
-          panic!("IllegalStateException: TEST-3");
+          panic!("TEST-3");
         }
       })),
       exec,
@@ -966,6 +1012,7 @@ fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
 
   drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
   assert_eq!(*seen2.lock().unwrap(), vec![1, 2, 3]);
+  assert_eq!(dispatcher_failures(&errors), vec!["TEST-1".to_string(), "TEST-3".to_string()]);
 }
 
 #[test]

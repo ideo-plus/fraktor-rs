@@ -1,6 +1,6 @@
 # ゴール G0issue177：classic FrequencySketchSpec
 
-[Issue #177](https://github.com/j5ik2o/fraktor-ng-rs/issues/177)（Orca 項目359）の対象は、Pekko v2.0.0 の classic `FrequencySketchSpec`。原典は「FrequencySketch must」の下に14件、「FastFrequencySketch must」の下に8件、計22件を持つ。件数は原典の `" in {"` の数で数えた。`ignore` と `pending` はない。[原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/FrequencySketchSpec.scala) [原典の実装](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/FrequencySketch.scala)
+[Issue #177](https://github.com/ideo-plus/fraktor-rs/issues/177)（Orca 項目359）の対象は、Pekko v2.0.0 の classic `FrequencySketchSpec`。原典は「FrequencySketch must」の下に14件、「FastFrequencySketch must」の下に8件、計22件を持つ。件数は原典の `" in {"` の数で数えた。`ignore` と `pending` はない。[原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/FrequencySketchSpec.scala) [原典の実装](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/FrequencySketch.scala)
 
 ## 対象ノード
 

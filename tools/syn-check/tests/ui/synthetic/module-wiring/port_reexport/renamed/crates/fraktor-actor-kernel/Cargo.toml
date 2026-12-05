@@ -1,5 +1,0 @@
-[package]
-name = "fraktor-actor-kernel"
-
-[dependencies]
-fraktor-actor-port = { package = "other-port", path = "../other-port" }

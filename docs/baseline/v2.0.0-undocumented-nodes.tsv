@@ -9,6 +9,7 @@ actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java	no-report
 actor-tests/src/test/scala/org/apache/pekko/PekkoVersionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorConfigurationVerificationSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorPathSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala	no-report
@@ -28,6 +29,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala	no-r
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorTreeSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/Ticket669Spec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
@@ -66,6 +68,8 @@ actor-tests/src/test/scala/org/apache/pekko/util/SwitchSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/VersionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/WildcardIndexSpec.scala	no-report
+actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/OrElseSpec.scala	no-report
+actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/AbstractSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/CoronerSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/DefaultTimeoutSpec.scala	no-report

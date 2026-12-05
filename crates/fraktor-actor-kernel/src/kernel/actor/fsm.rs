@@ -379,6 +379,17 @@ where
     self.initialized = true;
   }
 
+  /// Returns whether a named timer runs under `name`.
+  ///
+  /// Mirrors `FSM.isTimerActive`, which a Pekko subclass reads from any
+  /// of its methods, `preRestart` and `postStop` included. It reads the
+  /// same live table as [`FsmView::is_timer_active`], so it answers
+  /// `false` once `terminate` has ended the timers, once a single timer's
+  /// message has been received, and after the timer is cancelled.
+  pub fn is_timer_active(&self, name: &str) -> bool {
+    self.timer_state.lock().timers.iter().any(|(used, _)| used == name)
+  }
+
   pub(super) fn has_state(&self, state: &S) -> bool {
     self.state_functions.iter().any(|(name, _)| name == state)
   }

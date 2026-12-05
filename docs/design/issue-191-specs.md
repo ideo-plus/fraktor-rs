@@ -1,10 +1,10 @@
 # 設計：#191 actor の DeadLetterSuspension／DeadLetterSupression
 
-[Issue #191](https://github.com/j5ik2o/fraktor-ng-rs/issues/191) の設計の記録である。Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある `DeadLetterSuspensionSpec` と `DeadLetterSupressionSpec` の 2 本を Rust へ移植し、台帳の対象ノード 2 件を green にする。`ConsistencySpec` は元帥の決定（2026-11-26）でこの issue から外れた。経緯は §1 に書く。
+[Issue #191](https://github.com/ideo-plus/fraktor-rs/issues/191) の設計の記録である。Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある `DeadLetterSuspensionSpec` と `DeadLetterSupressionSpec` の 2 本を Rust へ移植し、台帳の対象ノード 2 件を green にする。`ConsistencySpec` は元帥の決定（2026-11-26）でこの issue から外れた。経緯は §1 に書く。
 
 この文書は第 1 段（設計）の記録であり、第 2 段（実装）は設計レビューを通ってから red → green の順に行う。台帳は第 2 段で更新する。
 
-進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) に従う。ノード 1 件＝テストファイル 1 件、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。
+進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) に従う。ノード 1 件＝テストファイル 1 件、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。
 
 原典の綴りは `DeadLetterSupressionSpec`（`Suppression` ではない）であり、台帳の id もその綴りである。移植もファイル名とノード id は原典の綴りのままにする。
 
@@ -27,7 +27,7 @@
 
 ### ConsistencySpec をこの issue から外した理由
 
-`ConsistencySpec`（数え直し 1 件）は、元帥の決定（2026-11-26）で、この issue から外し、未移植のまま後回しにする。除外ではない。別の issue [#235](https://github.com/j5ik2o/fraktor-ng-rs/issues/235) に分け、複数スレッドの実行器の設計 [#234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234) の後に置いた。理由は、ケースが守る性質（1 つのシステムの中で、アクターが実際に 2 つ以上のスレッドで同時に動き、その状態の見え方が一貫すること）を、fraktor-ng-rs の今の作りでは確かめられないためである。`ActorSystem` は 1 シャード＝1 executor で、executor は `Rc<RefCell<Executor>>` の後ろにあり、event stream も `Rc<RefCell<StreamSetup>>` を持つため、システムは `Send` でも `Sync` でもない（再レビューの試作で `assert_send::<ActorSystem>()` は E0277 が 3 件）。複数スレッドで動く実行器は無く、`Executor` は `pub(crate)` なのでテストの側からも組めない。「スレッドごとに 1 つずつシステムを作る」形は、1 つのシステムの中でアクターが複数スレッドで動くことにはならない。この PR では、ConsistencySpec の台帳ノードを `unported` のまま変えず、設計からも外す。アクター数を原典の式で求める形などの設計の材料は、#235 の側で使う。
+`ConsistencySpec`（数え直し 1 件）は、元帥の決定（2026-11-26）で、この issue から外し、未移植のまま後回しにする。除外ではない。別の issue [#235](https://github.com/ideo-plus/fraktor-rs/issues/235) に分け、複数スレッドの実行器の設計 [#234](https://github.com/ideo-plus/fraktor-rs/issues/234) の後に置いた。理由は、ケースが守る性質（1 つのシステムの中で、アクターが実際に 2 つ以上のスレッドで同時に動き、その状態の見え方が一貫すること）を、fraktor-rs の今の作りでは確かめられないためである。`ActorSystem` は 1 シャード＝1 executor で、executor は `Rc<RefCell<Executor>>` の後ろにあり、event stream も `Rc<RefCell<StreamSetup>>` を持つため、システムは `Send` でも `Sync` でもない（再レビューの試作で `assert_send::<ActorSystem>()` は E0277 が 3 件）。複数スレッドで動く実行器は無く、`Executor` は `pub(crate)` なのでテストの側からも組めない。「スレッドごとに 1 つずつシステムを作る」形は、1 つのシステムの中でアクターが複数スレッドで動くことにはならない。この PR では、ConsistencySpec の台帳ノードを `unported` のまま変えず、設計からも外す。アクター数を原典の式で求める形などの設計の材料は、#235 の側で使う。
 
 ### 対応表：DeadLetterSuspensionSpec（1 件）
 
@@ -47,7 +47,7 @@
 6. 一時停止の期間（2 秒）が過ぎた後、停止したアクターへの 7 が Info ログになり、文面に「of which 2 were not logged. The counter will be reset now」が付く。数え上げはリセットされる。
 7. 停止したアクターへの 8 が、数え上げ 1 の Info ログになる。
 
-形を変える点は 2 つある。第 1 に、原典は設定文字列（`pekko.log-dead-letters = 4`、`pekko.log-dead-letters-suspend-duration = 2s`）でシステムを作るが、fraktor-ng-rs の `FraktorSpec` は設定文字列の構築子を持たない（`fraktor_spec.rs` の冒頭の記録どおり、設定の構築子は未移植である）。移植は設定をプログラムから渡す形（§2.3 の `DeadLetterSettings`）にする。第 2 に、原典は `Thread.sleep(2050)` で実時間を待つが、移植は `ActorSystem::set_clock` で入れる手動の `Clock`（§2.3）を使い、一時停止の期限をテストが進める。実時間の待ちは入れない。
+形を変える点は 2 つある。第 1 に、原典は設定文字列（`pekko.log-dead-letters = 4`、`pekko.log-dead-letters-suspend-duration = 2s`）でシステムを作るが、fraktor-rs の `FraktorSpec` は設定文字列の構築子を持たない（`fraktor_spec.rs` の冒頭の記録どおり、設定の構築子は未移植である）。移植は設定をプログラムから渡す形（§2.3 の `DeadLetterSettings`）にする。第 2 に、原典は `Thread.sleep(2050)` で実時間を待つが、移植は `ActorSystem::set_clock` で入れる手動の `Clock`（§2.3）を使い、一時停止の期限をテストが進める。実時間の待ちは入れない。
 
 原典のログ文面はメッセージの型名が `java.lang.Integer` である。移植の文面は Rust の型名（`i32`）になる（§2.3）。テストは型名まで含めた文面の前方一致で検査するので、この違いはテストの期待値の側に現れる。
 
@@ -124,7 +124,7 @@ impl DeadLetter {
 }
 // SuppressedDeadLetter も同じ形。Dropped は reason: String が増える。
 // Dropped の送信者が無い形（原典の Dropped.apply(message, reason, recipient)）は、
-// fraktor-ng-rs に noSender が無いため、送信者に deadLetters の参照を入れる約束にする（L5）。
+// fraktor-rs に noSender が無いため、送信者に deadLetters の参照を入れる約束にする（L5）。
 pub struct Dropped { /* message, reason: String, sender, recipient */ }
 
 pub struct AllDeadLetters; // チャンネルの印だけの型（ZST）。値としては publish しない。
@@ -177,7 +177,7 @@ pub(crate) struct DeadLettersShared {
 - メッセージが抑制対象なら、`SuppressedDeadLetter(message, sender, 処理した参照)` を publish する（M1）。宛先は、その dead letter を処理した参照である。停止したアクター宛てと `deadLetters` 宛てでは処理するのが deadLetters の参照なので宛先は `system.deadLetters` になり、見つからないパスへの選択では処理するのがその空の参照なので宛先は空の参照になる。
 - それ以外なら、`DeadLetter(message, sender, recipient)` を publish する。`recipient` は元の宛先である。経路 2 で受けた `DeadLetter` は、宛先を保ったままそのまま publish する。
 - `DeadLetter` の中身が抑制対象の場合は、その `DeadLetter` を publish せず、中身について `SuppressedDeadLetter` を publish する。送信者は中身の送信者である。
-- 送信者が `deadLetters` ハンドル自身の場合は、送信者を `deadLetters` のままにする。fraktor-ng-rs の `tell` は送信者を常に対象のハンドルで渡すので、`noSender` の置き換えの分岐は作らない。
+- 送信者が `deadLetters` ハンドル自身の場合は、送信者を `deadLetters` のままにする。fraktor-rs の `tell` は送信者を常に対象のハンドルで渡すので、`noSender` の置き換えの分岐は作らない。
 
 公開 API の形:
 
@@ -199,7 +199,7 @@ impl ActorSystem {
 kernel 自身の抑制対象は、システムの生成時に kernel が既定で登録する（M2）。対象は次のとおりである。
 
 - `Terminated`（型で登録する）。これを登録しないと、`queued_to_dead_letters` が DeathWatch の通知を deadLetters へ送るたびに数え上げとログが起きる。
-- 文字列の制御メッセージ `"PoisonPill"` と `"Kill"`。この 2 つは fraktor-ng-rs では型ではなく `&'static str` の値である（`executor_value.rs:61-62`）。`&str` の型を登録すると `"done"` などの文字列がすべて抑制されてしまうため、この 2 つは型ではなく**値で判定する**（payload が `&str` で、値が `"PoisonPill"` か `"Kill"` に等しいときだけ抑制対象とする）。
+- 文字列の制御メッセージ `"PoisonPill"` と `"Kill"`。この 2 つは fraktor-rs では型ではなく `&'static str` の値である（`executor_value.rs:61-62`）。`&str` の型を登録すると `"done"` などの文字列がすべて抑制されてしまうため、この 2 つは型ではなく**値で判定する**（payload が `&str` で、値が `"PoisonPill"` か `"Kill"` に等しいときだけ抑制対象とする）。
 
 ### 2.3 DeadLetterListener と設定
 
@@ -256,11 +256,11 @@ impl<T: Any + Send + Sync> Payload for T { fn type_name(&self) -> &'static str {
 
 ### 2.4 ConsistencySpec の本体側
 
-この issue から外れたため、本体側の設計は書かない（§1）。材料は [#235](https://github.com/j5ik2o/fraktor-ng-rs/issues/235) の側で使う。
+この issue から外れたため、本体側の設計は書かない（§1）。材料は [#235](https://github.com/ideo-plus/fraktor-rs/issues/235) の側で使う。
 
 ### 2.5 ActorSelection の最小実装
 
-SupressionSpec の 2 ケースは後半で `system.actorSelection(deadActor.path) ! msg` を使う。fraktor-ng-rs には選択の仕組みが無いため、次の最小実装を足す。
+SupressionSpec の 2 ケースは後半で `system.actorSelection(deadActor.path) ! msg` を使う。fraktor-rs には選択の仕組みが無いため、次の最小実装を足す。
 
 ```rust
 pub struct ActorSelection { /* 境界の Arc<dyn ShardBoundary> と運び手の参照、path: ActorPath */ }
@@ -319,7 +319,7 @@ impl ActorSelection {
 
 ## 4. PBT を足すか
 
-足す。依存は足さない形（固定 seed の SplitMix64 で操作列を作り、単純なモデルと毎手比べる。前例の `frequency_sketch_property_test.rs` と #187 の設計の方針）にする。`proptest` を使うかは [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) の決定に従い、この issue では足さない。PBT は原典外であり、台帳の件数に含めない。
+足す。依存は足さない形（固定 seed の SplitMix64 で操作列を作り、単純なモデルと毎手比べる。前例の `frequency_sketch_property_test.rs` と #187 の設計の方針）にする。`proptest` を使うかは [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) の決定に従い、この issue では足さない。PBT は原典外であり、台帳の件数に含めない。
 
 | 対象 | 性質 | 確かめる不変条件 |
 |:---|:---|:---|
@@ -353,7 +353,7 @@ impl ActorSelection {
 
 - **振り分け（書かない）。** 状態を持たない。1 件の入力に対する出力が型と宛先だけで決まる純粋な規則であり、§4 のモデル PBT が入力の組み合わせ全体を比べる。遷移の列でしか出ない壊れ方は無い。
 
-なお、指示文にある「メールボックスの一時停止」は、この 3 本の原典には現れない。DeadLetterSuspensionSpec の suspension は dead letters ログの一時停止であり、アクターのメールボックスの停止（Pekko の `Mailbox` の suspended 状態）ではない。fraktor-ng-rs の executor にはメールボックスの停止という状態も無い。したがって、メールボックスの停止についての Quint は、この issue では書かない。
+なお、指示文にある「メールボックスの一時停止」は、この 3 本の原典には現れない。DeadLetterSuspensionSpec の suspension は dead letters ログの一時停止であり、アクターのメールボックスの停止（Pekko の `Mailbox` の suspended 状態）ではない。fraktor-rs の executor にはメールボックスの停止という状態も無い。したがって、メールボックスの停止についての Quint は、この issue では書かない。
 
 ## 6. 壊しうる入力
 
@@ -395,7 +395,7 @@ impl ActorSelection {
 2. **抑制の印（§2.2）。** `TypeId` の登録制にする。kernel が `Terminated` を既定で登録し、文字列の制御メッセージは値で判定し、登録表は共有の欄に置く（レビューの論点 2 の推奨と条件）。
 3. **リスナーの開始（§2.3）。** 明示の開始 `start_dead_letter_listener(settings)` の 1 回の呼び出しにまとめる。開始のときに時計と deadLetters の参照と終了の旗を捕まえる。`declare_subclass` の 4 件は、リスナーの有無と関係なくシステムの生成時に宣言する（レビューの論点 3 の推奨）。
 4. **ログの型名（§2.3）。** `i32` でよい。期待値は `core::any::type_name::<i32>()` で組み、取り出しは `Message` の中の非公開の `Payload` trait で行う（レビューの論点 4 の推奨）。
-5. **ConsistencySpec（§1）。** 元帥の決定（2026-11-26）でこの issue から外し、[#235](https://github.com/j5ik2o/fraktor-ng-rs/issues/235) へ分けた。未移植のままであり、除外ではない。
+5. **ConsistencySpec（§1）。** 元帥の決定（2026-11-26）でこの issue から外し、[#235](https://github.com/ideo-plus/fraktor-rs/issues/235) へ分けた。未移植のままであり、除外ではない。
 6. **ActorSelection（§2.5）。** この issue に含める。`tell` は選択の封筒を送り、解決は配送のときに行う。解決の対象はセルと function ref の両方である（レビューの論点 6 の推奨）。
 7. **Quint（§5）。** リスナーの一時停止に限る。本体は `crates/fraktor-actor/specs/dead_letter_listener.qnt` に 1 モジュールで置き、負の対照は `docs/design/specs/` に置く（レビューの論点 7 の推奨）。
 8. **作らないもの（§2.3、§2.5）。** ActorSelection のワイルドカードと `Identify` は作らない。リスナーの終了中の抑制は未移植とし、設定の値だけを持つ（レビューの論点 8 の推奨）。
@@ -433,7 +433,7 @@ impl ActorSelection {
 
 | 指摘 | 対応 |
 |:---|:---|
-| 高 1（ConsistencySpec の形は条件を満たさない） | 元帥の決定（2026-11-26）で、この issue から外して [#235](https://github.com/j5ik2o/fraktor-ng-rs/issues/235) へ分け、未移植のまま後回しにした（除外ではない）。設計からも外した（§1） |
+| 高 1（ConsistencySpec の形は条件を満たさない） | 元帥の決定（2026-11-26）で、この issue から外して [#235](https://github.com/ideo-plus/fraktor-rs/issues/235) へ分け、未移植のまま後回しにした（除外ではない）。設計からも外した（§1） |
 | 低 1（`Unlimited` かつ Info の購読者が停止していると循環が残る） | D7 の範囲を dead letter のイベントに限ると書き、§6 に循環の行を足して範囲の外として記録した |
 | 低 2（`ActorSelection` が弱い参照を持つ） | 作るときに境界の `Arc<dyn ShardBoundary>` と運び手の参照を捕まえる形に直した |
 | 低 3（`HashSet` が no_std と合わない） | 登録表を `BTreeSet<TypeId>` に直した |

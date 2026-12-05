@@ -17,6 +17,7 @@
 //! Execution port used by the scheduler to run due tasks and cancellation hooks.
 
 use alloc::boxed::Box;
+use core::any::Any;
 
 /// Executes work submitted by a [`Scheduler`](super::Scheduler).
 ///
@@ -27,4 +28,12 @@ pub trait TaskExecutor: Send + Sync {
 
   /// Reports an execution failure message.
   fn report_failure(&self, _message: &str) {}
+
+  /// Reports an execution failure with the type name and value of its cause,
+  /// as Pekko's `ExecutionContext.reportFailure(t)` receives the thrown value.
+  ///
+  /// The default forwards `message` to [`report_failure`](Self::report_failure).
+  fn report_failure_with_cause(&self, message: &str, _cause_type: &'static str, _cause: Option<Box<dyn Any + Send>>) {
+    self.report_failure(message);
+  }
 }

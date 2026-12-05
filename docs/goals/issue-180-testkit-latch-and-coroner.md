@@ -1,8 +1,8 @@
 # ゴール G0issue180：testkit の CoronerSpec・AbstractSpec と、TestLatch・receiveWhile
 
-状態：**green**（2 ノード）。CoronerSpec は 4 件のうち 2 件を移植し、2 件はオーナーの承認で除外した。AbstractSpec は fixture として green にした。PekkoSpecSpec は [#210](https://github.com/j5ik2o/fraktor-ng-rs/issues/210) に分けたので、この PR には入っていない。
+状態：**green**（2 ノード）。CoronerSpec は 4 件のうち 2 件を移植し、2 件はオーナーの承認で除外した。AbstractSpec は fixture として green にした。PekkoSpecSpec は [#210](https://github.com/ideo-plus/fraktor-rs/issues/210) に分けたので、この PR には入っていない。
 
-[Issue #180](https://github.com/j5ik2o/fraktor-ng-rs/issues/180)（親 [#179](https://github.com/j5ik2o/fraktor-ng-rs/issues/179)）。原典は Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）。TAKT は使っていない。
+[Issue #180](https://github.com/ideo-plus/fraktor-rs/issues/180)（親 [#179](https://github.com/ideo-plus/fraktor-rs/issues/179)）。原典は Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）。TAKT は使っていない。
 
 この文書は、実装がほぼ終わった時点の設計を書いたものである（2026-11-25 の決まりの変更で、設計の独立レビューは実装の後に受けることになった）。設計の独立レビュー（`95719005` に対して）の指摘 12 件と、Devin の指摘 5 件を受けて直した。直した点と、指摘ごとの扱いは、末尾の「レビューの指摘の扱い（修正 1）」にある。
 
