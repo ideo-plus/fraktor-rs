@@ -172,9 +172,7 @@ impl Actor for WaitsInItsRestart {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the waiting parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the waiting parent");
   }
 }
 
@@ -256,9 +254,7 @@ impl Actor for StartsChildAfterRestart {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the restarting parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the restarting parent");
   }
 }
 
@@ -349,9 +345,7 @@ impl Actor for StartsChildFromTheHook {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the hooking parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the hooking parent");
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
