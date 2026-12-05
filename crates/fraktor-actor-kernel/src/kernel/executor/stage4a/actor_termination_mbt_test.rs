@@ -27,28 +27,32 @@
 //! actors and the deciders do: each step on the head of an actor's system
 //! queue says whether a start succeeds, which directive a parent's decider
 //! answers (a failing decider for `DEscalate`), whether a `pre_restart`
-//! panics, and whether a received message fails.
+//! panics, whether a parent's `handleChildTerminated` hook panics, and
+//! whether a received message fails.
 //!
-//! A run that leaves nothing pending before each input runs the system until
-//! idle after each input. A run that leaves system messages pending before an
-//! input (#347, #348) is stepped instead: the run of each model actor's
-//! mailbox waits aside until the model steps that actor, and every other piece
-//! of work (the guardian's, its decisions, the boundary) runs at once. One
-//! real run handles every system message waiting for its actor, so such a run
-//! steps an actor's queue to the end before it steps another actor. Where the
-//! model has nothing pending, the stepped system first runs until idle.
+//! A run that leaves nothing pending before each input and at the end runs the
+//! system until idle after each input. A run that leaves system messages
+//! pending before an input (#347, #348) or at the end (#486) is stepped
+//! instead: the run of each model actor's mailbox waits aside until the model
+//! steps that actor, and every other piece of work (the guardian's, its
+//! decisions, the boundary) runs at once. One real run handles every system
+//! message waiting for its actor, so such a run steps an actor's queue to the
+//! end before it steps another actor. Where the model has nothing pending, the
+//! stepped system first runs until idle.
 //!
 //! The replay compares, before each input and at the end, every actor's phase
 //! (whether its parent holds its name, it has ended, it has started, and it
 //! has an instance), incarnation, instance count, and `postStop`,
 //! `preRestart`, and `postRestart` counts, the names each actor holds for its
 //! children, whether the `/user` guardian is down, and how many `Terminated`
-//! notices an outside watcher got for each incarnation.
+//! notices an outside watcher got for each incarnation. For each open actor
+//! it also compares the suspend count, the perpetrator of the failure the
+//! actor waits on, and whether it failed fatally (#482, #486).
 //!
-//! Negative controls: the same runs with `init` in nine of the model's broken
-//! modes, and a run of its own for each of five more, must not replay. Each must part
-//! from the system at the state, after the action, and in the actors the mode
-//! changes.
+//! Negative controls: the same runs with `init` in ten of the model's broken
+//! modes, and a run of its own for each of six more, must not replay. Each must
+//! part from the system at the state, after the action, and in the actors the
+//! mode changes.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet, VecDeque},
@@ -113,6 +117,9 @@ struct ModelActor {
   children: BTreeSet<String>,
   sys: Vec<Tag>,
   stash: Vec<Tag>,
+  suspend: i64,
+  failed: String,
+  fatal: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +227,8 @@ struct Script {
   receives: BTreeMap<&'static str, VecDeque<bool>>,
   // Whether each pre_restart of an actor returns.
   pre_restarts: BTreeMap<&'static str, VecDeque<bool>>,
+  // Whether each `handleChildTerminated` hook of a parent returns.
+  child_terminations: BTreeMap<&'static str, VecDeque<bool>>,
   // The answers of each parent's decider, the root's included.
   decisions: BTreeMap<&'static str, VecDeque<Answer>>,
   counts: BTreeMap<&'static str, Counts>,
@@ -282,6 +291,12 @@ impl Script {
             },
             | Some("Recreate") if !actor.inst => Self::push(&mut script.starts, name, ok),
             | Some("Recreate") => Self::push(&mut script.pre_restarts, name, pre_ok),
+            | Some("ChildTerm") => {
+              Self::push(&mut script.child_terminations, name, pre_ok);
+              if !pre_ok && top_level {
+                Self::push(&mut script.decisions, ROOT, rd);
+              }
+            },
             | Some("Failed") => {
               Self::push(&mut script.decisions, name, d);
               if matches!(d, Answer::Escalate) && top_level {
@@ -377,17 +392,38 @@ impl Actor for Node {
 
 /// A strategy whose decider gives the answers the script holds for `parent`.
 fn strategy(shared: &Shared, parent: &'static str) -> SupervisorStrategy {
-  let shared = shared.clone();
-  SupervisorStrategy::one_for_one(10).with_decider(move |child: &ActorRef, failure| {
-    let answer = shared.lock().unwrap().decisions.get_mut(parent).and_then(VecDeque::pop_front);
-    answer.unwrap_or(Answer::Default).decide(child, failure)
-  })
+  let deciding = shared.clone();
+  let hooking = shared.clone();
+  SupervisorStrategy::one_for_one(10)
+    .with_decider(move |child: &ActorRef, failure| {
+      let answer = deciding.lock().unwrap().decisions.get_mut(parent).and_then(VecDeque::pop_front);
+      answer.unwrap_or(Answer::Default).decide(child, failure)
+    })
+    .with_child_terminated(move |_, _, _| {
+      let returns =
+        hooking.lock().unwrap().child_terminations.get_mut(parent).and_then(VecDeque::pop_front).unwrap_or(true);
+      assert!(returns, "the handleChildTerminated hook failed");
+    })
+}
+
+/// The failure an open actor holds: its suspend count, the perpetrator of
+/// the failure it waits on (the name, or empty), and whether it failed
+/// fatally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Fault {
+  suspend: i64,
+  failed: String,
+  fatal: bool,
+}
+
+fn is_open(phase: &str) -> bool {
+  matches!(phase, "Unborn" | "Alive" | "StartFailed")
 }
 
 /// What the replay compares.
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
-  actors: BTreeMap<String, (String, i64, Counts, BTreeSet<String>)>,
+  actors: BTreeMap<String, (String, i64, Counts, BTreeSet<String>, Option<Fault>)>,
   root_children: BTreeSet<String>,
   guardian_down: bool,
   notices: BTreeMap<(String, i64), i64>,
@@ -407,7 +443,12 @@ impl Observed {
             restarts: actor.restarts,
             pre_restarts: actor.pre_restarts,
           };
-          (name.clone(), (actor.phase.tag.clone(), actor.inc, counts, actor.children.clone()))
+          let fault = is_open(&actor.phase.tag).then(|| Fault {
+            suspend: actor.suspend,
+            failed: actor.failed.clone(),
+            fatal: actor.fatal,
+          });
+          (name.clone(), (actor.phase.tag.clone(), actor.inc, counts, actor.children.clone(), fault))
         })
         .collect(),
       root_children: world.root_children.clone(),
@@ -654,6 +695,16 @@ impl World {
     true
   }
 
+  fn fault(&self, actor: &ActorRef) -> Option<Fault> {
+    let mailbox = self.system.executor_for_test().executor().mailbox_of(actor)?;
+    let suspend = i64::try_from(mailbox.suspend_count()).expect("a suspend count fits in i64");
+    mailbox.with_cell(|cell| Fault {
+      suspend,
+      failed: cell.perpetrator().map(|perpetrator| perpetrator.path().name().to_string()).unwrap_or_default(),
+      fatal: cell.is_failed_fatally(),
+    })
+  }
+
   fn holds(&self, parent: &ActorRef, child: &str) -> bool {
     self.system.executor_for_test().executor().child_of(parent, child).is_some()
   }
@@ -689,7 +740,8 @@ impl World {
         };
         let children = if held && !ended { held_by(name) } else { BTreeSet::new() };
         let inc = self.incs.get(name).copied().unwrap_or(0);
-        (name.to_string(), (phase.to_string(), inc, mine, children))
+        let fault = actor.filter(|_| is_open(phase)).and_then(|actor| self.fault(actor));
+        (name.to_string(), (phase.to_string(), inc, mine, children, fault))
       })
       .collect();
     let mut notices = BTreeMap::new();
@@ -737,7 +789,8 @@ struct Divergence {
 /// Replays one run and returns the first point where the system and the model
 /// differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
-  let pace = if steps.windows(2).any(|pair| is_input(&pair[1].action) && pair[0].w.has_pending()) {
+  let pending_at_a_check = steps.windows(2).any(|pair| is_input(&pair[1].action) && pair[0].w.has_pending());
+  let pace = if pending_at_a_check || steps.last().is_some_and(|step| step.w.has_pending()) {
     Pace::Stepped
   } else {
     Pace::Idle
@@ -770,7 +823,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 14] = [
+const REPLAYED: [&str; 16] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -785,6 +838,8 @@ const REPLAYED: [&str; 14] = [
   "aChildStoppedByADecisionIsWaitedForTest",
   "aFailedStartStoppedFromOutsideIsCreatedAgainTest",
   "aStuckParentStoppedAgainEndsTest",
+  "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
+  "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
 ];
 
 #[test]
@@ -800,7 +855,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 14] = [
+const REJECTIONS: [Rejection; 16] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -854,7 +909,12 @@ const REJECTIONS: [Rejection; 14] = [
   (
     "PreRestartPanicFatal",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_pre_restart_panic_fatal_traces.json"),
-    &[("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest", 8, "sysStep(\"p\", true)", &["p"])],
+    &[(
+      "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
+      5,
+      "runSysWith(\"p\", true, DRestart, DRestart, false, false)",
+      &["p"],
+    )],
   ),
   (
     "UntoldEscalation",
@@ -905,6 +965,21 @@ const REJECTIONS: [Rejection; 14] = [
       "sysStep(\"p\", true)",
       &["c1", "p", "rootChildren", "notices"],
     )],
+  ),
+  (
+    "IgnoreStaleFailedEnvelope",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_ignore_stale_failed_envelope_traces.json"),
+    &[(
+      "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
+      14,
+      "runSysWith(\"p\", true, DRestart, DStop, false, false)",
+      &["p"],
+    )],
+  ),
+  (
+    "NoSetFailedOnTerminate",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_no_set_failed_on_terminate_traces.json"),
+    &[("noSetFailedOnTerminateLeavesFailedUnsetTest", 6, "sysStep(\"p\", true)", &["p"])],
   ),
 ];
 
