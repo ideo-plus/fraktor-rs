@@ -20,8 +20,9 @@
 ///
 /// Mirrors `org.apache.pekko.actor.SupervisorStrategy.defaultDecider`: a
 /// failure during startup, a `Kill`, an unhandled `Terminated` (`DeathPact`),
-/// or a failed restart maps to `Stop`, and any other message-handling failure
-/// maps to `Restart`.
+/// or a failed restart maps to `Stop`, any other message-handling failure
+/// maps to `Restart`, and a failure that is not an `Exception` maps to
+/// `Escalate`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
   /// The child failed while it was being created or in `preStart`, which Pekko
@@ -45,4 +46,13 @@ pub enum FailureKind {
   /// answer is `Stop`, and a restart of this failure happens only when
   /// a decider asks for it.
   PostRestart,
+  /// The actor failed with a cause that is not an `Exception`: a non-fatal
+  /// `java.lang.Error` in Pekko, which `defaultDecider` does not match, so
+  /// the default answer is `Escalate` (`FaultHandling.scala:218-223`,
+  /// `:308`, `:371`).
+  ///
+  /// The executor raises it where Pekko's own `assert` fails inside the
+  /// actor's run: a `Recreate` that reaches an actor whose mailbox is not
+  /// suspended (`dungeon/FaultHandling.scala:113`).
+  NonException,
 }

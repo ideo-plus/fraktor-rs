@@ -59,7 +59,7 @@ use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
   actor::{
-    deploy::GroupKind,
+    deploy::{Deployer, GroupKind},
     dispatch_settings::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
@@ -133,6 +133,10 @@ const POST_RESTART_CAUSE: &str = "PostRestartException";
 /// The cause name Pekko reports for a rejected timer delay.
 const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 
+/// The cause name Pekko reports when one of its own `assert`s fails in an
+/// actor's run.
+const ASSERTION_ERROR_CAUSE: &str = "AssertionError";
+
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
@@ -156,6 +160,15 @@ pub(crate) fn next_spawn_name() -> u64 {
   #[cfg(not(target_has_atomic = "64"))]
   {
     NEXT_SPAWN.next()
+  }
+}
+
+/// Returns the path of a child of `parent` named `name`, or under a
+/// generated name when none is given.
+fn child_path(parent: &ActorRef, name: Option<&str>) -> ActorPath {
+  match name {
+    | Some(name) => parent.path().with_child(name),
+    | None => parent.path().with_child(&alloc::format!("${}", next_spawn_name())),
   }
 }
 
@@ -740,7 +753,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let add_count = change as usize;
             let mut added = Vec::with_capacity(add_count);
             for _ in 0..add_count {
-              let child = context.actor_of_with_strategy(routee_props.clone(), SupervisorStrategy::default_strategy());
+              let child = context.spawn_pool_routee(routee_props.clone());
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
@@ -1003,6 +1016,7 @@ struct ExecutorState {
   clock: Option<Arc<dyn Clock>>,
   clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
+  deployer: Deployer,
   scheduler_tick_duration: Duration,
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
@@ -1451,6 +1465,7 @@ impl Executor {
       clock: None,
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
+      deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       tick_duration_warning,
       debug_lifecycle: false,
@@ -3164,6 +3179,18 @@ impl SharedTables {
     }
   }
 
+  /// Installs the deployments that override the dispatcher and mailbox
+  /// of a creation, from the system's [`Deployer`] setup.
+  pub(crate) fn set_deployer(&self, deployer: Deployer) {
+    let previous = self.inner.with(|s| core::mem::replace(&mut s.deployer, deployer));
+    drop(previous);
+  }
+
+  /// Returns `props` as the deployment for `path` overrides them.
+  fn deployed_props(&self, props: Props, path: &ActorPath) -> Props {
+    self.inner.with(|s| s.deployer.deployed_props(path, props))
+  }
+
   /// Installs the dispatcher and mailbox definitions that spawn-time
   /// resolution reads, from the system's [`DispatchSettings`] setup.
   pub(crate) fn set_dispatch_settings(&self, settings: DispatchSettings) {
@@ -3764,6 +3791,7 @@ impl SharedTables {
     if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
+    let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(
@@ -3794,17 +3822,35 @@ impl SharedTables {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> ActorRef {
+    self.assert_can_spawn_under(parent);
+    match self.try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit) {
+      | Ok(child) => child,
+      | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
+      | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
+    }
+  }
+
+  /// Starts a routee that the pool `head` adds, with the props the head
+  /// verified: the deployment for the routee's path is not consulted, as
+  /// for the pool's first routees (#1186).
+  pub(crate) fn spawn_pool_routee(&self, head: &ActorRef, props: Props) -> ActorRef {
+    self.assert_can_spawn_under(head);
+    let path = child_path(head, None);
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
+    self
+      .spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit)
+      .unwrap_or_else(|error| panic!("spawn cannot conflict on child name: {error:?}"))
+  }
+
+  fn assert_can_spawn_under(&self, parent: &ActorRef) {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
     self.assert_running();
-    let path = parent.path().with_child("$generated");
-    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
-    self
-      .try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit)
-      .expect("spawn cannot conflict on child name")
   }
 
-  /// Creates a child under `parent`, using the start and strategy rules of `origin`.
+  /// Creates a child under `parent`, using the start and strategy rules of
+  /// `origin`, after the deployment for its path has overridden `props` and
+  /// the result has been verified.
   fn try_spawn_child_with_origin(
     &self,
     parent: &ActorRef,
@@ -3813,12 +3859,22 @@ impl SharedTables {
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
+    let path = child_path(parent, name);
+    let props = self.deployed_props(props, &path);
+    self.verify_configuration(&props, &path)?;
+    self.spawn_child_at(parent, props, path, strategy, origin)
+  }
+
+  /// Creates a child at `path` with `props` as given.
+  fn spawn_child_at(
+    &self,
+    parent: &ActorRef,
+    props: Props,
+    path: ActorPath,
+    strategy: SupervisorStrategy,
+    origin: SpawnOrigin,
+  ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
-    let label = match name {
-      | Some(name) => name.to_string(),
-      | None => alloc::format!("${}", next_spawn_name()),
-    };
-    let path = parent.path().with_child(&label);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
@@ -3957,10 +4013,12 @@ impl SharedTables {
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
     let mut initial_routees = Vec::with_capacity(pool.count);
     for _ in 0..pool.count {
-      let result = self.try_spawn_child_with_origin(
+      // A routee keeps the props the head verified: the deployment for its
+      // path is not consulted until a refused routee can fail the pool (#1186).
+      let result = self.spawn_child_at(
         head,
         pool.props.clone(),
-        None,
+        child_path(head, None),
         SupervisorStrategy::default_strategy(),
         SpawnOrigin::Inherited,
       );
@@ -4316,11 +4374,12 @@ impl SharedTables {
     if name_taken_in_parent || self.tree.has_child_name(&parent.path(), name) {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
+    let path = parent.path().with_child(name);
+    let props = self.deployed_props(props, &path);
     if origin != SpawnOrigin::External {
-      self.verify_configuration(&props, &parent.path().with_child(name))?;
+      self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
-    let path = parent.path().with_child(name);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
@@ -4385,13 +4444,12 @@ impl SharedTables {
     }
     let child = match name {
       | Some(name) => {
-        self.verify_configuration(&props, &parent.path().with_child(name))?;
+        let path = parent.path().with_child(name);
+        let props = self.deployed_props(props, &path);
+        self.verify_configuration(&props, &path)?;
         self.spawn_named_child_under(parent, props, name, strategy, SpawnOrigin::External)?
       },
-      | None => {
-        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
-        self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?
-      },
+      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?,
     };
     if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
@@ -8131,8 +8189,13 @@ impl SharedTables {
   /// `pre_restart` sees the sender in the cell's [`FailedMessage`], or dead
   /// letters if the cell has no record. The first half clears the record
   /// before waiting for children to stop, as Pekko's `clearActorFields` does.
+  ///
+  /// A restart that reaches an actor whose mailbox is not suspended fails the
+  /// actor after `pre_restart`, as Pekko's `assert(mailbox.isSuspended)`
+  /// (`dungeon/FaultHandling.scala:113`) does in `systemInvoke`: the failure
+  /// goes to the parent and the second half does not run. The instance stays,
+  /// so the next `Recreate` runs `pre_restart` again.
   fn fault_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
-    debug_assert!(mailbox.is_suspended(), "a Recreate answers a suspend");
     if !cell.is_created() {
       self.publish_create_conversion(cell, "Recreate", Some(&cause));
       self.fault_create(cell, mailbox);
@@ -8195,6 +8258,12 @@ impl SharedTables {
       self.publish_failure_event(event);
     }
     cell.set_failed_message(None);
+    if !mailbox.is_suspended() {
+      // `clearActorFields` empties the behaviour stack (`ActorCell.scala:737-740`).
+      drop(old_stack);
+      self.fail_unsuspended_restart(cell, mailbox);
+      return;
+    }
     cell.restore_stack(old_stack);
     let (waits, displaced) = self.inner.with(|s| {
       let waits = s.parent_entry(&target).is_some_and(|entry| !entry.dying.is_empty());
@@ -8212,6 +8281,34 @@ impl SharedTables {
     } else {
       self.finish_recreate(cell, mailbox, cause);
     }
+  }
+
+  /// Fails `cell`, whose restart reached it while its mailbox was not
+  /// suspended, as the `AssertionError` of Pekko's `faultRecreate`
+  /// (`dungeon/FaultHandling.scala:113`) does through `handleInvokeFailure`
+  /// (`ActorCell.scala:542-543`).
+  ///
+  /// A system without a catcher lets the failure go to the caller, as a
+  /// failed restart does there.
+  fn fail_unsuspended_restart(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let message =
+      alloc::format!("assertion failed: mailbox must be suspended during restart, status={}", mailbox.current_status());
+    if self.inner.with(|s| s.catcher.is_none()) {
+      panic!("{message}");
+    }
+    let failure = Failure {
+      child: cell.self_ref(),
+      kind: FailureKind::NonException,
+      cause_name: ASSERTION_ERROR_CAUSE,
+      message,
+      cause_type: core::any::type_name::<String>(),
+      cause_payload: None,
+      original_actor: None,
+      initialization_path: None,
+      restart_cause: None,
+      escalation: false,
+    };
+    self.handle_invoke_failure(cell, mailbox, failure, &[]);
   }
 
   /// Runs the second half of a restart of `cell` (Pekko's `finishRecreate`).
