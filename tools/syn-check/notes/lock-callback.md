@@ -32,11 +32,15 @@ main（dde045c25）で 25 件の違反が出る。直すまでは `default_enabl
 - 関数呼び出し `lock(..)`、`try_lock(..)`（`crate::kernel::sync::lock(&mutex)` など）
 - 同じファイルにある関数で、戻り値の型に `Mutex` か `RwLock` を含み `Guard` で終わる名前の型（`MutexGuard`、`RwLockReadGuard`、`Option<spin::MutexGuard<..>>` など）があるものの呼び出し。PR #1258 の `fn lock(&self) -> MutexGuard<'_, StashState<T>>` がこれに当たる
 
-後ろに `unwrap()`、`expect(..)`、`unwrap_or_else(..)`、`unwrap_or_default()`、`?`、`.await` が続いても、ガードを返す式のままとみなす。
+後ろに `unwrap()`、`expect(..)`、`unwrap_or(..)`、`unwrap_or_else(..)`、`unwrap_or_default()`、`?`、`.await` が続いても、ガードを返す式のままとみなす。
 
 ### ガードが生きている区間
 
 - `let` で名前に束ねたガード（`let guard = ..`、`let Some(guard) = .. else { .. }`、`let guard: MutexGuard<..> = ..`）は、同じブロックの終わりまで生きる。同じブロックの文として `drop(guard)`（`mem::drop`、`core::mem::drop` も）があれば、そこで落ちる
+- `let` の右辺が、末尾の式でガードを返すブロック、`unsafe` のブロック、`if`（どちらかの枝）、`match`（どれかの腕）であるときも、束ねたガードとみなす。`let v = &mutex.lock().field;` や `let v = &*mutex.lock().unwrap();` のように、ガードの中の場所を借りる `let` も、一時のガードが `let` の終わりまで延びるので、束ねたガードとみなす
+- 同じ名前の `let` で隠しても、前のガードはブロックの終わりまで生きる。`drop(name)` は、その時点で名前が指す束縛（最後の `let`）だけを落とす。それが値の束縛なら、ガードは落ちない
+- 同じブロックの `let` で束ねた名前に `name = mutex.lock()` と代入し直すと、その束縛はまたガードを持つ。ガードを持たないことが明らかな値（リテラル、`()`、`None`、中身がそのどれかの `Err(..)`）を代入し直すと、持っていたガードは落ちる。判じられない値（`result.or_else(..)` など）の代入では、ガードは生きているとみなす。`drop` と同じく、外側のブロックの束縛への代入は追わない
+- `let _ = mutex.lock();` や `let Ok(_) = mutex.lock() else { .. };` のように名前を束ねないパターンでは、ガードは `let` の終わりで落ちる。`let _ = &*mutex.lock().unwrap();` のように借りるときは、一時のガードが延びるので束ねたガードとみなす。借りた参照を `drop` しても、代入し直しても、延びたガードはブロックの終わりまで生きる。代入 `v = &*mutex.lock().unwrap();` では一時のガードは延びず、文の終わりで落ちる
 - 名前に束ねない一時のガード（`self.lock().messages.contains(m)`）は、それを作った文が終わるまで生きる。式の中では、ガードを作った後に評価される部分（メソッドの鎖の先、後ろの引数、代入の左辺）が区間に入る
 - 次の頭で作った一時のガードは、本体の間も生きる。`match` の頭（すべての腕）、`if let` の頭（then の側。else は入らない）、`while let` の頭、`for` の頭。`let` を含まない `if` と `while` の条件で作ったガードは、条件の評価で落ちる
 - ブロックの末尾の式で作った一時のガードは、そのブロックを出ると落ちる（edition 2024）
@@ -48,7 +52,7 @@ main（dde045c25）で 25 件の違反が出る。直すまでは `default_enabl
 
 - **`Waker::wake`**：引数の無い `wake()` と `wake_by_ref()`
 - **閉包と関数の値の呼び出し**：
-  - 関数の引数や、パターンで束ねた名前（`for handler in ..`、`|h| ..`、`if let Some(f) = ..`）を関数として呼ぶ。小文字で始まる名前だけを見る。`let f = |..| ..;` のようにその場で書いた閉包は、書いた本人のコードなので除く
+  - 関数の引数や、パターンで束ねた名前（`for handler in ..`、`|h| ..`、`if let Some(f) = ..`）を関数として呼ぶ。小文字で始まる名前だけを見る。`let f = |..| ..;` のようにその場で書いた閉包は、書いた本人のコードなので除く。除くのは、呼んだ位置でその名前が指す `let` が閉包リテラルを束ね、その後に閉包リテラル以外を代入し直していないときだけ。`let` のタプルや構造体のパターン、`for`・`match`・`if let`・`while let` のパターン、閉包の引数で同じ名前を束ねると、そのスコープの間は名前が隠れる
   - フィールドや式が持つ閉包を呼ぶ（`(state.on_change)(x)`）
   - 型が閉包（`impl Fn..`、`&dyn FnMut..`、`Box<dyn FnOnce..>`、`Fn..` で縛った型引数）の引数を、メソッドに渡す（`iter.for_each(&mut f)`）。`push`、`push_back`、`push_front`、`insert`、`register`、`replace`、`set` は引数を持たせるだけなので除く
 - **型引数の trait の実装**：構文には型が無いので、境界つきの型引数を手がかりにする。境界は `impl` と関数の型引数、`where` 節から読み、`Ord` は `PartialOrd`・`Eq`・`PartialEq` を、`PartialOrd` と `Eq` は `PartialEq` を含むとみなす。型が型引数を「値で持つ」とは、型引数そのものか、参照・スライス・配列・タプルの中か、`Option`・`Result`・`Box`・`Vec`・`VecDeque`・`LinkedList`・`BinaryHeap`・`BTreeMap`・`BTreeSet`・`HashMap`・`HashSet`・`Mutex`・`RwLock`・`RefCell`・`Cell`・`LockCell` の型引数の中にあることをいう。`Arc<T>` やそのほかの型（`Behavior<T>` など）の中の `T` は値で持たない。それを写しても `T` の `Clone` は走らないとみなす

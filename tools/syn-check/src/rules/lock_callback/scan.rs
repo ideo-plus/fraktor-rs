@@ -17,7 +17,7 @@ const STORING_METHODS: [&str; 7] = ["push", "push_back", "push_front", "insert",
 
 /// The calls that only unwrap the result of taking a lock, so that
 /// `mutex.lock().unwrap()` still yields the guard.
-const UNWRAPPERS: [&str; 4] = ["unwrap", "expect", "unwrap_or_else", "unwrap_or_default"];
+const UNWRAPPERS: [&str; 5] = ["unwrap", "expect", "unwrap_or", "unwrap_or_else", "unwrap_or_default"];
 
 /// Walks one function body and reports the calls of foreign code made while a
 /// guard is alive.
@@ -29,50 +29,159 @@ const UNWRAPPERS: [&str; 4] = ["unwrap", "expect", "unwrap_or_else", "unwrap_or_
 pub(super) struct Scan<'c, 's> {
   cx: &'c FnContext<'c>,
   sink: &'s mut Sink,
+  /// The `let` bindings of the enclosing blocks, innermost last. A later
+  /// binding of the same name shadows an earlier one.
+  bindings: Vec<Binding>,
+}
+
+/// What a `let` bound, so that `drop(name)` and a call of `name` refer to the
+/// binding in scope rather than to every binding of that name.
+#[derive(Clone)]
+struct Binding {
+  name: Option<String>,
+  kind: BindingKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+  /// A lock guard, held until the block ends or `drop` releases it.
+  Guard,
+  /// A borrow into a temporary guard that the `let` extends
+  /// (`let v = &*mutex.lock().unwrap();`). The guard is held until the block
+  /// ends: dropping or reassigning the borrow does not release it.
+  BorrowedGuard,
+  /// A closure literal written right there, which is the author's own code.
+  ClosureLiteral,
+  /// Anything else.
+  Value,
 }
 
 impl<'c, 's> Scan<'c, 's> {
   pub(super) fn new(cx: &'c FnContext<'c>, sink: &'s mut Sink) -> Self {
-    Self { cx, sink }
+    Self { cx, sink, bindings: Vec::new() }
   }
 
   pub(super) fn block(&mut self, block: &Block, locked: bool) {
-    let mut guards: Vec<Option<String>> = Vec::new();
+    let outer = self.bindings.len();
     for stmt in &block.stmts {
-      let held = locked || !guards.is_empty();
+      let held = locked || self.bindings[outer..].iter().any(Binding::holds_guard);
       match stmt {
-        | Stmt::Local(local) => {
-          if let Some(guard) = self.local(local, held) {
-            guards.push(guard);
-          }
-        },
+        | Stmt::Local(local) => self.local(local, held),
         | Stmt::Expr(expr, _) => {
           if let Some(dropped) = dropped_name(expr) {
-            guards.retain(|guard| guard.as_deref() != Some(dropped.as_str()));
+            self.release(outer, &dropped);
             continue;
           }
           self.expr(expr, held);
+          self.relock(outer, expr);
         },
         | Stmt::Item(_) | Stmt::Macro(_) => {},
       }
     }
+    self.bindings.truncate(outer);
   }
 
-  /// Scans a `let`. Returns the guard it binds, `Some(None)` when the pattern
-  /// binds it under no single name.
-  fn local(&mut self, local: &Local, held: bool) -> Option<Option<String>> {
-    let init = local.init.as_ref()?;
+  /// Scans a `let` and records what it binds.
+  fn local(&mut self, local: &Local, held: bool) {
+    let Some(init) = local.init.as_ref() else {
+      self.shadow(&local.pat);
+      return;
+    };
     self.expr(&init.expr, held);
     if let Some((_, diverge)) = &init.diverge {
       self.expr(diverge, held);
     }
-    if !self.yields_guard(&init.expr) {
-      return None;
+    let kind = if self.yields_guard(&init.expr) {
+      if matches!(init.expr.as_ref(), Expr::Reference(_)) {
+        BindingKind::BorrowedGuard
+      } else if binds_a_value(&local.pat) {
+        BindingKind::Guard
+      } else {
+        return;
+      }
+    } else if matches!(init.expr.as_ref(), Expr::Closure(_)) {
+      BindingKind::ClosureLiteral
+    } else {
+      BindingKind::Value
+    };
+    let name = bound_name(&local.pat);
+    if name.is_none() {
+      self.shadow(&local.pat);
     }
-    match &local.pat {
-      | Pat::Wild(_) => None,
-      | pat => Some(bound_name(pat)),
+    self.bind(name, kind);
+  }
+
+  /// Records every name `pat` binds as a plain value, so that it shadows a
+  /// guard or a closure literal of the same name until its scope ends.
+  fn shadow(&mut self, pat: &Pat) {
+    for name in pattern_names(pat) {
+      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value });
     }
+  }
+
+  fn bind(&mut self, name: Option<String>, kind: BindingKind) {
+    if name.is_some() || kind != BindingKind::Value {
+      self.bindings.push(Binding { name, kind });
+    }
+  }
+
+  /// `drop(name)` in the block that starts at `outer`: releases the guard
+  /// that `name` refers to, if the binding in scope is one.
+  fn release(&mut self, outer: usize, name: &str) {
+    let in_scope = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name));
+    if let Some(index) = in_scope
+      && index >= outer
+      && self.bindings[index].kind == BindingKind::Guard
+    {
+      self.bindings[index].kind = BindingKind::Value;
+    }
+  }
+
+  /// `name = <value>;` in the block that starts at `outer`, when `name` refers
+  /// to a binding of that block: a value that takes a lock makes it hold a
+  /// guard again, and a value that plainly holds none (see [`holds_no_guard`])
+  /// drops the guard it held. Any other value leaves it held. Like `release`,
+  /// it leaves the guards of enclosing blocks as they are. A binding of a
+  /// closure literal, in any block, stops being one once anything but a
+  /// closure literal is assigned to it.
+  fn relock(&mut self, outer: usize, expr: &Expr) {
+    let Expr::Assign(assign) = expr else {
+      return;
+    };
+    let Expr::Path(path) = assign.left.as_ref() else {
+      return;
+    };
+    let Some(name) = path.path.get_ident().map(ToString::to_string) else {
+      return;
+    };
+    // A borrow into a temporary guard lives only to the end of an assignment;
+    // only a `let` extends it.
+    let holds_guard = !matches!(assign.right.as_ref(), Expr::Reference(_)) && self.yields_guard(&assign.right);
+    let Some(index) = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str())) else {
+      return;
+    };
+    let binding = &mut self.bindings[index];
+    if binding.kind == BindingKind::ClosureLiteral && !matches!(assign.right.as_ref(), Expr::Closure(_)) {
+      binding.kind = BindingKind::Value;
+    }
+    if index < outer {
+      return;
+    }
+    if holds_guard {
+      binding.kind = BindingKind::Guard;
+    } else if binding.kind == BindingKind::Guard && holds_no_guard(&assign.right) {
+      binding.kind = BindingKind::Value;
+    }
+  }
+
+  /// Whether `name` refers to a closure literal bound by a `let` in scope.
+  fn is_closure_literal(&self, name: &str) -> bool {
+    self
+      .bindings
+      .iter()
+      .rev()
+      .find(|binding| binding.name.as_deref() == Some(name))
+      .is_some_and(|binding| binding.kind == BindingKind::ClosureLiteral)
   }
 
   /// Scans `expr` with a guard alive when `locked`. Returns whether a guard
@@ -91,7 +200,12 @@ impl<'c, 's> Scan<'c, 's> {
       },
       | Expr::If(expr_if) => {
         let made = self.expr(&expr_if.cond, locked);
+        let mark = self.bindings.len();
+        for pat in let_patterns(&expr_if.cond) {
+          self.shadow(pat);
+        }
         self.block(&expr_if.then_branch, locked || (made && has_let(&expr_if.cond)));
+        self.bindings.truncate(mark);
         if let Some((_, else_branch)) = &expr_if.else_branch {
           self.expr(else_branch, locked);
         }
@@ -100,21 +214,32 @@ impl<'c, 's> Scan<'c, 's> {
       | Expr::Match(expr_match) => {
         let made = self.expr(&expr_match.expr, locked);
         for arm in &expr_match.arms {
+          let mark = self.bindings.len();
+          self.shadow(&arm.pat);
           if let Some((_, guard)) = &arm.guard {
             self.expr(guard, locked || made);
           }
           self.expr(&arm.body, locked || made);
+          self.bindings.truncate(mark);
         }
         made
       },
       | Expr::While(expr_while) => {
         let made = self.expr(&expr_while.cond, locked);
+        let mark = self.bindings.len();
+        for pat in let_patterns(&expr_while.cond) {
+          self.shadow(pat);
+        }
         self.block(&expr_while.body, locked || (made && has_let(&expr_while.cond)));
+        self.bindings.truncate(mark);
         false
       },
       | Expr::ForLoop(for_loop) => {
         let made = self.expr(&for_loop.expr, locked);
+        let mark = self.bindings.len();
+        self.shadow(&for_loop.pat);
         self.block(&for_loop.body, locked || made);
+        self.bindings.truncate(mark);
         false
       },
       | Expr::Loop(expr_loop) => {
@@ -130,7 +255,12 @@ impl<'c, 's> Scan<'c, 's> {
         false
       },
       | Expr::Closure(closure) => {
+        let outside = self.bindings.clone();
+        for input in &closure.inputs {
+          self.shadow(input);
+        }
         self.expr(&closure.body, locked);
+        self.bindings = outside;
         false
       },
       | Expr::Let(expr_let) => self.expr(&expr_let.expr, locked),
@@ -188,7 +318,7 @@ impl<'c, 's> Scan<'c, 's> {
   fn call(&mut self, call: &ExprCall, locked: bool) -> bool {
     let made = self.expr(&call.func, locked);
     let made = made | self.sequence(call.args.iter(), locked || made);
-    if locked || made {
+    if (locked || made) && !callee_name(call).is_some_and(|name| self.is_closure_literal(&name)) {
       self.report_with(call.func.span(), user_call::call(call, self.cx));
     }
     made || self.is_guard_call(call)
@@ -226,10 +356,20 @@ impl<'c, 's> Scan<'c, 's> {
     })
   }
 
-  /// Whether `expr` evaluates to a guard: a call that takes a lock, maybe
-  /// followed by `?`, `.await` or an unwrapping call.
+  /// Whether a `let` of `expr` holds a guard: a call that takes a lock, maybe
+  /// followed by `?`, `.await` or an unwrapping call; a block, `if` or
+  /// `match` that ends in one; or a borrow of a place in one
+  /// (`&mutex.lock().field`), whose temporary the `let` extends.
   fn yields_guard(&self, expr: &Expr) -> bool {
     match expr {
+      | Expr::Block(block) => tail(&block.block).is_some_and(|tail| self.yields_guard(tail)),
+      | Expr::Unsafe(block) => tail(&block.block).is_some_and(|tail| self.yields_guard(tail)),
+      | Expr::If(expr_if) => {
+        tail(&expr_if.then_branch).is_some_and(|tail| self.yields_guard(tail))
+          || expr_if.else_branch.as_ref().is_some_and(|(_, other)| self.yields_guard(other))
+      },
+      | Expr::Match(expr_match) => expr_match.arms.iter().any(|arm| self.yields_guard(&arm.body)),
+      | Expr::Reference(reference) => self.yields_guard(place_root(&reference.expr)),
       | Expr::MethodCall(call) if UNWRAPPERS.contains(&call.method.to_string().as_str()) => {
         self.yields_guard(&call.receiver)
       },
@@ -241,6 +381,78 @@ impl<'c, 's> Scan<'c, 's> {
       | _ => false,
     }
   }
+}
+
+/// The tail expression of `block`, when it ends in one.
+fn tail(block: &Block) -> Option<&Expr> {
+  match block.stmts.last()? {
+    | Stmt::Expr(expr, None) => Some(expr),
+    | _ => None,
+  }
+}
+
+/// The value a place expression reads from: `mutex.lock()` in
+/// `mutex.lock().items[0].name` and in `*mutex.lock()`.
+fn place_root(expr: &Expr) -> &Expr {
+  match expr {
+    | Expr::Field(field) => place_root(&field.base),
+    | Expr::Index(index) => place_root(&index.expr),
+    | Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => place_root(&unary.expr),
+    | Expr::Paren(paren) => place_root(&paren.expr),
+    | other => other,
+  }
+}
+
+impl Binding {
+  fn holds_guard(&self) -> bool {
+    matches!(self.kind, BindingKind::Guard | BindingKind::BorrowedGuard)
+  }
+}
+
+/// Whether `expr` plainly holds no guard: a literal, `()`, `None`, or `Err(..)`
+/// of values that plainly hold none.
+/// A value the scan cannot judge, such as `result.or_else(..)`, may still hold
+/// the guard it was made from.
+fn holds_no_guard(expr: &Expr) -> bool {
+  match expr {
+    | Expr::Lit(_) => true,
+    | Expr::Tuple(tuple) => tuple.elems.is_empty(),
+    | Expr::Path(path) => path.path.is_ident("None"),
+    | Expr::Call(call) => {
+      matches!(call.func.as_ref(), Expr::Path(path) if path.path.is_ident("Err"))
+        && call.args.iter().all(holds_no_guard)
+    },
+    | Expr::Paren(paren) => holds_no_guard(&paren.expr),
+    | _ => false,
+  }
+}
+
+/// Whether `pat` binds a name, so that the value it matches is kept. `_` and
+/// `Ok(_)` drop the value at the end of the `let`, unless the value is a
+/// borrow, whose temporary the `let` extends.
+fn binds_a_value(pat: &Pat) -> bool {
+  struct Finder(bool);
+  impl<'ast> syn::visit::Visit<'ast> for Finder {
+    fn visit_pat_ident(&mut self, _pat: &'ast syn::PatIdent) {
+      self.0 = true;
+    }
+  }
+  let mut finder = Finder(false);
+  syn::visit::Visit::visit_pat(&mut finder, pat);
+  finder.0
+}
+
+/// The name a call calls, when its callee is a single identifier, inside any
+/// parentheses.
+fn callee_name(call: &ExprCall) -> Option<String> {
+  let mut callee = call.func.as_ref();
+  while let Expr::Paren(syn::ExprParen { expr, .. }) | Expr::Group(syn::ExprGroup { expr, .. }) = callee {
+    callee = &**expr;
+  }
+  let Expr::Path(path) = callee else {
+    return None;
+  };
+  path.path.get_ident().map(ToString::to_string)
 }
 
 /// The single name a `let` pattern binds the guard to: `guard`, `mut guard`,
@@ -269,6 +481,34 @@ fn dropped_name(expr: &Expr) -> Option<String> {
     return None;
   };
   argument.path.get_ident().map(ToString::to_string)
+}
+
+/// Every name `pat` binds.
+fn pattern_names(pat: &Pat) -> Vec<String> {
+  struct Finder(Vec<String>);
+  impl<'ast> syn::visit::Visit<'ast> for Finder {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+      self.0.push(pat.ident.to_string());
+      syn::visit::visit_pat_ident(self, pat);
+    }
+  }
+  let mut finder = Finder(Vec::new());
+  syn::visit::Visit::visit_pat(&mut finder, pat);
+  finder.0
+}
+
+/// The patterns of the `let`s in an `if` or `while` condition.
+fn let_patterns(cond: &Expr) -> Vec<&Pat> {
+  match cond {
+    | Expr::Let(expr_let) => vec![&*expr_let.pat],
+    | Expr::Binary(binary) => {
+      let mut patterns = let_patterns(&binary.left);
+      patterns.extend(let_patterns(&binary.right));
+      patterns
+    },
+    | Expr::Paren(paren) => let_patterns(&paren.expr),
+    | _ => Vec::new(),
+  }
 }
 
 fn has_let(cond: &Expr) -> bool {
