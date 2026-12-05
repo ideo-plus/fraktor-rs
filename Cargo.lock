@@ -260,6 +260,7 @@ name = "fraktor-actor-typed"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor-kernel",
+ "spin",
 ]
 
 [[package]]
@@ -285,6 +286,8 @@ version = "0.0.0"
 dependencies = [
  "fraktor-actor-kernel",
  "fraktor-actor-typed",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

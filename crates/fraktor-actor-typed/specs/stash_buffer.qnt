@@ -1,0 +1,200 @@
+// The typed StashBuffer (#1200), from Pekko v2.0.0 only:
+// `actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/StashBufferImpl.scala`.
+//
+// The buffer is a FIFO list of message ids with a fixed capacity. `stash`
+// appends; when the buffer is full it throws `StashOverflowException` and
+// the buffer stays as it was. `clear` empties it.
+//
+// `unstash(behavior, n)` fixes the number of messages it takes when it is
+// called, `min(n, size)` (`.take(math.min(numberOfMessages, size))`), and
+// `unstashAll` takes `size`. It then takes the head of the buffer one message
+// at a time and lets the behavior handle it; before each take it checks again
+// that the buffer is not empty (`hasNext = nonEmpty`). The behavior may stash
+// or clear the same buffer while it handles a message. A message stashed then
+// goes to the tail, so it is not taken in the same call unless the buffer was
+// cleared before it; after a clear, the call stops taking unless something is
+// stashed again.
+//
+// One action here is one whole call. Its `reactions` say what the behavior
+// does while it handles the 1st, 2nd, ... taken message: nothing, stash one
+// or two new messages into the same buffer, clear it, or clear it and then
+// stash one. The behavior always stays alive here; a stopped behavior and the
+// dead letters of the rest come with the system (T1).
+//
+// Classic's bounded stash (crates/fraktor-actor/specs/bounded_stash.qnt) is
+// another mechanism: `unstashAll` prepends the stash to the mailbox, and an
+// overflow drops the oldest messages to dead letters. The invariants they
+// share are FIFO order and the capacity bound; the typed buffer instead
+// handles the messages synchronously, bounds a call by the size at its start,
+// and rejects a message that does not fit.
+module stash_buffer {
+  pure val Capacity = 5
+  pure val MaxRequest = 6
+  pure val MaxId = 9
+  // More iterations than any call can take, so that a call never stops at
+  // this bound.
+  pure val MaxSteps = 12
+  pure val Reactions = Set("none", "stash", "stashTwice", "clear", "clearThenStash")
+
+  type Buffer = { buffer: List[int], cleared: Set[int], overflows: int, nextId: int }
+  type Call = { store: Buffer, delivered: List[int], remaining: int, taken: int }
+
+  var buffer: List[int]
+  var delivered: List[int]
+  var cleared: Set[int]
+  var overflows: int
+  var nextId: int
+  // The inputs of the last call, which the replay passes on: its `n`
+  // (0 for `unstashAll`) and its reactions.
+  var requested: int
+  var reactions: List[str]
+  // The size of the buffer when the last call started, and how many
+  // messages it took, for the invariant.
+  var startSize: int
+  var taken: int
+
+  pure def min(a: int, b: int): int = if (a < b) a else b
+
+  pure def add(store: Buffer): Buffer =
+    if (store.buffer.length() < Capacity)
+      { ...store, buffer: store.buffer.append(store.nextId), nextId: store.nextId + 1 }
+    else
+      { ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }
+
+  pure def empty(store: Buffer): Buffer =
+    { ...store, buffer: [], cleared: store.cleared.union(store.buffer.foldl(Set(), (ids, id) => ids.union(Set(id)))) }
+
+  pure def react(store: Buffer, reaction: str): Buffer =
+    if (reaction == "stash") add(store)
+    else if (reaction == "stashTwice") add(add(store))
+    else if (reaction == "clear") empty(store)
+    else if (reaction == "clearThenStash") add(empty(store))
+    else store
+
+  // Takes the head while the call may still take one and the buffer is not
+  // empty, and lets the behavior react to it.
+  pure def takeOne(call: Call, plan: List[str]): Call =
+    if (call.remaining > 0 and call.store.buffer.length() > 0) {
+      val first = call.store.buffer.head()
+      val reaction = if (call.taken < plan.length()) plan[call.taken] else "none"
+      {
+        store: react({ ...call.store, buffer: call.store.buffer.tail() }, reaction),
+        delivered: call.delivered.append(first),
+        remaining: call.remaining - 1,
+        taken: call.taken + 1,
+      }
+    } else call
+
+  action keepCall = all {
+    requested' = requested, reactions' = reactions, startSize' = startSize, taken' = taken,
+  }
+
+  action keep(store: Buffer): bool = all {
+    buffer' = store.buffer,
+    cleared' = store.cleared,
+    overflows' = store.overflows,
+    nextId' = store.nextId,
+  }
+
+  val current: Buffer = { buffer: buffer, cleared: cleared, overflows: overflows, nextId: nextId }
+
+  action init = all {
+    buffer' = [],
+    delivered' = [],
+    cleared' = Set(),
+    overflows' = 0,
+    nextId' = 1,
+    requested' = 0,
+    reactions' = [],
+    startSize' = 0,
+    taken' = 0,
+  }
+
+  action stash = all { nextId <= MaxId, keep(add(current)), delivered' = delivered, keepCall }
+  action clear = all { keep(empty(current)), delivered' = delivered, keepCall }
+
+  // `unstash(behavior, n, wrap)`, or `unstashAll` for `n == 0`. An empty
+  // buffer returns the behavior without a call.
+  action call(n: int, plan: List[str]): bool = all {
+    buffer.length() > 0,
+    val count = if (n == 0) buffer.length() else min(n, buffer.length())
+    val start = { store: current, delivered: delivered, remaining: count, taken: 0 }
+    val done = range(0, MaxSteps).foldl(start, (c, _) => takeOne(c, plan))
+    all {
+      keep(done.store),
+      delivered' = done.delivered,
+      requested' = n,
+      reactions' = plan,
+      startSize' = buffer.length(),
+      taken' = done.taken,
+    },
+  }
+
+  action unstash = all {
+    nextId <= MaxId,
+    nondet n = 0.to(MaxRequest).oneOf()
+    nondet r0 = Reactions.oneOf()
+    nondet r1 = Reactions.oneOf()
+    nondet r2 = Reactions.oneOf()
+    call(n, [r0, r1, r2]),
+  }
+
+  action step = any { stash, clear, unstash }
+
+  pure def increasing(ids: List[int]): bool =
+    ids.indices().forall(i => i == 0 or ids[i - 1] < ids[i])
+
+  val withinCapacity = buffer.length() <= Capacity
+  val firstInFirstOut = increasing(delivered) and increasing(buffer)
+  val callTakesAtMostItsStartSize = taken <= startSize
+  val clearedNeverDelivered = delivered.foldl(true, (ok, id) => ok and not(cleared.contains(id)))
+  val invariant = withinCapacity and firstInFirstOut and callTakesAtMostItsStartSize and clearedNeverDelivered
+
+  // StashBufferSpec "be able to stash while unstashing": the message the
+  // behavior stashes again goes to the tail and stays for the next call.
+  run stashWhileUnstashingTest =
+    init
+      .then(stash).then(stash).then(stash).then(stash)
+      .then(call(0, ["none", "stash", "none", "none"]))
+      .expect(delivered == [1, 2, 3, 4] and buffer == [5])
+
+  // StashBufferSpec "unstash at most the number of messages in the buffer".
+  run unstashAtMostTest =
+    init
+      .then(stash).then(stash).then(stash).then(stash)
+      .then(call(6, ["none", "stashTwice", "none", "none"]))
+      .then(call(6, []))
+      .expect(delivered == [1, 2, 3, 4, 5, 6] and buffer == [])
+
+  // StashBufferSpec "be able to clear while unstashing": the message after
+  // the clear is not handled.
+  run clearWhileUnstashingTest =
+    init
+      .then(stash).then(stash).then(stash).then(stash)
+      .then(call(0, ["none", "none", "clear", "none"]))
+      .expect(delivered == [1, 2, 3] and buffer == [] and cleared == Set(4))
+
+  // A message stashed after a clear in the same call is taken while the call
+  // may still take one: the call checks the live buffer.
+  run stashAfterClearInCallTest =
+    init
+      .then(stash).then(stash)
+      .then(call(0, ["clearThenStash"]))
+      .expect(delivered == [1, 3] and buffer == [] and cleared == Set(2))
+
+  // StashBufferSpec "enforce capacity" with this model's capacity.
+  run enforceCapacityTest =
+    init
+      .then(stash).then(stash).then(stash).then(stash).then(stash)
+      .then(stash)
+      .expect(buffer == [1, 2, 3, 4, 5] and overflows == 1)
+
+  // A call for fewer messages than the buffer holds leaves the rest, and
+  // a clear drops it.
+  run unstashSomeTest =
+    init
+      .then(stash).then(stash).then(stash)
+      .then(call(1, []))
+      .then(clear)
+      .expect(delivered == [1] and buffer == [] and cleared == Set(2, 3))
+}

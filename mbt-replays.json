@@ -463,6 +463,38 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor-typed/specs/stash_buffer.qnt": {
+    "stash-buffer": {
+      "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_mbt_test.rs",
+      "package": "fraktor-testkit-typed",
+      "target": "stash_buffer_mbt_test",
+      "test": "stash_buffer_replays_the_selected_runs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "stash-buffer-takes-what-it-stashed": {
+      "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_mbt_test.rs",
+      "package": "fraktor-testkit-typed",
+      "target": "stash_buffer_mbt_test",
+      "test": "stash_buffer_rejects_a_call_that_takes_what_it_stashed",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_takes_what_it_stashed_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "stash-buffer-clear-misses-the-call": {
+      "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_mbt_test.rs",
+      "package": "fraktor-testkit-typed",
+      "target": "stash_buffer_mbt_test",
+      "test": "stash_buffer_rejects_a_clear_that_misses_the_call",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_clear_misses_the_call_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-testkit/specs/test_probe_poison_pill.qnt": {
     "test-probe-poison-pill": {
       "source": "crates/fraktor-testkit/tests/test_probe_poison_pill_mbt_test.rs",
