@@ -22,8 +22,8 @@ QUINT_TOKENS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][
 QUINT_DECLARATIONS = {"run", "val", "def", "action", "pure", "var", "const", "import", "export", "temporal", "assume", "type"}
 RUST_TOKENS = re.compile(
     r"//[^\n]*|/\*"
-    r'|b?r(#*)"[\s\S]*?"\1'
-    r'|b?"(?:\\.|[^"\\])*"'
+    r'|[bc]?r(#*)"[\s\S]*?"\1'
+    r'|[bc]?"(?:\\.|[^"\\])*"'
     r"|b?'(?:\\.|[^\\'])'"
     r"|'[A-Za-z_][A-Za-z_0-9]*"
     r"|r#|[A-Za-z_][A-Za-z_0-9]*|\S"
