@@ -25,7 +25,7 @@
 | #1283 `Index` | 比較関数や `Clone` の中から同じ `Index` を読む | kernel（直の `spin::Mutex`） | 捕まえた | `Index` を `LockCell` に移した後なら捕まえる | 公開 API が鍵を取るなら |
 | #1285 `FsmHandle`・`ActorHandle` | 状態の `Clone` などの中から同じ handle を触る | kernel の `test_support`（直の `spin::Mutex`） | 捕まえた | 移した後なら | 公開 API が鍵を取るなら |
 | #1284 testkit | フィルタと `with_inner` の閉包をロックの中で呼ぶ | testkit（`std::sync::Mutex`） | 捕まえた | 届かない（port を通らない） | 届かない |
-| #1229 `CoordinatedShutdown` | 通知元が、future の読む mutex を持ったまま `wake` を呼び、`wake` がその場で poll する | 利用者の mutex | 構文では見えない | ロックが利用者のものなら届かない。kernel のロックを持ったまま `wake` を呼ぶ形なら捕まえる | `wake` は鍵を受け取れない。根の鍵を取り直そうとすると実行時に panic（試験 `a_waker_that_locks_on_the_waking_context_panics`）。利用者の mutex には届かない |
+| #1229 `CoordinatedShutdown` | 通知元が、future の読む mutex を持ったまま `wake` を呼び、`wake` がその場で poll する | 利用者の mutex | 構文では見えない | ロックが利用者のものなら届かない。`wake` の中の poll が、通知元の持つ同じ kernel のロックを取り直す形だけを捕まえる。kernel のロック A と利用者の mutex B を持って `wake` し、poll が B を取り直す形は捕まえず、B で止まる | `wake` は鍵を受け取れない。根の鍵を取り直そうとすると実行時に panic（試験 `a_waker_that_locks_on_the_waking_context_panics`）。利用者の mutex には届かない |
 | #1191 permit | 別のスレッドの送信が permit を取りに行き、`already borrowed` で panic | kernel の permit | 対象外 | 対象外。再入ではなく、別の文脈との競合（設計 D5） | 対象外 |
 
 利用者の閉包をロックの中で呼ばないことは、#1266 の構文規則と、閉包を外に出す修正が受け持ちます。検知と鍵は、そこを漏れた分を受け止める網です。#1229 の本当の直しは「`wake` は積むだけにする」です。鍵の試作でも、`wake` から鍵つきのロックを取る形は、鍵が無いのでそのままでは書けません。この型の力で、積むだけの形に寄せることになります（`a_waker_that_only_marks_returns`）。
@@ -158,7 +158,7 @@ pub unsafe trait RawLock: Send + Sync {
 
 ### 5.4 `LockCell::with` との関係
 
-`KeyedCell` は `LockCell` に鍵の引数を足しただけで、区間の中身は同じです。入れるなら、`LockCell::with` を残し、鍵を取る `with_key` を足して、部分系ごとに移します。鍵は大きさ 0 の型なので、鍵の受け渡しに実行時の費用は無いと推定します。根の鍵の取得は別で、文脈の番号を読み、共有の `BTreeSet` のロックの中で名前を足して消します。§6 の計測は根を1回取ってから 200 万回のループを回すので、この費用は含まれず、測っていません。公開の入口ごとに根を取る形にするなら、その段で測ります。§6 で `KeyedCell` が `dyn RawLock` より 1 ns 遅いのは、`LockCell::with` と同じ「閉包を `Option` から取り出し、結果を `Option` に入れる」扱いの分と推定します（確かめていません）。
+`KeyedCell` は `LockCell` に鍵の引数を足しただけで、区間の中身は同じです。同じセルに鍵なしの `with` と鍵つきの `with_key` を並べると、`with_key` の区間の中から同じセルの鍵なしの `with` を呼べてしまいます。これは型では防げず、コンパイルが通って、実行時に止まります。そこで、入れるならセルごとに型を替えます。あるセルを `LockCell` から `KeyedCell` に替えると、そのセルには鍵なしの取得が無くなり、そのセルを取る呼び手はすべて同じ変更で鍵を通すことになります。移す単位はセルで、部分系はセルを一つずつ替えて移します。替えたセルの中の区間から、まだ `LockCell` のままの別のセルを取ることは型で見えません。このため、部分系の移行は、その部分系のセルがすべて `KeyedCell` になったときを完了とします。鍵は大きさ 0 の型なので、鍵の受け渡しに実行時の費用は無いと推定します。根の鍵の取得は別で、文脈の番号を読み、共有の `BTreeSet` のロックの中で名前を足して消します。§6 の計測は根を1回取ってから 200 万回のループを回すので、この費用は含まれず、測っていません。公開の入口ごとに根を取る形にするなら、その段で測ります。§6 で `KeyedCell` が `dyn RawLock` より 1 ns 遅いのは、`LockCell::with` と同じ「閉包を `Option` から取り出し、結果を `Option` に入れる」扱いの分と推定します（確かめていません）。
 
 ## 6. 計測
 
