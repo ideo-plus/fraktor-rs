@@ -6938,3 +6938,18 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
   時計があれば時計で数え、permit を取り直すのに掛かった時間も待ちに含める
 - permit を待つ系では、到着の通知の 1 回の眠りを 10 ms（`SHARED_ARRIVAL_SLICE`）までにする。通知の旗は 1 つなので、同時に眠る
   呼び手のうち 1 人が旗を取ると、ほかは通知を受けずに眠り続ける。短く眠って仕事があるかを見直す
+
+#### 11.14.8 5a-2b の形（2026-12-06）
+
+| 置き場所 | 型・口 | 中身（原典） |
+|:---|:---|:---|
+| port | trait `DispatcherExecutorFactory`（`create(name) -> Box<dyn DispatcherExecutor>`） | `ExecutorServiceFactoryProvider`。kernel は std のスレッドを作れず、スレッドの名前（`<系の名前>-<dispatcher の id>`）は系を作るときに決まるので、作り方を受け取る |
+| adaptor-std | `ThreadPoolExecutorFactory`（固定の本数） | `ThreadPoolExecutorConfigurator`（`fixed-pool-size`）。本数は `scaled_pool_size` で決めてよい |
+| kernel `dispatch` | `Dispatchers::register_executor(id, factory, throughput, deadline)`、`register_pinned(id, factory)` | `registerConfigurator`。`DispatcherConfig` にフィールドは足さない。Pinned は throughput `u32::MAX`・期限なしで、アクターごとに 1 本の実行器を作る（`PinnedDispatcher`） |
+| kernel `dispatch` | `MessageDispatcher`（id、throughput、同じ dispatcher なら等しい）と、系の `Dispatchers::lookup(id)` | `Dispatchers.lookup`。別名は `DispatchSettings::alias_dispatcher` を辿る。無い id は `ConfigurationException` |
+| kernel `setup` | `BootstrapSetup`（`default_execution_context: Option<Arc<dyn TaskExecutor>>`） | `BootstrapSetup.defaultExecutionContext`。与えると既定の dispatcher がそれで mailbox を回す（断らない） |
+| kernel `dispatch` | `Mailbox::hand_over` | `Run` を、mailbox の dispatcher に実行器があればそこへ渡す。task は系の gate を `Weak` で持ち、permit を待って取り、1 回の run をする。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）、run を捨てる（I15） |
+
+実行器のある系は、permit を待つ gate が要る（11.14.7）。実行器を登録して `DispatcherPrerequisites` を入れない setup は、系を作るときに
+設定の誤りとして断る。`ManualExecutor` の列の Run 以外の仕事は、列が空でなくなったときに既定の dispatcher の実行器へ「permit を取って
+列を空になるまで回す」task を 1 つ渡す（重ねて渡さない印を持つ）。既定の dispatcher に実行器が無い系は、今のとおり手で回す。
