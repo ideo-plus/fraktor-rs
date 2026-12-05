@@ -13,8 +13,8 @@ end, after every process of a run still going (when the measurement is
 interrupted by SIGINT or SIGTERM, which only set a flag checked between steps
 and are ignored during the teardown of at most 60 seconds per run) has ended;
 the process group of a run already reaped is never signalled, since its ID may
-have been reused. Each run builds into its own worktree's target/ and goes
-through the queue whatever the caller's environment. The logs stay.
+have been reused. Each run builds into its own worktree's default target
+directories and goes through the queue whatever the caller's environment. The logs stay.
 The JSON names the --env keys, not their values.
 
 Usage:
@@ -99,7 +99,9 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir)).resolve()
     logs = Path(args.logs).resolve() if args.logs else base / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    # Each run builds into its own target/, and every run goes through the queue.
+    # Each run builds into its worktree's default target directories (setting one
+    # would move the tools' CARGO_TARGET_TMPDIR under the ignored /target/), and
+    # every run goes through the queue.
     inherited = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
     env = {key: value for key, value in os.environ.items() if key not in inherited}
     env.update(item.split("=", 1) for item in args.env)
@@ -137,7 +139,7 @@ def main() -> int:
             output = (logs / f"run-{index}.log").open("w", encoding="utf-8")
             processes.append((subprocess.Popen(
                 ["bash", "scripts/check_pr.sh"], cwd=worktree,
-                env={**env, "CARGO_TARGET_DIR": str(worktree / "target")},
+                env=env,
                 stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
             ), output))
             stop_if_interrupted()
