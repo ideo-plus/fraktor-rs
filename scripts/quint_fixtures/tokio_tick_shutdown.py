@@ -1,0 +1,21 @@
+"""The shutdown scenarios of the Tokio scheduler driver."""
+
+from quint_fixtures import actor_fixture
+
+
+def observed_state(_field, state):
+    return {"phase": state["phase"]["tag"], "returned": state["returned"]}
+
+
+FIXTURE = actor_fixture(
+    "tokio_tick_shutdown",
+    runs=(
+        "shutdownDuringStepTest",
+        "shutdownDuringSleepTest",
+        "shutdownBeforeStepTest",
+        "returnsBeforeJoinTest",
+        "losesWakeTest",
+    ),
+    fields=("s",),
+    project=observed_state,
+)

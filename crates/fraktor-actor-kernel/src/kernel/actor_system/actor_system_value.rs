@@ -927,6 +927,11 @@ impl ActorSystem {
     Executor::lend(&self.executor, |executor| executor.await_envelope(max))
   }
 
+  pub(super) fn next_async_wait(&self) -> Option<Duration> {
+    let timer = Executor::lend(&self.executor, Executor::time_until_next_timer);
+    timer.into_iter().chain(self.scheduler.time_until_next_tick()).min()
+  }
+
   /// Returns the end of the system, completing when it terminates.
   ///
   /// Mirrors `ActorSystem.whenTerminated` (`ActorSystem.scala:710`): a normal

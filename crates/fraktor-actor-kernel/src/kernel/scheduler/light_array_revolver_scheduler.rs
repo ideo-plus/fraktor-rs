@@ -97,6 +97,14 @@ impl SchedulerClock {
     let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
     installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
   }
+
+  fn notify_scheduled(&self) {
+    if let Self::System { boundary, .. } = self {
+      if let Some(signal) = boundary.wake_signal() {
+        signal.notify();
+      }
+    }
+  }
 }
 
 struct SchedulerInner {
@@ -209,6 +217,7 @@ impl SchedulerInner {
     if self.is_closed() && holder.cancel() {
       return Err(ScheduleError::SchedulerShutDown(String::from(SHUTDOWN_MESSAGE)));
     }
+    self.clock.notify_scheduled();
     Ok(holder)
   }
 
@@ -479,6 +488,20 @@ impl LightArrayRevolverScheduler {
     }
     self.inner.skip_idle_ticks();
     while self.inner.has_scheduled() && self.next_tick() == TickOutcome::Advanced {}
+  }
+
+  pub(crate) fn time_until_next_tick(&self) -> Option<Duration> {
+    if self.is_closed() || !self.inner.has_scheduled() {
+      return None;
+    }
+    loop {
+      let generation = self.inner.clock_generation.load(Ordering::Acquire);
+      let now = self.inner.clock_nanos();
+      let mut wheel = self.inner.wheel.lock();
+      if generation == self.inner.clock_generation.load(Ordering::Relaxed) {
+        return Some(Duration::from_nanos(wheel.sleep_time_nanos(now).max(0) as u64));
+      }
+    }
   }
 
   /// Closes the scheduler idempotently, rejecting any future schedules and

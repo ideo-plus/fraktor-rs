@@ -17,10 +17,14 @@
 //! Unit tests for [`TokioTickDriver`](super::TokioTickDriver) on a paused
 //! clock.
 
+use core::future::{poll_fn, Future};
+use core::pin::pin;
+use core::task::Poll;
 use core::time::Duration;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
@@ -83,5 +87,123 @@ fn the_driver_sleeps_on_the_runtime_timer_so_a_paused_clock_skips_the_sleep() {
 
   assert!(slept >= SLEEP, "the runtime's clock moved past the wheel's sleep");
   assert!(started.elapsed() < Duration::from_secs(60), "the thread did not sleep the wheel's sleep");
+  assert!(wheel.is_closed());
+}
+
+struct ControlledStep {
+  entered: Mutex<Option<oneshot::Sender<()>>>,
+  release: Mutex<Option<mpsc::Receiver<()>>>,
+  completed: AtomicBool,
+  closed: AtomicBool,
+}
+
+impl ControlledStep {
+  fn new() -> (Arc<Self>, oneshot::Receiver<()>, mpsc::Sender<()>) {
+    let (entered, in_step) = oneshot::channel();
+    let (release, permit) = mpsc::channel();
+    let wheel = Arc::new(Self {
+      entered: Mutex::new(Some(entered)),
+      release: Mutex::new(Some(permit)),
+      completed: AtomicBool::new(false),
+      closed: AtomicBool::new(false),
+    });
+    (wheel, in_step, release)
+  }
+}
+
+impl SchedulerTick for ControlledStep {
+  fn next_tick(&self) -> TickOutcome {
+    let entered = self.entered.lock().unwrap().take().expect("the step runs once");
+    let release = self.release.lock().unwrap().take().expect("the step has a release channel");
+    entered.send(()).expect("the test receives the entry");
+    release.recv_timeout(Duration::from_secs(5)).ok();
+    drop(release);
+    self.completed.store(true, Ordering::Release);
+    TickOutcome::Stopped
+  }
+
+  fn close(&self) {
+    self.closed.store(true, Ordering::Release);
+  }
+
+  fn is_closed(&self) -> bool {
+    self.closed.load(Ordering::Acquire)
+  }
+}
+
+#[test]
+fn a_blocking_step_leaves_the_runtime_worker_free() {
+  let runtime = Builder::new_current_thread().enable_time().build().expect("the runtime builds");
+  let (wheel, in_step, release) = ControlledStep::new();
+  let driver = TokioTickDriver::start(runtime.handle(), wheel);
+
+  runtime.block_on(async {
+    in_step.await.expect("the step started");
+    release.send(()).expect("the runtime ran another task before the blocking step timed out");
+  });
+  driver.close();
+}
+
+#[test]
+fn cancelled_and_concurrent_shutdown_waits_preserve_the_join() {
+  let runtime = Builder::new_current_thread().enable_time().build().unwrap();
+  let (wheel, in_step, release) = ControlledStep::new();
+  let weak = Arc::downgrade(&wheel);
+  let driver = TokioTickDriver::start(runtime.handle(), Arc::clone(&wheel));
+
+  runtime.block_on(async {
+    in_step.await.expect("the step started");
+    {
+      let mut first = pin!(driver.shutdown());
+      let mut second = pin!(driver.shutdown());
+      assert!(poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx))).await.is_pending());
+      assert!(poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx))).await.is_pending());
+    }
+    assert!(!wheel.completed.load(Ordering::Acquire));
+    release.send(()).expect("the step is still running");
+    driver.shutdown().await.expect("the driver joins after a cancelled wait");
+    driver.shutdown().await.expect("the join result is retained");
+    assert!(wheel.completed.load(Ordering::Acquire));
+  });
+  drop(wheel);
+  drop(driver);
+  assert!(weak.upgrade().is_none());
+}
+
+struct CloseOnDrop(Weak<TokioTickDriver>);
+
+impl Drop for CloseOnDrop {
+  fn drop(&mut self) {
+    if let Some(driver) = self.0.upgrade() {
+      driver.close();
+    }
+  }
+}
+
+struct ReentrantWheel(Mutex<Option<CloseOnDrop>>);
+
+impl SchedulerTick for ReentrantWheel {
+  fn next_tick(&self) -> TickOutcome {
+    TickOutcome::Stopped
+  }
+
+  fn close(&self) {
+    let callback = self.0.lock().unwrap().take();
+    drop(callback);
+  }
+
+  fn is_closed(&self) -> bool {
+    self.0.lock().unwrap().is_none()
+  }
+}
+
+#[test]
+fn dropping_a_scheduler_value_can_reenter_close() {
+  let runtime = Builder::new_current_thread().enable_time().build().unwrap();
+  let wheel = Arc::new(ReentrantWheel(Mutex::new(None)));
+  let driver = Arc::new(TokioTickDriver::start(runtime.handle(), Arc::clone(&wheel)));
+  *wheel.0.lock().unwrap() = Some(CloseOnDrop(Arc::downgrade(&driver)));
+
+  runtime.block_on(driver.shutdown()).expect("the driver joins after reentrant close");
   assert!(wheel.is_closed());
 }

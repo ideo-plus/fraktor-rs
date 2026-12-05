@@ -40,6 +40,8 @@ macro_rules! contract_tests {
 }
 
 mod clock;
+#[cfg(feature = "tokio")]
+mod spawned_system;
 mod tick_driver;
 mod transport;
 mod wake_signal;

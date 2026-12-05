@@ -2741,6 +2741,11 @@ impl SharedTables {
     self.inner.with(|state| state.next_timer().map(|(deadline, _)| deadline))
   }
 
+  pub(crate) fn time_until_next_timer(&self) -> Option<Duration> {
+    let deadline = self.earliest_timer_deadline()?;
+    self.now_opt().map(|now| deadline.saturating_sub(now))
+  }
+
   /// Fires the actor and scatter-gather timers that are due.
   fn fire_due_timers(&self) {
     let Some(mut next) = self.inner.with(|state| state.next_timer()) else {
@@ -6814,13 +6819,7 @@ impl SharedTables {
     if has_work(self) {
       return true;
     }
-    let wait_cap = match self.earliest_timer_deadline() {
-      | Some(deadline) => match self.now_opt() {
-        | Some(now) => max.min(deadline.saturating_sub(now)),
-        | None => max,
-      },
-      | None => max,
-    };
+    let wait_cap = self.time_until_next_timer().map_or(max, |wait| max.min(wait));
     let Some(arrivals) = self.arrivals.clone() else {
       let mut waited = Duration::ZERO;
       while waited < wait_cap {
