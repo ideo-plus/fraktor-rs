@@ -374,8 +374,8 @@ module actor_termination {
     recreateReachedUnsuspended: bool,
     recreateReachedUnsuspendedUnexpected: bool,
     // The incarnations whose run of a system message threw (#1278), until
-    // the parent's answer (a Recreate, a Resume with the cause, a Terminate)
-    // reaches them.
+    // the parent's answer (a Recreate, a Resume with the cause, a Terminate
+    // or the stop of a decision) reaches them.
     thrown: Set[Ref],
     // The second half of a restart (finishRecreate, or the wait for the
     // children before it) or a retried start (faultCreate) ran on an actor
