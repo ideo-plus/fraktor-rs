@@ -524,7 +524,9 @@ awk -F'\t' 'NR > 1 && $5 == "要確認" {print $7 "\t" $6 "\t" $1}' docs/design/
 
 #### 人の決定（M2）
 
-人の決定は [`issue-206-origin-decisions.tsv`](./issue-206-origin-decisions.tsv) に置く。TSV を作り直しても消えない。スクリプトは機械の判定のあとに重ね、結果を `付けるSPDX` と `決定の出典` に出す。「除外と抑制は人間だけが決める」の原則に合わせ、人の決定が機械の出力に埋もれない形にした。
+人の決定は [`issue-206-origin-decisions.tsv`](./issue-206-origin-decisions.tsv) に置く。TSV を作り直しても消えない。
+
+作り直しは、原典の帰属を機械の判定で消したり替えたりしない（#1220、#1232 の元帥の裁定 B、2026-12-06）。前の TSV で `Pekko 由来` だった行は、機械の判定が `自分で書いた` でも前の行の判定を引き継ぐ。`自分で書いた` に戻すのは、事実として自筆と確かめた行を人が直すときだけである。ファイルに表示つきのヘッダーがある行は、`表示のハッシュ` をそのヘッダーから取り、`原典ファイル` と `第三者の表示` は前の行のまま残す。前の行が無ければ、機械の判定がそのヘッダーの表示になるときだけ機械の判定を使い、ならなければ `原典ファイル` を空にする（ハッシュが同じになる別の原典を当てない）。`--apply --manifest` は、同じ式と同じ表示のハッシュのヘッダーを既に持つファイルを描き直さない。前の行の無い新しい行で、機械の判定が第三者の表示（`第三者の表示` の列）を求めるのに、ヘッダーにその表示が無いときは、`--check --manifest` が `notice-missing <パス> <ラベル>` で落ちる。これは帰属が欠けている状態なので、作り直しで表示を外して通すことはしない。解き方は人が決める。原典にその第三者の表示があってファイルがそれを写しているなら、原典のブロックをそのままヘッダーの表示の部分へ足し、作り直す（ハッシュはヘッダーから取り直される）。写していないなら、元帥に上げ、決定のファイルか一覧の扱いを決めてもらう。スクリプトは機械の判定のあとに重ね、結果を `付けるSPDX` と `決定の出典` に出す。「除外と抑制は人間だけが決める」の原則に合わせ、人の決定が機械の出力に埋もれない形にした。
 
 - 列は `対象`、`決定`、`決めた人`、`日付`、`理由`（5 列すべて必須）。`日付` は `YYYY-MM-DD` の実在する日付に限る。`#` で始まる行は読まない（提案を置く場所）。提案の行は `決めた人` を空けておく（`#` を外すだけで決定にならないように。空でなければ止まる。設計レビュー 3 回目の L1 (c)）。
 - `対象` は、リポジトリのルートからの相対パスか、`@要確認`（要確認の行すべて）。
@@ -641,7 +643,7 @@ Pekko 由来 295 件のうち 210 件で決まり、85 件は決まらない（7
   - **`MIT` を含む式は、決定のファイルにそのパスの行があるときだけ許す**（`mit-without-decision`）。I9 がファイルにも効く。
   - **TSV に無い新しいファイル**：式は `Apache-2.0` だけ（`new-file-not-apache`。§3.2）。`crates/**/*.rs` は C1〜C4 も通ること。`crates/` の外の新しいファイルは SPDX を求めないが、SPDX の行を持つなら同じ規則に従う。
   - TSV のパスが作業ツリーに無い（消えた・移った）ときは失敗にし（`manifest-missing-file`）、TSV の作り直しを求める。
-  - **行を消したとき**：既存のファイルの行を TSV から消すと、そのファイルは「新しいファイル」に見える。上の規則で、付けられる式は `Apache-2.0` だけになるので、消しても MIT は通らない（試作 M-c、M-j）。消したこと自体は、判定スクリプトで TSV を作り直して `cmp` で比べると見つかる（原典が要る。移植の手順では push の前に流す。§6）。CI には原典が無いので、CI が保証するのは「消しても MIT と外部の式は付かない」ところまでである。
+  - **行を消したとき**：既存のファイルの行を TSV から消すと、そのファイルは「新しいファイル」に見える。上の規則で、付けられる式は `Apache-2.0` だけになるので、消しても MIT は通らない（試作 M-c、M-j）。消したこと自体は、判定スクリプトで TSV を作り直して比べる `classify_file_origin.py --check` で見つかる。これは fast gates の license の段で流れ、CI では必須の Fraktor CI Gate につながる（#1220。原典は CI の前の段の `prepare_pekko_source.sh` が用意する）。
 - **C6（写した表示。設計レビュー 3 回目の M3、決定 7.2）**：原典の要らない検査で、`--check --manifest` が `Apache-2.0` と外部の式のファイルに効かせる。
   - TSV の `第三者の表示` にあるラベルのうち、原典のファイル先頭から写すもの（`Copyright 2017 The Netty Project（DnsSettings.scala）` など、`（<原典>.scala）` か `（<原典>.java）` で終わるもの）は、`（` より前の行（`Copyright 2017 The Netty Project`）がヘッダーのブロックに含まれること。本文のコメントに残すもの（`hash-prospector: public domain（Unlicense）`）は、`hash-prospector` を含むコメントがファイルにあること。無ければ `notice-missing <path> <ラベル>` で落ちる。
   - Lightbend の行と、写したブロック全体：ツールの改修（段 2）で、判定スクリプトが TSV に列 `表示のハッシュ`（写したブロックの行の並びの SHA-256）を足す。C6 は、ヘッダー先頭の 2 行（`// SPDX-License-Identifier: ...` と直後の `//`）と、固定末尾の 5 行（区切りの `//`、`// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE`、`// at the repository root.`、`//`、`// This file has been modified from the Apache Pekko original.`）を除いた部分のハッシュがこの列と一致することを確かめる。年を変えた、ブロックを消した、行を足したのどれでも落ちる（`notice-mismatch <path> expected=<hash> actual=<hash>`）。
@@ -778,7 +780,7 @@ Hint: run `python3 tools/license-headers/license_headers.py --apply --kind pekko
 - `--kind pekko` で付けるファイルには、``Mirrors `org.apache.pekko.…` `` か移植マーカーを 1 行入れる。C3 が将来の付け替えも止められるようにするため。
 - **push の前に、次の 2 つを流す。** CI は push の後に走るので、CI で落ちても公開はもう起きている。
   1. `python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv`（0 で終わること）
-  2. 線引き一覧を変えた PR では、`uv run --with pyyaml python3 tools/license-headers/classify_file_origin.py --out-tsv <一時のパス>` と `cmp <一時のパス> docs/design/issue-206-file-origin.tsv`（一致すること。TSV を手で直したり、行を消したりしていないことの確かめ。原典 `pekko/` は takt の `prepare_pekko_source.sh` が用意する）
+  2. `uv run --with pyyaml python3 tools/license-headers/classify_file_origin.py --check`（0 で終わること。TSV を手で直したり、行を消したりしていないことの確かめ。原典は `PEKKO_REPO` か、`prepare_pekko_source.sh` が用意する `pekko/`）。crates の `.rs` を足す・移す・名前を変える PR、根拠の行（`Mirrors`、Pekko への言及、原典パス）を書き換える PR、台帳の `rust.test_file` を変える PR は、落ちたら `classify_file_origin.py`（引数なし）で TSV を作り直し、新しく載った行のヘッダーを `license_headers.py --apply --manifest docs/design/issue-206-file-origin.tsv` で付けてから、もう一度流す。どちらも `scripts/check_fast_gates.sh` の license の段が流す
 - 実装ワーカーを起動する作業仕様には、「新規作成した `crates/**/*.rs` に `Apache-2.0` のライセンスヘッダーを付け、push の前に `python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv` を通すこと（自作と思うファイルは報告に書く。`MIT` を含む式は書かない）」を含める。
 ```
 

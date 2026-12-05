@@ -48,7 +48,8 @@ if selected aislop; then
   fi
 fi
 
-if selected ledger && [ ! -d "$repo_root/pekko/.git" ] && [ ! -f "$repo_root/pekko/.git" ]; then
+# The license gate reads PEKKO_REPO when it is set; the ledger gate always reads pekko/.
+if { selected ledger || { selected license && [ -z "${PEKKO_REPO:-}" ]; }; } && [ ! -d "$repo_root/pekko/.git" ] && [ ! -f "$repo_root/pekko/.git" ]; then
   echo "info: pekko/ baseline source not found; preparing via tools/pekko-source/prepare_pekko_source.sh" >&2
   bash tools/pekko-source/prepare_pekko_source.sh
 fi
@@ -93,6 +94,7 @@ fi
 if selected license; then
   echo "==> [3/5] License headers"
   uv run python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv
+  uv run --with pyyaml python3 tools/license-headers/classify_file_origin.py --check
 fi
 
 if selected hygiene; then

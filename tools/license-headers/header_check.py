@@ -3,12 +3,12 @@ from header_core import (
     ANY_SPDX_TOKEN,
     HASH_PROSPECTOR_LABEL,
     HELD,
-    PEKKO_TRAILER_LINES,
     RUST_COMMENT_LINE,
     SCALA_LIBRARY_LABEL,
     HeaderError,
     extract_spdx_for_other,
     has_c3_pekko_marker,
+    header_notice_lines,
     mentions_mit,
     notice_hash,
     parse_header,
@@ -38,13 +38,8 @@ def _check_c6(parsed, expected_notice_hash, third_party_labels):
             if not has_comment:
                 errors.append(("notice-missing", label))
     if expected_notice_hash:
-        trailer_len = len(PEKKO_TRAILER_LINES)
-        valid_shape = (
-            len(parsed.header_lines) >= 2 + trailer_len
-            and parsed.header_lines[1] == "//"
-            and parsed.header_lines[-trailer_len:] == PEKKO_TRAILER_LINES
-        )
-        actual_hash = notice_hash(parsed.header_lines[2:-trailer_len]) if valid_shape else "invalid-structure"
+        notice_lines = header_notice_lines(parsed)
+        actual_hash = "invalid-structure" if notice_lines is None else notice_hash(notice_lines)
         if actual_hash != expected_notice_hash:
             errors.append(("notice-mismatch", f"expected={expected_notice_hash} actual={actual_hash}"))
     return errors
