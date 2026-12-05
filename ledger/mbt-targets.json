@@ -483,6 +483,23 @@
         }
       }
     },
+    "bug-1186": {
+      "issue": 1186,
+      "behavior": "Pool の routee が deployment の節や queue factory の失敗で拒まれたら、head も routee も登録せずに生成を拒み、実行時に足す routee が拒まれたら head が失敗する",
+      "spec": "crates/fraktor-actor/specs/router_mailbox_selection.qnt",
+      "module": "router_mailbox_selection",
+      "run": "refusedRouteeLeavesNoPoolTest",
+      "replay": "router-mailbox-selection",
+      "evidence": {
+        "operation": "routee の path（/router/*）に未登録の dispatcher を指す節、または queue factory が投げる mailbox を指す節を置き、Pool を作る。routee 0 件の Pool を作って AdjustPoolSize(1) で routee を足す",
+        "observation": "Pool の生成は ConfigurationException で拒まれ、名前 router は空いたまま。足す routee が拒まれると head が失敗して止まる",
+        "reach": {
+          "fixture_key": "fixed",
+          "detail": "router_mailboxes_match_the_quint_trace を fixed の fixture で再生し、Pool の生成の拒否と AdjustPoolSize で足す routee の拒否を含む各段の状態がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47519646629/job/145672885150"
+        }
+      }
+    },
     "bug-1191": {
       "issue": 1191,
       "behavior": "系を別のスレッドが駆動している間に、permit を持たないスレッドから TestProbe に PoisonPill を送っても、送り手は失敗せず、probe は次の駆動で止まり、watch している側に Terminated が一度届く",

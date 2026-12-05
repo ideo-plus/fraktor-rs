@@ -3496,7 +3496,7 @@ mod stage4a {
   }
 
   #[test]
-  fn issue333_ordinary_parent_stop_keeps_registration_order() {
+  fn issue333_ordinary_parent_stop_goes_by_name() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
     {
       let executor = siblings.system.executor_for_test().executor();
@@ -3509,7 +3509,7 @@ mod stage4a {
     siblings.assert_both_stop();
     assert!(siblings.system.is_actor_terminated(&siblings.parent));
     assert_eq!(Siblings::per_child(&siblings.take_child_sends()), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
-    assert_eq!(siblings.hook_order("post_stop", since), ["b", "a"]);
+    assert_eq!(siblings.hook_order("post_stop", since), ["a", "b"]);
   }
 
   #[test]
@@ -3653,6 +3653,56 @@ mod stage4a {
     // reserves the runs of a and b, so the Recreate after it reserves none.
     let [suspended, after] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], None);
     assert_eq!((suspended, after), (alloc::vec!["a", "b"], Vec::<&str>::new()));
+  }
+
+  #[test]
+  fn issue1230_a_stop_sends_terminate_to_the_children_in_name_order() {
+    let mut system = with_catcher("StopOrder");
+    let log = new_log();
+    let [parent, a, b] = parent_of_b_then_a(&mut system, Node::new("parent", &log).props(), None);
+    system.stop(&parent);
+    let [stopped, after] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], None);
+    assert_eq!((stopped, after), (alloc::vec!["a", "b"], Vec::<&str>::new()));
+    assert!(system.is_actor_terminated(&parent));
+  }
+
+  /// A parent whose first start spawns `b` and then `a` and fails.
+  struct SpawnsBThenAAndFailsToStart {
+    attempts: Arc<AtomicUsize>,
+    log: Log,
+  }
+
+  impl Actor for SpawnsBThenAAndFailsToStart {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      if self.attempts.fetch_add(1, Ordering::SeqCst) > 0 {
+        return;
+      }
+      for name in ["b", "a"] {
+        context.actor_of(Node::new(name, &self.log).props(), name).expect("the name is free");
+      }
+      panic!("the first start fails");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  #[test]
+  fn issue1230_a_retried_start_stops_the_children_of_the_failed_attempt_in_name_order() {
+    let mut system = with_catcher("RetriedStartOrder");
+    let log = new_log();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let grand = system.actor_of(Props::empty());
+    let failing = Props::new({
+      let (attempts, log) = (Arc::clone(&attempts), Arc::clone(&log));
+      move || SpawnsBThenAAndFailsToStart { attempts: Arc::clone(&attempts), log: Arc::clone(&log) }
+    });
+    let restarting = SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Restart);
+    let parent = system.downgrade().spawn_child(&grand, failing, Some("parent"), restarting);
+    system.run_until_idle();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "the start was retried once");
+    assert!(!system.is_actor_terminated(&parent));
+    let stops: Vec<_> = entries(&log).into_iter().filter(|entry| entry.ends_with(":post_stop")).collect();
+    assert_eq!(stops, ["a:post_stop", "b:post_stop"]);
   }
 
   // A strategy whose decider panics, and counts how often it was asked.
@@ -8825,7 +8875,6 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
-      false,
     );
     assert!(matches!(dup_result, Err(ActorCreationError::InvalidName(_))));
     assert_eq!(
@@ -8851,7 +8900,6 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
-      false,
     );
     assert!(matches!(rejected, Err(ActorCreationError::IllegalState(_))));
     assert_eq!(
@@ -8880,7 +8928,6 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
-      false,
     );
     assert!(matches!(result, Err(ActorCreationError::IllegalState(_))));
     assert!(!executor.has_parent_entry(&parent), "rejected commit must not recreate a deleted ParentEntry");
