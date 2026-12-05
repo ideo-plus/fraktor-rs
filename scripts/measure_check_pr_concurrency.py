@@ -58,7 +58,10 @@ def sample_load(samples: list[tuple[float, float]], started: float, stop: thread
 def cargo_configs_setting_target_dir(directory: Path, cargo_home: Path) -> list[Path]:
     """Cargo config files a run in directory reads that set build.target-dir."""
     homes = {cargo_home, *(parent / ".cargo" for parent in (directory, *directory.parents))}
-    candidates = sorted(cargo / name for cargo in homes for name in ("config.toml", "config"))
+    # In one directory Cargo reads `config` and ignores `config.toml` beside it.
+    candidates = sorted(
+        cargo / "config" if (cargo / "config").is_file() else cargo / "config.toml" for cargo in homes
+    )
     return [
         path for path in candidates
         if path.is_file() and "target-dir" in tomllib.loads(path.read_text("utf-8")).get("build", {})
@@ -68,7 +71,8 @@ def cargo_configs_setting_target_dir(directory: Path, cargo_home: Path) -> list[
 def prepare_worktree(worktree: Path, commit: str, touch: PurePosixPath, env: dict[str, str]) -> None:
     """Check out commit at worktree, append the measured change and link the shared inputs."""
     git("worktree", "add", "--detach", "-q", str(worktree), commit)
-    cargo_home = Path(env.get("CARGO_HOME", Path(env.get("HOME", Path.home())) / ".cargo"))
+    # As Cargo does: an empty CARGO_HOME means the default, a relative one is from the run's cwd.
+    cargo_home = worktree / (env.get("CARGO_HOME") or Path(env.get("HOME") or Path.home()) / ".cargo")
     if shared := cargo_configs_setting_target_dir(worktree, cargo_home):
         listed = "、".join(map(str, shared))
         raise SystemExit(f"error: build.target-dir を設定した Cargo の設定があり、全実行が同じ target を使います: {listed}")
