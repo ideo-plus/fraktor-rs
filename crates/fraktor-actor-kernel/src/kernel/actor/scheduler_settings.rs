@@ -41,7 +41,12 @@ pub struct SchedulerSettings {
   tick_duration: Duration,
   ticks_per_wheel: u32,
   shutdown_timeout: Duration,
+  error_on_tick_duration_verification_failed: bool,
 }
+
+const WINDOWS_TICK_REQUIREMENT: &str =
+  "requirement failed: minimum supported pekko.scheduler.tick-duration on Windows is 10ms";
+const TICK_REQUIREMENT: &str = "requirement failed: minimum supported pekko.scheduler.tick-duration is 1ms";
 
 impl crate::kernel::setup::Setup for SchedulerSettings {}
 
@@ -63,29 +68,64 @@ impl SchedulerSettings {
       tick_duration: Self::DEFAULT_TICK_DURATION,
       ticks_per_wheel: Self::DEFAULT_TICKS_PER_WHEEL,
       shutdown_timeout: Self::DEFAULT_SHUTDOWN_TIMEOUT,
+      error_on_tick_duration_verification_failed: true,
     }
   }
 
   /// Creates settings whose scheduler ticks every `tick_duration`.
   ///
-  /// # Panics
-  ///
-  /// Panics when `tick_duration` is below 1 ms, or below 10 ms on
-  /// Windows, as Pekko's `LightArrayRevolverScheduler` rejects such a
-  /// tick when `error-on-tick-duration-verification-failed` is on.
+  /// The tick is checked when a scheduler is created from these settings, as
+  /// Pekko's `LightArrayRevolverScheduler` checks `pekko.scheduler.tick-duration`;
+  /// see [`with_error_on_tick_duration_verification_failed`](Self::with_error_on_tick_duration_verification_failed).
   pub fn new(tick_duration: Duration) -> Self {
-    if cfg!(windows) {
-      if tick_duration < Duration::from_millis(10) {
-        panic!("requirement failed: minimum supported pekko.scheduler.tick-duration on Windows is 10ms");
-      }
-    } else if tick_duration < Duration::from_millis(1) {
-      panic!("requirement failed: minimum supported pekko.scheduler.tick-duration is 1ms");
-    }
     Self {
       tick_duration,
       ticks_per_wheel: Self::DEFAULT_TICKS_PER_WHEEL,
       shutdown_timeout: Self::DEFAULT_SHUTDOWN_TIMEOUT,
+      error_on_tick_duration_verification_failed: true,
     }
+  }
+
+  /// Returns a copy of these settings that decides what a scheduler does with
+  /// a tick below 1 ms, or below 10 ms on Windows.
+  ///
+  /// Mirrors `pekko.scheduler.error-on-tick-duration-verification-failed`
+  /// (default `on`): when on, creating the scheduler panics; when off, the
+  /// scheduler warns and ticks every 1 ms, or every 10 ms on Windows.
+  pub fn with_error_on_tick_duration_verification_failed(mut self, error: bool) -> Self {
+    self.error_on_tick_duration_verification_failed = error;
+    self
+  }
+
+  /// Returns whether a tick below the supported minimum fails scheduler creation.
+  pub fn error_on_tick_duration_verification_failed(&self) -> bool {
+    self.error_on_tick_duration_verification_failed
+  }
+
+  /// Returns the settings a scheduler runs with, and the warning to log when
+  /// the tick was raised to the supported minimum.
+  ///
+  /// Mirrors `LightArrayRevolverScheduler.TickDuration`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the tick is below the minimum and
+  /// [`error_on_tick_duration_verification_failed`](Self::error_on_tick_duration_verification_failed) is on.
+  pub(crate) fn verified(self) -> (Self, Option<String>) {
+    let (minimum, requirement) = if cfg!(windows) {
+      (Duration::from_millis(10), WINDOWS_TICK_REQUIREMENT)
+    } else {
+      (Duration::from_millis(1), TICK_REQUIREMENT)
+    };
+    if self.tick_duration >= minimum {
+      return (self, None);
+    }
+    if self.error_on_tick_duration_verification_failed {
+      panic!("{requirement}");
+    }
+    let adjusted = Self { tick_duration: minimum, ..self };
+    let millis = minimum.as_millis();
+    (adjusted, Some(alloc::format!("{requirement}, adjusted to {millis}ms now.")))
   }
 
   /// Returns a copy of these settings with `ticks_per_wheel` buckets in the

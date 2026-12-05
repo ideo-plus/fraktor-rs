@@ -1004,6 +1004,9 @@ struct ExecutorState {
   clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
   scheduler_tick_duration: Duration,
+  /// The warning Pekko's scheduler logs when it raised the tick, held until
+  /// the event stream is installed.
+  tick_duration_warning: Option<String>,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
@@ -1370,6 +1373,7 @@ impl Executor {
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     fatal_error_settings: FatalErrorSettings,
   ) -> Self {
+    let (scheduler_settings, tick_duration_warning) = scheduler_settings.verified();
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let owner: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
@@ -1448,6 +1452,7 @@ impl Executor {
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
+      tick_duration_warning,
       debug_lifecycle: false,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
@@ -2936,8 +2941,12 @@ impl SharedTables {
 
   /// Installs the event stream the system publishes its own events to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
-    let previous = self.inner.with(|s| s.event_stream.replace(stream));
+    let (previous, tick_duration_warning) =
+      self.inner.with(|s| (s.event_stream.replace(stream), s.tick_duration_warning.take()));
     drop(previous);
+    if let Some(warning) = tick_duration_warning {
+      self.publish_warning(&self.root_guardian, &warning);
+    }
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
