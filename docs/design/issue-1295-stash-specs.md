@@ -31,14 +31,14 @@
 | signal PreRestart ... with backoff supervision and slow stopping child（553） | `restartWithBackoff`、子の停止を待つこと、`LoggingTestKit` | T3、T4、T5 |
 | handle resume correctly on failure unstashing（565） | `resume`、`LoggingTestKit` | T4、T5 |
 | be possible in combination with setup（612） | | T1 |
-| deal with unhandled the same way as normal unhandled（636） | 系の event stream の `UnhandledMessage`（`createUnhandledMessageProbe`） | T1 |
+| deal with unhandled the same way as normal unhandled（636） | 系の event stream の `UnhandledMessage`（`createUnhandledMessageProbe`） | T1、T7 |
 | deal with initial stop（673） | `expectTerminated` | T1 |
-| deal with stop（688） | 系の dead letters（`createDeadLetterProbe`）、`expectTerminated` | T1 |
+| deal with stop（688） | 系の dead letters（`createDeadLetterProbe`）、`expectTerminated` | T1、T7 |
 | work with initial same（712） | | T1 |
 
-内訳：T1 が10件、T1・T5 が1件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件。backoff は再起動を `scheduleOnce` で予約するので T3 を待つ（計画 §4.1）。
+内訳：T1 が8件、T1・T5 が1件、T1・T7 が2件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件。backoff は再起動を `scheduleOnce` で予約するので T3 を待つ（計画 §4.1）。unhandled と dead letters を event stream で受ける probe は、計画 §2 の 13（event stream）と 14（dead letters）を使うので T7 を待つ。
 
-**移すときの注意。** fraktor の `Behaviors::with_stash` の factory は context を受け取らず、`unstash` と `unstash_all` は context を引数に取る（`issue-1200-actor-typed-t0a.md` の「context を引数に取る」）。原典が `withStash` の factory の中で直に `unstashAll` を呼ぶケース（331・349・371・394・419）は、`Behaviors::setup` を重ねて context を得る形で写す。振る舞いの差ではなく、写し方の差である。
+**移すときの注意。** fraktor の `Behaviors::with_stash` の factory は context を受け取らず、`unstash` と `unstash_all` は context を引数に取る（`issue-1200-actor-typed-t0a.md` の「context を引数に取る」）。原典が `withStash` の factory の中で直に `unstashAll`（331・349・371・394）か `unstash`（419）を呼ぶケースは、`Behaviors::setup` を重ねて context を得る形で写す。振る舞いの差ではなく、写し方の差である。
 
 ## StashBufferTest
 
