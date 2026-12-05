@@ -238,10 +238,10 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 | 決めること | 決めたこと | 理由 |
 |---|---|---|
 | Lean の置き場所 | `tools/lean-verification/`（Lean の project と、対応の試験の小さな bin `correspondence/`） | `tools/` には、workspace に入らない検証の道具（`license-headers`、`kernel-source-tests`、`syn-check` など）がすでに並ぶ。新しい最上位のディレクトリを作らずに済む。syn-check とライセンスヘッダーの検査は `crates/` を見るので、Lean の置き場所はその外に置く |
-| Aeneas の tarball の写し先 | 当面は、上流の release の URL から取る。sha256 を workflow に固定して検め、`actions/cache` に載せる。この repo の release に写す案は、タグを作るのでオーナーの判断を待つ。写しができたら、取る先をそこへ切り替える | sha256 の固定で、上流の中身が差し替わっても気づける。cache は 7 日読まれないと消えるが、週1回の定時（main の run）が読み続ける。上流の release が消え、しかも cache も消えたときだけ取れなくなる。そのときは写しへ切り替える |
+| Aeneas の tarball の写し先 | この repo の prerelease の release [`aeneas-mirror-nightly-2026.12.04-bdd300b`](https://github.com/ideo-plus/fraktor-rs/releases/tag/aeneas-mirror-nightly-2026.12.04-bdd300b)（latest にしない）。上流の digest と sha256 が一致することを確かめてから置いた。workflow はここから取り、sha256 を固定して検め、`actions/cache` に載せる | 上流の Aeneas の release は毎晩のタグで、消さないという約束が見当たらない。写しは上流が消えても残る。sha256 の固定で、写しや cache の中身が差し替わっても気づける。release とタグの作成は、オーナーの了承を得た（2026-12-05） |
 | `.lake` の cache | `tools/lean-verification/.lake`（Mathlib を含む）と、Aeneas のライブラリの `.lake` を、`actions/cache` に載せる。鍵は Aeneas のタグと、`lean-toolchain`・`lake-manifest.json` の hash | 試行の CI では、`lake build` の 166〜254 秒の大半が Aeneas のライブラリの再 build で、Mathlib の取得にも 67〜91 秒かかった。main の定時の run が作った cache は、どの PR からも読める（PR が作った cache は、その PR からしか読めない） |
 
-Aeneas の版を上げるときは、`AENEAS_TAG` と2つの sha256 を一緒に変える。cache の鍵が変わるので、古い cache は使われない。
+Aeneas の版を上げるときは、新しい版の写しの release（タグ `aeneas-mirror-<上流のタグ>`）を先に作り、`AENEAS_TAG` と2つの sha256 を一緒に変える。cache の鍵が変わるので、古い cache は使われない。
 
 作業ブランチ `probe/1148-lean-pilot` は、この workflow が main に入ったら消す。
 
