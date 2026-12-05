@@ -77,6 +77,17 @@
 
 モデルの変異を退けた試験が成功しても、修正前の実装で試験が落ちたことはまだ分からない。ビルド失敗や対象の操作に入る前の失敗は、修正前の証跡に数えない。報告は対象 ID が異なる証跡を除外する。変異が対象の前提と操作を変え、その結果を Rust の再生が照合しているかは、差の記録とテストをレビューして判断する。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[ブランチ CI](ci-branch-run.md)
 
+### 手元の結果だけの証跡は、マージ後の CI の URL で埋める
+
+bug PR は自分の CI の run の URL を本文や台帳に書けない。push の後で run が決まり、URL を書き足すと HEAD が変わるからだ。そこで PR の時点では、手元で確かめた結果を `evidence.pending.<種類>` に書き、マージの後で次の手順で証跡に置き換える。 [#1352](https://github.com/ideo-plus/fraktor-rs/issues/1352)
+
+1. `python3 -c "import json; [print(k, list(v['evidence']['pending'])) for k, v in json.load(open('ledger/mbt-targets.json'))['targets'].items() if v.get('evidence', {}).get('pending')]"` で、pending の残る対象と種類を一覧にする。
+2. 修正が入った main のコミットを含む、成功した `Main PR CI` の run（merge group か main への push）を選ぶ。`gh api repos/ideo-plus/fraktor-rs/actions/runs/<run>/jobs` で job の ID を得る。
+3. 対応表の `job` が指す job のログで、再生の試験が `test <名前> ... ok` と出ていることを確かめる。Quint の変異検出は `quint (specs)` のログで `ok <run> passed` を確かめる。`#[ignore]` の行は通過に数えない。
+4. 種類ごとに上の表のキーで記録を書き、`url` に `https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>` を入れて、`pending` の同じ種類を消す。`detail` には、手元の結果ではなく、その job で通った試験と観測した差を書く。
+5. 仕様の `run` が無い変異（fixture やトレースだけの変異）は Quint の証跡にならない。修正前の実装を CI で流した記録も、probe ブランチを作らずには得られない。これらは `pending` に理由を残し、対象行の `tracking_issue` で追う。
+6. `python3 scripts/report_qnt_gaps.py --base origin/main` で、埋めた種類が「記録あり」になったことを確かめる。
+
 ### 必須化の候補は新規・変更の対象から判定する
 
 候補では、新規の対象と、前提・操作・観測結果または再生を変更した対象に、正の再生の到達、Quint による仕様の変異の検出、Rust による変異トレースの拒否を求める。正の再生と Rust の負の対照が CI で実際に選ばれることは #922 の一覧で確認する。新規・変更した対象の試験が選ばれない場合は、`selection_tracking_issue` があっても候補の未充足に出す。候補の結果は CI に報告する。
