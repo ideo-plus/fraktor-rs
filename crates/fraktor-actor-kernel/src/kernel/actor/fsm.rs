@@ -215,11 +215,10 @@ where
   where
     D: Clone + Sync,
   {
-    let cloner: crate::kernel::actor::test_support::FsmDataCloner<D> =
-      crate::kernel::sync::Arc::new(|data: &D| {
-        let copy: Box<dyn core::any::Any + Send + Sync> = Box::new(data.clone());
-        crate::kernel::sync::Arc::from(copy)
-      });
+    let cloner: crate::kernel::actor::test_support::FsmDataCloner<D> = crate::kernel::sync::Arc::new(|data: &D| {
+      let copy: Box<dyn core::any::Any + Send + Sync> = Box::new(data.clone());
+      crate::kernel::sync::Arc::from(copy)
+    });
     handle.install(self.current.as_ref().map(|(state, data)| (state, data)), cloner);
     let state_names: Vec<S> = self.state_functions.iter().map(|(name, _)| name.clone()).collect();
     handle.set_state_names(state_names);
