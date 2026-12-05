@@ -5,13 +5,15 @@
 A route is a row of ledger/mbt-targets.json with the replay it names in
 mbt-replays.json. Its content is the `run` declaration in the module of its
 `.qnt`, the fixture entry keyed by that `run`, and the body of the replay's
-Rust test, each as comment-free tokens. A row without `run` has only its
+Rust test, found by its full libtest name against the inline mods of its
+file, each as comment-free tokens. A row without `run` has only its
 Rust replay.
 """
 
 import json
 import re
 from dataclasses import dataclass
+from unicodedata import normalize
 
 REPLAYS = "mbt-replays.json"
 TARGETS = "ledger/mbt-targets.json"
@@ -19,13 +21,14 @@ TARGETS = "ledger/mbt-targets.json"
 QUINT_TOKENS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|\S')
 QUINT_DECLARATIONS = {"run", "val", "def", "action", "pure", "var", "const", "import", "export", "temporal", "assume", "type"}
 RUST_TOKENS = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/"
-    r'|b?r(#*)"[\s\S]*?"\1'
-    r'|b?"(?:\\.|[^"\\])*"'
+    r"//[^\n]*|/\*"
+    r'|[bc]?r(#*)"[\s\S]*?"\1'
+    r'|[bc]?"(?:\\.|[^"\\])*"'
     r"|b?'(?:\\.|[^\\'])'"
     r"|'[A-Za-z_][A-Za-z_0-9]*"
-    r"|[A-Za-z_][A-Za-z_0-9]*|\S"
+    r"|r#|[A-Za-z_][A-Za-z_0-9]*|\S"
 )
+RUST_BLOCK_COMMENT_MARKERS = re.compile(r"/\*|\*/")
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = set(OPENERS.values())
 
@@ -77,20 +80,86 @@ def quint_run(source, module, run):
     return collected
 
 
-def rust_function_bodies(source, name):
-    """Return the bodies of every `fn <name>` in the file, as comment-free tokens."""
-    tokens = [match[0] for match in RUST_TOKENS.finditer(source) if not match[0].startswith(("//", "/*"))]
-    bodies = []
-    for index, token in enumerate(tokens[:-1]):
-        if token != "fn" or tokens[index + 1] != name:
+class AmbiguousTest(ValueError):
+    """More than one function of the file can carry the full test name."""
+
+
+def rust_block_comment_end(source, start):
+    depth = 1
+    for marker in RUST_BLOCK_COMMENT_MARKERS.finditer(source, start):
+        depth += 1 if marker[0] == "/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(source)
+
+
+def rust_identifier_end(source, position):
+    while position < len(source) and ("_" + source[position]).isidentifier():
+        position += 1
+    return position
+
+
+def rust_tokens(source):
+    position = 0
+    while match := RUST_TOKENS.search(source, position):
+        token = match[0]
+        position = match.end()
+        if token == "/*":
+            position = rust_block_comment_end(source, position)
+        elif not token.startswith("//"):
+            if token == "r#" or token.isidentifier():
+                position = rust_identifier_end(source, position)
+                token = source[match.start() : position]
+            yield token
+
+
+def rust_test_functions(tokens):
+    """Yield the in-file mod path, name and body start of every `fn` whose enclosing blocks are all inline mods."""
+    scopes = []
+    for index, token in enumerate(tokens):
+        if token == "{":
+            inline_mod = index >= 2 and tokens[index - 2] == "mod"
+            scopes.append(tokens[index - 1] if inline_mod else None)
+        elif token == "}" and scopes:
+            scopes.pop()
+        elif token == "fn" and index + 1 < len(tokens) and None not in scopes:
+            yield tuple(scopes), tokens[index + 1], index + 2
+
+
+def rust_test_path(test):
+    """Return the test's path components with Rust identifier spelling normalized."""
+    return tuple(normalize("NFC", part.removeprefix("r#")) for part in test.split("::"))
+
+
+@dataclass(frozen=True)
+class RustTest:
+    path: tuple[str, ...]
+    body: list[str]
+
+
+def rust_test(source, test):
+    """Resolve a full libtest name to an in-file path and comment-free body tokens.
+
+    The file's own module path is not known, so the function's in-file mod path and name
+    must be the whole of `test` or end it at a `::` boundary.
+    """
+    tokens = list(rust_tokens(source))
+    test_path = rust_test_path(test)
+    matches = []
+    for mods, name, after in rust_test_functions(tokens):
+        path = rust_test_path("::".join((*mods, name)))
+        if test_path[-len(path):] != path:
             continue
-        start = next((position for position in range(index + 2, len(tokens)) if tokens[position] in ("{", ";")), None)
+        start = next((position for position in range(after, len(tokens)) if tokens[position] in ("{", ";")), None)
         if start is None or tokens[start] == ";":
             continue
         end = closing_index(tokens, start)
         if end is not None:
-            bodies.append(tokens[start : end + 1])
-    return bodies or None
+            matches.append(RustTest(path, tokens[start : end + 1]))
+    if len(matches) > 1:
+        paths = ", ".join("::".join(match.path) for match in matches)
+        raise AmbiguousTest(f"`{test}` に合う関数が複数ある: {paths}")
+    return matches[0] if matches else None
 
 
 def fixture_entry(source, run):
@@ -135,11 +204,22 @@ def catalog_routes(snapshot):
                 run=row.get("run"),
                 fixture=replay.get("fixture"),
                 source=replay.get("source"),
-                test=replay["test"].rsplit("::", 1)[-1] if "test" in replay else None,
+                test=replay.get("test"),
             )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{snapshot.commit} の `{TARGETS}` か `{REPLAYS}` を読めない: {error!r}") from error
     return routes
+
+
+def replay_key(source, route):
+    """Identify a replay by its source file and the function resolved inside it."""
+    if source is None or route.test is None:
+        return None
+    try:
+        replay = rust_test(source, route.test)
+    except AmbiguousTest:
+        return None
+    return None if replay is None else (route.source, replay.path)
 
 
 def route_parts(snapshot, route, with_rust):
@@ -152,7 +232,11 @@ def route_parts(snapshot, route, with_rust):
         parts["fixture"] = None if fixture is None else fixture_entry(fixture, route.run)
     if with_rust:
         source = None if route.source is None or route.test is None else snapshot.read(route.source)
-        parts["rust"] = None if source is None else rust_function_bodies(source, route.test)
+        try:
+            replay = None if source is None else rust_test(source, route.test)
+            parts["rust"] = None if replay is None else replay.body
+        except AmbiguousTest as error:
+            parts["rust"] = error
     return parts
 
 
@@ -178,6 +262,13 @@ def route_evidence(base, head, route, base_route, shared):
     if not present:
         return [], f"head に {route_location(route)} がない"
     after = route_parts(head, route, with_rust=not shared)
-    before = route_parts(base, base_route or route, with_rust=not shared)
-    evidence = [PART_LABELS[kind](route) for kind, content in after.items() if content is not None and content != before.get(kind)]
+    before = route_parts(base, base_route, with_rust=not shared)
+    ambiguous = next((part for part in (*after.values(), *before.values()) if isinstance(part, AmbiguousTest)), None)
+    evidence = [
+        PART_LABELS[kind](route)
+        for kind, content in after.items()
+        if content is not None and not isinstance(content, AmbiguousTest) and not isinstance(before.get(kind), AmbiguousTest) and content != before.get(kind)
+    ]
+    if not evidence and ambiguous is not None:
+        return [], f"`{route.source}` の {ambiguous}"
     return evidence, None
