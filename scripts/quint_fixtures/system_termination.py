@@ -27,6 +27,7 @@ FIXTURE = actor_fixture("system_termination",
         "stopChildWhileWaitingTest",
         "systemFailureTest",
         "rootFailureTest",
+        "terminateFromReceiveTest",
     ),
     fields=("requested", "log", "hooks", "dead", "sgPhase", "outcome"),
     mutants=(
@@ -58,7 +59,8 @@ FIXTURE = actor_fixture("system_termination",
               'sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks,'),),
             ("hookDiedBeforeUserTest",),
             (("hookDiedBeforeUserTest", ("completeSgHooks", 'finish("systemChild")', 'finish("system")',
-                                         'finish("root")', "runCallbacks", "completeWhenTerminated")),),
+                                         'finish("root")', "runCallbacks", "callbacksReturn",
+                                         "completeWhenTerminated")),),
         ),
         # The system guardian ignores a hook that stops while it waits for
         # the hooks (#936): it keeps waiting for that hook, and never stops.
@@ -68,7 +70,8 @@ FIXTURE = actor_fixture("system_termination",
               'sgPhase == "terminating",\n    hooks.contains(h),\n    hooks\' = hooks, dead\' = dead.union(Set(h)),'),),
             ("hookDiedWhileWaitingTest",),
             (("hookDiedWhileWaitingTest", ("completeSgHooks", 'finish("systemChild")', 'finish("system")',
-                                           'finish("root")', "runCallbacks", "completeWhenTerminated")),),
+                                           'finish("root")', "runCallbacks", "callbacksReturn",
+                                           "completeWhenTerminated")),),
         ),
         # The system guardian stops its child while it waits for the hooks
         # (#634): the child ends with the hook below it, and the system
@@ -119,9 +122,30 @@ FIXTURE = actor_fixture("system_termination",
         Mutant(
             "completes_before_callbacks",
             (("    callbacksRan, outcome == \"\",", "    logged(log, \"root\"), outcome == \"\","),
-             (".then(runCallbacks).then(completeWhenTerminated)\n    .then(registerCallback(\"cbC\"))",
-              ".then(completeWhenTerminated).then(runCallbacks)\n    .then(registerCallback(\"cbC\"))")),
+             (".then(runCallbacks).then(callbacksReturn).then(completeWhenTerminated)\n    .then(registerCallback(\"cbC\"))",
+              ".then(completeWhenTerminated).then(runCallbacks).then(callbacksReturn)\n    .then(registerCallback(\"cbC\"))")),
             ("ordinaryTest",),
+        ),
+        # Before #708: `terminate()` from the `receive` ends the system on
+        # the spot (#688), so the end runs before the `receive` returns.
+        Mutant(
+            "terminate_at_once_in_the_receive",
+            (("reserved' = true, region' = region,\n    requested' = requested,",
+              "reserved' = reserved, region' = region,\n    requested' = System,"),
+             (".then(reenterTerminate).then(release).then(settleReserved)", ".then(reenterTerminate)"),
+             ('.then(finish("root")).then(runCallbacks).then(reenterRegister("cbC"))',
+              '.then(finish("root")).then(release).then(runCallbacks).then(reenterRegister("cbC"))')),
+            ("terminateFromReceiveTest",),
+        ),
+        # A callback registers another, and the registration is accepted:
+        # the new callback never runs.
+        Mutant(
+            "register_from_a_callback",
+            (("callbacks' = if (callbacksRan) callbacks else callbacks.append(c),\n"
+              "    log' = if (callbacksRan) log.append(refusal.get(c)) else log,",
+              "callbacks' = if (callbacksRan and region != \"callbacks\") callbacks else callbacks.append(c),\n"
+              "    log' = if (callbacksRan and region != \"callbacks\") log.append(refusal.get(c)) else log,"),),
+            ("terminateFromReceiveTest",),
         ),
     ),
 )

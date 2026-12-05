@@ -118,6 +118,15 @@
       "full_timeout_sec": 120
     },
     {
+      "spec": "crates/fraktor-actor/specs/system_termination.qnt",
+      "main": "system_termination",
+      "invariant": "receiveReentryInvariant",
+      "max_steps": 6,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 120
+    },
+    {
       "spec": "crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt",
       "main": "mailbox_dead_letter_routing",
       "invariant": "invariant",
