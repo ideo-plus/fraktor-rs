@@ -81,7 +81,7 @@ impl SplitMix64 {
 fn settle<S, D>(spec: &mut FraktorSpec, fsm: &TestFsmRef<S, D>)
 where
   S: Clone + PartialEq + Send + Sync + 'static,
-  D: Clone + Send + 'static,
+  D: Clone + Send + Sync + 'static,
 {
   let sentinel = fsm.send_sentinel();
   spec.await_cond(|| fsm.processed_sequence() >= sentinel, SETTLE_MAX);
@@ -103,7 +103,7 @@ const TIMER_KINDS: [TimerKind; 3] = [TimerKind::Single, TimerKind::FixedDelay, T
 fn start_timer<S, D>(fsm: &TestFsmRef<S, D>, kind: TimerKind, name: &str, message: Message, delay: Duration)
 where
   S: Clone + PartialEq + Send + Sync + 'static,
-  D: Clone + Send + 'static,
+  D: Clone + Send + Sync + 'static,
 {
   match kind {
     | TimerKind::Single => fsm.start_single_timer(name, message, delay),
