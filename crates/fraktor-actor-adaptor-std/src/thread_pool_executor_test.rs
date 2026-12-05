@@ -18,6 +18,7 @@
 
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
+use std::panic;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -150,6 +151,33 @@ fn a_task_that_panics_ends_its_thread_and_the_pool_starts_the_next_one() {
   pool.execute(Box::new(move || sent.send(thread_name()).unwrap())).unwrap();
 
   assert_eq!(received.recv_timeout(WAIT).unwrap(), "pool-2");
+}
+
+/// A panic payload whose drop waits until a later task releases it, longer
+/// than the tests wait.
+struct PayloadThatWaits(mpsc::Receiver<()>);
+
+impl Drop for PayloadThatWaits {
+  fn drop(&mut self) {
+    let _ = self.0.recv_timeout(WAIT * 2);
+  }
+}
+
+#[test]
+fn the_pool_hands_over_to_the_next_thread_before_it_drops_the_payload_of_a_panic() {
+  let pool = ThreadPoolExecutor::new("pool", threads(1));
+  let (release, released) = mpsc::channel();
+  let (sent, received) = mpsc::channel();
+
+  pool.execute(Box::new(move || panic::panic_any(PayloadThatWaits(released)))).unwrap();
+  pool
+    .execute(Box::new(move || {
+      release.send(()).unwrap();
+      sent.send(thread_name()).unwrap();
+    }))
+    .unwrap();
+
+  assert_eq!(received.recv_timeout(WAIT).expect("the payload's drop held the only thread"), "pool-2");
 }
 
 #[test]

@@ -6866,6 +6866,12 @@ permit を持ったままになる。5c（#1224）で permit をなくして直�
 - `execution_permit.qnt` に `wait` の手と、待っているスレッドの表 `waiting: int -> int` を足す。不変条件は
   `waiterHoldsNothing`（待つスレッドはどの系の permit も持たない）と `noWaitCycle`（待ちの向きのグラフに環が無い）。
   負の対照は、permit を持ったまま待たせる版で、2 スレッド 2 系の 4 手で `noWaitCycle` が破れる
+- ライブラリ自身の眠りも同じモデルに入れる（11.14.3 の条件 1）。今の `ActorSystem::await_envelope` は `Executor::lend` の中、
+  つまり permit を持ったまま到着を待つ。手は、到着を待って眠る `sleep` と、到着で起きる `wake` を足す。到着を運ぶのは、
+  permit を取って mailbox を回すプールのスレッドである。`waiterHoldsNothing` を、眠っているスレッドにも広げる。
+  待ちの向きのグラフには、眠るスレッドから到着を運ぶスレッドへの辺を足す。負の対照は、permit を持ったまま眠る今の形で、
+  眠るスレッドとプールのスレッドの 2 本で `noWaitCycle` が破れる（眠る側は到着を待ち、プールの側は permit を待つ）。
+  Rust の再生では、`await_envelope` が permit を返してから眠ることを確かめる
 - 実行の場所を与えない系では `wait` に行かず、今の `REFUSED` のままであることを run で確かめる
 - Rust の再生は既存の `execution_permit_mbt_test.rs`（と `tools/no-std-reentry-verify`）を延ばし、壊した版を退ける
 - `mailbox_scheduling.qnt` に `reject` と I15（断られて試し直しも断られたら、scheduled の bit が下りている）を足す。

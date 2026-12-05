@@ -16,6 +16,7 @@
 
 //! A fixed pool of named threads that runs the tasks a dispatcher hands it.
 
+use std::any::Any;
 use std::collections::VecDeque;
 use std::io;
 use std::num::NonZeroUsize;
@@ -45,8 +46,11 @@ type Task = Box<dyn FnOnce() + Send>;
 /// A task that panics ends its thread, and the pool starts a new one in its
 /// place, with the next number, while there is work for it, as
 /// `java.util.concurrent.ThreadPoolExecutor` replaces a worker that a task's
-/// exception ends. When the operating system refuses the new thread, the old
-/// one goes on, so that no task the pool took is left without a thread. After
+/// exception ends. The panic's payload is dropped only after the new thread
+/// has started, because its drop may wait for a task still queued. When the
+/// operating system refuses the new thread, the old one goes on and keeps
+/// the payload until it ends, so that no task the pool took is left without
+/// a thread. After
 /// [`shutdown`](DispatcherExecutor::shutdown), the pool refuses new tasks;
 /// its threads finish the tasks already queued and then end. Dropping the
 /// pool shuts it down.
@@ -135,19 +139,20 @@ impl Shared {
   /// When the operating system refuses the new thread, this one goes on, so
   /// that the tasks the pool took still run.
   fn work(self: Arc<Self>) {
+    // The panic hook has already reported each panic. A payload's drop may
+    // wait for a task still queued, so this thread keeps the payloads until
+    // it has handed over or the queue is done.
+    let mut payloads = Vec::new();
     while let Some(task) = self.take() {
       let Err(payload) = panic::catch_unwind(AssertUnwindSafe(task)) else {
         continue;
       };
-      // The panic hook has already reported the panic; its payload's drop
-      // must not end this thread before it hands over.
-      if panic::catch_unwind(AssertUnwindSafe(|| drop(payload))).is_err() {
-        continue;
-      }
+      payloads.push(payload);
       if self.needs_a_thread() && Self::start_thread(&self).is_ok() {
-        return;
+        break;
       }
     }
+    payloads.into_iter().for_each(discard);
   }
 
   /// Whether a thread is still needed: the pool takes tasks, or tasks wait.
@@ -170,4 +175,10 @@ impl Shared {
       state = self.available.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
     }
   }
+}
+
+/// Drops a panic's payload. A panic in its drop stops here, so that the
+/// payloads after it are still dropped.
+fn discard(payload: Box<dyn Any + Send>) {
+  drop(panic::catch_unwind(AssertUnwindSafe(|| drop(payload))));
 }
