@@ -220,16 +220,14 @@ impl<T: 'static> Behavior<T> {
           | Input::Message(message) => behavior.receive(ctx, message),
           | Input::Signal(signal) => behavior.receive_signal(ctx, signal),
         };
-        drop(next.start(ctx));
-        Behavior::unhandled()
+        next.start(ctx)
       },
       | Kind::Intercepted(behavior) => {
         let next = match input {
           | Input::Message(message) => behavior.receive(ctx, message),
           | Input::Signal(signal) => behavior.receive_signal(ctx, signal),
         };
-        drop(next.start(ctx));
-        Behavior::unhandled()
+        next.start(ctx)
       },
     }
   }

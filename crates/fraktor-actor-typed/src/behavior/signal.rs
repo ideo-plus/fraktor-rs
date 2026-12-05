@@ -41,7 +41,8 @@ impl Signal {
   pub fn terminated(&self) -> Option<&Terminated> {
     match self {
       | Self::Terminated(terminated) => Some(terminated),
-      | Self::ChildFailed(_) | Self::PreRestart | Self::PostStop => None,
+      | Self::ChildFailed(child_failed) => Some(child_failed.terminated()),
+      | Self::PreRestart | Self::PostStop => None,
     }
   }
 }
