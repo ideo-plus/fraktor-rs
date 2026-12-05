@@ -138,10 +138,8 @@ fn try_lock_fails_while_another_thread_holds_the_lock() {
   assert!(lock.try_lock(&mut || {}), "the lock is free once the holder's section ends");
 }
 
-// The unwind poisons the mutex; trying the lock ignores the poison as taking
-// it does, so a past unwind does not leave the lock looking busy.
 #[test]
-fn try_lock_succeeds_after_a_section_unwinds() {
+fn try_lock_ignores_the_poison_an_unwound_section_leaves() {
   let lock = StdLockFactory.new_lock();
 
   let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| lock.lock(&mut || panic!("inside the section"))));
