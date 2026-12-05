@@ -123,6 +123,50 @@ impl Endpoint {
   }
 }
 
+impl Endpoint {
+  /// Returns the weak form of this endpoint, which does not keep the place
+  /// its messages go alive.
+  pub(crate) fn downgrade(&self) -> WeakEndpoint {
+    match self {
+      | Self::Mailbox(mailbox) => WeakEndpoint::Mailbox(Arc::downgrade(mailbox)),
+      | Self::Boundary(boundary) => WeakEndpoint::Boundary(Arc::downgrade(boundary)),
+      | Self::GatedBoundary(gated) => WeakEndpoint::GatedBoundary(Arc::downgrade(gated)),
+      | Self::RoutedBoundary(routed) => WeakEndpoint::RoutedBoundary(Arc::downgrade(routed)),
+      | Self::DeadLetters(dead_letters) => WeakEndpoint::DeadLetters(Arc::downgrade(dead_letters)),
+      | Self::Routed(routed) => WeakEndpoint::Routed(Arc::downgrade(routed)),
+      | Self::ScatterGather(routees) => WeakEndpoint::ScatterGather(Arc::downgrade(routees)),
+    }
+  }
+}
+
+/// The weak form of an [`Endpoint`], held by a
+/// [`WeakActorRef`](crate::kernel::actor_ref::WeakActorRef).
+#[derive(Clone)]
+pub(crate) enum WeakEndpoint {
+  Mailbox(Weak<Mailbox<ActorCell>>),
+  Boundary(Weak<dyn ShardBoundary>),
+  GatedBoundary(Weak<GatedBoundary>),
+  RoutedBoundary(Weak<RoutedBoundary>),
+  DeadLetters(Weak<DeadLettersEndpoint>),
+  Routed(Weak<RoutedEndpoint>),
+  ScatterGather(Weak<ScatterGatherRoutees>),
+}
+
+impl WeakEndpoint {
+  /// Returns the endpoint while some strong handle still keeps it.
+  pub(crate) fn upgrade(&self) -> Option<Endpoint> {
+    match self {
+      | Self::Mailbox(mailbox) => mailbox.upgrade().map(Endpoint::Mailbox),
+      | Self::Boundary(boundary) => boundary.upgrade().map(Endpoint::Boundary),
+      | Self::GatedBoundary(gated) => gated.upgrade().map(Endpoint::GatedBoundary),
+      | Self::RoutedBoundary(routed) => routed.upgrade().map(Endpoint::RoutedBoundary),
+      | Self::DeadLetters(dead_letters) => dead_letters.upgrade().map(Endpoint::DeadLetters),
+      | Self::Routed(routed) => routed.upgrade().map(Endpoint::Routed),
+      | Self::ScatterGather(routees) => routees.upgrade().map(Endpoint::ScatterGather),
+    }
+  }
+}
+
 // Written by hand, one line for each kind of endpoint, so that
 // scripts/condition_one_coverage.py counts the clones of each kind.
 impl Clone for Endpoint {

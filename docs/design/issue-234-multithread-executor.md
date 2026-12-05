@@ -1,7 +1,7 @@
 # 設計：#234 1 つの ActorSystem を複数のスレッドで回す実行器（dispatcher の移植の前提）
 
-[Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234) の設計である。親は
-[Issue #179](https://github.com/j5ik2o/fraktor-ng-rs/issues/179)（台帳の unported を 0 件にする）。原典は
+[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234) の設計である。親は
+[Issue #179](https://github.com/ideo-plus/fraktor-rs/issues/179)（台帳の unported を 0 件にする）。原典は
 Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）。
 
 状態：設計の案。設計の独立レビューは実施済み（2026-11-26、固定 `e702bbe`、判定は要修正。高 2・中 8・低 8）。
@@ -34,7 +34,7 @@ D2 は承認済み（オーナー、2026-11-26、元帥の項目 420）で、
   BalancingDispatcherSpec、DispatcherActorsSpec、PinnedActorSpec、DispatcherActorSpec、ActorModelSpec
   （同じファイルの DispatcherModelSpec と BalancingDispatcherModelSpec を含む）、DispatchersSpec、
   CallingThreadDispatcherModelSpec
-- [Issue #235](https://github.com/j5ik2o/fraktor-ng-rs/issues/235) の ConsistencySpec
+- [Issue #235](https://github.com/ideo-plus/fraktor-rs/issues/235) の ConsistencySpec
 
 ### 1.2 最小限、要るもの
 
@@ -184,7 +184,7 @@ adaptor には、std のスレッドプールのほかに、tokio や embassy �
 そのため kernel は、std も、CAS（compare-and-set）の命令も前提にしない。今の crate には `#![no_std]` が無く、kernel も
 no_std では build できない（std の prelude の `String`、`Vec`、`Box`、`format!` に暗黙に頼り、64 ビットの原子操作も使う）。
 これは段 0（§6）で直す。段 0 のあとは、CI が thumbv7em（Cortex-M4。32 ビットの CAS はある）で kernel を `cargo check`
-する。thumbv6m（Cortex-M0、RP2040。CAS が無い）は、段 0b（[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243)）
+する。thumbv6m（Cortex-M0、RP2040。CAS が無い）は、段 0b（[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)）
 のあとに CI へ足す。段 0 の試作（再レビュー 3）では、C3 の別名を入れても thumbv6m に 39 件のエラーが残った。
 `Arc<T>` から `Arc<dyn Trait>` への暗黙の変換（unsized coercion）が `portable_atomic_util::Arc` では stable で使えないことと、
 公開 trait `EventSink` の `into_any(self: Arc<Self>)` が std の `Arc` 以外では受け手にできないことによる（元帥の M2、2026-11-26）。
@@ -193,7 +193,7 @@ kernel が使う原子操作、Arc、ロックは、次の 3 つの決まりで�
 
 | 番号 | 決まり | 中身 |
 |:---|:---|:---|
-| C1 | 原子操作は `portable-atomic` 越しにする | API は core と同じで、その型の幅に対応する原子操作がある target では core の命令になる。段 0 の thumbv7em では、64 ビットの更新に使うスピンロックに割り込みから再入すると止まる問題があった（§3.7、[Issue #263](https://github.com/j5ik2o/fraktor-ng-rs/issues/263)）。64 ビットの原子操作がない target では、ActorRef の ID（`NEXT_ID`）、無名の子の名前（`NEXT_SPAWN`）、`DoubleLinkedList` の ID（`NEXT_LIST`）を critical section 内で採番する。排他実装は実行環境が提供する（単一コアでの割り込みマスクと復元は §3.7）。64 ビットの原子操作がある target では、この 3 用途も `portable-atomic` を使う。`MailboxStatus` は `portable-atomic` を使う。CAS の無い target では critical-section で代わりに行い、その実装は adaptor（embassy や HAL）が渡す。各ファイルが `portable_atomic` を直接 import し、`kernel::sync` からは再公開しない（段 0 のあとの直し。§11.9）。switch の `AtomicBool` は段 0 では core のままにし、CAS の無い target 向けの置き換えは段 0b（[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243)）で行う |
+| C1 | 原子操作は `portable-atomic` 越しにする | API は core と同じで、その型の幅に対応する原子操作がある target では core の命令になる。段 0 の thumbv7em では、64 ビットの更新に使うスピンロックに割り込みから再入すると止まる問題があった（§3.7、[Issue #263](https://github.com/ideo-plus/fraktor-rs/issues/263)）。64 ビットの原子操作がない target では、ActorRef の ID（`NEXT_ID`）、無名の子の名前（`NEXT_SPAWN`）、`DoubleLinkedList` の ID（`NEXT_LIST`）を critical section 内で採番する。排他実装は実行環境が提供する（単一コアでの割り込みマスクと復元は §3.7）。64 ビットの原子操作がある target では、この 3 用途も `portable-atomic` を使う。`MailboxStatus` は `portable-atomic` を使う。CAS の無い target では critical-section で代わりに行い、その実装は adaptor（embassy や HAL）が渡す。各ファイルが `portable_atomic` を直接 import し、`kernel::sync` からは再公開しない（段 0 のあとの直し。§11.9）。switch の `AtomicBool` は段 0 では core のままにし、CAS の無い target 向けの置き換えは段 0b（[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)）で行う |
 | C2 | ロックは kernel が持つ port 越しにする | 閉じた区間を渡す形にする（下の「ロックの port」）。embassy-sync のロック（`CriticalSectionRawMutex`、`ThreadModeRawMutex`）と同じ形で、std の `Mutex`、`parking_lot`、`spin` でも作れる。ただし embassy-sync のロックは同じスレッドからの再入を許すので、それで作るときは再入を断る印を足す（§11.10 の `RawLock`）。システム全体の表も、この port を使う（再レビュー L6 の「spin のまま」は取りやめた） |
 | C3 | Arc は kernel の中の別名 `kernel::sync::Arc` を使う | `cfg(target_has_atomic = "ptr")` なら `alloc::sync::Arc`、無ければ `portable_atomic_util::Arc`。target の cfg で選ぶので、kernel に `feature = "std"` を置かない決まり（syn-check の `cfg-std-forbid`）には触れない。所有権モデルの決定文書の「Arc」は、この別名を含む。CAS の無い target（thumbv6m、RP2040）も対象に入れる。ただし、その target で build できるようにするのは段 0b（#243）で、`Arc<dyn …>` の作り方と、`self: Arc<Self>` を使う公開 API の変更を含む |
 
@@ -430,7 +430,7 @@ kernel と adaptor の境目は、次の 2 つだけである（§3.8 の工夫 
 | Pinned | 専用のスレッド 1 本 | 専用の常駐のタスク 1 本（止まって待つアクターなら `spawn_blocking` の上のスレッド） | 専用の静的なタスク 1 本 |
 | 止まって待つアクター | Pinned か、別の dispatcher に置く | `spawn_blocking` で回す dispatcher に置く（Pekko の blocking 用の dispatcher と同じ考え） | 置かない（待つときは `.await` を使うアクターにする話で、この設計の範囲の外） |
 | `LockFactory` | std の `Mutex` か `parking_lot` | std と同じ | `CriticalSectionRawMutex`、`ThreadModeRawMutex` に、再入を断る印を足したもの（§11.10 の `RawLock`） |
-| 原子操作、Arc | core（`portable-atomic` はそのまま core の命令になる） | 同じ | 段 0 の thumbv7em では、`portable-atomic` の 64 ビット更新用スピンロックに割り込みから再入すると止まる問題があった（[Issue #263](https://github.com/j5ik2o/fraktor-ng-rs/issues/263)）。64 ビットの原子操作がない target では、C1 の 3 用途のカウンターを critical section 内で更新する。アプリケーションは HAL や `cortex-m` などの排他実装を最終バイナリに組み込む。単一コア Cortex-M では、区間に入るときに採番を呼びうる通常割り込みをマスクし、区間を出るときに元のマスク状態に戻す。割り込み入力は [#263 の設計](issue-263-id-allocation.md) §4 の順序で検証する。Cortex-M 実機での進行と割り込みの保留時間は未確認。CAS の無い target（thumbv6m、RP2040）は段 0b（#243）のあとで、`portable-atomic` の critical-section と `portable_atomic_util::Arc` |
+| 原子操作、Arc | core（`portable-atomic` はそのまま core の命令になる） | 同じ | 段 0 の thumbv7em では、`portable-atomic` の 64 ビット更新用スピンロックに割り込みから再入すると止まる問題があった（[Issue #263](https://github.com/ideo-plus/fraktor-rs/issues/263)）。64 ビットの原子操作がない target では、C1 の 3 用途のカウンターを critical section 内で更新する。アプリケーションは HAL や `cortex-m` などの排他実装を最終バイナリに組み込む。単一コア Cortex-M では、区間に入るときに採番を呼びうる通常割り込みをマスクし、区間を出るときに元のマスク状態に戻す。割り込み入力は [#263 の設計](issue-263-id-allocation.md) §4 の順序で検証する。Cortex-M 実機での進行と割り込みの保留時間は未確認。CAS の無い target（thumbv6m、RP2040）は段 0b（#243）のあとで、`portable-atomic` の critical-section と `portable_atomic_util::Arc` |
 | `MessageQueueFactory` | kernel の既定の列。段 5 でロックを使わない列に替えられる（§3.8 の工夫 3） | 同じ | 固定長の列（`heapless` の類。満杯は push の待ち時間 0 の bounded と同じく dead letters） |
 | `Clock` | `SystemClock`（今のもの） | `tokio::time::Instant` | `embassy_time::Instant` |
 | `Scheduler` | タイマーのスレッド | `tokio::time::sleep` を待つタスク | タイマーの列を持つ静的なタスクが `embassy_time::Timer` で待つ |
@@ -448,7 +448,7 @@ embassy で前提になるもの：
   混んでいるだけで満杯になることは無い。満杯で `Rejected` になるのは、止めたあとだけにする（原典と同じ。再レビュー 3 の L3）。
   §3.5 の扱い（bit を下ろしてエラー）は、仕事のあるメールボックスを予約されないまま残すので、混雑で起こしてはいけない
 
-embassy の adaptor を作る段の完了条件に、[Issue #263](https://github.com/j5ik2o/fraktor-ng-rs/issues/263) を閉じる（割り込みから送っても止まらないこと）を含める。embassy では割り込みから送るのがふつうの使い方なので、この条件を満たさない限り embassy 対応とは言わない（元帥）。
+embassy の adaptor を作る段の完了条件に、[Issue #263](https://github.com/ideo-plus/fraktor-rs/issues/263) を閉じる（割り込みから送っても止まらないこと）を含める。embassy では割り込みから送るのがふつうの使い方なので、この条件を満たさない限り embassy 対応とは言わない（元帥）。
 
 どの adaptor を作るかは、この設計の範囲の外である（§1.3）。この節は、kernel の port が、どの adaptor でも作れる形に
 なっていることを示すためのものである。段 0 の CI（thumbv7em の `cargo check`）と段 0b の CI（thumbv6m）で、kernel が std なしで
@@ -546,7 +546,7 @@ scratchpad の写しの仕様で確かめた（§10 の 16）。この PR の `m
 - 弱めた I13（`submittedWithWorkOrStaleRead`）は、R4 を捉え、正しい形（Pekko と同じ、仕事の無い予約を含む）を通す。
 - 強い I13 でしか捉えられない筋書きは、この形では残っていない。段 2 では、この形で仕様を直す。
 
-**段 2 で仕様を直して流し直した結果**（[Issue #250](https://github.com/j5ik2o/fraktor-ng-rs/issues/250)、§11.6 の L2）：
+**段 2 で仕様を直して流し直した結果**（[Issue #250](https://github.com/ideo-plus/fraktor-rs/issues/250)、§11.6 の L2）：
 
 `mailbox_scheduling.qnt` そのものを直した。写しとの違いは次のとおりである。
 
@@ -728,7 +728,7 @@ priority の順序、メモリの見え方（I10）、throughput の期限（I7 
 
 ## 6. 段に分けた実装の計画
 
-大きさは相対の見積もりである。基準は [PR #217](https://github.com/j5ik2o/fraktor-ng-rs/pull/217)（#207：kernel の
+大きさは相対の見積もりである。基準は [PR #217](https://github.com/ideo-plus/fraktor-rs/pull/217)（#207：kernel の
 API 3 つと単体テスト、8 ファイル）を 2 とする。どの段も、設計の差分があれば先に設計の独立レビューを通す。
 どの段も「既存のテストがすべて通る」を完了の条件に含む。
 
@@ -738,8 +738,8 @@ API 3 つと単体テスト、8 ファイル）を 2 とする。どの段も、
 
 | 段 | issue にする単位 | 中身 | 完了の条件 | 大きさ |
 |:---|:---|:---|:---|:---|
-| 0 | kernel を no_std で build できるようにする（元帥の C4、2026-11-26） | crate は割らない。lib.rs を `#![cfg_attr(not(feature = "std"), no_std)]` にし、adaptor を `std` の機能（既定で有効）の後ろに置く（lib.rs は kernel ではないので、`cfg-std-forbid` には触れない）。kernel の各ファイルで `alloc` を明示して import する。`AtomicU64` の 3 か所（`NEXT_ID`、`NEXT_SPAWN`、`NEXT_LIST`）と、kernel のほかの原子操作を `portable-atomic` にする（C1。各ファイルが `portable_atomic` を直接 import し、`kernel::sync` からは再公開しない。switch の `AtomicBool` は core のままにし、CAS の無い target 向けの置き換えは段 0b（#243）に回す。段 0 のあとの直し。§11.9）。`AtomicU64::try_update`（`double_linked_list_value.rs`）は portable-atomic に無いので `fetch_update` にする（再レビュー 3 の L5）。kernel の `Arc` を `kernel::sync::Arc` にする（C3。CAS のある target では `alloc::sync::Arc` のまま）。`spin` に `portable_atomic` の機能を足す。`getrandom` を adaptor の側の依存にする。前提：`portable-atomic` と `portable-atomic-util` のライセンスの記録を、段 0 の PR より前に #206 の側へ入れる（§7.4 の追記の案。元帥、2026-11-26） | 既存のテストのすべてが通る。CI に `cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf` を足し、通る（CI の実装は段 0 の PR で行う。再レビュー 3 の試作では、この段の直しでエラーが 0 になった）。no_std の check には警告が 2 件残る（`executor::next_actor_ref` の使われない import と、`ActorRef::boundary_key` の使われないメソッド。どちらも adaptor だけが使う kernel の `pub(crate)` の口で、std なしでは使う側が無くなる。kernel には `cfg(feature = "std")` を置けず、抑制は人間が決めるため段 0 では残した。片づける先は段 1（[Issue #249](https://github.com/j5ik2o/fraktor-ng-rs/issues/249) のコメント）で、段 1 で無理なら段 0b（#243）で片づけ、その理由を #249 に書く。段 0 のあとの直し。§11.9）。根拠は `docs/decisions/crate-structure-comparison.md` の 2026-11-26 の節 | 3 |
-| 0b | CAS の無い target（thumbv6m、RP2040）で build できるようにする（C3 の作り方。[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243)。元帥の M2、2026-11-26） | `Arc<dyn …>` を作る所を、どの target でも通る形にそろえる（`Arc::from(Box::new(x) as Box<dyn …>)` か、同じことをする小さなマクロ。CAS の無い target では割り当てと複写が 1 回増える）。場所は、`Props::new`、`FunctionBoundary`、`NoOpBoundary`、`SupervisorStrategy` の decider と hook、`ActorSystemSetup`、`Logging/error.rs` など。`self: Arc<Self>` を受け手にする公開 trait（`EventSink::into_any`）の受け手を替える。この 2 つの作り方は #243 の設計で決める | CI に `cargo check -p fraktor-actor --no-default-features --target thumbv6m-none-eabi` を足し、エラーが 0。公開 API の変更点の一覧（`EventSink` の受け手のほか、変わる型とメソッド）を #243 の設計と PR に載せる。既存のテストのすべてが通る | #243 で見積もる |
+| 0 | kernel を no_std で build できるようにする（元帥の C4、2026-11-26） | crate は割らない。lib.rs を `#![cfg_attr(not(feature = "std"), no_std)]` にし、adaptor を `std` の機能（既定で有効）の後ろに置く（lib.rs は kernel ではないので、`cfg-std-forbid` には触れない）。kernel の各ファイルで `alloc` を明示して import する。`AtomicU64` の 3 か所（`NEXT_ID`、`NEXT_SPAWN`、`NEXT_LIST`）と、kernel のほかの原子操作を `portable-atomic` にする（C1。各ファイルが `portable_atomic` を直接 import し、`kernel::sync` からは再公開しない。switch の `AtomicBool` は core のままにし、CAS の無い target 向けの置き換えは段 0b（#243）に回す。段 0 のあとの直し。§11.9）。`AtomicU64::try_update`（`double_linked_list_value.rs`）は portable-atomic に無いので `fetch_update` にする（再レビュー 3 の L5）。kernel の `Arc` を `kernel::sync::Arc` にする（C3。CAS のある target では `alloc::sync::Arc` のまま）。`spin` に `portable_atomic` の機能を足す。`getrandom` を adaptor の側の依存にする。前提：`portable-atomic` と `portable-atomic-util` のライセンスの記録を、段 0 の PR より前に #206 の側へ入れる（§7.4 の追記の案。元帥、2026-11-26） | 既存のテストのすべてが通る。CI に `cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf` を足し、通る（CI の実装は段 0 の PR で行う。再レビュー 3 の試作では、この段の直しでエラーが 0 になった）。no_std の check には警告が 2 件残る（`executor::next_actor_ref` の使われない import と、`ActorRef::boundary_key` の使われないメソッド。どちらも adaptor だけが使う kernel の `pub(crate)` の口で、std なしでは使う側が無くなる。kernel には `cfg(feature = "std")` を置けず、抑制は人間が決めるため段 0 では残した。片づける先は段 1（[Issue #249](https://github.com/ideo-plus/fraktor-rs/issues/249) のコメント）で、段 1 で無理なら段 0b（#243）で片づけ、その理由を #249 に書く。段 0 のあとの直し。§11.9）。根拠は `docs/decisions/crate-structure-comparison.md` の 2026-11-26 の節 | 3 |
+| 0b | CAS の無い target（thumbv6m、RP2040）で build できるようにする（C3 の作り方。[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)。元帥の M2、2026-11-26） | `Arc<dyn …>` を作る所を、どの target でも通る形にそろえる（`Arc::from(Box::new(x) as Box<dyn …>)` か、同じことをする小さなマクロ。CAS の無い target では割り当てと複写が 1 回増える）。場所は、`Props::new`、`FunctionBoundary`、`NoOpBoundary`、`SupervisorStrategy` の decider と hook、`ActorSystemSetup`、`Logging/error.rs` など。`self: Arc<Self>` を受け手にする公開 trait（`EventSink::into_any`）の受け手を替える。この 2 つの作り方は #243 の設計で決める | CI に `cargo check -p fraktor-actor --no-default-features --target thumbv6m-none-eabi` を足し、エラーが 0。公開 API の変更点の一覧（`EventSink` の受け手のほか、変わる型とメソッド）を #243 の設計と PR に載せる。既存のテストのすべてが通る | #243 で見積もる |
 | 1 | Send にする（挙動は変えない）。この PR のマージのあと | §2.3 の置き換え。Arc が増える場所は §2.4 の 4 か所だけ。`ActorEventBus` は、§2.4 の形に作りを替え、`publish` の経路にロックを入れない。`spin::Mutex` は `try_lock` で取り、取れなければ「再入または同時の利用」で panic する（今の `RefCell` の二重借用の panic と同じ振る舞いを保つ）。`ActorSystem`、`WeakActorSystem`、`EventStream` が `Send + Sync` であることのコンパイル時の検査を `tests/` に足す。`ActorSystem` と `WeakActorSystem` の rustdoc に「段 5 より前は、別のスレッドから同時に使うと panic する」と書く | 検査を先に足して E0277（9 件）で落ちることを確かめる（red）。置き換えのあと、検査と既存のテストのすべてが通る。`receive` の中から `WeakActorSystem` を呼ぶ再入のテストが、止まらずに panic で返る（設計レビュー M3。base でも段 1 でも通ることを、レビューが試作で確かめた）。§7.5 の S1〜S4 を測って報告する。§7.5 の計測のテストを入れる。`tests/event_bus_spec.rs` と `tests/g0f_review_f_terminated_subscription.rs` が書き換えなしで通る（購読者が止まったときの debug のイベントの時点と、止まった購読者の片づけ） | 2 |
 | 2 | kernel のメールボックス（配線しない） | `MailboxStatus`、`MessageQueue` と 4 種類のキュー、`SystemMessage` とそのキュー、閉じる門、ロックの port（`RawLock`、`LockCell`、`LockFactory`）、`MessageQueueFactory`、`MailboxRun`（§3.2）。§3.8 の工夫 1、2、3（port まで）、5 を入れる。工夫 2 と 5 は、実装の前に `mailbox_scheduling.qnt` を直す（予約を「読む」と「`fetch_or`」の 2 手に分け、I13 を直す。system message の印と、印を下ろす順を逆にした負の対照を足す）。どこからも使わない。D1 の条件 2 により、型の形は Balancing の共有のキューと std のロックを先に入れて決める | §7.3 の P1〜P3 の PBT。状態の操作が Quint の状態の部分と一致する。共有のキューを持つ 2 つのメールボックスで、片方を閉じても共有のキューが残ることの単体テスト | 3 |
 | 3 の前 | 順序の洗い出し（D1 の条件 1） | 段 3（全体の FIFO から、アクターごとの順へ）と段 4a（子の `pre_start` が非同期になる）で変わる順序に、頼っている既存のテストを洗い出す。試作の写しで段 3 と段 4a の振る舞いを入れて既存のテストを流し、落ちたものを一覧にする。一覧の各行に、原典ではどう振る舞うか（同期か非同期か、順序を保証するか）を書く。今の 1 スレッドの実行器の同期や全体の順は、作りが Pekko と違うことで生まれた強さで、`docs/decisions/pekko-semantics-first.md` により、作りのずれとして直す側に置く | 一覧が issue に載っている。各行について「実装で原典どおりに直す」「テストが原典より強い前提に頼っているので直す」のどちらかが決まっている。テストを直すものは、移植の規約（実装ステップはテストファイルを編集しない、移植したテストを弱めない）に従い、triage への差し戻しとして扱う。原典より弱めることになるものは、人間の判断にかける | 2 |
@@ -1170,25 +1170,25 @@ bot の記録 `pr236-design-rereview3.md` にある。M1 と M2 は元帥が決�
 再レビュー 5：固定 `b6d15d9`、2026-11-26、判定は承認。レポートは bot の記録 `pr236-design-rereview5.md` にある。低の 3 件は、次のとおり段の issue を切るときに直す（L1 の backend は、§10 の 17 にも書き添えた）。
 
 - L1：仕様を深く流す手順に、`--backend=typescript` を書く（既定の rust の backend は、この仕様で 25 手を超えると quint の実行時エラーで落ちることがある。CI の 20 手には当たらない）。段 2 の issue を切るときに直す
-- L2：満杯の待ちから起きた送り手は、門の中で「閉じたか」に加えて「まだ空きがあるか」も見直し、空きが無ければ残りの待ち時間でもう一度待つ。閉じる側は、閉じたときに待っている送り手を起こす。段 5 の issue を切るときに直す
+- L2：満杯の待ちから起きた送り手は、門の中で「閉じたか」に加えて「まだ空きがあるか」も見直し、空きが無ければ残りの待ち時間でもう一度待つ。閉じる側は、閉じたときに待っている送り手を起こす。段 5 の issue を切るときに直す。段 5b（#1223）の形は [`issue-1223-blocking-bounded-queue.md`](issue-1223-blocking-bounded-queue.md)
 - L3：`Again` の積み直しで `execute` が `Rejected` を返したときも、§3.5 の扱い（1 回だけ試し直し、だめなら bit を下ろしてエラー）にそろえると、`MailboxRun` の行に書く。段 2 の issue を切るときに直す
 
 ### 11.9 段 0 のあとの直し
 
-段 0（[PR #262](https://github.com/j5ik2o/fraktor-ng-rs/pull/262)、main にマージ済み）の実装と、この設計のあいだにできたずれ 4 点を、元帥の判断で設計の文書を実装に合わせて直した。変わった点の設計レビューは行わない。[Issue #263](https://github.com/j5ik2o/fraktor-ng-rs/issues/263) の分も、あわせて直した。
+段 0（[PR #262](https://github.com/ideo-plus/fraktor-rs/pull/262)、main にマージ済み）の実装と、この設計のあいだにできたずれ 4 点を、元帥の判断で設計の文書を実装に合わせて直した。変わった点の設計レビューは行わない。[Issue #263](https://github.com/ideo-plus/fraktor-rs/issues/263) の分も、あわせて直した。
 
 | 項目 | 直した内容 | 変わった箇所 |
 |:---|:---|:---|
 | ずれ 1：原子操作の型を `kernel::sync` から再公開しない | `pub(crate) use portable_atomic::…` は syn-check の module-wiring（直属の子モジュール以外からの再エクスポート）に当たるため、段 0 では各ファイルが `portable_atomic` を直接 import した。`kernel/sync.rs` は `Arc` と `Weak` の別名だけを持ち、`kernel.rs` では可視性なしの `mod sync;` で宣言する | §3.2 の C1、§3.2 の `sync.rs` の行、§6 の段 0 |
-| ずれ 2：switch の `AtomicBool` は core のまま | 単体テストが core の `AtomicBool` を作って渡すため、portable-atomic に替えると「既存のテストは書き換えなし」に反する。thumbv7em には 32 ビットの CAS があるので段 0 はこれで通る。CAS の無い target 向けの置き換えは段 0b（[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243)）に回す | §3.2 の C1、§6 の段 0 |
-| ずれ 3：no_std の check に警告が 2 件残る | `executor::next_actor_ref` の使われない import と、`ActorRef::boundary_key` の使われないメソッドである。どちらも adaptor だけが使う kernel の `pub(crate)` の口で、std なしでは使う側が無くなる。kernel には `cfg(feature = "std")` を置けず（cfg-std-forbid）、抑制は人間が決めるため段 0 では残した。片づける先は段 1（[Issue #249](https://github.com/j5ik2o/fraktor-ng-rs/issues/249) のコメント）で、段 1 で無理なら段 0b（#243）で片づけ、その理由を #249 に書く | §6 の段 0 の完了の条件 |
+| ずれ 2：switch の `AtomicBool` は core のまま | 単体テストが core の `AtomicBool` を作って渡すため、portable-atomic に替えると「既存のテストは書き換えなし」に反する。thumbv7em には 32 ビットの CAS があるので段 0 はこれで通る。CAS の無い target 向けの置き換えは段 0b（[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)）に回す | §3.2 の C1、§6 の段 0 |
+| ずれ 3：no_std の check に警告が 2 件残る | `executor::next_actor_ref` の使われない import と、`ActorRef::boundary_key` の使われないメソッドである。どちらも adaptor だけが使う kernel の `pub(crate)` の口で、std なしでは使う側が無くなる。kernel には `cfg(feature = "std")` を置けず（cfg-std-forbid）、抑制は人間が決めるため段 0 では残した。片づける先は段 1（[Issue #249](https://github.com/ideo-plus/fraktor-rs/issues/249) のコメント）で、段 1 で無理なら段 0b（#243）で片づけ、その理由を #249 に書く | §6 の段 0 の完了の条件 |
 | ずれ 4：`portable-atomic-util` は target の cfg の依存に置く | `[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]` に置いた。thumbv7em とホストでは使わないので、ふつうの依存にすると cargo の `unused_dependencies` の警告が出るためである | §7.4 の依存 |
-| #263：§3.7 の表の「core と同じ」は誤り | thumbv7em の 64 ビットは、portable-atomic の中でスピンロックになり、割り込みから再入すると止まる（[Issue #263](https://github.com/j5ik2o/fraktor-ng-rs/issues/263)）と直した | §3.7 の「原子操作、Arc」の行の embassy の欄 |
+| #263：§3.7 の表の「core と同じ」は誤り | thumbv7em の 64 ビットは、portable-atomic の中でスピンロックになり、割り込みから再入すると止まる（[Issue #263](https://github.com/ideo-plus/fraktor-rs/issues/263)）と直した | §3.7 の「原子操作、Arc」の行の embassy の欄 |
 | #263：embassy の adaptor を作る段の完了条件 | embassy の adaptor を作る段の完了条件に「#263 を閉じる（割り込みから送っても止まらないこと）」を入れた。embassy では割り込みから送るのがふつうの使い方なので、この条件を満たさない限り embassy 対応とは言わない（元帥） | §3.7（embassy で前提になるもののあと） |
 
 ### 11.10 段 2 の実装で決めたこと
 
-段 2（[Issue #250](https://github.com/j5ik2o/fraktor-ng-rs/issues/250)）で、この設計に書いていなかった形を、次のとおり決めた。
+段 2（[Issue #250](https://github.com/ideo-plus/fraktor-rs/issues/250)）で、この設計に書いていなかった形を、次のとおり決めた。
 どれも承認済みの不変条件の意味は変えていない（I13 は §3.10 の形にした）。I16 も例外なしで保つ（下の「priority と control-aware の関数」）。独立レビュー（固定 `b5e68e9`、判定は要修正、高 0・中 3・低 3）の指摘は、この表の各行に入れた。低 1（`ThroughputDeadline` の加算のあふれ）は、足すときに `Duration::MAX` で止める形に直した。
 
 | 項目 | 決めた形 | 理由 |
@@ -1203,12 +1203,12 @@ bot の記録 `pr236-design-rereview3.md` にある。M1 と M2 は元帥が決�
 | std のロック | `std::sync::Mutex`（`StdLockFactory`） | 依存を足さないため（`parking_lot` は足さない。§7.4） |
 | throughput、期限、優先度 | 専用の型 `Throughput`（0 は 1）、`ThroughputDeadline`（1ms 未満は無し）、`MessagePriority`（小さい数が先。型の順序は先に出るものが大きい） | 移植の規約の domain-primitive（特別な扱いを持つ値を基本型のまま渡さない）。Devin の指摘、PR #273 |
 | bounded の priority と control-aware | 段 2 では入れない | 満杯の待ちと一緒に段 5 で入れる（dispatcher ごとのメールボックスの種類） |
-| dispatch の型の公開 | `Mailbox`、`MailboxCell`、`MailboxRun`、`RunOutcome`、`SystemMessage` などを、段 2 では `pub` にした。公開の rustdoc には、原典が約束しない保証（I6 など）を書かず、門の作りは内部のコメントに書いた | 段 2 は配線しないので、`pub(crate)` だと使う所が無く `dead_code` の警告になる（抑制は人間が決める）。段 3 で `ActorCell` を入れるときに、`Mailbox`、`MailboxCell`、`SystemMessage` は `pub(crate)` に戻し、adaptor へ渡す `MailboxRun` は型引数の無い形にする（[#252 のコメント](https://github.com/j5ik2o/fraktor-ng-rs/issues/252#issuecomment-7193760572)の 4）。`Mailbox::suspend`、`resume`、`close` は、それまで実行中のスレッドだけが呼ぶ前提である（独立レビューの中 3） |
+| dispatch の型の公開 | `Mailbox`、`MailboxCell`、`MailboxRun`、`RunOutcome`、`SystemMessage` などを、段 2 では `pub` にした。公開の rustdoc には、原典が約束しない保証（I6 など）を書かず、門の作りは内部のコメントに書いた | 段 2 は配線しないので、`pub(crate)` だと使う所が無く `dead_code` の警告になる（抑制は人間が決める）。段 3 で `ActorCell` を入れるときに、`Mailbox`、`MailboxCell`、`SystemMessage` は `pub(crate)` に戻し、adaptor へ渡す `MailboxRun` は型引数の無い形にする（[#252 のコメント](https://github.com/ideo-plus/fraktor-rs/issues/252#issuecomment-7193760572)の 4）。`Mailbox::suspend`、`resume`、`close` は、それまで実行中のスレッドだけが呼ぶ前提である（独立レビューの中 3） |
 
-### 11.11 段 3 で決めること（[Issue #252](https://github.com/j5ik2o/fraktor-ng-rs/issues/252)）
+### 11.11 段 3 で決めること（[Issue #252](https://github.com/ideo-plus/fraktor-rs/issues/252)）
 
 段 3 の設計の差分である。実装の前に、設計の独立レビューを通す（§6 の冒頭）。扱うのは、段 2 のレビューから持ち越した
-5 点（[#252 のコメント](https://github.com/j5ik2o/fraktor-ng-rs/issues/252#issuecomment-7193760572)）、§11.6 の L5、
+5 点（[#252 のコメント](https://github.com/ideo-plus/fraktor-rs/issues/252#issuecomment-7193760572)）、§11.6 の L5、
 元帥の点検で足した「Executor のアクターごとの状態を 1 か所にまとめる」、それと段 3 の中身（§6 の段 3 の行）である。
 
 **変えないこと**：実行器の大きなロック（`ActorSystem` の `spin::Mutex<Executor>` と `try_lock`）、`ActorContext` が持つ
@@ -1751,7 +1751,7 @@ S5〜S7 を足し、§7.5 の交互の手順で、A＝段に入る直前の main
 
 #### 11.11.13 段 3 の実装で決めたこと
 
-実装（[PR #284](https://github.com/j5ik2o/fraktor-ng-rs/pull/284)）で、11.11 に書いていなかった形を、次のとおり決めた。承認済みの不変条件の意味は変えていない。
+実装（[PR #284](https://github.com/ideo-plus/fraktor-rs/pull/284)）で、11.11 に書いていなかった形を、次のとおり決めた。承認済みの不変条件の意味は変えていない。
 
 | 項目 | 決めた形 | 理由 |
 |:---|:---|:---|
@@ -1788,7 +1788,7 @@ S5〜S7 を足し、§7.5 の交互の手順で、A＝段に入る直前の main
 
 testkit の待ち（`crates/fraktor-testkit/tests/wait_latency_bench.rs`、別のスレッドからの送信から `expect_msg` が返るまで、200 回）：test actor へ直接は中央値 10 µs、p99 59 µs、最大 0.15 ms。アクターを経て test actor へは中央値 14 µs、p99 0.22 ms、最大 0.39 ms。`POLL_INTERVAL`（10 ms）の眠りには落ちていない。
 
-### 11.12 段 4a で決めること（[Issue #253](https://github.com/j5ik2o/fraktor-ng-rs/issues/253)）
+### 11.12 段 4a で決めること（[Issue #253](https://github.com/ideo-plus/fraktor-rs/issues/253)）
 
 段 4a の設計の差分である。実装の前に、実装と別の系統の設計の独立レビューを通す（§6 の冒頭）。扱うのは、§6 の段 4a の行
 （Create、Terminate、子の名前、T1〜T5、閉じるときの dead letters）、§11.6 の L3、§11.11.13 で段 4 に回した「利用者のコードを
@@ -2502,7 +2502,7 @@ c1 の下に g）を、名前ごとの枠で表す。枠は、名前が空けば
 
 B/A は 7 場面とも 1 を下回ったが、A/A の組の比の揺れ（0.81〜1.18）の中に収まり、速くなったとは言えない。1 件ごとの送受信の経路で段 4a が変えたのは、`invoke` が `Yield` を決めるために見る表が 3 つから 1 つになったこと、実行のあとの取り置きの見回りが数の比較 1 回であること、失敗したメッセージの送り手を消す代入 1 回である。条件 1 の数え上げ（`stage3` の S1、testkit の回し方、S4）は、生成を数える範囲の外に出すと、段 3 と同じ値（1 件ごとの Arc の複製と原子の増分）に一致した。B/A0 の S3 と S4 は段 3 の 11.11.14 と同じ理由（1 件ごとのロックの区間）で、段 4a の差ではない。
 
-### 11.13 段 4b で決めること（[Issue #254](https://github.com/j5ik2o/fraktor-ng-rs/issues/254)）
+### 11.13 段 4b で決めること（[Issue #254](https://github.com/ideo-plus/fraktor-rs/issues/254)）
 
 段 4b の前提（この節に入れると前提の一覧）：
 
@@ -2535,7 +2535,7 @@ B/A は 7 場面とも 1 を下回ったが、A/A の組の比の揺れ（0.81�
      `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart` で、`g` は `x` を待った）。原典の `g` は `x` を待たない：
      `toDie` が空なので `faultRecreate` の `:114` がその場で `finishRecreate` に進み、`g:post_restart` は `g:pre_restart` の直後に来る。
      生き残りとして `x` に送る `Recreate` は、`x` が自分の子を待つ間なら `faultRecreate` の `isNormal` が偽の枝（`faultResume(null)`）に
-     届き、閉じていれば dead letters に行く。**直すのは [#347](https://github.com/j5ik2o/fraktor-ng-rs/issues/347)**（PR #300 の設計の直し 2 回目の報告で中将に上げ、立った。設計は 11.13.23）。`post_restart` の失敗の印は、**直すのは #301**（親の判断にすれば、印は親の Stop が付ける）。
+     届き、閉じていれば dead letters に行く。**直すのは [#347](https://github.com/ideo-plus/fraktor-rs/issues/347)**（PR #300 の設計の直し 2 回目の報告で中将に上げ、立った。設計は 11.13.23）。`post_restart` の失敗の印は、**直すのは #301**（親の判断にすれば、印は親の Stop が付ける）。
      どちらの差も main からあり（main の `stop` も呼び手を問わず印を付ける）、#300 で入ったものではない
    - **Quint は、親でない呼び手の停止については原典の側にある**：`actor_termination.qnt` の `toDie` を書くのは親の 1 手だけ
      （`handleTerminate`、`faultCreate`、`restartActor`）で、`stop` の動作は `Terminate` を積むだけで `toDie` を書かない。`stop` は
@@ -2749,7 +2749,7 @@ decider の panic のあとの子は、親の判断の効果で決まる。親�
 4a の `resume_after_restart`（後半の終わりに `Resume` を送る）と、「判断の済んだ開始の失敗に `Create`」の 2 つの経路が、原典の
 1 つの経路（生き残りの `Recreate`）になる。
 
-**判断するのは親の戦略だけ（[#319](https://github.com/j5ik2o/fraktor-ng-rs/issues/319)・[#332](https://github.com/j5ik2o/fraktor-ng-rs/issues/332)。c6a52e7 の直し）**：
+**判断するのは親の戦略だけ（[#319](https://github.com/ideo-plus/fraktor-rs/issues/319)・[#332](https://github.com/ideo-plus/fraktor-rs/issues/332)。c6a52e7 の直し）**：
 
 ここで「親の戦略」と言うのは、判断する親が子に当てる戦略である。fraktor では、生成のときに子へ渡す戦略も、それに含む。生成のときの戦略は、
 Pekko で親が `supervisorStrategy` を override することの代わりである（下の「生成のときの戦略と親の戦略の優先（#350）」）。この節で
@@ -2823,7 +2823,7 @@ c6a52e7 のずれ（2 つ。どちらも原典に無い）：
 生成のときの戦略の decider が判断に加わる条件（`choose_decision` の `speaks`、644ba80 の `:3651`。判断する親がさらに親を持つとき、
 escalation のとき、開始の失敗のとき）は、この直しでは変えない。
 
-**生成のときの戦略と親の戦略の優先（[#350](https://github.com/j5ik2o/fraktor-ng-rs/issues/350)。元帥の決定、2026-11-28）**：
+**生成のときの戦略と親の戦略の優先（[#350](https://github.com/ideo-plus/fraktor-rs/issues/350)。元帥の決定、2026-11-28）**：
 
 - 原典 classic には子ごとに渡す戦略が無く、親は戦略を 1 つしか持たない。子の失敗を判断するのは、いつも判断する親の
   `supervisorStrategy` である（`dungeon/FaultHandling.scala:313-314`。`Props` は戦略を持たない）。子によって戦略を変えたい親は、
@@ -2957,7 +2957,7 @@ root guardian（`Stop`）。fraktor のガーディアンはセルを持たず�
 - **ガーディアンの子（テストのアクター）の `Failed`**：ガーディアンはその場で判断し、`Restart` なら子の列に `Recreate` を積む
   （原典の `/user` の `defaultStrategy` と同じ）。`Stop` なら子の列に `Terminate` を積む。
 - **ガーディアン自身の失敗**（`/user` の戦略の decider の panic でユーザーのアクターの失敗がガーディアンの失敗になったとき、
-  `/user` に `Kill` が届いたとき）：**直した形（[#335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335)。11.13.21）**。原典の
+  `/user` に `Kill` が届いたとき）：**直した形（[#335](https://github.com/ideo-plus/fraktor-rs/issues/335)。11.13.21）**。原典の
   root guardian の `Stop`（`ActorRefProvider.scala:525-529`）を実行器が写す。`Error` を 2 件出し（`guardian failed, shutting down
   system` と、`/user` のパスの失敗）、`/user` を止める。`/user` を止めると、トップレベルのアクターのすべてに `Terminate` を送り
   （普通の停止の道。`post_stop` は深い方から走る）、新しいトップレベルの生成を断り、最後のトップレベルが止まった実行のあとで
@@ -3022,7 +3022,7 @@ fraktor の実装は短絡する `for` ループで書く（`children.for_each` 
 依存する（`supervision_all_for_one_regression.rs` の `all_siblings_restart_and_only_the_failed_child_inherits_the_message_sender`、
 `initialization_failure_stops_all_siblings_and_obeys_restart_permission`。11.13.13 の「判断が要る」の扱い）。
 
-**順の差（[#333](https://github.com/j5ik2o/fraktor-ng-rs/issues/333)）**：fraktor の実装は、親の表の子の記録を `Vec` の**挿入順**
+**順の差（[#333](https://github.com/ideo-plus/fraktor-rs/issues/333)）**：fraktor の実装は、親の表の子の記録を `Vec` の**挿入順**
 （作った順）で回す（`ParentEntry.children: Vec<ChildRecord>`、890918a の `executor_value.rs:192`。`children_of` の `:570-575`）。
 **原典と違う**（原典は名前の順）。この差は main からあり、#300 で入ったものではない。見える差は、上限のある all-for-one でどの子の
 回数が増えるか、兄弟へ `Suspend`、`Recreate`、`Terminate` を送る順、`handleChildTerminated` に渡す子の並びである。直すのは #333
@@ -3229,7 +3229,7 @@ function ref の下の子は積まない（原典も `mailbox ne null` のとき
 | suspend されている | 子を待っておらず、suspend の数が 1 以上 | `Failed`（`StashWhenFailed`） |
 | 子を待っている | 待つ理由がある（`Creation`、`Recreation`、`Termination`） | `Recreate`、`Suspend`、`Resume`、`Failed`（`StashWhenWaitingForChildren`） |
 
-**`Termination` の状態。原典と違う。直すのは [#348](https://github.com/j5ik2o/fraktor-ng-rs/issues/348)（PR #300 の設計の直し 2 回目の報告で中将に上げ、立った）。段 4c（[#255](https://github.com/j5ik2o/fraktor-ng-rs/issues/255)）で外から `Recreate`、`Resume` を積む口ができると、届く筋書きが増える**：原典で `WaitingForChildren` を継承するのは `Creation` と `Recreation` だけで
+**`Termination` の状態。原典と違う。直すのは [#348](https://github.com/ideo-plus/fraktor-rs/issues/348)（PR #300 の設計の直し 2 回目の報告で中将に上げ、立った）。段 4c（[#255](https://github.com/ideo-plus/fraktor-rs/issues/255)）で外から `Recreate`、`Resume` を積む口ができると、届く筋書きが増える**：原典で `WaitingForChildren` を継承するのは `Creation` と `Recreation` だけで
 （`ChildrenContainer.scala:58-59` の `Recreation` と `Creation`。`:60` は `Termination` で、継承しない側の行である）、
 `waitingForChildrenOrNull`（`Children.scala:203-206`）は `Termination` で待つアクターに `null`
 を返す。そのため原典では、`Termination` で待つアクター（`terminate` が suspend している）は状態 1 で、取っておくのは `Failed`
@@ -3658,7 +3658,7 @@ red のテストを書くのに使える面。観測の口は 2 種類ある：*
 
 | # | テスト | 設計としての扱い |
 |:---|:---|:---|
-| 1 | `actor_system_value_test.rs` の `a_child_follows_the_strategy_of_its_restarted_parent` | **元の形のまま、期待を 0 から 1 にする（差し替えは要らない。[#320](https://github.com/j5ik2o/fraktor-ng-rs/issues/320)）**。前の版はここに「4b は親の `pre_restart` が子を止めるので、子への `boom` が dead letters に行く」と書き、cd788ad は子を止めて作り直す `RecreatesItsKidWithAStoppingStrategy` に差し替えたが、前提が誤り：元のテストの `ChangesStrategyOnRestart` の `pre_restart` は空で、子を残す。4b では、残った子は親の後半の生き残りの `Recreate` で 1 回再起動され（`dungeon/FaultHandling.scala:280`、`:293-294`）、そのあとの `boom` で新しい親の戦略（`Stop`）に止められる。元の形（main `ed9fba5` の `ChangesStrategyOnRestart`）に戻し、親の再起動のあとの `kid_post_restarts` の期待を `0` から `1` にするだけで、元の性質（再起動で残った子に、新しい親の戦略が効く）が残る。差し替えた形では、作り直した子に新しい個体の戦略が効くという当たり前のことしか確かめられない。PR #300 の設計の読み切りで、元の形を 890918a の本番で流して確かめた（親の再起動のあと `kid_term=false kid_post_restarts=1`、`boom` のあと `kid_term=true`） |
+| 1 | `actor_system_value_test.rs` の `a_child_follows_the_strategy_of_its_restarted_parent` | **元の形のまま、期待を 0 から 1 にする（差し替えは要らない。[#320](https://github.com/ideo-plus/fraktor-rs/issues/320)）**。前の版はここに「4b は親の `pre_restart` が子を止めるので、子への `boom` が dead letters に行く」と書き、cd788ad は子を止めて作り直す `RecreatesItsKidWithAStoppingStrategy` に差し替えたが、前提が誤り：元のテストの `ChangesStrategyOnRestart` の `pre_restart` は空で、子を残す。4b では、残った子は親の後半の生き残りの `Recreate` で 1 回再起動され（`dungeon/FaultHandling.scala:280`、`:293-294`）、そのあとの `boom` で新しい親の戦略（`Stop`）に止められる。元の形（main `ed9fba5` の `ChangesStrategyOnRestart`）に戻し、親の再起動のあとの `kid_post_restarts` の期待を `0` から `1` にするだけで、元の性質（再起動で残った子に、新しい親の戦略が効く）が残る。差し替えた形では、作り直した子に新しい個体の戦略が効くという当たり前のことしか確かめられない。PR #300 の設計の読み切りで、元の形を 890918a の本番で流して確かめた（親の再起動のあと `kid_term=false kid_post_restarts=1`、`boom` のあと `kid_term=true`） |
 | 2 | `crates/fraktor-actor/tests/supervisor_misc_spec.rs` の `be_able_to_create_named_children_in_its_constructor` | **確かめる対象を置き換える**。4b は親の後半が `bob` にも `Recreate` を送るので、`bob` の `pre_start` が 2 回目に回る。`pre_start` の回数だけを読む形から、`bob` の再起動を記録で確かめる形（`bob` の `pre_restart`/`post_restart`）に変える |
 | 3 | `crates/fraktor-actor/tests/receive_timeout_review_followup3_test.rs` の `hook_timeout_set_while_parent_stops_does_not_reach_dead_letters` | **期待は変えない（読むだけ）**。`Termination` で待つ親の状態が 4b では状態 2 になり、`Failed` を取っておくが、タイムアウトの配達の条件は変わらない（11.13.8 の `Termination` の状態）。red の工程で、取っておく `Failed` が無いことを確かめる |
 | 4 | `crates/fraktor-actor/tests/restart_strategy_spec.rs` の `stops_and_notifies_parent_with_only_time_range` | **期待は変えない（読むだけ）**。監視する親は `pre_restart` を上書きしないので子は残らない。4b で親に届くのは `Failed`（system message）で、`Terminated` の数は 1 のまま（11.13.2、11.13.4） |
@@ -3670,12 +3670,12 @@ red のテストを書くのに使える面。観測の口は 2 種類ある：*
 
 | # | テスト | 中身と扱い |
 |:---|:---|:---|
-| 7 | `executor_value_test.rs` の `an_all_for_one_sibling_takes_no_message_while_its_restart_waits` | **弱めた。元の強さに戻す（[#321](https://github.com/j5ik2o/fraktor-ng-rs/issues/321)）**。cd788ad が `position(b:post_restart) < position(b:m)` を `log.contains("b:m")` に変えた。この表に無く、承認の跡も無い。テストの名前の性質（兄弟は再起動を待つ間、メッセージを取らない）を確かめる assert が無くなった。弱まった理由は、4b では all-for-one の判断が、メールボックスを持つ親（テストの `guardian`、`Props::empty` のアクター）の実行で `Failed` を処理するときに出るので、先に積んだ `m` が、`b` に `Suspend` が届く前に `b` の実行で処理されることである。戻し方：`b` が `Suspend` を受けて再起動を待つ間（親の判断のあと、`b` の後半の前）に `m` を送り、`position(b:post_restart) < position(b:m)` を確かめる。原典：suspend されたメールボックスは通常のメッセージを取らず（`ActorCell.scala:501-504` の状態）、`finishRecreate` の `resumeNonRecursive`（`dungeon/FaultHandling.scala:283`）で解ける |
+| 7 | `executor_value_test.rs` の `an_all_for_one_sibling_takes_no_message_while_its_restart_waits` | **弱めた。元の強さに戻す（[#321](https://github.com/ideo-plus/fraktor-rs/issues/321)）**。cd788ad が `position(b:post_restart) < position(b:m)` を `log.contains("b:m")` に変えた。この表に無く、承認の跡も無い。テストの名前の性質（兄弟は再起動を待つ間、メッセージを取らない）を確かめる assert が無くなった。弱まった理由は、4b では all-for-one の判断が、メールボックスを持つ親（テストの `guardian`、`Props::empty` のアクター）の実行で `Failed` を処理するときに出るので、先に積んだ `m` が、`b` に `Suspend` が届く前に `b` の実行で処理されることである。戻し方：`b` が `Suspend` を受けて再起動を待つ間（親の判断のあと、`b` の後半の前）に `m` を送り、`position(b:post_restart) < position(b:m)` を確かめる。原典：suspend されたメールボックスは通常のメッセージを取らず（`ActorCell.scala:501-504` の状態）、`finishRecreate` の `resumeNonRecursive`（`dungeon/FaultHandling.scala:283`）で解ける |
 | 8 | `actor_system_value_test.rs` の `unlimited_one_for_one_restarts_do_not_spend_a_later_limit` | **弱めていない**。`kid_post_restarts` の期待が 2 から 3 になった（2 か所）。D4b-1 の A の帰結（親の再起動のたびに、残った子も生き残りの `Recreate` で再起動される。`dungeon/FaultHandling.scala:293-294`）。回数は強くなる向きの書き換えで、性質（後の上限を使い切らない）はそのまま |
 | 9 | `actor_system_value_test.rs` の `an_empty_pre_restart_recovers_only_the_uninitialized_child_and_keeps_the_healthy_child_state`（`an_empty_pre_restart_keeps_the_children_but_the_survivors_are_recreated_after_the_restart` に改名） | **弱めていない**。D4b-1 の A の帰結（11.13 の冒頭の `run_recovery` と同じ形）。`healthy` の作り直しが 1 から 2、読む値が 1 から 0 になり、`attempts == 2` と `received == ["recovered"]` はそのまま |
 | 10 | `executor_value_test.rs` の `a_held_failure_of_a_child_that_has_left_the_table_is_dropped` の `p:post_restart` の数 | **弱めていない**。1 から 2 になった（`p` は `g` の再起動の生き残りで、もう 1 回再起動される。D4b-1 の A）。`asked == 0` は残し、`asked <= 1` を足した。期待は判断が要る 1 のとおり `asked == 0` の 1 つで、`asked <= 1` は `asked == 0` に含まれる、別の期待を書かない形にする（11.13.18 の 6） |
 
-assert のメッセージが期待と逆のことを書いている 2 か所（[#322](https://github.com/j5ik2o/fraktor-ng-rs/issues/322)）は、弱めではないが直す：
+assert のメッセージが期待と逆のことを書いている 2 か所（[#322](https://github.com/ideo-plus/fraktor-rs/issues/322)）は、弱めではないが直す：
 `an_all_for_one_restart_leaves_a_sibling_that_has_not_started_to_its_create` の `"the sibling that had not started was not restarted"`
 （期待は再起動されたこと）と、`two_queued_creates_retry_a_failed_start_once_per_decision` の `["post_stop", "hello"]` の
 `"the retried child is still suspended"`（期待は再開して `hello` を受けたこと）。
@@ -3729,7 +3729,7 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
   （11.13.6）。**#301 の完了の条件は、この (a)〜(c) を原典に合わせることと、`aFailedRestartOnlyStops`（11.13.11）と負の対照
   `StopAtTheTail` を「段 4b の仮の性質」から原典の性質に置き換えることである**。そのとき、負の対照 `PreRestartPanicFatal`（#336。今は
   `aFailedRestartOnlyStops` で見つける）を見つける性質も原典の形に置き換える（11.13.20）
-  - 中将が [Issue #301](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)（post_restart の失敗の扱いを原典どおりにする）に分けた（2026-11-27）
+  - 中将が [Issue #301](https://github.com/ideo-plus/fraktor-rs/issues/301)（post_restart の失敗の扱いを原典どおりにする）に分けた（2026-11-27）
 - **ガーディアンをアクターにして、原典どおり user guardian の失敗を root guardian に判断させる**：段 4b の PR ではしない。
   #335 でも採らず、ハンドルのまま原典の振る舞いを写した（11.13.21 の試作の案 3。トップレベルの子の判断が #350 の規則 1 に移る）
 
@@ -4139,11 +4139,11 @@ DS41F の敵対的な読み（a842f1a・be66057 に対して）と、前回の�
 本文に番号を書き入れた）：
 
 1. `mark_dying`：親でない呼び手（止まるアクター自身、ほかのアクター、実行の外）の停止にも、親の表に印が付く（前提 3）。main からある。**立ったのは #347**
-2. `speaks`：戦略を渡して作った子の失敗を、親の戦略でない戦略が判断する（11.13.4）。c6a52e7 で入った（#300 の差）。**（あとで訂正：読みの誤り。#300 の差ではなく、原典と違う差でもない。生成のときの戦略は親の override の代わり。立ったのは [#350](https://github.com/j5ik2o/fraktor-ng-rs/issues/350)「優先の規則を設計と rustdoc に書く件」。11.13.4）**
+2. `speaks`：戦略を渡して作った子の失敗を、親の戦略でない戦略が判断する（11.13.4）。c6a52e7 で入った（#300 の差）。**（あとで訂正：読みの誤り。#300 の差ではなく、原典と違う差でもない。生成のときの戦略は親の override の代わり。立ったのは [#350](https://github.com/ideo-plus/fraktor-rs/issues/350)「優先の規則を設計と rustdoc に書く件」。11.13.4）**
 3. `Termination` の状態：止まる途中の、開始に失敗したアクターに親の `Recreate` が届くと、原典は作り直し（suspend のまま残る）、fraktor は止める（11.13.8）。開始の失敗を再起動する戦略か、子を残す `pre_restart` のときだけ起きる。原典の側はコードの読み、fraktor の側は Quint のモデルで、どちらも実測していない。main からある。**立ったのは #348**
 
 **仕様の次の直しに回すもの**（新しい issue にするかは中将が決める）：Restart の許しを使い切る枝が、`FAILS = 3`、`RESTARTS = 3` では
-届かない（11.13.17 の (b)）。`handleCreate` の届かない枝を消すか（同）。**（あとで：2 つとも [#349](https://github.com/j5ik2o/fraktor-ng-rs/issues/349) に入った）**
+届かない（11.13.17 の (b)）。`handleCreate` の届かない枝を消すか（同）。**（あとで：2 つとも [#349](https://github.com/ideo-plus/fraktor-rs/issues/349) に入った）**
 
 **読み直し**：`.qnt` を直したあと、設計の本文（11.13.4、11.13.8、11.13.11、11.13.12、11.13.13、11.13.17、11.13.18）と、テストの
 `stage4b_tests.rs` の #319・#332 の red と、`executor_value_test.rs` の `a_held_failure_of_a_child_that_has_left_the_table_is_dropped`、
@@ -4166,7 +4166,7 @@ Rust のコードは変えていないので、repo の Rust のビルドとテ�
 
 #### 11.13.20 #336：`pre_restart` の panic を原典どおりにする（2026-11-29）
 
-[Issue #336](https://github.com/j5ik2o/fraktor-ng-rs/issues/336)（点検の 8 番）の設計である。一時的なずれは、ほかの移植より先に戻す
+[Issue #336](https://github.com/ideo-plus/fraktor-rs/issues/336)（点検の 8 番）の設計である。一時的なずれは、ほかの移植より先に戻す
 （元帥の決定、2026-11-28）。fraktor の行は main（e683bd2）、原典の行は Apache Pekko v2.0.0 のもの。2026-11-29 に、元帥の決定
 （同日の 2 回）、中将の決め、別の Opus の敵対的な読み（48 件）とその試作を入れて書き直した。
 
@@ -4266,7 +4266,7 @@ publish する `Error` は、cause が `PreRestartException`、log source が失
 3. **catcher の無い系を作る口は test-support だけ**（元帥の決定 5）：`#[cfg(feature = "test-support")] pub fn
    ActorSystem::without_failure_catcher(name, boundary)`。中身は `new` のあとで `Executor::clear_failure_catcher`
    （新しい `pub(crate)`。`self.catcher = None`）を呼ぶ。**原典と違う**：原典の `jvm-exit-on-fatal-error` に当たる公開の設定が
-   無い。直すのは [#393](https://github.com/j5ik2o/fraktor-ng-rs/issues/393)、原典の行は `reference.conf:90`、
+   無い。直すのは [#393](https://github.com/ideo-plus/fraktor-rs/issues/393)、原典の行は `reference.conf:90`、
    `ActorSystem.scala:891-896`
 4. **イベントを原典の `PreRestartException` の形にする**（下の表）。後半へ進む条件（`:4000-4008`）、`fatal` を立てないこと、stash を
    戻す位置（`:3976`）は今のまま
@@ -4508,7 +4508,7 @@ stream に `Error` を subscribe して読む。
 - `tests/actor_system_send_stage1.rs:70-79` `reentering_the_system_from_receive_panics_instead_of_hanging`：`without_failure_catcher` の系に
   付け替えて今の期待（`should_panic("already borrowed")`）を残す。既定の系では再入の panic が catcher に捕まり、アクターの失敗になる
   （試作で確かめた）。**原典と違う**：原典はアクターの中から `ActorSystem` を呼べる。直すのは
-  [#392](https://github.com/j5ik2o/fraktor-ng-rs/issues/392)
+  [#392](https://github.com/ideo-plus/fraktor-rs/issues/392)
 - `"Kill"` を送るテストの 22 か所（11 ファイル。`actor_life_cycle_spec.rs`、`supervisor_tree_spec.rs` ほか。`"Kill"` の 25 件の
   ヒットのうち 3 件は本番の `executor_value.rs`・`dead_letters_shared.rs`）を `Kill` を送る形にする。期待は変えない
 - 段 1 の T2〜T8 が green になることを確かめる
@@ -4577,32 +4577,32 @@ PR の本文に入れる文（repo に CHANGELOG は無い）：
 
 #### 11.13.21 #335：ガーディアン自身の失敗と `/user` の停止を原典どおりにする（2026-11-29、2 回目の直しは同日）
 
-[#335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335) では、ガーディアンをセルのないハンドルのままにし、`/user` の失敗からトップレベルの子を通常の停止処理で止める案を採った。
+[#335](https://github.com/ideo-plus/fraktor-rs/issues/335) では、ガーディアンをセルのないハンドルのままにし、`/user` の失敗からトップレベルの子を通常の停止処理で止める案を採った。
 最後の子が止まってから系を終える。この設計で残した差のうち、終了結果、枝の停止順、生成拒否の型、`Kill` の抑制は後続の変更で解消した。
 
 ##### 現行 main の挙動
 
 実装とリポジトリ内の試験への行リンクは、2026-12-03 の公開 main `74ebe2fcd` を指す。
-[Pekko との差異表](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L91-L94)
+[Pekko との差異表](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L91-L94)
 
 - `ActorSystem::when_terminated()` と `terminate()` は、同じ**終了結果**を参照する `TerminationFuture` を返す。
   通常終了と `/user`・`/system` 自身の失敗や停止では、root を指す `Terminated` を `Ok` で返す。
   この `Terminated` の `existence_confirmed` と `address_terminated` はともに真である。root 自身の失敗は
   `Err(TerminationFailure)` で完了し、root 宛ての `Kill` では原因名 `ActorKilledException` と文面 `Kill` を持つ。
   後続の `terminate()` も同じ失敗を返す。通常の終了処理では、系の終了コールバックの実行後に Future が完了する。
-  [#408](https://github.com/j5ik2o/fraktor-ng-rs/issues/408) [公開 API](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L820-L867)
-  [終了結果の組み立て](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6524-L6537)
-  [終了コールバックと完了処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7791-L7810)
-  [成功・失敗と再呼び出しの試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/when_terminated_test.rs#L94-L261)
+  [#408](https://github.com/ideo-plus/fraktor-rs/issues/408) [公開 API](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L820-L867)
+  [終了結果の組み立て](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6524-L6537)
+  [終了コールバックと完了処理](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7791-L7810)
+  [成功・失敗と再呼び出しの試験](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/when_terminated_test.rs#L94-L261)
 - **枝の停止順**は、通常終了と `/user` の失敗・停止では `/user` → `/system` → root になる。枝を止めるたびに `Terminated` を通知する。
   `/user` の停止開始前に root または `/system` が失敗・停止したときは、`/system` → `/user` → root の順になる。
   `/user` の停止が始まっていれば、後続のガーディアン失敗があっても進行中の順を保つ。
   通常終了では、登録済みの `TerminationHook` の完了を待ってから `/system` の枝を止める。
   root または `/system` 自身の失敗・停止で `/system` が停止扱いになると、フックの登録を破棄して応答待ちを打ち切る。
-  [#409](https://github.com/j5ik2o/fraktor-ng-rs/issues/409) [枝の停止と進捗判定](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2975-L3064)
-  [終了フックと各枝の完了](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3353-L3410)
-  [終了時の枝の駆動](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6232-L6313)
-  [post_stop と Terminated の順序の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L638-L735)
+  [#409](https://github.com/ideo-plus/fraktor-rs/issues/409) [枝の停止と進捗判定](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2975-L3064)
+  [終了フックと各枝の完了](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3353-L3410)
+  [終了時の枝の駆動](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6232-L6313)
+  [post_stop と Terminated の順序の試験](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L638-L735)
 
   Pekko の root 起点の停止では、root が子の名前順で `/system`、`/user` に停止を要求し、両方の完了を待つ。
   fraktor の試験が観測する枝の完了・通知順は、Pekko での停止要求の発行順に対応する。
@@ -4612,73 +4612,73 @@ PR の本文に入れる文（repo に CHANGELOG は無い）：
   `ActorCreationError::IllegalState(IllegalStateException::terminating())` を返す。文面は
   `cannot create children while terminating or terminated`。名前と設定の誤りはそれぞれ `InvalidName` と `Configuration` で判別できる。
   T6 は `/user` の最初の `Kill` を処理したあと、系が終了する前に通常のトップレベル生成を試す。
-  [#410](https://github.com/j5ik2o/fraktor-ng-rs/issues/410) [エラー型](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/actor_creation_error.rs#L35-L43)
-  [トップレベル生成](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3439-L3453)
-  [weak の子生成](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4033-L4056)
-  [TestActor の生成](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4102-L4124)
-  [T6](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L294-L319)
+  [#410](https://github.com/ideo-plus/fraktor-rs/issues/410) [エラー型](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/actor_creation_error.rs#L35-L43)
+  [トップレベル生成](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3439-L3453)
+  [weak の子生成](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4033-L4056)
+  [TestActor の生成](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4102-L4124)
+  [T6](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L294-L319)
 - 停止扱いのガーディアンに届いた **`Kill` は `DeadLetter` になる**。イベントは元の送信者と宛先を保持する。
   T11 では、`/user` への 2 通目の `Kill` で `DeadLetter` が 1 件発行され、`Error` は最初の失敗の 2 件にとどまる。
   `PoisonPill` は #403 で公開型になった。`PoisonPill` と `Terminated` は、未達時に dead letters の参照を宛先とする
   `SuppressedDeadLetter` になる。
-  [#411](https://github.com/j5ik2o/fraktor-ng-rs/issues/411) [停止中の配送分岐](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3178-L3211)
-  [抑制型の初期登録](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/dead_letters_shared.rs#L62-L79)
-  [未達メッセージの分類](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/dead_letters_shared.rs#L132-L166)
-  [T11](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L345-L458)
+  [#411](https://github.com/ideo-plus/fraktor-rs/issues/411) [停止中の配送分岐](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3178-L3211)
+  [抑制型の初期登録](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/dead_letters_shared.rs#L62-L79)
+  [未達メッセージの分類](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/dead_letters_shared.rs#L132-L166)
+  [T11](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L345-L458)
 
 #219 の差は PR #581 で解消した。監視側が `Terminated` を `ActorContext::unhandled` に渡すと `DeathPactException` で失敗し、
 既定の `/user` の戦略は `FailureKind::DeathPact` に `Stop` を返す。トップレベルの監視側を使う R7 がこの経路を通る。
-[PR #581](https://github.com/j5ik2o/fraktor-ng-rs/pull/581) [差異表の #219](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L29)
-[トップレベル監視側の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/death_pact_spec.rs#L510-L535)
+[PR #581](https://github.com/ideo-plus/fraktor-rs/pull/581) [差異表の #219](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L29)
+[トップレベル監視側の試験](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/death_pact_spec.rs#L510-L535)
 
 `ActorSystem::with_setup` は `GuardianSupervisorStrategy` を読み、系ごとに戦略を作る。`inline_decide` は停止中の `/user` の下の失敗を
 判断せずに戻る。稼働中に `Directive::Escalate` を選んだ場合は子の元の失敗で、decider 自身が panic した場合はその panic で
 `/user` を失敗させる。#271 は通常の終了で各枝の `post_stop` を駆動する経路を追加した。#396 の子終了フックと #397 の `Identify`
 への応答も実装済みである。
-[戦略の初期化](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L155-L163)
-[失敗の判断](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6857-L6926)
+[戦略の初期化](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L155-L163)
+[失敗の判断](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6857-L6926)
 [通常の終了処理](issue-271-terminate-hooks.md)
-[監督と Identify の差異表](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L81-L85)
+[監督と Identify の差異表](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L81-L85)
 
 ##### #417 の試験が確かめた範囲
 
 項目1747は `640bd1f73` 上のローカルコミット `55770b63b` で、`guardian_failure_test` 35 件と
 `guardian_supervisor_strategy_test` 10 件の合格を記録した。停止中の子生成を追加した `6bb062602` は、この候補に適用した
-3 パッチのうちの 1 つである。45 件はこの固定版の 2 スイートの結果である。 [#417](https://github.com/j5ik2o/fraktor-ng-rs/issues/417)
+3 パッチのうちの 1 つである。45 件はこの固定版の 2 スイートの結果である。 [#417](https://github.com/ideo-plus/fraktor-rs/issues/417)
 
 | #417 の項目 | 試験で観測したこと |
 |:---|:---|
-| M1 | main の試験が `/user` の `ActorRef` に直接 `Kill` を送り、子の停止と終了フックの `sender` を確かめる。直接配送の分岐を外した負対照では子が停止しなかった。 [直接送信の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/user_guardian_child_terminated_spec.rs#L961-L976) |
+| M1 | main の試験が `/user` の `ActorRef` に直接 `Kill` を送り、子の停止と終了フックの `sender` を確かめる。直接配送の分岐を外した負対照では子が停止しなかった。 [直接送信の試験](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/user_guardian_child_terminated_spec.rs#L961-L976) |
 | M2 | 固定版では `/user` に `PoisonPill`、root に `Kill`、`/system` に `Kill` の順に届ける。root の失敗の `Error` 1 件で終わる。root の分岐で `/system` を停止扱いにする処理を外した負対照では、`/system` の `Error` がさらに 2 件出た。 |
 | M3・M4 | `/user` が子の終了を待つ間に、`/user` を指定した weak の子生成と、既定親・自動名の TestActor 生成が `IllegalState` を返した。各チェックを外した負対照では生成に成功した。名前を指定した M4 では後段のチェックでも拒否できるため、対象の分岐を自動名で確かめた。 |
 | M5 | 有限の再起動窓を使うと、weak と TestActor の両方の生成で時計がなければ panic し、時計を設定すると生成できた。負対照では両方の時計検査を同時に外した。各検査を単独で外す試験は未実施。 |
-| M14 | 固定版は、停止扱いの root に送った 2 通目の `Kill` の `DeadLetter` を別の系から購読し、1 件の送信者と宛先を確認した。root 宛ての dead-letter 配送を外した負対照では 0 件だった。停止中の `/system` の既存試験で購読しているのは `StopChild` の `DeadLetter` である。`/system` への 2 通目の `Kill` で確かめるのは `Error` の件数までで、その `DeadLetter` の件数と宛先は未検証。 [StopChild の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/system_termination_test.rs#L955-L984) [/system への 2 通目の Kill](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L499-L516) |
+| M14 | 固定版は、停止扱いの root に送った 2 通目の `Kill` の `DeadLetter` を別の系から購読し、1 件の送信者と宛先を確認した。root 宛ての dead-letter 配送を外した負対照では 0 件だった。停止中の `/system` の既存試験で購読しているのは `StopChild` の `DeadLetter` である。`/system` への 2 通目の `Kill` で確かめるのは `Error` の件数までで、その `DeadLetter` の件数と宛先は未検証。 [StopChild の試験](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/system_termination_test.rs#L955-L984) [/system への 2 通目の Kill](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L499-L516) |
 
 M6 は項目1760の別試験 `is_terminated_finishes_shutdown_after_last_child_stops_in_direct_receive` で確かめた。
 CallingThread の `TestActorRef::receive` が `run_task` の外で保留中の `Terminate` を処理し、最後の子の停止で系の終了を予約する。
 基点 `6acfe38ea` 上の正常版 `50eb51e9b` と負対照 `c9fcf7306` の両方で、直接受信の後に子の `post_stop` が 1 回記録され、
 `TerminationFuture::is_completed()` は偽だった。次の `ActorSystem::is_terminated()` は正常版で真を返して試験が通った。
 `with_guard` の終了予約処理だけを外した負対照は、その照会が偽を返して失敗した。
-[直接受信でのシステムメッセージ処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4265-L4278)
-[最後の子の停止による予約](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2975-L2995)
-[終了照会と貸し出し](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L869-L872)
-[貸し出し前の予約処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7755-L7784)
+[直接受信でのシステムメッセージ処理](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4265-L4278)
+[最後の子の停止による予約](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2975-L2995)
+[終了照会と貸し出し](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L869-L872)
+[貸し出し前の予約処理](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7755-L7784)
 
 M6 で実行したのは `lend` 経由である。`try_lend` もロックを取得できれば同じ `with_guard` を呼ぶが、この入力で予約を消費する
 最初の貸し出しを `try_lend` にした試験は未実施。既存のネストした `run_task` の試験は最外の `run_task` の終了を観測する。
 現行 main `74ebe2fcd` については、実装と試験コードを照合した。
 ロック競合時の貸し出しや、並行する配送・監督判断・watch 通知と終了フックが重なったときの順序は、これらの試験では未検証である。
-[ネストした run_task の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value_test.rs#L8434-L8484)
+[ネストした run_task の試験](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value_test.rs#L8434-L8484)
 
 #417 の実装整理には二つの課題が残る。`user_guardian_down` は受信と外向きの watch を閉じ、`user_guardian_stopping` は子の停止処理の
 開始を記録する。root が先に `/system` 配下の終了を待つ間は前者だけが立つ。`apply_directive` の all-for-one は、`/user` の戦略では
 トップレベル全体を、もう一方の分岐では親の表に載る子を対象にする。両分岐の整理には、兄弟の範囲、子ごとの再起動履歴の参照先、
 最初に許可が下りなかった子で検査を打ち切る順序を保つ必要がある。
 トップレベルの失敗を `/user` 自身の番で判断することは #488 が扱う。
-[watch の閉鎖](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L1756-L1768)
-[停止の開始と二重実行の防止](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2951-L3004)
-[all-for-one の二つの分岐](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7032-L7126)
-[#488](https://github.com/j5ik2o/fraktor-ng-rs/issues/488)
+[watch の閉鎖](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L1756-L1768)
+[停止の開始と二重実行の防止](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2951-L3004)
+[all-for-one の二つの分岐](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7032-L7126)
+[#488](https://github.com/ideo-plus/fraktor-rs/issues/488)
 
 ##### #335 の設計記録
 
@@ -4761,7 +4761,7 @@ M6 で実行したのは `lend` 経由である。`try_lend` もロックを取�
 現行の台帳でも、`actor-tests:ActorSystemSpec` は `status: unported`、`triage.kind: pending`、`cases.total: 20`、
 `ported: 1`、`passing: 1` である。計上済みは carried の「Scala's Using …」だけで、T1〜T3 に対応する実装済みの試験は
 `tests_not_counted` の `deferred` に載っている。
-[ActorSystemSpec の台帳行](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/ledger/nodes.yaml#L1144-L1197)
+[ActorSystemSpec の台帳行](https://github.com/ideo-plus/fraktor-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/ledger/nodes.yaml#L1144-L1197)
 
 **#335 実装前の fraktor**（main 379a2df。行は `executor_value.rs`）：
 
@@ -5241,7 +5241,7 @@ root 宛の `Kill`）は、原典の行を追って決めたもので、流し�
 
 #### 11.13.22 #311：`currentMessage` のない時のフックの `sender()` を原典どおりにする（2026-11-29）
 
-[Issue #311](https://github.com/j5ik2o/fraktor-ng-rs/issues/311) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
+[Issue #311](https://github.com/ideo-plus/fraktor-rs/issues/311) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
 2026-11-28）。fraktor の行は main 4e56e0a のもの（#336 の PR #407 はマージ済み。コードは設計を始めた 69c5f16 と同じで、行も同じ）。
 原典の行は Apache Pekko v2.0.0 のもの。2026-11-29 に、別の Opus の敵対的な読み（`review-311-design.md`）、中将の決め、2 回目の試作を
 入れて書き直した。
@@ -5591,7 +5591,7 @@ R10（`pre_restart` の側）と R8（位置。`post_stop` の側）で守る。
 
 #### 11.13.23 #347：`mark_dying` を書く呼び手を原典どおりにする（2026-11-29）
 
-[Issue #347](https://github.com/j5ik2o/fraktor-ng-rs/issues/347) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
+[Issue #347](https://github.com/ideo-plus/fraktor-rs/issues/347) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
 2026-11-28）。fraktor の行は、断りの無いかぎり main 5eaad7b（#336 の PR #407 は入っている）のもので、原典の行は Apache Pekko
 v2.0.0 のもの。設計を書いている間に #335（#416、72aa4b3）と #311（#418、860398c）が main に入ったので、この節の枝は 860398c に
 載せ直し、実測も 860398c で流し直した（下の「860398c の行」）。節の番号は、#311 が 11.13.22 を使っているので 11.13.23 にした。
@@ -6120,7 +6120,7 @@ issue #347 の本文は、まだ `finish_recreate` の失敗の印も #347 の�
 
 #### 11.13.24 #348：止まる途中で開始に失敗したアクターへの `Recreate` を原典どおりにする（2026-11-29）
 
-[Issue #348](https://github.com/j5ik2o/fraktor-ng-rs/issues/348) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
+[Issue #348](https://github.com/ideo-plus/fraktor-rs/issues/348) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
 2026-11-28）。#347 と触る所が重なるので、#347 の枝（`wip/347-mark-dying` の fb0a114。main 4e8ab9f に #347 の設計 3084003 と red を
 重ねたもの）の上で書いた。`crates/` の本番のコード（テストでない所）は、fb0a114 と main 4e8ab9f で同じである。そのため、fraktor の
 行は断りの無いかぎり main 4e8ab9f の `executor_value.rs` のもの、原典の行は Apache Pekko v2.0.0 の
@@ -6447,7 +6447,7 @@ Stop でないとき（fraktor では Restart）だけである。Restart なら
 作り直しに回すとき、event stream に `Error` を publish する（`dungeon/FaultHandling.scala:94-95` の「changing Recreate into Create
 after」、`:138-139` の「changing Resume into Create after」）。fraktor の `fault_recreate`（`:4310-4313`）と `fault_resume`
 （`:4250-4253`）は publish しない。止まる途中に限らず、開始の失敗の Restart（`one_for_one_restarting_initialization_failures`）の
-たびに出る差である。[#438](https://github.com/j5ik2o/fraktor-ng-rs/issues/438) にした（差の一覧の行は PR #442 で main に入った）。
+たびに出る差である。[#438](https://github.com/ideo-plus/fraktor-rs/issues/438) にした（差の一覧の行は PR #442 で main に入った）。
 Pekko v2.0.0 の実測（event stream の `Logging.Error` のうち「into Create」を含むものを数えた。反論型レビュー）：R1 で「changing
 Recreate into Create after …ActorInitializationException: …/c1: exception during creation, root cause message: [boom-c1]」が 1 回、
 R3 で「changing Resume into Create after null」が 1 回（原因の無い `Resume` なので `null`）。止めない開始の失敗の Restart でも 1 回
@@ -6769,3 +6769,110 @@ D1・D4、反論型の 2・5）に合わせて、閉じる文を実装済みの�
   `DeathWatchNotification` を自分に積む（`dungeon/FaultHandling.scala:190-195`）。fraktor にはローカルでない子が無いので、当たる
   分岐が無い。`Children.stop` の `RepointableRef` の開始の条件（`dungeon/Children.scala:139-142`）も写さない（fraktor の生成には
   `UnstartedCell` に当たる窓が無い。11.13.23）。この節の「原典どおり」は、ローカルの通常の停止の範囲である
+
+### 11.14 段 5 で決めること（[Issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)）
+
+#### 11.14.1 段 5 の行と main の食い違い（main `5cf96363a`、2026-12-05）
+
+§6 の段 5 の行は、段 4 のあとで mailbox の実行が並んで走れることを前提にしている。main はそうなっていない。
+
+| 項目 | 段 5 の行の前提 | main |
+|:---|:---|:---|
+| 系に入る口 | 自分のセルと、短いロックの共有の表を借りる | すべての口が、系に 1 つの permit（`GatedExecutor`、`spin::Mutex`）を `Executor::lend` で取る（69 か所）。`receive` も permit の中で走る（`run_until_idle` から `lend`）。別のスレッドは即 panic する（D5、`execution_permit.qnt`） |
+| 実行器の port | kernel の `TaskExecutor`（`execute`、`shutdown`） | port には `WakeSignal` しか無い。kernel には `ManualExecutor` だけがある |
+| `Dispatchers` | id から dispatcher への表 | id と種類を引くだけの表。実行を持たない |
+| permit の扱い | 行に書いていない | 段 5 で何にするかが決まっていない |
+| 実行の場所を渡す口 | 行に無い | #267 の設計（PR #1212）が、`ActorSystemSetup` の値として渡す形の実装をこの段に回している |
+
+#### 11.14.2 原典で見えること
+
+- `DispatcherActorsSpec`：遅いアクター（1 件 50ms）が速いアクターを塞がない。throughput 5 で番が回るので、実行が 1 本ずつでも通る見込み（推測。未測）
+- `DispatcherActorSpec`：throughput のケースは `fixed-pool-size = 1` で、もともと 1 本ずつ
+- `PinnedActorSpec`：tell と ask だけ
+- `ConsistencySpec`：実行が重ならなくても通る。原典に「同時に実行中の mailbox の最大数」を読む公開の口は無い。足すと試験専用の口になるので足さない
+- 必須になるのは、別のスレッドから系を呼べること（拒まない）と、プールのスレッドが mailbox を回すことである
+
+#### 11.14.3 分け方（元帥の裁定、2026-12-05）
+
+| 段 | issue | 中身 |
+|:---|:---|:---|
+| 5a | #256 | permit を『待つ』にできるようにする。port の `DispatcherExecutor`、adaptor-std の `ThreadPoolExecutor`・Pinned・スレッドの名前・`scaled_pool_size`、`Dispatchers` の登録表と dispatcher ごとの実行、断られたときの扱い（I15）、`BootstrapSetup` に当たる実行の場所の口。mailbox の実行は、プールのスレッドが permit を取って 1 本ずつ回す |
+| 5b | #1223 | `BlockingBoundedQueue`（`pushTimeOut > 0`）、§11.8 の L2、bounded が満杯のときのアクターのレベルの試験 |
+| 5c | #1224 | permit をなくし、mailbox の実行を並べる。`ExecutorState` の洗い出しと、`execution_permit.qnt` を置き換える仕様 |
+| 別 | #1225 | EventStream の設定の操作の原子性 |
+| 別 | #1226 | ReceiveTimeout と FSM のタイマを Scheduler の port で予約する |
+
+5a は #1191（ガーディアンに `StopChild` を tell する口。送り手のスレッドで permit を取らない）のマージの後の main に載せる（中将、2026-12-05）。
+
+元帥が 5a に付けた条件（2026-12-05）：
+
+1. permit を『待つ』にしても、即 panic がデッドロックに変わらない。permit を持ったまま待つことが起きないことを、MBT（不変条件、Rust の再生、負の対照）で確かめる（11.14.5）。MBT で確かめるのは、系のライブラリが入る待ち（permit どうしの待ちと、`await_envelope` などライブラリ自身の眠り）である。利用者のコードが `receive` の中で入る待ち（ラッチ、blocking の ask）は、ライブラリからは見えず、下の「残る差」に置く
+2. 5a の直列の実行は、原典の並列度との一時的なずれとして `docs/pekko-differences.md` に載せ、#1224 を参照する。台帳では移植済みに数えない
+3. 原典の DispatcherActorsSpec と ConsistencySpec を 5a で実際に移して、直列でも通ることを確かめる。通らなければ、観測できる意味論の差があるので、止めて中将へ上げる
+「同時に実行中の mailbox の最大数」は足さない（11.14.2）。§7.5 の S1〜S7 と P1〜P3 は、ローカルの Rust のビルドが止まっている間は未測と書く。
+
+#### 11.14.4 5a の形
+
+**実行の場所の口（#267 の問い1）**：原典は `BootstrapSetup.defaultExecutionContext: Option[ExecutionContext]`
+（`ActorSystem.scala:154-163`）で、与えられると既定の dispatcher がそれで mailbox を回す
+（`AbstractDispatcher.scala:597-622` の `DefaultExecutorServiceConfigurator`）。fraktor の `ExecutionContext` に当たる型は、
+すでに公開の `kernel::scheduler::TaskExecutor`（`execute(Box<dyn FnOnce() + Send>)`）である。原典と一対一の
+`BootstrapSetup`（`default_execution_context: Option<Arc<dyn TaskExecutor>>`）を `Setup` として足し、
+`ActorSystemSetup` で渡す。与えられないとき（`ActorSystem::new` の既定）は、今の手で回す dispatcher のまま。
+
+**dispatcher の実行器**：原典の dispatcher は `ExecutorService` を持ち、`execute` は `RejectedExecutionException` で断りうる
+（`Dispatcher.scala:146-172`）。公開の `TaskExecutor::execute` は断りを返せない。シグネチャは変えず
+（変えるなら中将へ question）、port に `DispatcherExecutor`（`execute(task) -> Result<(), RejectedExecution>`、`shutdown`）を
+足す。名前の `…Service` は syn-check の `ambiguous-suffix` に当たるので、Java の `ExecutorService` の名前は使わない。`TaskExecutor` を包む実装は断らない（原典の `ec.execute(command)` と同じ）。
+
+| 置き場所 | 型 | 中身 |
+|:---|:---|:---|
+| port（crate の根） | trait `DispatcherExecutor` と `RejectedExecution` | `execute`、`shutdown`。Java の `ExecutorService` と `RejectedExecutionException` の役 |
+| kernel `dispatch` | `MessageDispatcher` の `register_for_execution` | `canBeScheduledForExecution` と `setAsScheduled` のあと `execute`。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）、呼び手にエラー。§3.5 と I15 |
+| kernel `dispatch` | `Dispatchers` | 今の引くだけの表に、id から dispatcher（実行器と throughput と期限）への登録を足す。§3.2 の表の行 |
+| adaptor-std | `ThreadPoolExecutor` | 固定の N 本。`Mutex<VecDeque<Task>>` と `Condvar`。スレッドの名前は `<システム名>-<dispatcher id>-<番号>` |
+| adaptor-std | `scaled_pool_size(min, factor, max)` | `ThreadPoolConfig.scaledPoolSize` と同じ式 |
+| adaptor-std | Pinned | スレッド 1 本、throughput `u32::MAX`。持ち主以外の登録を断る（`PinnedDispatcher.scala`） |
+
+**permit を『待つ』にする**：プールのスレッドは、1 回の mailbox の実行の間、系の permit を取る。permit は今の
+`spin::Mutex` の `try_lock` のままにし、取れなかったときに待つかどうかを系の実行の場所で分ける。
+
+- 実行の場所を与えない系（`ActorSystem::new`、no_std）：今のまま、別のスレッドを即 panic で断る（D5）。既存の
+  `already borrowed` の試験はそのまま通る
+- 実行の場所を与えた系：permit が外れるのを、port の `WakeSignal` で待つ。permit を返す呼び手が `notify` する。
+  kernel は止まって待たない。待つのは adaptor が渡した signal である
+
+**permit を待っても止まらないこと（W1〜W3）**：
+
+| 番号 | 起きうる止まり | 決まり |
+|:---|:---|:---|
+| W1 | 系をまたぐ入れ子：スレッド A が系 1 の permit を持ったまま系 2 を待ち、B が系 2 を持ったまま系 1 を待つ | 待ってよいのは、どの系の permit も持たないスレッドだけ。1 つでも持っていれば、今のとおり即座に断る。持っているかどうかは、各 gate の `holder`（実行の場所の ID）を、kernel の静的な表（持ち手の数を数える）で引く |
+| W2 | 同じスレッドの再入 | 今のとおり `holder` で見分けて使い回す。待たない |
+| W3 | permit を持ったまま、ほかのロック（§3.2 の 1〜4）を取ってから permit を取りに行く | permit は §3.2 の順序の 0 番（いちばん外）。`LockCell::with` の中で系に入らない（I16）ので起きない |
+
+W1 により、待っているスレッドは何も持たないので、待ちの向きの環はできない。
+
+**残る差（`docs/pekko-differences.md` に一時的として載せる）**：利用者のコードが `receive` の中で入る待ちは、5a では
+permit を持ったままになる。5c（#1224）で permit をなくして直す。原典は別々のアクターを並べて走らせるので、どれも止まらない。
+
+- 別のスレッドが系を呼んで初めて解ける待ち（利用者のラッチなど）：今は相手が panic するが、5a では止まったままになる
+- 同じ系のアクターへの blocking の ask：`WaitDrivers` が待つスレッドで系を回すのは、そのスレッドが `attach_wait_driver`
+  で登録されているときだけである。プールのスレッドは登録しない（中将の確認、2026-12-05：プールのある系では blocking の
+  待ちは系を回さない。5a-2 で入れる）。そのため、プールのスレッドの `receive` の中の ask は、応答側の mailbox が permit を取れず、期限まで
+  応答を受け取れない。原典では、応答側は別のスレッドで動く
+
+#### 11.14.5 5a の Quint と MBT
+
+- `execution_permit.qnt` に `wait` の手と、待っているスレッドの表 `waiting: int -> int` を足す。不変条件は
+  `waiterHoldsNothing`（待つスレッドはどの系の permit も持たない）と `noWaitCycle`（待ちの向きのグラフに環が無い）。
+  負の対照は、permit を持ったまま待たせる版で、2 スレッド 2 系の 4 手で `noWaitCycle` が破れる
+- ライブラリ自身の眠りも同じモデルに入れる（11.14.3 の条件 1）。今の `ActorSystem::await_envelope` は `Executor::lend` の中、
+  つまり permit を持ったまま到着を待つ。手は、到着を待って眠る `sleep` と、到着で起きる `wake` を足す。到着を運ぶのは、
+  permit を取って mailbox を回すプールのスレッドである。`waiterHoldsNothing` を、眠っているスレッドにも広げる。
+  待ちの向きのグラフには、眠るスレッドから到着を運ぶスレッドへの辺を足す。負の対照は、permit を持ったまま眠る今の形で、
+  眠るスレッドとプールのスレッドの 2 本で `noWaitCycle` が破れる（眠る側は到着を待ち、プールの側は permit を待つ）。
+  Rust の再生では、`await_envelope` が permit を返してから眠ることを確かめる
+- 実行の場所を与えない系では `wait` に行かず、今の `REFUSED` のままであることを run で確かめる
+- Rust の再生は既存の `execution_permit_mbt_test.rs`（と `tools/no-std-reentry-verify`）を延ばし、壊した版を退ける
+- `mailbox_scheduling.qnt` に `reject` と I15（断られて試し直しも断られたら、scheduled の bit が下りている）を足す。
+  負の対照は bit を下ろさない版。Rust の再生は `mailbox_scheduling_mbt_test.rs` を延ばす

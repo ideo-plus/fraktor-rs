@@ -1,6 +1,6 @@
 # ゴール G0issue150：classic ActorSystemSetupSpec と Java ActorSystemSetupTest
 
-[Issue #150](https://github.com/j5ik2o/fraktor-ng-rs/issues/150) と [Issue #151](https://github.com/j5ik2o/fraktor-ng-rs/issues/151)（Orca 項目228）の対象は、Pekko v1.7.1 の次の2つのテストである。どちらも同じ `ActorSystemSetup` を確かめるので、2つのノードを1つのゴールにまとめた。
+[Issue #150](https://github.com/ideo-plus/fraktor-rs/issues/150) と [Issue #151](https://github.com/ideo-plus/fraktor-rs/issues/151)（Orca 項目228）の対象は、Pekko v1.7.1 の次の2つのテストである。どちらも同じ `ActorSystemSetup` を確かめるので、2つのノードを1つのゴールにまとめた。
 
 - `ActorSystemSetupSpec`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala)。「The ActorSystemSettings should」の下に5ケース
 - `ActorSystemSetupTest`（Java）: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/actor/setup/ActorSystemSetupTest.java)。`apiMustBeUsableFromJava` の1ケース

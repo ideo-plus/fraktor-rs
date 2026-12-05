@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from verify_red_test import BASELINE_TAG, TOOLS, prepare_baseline_source, write
+from verify_red_test import BASELINE_TAG, TOOLS, fixture_env, prepare_baseline_source, write
 
 NODE = "S.scala"
 JAVA_NODE = "S.java"
@@ -116,10 +116,10 @@ class Workspace:
         cargo = root / "bin/cargo"
         write(cargo, '#!/bin/sh\nif [ "$1" = run ]; then exit 0; fi\nexec "$FIXTURE_CARGO" "$@"\n')
         cargo.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"],
-                        FIXTURE_CARGO=shutil.which("cargo"), PEKKO_BASELINE_FILE=str(baseline),
-                        PEKKO_ORIGINAL_ROOT=str(root / "pekko"),
-                        TAKT_PREVIOUS_RESPONSE_FILE=str(root / "response"))
+        self.env = fixture_env(PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"],
+                               FIXTURE_CARGO=shutil.which("cargo"), PEKKO_BASELINE_FILE=str(baseline),
+                               PEKKO_ORIGINAL_ROOT=str(root / "pekko"),
+                               TAKT_PREVIOUS_RESPONSE_FILE=str(root / "response"))
 
     def run(self, tool, *args, env=None):
         proc = subprocess.run([sys.executable, str(TOOLS / f"{tool}.py"), *args], cwd=self.root,

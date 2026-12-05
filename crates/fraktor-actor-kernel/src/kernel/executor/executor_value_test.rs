@@ -32,12 +32,14 @@ mod bounded_stash_mbt_test;
 mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
+mod failure_cause_chain_test;
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
 mod scatter_gather_reply_mbt_test;
+mod tick_duration_warning_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 
@@ -552,6 +554,16 @@ fn dropping_the_executor_releases_the_dead_letters_boundary() {
   let boundary = Arc::downgrade(executor.dead_letters().boundary().expect("dead letters posts to a boundary"));
   drop(executor);
   assert!(boundary.upgrade().is_none(), "the dead letters handle must not keep its own boundary alive");
+}
+
+/// The scheduler's log of the close tasks names the executor that owns the
+/// scheduler, so it must hold the executor weakly (#1211).
+#[test]
+fn dropping_the_executor_releases_its_tables_despite_the_scheduler_log() {
+  let executor = death_watch_executor();
+  let shared = executor.self_shared();
+  drop(executor);
+  assert!(shared.upgrade().is_none(), "the scheduler's log must not keep the executor alive");
 }
 
 fn death_watch_executor() -> Executor {
@@ -2978,6 +2990,8 @@ mod stage4a {
   mod actor_termination_mbt_test;
   // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
+  // Replays specs/failure_cause.qnt on a grandparent, a parent and a child (#714).
+  mod failure_cause_mbt_test;
   // Replays specs/post_restart_supervision.qnt on a parent and its child (#739).
   mod post_restart_supervision_mbt_test;
 
@@ -3492,11 +3506,11 @@ mod stage4a {
   }
 
   #[test]
-  fn issue333_ordinary_parent_stop_keeps_registration_order() {
+  fn issue333_ordinary_parent_stop_goes_by_name() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
     {
       let executor = siblings.system.executor_for_test().executor();
-      assert_eq!(executor.children_of(&siblings.parent), [siblings.b.clone(), siblings.a.clone()]);
+      assert_eq!(executor.children_of(&siblings.parent), [siblings.a.clone(), siblings.b.clone()]);
     }
     let since = siblings.hooks_so_far();
     arm_observation(siblings.system.executor_for_test().executor());
@@ -3505,7 +3519,7 @@ mod stage4a {
     siblings.assert_both_stop();
     assert!(siblings.system.is_actor_terminated(&siblings.parent));
     assert_eq!(Siblings::per_child(&siblings.take_child_sends()), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
-    assert_eq!(siblings.hook_order("post_stop", since), ["b", "a"]);
+    assert_eq!(siblings.hook_order("post_stop", since), ["a", "b"]);
   }
 
   #[test]
@@ -3517,6 +3531,188 @@ mod stage4a {
     assert_eq!(system.resolve_actor_ref(&a.path()), a);
     assert_eq!(system.resolve_actor_ref(&b.path()), b);
     assert_eq!(system.executor_for_test().executor().top_level_actors(), [a, b]);
+  }
+
+  /// Runs the system until idle and returns, in order, whose run each run of
+  /// `named`'s mailboxes was. A child's run is reserved by the first message
+  /// that reaches its idle mailbox, so this is the order of a parent's sends
+  /// across its idle children. The first run of `held` goes at once; its later
+  /// runs wait until nothing else is left, so the children have handled what
+  /// the first run sent them before the later runs send them more. The second
+  /// list holds what was reserved from then on.
+  fn reserved_runs(
+    system: &mut ActorSystem,
+    named: &[(&'static str, &ActorRef)],
+    held: Option<&ActorRef>,
+  ) -> [Vec<&'static str>; 2] {
+    let mut reserved = [Vec::new(), Vec::new()];
+    Executor::lend(system.executor_for_test(), |executor| {
+      let mailboxes: Vec<_> =
+        named.iter().filter_map(|(name, actor)| executor.mailbox_of(actor).map(|mailbox| (*name, mailbox))).collect();
+      let held_mailbox = held.and_then(|actor| executor.mailbox_of(actor));
+      let mut held_ran = false;
+      let mut aside = Vec::new();
+      let mut phase = 0;
+      loop {
+        let polled = executor.take_one_from_boundary();
+        let Some((task, turn)) = executor.manual.pop() else {
+          if polled {
+            continue;
+          }
+          if aside.is_empty() {
+            return;
+          }
+          phase = 1;
+          for task in core::mem::take(&mut aside) {
+            executor.manual.submit(task);
+          }
+          continue;
+        };
+        if let super::ManualTask::Run(run) = &task {
+          if phase == 0 && held_mailbox.as_ref().is_some_and(|mailbox| run.is_for(mailbox)) {
+            if held_ran {
+              aside.push(task);
+              continue;
+            }
+            held_ran = true;
+          }
+          reserved[phase].extend(mailboxes.iter().find(|(_, mailbox)| run.is_for(mailbox)).map(|(name, _)| *name));
+        }
+        executor.run_task((task, turn), None);
+      }
+    });
+    reserved
+  }
+
+  /// A parent that fails on `"boom"` and keeps every default hook.
+  struct DefaultHooks;
+
+  impl Actor for DefaultHooks {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "the parent fails");
+    }
+  }
+
+  /// A parent made by `parent` under `grand`, or at the top, with the
+  /// children `b` and then `a`.
+  fn parent_of_b_then_a(system: &mut ActorSystem, parent: Props, grand: Option<&ActorRef>) -> [ActorRef; 3] {
+    let log = new_log();
+    let parent = match grand {
+      | Some(grand) => {
+        system.downgrade().spawn_child(grand, parent, Some("parent"), SupervisorStrategy::default_strategy())
+      },
+      | None => system.actor_of(parent),
+    };
+    let [b, a] =
+      ["b", "a"].map(|name| spawn(system, &parent, &Node::new(name, &log), SupervisorStrategy::default_strategy()));
+    system.run_until_idle();
+    assert_eq!(system.executor_for_test().executor().children_of(&parent), [a.clone(), b.clone()]);
+    [parent, a, b]
+  }
+
+  #[test]
+  fn issue1222_default_pre_restart_stops_the_children_in_name_order() {
+    let mut system = with_catcher("DefaultPreRestartOrder");
+    let [parent, a, b] = parent_of_b_then_a(&mut system, Props::new(|| DefaultHooks), None);
+    parent.tell("boom", parent.clone());
+    // The failure suspends a and b; the restart's default pre_restart then
+    // stops them.
+    let [suspended, stopped] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], Some(&parent));
+    assert_eq!((suspended, stopped), (alloc::vec!["a", "b"], alloc::vec!["a", "b"]));
+    assert!(system.is_actor_terminated(&a) && system.is_actor_terminated(&b));
+  }
+
+  #[test]
+  fn issue1222_a_restart_suspends_and_recreates_the_children_it_keeps_in_name_order() {
+    let mut system = with_catcher("SurvivorOrder");
+    let log = new_log();
+    let keeping = Node::new("parent", &log).failing_on("boom").on_pre_restart(|_| {});
+    let [parent, a, b] = parent_of_b_then_a(&mut system, keeping.props(), None);
+    parent.tell("boom", parent.clone());
+    let [suspended, recreated] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], Some(&parent));
+    assert_eq!((suspended, recreated), (alloc::vec!["a", "b"], alloc::vec!["a", "b"]));
+    assert!(!system.is_actor_terminated(&a) && !system.is_actor_terminated(&b));
+  }
+
+  #[test]
+  fn issue1222_a_resume_suspends_and_resumes_the_children_in_name_order() {
+    let mut system = with_catcher("ResumeOrder");
+    let log = new_log();
+    let resuming = SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Resume);
+    let grand = system.actor_of(Node::new("grand", &log).supervising_with(resuming).props());
+    let failing = Node::new("parent", &log).failing_on("boom");
+    let [parent, a, b] = parent_of_b_then_a(&mut system, failing.props(), Some(&grand));
+    parent.tell("boom", parent.clone());
+    let [suspended, resumed] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], Some(&parent));
+    assert_eq!((suspended, resumed), (alloc::vec!["a", "b"], alloc::vec!["a", "b"]));
+  }
+
+  #[test]
+  fn issue1222_a_suspend_from_the_grandparent_reaches_the_children_in_name_order() {
+    let mut system = with_catcher("FaultSuspendOrder");
+    let log = new_log();
+    let all = SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded);
+    let grand = system.actor_of(Node::new("grand", &log).supervising_with(all).props());
+    let sibling =
+      spawn(&system, &grand, &Node::new("sibling", &log).failing_on("boom"), SupervisorStrategy::default_strategy());
+    let keeping = Node::new("parent", &log).on_pre_restart(|_| {});
+    let [_parent, a, b] = parent_of_b_then_a(&mut system, keeping.props(), Some(&grand));
+    sibling.tell("boom", sibling.clone());
+    // The grandparent's all-for-one restart sends the parent a Suspend and
+    // then a Recreate, which one run of the parent handles: its faultSuspend
+    // reserves the runs of a and b, so the Recreate after it reserves none.
+    let [suspended, after] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], None);
+    assert_eq!((suspended, after), (alloc::vec!["a", "b"], Vec::<&str>::new()));
+  }
+
+  #[test]
+  fn issue1230_a_stop_sends_terminate_to_the_children_in_name_order() {
+    let mut system = with_catcher("StopOrder");
+    let log = new_log();
+    let [parent, a, b] = parent_of_b_then_a(&mut system, Node::new("parent", &log).props(), None);
+    system.stop(&parent);
+    let [stopped, after] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], None);
+    assert_eq!((stopped, after), (alloc::vec!["a", "b"], Vec::<&str>::new()));
+    assert!(system.is_actor_terminated(&parent));
+  }
+
+  /// A parent whose first start spawns `b` and then `a` and fails.
+  struct SpawnsBThenAAndFailsToStart {
+    attempts: Arc<AtomicUsize>,
+    log: Log,
+  }
+
+  impl Actor for SpawnsBThenAAndFailsToStart {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      if self.attempts.fetch_add(1, Ordering::SeqCst) > 0 {
+        return;
+      }
+      for name in ["b", "a"] {
+        context.actor_of(Node::new(name, &self.log).props(), name).expect("the name is free");
+      }
+      panic!("the first start fails");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  #[test]
+  fn issue1230_a_retried_start_stops_the_children_of_the_failed_attempt_in_name_order() {
+    let mut system = with_catcher("RetriedStartOrder");
+    let log = new_log();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let grand = system.actor_of(Props::empty());
+    let failing = Props::new({
+      let (attempts, log) = (Arc::clone(&attempts), Arc::clone(&log));
+      move || SpawnsBThenAAndFailsToStart { attempts: Arc::clone(&attempts), log: Arc::clone(&log) }
+    });
+    let restarting = SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Restart);
+    let parent = system.downgrade().spawn_child(&grand, failing, Some("parent"), restarting);
+    system.run_until_idle();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "the start was retried once");
+    assert!(!system.is_actor_terminated(&parent));
+    let stops: Vec<_> = entries(&log).into_iter().filter(|entry| entry.ends_with(":post_stop")).collect();
+    assert_eq!(stops, ["a:post_stop", "b:post_stop"]);
   }
 
   // A strategy whose decider panics, and counts how often it was asked.
@@ -4411,7 +4607,7 @@ mod stage4a {
         cause_type: "&str",
         message: "boom".into(),
         cause_payload: None,
-        initialization_path: None,
+        actor_path: None,
       }),
     };
 
@@ -4822,7 +5018,7 @@ mod stage4a {
       cause_type: "RuntimeException",
       message: String::from("synthetic resume during termination").into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     };
     assert!(
       super::Mailbox::system_send(&parent_mailbox, SystemMessage::Resume { cause: Some(synthetic_cause) }).is_ok()
@@ -6717,7 +6913,7 @@ mod closed_mailbox_system_messages {
       cause_type: "&str",
       message: id.into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     }
   }
 

@@ -17,12 +17,14 @@
 //! Unit tests for [`SupervisorStrategy`](super::SupervisorStrategy).
 
 use alloc::format;
+use alloc::string::String;
 use alloc::sync::Arc;
 
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::supervision::Directive;
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::supervision::FailureKind;
 use crate::kernel::supervision::RestartHistory;
 use crate::kernel::supervision::RestartLimit;
@@ -33,6 +35,10 @@ use crate::kernel::tests::ChannelBoundary;
 use core::time::Duration;
 
 /// Builds a handle the decider tests pass in place of a failing child.
+fn cause_of(kind: FailureKind) -> FailureCause {
+  FailureCause::thrown(kind, String::new(), None)
+}
+
 fn child_ref(name: &str) -> ActorRef {
   let path = ActorPath::from_string(&format!("pekko://test/user/{name}")).expect("the test path is valid");
   next_actor_ref(path, Arc::new(ChannelBoundary::new()))
@@ -138,6 +144,24 @@ fn stopping_strategy_stops() {
   assert_eq!(strategy.decide(FailureKind::MessageHandling), Directive::Stop);
 }
 
+// Pekko's defaultDecider stops ActorInitializationException (and its
+// PostRestartException), ActorKilledException and DeathPactException, and
+// restarts any other Exception (FaultHandling.scala:218-223).
+#[test]
+fn the_default_decider_stops_the_lifecycle_failures_and_restarts_the_rest() {
+  let child = child_ref("child");
+
+  for (kind, expected) in [
+    (FailureKind::Initialization, Directive::Stop),
+    (FailureKind::Killed, Directive::Stop),
+    (FailureKind::PostRestart, Directive::Stop),
+    (FailureKind::DeathPact, Directive::Stop),
+    (FailureKind::MessageHandling, Directive::Restart),
+  ] {
+    assert_eq!(SupervisorStrategy::default_decider(&child, &cause_of(kind)), expected, "{kind:?}");
+  }
+}
+
 // Pekko's defaultDecider, stoppingDecider and makeDecider(List(classOf[Exception]))
 // match only an `Exception`; any other cause escalates (FaultHandling.scala:218-223,
 // :238-241, :259-261, :308, :371).
@@ -145,12 +169,12 @@ fn stopping_strategy_stops() {
 fn a_failure_that_is_not_an_exception_escalates_under_the_strategies_that_match_exceptions() {
   let child = child_ref("child");
 
-  assert_eq!(SupervisorStrategy::default_decider(&child, FailureKind::NonException), Directive::Escalate);
+  assert_eq!(SupervisorStrategy::default_decider(&child, &cause_of(FailureKind::NonException)), Directive::Escalate);
   assert_eq!(SupervisorStrategy::default_strategy().decide(FailureKind::NonException), Directive::Escalate);
   assert_eq!(SupervisorStrategy::stopping_strategy().decide(FailureKind::NonException), Directive::Escalate);
   let all_for_one = SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded);
-  assert_eq!(all_for_one.decide_for_child(&child, FailureKind::NonException), Directive::Escalate);
-  assert_eq!(all_for_one.decide_for_child(&child, FailureKind::MessageHandling), Directive::Restart);
+  assert_eq!(all_for_one.decide_for_child(&child, &cause_of(FailureKind::NonException)), Directive::Escalate);
+  assert_eq!(all_for_one.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Restart);
 }
 
 #[test]
@@ -164,21 +188,21 @@ fn a_decider_sees_the_failing_child() {
     }
   });
 
-  assert_eq!(strategy.decide_for_child(&child, FailureKind::MessageHandling), Directive::Stop);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Stop);
 }
 
 #[test]
 fn a_decider_decides_an_initialization_failure() {
   let child = child_ref("child");
   let strategy = SupervisorStrategy::one_for_one(3).with_decider(|_failing, failure| {
-    if failure == FailureKind::Initialization {
+    if failure.kind() == FailureKind::Initialization {
       Directive::Restart
     } else {
       Directive::Stop
     }
   });
 
-  assert_eq!(strategy.decide_for_child(&child, FailureKind::Initialization), Directive::Restart);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::Initialization)), Directive::Restart);
 }
 
 #[test]
@@ -186,7 +210,7 @@ fn one_for_one_stops_a_decider_restart_after_the_retry_limit() {
   let child = child_ref("child");
   let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_failing, _failure| Directive::Restart);
 
-  assert_eq!(strategy.decide_for_child(&child, FailureKind::MessageHandling), Directive::Restart);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Restart);
   let (limit, window) = strategy.restart_permission().expect("a finite one-for-one checks the history");
   assert!(window.is_none());
   let mut history = RestartHistory::new();
@@ -200,7 +224,7 @@ fn restart_always_keeps_a_decider_restart_without_a_limit() {
   let child = child_ref("child");
   let strategy = SupervisorStrategy::default_strategy().with_decider(|_failing, _failure| Directive::Restart);
 
-  assert_eq!(strategy.decide_for_child(&child, FailureKind::MessageHandling), Directive::Restart);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Restart);
   assert!(strategy.restart_permission().is_none());
 }
 
@@ -265,7 +289,7 @@ fn a_cloned_strategy_retains_the_child_terminated_capture_until_the_last_drop() 
 #[test]
 fn a_cloned_strategy_preserves_the_decider_and_retry_limit() {
   let child = child_ref("child");
-  let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, failure| match failure {
+  let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, failure| match failure.kind() {
     | FailureKind::Initialization | FailureKind::DeathPact | FailureKind::PostRestart => Directive::Stop,
     | FailureKind::MessageHandling | FailureKind::Killed => Directive::Restart,
     | FailureKind::NonException => Directive::Escalate,
@@ -280,8 +304,8 @@ fn a_cloned_strategy_preserves_the_decider_and_retry_limit() {
     (FailureKind::Killed, Directive::Restart),
     (FailureKind::NonException, Directive::Escalate),
   ] {
-    assert_eq!(strategy.decide_for_child(&child, failure), expected);
-    assert_eq!(cloned.decide_for_child(&child, failure), expected);
+    assert_eq!(strategy.decide_for_child(&child, &cause_of(failure)), expected);
+    assert_eq!(cloned.decide_for_child(&child, &cause_of(failure)), expected);
   }
   for checked in [&strategy, &cloned] {
     let (limit, window) = checked.restart_permission().expect("a finite one-for-one checks the history");
@@ -317,7 +341,7 @@ fn one_for_one_with_a_finite_window_defers_the_limit_to_the_history() {
   )
   .with_decider(|_, _| Directive::Restart);
 
-  assert_eq!(strategy.decide_for_child(&child, FailureKind::MessageHandling), Directive::Restart);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Restart);
   assert_eq!(strategy.decide(FailureKind::MessageHandling), Directive::Restart);
 }
 
@@ -412,7 +436,7 @@ fn submillisecond_window_defers_one_for_one_decisions_to_history() {
   // delegates restart permission to `RestartHistory` instead of pre-empting on
   // cumulative count.
   assert_eq!(plain.decide(FailureKind::MessageHandling), Directive::Restart);
-  assert_eq!(with_decider.decide_for_child(&child, FailureKind::MessageHandling), Directive::Restart);
+  assert_eq!(with_decider.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Restart);
   let (_, window) = plain.restart_permission().expect("a finite submillisecond window uses the history");
   assert!(window.is_some(), "a finite submillisecond window stays Some");
 }
@@ -518,16 +542,16 @@ fn decide_for_child_preserves_resume_across_retry_limits_and_strategies() {
   let child = child_ref("worker");
 
   let one_for_one_zero = SupervisorStrategy::one_for_one(0).with_decider(|_, _| Directive::Resume);
-  assert_eq!(one_for_one_zero.decide_for_child(&child, FailureKind::MessageHandling), Directive::Resume);
+  assert_eq!(one_for_one_zero.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Resume);
 
   let one_for_one_window =
     SupervisorStrategy::one_for_one_with_window(RestartLimit::new(0), RestartWindow::Within(Duration::from_secs(1)))
       .with_decider(|_, _| Directive::Resume);
-  assert_eq!(one_for_one_window.decide_for_child(&child, FailureKind::MessageHandling), Directive::Resume);
+  assert_eq!(one_for_one_window.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Resume);
 
   let all_for_one_zero =
     SupervisorStrategy::all_for_one(0, RestartWindow::Unbounded).with_decider(|_, _| Directive::Resume);
-  assert_eq!(all_for_one_zero.decide_for_child(&child, FailureKind::MessageHandling), Directive::Resume);
+  assert_eq!(all_for_one_zero.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Resume);
 }
 
 #[test]

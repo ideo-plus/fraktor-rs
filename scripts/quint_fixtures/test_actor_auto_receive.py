@@ -1,0 +1,87 @@
+"""The fixture of crates/fraktor-testkit/specs/test_actor_auto_receive.qnt (#1192, #1257)."""
+
+from __future__ import annotations
+
+from quint_fixtures import Fixture, Mutant
+
+
+def project(_field: str, value: object) -> object:
+    if isinstance(value, dict) and "#bigint" in value:
+        return int(value["#bigint"])
+    return value
+
+
+FIXTURE = Fixture(
+    spec="crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
+    out="crates/fraktor-testkit/tests/test_actor_auto_receive_traces.json",
+    runs=(
+        "identifyIsAnsweredByTheTargetTest",
+        "killStopsTheWatchedTargetTest",
+        "stopLeavesTheQueueToDeadLettersTest",
+        "identifyFromAnotherThreadIsAnsweredTest",
+        "killFromAnotherThreadStopsTheWatchedTargetTest",
+        "messageInHandGoesToDeadLettersTest",
+    ),
+    fields=("running", "watched", "deadLetters", "terminated", "identified", "unidentified", "senderFailed"),
+    project=project,
+    mutants=(
+        # The behavior before #1192: Identify enters the queue of a running target and is not answered.
+        Mutant(
+            "identify_is_a_message",
+            (
+                ("identified' = if (running) identified + 1 else identified,", "identified' = identified,"),
+                (
+                    "queued' = queued,\n    running' = running,",
+                    "queued' = if (running) queued + 1 else queued,\n    running' = running,",
+                ),
+            ),
+            runs=("identifyIsAnsweredByTheTargetTest", "stopLeavesTheQueueToDeadLettersTest"),
+        ),
+        # The behavior before #1192: Kill enters the queue and the target keeps running.
+        Mutant(
+            "kill_is_a_message",
+            (("action sendKill = stop", "action sendKill = sendMessage"),),
+            runs=("killStopsTheWatchedTargetTest",),
+        ),
+        # The behavior before #1192: the stopped target keeps its queue from dead letters.
+        Mutant(
+            "queue_is_kept",
+            (("deadLetters' = deadLetters + queued,", "deadLetters' = deadLetters,"),),
+            runs=(
+                "identifyIsAnsweredByTheTargetTest",
+                "killStopsTheWatchedTargetTest",
+                "stopLeavesTheQueueToDeadLettersTest",
+            ),
+        ),
+        # The first form of #1192 (#1257): a sender that does not drive the system enters it
+        # while another thread drives it, fails, and the target neither answers nor stops.
+        Mutant(
+            "sender_enters_the_system",
+            (
+                (
+                    "action sendIdentifyFromAnotherThread = sendIdentify",
+                    "action sendIdentifyFromAnotherThread = failFromAnotherThread",
+                ),
+                (
+                    "action sendKillFromAnotherThread = stop",
+                    "action sendKillFromAnotherThread = failFromAnotherThread\n\n"
+                    "  action failFromAnotherThread = all {\n"
+                    "    sent < 4,\n"
+                    "    sent' = sent + 1,\n"
+                    "    senderFailed' = true,\n"
+                    "    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,\n"
+                    "    terminated' = terminated, identified' = identified, unidentified' = unidentified,\n"
+                    "  }",
+                ),
+            ),
+            runs=("identifyFromAnotherThreadIsAnsweredTest", "killFromAnotherThreadStopsTheWatchedTargetTest"),
+        ),
+        # The first form of #1192 (#1257): the message in hand enters the queue after the stop
+        # took its copy, and the message behind it stays pending; neither reaches dead letters.
+        Mutant(
+            "in_hand_is_kept",
+            (("deadLetters' = deadLetters + queued + 2,", "deadLetters' = deadLetters + queued,"),),
+            runs=("messageInHandGoesToDeadLettersTest",),
+        ),
+    ),
+)

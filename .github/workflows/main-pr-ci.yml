@@ -16,6 +16,21 @@ on:
 # for a title or body edit, such as a review bot's summary, leaves a newer
 # suite even when every job is skipped, and the earlier Fraktor CI Gate then
 # no longer counts. A base change is run by main-pr-base-change.yml.
+
+# One run per PR. A push cancels the run for the older head; the cancelled
+# suite stays on that older head, and the new head gets a run of its own
+# (#1249). Only a push cancels, so a reopen on the same head waits instead.
+# A re-run keeps the head of its first attempt, so it takes a group of its own
+# and neither cancels nor replaces the current head's run. A merge group run
+# also has a group of its own and is never cancelled.
+concurrency:
+  group: >-
+    ${{ github.event_name == 'merge_group'
+      && format('main-pr-ci-merge-group-{0}', github.event.merge_group.head_sha)
+      || github.run_attempt != '1' && format('main-pr-ci-rerun-{0}', github.run_id)
+      || format('main-pr-ci-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
 jobs:
   ci:
     name: Run CI
@@ -26,7 +41,8 @@ jobs:
   gate:
     name: Fraktor CI Gate
     needs: ci
-    if: ${{ always() }}
+    # Runs when CI fails too, but not in a run a newer push cancelled (#1249).
+    if: ${{ !cancelled() }}
     permissions: {}
     runs-on: ubuntu-latest
     # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).

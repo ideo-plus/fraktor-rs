@@ -58,7 +58,7 @@ SupervisorMiscSpec の原典が明示定義するのは dispatcher の2名であ
 
 ## 容量の現行優先順
 
-設定検証後も spawn_at は Props に記録した生の dispatcher と mailbox を resolve_capacities に渡す。DispatchSettings がなければ両方 Unlimited。指定された名前だけをそれぞれの定義表で引き、dispatcher の別名を解決する。Dispatchers の種別登録だけでは容量を供給しない。[固定 main の生成処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/6e6d9a856bf073417fb5ea41146ec9f82a3e5412/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2158-L2164)・[容量解決](https://github.com/j5ik2o/fraktor-ng-rs/blob/6e6d9a856bf073417fb5ea41146ec9f82a3e5412/crates/fraktor-actor/src/kernel/actor/dispatch_settings/dispatch_settings_value.rs#L152-L175)
+設定検証後も spawn_at は Props に記録した生の dispatcher と mailbox を resolve_capacities に渡す。DispatchSettings がなければ両方 Unlimited。指定された名前だけをそれぞれの定義表で引き、dispatcher の別名を解決する。Dispatchers の種別登録だけでは容量を供給しない。[固定 main の生成処理](https://github.com/ideo-plus/fraktor-rs/blob/6e6d9a856bf073417fb5ea41146ec9f82a3e5412/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2158-L2164)・[容量解決](https://github.com/ideo-plus/fraktor-rs/blob/6e6d9a856bf073417fb5ea41146ec9f82a3e5412/crates/fraktor-actor/src/kernel/actor/dispatch_settings/dispatch_settings_value.rs#L152-L175)
 
 | 求める値 | 最初に値がある欄を使う順序 |
 |---|---|

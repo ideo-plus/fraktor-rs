@@ -23,6 +23,8 @@ mod fn_scheduler_task;
 mod inline_task_executor;
 mod light_array_revolver_scheduler;
 mod not_cancellable;
+mod repeat_control;
+mod repeating_message_task;
 mod round_up;
 mod schedule_error;
 mod scheduler_task;
@@ -31,10 +33,6 @@ mod task_executor;
 mod task_holder;
 mod wheel_state;
 
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub use fraktor_actor_port::scheduler::TickOutcome;
-
 pub use already_cancelled::AlreadyCancelled;
 pub use atomic_cancellable::AtomicCancellable;
 pub use cancellable::Cancellable;
@@ -42,6 +40,8 @@ pub use fn_scheduler_task::FnSchedulerTask;
 pub use inline_task_executor::InlineTaskExecutor;
 pub use light_array_revolver_scheduler::LightArrayRevolverScheduler;
 pub(crate) use not_cancellable::NotCancellable;
+pub use repeat_control::RepeatControl;
+pub(crate) use repeating_message_task::RepeatingMessageTask;
 pub(crate) use round_up::{fixed_rate_next_deadline, round_up, wheel_deadline_rounded};
 pub use schedule_error::ScheduleError;
 pub use scheduler_task::SchedulerTask;

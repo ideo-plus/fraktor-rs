@@ -20,12 +20,18 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use crate::test_kit::AutoPilot;
 use crate::test_kit::AutoPilotControl;
 use crate::test_kit::ReceivedMessage;
+
+#[cfg(test)]
+#[path = "test_actor_test.rs"]
+mod tests;
 
 /// The filter that decides which messages the test actor drops.
 pub(crate) type Ignore = Box<dyn Fn(&Message) -> bool + Send>;
@@ -42,6 +48,14 @@ pub(crate) type Ignore = Box<dyn Fn(&Message) -> bool + Send>;
 /// it. That order matters: a pilot sees every message, while an ignored
 /// message never reaches `expectMsg`.
 ///
+/// Pekko keeps the ignore filter in the test actor and changes it with the
+/// `SetIgnore` message, so a new filter applies from its place in the mailbox
+/// on, and the filter runs inside the actor without any lock. The port sends
+/// the new filter through [`Mailbox`] in the same way, and only the thread
+/// that handles messages reads or replaces it. The filter is taken out of its
+/// slot while it runs, so a filter that installs another filter on the same
+/// test actor only appends to the pending list.
+///
 /// Pekko's test actor handles one message at a time and gives every message to
 /// the pilot. The port gets the same order from [`Mailbox`]: a message that
 /// arrives while a pilot runs is left pending and handled by the thread that is
@@ -50,13 +64,17 @@ pub(crate) type Ignore = Box<dyn Fn(&Message) -> bool + Send>;
 /// sends to the same test actor only appends to the pending list.
 pub(crate) struct TestActor {
   mailbox: Mailbox,
-  queue: Mutex<VecDeque<ReceivedMessage>>,
+  queue: Mutex<Queue>,
   ignore: Mutex<Option<Ignore>>,
 }
 
 impl TestActor {
   pub(crate) fn new() -> Self {
-    Self { mailbox: Mailbox::new(), queue: Mutex::new(VecDeque::new()), ignore: Mutex::new(None) }
+    Self {
+      mailbox: Mailbox::new(),
+      queue: Mutex::new(Queue { messages: VecDeque::new(), stopped: None, taken_before_stop: false }),
+      ignore: Mutex::new(None),
+    }
   }
 
   /// Runs the auto pilot on `message`, then queues it unless it is ignored.
@@ -64,7 +82,19 @@ impl TestActor {
   /// A message that arrives while another thread is handling one is left in the
   /// pending list, so the handling thread pilots it too.
   pub(crate) fn receive(&self, sender: &ActorRef, message: Message) {
-    if !self.mailbox.offer(sender.clone(), message) {
+    self.offer(Envelope::Received(sender.clone(), message));
+  }
+
+  /// Installs the ignore filter from its place in the mailbox on.
+  ///
+  /// Mirrors `ignoreMsg`, which tells the test actor `SetIgnore`: messages
+  /// already pending are still judged by the filter they were sent under.
+  pub(crate) fn set_ignore(&self, filter: Ignore) {
+    self.offer(Envelope::SetIgnore(filter));
+  }
+
+  fn offer(&self, envelope: Envelope) {
+    if !self.mailbox.offer(envelope) {
       return;
     }
     self.enter();
@@ -77,13 +107,24 @@ impl TestActor {
   /// it again.
   fn enter(&self) {
     let guard = MailboxGuard::new(&self.mailbox);
-    while let Some((sender, message)) = self.mailbox.next_or_release() {
-      self.handle_one(&sender, message);
+    while let Some(envelope) = self.mailbox.next_or_release() {
+      match envelope {
+        | Envelope::Received(sender, message) => self.handle_one(&sender, message),
+        | Envelope::SetIgnore(filter) => *self.lock_ignore() = Some(filter),
+      }
     }
     guard.finish();
   }
 
+  /// Handles one message, or sends it to dead letters once the actor has
+  /// stopped, as Pekko's mailbox clean-up does with the messages a stopped
+  /// actor never processed.
   fn handle_one(&self, sender: &ActorRef, message: Message) {
+    let stopped = self.lock_queue().stopped.clone();
+    if let Some(stopped) = stopped {
+      stopped.send(message, sender.clone());
+      return;
+    }
     let mut pilot = self.mailbox.take_pilot();
     let Some(active) = pilot.as_mut() else {
       self.enqueue(sender, message);
@@ -101,39 +142,124 @@ impl TestActor {
     self.mailbox.restore_pilot(Some(pilot));
   }
 
-  /// Installs the ignore filter.
-  pub(crate) fn set_ignore(&self, filter: Ignore) {
-    let mut slot = self.ignore.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    *slot = Some(filter);
-  }
-
   /// Takes the oldest queued message.
+  ///
+  /// Remembers whether it was taken before the actor stopped, so `put_back`
+  /// knows whether dead letters have already seen it.
   pub(crate) fn take_next(&self) -> Option<ReceivedMessage> {
-    self.lock_queue().pop_front()
+    let mut queue = self.lock_queue();
+    let taken = queue.messages.pop_front();
+    queue.taken_before_stop = taken.is_some() && queue.stopped.is_none();
+    taken
   }
 
   /// Puts `received` back at the head of the queue, so the next wait takes it
-  /// first.
+  /// first. When the actor stopped while the message was out of the queue,
+  /// sends it to dead letters too, as `post_stop` would have done had it found
+  /// the message queued. A message taken after the stop has already reached
+  /// dead letters, through `post_stop` or `enqueue`, and is not sent again.
   ///
   /// Mirrors the `queue.offerFirst(lastMessage)` with which Pekko's
   /// `receiveWhile` returns the message that ended it.
   pub(crate) fn put_back(&self, received: ReceivedMessage) {
-    self.lock_queue().push_front(received);
+    let stopped = {
+      let mut queue = self.lock_queue();
+      queue.messages.push_front(received.clone());
+      let taken_before_stop = core::mem::take(&mut queue.taken_before_stop);
+      queue.stopped.clone().filter(|_| taken_before_stop)
+    };
+    if let Some(stopped) = stopped {
+      stopped.send(received.message().clone(), received.sender().clone());
+    }
   }
 
-  fn enqueue(&self, sender: &ActorRef, message: Message) {
-    let ignored = {
-      let ignore = self.ignore.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-      ignore.as_ref().is_some_and(|filter| filter(&message))
+  /// Sends every queued message to `dead_letters` as a `DeadLetter` addressed
+  /// to `self_ref`, keeping the queue as it is.
+  ///
+  /// Mirrors `TestActor.postStop`, which tells `deadLetters` a
+  /// `DeadLetter(m.msg, m.sender, self)` for each element of the queue, with
+  /// `m.sender` as the sender. A message still in hand when the actor stops
+  /// is queued afterwards; it is sent to dead letters as it is queued, as
+  /// Pekko's `postStop` finds it in the queue once `receive` has returned.
+  pub(crate) fn post_stop(&self, self_ref: &ActorRef, dead_letters: ActorRef) {
+    let stopped = Stopped { self_ref: self_ref.downgrade(), dead_letters };
+    let queued: Vec<ReceivedMessage> = {
+      let mut queue = self.lock_queue();
+      queue.stopped = Some(stopped.clone());
+      queue.messages.iter().cloned().collect()
     };
+    for received in queued {
+      stopped.send(received.message().clone(), received.sender().clone());
+    }
+  }
+
+  /// Queues `message` unless the ignore filter drops it.
+  ///
+  /// The filter runs with no lock held. Only the handling thread touches the
+  /// slot, so nothing else can install a filter while it is out; a filter that
+  /// panics is lost, as Pekko's restart of the test actor resets `ignore`.
+  fn enqueue(&self, sender: &ActorRef, message: Message) {
+    let filter = self.lock_ignore().take();
+    let ignored = filter.as_ref().is_some_and(|filter| filter(&message));
+    *self.lock_ignore() = filter;
     if ignored {
       return;
     }
-    self.lock_queue().push_back(ReceivedMessage::new(message, sender.clone()));
+    let stopped = {
+      let mut queue = self.lock_queue();
+      queue.messages.push_back(ReceivedMessage::new(message.clone(), sender.clone()));
+      queue.stopped.clone()
+    };
+    if let Some(stopped) = stopped {
+      stopped.send(message, sender.clone());
+    }
   }
 
-  fn lock_queue(&self) -> MutexGuard<'_, VecDeque<ReceivedMessage>> {
+  fn lock_queue(&self) -> MutexGuard<'_, Queue> {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  fn lock_ignore(&self) -> MutexGuard<'_, Option<Ignore>> {
+    self.ignore.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+}
+
+/// What the test actor's mailbox carries: a message, or the `SetIgnore` that
+/// replaces the ignore filter.
+enum Envelope {
+  Received(ActorRef, Message),
+  SetIgnore(Ignore),
+}
+
+/// The messages the test actor has queued, and where a message goes once the
+/// actor has stopped.
+///
+/// `messages` and `stopped` share one lock, so a message is either in the
+/// snapshot `post_stop` takes or is seen as stopped by `enqueue`: whichever
+/// side reaches the lock first, the message reaches dead letters exactly once.
+/// `taken_before_stop` extends that to the one message the test thread holds
+/// between `take_next` and `put_back`.
+struct Queue {
+  messages: VecDeque<ReceivedMessage>,
+  stopped: Option<Stopped>,
+  taken_before_stop: bool,
+}
+
+/// Where the messages of a stopped test actor go.
+#[derive(Clone)]
+struct Stopped {
+  self_ref: WeakActorRef,
+  dead_letters: ActorRef,
+}
+
+impl Stopped {
+  /// Sends `message` to dead letters as a `DeadLetter` addressed to the
+  /// stopped actor, with `sender` as the sender.
+  fn send(&self, message: Message, sender: ActorRef) {
+    let Some(recipient) = self.self_ref.upgrade() else {
+      return;
+    };
+    self.dead_letters.tell(DeadLetter::from_message(message, sender.clone(), recipient), sender);
   }
 }
 
@@ -156,11 +282,11 @@ impl Mailbox {
     Self { state: Mutex::new(MailboxState { pending: VecDeque::new(), handling: false }), pilot: Mutex::new(None) }
   }
 
-  /// Appends a message and claims the right to handle it when no other thread is
+  /// Appends an envelope and claims the right to handle it when no other thread is
   /// handling one. Returns whether the caller has to handle the messages.
-  fn offer(&self, sender: ActorRef, message: Message) -> bool {
+  fn offer(&self, envelope: Envelope) -> bool {
     let mut state = self.lock();
-    state.pending.push_back((sender, message));
+    state.pending.push_back(envelope);
     if state.handling {
       return false;
     }
@@ -170,7 +296,7 @@ impl Mailbox {
 
   /// Takes the oldest pending message, or lowers the handling flag when the list
   /// is empty.
-  fn next_or_release(&self) -> Option<(ActorRef, Message)> {
+  fn next_or_release(&self) -> Option<Envelope> {
     let mut state = self.lock();
     match state.pending.pop_front() {
       | Some(next) => Some(next),
@@ -204,7 +330,7 @@ impl Mailbox {
 }
 
 struct MailboxState {
-  pending: VecDeque<(ActorRef, Message)>,
+  pending: VecDeque<Envelope>,
   handling: bool,
 }
 

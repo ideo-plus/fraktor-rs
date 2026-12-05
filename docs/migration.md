@@ -1,5 +1,42 @@
 # 移行注記
 
+## crate をまたぐ再エクスポートを消した（#1045）
+
+crate をまたいで型を出していた再エクスポートを、すべて消しました。型は、定義の元の crate のパスで import してください。利用者向けの再エクスポートは、リリース前に改めて定義します。
+
+使う定義の元の crate は、`Cargo.toml` の `[dependencies]` に足してください。`fraktor-actor` だけに依存していると、`fraktor_actor_kernel` などの名前は解決できません。
+
+```toml
+[dependencies]
+fraktor-actor = { path = "…/crates/fraktor-actor" }
+fraktor-actor-kernel = { path = "…/crates/fraktor-actor-kernel" }        # kernel の型
+fraktor-actor-port = { path = "…/crates/fraktor-actor-port" }            # port の型
+fraktor-actor-adaptor-std = { path = "…/crates/fraktor-actor-adaptor-std" }  # adaptor-std の型
+```
+
+| 消したパス | 定義の元のパス |
+|---|---|
+| `fraktor_actor::kernel::...`（下の port の型を除く） | `fraktor_actor_kernel::kernel::...` |
+| `fraktor_actor::library_extension!` | `fraktor_actor_kernel::library_extension!` |
+| `fraktor_actor::adaptor::{AskFuture, AskError, StatusAskFuture, StatusAskError, StatusReply, StatusReplyAck, ErrorMessage}` | `fraktor_actor_kernel::kernel::pattern::...` |
+| `fraktor_actor::adaptor::{ResolveOneFuture, ActorNotFound}` | `fraktor_actor_kernel::kernel::actor::...` |
+| `fraktor_actor::adaptor::TerminationWaitError` | `fraktor_actor_kernel::kernel::actor_system::TerminationWaitError` |
+| `fraktor_actor::adaptor::{CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher}` | `fraktor_actor_adaptor_std::...` |
+| `fraktor_actor::adaptor::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError}` | `fraktor_actor_adaptor_std::id::...` |
+| `fraktor_actor::adaptor::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError}` | `fraktor_actor_adaptor_std::dns::...` |
+| `fraktor_actor::kernel::` と `fraktor_actor_kernel::kernel::` の下の port の型。`Clock`、`actor::{DeadLetterJob, DeadLetterTrampoline}`、`dispatch::WakeSignal` | crate の根の `fraktor_actor_port::{Clock, DeadLetterJob, DeadLetterTrampoline, WakeSignal}`（`actor::`・`dispatch::` は付けない） |
+| `fraktor_actor_kernel::kernel::io::dns::{HostDnsConfiguration, NameserverAddressError, ResolvConf, ResolvConfParseError, ResolvConfParser}` | `fraktor_actor_port::dns::...` |
+| `fraktor_actor_kernel::kernel::io::dns::{IdGenerationError, IdGenerator, IdGeneratorPolicy}` | `fraktor_actor_port::id::...` |
+| `fraktor_actor_kernel::kernel::scheduler::TickOutcome`（`test-support` のとき） | `fraktor_actor_port::scheduler::TickOutcome` |
+| `fraktor_actor_kernel::kernel::supervision::{FailureCatcher, RunOutcome}` | `fraktor_actor_port::supervision::...` |
+| `fraktor_actor_kernel::kernel::sync::{LockFactory, RawLock}` | `fraktor_actor_port::sync::...` |
+
+port の型の行（`fraktor_actor_port::...` へ移る行）は、`fraktor_actor::kernel::` の下の同じパスにも当てはまります。たとえば `fraktor_actor::kernel::sync::LockFactory` は `fraktor_actor_port::sync::LockFactory` へ直します。`fraktor_actor_kernel::kernel::sync::LockFactory` は残っていません。
+
+`fraktor_actor::adaptor` の `ChannelBoundary`、`attach_wait_driver`、`SpawnedActorSystem` などは、`fraktor-actor` が定義する型なので、パスは変わりません。
+
+バンドル（`fraktor-actor`）の execution host を使うバイナリで、kernel の型だけを使い、`fraktor_actor` の項目を何も名指ししないものは、`extern crate fraktor_actor as _;` を書いて `fraktor-actor` をリンクの対象に入れてください。バンドルを使わず、`define_execution_host!` で自前の host を登録するバイナリには要りません。書くと、バンドルの host と記号が重なります。型の表示（`core::any::type_name` など）は変わりません。
+
 ## kernel を crate fraktor-actor-kernel に分けた（#931 S10-3、#950。A2 はオーナーの承認 e38910、公開の仕様 e38904）
 
 `fraktor_actor::kernel` は、新しい crate `fraktor-actor-kernel` の `kernel` モジュールを再公開するようになりました。ask の一族の型と固有メソッドも kernel の crate に移りました。
@@ -110,7 +147,7 @@ Rust の import は旧パス `fraktor_actor::kernel::<module>::...` のまま使
 
 #### 修正前の比較実測（Rust `be0cf867`）
 
-[Rust の旧版](https://github.com/j5ik2o/fraktor-ng-rs/commit/be0cf867cfcbc75e05eb3df657f709e8fb6bbd75) と [Pekko v2.0.0](https://github.com/apache/pekko/commit/9fbd2283b1cf701c90a1223bf621942c191db61f) を比較しました。Pekko は `PekkoConsoleReporter` と `reportAndClearMetrics` の消去処理だけを動かしました。各条件で報告中の同一キーの再登録を避け、5回ずつ実行して同じ結果を得ました。
+[Rust の旧版](https://github.com/ideo-plus/fraktor-rs/commit/be0cf867cfcbc75e05eb3df657f709e8fb6bbd75) と [Pekko v2.0.0](https://github.com/apache/pekko/commit/9fbd2283b1cf701c90a1223bf621942c191db61f) を比較しました。Pekko は `PekkoConsoleReporter` と `reportAndClearMetrics` の消去処理だけを動かしました。各条件で報告中の同一キーの再登録を避け、5回ずつ実行して同じ結果を得ました。
 
 - **成功**　平均ゲージ1つで定期報告を無効にして同期の消去付き報告を行うと、出力は両者とも231バイトで一致しました。どちらも登録を消去し、次の報告にキーは出ませんでした。
 - **単独の write 失敗**　Pekko の `PrintStream` は `IOException` を吸収し、`checkError()` は真になりました。失敗した最初の17バイト以外は出力され、報告は正常に戻り、登録は消去されました。旧版の Rust では、直接報告は write エラーを返し、手動報告は `Ok(())` を返しました。いずれも失敗した write で出力が止まりました。消去付き報告は登録を復元し、次に正常な出力先へ報告すると同じキーが出ました。
@@ -119,7 +156,7 @@ Rust の import は旧パス `fraktor_actor::kernel::<module>::...` のまま使
 
 旧版でも復元時には再登録した値を優先しました。当時の試験 `failed_clear_restores_old_values_and_keeps_an_explicit_replacement` では、値42の平均ゲージを報告中に明示的に消去して同じキーに99を登録すると、次の報告に出た値は99でした。
 
-公式原典は [Pekko v2.0.0 の MetricsKit.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111) と [PekkoConsoleReporter.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L58-L59)、issue は [#530](https://github.com/j5ik2o/fraktor-ng-rs/issues/530) です。
+公式原典は [Pekko v2.0.0 の MetricsKit.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111) と [PekkoConsoleReporter.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L58-L59)、issue は [#530](https://github.com/ideo-plus/fraktor-rs/issues/530) です。
 
 ## fraktor-actor の監督失敗区分（#301）
 
@@ -142,6 +179,27 @@ FailureKind::PostRestart => Directive::Stop,
 ```rust
 FailureKind::NonException => Directive::Escalate,
 ```
+
+## fraktor-actor の decider が受け取る失敗の値（#714）
+
+decider の2つ目の引数を、`FailureKind` から `&FailureCause` に変えました。Pekko の `Decider`（`PartialFunction[Throwable, Directive]`）が投げられた値そのものを受け取るのに合わせたものです。`SupervisorStrategy::with_decider` に渡すクロージャと、`SupervisorStrategy::default_decider` の引数が変わります。
+
+区分で判断していたコードは、`cause.kind()` で同じ判断ができます。
+
+```rust
+// 旧
+SupervisorStrategy::one_for_one(3).with_decider(|_, kind| match kind {
+  FailureKind::Initialization => Directive::Stop,
+  _ => Directive::Restart,
+})
+// 新
+SupervisorStrategy::one_for_one(3).with_decider(|_, cause| match cause.kind() {
+  FailureKind::Initialization => Directive::Stop,
+  _ => Directive::Restart,
+})
+```
+
+`default_decider` に委ねるコードは、受け取った `cause` をそのまま渡してください。値で判断するときは、`cause.is::<T>()` と `cause.with_ref::<T, _>(|value| ...)` で、アクターが `panic_any` で投げた値を読めます。初期化の失敗と再起動の失敗は、原典の `ActorInitializationException` と `PostRestartException` に当たる包みで、中の値は `cause.cause()`、再起動の元の原因は `cause.original_cause()` で読めます。
 
 ## fraktor-actor の dead letter listener の登録パス（#460）
 

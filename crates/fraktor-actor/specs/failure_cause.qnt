@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// #714: the value a failure raised, as the deciders and the restart hooks
+// see it. Pekko v2.0.0 hands the same Throwable along the whole path:
+// - handleInvokeFailure sends Failed(self, t, uid) to the parent
+//   (dungeon/FaultHandling.scala:215-233).
+// - The parent's strategy calls decider.applyOrElse(cause, ...) with that
+//   value (actor/FaultHandling.scala:365-389). Escalate rethrows f.cause, so
+//   the grandparent's decider sees the same value; a decider that throws
+//   escalates its own value instead (dungeon/FaultHandling.scala:305-316).
+// - Restart sends Recreate(cause). faultRecreate runs
+//   preRestart(cause, message) on the old instance, finishRecreate runs
+//   postRestart(cause) on the new one and restarts each surviving child
+//   with the same cause (dungeon/FaultHandling.scala:91-118, :278-302).
+// - A failure inside finishRecreate fails the actor with
+//   PostRestartException(self, e, cause): the new value, wrapping the
+//   cause of the restart as originalCause (dungeon/FaultHandling.scala:297-301).
+//
+// The projection has a grandparent g, a parent p whose preRestart keeps
+// its children, and a child c. A cause is the kind of the value, the
+// value's number, and the number of the original cause a PostRestart
+// failure wraps (0 when it wraps none). A seen value of 0 means the hook
+// could not read the value.
+//
+// Broken modes, each the shape of a port that does not pass the value:
+//   KindOnly                : a decider reads only the kind of the failure.
+//   PostRestartWithoutCause : postRestart receives no cause.
+//   DropsOriginal           : a PostRestart failure loses its original cause.
+module failure_cause {
+  type Who = G | P | C
+  type Kind = Thrown | PostRestart
+  type Cause = { kind: Kind, value: int, original: int }
+  type Report = { from: Who, cause: Cause }
+  type Command = Recreate(Cause) | Terminate
+  type Answer = ARestart | AStop | AEscalate | AThrow
+  type Mode = Fixed | KindOnly | PostRestartWithoutCause | DropsOriginal
+
+  type Seen = {
+    pDecider: List[Cause], gDecider: List[Cause],
+    pPre: List[Cause], pPost: List[Cause], cPre: List[Cause], cPost: List[Cause],
+  }
+  type World = {
+    mode: Mode, reports: List[Report],
+    pCommands: List[Command], cCommands: List[Command],
+    pAlive: bool, cAlive: bool, nextValue: int, seen: Seen,
+  }
+  var w: World
+
+  pure def initial(mode: Mode): World = {
+    mode: mode, reports: [], pCommands: [], cCommands: [], pAlive: true, cAlive: true, nextValue: 1,
+    seen: { pDecider: [], gDecider: [], pPre: [], pPost: [], cPre: [], cPost: [] },
+  }
+
+  action initWith(mode: Mode): bool = w' = initial(mode)
+  action init = initWith(Fixed)
+
+  pure def thrown(value: int): Cause = { kind: Thrown, value: value, original: 0 }
+
+  pure def asDecided(mode: Mode, cause: Cause): Cause =
+    if (mode == KindOnly) { kind: cause.kind, value: 0, original: 0 } else cause
+
+  pure def asPostRestarted(mode: Mode, cause: Cause): Cause =
+    if (mode == PostRestartWithoutCause) { kind: Thrown, value: 0, original: 0 } else cause
+
+  pure def raise(x: World, from: Who, cause: Cause): World =
+    { ...x, reports: x.reports.append({ from: from, cause: cause }) }
+
+  // c fails while handling a message, throwing a fresh value.
+  action childThrows = all {
+    w.cAlive, w.reports == [], w.cCommands == [], w.pCommands == [], w.nextValue <= 3,
+    w' = { ...raise(w, C, thrown(w.nextValue)), nextValue: w.nextValue + 1 },
+  }
+
+  // p's decider answers for c's failure.
+  action decideAtP(answer: Answer): bool = all {
+    w.reports.length() > 0, w.reports.head().from == C,
+    val cause = w.reports.head().cause
+    val x = { ...w, reports: w.reports.tail(),
+      seen: { ...w.seen, pDecider: w.seen.pDecider.append(asDecided(w.mode, cause)) } }
+    w' = match answer {
+      | ARestart => { ...x, cCommands: x.cCommands.append(Recreate(cause)) }
+      | AStop => { ...x, cCommands: x.cCommands.append(Terminate) }
+      | AEscalate => raise(x, P, cause)
+      | AThrow => { ...raise(x, P, thrown(x.nextValue)), nextValue: x.nextValue + 1 }
+    },
+  }
+
+  // g's decider answers for p's failure.
+  action decideAtG(answer: Answer): bool = all {
+    w.reports.length() > 0, w.reports.head().from == P,
+    answer == ARestart or answer == AStop,
+    val cause = w.reports.head().cause
+    val x = { ...w, reports: w.reports.tail(),
+      seen: { ...w.seen, gDecider: w.seen.gDecider.append(asDecided(w.mode, cause)) } }
+    w' = if (answer == ARestart) { ...x, pCommands: x.pCommands.append(Recreate(cause)) }
+      else { ...x, pCommands: x.pCommands.append(Terminate) },
+  }
+
+  // p restarts: its hooks see the cause, and c, which p's preRestart keeps,
+  // restarts with the same cause.
+  action restartParent = all {
+    w.pAlive, w.pCommands.length() > 0,
+    match w.pCommands.head() {
+      | Recreate(cause) => w' = { ...w, pCommands: w.pCommands.tail(),
+          cCommands: if (w.cAlive) w.cCommands.append(Recreate(cause)) else w.cCommands,
+          seen: { ...w.seen, pPre: w.seen.pPre.append(cause),
+            pPost: w.seen.pPost.append(asPostRestarted(w.mode, cause)) } }
+      | Terminate => all { false, w' = w }
+    },
+  }
+
+  // c restarts; `ok` says whether its postRestart returns.
+  action restartChild(ok: bool): bool = all {
+    w.cAlive, w.cCommands.length() > 0,
+    match w.cCommands.head() {
+      | Recreate(cause) => {
+        val x = { ...w, cCommands: w.cCommands.tail(),
+          seen: { ...w.seen, cPre: w.seen.cPre.append(cause),
+            cPost: w.seen.cPost.append(asPostRestarted(w.mode, cause)) } }
+        val original = if (w.mode == DropsOriginal) 0 else cause.value
+        w' = if (ok) x
+          else { ...raise(x, C, { kind: PostRestart, value: x.nextValue, original: original }),
+            nextValue: x.nextValue + 1 }
+      }
+      | Terminate => all { false, w' = w }
+    },
+  }
+
+  action stopChild = all {
+    w.cAlive, w.cCommands.length() > 0, w.cCommands.head() == Terminate,
+    w' = { ...w, cAlive: false, cCommands: [] },
+  }
+
+  action stopParent = all {
+    w.pAlive, w.pCommands.length() > 0, w.pCommands.head() == Terminate,
+    w' = { ...w, pAlive: false, cAlive: false, pCommands: [], cCommands: [] },
+  }
+
+  pure def decided(s: Seen, cause: Cause): bool =
+    s.pDecider.indices().exists(i => s.pDecider[i] == cause) or s.gDecider.indices().exists(i => s.gDecider[i] == cause)
+
+  // Every cause a restart hook sees is one a decider answered with.
+  val hooksSeeDecidedCauses = {
+    val s = w.seen
+    s.cPre.indices().forall(i => decided(s, s.cPre[i])) and s.cPost.indices().forall(i => decided(s, s.cPost[i]))
+      and s.pPre.indices().forall(i => decided(s, s.pPre[i])) and s.pPost.indices().forall(i => decided(s, s.pPost[i]))
+  }
+  // A PostRestart failure wraps the cause of a restart c went through.
+  val postRestartWrapsADecidedCause = w.seen.pDecider.indices().forall(i => {
+    val cause = w.seen.pDecider[i]
+    cause.kind != PostRestart or w.seen.cPre.indices().exists(j => w.seen.cPre[j].value == cause.original)
+  })
+  val invariant = hooksSeeDecidedCauses and postRestartWrapsADecidedCause
+
+  action step = any {
+    childThrows,
+    { nondet answer = oneOf(Set(ARestart, AStop, AEscalate, AThrow)) decideAtP(answer) },
+    { nondet answer = oneOf(Set(ARestart, AStop)) decideAtG(answer) },
+    restartParent, restartChild(true), restartChild(false), stopChild, stopParent,
+    all { w.reports == [], w.pCommands == [], w.cCommands == [], w' = w },
+  }
+
+  run restartHandsTheThrownValueToTheHooksTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(true))
+      .expect(invariant and w.seen.pDecider == [thrown(1)] and w.seen.cPre == [thrown(1)]
+        and w.seen.cPost == [thrown(1)] and w.reports == [])
+
+  run aFailedPostRestartWrapsTheRestartCauseTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AStop)).then(stopChild)
+      .expect(invariant and w.seen.pDecider == [thrown(1), { kind: PostRestart, value: 2, original: 1 }]
+        and w.seen.cPost == [thrown(1)] and not(w.cAlive))
+
+  run escalateHandsTheSameValueUpAndToTheSurvivorTest =
+    init.then(childThrows).then(decideAtP(AEscalate)).then(decideAtG(ARestart))
+      .then(restartParent).then(restartChild(true))
+      .expect(invariant and w.seen.pDecider == [thrown(1)] and w.seen.gDecider == [thrown(1)]
+        and w.seen.pPre == [thrown(1)] and w.seen.pPost == [thrown(1)]
+        and w.seen.cPre == [thrown(1)] and w.seen.cPost == [thrown(1)])
+
+  run aThrowingDeciderEscalatesItsOwnValueTest =
+    init.then(childThrows).then(decideAtP(AThrow)).then(decideAtG(ARestart))
+      .then(restartParent).then(restartChild(true))
+      .expect(invariant and w.seen.pDecider == [thrown(1)] and w.seen.gDecider == [thrown(2)]
+        and w.seen.pPost == [thrown(2)] and w.seen.cPre == [thrown(2)] and w.seen.cPost == [thrown(2)])
+
+  run aDeciderReadingOnlyTheKindIsDetectedTest =
+    initWith(KindOnly).then(childThrows).then(decideAtP(ARestart)).then(restartChild(true))
+      .expect(not(hooksSeeDecidedCauses) and w.seen.pDecider == [{ kind: Thrown, value: 0, original: 0 }])
+
+  run aPostRestartWithoutTheCauseIsDetectedTest =
+    initWith(PostRestartWithoutCause).then(childThrows).then(decideAtP(ARestart)).then(restartChild(true))
+      .expect(not(hooksSeeDecidedCauses) and w.seen.cPost == [{ kind: Thrown, value: 0, original: 0 }])
+
+  run aPostRestartFailureWithoutItsOriginalIsDetectedTest =
+    initWith(DropsOriginal).then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AStop))
+      .expect(not(postRestartWrapsADecidedCause))
+}

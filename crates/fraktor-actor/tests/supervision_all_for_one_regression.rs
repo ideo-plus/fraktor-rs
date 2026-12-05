@@ -295,8 +295,8 @@ fn initialization_failure_stops_all_siblings_and_obeys_restart_permission() {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let dead_letters = spec.system().dead_letters().path().to_string();
     let attempts = Arc::new(AtomicUsize::new(0));
-    let strategy = SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded).with_decider(move |_, kind| {
-      assert_eq!(kind, FailureKind::Initialization);
+    let strategy = SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded).with_decider(move |_, cause| {
+      assert_eq!(cause.kind(), FailureKind::Initialization);
       if restart {
         Directive::Restart
       } else {
@@ -394,8 +394,8 @@ fn decider_panics_on_kill_and_initialization_fail_the_supervisor() {
       move || {
         generations.fetch_add(1, Ordering::SeqCst);
         SupervisorActor {
-          strategy: SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded).with_decider(move |_, kind| {
-            assert_eq!(kind, failure);
+          strategy: SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded).with_decider(move |_, cause| {
+            assert_eq!(cause.kind(), failure);
             panic!("decider failure");
           }),
           created: 0,
@@ -912,8 +912,8 @@ fn retried_start_then_stop() -> (HookRecords, String, ActorRef, ActorRef, String
   let dead_letters = dead_letters_path(&spec);
   let sender = spec.test_actor();
   let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
-  let strategy = SupervisorStrategy::all_for_one(5, RestartWindow::Unbounded).with_decider(|_, kind| {
-    if kind == FailureKind::Initialization {
+  let strategy = SupervisorStrategy::all_for_one(5, RestartWindow::Unbounded).with_decider(|_, cause| {
+    if cause.kind() == FailureKind::Initialization {
       Directive::Restart
     } else {
       Directive::Stop

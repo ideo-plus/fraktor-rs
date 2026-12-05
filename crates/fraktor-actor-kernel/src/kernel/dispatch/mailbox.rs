@@ -17,7 +17,7 @@
 //! The mailbox of one actor.
 
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
-use core::mem;
+use core::{mem, time::Duration};
 
 use portable_atomic::{AtomicBool, Ordering};
 
@@ -44,6 +44,16 @@ enum CellSlot<C> {
   Present(Box<C>),
   /// The mailbox is closed; no cell may ever be acquired or reinserted.
   Closed,
+}
+
+/// What one offer of a normal message inside the gate came to.
+enum Offer {
+  /// The queue took the envelope.
+  Accepted,
+  /// The mailbox is closed; the envelope goes to dead letters.
+  Closed(Envelope),
+  /// The queue is full; the sender may wait for room and offer again.
+  Full(Envelope),
 }
 
 /// The state guarded by the mailbox's single gate lock: queued system messages
@@ -346,17 +356,39 @@ impl<C: MailboxCell> Mailbox<C> {
     self.executor.upgrade()
   }
 
-  /// Puts a normal message on the queue.
+  /// Puts a normal message on the queue. When a bounded queue is full and
+  /// waits for room ([`MessageQueue::wait_for_room`]), the sender waits
+  /// outside the gate and then offers again, until the queue takes the
+  /// envelope, the mailbox closes, or the push time-out runs out.
   ///
   /// # Errors
   ///
   /// Hands the envelope back when the mailbox has a queue of its own and is
-  /// closed, or when a bounded queue is full. The caller sends it to dead
-  /// letters.
+  /// closed, or when a bounded queue is still full once its push time-out
+  /// has run out. The caller sends it to dead letters.
   pub(crate) fn enqueue(&self, envelope: Envelope) -> Result<(), Envelope> {
     if self.shares_queue {
       return self.queue.enqueue(envelope);
     }
+    let mut spent = Duration::ZERO;
+    let mut envelope = envelope;
+    loop {
+      match self.offer(envelope) {
+        | Offer::Accepted => return Ok(()),
+        | Offer::Closed(refused) => return Err(refused),
+        | Offer::Full(refused) => {
+          if !self.queue.wait_for_room(&mut spent) {
+            return Err(refused);
+          }
+          envelope = refused;
+        },
+      }
+    }
+  }
+
+  /// Offers a normal message once, inside the gate: a closed mailbox turns it
+  /// away, and an open one hands it to the queue.
+  fn offer(&self, envelope: Envelope) -> Offer {
     // The queue may run a function the user gave it; it runs here, before
     // the gate is taken, and a panic in it drops the envelope outside every
     // lock (invariant I16).
@@ -365,10 +397,13 @@ impl<C: MailboxCell> Mailbox<C> {
     let queue = &self.queue;
     self.gate.with(|gate| {
       if status.is_closed() {
-        Err(envelope.into_envelope())
+        Offer::Closed(envelope.into_envelope())
       } else {
         gate.note_normal_enqueue();
-        queue.enqueue_classified(envelope)
+        match queue.enqueue_classified(envelope) {
+          | Ok(()) => Offer::Accepted,
+          | Err(refused) => Offer::Full(refused),
+        }
       }
     })
   }
@@ -558,7 +593,14 @@ impl<C: MailboxCell> Mailbox<C> {
     });
     match held {
       | None => CloseDrain::empty(),
-      | Some((messages, system, cell)) => CloseDrain { messages, system: Vec::from(system), cell },
+      | Some((messages, system, cell)) => {
+        // Senders waiting for room in the drained queue are woken outside
+        // the gate, and each finds the mailbox closed.
+        if !shares_queue {
+          queue.wake_waiting_senders();
+        }
+        CloseDrain { messages, system: Vec::from(system), cell }
+      },
     }
   }
 

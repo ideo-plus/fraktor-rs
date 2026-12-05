@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Replays the named runs of `crates/fraktor-testkit/specs/test_actor_auto_receive.qnt`
+// from `test_actor_auto_receive_traces.json` (written by
+// `python3 scripts/quint_run_fixtures.py test_actor_auto_receive`) on two real
+// probes: an observer and the target it sends to.
+//
+// The observer sends every message, may watch the target, and listens to the
+// dead letters. After each step the replay drains the observer's queue and
+// keeps the counts: `deadLetters` counts the dead letters addressed to the
+// target, `terminated` the observer's `Terminated` for the target, and
+// `identified` and `unidentified` the `ActorIdentity` replies that name the
+// target and that name no actor. `running` is whether the system still has the
+// target. The target's own queue is never read, so a stop finds every message
+// that entered it.
+//
+// `sendIdentifyFromAnotherThread` and `sendKillFromAnotherThread` send from a
+// new thread that a relay actor starts and joins inside its own `receive`, so
+// the thread that drives the system holds it while the target's handler runs
+// on the new one; `senderFailed` is whether that thread panicked.
+// `stopWithAMessageInHand` installs a pilot on the target that sends the
+// target one more message and stops it, then sends the target the message
+// the pilot handles.
+//
+// The negative controls replay the runs of the copies that keep each behavior
+// from before #1192: `Identify` enters the queue, `Kill` enters the queue and
+// leaves the target running, and the stopped target keeps its queue from dead
+// letters. Two more replay the first form of #1192 (#1257): the sender on
+// another thread enters the system and fails, and the messages in hand and
+// pending when the target stops stay out of dead letters.
+
+use core::time::Duration;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
+};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
+use serde::Deserialize;
+
+const DRAIN: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Observed {
+  running: bool,
+  watched: bool,
+  dead_letters: u32,
+  terminated: u32,
+  identified: u32,
+  unidentified: u32,
+  sender_failed: bool,
+}
+
+#[derive(Deserialize)]
+struct Row {
+  action: String,
+  #[serde(flatten)]
+  state: Observed,
+}
+
+#[derive(Debug)]
+struct Diverged {
+  step: String,
+  model: Observed,
+  probe: Observed,
+}
+
+enum Seen {
+  DeadLetter,
+  Terminated,
+  Identified,
+  Unidentified,
+  Other,
+}
+
+struct Replay {
+  system: ActorSystem,
+  observer: TestProbe,
+  target: TestProbe,
+  target_ref: ActorRef,
+  relay: ActorRef,
+  sender_failed: Arc<AtomicBool>,
+  observed: Observed,
+  sent: u32,
+}
+
+struct FromAnotherThread {
+  target: ActorRef,
+  sender: ActorRef,
+  // `None` sends `Kill`, `Some(id)` sends `Identify` with that id.
+  identify: Option<u32>,
+}
+
+/// Sends a message to the target from a thread it starts and joins inside
+/// its own `receive`, while the replay's thread drives the system.
+struct Relay {
+  sender_failed: Arc<AtomicBool>,
+}
+
+impl Actor for Relay {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
+      return;
+    };
+    let (target, sender, identify) = (request.target.clone(), request.sender.clone(), request.identify);
+    let sent = thread::spawn(move || match identify {
+      | Some(id) => target.tell(Identify::new(id), sender),
+      | None => target.tell(Kill, sender),
+    })
+    .join();
+    if sent.is_err() {
+      self.sender_failed.store(true, Ordering::SeqCst);
+    }
+  }
+}
+
+/// Sends the target one more message, then stops it, while the target
+/// handles the message the pilot runs on.
+struct StopWithAMessageBehind {
+  system: WeakActorSystem,
+  target: ActorRef,
+}
+
+impl AutoPilot for StopWithAMessageBehind {
+  fn run(&mut self, sender: &ActorRef, _message: Message) -> AutoPilotControl {
+    self.target.tell("behind", sender.clone());
+    self.system.stop(&self.target);
+    AutoPilotControl::NoAutoPilot
+  }
+}
+
+impl Replay {
+  fn new() -> Self {
+    let mut system = ActorSystem::new("TestActorAutoReceiveMbt", Arc::new(ChannelBoundary::new()));
+    let observer = TestProbe::with_name(&mut system, "observer");
+    let target = TestProbe::with_name(&mut system, "target");
+    system
+      .event_stream()
+      .subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>())
+      .expect("the observer is non-null");
+    let sender_failed = Arc::new(AtomicBool::new(false));
+    let relay = system.actor_of(Props::new({
+      let sender_failed = Arc::clone(&sender_failed);
+      move || Relay { sender_failed: Arc::clone(&sender_failed) }
+    }));
+    system.run_until_idle();
+    let target_ref = target.ref_handle();
+    let observed = Observed {
+      running: true,
+      watched: false,
+      dead_letters: 0,
+      terminated: 0,
+      identified: 0,
+      unidentified: 0,
+      sender_failed: false,
+    };
+    Self { system, observer, target, target_ref, relay, sender_failed, observed, sent: 0 }
+  }
+
+  fn send_from_another_thread(&mut self, identify: bool) {
+    self.sent += 1;
+    let identify = identify.then_some(self.sent);
+    let request = FromAnotherThread { target: self.target_ref.clone(), sender: self.observer.ref_handle(), identify };
+    self.observer.send(&self.relay, request);
+  }
+
+  fn step(&mut self, action: &str) {
+    match action {
+      | "init" => {},
+      | "watchTarget" => {
+        self.observer.watch(&self.target_ref);
+        self.observed.watched = true;
+      },
+      | "sendMessage" => self.observer.send(&self.target_ref, "message"),
+      | "sendIdentify" => {
+        self.sent += 1;
+        self.observer.send(&self.target_ref, Identify::new(self.sent));
+      },
+      | "sendKill" => self.observer.send(&self.target_ref, Kill),
+      | "sendPoisonPill" => self.observer.send(&self.target_ref, PoisonPill),
+      | "stopTarget" => self.system.stop(&self.target_ref),
+      | "sendIdentifyFromAnotherThread" => self.send_from_another_thread(true),
+      | "sendKillFromAnotherThread" => self.send_from_another_thread(false),
+      | "stopWithAMessageInHand" => {
+        self
+          .target
+          .set_auto_pilot(StopWithAMessageBehind { system: self.system.downgrade(), target: self.target_ref.clone() });
+        self.observer.send(&self.target_ref, "in hand");
+      },
+      | other => panic!("unmapped Quint action {other}"),
+    }
+  }
+
+  fn observe(&mut self) -> Observed {
+    let target_ref = self.target_ref.clone();
+    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(DRAIN), |message: &Message| {
+      Some(classify(message, &target_ref))
+    });
+    for kind in seen {
+      match kind {
+        | Seen::DeadLetter => self.observed.dead_letters += 1,
+        | Seen::Terminated => self.observed.terminated += 1,
+        | Seen::Identified => self.observed.identified += 1,
+        | Seen::Unidentified => self.observed.unidentified += 1,
+        | Seen::Other => {},
+      }
+    }
+    self.observed.running = !self.system.is_actor_terminated(&self.target_ref);
+    self.observed.sender_failed = self.sender_failed.load(Ordering::SeqCst);
+    self.observed
+  }
+}
+
+fn classify(message: &Message, target: &ActorRef) -> Seen {
+  if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+    return if letter.recipient() == target { Seen::DeadLetter } else { Seen::Other };
+  }
+  if let Some(terminated) = message.downcast_ref::<Terminated>() {
+    return if terminated.target() == target { Seen::Terminated } else { Seen::Other };
+  }
+  if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+    return match identity.actor_ref() {
+      | Some(actor) if actor == target => Seen::Identified,
+      | Some(_) => Seen::Other,
+      | None => Seen::Unidentified,
+    };
+  }
+  Seen::Other
+}
+
+fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
+  let runs: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).expect("the Quint fixture decodes");
+  runs
+    .into_iter()
+    .map(|(run, rows)| (run, serde_json::from_value(rows).expect("each row carries the observed fields")))
+    .collect()
+}
+
+fn replay(rows: &[Row]) -> Result<(), Diverged> {
+  let mut replay = Replay::new();
+  for row in rows {
+    replay.step(&row.action);
+    let probe = replay.observe();
+    if probe != row.state {
+      return Err(Diverged { step: row.action.clone(), model: row.state, probe });
+    }
+  }
+  Ok(())
+}
+
+fn assert_rejected(json: &str, steps: &[&str], fixed: impl Fn(&Observed, &Observed) -> bool) {
+  for (run, rows) in runs(json) {
+    match replay(&rows) {
+      | Err(Diverged { step, model, probe }) if steps.contains(&step.as_str()) && fixed(&model, &probe) => {},
+      | Ok(()) => panic!("{run}: the probe follows the copy from before #1192"),
+      | Err(diverged) => panic!("{run}: the probe must leave the copy at one of {steps:?}: {diverged:?}"),
+    }
+  }
+}
+
+#[test]
+fn test_actor_auto_receive_replays_the_selected_runs() {
+  for (run, rows) in runs(include_str!("test_actor_auto_receive_traces.json")) {
+    if let Err(diverged) = replay(&rows) {
+      panic!("{run}: {diverged:?}");
+    }
+  }
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_queued_identify() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_identify_is_a_message_traces.json"),
+    &["sendIdentify"],
+    |model, probe| probe.identified == model.identified + 1,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_queued_kill() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_kill_is_a_message_traces.json"),
+    &["sendKill"],
+    |model, probe| model.running && !probe.running,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_kept_queue() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_queue_is_kept_traces.json"),
+    &["sendKill", "sendPoisonPill", "stopTarget"],
+    |model, probe| probe.dead_letters > model.dead_letters,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_sender_entering_the_system() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_sender_enters_the_system_traces.json"),
+    &["sendIdentifyFromAnotherThread", "sendKillFromAnotherThread"],
+    |model, probe| model.sender_failed && !probe.sender_failed,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_kept_message_in_hand() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_in_hand_is_kept_traces.json"),
+    &["stopWithAMessageInHand"],
+    |model, probe| probe.dead_letters == model.dead_letters + 2,
+  );
+}

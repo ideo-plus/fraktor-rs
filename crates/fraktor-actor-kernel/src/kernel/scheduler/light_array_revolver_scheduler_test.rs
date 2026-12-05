@@ -23,11 +23,14 @@ use portable_atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::ClockCorrection;
-use crate::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use crate::kernel::actor::{Actor, ActorContext, DeadLetter, Props, SchedulerSettings};
+use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{
-  FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler, TaskExecutor,
+  FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, RepeatControl, ScheduleError, Scheduler,
+  SchedulerTask, TaskExecutor,
 };
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
@@ -683,6 +686,39 @@ fn close_runs_only_task_run_on_close_and_rejects_new_tasks() {
 }
 
 #[test]
+fn close_logs_a_failing_task_run_on_close_to_its_log_and_runs_the_next_close_task() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  scheduler.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(1))));
+  let logged = Arc::new(Mutex::new(Vec::new()));
+  let log_target = Arc::clone(&logged);
+  scheduler.set_timer_task_log(Arc::new(move |message: String, cause_type: &'static str, _payload| {
+    log_target.lock().push((message, cause_type));
+  }));
+  let executor = Arc::new(RecordingExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+  for _ in 0..2 {
+    let ran = Arc::clone(&ran);
+    scheduler
+      .schedule_once(
+        Duration::from_millis(50),
+        Arc::new(FnSchedulerTask::run_on_close(move || {
+          ran.fetch_add(1, Ordering::SeqCst);
+        })),
+        Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+      )
+      .expect("run_on_close");
+  }
+
+  scheduler.close();
+
+  assert_eq!(ran.load(Ordering::SeqCst), 2);
+  assert_eq!(*logged.lock(), alloc::vec![(String::from("boom"), "test::Boom")]);
+  assert!(executor.failures().is_empty());
+}
+
+#[test]
 fn validation_rejects_zero_period_and_excessive_delay() {
   let step = Duration::from_millis(20);
   let settings = SchedulerSettings::new(step);
@@ -789,6 +825,16 @@ fn repeating_tasks_abort_on_failure_catcher_error() {
 #[test]
 fn repeating_message_stops_when_receiver_mailbox_is_closed() {
   let mut system = ActorSystem::new("LarsS3StopTest", Arc::new(ChannelBoundary::new()));
+  let dead_letters = Arc::new(AtomicUsize::new(0));
+  let probe = system.function_ref("dead-letter-probe", {
+    let dead_letters = Arc::clone(&dead_letters);
+    move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<DeadLetter>().is_some() {
+        dead_letters.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
   let received = Arc::new(AtomicUsize::new(0));
   let target = system.actor_of(Props::new({
     let r = Arc::clone(&received);
@@ -803,30 +849,77 @@ fn repeating_message_stops_when_receiver_mailbox_is_closed() {
 
   assert_eq!(drain_until_sleep(&scheduler), step);
 
-  let handle = scheduler
+  let _handle = scheduler
     .schedule_with_fixed_delay_message(step, step, target.clone(), Message::new("ping"), sender, executor)
     .expect("schedule_with_fixed_delay_message");
 
-  // First fire while actor is alive.
   for _ in 0..2 {
     clock.advance(step);
     let _ = drain_until_sleep(&scheduler);
   }
-  assert!(!handle.is_cancelled());
+  system.run_until_idle();
+  assert!(received.load(Ordering::SeqCst) > 0);
 
-  // Stop actor and drain until mailbox closes.
   system.stop(&target);
   system.run_until_idle();
   assert!(target.mailbox_is_closed());
+  let before_stop_round = dead_letters.load(Ordering::SeqCst);
 
-  // Next fire sees mailbox_is_closed() and cancels the repeating schedule.
+  // The first round after the stop delivers to dead letters and ends the repetition.
   for _ in 0..4 {
     clock.advance(step);
     let _ = drain_until_sleep(&scheduler);
   }
-  assert!(handle.is_cancelled());
+  system.run_until_idle();
+  assert_eq!(dead_letters.load(Ordering::SeqCst), before_stop_round + 1);
 
   system.terminate();
+}
+
+struct StopOnRound {
+  rounds: Arc<AtomicUsize>,
+  stop_on: usize,
+}
+
+impl SchedulerTask for StopOnRound {
+  fn run(&self) {
+    self.rounds.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn run_repeating(&self) -> RepeatControl {
+    if self.rounds.fetch_add(1, Ordering::SeqCst) + 1 == self.stop_on {
+      RepeatControl::Stop
+    } else {
+      RepeatControl::Continue
+    }
+  }
+}
+
+#[test]
+fn repeating_tasks_stop_after_the_round_that_returns_stop() {
+  for fixed_rate in [false, true] {
+    let step = Duration::from_millis(10);
+    let clock = Arc::new(ManualClock::new(0));
+    let scheduler =
+      LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+    let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+    assert_eq!(drain_until_sleep(&scheduler), step);
+
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let task: Arc<dyn SchedulerTask> = Arc::new(StopOnRound { rounds: Arc::clone(&rounds), stop_on: 2 });
+    let _handle = if fixed_rate {
+      scheduler.schedule_at_fixed_rate(step, step, task, executor)
+    } else {
+      scheduler.schedule_with_fixed_delay(step, step, task, executor)
+    }
+    .expect("schedule repeating task");
+
+    for _ in 0..10 {
+      clock.advance(step);
+      let _ = drain_until_sleep(&scheduler);
+    }
+    assert_eq!(rounds.load(Ordering::SeqCst), 2, "fixed_rate={fixed_rate}");
+  }
 }
 
 #[test]

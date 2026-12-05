@@ -24,6 +24,12 @@ RUNS = (
     "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
     "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
     "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
+    "aResumeAnswersOnlyTheFailedChildTest",
+    # These end with sends pending, so the replay steps the actors and sees
+    # the order of a parent's sends to its children (#1222, #1230).
+    "childSuspendAndRecreateGoByNameTest",
+    "childTerminateGoesByNameTest",
+    "childTerminateOfARetriedStartGoesByNameTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = (
@@ -38,7 +44,7 @@ def project_world(world: dict) -> dict:
     kept = {field: world[field] for field in ("rootChildren", "guardianDown", "fnRoot")}
     # The notices are keyed by a record, which a Rust map cannot take as a key.
     notices = [{"#tup": [ref["name"], ref["inc"], count]} for ref, count in world["notices"]["#map"]]
-    return {"actors": {"#map": actors}, "notices": notices, **kept}
+    return {"actors": {"#map": actors}, "notices": notices, "childSends": world["g"]["childSends"], **kept}
 
 
 # The runs from `init` that the replay drives on an actor tree: by running
@@ -80,6 +86,11 @@ FIXTURE = actor_fixture("actor_termination",
             ("no_set_failed_on_terminate", "NoSetFailedOnTerminate", ("noSetFailedOnTerminateLeavesFailedUnsetTest",)),
             ("recreate_unsuspended", "RecreateUnsuspended",
              ("recreateUnsuspendedRestartsTheSkippedChildTest",)),
+            ("resume_siblings", "ResumeSiblings", ("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest",)),
+            ("creation_order_children", "CreationOrderChildren",
+             ("childSuspendAndRecreateGoByNameTest",)),
+            ("creation_order_terminate", "CreationOrderTerminate",
+             ("childTerminateGoesByNameTest", "childTerminateOfARetriedStartGoesByNameTest")),
         )
     ),
 )

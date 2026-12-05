@@ -18,14 +18,28 @@
 
 use std::panic::catch_unwind;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::Actor;
+use fraktor_actor_kernel::kernel::actor::ActorContext;
+use fraktor_actor_kernel::kernel::actor::ActorIdentity;
+use fraktor_actor_kernel::kernel::actor::AllDeadLetters;
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
+use fraktor_actor_kernel::kernel::actor::Identify;
+use fraktor_actor_kernel::kernel::actor::Kill;
+use fraktor_actor_kernel::kernel::actor::PoisonPill;
+use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use super::TestProbe;
@@ -232,4 +246,159 @@ fn receive_while_takes_the_messages_of_the_probe() {
 
   assert_eq!(received, vec![1]);
   probe.expect_msg_within(Duration::from_millis(200), "stop");
+}
+
+#[test]
+fn a_message_sent_after_the_poison_pill_goes_to_dead_letters() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let mut target = TestProbe::with_name(&mut system, "target");
+  let mut watcher = TestProbe::with_name(&mut system, "watcher");
+  let mut listener = TestProbe::with_name(&mut system, "listener");
+  system
+    .event_stream()
+    .subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>())
+    .expect("subscribe to DeadLetter");
+  let target_ref = target.ref_handle();
+  watcher.watch(&target_ref);
+
+  target_ref.tell(PoisonPill, watcher.ref_handle());
+  target_ref.tell("after the pill", watcher.ref_handle());
+
+  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
+  assert_eq!(*terminated.target(), target_ref);
+  let letter = listener.expect_msg_type::<DeadLetter>();
+  assert!(*letter.message() == "after the pill", "the dead letter carries {:?}", letter.message());
+  assert_eq!(*letter.recipient(), target_ref);
+  target.expect_no_message(Duration::from_millis(100));
+}
+
+#[test]
+fn a_probe_that_subscribes_to_dead_letters_does_not_receive_its_own_after_the_poison_pill() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let target = TestProbe::with_name(&mut system, "target");
+  let mut watcher = TestProbe::with_name(&mut system, "watcher");
+  let target_ref = target.ref_handle();
+  system
+    .event_stream()
+    .subscribe(Some(target_ref.clone()), EventClass::of::<AllDeadLetters>())
+    .expect("subscribe to AllDeadLetters");
+  watcher.watch(&target_ref);
+
+  let (sent, done) = mpsc::channel();
+  let sender = watcher.ref_handle();
+  let sending = target_ref.clone();
+  thread::spawn(move || {
+    sending.tell(PoisonPill, sender.clone());
+    sending.tell("after the pill", sender);
+    let _ = sent.send(());
+  });
+  done.recv_timeout(Duration::from_secs(10)).expect("the sends return although the probe receives dead letters");
+
+  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
+  assert_eq!(*terminated.target(), target_ref);
+}
+
+struct StopOwnProbe {
+  system: WeakActorSystem,
+  probe: ActorRef,
+}
+
+impl AutoPilot for StopOwnProbe {
+  fn run(&mut self, _sender: &ActorRef, _message: Message) -> AutoPilotControl {
+    self.system.stop(&self.probe);
+    AutoPilotControl::NoAutoPilot
+  }
+}
+
+#[test]
+fn a_message_in_hand_when_the_probe_stops_goes_to_dead_letters() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let target = TestProbe::with_name(&mut system, "target");
+  let mut listener = TestProbe::with_name(&mut system, "listener");
+  system
+    .event_stream()
+    .subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>())
+    .expect("subscribe to DeadLetter");
+  let target_ref = target.ref_handle();
+  target.set_auto_pilot(StopOwnProbe { system: system.downgrade(), probe: target_ref.clone() });
+
+  target_ref.tell("in hand", listener.ref_handle());
+
+  let letter = listener.expect_msg_type::<DeadLetter>();
+  assert!(*letter.message() == "in hand", "the dead letter carries {:?}", letter.message());
+  assert_eq!(*letter.recipient(), target_ref);
+  assert_eq!(*letter.sender(), listener.ref_handle());
+}
+
+struct FromAnotherThread {
+  target: ActorRef,
+  sender: ActorRef,
+  kill: bool,
+}
+
+/// Sends `Kill` or `Identify` from a thread it starts and joins inside its own
+/// `receive`, so the system is lent to the driving thread while the probe's
+/// handler runs on the new one.
+struct Relay {
+  sender_failed: Arc<AtomicBool>,
+}
+
+impl Actor for Relay {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
+      return;
+    };
+    let (target, sender, kill) = (request.target.clone(), request.sender.clone(), request.kill);
+    let sent = thread::spawn(move || {
+      if kill {
+        target.tell(Kill, sender);
+      } else {
+        target.tell(Identify::new(7_u32), sender);
+      }
+    })
+    .join();
+    if sent.is_err() {
+      self.sender_failed.store(true, Ordering::SeqCst);
+    }
+  }
+}
+
+fn spawn_relay(system: &mut ActorSystem) -> (ActorRef, Arc<AtomicBool>) {
+  let sender_failed = Arc::new(AtomicBool::new(false));
+  let relay = system.actor_of(Props::new({
+    let sender_failed = Arc::clone(&sender_failed);
+    move || Relay { sender_failed: Arc::clone(&sender_failed) }
+  }));
+  (relay, sender_failed)
+}
+
+#[test]
+fn an_identify_from_another_thread_while_the_system_runs_is_answered() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let target = TestProbe::with_name(&mut system, "target");
+  let mut listener = TestProbe::with_name(&mut system, "listener");
+  let (relay, sender_failed) = spawn_relay(&mut system);
+  let target_ref = target.ref_handle();
+
+  listener.send(&relay, FromAnotherThread { target: target_ref.clone(), sender: listener.ref_handle(), kill: false });
+
+  let identity = listener.expect_msg_type::<ActorIdentity>();
+  assert_eq!(identity.actor_ref(), Some(&target_ref));
+  assert!(!sender_failed.load(Ordering::SeqCst), "the sender on another thread failed");
+}
+
+#[test]
+fn a_kill_from_another_thread_while_the_system_runs_stops_the_probe() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let target = TestProbe::with_name(&mut system, "target");
+  let mut watcher = TestProbe::with_name(&mut system, "watcher");
+  let (relay, sender_failed) = spawn_relay(&mut system);
+  let target_ref = target.ref_handle();
+  watcher.watch(&target_ref);
+
+  watcher.send(&relay, FromAnotherThread { target: target_ref.clone(), sender: watcher.ref_handle(), kill: true });
+
+  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
+  assert_eq!(*terminated.target(), target_ref);
+  assert!(!sender_failed.load(Ordering::SeqCst), "the sender on another thread failed");
 }

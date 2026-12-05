@@ -47,12 +47,15 @@
 //! children, whether the `/user` guardian is down, and how many `Terminated`
 //! notices an outside watcher got for each incarnation. For each open actor
 //! it also compares the suspend count, the perpetrator of the failure the
-//! actor waits on, and whether it failed fatally (#482, #486).
+//! actor waits on, and whether it failed fatally (#482, #486). A stepped run
+//! also compares, after each step, the order of each send that reaches two
+//! or more idle children of one parent with the order in which the sends
+//! reserve the runs of those children's mailboxes (#1222, #1230).
 //!
-//! Negative controls: the same runs with `init` in ten of the model's broken
-//! modes, and a run of its own for each of seven more, must not replay. Each must
-//! part from the system at the state, after the action, and in the actors the
-//! mode changes.
+//! Negative controls: the same runs with `init` in twelve of the model's
+//! broken modes, and a run of its own for each of eight more, must not
+//! replay. Each must part from the system at the state, after the action,
+//! and in the actors, or the order of the sends, the mode changes.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet, VecDeque},
@@ -71,7 +74,7 @@ use crate::kernel::{
   executor::{ActorCell, Executor},
   message::Message,
   setup::ActorSystemSetup,
-  supervision::{Directive, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy},
+  supervision::{Directive, FailureCause, GuardianSupervisorStrategy, SupervisorStrategy},
   sync::Arc,
   tests::{ChannelBoundary, UnwindCatcher},
 };
@@ -130,6 +133,9 @@ struct ModelWorld {
   notices: Vec<(String, i64, i64)>,
   root_children: BTreeSet<String>,
   guardian_down: bool,
+  // The idle children each send to more than one idle child goes to, in its
+  // order.
+  child_sends: Vec<Vec<String>>,
 }
 
 impl ModelWorld {
@@ -185,6 +191,7 @@ enum Answer {
   Stop,
   Escalate,
   Default,
+  Resume,
 }
 
 impl Answer {
@@ -194,14 +201,16 @@ impl Answer {
       | "DStop" => Self::Stop,
       | "DEscalate" => Self::Escalate,
       | "DDefault" => Self::Default,
+      | "DResume" => Self::Resume,
       | other => panic!("unknown directive {other}"),
     }
   }
 
-  fn decide(self, child: &ActorRef, failure: FailureKind) -> Directive {
+  fn decide(self, child: &ActorRef, failure: &FailureCause) -> Directive {
     match self {
       | Self::Restart => Directive::Restart,
       | Self::Stop => Directive::Stop,
+      | Self::Resume => Directive::Resume,
       | Self::Default => SupervisorStrategy::default_decider(child, failure),
       | Self::Escalate => panic!("the decider failed"),
     }
@@ -505,6 +514,8 @@ struct World {
   pace: Pace,
   // The runs of the model actors' mailboxes, kept aside under `Stepped`.
   held: Vec<(&'static str, ManualTask<ActorCell>)>,
+  // Whose run each run kept aside was, in the order the runs were reserved.
+  reserved: Vec<&'static str>,
 }
 
 impl World {
@@ -549,6 +560,7 @@ impl World {
       notices,
       pace,
       held: Vec::new(),
+      reserved: Vec::new(),
     }
   }
 
@@ -589,6 +601,7 @@ impl World {
   fn settle(&mut self) {
     let refs = &self.refs;
     let held = &mut self.held;
+    let reserved = &mut self.reserved;
     Executor::lend(self.system.executor_for_test(), |executor| {
       let mailboxes: Vec<_> =
         refs.iter().filter_map(|(name, actor)| executor.mailbox_of(actor).map(|mailbox| (*name, mailbox))).collect();
@@ -605,7 +618,10 @@ impl World {
           | _ => None,
         };
         match owner {
-          | Some(name) => held.push((name, task)),
+          | Some(name) => {
+            reserved.push(name);
+            held.push((name, task));
+          },
           | None => {
             executor.run_task((task, turn), None);
           },
@@ -790,6 +806,21 @@ struct Divergence {
   detail: String,
 }
 
+/// The sends of `step` to two or more children whose order the system did not
+/// keep: each must reserve the runs of those children in its order during the
+/// step, so a child whose run was already reserved fails the check too.
+fn misordered_child_sends(before: &[Vec<String>], step: &Step, reserved: &[&'static str]) -> Vec<String> {
+  step.w.child_sends[before.len()..]
+    .iter()
+    .filter(|order| {
+      let seen: Vec<&str> =
+        reserved.iter().copied().filter(|name| order.iter().any(|child| child.as_str() == *name)).collect();
+      seen != order.iter().map(String::as_str).collect::<Vec<_>>()
+    })
+    .map(|order| order.join(","))
+    .collect()
+}
+
 /// Replays one run and returns the first point where the system and the model
 /// differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
@@ -799,13 +830,32 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   } else {
     Pace::Idle
   };
+  assert!(
+    pace == Pace::Stepped || steps.last().is_none_or(|step| step.w.child_sends.is_empty()),
+    "{run}: only a stepped run shows the order of the sends to the children"
+  );
   let shared: Shared = Arc::new(std::sync::Mutex::new(Script::of(run, steps)));
   let mut world = World::new(run, shared, pace);
   for (index, step) in steps.iter().enumerate() {
+    let reserved_before = world.reserved.len();
     let driven = world.drive(&step.action);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
     if let (Some(before), ("spawn", name, _)) = (index.checked_sub(1).map(|at| &steps[at].w), parse(&step.action)) {
       world.supervise(name, before);
+    }
+    let sent_before = index.checked_sub(1).map_or(&[][..], |at| steps[at].w.child_sends.as_slice());
+    let misordered = misordered_child_sends(sent_before, step, &world.reserved[reserved_before..]);
+    if !misordered.is_empty() {
+      return Err(Divergence {
+        index,
+        action: step.action.clone(),
+        parts: alloc::vec!["childSends".to_string()],
+        detail: std::format!(
+          "{run}, state {index} after {}: the model sends to {misordered:?}, the system reserves {:?}",
+          step.action,
+          &world.reserved[reserved_before..]
+        ),
+      });
     }
     if steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
       continue;
@@ -827,7 +877,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 17] = [
+const REPLAYED: [&str; 21] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -845,6 +895,10 @@ const REPLAYED: [&str; 17] = [
   "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
   "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
   "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
+  "aResumeAnswersOnlyTheFailedChildTest",
+  "childSuspendAndRecreateGoByNameTest",
+  "childTerminateGoesByNameTest",
+  "childTerminateOfARetriedStartGoesByNameTest",
 ];
 
 #[test]
@@ -860,7 +914,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 17] = [
+const REJECTIONS: [Rejection; 20] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -997,6 +1051,29 @@ const REJECTIONS: [Rejection; 17] = [
       "sysStep(\"c1\", true)",
       &["c1", "p", "rootChildren", "guardianDown", "notices"],
     )],
+  ),
+  // p's Resume for c1 also wakes c2, whose own failure waits for p, so the
+  // Recreate that answers it fails c2 instead of restarting it.
+  (
+    "ResumeSiblings",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_resume_siblings_traces.json"),
+    &[("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest", 15, "sysStep(\"c2\", true)", &["c2"])],
+  ),
+  // p's sends reach c2, spawned first, before c1 (fraktor before #1222).
+  (
+    "CreationOrderChildren",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_creation_order_children_traces.json"),
+    &[("childSuspendAndRecreateGoByNameTest", 8, "receive(\"p\", true, DRestart)", &["childSends"])],
+  ),
+  // p's stop and its retried start reach c2, spawned first, before c1
+  // (fraktor before #1230).
+  (
+    "CreationOrderTerminate",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_creation_order_terminate_traces.json"),
+    &[
+      ("childTerminateGoesByNameTest", 8, "sysStep(\"p\", true)", &["childSends"]),
+      ("childTerminateOfARetriedStartGoesByNameTest", 9, "sysStep(\"p\", true)", &["childSends"]),
+    ],
   ),
 ];
 

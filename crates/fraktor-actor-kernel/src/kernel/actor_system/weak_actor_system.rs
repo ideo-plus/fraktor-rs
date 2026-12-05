@@ -30,6 +30,7 @@ use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::Executor;
@@ -150,6 +151,26 @@ impl WeakActorSystem {
     strategy: SupervisorStrategy,
   ) -> Result<ActorRef, ActorCreationError> {
     Executor::lend(&self.upgrade(), |executor| executor.try_spawn_child_from_weak(parent, props, name, strategy))
+  }
+
+  /// Starts a named actor below `/system`, as
+  /// [`ActorSystem::system_actor_of`](crate::kernel::actor_system::ActorSystem::system_actor_of)
+  /// does, from a handle an actor holds.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorCreationError`] when the name is invalid or taken below
+  /// `/system`, once the system guardian has begun to stop or the system has
+  /// terminated, or when the configuration is refused.
+  pub fn system_actor_of<'name>(
+    &self,
+    props: Props,
+    name: impl ActorNameArg<'name>,
+  ) -> Result<ActorRef, ActorCreationError> {
+    match name.into_option() {
+      | Some(name) => Executor::lend(&self.upgrade(), |executor| executor.try_spawn_system_actor(props, name)),
+      | None => Err(crate::kernel::actor::InvalidActorNameException::null_name().into()),
+    }
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
@@ -406,6 +427,30 @@ impl WeakActorSystem {
   /// reply address and a `/system/<name>` function reference stop immediately.
   pub fn stop(&self, target: &ActorRef) {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
+  }
+
+  /// Asks the guardian of `target` to stop it, from any thread, when `target`
+  /// is a child of `/user` or `/system`. Returns whether `target` has such a
+  /// guardian and the request was handed to that guardian's route; nothing is
+  /// sent for any other target. Once the system has closed its routes at the
+  /// end of termination, the route drops the request as it drops every
+  /// message posted to the system then, and the call still returns true.
+  ///
+  /// Mirrors the top-level branches of `ActorSystem.stop`
+  /// (`ActorSystem.scala:970-979`), which tell the guardian
+  /// `StopChild(actor)` and return. The call does not take the system's
+  /// permit, so a thread that is not driving the system can make it while
+  /// another thread drives. The guardian stops `target` when the system next
+  /// runs it, in the order its queue holds, and the watchers of `target` are
+  /// told once it has stopped. A function reference under `/system` stops
+  /// then too, where [`stop`](Self::stop) stops it at once. While the system
+  /// guardian waits for termination hooks it leaves the request for an actor
+  /// unhandled, as [`stop`](Self::stop) does, and still stops a function
+  /// reference, which [`stop`](Self::stop) stops in every phase. Pekko stops
+  /// any other target directly, which needs the permit here; use
+  /// [`stop`](Self::stop) for it.
+  pub fn stop_through_guardian(&self, target: &ActorRef) -> bool {
+    self.upgrade().executor().tell_guardian_to_stop(target)
   }
 
   /// Returns whether `target` no longer has a running actor behind it.

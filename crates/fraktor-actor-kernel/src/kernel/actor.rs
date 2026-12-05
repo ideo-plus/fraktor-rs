@@ -43,6 +43,7 @@ mod diagnostic_actor_adapter;
 mod diagnostic_actor_logging;
 pub mod dispatch_settings;
 mod dropped;
+mod from_config;
 mod fsm;
 mod fsm_state;
 mod fsm_stop_reason;
@@ -97,9 +98,6 @@ mod transition;
 mod unhandled_message;
 mod unsubscribe_transition_call_back;
 
-pub use fraktor_actor_port::DeadLetterJob;
-pub use fraktor_actor_port::DeadLetterTrampoline;
-
 pub use actor_context::ActorContext;
 pub use actor_creation_error::ActorCreationError;
 pub use actor_identity::ActorIdentity;
@@ -127,6 +125,7 @@ pub use debug_settings::DebugSettings;
 pub(crate) use diagnostic_actor_adapter::DiagnosticActorAdapter;
 pub use diagnostic_actor_logging::DiagnosticActorLogging;
 pub use dropped::Dropped;
+pub use from_config::FromConfig;
 pub use fsm::Fsm;
 pub use fsm_state::FsmState;
 pub use fsm_stop_reason::FsmStopReason;

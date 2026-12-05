@@ -37,8 +37,26 @@
       "full_timeout_sec": 90
     },
     {
+      "spec": "crates/fraktor-actor-typed/specs/stash_buffer.qnt",
+      "main": "stash_buffer",
+      "invariant": "invariant",
+      "max_steps": 4,
+      "timeout_sec": 60,
+      "full_max_steps": 5,
+      "full_timeout_sec": 240
+    },
+    {
       "spec": "crates/fraktor-testkit/specs/test_probe_poison_pill.qnt",
       "main": "test_probe_poison_pill",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
+      "main": "test_actor_auto_receive",
       "invariant": "invariant",
       "max_steps": 5,
       "timeout_sec": 60,
@@ -109,6 +127,15 @@
       "full_timeout_sec": 120
     },
     {
+      "spec": "crates/fraktor-actor/specs/death_watch_debug.qnt",
+      "main": "death_watch_debug",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
       "spec": "crates/fraktor-actor/specs/system_replay_tail.qnt",
       "main": "system_replay_tail",
       "invariant": "invariant",
@@ -122,6 +149,15 @@
       "main": "post_restart_supervision",
       "invariant": "invariant",
       "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 120
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/failure_cause.qnt",
+      "main": "failure_cause",
+      "invariant": "invariant",
+      "max_steps": 6,
       "timeout_sec": 60,
       "full_max_steps": 8,
       "full_timeout_sec": 120

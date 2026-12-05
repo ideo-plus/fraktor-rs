@@ -25,8 +25,8 @@
 | `path_attribute_non_test_module_test.rs` | クリーン | クリーン | 一致 |  |
 | `path_attribute_stem_mismatch.rs` | 違反 1 件（`path_attribute_stem_mismatch.rs:4`） | 違反 1 件（`path_attribute_stem_mismatch.rs:4`） | 一致 |  |
 | `path_attribute_violation.rs` | 違反 1 件（`path_attribute_violation.rs:3`） | 違反 1 件（`path_attribute_violation.rs:3`） | 一致 |  |
-| `prelude_leaf_ok.rs` | クリーン | クリーン | 一致 |  |
-| `prelude_reexport_ok.rs` | 違反 1 件（`prelude_reexport_ok.rs:7`） | 違反 1 件（`prelude_reexport_ok.rs:7`） | 一致 |  |
+| `prelude_leaf_ok.rs` | クリーン | 違反 1 件（`prelude_leaf_ok.rs:5`） | 差異あり（意図どおり） | 差異の理由: #1045 で prelude という名前の例外を外した。prelude という名前のモジュールも、ほかのモジュールと同じに判定する |
+| `prelude_reexport_ok.rs` | 違反 1 件（`prelude_reexport_ok.rs:7`） | 違反 2 件（`prelude_reexport_ok.rs:7`、`prelude_reexport_ok.rs:12`） | 差異あり（意図どおり） | 差異の理由: #1045 で prelude という名前の例外を外した。prelude という名前のモジュールも、ほかのモジュールと同じに判定する |
 | `pub_crate_violation.rs` | 違反 2 件（`pub_crate_violation.rs:6`、`pub_crate_violation.rs:11`） | 違反 2 件（`pub_crate_violation.rs:6`、`pub_crate_violation.rs:11`） | 一致 |  |
 | `pub_mod_leaf_violation.rs` | 違反 1 件（`pub_mod_leaf_violation.rs:5`） | 違反 1 件（`pub_mod_leaf_violation.rs:5`） | 一致 |  |
 | `sibling_test_hook_compound_cfg_ok.rs` | クリーン | クリーン | 一致 |  |
@@ -35,4 +35,4 @@
 | `sibling_test_hook_ok_test.rs` | クリーン | クリーン | 一致 |  |
 | `special_prefix_violation.rs` | 違反 1 件（`special_prefix_violation.rs:9`） | 違反 1 件（`special_prefix_violation.rs:9`） | 一致 |  |
 
-一致 27 件、差異あり（意図どおり） 1 件、不一致 0 件。
+一致 25 件、差異あり（意図どおり） 3 件、不一致 0 件。

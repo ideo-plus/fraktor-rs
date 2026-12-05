@@ -280,18 +280,12 @@ impl World {
     let waker = Waker::from(Arc::new(CompletionWaker(log.clone())));
     let mut end = system.when_terminated();
     assert!(Pin::new(&mut end).poll(&mut Context::from_waker(&waker)).is_pending());
-    // A child of `/system` whose end comes after the termination hooks; the
+    // A child of `/system`, made by `system_actor_of` as `systemActorOf`
+    // makes one (#1206), whose end comes after the termination hooks; the
     // hooks run below it. `ActorSystem::stop` sends it `StopChild` through
     // `/system`.
-    let system_child = system
-      .downgrade()
-      .try_spawn_child(
-        &system_guardian,
-        Props::new(|| Idle),
-        Some("systemChild"),
-        SupervisorStrategy::default_strategy(),
-      )
-      .expect("a live system guardian takes a child");
+    let system_child =
+      system.system_actor_of(Props::new(|| Idle), "systemChild").expect("a live system guardian takes a child");
     system.run_until_idle();
     let mut hooks = BTreeMap::new();
     for name in ["hookA", "hookB"] {
