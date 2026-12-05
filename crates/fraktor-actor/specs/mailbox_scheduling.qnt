@@ -78,6 +78,9 @@
 //                     catcher is dropped without its effect, and neither
 //                     suspends the actor nor tells the parent (design review
 //                     High 1).
+//   RejectKeepsScheduled : a reservation the pool refused twice leaves the
+//                     scheduled bit set, so the mailbox is never scheduled
+//                     again (design 3.5, I15; stage 5a, #256).
 //
 // Stage 3 of #234 (design section 11.11) added the transitions below. From
 // stage 4a (design section 11.12) the stop of an actor is the Terminate system
@@ -134,11 +137,11 @@ module mailbox_scheduling {
 
   type Mode = Fixed | LostWakeup | CheckThenAct | ExternalSuspend | LateEnqueue | DropSystemOnClose
     | MessagesBeforeSystem | PartialDrain | ClearFlagAfterDrain | CloseDuringRun | KeepQueuedRun
-    | PanicKeepsScheduled | PanicDropsSysFlag | PanicAsRecoverable | SilentSystemFailure
+    | PanicKeepsScheduled | PanicDropsSysFlag | PanicAsRecoverable | SilentSystemFailure | RejectKeepsScheduled
   type SysMsg = Suspend | Resume | Terminate
   // What an outside caller asks for: a system message, or the termination of
   // the system, closeOutside (in stage 3 also the executor's synchronous stop).
-  type Outside = OSystem(SysMsg) | OStop
+  type Outside = OSystem(SysMsg) | OStop | OShutdownPool
   // mark: how many normal messages had been taken when the system message arrived.
   type SysEntry = { kind: SysMsg, mark: int }
   // SRegistering: enqueued, about to read whether the mailbox may be scheduled.
@@ -189,6 +192,12 @@ module mailbox_scheduling {
     // count in the conservation of messages, and only a fatal panic makes them.
     lostToFatal: int,
     sysLostToFatal: int,
+    // The pool takes submissions. Once it is shut down it refuses them
+    // (RejectedExecutionException; stage 5a, #256).
+    poolOpen: bool,
+    // Ghost: how many reservations the pool refused twice, each reported as
+    // an Error on the event stream.
+    rejected: int,
   }
   // drained: the run has handled every waiting system message since it last took a normal message.
   // drainMark: how many system messages had been handled when the run last saw the queue empty.
@@ -217,10 +226,19 @@ module mailbox_scheduling {
 
   // The second step of a reservation: fetch_or(SCHEDULED). The caller submits
   // only when neither the closed nor the scheduled bit was set before.
-  pure def fetchedOr(s: State, sawWork: bool): State =
-    if (not(s.closed) and not(s.scheduled))
+  //
+  // When the pool refuses the submission, and refuses it again when it is
+  // tried once more, the caller clears the bit it set and reports an Error
+  // (Dispatcher.registerForExecution, Dispatcher.scala:146-172; I15).
+  // RejectKeepsScheduled leaves the bit set.
+  pure def fetchedOrIn(md: Mode, s: State, sawWork: bool): State =
+    if (not(s.closed) and not(s.scheduled) and not(s.poolOpen))
+      { ...s, scheduled: md == RejectKeepsScheduled, rejected: s.rejected + 1 }
+    else if (not(s.closed) and not(s.scheduled))
       { ...s, scheduled: true, submitted: s.submitted + 1, staleSubmission: sawWork and not(hasWorkIn(s)) }
     else { ...s, scheduled: true }
+
+  def fetchedOr(s: State, sawWork: bool): State = fetchedOrIn(mode, s, sawWork)
 
   def phaseOf(w: str): WorkerPhase = workers.get(w).phase
   def countIn(phases: Set[WorkerPhase]): int = WORKERS.filter(w => phases.contains(phaseOf(w))).size()
@@ -241,9 +259,15 @@ module mailbox_scheduling {
   // exactly whether it is in the pool or being run.
   val scheduledMatchesTheRun =
     st.submitted + active <= 1 and (not(st.closed) implies (st.scheduled == (st.submitted + active == 1)))
-  // An open mailbox with work is scheduled, or somebody is about to schedule it.
+  // An open mailbox with work is scheduled, or somebody is about to schedule
+  // it, or the pool refuses to run it: the message then waits, and the refusal
+  // was reported (I15).
   val noStrandedMessage =
-    (not(st.closed) and not(st.scheduled) and hasWork) implies someoneWillRegister
+    (not(st.closed) and not(st.scheduled) and hasWork) implies (someoneWillRegister or not(st.poolOpen))
+  // I15: a reservation the pool refused leaves the scheduled bit down, so the
+  // mailbox can be scheduled again. scheduledMatchesTheRun covers it; this
+  // names the case for the runs below.
+  val refusedLeavesTheBitDown = (st.rejected > 0 and st.submitted + active == 0 and not(st.closed)) implies not(st.scheduled)
   // `receive` never runs while the actor is suspended or after it is closed.
   val noInvokeWhileSuspended = WORKERS.forall(w => phaseOf(w) == Invoking implies st.suspendCount == 0)
   val noInvokeAfterClose = WORKERS.forall(w => phaseOf(w) == Invoking implies not(st.closed))
@@ -285,7 +309,7 @@ module mailbox_scheduling {
       and st.submitted == 0 and st.pendingDecision == 0
       and (not(st.fatal) or st.closed)
   val settledMeansIdle =
-    (settled and not(st.closed)) implies
+    (settled and not(st.closed) and st.poolOpen) implies
       (st.sys.length() == 0 and (st.suspendCount == 0 implies st.queue == 0)
         and (st.suspendCount > 0 implies st.externalSuspendsPending > 0))
   // A system message is overtaken by at most one normal message: the one a run
@@ -304,7 +328,7 @@ module mailbox_scheduling {
   val invariant = atMostOneRunner and scheduledMatchesTheRun and noStrandedMessage and noInvokeWhileSuspended
     and noInvokeAfterClose and closedHoldsNothing and throughputRespected and messagesConserved
     and systemMessagesConserved and submittedWithWorkOrStaleRead and settledMeansIdle and systemBeforeNormal
-    and noSystemSinceDrain and noHiddenSystemMessage and lossOnlyWhenFatal
+    and noSystemSinceDrain and noHiddenSystemMessage and lossOnlyWhenFatal and refusedLeavesTheBitDown
 
   // ---- initial states ----------------------------------------------------
 
@@ -314,7 +338,7 @@ module mailbox_scheduling {
       closed: false, scheduled: false, suspendCount: 0, sysFlag: false, queue: 0, sys: [], submitted: 0,
       controlLeft: CONTROL_BUDGET, pendingDecision: 0, sent: 0, processed: 0, deadLettered: 0,
       sysSent: 0, sysProcessed: 0, sysDeadLettered: 0, started: 0, externalSuspendsPending: 0,
-      staleSubmission: false, fatal: false, lostToFatal: 0, sysLostToFatal: 0,
+      staleSubmission: false, fatal: false, lostToFatal: 0, sysLostToFatal: 0, poolOpen: true, rejected: 0,
     },
     workers' = WORKERS.mapBy(_ => { phase: Free, batch: 0, drained: false, drainMark: 0, drain: DNone, sawWork: false }),
     senders' = SENDERS.mapBy(_ => { phase: SReady, left: SENDS_PER_SENDER, sawWork: false }),
@@ -707,6 +731,15 @@ module mailbox_scheduling {
   action outside(c: str, op: Outside): bool = match op {
     | OSystem(k) => control(c, k)
     | OStop => closeOutside
+    | OShutdownPool => shutdownPool
+  }
+
+  // The pool stops taking submissions (ExecutorService.shutdown). A run
+  // already in the pool or running still finishes; later reservations are
+  // refused.
+  action shutdownPool: bool = all {
+    st.poolOpen,
+    setState({ ...st, poolOpen: false }),
   }
 
   action step = {
@@ -714,7 +747,7 @@ module mailbox_scheduling {
     nondet w = WORKERS.oneOf()
     nondet c = CONTROLLERS.oneOf()
     nondet r = CONTROLLERS.union(Set(PARENT)).oneOf()
-    nondet op = Set(OSystem(Suspend), OSystem(Resume), OSystem(Terminate), OStop).oneOf()
+    nondet op = Set(OSystem(Suspend), OSystem(Resume), OSystem(Terminate), OStop, OShutdownPool).oneOf()
     any {
       send(s), enqueueLate(s), register(s), fetchOr(s), act(s),
       outside(c, op), decide, regRead(r), regFetchOr(r),
@@ -1001,4 +1034,30 @@ module mailbox_scheduling {
       .then(control("c1", Terminate)).then(send("s2")).then(clearSysFlag("w1")).then(processSystem("w1"))
       .then(enqueueLate("s2"))
       .expect(not(closedHoldsNothing))
+
+  // ---- stage 5a (#256): the pool refuses a reservation -----------------
+
+  // A sender's reservation that the shut-down pool refuses twice clears the
+  // scheduled bit and is reported; the message waits in the mailbox (I15).
+  run aRefusedReservationClearsTheBitTest =
+    initWith(Fixed).then(shutdownPool).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .expect(not(st.scheduled) and st.submitted == 0 and st.rejected == 1 and st.queue == 1 and invariant)
+      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .expect(not(st.scheduled) and st.rejected == 2 and st.queue == 2 and invariant)
+
+  // A run already in the pool when it shuts down still runs, and its own
+  // reservation for the message left behind is refused with the bit cleared:
+  // RunOutcome::Again handed to a pool that refuses it.
+  run theRunsOwnReservationIsRefusedTest =
+    initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(shutdownPool).then(take("w1"))
+      .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1")).then(decideFinish("w1"))
+      .then(send("s2")).then(register("s2")).then(fetchOr("s2"))
+      .then(finishIdle("w1")).then(finishRegister("w1")).then(finishFetchOr("w1"))
+      .expect(not(st.scheduled) and st.rejected == 1 and st.queue == 1 and st.processed == 1 and invariant)
+
+  // The broken version keeps the bit set after the refusal, and no later
+  // send can schedule the mailbox again.
+  run rejectKeepsScheduledStrandsTheMailboxTest =
+    initWith(RejectKeepsScheduled).then(shutdownPool).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .expect(st.scheduled and st.submitted == 0 and not(scheduledMatchesTheRun) and not(refusedLeavesTheBitDown))
 }
