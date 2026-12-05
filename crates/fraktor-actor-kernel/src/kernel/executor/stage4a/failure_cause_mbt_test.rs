@@ -203,10 +203,8 @@ fn token(cause: Option<&FailureCause>) -> i64 {
 /// Reads a cause the way the model writes it.
 fn observed(cause: &FailureCause) -> Cause {
   match cause.kind() {
-    | FailureKind::PostRestart => Cause {
-      kind: Kind::PostRestart,
-      value: token(cause.cause()),
-      original: token(cause.original_cause()),
+    | FailureKind::PostRestart => {
+      Cause { kind: Kind::PostRestart, value: token(cause.cause()), original: token(cause.original_cause()) }
     },
     | _ => Cause { kind: Kind::Thrown, value: token(Some(cause)), original: 0 },
   }
@@ -252,8 +250,7 @@ impl Actor for Parent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     if context.child("c").is_none() {
       let shared = self.shared.clone();
-      let child =
-        context.actor_of(Props::new(move || Child { shared: shared.clone() }), "c").expect("start the child");
+      let child = context.actor_of(Props::new(move || Child { shared: shared.clone() }), "c").expect("start the child");
       self.shared.lock().child = Some(child);
     }
   }

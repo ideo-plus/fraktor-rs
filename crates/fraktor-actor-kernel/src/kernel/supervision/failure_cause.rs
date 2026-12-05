@@ -68,9 +68,7 @@ struct Repr {
 impl FailureCause {
   /// Returns the cause for a value the actor raised itself.
   pub(crate) fn thrown(kind: FailureKind, message: String, value: Option<ErrorCause>) -> Self {
-    Self {
-      repr: Arc::new(Repr { kind, message, value, actor_path: None, cause: None, original_cause: None }),
-    }
+    Self { repr: Arc::new(Repr { kind, message, value, actor_path: None, cause: None, original_cause: None }) }
   }
 
   /// Returns the wrapper Pekko raises around `cause` for the actor at

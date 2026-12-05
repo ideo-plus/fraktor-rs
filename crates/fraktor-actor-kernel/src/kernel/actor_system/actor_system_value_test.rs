@@ -1256,15 +1256,16 @@ fn a_start_failure_is_offered_to_the_decider() {
   let mut system =
     ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let parent = system.actor_of(Props::new(|| NoOp));
-  let strategy =
-    crate::kernel::supervision::SupervisorStrategy::one_for_one(3).with_decider(|_child, failure| match failure.kind() {
+  let strategy = crate::kernel::supervision::SupervisorStrategy::one_for_one(3).with_decider(|_child, failure| {
+    match failure.kind() {
       | crate::kernel::supervision::FailureKind::Initialization => crate::kernel::supervision::Directive::Restart,
       | crate::kernel::supervision::FailureKind::MessageHandling
       | crate::kernel::supervision::FailureKind::Killed
       | crate::kernel::supervision::FailureKind::DeathPact
       | crate::kernel::supervision::FailureKind::PostRestart => crate::kernel::supervision::Directive::Stop,
       | crate::kernel::supervision::FailureKind::NonException => crate::kernel::supervision::Directive::Escalate,
-    });
+    }
+  });
   let child = system.downgrade().spawn_child(
     &parent,
     Props::new({

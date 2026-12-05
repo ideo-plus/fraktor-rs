@@ -8547,7 +8547,11 @@ impl SharedTables {
         let head = chain.first();
         let original = chain.split_first().map(|(head, rest)| Self::restart_cause_value(actor_path, head, rest));
         let original_type = head.map_or(cause.cause_type, |head| {
-          if head.cause_name == POST_RESTART_CAUSE { head.cause_name } else { head.cause_type }
+          if head.cause_name == POST_RESTART_CAUSE {
+            head.cause_name
+          } else {
+            head.cause_type
+          }
         });
         FailureCause::wrapping(
           FailureKind::PostRestart,
