@@ -1,0 +1,62 @@
+# .qnt にロック区間・再入・panic を action として足す（#1265）
+
+## 起票のきっかけ
+
+ロック・スレッド・panic の bug 7件（#1229・#1191・#1257・#1175・#1150・#1142・#983）は、Quint の仕様と MBT をすり抜けた。仕様の action が、ロックを持つ区間、その中の外部の呼び出し、再入、panic と巻き戻しを1つの手にまとめていて、間に起きることを表せなかったためである。
+
+## 足す action の型
+
+仕様ごとに、次の4つを独立した action に分ける。名前は既存の仕様（`event_sink_replacement.qnt` の `held`、`boundary_close.qnt` の `drive` と `callerUnwound`、`execution_permit.qnt` の `unwindAll`）に合わせる。
+
+| 手 | action | 状態 | 不変条件の例 |
+|---|---|---|---|
+| ロックの取得・解放 | 取る手（`drive` など）と `release` を分ける | `locked`（または `held`） | — |
+| ロックの中の外部の呼び出し | 利用者のコード（drop・`wake`・callback）を呼ぶ手を、解放の後に置く | 呼んだときに `locked` だったかを残す（`droppedUnderLock`） | 外部の呼び出しはロックの外で走る |
+| 再入 | 外部の呼び出しから同じ系へ入る手（`reenter`） | 入ったときのロックの持ち手 | ロックを持つ間の再入が無い |
+| panic と巻き戻し | 外部の呼び出しが panic する分かれ（`Unwinding` の相）と、巻き戻しの手（`unwind`） | 巻き戻しが残した印（`fatal` など） | 巻き戻しのあとも、次の駆動で約束を果たせる |
+
+修正前の振る舞いは、`step` に入れない bug の action（`unwindBugLeavesFatalClear` など）として仕様に置き、`expect(not(invariant))` の run で不変条件が破れることを示す。Rust の負の対照は、同じ振る舞いを表す fixture の変異（`scripts/quint_fixtures/<名前>.py` の `Mutant`）を再生し、実装が変異と違う段で退ける。
+
+Rust の再生は、仕様が分けた手を1回の呼び出しの中で走らせることが多い（ロックの解放も drop も、1回の駆動の中にある）。その場合、再生は1回の呼び出しを1つの action に当て、中の手では何もせず、仕様が止まった相（`Idle`）の状態だけを比べる。ロックの中かどうかのような、Rust から見えない状態は仕様の不変条件だけで守る。
+
+## 対象の .qnt
+
+| .qnt | 今あるもの | 足す action | bug | 進め方 |
+|---|---|---|---|---|
+| `crates/fraktor-actor/specs/fatal_stop_unwind.qnt`（新規） | — | stop を、ロックの中で取る手、解放、セルの drop（panic の分かれ）、巻き戻し、boundary の close、完了に分けた | #983（#971 の兄弟） | この PR |
+| `coordinated_shutdown_tasks.qnt` | 登録・取り消し・phase の開閉 | 通知（`wake`）と poll を分け、通知元が future の読む lock を持つ手を足す | #1229 | #1229（系と結線する子 C で直すときに、同じ PR で足す） |
+| `execution_permit.qnt` | 同じスレッドの再入、`unwindAll` | permit を持たない別のスレッドからの `lend` | #1191・#1257 | #1277 |
+| `actor_termination.qnt` | system message の処理の成否（`ok`） | `faultRecreate` の assert の失敗と、その巻き戻し | #1142 | #1278 |
+| `tokio_tick_shutdown.qnt` | 駆動の中止、callback の応答 | 中止した Future の drop がその場で走らせる終了と、同じ worker の待ち | #1150 | #1279 |
+| `repeating_message_scheduler.qnt` | 反復の予約と取り消し | ハンドルの手放しと `Weak` の昇格 | #1175 | #1280 |
+| `mailbox_scheduling.qnt` | 送り手と worker の手順 | mailbox の lock の区間、その中の外部の呼び出しと再入 | （AGENTS.md の Arc・ロックの行） | #1281 |
+| `system_termination.qnt` | 停止の順序、終了 callback | 受信の中から系を呼ぶ再入（#688・#689） | — | #1229 と同じ所で扱う |
+
+## fatal_stop_unwind.qnt（#983）
+
+### 原典との対応
+
+`pekko.jvm-exit-on-fatal-error` を切った系では、捕まえられなかった致命的な失敗のあと、uncaught handler が `terminate()` を呼ぶ（`ActorSystem.scala:894-896`）。終了は `whenTerminated` を完了させる（`ActorSystem.scala:1335-1363`）。actor の後片付けの失敗は終了を止めない。`finishTerminate` は `postStop` の失敗を捕まえて publish し、後の手を `finally` で全部走らせる（`dungeon/FaultHandling.scala:247-276`）。
+
+fraktor は、セルの drop を `finally` で囲めない。stop は、actor を executor の表からロックの中で取り出し、ロックを外してから、閉じた mailbox が返すセルを drop し、そのあと boundary を閉じて終了を完了させる（#957）。drop が panic すると stop から巻き戻るので、同じ呼び出しでは終了を完了できない。stop を囲む guard（`FatalOnUnwind`）が、boundary が開いているうちに系に致命の印を付け、次の駆動が stop をもう一度走らせて終える。原典は同じ `terminate` の中で終わり、fraktor は次の駆動で終わる。どちらも終了は完了する。
+
+### 直したこと
+
+#971 で `terminate_system` の stop には guard があった。致命の印から駆動が始める stop（`Executor::with_permit`）と、致命的な配送が中断した終了を閉じる stop（`finish_fatal_termination`）には guard が無く、drop の panic で巻き戻ると印が消えたまま残り、終了が完了しなかった（#983）。両方を `stop_all_marking_fatal_on_unwind`（guard つきの `stop_all`）に替えた。issue の候補1である。ほかの `stop_all` の呼び出し（`terminate_system` と、そこから呼ぶ `finish_system_guardian`）は、`terminate_system` の guard の中にある。候補2（`stop_all` の中で `held` の drop の巻き戻しを受けて印を戻す）は、その guard と同じ印付けを `stop_all` の中にも持つことになるので採らない。
+
+### 仕様
+
+- 状態：`phase`（`Idle`・`Taken`・`Dropping`・`Unwinding`・`Closing`・`Completing`）、`fatal`、`routesClosed`、`locked`、`cellHeld`、`cellDropped`、`dropPanics`、`droppedUnderLock`、`boundaryClosed`、`completed`。
+- action：`failFatally`、`drive`（印があれば印を消し、routes を閉じ、ロックの中で actor を取る）、`release`、`dropCell`、`unwind`（guard が印を付ける）、`closeBoundary`、`complete`。修正前は `unwindBugLeavesFatalClear`（印を付けない）で、`step` に入れない。
+- 不変条件：
+  - `endIsReachable`：駆動の間で routes が閉じていれば、終了は完了しているか、印が残っている。
+  - `noForeignDropUnderLock`：セルの drop はロックの外で走る。
+  - `boundaryClosesAfterTheDrop`、`completesAfterTheBoundary`：#957 の順序。
+- run：`endsWithoutPanicTest`、`dropPanicEndsAtTheNextDriveTest`、`unwindBugLeavesTheEndOpenTest`（`expect(not(endIsReachable) and not(invariant))`）。
+
+### 再生と負の対照
+
+- 再生：`crates/fraktor-actor-kernel/src/kernel/executor/fatal_stop_unwind_mbt_test.rs`。`failFatally` は `mark_fatal`、`drive` は `Executor::with_permit` を `catch_unwind` で囲んで1回呼ぶ。`Idle` の段で、`fatal`、`is_terminated`、セルの drop と boundary の close の記録、終了の Future の完了を比べる。
+- 負の対照：fixture の変異 `unwind_leaves_fatal_clear`（`unwind` が印を付けない）。`dropPanicEndsAtTheNextDriveTest` を `unwind` で切った run を再生し、`unwind` の段で実装（`fatal=true`）が変異（`fatal=false`）と違うことを確かめる。
+- 修正前：`with_permit` を guard なしの `stop_all` に戻すと、正の再生は `unwind` の段で `fatal=false` になって落ち、負の対照は「実装が変異に従う」で落ちる（手元で確かめた）。
+- 回帰：`executor_value_test.rs` の `a_panic_in_the_drop_of_a_cell_on_the_fatal_path_is_marked_fatal_and_the_next_drive_ends_the_system`（`with_permit` の経路）と `a_panic_in_the_drop_of_a_cell_when_the_fatal_delivery_ends_the_system_is_marked_fatal`（`finish_fatal_termination` の経路）。どちらも修正前に落ちることを手元で確かめた。

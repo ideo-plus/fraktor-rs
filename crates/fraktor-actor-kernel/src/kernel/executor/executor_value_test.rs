@@ -33,6 +33,7 @@ mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
 mod failure_cause_chain_test;
+mod fatal_stop_unwind_mbt_test;
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;

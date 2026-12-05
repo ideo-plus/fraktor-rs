@@ -1,5 +1,24 @@
 {
   "targets": {
+    "bug-983": {
+      "issue": 983,
+      "behavior": "致命的な失敗のあとの stop で、閉じた mailbox が返すセルの drop が panic しても、系に致命の印が残り、次の駆動で boundary を閉じて終了を完了させる",
+      "spec": "crates/fraktor-actor/specs/fatal_stop_unwind.qnt",
+      "module": "fatal_stop_unwind",
+      "run": "dropPanicEndsAtTheNextDriveTest",
+      "replay": "fatal-stop-unwind-runs",
+      "tracking_issue": 1265,
+      "evidence": {
+        "operation": "drop で1度だけ panic する actor を置き、系に致命の印を付けてから、Executor::with_permit を catch_unwind で囲んで2回呼ぶ",
+        "observation": "1回目の駆動はセルの drop の panic で巻き戻り、boundary は開いたまま、印は残る。2回目の駆動が boundary を閉じ、終了の Future が完了する",
+        "pending": {
+          "reach": "dropPanicEndsAtTheNextDriveTest を kernel-no-std の fatal_stop_replays_every_run_of_the_spec で再生する。手元で通したが、CI の記録はまだない",
+          "quint": "修正前を表す unwindBugLeavesFatalClear を仕様に持ち、run unwindBugLeavesTheEndOpenTest で endIsReachable が破れることを expect(not(invariant)) で示す。変異の仕様は手元の quint verify（--max-steps 12）でも違反になった。CI の記録はまだない",
+          "rust": "unwind の段で、変異 unwind_leaves_fatal_clear は fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear が再生を退ける。CI の記録はまだない",
+          "before_fix": "with_permit を guard なしの stop_all に戻すと、正の再生は unwind の段で fatal=false になって落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
+        }
+      }
+    },
     "bug-1180": {
       "issue": 1180,
       "behavior": "debug.lifecycle が有効なとき、監視者の追加と削除につき監視対象が Debug を1件ずつ出す",
