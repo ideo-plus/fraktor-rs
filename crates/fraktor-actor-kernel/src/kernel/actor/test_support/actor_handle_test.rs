@@ -46,11 +46,14 @@ impl Clone for Reading {
   }
 }
 
+/// The probe number and the snapshot a `DropReading` read.
+type DropSeen = Arc<spin::Mutex<Option<(u64, Option<u32>)>>>;
+
 /// A snapshot whose `Drop` reads the handle it sat in, once: the probe
 /// number and the snapshot that replaced it.
 struct DropReading {
   handle: Arc<spin::Mutex<Option<ActorHandle>>>,
-  seen: Arc<spin::Mutex<Option<(u64, Option<u32>)>>>,
+  seen: DropSeen,
 }
 
 impl Drop for DropReading {
