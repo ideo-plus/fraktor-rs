@@ -40,7 +40,7 @@ fn envelope(value: u32) -> Envelope {
 
 fn full_queue(push_time_out: Duration) -> Arc<BlockingBoundedQueue> {
   let queue = Arc::new(BlockingBoundedQueue::new(1, push_time_out, &SpinLockFactory));
-  queue.enqueue(envelope(1)).expect("the first envelope fits");
+  assert!(queue.enqueue(envelope(1)).is_ok(), "the first envelope fits");
   queue
 }
 

@@ -87,7 +87,7 @@ type WaitingSender = thread::JoinHandle<Option<String>>;
 // answers the name of the envelope it got back, if it got one back.
 fn full_mailbox_with_sender_waiting() -> (Arc<BlockingBoundedQueue>, Arc<Mailbox<Keeper>>, WaitingSender) {
   let (queue, mailbox) = bounded_mailbox(LONG);
-  mailbox.enqueue(envelope("a")).expect("the first envelope fits");
+  assert!(mailbox.enqueue(envelope("a")).is_ok(), "the first envelope fits");
   let sender = {
     let mailbox = Arc::clone(&mailbox);
     thread::spawn(move || mailbox.enqueue(envelope("b")).err().map(|refused| name(&refused)))
@@ -116,7 +116,7 @@ fn a_sender_waiting_on_a_full_mailbox_is_turned_away_once_it_closes() {
 #[test]
 fn a_sender_on_a_full_mailbox_gets_the_envelope_back_once_its_push_time_out_passed() {
   let (_queue, mailbox) = bounded_mailbox(Duration::from_millis(50));
-  mailbox.enqueue(envelope("a")).expect("the first envelope fits");
+  assert!(mailbox.enqueue(envelope("a")).is_ok(), "the first envelope fits");
   let refused = mailbox.enqueue(envelope("b")).expect_err("the push time-out passed");
   assert_eq!(name(&refused), "b");
 }
@@ -295,11 +295,14 @@ impl PushWaitDriver {
 impl State<PushWaitDriver> for PushWaitState {
   fn from_driver(driver: &PushWaitDriver) -> Result<Self> {
     if driver.queue.number_of_messages() != driver.queued.len() {
-      return Err(mismatch(format!(
-        "the queue holds {} envelopes, not {}",
-        driver.queue.number_of_messages(),
-        driver.queued.len()
-      )));
+      return Err(
+        mismatch(format!(
+          "the queue holds {} envelopes, not {}",
+          driver.queue.number_of_messages(),
+          driver.queued.len()
+        ))
+        .into(),
+      );
     }
     let senders = driver
       .senders
