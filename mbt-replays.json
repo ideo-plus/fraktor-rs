@@ -127,6 +127,36 @@
       "step": "cargo test",
       "fixture": "crates/fraktor-actor/tests/death_watch_debug_missing_logs_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
+    },
+    "death-watch-debug-supervision": {
+      "source": "crates/fraktor-actor/tests/death_watch_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "death_watch_debug_mbt_test",
+      "test": "death_watch_debug_replays_the_parent_supervise_turn",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/death_watch_debug_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "death-watch-debug-no-supervise": {
+      "source": "crates/fraktor-actor/tests/death_watch_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "death_watch_debug_mbt_test",
+      "test": "death_watch_debug_rejects_a_parent_without_its_supervise_turn",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/death_watch_debug_no_supervise_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "death-watch-debug-log-while-stopping": {
+      "source": "crates/fraktor-actor/tests/death_watch_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "death_watch_debug_mbt_test",
+      "test": "death_watch_debug_rejects_a_stopping_parent_that_logs_its_child",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/death_watch_debug_log_while_stopping_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
     }
   },
   "crates/fraktor-actor/specs/escalate_supervision.qnt": {

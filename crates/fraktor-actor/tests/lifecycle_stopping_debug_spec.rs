@@ -554,3 +554,83 @@ fn stopping_a_function_ref_directly_does_not_publish_stopping_debug() {
   assert!(stream_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
   assert!(sink_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
 }
+
+fn supervising_lines(events: &CapturedLog, child: &ActorRef) -> Vec<String> {
+  let line = format!("now supervising {child}");
+  events.lock().unwrap().iter().filter(|event| event.message == line).map(|event| event.source.clone()).collect()
+}
+
+#[test]
+fn each_start_path_publishes_now_supervising_once_from_the_supervisor() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = new_system("SupervisingDebugPaths", Some(setup_with_debug(settings)));
+  let (_, sink_events) = attach_debug_observers(&mut system);
+  let user_guardian = system.actor_of(Props::new(|| LeafActor)).path().parent().to_string();
+
+  let top_level = system.actor_of_named(Props::new(|| LeafActor), "top").unwrap();
+  system.run_until_idle();
+  assert_eq!(supervising_lines(&sink_events, &top_level), vec![user_guardian.clone()]);
+
+  let child_slot = Arc::new(Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let child_slot = Arc::clone(&child_slot);
+        move || ParentActor {
+          stop_parent_on_child_post_stop: false,
+          child_stop_observation: None,
+          child_slot: Arc::clone(&child_slot),
+        }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  let context_child = child_slot.lock().unwrap().clone().unwrap();
+  assert_eq!(supervising_lines(&sink_events, &context_child), vec![parent.path().to_string()]);
+
+  let weak = system.downgrade();
+  let supervised = weak
+    .try_spawn_child(&parent, Props::new(|| LeafActor), Some("external"), SupervisorStrategy::default_strategy())
+    .unwrap();
+  system.run_until_idle();
+  assert_eq!(supervising_lines(&sink_events, &supervised), vec![parent.path().to_string()]);
+
+  let system_actor = system.system_actor_of(Props::new(|| LeafActor), "under-system").unwrap();
+  system.run_until_idle();
+  assert_eq!(supervising_lines(&sink_events, &system_actor), vec![system_actor.path().parent().to_string()]);
+}
+
+/// A parent that starts its child in `pre_start` logs `started` before it
+/// logs taking the child, as Pekko handles the child's `Supervise` after
+/// `Create`.
+#[test]
+fn parent_logs_started_before_now_supervising_a_child_from_pre_start() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = new_system("SupervisingDebugOrder", Some(setup_with_debug(settings)));
+  let (_, sink_events) = attach_debug_observers(&mut system);
+  let child_slot = Arc::new(Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let child_slot = Arc::clone(&child_slot);
+        move || ParentActor {
+          stop_parent_on_child_post_stop: false,
+          child_stop_observation: None,
+          child_slot: Arc::clone(&child_slot),
+        }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  let source = parent.path().to_string();
+  let from_parent: Vec<String> = sink_events
+    .lock()
+    .unwrap()
+    .iter()
+    .filter(|event| event.source == source)
+    .map(|event| event.message.split(' ').next().unwrap().to_string())
+    .collect();
+  assert_eq!(from_parent, vec!["started".to_string(), "now".to_string()]);
+}

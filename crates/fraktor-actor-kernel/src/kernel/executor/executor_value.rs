@@ -4607,11 +4607,25 @@ impl SharedTables {
     };
     if !deferred {
       Mailbox::system_send(&mailbox, SystemMessage::Create).ok();
+      let parent_has_cell = parent_mailbox.is_some();
       if let Some(parent_mailbox) = parent_mailbox {
         let inherited = parent_mailbox.suspend_count();
         for _ in 0..inherited {
           Mailbox::system_send(&mailbox, SystemMessage::Suspend).ok();
         }
+      }
+      // Pekko's `ActorCell.init` sends the parent `Supervise` after `Create`.
+      // The child's mailbox is already pointed, so the parent's turn only logs
+      // it; a guardian has no turn and logs it here.
+      match parent {
+        | Some(parent) if parent_has_cell => {
+          self.send_system(&parent, SystemMessage::Supervise { child: self_ref.clone() });
+        },
+        | _ => {
+          if let Some(guardian) = self.guardian_at(&parent_path) {
+            self.publish_now_supervising(&guardian, &self_ref);
+          }
+        },
       }
     }
     Ok(self_ref)
@@ -4774,6 +4788,9 @@ impl SharedTables {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
     } else {
       self.point_child(child.key());
+      if self.is_guardian(parent) {
+        self.publish_now_supervising(parent, &child);
+      }
     }
     Ok(child)
   }
@@ -5302,7 +5319,7 @@ impl SharedTables {
       | SystemMessage::Recreate { cause } => self.fault_recreate(cell, mailbox, cause),
       | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, *failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
-      | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), child.key()),
+      | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), &child),
       | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, watchee, watcher),
       | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, watchee, watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
@@ -5311,11 +5328,20 @@ impl SharedTables {
     }
   }
 
-  fn handle_supervise(&self, parent: &ActorRef, child: ActorKey) {
+  fn handle_supervise(&self, parent: &ActorRef, child: &ActorRef) {
     if self.is_terminating(parent) {
-      self.abort_unstarted_child(child);
+      self.abort_unstarted_child(child.key());
     } else {
-      self.point_child(child);
+      self.point_child(child.key());
+      self.publish_now_supervising(parent, child);
+    }
+  }
+
+  /// Publishes `now supervising` for `parent` when lifecycle debugging is on
+  /// (`ActorCell.supervise`).
+  fn publish_now_supervising(&self, parent: &ActorRef, child: &ActorRef) {
+    if self.is_debug_lifecycle() {
+      self.publish_debug(parent, &alloc::format!("now supervising {child}"));
     }
   }
 
@@ -5494,7 +5520,13 @@ impl SharedTables {
     drop(frame);
     match outcome {
       | RunOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
-        | Ok(()) => cell.restore_stack(stack),
+        | Ok(()) => {
+          cell.restore_stack(stack);
+          if self.is_debug_lifecycle() {
+            let created = self.actor_log_class(&self_ref).map_or("", |class| class.type_name());
+            self.publish_debug(&self_ref, &alloc::format!("started ({created})"));
+          }
+        },
         | Err(message) => {
           let has_catcher = self.inner.with(|s| s.catcher.is_some());
           if has_catcher {
@@ -5805,6 +5837,9 @@ impl SharedTables {
     }
     self.tell_watchers_we_died(cell, parent_notified_via_dwn, under_user_guardian);
     self.unwatch_watched_actors(cell);
+    if self.is_debug_lifecycle() {
+      self.publish_debug(&target, "stopped");
+    }
     self.run_termination_callbacks(&target);
     Self::flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
@@ -7929,6 +7964,15 @@ impl SharedTables {
     target == &self.root_guardian || self.builtin_user_guardian() == Some(target) || target == &self.system_guardian
   }
 
+  /// Returns the guardian without a cell whose path is `path`, if any.
+  fn guardian_at(&self, path: &ActorPath) -> Option<ActorRef> {
+    [Some(&self.root_guardian), self.builtin_user_guardian(), Some(&self.system_guardian)]
+      .into_iter()
+      .flatten()
+      .find(|guardian| &guardian.path() == path)
+      .cloned()
+  }
+
   /// Takes one subscription notice of an event stream.
   fn take_unsubscriber_notice(&self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
     let notice = message
@@ -8610,6 +8654,9 @@ impl SharedTables {
       self.fault_resume(cell, mailbox, None);
       return;
     }
+    if self.is_debug_lifecycle() {
+      self.publish_debug(&target, "restarting");
+    }
     self.unstash_cell(cell);
     let reason = Self::failure_reason(
       &target,
@@ -8748,6 +8795,9 @@ impl SharedTables {
     match restarted {
       | RunOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
         | Ok(()) => {
+          if self.is_debug_lifecycle() {
+            self.publish_debug(&target, "restarted");
+          }
           for child in survivors {
             self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
           }

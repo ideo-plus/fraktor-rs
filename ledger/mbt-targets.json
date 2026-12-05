@@ -641,6 +641,24 @@
           "before_fix": "手元でモニタの入り直しを外した版（持ち主の判定を常に偽にし、spin::Mutex と同じく再入で待つ形）で、switch_mbt が入れ子の段の応答の待ちの時間切れで落ちることを確かめた。CI の記録はない"
         }
       }
+    },
+    "bug-1181": {
+      "issue": 1181,
+      "behavior": "debug.lifecycle が有効なとき、親は子の Supervise を処理する番に now supervising を出す。pre_start で作った子なら親の started のあとに出し、親が止まりかけていれば出さない",
+      "spec": "crates/fraktor-actor/specs/death_watch_debug.qnt",
+      "module": "death_watch_debug",
+      "run": "supervisionOrderTest",
+      "replay": "death-watch-debug-supervision",
+      "evidence": {
+        "operation": "debug.lifecycle を有効にした系で、pre_start で子を作る親を作り、メッセージで子をもう1つ作らせ、最後に自分を止めてから子を作るメッセージを送る。無効の系でも親を作り子を作らせる",
+        "observation": "有効の系では、親が started のあとに now supervising を出し、メッセージで作った子にも now supervising を1行出す。止めたあとに作った子には出さない。無効の系では出さない",
+        "pending": {
+          "reach": "supervisionOrderTest と supervisionDisabledTest の再生は手元の cargo test で通したが、CI の run の記録はまだない",
+          "quint": "NoSupervise と LogWhileStopping の版で superviseWitness と supervisionInvariant が破れることを手元の quint test で通したが、CI の run の記録はまだない",
+          "rust": "noSuperviseTest は startParentWithChild の段で、logWhileStoppingTest は stopThenSpawn の段で再生が退けることを手元の cargo test で通したが、CI の run の記録はまだない",
+          "before_fix": "修正前の実装は started も now supervising も出さないため、正の run の再生は startParentWithChild の段で失敗する。CI の run の記録はまだない"
+        }
+      }
     }
   },
   "retired": {}

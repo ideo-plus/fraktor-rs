@@ -4,7 +4,11 @@ from quint_fixtures import Mutant, actor_fixture
 
 FIXTURE = actor_fixture(
     "death_watch_debug",
-    runs=("registrationChangesTest", "lifecycleDisabledTest"),
-    fields=("registration",),
-    mutants=(Mutant("missing_logs", (), ("missingLogsTest",)),),
+    runs=("registrationChangesTest", "lifecycleDisabledTest", "supervisionOrderTest", "supervisionDisabledTest"),
+    fields=("registration", "supervision"),
+    mutants=(
+        Mutant("missing_logs", (), ("missingLogsTest",)),
+        Mutant("no_supervise", (), ("noSuperviseTest",)),
+        Mutant("log_while_stopping", (), ("logWhileStoppingTest",)),
+    ),
 )
