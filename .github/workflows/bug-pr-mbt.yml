@@ -21,9 +21,12 @@ on:
 
 permissions: {}
 
+# Bodies are edited right after a PR opens, by its author and by review bots,
+# all on one head. A cancelled run stays on that head and turns its rollup to
+# FAILURE, so auto-merge never queues (#1154). Runs of one PR queue instead.
 concurrency:
   group: bug-pr-mbt-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: max
 
 jobs:
   evidence:
