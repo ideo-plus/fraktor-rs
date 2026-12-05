@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
 use tokio::runtime::Handle;
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex, Notify};
+use tokio::task::{JoinError, JoinHandle};
 
 #[cfg(test)]
 #[path = "scheduler_test.rs"]
@@ -34,19 +35,20 @@ const MIN_SLEEP: Duration = Duration::from_millis(1);
 /// Drives a scheduler's wheel on a task of a tokio runtime, through the
 /// [`SchedulerTick`] port alone.
 ///
-/// The task calls the next step, and sleeps on the runtime's timer for as long
-/// as the wheel reports. It yields to the runtime after each step that
-/// advanced, so a busy wheel does not hold a worker. The driver decides only
-/// when to call the next step; what a step does stays the scheduler's.
+/// The task runs each step on the blocking pool, one at a time, and sleeps on
+/// the runtime's timer for as long as the wheel reports.
 ///
-/// A step runs on a worker of the runtime, unlike the standard library's
-/// driver, which has a thread of its own. A step that blocks, such as one
-/// whose callbacks run inline and block, holds that worker for as long, and
-/// stops a runtime with a single thread. Which runtime the driver goes on is
-/// the assembler's decision (#1069).
+/// Use [`shutdown`](Self::shutdown) to wait for the last step. Dropping the
+/// driver requests a close and lets the task finish on its runtime.
 pub struct TokioTickDriver {
   scheduler: Arc<dyn SchedulerTick>,
-  task: JoinHandle<()>,
+  stop: Arc<Notify>,
+  task: Mutex<TickTask>,
+}
+
+enum TickTask {
+  Running(JoinHandle<()>),
+  Finished(Result<(), Arc<JoinError>>),
 }
 
 impl TokioTickDriver {
@@ -54,21 +56,37 @@ impl TokioTickDriver {
   /// until it is closed.
   pub fn start<S: SchedulerTick + 'static>(handle: &Handle, scheduler: Arc<S>) -> Self {
     let scheduler: Arc<dyn SchedulerTick> = scheduler;
-    let task = handle.spawn(drive(Arc::clone(&scheduler)));
-    Self { scheduler, task }
+    let stop = Arc::new(Notify::new());
+    let task = handle.spawn(drive(Arc::clone(&scheduler), Arc::clone(&stop)));
+    Self { scheduler, stop, task: Mutex::new(TickTask::Running(task)) }
   }
 
-  /// Closes the scheduler and stops the task at its next wait. Calling
-  /// `close` more than once is the same as once.
+  /// Closes the scheduler and wakes the driver if it is sleeping.
   ///
-  /// It does not wait for the task to end, unlike the standard library's
-  /// driver, which joins its thread: a step already running when `close`
-  /// returns finishes after it, and may still run the callbacks it took from
-  /// the wheel. `close` is therefore not the point after which those
-  /// callbacks' resources may be torn down (#1069).
+  /// A step that already started can finish after this call returns.
   pub fn close(&self) {
     self.scheduler.close();
-    self.task.abort();
+    self.stop.notify_one();
+  }
+
+  /// Closes the scheduler and joins the driver including any step in flight.
+  ///
+  /// After success, the driver has finished using the scheduler's resources.
+  /// Callers may retry the wait after cancellation or wait concurrently.
+  ///
+  /// # Errors
+  ///
+  /// Returns the join error if the runtime cancelled the driver task or it
+  /// panicked. A cancelled task can still have a step in the blocking pool.
+  pub async fn shutdown(&self) -> Result<(), Arc<JoinError>> {
+    self.close();
+    let mut task = self.task.lock().await;
+    let outcome = match &mut *task {
+      | TickTask::Running(join) => join.await.map_err(Arc::new),
+      | TickTask::Finished(outcome) => return outcome.clone(),
+    };
+    *task = TickTask::Finished(outcome.clone());
+    outcome
   }
 }
 
@@ -78,15 +96,19 @@ impl Drop for TokioTickDriver {
   }
 }
 
-async fn drive(scheduler: Arc<dyn SchedulerTick>) {
-  loop {
-    match scheduler.next_tick() {
-      | TickOutcome::Advanced => tokio::task::yield_now().await,
+async fn drive(scheduler: Arc<dyn SchedulerTick>, stop: Arc<Notify>) {
+  while !scheduler.is_closed() {
+    let wheel = Arc::clone(&scheduler);
+    let outcome =
+      tokio::task::spawn_blocking(move || if wheel.is_closed() { TickOutcome::Stopped } else { wheel.next_tick() })
+        .await
+        .expect("the scheduler step must finish");
+    match outcome {
+      | TickOutcome::Advanced => {},
       | TickOutcome::Sleep(duration) => {
-        if scheduler.is_closed() {
+        if scheduler.is_closed() || tokio::time::timeout(duration.max(MIN_SLEEP), stop.notified()).await.is_ok() {
           break;
         }
-        tokio::time::sleep(duration.max(MIN_SLEEP)).await;
       },
       | TickOutcome::Stopped => break,
     }

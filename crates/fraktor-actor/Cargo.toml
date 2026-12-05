@@ -18,7 +18,7 @@ workspace = true
 [features]
 default = ["std"]
 std = ["dep:fraktor-actor-adaptor-std", "fraktor-actor-kernel/blocking-api", "critical-section/std"]
-tokio = ["std", "dep:fraktor-actor-adaptor-tokio"]
+tokio = ["std", "dep:fraktor-actor-adaptor-tokio", "dep:tokio"]
 test-support = ["fraktor-actor-kernel/test-support"]
 
 [dependencies]
@@ -26,6 +26,7 @@ fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = 
 fraktor-actor-adaptor-tokio = { path = "../fraktor-actor-adaptor-tokio", optional = true }
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
+tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
 
 # The kernel's identifier counters update inside a critical section on
 # targets without 64-bit atomics; the final binary provides the section
@@ -39,7 +40,7 @@ fraktor-testkit = { path = "../fraktor-testkit" }
 itf = "0.4.0"
 quint-connect = "0.1.2"
 serde = { version = "1.0", features = ["derive"] }
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "test-util", "time"] }
 
 [[test]]
 name = "port_contract"

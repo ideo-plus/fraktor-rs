@@ -19,6 +19,7 @@
 mod actor_name_arg;
 mod actor_name_arg_seal;
 mod actor_system_value;
+mod async_drive;
 pub mod coordinated_shutdown;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
@@ -37,6 +38,7 @@ mod weak_actor_system;
 
 pub use actor_name_arg::ActorNameArg;
 pub use actor_system_value::ActorSystem;
+pub use async_drive::DriveControl;
 pub use fatal_error_settings::FatalErrorSettings;
 pub use invalid_actor_system_name_exception::InvalidActorSystemNameException;
 pub use rejected_execution_exception::RejectedExecutionException;

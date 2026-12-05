@@ -70,8 +70,12 @@ impl<E> TokioChannel<E> {
 
   /// Returns the signal a post raises, which wakes a thread waiting for work.
   pub fn wake_signal(&self) -> Arc<dyn WakeSignal> {
-    let signal: Arc<dyn WakeSignal> = self.signal.clone();
-    signal
+    self.signal()
+  }
+
+  /// Returns the channel's signal for use by an asynchronous waiter.
+  pub fn signal(&self) -> Arc<TokioSignal> {
+    Arc::clone(&self.signal)
   }
 
   // A poisoned lock still yields the receiver: a panic while taking a value

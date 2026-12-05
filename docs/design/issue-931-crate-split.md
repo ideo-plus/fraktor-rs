@@ -559,7 +559,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | `Clock` | `TokioClock`（`tokio::time::Instant`） | `tokio::time::pause` の試験では手で進む。**系の時計にだけ使える**。待ちの期限には使わない（§2.3） |
 | `SchedulerTick` の入力の adaptor | `TokioTickDriver`：`TickOutcome::Sleep(d)` の間 `tokio::time::sleep(d)` で眠り、`next_tick` を呼ぶ task | adaptor は port だけを呼ぶ。kernel は知らない |
 
-- **tokio の系を誰が駆動するか（D8）**：S11 の時点では、今の std と同じく、呼び手（`run_one` を呼ぶ利用者か、kernel の待ちのループ）が駆動する。tokio の task から系を回したいときは、S12 で kernel に駆動の `Future`（中で `run_one` を回し、仕事が無ければ waker を登録して `Pending`）を置き、port に spawn の口を置く。spawn するのは組み立ての側（バンドルの `fraktor_actor::tokio::spawn_system`）で、adaptor-tokio は渡された `Future` を runtime に載せるだけにする。こうすれば、どの段でも adaptor が kernel を駆動しない。
+- **tokio の系を誰が駆動するか（D8）**。S11 では、呼び手が手で進めるか、kernel の同期の待ちが進める。S12 の非同期経路では、kernel の `ActorSystem::drive_async` が系を所有し、仕事と期限を判断する。バンドルの `fraktor_actor::adaptor::spawn_system` が系を組み立て、port の `TaskSpawner` を通して `Future` を runtime に載せる。停止要求を受けた kernel が終了を進め、バンドルの `SpawnedActorSystem::shutdown` はその task を join する。設計と確認結果は `issue-952-s12-prep.md` の §7 以降に記す。
 - **契約の試験の置き場所**：port の trait ごとの汎用の試験関数を、バンドルの `tests/port_contract/` に置き、std と tokio の実装でそれぞれ実体化する（§9.2）。
 
 ---

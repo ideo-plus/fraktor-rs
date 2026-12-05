@@ -91,7 +91,7 @@ impl TickDriver for RevolverSchedulerDriver {
 #[cfg(feature = "tokio")]
 struct TokioDriverOnRuntime {
   driver: TokioTickDriver,
-  _runtime: Runtime,
+  runtime: Runtime,
 }
 
 #[cfg(feature = "tokio")]
@@ -99,11 +99,11 @@ impl TickDriver for TokioDriverOnRuntime {
   fn start(wheel: Arc<ScriptedWheel>) -> Self {
     let runtime = Builder::new_multi_thread().worker_threads(1).enable_time().build().expect("the runtime builds");
     let driver = TokioTickDriver::start(runtime.handle(), wheel);
-    Self { driver, _runtime: runtime }
+    Self { driver, runtime }
   }
 
   fn close(&self) {
-    self.driver.close();
+    self.runtime.block_on(self.driver.shutdown()).expect("the driver joins");
   }
 }
 

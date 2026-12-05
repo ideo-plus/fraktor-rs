@@ -201,3 +201,31 @@ S12 は、step の走る場所を S-b（`spawn_blocking`）、close の引き渡
 
 S12 の実装で、刻みごとの step の数を測って、費用の推定を実測に置き換える。問題になる負荷が出たら S-d に倒す。
 
+## 7. S12 の実装と確認
+
+`TokioTickDriver` は step を1件ずつ `spawn_blocking` に渡す。眠る場合は Tokio の timer を使う。`close` は scheduler を閉じ、`Notify` で眠っている task を起こす。`shutdown` はループの join を待つので、成功後に callback が使う資源を片づけられる。待っている側がキャンセルされても、join handle を保持して次の呼び出しで待てる。`SchedulerTick` の契約は既存の3操作を使う。
+
+系の非同期駆動では、バンドルが `fraktor_actor::adaptor::spawn_system` で `ActorSystem` を組み立てる。初期化で取り出した `ActorRef` は実行中も使える。kernel の `Future` が `TaskSpawner::spawn_blocking` に同期処理を1回ずつ渡し、join が済んでから次へ進む。`run_one` が呼ぶ scheduler の callback とアクターの処理、および `terminate` が呼ぶ終了処理は、同じ runtime の blocking pool で動く。仕事を待つ間は、境界の通知と kernel が求めた最短の期限を `AsyncWakeSignal` に渡す。Tokio 側は `TaskSpawner` を実装し、kernel から渡された処理を実行して join の結果を返す。`SpawnedActorSystem::shutdown` は停止を要求し、kernel の駆動を join する。
+
+修正前は current-thread runtime で step が worker を塞ぎ、解放を送る task が step のタイムアウトまで動けなかった。ブランチ CI の `a_blocking_step_leaves_the_runtime_worker_free` が `SendError` で失敗した。 [修正前の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47462696648/job/145491852232)
+
+`spawn_system` の結合試験では、100 ms かかるアクター処理と scheduler callback をそれぞれ実行し、同じ current-thread runtime の別 task が予定した100回の起床（10 ms 間隔）からの最大遅れを測る。§6 の試作 (B) と同じく 50 ms 未満を合格とする。同期処理を worker に置いた対照では、アクター処理で 90.15 ms、scheduler callback で 91.39 ms 遅れ、両方が失敗した。blocking pool に渡すと、最大遅れはそれぞれ 1.83 ms、1.96 ms だった。 [対照のログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47466185935/job/145503460359#step:4:1) · [修正後の試験ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47466349884/job/145504016717#step:4:1)
+
+次の期限までの残り時間は join が終わった後に読む。駆動の permit を取らずタイマーの状態だけを読むので、待機を決める処理で終了の callback を実行しない。join を仮想時刻で 40 ms 遅らせた対照では、期限を過ぎた wheel の刻みまでさらに 10 ms 待とうとした。修正後は残り 0 ms を待ちの port に渡した。 [対照と修正後のログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47467575353/job/145508080595)
+
+`tokio_tick_shutdown.qnt` は、step が始まる前、実行中、長い sleep 中の3経路を表す。バンドルの `tick_shutdown_replay` は `beginStep` で実際の step を待ち、`requestShutdown` で shutdown を poll し、`stepSleeps` で step を解放する。`wakeSleeper` または `stopReady` で join が終わり、`returnShutdown` の時点で step が残らないことを確認する。待たない対照は `returnShutdown` で step が残り、通知を失う対照は `requestShutdown` で task が wheel を持ったままになる。モデルの範囲は1台の driver と、完了可能な step、存続する runtime である。バンドルの結合試験では、待機からのメッセージ配送とタイマー、終了通知に別 task が答える経路を確かめる。
+
+## 8. 本番の driver で測った step と CPU 時間
+
+4コアの Ubuntu runner と Tokio 1.54.1 を使用した。実装の `TokioTickDriver` と `LightArrayRevolverScheduler` を2 worker の runtime で動かし、1回に4秒、各条件で5回測った。wheel に設定した刻みと同じ周期で、カウンターを1つ増やす callback を登録した。計測は release の実行ファイルを直接起動し、コンパイルを含まない。CPU 比は子プロセスのユーザー時間とシステム時間の合計を実時間で割った値で、1コアを100%とする。 [実行ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47463574414/job/145494747607) · [計測コード](https://github.com/ideo-plus/fraktor-rs/tree/9c3f4997021ddb17b5a895cb06919f1c3ca08939/tools/tokio-tick-measure)
+
+| 設定 | 刻みあたりの平均 step | 4秒間の callback | 1コアに対する CPU 比の中央値（範囲） |
+|:--|--:|--:|--:|
+| 10 ms | 2.000 | 399 | 0.87%（0.80–0.90%） |
+| 1 ms | 1.470–1.473 | 1881–1894 | 3.28%（3.23–3.58%） |
+| driver を起動しない runtime | — | — | 0.039%（0.038–0.041%） |
+
+10 ms では、1回の `Advanced` と1回の `Sleep` が各刻みに入った。1 ms では、実時間で区切った1 ms の区間あたりの step は中央値0、p95 は3、最大4だった。`Advanced` は約4000回、callback は約1900回だった。CPU 比には runtime、wheel、callback と観測の費用が含まれる。§6 の1刻み1 step という仮定と受け渡しだけの推定は、この負荷での実測に置き換える。
+
+1 ms では同じ wheel と timer に、S11 のように step を worker で実行する対照も加えた。2方式を交互に各5回測ると、4秒間の callback は `spawn_blocking` が1880–1886回、worker が1936–1937回だった。両方式とも `Sleep` が1秒間に約470–484回あり、callback 回数はその回数に近かった。この入力で1 ms ごとに callback が走ることは、どちらの方式でも確認できなかった。 [対照の実行ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47463944949/job/145495956934)
+

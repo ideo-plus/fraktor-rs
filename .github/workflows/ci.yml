@@ -131,7 +131,7 @@ jobs:
       - name: cargo test
         run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test" -- cargo test --locked --workspace
       - name: cargo test (port contracts with tokio)
-        run: cargo test --locked -p fraktor-actor --features tokio --test port_contract
+        run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test (port contracts with tokio)" -- cargo test --locked -p fraktor-actor --features tokio --test port_contract
       - name: cargo clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings

@@ -927,6 +927,13 @@ impl ActorSystem {
     Executor::lend(&self.executor, |executor| executor.await_envelope(max))
   }
 
+  pub(super) fn next_async_wait(&self) -> Option<Duration> {
+    // Only read timer state here. Lending the executor can also drive a
+    // reserved termination and run its callbacks.
+    let timer = self.executor.executor().time_until_next_timer();
+    timer.into_iter().chain(self.scheduler.time_until_next_tick()).min()
+  }
+
   /// Returns the end of the system, completing when it terminates.
   ///
   /// Mirrors `ActorSystem.whenTerminated` (`ActorSystem.scala:710`): a normal

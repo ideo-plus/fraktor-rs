@@ -19,7 +19,7 @@
 use core::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fraktor_actor_port::WakeSignal;
+use fraktor_actor_port::{AsyncWakeSignal, WakeSignal};
 use tokio::sync::Notify;
 
 use crate::wait::{block_until, deadline_after};
@@ -47,6 +47,16 @@ impl TokioSignal {
   pub fn new() -> Self {
     Self::default()
   }
+
+  async fn next_notification(&self) {
+    loop {
+      let notified = self.notify.notified();
+      if self.raised.swap(false, Ordering::SeqCst) {
+        return;
+      }
+      notified.await;
+    }
+  }
 }
 
 impl WakeSignal for TokioSignal {
@@ -67,6 +77,16 @@ impl WakeSignal for TokioSignal {
       if block_until(notified, deadline).is_none() {
         return self.raised.swap(false, Ordering::SeqCst);
       }
+    }
+  }
+}
+
+impl AsyncWakeSignal for TokioSignal {
+  async fn wait_async(&self, limit: Option<Duration>) {
+    if let Some(limit) = limit {
+      tokio::time::timeout(limit, self.next_notification()).await.ok();
+    } else {
+      self.next_notification().await;
     }
   }
 }

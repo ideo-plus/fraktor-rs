@@ -32,10 +32,12 @@
 mod boundary;
 mod dispatch;
 mod scheduler;
+mod task_spawner;
 mod time;
 mod wait;
 
 pub use boundary::TokioChannel;
 pub use dispatch::TokioSignal;
 pub use scheduler::TokioTickDriver;
+pub use task_spawner::TokioSpawner;
 pub use time::TokioClock;

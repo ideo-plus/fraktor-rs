@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+mod async_wake_signal;
 mod boundary;
 mod dead_letter;
 mod deadline;
@@ -20,11 +21,14 @@ pub mod id;
 pub mod scheduler;
 pub mod supervision;
 pub mod sync;
+mod task_spawner;
 mod time;
 
+pub use async_wake_signal::AsyncWakeSignal;
 pub use boundary::Transport;
 pub use dead_letter::{DeadLetterJob, DeadLetterTrampoline};
 pub use deadline::{deadline_timer, DeadlineDecision, DeadlineJob, DeadlineTimer};
 pub use dispatch::WakeSignal;
 pub use host::{execution_host, ExecutionHost, PanicPayload};
+pub use task_spawner::TaskSpawner;
 pub use time::Clock;
