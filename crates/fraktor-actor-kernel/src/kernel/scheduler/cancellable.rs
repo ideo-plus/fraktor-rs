@@ -26,6 +26,10 @@ pub trait Cancellable: Send + Sync {
   ///
   /// Returns `true` if this call successfully cancelled the task, or `false`
   /// if it was already cancelled or had already started executing.
+  ///
+  /// The tasks of the coordinated shutdown answer `true` again when they
+  /// were cancelled before, as Pekko's do
+  /// (`actor/src/main/scala/org/apache/pekko/actor/CoordinatedShutdown.scala:465-482`).
   fn cancel(&self) -> bool;
 
   /// Returns `true` if the task has been cancelled.

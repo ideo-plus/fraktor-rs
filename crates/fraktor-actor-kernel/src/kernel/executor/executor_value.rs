@@ -1605,9 +1605,9 @@ impl SharedTables {
     self.mailbox_of(target)?.with_cell_mut(change)
   }
 
-  /// Returns every child in the table of `parent`, in the order they were
-  /// created, from its creation until `parent` has handled its
-  /// `ChildTerminated` (Pekko's `children`).
+  /// Returns every child in the table of `parent`, by name, from its
+  /// creation until `parent` has handled its `ChildTerminated` (Pekko's
+  /// `children`, which walks a `TreeMap` keyed by name).
   pub(crate) fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
     self.tree.children_of(&parent.path())
   }
@@ -3078,6 +3078,16 @@ impl SharedTables {
     )
   }
 
+  /// Builds the message of the router branch of
+  /// `ActorRefProvider.scala:754-761` for a creation at `path`.
+  fn router_problem(path: &ActorPath, head: Option<&str>, routee: Option<&str>, mailbox: &str) -> String {
+    let head = Self::effective_dispatcher(head);
+    let routee = Self::effective_dispatcher(routee);
+    alloc::format!(
+      "configuration problem while creating [{path}] with router dispatcher [{head}] and mailbox [{mailbox}] and routee dispatcher [{routee}] and mailbox [{mailbox}]"
+    )
+  }
+
   /// Builds the message of `ActorRefProvider.scala:759-761` for a queue
   /// factory that threw while creating the router at `path` from `props`.
   fn router_queue_problem(path: &ActorPath, props: &Props) -> String {
@@ -3086,12 +3096,7 @@ impl SharedTables {
       .map(|router| router.router_dispatcher.as_deref())
       .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
       .flatten();
-    let head = Self::effective_dispatcher(head);
-    let routee = Self::effective_dispatcher(props.dispatcher());
-    let mailbox = Self::effective_mailbox(props.mailbox());
-    alloc::format!(
-      "configuration problem while creating [{path}] with router dispatcher [{head}] and mailbox [{mailbox}] and routee dispatcher [{routee}] and mailbox [{mailbox}]"
-    )
+    Self::router_problem(path, head, props.dispatcher(), Self::effective_mailbox(props.mailbox()))
   }
 
   /// Answers a queue factory that threw while creating an actor under
@@ -3108,8 +3113,26 @@ impl SharedTables {
     ConfigurationException::with_thrown(problem, ErrorCause::from_payload(payload)).into()
   }
 
+  /// Builds the refusal of a router taken from a deployment that names
+  /// none: `FromConfig.verifyConfig`'s exception, wrapped as the router
+  /// branch of `ActorRefProvider.scala:754-759` wraps it.
+  fn missing_router_configuration(
+    path: &ActorPath,
+    head: Option<&str>,
+    routee: Option<&str>,
+    mailbox: &str,
+  ) -> ConfigurationException {
+    ConfigurationException::with_source(
+      Self::router_problem(path, head, routee, mailbox),
+      ConfigurationException::new(alloc::format!(
+        "Configuration missing for router [{path}] in 'pekko.actor.deployment' section."
+      )),
+    )
+  }
+
   /// Verifies the configuration of a creation at `path`, in Pekko's
-  /// order: the dispatcher, then the mailbox.
+  /// order: the dispatcher, then the mailbox, then a router left to be
+  /// taken from a deployment that names none.
   fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     self.inner.with(|s| {
       let routee = props.dispatcher();
@@ -3119,7 +3142,8 @@ impl SharedTables {
       let head = props
         .router()
         .map(|router| router.router_dispatcher.as_deref())
-        .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()));
+        .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
+        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()));
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
@@ -3152,6 +3176,9 @@ impl SharedTables {
       }
       if props.group_router().is_none() {
         Self::verify_mailbox_configuration(s, routee, mailbox, props.mailbox_requirement(), path)?;
+      }
+      if props.router_from_config().is_some() {
+        return Err(Self::missing_router_configuration(path, head.flatten(), routee, mailbox_name));
       }
       Ok(())
     })
@@ -3311,9 +3338,7 @@ impl SharedTables {
   /// Returns every top-level actor, in name order, from the unified
   /// [`ActorTree`].
   fn top_level_actors(&self) -> Vec<ActorRef> {
-    let mut actors = self.tree.children_of(&self.user_guardian.path());
-    actors.sort_by(|left, right| left.path().name().cmp(right.path().name()));
-    actors
+    self.tree.children_of(&self.user_guardian.path())
   }
 
   fn reserve_termination(&self) {
@@ -3694,6 +3719,17 @@ impl SharedTables {
           self.remove_termination_hook(&target);
           return true;
         }
+        // A function reference below `/system` stops at once from
+        // `WeakActorSystem::stop` in every phase, so the `StopChild` that
+        // `WeakActorSystem::stop_through_guardian` sends for one stops it
+        // here too. It stands for a test actor that Pekko stops from its own
+        // mailbox while the hooks run (#1191); an actor keeps waiting (#634).
+        if let Some(stop_child) = message.downcast_ref::<StopChild>() {
+          if self.inner.with(|s| s.function_refs.contains(&stop_child.child)) {
+            self.stop(&stop_child.child);
+            return true;
+          }
+        }
         false
       },
       | SystemGuardianPhase::Stopped => false,
@@ -3845,7 +3881,7 @@ impl SharedTables {
     }
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(
         props,
         path,
@@ -3927,7 +3963,7 @@ impl SharedTables {
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
@@ -4478,7 +4514,7 @@ impl SharedTables {
       self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true)
@@ -5449,6 +5485,27 @@ impl SharedTables {
     self.stop(target);
   }
 
+  /// Sends [`StopChild`] for `target` to its guardian, when `target` is a
+  /// child of `/user` or `/system`, and returns whether it did.
+  ///
+  /// It reads only the guardians and the dead letters handle, which are
+  /// fixed when the executor is created, and posts to the guardian's
+  /// boundary, so the caller does not need the permit. A guardian that has
+  /// stopped takes the message as a `DeadLetter` when it is delivered. Once
+  /// the system has closed its routes, the guardian's gate drops the message.
+  pub(crate) fn tell_guardian_to_stop(&self, target: &ActorRef) -> bool {
+    let parent = target.path().parent();
+    let guardian = if parent == self.user_guardian.path() {
+      &self.user_guardian
+    } else if parent == self.system_guardian.path() {
+      &self.system_guardian
+    } else {
+      return false;
+    };
+    guardian.send_message(Message::new(StopChild { child: target.clone() }), self.dead_letters());
+    true
+  }
+
   /// Asks `target` to stop on behalf of `owner`, marking a started child in
   /// `owner`'s table first.
   pub(crate) fn stop_from_context(&self, owner: &ActorRef, target: &ActorRef) {
@@ -5676,8 +5733,7 @@ impl SharedTables {
       }
       Some(entry.strategy.clone())
     })?;
-    let mut siblings = self.children_of(&parent);
-    siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
+    let siblings = self.children_of(&parent);
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
     let catcher = self.inner.with(|s| {

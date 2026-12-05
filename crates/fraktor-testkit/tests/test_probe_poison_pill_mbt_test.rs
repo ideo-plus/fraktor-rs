@@ -22,18 +22,27 @@
 // After each step the replay drains both probes' queues and keeps the counts,
 // so a read never changes what a later step observes. `running` is whether the
 // system still has the target, `queued` and `pillQueued` count what reached
-// the target's queue, and `terminated` counts the watcher's `Terminated` for
-// the target.
+// the target's queue, `terminated` counts the watcher's `Terminated` for
+// the target, and `senderFailed` is whether a sender on another thread
+// panicked.
 //
-// The negative control replays the runs of the copy whose pill is queued as a
-// message and leaves the probe running, the behavior before #1166.
+// `sendPoisonPillFromAnotherThread` sends the pill from a new thread that a
+// relay actor starts and joins inside its own `receive`, so the thread that
+// drives the system holds its permit for the whole send (#1191).
+//
+// The negative controls replay the runs of the copy whose pill is queued as a
+// message and leaves the probe running, the behavior before #1166, and of the
+// copy whose sender on another thread enters the system, fails, and leaves
+// the probe running, the behavior before #1191.
 
 use core::time::Duration;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{PoisonPill, Terminated};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoisonPill, Props, Terminated};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -50,6 +59,7 @@ struct Observed {
   queued: u32,
   pill_queued: bool,
   terminated: u32,
+  sender_failed: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +81,29 @@ struct Replay {
   watcher: TestProbe,
   target: TestProbe,
   target_ref: ActorRef,
+  relay: ActorRef,
+  sender_failed: Arc<AtomicBool>,
   observed: Observed,
+}
+
+struct PillFromAnotherThread(ActorRef);
+
+struct Relay {
+  sender_failed: Arc<AtomicBool>,
+}
+
+impl Actor for Relay {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some(PillFromAnotherThread(target)) = message.downcast_ref::<PillFromAnotherThread>() else {
+      return;
+    };
+    let target = target.clone();
+    let sender = context.self_ref();
+    let sent = thread::spawn(move || target.tell(PoisonPill, sender)).join();
+    if sent.is_err() {
+      self.sender_failed.store(true, Ordering::SeqCst);
+    }
+  }
 }
 
 impl Replay {
@@ -80,8 +112,14 @@ impl Replay {
     let watcher = TestProbe::with_name(&mut system, "watcher");
     let target = TestProbe::with_name(&mut system, "target");
     let target_ref = target.ref_handle();
-    let observed = Observed { running: true, watched: false, queued: 0, pill_queued: false, terminated: 0 };
-    Self { system, watcher, target, target_ref, observed }
+    let sender_failed = Arc::new(AtomicBool::new(false));
+    let relay = system.actor_of(Props::new({
+      let sender_failed = Arc::clone(&sender_failed);
+      move || Relay { sender_failed: Arc::clone(&sender_failed) }
+    }));
+    let observed =
+      Observed { running: true, watched: false, queued: 0, pill_queued: false, terminated: 0, sender_failed: false };
+    Self { system, watcher, target, target_ref, relay, sender_failed, observed }
   }
 
   fn step(&mut self, action: &str) {
@@ -93,6 +131,9 @@ impl Replay {
       },
       | "sendMessage" => self.watcher.send(&self.target_ref, "message"),
       | "sendPoisonPill" => self.watcher.send(&self.target_ref, PoisonPill),
+      | "sendPoisonPillFromAnotherThread" => {
+        self.watcher.send(&self.relay, PillFromAnotherThread(self.target_ref.clone()));
+      },
       | other => panic!("unmapped Quint action {other}"),
     }
   }
@@ -109,6 +150,7 @@ impl Replay {
     self.observed.pill_queued |= pills.iter().any(|pill| *pill);
     self.observed.queued += count(&pills.iter().map(|pill| !pill).collect::<Vec<_>>());
     self.observed.running = !self.system.is_actor_terminated(&self.target_ref);
+    self.observed.sender_failed = self.sender_failed.load(Ordering::SeqCst);
     self.observed
   }
 }
@@ -154,6 +196,22 @@ fn test_probe_poison_pill_rejects_the_queued_pill() {
         if step == "sendPoisonPill" && model.running && !probe.running && !probe.pill_queued => {},
       | Ok(()) => panic!("{run}: the probe follows the queued pill"),
       | Err(diverged) => panic!("{run}: the probe must stop at the first pill: {diverged:?}"),
+    }
+  }
+}
+
+#[test]
+fn test_probe_poison_pill_rejects_the_sender_entering_the_system() {
+  for (run, rows) in runs(include_str!("test_probe_poison_pill_sender_enters_the_system_traces.json")) {
+    match replay(&rows) {
+      | Err(Diverged { step, model, probe })
+        if step == "sendPoisonPillFromAnotherThread"
+          && model.sender_failed
+          && model.running
+          && !probe.sender_failed
+          && !probe.running => {},
+      | Ok(()) => panic!("{run}: the probe follows the sender that entered the system"),
+      | Err(diverged) => panic!("{run}: the probe must stop without failing the sender: {diverged:?}"),
     }
   }
 }

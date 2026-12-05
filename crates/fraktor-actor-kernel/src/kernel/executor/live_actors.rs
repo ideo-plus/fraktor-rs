@@ -86,13 +86,14 @@ impl KindIndex {
   }
 }
 
-/// The children under one parent path, in the order they were inserted.
+/// The children under one parent path.
 ///
 /// Pekko's `ChildrenContainer` finds and removes a child in a `TreeMap` by
-/// name (`dungeon/ChildrenContainer.scala:120-125`). The tree keeps the
-/// order of insertion that `children_of` reports, under a number handed out
-/// at insertion, and finds an entry through the indexes of its kind, so
-/// adding, finding and removing one child does not walk its siblings.
+/// name (`dungeon/ChildrenContainer.scala:120-125`). The tree numbers each
+/// entry at insertion, so that the first of the entries sharing a name is the
+/// oldest, and finds an entry through the indexes of its kind, so adding,
+/// finding and removing one child does not walk its siblings. `children_of`
+/// reports the cell children by name, as the `TreeMap` does.
 #[derive(Default)]
 struct ChildList {
   next: u64,
@@ -142,9 +143,11 @@ impl ChildList {
     Some(child)
   }
 
-  /// Returns the cell children in the order they were inserted.
+  /// Returns the cell children by name, as Pekko's `TreeMap` keyed by name
+  /// walks them (`dungeon/ChildrenContainer.scala:120, 134-138`); entries
+  /// that share a name keep the order they were inserted in.
   fn cells(&self) -> impl Iterator<Item = &TreeChild> {
-    self.entries.values().filter(|entry| entry.kind == ChildKind::Cell)
+    self.cells.by_name.values().flatten().filter_map(|number| self.entries.get(number))
   }
 
   /// Returns whether a cell child is in the list.
@@ -332,8 +335,8 @@ impl ActorTree {
     })
   }
 
-  /// Returns a snapshot of every cell child under `parent_path`, excluding
-  /// function references.
+  /// Returns a snapshot of every cell child under `parent_path`, by name,
+  /// excluding function references.
   pub(crate) fn children_of(&self, parent_path: &ActorPath) -> Vec<ActorRef> {
     let parent_key = parent_path.to_string();
     self.state.with(|state| {
