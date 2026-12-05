@@ -990,10 +990,10 @@ nodes:
     module: actor-tests
     class: ActorRefSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち #288 で10件を移植し、10件すべて成功した。残るケース3（be serializable using Java Serialization on local node）とケース4（throw an exception on deserialize if no system in scope）は、Java の直列化と JavaSerializer.currentSystem を確かめるもので、オーナーの決定（docs/design/issue-198-fsm-timing-actor-ref.md §1.5 決定1・2）により直列化の移植まで延ばす（直列化の前提は #1185 で追う）。2件は総数に含めたまま未移植とし、直列化が入るまで red を維持する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-terminated', 'event-filter', 'test-latch']
     premise_flags: ['java-serialization', 'thread-sleep']
@@ -1001,14 +1001,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_ref_spec.rs
+  goal: G0issue198
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala
   name: actor-tests:ActorSelectionSpec
   kind: test
@@ -3103,10 +3103,10 @@ nodes:
     module: actor-tests
     class: FSMTimingSpec
     test_cases_approx: 0
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典10件のうち #288 で8件を移植し、8件すべて成功した。残るケース7（correctly cancel a named timer）とケース8（not get confused between named and state timers）は、状態関数の中で自分のメールボックスに印が積まれたこと（mailbox.hasMessages）を待ち、ケース8は外からの suspend／resume も使う。その口は #234 の段6（#257）で入るので、それを待つ。設計（docs/design/issue-198-fsm-timing-actor-ref.md §1.4・§1.5 決定5・6）に従い、2件は総数に含めたまま未移植とし、待ちを落とさずに移植できるまで red を維持する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'event-filter', 'within', 'await-cond', 'receive-while', 'ignore-msg']
     premise_flags: ['thread-sleep']
@@ -3114,14 +3114,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 10
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/fsm_timing_spec.rs
+  goal: G0issue198
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FSMTransitionSpec.scala
   name: actor-tests:FSMTransitionSpec
   kind: test
