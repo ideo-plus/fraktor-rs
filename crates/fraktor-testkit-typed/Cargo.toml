@@ -24,6 +24,14 @@ name = "or_else_spec"
 path = "tests/typed/or_else_spec.rs"
 
 [[test]]
+name = "behavior_spec"
+path = "tests/typed/behavior_spec.rs"
+
+[[test]]
+name = "actor_context_spec"
+path = "tests/typed/actor_context_spec.rs"
+
+[[test]]
 name = "stash_buffer_spec"
 path = "tests/typed/stash_buffer_spec.rs"
 

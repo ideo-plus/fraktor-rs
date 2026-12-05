@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, sync::Arc};
 
 use crate::{
-  behavior::{Behavior, BehaviorInterceptor, InterceptorBehavior, ReceiveBehavior},
+  behavior::{Behavior, BehaviorInterceptor, InterceptorBehavior, ReceiveBehavior, Signal},
   context::ActorContext,
   stash::StashBuffer,
 };
@@ -100,7 +100,24 @@ impl Behaviors {
     T: 'static,
     F: Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync + 'static,
   {
-    Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message))))
+    Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message), None)))
+  }
+
+  /// Returns a behavior that hands each message, with the context, to
+  /// `on_message`, and each signal to `on_signal`.
+  ///
+  /// Mirrors `Behaviors.receive(onMessage).receiveSignal(onSignal)` and the
+  /// Java DSL's `Behaviors.receive(onMessage, onSignal)`. A signal
+  /// `on_signal` does not handle is left unhandled by returning
+  /// [`Behaviors::unhandled`], as a partial function of the Scala DSL that is
+  /// not defined at it.
+  pub fn receive_with_signal<T, F, G>(on_message: F, on_signal: G) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync + 'static,
+    G: Fn(&mut dyn ActorContext<T>, &Signal) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message), Some(Box::new(on_signal)))))
   }
 
   /// Returns a behavior that hands each message to `on_message`.
@@ -112,6 +129,21 @@ impl Behaviors {
     F: Fn(T) -> Behavior<T> + Send + Sync + 'static,
   {
     Self::receive(move |_: &mut dyn ActorContext<T>, message: T| on_message(message))
+  }
+
+  /// Returns a behavior that hands each message to `on_message`, and keeps
+  /// itself.
+  ///
+  /// Mirrors `Behaviors.receiveMessageWithSame`.
+  pub fn receive_message_with_same<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(T) + Send + Sync + 'static,
+  {
+    Self::receive_message(move |message: T| {
+      on_message(message);
+      Behavior::same()
+    })
   }
 
   /// Returns a behavior that hands each message to `on_message`, and leaves
