@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+# 実装のある機能で原典の Spec の移植が足りない一覧（docs/baseline/v2.0.0-spec-port-gaps.md）を
+# 作り直し、コミット済みの一覧との差を job summary に出す（#1263）。定時と手動だけで走り、
+# PR とマージキューには付かない（必須のチェックにしない）。差があっても失敗にせず、警告で知らせる。
+name: Spec port gaps
+
+on:
+  schedule:
+    # Weekly Monday 09:00 JST (Monday 00:00 UTC).
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-port-gaps-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Spec port gaps report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Pekko source
+        run: bash tools/pekko-source/prepare_pekko_source.sh
+      - name: Report the difference
+        shell: bash
+        run: |
+          set -uo pipefail
+          {
+            echo "## 原典の Spec の移植の不足（#1263）"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check > report.md 2> errors.txt
+          status=$?
+          cat report.md errors.txt >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::一覧に差がある。uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render で作り直し、差分を PR にする"
+          fi

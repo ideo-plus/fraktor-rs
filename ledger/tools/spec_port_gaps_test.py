@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""spec_port_gaps.py の試験（issue #1263）。原典・台帳・crates は一時ディレクトリに作る。"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import spec_port_gaps as gaps  # noqa: E402
+
+PEKKO_ACTOR = "actor-tests/src/test/scala/org/apache/pekko"
+DISPATCHERS = f"{PEKKO_ACTOR}/actor/dispatch/DispatchersSpec.scala"
+ROUTING = f"{PEKKO_ACTOR}/routing/ConfiguredLocalRoutingSpec.scala"
+LOGGING = f"{PEKKO_ACTOR}/event/LoggingReceiveSpec.scala"
+PROVIDER = f"{PEKKO_ACTOR}/actor/LocalActorRefProviderSpec.scala"
+TYPED_WATCH = "actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/WatchSpec.scala"
+BYTES = f"{PEKKO_ACTOR}/util/DurationSpec.scala"
+
+
+def node(node_id, status, approx=0, total=None, ported=None, excluded=()):
+    module = node_id.split("/", 1)[0]
+    return {
+        "id": node_id, "status": status,
+        "pekko": {"module": module, "class": Path(node_id).stem, "test_cases_approx": approx},
+        "cases": {"total": total, "ported": ported, "passing": ported, "excluded": list(excluded)},
+        "rust": {"test_file": None if status == "unported" else f"crates/fraktor-actor/tests/{Path(node_id).stem}.rs"},
+    }
+
+
+APPROVED = {"name": "x", "reason": "r", "approved_by": "owner", "approved_at": "2026-12-01"}
+NODES = [
+    node(DISPATCHERS, "unported", approx=22),
+    node(ROUTING, "red", total=9, ported=3),
+    node(LOGGING, "red", total=9, ported=1),
+    node(PROVIDER, "unported", approx=8),
+    node(TYPED_WATCH, "unported", approx=12),
+    node(BYTES, "green", total=3, ported=2, excluded=[APPROVED]),
+    node("stream-tests/src/test/scala/org/apache/pekko/stream/FlowSpec.scala", "unported", approx=5),
+]
+
+
+def write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class Fixture:
+    def __init__(self, with_dispatchers=True):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.crates = root / "crates"
+        self.pekko = root / "pekko"
+        write(self.pekko, "actor/src/main/scala/org/apache/pekko/actor/ActorRefProvider.scala",
+              "private[pekko] class LocalActorRefProvider\n  final case class Nested()\n")
+        write(self.crates, "fraktor-actor-kernel/src/kernel/provider.rs",
+              "/// `ActorRefProvider.scala:691`\npub struct Provider;\n")
+        write(self.crates, "fraktor-testkit/src/coroner/watch_handle.rs", "pub struct WatchHandle;\n")
+        write(self.crates, "fraktor-actor-kernel/src/kernel/dispatch/dispatchers_test.rs",
+              "struct DispatchersProbe;\n")
+        if with_dispatchers:
+            write(self.crates, "fraktor-actor-kernel/src/kernel/dispatch/dispatchers.rs",
+                  "pub struct Dispatchers;\n")
+
+    def rows(self):
+        impl = gaps.index_implementation(self.crates, self.pekko)
+        return gaps.build_rows(NODES, impl)
+
+    def close(self):
+        self.tmp.cleanup()
+
+
+class SpecPortGapsTest(unittest.TestCase):
+    def found(self, with_dispatchers=True):
+        fixture = Fixture(with_dispatchers)
+        self.addCleanup(fixture.close)
+        rows = fixture.rows()
+        return rows, {r.node_id: r for r in gaps.gaps(rows)}
+
+    def test_unported_node_with_an_implemented_subject_is_a_gap(self):
+        _, found = self.found()
+        row = found[DISPATCHERS]
+        self.assertEqual((row.priority, row.gap, row.approx), (gaps.HIGH, 22, True))
+        self.assertEqual(row.evidence.path, "crates/fraktor-actor-kernel/src/kernel/dispatch/dispatchers.rs")
+
+    def test_red_node_gap_is_total_minus_ported(self):
+        _, found = self.found()
+        self.assertEqual(found[ROUTING].gap, 6)
+        self.assertEqual(found[LOGGING].gap, 8)
+
+    def test_approved_exclusion_closes_the_gap(self):
+        rows, found = self.found()
+        self.assertNotIn(BYTES, found)
+        self.assertIn(BYTES, {r.node_id for r in rows})
+
+    def test_subject_defined_in_a_cited_original_file_counts_as_implemented(self):
+        _, found = self.found()
+        self.assertEqual(found[PROVIDER].evidence.name, "ActorRefProvider.scala")
+
+    def test_evidence_comes_only_from_the_crates_of_the_module(self):
+        rows, found = self.found()
+        self.assertNotIn(TYPED_WATCH, found)
+        self.assertIsNone({r.node_id: r for r in rows}[TYPED_WATCH].evidence)
+
+    def test_modules_without_a_crate_are_not_listed(self):
+        rows, _ = self.found()
+        self.assertNotIn("stream-tests", {r.module for r in rows})
+
+    def test_known_misses_are_listed(self):
+        _, found = self.found()
+        self.assertEqual(gaps.known_miss_errors(list(found.values())), [])
+
+    def test_negative_control_missing_implementation_drops_the_known_miss(self):
+        rows, found = self.found(with_dispatchers=False)
+        self.assertNotIn(DISPATCHERS, found)
+        errors = gaps.known_miss_errors(list(found.values()))
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("#1167"))
+        self.assertIn("DispatchersSpec.scala", gaps.render(rows, "v2.0.0").split("## 実装の根拠が見つからない")[1])
+
+    def test_test_sources_are_not_evidence(self):
+        rows, _ = self.found(with_dispatchers=False)
+        self.assertIsNone({r.node_id: r for r in rows}[DISPATCHERS].evidence)
+
+    def test_render_is_stable_and_check_reports_the_difference(self):
+        rows, _ = self.found()
+        text = gaps.render(rows, "v2.0.0")
+        self.assertEqual(text, gaps.render(list(reversed(rows)), "v2.0.0"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "gaps.md"
+            out.write_text(text, encoding="utf-8")
+            self.assertEqual(gaps.report_diff(out, text), 0)
+            self.assertEqual(gaps.report_diff(out, text + "x\n"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
