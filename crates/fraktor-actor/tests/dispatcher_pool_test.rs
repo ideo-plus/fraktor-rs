@@ -28,7 +28,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::scheduler::TaskExecutor;
+use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -84,4 +85,62 @@ fn a_message_runs_on_a_thread_of_the_dispatcher_the_actor_names() {
   echo.tell("what's the name?", system.dead_letters());
   let name = named.recv_timeout(WAIT).expect("the actor ran on the pool");
   assert!(name.starts_with("PoolNamed-myapp.thread-pool-dispatcher-"), "ran on {name:?}");
+}
+
+/// Keeps `token` alive for as long as the actor lives.
+struct Holder {
+  _token: Arc<()>,
+  names: Arc<Mutex<mpsc::Sender<String>>>,
+}
+
+impl Actor for Holder {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.names.lock().unwrap().send(String::from("received")).unwrap();
+  }
+}
+
+/// The tickets a pool runs hold the system only weakly, so dropping a system
+/// whose mailboxes ran on a pool releases its actors (#256).
+#[test]
+fn dropping_a_pooled_system_releases_its_actors() {
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolDrop", dispatchers);
+  let token = Arc::new(());
+  let weak = Arc::downgrade(&token);
+  let (names, named) = mpsc::channel();
+  let names = Arc::new(Mutex::new(names));
+  let holder = system.actor_of(Props::new(move || Holder { _token: Arc::clone(&token), names: Arc::clone(&names) }));
+  holder.tell("hello", system.dead_letters());
+  named.recv_timeout(WAIT).expect("the actor ran on the pool");
+  drop(holder);
+  drop(system);
+  let deadline = std::time::Instant::now() + WAIT;
+  while weak.upgrade().is_some() {
+    assert!(std::time::Instant::now() < deadline, "the dropped system still holds its actor");
+    std::thread::sleep(Duration::from_millis(10));
+  }
+}
+
+/// Runs each task on a new thread named `bootstrap-context`.
+struct NamedThreads;
+
+impl TaskExecutor for NamedThreads {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    std::thread::Builder::new().name(String::from("bootstrap-context")).spawn(task).unwrap();
+  }
+}
+
+/// A `BootstrapSetup` with a default execution context runs the default
+/// dispatcher's mailboxes on it, as Pekko's `BootstrapSetup.defaultExecutionContext`.
+#[test]
+fn the_default_dispatcher_runs_on_the_execution_context_of_the_bootstrap_setup() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
 }

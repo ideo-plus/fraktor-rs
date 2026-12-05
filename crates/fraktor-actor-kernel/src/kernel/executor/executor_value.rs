@@ -83,9 +83,9 @@ use crate::kernel::{
   actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
-    DispatcherPool, Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask,
-    MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
-    SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
+    DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
+    ManualExecutor, ManualTask, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause, RunLimits,
+    RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -189,6 +189,10 @@ const HANDLE_CHILD_TERMINATED_FAILED_MESSAGE: &str = "handleChildTerminated fail
 /// The throughput of the dispatcher a test drives by hand, as Pekko's default
 /// (`reference.conf:622`).
 const MANUAL_THROUGHPUT: u32 = 5;
+/// The throughput of the default dispatcher when a `BootstrapSetup` gives
+/// its execution context, as `pekko.actor.default-dispatcher.throughput`
+/// (`reference.conf`).
+const DEFAULT_THROUGHPUT: u32 = 5;
 
 /// How long a wait on a boundary without a wake signal polls the boundary
 /// before it looks at the mailboxes again.
@@ -3097,14 +3101,20 @@ impl SharedTables {
     self.event_sink.lock().clone()
   }
 
-  /// Installs the dispatcher registry that creation verifies against.
-  /// Takes the dispatchers of `setup`, if it holds them.
+  /// Takes the dispatchers of `setup`, with the default dispatcher run on
+  /// the execution context its `BootstrapSetup` gives, if any (#256).
   pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
-    if let Some(dispatchers) = setup.get::<Dispatchers>() {
-      self.set_dispatchers(dispatchers.clone());
+    let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
+    let context =
+      setup.get::<crate::kernel::setup::BootstrapSetup>().and_then(|bootstrap| bootstrap.default_execution_context());
+    if let Some(context) = context {
+      let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
+      dispatchers = dispatchers.with_executor(DEFAULT_DISPATCHER_ID, executor, Throughput::new(DEFAULT_THROUGHPUT));
     }
+    self.set_dispatchers(dispatchers);
   }
 
+  /// Installs the dispatcher registry that creation verifies against.
   pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
     let pool = self.make_pool(&dispatchers);
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
