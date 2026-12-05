@@ -17,6 +17,7 @@
 //! The queue of normal messages that a mailbox reads.
 
 use alloc::vec::Vec;
+use core::time::Duration;
 
 use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::MessagePriority;
@@ -63,6 +64,42 @@ pub trait MessageQueue: Send + Sync {
   fn enqueue(&self, envelope: Envelope) -> Result<(), Envelope> {
     self.enqueue_classified(self.classify(envelope))
   }
+
+  /// Waits until this queue may have room for an envelope it refused as
+  /// full, and answers whether the sender should offer it again.
+  ///
+  /// Pekko has no function of its own for this: its bounded queue waits for
+  /// `pushTimeOut` inside `BlockingQueue.offer(handle, timeout)`
+  /// (`BoundedQueueBasedMessageQueue.enqueue`). A fraktor mailbox offers
+  /// inside its gate, and a sender that waited there would hold up the
+  /// closer and the consumer, so the mailbox calls this outside the gate and
+  /// then offers again inside it, looking at whether it is closed as well as
+  /// at the room.
+  ///
+  /// `spent` is how long this send has already waited; the queue adds the
+  /// time it waits now. `false` means the sender waits no more: the push
+  /// time-out is used up, or the queue cannot wait at all (a host without a
+  /// wait clock or signal, or a queue that can never have room), and the
+  /// mailbox sends the envelope to dead letters. `true` does not promise
+  /// room: it means the sender offers again inside the gate, where it may
+  /// find the queue full again and wait once more. A queue
+  /// that waits returns after a `dequeue` made room, and after
+  /// [`wake_waiting_senders`](Self::wake_waiting_senders).
+  ///
+  /// The default does not wait and returns `false`: a push time-out of zero.
+  fn wait_for_room(&self, _spent: &mut Duration) -> bool {
+    false
+  }
+
+  /// Wakes every sender waiting in [`wait_for_room`](Self::wait_for_room).
+  ///
+  /// Pekko has no function of its own for this either: a closing mailbox
+  /// drains its `LinkedBlockingQueue`, and the drain signals `notFull`. A
+  /// fraktor mailbox drains inside its gate and calls this once it has left
+  /// the gate, so that no signal of a waiting sender runs inside the gate;
+  /// each woken sender then finds the mailbox closed. The default has no
+  /// waiting senders and does nothing.
+  fn wake_waiting_senders(&self) {}
 
   /// Takes the next envelope, if there is one.
   fn dequeue(&self) -> Option<Envelope>;

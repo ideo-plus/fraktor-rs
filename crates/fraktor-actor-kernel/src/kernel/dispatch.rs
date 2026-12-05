@@ -20,6 +20,7 @@
 //! Every actor of a system has a mailbox, which the dispatcher its caller
 //! drives by hand runs.
 
+mod blocking_bounded_queue;
 mod bounded_control_aware_queue;
 mod bounded_queue;
 mod classified_envelope;
@@ -49,6 +50,7 @@ mod throughput;
 mod throughput_deadline;
 mod unbounded_queue;
 
+pub use blocking_bounded_queue::BlockingBoundedQueue;
 pub use bounded_control_aware_queue::BoundedControlAwareQueue;
 pub use bounded_queue::BoundedQueue;
 pub use classified_envelope::ClassifiedEnvelope;
