@@ -112,7 +112,10 @@ impl UserCode {
     let Some(index) = self.index.get().and_then(Weak::upgrade) else {
       return;
     };
-    self.ack(Ack::InUserCode { holds_lock: index.table.try_lock().is_none() });
+    // The probe's own guard is dropped before the ack, so the driver never
+    // sees it as the caller's lock.
+    let holds_lock = index.table.try_lock().is_none();
+    self.ack(Ack::InUserCode { holds_lock });
     while let Some(cmd) = self.recv() {
       match cmd {
         | Cmd::Read(key) => self.ack(Ack::Read(!index.value_iterator(&key).is_empty())),
