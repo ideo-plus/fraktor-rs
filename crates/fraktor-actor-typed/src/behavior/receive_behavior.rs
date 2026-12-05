@@ -26,18 +26,22 @@ use crate::{
 /// Handles a message with the given function.
 type OnMessage<T> = Box<dyn Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync>;
 
-/// A behavior that hands each message to a function and leaves every signal
-/// unhandled.
+/// Handles a signal with the given function.
+type OnSignal<T> = Box<dyn Fn(&mut dyn ActorContext<T>, &Signal) -> Behavior<T> + Send + Sync>;
+
+/// A behavior that hands each message to a function, and each signal to
+/// another one or, without it, leaves every signal unhandled.
 ///
-/// Mirrors `BehaviorImpl.ReceiveBehavior` and `ReceiveMessageBehavior` without
-/// a signal handler, whose `unhandledSignal` leaves every signal unhandled.
+/// Mirrors `BehaviorImpl.ReceiveBehavior` and `ReceiveMessageBehavior`, whose
+/// `onSignal` defaults to `unhandledSignal`.
 pub(crate) struct ReceiveBehavior<T: 'static> {
   on_message: OnMessage<T>,
+  on_signal: Option<OnSignal<T>>,
 }
 
 impl<T: 'static> ReceiveBehavior<T> {
-  pub(crate) fn new(on_message: OnMessage<T>) -> Self {
-    Self { on_message }
+  pub(crate) fn new(on_message: OnMessage<T>, on_signal: Option<OnSignal<T>>) -> Self {
+    Self { on_message, on_signal }
   }
 }
 
@@ -46,7 +50,10 @@ impl<T: 'static> ExtensibleBehavior<T> for ReceiveBehavior<T> {
     (self.on_message)(ctx, message)
   }
 
-  fn receive_signal(&self, _ctx: &mut dyn ActorContext<T>, _signal: &Signal) -> Behavior<T> {
-    Behavior::unhandled()
+  fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
+    match &self.on_signal {
+      | Some(on_signal) => on_signal(ctx, signal),
+      | None => Behavior::unhandled(),
+    }
   }
 }
