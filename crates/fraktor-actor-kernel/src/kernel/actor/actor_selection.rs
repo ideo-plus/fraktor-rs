@@ -18,12 +18,17 @@
 //! delivered.
 
 use alloc::string::String;
+use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::fmt;
+use core::hash::Hash;
+use core::hash::Hasher;
 
+use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_ref::UNDEFINED_UID;
 use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
@@ -32,6 +37,10 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
+
+#[cfg(test)]
+#[path = "actor_selection_test.rs"]
+mod tests;
 
 /// One compiled path element in an [`ActorSelection`].
 ///
@@ -171,6 +180,37 @@ impl ActorSelection {
     self.send_message(Message::new(message), sender);
   }
 
+  /// Sends `message` to the actor(s) this selection resolves to, keeping the
+  /// sender of the delivery being handled.
+  ///
+  /// Mirrors `org.apache.pekko.actor.ActorSelection.forward`, which is
+  /// `tell(message, context.sender())`.
+  pub fn forward(&self, message: Message, context: &mut ActorContext<'_>) {
+    self.send_message(message, context.sender());
+  }
+
+  /// Returns the selection as a URI fragment fit for storing and recreating
+  /// it: the anchor's path with its address, then the path elements.
+  ///
+  /// Mirrors `org.apache.pekko.actor.ActorSelection.toSerializationFormat`.
+  /// The original writes the anchor's path with the provider's default
+  /// address; a local anchor's path already carries the system's own
+  /// address, which is that default address for a local provider.
+  pub fn to_serialization_format(&self) -> String {
+    let mut builder = self.anchor().path().to_string();
+    if !self.inner.elements.is_empty() {
+      if !builder.ends_with('/') {
+        builder.push('/');
+      }
+      builder.push_str(&self.elements_string());
+    }
+    builder
+  }
+
+  fn elements_string(&self) -> String {
+    self.inner.elements.iter().map(SelectionPathElement::as_str).collect::<Vec<_>>().join("/")
+  }
+
   /// Sends an already-boxed `message` to the actor(s) this selection resolves
   /// to, naming `sender` as the sender.
   pub(crate) fn send_message(&self, message: Message, sender: ActorRef) {
@@ -293,3 +333,24 @@ impl PartialEq for ActorSelection {
 }
 
 impl Eq for ActorSelection {}
+
+impl Hash for ActorSelection {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.inner.anchor.hash(state);
+    self.inner.path.hash(state);
+  }
+}
+
+/// Mirrors `org.apache.pekko.actor.ActorSelection.toString`:
+/// `ActorSelection[Anchor(<anchor path>#<uid>), Path(/<elements>)]`, where
+/// `#<uid>` appears only when the anchor names an incarnation.
+impl fmt::Display for ActorSelection {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let anchor = self.anchor();
+    write!(f, "ActorSelection[Anchor({}", anchor.path())?;
+    if anchor.uid() != UNDEFINED_UID {
+      write!(f, "#{}", anchor.uid())?;
+    }
+    write!(f, "), Path(/{})]", self.elements_string())
+  }
+}
