@@ -147,3 +147,15 @@ fn unnamed_children_created_from_several_threads_never_share_a_name() {
   assert_eq!(names.len(), distinct.len(), "a name was given twice: {names:?}");
   assert_eq!(distinct, expected);
 }
+
+/// A parent without an entry of its own keeps its numbers as well, so its
+/// unnamed children do not share a name.
+#[test]
+fn a_function_reference_counts_its_unnamed_children() {
+  let executor = executor();
+  let owner = executor.try_spawn_user(Props::empty(), Some("owner")).unwrap();
+  let function_ref = executor.add_function_ref(&owner, |_, _| {}).as_actor_ref();
+
+  assert_eq!(unnamed_child(&executor, &function_ref), "$a");
+  assert_eq!(unnamed_child(&executor, &function_ref), "$b");
+}

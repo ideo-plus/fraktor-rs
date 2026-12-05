@@ -1068,8 +1068,9 @@ struct ExecutorState {
   // boundary's `close` is tried once and an unwind out of it is not fatal.
   boundary_close_attempted: bool,
   waiting_function_refs: Vec<ActorRef>,
-  /// The names drawn by the live parents without an entry of their own: the
-  /// built-in guardians and the function references.
+  /// The numbers of the parents without an entry of their own: the built-in
+  /// guardians, the function references, and a pool head until it is
+  /// registered.
   entryless_child_names: BTreeMap<ActorKey, ChildNames>,
   terminating_system: bool,
   dispatchers: Dispatchers,
@@ -4225,7 +4226,11 @@ impl SharedTables {
       }
     });
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
-    let head_ref = self.install_actor(
+    let head_key = head_ref.key();
+    // The head's entry takes these numbers when it is registered, so a
+    // routee it adds at once goes on after the first ones.
+    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(routees.len())));
+    let installed = self.install_actor(
       head_ref,
       mailbox,
       path,
@@ -4236,13 +4241,14 @@ impl SharedTables {
       ActorRefKind::RouterHead,
       require_unique_name,
       capacities,
-    )?;
-    let named = ChildNames::after(routees.len());
-    self.inner.with(|s| {
-      if let Some(entry) = s.actors.get_mut(&head_ref.key()) {
-        entry.child_names = named;
-      }
-    });
+    );
+    let head_ref = match installed {
+      | Ok(head_ref) => head_ref,
+      | Err(error) => {
+        self.inner.with(|s| s.entryless_child_names.remove(&head_key));
+        return Err(error);
+      },
+    };
     let pool = PoolRoutees { endpoint: routed, routees };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
@@ -4543,7 +4549,7 @@ impl SharedTables {
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
-    let entry = ActorEntry {
+    let mut entry = ActorEntry {
       self_ref: self_ref.clone(),
       mailbox: Arc::clone(&mailbox),
       log_class,
@@ -4604,6 +4610,9 @@ impl SharedTables {
             spawn_strategy,
           });
         }
+      }
+      if let Some(names) = s.entryless_child_names.remove(&self_ref.key()) {
+        entry.child_names = names;
       }
       s.actors.insert(self_ref.key(), entry);
       Ok(parent.as_ref().and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox))))
@@ -7948,16 +7957,12 @@ impl SharedTables {
     self.draw_child_name(parent, ChildNames::next_function_ref)
   }
 
-  /// Draws a name from the numbers of `parent`. A parent without a record
-  /// has ended and keeps no numbers, so its name is drawn from fresh ones.
+  /// Draws a name from the numbers of `parent`, which its entry keeps, or
+  /// the table of parents without one.
   fn draw_child_name(&self, parent: &ActorRef, draw: fn(&mut ChildNames) -> String) -> String {
-    let keeps_names = self.is_guardian(parent);
     self.inner.with(|s| match s.actors.get_mut(&parent.key()) {
       | Some(entry) => draw(&mut entry.child_names),
-      | None if keeps_names || s.function_refs.contains(parent) => {
-        draw(s.entryless_child_names.entry(parent.key()).or_default())
-      },
-      | None => draw(&mut ChildNames::default()),
+      | None => draw(s.entryless_child_names.entry(parent.key()).or_default()),
     })
   }
 
