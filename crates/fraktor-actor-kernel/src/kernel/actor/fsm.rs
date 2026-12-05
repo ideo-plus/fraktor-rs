@@ -208,9 +208,8 @@ where
   /// data, which is why the copy is set up here, the one place that
   /// requires `D: Clone`: Pekko's `stateData` hands out a reference,
   /// which the port's ownership model does not allow for the actor
-  /// itself, so the snapshot is the reference's replacement. The copy is
-  /// shared between the readers, who copy it again outside the handle's
-  /// lock, so the data must also be `Sync`.
+  /// itself, so the snapshot is the reference's replacement. Readers
+  /// copy the shared copy outside the handle's lock, hence `D: Sync`.
   #[cfg(feature = "test-support")]
   pub fn attach_handle(&mut self, handle: FsmHandle<S, D>)
   where
@@ -221,10 +220,7 @@ where
         let copy: Box<dyn core::any::Any + Send + Sync> = Box::new(data.clone());
         crate::kernel::sync::Arc::from(copy)
       });
-    match self.current.as_ref() {
-      | Some((state, data)) => handle.install(Some((state, data)), cloner),
-      | None => handle.install(None, cloner),
-    }
+    handle.install(self.current.as_ref().map(|(state, data)| (state, data)), cloner);
     let state_names: Vec<S> = self.state_functions.iter().map(|(name, _)| name.clone()).collect();
     handle.set_state_names(state_names);
     self.handle = Some(handle);
