@@ -7,6 +7,7 @@ mod event_stream;
 mod event_stream_bus;
 mod lookup_event_bus;
 mod null_subscriber;
+mod reentrant_guard;
 mod scanning_event_bus;
 
 pub use actor_event_bus::ActorEventBus;
