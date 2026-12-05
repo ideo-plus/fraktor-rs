@@ -826,4 +826,3 @@ fn system_termination_replay_rejects_the_register_from_a_callback_mutant() {
     |run, difference| assert_log_counts_of(run, difference, "refused:cbC", (0, 1)),
   );
 }
-
