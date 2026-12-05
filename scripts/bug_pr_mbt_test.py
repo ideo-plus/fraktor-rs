@@ -351,6 +351,26 @@ class BugPullRequestTests(unittest.TestCase):
                 self.assertTrue(verdict.passed, verdict)
                 self.assertIn(f"`{SOURCE}` の `{test}`", verdict.issues[0].details[0])
 
+    def test_a_rust_replay_can_use_unicode_identifiers(self):
+        test = "日本語::café"
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay(test)}})
+        self.repo.write(SOURCE, 'mod 日本語 { #[test] fn cafe\u0301() { replay("aTest"); } }\n')
+        self.base = self.repo.commit("replay with Unicode identifiers")
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        verdict = self.verdict(f"MBT #1: {test}")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SOURCE}` の `{test}`", verdict.issues[0].details[0])
+
+    def test_a_rust_replay_is_shared_across_raw_identifier_spellings(self):
+        replays = {**REPLAYS[SPEC], "a": replay("type::a_replay"), "b": replay("r#type::a_replay")}
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: replays})
+        self.repo.write(SOURCE, 'mod r#type { #[test] fn a_replay() { replay("aTest"); } }\n')
+        self.base = self.repo.commit("two targets sharing one test under different spellings")
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        for number in (1, 2):
+            with self.subTest(issue=number):
+                self.assert_missing(self.verdict(f"MBT #{number}: bug-{number}", issues=(number,)), "経路の内容の追加・変更がない")
+
     def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
