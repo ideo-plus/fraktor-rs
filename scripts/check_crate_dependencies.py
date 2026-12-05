@@ -26,12 +26,14 @@ from pathlib import Path
 
 PORT = "fraktor-actor-port"
 ADAPTOR_STD = "fraktor-actor-adaptor-std"
+ADAPTOR_TOKIO = "fraktor-actor-adaptor-tokio"
 KERNEL = "fraktor-actor-kernel"
 
 # The fraktor crates each crate may depend on.
 ALLOWED = {
     PORT: set(),
     ADAPTOR_STD: {PORT},
+    ADAPTOR_TOKIO: {PORT},
     KERNEL: {PORT},
 }
 

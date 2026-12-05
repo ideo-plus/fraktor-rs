@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
 //
 //   https://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
 
 //! The contract of a driver that moves a wheel through `SchedulerTick`.
 
@@ -21,8 +23,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fraktor_actor_adaptor_std::RevolverSchedulerDriver;
+#[cfg(feature = "tokio")]
 use fraktor_actor_adaptor_tokio::TokioTickDriver;
 use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
+#[cfg(feature = "tokio")]
 use tokio::runtime::{Builder, Runtime};
 
 /// A wheel that reports the scripted outcomes in turn and a short sleep once
@@ -84,11 +88,13 @@ impl TickDriver for RevolverSchedulerDriver {
 
 /// The tokio driver with the runtime its task runs on. The fields drop in
 /// order, so the driver is dropped before the runtime.
+#[cfg(feature = "tokio")]
 struct TokioDriverOnRuntime {
   driver: TokioTickDriver,
   _runtime: Runtime,
 }
 
+#[cfg(feature = "tokio")]
 impl TickDriver for TokioDriverOnRuntime {
   fn start(wheel: Arc<ScriptedWheel>) -> Self {
     let runtime = Builder::new_multi_thread().worker_threads(1).enable_time().build().expect("the runtime builds");
@@ -158,6 +164,7 @@ mod adaptor_std {
   }
 }
 
+#[cfg(feature = "tokio")]
 mod adaptor_tokio {
   use super::*;
 
