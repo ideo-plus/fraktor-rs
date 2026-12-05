@@ -34,7 +34,7 @@ module death_watch_debug {
     mode: SupervisionMode,
     parentStarted: bool,
     parentStopping: bool,
-    // Supervise messages on the parent's system queue.
+    // Supervise messages on the parent's system queue (each step queues at most one).
     queued: int,
     // The parent's lines of the step, in order.
     emitted: List[ParentLine],
@@ -93,7 +93,8 @@ module death_watch_debug {
   pure def supervise(state: Supervision): List[ParentLine] =
     if (not(state.debug) or state.mode == NoSupervise) []
     else if (state.parentStopping and state.mode != LogWhileStopping) []
-    else range(0, state.queued).foldl([], (lines, _) => lines.append(NowSupervising))
+    else if (state.queued > 0) [NowSupervising]
+    else []
 
   // The parent's Create runs preStart, which starts one child, and the system
   // drives to idle: `started` comes first, then the parent's Supervise turn.
