@@ -337,6 +337,18 @@ class BugPullRequestTests(unittest.TestCase):
         self.assertTrue(self.verdict("MBT #1: bug-1").passed)
         self.assert_missing(self.verdict("MBT #3: bug-3", issues=(3,)), "経路の内容の追加・変更がない")
 
+    def test_a_rust_replay_can_use_raw_identifiers(self):
+        targets = json.loads(json.dumps(TARGETS))
+        del targets["targets"]["bug-1"]["run"]
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay("type::match")}})
+        self.repo.write(SOURCE, 'mod r#type { #[test] fn r#match() { replay("aTest"); } }\n' + RUST)
+        self.base = self.repo.commit("replay in a module with a raw identifier")
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        verdict = self.verdict("MBT #1: type::match")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SOURCE}` の `type::match`", verdict.issues[0].details[0])
+
     def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
@@ -404,6 +416,15 @@ class BugPullRequestTests(unittest.TestCase):
                 self.assertEqual(verdict.issues[0].status, "ok", verdict)
         verdict = self.verdict("````\nMBT 対象外 #1: 例\n`````\nMBT #1: bug-1")
         self.assertEqual(verdict.issues[0].status, "ok", verdict)
+
+    def test_a_fence_requires_at_most_three_leading_spaces(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        for indent in ("    ", "\t"):
+            with self.subTest(indent=indent):
+                body = f"  ```text\n{indent}```\nMBT 対象外 #1: 例\n   ````\t \nMBT #1: bug-1"
+                self.assertEqual(self.verdict(body).issues[0].status, "ok")
+                body = f"{indent}```\n{indent}MBT 対象外 #1: 例\nMBT #1: bug-1"
+                self.assertEqual(self.verdict(body).issues[0].status, "ok")
 
     def test_a_declaration_for_an_issue_the_pr_does_not_close_is_noted(self):
         verdict = self.verdict("MBT 対象外 #9: 理由", issues=())
