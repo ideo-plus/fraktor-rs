@@ -46,7 +46,7 @@ impl AskSender {
 }
 
 fn ask(responder: &ActorRef, deadline: AskDeadline) -> super::AskHandle {
-  responder.start_ask_with(deadline, NO_DEADLINES, |replier| responder.tell("question", replier))
+  responder.start_ask_with("responder", deadline, NO_DEADLINES, |replier| responder.tell("question", replier))
 }
 
 #[test]

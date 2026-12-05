@@ -20,16 +20,22 @@
 
 use alloc::{format, string::String, vec::Vec};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Barrier};
+use std::time::Duration;
 
 use super::EventStream;
+use crate::kernel::actor::logging::{Debug, Error, Info, LogLevel, Warning};
+use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
+mod event_stream_logging_mbt_test;
 mod event_stream_subscriptions_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
 
@@ -122,5 +128,155 @@ fn concurrent_init_unsubscriber_succeeds_for_exactly_one_caller() {
       installed, candidates[winners[0]],
       "round {round}: stored unsubscriber must match the sole winning caller",
     );
+  }
+}
+
+/// The levels a default logger receives: one event of each level is
+/// published and the logger reports the ones that reach it.
+fn received_levels(stream: &EventStream, inbox: &mpsc::Receiver<LogLevel>) -> Vec<LogLevel> {
+  while inbox.try_recv().is_ok() {}
+  stream.publish(Error::new(String::from("probe"), 0, "error"));
+  stream.publish(Warning::new(String::from("probe"), 0, "warning"));
+  stream.publish(Info::new(String::from("probe"), 0, "info"));
+  stream.publish(Debug::new(String::from("probe"), 0, "debug"));
+  inbox.try_iter().collect()
+}
+
+/// A default logger that reports the level of each log event it receives.
+fn level_logger(system: &mut ActorSystem) -> (ActorRef, mpsc::Receiver<LogLevel>) {
+  let (sender, inbox) = mpsc::channel();
+  let logger = system.function_ref("levelLogger", move |_: &ActorRef, message: Message| {
+    let level = if message.is::<Error>() {
+      LogLevel::Error
+    } else if message.is::<Warning>() {
+      LogLevel::Warning
+    } else if message.is::<Info>() {
+      LogLevel::Info
+    } else if message.is::<Debug>() {
+      LogLevel::Debug
+    } else {
+      return;
+    };
+    sender.send(level).ok();
+  });
+  (logger, inbox)
+}
+
+/// The levels a logger set to `level` listens to.
+fn accepted(level: LogLevel) -> Vec<LogLevel> {
+  [LogLevel::Error, LogLevel::Warning, LogLevel::Info, LogLevel::Debug].into_iter().filter(|l| *l <= level).collect()
+}
+
+#[test]
+fn concurrent_set_log_level_leaves_the_loggers_on_the_saved_level() {
+  const LEVELS: [LogLevel; 4] = [LogLevel::Error, LogLevel::Warning, LogLevel::Info, LogLevel::Debug];
+  const THREADS: usize = 8;
+  const ROUNDS: usize = 256;
+
+  let mut system = ActorSystem::new("ConcurrentSetLogLevel", Arc::new(ChannelBoundary::new()));
+  let (logger, inbox) = level_logger(&mut system);
+
+  for round in 0..ROUNDS {
+    let stream = EventStream::new(system.downgrade(), false);
+    stream.start_default_loggers(core::slice::from_ref(&logger), LEVELS[round % 4]);
+    let barrier = Barrier::new(THREADS);
+    std::thread::scope(|scope| {
+      for thread in 0..THREADS {
+        let stream = stream.clone();
+        let barrier = &barrier;
+        scope.spawn(move || {
+          barrier.wait();
+          stream.set_log_level(LEVELS[(round + thread * 3) % 4]);
+        });
+      }
+    });
+
+    let saved = stream.log_level().expect("the loggers have a level");
+    assert_eq!(
+      received_levels(&stream, &inbox),
+      accepted(saved),
+      "round {round}: the loggers must listen to exactly the levels the saved level {saved:?} accepts"
+    );
+    stream.unsubscribe_all(Some(logger.clone())).ok();
+  }
+}
+
+#[test]
+fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
+  let mut system = ActorSystem::new("ReentrantSetLogLevel", Arc::new(ChannelBoundary::new()));
+  let (logger, inbox) = level_logger(&mut system);
+  let stream = EventStream::new(system.downgrade(), true);
+  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Error);
+
+  // A function reference runs on the caller's stack, so the debug event of
+  // the outer call's first subscription calls `set_log_level` again from
+  // inside the outer call.
+  let fired = Arc::new(AtomicBool::new(false));
+  let reentrant = {
+    let stream = stream.clone();
+    let fired = fired.clone();
+    system.function_ref("reentrantSetter", move |_: &ActorRef, message: Message| {
+      if message.is::<Debug>() && !fired.swap(true, Ordering::SeqCst) {
+        stream.set_log_level(LogLevel::Warning);
+      }
+    })
+  };
+  stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>()).expect("the subscriber is not null");
+  assert!(!fired.load(Ordering::SeqCst), "nothing reached the handler before the outer call");
+
+  // The call runs on its own thread, so a guard that made it wait for itself
+  // fails the test instead of hanging it.
+  let (done, finished) = mpsc::channel();
+  let caller = {
+    let stream = stream.clone();
+    std::thread::spawn(move || {
+      stream.set_log_level(LogLevel::Info);
+      done.send(()).ok();
+    })
+  };
+  finished
+    .recv_timeout(Duration::from_secs(10))
+    .expect("set_log_level re-entered from its own call stack must not wait for itself");
+  caller.join().expect("the calling thread ends");
+
+  assert!(fired.load(Ordering::SeqCst), "the handler ran inside the outer call");
+  assert_eq!(stream.log_level(), Some(LogLevel::Info), "the outer call saves its level last, as in Pekko");
+  assert_eq!(received_levels(&stream, &inbox), accepted(LogLevel::Info));
+  // The handler holds the stream, and the stream's table holds the handler.
+  stream.unsubscribe_all(Some(reentrant)).expect("the subscriber is not null");
+}
+
+#[test]
+fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
+  const THREADS: usize = 8;
+  const ROUNDS: usize = 64;
+
+  let mut system = ActorSystem::new("ConcurrentForwarder", Arc::new(ChannelBoundary::new()));
+  let (sender, forwarded) = mpsc::channel();
+  let observer = system.function_ref("forwardedDebugs", move |_: &ActorRef, message: Message| {
+    if message.is::<Debug>() {
+      sender.send(()).ok();
+    }
+  });
+  let recipient = system.function_ref("unhandledRecipient", |_: &ActorRef, _: Message| {});
+
+  for round in 0..ROUNDS {
+    let stream = EventStream::new(system.downgrade(), false);
+    stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).expect("the subscriber is not null");
+    let barrier = Barrier::new(THREADS);
+    std::thread::scope(|scope| {
+      for _ in 0..THREADS {
+        let stream = stream.clone();
+        let barrier = &barrier;
+        scope.spawn(move || {
+          barrier.wait();
+          stream.start_unhandled_message_forwarder();
+        });
+      }
+    });
+
+    while forwarded.try_recv().is_ok() {}
+    stream.publish(UnhandledMessage::new("unhandled", recipient.clone(), recipient.clone()));
+    assert_eq!(forwarded.try_iter().count(), 1, "round {round}: exactly one forwarder turns the message into a Debug");
   }
 }

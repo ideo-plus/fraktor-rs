@@ -25,6 +25,7 @@ pub(crate) use actor_ref_value::next_actor_ref;
 pub(crate) use actor_ref_value::next_actor_uid;
 pub use actor_ref_value::ActorRef;
 pub(crate) use actor_ref_value::ActorRefKind;
+pub(crate) use actor_ref_value::UNDEFINED_UID;
 pub(crate) use endpoint::DeadLettersEndpoint;
 pub(crate) use endpoint::Endpoint;
 pub(crate) use endpoint::GatedBoundary;
