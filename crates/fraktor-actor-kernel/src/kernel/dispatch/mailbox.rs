@@ -568,6 +568,11 @@ impl<C: MailboxCell> Mailbox<C> {
     self.status.is_suspended()
   }
 
+  /// Returns the status word (Pekko's `currentStatus`).
+  pub(crate) fn current_status(&self) -> u32 {
+    self.status.current()
+  }
+
   /// Returns the number of suspends that still wait for an answer.
   pub(crate) fn suspend_count(&self) -> usize {
     self.status.suspend_count()

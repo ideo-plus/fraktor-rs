@@ -50,10 +50,14 @@ pub type ChildTerminated = dyn Fn(&mut ActorContext<'_>, &ActorRef, &[ActorRef])
 ///
 /// Mirrors `SupervisorStrategy.makeDecider(List(classOf[Exception]))`:
 /// initialization and killed exceptions also inherit from `Exception`, so
-/// they request a restart just like message-handling exceptions. The
-/// all-for-one policy then checks every sibling's restart permission.
-fn restart_on_exception(_child: &ActorRef, _failure: FailureKind) -> Directive {
-  Directive::Restart
+/// they request a restart just like message-handling exceptions, and a
+/// failure that is not an `Exception` escalates. The all-for-one policy then
+/// checks every sibling's restart permission.
+fn restart_on_exception(_child: &ActorRef, failure: FailureKind) -> Directive {
+  match failure {
+    | FailureKind::NonException => Directive::Escalate,
+    | _ => Directive::Restart,
+  }
 }
 
 /// Maps a failure kind to the directive of Pekko's `defaultDecider`.
@@ -63,6 +67,7 @@ fn default_directive(failure: FailureKind) -> Directive {
     | FailureKind::Initialization | FailureKind::Killed | FailureKind::DeathPact | FailureKind::PostRestart => {
       Directive::Stop
     },
+    | FailureKind::NonException => Directive::Escalate,
   }
 }
 
@@ -112,7 +117,8 @@ enum Policy {
   /// it stops, as `SupervisorStrategy.defaultStrategy` with Pekko's default
   /// decider does.
   RestartAlways,
-  /// Stop every failure, as `SupervisorStrategy.stoppingStrategy`.
+  /// Stop every failure that is an `Exception`, and escalate any other, as
+  /// `SupervisorStrategy.stoppingStrategy` does.
   StopAlways,
   /// Restart a failure until `max_retries` requests are used, and stop when
   /// they run out.
@@ -149,8 +155,9 @@ impl SupervisorStrategy {
   /// Decides a failure according to Pekko's `SupervisorStrategy.defaultDecider`.
   ///
   /// Stops on [`FailureKind::Initialization`], [`FailureKind::Killed`],
-  /// [`FailureKind::DeathPact`], and [`FailureKind::PostRestart`], and restarts
-  /// on [`FailureKind::MessageHandling`].
+  /// [`FailureKind::DeathPact`], and [`FailureKind::PostRestart`], restarts
+  /// on [`FailureKind::MessageHandling`], and escalates
+  /// [`FailureKind::NonException`].
   pub fn default_decider(_child: &ActorRef, failure: FailureKind) -> Directive {
     default_directive(failure)
   }
@@ -389,9 +396,13 @@ impl SupervisorStrategy {
   pub(crate) fn decide(&self, failure: FailureKind) -> Directive {
     match self.policy {
       | Policy::RestartAlways => default_directive(failure),
-      | Policy::StopAlways => Directive::Stop,
+      | Policy::StopAlways => match failure {
+        | FailureKind::NonException => Directive::Escalate,
+        | _ => Directive::Stop,
+      },
       | Policy::AllForOne { .. } => match failure {
         | FailureKind::PostRestart => Directive::Stop,
+        | FailureKind::NonException => Directive::Escalate,
         | _ => Directive::Restart,
       },
       | Policy::OneForOne { restart_initialization_failures, .. } => {
