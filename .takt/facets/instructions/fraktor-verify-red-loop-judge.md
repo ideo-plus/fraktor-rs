@@ -1,6 +1,6 @@
 {extends:loop-monitor-reviewers-fix}
 
-## このプロジェクトでの追加（fraktor-ng-rs）
+## このプロジェクトでの追加（fraktor-rs）
 
 標準の loop-monitor-reviewers-fix への差分。このループはテスト移植（port-test）と
 red 確認（verify_red）の差し戻しである。レビュー報告は無い。

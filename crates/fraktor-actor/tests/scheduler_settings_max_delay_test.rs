@@ -257,44 +257,64 @@ fn scheduler_settings_defaults_and_setup_roundtrip() {
   assert_eq!(setup.get::<SchedulerSettings>(), Some(&custom));
 }
 
+/// Creates a system whose scheduler ticks every `tick`, as Pekko's
+/// `ActorSystem` creates its `LightArrayRevolverScheduler` from
+/// `pekko.scheduler.tick-duration`.
+fn system_with_tick(settings: SchedulerSettings) -> ActorSystem {
+  ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty().with_setup(settings))
+}
+
 #[cfg(not(windows))]
 #[test]
-fn scheduler_settings_accepts_1ms_and_rejects_below_1ms_on_non_windows() {
+fn scheduler_accepts_1ms_and_rejects_below_1ms_on_non_windows() {
   let settings = SchedulerSettings::new(TICK_1MS);
   assert_eq!(settings.tick_duration(), TICK_1MS);
   assert_eq!(settings.max_delay(), MAX_1MS);
+  assert!((system_with_tick(settings).scheduler().max_frequency() - 1_000.0).abs() < 1e-9);
 
   let expected = "requirement failed: minimum supported pekko.scheduler.tick-duration is 1ms";
-  assert_eq!(
-    panic_text(|| {
-      let _ = SchedulerSettings::new(Duration::from_micros(999));
-    }),
-    expected
-  );
-  assert_eq!(
-    panic_text(|| {
-      let _ = SchedulerSettings::new(Duration::ZERO);
-    }),
-    expected
-  );
+  for tick in [Duration::from_micros(999), Duration::ZERO] {
+    assert_eq!(
+      panic_text(|| {
+        let _ = system_with_tick(SchedulerSettings::new(tick));
+      }),
+      expected
+    );
+  }
 }
 
 #[cfg(windows)]
 #[test]
-fn scheduler_settings_rejects_below_10ms_on_windows() {
+fn scheduler_rejects_below_10ms_on_windows() {
   let expected = "requirement failed: minimum supported pekko.scheduler.tick-duration on Windows is 10ms";
-  assert_eq!(
-    panic_text(|| {
-      let _ = SchedulerSettings::new(Duration::from_millis(9));
-    }),
-    expected
-  );
-  assert_eq!(
-    panic_text(|| {
-      let _ = SchedulerSettings::new(Duration::ZERO);
-    }),
-    expected
-  );
+  for tick in [Duration::from_millis(9), Duration::ZERO] {
+    assert_eq!(
+      panic_text(|| {
+        let _ = system_with_tick(SchedulerSettings::new(tick));
+      }),
+      expected
+    );
+  }
+}
+
+/// SchedulerSpec.scala:870 (`LightArrayRevolverSchedulerAdjustConfigSpec`):
+/// with `error-on-tick-duration-verification-failed = off`, a 1 ns tick is
+/// raised to 10 ms on Windows and to 1 ms elsewhere.
+#[test]
+fn scheduler_adjusts_a_too_short_tick_when_verification_failure_is_not_an_error() {
+  let settings = SchedulerSettings::new(Duration::from_nanos(1)).with_error_on_tick_duration_verification_failed(false);
+  assert!(!settings.error_on_tick_duration_verification_failed());
+  let expected_frequency = if cfg!(windows) { 100.0 } else { 1_000.0 };
+
+  let system = system_with_tick(settings);
+
+  assert!((system.scheduler().max_frequency() - expected_frequency).abs() < 1e-9);
+}
+
+#[test]
+fn verification_failure_is_an_error_by_default() {
+  assert!(SchedulerSettings::defaults().error_on_tick_duration_verification_failed());
+  assert!(SchedulerSettings::new(TICK_20MS).error_on_tick_duration_verification_failed());
 }
 
 #[test]

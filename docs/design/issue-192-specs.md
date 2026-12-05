@@ -2,7 +2,7 @@
 
 > 2026-11-26 修正：独立レビュー（高3・中11・低7、全21件）と、元帥の決定（E1・E2 の扱い、E3 の扱い、H1 の方向）を受けて本書を直した。E3 は当初判断待ちとしたが、その後オーナーが除外として承認した（元帥の項目426、2026-11-26）ため、本書の E3 の記述は承認済みの除外として直した。指摘への対応は末尾の §8 回答表に1件ずつ書く。
 
-[Issue #192](https://github.com/j5ik2o/fraktor-ng-rs/issues/192) の設計の記録である。Pekko v2.0.0 の actor-tests にある actor の `ProviderSelectionSpec`、`ActorWithBoundedStashSpec`、`FunctionRefSpec` を Rust へ移植し、台帳の対象ノード3件を green にする。本書は第1段（設計）であり、実装は設計レビューが通ってから第2段で行う。本書の段では台帳を触らない。
+[Issue #192](https://github.com/ideo-plus/fraktor-rs/issues/192) の設計の記録である。Pekko v2.0.0 の actor-tests にある actor の `ProviderSelectionSpec`、`ActorWithBoundedStashSpec`、`FunctionRefSpec` を Rust へ移植し、台帳の対象ノード3件を green にする。本書は第1段（設計）であり、実装は設計レビューが通ってから第2段で行う。本書の段では台帳を触らない。
 
 原典（Pekko v2.0.0）:
 
@@ -10,7 +10,7 @@
 - [ActorWithBoundedStashSpec.scala](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala)／本体は `Stash`／`StashSupport`、`BoundedDequeBasedMailbox`、dispatcher／mailbox の設定解決
 - [FunctionRefSpec.scala](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/actor/FunctionRefSpec.scala)／本体は `FunctionRef` と `ActorCell.addFunctionRef`／`removeFunctionRef`（`dungeon/Children.scala` の functionRefs 登録表）
 
-移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の `docs/design/issue-177-frequency-sketch.md` と `docs/goals/issue-177-frequency-sketch.md`、および直近の `docs/design/issue-188-specs.md` である。
+移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の `docs/design/issue-177-frequency-sketch.md` と `docs/goals/issue-177-frequency-sketch.md`、および直近の `docs/design/issue-188-specs.md` である。
 
 ## 1. 何を移植するか
 
@@ -31,7 +31,7 @@ Rust のテスト関数は実行件数に合わせて立てる（FunctionRefSpec
 
 置き場所は `crates/fraktor-actor/tests/provider_selection_spec.rs`（ノード1件＝ファイル1件、冒頭に出典のパスをコメントで残す）。
 
-原典の各ケースは3点を確認する。(1) 選択値の `fqcn`、(2) `hasCluster`、(3) 設定文字列を `Settings` に読ませたときの `ProviderClass` が (1) と一致すること。(3) は HOCON の設定ファイルと Typesafe Config に固有であり、fraktor-ng-rs には設定ファイルの仕組みが無い（§2.1）。移植では (3) を「設定文字列から選択値への変換 `ProviderSelection::from_setting`（原典の `ProviderSelection.apply` の写し、§2.1）が同じ対応を与えること」に置き換える。**この置き換えはケースの除外ではなく、移植の忠実さの判断として扱う（元帥の決定、2026-11-26。G0b の決定 E と #154 の D1 の前例。§5 の E1）。** 数えている4ケースはすべて、HOCON の代わりの型付きの入力で原典と同じことを確かめる。
+原典の各ケースは3点を確認する。(1) 選択値の `fqcn`、(2) `hasCluster`、(3) 設定文字列を `Settings` に読ませたときの `ProviderClass` が (1) と一致すること。(3) は HOCON の設定ファイルと Typesafe Config に固有であり、fraktor-rs には設定ファイルの仕組みが無い（§2.1）。移植では (3) を「設定文字列から選択値への変換 `ProviderSelection::from_setting`（原典の `ProviderSelection.apply` の写し、§2.1）が同じ対応を与えること」に置き換える。**この置き換えはケースの除外ではなく、移植の忠実さの判断として扱う（元帥の決定、2026-11-26。G0b の決定 E と #154 の D1 の前例。§5 の E1）。** 数えている4ケースはすべて、HOCON の代わりの型付きの入力で原典と同じことを確かめる。
 
 | # | 原典のケース | Rust のテスト名 | 移す／作らない |
 |:---:|:---|:---|:---|
@@ -122,7 +122,7 @@ impl ProviderSelection {
 - 原典の `Settings.ProviderClass` は、設定文字列を Typesafe Config で読んだ結果である。移植は設定の読み取りを持たないので、`from_setting` がその対応（設定文字列 → 選択値 → fqcn）を担う。これはケースの除外ではなく忠実さの判断として扱う（E1、§5）。
 - 原典の `Custom` は利用時に dynamicAccess で検査される。移植の `Custom` も構築では検査しない。空文字、空白だけ、末尾のドット、ドットの連続、極端に長い文字列も、すべて `Custom` としてそのまま保持する（§3）。
 - 大文字小文字は原典どおり区別する。`"LOCAL"` や `" local"` は組み込みのキーではなく `Custom` になる。
-- `ActorSystem` の生成に ProviderSelection を結線することはしない。fraktor-ng-rs の actor system は remote／cluster の provider 実装を持たず、選択値を消費する先が無い。結線は provider 実装を持つ issue の仕事とし、本 issue では選択値の型と対応だけを移植する。この範囲の切り方は設計レビューで確認してほしい点である。
+- `ActorSystem` の生成に ProviderSelection を結線することはしない。fraktor-rs の actor system は remote／cluster の provider 実装を持たず、選択値を消費する先が無い。結線は provider 実装を持つ issue の仕事とし、本 issue では選択値の型と対応だけを移植する。この範囲の切り方は設計レビューで確認してほしい点である。
 
 no_std: `Custom` の `String` が alloc、それ以外は core のみで書ける。新しい依存は足さない。
 
@@ -309,7 +309,7 @@ no_std: ハンドラは `Arc<dyn Fn>`（alloc）、登録表は alloc の表で�
 | 極端に長い文字列（10,000文字） | 切り詰めや複製の事故が無いこと | PBT（長さの候補に含める） |
 | NUL や非 ASCII を含む文字列 | Rust の `String` は保持できる。そのまま `Custom` になる | PBT |
 
-PBT は足す。`crates/fraktor-actor/tests/provider_selection_property_test.rs` に置き、固定 seed の SplitMix64（前例と同じく外部依存は足さない。`proptest` の採否は [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) で決める）で任意の文字列について S1〜S4 を確かめる。文字列の候補には、組み込みキー3つ、**3つの FQCN（Local の FQCN が `Custom` になる非対称性を含む）**、その大文字・空白違い、空文字、長い文字列、非 ASCII を混ぜる。以前の設計の S3（キーと fqcn は別の名前空間）を PBT で固定することはしない。違う意味論を固めてしまうためである。
+PBT は足す。`crates/fraktor-actor/tests/provider_selection_property_test.rs` に置き、固定 seed の SplitMix64（前例と同じく外部依存は足さない。`proptest` の採否は [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) で決める）で任意の文字列について S1〜S4 を確かめる。文字列の候補には、組み込みキー3つ、**3つの FQCN（Local の FQCN が `Custom` になる非対称性を含む）**、その大文字・空白違い、空文字、長い文字列、非 ASCII を混ぜる。以前の設計の S3（キーと fqcn は別の名前空間）を PBT で固定することはしない。違う意味論を固めてしまうためである。
 
 ### bounded stash
 
@@ -404,7 +404,7 @@ E1（ProviderSelection の Settings／HOCON の部分）と E2（bounded stash �
 
 | 番号 | 対象 | 扱い | 理由 |
 |:---|:---|:---|:---|
-| E1 | ProviderSelectionSpec の全4ケースのうち、設定読み取りの部分 | 除外にしない。HOCON の設定文字列と Typesafe Config の `Settings.ProviderClass`、クラスローダ経由の解決は作らず、キーと FQCN を受ける型付きの入口 `from_setting`（原典の `apply` の写し）に置き換えて、ケース自体は移す。忠実さの判断としてゴールの文書と PR 本文に書く | fraktor-ng-rs には設定ファイルの仕組みが無く、provider の選択はプログラム的に与える設計である。fqcn は JVM のクラス名であり、Rust では識別子の文字列として保持する以上の意味を持たない |
+| E1 | ProviderSelectionSpec の全4ケースのうち、設定読み取りの部分 | 除外にしない。HOCON の設定文字列と Typesafe Config の `Settings.ProviderClass`、クラスローダ経由の解決は作らず、キーと FQCN を受ける型付きの入口 `from_setting`（原典の `apply` の写し）に置き換えて、ケース自体は移す。忠実さの判断としてゴールの文書と PR 本文に書く | fraktor-rs には設定ファイルの仕組みが無く、provider の選択はプログラム的に与える設計である。fqcn は JVM のクラス名であり、Rust では識別子の文字列として保持する以上の意味を持たない |
 | E2 | ActorWithBoundedStashSpec の設定方法と、ケースに出ない振る舞い | 除外にしない。HOCON の文字列による dispatcher／mailbox の定義、クラス名（FQCN）による mailbox 型の生成（`Bounded10`／`Bounded100`）は作らず、定義は Rust の値（`DispatchSettings`）で与える。push timeout（500ms）と、通常の tell のあふれの扱い（M10）はケースに出てこない振る舞いであり、その旨をゴールの文書と PR 本文に1行で書く。とくに通常の tell のあふれ（原典では push の時間切れのあと DeadLetter）は未移植の既知のずれであり、「移さない」では閉じず、issue #246 で #234 の段で入れる（元帥の決定、2026-11-26） | 設定ファイルとリフレクションによる型生成は JVM 固有である。timeout は同期的な kernel の実行系に対応が無く、ケースの観測（あふれの行き先と順序）には現れない |
 
 ### E3 は除外として承認済み（オーナーの承認、2026-11-26）

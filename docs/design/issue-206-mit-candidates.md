@@ -2,7 +2,7 @@
 
 - **段 B は当面行わない**（オーナーの指示、2026-11-26。[設計](./issue-206-license-policy.md) の前提の 7.5）。55 件は当面 `保留`（ヘッダーなし、クレートの `license = "Apache-2.0"`）のままにする。
 - 状態: **照合前。この一覧のファイルには、まだ何も付けない。** 1 件ずつの照合は、実装に関わっていない別の担当が行う。照合の結果を元帥が読んでから、`MIT OR Apache-2.0` を push する（[設計](./issue-206-license-policy.md) §8.1 の段 B）
-- 対象: [Issue #206](https://github.com/j5ik2o/fraktor-ng-rs/issues/206)、[PR #215](https://github.com/j5ik2o/fraktor-ng-rs/pull/215)
+- 対象: [Issue #206](https://github.com/ideo-plus/fraktor-rs/issues/206)、[PR #215](https://github.com/ideo-plus/fraktor-rs/pull/215)
 - 原典: Apache Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）
 
 ## 何が候補か

@@ -13,9 +13,9 @@ Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の通常時・停�
 
 上限 1、時間窓なしでは、許可を求められた子は先に回数を増やし、増やした値が 1 以下なら許可する。初回は a、b ともに許可。2 回目は名前順の先頭 a が 2 になって拒否し、`forall` がそこで終了する。b は照会されず 1 のまま。上限 0 は加算前に拒否するため、この観測には使えない。[FaultHandling.scala L58–59](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala#L58-L59) ／ [同 L562–565](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala#L562-L565)
 
-固定 main の `executor_value.rs` は `ParentEntry.children` に子を追加し（L198, L2221）、`children_of` が同じ順で返す（L773 以下）。`apply_directive` は各子の履歴を書き戻してから拒否でループを抜ける（L4918–4935）。このため b が先に作られると、失敗した a より先に b が拒否する。通常の親を一段設けたのは、名前でソートする `top_level_actors`（L1916–1928）を通る別経路と区別するためである。[固定 main の executor_value.rs](https://github.com/j5ik2o/fraktor-ng-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4911-L4954)
+固定 main の `executor_value.rs` は `ParentEntry.children` に子を追加し（L198, L2221）、`children_of` が同じ順で返す（L773 以下）。`apply_directive` は各子の履歴を書き戻してから拒否でループを抜ける（L4918–4935）。このため b が先に作られると、失敗した a より先に b が拒否する。通常の親を一段設けたのは、名前でソートする `top_level_actors`（L1916–1928）を通る別経路と区別するためである。[固定 main の executor_value.rs](https://github.com/ideo-plus/fraktor-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4911-L4954)
 
-監査 `work/584-audit-remaining-confirmed.md` の「設計監査3、同9の『判断5』」はこの差を #333 に対応づけた。§11.13.5 の名前順への訂正は #300 の設計変更（`be66057`）。#363 は差の一覧に、その訂正と、以前からある実装差を #333 で戻す方針を反映した。上表はこの設計を期待値として固定 main で実測した結果である。[設計 §11.13.5](https://github.com/j5ik2o/fraktor-ng-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/docs/design/issue-234-multithread-executor.md#L3026-L3035) ／ [#363](https://github.com/j5ik2o/fraktor-ng-rs/pull/363) ／ [#333](https://github.com/j5ik2o/fraktor-ng-rs/issues/333)
+監査 `work/584-audit-remaining-confirmed.md` の「設計監査3、同9の『判断5』」はこの差を #333 に対応づけた。§11.13.5 の名前順への訂正は #300 の設計変更（`be66057`）。#363 は差の一覧に、その訂正と、以前からある実装差を #333 で戻す方針を反映した。上表はこの設計を期待値として固定 main で実測した結果である。[設計 §11.13.5](https://github.com/ideo-plus/fraktor-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/docs/design/issue-234-multithread-executor.md#L3026-L3035) ／ [#363](https://github.com/ideo-plus/fraktor-rs/pull/363) ／ [#333](https://github.com/ideo-plus/fraktor-rs/issues/333)
 
 ## 観測点
 
@@ -23,7 +23,7 @@ Rust の検査では手動実行器で a の失敗を処理し、次に親が Fa
 
 許可判断の後、別のループが全員への停止要求、または失敗した子以外への Suspend と全員への Recreate を送る。子の終了フックに渡す兄弟列も別の観測対象である。これらの順を調べる場合は親の送信時点の宛先列、フック引数の列をそれぞれ記録する。今回の表から子側の処理順・配送順は推定できない。
 
-Quint の actor_termination.qnt は子を集合で持ち（L250, L360）、監督の許可には共有予算 b.restarts を使う（L331, L692–693）。各 actor の restarts は再生成時に増える値（L581）で、拒否要求を数えない。名前順の短絡をモデルで検査するには、親に登録された各子の識別子・名前・再試行回数を保持し、判断の前後で子別の値を比較できるようにする。決定的な run は b→a と登録して双方 1 に達した状態からもう一度失敗させ、停止を適用して記録を消す前に (2, 1) を確認する。この検査にシステムメッセージの配送順は必要ない。既存の終了モデルはソースを照合した。[固定 main の actor_termination.qnt](https://github.com/j5ik2o/fraktor-ng-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/crates/fraktor-actor/specs/actor_termination.qnt#L692)
+Quint の actor_termination.qnt は子を集合で持ち（L250, L360）、監督の許可には共有予算 b.restarts を使う（L331, L692–693）。各 actor の restarts は再生成時に増える値（L581）で、拒否要求を数えない。名前順の短絡をモデルで検査するには、親に登録された各子の識別子・名前・再試行回数を保持し、判断の前後で子別の値を比較できるようにする。決定的な run は b→a と登録して双方 1 に達した状態からもう一度失敗させ、停止を適用して記録を消す前に (2, 1) を確認する。この検査にシステムメッセージの配送順は必要ない。既存の終了モデルはソースを照合した。[固定 main の actor_termination.qnt](https://github.com/ideo-plus/fraktor-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/crates/fraktor-actor/specs/actor_termination.qnt#L692)
 
 ## 固定した Rust 試験
 
@@ -42,7 +42,7 @@ Terminate を送り、明示的な Stop は履歴を消費しない。親の通�
 
 ## 監督の入口と、順序を変える箇所
 
-設計上の変更点は二つある。通常の親の all-for-one 判断では、親の表から **登録名で昇順に並べた子参照のスナップショット**を一度取り、許可判定と、その結果に応じた全員への送信で共用する。子の終了フックでは、終了した子を外した後に、フック引数として渡す兄弟を名前順にする。根拠は #300 の設計 §11.13.5 と、それを記録した #363 である。[既存設計](https://github.com/j5ik2o/fraktor-ng-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/docs/design/issue-234-multithread-executor.md#L3010-L3037) ／ [差分の位置づけ](https://github.com/j5ik2o/fraktor-ng-rs/pull/363)
+設計上の変更点は二つある。通常の親の all-for-one 判断では、親の表から **登録名で昇順に並べた子参照のスナップショット**を一度取り、許可判定と、その結果に応じた全員への送信で共用する。子の終了フックでは、終了した子を外した後に、フック引数として渡す兄弟を名前順にする。根拠は #300 の設計 §11.13.5 と、それを記録した #363 である。[既存設計](https://github.com/ideo-plus/fraktor-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/docs/design/issue-234-multithread-executor.md#L3010-L3037) ／ [差分の位置づけ](https://github.com/ideo-plus/fraktor-rs/pull/363)
 
 | 入口（固定 main の executor_value.rs） | 対象と必要な処理 |
 |---|---|
@@ -52,7 +52,7 @@ Terminate を送り、明示的な Stop は履歴を消費しない。親の通�
 | Restart を拒否、または明示的な Stop（L4931–4953） | 拒否ではその子の履歴を書き戻して照会を打ち切る。明示的な Stop では全員の履歴を据え置く。いずれも停止要求は**全員**を先頭から回る。表の経路では stop_from_context が dying に記録して stop を呼ぶ。通常の子の stop は直接 Terminate を mailbox に送る（L2828–2857）。 |
 | 子の終了通知（L2968–3030） | 親が remove_child した後、その親の戦略にフックがあり、親が作成済みなら呼ぶ。引数は終了した子自身と、残る兄弟の列。戦略種別は問わず、個別に子を止めた場合も対象となる。ここで制御するのは **1 回のフックに渡す列**。複数の終了通知を親が受け取る順は別に決まる。 |
 
-表の経路では ChildRecord.name がソートキー、ChildRecord.child が履歴を読み書きする識別子である。判断中に参照の複製を持てば、各照会で元の子の履歴を書き戻せる。上限・時間窓ごとの既存の計算はそのまま使える。元の Vec を並べ替えると、一般の列挙、親の通常停止や再起動で生き残った子に通知する順まで変わる。整列するのは上の二つの呼び出し先向けの一時列だけとする。内部の通常列挙と公開 API の名前検索、親の通常終了による子への停止要求、one-for-one の判定は変更対象外である。[固定 main の表と列挙](https://github.com/j5ik2o/fraktor-ng-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L769-L784)
+表の経路では ChildRecord.name がソートキー、ChildRecord.child が履歴を読み書きする識別子である。判断中に参照の複製を持てば、各照会で元の子の履歴を書き戻せる。上限・時間窓ごとの既存の計算はそのまま使える。元の Vec を並べ替えると、一般の列挙、親の通常停止や再起動で生き残った子に通知する順まで変わる。整列するのは上の二つの呼び出し先向けの一時列だけとする。内部の通常列挙と公開 API の名前検索、親の通常終了による子への停止要求、one-for-one の判定は変更対象外である。[固定 main の表と列挙](https://github.com/ideo-plus/fraktor-rs/blob/91de2a376d78b57736d2475ae1a225f6640de729/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L769-L784)
 
 フックの**対象集合**には別の境界がある。Pekko は終了した子を除いた表の children を渡す。固定 main は open_children_of で has_cell を満たす兄弟に絞る。セルを一時的に取り出している子もこの条件から外れる。#333 で順だけ直す設計では、現在のフィルターをフックにだけ適用し、その結果を整列する。閉じた兄弟に対しても Pekko と引数の集合を一致させるには、この条件を別に検討する必要がある。許可判断にこのフィルターを流用すると、表に残る子の履歴を飛ばしてしまう。[Pekko のフック呼び出し](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala#L327-L335) ／ [children の取得](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/Children.scala#L46)
 

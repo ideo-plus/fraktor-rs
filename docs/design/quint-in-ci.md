@@ -1,6 +1,6 @@
 # 設計：CI で Quint 仕様を検査する（Issue #214）
 
-[Issue #214](https://github.com/j5ik2o/fraktor-ng-rs/issues/214) の設計メモである。
+[Issue #214](https://github.com/ideo-plus/fraktor-rs/issues/214) の設計メモである。
 「小さな修正」の扱い（設計は数行、状態遷移の変更ではないので Quint の新規モデルは無し）。
 
 ## 何を足すか
@@ -69,7 +69,7 @@ Quint の名前解決（import、main モジュールの決め方）を手で真
 `Use --seed=0x… --backend=rust to reproduce.` の seed で同じ反例が出る（レビューで実測）。
 関係の無い PR で初めて出たときは、その seed と反例を付けて issue を立て、仕様か実装を直す。
 `docs/design/specs/` の重い仕様（1 回 50 秒ほど）は seed を固定する方針で、
-[#213](https://github.com/j5ik2o/fraktor-ng-rs/issues/213) で扱う。
+[#213](https://github.com/ideo-plus/fraktor-rs/issues/213) で扱う。
 
 対象は glob で毎回見つけるので、新しい crate に `specs/*.qnt` が増えてもジョブは書き換えない。
 1 本も見つからなければ `::error::` で落とす（glob が壊れて黙って通るのを防ぐ）。
@@ -176,7 +176,7 @@ Quint と aislop の両方が `tar@>=8.0.2` を要求する版に上げたら外
   複数のモジュール（`fixed`／`buggy`）を持ち、`--main` と `--match` と不変条件の名前（`inv`）を仕様ごとに
   指定しないと検査にならない（`--match` が無い `quint test` は 0 件で exit 0）。負の対照（`buggy` で
   違反が出ること）も要る。glob で一律に流す形に合わないので、
-  [#213](https://github.com/j5ik2o/fraktor-ng-rs/issues/213) で扱う。仕様の中身は変えない。
+  [#213](https://github.com/ideo-plus/fraktor-rs/issues/213) で扱う。仕様の中身は変えない。
   `quint verify`（Apalache）は入れない（時間と導入の重さが別物）
 - 上流・保存済みデータ・公開 API への影響は無し
 

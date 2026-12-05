@@ -1,6 +1,6 @@
 # ゴール G0issue142：classic の DNS ワイヤ形式の2スイート
 
-[Issue #142](https://github.com/j5ik2o/fraktor-ng-rs/issues/142) と [Issue #143](https://github.com/j5ik2o/fraktor-ng-rs/issues/143)（Orca 項目220）の対象は、Pekko v1.7.1 の次の2つのテストである。どちらもメモリ上の DNS メッセージを読み、ドメイン名のデコードを共有する。2つのノードを1つのゴールにまとめた。
+[Issue #142](https://github.com/ideo-plus/fraktor-rs/issues/142) と [Issue #143](https://github.com/ideo-plus/fraktor-rs/issues/143)（Orca 項目220）の対象は、Pekko v1.7.1 の次の2つのテストである。どちらもメモリ上の DNS メッセージを読み、ドメイン名のデコードを共有する。2つのノードを1つのゴールにまとめた。
 
 - `DomainNameSpec`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DomainNameSpec.scala)。通常の名前、後方圧縮参照、自己参照、参照ループ、予約ラベル種別、途中で終わる名前の6ケース
 - `MessageSpec`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/MessageSpec.scala)。TC フラグ付きで質問の直後に切れた応答の1ケース

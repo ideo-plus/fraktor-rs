@@ -14,8 +14,6 @@ mod id_allocator;
 #[cfg(test)]
 mod tests;
 
-pub use fraktor_actor_port::Clock;
-
 pub mod byte_iterator;
 pub mod byte_string;
 pub mod dispatch;

@@ -1,6 +1,6 @@
 # ゴール G0issue147：classic UnsynchronizedByteArrayInputStreamSpec
 
-[Issue #147](https://github.com/j5ik2o/fraktor-ng-rs/issues/147)（Orca 項目225）の対象は、Pekko v1.7.1 の classic `UnsynchronizedByteArrayInputStreamSpec` である。「UnsynchronizedByteArrayInputStream must」の下に3ケースあり、mark と reset、1バイトの skip、残量を超える skip と EOF を確かめる。
+[Issue #147](https://github.com/ideo-plus/fraktor-rs/issues/147)（Orca 項目225）の対象は、Pekko v1.7.1 の classic `UnsynchronizedByteArrayInputStreamSpec` である。「UnsynchronizedByteArrayInputStream must」の下に3ケースあり、mark と reset、1バイトの skip、残量を超える skip と EOF を確かめる。
 
 - [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/io/UnsynchronizedByteArrayInputStreamSpec.scala)
 - [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/java/org/apache/pekko/io/UnsynchronizedByteArrayInputStream.java)
@@ -32,7 +32,7 @@ G0issue130 で入れた `ByteStringInputStream` の公開 API は `read` と `re
 - 新しい型は作らず、既存の `ByteStringInputStream` に `mark_supported`・`mark`・`reset`・`skip` を足す。
 - mark への対応は、原典と同じく表現で分ける。判定には配列の数を使う。連結は mark に対応せず、`mark` は何もせず、`reset` はエラーを返す。
 - `skip` は `usize` を受け取り、残量で頭打ちにする。EOF の後の skip は0を返す。原典との差は記録し、境界テストで固定する。
-- 既存の `ByteStringBuilder` には手を入れない。builder の断片の差は意図した差として記録し、[#148](https://github.com/j5ik2o/fraktor-ng-rs/issues/148) で追跡する。
+- 既存の `ByteStringBuilder` には手を入れない。builder の断片の差は意図した差として記録し、[#148](https://github.com/ideo-plus/fraktor-rs/issues/148) で追跡する。
 
 ## 原典との照合
 
@@ -76,7 +76,7 @@ G0issue130 で入れた `ByteStringInputStream` の公開 API は `read` と `re
 
 原典3ケースの観測は変わらない。
 
-- **builder の結果の mark 対応**：Pekko の `ByteStringBuilder` は、配列や大きな列を足すたびに独立した断片を作り、断片が2つ以上なら `ByteStrings` を返す（L1355–1366、L1566–1575）。移植の builder は、`add_all` で足したバイトを1つの配列にまとめる。例：`builder ++= Array[Byte](1, 2)` の後に `builder ++= Array[Byte](3)` を足すと、原典は2断片の `ByteStrings`（mark 非対応）、移植は1配列（mark 対応）になる。差は「原典が非対応のものを、移植が対応と答える」の一方向だけである。builder には手を入れず、[#148](https://github.com/j5ik2o/fraktor-ng-rs/issues/148) で追跡する。単体テスト `a_built_byte_string_supports_marks_by_how_many_arrays_it_holds` で今の振る舞いを固定した。#148 では副元帥の決定（項目227）により意図した差として固定した。補足回帰と台帳の据え置きの根拠は、後述の「[#148：builder の mark 対応を意図した差として固定](#148builder-の-mark-対応を意図した差として固定)」にまとめた。
+- **builder の結果の mark 対応**：Pekko の `ByteStringBuilder` は、配列や大きな列を足すたびに独立した断片を作り、断片が2つ以上なら `ByteStrings` を返す（L1355–1366、L1566–1575）。移植の builder は、`add_all` で足したバイトを1つの配列にまとめる。例：`builder ++= Array[Byte](1, 2)` の後に `builder ++= Array[Byte](3)` を足すと、原典は2断片の `ByteStrings`（mark 非対応）、移植は1配列（mark 対応）になる。差は「原典が非対応のものを、移植が対応と答える」の一方向だけである。builder には手を入れず、[#148](https://github.com/ideo-plus/fraktor-rs/issues/148) で追跡する。単体テスト `a_built_byte_string_supports_marks_by_how_many_arrays_it_holds` で今の振る舞いを固定した。#148 では副元帥の決定（項目227）により意図した差として固定した。補足回帰と台帳の据え置きの根拠は、後述の「[#148：builder の mark 対応を意図した差として固定](#148builder-の-mark-対応を意図した差として固定)」にまとめた。
 - **skip の負の入力**：原典の `skip` は負の `n` で `IllegalArgumentException` を投げる。移植の `usize` では負の値を表せない。
 - **skip の JVM 整数の上限**：原典の `skip` は `Math.toIntExact(n)` と `Math.addExact` を使うので、`n` が `Int.MaxValue` を超えるか、位置との和が溢れると `ArithmeticException` を投げる。移植は `usize::MAX` でも残量で頭打ちにして返す。
 - **残量を超える skip の後の位置**：原典は残量で頭打ちにした値を返すが、位置は `n` だけ進める（L172–178）。そのため `"abc"` で `skip(50)` の後は位置50になり、続く `skip(0)` や `skip(1)` は `eod - offset` の負値（-47）を返す。移植は位置を末尾で止め、EOF の後の skip は0を返す。`read` が EOF を返す点と、mark の位置へ reset で戻れる点は同じである。
@@ -167,7 +167,7 @@ uv run --with pyyaml python3 ledger/tools/rollup.py --ledger ledger/nodes.yaml -
 
 ## #148：builder の mark 対応を意図した差として固定
 
-[Issue #148](https://github.com/j5ik2o/fraktor-ng-rs/issues/148)（Orca 項目227）で、前述の「builder の結果の mark 対応」の差を扱った。副元帥の決定（項目227）は、builder を原典に合わせず、意図した差として補足回帰で固定することである。製品コードの断片化と動作は変えていない。新しいゴール ID は作らず、台帳にもタグを付けていない。記録は本書に集約する。
+[Issue #148](https://github.com/ideo-plus/fraktor-rs/issues/148)（Orca 項目227）で、前述の「builder の結果の mark 対応」の差を扱った。副元帥の決定（項目227）は、builder を原典に合わせず、意図した差として補足回帰で固定することである。製品コードの断片化と動作は変えていない。新しいゴール ID は作らず、台帳にもタグを付けていない。記録は本書に集約する。
 
 ### 原典との差
 

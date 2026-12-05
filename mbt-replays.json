@@ -85,6 +85,28 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor/specs/death_watch_debug.qnt": {
+    "death-watch-debug": {
+      "source": "crates/fraktor-actor/tests/death_watch_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "death_watch_debug_mbt_test",
+      "test": "death_watch_debug_replays_watch_changes_and_disabled_logging",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/death_watch_debug_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "death-watch-debug-missing-logs": {
+      "source": "crates/fraktor-actor/tests/death_watch_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "death_watch_debug_mbt_test",
+      "test": "death_watch_debug_rejects_missing_watch_logs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/death_watch_debug_missing_logs_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-actor/specs/escalate_supervision.qnt": {
     "escalation-publish": {
       "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",
@@ -216,6 +238,28 @@
       "job": "check",
       "step": "cargo test",
       "fixture": "crates/fraktor-actor/tests/mailbox_dead_letter_routing_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
+  "crates/fraktor-actor/specs/repeating_message_scheduler.qnt": {
+    "repeating-message-scheduler": {
+      "source": "crates/fraktor-actor/tests/repeating_message_scheduler_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "repeating_message_scheduler_mbt_test",
+      "test": "repeating_message_scheduler_matches_quint",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/repeating_message_scheduler_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "repeating-message-scheduler-retained-handle-mutant": {
+      "source": "crates/fraktor-actor/tests/repeating_message_scheduler_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "repeating_message_scheduler_mbt_test",
+      "test": "repeating_message_scheduler_rejects_a_second_dead_letter",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/repeating_message_scheduler_requires_retained_handle_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
   },

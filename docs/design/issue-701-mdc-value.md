@@ -2,7 +2,7 @@
 
 > 状態：オーナーが案 A（`Mdc` を `BTreeMap<String, MdcValue>` に置き換える）を採用した（2026-12-04、項目1796）。案 A と案 B の比較の試作は使い捨てのブランチ `proto/issue-701-a`・`proto/issue-701-b` にあり、push していない。
 
-[Issue #701](https://github.com/j5ik2o/fraktor-ng-rs/issues/701)
+[Issue #701](https://github.com/ideo-plus/fraktor-rs/issues/701)
 
 ## 原典
 

@@ -2,7 +2,7 @@
 
 状態：**green**（2 ノード）。DeadLetterSuspensionSpec は 1 件、DeadLetterSupressionSpec は 2 件を移植し、全件が通っている。除外はない。
 
-[Issue #191](https://github.com/j5ik2o/fraktor-ng-rs/issues/191)。原典は Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）。TAKT は使っていない。設計は [docs/design/issue-191-specs.md](../design/issue-191-specs.md) にあり、設計の独立レビュー（高 3・中 8・低 8）と再レビュー（低 7）の指摘の扱いは、設計の §9 と §10 に記録した。
+[Issue #191](https://github.com/ideo-plus/fraktor-rs/issues/191)。原典は Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）。TAKT は使っていない。設計は [docs/design/issue-191-specs.md](../design/issue-191-specs.md) にあり、設計の独立レビュー（高 3・中 8・低 8）と再レビュー（低 7）の指摘の扱いは、設計の §9 と §10 に記録した。
 
 ## 対象ノード
 
@@ -13,7 +13,7 @@
 
 ケースの数は v2.0.0 の原典で数えた。台帳の近似値（SupressionSpec は 0 と誤っていた）は使っていない。
 
-ConsistencySpec は、このゴールには含めていない。fraktor の `ActorSystem` は `!Send` で、1 つのシステムを複数のスレッドで回せないため、「アクターが 2 つ以上のスレッドで同時に動く」という green の条件を満たせない。上司（元帥）の判断で #191 から外して未移植のまま後回しにし、[Issue #235](https://github.com/j5ik2o/fraktor-ng-rs/issues/235) に分け、複数スレッドの実行器の設計（[Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234)）の後に置いた。台帳の ConsistencySpec ノードは `unported` のまま変えていない。理由の詳細は設計の §1 にある。
+ConsistencySpec は、このゴールには含めていない。fraktor の `ActorSystem` は `!Send` で、1 つのシステムを複数のスレッドで回せないため、「アクターが 2 つ以上のスレッドで同時に動く」という green の条件を満たせない。上司（元帥）の判断で #191 から外して未移植のまま後回しにし、[Issue #235](https://github.com/ideo-plus/fraktor-rs/issues/235) に分け、複数スレッドの実行器の設計（[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234)）の後に置いた。台帳の ConsistencySpec ノードは `unported` のまま変えていない。理由の詳細は設計の §1 にある。
 
 ## 何を変えたか
 
