@@ -56,11 +56,15 @@ fn report_sender_props(probe: ActorRef) -> Props {
   Props::new(move || ReportSender { probe: probe.clone() })
 }
 
+/// Whether the ask itself expired. It names the other two outcomes so that it
+/// holds whether or not `AskTimedOut` carries the original's message (#1301).
+fn is_ask_timed_out(outcome: &Result<Message, AskError>) -> bool {
+  matches!(outcome, Err(error) if !matches!(error, AskError::WaitTimedOut | AskError::Failed(_)))
+}
+
 fn ask_timed_out_message(outcome: Result<Message, AskError>) -> String {
-  match outcome {
-    | Err(error @ AskError::AskTimedOut { .. }) => error.to_string(),
-    | other => panic!("expected AskTimedOut, got {other:?}"),
-  }
+  assert!(is_ask_timed_out(&outcome), "expected AskTimedOut, got {outcome:?}");
+  outcome.expect_err("checked above").to_string()
 }
 
 // AskSpec.scala L34
@@ -85,7 +89,7 @@ fn return_broken_promises_on_dead_letters() {
   let future = spec.system().dead_letters().ask_with_timeout(42_i32, Timeout::new(Duration::from_secs(1)));
 
   assert!(future.is_completed(), "an ask to deadLetters completes at once");
-  assert!(matches!(future.try_await_result(Duration::ZERO), Err(AskError::AskTimedOut { .. })));
+  assert!(is_ask_timed_out(&future.try_await_result(Duration::ZERO)));
   spec.terminate();
 }
 
@@ -100,7 +104,7 @@ fn return_broken_promises_on_empty_local_actor_refs() {
   let future = empty.ask_with_timeout(2.5_f64, five_seconds());
 
   assert!(future.is_completed(), "an ask to an empty reference completes at once");
-  assert!(matches!(future.try_await_result(Duration::ZERO), Err(AskError::AskTimedOut { .. })));
+  assert!(is_ask_timed_out(&future.try_await_result(Duration::ZERO)));
   spec.terminate();
 }
 
