@@ -29,6 +29,9 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use fraktor_actor_kernel::kernel::actor::ActorIdentity;
+use fraktor_actor_kernel::kernel::actor::Identify;
+use fraktor_actor_kernel::kernel::actor::Kill;
 use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
@@ -574,24 +577,47 @@ impl TestKitBase {
 
 /// Creates a function reference in `system` whose messages run `actor`.
 ///
-/// A `PoisonPill` stops the reference instead of reaching `actor`, as Pekko's
-/// `ActorCell.autoReceiveMessage` stops the `TestActor` before its `receive`
-/// sees the pill; the watchers of the reference are then told it has stopped.
+/// The reference receives `PoisonPill`, `Kill`, and `Identify` itself, as
+/// Pekko's `ActorCell.autoReceiveMessage` does for the `TestActor`, so none of
+/// them reaches `actor`. `PoisonPill` stops the reference. `Kill` stops it as
+/// well, because the `ActorKilledException` it raises reaches the system
+/// guardian, whose default decider stops the child. `Identify` is answered
+/// with an `ActorIdentity` naming the reference, sent from the reference.
+///
+/// Whatever stops the reference, `actor` then sends its queue to dead letters,
+/// as `TestActor.postStop` does.
+///
 /// The handler finds its own reference by path, because holding the reference
 /// would keep its own handler alive.
 fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
   let own_path = Arc::new(OnceLock::<ActorPath>::new());
   let handler_path = Arc::clone(&own_path);
-  let stopper = system.clone();
+  let handler_actor = Arc::clone(&actor);
+  let handler_system = system.clone();
   let reference = system.function_ref(name, move |sender: &ActorRef, message: Message| {
-    if message.is::<PoisonPill>() {
-      if let Some(path) = handler_path.get() {
-        stopper.stop(&stopper.resolve_actor_ref(path));
-      }
+    let auto_received = message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>();
+    if !auto_received {
+      handler_actor.receive(sender, message);
       return;
     }
-    actor.receive(sender, message);
+    let Some(path) = handler_path.get() else {
+      return;
+    };
+    let own = handler_system.resolve_actor_ref(path);
+    match message.downcast_ref::<Identify>() {
+      | Some(identify) => {
+        sender.tell(ActorIdentity::from_message(identify.message_id().clone(), Some(own.clone())), own);
+      },
+      | None => handler_system.stop(&own),
+    }
   });
-  own_path.set(reference.path()).ok();
+  let path = reference.path();
+  own_path.set(path.clone()).ok();
+  let stopped_system = system.clone();
+  system.on_termination(move |stopped: &ActorRef| {
+    if stopped.path() == path {
+      actor.post_stop(stopped, &stopped_system.dead_letters());
+    }
+  });
   reference
 }

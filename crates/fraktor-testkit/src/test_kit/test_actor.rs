@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 
@@ -119,6 +120,20 @@ impl TestActor {
   /// `receiveWhile` returns the message that ended it.
   pub(crate) fn put_back(&self, received: ReceivedMessage) {
     self.lock_queue().push_front(received);
+  }
+
+  /// Sends every queued message to `dead_letters` as a `DeadLetter` addressed
+  /// to `self_ref`, keeping the queue as it is.
+  ///
+  /// Mirrors `TestActor.postStop`, which tells `deadLetters` a
+  /// `DeadLetter(m.msg, m.sender, self)` for each element of the queue, with
+  /// `m.sender` as the sender.
+  pub(crate) fn post_stop(&self, self_ref: &ActorRef, dead_letters: &ActorRef) {
+    let queued: Vec<ReceivedMessage> = self.lock_queue().iter().cloned().collect();
+    for received in queued {
+      let sender = received.sender().clone();
+      dead_letters.tell(DeadLetter::from_message(received.message().clone(), sender.clone(), self_ref.clone()), sender);
+    }
   }
 
   fn enqueue(&self, sender: &ActorRef, message: Message) {
