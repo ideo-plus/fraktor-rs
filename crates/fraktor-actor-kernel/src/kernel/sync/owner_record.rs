@@ -16,9 +16,8 @@
 
 //! Which execution context holds a lock or a monitor.
 
+use fraktor_actor_port::execution_host;
 use portable_atomic::{AtomicUsize, Ordering};
-
-use crate::kernel::execution_host;
 
 /// The record while no context the execution host names holds the lock. A
 /// host that names a context with this value is treated as one that cannot
@@ -58,7 +57,7 @@ impl OwnerRecord {
   /// Returns the caller's execution context, as the execution host names
   /// it, or `None` when the host cannot tell contexts apart.
   pub(crate) fn caller() -> Option<usize> {
-    execution_host::context_id().filter(|context| *context != NO_OWNER)
+    execution_host().context_id().filter(|context| *context != NO_OWNER)
   }
 
   /// Returns whether `context` holds the lock further out on its call
