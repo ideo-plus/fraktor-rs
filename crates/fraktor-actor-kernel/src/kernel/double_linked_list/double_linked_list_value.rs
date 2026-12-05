@@ -23,7 +23,7 @@ use core::ops::{Index, IndexMut};
 use portable_atomic::{AtomicU64, Ordering};
 
 #[cfg(not(target_has_atomic = "64"))]
-use crate::kernel::IdAllocator;
+use crate::kernel::id_allocator::IdAllocator;
 
 use super::NodeId;
 

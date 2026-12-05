@@ -26,6 +26,7 @@ const FOUNDATIONS: &[&str] = &[
   "frequency_list",
   "frequency_sketch",
   "glob",
+  "id_allocator",
   "immutable_int_map",
   "index",
   "io",
@@ -54,12 +55,13 @@ fn violations(root: &Path) -> Vec<String> {
   let extraction = extract_dependencies(&project, options).expect("extract Rust dependencies");
   let mut violations = Vec::new();
   for diagnostic in extraction.diagnostics().iter().filter(|diagnostic| actor_crate(diagnostic.source()).is_some()) {
-    if !matches!(
-      diagnostic.kind(),
-      ExtractionDiagnosticKind::UnknownReference | ExtractionDiagnosticKind::AmbiguousReference
-    ) {
-      violations.push(format!("source extraction failed: {diagnostic:?}"));
+    let kind = diagnostic.kind();
+    if matches!(kind, ExtractionDiagnosticKind::UnknownReference | ExtractionDiagnosticKind::AmbiguousReference)
+      || (kind == ExtractionDiagnosticKind::MissingModule && test_source(diagnostic.source()))
+    {
+      continue;
     }
+    violations.push(format!("source extraction failed: {diagnostic:?}"));
   }
   for reference in extraction.references() {
     if let Some(reason) = forbidden_direction(reference) {

@@ -39,7 +39,7 @@ use crate::kernel::message::Message;
 use crate::kernel::routing::{RoutedEndpoint, ScatterGatherRoutees};
 use crate::kernel::sync::{Arc, Weak};
 #[cfg(not(target_has_atomic = "64"))]
-use crate::kernel::IdAllocator;
+use crate::kernel::id_allocator::IdAllocator;
 
 #[cfg(test)]
 #[path = "actor_ref_value_test.rs"]

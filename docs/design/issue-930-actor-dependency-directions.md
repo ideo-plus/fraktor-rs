@@ -13,7 +13,7 @@ crate 間の依存宣言は `cargo metadata`、Rust のソースに書いた依�
 | バンドル `fraktor-actor` | バンドルは port・kernel・両 adaptor を組み合わせる。補助モジュールからは定義元の crate を参照する。バンドルの実装から `lib.rs`、`src/adaptor/` の実装から配線を組み立てる `adaptor.rs` を参照すると失敗する | `cargo metadata` と ArchUnitRust。公開パスを保つ再公開は既存の `module-wiring` で検査する |
 | 試験 | port・kernel・両 adaptor に付属する unit test と `tests/` にも crate 間の規則を適用する。バンドルの試験は `fraktor-testkit` を dev-dependency にできる。kernel のソースを別の workspace で組み立てる `tools/kernel-source-tests` は port と dev 用の `kernel-test-host` を使える。`kernel-test-host` は port を使える | ルートと試験用 workspace の `cargo metadata`。同じ crate 内の基盤・配線の規則は本番ソースに適用する |
 
-基盤に含めるのは `actor_path`、`address`、`byte_iterator`、`byte_string`、`double_linked_list`、`frequency_list`、`frequency_sketch`、`glob`、`immutable_int_map`、`index`、`io`、`message_buffer`、`pretty_duration`、`recency_list`、`segmented_recency_list`、`switch`、`sync`、`timeout`、`token_bucket`、`version`、`wildcard_index` とする。`byte_iterator` と `byte_string` は互いに使う。実行側でも、たとえば `actor_ref` と `executor` は互いに使う。実行側の相互参照に順序を設けるには、先に責務を分ける設計が要る。新しい kernel のモジュールは実行側として扱い、基盤に置く場合はこの規則を更新する。
+基盤に含めるのは `actor_path`、`address`、`byte_iterator`、`byte_string`、`double_linked_list`、`frequency_list`、`frequency_sketch`、`glob`、`id_allocator`、`immutable_int_map`、`index`、`io`、`message_buffer`、`pretty_duration`、`recency_list`、`segmented_recency_list`、`switch`、`sync`、`timeout`、`token_bucket`、`version`、`wildcard_index` とする。`byte_iterator` と `byte_string` は互いに使う。実行側でも、たとえば `actor_ref` と `executor` は互いに使う。実行側の相互参照に順序を設けるには、先に責務を分ける設計が要る。新しい kernel のモジュールは実行側として扱い、基盤に置く場合はこの規則を更新する。
 
 `tools/no-std-reentry-verify` など、利用者と同じ手順でバンドルをビルドする試験は、外部の利用側に当たる。上記の本番 crate や kernel のソースを組み立てる試験が、この種のツールへ依存すると Cargo.toml の検査で失敗する。
 
@@ -29,11 +29,19 @@ ArchUnitRust の入力は Cargo が報告したルート workspace のソース�
 
 ### 既知の違反と port の一覧
 
-既知の違反は 0 件。分割前に kernel の中で port として扱っていた契約は `fraktor-actor-port` に移した。たとえば駆動の契約 `SchedulerTick` は `fraktor_actor_port::scheduler`、通知の契約 `WakeSignal` は `fraktor_actor_port` にある。判定は宣言元の crate を使う。例外を設ける場合の単位は、ファイル・関数・依存名で特定できる 1 出現である。この検査では全件を違反として報告し、対象ソースに ArchUnitRust の `archunit: ignore` を書いた場合も失敗する。 [port のソース](../../crates/fraktor-actor-port/src/lib.rs)
+既知の違反は 0 件。例外を設ける場合の単位は、ファイル・関数・依存名で特定できる 1 出現である。この検査では全件を違反として報告し、対象ソースに ArchUnitRust の `archunit: ignore` を書いた場合も失敗する。
+
+port の trait は宣言元の `fraktor-actor-port` で判定する。現在の一覧は次のとおり。 [port のソース](../../crates/fraktor-actor-port/src/lib.rs)
+
+- 実行と通知は `Transport`、`WakeSignal`、`AsyncWakeSignal`、`TaskSpawner`、`ExecutionHost`、`FailureCatcher`、`DeadLetterTrampoline`。
+- 時刻とタイマーは `Clock`、`DeadlineTimer`、`SchedulerTick`。
+- 同期、ID、DNS は `LockFactory`、`RawLock`、`IdGenerator`、`HostDnsConfiguration`。
 
 ### 検査で分かる範囲
 
-ArchUnitRust は `cfg` の各分岐をまとめて読む。ソースの読み込みや構文解析、モジュールの探索に失敗した場合も検査を失敗させる。関連型や再公開を経由した参照など、構文だけで名前を解決しきれない式がある。trait オブジェクトの実行時の呼び出し先、マクロ展開後のコード、ビルドスクリプトが生成するコードの参照は、ソース検査の対象外である。
+ArchUnitRust は `cfg` の各分岐をまとめて読む。ソースの読み込みや構文解析に失敗した場合や、本番ソースでモジュールを探索できなかった場合も検査を失敗させる。`#[path]` で置いた試験モジュールの一部では、ArchUnitRust がその子モジュールを探索できない。試験から別の crate への依存は Cargo.toml の検査とコンパイルで守る。
+
+関連型や再公開を経由した参照など、構文だけで名前を解決しきれない式がある。trait オブジェクトの実行時の呼び出し先、マクロ展開後のコード、ビルドスクリプトが生成するコードの参照は、ソース検査の対象外である。
 
 ## 分割後の対照
 
