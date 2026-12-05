@@ -116,3 +116,20 @@ fn every_envelope_ends_once_when_a_waiting_sender_meets_a_take_and_a_close() {
 
   assert_eq!(failure, None);
 }
+
+#[test]
+fn a_loom_lock_runs_the_next_section_after_one_unwinds() {
+  use fraktor_actor_port::sync::LockFactory;
+  use kernel_loom_tests::loom_lock_factory::LoomLockFactory;
+
+  let failure = explore("loom lock after an unwind", || {
+    let lock = LoomLockFactory.new_lock();
+    let unwound = panic::catch_unwind(AssertUnwindSafe(|| lock.lock(&mut || panic!("inside the section"))));
+    assert!(unwound.is_err());
+    let mut ran = false;
+    lock.lock(&mut || ran = true);
+    assert!(ran, "the next section runs");
+  });
+
+  assert_eq!(failure, None);
+}
