@@ -1583,6 +1583,12 @@ impl Executor {
     });
     let weak_shared = Arc::downgrade(&shared);
     owner.call_once(|| weak_shared.clone());
+    let log_owner = weak_shared.clone();
+    shared.scheduler.set_timer_task_log(Arc::new(move |message, cause_type, payload| {
+      if let Some(shared) = log_owner.upgrade() {
+        shared.publish_timer_task_failure(message, cause_type, payload);
+      }
+    }));
     shared.inner.with(|s| s.self_shared = weak_shared);
     Self { shared }
   }
@@ -2922,6 +2928,32 @@ impl SharedTables {
   /// Publishes an error without a cause that names `source` as its source.
   pub(crate) fn publish_error(&self, source: &ActorRef, message: &str) {
     let error = Error::new(source.path().to_string(), ACTOR_LOG_CLASS, message);
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(error.clone());
+    }
+    let sink = self.event_sink.lock().clone();
+    if let Some(sink) = sink {
+      sink.publish(&error);
+    }
+  }
+
+  /// Publishes the failure of a task the scheduler ran while it closed to
+  /// the system's log, with the panic as its cause, as Pekko's
+  /// `LightArrayRevolverScheduler.close` logs
+  /// `log.error(e, "exception while executing timer task")`
+  /// (`LightArrayRevolverScheduler.scala:190-197`).
+  fn publish_timer_task_failure(&self, message: String, cause_type: &'static str, payload: FailurePayload) {
+    let mut error = Error::with_cause_and_message(
+      cause_type.to_string(),
+      message,
+      self.root_guardian.path().to_string(),
+      ACTOR_LOG_CLASS,
+      "exception while executing timer task",
+    );
+    if let Some(payload) = payload {
+      error = error.with_captured_cause(ErrorCause::from_payload(payload));
+    }
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
       stream.publish(error.clone());

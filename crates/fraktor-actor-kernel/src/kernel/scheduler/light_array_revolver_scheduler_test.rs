@@ -686,6 +686,39 @@ fn close_runs_only_task_run_on_close_and_rejects_new_tasks() {
 }
 
 #[test]
+fn close_logs_a_failing_task_run_on_close_to_its_log_and_runs_the_next_close_task() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  scheduler.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(1))));
+  let logged = Arc::new(Mutex::new(Vec::new()));
+  let log_target = Arc::clone(&logged);
+  scheduler.set_timer_task_log(Arc::new(move |message: String, cause_type: &'static str, _payload| {
+    log_target.lock().push((message, cause_type));
+  }));
+  let executor = Arc::new(RecordingExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+  for _ in 0..2 {
+    let ran = Arc::clone(&ran);
+    scheduler
+      .schedule_once(
+        Duration::from_millis(50),
+        Arc::new(FnSchedulerTask::run_on_close(move || {
+          ran.fetch_add(1, Ordering::SeqCst);
+        })),
+        Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+      )
+      .expect("run_on_close");
+  }
+
+  scheduler.close();
+
+  assert_eq!(ran.load(Ordering::SeqCst), 2);
+  assert_eq!(*logged.lock(), alloc::vec![(String::from("boom"), "test::Boom")]);
+  assert!(executor.failures().is_empty());
+}
+
+#[test]
 fn validation_rejects_zero_period_and_excessive_delay() {
   let step = Duration::from_millis(20);
   let settings = SchedulerSettings::new(step);

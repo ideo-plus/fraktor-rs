@@ -21,6 +21,7 @@ use alloc::{boxed::Box, sync::Arc};
 use crate::{
   behavior::{Behavior, BehaviorInterceptor, InterceptorBehavior, ReceiveBehavior},
   context::ActorContext,
+  stash::StashBuffer,
 };
 
 /// The constructors of behaviors.
@@ -39,6 +40,18 @@ impl Behaviors {
     F: Fn(&mut dyn ActorContext<T>) -> Behavior<T> + Send + Sync + 'static,
   {
     Behavior::deferred(Arc::new(factory))
+  }
+
+  /// Returns a behavior that `factory` builds, when the actor starts it,
+  /// with a new stash buffer of `capacity` messages.
+  ///
+  /// Mirrors `Behaviors.withStash`.
+  pub fn with_stash<T, F>(capacity: usize, factory: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(StashBuffer<T>) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Self::setup(move |_: &mut dyn ActorContext<T>| factory(StashBuffer::new(capacity)))
   }
 
   /// Returns the behavior that keeps the current behavior.
