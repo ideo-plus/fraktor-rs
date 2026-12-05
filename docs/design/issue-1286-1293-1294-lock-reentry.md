@@ -1,6 +1,6 @@
 # 設計：ロックの再入で止まるのを構造で防ぐ（#1286・#1293・#1294）
 
-対象は [#1286](https://github.com/ideo-plus/fraktor-rs/issues/1286)（直の `spin::Mutex` を port に寄せる）、[#1293](https://github.com/ideo-plus/fraktor-rs/issues/1293)（鍵の型でコンパイルエラーにする）、[#1294](https://github.com/ideo-plus/fraktor-rs/issues/1294)（実行時に検知して理由つきで落とす）です。3つの順番と段の分け方を決める材料をまとめます。実装の全面展開はしません。試作は `tools/lock-discipline-trial/` にあり、製品のコードは変えていません。数えと計測は main `26e8f7b94` で行いました。
+対象は [#1286](https://github.com/ideo-plus/fraktor-rs/issues/1286)（直の `spin::Mutex` を port に寄せる）、[#1293](https://github.com/ideo-plus/fraktor-rs/issues/1293)（鍵の型でコンパイルエラーにする）、[#1294](https://github.com/ideo-plus/fraktor-rs/issues/1294)（実行時に検知して理由つきで落とす）です。3つの順番と段の分け方を決める材料をまとめます。実装の全面展開はしません。試作は `tools/lock-discipline-trial/` にあり、製品のコードは変えていません。数えは main `4abe8061a`、計測は main `26e8f7b94` で行いました。
 
 ## 1. 結論
 
@@ -12,9 +12,9 @@
 
 | 案 | 費用 | 効き目 | 勧め |
 |:---|:---|:---|:---|
-| #1286 段 1（`RawLock::try_lock`、#1191・#1229 の箇所） | port の trait に必須のメソッドが1つ増える。実装は製品で2つ、kernel の試験で3つ。移すのは3か所 | loom と adaptor のロックが、その3か所に届く | 先にやる |
+| #1286 段 1（`RawLock::try_lock`、#1191・#1229 の箇所） | port の trait に必須のメソッドが1つ増える。実装は製品で2つ、kernel の試験で3つ、loom の試験で1つ。移すのは3か所 | loom と adaptor のロックが、その3か所に届く | 先にやる |
 | #1294 検知（`LockCell` の中に持ち主の記録） | kernel の `sync` に 100 行ほど（試作からの見積もり）。`LockCell::new` に名前の引数が1つ増える（今は14か所）。取り合いの無い取得で +3〜5 ns、std の取り合いで +6〜11 ns | port を通るロックでの同じ文脈の取り直しが、止まらずに名前つきの panic になる。release でも有効 | 2番目 |
-| #1286 段 2〜4（残りの直の `spin::Mutex` を移す） | 34 か所の生成、180 か所の取得を閉区間の形に直す。障害の区分ごとに段を分ける（§3.3） | 移した所から順に検知と adaptor のロックが届く | 3番目、段ごとに |
+| #1286 段 2〜4（残りの直の `spin::Mutex` を移す） | 35 か所の生成、183 か所の取得を閉区間の形に直す。障害の区分ごとに段を分ける（§3.3） | 移した所から順に検知と adaptor のロックが届く | 3番目、段ごとに |
 | #1293 鍵 | ロックを取る関数（約 400）と、その呼び手に鍵の引数が増える。公開の関数 41 の形が変わる | kernel の中の取り直しと順序違反がコンパイルエラーになる。利用者の閉包は、鍵を受け取る API でないと見えない | 広げない。順序の逆転が出たら、その部分系にだけ |
 
 ## 2. 過去のバグとそれぞれの効き目
@@ -38,10 +38,10 @@
 
 | 区分 | ファイル | `spin::Mutex` の記述 | spin の Mutex の生成 | `spin::Once` の生成 | `LockCell`（factory を受け取る） | `LockCell`（`SpinLockFactory` を直に使う） | spin の取得 | `LockCell` の取得 |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 製品 | 27 | 70 | 35 | 4 | 10 | 4 | 183 | 314 |
+| 製品 | 27 | 70 | 36 | 4 | 10 | 4 | 186 | 315 |
 | `test_support` | 3 | 3 | 4 | 0 | 0 | 0 | 39 | 0 |
 
-port の spin のロックそのもの（`spin_lock_factory.rs` の生成1つと取得2つ、`sync.rs` の取得1つ）は移す対象ではないので、移す数は生成 34、取得 180 です。
+port の spin のロックそのもの（`spin_lock_factory.rs` の生成1つと取得2つ、`sync.rs` の取得1つ）は移す対象ではないので、移す数は生成 35、取得 183 です。
 
 #1264 の担当の「30 ファイル 73 か所」は、コメントを除いた `spin::Mutex` の記述の数（製品 70 と `test_support` 3、27 と 3 ファイル）と一致します。記述の数には型の名前や引数の型も入るので、移す手間は生成の数（35 と 4）と取得の数（183 と 39）で見ます。`use spin::Mutex;` と書いて `Mutex::new` で作る12ファイルは記述の数では1回にしか数えられないので、生成の数のほうが正確です。
 
@@ -60,7 +60,7 @@ pub unsafe trait RawLock: Send + Sync {
 }
 ```
 
-既定の実装は置けません（`lock` で代わりをすると、待ってしまう）。必須のメソッドなので、実装する型がすべて変わります。製品は `SpinRawLock`（kernel）と `StdRawLock`（adaptor-std）、kernel の試験は `StdLockFactory`、`HookedRawLock`、`CheckedLock` です。PR #1289 の loom のロックも足します。`scripts/pub_api_diff.py` で公開 API の差分を見ます。
+既定の実装は置けません（`lock` で代わりをすると、待ってしまう）。必須のメソッドなので、実装する型がすべて変わります。製品は `SpinRawLock`（kernel）と `StdRawLock`（adaptor-std）、kernel の試験は `StdLockFactory`、`HookedRawLock`、`CheckedLock` です。`tools/kernel-loom-tests` の `LoomRawLock`（#1289）も足します。`scripts/pub_api_diff.py` で公開 API の差分を見ます。
 
 `kernel/sync.rs` の `lock` は、`try_lock` に失敗すると `already borrowed: re-entrant or concurrent use` で panic します。使うのは `GatedExecutor` の permit と `actor_event_bus.rs` の5か所で、別の文脈との競合も panic にします（D5）。移した後も、`RawLock::try_lock` が偽を返したら同じ文で panic すれば、意味は変わりません。この panic は再入だけでなく競合でも起きるので、#1294 の検知とは別の物として残します。
 
@@ -140,7 +140,7 @@ pub unsafe trait RawLock: Send + Sync {
 
 ### 5.3 費用
 
-- 付録 A の数えでは、製品で直接ロックを取る関数が 398 あります（spin の取得 183 と `LockCell` の取得 314 を含む関数）。文字の照合による近似です。`LockCell` の取得は `.with(|` で数えていて、`executor_value.rs` の 237 のうち 235 は `inner.with(|` でした。`.with(` に関数を渡す形は数えていないので少なめに、thread local の `.with(|` があれば多めに出ます。そのすべてと、呼び手を推移的にたどった関数に、鍵の引数が増えます。推移の分は数えていません。
+- 付録 A の数えでは、製品で直接ロックを取る関数が 400 あります（spin の取得 186 と `LockCell` の取得 315 を含む関数）。文字の照合による近似です。`LockCell` の取得は `.with(|` で数えていて、`executor_value.rs` の 238 のうち 236 は `inner.with(|` でした。`.with(` に関数を渡す形は数えていないので少なめに、thread local の `.with(|` があれば多めに出ます。そのすべてと、呼び手を推移的にたどった関数に、鍵の引数が増えます。推移の分は数えていません。
 - そのうち 41 は公開の関数です。`Switch`、`Index`、`EventStream` などの公開 API に鍵が出ます。Pekko の API の形から外れるので、`docs/pekko-differences.md` に差分の行が増えます。
 - 利用者の閉包をロックの中で呼ぶ所（#1282 から #1285 の形）は、公開 API が鍵を取らない限り、閉包の中が見えません。鍵を内部で作ると、穴が開きます。
 - 同じ段の2つを同時に持てません。mailbox から mailbox へ移す処理などは、段を分けるか、鍵の外で書く必要があります。
@@ -191,7 +191,7 @@ pub unsafe trait RawLock: Send + Sync {
 - `cargo check --locked --lib --target thumbv7em-none-eabihf` で、鍵と検知が `no_std` で組めることを確かめます。
 - `scripts/check_pr.sh` と CI の `check` のジョブがこれらを流します。
 
-## 付録 A：kernel のロックの一覧（main `26e8f7b94`）
+## 付録 A：kernel のロックの一覧（main `4abe8061a`）
 
 `cargo run --manifest-path tools/lock-discipline-trial/Cargo.toml --example lock_inventory` の出力です。「fns that lock」は、ロックを取る行を含む関数の数で、括弧の中は `pub fn` の数です。「const fn ctor」「pub fn ctor」は、spin の Mutex を作る行を含む関数がそれにあたるかです。「guard returned」は、ガードの型が関数の境を越えるかです。数えは文字の照合なので、近似です。
 
@@ -225,7 +225,7 @@ pub unsafe trait RawLock: Send + Sync {
 | kernel/event/event_stream.rs | 2 | 1 | 0 | 0 | 0 | 12 | 0 | 9 (4) |  | yes |  |
 | kernel/event/event_stream_bus.rs | 1 | 1 | 0 | 0 | 0 | 10 | 0 | 10 (1) |  | yes |  |
 | kernel/executor/dispatcher_task_executor.rs | 4 | 1 | 0 | 0 | 0 | 3 | 0 | 2 (0) |  |  |  |
-| kernel/executor/executor_value.rs | 15 | 5 | 2 | 0 | 1 | 20 | 237 | 192 (0) |  |  | yes |
+| kernel/executor/executor_value.rs | 15 | 5 | 2 | 0 | 1 | 21 | 238 | 193 (0) |  |  | yes |
 | kernel/executor/gated_executor.rs | 4 | 1 | 0 | 0 | 0 | 2 | 0 | 2 (0) | yes |  | yes |
 | kernel/executor/live_actors.rs | 0 | 0 | 0 | 1 | 0 | 0 | 13 | 13 (0) |  |  |  |
 | kernel/index/index_value.rs | 1 | 1 | 0 | 0 | 0 | 10 | 0 | 10 (10) |  | yes |  |
@@ -234,13 +234,13 @@ pub unsafe trait RawLock: Send + Sync {
 | kernel/routing/scatter_gather_reply.rs | 0 | 0 | 0 | 0 | 1 | 0 | 2 | 2 (0) |  |  |  |
 | kernel/routing/scatter_gather_request.rs | 0 | 0 | 0 | 0 | 1 | 0 | 2 | 2 (0) |  |  |  |
 | kernel/scheduler/atomic_cancellable.rs | 1 | 1 | 0 | 0 | 0 | 3 | 0 | 3 (1) |  | yes |  |
-| kernel/scheduler/light_array_revolver_scheduler.rs | 1 | 4 | 0 | 0 | 0 | 17 | 0 | 13 (0) |  |  |  |
+| kernel/scheduler/light_array_revolver_scheduler.rs | 1 | 5 | 0 | 0 | 0 | 19 | 0 | 14 (0) |  |  |  |
 | kernel/scheduler/task_holder.rs | 1 | 1 | 0 | 0 | 0 | 4 | 0 | 4 (0) |  |  |  |
 | kernel/supervision/error_cause.rs | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 1 (0) |  |  |  |
 | kernel/switch/switch_value.rs | 1 | 1 | 0 | 0 | 0 | 10 | 0 | 10 (10) |  | yes |  |
 | kernel/sync/spin_lock_factory.rs | 2 | 1 | 0 | 0 | 0 | 2 | 0 | 1 (0) |  |  |  |
 | kernel/sync.rs | 2 | 0 | 0 | 0 | 0 | 1 | 0 | 1 (0) |  |  | yes |
 
-product: 27 files with a spin Mutex, `spin::Mutex` in code 70, spin Mutex made 35, spin Once made 4, LockCell factory passed 10, LockCell SpinLockFactory 4, spin acquisitions 183, LockCell acquisitions 314, fns that lock 398 (pub 41)
+product: 27 files with a spin Mutex, `spin::Mutex` in code 70, spin Mutex made 36, spin Once made 4, LockCell factory passed 10, LockCell SpinLockFactory 4, spin acquisitions 186, LockCell acquisitions 315, fns that lock 400 (pub 41)
 
 test_support: 3 files with a spin Mutex, `spin::Mutex` in code 3, spin Mutex made 4, spin Once made 0, LockCell factory passed 0, LockCell SpinLockFactory 0, spin acquisitions 39, LockCell acquisitions 0, fns that lock 39 (pub 31)
