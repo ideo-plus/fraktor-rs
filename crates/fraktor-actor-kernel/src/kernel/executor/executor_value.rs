@@ -129,6 +129,9 @@ const DEATH_PACT_CAUSE: &str = "DeathPactException";
 /// The cause name Pekko reports when an actor fails during `preStart`.
 const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
 
+/// The cause a pool routee's refused configuration raises.
+const CONFIGURATION_CAUSE: &str = "ConfigurationException";
+
 /// The cause name Pekko reports when `pre_restart` throws.
 const PRE_RESTART_CAUSE: &str = "PreRestartException";
 
@@ -229,7 +232,7 @@ struct ActorEntry {
   log_class: ActorLogClass,
   supervision: Option<ParentEntry>,
   restart_history: RestartHistory,
-  deferred_pool: Option<PoolRoutees>,
+  deferred_pool: Option<DeferredPool>,
   child_names: ChildNames,
 }
 
@@ -714,6 +717,27 @@ impl RouterHeadMode {
 struct PoolRoutees {
   endpoint: Arc<RoutedEndpoint>,
   routees: Vec<PreparedRoutee>,
+}
+
+/// The first routees of a pool whose head waits for its parent's `Supervise`.
+enum DeferredPool {
+  /// Prepared before the head was registered, as for a child the
+  /// parent's `context.actorOf` creates.
+  Prepared(PoolRoutees),
+  /// Prepared when the user guardian starts the head, as Pekko's
+  /// `RoutedActorCell.start` creates them inside `point`
+  /// (`routing/RoutedActorCell.scala:114-128`).
+  OnSupervise(PoolPlan),
+}
+
+/// What the user guardian needs to prepare the first routees of an
+/// attached pool.
+struct PoolPlan {
+  endpoint: Arc<RoutedEndpoint>,
+  props: Props,
+  head_dispatcher: String,
+  routee_props: Props,
+  count: usize,
 }
 
 /// A first routee of a pool whose deployed props were verified and whose
@@ -4296,11 +4320,12 @@ impl SharedTables {
         | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
-    let routees = if creation_failure.is_some() {
+    let routees = if creation_failure.is_some() || origin == SpawnOrigin::Attach {
       Vec::new()
     } else {
       self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
     };
+    let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = if creation_failure.is_some() {
@@ -4342,14 +4367,23 @@ impl SharedTables {
       Self::hold_creation_failure(&mailbox, creation_failure);
       return Ok(head_ref);
     }
-    let pool = PoolRoutees { endpoint: routed, routees };
+    let pool = match plan_props {
+      | Some((props, routee_props)) => DeferredPool::OnSupervise(PoolPlan {
+        endpoint: routed,
+        props,
+        head_dispatcher: head_dispatcher.to_string(),
+        routee_props,
+        count: router_config.nr_of_instances,
+      }),
+      | None => DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees }),
+    };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
         | Some(entry) => entry.deferred_pool.replace(pool),
         | None => Some(pool),
       });
       drop(displaced);
-    } else {
+    } else if let DeferredPool::Prepared(pool) = pool {
       self.start_pool_routees(&head_ref, pool);
     }
     Ok(head_ref)
@@ -5504,12 +5538,41 @@ impl SharedTables {
       Some((entry.self_ref.clone(), Arc::clone(&entry.mailbox), entry.deferred_pool.take()))
     });
     if let Some((child, mailbox, pool)) = pending {
-      if let Some(pool) = pool {
-        self.start_pool_routees(&child, pool);
+      match pool {
+        | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
+        | Some(DeferredPool::OnSupervise(plan)) => {
+          if let Err(error) = self.start_planned_pool(&child, plan) {
+            self.fail_user_guardian_for_routees(&child, error);
+            return;
+          }
+        },
+        | None => {},
       }
       child.open_routing_if_empty();
       Mailbox::point_and_enqueue_create(&mailbox);
     }
+  }
+
+  /// Prepares and starts the first routees of an attached pool in the user
+  /// guardian's turn, with the deployment for each routee's path applied.
+  fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
+    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count } = plan;
+    let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
+    self.start_pool_routees(head, PoolRoutees { endpoint, routees });
+    Ok(())
+  }
+
+  /// Fails the user guardian for a routee of an attached pool that was
+  /// refused: Pekko's `RoutedActorCell.start` throws outside the
+  /// `catchFailures` of `point`, so the guardian's `systemInvoke` fails and
+  /// the root guardian stops it (`RepointableActorRef.scala:112-131`,
+  /// `ActorRefProvider.scala:525-529`). The head never started, so it is
+  /// released as unstarted before the guardian stops.
+  fn fail_user_guardian_for_routees(&self, head: &ActorRef, error: ConfigurationException) {
+    self.abort_unstarted_child(head.key());
+    let message = error.to_string();
+    let cause = ErrorCause::from_payload(Box::new(error));
+    self.guardian_failed(self.user_guardian(), CONFIGURATION_CAUSE, Some(&message), Some(cause));
   }
 
   /// Releases a child whose parent stopped before processing `Supervise`.
