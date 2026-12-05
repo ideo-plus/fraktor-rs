@@ -452,5 +452,5 @@ fn an_ask_to_the_root_guardian_returns_a_future_instead_of_panicking() {
 
   let ask = root.ask_with_timeout("question", Timeout::new(Duration::from_millis(10)));
 
-  assert!(!matches!(ask.try_await_result(Duration::ZERO), Ok(_)), "the root guardian does not answer");
+  assert!(ask.try_await_result(Duration::ZERO).is_err(), "the root guardian does not answer");
 }
