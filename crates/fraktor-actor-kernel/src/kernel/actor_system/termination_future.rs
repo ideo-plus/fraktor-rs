@@ -32,7 +32,8 @@ use super::termination_failure::TerminationFailure;
 #[cfg(feature = "blocking-api")]
 use super::{SignalWaker, TerminationWaitError, WaitDeadline, WaitDrivers};
 use crate::kernel::actor::Terminated;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "termination_future_test.rs"]
@@ -98,7 +99,7 @@ impl TerminationSlot {
 /// reach it.
 #[derive(Clone)]
 pub struct TerminationFuture {
-  slot: Arc<spin::Mutex<TerminationSlot>>,
+  slot: Arc<LockCell<TerminationSlot>>,
   #[cfg(feature = "blocking-api")]
   wait_drivers: Arc<WaitDrivers>,
 }
@@ -106,7 +107,7 @@ pub struct TerminationFuture {
 impl TerminationFuture {
   pub(crate) fn new() -> Self {
     Self {
-      slot: Arc::new(spin::Mutex::new(TerminationSlot::new())),
+      slot: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "TerminationFuture::slot", TerminationSlot::new())),
       #[cfg(feature = "blocking-api")]
       wait_drivers: Arc::new(WaitDrivers::new()),
     }
@@ -114,7 +115,7 @@ impl TerminationFuture {
 
   /// Returns whether the system has terminated.
   pub fn is_completed(&self) -> bool {
-    self.slot.lock().outcome.is_some()
+    self.slot.with(|slot| slot.outcome.is_some())
   }
 
   /// Returns the outcome once the system has terminated, or `None` before.
@@ -124,7 +125,7 @@ impl TerminationFuture {
   /// A failure of `/user` or `/system` still ends the system normally, as the
   /// original's root guardian strategy stops it without a failure of its own.
   pub fn result(&self) -> Option<TerminationOutcome> {
-    self.slot.lock().outcome()
+    self.slot.with(|slot| slot.outcome())
   }
 
   /// Records that the system has ended and returns the wakers to wake.
@@ -132,7 +133,7 @@ impl TerminationFuture {
   /// Idempotent: a second call keeps the outcome recorded first, so a
   /// failure reported before a later `terminate` is never overwritten.
   pub(crate) fn complete(&self, outcome: TerminationOutcome) -> Vec<Waker> {
-    self.slot.lock().complete(outcome)
+    self.slot.with(|slot| slot.complete(outcome))
   }
 
   /// Returns the contexts whose blocking waits may drive the system.
@@ -207,7 +208,7 @@ impl Future for TerminationFuture {
   type Output = TerminationOutcome;
 
   fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-    match self.slot.lock().register(context.waker()) {
+    match self.slot.with(|slot| slot.register(context.waker())) {
       | Some(outcome) => Poll::Ready(outcome),
       | None => Poll::Pending,
     }
