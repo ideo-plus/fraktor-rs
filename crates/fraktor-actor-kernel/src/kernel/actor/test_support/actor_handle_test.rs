@@ -46,17 +46,18 @@ impl Clone for Reading {
   }
 }
 
-/// A snapshot whose `Drop` reads the handle it sat in, once.
+/// A snapshot whose `Drop` reads the handle it sat in, once: the probe
+/// number and the snapshot that replaced it.
 struct DropReading {
   handle: Arc<spin::Mutex<Option<ActorHandle>>>,
-  seen: Arc<spin::Mutex<Option<u64>>>,
+  seen: Arc<spin::Mutex<Option<(u64, Option<u32>)>>>,
 }
 
 impl Drop for DropReading {
   fn drop(&mut self) {
     let handle = self.handle.lock().take();
     if let Some(handle) = handle {
-      *self.seen.lock() = Some(handle.processed_sequence());
+      *self.seen.lock() = Some((handle.processed_sequence(), handle.read_snapshot::<u32>()));
     }
   }
 }
@@ -103,6 +104,6 @@ fn note_probe_drops_the_replaced_snapshot_outside_the_lock() {
   let writer = handle.clone();
   returns(move || writer.note_probe(2, Some(Box::new(7_u32)), ReceiveTimeoutSetting::Undefined));
 
-  assert_eq!(*seen.lock(), Some(2), "the replaced snapshot's drop reads the new probe number");
+  assert_eq!(*seen.lock(), Some((2, Some(7))), "the replaced snapshot's drop reads the new probe and snapshot");
   assert_eq!(handle.read_snapshot::<u32>(), Some(7));
 }
