@@ -667,7 +667,7 @@ enum SystemGuardianPhase {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Props },
+  Pool { routee_props: Box<Props> },
   Group,
 }
 
@@ -745,7 +745,8 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let add_count = change as usize;
             let mut added = Vec::with_capacity(add_count);
             for _ in 0..add_count {
-              let child = context.actor_of_with_strategy(routee_props.clone(), SupervisorStrategy::default_strategy());
+              let child =
+                context.actor_of_with_strategy(Props::clone(routee_props), SupervisorStrategy::default_strategy());
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
@@ -3906,7 +3907,7 @@ impl SharedTables {
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       });
       return self.try_spawn_at(
         head_props,
@@ -3926,7 +3927,7 @@ impl SharedTables {
       let routee_props = routee_props.clone();
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       }
     });
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
