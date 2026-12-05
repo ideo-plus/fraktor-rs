@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use fraktor_actor::adaptor::spawn_system;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;

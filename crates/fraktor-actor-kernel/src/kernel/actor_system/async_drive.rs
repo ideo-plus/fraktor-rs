@@ -42,7 +42,10 @@ impl ActorSystem {
   /// # Errors
   ///
   /// Returns the cause of a root guardian failure, like [`Self::when_terminated`].
-  pub async fn drive_async<S: AsyncWakeSignal>(mut self, control: Arc<DriveControl<S>>) -> Result<Terminated, TerminationFailure> {
+  pub async fn drive_async<S: AsyncWakeSignal>(
+    mut self,
+    control: Arc<DriveControl<S>>,
+  ) -> Result<Terminated, TerminationFailure> {
     let mut terminated = self.when_terminated();
     let mut stopping = false;
     loop {

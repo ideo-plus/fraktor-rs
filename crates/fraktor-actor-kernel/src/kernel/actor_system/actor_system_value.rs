@@ -928,7 +928,7 @@ impl ActorSystem {
   }
 
   pub(super) fn next_async_wait(&self) -> Option<Duration> {
-    let timer = Executor::lend(&self.executor, Executor::time_until_next_timer);
+    let timer = Executor::lend(&self.executor, |executor| executor.time_until_next_timer());
     timer.into_iter().chain(self.scheduler.time_until_next_tick()).min()
   }
 

@@ -99,11 +99,10 @@ impl Drop for TokioTickDriver {
 async fn drive(scheduler: Arc<dyn SchedulerTick>, stop: Arc<Notify>) {
   while !scheduler.is_closed() {
     let wheel = Arc::clone(&scheduler);
-    let outcome = tokio::task::spawn_blocking(move || {
-      if wheel.is_closed() { TickOutcome::Stopped } else { wheel.next_tick() }
-    })
-    .await
-    .expect("the scheduler step must finish");
+    let outcome =
+      tokio::task::spawn_blocking(move || if wheel.is_closed() { TickOutcome::Stopped } else { wheel.next_tick() })
+        .await
+        .expect("the scheduler step must finish");
     match outcome {
       | TickOutcome::Advanced => {},
       | TickOutcome::Sleep(duration) => {
