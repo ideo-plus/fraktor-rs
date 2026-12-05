@@ -201,3 +201,25 @@ S12 は、step の走る場所を S-b（`spawn_blocking`）、close の引き渡
 
 S12 の実装で、刻みごとの step の数を測って、費用の推定を実測に置き換える。問題になる負荷が出たら S-d に倒す。
 
+## 7. S12 の実装と確認
+
+`TokioTickDriver` は step を1件ずつ `spawn_blocking` に渡す。眠る場合は Tokio の timer を使う。`close` は scheduler を閉じ、`Notify` で眠っている task を起こす。`shutdown` はループの join を待つので、成功後に callback が使う資源を片づけられる。待っている側がキャンセルされても、join handle を保持して次の呼び出しで待てる。`SchedulerTick` の契約は既存の3操作を使う。
+
+系の非同期駆動では、バンドルが `fraktor_actor::adaptor::spawn_system` で `ActorSystem` を組み立てる。初期化で取り出した `ActorRef` は実行中も使える。runtime に載る `Future` は kernel が所有し、メッセージを1件処理するごとに他の task に譲る。仕事を待つ間は、境界の通知と kernel が求めた最短の期限を `AsyncWakeSignal` に渡す。系に属する scheduler の進行も同じ kernel の経路が持つ。Tokio 側は `TaskSpawner` を実装し、渡された `Future` の実行と join だけを担う。`SpawnedActorSystem::shutdown` は停止を要求し、kernel が終了を進めた task を join する。
+
+修正前は current-thread runtime で step が worker を塞ぎ、解放を送る task が step のタイムアウトまで動けなかった。ブランチ CI の `a_blocking_step_leaves_the_runtime_worker_free` が `SendError` で失敗した。 [修正前の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47462696648/job/145491852232)
+
+`tokio_tick_shutdown.qnt` は、step が始まる前、実行中、長い sleep 中の3経路を表す。バンドルの `tick_shutdown_replay` は `beginStep` で実際の step を待ち、`requestShutdown` で shutdown を poll し、`stepSleeps` で step を解放する。`wakeSleeper` または `stopReady` で join が終わり、`returnShutdown` の時点で step が残らないことを確認する。待たない対照は `returnShutdown` で step が残り、通知を失う対照は `requestShutdown` で task が wheel を持ったままになる。モデルの範囲は1台の driver と、完了可能な step、存続する runtime である。バンドルの結合試験では、待機からのメッセージ配送とタイマー、終了通知に別 task が答える経路を確かめる。
+
+## 8. 本番の driver で測った step と CPU 時間
+
+4コアの Ubuntu runner と Tokio 1.54.1 を使用した。実装の `TokioTickDriver` と `LightArrayRevolverScheduler` を2 worker の runtime で動かし、1回に4秒、各条件で5回測った。wheel に設定した刻みと同じ周期で、カウンターを1つ増やす callback を登録した。計測は release の実行ファイルを直接起動し、コンパイルを含まない。CPU 比は子プロセスのユーザー時間とシステム時間の合計を実時間で割った値で、1コアを100%とする。 [実行ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47463574414/job/145494747607) · [計測コード](https://github.com/ideo-plus/fraktor-rs/tree/9c3f4997021ddb17b5a895cb06919f1c3ca08939/tools/tokio-tick-measure)
+
+| 設定 | 刻みあたりの平均 step | 4秒間の callback | 1コアに対する CPU 比の中央値（範囲） |
+|:--|--:|--:|--:|
+| 10 ms | 2.000 | 399 | 0.87%（0.80–0.90%） |
+| 1 ms | 1.470–1.473 | 1881–1894 | 3.28%（3.23–3.58%） |
+| driver を起動しない runtime | — | — | 0.039%（0.038–0.041%） |
+
+10 ms では、1回の `Advanced` と1回の `Sleep` が各刻みに入った。1 ms では、実時間で区切った1 ms の区間あたりの step は中央値0、p95 は3、最大4だった。wheel が複数の刻みをまとめて進めるため、`Advanced` は約4000回でも callback は約1900回だった。CPU 比には runtime、wheel、callback と観測の費用が含まれる。§6 の1刻み1 step という仮定と受け渡しだけの推定は、この負荷での実測に置き換える。
+
