@@ -460,8 +460,12 @@ impl ActorRef {
   /// Sends a question through `send`, with a temporary reply handle as its
   /// sender, and returns the protocol's handle on the reply. `timer` keeps the
   /// deadline of the handle's watchers.
+  ///
+  /// The handle is named `<prefix>$<n>` below `/temp`, as Pekko's
+  /// `provider.tempPath(refPathPrefix)` names a `PromiseActorRef`.
   pub(crate) fn start_ask_with(
     &self,
+    prefix: &str,
     deadline: AskDeadline,
     timer: AskTimer,
     send: impl FnOnce(ActorRef),
@@ -469,7 +473,7 @@ impl ActorRef {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = slot.clone();
     let handler = move |_sender: &ActorRef, reply_message: Message| complete_ask(&reply, reply_message);
-    let name = alloc::format!("ask-${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
+    let name = alloc::format!("{prefix}${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
     let root = self.path().root().clone();
     let path = Arc::new(ActorPath::from_root(root).with_child("temp").with_child(&name));
     let fn_boundary = Arc::new(FunctionBoundary::new(Arc::new(handler)));
