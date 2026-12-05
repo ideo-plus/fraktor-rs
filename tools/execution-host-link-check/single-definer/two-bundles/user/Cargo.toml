@@ -9,3 +9,4 @@ description = "Depends on two versions of the single-definer bundle."
 [dependencies]
 fraktor-actor = { path = "../../bundle" }
 fraktor-actor-next = { package = "fraktor-actor", path = "../bundle-v0-1-0" }
+fraktor-actor-kernel = { path = "../../../kernel" }

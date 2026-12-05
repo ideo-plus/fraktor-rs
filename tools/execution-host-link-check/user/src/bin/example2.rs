@@ -7,7 +7,7 @@
 mod observe;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::ActorSystem;
+use fraktor_actor_kernel::ActorSystem;
 
 fn main() {
   let own = ActorSystem::new(observe::OwnBoundary);

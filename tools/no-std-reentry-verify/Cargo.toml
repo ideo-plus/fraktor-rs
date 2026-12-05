@@ -14,6 +14,7 @@ std = ["fraktor-actor/std"]
 
 [dependencies]
 fraktor-actor = { path = "../../crates/fraktor-actor", default-features = false }
+fraktor-actor-kernel = { path = "../../crates/fraktor-actor-kernel" }
 spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex"] }
 
 [dev-dependencies]

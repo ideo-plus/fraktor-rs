@@ -13,6 +13,7 @@ with-test-support = ["fraktor-actor/test-support"]
 
 [dependencies]
 fraktor-actor = { path = "../../crates/fraktor-actor", default-features = false }
+fraktor-actor-kernel = { path = "../../crates/fraktor-actor-kernel" }
 
 [dev-dependencies]
 # The execution host the build links (#941).
