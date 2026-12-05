@@ -973,16 +973,16 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
 
   assert_eq!(
     executor.queued_notices.load(Ordering::Relaxed),
-    1,
-    "only the accepted Terminated must increment queued_notices"
+    2,
+    "both Terminated notices must increment queued_notices"
   );
   assert!(
     death_watch.take_terminated(&watchee_b.watch_key()).is_some(),
     "accepted Terminated(watchee_b) must be queued in death_watch"
   );
   assert!(
-    death_watch.take_terminated(&watchee_a.watch_key()).is_none(),
-    "refused Terminated(watchee_a) must not be queued in death_watch"
+    death_watch.take_terminated(&watchee_a.watch_key()).is_some(),
+    "overflowed Terminated(watchee_a) must also be queued in death_watch"
   );
   assert_eq!(
     *suppressed.lock().unwrap(),

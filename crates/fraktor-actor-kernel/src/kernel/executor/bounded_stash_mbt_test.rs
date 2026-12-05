@@ -21,38 +21,76 @@
 use alloc::{format, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use quint_connect::{Driver, Result, State, Step};
+use quint_connect::{
+  runner::{run_test, Config, TestConfig},
+  Driver, Result, State, Step,
+};
 use serde::Deserialize;
 
-use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
+use super::{
+  death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props, RunOutcome, Terminated,
+};
 use crate::kernel::{
   actor::{
     dispatch_settings::{DispatchSettings, MailboxDefinition},
-    DeadLetter,
+    DeadLetter, SuppressedDeadLetter,
   },
+  event::EventClass,
   sync::Arc,
-  tests::{assert_rejects_mutants, run_mbt, TraceMutant},
+  tests::{assert_rejects_mutants, assert_rejects_run_mutants, run_mbt, RunMutant, TraceMutant},
 };
 
+const SPEC: &str = "../../crates/fraktor-actor/specs/bounded_stash.qnt";
+const SEED: &str = "0x12345";
+const TERMINATED_RUN: &str = "overflowedTerminatedIsReceivedOnceTest";
 const STASH_CAP: usize = 3;
 const MAILBOX_CAP: usize = 3;
 const MODE_HANDLE: u8 = 0;
 const MODE_STASH: u8 = 1;
+const MODE_RESEND: u8 = 2;
+const TERMINATED_ID: i64 = 0;
+
+struct Unstash;
+
+#[derive(Default)]
+struct NoticeReplay {
+  original: Option<Message>,
+  receives: i64,
+}
+
+fn message_id(message: &Message) -> i64 {
+  if message.is::<Terminated>() {
+    TERMINATED_ID
+  } else {
+    *message.downcast_ref::<i64>().expect("ordinary bounded_stash messages are i64 ids")
+  }
+}
 
 struct ControlledStasher {
   mode: Arc<AtomicU8>,
   handled: Arc<spin::Mutex<Vec<i64>>>,
+  notice: Arc<spin::Mutex<NoticeReplay>>,
 }
 
 impl Actor for ControlledStasher {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Unstash>() {
+      context.unstash_all();
+      return;
+    }
     match self.mode.load(Ordering::SeqCst) {
       | MODE_STASH => {
         context.try_stash().expect("quint spec guards stashed.length() < StashCap");
+        if message.is::<Terminated>() {
+          self.notice.lock().original = Some(message);
+        }
       },
       | MODE_HANDLE => {
-        let id = *message.downcast_ref::<i64>().expect("bounded_stash messages are i64 ids");
-        self.handled.lock().push(id);
+        self.handled.lock().push(message_id(&message));
+      },
+      | MODE_RESEND => {
+        assert!(message.is::<Terminated>());
+        self.notice.lock().receives += 1;
       },
       | other => panic!("unexpected stash actor mode `{other}`"),
     }
@@ -71,6 +109,8 @@ struct BoundedStashState {
   #[serde(rename = "nextId")]
   next_id: i64,
   stopped: bool,
+  #[serde(rename = "resentReceives")]
+  resent_receives: i64,
 }
 
 struct BoundedStashDriver {
@@ -81,12 +121,12 @@ struct BoundedStashDriver {
   mode: Arc<AtomicU8>,
   handled: Arc<spin::Mutex<Vec<i64>>>,
   dead: Arc<spin::Mutex<Vec<i64>>>,
+  notice: Arc<spin::Mutex<NoticeReplay>>,
   next_id: i64,
-  stopped: bool,
 }
 
-impl BoundedStashDriver {
-  fn reset(&mut self) {
+impl Default for BoundedStashDriver {
+  fn default() -> Self {
     let executor = death_watch_executor();
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher("bounded3", MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP));
@@ -101,20 +141,29 @@ impl BoundedStashDriver {
         if let Some(id) = dl.message().downcast_ref::<i64>() {
           dead_inbox.lock().push(*id);
         }
+      } else if message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|dl| dl.message().is::<Terminated>()) {
+        dead_inbox.lock().push(TERMINATED_ID);
       }
     });
+    dead_letter_bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
     dead_letter_bus
-      .subscribe(Some(collector), crate::kernel::event::EventClass::of::<DeadLetter>())
-      .expect("subscribe dead letters");
+      .subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>())
+      .expect("subscribe suppressed dead letters");
 
     let mode = Arc::new(AtomicU8::new(MODE_HANDLE));
     let handled = Arc::new(spin::Mutex::new(Vec::new()));
+    let notice = Arc::new(spin::Mutex::new(NoticeReplay::default()));
     let actor = executor
       .try_spawn_user(
         Props::new({
           let mode = Arc::clone(&mode);
           let handled = Arc::clone(&handled);
-          move || ControlledStasher { mode: Arc::clone(&mode), handled: Arc::clone(&handled) }
+          let notice = Arc::clone(&notice);
+          move || ControlledStasher {
+            mode: Arc::clone(&mode),
+            handled: Arc::clone(&handled),
+            notice: Arc::clone(&notice),
+          }
         })
         .with_dispatcher("bounded3"),
         None,
@@ -124,29 +173,17 @@ impl BoundedStashDriver {
     // Process initial SystemMessage::Create so the actor is live before step 1.
     executor.run_until_idle();
 
-    self.executor = executor;
-    self._dead_letter_bus = dead_letter_bus;
-    self.actor = actor;
-    self.sender = sender;
-    self.mode = mode;
-    self.handled = handled;
-    self.dead = dead;
-    self.next_id = 0;
-    self.stopped = false;
+    Self { executor, _dead_letter_bus: dead_letter_bus, actor, sender, mode, handled, dead, notice, next_id: 0 }
   }
+}
 
+impl BoundedStashDriver {
   fn stashed_ids(&self) -> Vec<i64> {
     self
       .executor
       .mailbox_of(&self.actor)
       .and_then(|mailbox| {
-        mailbox.with_cell(|cell| {
-          cell
-            .stash()
-            .iter()
-            .map(|(_, envelope)| *envelope.message().downcast_ref::<i64>().expect("stashed i64"))
-            .collect()
-        })
+        mailbox.with_cell(|cell| cell.stash().iter().map(|(_, envelope)| message_id(envelope.message())).collect())
       })
       .unwrap_or_default()
   }
@@ -158,27 +195,33 @@ impl BoundedStashDriver {
   fn queued_len(&self) -> usize {
     self.executor.mailbox_of(&self.actor).map_or(0, |mailbox| mailbox.number_of_messages())
   }
-}
 
-impl Default for BoundedStashDriver {
-  fn default() -> Self {
-    let executor = death_watch_executor();
-    let dead_letter_bus = EventStreamBus::new();
-    let actor = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder actor");
-    let sender = actor.clone();
-    let mut driver = Self {
-      executor,
-      _dead_letter_bus: dead_letter_bus,
-      actor,
-      sender,
-      mode: Arc::new(AtomicU8::new(MODE_HANDLE)),
-      handled: Arc::new(spin::Mutex::new(Vec::new())),
-      dead: Arc::new(spin::Mutex::new(Vec::new())),
-      next_id: 0,
-      stopped: false,
-    };
-    driver.reset();
-    driver
+  fn tell_next(&mut self) {
+    self.actor.send_message(Message::new(self.next_id), self.sender.clone());
+    self.next_id += 1;
+  }
+
+  fn stash_terminated(&mut self) {
+    self.executor.watch(&self.actor, &self.sender);
+    self.executor.run_until_idle();
+    self.mode.store(MODE_STASH, Ordering::SeqCst);
+    self.executor.stop(&self.sender);
+    self.executor.run_until_idle();
+    assert!(self.notice.lock().original.is_some(), "the actor must receive the original Terminated");
+    self.next_id += 1;
+  }
+
+  fn unstash_all(&self) {
+    // Deliver the command outside the mailbox so its backlog stays full.
+    let outcome = self.executor.receive_directly(&self.actor, Message::new(Unstash), self.sender.clone());
+    assert!(matches!(outcome, RunOutcome::Completed));
+  }
+
+  fn resend_terminated(&self) {
+    let original = self.notice.lock().original.clone().expect("the original Terminated was stashed");
+    self.mode.store(MODE_RESEND, Ordering::SeqCst);
+    self.actor.send_message(original, self.sender.clone());
+    self.executor.run_until_idle();
   }
 }
 
@@ -198,45 +241,43 @@ impl State<BoundedStashDriver> for BoundedStashState {
           .into(),
       );
     }
-    Ok(Self { stashed, dead, handled, next_id: driver.next_id, stopped })
+    let resent_receives = driver.notice.lock().receives;
+    Ok(Self { stashed, dead, handled, next_id: driver.next_id, stopped, resent_receives })
   }
 }
 
 impl Driver for BoundedStashDriver {
   type State = BoundedStashState;
 
+  fn config() -> quint_connect::Config {
+    quint_connect::Config { state: &[], nondet: &["lastAction"] }
+  }
+
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
-      | "init" => {
-        self.reset();
-      },
-      | "tell" => {
-        self.actor.send_message(Message::new(self.next_id), self.sender.clone());
-        self.next_id += 1;
-      },
-      | "stashNext" => {
+      | "Init" => *self = Self::default(),
+      | "Tell" => self.tell_next(),
+      | "StashTerminated" => self.stash_terminated(),
+      | "StashNext" => {
         self.mode.store(MODE_STASH, Ordering::SeqCst);
         let ran = self.executor.run_one();
         if !ran {
           return Err(std::io::Error::other("stashNext expected one queued message to run").into());
         }
       },
-      | "unstashAll" => {
-        let mut death_watch = crate::kernel::executor::DeathWatch::new();
-        self.executor.unstash_all(&self.actor, &mut death_watch);
-      },
-      | "handleOne" => {
+      | "UnstashAll" => self.unstash_all(),
+      | "HandleOne" => {
         self.mode.store(MODE_HANDLE, Ordering::SeqCst);
         let ran = self.executor.run_one();
         if !ran {
           return Err(std::io::Error::other("handleOne expected one queued message to run").into());
         }
       },
-      | "stop" => {
+      | "Stop" => {
         self.executor.stop(&self.actor);
         self.executor.run_until_idle();
-        self.stopped = true;
       },
+      | "ResendTerminated" => self.resend_terminated(),
       | action => {
         return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
       },
@@ -246,17 +287,41 @@ impl Driver for BoundedStashDriver {
 }
 
 #[test]
+fn an_overflowed_unstashed_terminated_can_be_received_once() {
+  let mut driver = BoundedStashDriver::default();
+  driver.stash_terminated();
+  for _ in 0..MAILBOX_CAP {
+    driver.tell_next();
+  }
+  assert_eq!(driver.queued_len(), MAILBOX_CAP);
+  driver.unstash_all();
+  assert_eq!(*driver.dead.lock(), [TERMINATED_ID], "the original Terminated overflowed to dead letters");
+  driver.mode.store(MODE_HANDLE, Ordering::SeqCst);
+  driver.executor.run_until_idle();
+
+  driver.resend_terminated();
+  assert_eq!(driver.notice.lock().receives, 1, "the first resend must reach receive");
+  driver.resend_terminated();
+  assert_eq!(driver.notice.lock().receives, 1, "the first delivery must consume the registration");
+}
+
+#[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn bounded_stash_matches_quint_spec() {
-  run_mbt(
-    "bounded_stash_matches_quint_spec",
-    "../../crates/fraktor-actor/specs/bounded_stash.qnt",
-    None,
-    "0x12345",
-    500,
-    40,
-    BoundedStashDriver::default(),
-  );
+  let config = Config {
+    test_name: TERMINATED_RUN.into(),
+    gen_config: TestConfig {
+      spec: SPEC.into(),
+      main: None,
+      test: TERMINATED_RUN.into(),
+      max_samples: Some(1),
+      seed: SEED.into(),
+    },
+  };
+  if let Err(error) = run_test(BoundedStashDriver::default(), config) {
+    panic!("{TERMINATED_RUN}: {error}");
+  }
+  run_mbt("bounded_stash_matches_quint_spec", SPEC, None, SEED, 500, 40, BoundedStashDriver::default());
 }
 
 type Mutant = TraceMutant<'static, BoundedStashState>;
@@ -268,17 +333,30 @@ type Mutant = TraceMutant<'static, BoundedStashState>;
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn bounded_stash_rejects_each_mutant() {
+  assert_rejects_run_mutants(
+    SPEC,
+    SEED,
+    &[RunMutant {
+      name: "overflow-loses-terminated-registration",
+      from: "action unstashAll = unstashAllWith(\"oldest\", true)",
+      to: "action unstashAll = unstashAllBugLosesTerminated",
+      run: TERMINATED_RUN,
+      at: "ResendTerminated",
+      differs: |model, rust: &BoundedStashState| model.resent_receives == 0 && rust.resent_receives == 1,
+    }],
+    BoundedStashDriver::default,
+  );
   assert_rejects_mutants(
     "bounded_stash_matches_quint_spec",
-    "../../crates/fraktor-actor/specs/bounded_stash.qnt",
+    SPEC,
     None,
-    ("0x12345", 500, 40),
+    (SEED, 500, 40),
     &[
       // unstashAll drops the newest stashed messages on overflow.
       Mutant {
         name: "unstash-drops-newest",
-        from: "action unstashAll = unstashAllWith(\"oldest\")",
-        to: "action unstashAll = unstashAllWith(\"newest\")",
+        from: "action unstashAll = unstashAllWith(\"oldest\", true)",
+        to: "action unstashAll = unstashAllBugNewest",
         differs: |model, rust| model.dead != rust.dead,
       },
       // stop drops the newest stashed messages on overflow.
