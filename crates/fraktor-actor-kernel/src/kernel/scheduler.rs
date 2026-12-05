@@ -23,6 +23,7 @@ mod fn_scheduler_task;
 mod inline_task_executor;
 mod light_array_revolver_scheduler;
 mod not_cancellable;
+mod repeating_work;
 mod round_up;
 mod schedule_error;
 mod scheduler_task;
