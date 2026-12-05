@@ -310,7 +310,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 
 - 同じ `links` の値を宣言する複数の版や取得元のバンドルを、同じ依存グラフで使うことはできない。Cargo が解決の時点で `links` の値を名指しして拒否する。今のサポートの範囲（workspace の中の path 依存、`tools/` の独自の workspace）には、この併用は無い。
 - `links` は、利用者が自分の crate で同じ記号を定めることを防がない（#953）。利用側の独自の host は #931 のサポートの外で、#953 の裁定に残す。
-- 記号を定める crate が `links` を持つことは、`scripts/check_execution_host_definers.py`（CI の `check` のジョブ）で守る（#999）。ルートの workspace と `crates/`、`tools/` の直下のパッケージで、ライブラリかバイナリが記号を定めるのに `links` が無ければ落ちる。試験だけが定める場合は、その crate と依存に `links` を持つもの、または記号を定めるものがあれば落ちる。
+- 記号を定める crate が `links` を持つことは、`scripts/check_execution_host_definers.py`（CI の `check` のジョブ）で守る（#999）。ルートの workspace と `crates/`、`tools/` の直下のパッケージについて、ディレクトリの下の `.rs` を全部読む（module の解決はしない）。試験のコードの外で記号を定めるのに `links` が無ければ落ちる。試験のコード（`tests/`、`benches/`、`examples/` の下か、同じファイルの中の `cfg(test)` の下）だけが定める場合は、その crate と依存に `links` を持つもの、または記号を定めるものがあれば落ちる。
 - 仕組みとして残る限界：リンカは、取り込まないアーカイブの目的のファイルの定義を重複として数えない（#999 の記録の行 `duplicate: bundle and adaptor-std` は、今も Linux の release と macOS で黙って noop を選ぶ）。`define_execution_host!` の印が比べるのは host と期限の時計の提供元だけで、host だけのマクロどうしの重複は見えない。上の検査も、1つの crate の中の排他でない cfg の二重定義と、別の crate のマクロが包んだ呼び出しは見ない。
 
 **バンドルが provider を明示的にリンクの対象に含める**（元帥の補足、msg_9236a6ec5e64）

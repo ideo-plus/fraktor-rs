@@ -64,6 +64,9 @@ impl DeadlineTimer for TestHost {
   }
 }
 
+// Gated here as well: the check of the host's definers reads this file on
+// its own, and only a test may define a host in this crate (#999).
+#[cfg(test)]
 crate::define_execution_host!(TestHost, deadlines);
 
 #[test]
