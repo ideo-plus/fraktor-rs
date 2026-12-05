@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import mbt_registry  # noqa: E402
 from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
 from bug_pr_mbt_routes import catalog_routes, replay_key, route_evidence, rust_test_path  # noqa: E402
 
@@ -219,6 +220,9 @@ class Snapshot:
         if len(listed) < 2 or listed[1] != "blob":
             return None
         return git(self.root, "show", f"{self.commit}:{path}")
+
+    def names(self, directory):
+        return mbt_registry.json_blob_names(git(self.root, "ls-tree", "-z", self.commit, "--", f"{directory}/"))
 
 
 def commit_id(root, ref):

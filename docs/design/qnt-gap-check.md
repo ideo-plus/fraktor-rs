@@ -35,6 +35,8 @@
 
 `mbt-replays.json` を追加し、`crates/*/specs/*.qnt` の Git 管理パスをキーに各仕様を 1 行登録する。Rust MBT は、Quint のトレースを実装で再生し、状態や出力を照合する試験を指す。1 行に複数の再生を登録できる。再生は安定した ID、Rust ソースのパス、package または独立 crate の manifest、テストターゲット、完全修飾されたテスト名、CI の job と実行ステップを持つ。fixture で再生する場合は生成元と fixture のパス、名前付きの `run` を使う場合は再生する `run` の名前も持つ。対象一覧は `ledger/mbt-targets.json` を候補とし、対象 ID とその根拠、期待する仕様と経路、再生 ID を持つ。
 
+登録の置き場所は、#1341 で1件1ファイル（`ledger/mbt-targets/`・`mbt-replays/`・`quint-verify/`）に変わった。この文書の `mbt-replays.json`・`ledger/mbt-targets.json`・`quint-verify.json` は、それらをまとめた形として読む。 [issue-1341-registry-split.md](issue-1341-registry-split.md)
+
 照合結果には、欠けの起点を出す。
 
 - **仕様走査と対応表の照合。** 未登録の仕様、実ファイルのない行、正の再生がない行、Rust の宣言がないテスト名、指定の CI で選ばれないテストを検出する。`.qnt` と行を同時に消した場合は、対象一覧からの参照か、基線との比較で消えた行を検出する。

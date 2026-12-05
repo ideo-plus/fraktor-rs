@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bug_pr_mbt  # noqa: E402
 import bug_pr_mbt_github  # noqa: E402
 import bug_pr_mbt_routes  # noqa: E402
+import mbt_registry  # noqa: E402
 
 REPO = "owner/repo"
 SPEC = "crates/demo/specs/demo.qnt"
@@ -157,8 +158,8 @@ class BugPullRequestTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.repo = Repository(Path(directory.name))
-        self.repo.write(bug_pr_mbt_routes.TARGETS, TARGETS)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, REPLAYS)
+        self.repo.write(mbt_registry.TARGETS_FILE, TARGETS)
+        self.repo.write(mbt_registry.REPLAYS_FILE, REPLAYS)
         self.repo.write(SPEC, QNT)
         self.repo.write(OTHER_SPEC, "module other {\n  val x = 1\n}\n")
         self.repo.write(FIXTURE, FIXTURES)
@@ -243,8 +244,8 @@ class BugPullRequestTests(unittest.TestCase):
         targets = json.loads(json.dumps(TARGETS))
         for row in targets["targets"].values():
             row["spec"] = moved
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
+        self.repo.write(mbt_registry.REPLAYS_FILE, {moved: REPLAYS[SPEC]})
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
 
     def test_a_move_under_a_new_row_does_not_satisfy(self):
@@ -254,8 +255,8 @@ class BugPullRequestTests(unittest.TestCase):
         for row in targets["targets"].values():
             row["spec"] = moved
         targets["targets"]["bug-5"] = {**targets["targets"]["bug-1"], "issue": 5}
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
+        self.repo.write(mbt_registry.REPLAYS_FILE, {moved: REPLAYS[SPEC]})
         self.assert_missing(self.verdict("MBT #5: bug-5", issues=(5,)), "経路の内容の追加・変更がない")
 
     def test_a_removal_does_not_satisfy(self):
@@ -271,7 +272,7 @@ class BugPullRequestTests(unittest.TestCase):
     def test_retargeting_the_row_to_an_unchanged_run_does_not_satisfy(self):
         targets = json.loads(json.dumps(TARGETS))
         targets["targets"]["bug-1"]["run"] = "bTest"
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
         self.repo.edit(SPEC, "run bTest = init.then(step).then(step)", "run bTest = init")
         verdict = self.verdict("MBT #1: bug-1")
@@ -281,13 +282,13 @@ class BugPullRequestTests(unittest.TestCase):
     def test_retargeting_the_replay_to_an_unchanged_test_does_not_satisfy(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "e": replay("e_replay")}})
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
+        self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: {**REPLAYS[SPEC], "e": replay("e_replay")}})
         self.repo.edit(SOURCE, "#[test]\nfn b_replay", '#[test]\nfn e_replay() {\n    replay("random");\n}\n\n#[test]\nfn b_replay')
         self.repo.commit("random replay row with a spare test")
         self.base = self.repo.git("rev-parse", "HEAD")
         targets["targets"]["bug-1"]["replay"] = "e"
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
 
     def test_a_moved_and_rewritten_file_is_traced_through_the_base_row(self):
@@ -297,15 +298,15 @@ class BugPullRequestTests(unittest.TestCase):
         targets = json.loads(json.dumps(TARGETS))
         for row in targets["targets"].values():
             row["spec"] = moved
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
+        self.repo.write(mbt_registry.REPLAYS_FILE, {moved: REPLAYS[SPEC]})
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
 
     def test_a_same_named_function_in_another_mod_does_not_satisfy(self):
         nested = RUST + '\nmod other {\n    #[test]\n    fn a_replay() {\n        replay("aTest");\n    }\n}\n'
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.repo.write(SOURCE, nested)
         self.repo.commit("a same-named test in another mod")
         self.base = self.repo.git("rev-parse", "HEAD")
@@ -320,8 +321,8 @@ class BugPullRequestTests(unittest.TestCase):
         )
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay("kernel::demo::other::a_replay")}})
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
+        self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: {**REPLAYS[SPEC], "a": replay("kernel::demo::other::a_replay")}})
         self.repo.write(SOURCE, nested)
         self.repo.commit("the replay is a nested test")
         self.base = self.repo.git("rev-parse", "HEAD")
@@ -336,7 +337,7 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SOURCE, "fn a_top", "fn a_replay")
         self.assert_missing(self.verdict("MBT #1: bug-1"), "に合う関数が複数ある: a_replay, other::a_replay")
         targets["targets"]["bug-1"]["run"] = "aTest"
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
         verdict = self.verdict("MBT #1: bug-1")
         self.assertTrue(verdict.passed, verdict)
@@ -351,20 +352,20 @@ class BugPullRequestTests(unittest.TestCase):
     def test_a_rust_replay_can_use_raw_identifiers(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.repo.write(SOURCE, 'mod r#type { #[test] fn r#match() { replay("aTest"); } }\n' + RUST)
         self.base = self.repo.commit("replay in a module with a raw identifier")
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
         for test in ("type::match", "r#type::r#match"):
             with self.subTest(test=test):
-                self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay(test)}})
+                self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: {**REPLAYS[SPEC], "a": replay(test)}})
                 verdict = self.verdict(f"MBT #1: {test}")
                 self.assertTrue(verdict.passed, verdict)
                 self.assertIn(f"`{SOURCE}` の `{test}`", verdict.issues[0].details[0])
 
     def test_a_rust_replay_can_use_unicode_identifiers(self):
         test = "日本語::café"
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay(test)}})
+        self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: {**REPLAYS[SPEC], "a": replay(test)}})
         self.repo.write(SOURCE, 'mod 日本語 { #[test] fn cafe\u0301() { replay("aTest"); } }\n')
         self.base = self.repo.commit("replay with Unicode identifiers")
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
@@ -376,7 +377,7 @@ class BugPullRequestTests(unittest.TestCase):
 
     def test_a_rust_replay_is_shared_across_raw_identifier_spellings(self):
         replays = {**REPLAYS[SPEC], "a": replay("type::a_replay"), "b": replay("r#type::a_replay")}
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: replays})
+        self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: replays})
         self.repo.write(SOURCE, 'mod r#type { #[test] fn a_replay() { replay("aTest"); } }\n')
         self.base = self.repo.commit("two targets sharing one test under different spellings")
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
@@ -386,7 +387,7 @@ class BugPullRequestTests(unittest.TestCase):
 
     def test_a_rust_replay_is_shared_across_module_path_prefixes(self):
         replays = {**REPLAYS[SPEC], "a": replay("other::a_replay"), "b": replay("kernel::demo::other::a_replay")}
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: replays})
+        self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: replays})
         self.repo.write(
             SOURCE,
             'mod other { #[test] fn a_replay() { replay("aTest"); } }\n'
@@ -398,13 +399,13 @@ class BugPullRequestTests(unittest.TestCase):
             with self.subTest(issue=number):
                 self.assert_missing(self.verdict(f"MBT #{number}: bug-{number}", issues=(number,)), "経路の内容の追加・変更がない")
 
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**replays, "b": replay("kernel::demo::separate::a_replay")}})
+        self.repo.write(mbt_registry.REPLAYS_FILE, {SPEC: {**replays, "b": replay("kernel::demo::separate::a_replay")}})
         self.assertTrue(self.verdict("MBT #1: bug-1").passed)
 
     def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.repo.commit("random replay row")
         self.base = self.repo.git("rev-parse", "HEAD")
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
@@ -426,7 +427,7 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SPEC, "  run dTest", "  run eTest = init.then(step).then(init)\n  run dTest")
         targets = json.loads(json.dumps(TARGETS))
         targets["targets"]["bug-5"] = target(5, "eTest", "a")
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.assertTrue(self.verdict("MBT #5: bug-5", issues=(5,)).passed)
 
     def test_every_issue_is_judged_on_its_own(self):
@@ -439,7 +440,7 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
         targets = json.loads(json.dumps(TARGETS))
         targets["targets"]["bug-2"]["issue"] = 1
-        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(mbt_registry.TARGETS_FILE, targets)
         self.assert_missing(self.verdict("MBT #1: bug-1 bug-2"), "`bug-2`: この PR の差分に")
 
     # --- the body -----------------------------------------------------------
@@ -548,11 +549,11 @@ class BugPullRequestTests(unittest.TestCase):
         self.assertIn("head が", self.indeterminate(github).indeterminate)
 
     def test_an_unreadable_catalog_is_indeterminate(self):
-        self.repo.write(bug_pr_mbt_routes.TARGETS, "{")
+        self.repo.write(mbt_registry.TARGETS_FILE, "{")
         code, output = self.run_pr("MBT #1: bug-1", [issue(1)])
         self.assertEqual(code, 0)
         self.assertIn("を読めない", output)
-        self.repo.write(bug_pr_mbt_routes.TARGETS, {"targets": {"bug-1": {"issue": 1}}})
+        self.repo.write(mbt_registry.TARGETS_FILE, {"targets": {"bug-1": {"issue": 1}}})
         code, output = self.run_pr("MBT #1: bug-1", [issue(1)], enforce=True)
         self.assertEqual(code, 2)
 

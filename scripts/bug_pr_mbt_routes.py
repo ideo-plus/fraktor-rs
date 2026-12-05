@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The content of an MBT route in one snapshot, for bug_pr_mbt.py (#924).
 
-A route is a row of ledger/mbt-targets.json with the replay it names in
-mbt-replays.json. Its content is the `run` declaration in the module of its
+A route is a target row of the MBT registry with the replay it names
+(scripts/mbt_registry.py). Its content is the `run` declaration in the module of its
 `.qnt`, the fixture entry keyed by that `run`, and the body of the replay's
 Rust test, found by its full libtest name against the inline mods of its
 file, each as comment-free tokens. A row without `run` has only its
@@ -15,8 +15,7 @@ import re
 from dataclasses import dataclass
 from unicodedata import normalize
 
-REPLAYS = "mbt-replays.json"
-TARGETS = "ledger/mbt-targets.json"
+import mbt_registry
 
 QUINT_TOKENS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|\S')
 QUINT_DECLARATIONS = {"run", "val", "def", "action", "pure", "var", "const", "import", "export", "temporal", "assume", "type"}
@@ -186,12 +185,11 @@ class Route:
 
 def catalog_routes(snapshot):
     """Read the targets and replays of one snapshot as routes keyed by target ID."""
-    targets_text, replays_text = snapshot.read(TARGETS), snapshot.read(REPLAYS)
-    if targets_text is None:
+    if not mbt_registry.exists(snapshot, mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR, mbt_registry.RETIRED_DIR):
         return {}
     try:
-        targets = json.loads(targets_text)["targets"]
-        replays = {} if replays_text is None else json.loads(replays_text)
+        targets = mbt_registry.load_targets(snapshot)["targets"]
+        replays = mbt_registry.load_replays(snapshot)
         routes = {}
         for name, row in targets.items():
             spec_replays = replays.get(row["spec"], {})
@@ -207,7 +205,7 @@ def catalog_routes(snapshot):
                 test=replay.get("test"),
             )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise ValueError(f"{snapshot.commit} の `{TARGETS}` か `{REPLAYS}` を読めない: {error!r}") from error
+        raise ValueError(f"{snapshot.commit} の MBT の登録を読めない: {error!r}") from error
     return routes
 
 

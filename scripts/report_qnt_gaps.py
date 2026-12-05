@@ -11,14 +11,13 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import mbt_registry
 from mbt_test_selection import COLLECTING_JOBS, Replay, default_directory, read_lists, replay_gaps
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ledger/tools"))
 
 from ledger_rust_source import parse_rust_tests  # noqa: E402
 
-REPLAYS = "mbt-replays.json"
-TARGETS = "ledger/mbt-targets.json"
 ISSUES = "https://github.com/ideo-plus/fraktor-rs/issues"
 TOKENS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|\S')
 EVIDENCE_LABELS = {
@@ -125,12 +124,9 @@ def snapshot_paths(root, commit, paths):
 
 
 def copy_snapshot_inputs(root, commit, dest):
-    documents = {}
-    for path in snapshot_paths(root, commit, (TARGETS, REPLAYS)):
-        documents[path] = json_object(git(root, "show", f"{commit}:{path}"))
-    replays = documents.get(REPLAYS, {})
-    catalog = documents.get(TARGETS, {"targets": {}})
-    targets = catalog["targets"]
+    tree = mbt_registry.GitTree(root, commit)
+    replays = mbt_registry.load_replays(tree)
+    targets = mbt_registry.load_targets(tree)["targets"]
     paths = {row["spec"] for row in targets.values()}
     for entries in replays.values():
         paths.update(row[key] for row in entries.values() for key in ("source", "fixture") if key in row)
@@ -338,9 +334,14 @@ def candidate_selection(checks, baseline, job, directory):
 
 
 def collect_sections(root, base, selection_job, directory):
-    missing = [path for path in (REPLAYS, TARGETS) if not (root / path).is_file()]
-    replays = {} if REPLAYS in missing else read_json(root / REPLAYS)
-    catalog = {"targets": {}, "retired": {}} if TARGETS in missing else read_json(root / TARGETS)
+    tree = mbt_registry.WorkTree(root)
+    registries = (
+        (mbt_registry.REPLAYS_FILE, mbt_registry.REPLAYS_DIR),
+        (mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR, mbt_registry.RETIRED_DIR),
+    )
+    missing = [f"{file}・{dirs[0]}/" for file, *dirs in registries if not mbt_registry.exists(tree, file, *dirs)]
+    replays = mbt_registry.load_replays(tree)
+    catalog = mbt_registry.load_targets(tree)
     checks = check_targets(root, replays, catalog["targets"])
     baseline = baseline_checks(root, base) if base else {}
     if selection_job is not None:
