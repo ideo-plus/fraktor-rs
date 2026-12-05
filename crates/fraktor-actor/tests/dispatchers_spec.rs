@@ -25,12 +25,14 @@
 //! a mailbox section, so the delivery changes only when the dispatcher
 //! chosen for the actor changes.
 
+use core::error::Error;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ConfigurationException, Props};
+use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorCreationError, ConfigurationException, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers};
@@ -43,6 +45,7 @@ const PINNED_DISPATCHER: &str = "myapp.my-pinned-dispatcher";
 const BALANCING_DISPATCHER: &str = "myapp.balancing-dispatcher";
 const ALIASED_DISPATCHER: &str = "myapp.my-aliased-dispatcher";
 const MISSING_ALIASED_DISPATCHER: &str = "myapp.missing-aliased-dispatcher";
+const MISSING_DISPATCHER: &str = "myapp.missing-dispatcher";
 
 /// What `myapp.mydispatcher` delivers: its control aware mailbox puts
 /// the control message first.
@@ -78,7 +81,7 @@ fn settings() -> DispatchSettings {
     .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0))
     .set_dispatcher_mailbox_kind(PINNED_DISPATCHER, MailboxKind::Bounded)
     .alias_dispatcher(ALIASED_DISPATCHER, MY_DISPATCHER)
-    .alias_dispatcher(MISSING_ALIASED_DISPATCHER, "myapp.missing-dispatcher");
+    .alias_dispatcher(MISSING_ALIASED_DISPATCHER, MISSING_DISPATCHER);
   settings
 }
 
@@ -130,12 +133,24 @@ fn send_three(actor: &ActorRef) {
   actor.tell("last", actor.clone());
 }
 
-fn assert_configuration_error(dispatcher: &str) {
+fn causes(error: &dyn Error) -> String {
+  let mut text = error.to_string();
+  let mut source = error.source();
+  while let Some(cause) = source {
+    text.push_str(" / ");
+    text.push_str(&cause.to_string());
+    source = cause.source();
+  }
+  text
+}
+
+fn assert_configuration_error(dispatcher: &str) -> ActorCreationError {
   let mut system = system();
   let (props, _) = recorder();
   let error = system.try_actor_of(props.with_dispatcher(dispatcher), None).expect_err("the dispatcher is missing");
   assert!(error.is::<ConfigurationException>(), "expected a ConfigurationException, got {error:?}");
   assert!(error.to_string().contains(dispatcher), "{error}");
+  error
 }
 
 // Original L172-176 ("complain about missing config"). The original looks
@@ -148,21 +163,41 @@ fn complain_about_missing_config() {
 
 // Original L194-197 ("get the correct types of dispatchers"). The original
 // builds one dispatcher per `type` and compares their classes; the port
-// registers one id per kind and compares the kinds the table records.
+// creates an actor on one id per type and compares the kind the system
+// resolved for its dispatcher.
 #[test]
 fn get_the_correct_types_of_dispatchers() {
   let types_and_kinds = [("PinnedDispatcher", DispatcherKind::Pinned), ("Dispatcher", DispatcherKind::ForkJoin)];
   let all_dispatchers =
     Dispatchers::new(types_and_kinds.iter().map(|&(id, kind)| DispatcherConfig { id: id.into(), kind }).collect());
+  let setup = ActorSystemSetup::empty().with_setup(all_dispatchers);
+  let mut system = ActorSystem::with_setup("DispatchersSpec", Arc::new(ChannelBoundary::new()), setup);
+  let parent = system.actor_of(Props::empty());
+  system.run_until_idle();
   for (id, kind) in types_and_kinds {
-    assert_eq!(all_dispatchers.kind_of(id), Some(kind), "{id}");
+    let handle = ActorHandle::new();
+    system
+      .downgrade()
+      .try_spawn_test_actor(Some(&parent), Props::empty().with_dispatcher(id), None, handle.clone())
+      .expect("the dispatcher of the type is configured");
+    assert_eq!(handle.dispatcher_kind(), Some(kind), "{id}");
   }
 }
 
-// Original L211-215 ("complain about missing aliased dispatchers").
+// Original L211-215 ("complain about missing aliased dispatchers"). The
+// cause names the missing target, so the refusal comes from resolving the
+// alias and not from an id that was never registered.
 #[test]
 fn complain_about_missing_aliased_dispatchers() {
-  assert_configuration_error(MISSING_ALIASED_DISPATCHER);
+  let error = assert_configuration_error(MISSING_ALIASED_DISPATCHER);
+  assert!(causes(&error).contains(MISSING_DISPATCHER), "{error:?}");
+}
+
+// Positive control for the missing alias case: an alias whose target is
+// configured creates the actor on the target dispatcher.
+#[test]
+fn an_alias_of_a_configured_dispatcher_delivers_by_its_target() {
+  assert_eq!(delivered(|props| props.with_dispatcher(ALIASED_DISPATCHER), None), BY_MY_DISPATCHER);
 }
 
 // Original L273-275 ("use dispatcher in deployment config").
