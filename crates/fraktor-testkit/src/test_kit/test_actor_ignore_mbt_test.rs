@@ -38,7 +38,7 @@ use serde::Deserialize;
 use super::super::{Ignore, TestActor};
 use crate::{
   test_kit::TestProbe,
-  tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
+  tests::{assert_rejects_mutants, pick, run_mbt, MbtMutant},
 };
 
 const SPEC: &str = "specs/test_actor_ignore.qnt";
@@ -142,18 +142,22 @@ fn test_actor_ignore_matches_quint_spec() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_whose_filter_installs_another_at_once() {
-  let mutant = Mutant::new(
-    "set_ignore_at_once",
-    SPEC,
-    "pure def filterAfter(f: Filter, m: int): Filter = f",
-    "pure def filterAfter(f: Filter, m: int): Filter = if (f == Reentrant and m != ECHO) DropAll else f",
-  );
   // A filter installed from inside the filter applies from its place in the
-  // mailbox on, as Pekko's `SetIgnore` does (#1284).
-  assert_rejected_as_named(
-    "test_actor_ignore_set_ignore_at_once",
-    TestActorIgnoreDriver::default(),
-    |model, rust| model.queue != rust.queue,
-    |observed| run_mbt("test_actor_ignore_set_ignore_at_once", mutant.spec(), SEED, SAMPLES, STEPS, observed),
+  // mailbox on, as Pekko's `SetIgnore` does (#1284): the first `send` judged
+  // by `Reentrant` keeps `ECHO` in Rust, where the mutant drops it.
+  assert_rejects_mutants::<TestActorIgnoreDriver>(
+    SPEC,
+    SEED,
+    SAMPLES,
+    STEPS,
+    &[MbtMutant {
+      name: "test_actor_ignore_set_ignore_at_once",
+      from: "pure def filterAfter(f: Filter, m: int): Filter = f",
+      to: "pure def filterAfter(f: Filter, m: int): Filter = if (f == Reentrant and m != ECHO) DropAll else f",
+      at: "send",
+      differs: |model, rust| {
+        rust.queue.split_last().is_some_and(|(last, kept)| *last == ECHO && kept == model.queue.as_slice())
+      },
+    }],
   );
 }
