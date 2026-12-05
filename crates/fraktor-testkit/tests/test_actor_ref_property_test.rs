@@ -52,6 +52,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_actor_port::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
@@ -628,7 +629,7 @@ impl Actor for P5Actor {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarted = true;
   }
 
@@ -1596,7 +1597,7 @@ impl Actor for PostRestartFailsOnce {
     self.failing.receive(context, message);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if self.post_restarts.fetch_add(1, Ordering::Relaxed) == 0 {
       panic!("post_restart fails once");
     }

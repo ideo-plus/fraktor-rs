@@ -24,7 +24,7 @@ use crate::kernel::actor::{
   dispatch_settings::MailboxRequirement, Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging,
 };
 use crate::kernel::message::Message;
-use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::supervision::{FailureCause, SupervisorStrategy};
 
 /// Runs `A` and installs its diagnostic context around each delivery.
 ///
@@ -77,8 +77,8 @@ impl<A: DiagnosticActorLogging + 'static> Actor for DiagnosticActorAdapter<A> {
     self.actor.pre_restart(context, reason, message);
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
-    self.actor.post_restart(context);
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) {
+    self.actor.post_restart(context, reason);
   }
 
   #[allow(private_interfaces)]

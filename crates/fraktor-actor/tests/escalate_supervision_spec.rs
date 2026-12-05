@@ -35,6 +35,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureKind, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy,
 };
@@ -122,7 +123,7 @@ impl Actor for SupervisorNode {
     self.post_stop();
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.record("post_restart");
   }
 
@@ -156,7 +157,7 @@ impl Actor for WorkerLeaf {
     self.record("pre_restart");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.record("post_restart");
   }
 
@@ -193,7 +194,7 @@ impl Actor for PostRestartFailingLeaf {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().expect("log lock").push(format!("leaf:post_restart({})", self.instance));
     if self.instance >= 2 {
       panic!("post-restart-boom");

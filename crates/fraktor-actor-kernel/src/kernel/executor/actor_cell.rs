@@ -24,7 +24,7 @@ use core::any::Any;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
-use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::supervision::{FailureCause, SupervisorStrategy};
 use crate::kernel::{
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
@@ -491,7 +491,8 @@ impl ActorCell {
   }
 
   /// Replaces the behaviour with a fresh instance from the recipe and runs its
-  /// `post_restart`, which is what Pekko's default `postRestart` does.
+  /// `post_restart` with `reason`, the cause the restart answered, as Pekko's
+  /// `finishRecreate` calls `postRestart(cause)`.
   ///
   /// The executor clears the behaviour stack before it calls this, as Pekko's
   /// `clearActorFields` does, so a `become` from before the restart is gone and
@@ -504,14 +505,14 @@ impl ActorCell {
   /// after the recipe builds it and before `post_restart` runs, so the strategy
   /// is built from the fields the recipe sets, as Pekko evaluates
   /// `supervisorStrategy` when it constructs the instance.
-  pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>) {
+  pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) {
     context.ensure_parent_entry();
     let mut behavior = self.props.create_actor(context);
     behavior.initialize_before_install(context, BeforeInstallToken::new());
     context.register_parent_strategy(behavior.supervisor_strategy());
     self.behavior = Some(behavior);
     if let Some(behavior) = self.behavior.as_mut() {
-      behavior.post_restart(context);
+      behavior.post_restart(context, reason);
     }
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {

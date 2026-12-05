@@ -232,7 +232,7 @@ impl Actor for Child {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let ok = self.shared.lock().child_restarts.pop_front().unwrap_or(true);
     if !ok {
       raise(&self.shared);
@@ -265,7 +265,7 @@ impl Actor for Parent {
   ) {
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {}
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let shared = self.shared.clone();
