@@ -6945,11 +6945,31 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 |:---|:---|:---|
 | port | trait `DispatcherExecutorFactory`（`create(name) -> Box<dyn DispatcherExecutor>`） | `ExecutorServiceFactoryProvider`。kernel は std のスレッドを作れず、スレッドの名前（`<系の名前>-<dispatcher の id>`）は系を作るときに決まるので、作り方を受け取る |
 | adaptor-std | `ThreadPoolExecutorFactory`（固定の本数） | `ThreadPoolExecutorConfigurator`（`fixed-pool-size`）。本数は `scaled_pool_size` で決めてよい |
-| kernel `dispatch` | `Dispatchers::register_executor(id, factory, throughput, deadline)`、`register_pinned(id, factory)` | `registerConfigurator`。`DispatcherConfig` にフィールドは足さない。Pinned は throughput `u32::MAX`・期限なしで、アクターごとに 1 本の実行器を作る（`PinnedDispatcher`） |
-| kernel `dispatch` | `MessageDispatcher`（id、throughput、同じ dispatcher なら等しい）と、系の `Dispatchers::lookup(id)` | `Dispatchers.lookup`。別名は `DispatchSettings::alias_dispatcher` を辿る。無い id は `ConfigurationException` |
-| kernel `setup` | `BootstrapSetup`（`default_execution_context: Option<Arc<dyn TaskExecutor>>`） | `BootstrapSetup.defaultExecutionContext`。与えると既定の dispatcher がそれで mailbox を回す（断らない） |
-| kernel `dispatch` | `Mailbox::hand_over` | `Run` を、mailbox の dispatcher に実行器があればそこへ渡す。task は系の gate を `Weak` で持ち、permit を待って取り、1 回の run をする。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）、run を捨てる（I15） |
+| kernel `dispatch` | `Dispatchers::with_executor(id, factory, throughput)`、`with_pinned(id, factory)` | `registerConfigurator`。`DispatcherConfig` にフィールドは足さない。Pinned は throughput `u32::MAX` で、アクターごとに 1 本の実行器を作り、mailbox が閉じたら shutdown する（`PinnedDispatcher`） |
+| kernel `setup` | `BootstrapSetup`（`with_default_execution_context`） | `BootstrapSetup.defaultExecutionContext`。与えると既定の dispatcher がそれで mailbox を回す（断らない。throughput は `reference.conf` の 5） |
+| kernel `dispatch` | `DispatcherPool`（`ManualExecutor` に入れる） | 下の「切符」 |
 
-実行器のある系は、permit を待つ gate が要る（11.14.7）。実行器を登録して `DispatcherPrerequisites` を入れない setup は、系を作るときに
-設定の誤りとして断る。`ManualExecutor` の列の Run 以外の仕事は、列が空でなくなったときに既定の dispatcher の実行器へ「permit を取って
-列を空になるまで回す」task を 1 つ渡す（重ねて渡さない印を持つ）。既定の dispatcher に実行器が無い系は、今のとおり手で回す。
+**切符で回す**：原典は mailbox そのものを実行器に渡す（`Dispatcher.registerForExecution`）。5a は permit を残すので、仕事は今の
+`ManualExecutor` の列に置いたままにし、列の順序の決まり（`/user` の番、`UserGuardianFailure` の `after_run`、`prioritize_run`、
+閉じた mailbox の `take_runs_of`、終了の `close`、予約された終了の `is_empty`）をそのまま使う。仕事を列に積んだ呼び手は、その
+仕事の dispatcher の実行器に「切符」を 1 枚渡す。切符は系の gate を `Weak` で持ち、permit を待って取り、その dispatcher の
+走れる最初の仕事を 1 つ走らせる。走れる仕事が無い切符は何もしない。列が「走れない」から「走れる」に変わったとき
+（`/user` の番が終わったときなど）は、仕事の残る dispatcher のそれぞれに切符を渡し直す。余った切符は害が無い。
+
+- Run の仕事は mailbox の dispatcher、それ以外（境界から来た封筒など）は既定の dispatcher のもの。既定の dispatcher に実行器が無い系では、それ以外の仕事は今のとおり手で回す
+- 手で回す呼び手（`run_until_idle`、`run_one`、`await_envelope` の「仕事があるか」）は、実行器の無い仕事だけを見る。実行器の仕事を呼び手のスレッドで走らせると、スレッドの名前が変わる。待つ呼び手は `sleep_released` で permit を返して眠る（11.14.7）
+- 終了の途中で回す呼び手（`drive_termination_hooks`、`drive_branch`、`deliver_pending_notices`）は、permit を持ったまま同期で終わらせるので、どの仕事も走らせる（`pop_any`）
+- 系の終了（`close`）で、すべての実行器を shutdown する。積まれた切符は走るが、列は閉じているので何もしない
+- 実行器が切符を断ったら 1 回だけ試し直し、それも断られたら、その mailbox の Run を列から取り出し、取り出せたときだけ scheduled の bit を下ろし、event stream に `Error`（`"registerForExecution was rejected twice!"`、源は `org.apache.pekko.dispatch.Dispatcher`）を出す（I15）。取り出せなかったのは、余った切符がすでに走らせたときで、bit はその run が下ろす
+
+実行器のある系は、permit を待つ gate が要る（11.14.7）。実行器を登録して `DispatcherPrerequisites` を入れない setup は、
+系を作るときに panic で断る（`with_setup` は `Self` を返し、断る口が無い）。
+
+**Quint と MBT**：`mailbox_scheduling.qnt` の `shutdownPool` と、断られた予約（I15）を、`mailbox_scheduling_mbt_test.rs` が
+本物の `Mailbox` と `ManualExecutor` と `DispatcherPool` で再生する。予約が勝った run は本物の列に積まれ、本物の切符の渡しが
+断られると、列から取り出して bit を下ろす本物の道を通る。負の対照は、断られても bit を立てたままにする版
+（`reject-keeps-scheduled`）。
+
+**原典の Spec での確かめ（11.14.3 の条件 3）**：ConsistencySpec（`consistency-dispatcher`、throughput 1、`scaled_pool_size(1, 1.5, 2000)`
+本）と DispatcherActorsSpec（既定の dispatcher、throughput 5）を、直列の実行のまま移して通した。観測できる意味論の差は
+見つからなかった。
