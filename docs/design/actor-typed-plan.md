@@ -19,7 +19,7 @@
 ## 結論
 
 - **Behavior の核と、同期のテストキットからなら、今すぐ着手できる。** Pekko の `BehaviorTestKit`・`TestInbox`・`StubbedActorContext` は classic の系を使わない（`ActorSystemStub` は classic を持たない作りで、`classicSystem` は例外を投げる）。fraktor でも、この束は kernel の動いている面に触れずに写せる（§4.2）。
-- **系の上で動く試験の大半は、kernel の3つの面を待つ。** 利用者の guardian を与えて系を作る口（#267、#734）、`systemActorOf` に当たる口（無い）、子の失敗の原因を親が受け取る口（#714）である。どれもまだ着手されていない。
+- **系の上で動く試験の大半は、kernel の3つの面を待つ。** 利用者の guardian を与えて系を作る口（#267、#734）、`systemActorOf` に当たる口（無い。`TestProbe` と receptionist が使う）、子の失敗の原因を親が受け取る口（#714）である。どれもまだ着手されていない。
 - **crate は、新しい `fraktor-actor-typed`（no_std、kernel と port だけに依存）を推奨する**（§3、案 B）。typed には外と話す出力が無いので、port と adaptor に分ける理由が無い。
 - 監督の Restart・Resume・Stop は、typed の中で port の `execution_host().catch` を使って子の中で捕まえられる。この部分は kernel の動いている面に依存しない（§2 の 5 行目）。ただし panic を捕まえるのは std の host だけである。no_std のバンドルの `NoopExecutionHost::catch` は panic を捕まえずに `body()` を呼ぶ（`crates/fraktor-actor/src/lib.rs`）。no_std では panic が target の決める unwind か abort で外へ出るので、`Behaviors::supervise` は働かない（§5.2 の判断 3）。
 
@@ -162,7 +162,7 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 | 束 | 中身 | ノード | ケース概数 | 待つもの（§2 の番号） |
 |:--|:--|--:|--:|:--|
 | T0 | Behavior の核と同期のテストキット（`BehaviorTestKit`、`TestInbox`、stub の context） | 9 | 110 | なし |
-| T1 | 系、`ActorTestKit`・`TestProbe`、watch、停止、interceptor、stash | 45 | 225 | 2（guardian）、4（#715）、7 の一部、15（`terminate`） |
+| T1 | 系、`ActorTestKit`・`TestProbe`、watch、停止、interceptor、stash | 45 | 225 | 2（guardian）、20（`systemActorOf`。`TestProbe` が probe の actor を作る）、4（#715）、7 の一部、15（`terminate`）。timers を使うケースは T3 |
 | T2 | message adapter、ask、pipeToSelf | 14 | 61 | T1 |
 | T3 | timers、receive timeout、scheduler、`ManualTime` | 7 | 12 | T1、9・17・24（#257） |
 | T4 | 監督 | 4 | 81 | T1、5・6（#714、#1150）。backoff は T3（#257） |
@@ -174,6 +174,8 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 | H | JUnit・ScalaTest の結合、Scala の版ごとの試験、Java の API の compile 試験、JVM のクラスファイルを読む試験 | 11 | 35 | 人の判断（§5 の判断 2） |
 
 検算：146 ノード（actor-typed-tests 120、actor-testkit-typed 26）。束ごとの内訳は付録の表の見出しに書いた。
+
+T1 のノードには、timers を使うケースがある（例：`TestProbeSpec.scala:57-62` の「allow probing for actor stop when actor has not stopped yet」は `withTimers` と `startSingleTimer` で停止を待つ）。そうしたケースは T3 で移し、それまでノードは red のまま残す。ケースを外すのではない。
 
 並べ方：T0 → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9。T2、T3、T5、T6 は互いに独立で、T1 の後ならどの順でもよい。T4 の backoff は、再起動と再起動の回数の戻しを `scheduleOnce` で予約するので（`Supervision.scala:386`・`403`）、T3 の後に置く。上の順は、kernel の待つ面が早く落ち着くものを先にした。
 
@@ -193,7 +195,7 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 ### 5.1 見立て
 
 - **T0 は今すぐ着手してよい。** kernel の動いている面を使わない。§2 の表で T0 が使う行は、3（ActorRef の trait は typed の側）、10（stash）、25（host）だけで、どれも安定である。
-- **T1 以降は、kernel の面 2（guardian）が決まるまで待つ。** #267 と #734 はまだ着手されていない。typed の系の作り方はこの口の形で決まる。先に typed の側で guardian を top-level の actor で代用すると、guardian の停止で系を終える振る舞い（`GuardianStartupBehavior`）と、`system ! msg` が guardian に届く振る舞いを、後で作り直すことになる。
+- **T1 以降は、kernel の面 2（guardian と `systemActorOf`）が決まるまで待つ。** #267 と #734 はまだ着手されていない。`systemActorOf` に当たる口には issue が無い。原典の `TestProbe` もこの口で probe を作る。typed の系の作り方はこの口の形で決まる。先に typed の側で guardian を top-level の actor で代用すると、guardian の停止で系を終える振る舞い（`GuardianStartupBehavior`）と、`system ! msg` が guardian に届く振る舞いを、後で作り直すことになる。
 - **T4 の大半（Restart・Resume・Stop・backoff）は、#714 を待たずに書ける。** 子の中で port の `execution_host().catch` を使うからである。待つのは、親が原因を受け取る `ChildFailed` と、classic の子を typed の親が監督するところ（T9）である。
 
 参考値（Jev `jev-latest`、参考値）：「T0 から今すぐ着手してよいか」は 0.43。この数字は、`ActorRef<T>` を kernel の外で作れるかを確かめる前の state で取った。その後、kernel の ActorRef の構築子が `pub(crate)` であり（`actor_ref_value.rs:108-231`）、原典でも typed の `ActorRef` は trait で、試験用の `DebugRef` が別の実装であることを一次情報で確かめた。T0 が kernel の ActorRef を作らずに済むことは、この一次情報で裏付けた。
@@ -210,7 +212,7 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 | 待つもの | 待つ束 | 理由 |
 |:--|:--|:--|
 | #267、#734（guardian を与えて系を作る） | T1 以降のすべて | typed の系の作り方がこの口で決まる |
-| `systemActorOf` に当たる口（issue なし） | T7、T8 | receptionist を系の actor として作る |
+| `systemActorOf` に当たる口（issue なし） | T1、T7、T8 | 原典の `TestProbe` は probe の actor を `systemActorOf` で作る（`TestProbeImpl.scala:98`）。receptionist も系の actor として作る |
 | #714（decider・post_restart が原因を受け取る） | T4 の一部、T9 | `ChildFailed` の原因。`post_restart` の signature が変わる |
 | #1150・PR #1173（`FailureKind::NonException`） | T4 | typed の adapter の decider は `FailureKind` を網羅して match するので、追加の後に書く |
 | #715（`children` の公開） | T1 | `ActorContext.children` |
