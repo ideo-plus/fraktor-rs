@@ -760,9 +760,7 @@ struct Wrapper {
 impl Actor for Wrapper {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     self.machine.pre_start(context);
-    if self.fail_start {
-      panic!("the wrapper fails to start after the machine started s");
-    }
+    assert!(!self.fail_start, "the wrapper fails to start after the machine started s");
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -997,9 +995,7 @@ struct NumberedRestartWrapper {
 impl Actor for NumberedRestartWrapper {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     self.machine.pre_start(context);
-    if self.number == 2 {
-      panic!("instance 2 wrapper fails after FSM startup returned");
-    }
+    assert!(self.number != 2, "instance 2 wrapper fails after FSM startup returned");
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -1678,9 +1674,10 @@ fn issue424_stale_state_timeout_after_restart_is_accepted_when_generation_matche
           timeouts_in_two.fetch_add(1, Ordering::SeqCst);
           return Some(FsmState::stay());
         }
-        if event.downcast_ref::<&'static str>() == Some(&"boom") {
-          panic!("trigger restart while StateTimeout(gen=1) is queued");
-        }
+        assert!(
+          event.downcast_ref::<&'static str>() != Some(&"boom"),
+          "trigger restart while StateTimeout(gen=1) is queued"
+        );
         Some(FsmState::stay())
       });
 
@@ -1736,9 +1733,10 @@ fn issue424_stale_state_timeout_after_restart_is_accepted_when_generation_matche
             timeouts_in_one.fetch_add(1, Ordering::SeqCst);
             return Some(FsmState::stay());
           }
-          if event.downcast_ref::<&'static str>() == Some(&"boom") {
-            panic!("trigger restart while StateTimeout(gen=0) is queued");
-          }
+          assert!(
+            event.downcast_ref::<&'static str>() != Some(&"boom"),
+            "trigger restart while StateTimeout(gen=0) is queued"
+          );
           Some(FsmState::stay())
         },
       );
@@ -1794,9 +1792,10 @@ fn issue424_stale_state_timeout_after_restart_is_dropped_when_generation_differs
           timeouts_in_two.fetch_add(1, Ordering::SeqCst);
           return Some(FsmState::stay());
         }
-        if event.downcast_ref::<&'static str>() == Some(&"boom") {
-          panic!("trigger restart while StateTimeout(gen=1) is queued");
-        }
+        assert!(
+          event.downcast_ref::<&'static str>() != Some(&"boom"),
+          "trigger restart while StateTimeout(gen=1) is queued"
+        );
         Some(FsmState::stay())
       });
 
