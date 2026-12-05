@@ -7964,10 +7964,11 @@ impl SharedTables {
     target == &self.root_guardian || self.builtin_user_guardian() == Some(target) || target == &self.system_guardian
   }
 
-  /// Returns the guardian whose path is `path`, if any.
+  /// Returns the guardian without a cell whose path is `path`, if any.
   fn guardian_at(&self, path: &ActorPath) -> Option<ActorRef> {
-    [&self.root_guardian, &self.user_guardian, &self.system_guardian]
+    [Some(&self.root_guardian), self.builtin_user_guardian(), Some(&self.system_guardian)]
       .into_iter()
+      .flatten()
       .find(|guardian| &guardian.path() == path)
       .cloned()
   }
