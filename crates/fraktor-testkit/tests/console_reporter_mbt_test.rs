@@ -515,10 +515,11 @@ impl Replay {
         self.begin_stop(who);
         self.send(who, Command::Shutdown(kit))?;
       },
-      | ("beginDrop", who) => {
+      // `beginDrop` names no thread: the drop is D's.
+      | ("beginDrop", _) => {
         let kit = self.kit.take().ok_or_else(|| Failure::Stuck("no kit to drop".to_owned()))?;
-        self.begin_stop(who);
-        self.send(who, Command::DropKit(kit))?;
+        self.begin_stop("D");
+        self.send("D", Command::DropKit(kit))?;
       },
       | ("beginReport", who) => self.send(who, Command::Report(self.kit()?))?,
       | ("holdTheWriter", who) => {
