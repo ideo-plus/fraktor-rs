@@ -1,6 +1,6 @@
 # fraktor-rs
 
-A Rust port of Apache Pekko's actor model. It keeps Pekko v2.0.0's behavior as the reference and runs the actor kernel without the standard library.
+A project that ports the design and semantics of [Apache Pekko](https://pekko.apache.org/) (and of Akka, from which Pekko derives) to Rust. It keeps Pekko v2.0.0's behavior as the reference and runs the actor kernel without the standard library.
 
 [English](README.md) | 日本語
 
@@ -111,8 +111,14 @@ The bundle `fraktor-actor` takes the `std` feature by default and also offers `t
 
 [AGENTS.md](AGENTS.md) carries the rules every change follows, and the table in it pairs each rule with the local command that checks it. Pekko v2.0.0 semantics come first, and a test comes before the port of each case.
 
+## Acknowledgements
+
+This project would not exist without [Apache Pekko](https://pekko.apache.org/), and the Akka project from which Pekko derives. We are grateful to the Apache Pekko community and its contributors, and to everyone whose design and code this port follows.
+
+We use Pekko under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0), and we reproduce the notices the license requires. The complete notices, including those of the projects Pekko itself builds on, are in [NOTICE](NOTICE).
+
+fraktor-rs is an independent project. It is not an Apache Software Foundation project, it is not endorsed by the Apache Pekko community, and the name and logo of Apache Pekko belong to their owners and are not used as the name of this project.
+
 ## License
 
-Apache-2.0. See [LICENSE-APACHE](LICENSE-APACHE).
-
-This product is a Rust port of parts of [Apache Pekko](https://pekko.apache.org/). Files derived from or ported from Apache Pekko (and Akka) keep the notices required by the Apache License, Version 2.0; the complete notices are in [NOTICE](NOTICE). Each source file states its license in the `SPDX-License-Identifier` header at the top of the file.
+Apache-2.0. See [LICENSE-APACHE](LICENSE-APACHE). Each source file states its license in the `SPDX-License-Identifier` header at the top of the file, and the notices required for files derived from Apache Pekko (and Akka) are in [NOTICE](NOTICE).

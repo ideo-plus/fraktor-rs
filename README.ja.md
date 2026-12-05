@@ -1,6 +1,6 @@
 # fraktor-rs
 
-Apache Pekko のアクターモデルを Rust に移植したもの。Pekko v2.0.0 の振る舞いを基準にし、アクターの kernel は標準ライブラリなし（no_std）でも動く。
+[Apache Pekko](https://pekko.apache.org/)（と、その元になった Akka）の設計と意味論を Rust に写したプロジェクトです。Pekko v2.0.0 の振る舞いを基準にし、アクターの kernel は標準ライブラリなし（no_std）でも動きます。
 
 English | [日本語](README.ja.md)
 
@@ -111,8 +111,14 @@ fn main() {
 
 [AGENTS.md](AGENTS.md) に、変更が従う規則をまとめてある。規則ごとに、それを確かめるローカルのコマンドを同じ表で対応させている。Pekko v2.0.0 の意味論を先に置き、各ケースは移植より前にテストを書く。
 
+## 謝辞
+
+このプロジェクトは、[Apache Pekko](https://pekko.apache.org/) と、その元になった Akka がなければ成り立ちませんでした。Apache Pekko のコミュニティと貢献者の皆さん、そして移植の手本としている設計とコードの書き手の皆さんに、感謝します。
+
+Pekko は [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) のもとで使い、ライセンスが求める表示をそのまま残しています。Pekko 自身がその上に築いているプロジェクトの表示も含めた全文は、[NOTICE](NOTICE) にあります。
+
+fraktor-rs は独立したプロジェクトです。Apache Software Foundation のプロジェクトではなく、Apache Pekko のコミュニティから承認を受けたものでもありません。Apache Pekko の名前とロゴはその所有者のものであり、このプロジェクトの名前としては使いません。
+
 ## ライセンス
 
-Apache-2.0。[LICENSE-APACHE](LICENSE-APACHE) を参照。
-
-本プロダクトは [Apache Pekko](https://pekko.apache.org/) の一部を Rust に移植したものです。Apache Pekko（および Akka）に由来するファイルは、Apache License, Version 2.0 が求める表示を保っています。表示の全文は [NOTICE](NOTICE) にあります。各ファイルのライセンスは、ファイル先頭の `SPDX-License-Identifier` ヘッダーで確認できます。
+Apache-2.0。[LICENSE-APACHE](LICENSE-APACHE) を参照。各ファイルのライセンスは、ファイル先頭の `SPDX-License-Identifier` ヘッダーで確認できます。Apache Pekko（および Akka）に由来するファイルに必要な表示は [NOTICE](NOTICE) にあります。
