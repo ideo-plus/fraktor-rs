@@ -1,0 +1,67 @@
+# ゴール G0issue1269：classic ActorSelectionSpec・DeathWatchSpec
+
+## 対象ノード
+
+| id | Rust の統合テスト | 原典のケース数 |
+|:---|:---|---:|
+| `actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala` | `crates/fraktor-actor/tests/actor_selection_spec.rs` | 28 |
+| `actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala` | `crates/fraktor-actor/tests/death_watch_spec.rs` | 11 |
+
+台帳は ActorSelectionSpec が原典28件、移植9件、成功9件です。DeathWatchSpec は原典11件、移植10件、成功10件です。未移植のケースは、移すのに要る API が無いものだけです。どれも JVM に固有ではないので、除外にはしません。total に数えたまま未移植とし、bug の issue が閉じてケースを移すまで、ノードは red のままにします。 [Issue #1269](https://github.com/ideo-plus/fraktor-rs/issues/1269)
+
+## 移し方
+
+- 選択は `ActorSystem::actor_selection(&ActorPath)` で作ります。原典の `actorSelection(path: ActorPath)` に当たります。原典が `"/user/missing"` のような絶対の文字列で選択し、ケースの主題が文字列でないものは、同じパスを `ActorPath` で組みます。原典の `actorSelection(String)` は、絶対のパスを root guardian に anchor します。`actorSelection(ActorPath)` も同じ anchor なので、選択は同じになります。
+- 原典の `identify` は、`Identify` の送信、`?`、`resolveOne` の3つが同じ答えを返すことを確かめます。Rust でも3つとも確かめます。
+- 原典の `supervisor ? props` と `terminal ? "foo"` は `ask` です。spec の wait driver がこれを完了させます。
+- 原典はケースごとに系を共有しますが、Rust はケースごとに系を作ります。`c1`・`c2`・`c21` と、DeathWatchSpec の `watchers` は、ケースごとに作ります。
+
+## ActorSelectionSpec
+
+| 原典のケース | Rust の試験、または未移植の理由 |
+| --- | --- |
+| An ActorSystem must: select actors by their path | `an_actor_system_selects_actors_by_their_path`。`system.child`・`system / Seq`・`system.descendant` は、同じ `ActorPath` を組むので1つにまとめる |
+| An ActorSystem must: select actors by their string path representation | 未移植。文字列のパスでの選択が無い（[#1305](https://github.com/ideo-plus/fraktor-rs/issues/1305)） |
+| An ActorSystem must: take actor incarnation into account when comparing actor references | `an_actor_system_takes_actor_incarnation_into_account_when_comparing_actor_references` |
+| An ActorSystem must: select actors by their root-anchored relative path | 未移植（#1305） |
+| An ActorSystem must: select actors by their relative path | 未移植（#1305） |
+| An ActorSystem must: select system-generated actors | 未移植。`""`・`".."`・`"user/"` などの文字列が主題（#1305） |
+| An ActorSystem must: return ActorIdentity(None), respectively, for non-existing paths, and deadLetters | 未移植。`"foo://user"`・`"deadLetters/"` などの文字列が主題（#1305） |
+| An ActorContext must: 6件すべて | 未移植。`context.actorSelection` が無い（#1305） |
+| An ActorSelection must: send messages directly | 未移植。任意の anchor の `ActorSelection(c1, "")` が無い（[#1306](https://github.com/ideo-plus/fraktor-rs/issues/1306)） |
+| An ActorSelection must: send messages to string path | 未移植（#1305） |
+| An ActorSelection must: send messages to actor path | `an_actor_selection_sends_messages_to_actor_path` |
+| An ActorSelection must: send messages with correct sender | 未移植（#1306） |
+| An ActorSelection must: drop messages which cannot be delivered | 未移植（#1306） |
+| An ActorSelection must: resolve one actor with explicit timeout | `an_actor_selection_resolves_one_actor_with_explicit_timeout` |
+| An ActorSelection must: resolve one actor with implicit timeout | `an_actor_selection_resolves_one_actor_with_implicit_timeout`。暗黙の timeout は `DefaultTimeout` の値を渡す |
+| An ActorSelection must: resolve non-existing with Failure | `an_actor_selection_resolves_non_existing_with_failure` |
+| An ActorSelection must: compare equally | 未移植。`##` と任意の anchor が要る（#1306、[#1307](https://github.com/ideo-plus/fraktor-rs/issues/1307)） |
+| An ActorSelection must: print nicely | 未移植（#1306、#1307） |
+| An ActorSelection must: have a stringly serializable path | 未移植（#1306、#1307） |
+| An ActorSelection must: send ActorSelection targeted to missing actor to deadLetters | `an_actor_selection_sends_selection_targeted_to_missing_actor_to_dead_letters` |
+| An ActorSelection must: deliver a wildcard selection promptly even when the pattern would make a regex backtrack | `an_actor_selection_delivers_a_wildcard_selection_promptly_even_when_the_pattern_would_make_a_regex_backtrack` |
+| An ActorSelection must: identify actors with wildcard selection correctly | `an_actor_selection_identifies_actors_with_wildcard_selection_correctly` |
+| An ActorSelection must: forward to selection | 未移植（#1305、[#1308](https://github.com/ideo-plus/fraktor-rs/issues/1308)） |
+
+## DeathWatchSpec
+
+| 原典のケース | Rust の試験、または未移植の理由 |
+| --- | --- |
+| notify with one Terminated message when an Actor is stopped | `notify_with_one_terminated_message_when_an_actor_is_stopped` |
+| notify with one Terminated message when an Actor is already dead | `notify_with_one_terminated_message_when_an_actor_is_already_dead` |
+| notify with all monitors with one Terminated message when an Actor is stopped | `notify_with_all_monitors_with_one_terminated_message_when_an_actor_is_stopped` |
+| notify with _current_ monitors with one Terminated message when an Actor is stopped | `notify_with_current_monitors_with_one_terminated_message_when_an_actor_is_stopped` |
+| notify with a Terminated message once when an Actor is stopped but not when restarted | `notify_with_a_terminated_message_once_when_an_actor_is_stopped_but_not_when_restarted`。原典の `List(classOf[Exception])` の decider は、どの失敗も再起動する |
+| fail a monitor which does not handle Terminated() | `fail_a_monitor_which_does_not_handle_terminated`。原典の `handleFailure` の上書きの代わりに、decider が `FF` を子を送り手にして送る |
+| be able to watch a child with the same name after the old died | `be_able_to_watch_a_child_with_the_same_name_after_the_old_died` |
+| only notify when watching | 未移植。試験から `DeathWatchNotification` を送る口が無い（[#1309](https://github.com/ideo-plus/fraktor-rs/issues/1309)） |
+| discard Terminated when unwatched between sysmsg and processing | `discard_terminated_when_unwatched_between_sysmsg_and_processing`。下の節を参照 |
+| watch with custom message | `watch_with_custom_message` |
+| stash watchWith termination message correctly | `stash_watch_with_termination_message_correctly` |
+
+### discard Terminated when unwatched の移し方
+
+原典は、watcher を latch で待たせている間に probe を止め、`U` を送ってから latch を開けます。これで watcher の mailbox には、死活の通知と `U` が同時に入ります。Rust は試験のスレッドが系を動かすので、受信の中で待つことはできません。代わりに、probe が終わるまで系を1歩ずつ進めます。probe が終わった時点で、通知は watcher に届いています。watcher が動く前に `U` を送ります。
+
+watcher は、通知を処理して `Terminated` を `U` の後ろに積み、`U` を処理し、最後に `Terminated` を捨てます。watcher は `U` を受けた時点で監視しているかを報告し、`false` であることを確かめます。これで、原典と同じ順（通知の処理が `U` より先）になったことがわかります。`U` を送らない版では、watcher は `Terminated` で止まり、`Identify` に `None` を返すことをローカルで確かめました。
