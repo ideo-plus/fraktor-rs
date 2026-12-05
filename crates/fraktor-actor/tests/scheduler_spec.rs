@@ -29,8 +29,9 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{RevolverSchedulerDriver, SystemClock};
-use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
+use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, EventSink, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
@@ -549,6 +550,69 @@ fn slice_c_actor_system_terminate_closes_scheduler_and_runs_task_run_on_close() 
     .err()
     .expect("post-terminate schedule must fail");
   assert!(matches!(err, ScheduleError::SchedulerShutDown(_)));
+}
+
+/// Records the error events of a system that is terminating, when its
+/// actors can no longer subscribe.
+#[derive(Default)]
+struct ErrorSink(Mutex<Vec<RecordedError>>);
+
+impl EventSink for ErrorSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.level() == LogLevel::Error {
+      self.0.lock().unwrap().push(RecordedError {
+        source: event.log_source().to_string(),
+        message: event.message().to_string(),
+        cause: event.cause_name().map(ToString::to_string),
+      });
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    self
+  }
+}
+
+/// LightArrayRevolverScheduler.scala:188-205 (`close`): a `TaskRunOnClose`
+/// that throws is logged to the system's log as
+/// `exception while executing timer task` with the exception as its cause,
+/// not reported to its dispatcher, and the close tasks after it still run
+/// (#1211).
+#[test]
+fn terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_rest() {
+  let (mut system, _clock) = default_system_with_clock();
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(sink.clone());
+  let scheduler = system.scheduler();
+  let exec = system.default_task_executor();
+  let ran = Arc::new(AtomicUsize::new(0));
+  for fails in [true, false, true] {
+    let ran = Arc::clone(&ran);
+    scheduler
+      .schedule_once(
+        Duration::from_secs(10),
+        Arc::new(FnSchedulerTask::run_on_close(move || {
+          ran.fetch_add(1, Ordering::AcqRel);
+          if fails {
+            panic!("close task failed");
+          }
+        })),
+        Arc::clone(&exec),
+      )
+      .expect("schedule run_on_close task");
+  }
+
+  system.terminate();
+
+  assert_eq!(ran.load(Ordering::Acquire), 3);
+  let root = ActorPath::from_string("pekko://SchedulerSpec").expect("the root path parses").to_string();
+  let errors = sink.0.lock().unwrap();
+  let logged: Vec<_> = errors
+    .iter()
+    .map(|error| (error.source.as_str(), error.message.as_str(), error.cause.as_deref()))
+    .collect();
+  let expected = (root.as_str(), "exception while executing timer task", Some(std::any::type_name::<&'static str>()));
+  assert_eq!(logged, vec![expected, expected]);
 }
 
 #[test]

@@ -20,6 +20,7 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
+use core::any::Any;
 use core::time::Duration;
 use fraktor_actor_port::scheduler::SchedulerTick;
 use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -107,10 +108,16 @@ impl SchedulerClock {
   }
 }
 
+/// Where the scheduler logs a task that failed while it closed: the message
+/// of the failure, the name of the type of the value the task threw, and the
+/// value itself when the task panicked.
+type TimerTaskLog = Arc<dyn Fn(String, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
+
 struct SchedulerInner {
   tick_duration: Duration,
   clock: SchedulerClock,
   failure_catcher: Mutex<Option<Arc<dyn FailureCatcher>>>,
+  timer_task_log: Mutex<Option<TimerTaskLog>>,
   stopped: AtomicBool,
   queue: Mutex<VecDeque<Arc<TaskHolder>>>,
   wheel: Mutex<WheelState>,
@@ -133,6 +140,7 @@ impl SchedulerInner {
       tick_duration,
       clock,
       failure_catcher: Mutex::new(failure_catcher),
+      timer_task_log: Mutex::new(None),
       stopped: AtomicBool::new(false),
       queue: Mutex::new(VecDeque::new()),
       clock_generation: AtomicU64::new(0),
@@ -292,9 +300,16 @@ impl SchedulerInner {
       wheel.clear_all(&mut queue)
     };
     let catcher = self.failure_catcher();
+    let log = self.timer_task_log.lock().clone();
     for holder in drained {
       if holder.runs_on_close() {
-        holder.run_on_close_with_catcher(catcher.as_ref());
+        if let Some(RunOutcome::Failed { message, cause_type, payload }) =
+          holder.run_on_close_with_catcher(catcher.as_ref())
+        {
+          if let Some(log) = &log {
+            log(message, cause_type, payload);
+          }
+        }
       } else {
         holder.discard();
       }
@@ -452,6 +467,18 @@ impl LightArrayRevolverScheduler {
   /// Updates the [`FailureCatcher`] used to catch repeating task panics.
   pub(crate) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
     self.inner.set_failure_catcher(catcher);
+  }
+
+  /// Installs the log that a task run while the scheduler closes reports its
+  /// failure to, as Pekko's `LightArrayRevolverScheduler` logs it to the
+  /// system's `log` (`LightArrayRevolverScheduler.scala:188-205`). A
+  /// scheduler without this log drops the failure.
+  pub(crate) fn set_timer_task_log(
+    &self,
+    log: Arc<dyn Fn(String, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>,
+  ) {
+    let previous = self.inner.timer_task_log.lock().replace(log);
+    drop(previous);
   }
 
   /// Returns the wheel origin in the clock's duration coordinates for Executor timers.
