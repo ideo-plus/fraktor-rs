@@ -37,6 +37,10 @@ name = "stash_buffer_spec"
 path = "tests/typed/stash_buffer_spec.rs"
 
 [[test]]
+name = "stash_spec"
+path = "tests/typed/stash_spec.rs"
+
+[[test]]
 name = "stash_buffer_lock_test"
 path = "tests/typed/stash_buffer_lock_test.rs"
 
