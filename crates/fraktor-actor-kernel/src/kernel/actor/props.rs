@@ -241,7 +241,7 @@ impl Props {
     self
   }
 
-  pub(crate) fn from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
+  pub(crate) fn router_from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
     self.from_config.as_ref()
   }
 

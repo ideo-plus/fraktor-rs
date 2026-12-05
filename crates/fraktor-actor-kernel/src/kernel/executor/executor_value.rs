@@ -675,7 +675,7 @@ enum SystemGuardianPhase {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Props },
+  Pool { routee_props: Box<Props> },
   Group,
 }
 
@@ -753,7 +753,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let add_count = change as usize;
             let mut added = Vec::with_capacity(add_count);
             for _ in 0..add_count {
-              let child = context.spawn_pool_routee(routee_props.clone());
+              let child = context.spawn_pool_routee(Props::clone(routee_props));
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
@@ -3081,7 +3081,7 @@ impl SharedTables {
         .router()
         .map(|router| router.router_dispatcher.as_deref())
         .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
-        .or_else(|| props.from_config().map(|from_config| from_config.router_dispatcher.as_deref()));
+        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()));
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
@@ -3115,7 +3115,7 @@ impl SharedTables {
       if props.group_router().is_none() {
         Self::verify_mailbox_configuration(s, routee, mailbox, props.mailbox_requirement(), path)?;
       }
-      if props.from_config().is_some() {
+      if props.router_from_config().is_some() {
         return Err(Self::missing_router_configuration(path, head.flatten(), routee, mailbox_name));
       }
       Ok(())
@@ -3978,7 +3978,7 @@ impl SharedTables {
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       });
       return self.try_spawn_at(
         head_props,
@@ -3998,7 +3998,7 @@ impl SharedTables {
       let routee_props = routee_props.clone();
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       }
     });
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));

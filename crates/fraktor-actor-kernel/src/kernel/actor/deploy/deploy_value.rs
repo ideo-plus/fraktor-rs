@@ -87,7 +87,7 @@ impl Deploy {
         router_dispatcher: None,
       }),
       | DeployedRouter::Group { kind, paths } => {
-        props.with_group_router(GroupRouterConfig { kind: kind.clone(), paths: paths.clone(), router_dispatcher: None })
+        props.with_group_router(GroupRouterConfig { kind: *kind, paths: paths.clone(), router_dispatcher: None })
       },
     }
   }
