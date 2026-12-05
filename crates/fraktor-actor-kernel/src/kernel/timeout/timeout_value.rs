@@ -18,6 +18,8 @@
 
 use core::time::Duration;
 
+use crate::kernel::scheduler::round_up; // archunit: ignore
+
 #[cfg(test)]
 #[path = "timeout_value_test.rs"]
 mod tests;
@@ -35,6 +37,10 @@ pub struct Timeout {
 impl Timeout {
   /// Creates a timeout from the given duration.
   pub fn new(duration: Duration) -> Self {
+    let precision = Duration::from_nanos(1);
+    let tick_duration = round_up(Duration::from_millis(1), precision);
+    let rounded = crate::kernel::scheduler::round_up(duration, precision);
+    let duration = crate::kernel::scheduler::round_up(rounded, tick_duration);
     Self { duration }
   }
 
