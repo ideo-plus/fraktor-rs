@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2014-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The handle that addresses a typed actor.
+
+use alloc::sync::Arc;
+use core::{
+  convert::Infallible,
+  fmt,
+  hash::{Hash, Hasher},
+};
+
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+
+use crate::actor_ref::{nothing_ref::NothingRef, ActorRefImpl};
+
+/// A handle that sends messages of type `T` to one actor.
+///
+/// Mirrors `org.apache.pekko.actor.typed.ActorRef`. Equality and hashing
+/// follow Pekko's `ActorRefImpl`: two references are equal when they name the
+/// same path and the same uid, whatever their message types.
+pub struct ActorRef<T> {
+  inner: Arc<dyn ActorRefImpl<T>>,
+}
+
+impl<T> ActorRef<T> {
+  /// Creates a reference that delivers through `inner`.
+  pub fn new(inner: Arc<dyn ActorRefImpl<T>>) -> Self {
+    Self { inner }
+  }
+
+  /// Sends `message` to the actor.
+  ///
+  /// Mirrors `ActorRef.tell` and `!`.
+  pub fn tell(&self, message: T) {
+    self.inner.tell(message);
+  }
+
+  /// Returns the path of the actor.
+  pub fn path(&self) -> &ActorPath {
+    self.inner.path()
+  }
+}
+
+impl<T: 'static> ActorRef<T> {
+  /// Returns a reference to the same actor that accepts no message.
+  ///
+  /// Pekko's `ActorRef` is contravariant, so every `ActorRef[T]` is an
+  /// `ActorRef[Nothing]`; signals such as `Terminated` carry that type.
+  /// Rust has no variance on this handle, so the conversion is explicit, and
+  /// `Infallible` plays the part of `Nothing`.
+  pub fn to_nothing(&self) -> ActorRef<Infallible> {
+    ActorRef::new(Arc::new(NothingRef::new(self.inner.clone())))
+  }
+}
+
+impl<T> Clone for ActorRef<T> {
+  fn clone(&self) -> Self {
+    Self { inner: self.inner.clone() }
+  }
+}
+
+impl<T, U> PartialEq<ActorRef<U>> for ActorRef<T> {
+  fn eq(&self, other: &ActorRef<U>) -> bool {
+    self.inner.uid() == other.inner.uid() && self.inner.path() == other.inner.path()
+  }
+}
+
+impl<T> Eq for ActorRef<T> {}
+
+impl<T> Hash for ActorRef<T> {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.inner.uid().hash(state);
+  }
+}
+
+impl<T> fmt::Debug for ActorRef<T> {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(formatter, "Actor[{}#{}]", self.inner.path(), self.inner.uid())
+  }
+}

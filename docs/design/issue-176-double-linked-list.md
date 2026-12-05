@@ -1,6 +1,6 @@
 # 設計：#176 DoubleLinkedList（PR #178）
 
-[Issue #176](https://github.com/j5ik2o/fraktor-ng-rs/issues/176) と [PR #178](https://github.com/j5ik2o/fraktor-ng-rs/pull/178) の設計の記録である。2026-11-25 のオーナーの決定で、実装の独立レビューを廃止し、設計の独立レビューに置き換えた。この PR は実装が先に済んでいたので、出来上がった時点（HEAD `6c267a185e371e5904cac48765d97d7eb311adc3`）の設計をあとから書いた。実装に関わっていない担当が、この文書を読んで設計をレビューした（`81d2e00` に対して要修正。指摘の処理は §8）。§8 の修正で変わった点（PBT の実装、`next_id` と `NEXT_LIST` のあふれ、Quint のゴーストと判定）は、もう一度レビューを受ける。経緯と検証の結果は [ゴール文書](../goals/issue-176-double-linked-list.md) にある。
+[Issue #176](https://github.com/ideo-plus/fraktor-rs/issues/176) と [PR #178](https://github.com/ideo-plus/fraktor-rs/pull/178) の設計の記録である。2026-11-25 のオーナーの決定で、実装の独立レビューを廃止し、設計の独立レビューに置き換えた。この PR は実装が先に済んでいたので、出来上がった時点（HEAD `6c267a185e371e5904cac48765d97d7eb311adc3`）の設計をあとから書いた。実装に関わっていない担当が、この文書を読んで設計をレビューした（`81d2e00` に対して要修正。指摘の処理は §8）。§8 の修正で変わった点（PBT の実装、`next_id` と `NEXT_LIST` のあふれ、Quint のゴーストと判定）は、もう一度レビューを受ける。経緯と検証の結果は [ゴール文書](../goals/issue-176-double-linked-list.md) にある。
 
 ## 1. 何をどう変えたか
 
@@ -96,7 +96,7 @@ panic の前後で並びが変わらないことは、コードを読むと成�
 - 1 手ごとに P1〜P4 を確かめ、外した id・別のリストの id・panic するクロージャの手は P5 を `catch_unwind` で確かめる。走査は「モデルの長さ + 1」件で打ち切るので、リンクが輪になっても止まらない走査にはならない。
 - 失敗したときは、seed、手の番号、直前 12 手の操作を表示する。期待する panic は、それを起こす区間の中でだけ出力を抑える（区間の外の panic は、メッセージが同じでも表示する）。
 - `removing_an_id_from_another_list_panics_and_keeps_this_list`：別のリストの id で `remove` して panic した後、両方のリストの並びと値が変わらないことを、固定の手順で確かめる（設計レビュー F3）。
-- `proptest` を足すかは [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) で決める。
+- `proptest` を足すかは [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) で決める。
 
 結果（2026-11-26）：`cargo test -p fraktor-actor --test double_linked_list_model_test` は 3 passed（約 3 秒）。
 
@@ -138,7 +138,7 @@ panic の前後で並びが変わらないことは、コードを読むと成�
 | `quint run --main=fixed --invariant=inv --max-samples=10000 --max-steps=40 --seed=0x1 docs/design/specs/double_linked_list_test.qnt` | `[ok] No violation found`（10,000 トレース、各 41 状態、約 50 秒） |
 | `quint run --main=buggy --invariant=handlesNameExactlyTheGhostNodes --max-samples=2000 --max-steps=30 --seed=0x1 docs/design/specs/double_linked_list_test.qnt` | `[violation]`。リスト 0 と 1 に 1 件ずつ追加した 2 手で、リスト 1 の id `{ list: 1, n: 0 }` がリスト 0 のノードを指す（PR #178 の Devin の指摘と同じ） |
 
-**`quint test` には必ず `--match` を付け、`4 passing` を確かめる。** Quint 0.32.0 の `quint test --main=fixed docs/design/specs/double_linked_list_test.qnt` は、`--match` が無いと `fixed` とだけ表示し、テストを 0 件流して exit 0 で終わる（2026-11-26 に実測。設計レビュー F8）。付け忘れると黙って何も検査しない。逆に `--match='.*'` のように広く取ると、`import ... .*` で取り込んだ定義も拾い、状態を持たずに失敗する。CI で流すことは [#213](https://github.com/j5ik2o/fraktor-ng-rs/issues/213) で扱う。
+**`quint test` には必ず `--match` を付け、`4 passing` を確かめる。** Quint 0.32.0 の `quint test --main=fixed docs/design/specs/double_linked_list_test.qnt` は、`--match` が無いと `fixed` とだけ表示し、テストを 0 件流して exit 0 で終わる（2026-11-26 に実測。設計レビュー F8）。付け忘れると黙って何も検査しない。逆に `--match='.*'` のように広く取ると、`import ... .*` で取り込んだ定義も拾い、状態を持たずに失敗する。CI で流すことは [#213](https://github.com/ideo-plus/fraktor-rs/issues/213) で扱う。
 
 モデルの負の対照（仕様の写しに 1 つずつ入れて `quint run --main=fixed --invariant=inv` を流した。リポジトリの仕様は変えていない）：
 
@@ -206,6 +206,6 @@ panic の前後で並びが変わらないことは、コードを読むと成�
 | F5：`next_id` があふれると release で 0 に戻り、生きているノードを黙って上書きする。`NEXT_LIST` も同じ | 直す | `next_id` は `checked_add(1).expect(..)`、`NEXT_LIST` は `try_update(.., checked_add)` にし、debug と release の両方で panic にそろえた。rustdoc の `# Panics` と I6 を直した |
 | F6：将来 `Clone` を足すと I5 が破れる | 直す（記録） | §6 に、足すときに決めることを書いた |
 | F7：「1 回の操作は O(log n)」は `find_*` で成り立たない | 直す | §5 を「`find_*` は O(k log n)」に直し、原典との差と、置き換えるときの slab の検討を §5 と §6 に書いた |
-| F8：`--match` が無いと `quint test` は 0 件で exit 0（文書の記述が実測と違う） | 直す（文書）、CI は別件 | 実測を確かめて §4 の記述を直し、必ず `--match` を付けて `4 passing` を確かめる手順にした。CI で流すことは [#213](https://github.com/j5ik2o/fraktor-ng-rs/issues/213) |
+| F8：`--match` が無いと `quint test` は 0 件で exit 0（文書の記述が実測と違う） | 直す（文書）、CI は別件 | 実測を確かめて §4 の記述を直し、必ず `--match` を付けて `4 passing` を確かめる手順にした。CI で流すことは [#213](https://github.com/ideo-plus/fraktor-rs/issues/213) |
 | 推奨：PBT は案 1 を、この PR でマージの前に実装する | 直す | §3 のとおり実装した |
-| 推奨：`proptest` を workspace の dev-dependency にするかは別の issue で | 別件 | [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) |
+| 推奨：`proptest` を workspace の dev-dependency にするかは別の issue で | 別件 | [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) |

@@ -106,7 +106,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// way as this value.
 pub struct ActorSystem {
   name: String,
-  executor: Arc<GatedExecutor>,
+  pub(super) executor: Arc<GatedExecutor>,
   when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,

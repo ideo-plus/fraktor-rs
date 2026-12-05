@@ -1,10 +1,10 @@
 # 設計：#186 util の PrettyDurationSpec／GlobSpec／SwitchSpec
 
-[Issue #186](https://github.com/j5ik2o/fraktor-ng-rs/issues/186) の設計の記録である。第1段はこの設計だけであり、実装は設計の独立レビューが通ってから別の担当が行う。この文書がレビュー対象である。
+[Issue #186](https://github.com/ideo-plus/fraktor-rs/issues/186) の設計の記録である。第1段はこの設計だけであり、実装は設計の独立レビューが通ってから別の担当が行う。この文書がレビュー対象である。
 
 初版（`7befa66`）への独立レビュー（2026-11-26、判定は要修正、高2件・中5件・低4件）を受けて全文を直した。初版は書き込みの途中で本文が切れ、§4以降が欠けていた（レビューの H1）。この版は全文を入れ直し、各指摘への対応を §7 の表にまとめた。
 
-原典は Pekko v2.0.0（`9fbd2283`）の `actor-tests/src/test/scala/org/apache/pekko/util/` の3つの Spec と、それが使う本体（`PrettyDuration` は `actor/src/main/scala/org/apache/pekko/util/PrettyDuration.scala`、`Glob` は同 `Glob.scala`、`Switch` は同 `LockUtil.scala` の中の `class Switch`、`Glob` の照合相手である `Helpers.makePattern` は同 `Helpers.scala`）である。移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` と `.takt/workflows/rules/fraktor-coding-rules.md`、形式の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と `docs/goals/issue-177-frequency-sketch.md` である。
+原典は Pekko v2.0.0（`9fbd2283`）の `actor-tests/src/test/scala/org/apache/pekko/util/` の3つの Spec と、それが使う本体（`PrettyDuration` は `actor/src/main/scala/org/apache/pekko/util/PrettyDuration.scala`、`Glob` は同 `Glob.scala`、`Switch` は同 `LockUtil.scala` の中の `class Switch`、`Glob` の照合相手である `Helpers.makePattern` は同 `Helpers.scala`）である。移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` と `.takt/workflows/rules/fraktor-coding-rules.md`、形式の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と `docs/goals/issue-177-frequency-sketch.md` である。
 
 ## 0. 件数の数え直し（目安との差）
 
@@ -77,7 +77,7 @@
 
 ## 2. 本体の有無と、新しく足す公開 API
 
-3つの本体はどれも fraktor-ng-rs に無い。レビューでも `crates/fraktor-actor/src` を再検索し、重なりが無いことを確認済みである。したがって3つとも新規に足す。公開 API は、このリポジトリの決まり（`.takt/workflows/rules/fraktor-coding-rules.md`：振る舞いは型の `impl` に置くこと、ドメインの値は専用の型にすること）に従い、自由関数と生の基本型で組み立てない（レビューの M3）。置き場所は既存の平らな構成に合わせて `kernel` の直下に3モジュールを作る。既存の公開 API には触れない（追加だけ）。
+3つの本体はどれも fraktor-rs に無い。レビューでも `crates/fraktor-actor/src` を再検索し、重なりが無いことを確認済みである。したがって3つとも新規に足す。公開 API は、このリポジトリの決まり（`.takt/workflows/rules/fraktor-coding-rules.md`：振る舞いは型の `impl` に置くこと、ドメインの値は専用の型にすること）に従い、自由関数と生の基本型で組み立てない（レビューの M3）。置き場所は既存の平らな構成に合わせて `kernel` の直下に3モジュールを作る。既存の公開 API には触れない（追加だけ）。
 
 | ファイル | 中身 |
 |:---|:---|
@@ -290,7 +290,7 @@ S5 の確かめ方（原典の外のテスト、`switch_extra_test.rs`）：チ�
 ## 6. 影響
 
 - 公開 API：追加だけである。既存の型と関数には触れず、互換を壊さない。新しい公開名は `kernel::pretty_duration::PrettyDurationInput`、`kernel::glob::GlobPattern`、`kernel::switch::{Switch, LockedSwitch}` である。製品の表面の命名で `pekko` の語は使わない。
-- 上流（Pekko）：原典は読むだけで、変更しない。fraktor-ng-rs のフォークや上流への送付はこの issue の範囲に無い。
+- 上流（Pekko）：原典は読むだけで、変更しない。fraktor-rs のフォークや上流への送付はこの issue の範囲に無い。
 - 保存済みのデータ：台帳 `ledger/nodes.yaml` の対象3ノードの状態と件数を第2段で更新する。それ以外の保存データ（設定ファイル、永続化された状態）には触れない。Switch と Glob と PrettyDuration は実行時のみの値であり、永続化の形式を持たない。
 - 守りの仕組み：第2段では CI と同じ検査をすべて流す（`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、台帳の Python テスト、`scripts/quint-check-specs.sh`）。必須のチェックが1つでも落ちたら、ほかの完了を待たずに直す。
 - 依存：新しいクレート依存は足さない。`spin` は既存の依存である。

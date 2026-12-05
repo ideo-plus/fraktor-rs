@@ -27,9 +27,6 @@ mod restart_limit;
 mod restart_window;
 mod supervisor_strategy;
 
-pub use fraktor_actor_port::supervision::FailureCatcher;
-pub use fraktor_actor_port::supervision::RunOutcome;
-
 pub use cause_read_busy::CauseReadBusy;
 pub use directive::Directive;
 pub(crate) use error_cause::ErrorCause;

@@ -71,7 +71,7 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
                     [
                         "nodes:",
                         node("hash-ref-node", "green", "直すのは #311"),
-                        node("issues-path-node", "green", "後続は https://github.com/j5ik2o/fraktor-ng-rs/issues/311 である"),
+                        node("issues-path-node", "green", "後続は https://github.com/ideo-plus/fraktor-rs/issues/311 である"),
                         node("unported-node", "unported", "直すのは #311"),
                         node("environment-node", "green", "記録は #340"),
                         node("unrelated-node", "green", "直すのは #999"),

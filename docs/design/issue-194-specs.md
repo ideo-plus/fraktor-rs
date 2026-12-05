@@ -1,10 +1,10 @@
 # 設計：#194 actor の FSMTransitionSpec／LocalActorRefProviderSpec／ActorConfigurationVerificationSpec
 
-[Issue #194](https://github.com/j5ik2o/fraktor-ng-rs/issues/194) の設計の記録である。Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある `FSMTransitionSpec`、`LocalActorRefProviderSpec`、`ActorConfigurationVerificationSpec` の 3 本を Rust へ移植する。完了条件は、元帥の決定（2026-11-26、§1.4）により「2 ノードを green にし、`LocalActorRefProviderSpec` は 8 件中 7 件を移す」である。
+[Issue #194](https://github.com/ideo-plus/fraktor-rs/issues/194) の設計の記録である。Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある `FSMTransitionSpec`、`LocalActorRefProviderSpec`、`ActorConfigurationVerificationSpec` の 3 本を Rust へ移植する。完了条件は、元帥の決定（2026-11-26、§1.4）により「2 ノードを green にし、`LocalActorRefProviderSpec` は 8 件中 7 件を移す」である。
 
-この文書は第 1 段（設計）の記録であり、第 2 段（実装）は設計レビューを通ってから red → green の順に行う。台帳は第 2 段で更新する。依存する issue は無い。ただし `LocalActorRefProviderSpec` の 1 件だけが複数スレッドの実行器の設計（[issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234)、設計は [PR #236](https://github.com/j5ik2o/fraktor-ng-rs/pull/236)）を前提にするため、その 1 件を分けて書き、残りの 25 件は #234 を待たずに進められるようにする（§1.4）。
+この文書は第 1 段（設計）の記録であり、第 2 段（実装）は設計レビューを通ってから red → green の順に行う。台帳は第 2 段で更新する。依存する issue は無い。ただし `LocalActorRefProviderSpec` の 1 件だけが複数スレッドの実行器の設計（[issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234)、設計は [PR #236](https://github.com/ideo-plus/fraktor-rs/pull/236)）を前提にするため、その 1 件を分けて書き、残りの 25 件は #234 を待たずに進められるようにする（§1.4）。
 
-進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と、直近の [issue-191-specs.md](issue-191-specs.md)、[issue-188-specs.md](issue-188-specs.md) に従う。ノード 1 件＝テストファイル 1 件、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。新しい Rust ファイルには、自作のものも含めて Apache-2.0 のヘッダーを付ける（決まりの見直しは [issue #241](https://github.com/j5ik2o/fraktor-ng-rs/issues/241) で進行中であり、この件では現行の決まりに従う）。
+進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と、直近の [issue-191-specs.md](issue-191-specs.md)、[issue-188-specs.md](issue-188-specs.md) に従う。ノード 1 件＝テストファイル 1 件、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。新しい Rust ファイルには、自作のものも含めて Apache-2.0 のヘッダーを付ける（決まりの見直しは [issue #241](https://github.com/ideo-plus/fraktor-rs/issues/241) で進行中であり、この件では現行の決まりに従う）。
 
 オーナーの指針（`docs/decisions/pekko-semantics-first.md`、承認済み（accepted）で main に入っている。#236 はマージ済みである）は、速さより Pekko の意味論を優先することである。kernel の `Arc` は別名 `kernel::sync::Arc` を使う決まり（main の現行の規約）に従う。JVM・Scala に固有の振る舞いだけを見るケースの作らない・除外の提案は、決めるのはオーナーであるため、この文書では理由を添えた提案として書くだけにし、台帳へは書かない。
 
@@ -73,20 +73,20 @@
 
 ケース 6 は、100 個の名前について、4 本の `Future` が同時に `system.actorOf(Props, name)` を呼び、成功（1）と `InvalidActorNameException`（2）の集合がちょうど `{1, 2}` になることを確かめる。守る性質は「同じアドレスのアクターは同時に作っても 1 つだけである」ことであり、その性質が意味を持つのは、生成が実際に複数のスレッドから競合するときだけである。
 
-fraktor-ng-rs の現行の `ActorSystem` は 1 シャード＝1 executor で、executor は `Rc<RefCell<Executor>>` の後ろにあり、システムは `Send` でも `Sync` でもない（#191 の設計で試作により確認済み）。単一スレッドで 4 回続けて作る形に写すと、2 回目以降が名前の重複で失敗するのは自明であり、同時実行の競合（検査と登録の間に割り込まれること）は何も確かめられない。移植したテストを弱める形になるため、この issue では写さない。
+fraktor-rs の現行の `ActorSystem` は 1 シャード＝1 executor で、executor は `Rc<RefCell<Executor>>` の後ろにあり、システムは `Send` でも `Sync` でもない（#191 の設計で試作により確認済み）。単一スレッドで 4 回続けて作る形に写すと、2 回目以降が名前の重複で失敗するのは自明であり、同時実行の競合（検査と登録の間に割り込まれること）は何も確かめられない。移植したテストを弱める形になるため、この issue では写さない。
 
-この扱いは、元帥が 2026-11-26 に案 1 で決めた。#194 の完了条件は「2 ノードを green、`LocalActorRefProviderSpec` は 8 件中 7 件を移し、同時実行の 1 件は #234 の段 5（[issue #256](https://github.com/j5ik2o/fraktor-ng-rs/issues/256)）のあと」に変わる。
+この扱いは、元帥が 2026-11-26 に案 1 で決めた。#194 の完了条件は「2 ノードを green、`LocalActorRefProviderSpec` は 8 件中 7 件を移し、同時実行の 1 件は #234 の段 5（[issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)）のあと」に変わる。
 
 - ケース 6 は、#234 の段 5（std のスレッドプール、#256）の後に置く。段 5 より前は、別のスレッドから同時に使うと panic すると #234 の設計が rustdoc に書く決まりにしており、意味のある競合を作れない。名前の予約が原子的になるのは段 4a（生成と停止、子の名前）である。
 - 台帳の `LocalActorRefProviderSpec` ノードは、`status: unported` のまま、`cases.total: 8`、`ported: 7`、`passing: 7` とし、最上位の `verified_against` は書かない。ケース 6 は除外（`cases.excluded`）にも作らない区分（`cases.not_built`）にもしない。
-- 後続の issue は [issue #265](https://github.com/j5ik2o/fraktor-ng-rs/issues/265) である。ケース 6 は #265 で扱う。
+- 後続の issue は [issue #265](https://github.com/ideo-plus/fraktor-rs/issues/265) である。ケース 6 は #265 で扱う。
 - 残りの 25 件は #234 に依存しない。FSM のケースは単一シャードの決定的な実行で確かめられ、guardian と名前と設定検証のケースも同じである。
 
 ### 1.5 対応表：ActorConfigurationVerificationSpec（10 件）
 
 移す先は `crates/fraktor-actor/tests/actor_configuration_verification_spec.rs` である。原典は HOCON の設定文字列で `balancing-dispatcher`（クラス名で BalancingDispatcherConfigurator を指す）と `pinned-dispatcher`（PinnedDispatcher）を定義し、ルーターの pool と組み合わせて `system.actorOf` が `ConfigurationException` を投げるかどうかを見る。
 
-fraktor-ng-rs には、ルーター、dispatcher の登録表、設定の検証、`ConfigurationException` のどれも無い（§2.3）。そのため、この Spec の移植はテストだけではなく、本体の新しい部分（型付きの dispatcher 登録と、型付きのルーター設定と、生成時の検証）を足す作業になる。HOCON の設定文字列とクラス名は写さない。前例（#154 の D1、G0b の決定 E）どおり、設定は型付きの入力にし、dispatcher の種類はクラス名ではなく列挙型で表す。これは移植の忠実さの判断であり、理由は次のとおりである。原典のケースが守る性質は「BalancingDispatcher とルーターの組み合わせは作れない」「存在しない dispatcher を指すと作れない」という意味論であり、クラス名から configurator を読み込む仕組みそのものではない。型付きの入力でも意味論はそのまま確かめられる。逆に、HOCON の文字列解釈を足すと、設定ファイルの解釈という別の本体がこの issue の範囲に入る。
+fraktor-rs には、ルーター、dispatcher の登録表、設定の検証、`ConfigurationException` のどれも無い（§2.3）。そのため、この Spec の移植はテストだけではなく、本体の新しい部分（型付きの dispatcher 登録と、型付きのルーター設定と、生成時の検証）を足す作業になる。HOCON の設定文字列とクラス名は写さない。前例（#154 の D1、G0b の決定 E）どおり、設定は型付きの入力にし、dispatcher の種類はクラス名ではなく列挙型で表す。これは移植の忠実さの判断であり、理由は次のとおりである。原典のケースが守る性質は「BalancingDispatcher とルーターの組み合わせは作れない」「存在しない dispatcher を指すと作れない」という意味論であり、クラス名から configurator を読み込む仕組みそのものではない。型付きの入力でも意味論はそのまま確かめられる。逆に、HOCON の文字列解釈を足すと、設定ファイルの解釈という別の本体がこの issue の範囲に入る。
 
 | # | 原典のケース | Rust のテスト名 | 移す／作らない |
 |:---:|:---|:---|:---|
@@ -213,7 +213,7 @@ impl<S, D> FsmState<S, D> {
 
 ### 2.2 LocalActorRefProvider に足すもの
 
-provider という型は作らない。fraktor-ng-rs には `LocalActorRefProvider` に当たる型が無く、provider の仕事（生成、解決、guardian）は `Executor` と `ActorSystem` が分け持つ。原典が `provider.resolveActorRef` と呼ぶ場所は、移植では `ActorSystem` の公開 API として足す。provider をクラス名で選ぶ仕組み（`pekko.actor.provider` の設定）は JVM の設定ファイルに固有のものであり、この Spec のケースは見ていないため、足さない。
+provider という型は作らない。fraktor-rs には `LocalActorRefProvider` に当たる型が無く、provider の仕事（生成、解決、guardian）は `Executor` と `ActorSystem` が分け持つ。原典が `provider.resolveActorRef` と呼ぶ場所は、移植では `ActorSystem` の公開 API として足す。provider をクラス名で選ぶ仕組み（`pekko.actor.provider` の設定）は JVM の設定ファイルに固有のものであり、この Spec のケースは見ていないため、足さない。
 
 `ActorSystem` への追加：
 
@@ -432,7 +432,7 @@ FSM に書く理由：
 
 初版の §8 の 8 項目は、独立レビューの推奨を受けて次のとおりに決めた。項目 2 はその後、元帥の決定（2026-11-26）で決まった。
 
-1. ケース 6 を #234 の後に置くこと：§1.4 のとおり、元帥が 2026-11-26 に案 1 で決めた。段 5（#256）の後に置き、後続は [issue #265](https://github.com/j5ik2o/fraktor-ng-rs/issues/265) である。
+1. ケース 6 を #234 の後に置くこと：§1.4 のとおり、元帥が 2026-11-26 に案 1 で決めた。段 5（#256）の後に置き、後続は [issue #265](https://github.com/ideo-plus/fraktor-rs/issues/265) である。
 2. null の名前：None で移した（元帥の決定 2026-11-26、#289）。名前を受ける入口が `Option` で受け、`None` を `InvalidActorNameException` 相当で拒む。ケース 8 の小ケースであるため、件数は変えない。
 3. 文面の層：H3 のとおり、層は 1 つで足りる。入口で見るのは空（と null）だけであり、残りは既存の `validate_path_element` の文面をそのまま使う。
 4. FSM のケース 8（`nextStateData`）を型の形で確かめること：型の形でよい。panic する公開 API は足さない。ケースが空の確かめにならないよう、`Arc` の `strong_count` で保持の有無を確かめる形にした（§1.2）。
@@ -443,7 +443,7 @@ FSM に書く理由：
 
 ## 9. 第 2 段ですること（本書の範囲の外）
 
-- red（失敗するテスト）→ green の順に実装する。先に 3 つの spec ファイル（と PBT 2 件、全数の表のテスト 1 件、Quint 1 件）を書き、コンパイルの失敗かテストの失敗で red を確認してから本体を足す。#234 の段 5（#256）を前提にするケース 6 は書かない（後続は [issue #265](https://github.com/j5ik2o/fraktor-ng-rs/issues/265)）。
+- red（失敗するテスト）→ green の順に実装する。先に 3 つの spec ファイル（と PBT 2 件、全数の表のテスト 1 件、Quint 1 件）を書き、コンパイルの失敗かテストの失敗で red を確認してから本体を足す。#234 の段 5（#256）を前提にするケース 6 は書かない（後続は [issue #265](https://github.com/ideo-plus/fraktor-rs/issues/265)）。
 - 既存の 4 つのテストファイル（`fsm_test.rs`、`abstract_fsm_actor_test.rs`、`abstract_fsm_with_stash_actor_test.rs` の `when` の引数と、`actor_system_value_test.rs` の名前）の機械的な直しは、red の工程（テストを書く工程）で行う。移植の規約は「実装ステップはテストファイルを編集しない」と定めているため、署名の変更で既存のテストがコンパイルできなくなる直しを実装の工程へ残さない。
 - ルーターの振り分けと、子の生成への設定の検証の、後続の issue 2 件は、実装に入る前に立て、rustdoc からリンクする。
 - 台帳の対象ノードを §7 のとおりに更新する。null の名前は None で移した（元帥の決定 2026-11-26、#289）ため、作らない・除外の承認待ちは残っていない。

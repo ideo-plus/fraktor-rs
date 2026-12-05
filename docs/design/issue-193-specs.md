@@ -1,12 +1,12 @@
 # 設計：#193 actor の PropsCreationSpec、ActorSystemDispatcherSpec、ExtensionSpec
 
-[Issue #193](https://github.com/j5ik2o/fraktor-ng-rs/issues/193) の設計の記録である。対象は Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある actor の3つの Spec で、依存する issue は無いとされている。この文書は第1段（設計だけ）であり、実装と台帳の更新は、設計レビューが通ってから第2段で行う。
+[Issue #193](https://github.com/ideo-plus/fraktor-rs/issues/193) の設計の記録である。対象は Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある actor の3つの Spec で、依存する issue は無いとされている。この文書は第1段（設計だけ）であり、実装と台帳の更新は、設計レビューが通ってから第2段で行う。
 
-この文書は、設計の独立レビュー（固定 `e3926b7`、判定は要修正。高1件、中7件、低9件）への対応で書き直した版である。指摘への回答は末尾の §11 に置く。あわせて、元帥の判断（2026-11-26）を2つ反映した。ActorSystemDispatcherSpec の7件は #193 から外し、[Issue #268](https://github.com/j5ik2o/fraktor-ng-rs/issues/268) へ移した（[Issue #256](https://github.com/j5ik2o/fraktor-ng-rs/issues/256) と [Issue #267](https://github.com/j5ik2o/fraktor-ng-rs/issues/267) に依存する）。#193 の完了条件は、PropsCreationSpec と ExtensionSpec の2ノードである。ExtensionSpec の作らない区分の2件と、PropsCreationSpec の JVM に固有の検査を移さないことは、オーナーに伺っている途中で、**オーナーの判断待ち**である。台帳にもテストにも、承認済みとは書かない。
+この文書は、設計の独立レビュー（固定 `e3926b7`、判定は要修正。高1件、中7件、低9件）への対応で書き直した版である。指摘への回答は末尾の §11 に置く。あわせて、元帥の判断（2026-11-26）を2つ反映した。ActorSystemDispatcherSpec の7件は #193 から外し、[Issue #268](https://github.com/ideo-plus/fraktor-rs/issues/268) へ移した（[Issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256) と [Issue #267](https://github.com/ideo-plus/fraktor-rs/issues/267) に依存する）。#193 の完了条件は、PropsCreationSpec と ExtensionSpec の2ノードである。ExtensionSpec の作らない区分の2件と、PropsCreationSpec の JVM に固有の検査を移さないことは、オーナーに伺っている途中で、**オーナーの判断待ち**である。台帳にもテストにも、承認済みとは書かない。
 
-結論を先に書く。**数え直したケースは合計20件であり、issue の目安21件と1件違う。** PropsCreationSpec は目安6件に対して実数5件である。PropsCreationSpec の5件は、本体の新規追加が名前付きの生成の口1つだけで、既存の `Props::new` で移す。ExtensionSpec は、拡張を型で登録する仕組みが fraktor-ng-rs に無いため、本体の新規追加が要る。公開 API の形は §2 に書く。生成と取得は `&mut` の形にし、登録表は `ActorSystem` の通常のフィールドに置く。ActorSystemDispatcherSpec の7件は、この issue では扱わない（§1 の対応表と §8 の判断材料3に、移管の記録と、レビューで直した前提の対応を書く）。
+結論を先に書く。**数え直したケースは合計20件であり、issue の目安21件と1件違う。** PropsCreationSpec は目安6件に対して実数5件である。PropsCreationSpec の5件は、本体の新規追加が名前付きの生成の口1つだけで、既存の `Props::new` で移す。ExtensionSpec は、拡張を型で登録する仕組みが fraktor-rs に無いため、本体の新規追加が要る。公開 API の形は §2 に書く。生成と取得は `&mut` の形にし、登録表は `ActorSystem` の通常のフィールドに置く。ActorSystemDispatcherSpec の7件は、この issue では扱わない（§1 の対応表と §8 の判断材料3に、移管の記録と、レビューで直した前提の対応を書く）。
 
-進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と、直近の [issue-191-specs.md](issue-191-specs.md) に従う。ノード1件＝テストファイル1件とし、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。設定を写す部分は、HOCON の文字列ではなく型付きの入力にする（#154 の決定 D1 と、G0b の決定 E の前例、および #234 の設計 §1.3 の「dispatcher とメールボックスの設定はコードで組み立てて渡す」）。速さより Pekko の意味論を優先する指針（`docs/decisions/pekko-semantics-first.md`、[PR #236](https://github.com/j5ik2o/fraktor-ng-rs/pull/236) で main に入り済み）に従い、JVM と Scala に固有の振る舞いだけを見るケースは、理由を添えて区分の提案としてだけ書く。
+進め方の規約は `.takt/facets/knowledge/fraktor-porting-rules.md`、設計文書の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の [issue-177-frequency-sketch.md](issue-177-frequency-sketch.md) と、直近の [issue-191-specs.md](issue-191-specs.md) に従う。ノード1件＝テストファイル1件とし、ファイル冒頭に出典（Pekko v2.0.0 のファイルパス）をコメントで残す。設定を写す部分は、HOCON の文字列ではなく型付きの入力にする（#154 の決定 D1 と、G0b の決定 E の前例、および #234 の設計 §1.3 の「dispatcher とメールボックスの設定はコードで組み立てて渡す」）。速さより Pekko の意味論を優先する指針（`docs/decisions/pekko-semantics-first.md`、[PR #236](https://github.com/ideo-plus/fraktor-rs/pull/236) で main に入り済み）に従い、JVM と Scala に固有の振る舞いだけを見るケースは、理由を添えて区分の提案としてだけ書く。
 
 ## 1. 何を移植するか
 
@@ -55,9 +55,9 @@ Rust では、ケース1からケース4は実質的に同じ形（引数を捕�
 
 ### 対応表：ActorSystemDispatcherSpec（7件）
 
-この7件は #193 から外し、[Issue #268](https://github.com/j5ik2o/fraktor-ng-rs/issues/268) へ移した（元帥の判断、2026-11-26）。#268 は [Issue #256](https://github.com/j5ik2o/fraktor-ng-rs/issues/256)（#234 の段5）と [Issue #267](https://github.com/j5ik2o/fraktor-ng-rs/issues/267) に依存する。この節は、移管の記録と、レビュー（指摘 M7）で直した前提の対応を残すために置く。#193 の第2段ではこのノードを扱わず、台帳も変えない。
+この7件は #193 から外し、[Issue #268](https://github.com/ideo-plus/fraktor-rs/issues/268) へ移した（元帥の判断、2026-11-26）。#268 は [Issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)（#234 の段5）と [Issue #267](https://github.com/ideo-plus/fraktor-rs/issues/267) に依存する。この節は、移管の記録と、レビュー（指摘 M7）で直した前提の対応を残すために置く。#193 の第2段ではこのノードを扱わず、台帳も変えない。
 
-前提の対応は、初版の「段5の後／段6の後」から直した。ケース1からケース6には、#234 のどの段の計画にも入っていない前提がある。システムへ実行の場所（原典の `ExecutionContext`）を渡す口、ガーディアンとガーディアンがどの dispatcher で動くかを外から読む口、利用者がガーディアンを与えてシステムを作る構築子、の3つである。ケース4に段6（[Issue #257](https://github.com/j5ik2o/fraktor-ng-rs/issues/257)。dispatcher をクロージャを実行する場所として使う口）は要らない。中身はケース1と同じ仕組み（既定の dispatcher が、渡された実行の場所を使う）に、内部 dispatcher の別名を足したものである。
+前提の対応は、初版の「段5の後／段6の後」から直した。ケース1からケース6には、#234 のどの段の計画にも入っていない前提がある。システムへ実行の場所（原典の `ExecutionContext`）を渡す口、ガーディアンとガーディアンがどの dispatcher で動くかを外から読む口、利用者がガーディアンを与えてシステムを作る構築子、の3つである。ケース4に段6（[Issue #257](https://github.com/ideo-plus/fraktor-rs/issues/257)。dispatcher をクロージャを実行する場所として使う口）は要らない。中身はケース1と同じ仕組み（既定の dispatcher が、渡された実行の場所を使う）に、内部 dispatcher の別名を足したものである。
 
 | # | 原典のケース | 前提（#268 側の記録） |
 |:---:|:---|:---|
@@ -69,7 +69,7 @@ Rust では、ケース1からケース4は実質的に同じ形（引数を捕�
 | 6 | use the default dispatcher by a user provided user guardian | #256（段5）の後 ＋ 計画外の前提（ガーディアンを与える構築子、ガーディアンの dispatcher を読む口） |
 | 7 | provide a good error on an dispatcher alias loop in the config | #256（段5）の後。別名の解決は #234 の設計 §3.2 の `Dispatchers` に含まれる |
 
-計画外の前提は、[Issue #267](https://github.com/j5ik2o/fraktor-ng-rs/issues/267) が受け持つ（起票済み）。#268 は #256 と #267 に依存する。
+計画外の前提は、[Issue #267](https://github.com/ideo-plus/fraktor-rs/issues/267) が受け持つ（起票済み）。#268 は #256 と #267 に依存する。
 
 ### 対応表：ExtensionSpec（8件）
 
@@ -96,7 +96,7 @@ Rust では、ケース1からケース4は実質的に同じ形（引数を捕�
 
 ## 2. 対応する本体がすでにあるか
 
-| 原典の対象 | fraktor-ng-rs の現状 | この issue で足すもの |
+| 原典の対象 | fraktor-rs の現状 | この issue で足すもの |
 |:---|:---|:---|
 | `org.apache.pekko.actor.Props`（作り手、`classOf` と引数、Java の `Creator`） | `crates/fraktor-actor/src/kernel/actor/props.rs` の `Props` がすでにある。`Props::new<F, A>(factory: F) -> Self`（`F: Fn() -> A + Send + Sync`、`A: Actor`）、`Props::empty()`、`with_dispatcher(name)`、`dispatcher()` を持つ。型の文書に書かれているとおり、移植は作り手だけを保持し、クラスと引数の列は保持しない。単体テスト `props_test.rs` もすでにある | 名前付きでトップレベルのアクターを作る口（`ActorSystem::actor_of_with_name`。`Result` を返す形）と、トップレベルの名前の登録表と名前の検証の接続を足す（下の節）。`Props` 自体は変えない |
 | `org.apache.pekko.actor.ActorSystem` の dispatcher（`Dispatchers.lookup`、別名、内部 dispatcher、ガーディアン） | 無い。`ActorSystem`（`crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs`）の型の文書は「Dispatchers, guardians, and extensions belong to later goals」と明記する。`Props::with_dispatcher` は名前を記録するだけで、解釈はしない。実行は `Executor`（`crates/fraktor-actor/src/kernel/executor/executor_value.rs`）が1つのシャードの列を持ち、テストのスレッドが回す形であり、dispatcher の登録表も、id の解決も、ガーディアンという概念も無い | 無し（#268 の担当であり、この issue では足さない） |
@@ -105,7 +105,7 @@ Rust では、ケース1からケース4は実質的に同じ形（引数を捕�
 
 ### この設計の前提（どの main を前提にするか）
 
-この設計は、この PR の基点の main（`40b1870`）を前提にする。段1の [PR #266](https://github.com/j5ik2o/fraktor-ng-rs/pull/266)（`ActorSystem` と `WeakActorSystem` を `Send + Sync` にする）は、まだマージされていない。この設計の拡張の API は、どちらの main でも書ける形にした。生成と取得を `&mut` の形にしたため、登録表に `Rc` と `RefCell` が要らず、`ActorSystem` が `Send + Sync` かどうかに API が依存しない。#266 が入ったあとも、この API は変えない。拡張がシステムへの弱い参照（`WeakActorSystem`）を保持する形は、#266 の後なら書けるが、この設計は採らない。ケース1の観測は名前で足りるためである。
+この設計は、この PR の基点の main（`40b1870`）を前提にする。段1の [PR #266](https://github.com/ideo-plus/fraktor-rs/pull/266)（`ActorSystem` と `WeakActorSystem` を `Send + Sync` にする）は、まだマージされていない。この設計の拡張の API は、どちらの main でも書ける形にした。生成と取得を `&mut` の形にしたため、登録表に `Rc` と `RefCell` が要らず、`ActorSystem` が `Send + Sync` かどうかに API が依存しない。#266 が入ったあとも、この API は変えない。拡張がシステムへの弱い参照（`WeakActorSystem`）を保持する形は、#266 の後なら書けるが、この設計は採らない。ケース1の観測は名前で足りるためである。
 
 ### 新しく足す拡張の API
 
@@ -235,7 +235,7 @@ impl ExtensionStartup {
 名前が重なったときと、名前が使えないときの振る舞いを決める。Pekko の `ActorRefFactory.actorOf(props, name)` の文書は、名前が不正な場合と使われている場合に `InvalidActorNameException` を投げることを約束しており、意味論優先の指針では守るべき約束である。
 
 - **署名は `Result` を返す形にする。** 前例の `ActorContext::actor_of(&mut self, props, name) -> Result<ActorRef, InvalidActorNameException>` に合わせる。
-- **名前の検証は、既存の `ActorPath::validate_path_element` をそのまま使う。** この検証は main にすでにある（`crates/fraktor-actor/src/kernel/actor_path/actor_path_value.rs`）。空文字も、先頭の `$`、不正な `%` エスケープ、非 ASCII、禁止文字とその位置も、すべてこの1本の文面で足りる。検証に失敗した場合は、その文面をそのまま持つ `InvalidActorNameException` を返す。文面を持つ生成子が `InvalidActorNameException` に無ければ、この issue で足す。[Issue #194](https://github.com/j5ik2o/fraktor-ng-rs/issues/194) の設計 §2.2 も、同じ検証を生成の経路へつなぐ計画であり、生成子と接続の置き場所は、先に実装した側の形に合わせる。
+- **名前の検証は、既存の `ActorPath::validate_path_element` をそのまま使う。** この検証は main にすでにある（`crates/fraktor-actor/src/kernel/actor_path/actor_path_value.rs`）。空文字も、先頭の `$`、不正な `%` エスケープ、非 ASCII、禁止文字とその位置も、すべてこの1本の文面で足りる。検証に失敗した場合は、その文面をそのまま持つ `InvalidActorNameException` を返す。文面を持つ生成子が `InvalidActorNameException` に無ければ、この issue で足す。[Issue #194](https://github.com/ideo-plus/fraktor-rs/issues/194) の設計 §2.2 も、同じ検証を生成の経路へつなぐ計画であり、生成子と接続の置き場所は、先に実装した側の形に合わせる。
 - **トップレベルの名前の登録表を executor に置く。** 今の executor が名前の重なりを断るのは、親ごとの登録表（`spawn_named_child_under` が見る `parents` の `children`）だけであり、トップレベルのアクター（親が `None`）には登録表が無い。そこで、生きているトップレベルのアクターの名前を数える登録表を足す。名前は、生成が成功したあとに登録し、そのアクターが停止したら返す（止まったアクターの名前は再び使える。`InvalidActorNameException::name_taken` の文書が子の名前について書いている扱いと同じである）。生きているアクターと同じ名前は `InvalidActorNameException::name_taken(name)` で断り、アクターは作らない。
 - **終了済みのシステムで呼んだ場合は、`InvalidActorNameException::terminating()` を返す。** panic にはしない。`spawn_named_child_under` の前例に合わせた。
 - **自動生成の名前（`actor_of` の `$` で始まる名前）は、この登録表に入れない。** 利用者が付けた名前と重なることは、検証が先頭の `$` を断るため起きない。
@@ -246,7 +246,7 @@ impl ExtensionStartup {
 
 新しく足す型はすべて kernel に置き、`core` と `alloc` だけで書ける。使うのは `BTreeMap`、`Arc`、`TypeId`、`Any` であり、どれも今の kernel がすでに使っている。時刻、スケジューリング、IO には触れないため、port は要らない。`ExtensionStartup` の列の保持も `alloc` の `Vec` で足りる。
 
-基点のあとに、段0（[PR #262](https://github.com/j5ik2o/fraktor-ng-rs/pull/262)）が main に入った。kernel は no_std で build する形になり、kernel の `Arc` は `crate::kernel::sync::Arc`（#234 の C3 の別名）を使う決まりになった。第2段は main を取り込んで行うため、この設計の `Arc` はすべて `kernel::sync::Arc` を指す。登録表が保持する `Arc<dyn Any + Send + Sync>` も同じである。
+基点のあとに、段0（[PR #262](https://github.com/ideo-plus/fraktor-rs/pull/262)）が main に入った。kernel は no_std で build する形になり、kernel の `Arc` は `crate::kernel::sync::Arc`（#234 の C3 の別名）を使う決まりになった。第2段は main を取り込んで行うため、この設計の `Arc` はすべて `kernel::sync::Arc` を指す。登録表が保持する `Arc<dyn Any + Send + Sync>` も同じである。
 
 ## 3. 守る性質（不変条件）
 
@@ -297,7 +297,7 @@ PropsCreationSpec には PBT を足さない。作り手は入力の空間を持
 
 この issue では Quint を書かない。理由は3つある。レビューは、この判断を条件つきで認めた。条件は、巻き戻しと再入に単体テストを置くこと（§2 の要点4で置く）と、段5で複数のスレッドから使えるようになるときの仕様を §9 の引き継ぎに書くこと（書いた）である。
 
-第1に、ActorSystemDispatcherSpec が関わる状態遷移（メールボックスの予約、suspend と再開、dispatcher の寿命）は、#234 の設計がすでに Quint で担っている。段2までの仕様は `crates/fraktor-actor/specs/mailbox_scheduling.qnt`（[PR #236](https://github.com/j5ik2o/fraktor-ng-rs/pull/236) で main に入り済み）であり、dispatcher の寿命の仕様 `dispatcher_lifecycle.qnt` は段6で足す計画である。この issue で別の仕様を書くと、同じ状態遷移を2つの仕様が持つことになる。その Spec 自体も #268 へ移った。
+第1に、ActorSystemDispatcherSpec が関わる状態遷移（メールボックスの予約、suspend と再開、dispatcher の寿命）は、#234 の設計がすでに Quint で担っている。段2までの仕様は `crates/fraktor-actor/specs/mailbox_scheduling.qnt`（[PR #236](https://github.com/ideo-plus/fraktor-rs/pull/236) で main に入り済み）であり、dispatcher の寿命の仕様 `dispatcher_lifecycle.qnt` は段6で足す計画である。この issue で別の仕様を書くと、同じ状態遷移を2つの仕様が持つことになる。その Spec 自体も #268 へ移った。
 
 第2に、ExtensionSpec の登録表は、状態遷移を持つものの、単一スレッドで動く4つの状態（未生成、生成中、生成済み、失敗を保存済み）だけであり、並行する実行の重なりも、時間で変わる状態も無い。確かめる性質は I1 から I6 で尽きており、固定のテストと §5 の性質で覆える。行き詰まりや取りこぼしのような、順序の組み合わせでしか出ない欠陥の形が無い。
 
@@ -321,7 +321,7 @@ PropsCreationSpec の移植5件は、ケース2からケース5について JVM 
 
 | ケース | 理由 | 代替例 |
 |:---|:---|:---|
-| ExtensionSpec「log an error if an extension listed in pekko.extensions cannot be loaded」 | 設定に書いた完全修飾クラス名をクラスローダで読み込む仕組みそのものの検査である。読み込めないクラス名を書いたとき、システムは開始を続け、エラーのログを1件出すことを確かめる。移植の設定は型付きの入力であり、存在しない拡張の識別子を書くことはコンパイル時にできない。読み込みの失敗という状態が型の上で作れないため、等価なテストは書けない。ログを出す経路（event stream への `Error` の発行）自体は fraktor-ng-rs にあるが、このケースが確かめるのは経路ではなく、名前で読み込めない場合の扱いである | 存在しない識別子の型を `ExtensionStartup` へ渡すコードがコンパイルできないことを、`compile_fail` の doctest で示す。型付きの列に書けるのは、実在する識別子の型だけである |
+| ExtensionSpec「log an error if an extension listed in pekko.extensions cannot be loaded」 | 設定に書いた完全修飾クラス名をクラスローダで読み込む仕組みそのものの検査である。読み込めないクラス名を書いたとき、システムは開始を続け、エラーのログを1件出すことを確かめる。移植の設定は型付きの入力であり、存在しない拡張の識別子を書くことはコンパイル時にできない。読み込みの失敗という状態が型の上で作れないため、等価なテストは書けない。ログを出す経路（event stream への `Error` の発行）自体は fraktor-rs にあるが、このケースが確かめるのは経路ではなく、名前で読み込めない場合の扱いである | 存在しない識別子の型を `ExtensionStartup` へ渡すコードがコンパイルできないことを、`compile_fail` の doctest で示す。型付きの列に書けるのは、実在する識別子の型だけである |
 | ExtensionSpec「fail the actor system if a library-extension cannot be loaded」 | ケース4と同じ仕組みの、ライブラリ側の列での検査である。読み込めないクラス名をライブラリ側の列に書いたとき、システムの生成が `RuntimeException` で失敗することを確かめる。ケース4と同じく、失敗の状態が型の上で作れない | ケース4と同じ `compile_fail` の doctest である。実在しない識別子は列に書けない |
 
 2件とも、作らない区分として提案する。理由は、検証の対象が JVM のクラスローダという言語と実行時のための補助であり、その振る舞い（存在しないものを指せないこと）を Rust の言語機能が満たすためであり、台帳の作らない区分の条件に当たるためである。開始時に読み込む列の扱いそのもの（失敗したらシステムが失敗すること、エラーを出すこと）のうち、失敗の部分はケース3とケース7が移す。ケース4の「エラーのログを出して開始を続ける」部分に対応する振る舞いは、型付きの入力では要らなくなる。読み込めないものが列に入らないためである。レビューは、代替例を `compile_fail` の doctest にすることを条件に、この提案を認めるよう推奨した。決めるのはオーナーであり、この提案は**オーナーの判断待ち**である。
@@ -334,9 +334,9 @@ PropsCreationSpec と ExtensionSpec の2ノードが green になると、`docs/
 
 1. **PropsCreationSpec のケース2からケース5を、クロージャが引数を捕まえる形で移す立場でよいか。あわせて、JVM に固有の検査（`serialize-creators` の直列化の検証と、リフレクションでのコンストラクタの検索）を移さないことでよいか。** レビューは、条件つきで移植を認めるよう推奨した。条件は、JVM に固有の検査を判断材料に足してオーナーに伺うこと（足した）、作り手が捕まえた値を観測して I8 を実際に確かめること（§1 の検査の形に入れた）、ケース1からケース4が実質的に同じ形になることを台帳の記録に書くこと（§1 に書いた）の3つである。この件は元帥がオーナーに伺っている途中であり、**オーナーの判断待ち**である。オーナーが移植を認めない場合は、ケース2からケース5は作らない区分の提案に変える。その場合、ノードは移植1件と作らない区分4件の混在になる。
 2. **ExtensionSpec のケース4とケース8の作らない区分の提案を認めるか。** レビューは、代替例を `compile_fail` の doctest にすることを条件に、認めるよう推奨した（§7 に反映した）。決めるのはオーナーであり、**オーナーの判断待ち**である。認めない場合の代案は、開始時の列に「読み込めない拡張」を表す値を入れられる形にすることである。たとえば、名前の文字列と生成の関数を組にした登録の口を別に足す案がある。ただしその案は、型付きの入力にするという #154 の決定 D1 と #234 の設計の方針に反するうえ、利用者が実際に使うことのない失敗の形を公開 API に残すことになる。この設計はその案を採らない。
-3. **ActorSystemDispatcherSpec の7件の扱い。** 元帥の判断（2026-11-26）で、7件は #193 から外し、[Issue #268](https://github.com/j5ik2o/fraktor-ng-rs/issues/268) へ移した。#193 の完了条件は、PropsCreationSpec と ExtensionSpec の2ノードである。前提の対応は、レビューの指摘 M7 のとおりに直した（§1 の対応表）。計画外の前提（実行の場所を渡す口、ガーディアンの口）は、[Issue #267](https://github.com/j5ik2o/fraktor-ng-rs/issues/267) が受け持つ。
+3. **ActorSystemDispatcherSpec の7件の扱い。** 元帥の判断（2026-11-26）で、7件は #193 から外し、[Issue #268](https://github.com/ideo-plus/fraktor-rs/issues/268) へ移した。#193 の完了条件は、PropsCreationSpec と ExtensionSpec の2ノードである。前提の対応は、レビューの指摘 M7 のとおりに直した（§1 の対応表）。計画外の前提（実行の場所を渡す口、ガーディアンの口）は、[Issue #267](https://github.com/ideo-plus/fraktor-rs/issues/267) が受け持つ。
 4. **新しく足す拡張の API の形でよいか。** レビューの推奨に沿って、`&mut` の形に直した（§2）。あわせて、生成する経路（`register_extension`）と探すだけの経路（`extension`）を分け、登録表から `Rc` と `RefCell` を外し、開始時の順序（ライブラリ側の列が先）を契約に書いた。レビューが認めた点は、識別子のキーを具体型の `TypeId` にすること、失敗を値の型 `ExtensionError` で返すこと、開始時の拡張を受ける構築子が `Result` を返すこと（既存の構築子は変えないこと）の3つである。再レビューで、この形でよいかを確かめてほしい。
-5. **ExtensionSpec のケース5を、弱めた形で移すか、除外の提案にするか。** 原典が確かめるのは、ライブラリが `reference.conf` に書いた拡張が、利用者が何も渡さないシステムでも作られることである。型付きの入力では「利用者が何も渡さない」形が作れない。この設計の案は、弱めた形で移すことである。テストの中で、ライブラリ側の列を組み立てる関数を分けて置き（ライブラリの申し出に当たる部分）、利用者側のコードはその拡張に触れない形にし、開始時に作られていることと回数が1であることを確かめる。弱める点は、申し出の経路（設定ファイルと classpath）が値の受け渡しに変わることである。もう1つの案は、ケース5を除外の提案にすることである。その場合、このノードは移植5件、作らない区分2件、除外1件になる。決めるのはオーナーであり、**オーナーの判断待ち**として置く。第2段は、この判断が出るまでケース5を除いた5件で進める（§10 の手順2にそろえた）。なお、[Issue #193](https://github.com/j5ik2o/fraktor-ng-rs/issues/193) のコメントに挙がっているオーナーの判断待ちは、作らない2件と JVM に固有の検査の2点であり、ケース5がオーナーへの伺いに含まれているかは、coordinator の側で確かめる事項として残す。
+5. **ExtensionSpec のケース5を、弱めた形で移すか、除外の提案にするか。** 原典が確かめるのは、ライブラリが `reference.conf` に書いた拡張が、利用者が何も渡さないシステムでも作られることである。型付きの入力では「利用者が何も渡さない」形が作れない。この設計の案は、弱めた形で移すことである。テストの中で、ライブラリ側の列を組み立てる関数を分けて置き（ライブラリの申し出に当たる部分）、利用者側のコードはその拡張に触れない形にし、開始時に作られていることと回数が1であることを確かめる。弱める点は、申し出の経路（設定ファイルと classpath）が値の受け渡しに変わることである。もう1つの案は、ケース5を除外の提案にすることである。その場合、このノードは移植5件、作らない区分2件、除外1件になる。決めるのはオーナーであり、**オーナーの判断待ち**として置く。第2段は、この判断が出るまでケース5を除いた5件で進める（§10 の手順2にそろえた）。なお、[Issue #193](https://github.com/ideo-plus/fraktor-rs/issues/193) のコメントに挙がっているオーナーの判断待ちは、作らない2件と JVM に固有の検査の2点であり、ケース5がオーナーへの伺いに含まれているかは、coordinator の側で確かめる事項として残す。
 
 ### 判断の結果（2026-11-26 の追記）
 
@@ -344,15 +344,15 @@ PropsCreationSpec と ExtensionSpec の2ノードが green になると、`docs/
 
 - 判断材料1（PropsCreationSpec のケース2からケース5）：オーナーが承認した。クロージャが引数を捕まえる形のまま移植し、JVM に固有の検査（実行時のコンストラクタ探しと `serialize-creators` の直列化の検査）は移さない。件数は変えず、移さなかった検査は台帳にケースごとの注記として書いた。条件だった I8 の観測は、作り手が捕まえた値を記録するテスト（`creator_captured_arguments_agree_with_the_actors_records`）を足して確かめている。
 - 判断材料2（ExtensionSpec のケース4とケース8）：オーナーが承認した。台帳では、`approved_by` と `approved_at` を付けた記録を、作らない区分の `cases.not_built` に置いた。代わりの例は `compile_fail` の doctest のままである。
-- 判断材料5（ExtensionSpec のケース5）：元帥の決定（2026-11-26）で、ケース5とケース6は後続の [Issue #277](https://github.com/j5ik2o/fraktor-ng-rs/issues/277) へ分けた。[Issue #193](https://github.com/j5ik2o/fraktor-ng-rs/issues/193) の完了条件は、この2件を除いた形に書き換えられた。台帳では2件とも未移植のまま触らず、ExtensionSpec のノードは red のままである。ノードを green にするのは #277 の仕事である。
+- 判断材料5（ExtensionSpec のケース5）：元帥の決定（2026-11-26）で、ケース5とケース6は後続の [Issue #277](https://github.com/ideo-plus/fraktor-rs/issues/277) へ分けた。[Issue #193](https://github.com/ideo-plus/fraktor-rs/issues/193) の完了条件は、この2件を除いた形に書き換えられた。台帳では2件とも未移植のまま触らず、ExtensionSpec のノードは red のままである。ノードを green にするのは #277 の仕事である。
 
 ## 9. 影響
 
 - **公開 API**：追加だけである。`fraktor_actor::kernel::extension` の型4つと、`ActorSystem` のメソッド4つ（`with_extensions`、`register_extension`、`extension`、`has_extension`）と、名前付きの生成の口（`actor_of_with_name`）を足す。既存の型、関数、構築子の署名と振る舞いは変えない。
 - **台帳**：対象の3ノードのうち2ノード（PropsCreationSpec、ExtensionSpec）の状態、件数、`verified_against: v2.0.0` を更新する。ActorSystemDispatcherSpec のノードは #193 では変えない（#268 の対象）。
 - **台帳のツール**：変更が必ず入る。ExtensionSpec のノードは移植6件と作らない区分2件の混在になり、レビューが現物で確かめたとおり、混在の勘定は `ledger/tools/verify_green.py` と `verify_red.py` に未実装である（`not_built` の語が0件）。第2段の範囲に、ツールの変更とその Python テストを含める。PropsCreationSpec の判断（§8 の判断材料1）の結果によっては、そちらのノードも混在になる。
-- **#234 への引き継ぎ**：3件ある。第1に、拡張の登録表は段1（[PR #266](https://github.com/j5ik2o/fraktor-ng-rs/pull/266)）の `Arc` への置き換えの対象には入らない。登録表は通常のフィールドであり、保持する値は `Arc<dyn Any + Send + Sync>` であるためである。第2に、段5（[Issue #256](https://github.com/j5ik2o/fraktor-ng-rs/issues/256)）で `ActorSystem` が複数のスレッドから使えるようになったら、生成中の識別子への要求は、Pekko の文書の約束どおり完了を待つ形に直す。そのときに、Quint の仕様 `crates/fraktor-actor/specs/extension_registry.qnt` を書く（§6 の条件）。第3に、段0b（[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243)。CAS の無い target）の範囲に、拡張の登録表が新しく加わる。CAS の無い target（thumbv6m）では、`Arc<E::Ext>` を `Arc<dyn Any + Send + Sync>` へ変える箇所が `portable_atomic_util::Arc` で書けない（再レビューが試作で確かめた E0308）。今の CI（thumbv7em）は落ちない。#243 が直す「`Arc<dyn …>` を作る所」の一覧に、登録表のこの箇所を加える。
-- **構築子の組み合わせ**：`with_extensions` は、setup とも失敗の受け手（failure catcher）とも組み合わせられない。段1の [PR #266](https://github.com/j5ik2o/fraktor-ng-rs/pull/266) は `with_setup_and_failure_catcher` を足すため、構築子の組み合わせはさらに増える。今回のケースは組み合わせを必要としないため、この issue では扱わない。
+- **#234 への引き継ぎ**：3件ある。第1に、拡張の登録表は段1（[PR #266](https://github.com/ideo-plus/fraktor-rs/pull/266)）の `Arc` への置き換えの対象には入らない。登録表は通常のフィールドであり、保持する値は `Arc<dyn Any + Send + Sync>` であるためである。第2に、段5（[Issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)）で `ActorSystem` が複数のスレッドから使えるようになったら、生成中の識別子への要求は、Pekko の文書の約束どおり完了を待つ形に直す。そのときに、Quint の仕様 `crates/fraktor-actor/specs/extension_registry.qnt` を書く（§6 の条件）。第3に、段0b（[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)。CAS の無い target）の範囲に、拡張の登録表が新しく加わる。CAS の無い target（thumbv6m）では、`Arc<E::Ext>` を `Arc<dyn Any + Send + Sync>` へ変える箇所が `portable_atomic_util::Arc` で書けない（再レビューが試作で確かめた E0308）。今の CI（thumbv7em）は落ちない。#243 が直す「`Arc<dyn …>` を作る所」の一覧に、登録表のこの箇所を加える。
+- **構築子の組み合わせ**：`with_extensions` は、setup とも失敗の受け手（failure catcher）とも組み合わせられない。段1の [PR #266](https://github.com/ideo-plus/fraktor-rs/pull/266) は `with_setup_and_failure_catcher` を足すため、構築子の組み合わせはさらに増える。今回のケースは組み合わせを必要としないため、この issue では扱わない。
 - **アクターの中から拡張を取る経路**：Pekko の `context.system.extension` に当たる経路は、この issue の範囲の外である。今回のケースはどれも使わない。必要になったときに、別の issue で扱う。
 - **保存済みのデータと上流**：影響は無い。保存済みの形式は変えず、Pekko の上流へ送るものも無い。
 - **守りの仕組み**：CI の必須チェックは変えない。第2段で、移植したテストと性質テストが必須チェックの中で動くようになる。Quint の仕様は足さないため、quint のジョブの対象も変わらない。
@@ -374,7 +374,7 @@ PropsCreationSpec と ExtensionSpec の2ノードが green になると、`docs/
 
 | 指摘 | 対応 | 内容 |
 |:---|:---|:---|
-| 高 H1（`create_extension(&self, &ActorSystem)` では原典の拡張2つが書けない） | 直した | 生成を `create_extension(&self, system: &mut ActorSystem)` にし、登録と取得も `&mut` を基本の形にした。名前付きでトップレベルのアクターを作る口 `actor_of_with_name` を足す設計にした。ケース1の「同じシステムを保持する」は、拡張がシステムの名前を保持し、名前の一致で観測する形にした。この設計が基点の main を前提にし、段1の [PR #266](https://github.com/j5ik2o/fraktor-ng-rs/pull/266) のマージを待たないことも書いた（§2 の前提の節） |
+| 高 H1（`create_extension(&self, &ActorSystem)` では原典の拡張2つが書けない） | 直した | 生成を `create_extension(&self, system: &mut ActorSystem)` にし、登録と取得も `&mut` を基本の形にした。名前付きでトップレベルのアクターを作る口 `actor_of_with_name` を足す設計にした。ケース1の「同じシステムを保持する」は、拡張がシステムの名前を保持し、名前の一致で観測する形にした。この設計が基点の main を前提にし、段1の [PR #266](https://github.com/ideo-plus/fraktor-rs/pull/266) のマージを待たないことも書いた（§2 の前提の節） |
 | 中 M1（`extension` が Pekko の文書と違って生成してしまう） | 直した | 生成する経路 `register_extension`（原典の `apply` と `registerExtension`）と、探すだけの経路 `extension`（未登録は `Err`）に分けた（§2） |
 | 中 M2（生成中の扱いと `Rc<RefCell<..>>` が #234 の計画と合わない） | 直した | 登録表を通常のフィールドの `BTreeMap` にし、`Rc` と `RefCell` を外した。保持する値は `Arc<dyn Any + Send + Sync>` で、段1の置き換えの対象に入らない。生成中の要求を待つ形への直しと、そのときの Quint の仕様は、段5への引き継ぎとして §9 に書いた |
 | 中 M3（panic で印が残り、循環と巻き戻しにテストが無い） | 直した | 巻き戻しのときの振る舞いを決めて §2 の要点4に書いた（panic は伝え、印は残り、後の要求は `Err`）。再入と巻き戻しの単体テストを、台帳の外に置くことにした |
@@ -399,10 +399,10 @@ PropsCreationSpec と ExtensionSpec の2ノードが green になると、`docs/
 
 | 指摘 | 対応 | 内容 |
 |:---|:---|:---|
-| 中 N1（`actor_of_with_name` で、名前が重なったときと使えないときの振る舞いが決まっていない） | 直した | 署名を `Result<ActorRef, InvalidActorNameException>` を返す形にし、前例の `ActorContext::actor_of` に合わせた。名前の検証は、main にすでにある `ActorPath::validate_path_element` をそのまま使うことを確かめた（空文字、先頭の `$`、不正な `%` エスケープ、非 ASCII、禁止文字とその位置が、この1本の文面で足りる。[Issue #194](https://github.com/j5ik2o/fraktor-ng-rs/issues/194) の設計 §2.2 も同じ検証を生成の経路へつなぐ計画であり、生成子と接続の置き場所は先に実装した側に合わせる）。トップレベルの名前の登録表を executor に置き、停止したら名前を返すこと、終了済みのシステムでは `InvalidActorNameException::terminating()` を返すことを決めた。重なりと再利用と不正な名前の単体テストを §10 の手順3に足した（§2 の名前付きの生成の節、§4） |
+| 中 N1（`actor_of_with_name` で、名前が重なったときと使えないときの振る舞いが決まっていない） | 直した | 署名を `Result<ActorRef, InvalidActorNameException>` を返す形にし、前例の `ActorContext::actor_of` に合わせた。名前の検証は、main にすでにある `ActorPath::validate_path_element` をそのまま使うことを確かめた（空文字、先頭の `$`、不正な `%` エスケープ、非 ASCII、禁止文字とその位置が、この1本の文面で足りる。[Issue #194](https://github.com/ideo-plus/fraktor-rs/issues/194) の設計 §2.2 も同じ検証を生成の経路へつなぐ計画であり、生成子と接続の置き場所は先に実装した側に合わせる）。トップレベルの名前の登録表を executor に置き、停止したら名前を返すこと、終了済みのシステムでは `InvalidActorNameException::terminating()` を返すことを決めた。重なりと再利用と不正な名前の単体テストを §10 の手順3に足した（§2 の名前付きの生成の節、§4） |
 | 低 L1（panic のあとに返る `Err` は、循環のときの `Err` と区別できない） | 直した | API の文書に「後の要求は、最初の panic の中身ではなく、生成中を示す `Err` を返す」ことまで書く形にし、Pekko が同じ例外を投げ直すこととの違いを §2 の要点4に明記した |
-| 低 L2（段0が main に入ったことが §2 に入っていない） | 直した | §2 の no_std の節に、段0（[PR #262](https://github.com/j5ik2o/fraktor-ng-rs/pull/262)）が main に入り、kernel の `Arc` は `kernel::sync::Arc` を使うことを足した。thumbv6m で `Arc<dyn Any + Send + Sync>` へ変える箇所が書けない件は、[Issue #243](https://github.com/j5ik2o/fraktor-ng-rs/issues/243) への引き継ぎとして §9 に足した |
+| 低 L2（段0が main に入ったことが §2 に入っていない） | 直した | §2 の no_std の節に、段0（[PR #262](https://github.com/ideo-plus/fraktor-rs/pull/262)）が main に入り、kernel の `Arc` は `kernel::sync::Arc` を使うことを足した。thumbv6m で `Arc<dyn Any + Send + Sync>` へ変える箇所が書けない件は、[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243) への引き継ぎとして §9 に足した |
 | 低 L3（ケース5の扱いが §8 と §10 で食い違う） | 直した | 判断が出るまではケース5を除いた5件で進めることにそろえ、§7 の表と §10 の手順2を直した。ケース5がオーナーへの伺いに含まれているかは、coordinator の側で確かめる事項として §8 の判断材料5に残した |
-| 低 L4（計画外の前提の受け持ちを指す） | 直した | 受け持ちは [Issue #267](https://github.com/j5ik2o/fraktor-ng-rs/issues/267) であることを、§1 の対応表の後の段落と §8 の判断材料3に書いた |
+| 低 L4（計画外の前提の受け持ちを指す） | 直した | 受け持ちは [Issue #267](https://github.com/ideo-plus/fraktor-rs/issues/267) であることを、§1 の対応表の後の段落と §8 の判断材料3に書いた |
 | 低 L5（「原典より弱める部分は無い」の範囲） | 直した | 作り手が捕まえた値の観測についての文であることを、範囲を限って書き直した（§1） |
-| 低 L6（構築子の組み合わせへの一言） | 直した | `with_extensions` が setup とも失敗の受け手とも組み合わせられないことと、[PR #266](https://github.com/j5ik2o/fraktor-ng-rs/pull/266) で組み合わせがさらに増えることを、§9 に書いた |
+| 低 L6（構築子の組み合わせへの一言） | 直した | `with_extensions` が setup とも失敗の受け手とも組み合わせられないことと、[PR #266](https://github.com/ideo-plus/fraktor-rs/pull/266) で組み合わせがさらに増えることを、§9 に書いた |

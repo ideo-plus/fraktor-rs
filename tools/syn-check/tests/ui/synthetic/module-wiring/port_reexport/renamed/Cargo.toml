@@ -1,2 +1,0 @@
-[workspace]
-members = ["crates/fraktor-actor-kernel", "crates/other-port"]
