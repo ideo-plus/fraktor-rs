@@ -47,7 +47,10 @@ actor-tests/src/test/scala/org/apache/pekko/pattern/PipeToSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/pattern/RetrySpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/routing/RandomSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/routing/RoundRobinSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/routing/ScatterGatherFirstCompletedSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/routing/SmallestMailboxSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/AsciiStringCopySpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/ByteIteratorSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/ByteStringBuilderScala213PlusSpec.scala	no-report

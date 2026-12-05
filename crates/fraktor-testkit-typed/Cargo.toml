@@ -49,6 +49,11 @@ path = "tests/typed/stash_buffer_mbt_test.rs"
 name = "behavior_test_kit_spec"
 path = "tests/testkit/behavior_test_kit_spec.rs"
 
+# Negative controls of the effects of spawn, stop and watch (#1333).
+[[test]]
+name = "behavior_test_kit_effect_test"
+path = "tests/testkit/behavior_test_kit_effect_test.rs"
+
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

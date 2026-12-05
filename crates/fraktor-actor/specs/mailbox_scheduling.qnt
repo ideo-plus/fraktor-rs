@@ -44,6 +44,24 @@
 // needs this for DeathWatch: a Watch that reaches a closed mailbox is answered
 // from dead letters with a DeathWatchNotification.
 //
+// The gate is the one lock of the kernel's mailbox (Mailbox.gate, #1281). A
+// send, a system send, and each step a run takes on the system queue or on
+// the actor's slot take it and let it go within one action. A close holds it
+// across two: it takes the gate, closes the mailbox and moves out what it held
+// (closeOutside, or processSystem with Terminate), and releaseGate lets the
+// gate go. What the close moved out is let go of after releaseGate, outside
+// the gate: the senders waiting for room are woken (wake), and the actor,
+// which the close took from its slot or which the run hands back to a slot
+// that has closed, is dropped (dropCell, then dropDone). A waker and the
+// actor's Drop are code the mailbox does not own, and that code may call the
+// same mailbox again while it runs (reenter). The kernel's lock is not
+// re-entrant, so such a call made while the gate is held never returns.
+// Pekko's mailbox has no lock of this kind: its status word changes by
+// compare-and-set, and Mailbox.cleanUp hands what was left to dead letters
+// with no lock held. The mistakes are actions that `step` leaves out:
+//   wakeBugUnderLock, dropCellBugUnderLock : the close wakes the senders or
+//                     drops the actor while it still holds the gate.
+//
 // The modes other than Fixed are the mistakes the design avoids. They are
 // reached only through initWith in the runs below, so `init` (and the CI's
 // `quint run --invariant=invariant`) explores the fixed mailbox only.
@@ -156,6 +174,10 @@ module mailbox_scheduling {
   // DEmptied: under ClearFlagAfterDrain, the run saw the queue empty and has
   // not lowered the flag yet.
   type DrainStep = DNone | DDraining | DEmptied
+  // Where the actor is. WithRun: a run took it from its slot. Owed: a close
+  // moved it out of its slot, or the run handed it back to a closed slot, and
+  // nobody has dropped it yet. Dropping: its Drop is running.
+  type CellAt = InSlot | WithRun | Owed | Dropping | Dropped
 
   type State = {
     closed: bool,
@@ -189,6 +211,15 @@ module mailbox_scheduling {
     // count in the conservation of messages, and only a fatal panic makes them.
     lostToFatal: int,
     sysLostToFatal: int,
+    // A close holds the gate (#1281).
+    gateHeld: bool,
+    cell: CellAt,
+    // The close has not yet woken the senders waiting for room.
+    wakeOwed: bool,
+    // Ghosts: a wake or a drop started while the gate was held, and a call
+    // from that code came back to the mailbox while the gate was held.
+    foreignCallUnderLock: bool,
+    reentryUnderLock: bool,
   }
   // drained: the run has handled every waiting system message since it last took a normal message.
   // drainMark: how many system messages had been handled when the run last saw the queue empty.
@@ -222,6 +253,11 @@ module mailbox_scheduling {
       { ...s, scheduled: true, submitted: s.submitted + 1, staleSubmission: sawWork and not(hasWorkIn(s)) }
     else { ...s, scheduled: true }
 
+  // Mailbox.release_cell: a run hands the actor back to its slot, or, when the
+  // mailbox has closed, gets it back to drop outside the gate.
+  pure def cellBack(s: State): CellAt = if (s.cell != WithRun) s.cell else if (s.closed) Owed else InSlot
+
+  def gateFree: bool = not(st.gateHeld)
   def phaseOf(w: str): WorkerPhase = workers.get(w).phase
   def countIn(phases: Set[WorkerPhase]): int = WORKERS.filter(w => phases.contains(phaseOf(w))).size()
   def active: int = countIn(Set(Running, Invoking, Finishing))
@@ -301,10 +337,19 @@ module mailbox_scheduling {
   val noHiddenSystemMessage =
     (not(st.closed) and st.sys.length() > 0) implies (st.sysFlag or WORKERS.exists(w => workers.get(w).drain == DDraining))
 
+  // A wake and a drop run outside the gate. The replay cannot see the gate,
+  // so only the spec keeps these two (wakeUnderTheLockTest, dropUnderTheLockTest).
+  val noForeignCallUnderLock = not(st.foreignCallUnderLock)
+  // Nothing comes back to the mailbox while the gate is held.
+  val noReentryUnderLock = not(st.reentryUnderLock)
+  // An open mailbox keeps the actor: in its slot or with the run.
+  val openMailboxKeepsTheActor = not(st.closed) implies Set(InSlot, WithRun).contains(st.cell)
+
   val invariant = atMostOneRunner and scheduledMatchesTheRun and noStrandedMessage and noInvokeWhileSuspended
     and noInvokeAfterClose and closedHoldsNothing and throughputRespected and messagesConserved
     and systemMessagesConserved and submittedWithWorkOrStaleRead and settledMeansIdle and systemBeforeNormal
     and noSystemSinceDrain and noHiddenSystemMessage and lossOnlyWhenFatal
+    and noForeignCallUnderLock and noReentryUnderLock and openMailboxKeepsTheActor
 
   // ---- initial states ----------------------------------------------------
 
@@ -315,6 +360,7 @@ module mailbox_scheduling {
       controlLeft: CONTROL_BUDGET, pendingDecision: 0, sent: 0, processed: 0, deadLettered: 0,
       sysSent: 0, sysProcessed: 0, sysDeadLettered: 0, started: 0, externalSuspendsPending: 0,
       staleSubmission: false, fatal: false, lostToFatal: 0, sysLostToFatal: 0,
+      gateHeld: false, cell: InSlot, wakeOwed: false, foreignCallUnderLock: false, reentryUnderLock: false,
     },
     workers' = WORKERS.mapBy(_ => { phase: Free, batch: 0, drained: false, drainMark: 0, drain: DNone, sawWork: false }),
     senders' = SENDERS.mapBy(_ => { phase: SReady, left: SENDS_PER_SENDER, sawWork: false }),
@@ -340,6 +386,7 @@ module mailbox_scheduling {
     all {
       sd.phase == SReady,
       sd.left > 0,
+      gateFree,
       if (st.closed)
         setSender(s, SReady, sd.left - 1, false, { ...st, sent: st.sent + 1, deadLettered: st.deadLettered + 1 })
       else if (mode == LateEnqueue) setSender(s, SEnqueuing, sd.left - 1, false, { ...st, sent: st.sent + 1 })
@@ -400,6 +447,7 @@ module mailbox_scheduling {
   action control(c: str, k: SysMsg): bool = all {
     regs.get(c).phase == RIdle,
     st.controlLeft > 0,
+    gateFree,
     val spent = {
       ...st,
       controlLeft: st.controlLeft - 1,
@@ -420,6 +468,7 @@ module mailbox_scheduling {
   action decide: bool = all {
     st.pendingDecision > 0,
     not(st.closed),
+    gateFree,
     regs.get(PARENT).phase == RIdle,
     setReg(PARENT, RReading, false, {
       ...st,
@@ -457,10 +506,11 @@ module mailbox_scheduling {
   action take(w: str): bool = all {
     phaseOf(w) == Free,
     st.submitted > 0,
+    gateFree,
     setWorkerTo(
       w,
       { ...workers.get(w), phase: Running, batch: 0, drained: false, drain: DNone },
-      { ...st, submitted: st.submitted - 1, staleSubmission: false },
+      { ...st, submitted: st.submitted - 1, staleSubmission: false, cell: if (st.cell == InSlot) WithRun else st.cell },
     ),
   }
 
@@ -473,6 +523,7 @@ module mailbox_scheduling {
     all {
       phaseOf(w) == Running,
       not(st.closed),
+      gateFree,
       if (mode == ClearFlagAfterDrain) all {
         wk.drain == DEmptied,
         setWorkerTo(w, { ...wk, drain: DNone }, { ...st, sysFlag: false }),
@@ -489,6 +540,7 @@ module mailbox_scheduling {
     mode == ClearFlagAfterDrain,
     phaseOf(w) == Running,
     not(st.closed),
+    gateFree,
     st.sysFlag,
     workers.get(w).drain == DNone,
     setWorkerTo(w, { ...workers.get(w), drain: DDraining, drained: false }, st),
@@ -500,6 +552,7 @@ module mailbox_scheduling {
   action processSystem(w: str): bool = all {
     phaseOf(w) == Running,
     not(st.closed),
+    gateFree,
     workers.get(w).drain == DDraining,
     st.sys.length() > 0,
     val rest = { ...st, sys: st.sys.tail(), sysProcessed: st.sysProcessed + 1 }
@@ -510,6 +563,8 @@ module mailbox_scheduling {
           ...rest,
           closed: true,
           scheduled: false,
+          gateHeld: true,
+          wakeOwed: true,
           queue: 0,
           sys: [],
           deadLettered: rest.deadLettered + rest.queue,
@@ -572,6 +627,7 @@ module mailbox_scheduling {
   // is spent).
   action decideFinish(w: str): bool = all {
     phaseOf(w) == Running,
+    gateFree,
     st.closed or (not(canInvoke(w)) and not(st.sysFlag) and workers.get(w).drain == DNone),
     setWorker(w, Finishing, workers.get(w).batch, st),
   }
@@ -579,10 +635,11 @@ module mailbox_scheduling {
   // setAsIdle. The fixed run asks to be scheduled again; LostWakeup does not.
   action finishIdle(w: str): bool = all {
     phaseOf(w) == Finishing,
+    gateFree,
     setWorkerTo(
       w,
       { ...workers.get(w), phase: if (mode == LostWakeup) Free else Rescheduling, batch: 0, drained: false, drain: DNone },
-      { ...st, scheduled: false },
+      { ...st, scheduled: false, cell: cellBack(st) },
     ),
   }
 
@@ -611,10 +668,14 @@ module mailbox_scheduling {
   // the waiting run in the pool.
   action closeOutside: bool = all {
     not(st.closed),
+    gateFree,
     mode == CloseDuringRun or countIn(Set(Free)) == WORKERS.size(),
     setState({
       ...st,
       closed: true,
+      gateHeld: true,
+      wakeOwed: true,
+      cell: if (st.cell == InSlot) Owed else st.cell,
       queue: 0,
       sys: [],
       deadLettered: st.deadLettered + st.queue,
@@ -655,6 +716,7 @@ module mailbox_scheduling {
     },
     {
       ...after,
+      cell: cellBack(after),
       scheduled: if (mode == PanicKeepsScheduled) after.scheduled else false,
       sysFlag: if (mode == PanicDropsSysFlag) after.sysFlag else after.sysFlag or after.sys.length() > 0,
       fatal: after.fatal or mode != PanicAsRecoverable,
@@ -664,6 +726,7 @@ module mailbox_scheduling {
   // `receive` panics with no catcher: the message it was handling is lost.
   action panicInvoke(w: str): bool = all {
     phaseOf(w) == Invoking,
+    gateFree,
     unwind(w, { ...st, lostToFatal: st.lostToFatal + 1 }),
   }
 
@@ -672,6 +735,7 @@ module mailbox_scheduling {
   action panicSystem(w: str): bool = all {
     phaseOf(w) == Running,
     not(st.closed),
+    gateFree,
     workers.get(w).drain == DDraining,
     st.sys.length() > 0,
     unwind(w, { ...st, sys: st.sys.tail(), sysLostToFatal: st.sysLostToFatal + 1 }),
@@ -685,6 +749,7 @@ module mailbox_scheduling {
   action failSystem(w: str): bool = all {
     phaseOf(w) == Running,
     not(st.closed),
+    gateFree,
     workers.get(w).drain == DDraining,
     st.sys.length() > 0,
     st.sys.head().kind != Terminate,
@@ -698,6 +763,65 @@ module mailbox_scheduling {
       if (mode == SilentSystemFailure) rest
       else { ...rest, suspendCount: applied + 1, pendingDecision: rest.pendingDecision + 1 }
     setWorker(w, Running, workers.get(w).batch, after),
+  }
+
+  // ---- the gate of a close (#1281) ----------------------------------------
+
+  // The close lets the gate go: Mailbox::close returns what it moved out.
+  action releaseGate: bool = all {
+    st.gateHeld,
+    setState({ ...st, gateHeld: false }),
+  }
+
+  // A wake or the start of a drop: code the mailbox does not own. It records
+  // whether the gate was still held when it started.
+  pure def foreignCall(s: State): State = { ...s, foreignCallUnderLock: s.foreignCallUnderLock or s.gateHeld }
+
+  // Mailbox::close wakes the senders that wait for room in the drained queue,
+  // after it has let the gate go; each finds the mailbox closed.
+  action wake: bool = all {
+    st.wakeOwed,
+    gateFree,
+    setState({ ...foreignCall(st), wakeOwed: false }),
+  }
+
+  // The caller of close, or the guard of the run, drops the actor it got back.
+  action dropCell: bool = all {
+    st.cell == Owed,
+    gateFree,
+    setState({ ...foreignCall(st), cell: Dropping }),
+  }
+
+  // The actor's Drop sends to its own mailbox. The send takes the gate, so it
+  // records whether the gate was held; the mailbox is closed, and the message
+  // is a dead letter.
+  action reenter: bool = all {
+    st.cell == Dropping,
+    setState({
+      ...st,
+      sent: st.sent + 1,
+      deadLettered: st.deadLettered + 1,
+      reentryUnderLock: st.reentryUnderLock or st.gateHeld,
+    }),
+  }
+
+  action dropDone: bool = all {
+    st.cell == Dropping,
+    setState({ ...st, cell: Dropped }),
+  }
+
+  // The mistakes, which `step` leaves out: the close wakes the senders or
+  // drops the actor before it lets the gate go.
+  action wakeBugUnderLock: bool = all {
+    st.wakeOwed,
+    st.gateHeld,
+    setState({ ...foreignCall(st), wakeOwed: false }),
+  }
+
+  action dropCellBugUnderLock: bool = all {
+    st.cell == Owed,
+    st.gateHeld,
+    setState({ ...foreignCall(st), cell: Dropping }),
   }
 
   // The termination is one of the outside operations, not a branch of its
@@ -721,6 +845,7 @@ module mailbox_scheduling {
       take(w), clearSysFlag(w), beginDrain(w), processSystem(w), drainDone(w), startInvoke(w), endInvoke(w),
       failInvoke(w), decideFinish(w), finishIdle(w), finishRegister(w), finishFetchOr(w),
       yieldRun(w), panicInvoke(w), panicSystem(w), failSystem(w),
+      releaseGate, wake, dropCell, reenter, dropDone,
     }
   }
 
@@ -807,7 +932,8 @@ module mailbox_scheduling {
   // A message to a closed mailbox is a dead letter.
   run sendAfterCloseIsADeadLetterTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(take("w1"))
-      .then(control("c1", Terminate)).then(clearSysFlag("w1")).then(processSystem("w1")).then(send("s2"))
+      .then(control("c1", Terminate)).then(clearSysFlag("w1")).then(processSystem("w1")).then(releaseGate)
+      .then(send("s2"))
       .expect(st.closed and st.deadLettered == 2 and closedHoldsNothing and messagesConserved)
 
   // The system messages behind Terminate, such as a Watch, go to dead letters
@@ -819,7 +945,7 @@ module mailbox_scheduling {
 
   run systemMessageAfterCloseIsADeadLetterTest =
     initWith(Fixed).then(control("c1", Terminate)).then(regRead("c1")).then(regFetchOr("c1")).then(take("w1"))
-      .then(clearSysFlag("w1")).then(processSystem("w1")).then(control("c2", Suspend))
+      .then(clearSysFlag("w1")).then(processSystem("w1")).then(releaseGate).then(control("c2", Suspend))
       .expect(st.sysDeadLettered == 1 and systemMessagesConserved and closedHoldsNothing)
 
   // An outside suspend followed by an outside resume lets the actor go on.
@@ -916,6 +1042,51 @@ module mailbox_scheduling {
       .then(take("w2")).then(clearSysFlag("w2")).then(processSystem("w2")).then(drainDone("w2"))
       .then(decideFinish("w2")).then(finishIdle("w2")).then(finishRegister("w2"))
       .expect(st.suspendCount == 0 and settled and invariant)
+
+  // ---- runs: the gate of a close (#1281) ---------------------------------
+
+  // The end of the system takes the actor out of its slot under the gate,
+  // and wakes the senders and drops the actor after it lets the gate go. The
+  // actor's Drop sends to its own mailbox and meets a closed one.
+  run closeOutsideDropsTheActorOutsideTheGateTest =
+    initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(closeOutside)
+      .expect(st.gateHeld and st.cell == Owed and st.wakeOwed and invariant)
+      .then(dropCell).fail()
+
+  run closeOutsideLetsGoOfTheGateFirstTest =
+    initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(closeOutside).then(releaseGate).then(wake).then(dropCell).then(reenter).then(dropDone)
+      .expect(st.cell == Dropped and not(st.wakeOwed) and st.deadLettered == 2 and invariant)
+
+  // A run that handles Terminate closes the mailbox with the actor in its
+  // hands; it hands the actor back to the closed slot after the gate is free,
+  // and gets it back to drop.
+  run terminateInTheRunDropsTheActorAtTheEndTest =
+    initWith(Fixed).then(control("c1", Terminate)).then(regRead("c1")).then(regFetchOr("c1")).then(take("w1"))
+      .then(clearSysFlag("w1")).then(processSystem("w1"))
+      .expect(st.gateHeld and st.cell == WithRun and invariant)
+      .then(releaseGate).then(decideFinish("w1")).then(finishIdle("w1"))
+      .expect(st.cell == Owed and invariant)
+      .then(dropCell).then(reenter).then(dropDone).then(wake)
+      .expect(st.cell == Dropped and invariant)
+
+  // The run does not go on while the close it made still holds the gate.
+  run theRunWaitsForTheGateTest =
+    initWith(Fixed).then(control("c1", Terminate)).then(regRead("c1")).then(regFetchOr("c1")).then(take("w1"))
+      .then(clearSysFlag("w1")).then(processSystem("w1")).then(decideFinish("w1")).fail()
+
+  // The mistakes: a wake or a drop under the gate, and a Drop that calls the
+  // mailbox again while the gate is held, which never returns in the kernel.
+  run wakeUnderTheLockTest =
+    initWith(Fixed).then(closeOutside).then(wakeBugUnderLock)
+      .expect(not(noForeignCallUnderLock) and not(invariant))
+
+  run dropUnderTheLockTest =
+    initWith(Fixed).then(closeOutside).then(dropCellBugUnderLock)
+      .expect(not(noForeignCallUnderLock) and not(invariant))
+      .then(reenter)
+      .expect(not(noReentryUnderLock) and not(invariant))
 
   // ---- runs: the mistakes (negative controls) ----------------------------
 

@@ -18,6 +18,7 @@
 
 mod actor_ref_impl;
 mod actor_ref_value;
+mod any_actor_ref;
 mod nothing_ref;
 
 pub use actor_ref_impl::ActorRefImpl;
