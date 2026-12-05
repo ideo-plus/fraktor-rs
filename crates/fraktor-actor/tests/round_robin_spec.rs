@@ -14,19 +14,24 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Regression tests for `RoundRobinPool` / `RoundRobinGroup` and router
-//! management messages (`RoundRobinSpec.scala` port, refs #269).
+//! Ports of Pekko v2.0.0
+//! `actor-tests/src/test/scala/org/apache/pekko/routing/RoundRobinSpec.scala`.
+//!
+//! The original's `TestLatch`es count down from the routees; the port
+//! counts up shared counters and checks them once the system is idle. Its
+//! `Await.result(actor ? "hit")` asks one message at a time, as the port
+//! does.
 
 use core::time::Duration;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, GroupRouterConfig, PoisonPill, PoolKind, Props, RouterConfig, Terminated,
+  Actor, ActorContext, GroupRouterConfig, PoolKind, Props, RouterConfig, Terminated,
 };
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -34,308 +39,338 @@ use fraktor_actor_kernel::kernel::routing::{
   AddRoutee, AdjustPoolSize, Broadcast, GetRoutees, RemoveRoutee, RoundRobinRoutingLogic, Routee, Routees, Router,
 };
 
-fn new_system(name: &str) -> ActorSystem {
-  ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
+const CONNECTION_COUNT: usize = 10;
+const ITERATION_COUNT: usize = 10;
+
+fn system() -> ActorSystem {
+  ActorSystem::new("RoundRobinSpec", Arc::new(ChannelBoundary::new()))
 }
 
-struct CountingRoutee {
-  counts: Arc<Mutex<BTreeMap<String, usize>>>,
-  stopped: Arc<Mutex<Vec<String>>>,
+fn round_robin_pool(nr_of_instances: usize) -> RouterConfig {
+  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances, router_dispatcher: None }
 }
 
-impl Actor for CountingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.is::<i32>() || message.is::<&'static str>() {
-      let path = context.self_ref().path().to_string();
-      *self.counts.lock().unwrap().entry(path).or_insert(0) += 1;
+fn routee_size(system: &mut ActorSystem, router: &ActorRef) -> usize {
+  let ask = router.ask(GetRoutees);
+  system.run_until_idle();
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().len()
+}
+
+fn ask<T: Clone + 'static>(system: &mut ActorSystem, target: &ActorRef, message: &'static str) -> T {
+  let ask = target.ask(message);
+  system.run_until_idle();
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the routee answers");
+  reply.downcast_ref::<T>().cloned().expect("the reply has the expected type")
+}
+
+/// Counts the "hello"s and the stops of the routees: the original's
+/// `helloLatch` and `stopLatch`.
+#[derive(Clone, Default)]
+struct Latches {
+  hello: Arc<AtomicUsize>,
+  stop: Arc<AtomicUsize>,
+}
+
+struct HelloRoutee(Latches);
+
+impl Actor for HelloRoutee {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"hello") {
+      self.0.hello.fetch_add(1, Ordering::SeqCst);
     }
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
-    self.stopped.lock().unwrap().push(context.self_ref().path().to_string());
+  fn post_stop(&mut self) {
+    self.0.stop.fetch_add(1, Ordering::SeqCst);
   }
 }
 
-struct WatchTerminatedActor {
+fn hello_routee(latches: &Latches) -> Props {
+  let latches = latches.clone();
+  Props::new(move || HelloRoutee(latches.clone()))
+}
+
+/// The original's routee with `lazy val id = counter.getAndIncrement()`.
+struct IdRoutee {
+  counter: Arc<AtomicUsize>,
+  id: Option<usize>,
+  done: Arc<AtomicUsize>,
+}
+
+impl Actor for IdRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&'static str>() {
+      | Some(&"hit") => {
+        let id = *self.id.get_or_insert_with(|| self.counter.fetch_add(1, Ordering::SeqCst));
+        let sender = context.sender();
+        context.tell(&sender, id);
+      },
+      | Some(&"end") => {
+        self.done.fetch_add(1, Ordering::SeqCst);
+      },
+      | _ => {},
+    }
+  }
+}
+
+/// A routee that answers "hit" with its name and counts the "end"s.
+struct NameRoutee {
+  done: Arc<AtomicUsize>,
+}
+
+impl Actor for NameRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&'static str>() {
+      | Some(&"hit") => {
+        let sender = context.sender();
+        context.tell(&sender, context.self_ref().path().name().to_string());
+      },
+      | Some(&"end") => {
+        self.done.fetch_add(1, Ordering::SeqCst);
+      },
+      | _ => {},
+    }
+  }
+}
+
+struct EmptyBehavior;
+
+impl Actor for EmptyBehavior {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn count<K: Ord>(replies: &mut BTreeMap<K, usize>, key: K) {
+  *replies.entry(key).or_insert(0) += 1;
+}
+
+// --- "round robin pool" ---
+#[test]
+fn be_able_to_shut_down_its_instance() {
+  let mut system = system();
+  let latches = Latches::default();
+  let actor = system.actor_of_named(hello_routee(&latches).with_router(round_robin_pool(5)), "round-robin-shutdown").unwrap();
+
+  for _ in 0..5 {
+    actor.tell("hello", system.dead_letters());
+  }
+  system.run_until_idle();
+  assert_eq!(latches.hello.load(Ordering::SeqCst), 5);
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(latches.stop.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn deliver_messages_in_a_round_robin_fashion() {
+  let mut system = system();
+  let counter = Arc::new(AtomicUsize::new(0));
+  let done = Arc::new(AtomicUsize::new(0));
+  let routee = Props::new({
+    let counter = Arc::clone(&counter);
+    let done = Arc::clone(&done);
+    move || IdRoutee { counter: Arc::clone(&counter), id: None, done: Arc::clone(&done) }
+  });
+  let actor = system.actor_of_named(routee.with_router(round_robin_pool(CONNECTION_COUNT)), "round-robin").unwrap();
+
+  let mut replies = BTreeMap::new();
+  for _ in 0..ITERATION_COUNT * CONNECTION_COUNT {
+    let id: usize = ask(&mut system, &actor, "hit");
+    count(&mut replies, id);
+  }
+  assert_eq!(counter.load(Ordering::SeqCst), CONNECTION_COUNT);
+
+  actor.tell(Broadcast::new("end"), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(done.load(Ordering::SeqCst), CONNECTION_COUNT);
+
+  assert!(replies.values().all(|&n| n == ITERATION_COUNT), "{replies:?}");
+}
+
+#[test]
+fn deliver_a_broadcast_message_using_the_bang() {
+  let mut system = system();
+  let latches = Latches::default();
+  let actor =
+    system.actor_of_named(hello_routee(&latches).with_router(round_robin_pool(5)), "round-robin-broadcast").unwrap();
+
+  actor.tell(Broadcast::new("hello"), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(latches.hello.load(Ordering::SeqCst), 5);
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(latches.stop.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn be_controlled_with_management_messages() {
+  let mut system = system();
+  let actor = system
+    .actor_of_named(Props::new(|| EmptyBehavior).with_router(round_robin_pool(3)), "round-robin-managed")
+    .unwrap();
+
+  assert_eq!(routee_size(&mut system, &actor), 3);
+  actor.tell(AdjustPoolSize::new(4), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &actor), 7);
+  actor.tell(AdjustPoolSize::new(-2), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &actor), 5);
+
+  // The original's `system.actorSelection("/user/other")`: the port builds
+  // the path from the router's, a child of `/user`.
+  let user_other = actor.path().parent().with_child("other");
+  assert_eq!(user_other.to_string_without_address(), "/user/other");
+  let other = Routee::ActorSelection(system.actor_selection(&user_other));
+  actor.tell(AddRoutee::new(other.clone()), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &actor), 6);
+  actor.tell(RemoveRoutee::new(other), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &actor), 5);
+}
+
+#[test]
+fn not_shrink_below_1_routee_with_adjust_pool_size() {
+  let mut system = system();
+  let actor = system
+    .actor_of_named(Props::new(|| EmptyBehavior).with_router(round_robin_pool(3)), "round-robin-min-one")
+    .unwrap();
+
+  assert_eq!(routee_size(&mut system, &actor), 3);
+  actor.tell(AdjustPoolSize::new(-10), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &actor), 1);
+}
+
+// --- "round robin group" ---
+// The original's group test shares its name with the pool's; the port
+// names it after the group.
+// under "round robin group must"
+// "deliver messages in a round robin fashion"
+#[test]
+fn round_robin_group_delivers_messages_in_a_round_robin_fashion() {
+  let mut system = system();
+  let done = Arc::new(AtomicUsize::new(0));
+  let paths: Vec<String> = (1..=CONNECTION_COUNT)
+    .map(|n| {
+      let done = Arc::clone(&done);
+      let target = system
+        .actor_of_named(Props::new(move || NameRoutee { done: Arc::clone(&done) }), &format!("target-{n}"))
+        .unwrap();
+      target.path().to_string_without_address()
+    })
+    .collect();
+  let actor = system
+    .actor_of_named(
+      Props::empty().with_group_router(GroupRouterConfig { kind: GroupKind::RoundRobin, paths, router_dispatcher: None }),
+      "round-robin-group1",
+    )
+    .unwrap();
+
+  let mut replies = BTreeMap::new();
+  for _ in 0..ITERATION_COUNT * CONNECTION_COUNT {
+    let id: String = ask(&mut system, &actor, "hit");
+    count(&mut replies, id);
+  }
+
+  actor.tell(Broadcast::new("end"), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(done.load(Ordering::SeqCst), CONNECTION_COUNT);
+
+  assert_eq!(replies.len(), CONNECTION_COUNT);
+  assert!(replies.values().all(|&n| n == ITERATION_COUNT), "{replies:?}");
+}
+
+/// The original's actor that keeps a `Router(RoundRobinRoutingLogic())`.
+struct RouterInActor {
+  n: usize,
+  router: Router,
+}
+
+impl Actor for RouterInActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(props) = message.downcast_ref::<Props>() {
+      self.n += 1;
+      let child = context.actor_of(props.clone(), &format!("child-{}", self.n)).expect("the child starts");
+      context.watch(&child);
+      self.router = self.router.add_routee(Routee::ActorRef(child));
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      self.router = self.router.remove_routee(&Routee::ActorRef(terminated.target().clone()));
+      if self.router.routees().is_empty() {
+        let self_ref = context.self_ref();
+        context.stop(&self_ref);
+      }
+    } else {
+      self.router.route(message, context.sender(), &context.dead_letters());
+    }
+  }
+}
+
+/// A child that answers "hit" with its name and stops on "end".
+struct StoppingChild;
+
+impl Actor for StoppingChild {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&'static str>() {
+      | Some(&"hit") => {
+        let sender = context.sender();
+        context.tell(&sender, context.self_ref().path().name().to_string());
+      },
+      | Some(&"end") => {
+        let self_ref = context.self_ref();
+        context.stop(&self_ref);
+      },
+      | _ => {},
+    }
+  }
+}
+
+struct Watcher {
   target: ActorRef,
   terminated: Arc<Mutex<Vec<ActorRef>>>,
 }
 
-impl Actor for WatchTerminatedActor {
+impl Actor for Watcher {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     context.watch(&self.target);
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if let Some(t) = message.downcast_ref::<Terminated>() {
-      self.terminated.lock().unwrap().push(t.target().clone());
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      self.terminated.lock().unwrap().push(terminated.target().clone());
     }
   }
 }
 
-struct DirectRouterActor {
-  router: Option<Router>,
-  counts: Arc<Mutex<BTreeMap<String, usize>>>,
-  stopped_children: Arc<Mutex<Vec<String>>>,
-}
-
-impl Actor for DirectRouterActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    let mut routees = Vec::new();
-    for _ in 0..3 {
-      let counts = Arc::clone(&self.counts);
-      let stopped = Arc::clone(&self.stopped_children);
-      let child = context.actor_of_with_strategy(
-        Props::new(move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }),
-        fraktor_actor_kernel::kernel::supervision::SupervisorStrategy::default_strategy(),
-      );
-      context.watch(&child);
-      routees.push(Routee::ActorRef(child));
-    }
-    self.router = Some(Router::new(Arc::new(RoundRobinRoutingLogic::new()), routees));
-  }
-
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if let Some(t) = message.downcast_ref::<Terminated>() {
-      if let Some(router) = self.router.take() {
-        let updated = router.remove_routee(&Routee::ActorRef(t.target().clone()));
-        let empty = updated.routees().is_empty();
-        self.router = Some(updated);
-        if empty {
-          let self_ref = context.self_ref();
-          context.stop(&self_ref);
-        }
-      }
-      return;
-    }
-    if let Some(router) = &self.router {
-      let dead_letters = context.dead_letters();
-      router.route(message, context.sender(), &dead_letters);
-    }
-  }
-}
-
+// under "round robin logic used in actor must"
+// "deliver messages in a round robin fashion"
 #[test]
-fn round_robin_pool_shuts_down_all_routees_when_router_stops() {
-  let mut system = new_system("RoundRobinPoolShutdown");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped = Arc::new(Mutex::new(Vec::new()));
-
-  let router = system.actor_of(
-    Props::new({
-      let counts = Arc::clone(&counts);
-      let stopped = Arc::clone(&stopped);
-      move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
-  );
-  system.run_until_idle();
-
-  router.tell(PoisonPill, system.dead_letters());
-  system.run_until_idle();
-
-  assert_eq!(stopped.lock().unwrap().len(), 3);
-}
-
-#[test]
-fn round_robin_pool_delivers_messages_in_round_robin_fashion() {
-  let mut system = new_system("RoundRobinPoolDelivery");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped = Arc::new(Mutex::new(Vec::new()));
-
-  let router = system.actor_of(
-    Props::new({
-      let counts = Arc::clone(&counts);
-      let stopped = Arc::clone(&stopped);
-      move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
-  );
-
-  let dead_letters = system.dead_letters();
-  for i in 0..9 {
-    router.tell(i, dead_letters.clone());
-  }
-  system.run_until_idle();
-
-  let counts = counts.lock().unwrap();
-  assert_eq!(counts.len(), 3);
-  assert!(counts.values().all(|&c| c == 3), "expected 3 each, got {counts:?}");
-}
-
-#[test]
-fn round_robin_pool_delivers_broadcast_to_all_routees() {
-  let mut system = new_system("RoundRobinPoolBroadcast");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped = Arc::new(Mutex::new(Vec::new()));
-
-  let router = system.actor_of(
-    Props::new({
-      let counts = Arc::clone(&counts);
-      let stopped = Arc::clone(&stopped);
-      move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 4, router_dispatcher: None }),
-  );
-
-  router.tell(Broadcast::new("all"), system.dead_letters());
-  system.run_until_idle();
-
-  let counts = counts.lock().unwrap();
-  assert_eq!(counts.len(), 4);
-  assert!(counts.values().all(|&c| c == 1), "expected 1 each, got {counts:?}");
-}
-
-#[test]
-fn round_robin_pool_controlled_with_management_messages() {
-  let mut system = new_system("RoundRobinPoolManagement");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped = Arc::new(Mutex::new(Vec::new()));
-
-  let router = system.actor_of(
-    Props::new({
-      let counts = Arc::clone(&counts);
-      let stopped = Arc::clone(&stopped);
-      move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
-  );
-
-  let ask1 = router.ask(GetRoutees);
-  system.run_until_idle();
-  let r1 = ask1.try_await_result(Duration::from_secs(1)).unwrap();
-  assert_eq!(r1.downcast_ref::<Routees>().unwrap().routees().len(), 3);
-
-  let dead_letters = system.dead_letters();
-  router.tell(AdjustPoolSize::new(4), dead_letters.clone());
-  let ask2 = router.ask(GetRoutees);
-  system.run_until_idle();
-  let r2 = ask2.try_await_result(Duration::from_secs(1)).unwrap();
-  assert_eq!(r2.downcast_ref::<Routees>().unwrap().routees().len(), 7);
-
-  router.tell(AdjustPoolSize::new(-2), dead_letters.clone());
-  let ask3 = router.ask(GetRoutees);
-  system.run_until_idle();
-  let r3 = ask3.try_await_result(Duration::from_secs(1)).unwrap();
-  assert_eq!(r3.downcast_ref::<Routees>().unwrap().routees().len(), 5);
-
-  let extra = system
-    .actor_of_named(
-      Props::new({
-        let counts = Arc::clone(&counts);
-        let stopped = Arc::clone(&stopped);
-        move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
-      }),
-      "extra-worker",
-    )
-    .expect("extra spawns");
-  let selection = system.actor_selection(&ActorPath::from_string(&extra.path().to_string()).unwrap());
-  let sel_routee = Routee::ActorSelection(selection);
-
-  router.tell(AddRoutee::new(sel_routee.clone()), dead_letters.clone());
-  let ask4 = router.ask(GetRoutees);
-  system.run_until_idle();
-  let r4 = ask4.try_await_result(Duration::from_secs(1)).unwrap();
-  assert_eq!(r4.downcast_ref::<Routees>().unwrap().routees().len(), 6);
-
-  router.tell(RemoveRoutee::new(sel_routee), dead_letters);
-  let ask5 = router.ask(GetRoutees);
-  system.run_until_idle();
-  let r5 = ask5.try_await_result(Duration::from_secs(1)).unwrap();
-  assert_eq!(r5.downcast_ref::<Routees>().unwrap().routees().len(), 5);
-}
-
-#[test]
-fn round_robin_pool_adjust_pool_size_does_not_shrink_below_one() {
-  let mut system = new_system("RoundRobinPoolMinOne");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped = Arc::new(Mutex::new(Vec::new()));
-
-  let router = system.actor_of(
-    Props::new({
-      let counts = Arc::clone(&counts);
-      let stopped = Arc::clone(&stopped);
-      move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
-  );
-
-  router.tell(AdjustPoolSize::new(-10), system.dead_letters());
-  let ask = router.ask(GetRoutees);
-  system.run_until_idle();
-
-  let reply = ask.try_await_result(Duration::from_secs(1)).unwrap();
-  assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 1);
-  assert_eq!(stopped.lock().unwrap().len(), 2);
-}
-
-#[test]
-fn round_robin_group_delivers_messages_in_round_robin_fashion() {
-  let mut system = new_system("RoundRobinGroupDelivery");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped = Arc::new(Mutex::new(Vec::new()));
-
-  for name in ["g1", "g2", "g3"] {
-    let counts = Arc::clone(&counts);
-    let stopped = Arc::clone(&stopped);
-    system
-      .actor_of_named(
-        Props::new(move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }),
-        name,
-      )
-      .expect("group worker spawns");
-  }
-
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec!["/user/g1".into(), "/user/g2".into(), "/user/g3".into()],
-    router_dispatcher: None,
+fn round_robin_logic_used_in_actor_delivers_messages_in_a_round_robin_fashion() {
+  let mut system = system();
+  let actor = system.actor_of(Props::new(|| RouterInActor {
+    n: 0,
+    router: Router::new(Arc::new(RoundRobinRoutingLogic::new()), Vec::new()),
   }));
-
-  let dead_letters = system.dead_letters();
-  for i in 0..9 {
-    router.tell(i, dead_letters.clone());
+  for _ in 0..CONNECTION_COUNT {
+    actor.tell(Props::new(|| StoppingChild), system.dead_letters());
   }
   system.run_until_idle();
 
-  let counts = counts.lock().unwrap();
-  assert_eq!(counts.len(), 3);
-  assert!(counts.values().all(|&c| c == 3), "expected 3 each, got {counts:?}");
-}
+  let mut replies = BTreeMap::new();
+  for _ in 0..ITERATION_COUNT * CONNECTION_COUNT {
+    let id: String = ask(&mut system, &actor, "hit");
+    count(&mut replies, id);
+  }
 
-#[test]
-fn direct_router_in_actor_stops_when_all_routees_terminate() {
-  let mut system = new_system("DirectRouterInActor");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let stopped_children = Arc::new(Mutex::new(Vec::new()));
   let terminated = Arc::new(Mutex::new(Vec::new()));
-
-  let parent = system.actor_of(Props::new({
-    let counts = Arc::clone(&counts);
-    let stopped_children = Arc::clone(&stopped_children);
-    move || DirectRouterActor {
-      router: None,
-      counts: Arc::clone(&counts),
-      stopped_children: Arc::clone(&stopped_children),
-    }
-  }));
-  let _watcher = system.actor_of(Props::new({
-    let parent = parent.clone();
+  system.actor_of(Props::new({
+    let target = actor.clone();
     let terminated = Arc::clone(&terminated);
-    move || WatchTerminatedActor { target: parent.clone(), terminated: Arc::clone(&terminated) }
+    move || Watcher { target: target.clone(), terminated: Arc::clone(&terminated) }
   }));
   system.run_until_idle();
-
-  let dead_letters = system.dead_letters();
-  for i in 0..6 {
-    parent.tell(i, dead_letters.clone());
-  }
+  actor.tell(Broadcast::new("end"), system.dead_letters());
   system.run_until_idle();
-  assert!(counts.lock().unwrap().values().all(|&c| c == 2));
+  assert_eq!(terminated.lock().unwrap().as_slice(), &[actor]);
 
-  parent.tell(Broadcast::new(PoisonPill), dead_letters);
-  system.run_until_idle();
-
-  assert_eq!(stopped_children.lock().unwrap().len(), 3);
-  assert_eq!(terminated.lock().unwrap().as_slice(), &[parent]);
+  assert_eq!(replies.len(), CONNECTION_COUNT);
+  assert!(replies.values().all(|&n| n == ITERATION_COUNT), "{replies:?}");
 }

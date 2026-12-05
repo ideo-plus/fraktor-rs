@@ -14,19 +14,21 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Integration tests for `RandomRoutingLogic` and `PoolKind::Random`.
+//! Ports of Pekko v2.0.0
+//! `actor-tests/src/test/scala/org/apache/pekko/routing/RandomSpec.scala`.
 //!
-//! Mirrors `org.apache.pekko.routing.RandomSpec`.
+//! The original's `TestLatch`es count down from the routees; the port
+//! counts up shared counters and checks them once the system is idle.
+//! The tests after the ported cases check the routing logic and the empty
+//! pool, which the original does not.
 
-use std::collections::{BTreeMap, BTreeSet};
+use core::time::Duration;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, DeadLetter, PoisonPill, PoolKind, Props, RouterConfig, Terminated,
-};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, PoolKind, Props, RouterConfig};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -36,62 +38,82 @@ fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
 
+fn random_pool(nr_of_instances: usize) -> RouterConfig {
+  RouterConfig { pool: PoolKind::Random, nr_of_instances, router_dispatcher: None }
+}
+
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 }
 
-struct ShutdownRoutee {
-  stopped_count: Arc<AtomicUsize>,
+/// Counts what the original's `helloLatch` and `stopLatch` count.
+#[derive(Clone, Default)]
+struct Latches {
+  hello: Arc<AtomicUsize>,
+  stop: Arc<AtomicUsize>,
 }
 
-impl Actor for ShutdownRoutee {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+/// Answers "hello" with "world" when `reply` is set, else counts it.
+struct HelloRoutee {
+  latches: Latches,
+  reply: bool,
+}
+
+impl Actor for HelloRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() != Some(&"hello") {
+      return;
+    }
+    if self.reply {
+      let sender = context.sender();
+      context.tell(&sender, "world");
+    } else {
+      self.latches.hello.fetch_add(1, Ordering::SeqCst);
+    }
+  }
 
   fn post_stop(&mut self) {
-    self.stopped_count.fetch_add(1, Ordering::SeqCst);
+    self.latches.stop.fetch_add(1, Ordering::SeqCst);
   }
 }
 
-struct TerminationWatcher {
-  target: ActorRef,
-  terminated: Arc<Mutex<Vec<ActorRef>>>,
+fn hello_routee(latches: &Latches, reply: bool) -> Props {
+  let latches = latches.clone();
+  Props::new(move || HelloRoutee { latches: latches.clone(), reply })
 }
 
-impl Actor for TerminationWatcher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    context.watch(&self.target);
-  }
+/// Stands for the original's `testActor`: counts the "world"s.
+struct Worlds(Arc<AtomicUsize>);
 
+impl Actor for Worlds {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      self.terminated.lock().unwrap().push(terminated.target().clone());
+    if message.downcast_ref::<&'static str>() == Some(&"world") {
+      self.0.fetch_add(1, Ordering::SeqCst);
     }
   }
 }
 
-struct CountingRoutee {
-  counts: Arc<Mutex<BTreeMap<String, usize>>>,
+/// The original's routee with `lazy val id = counter.getAndIncrement()`.
+struct IdRoutee {
+  counter: Arc<AtomicUsize>,
+  id: Option<usize>,
+  done: Arc<AtomicUsize>,
 }
 
-impl Actor for CountingRoutee {
+impl Actor for IdRoutee {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<u32>().is_some() {
-      let path = context.self_ref().path().to_string();
-      *self.counts.lock().unwrap().entry(path).or_insert(0) += 1;
-    }
-  }
-}
-
-struct RecordingRoutee {
-  seen: Arc<Mutex<Vec<(ActorRef, ActorRef, i32)>>>,
-}
-
-impl Actor for RecordingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if let Some(&value) = message.downcast_ref::<i32>() {
-      self.seen.lock().unwrap().push((context.self_ref(), context.sender(), value));
+    match message.downcast_ref::<&'static str>() {
+      | Some(&"hit") => {
+        let id = *self.id.get_or_insert_with(|| self.counter.fetch_add(1, Ordering::SeqCst));
+        let sender = context.sender();
+        context.tell(&sender, id);
+      },
+      | Some(&"end") => {
+        self.done.fetch_add(1, Ordering::SeqCst);
+      },
+      | _ => {},
     }
   }
 }
@@ -108,6 +130,77 @@ impl Actor for DeadLetterCollector {
       }
     }
   }
+}
+
+// --- "random pool" ---
+#[test]
+fn be_able_to_shut_down_its_instance() {
+  let mut system = new_system("RandomSpec");
+  let latches = Latches::default();
+  let actor = system.actor_of_named(hello_routee(&latches, true).with_router(random_pool(7)), "random-shutdown").unwrap();
+  let worlds = Arc::new(AtomicUsize::new(0));
+  let test_actor = system.actor_of(Props::new({
+    let worlds = Arc::clone(&worlds);
+    move || Worlds(Arc::clone(&worlds))
+  }));
+
+  for _ in 0..5 {
+    actor.tell("hello", test_actor.clone());
+  }
+  system.run_until_idle();
+  assert_eq!(worlds.load(Ordering::SeqCst), 5);
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(latches.stop.load(Ordering::SeqCst), 7);
+}
+
+#[test]
+fn deliver_messages_in_a_random_fashion() {
+  const CONNECTION_COUNT: usize = 10;
+  const ITERATION_COUNT: usize = 100;
+  let mut system = new_system("RandomSpec");
+  let counter = Arc::new(AtomicUsize::new(0));
+  let done = Arc::new(AtomicUsize::new(0));
+  let routee = Props::new({
+    let counter = Arc::clone(&counter);
+    let done = Arc::clone(&done);
+    move || IdRoutee { counter: Arc::clone(&counter), id: None, done: Arc::clone(&done) }
+  });
+  let actor = system.actor_of_named(routee.with_router(random_pool(CONNECTION_COUNT)), "random").unwrap();
+
+  let mut replies: BTreeMap<usize, usize> = (0..CONNECTION_COUNT).map(|i| (i, 0)).collect();
+  for _ in 0..ITERATION_COUNT * CONNECTION_COUNT {
+    let ask = actor.ask("hit");
+    system.run_until_idle();
+    let reply = ask.try_await_result(Duration::from_secs(1)).expect("the routee answers");
+    let id = *reply.downcast_ref::<usize>().expect("the reply is the id");
+    *replies.get_mut(&id).expect("an id below the connection count") += 1;
+  }
+  assert_eq!(counter.load(Ordering::SeqCst), CONNECTION_COUNT);
+
+  actor.tell(Broadcast::new("end"), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(done.load(Ordering::SeqCst), CONNECTION_COUNT);
+
+  assert!(replies.values().all(|&n| n > 0), "{replies:?}");
+  assert_eq!(replies.values().sum::<usize>(), ITERATION_COUNT * CONNECTION_COUNT);
+}
+
+#[test]
+fn deliver_a_broadcast_message_using_the_bang() {
+  let mut system = new_system("RandomSpec");
+  let latches = Latches::default();
+  let actor =
+    system.actor_of_named(hello_routee(&latches, false).with_router(random_pool(6)), "random-broadcast").unwrap();
+
+  actor.tell(Broadcast::new("hello"), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(latches.hello.load(Ordering::SeqCst), 6);
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(latches.stop.load(Ordering::SeqCst), 6);
 }
 
 #[test]
@@ -137,86 +230,6 @@ fn random_routing_logic_with_seed_is_deterministic_and_selects_valid_routees() {
     seq_b.push(b);
   }
   assert_eq!(seq_a, seq_b, "identical seeds must produce identical selection sequences");
-}
-
-#[test]
-fn random_pool_shuts_down_all_routees_on_poison_pill() {
-  let mut system = new_system("RandomPoolShutdown");
-  let stopped_count = Arc::new(AtomicUsize::new(0));
-  let router = system.actor_of(
-    Props::new({
-      let stopped_count = Arc::clone(&stopped_count);
-      move || ShutdownRoutee { stopped_count: Arc::clone(&stopped_count) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::Random, nr_of_instances: 7, router_dispatcher: None }),
-  );
-
-  let terminated = Arc::new(Mutex::new(Vec::new()));
-  let _watcher = system.actor_of(Props::new({
-    let target = router.clone();
-    let terminated = Arc::clone(&terminated);
-    move || TerminationWatcher { target: target.clone(), terminated: Arc::clone(&terminated) }
-  }));
-
-  system.run_until_idle();
-  router.tell(PoisonPill, system.dead_letters());
-  system.run_until_idle();
-
-  assert_eq!(stopped_count.load(Ordering::SeqCst), 7, "all 7 routees must stop on router shutdown");
-  assert_eq!(*terminated.lock().unwrap(), vec![router], "watcher must observe router termination");
-}
-
-#[test]
-fn random_pool_distributes_thousand_messages_across_all_ten_routees() {
-  let mut system = new_system("RandomPoolDistribution");
-  let counts = Arc::new(Mutex::new(BTreeMap::new()));
-  let router = system.actor_of(
-    Props::new({
-      let counts = Arc::clone(&counts);
-      move || CountingRoutee { counts: Arc::clone(&counts) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::Random, nr_of_instances: 10, router_dispatcher: None }),
-  );
-
-  let dead_letters = system.dead_letters();
-  for i in 0..1000_u32 {
-    router.tell(i, dead_letters.clone());
-  }
-  system.run_until_idle();
-
-  let counts = counts.lock().unwrap();
-  assert_eq!(counts.len(), 10, "all 10 routees must receive at least one message");
-  let total: usize = counts.values().sum();
-  assert_eq!(total, 1000, "all 1000 messages must be delivered");
-  for (path, count) in counts.iter() {
-    assert!(*count > 0, "routee {path} must receive at least one message");
-  }
-}
-
-#[test]
-fn random_pool_delivers_broadcast_to_all_six_routees_preserving_sender() {
-  let mut system = new_system("RandomPoolBroadcast");
-  let sender = system.actor_of(Props::new(|| IgnoringActor));
-  let seen = Arc::new(Mutex::new(Vec::new()));
-  let router = system.actor_of(
-    Props::new({
-      let seen = Arc::clone(&seen);
-      move || RecordingRoutee { seen: Arc::clone(&seen) }
-    })
-    .with_router(RouterConfig { pool: PoolKind::Random, nr_of_instances: 6, router_dispatcher: None }),
-  );
-
-  router.tell(Broadcast::new(77_i32), sender.clone());
-  system.run_until_idle();
-
-  let records = seen.lock().unwrap();
-  assert_eq!(records.len(), 6, "Broadcast must reach all 6 routees");
-  let distinct: BTreeSet<String> = records.iter().map(|(r, _, _)| r.path().to_string()).collect();
-  assert_eq!(distinct.len(), 6, "each of the 6 routees must receive the broadcast once");
-  for (_, observed_sender, payload) in records.iter() {
-    assert_eq!(observed_sender, &sender);
-    assert_eq!(*payload, 77_i32);
-  }
 }
 
 #[test]
