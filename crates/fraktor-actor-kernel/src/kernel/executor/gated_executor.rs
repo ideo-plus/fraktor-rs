@@ -256,12 +256,6 @@ impl GatedExecutor {
     sleep()
   }
 
-  /// Returns how many callers wait for the permit.
-  #[cfg(test)]
-  pub(crate) fn waiter_count(&self) -> usize {
-    self.waiting.as_ref().map_or(0, |waiting| waiting.state.lock().waiters.len())
-  }
-
   /// Returns the execution context of the caller: the one the execution
   /// host names (on `std`, the thread), or else the one the boundary names,
   /// or `None` when neither can tell.

@@ -37,6 +37,13 @@ use crate::kernel::tests::{ChannelBoundary, CondvarSignal};
 const WAIT: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(100);
 
+impl GatedExecutor {
+  /// Returns how many callers wait for the permit.
+  pub(crate) fn waiter_count(&self) -> usize {
+    self.waiting.as_ref().map_or(0, |waiting| waiting.state.lock().waiters.len())
+  }
+}
+
 struct Signals;
 
 impl WakeSignalFactory for Signals {
