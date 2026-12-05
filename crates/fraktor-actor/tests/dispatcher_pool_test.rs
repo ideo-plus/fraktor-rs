@@ -144,3 +144,40 @@ fn the_default_dispatcher_runs_on_the_execution_context_of_the_bootstrap_setup()
   echo.tell("what's the name?", system.dead_letters());
   assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
 }
+
+/// Reports the name and id of the thread it runs on.
+struct ThreadEcho {
+  threads: Arc<Mutex<mpsc::Sender<(String, std::thread::ThreadId)>>>,
+}
+
+impl Actor for ThreadEcho {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let current = std::thread::current();
+    let name = current.name().unwrap_or("").to_string();
+    self.threads.lock().unwrap().send((name, current.id())).unwrap();
+  }
+}
+
+/// Each actor of a pinned dispatcher runs on a thread of its own, named
+/// after the dispatcher (`PinnedDispatcher`).
+#[test]
+fn each_actor_of_a_pinned_dispatcher_runs_on_its_own_thread() {
+  let one = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(1).unwrap()));
+  let dispatchers = Dispatchers::with_defaults().with_pinned("myapp.my-pinned-dispatcher", one);
+  let mut system = pooled_system("PoolPinned", dispatchers);
+  let (threads, ran) = mpsc::channel();
+  let threads = Arc::new(Mutex::new(threads));
+  let props = Props::new(move || ThreadEcho { threads: Arc::clone(&threads) })
+    .with_dispatcher("myapp.my-pinned-dispatcher");
+  let first = system.actor_of(props.clone());
+  let second = system.actor_of(props);
+  first.tell("which thread?", system.dead_letters());
+  let (first_name, first_thread) = ran.recv_timeout(WAIT).expect("the first actor ran");
+  second.tell("which thread?", system.dead_letters());
+  let (second_name, second_thread) = ran.recv_timeout(WAIT).expect("the second actor ran");
+  assert!(first_name.starts_with("PoolPinned-myapp.my-pinned-dispatcher-"), "ran on {first_name:?}");
+  assert!(second_name.starts_with("PoolPinned-myapp.my-pinned-dispatcher-"), "ran on {second_name:?}");
+  assert_ne!(first_thread, second_thread, "each pinned actor has a thread of its own");
+  first.tell("again", system.dead_letters());
+  assert_eq!(ran.recv_timeout(WAIT).expect("the first actor ran again").1, first_thread);
+}

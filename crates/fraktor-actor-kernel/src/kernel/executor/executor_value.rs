@@ -107,7 +107,7 @@ use crate::kernel::{
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, PanicPayload};
+use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -922,6 +922,16 @@ type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
 /// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
 type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
 
+/// The pool of a system's dispatchers, the slot and throughput of each
+/// dispatcher with an executor of its own, and how to make the executor of
+/// each actor of a pinned dispatcher (#256).
+type MadePool =
+  (DispatcherPool, BTreeMap<String, (usize, Throughput)>, BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>);
+
+/// Where a mailbox runs among its system's pools: the slot of its executor,
+/// the throughput of its runs, and whether the executor is its own.
+type PoolPlace = (usize, Throughput, bool);
+
 /// One unsubscriber's debug publication in progress: the watch change
 /// it ends with, the notices of the same unsubscriber that wait
 /// behind it, and the recipients it still owes.
@@ -1086,6 +1096,8 @@ struct ExecutorState {
   /// The slot among the pools of each dispatcher that has an executor of
   /// its own, and the throughput of its runs (#256).
   pool_slots: BTreeMap<String, (usize, Throughput)>,
+  /// How to make the executor of each actor of a pinned dispatcher (#256).
+  pinned_factories: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
   self_handle: Option<Weak<GatedExecutor>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
@@ -1503,6 +1515,7 @@ impl Executor {
       entryless_child_names: BTreeMap::new(),
       dispatchers: Dispatchers::with_defaults(),
       pool_slots: BTreeMap::new(),
+      pinned_factories: BTreeMap::new(),
       self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
@@ -3119,8 +3132,11 @@ impl SharedTables {
     let pool = self.make_pool(&dispatchers);
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
-    if let Some((pool, slots)) = pool {
-      self.inner.with(|s| s.pool_slots = slots);
+    if let Some((pool, slots, pinned)) = pool {
+      self.inner.with(|s| {
+        s.pool_slots = slots;
+        s.pinned_factories = pinned;
+      });
       self.manual.install_pool(pool);
     }
   }
@@ -3134,7 +3150,7 @@ impl SharedTables {
   ///
   /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
   /// a pool thread that runs a mailbox must be able to wait for the permit.
-  fn make_pool(&self, dispatchers: &Dispatchers) -> Option<(DispatcherPool, BTreeMap<String, (usize, Throughput)>)> {
+  fn make_pool(&self, dispatchers: &Dispatchers) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
     if registrations.is_empty() {
       return None;
@@ -3147,6 +3163,11 @@ impl SharedTables {
     let system = self.root.root().address().system().to_string();
     let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
     let mut slots = BTreeMap::new();
+    let pinned = registrations
+      .iter()
+      .filter(|registration| registration.pinned)
+      .map(|registration| (registration.id.clone(), Arc::clone(&registration.factory)))
+      .collect();
     for registration in registrations.iter().filter(|registration| !registration.pinned) {
       slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
       executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
@@ -3166,7 +3187,7 @@ impl SharedTables {
         Executor::lend(&gate, |executor| executor.publish_rejected_registration());
       }
     });
-    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots))
+    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned))
   }
 
   /// Runs the first runnable task of the executor `slot` of the pools, on a
@@ -4497,16 +4518,30 @@ impl SharedTables {
     requirement: Option<&MailboxRequirement>,
     deferred: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool) = self.inner.with(|s| {
+    let (capacities, kind, pool, pinned) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      let pool = match Self::lookup_dispatcher_in(s, dispatcher) {
-        | DispatcherLookup::Configured(terminal) => s.pool_slots.get(terminal).copied(),
-        | _ => None,
+      let (pool, pinned) = match Self::lookup_dispatcher_in(s, dispatcher) {
+        | DispatcherLookup::Configured(terminal) => (
+          s.pool_slots.get(terminal).copied(),
+          s.pinned_factories.get(terminal).map(|factory| (terminal.to_string(), Arc::clone(factory))),
+        ),
+        | _ => (None, None),
       };
-      (capacities, kind.into_owned(), pool)
+      (capacities, kind.into_owned(), pool, pinned)
     });
-    self.build_pooled_mailbox(capacities, kind, deferred, pool)
+    let Some((id, factory)) = pinned else {
+      return self.build_pooled_mailbox(
+        capacities,
+        kind,
+        deferred,
+        pool.map(|(slot, throughput)| (slot, throughput, false)),
+      );
+    };
+    let system = self.root.root().address().system().to_string();
+    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
+    let slot = self.manual.pool().map(|pool| pool.add(executor)).expect("a system with a pinned dispatcher has pools");
+    self.build_pooled_mailbox(capacities, kind, deferred, Some((slot, Throughput::new(u32::MAX), true)))
   }
 
   fn build_mailbox_with_capacities(
@@ -4525,7 +4560,7 @@ impl SharedTables {
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
-    pool: Option<(usize, Throughput)>,
+    pool: Option<PoolPlace>,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -4575,7 +4610,7 @@ impl SharedTables {
         crate::kernel::execution_host::catch_unwind(|| factory.create_queue(&SpinLockFactory))?
       },
     };
-    let limits = RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput)| throughput));
+    let limits = RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput));
     let weak_shared = self.self_shared();
     let refused_system_route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
       Arc::new(move |message, recipient| {
@@ -4591,8 +4626,11 @@ impl SharedTables {
         .with_reservations(Arc::clone(&self.reservations))
         .with_refused_system_route(refused_system_route)
         .with_logger_queue(is_logger_queue)
-        .with_bounded_deque(has_bounded_deque)
-        .with_pool_slot(pool.map(|(slot, _)| slot));
+        .with_bounded_deque(has_bounded_deque);
+    let mailbox = match pool {
+      | Some((slot, _, true)) => mailbox.with_pinned_slot(slot),
+      | place => mailbox.with_pool_slot(place.map(|(slot, _, _)| slot)),
+    };
     Ok((capacities, Arc::new(mailbox)))
   }
 
