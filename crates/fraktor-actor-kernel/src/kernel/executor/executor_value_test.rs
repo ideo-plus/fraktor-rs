@@ -41,6 +41,7 @@ mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
 mod scatter_gather_reply_mbt_test;
 mod tick_duration_warning_test;
+mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 

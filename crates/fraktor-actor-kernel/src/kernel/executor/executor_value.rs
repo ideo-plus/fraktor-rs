@@ -37,6 +37,7 @@ use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::all_for_one_children::AllForOneChildren;
 use super::boundary_gate::BoundaryGate;
+use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::executor_id::ExecutorId;
@@ -110,10 +111,10 @@ use fraktor_actor_port::{Clock, DeadLetterTrampoline, PanicPayload};
 #[path = "executor_value_test.rs"]
 mod tests;
 
-#[cfg(target_has_atomic = "64")]
+#[cfg(all(feature = "test-support", target_has_atomic = "64"))]
 static NEXT_SPAWN: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(not(target_has_atomic = "64"))]
+#[cfg(all(feature = "test-support", not(target_has_atomic = "64")))]
 static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
 
 /// The cause name Pekko reports when `Kill` ends an actor.
@@ -152,8 +153,11 @@ enum DispatcherLookup<'a> {
   Broken(DispatchResolutionError),
 }
 
-/// Returns the next number from the counter that names children without a name.
-pub(crate) fn next_spawn_name() -> u64 {
+/// Returns the next number from the counter that names test actors without a
+/// name, which `TestActorRef` keeps for the whole process
+/// (`TestActorRef.scala:161-165`).
+#[cfg(feature = "test-support")]
+fn next_test_actor_number() -> u64 {
   #[cfg(target_has_atomic = "64")]
   {
     NEXT_SPAWN.fetch_add(1, Ordering::Relaxed)
@@ -161,15 +165,6 @@ pub(crate) fn next_spawn_name() -> u64 {
   #[cfg(not(target_has_atomic = "64"))]
   {
     NEXT_SPAWN.next()
-  }
-}
-
-/// Returns the path of a child of `parent` named `name`, or under a
-/// generated name when none is given.
-fn child_path(parent: &ActorPath, name: Option<&str>) -> ActorPath {
-  match name {
-    | Some(name) => parent.with_child(name),
-    | None => parent.with_child(&alloc::format!("${}", next_spawn_name())),
   }
 }
 
@@ -218,6 +213,7 @@ struct ActorEntry {
   supervision: Option<ParentEntry>,
   restart_history: RestartHistory,
   deferred_pool: Option<PoolRoutees>,
+  child_names: ChildNames,
 }
 
 /// What a parent waits for its dying children for (Pekko's
@@ -1072,6 +1068,10 @@ struct ExecutorState {
   // boundary's `close` is tried once and an unwind out of it is not fatal.
   boundary_close_attempted: bool,
   waiting_function_refs: Vec<ActorRef>,
+  /// The numbers of the parents without an entry of their own: the built-in
+  /// guardians, the function references, and a pool head until it is
+  /// registered.
+  entryless_child_names: BTreeMap<ActorKey, ChildNames>,
   terminating_system: bool,
   dispatchers: Dispatchers,
   self_handle: Option<Weak<GatedExecutor>>,
@@ -1522,6 +1522,7 @@ impl Executor {
       fatal_delivery: FatalDelivery::Idle,
       boundary_close_attempted: false,
       waiting_function_refs: Vec::new(),
+      entryless_child_names: BTreeMap::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
       self_handle: None,
@@ -4005,7 +4006,7 @@ impl SharedTables {
     self.require_restart_clock(&guardian_strategy);
     let label = match name {
       | Some(name) => name.to_string(),
-      | None => alloc::format!("${}", next_spawn_name()),
+      | None => self.next_child_name(self.user_guardian()),
     };
     let path = self.root.with_child("user").with_child(&label);
     if name.is_some() && self.tree.has_child_name(&self.user_guardian().path(), &label) {
@@ -4057,7 +4058,7 @@ impl SharedTables {
   /// the head.
   pub(crate) fn spawn_pool_routee(&self, head: &ActorRef, props: Props) -> ActorRef {
     self.assert_can_spawn_under(head);
-    let path = child_path(&head.path(), None);
+    let path = head.path().with_child(&self.next_child_name(head));
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit) {
@@ -4084,7 +4085,10 @@ impl SharedTables {
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
-    let path = child_path(&parent.path(), name);
+    let path = match name {
+      | Some(name) => parent.path().with_child(name),
+      | None => parent.path().with_child(&self.next_child_name(parent)),
+    };
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
     self.spawn_child_at(parent, props, path, strategy, origin)
@@ -4222,7 +4226,11 @@ impl SharedTables {
       }
     });
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
-    let head_ref = self.install_actor(
+    let head_key = head_ref.key();
+    // The head's entry takes these numbers when it is registered, so a
+    // routee it adds at once goes on after the first ones.
+    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(routees.len())));
+    let installed = self.install_actor(
       head_ref,
       mailbox,
       path,
@@ -4233,7 +4241,14 @@ impl SharedTables {
       ActorRefKind::RouterHead,
       require_unique_name,
       capacities,
-    )?;
+    );
+    let head_ref = match installed {
+      | Ok(head_ref) => head_ref,
+      | Err(error) => {
+        self.inner.with(|s| s.entryless_child_names.remove(&head_key));
+        return Err(error);
+      },
+    };
     let pool = PoolRoutees { endpoint: routed, routees };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
@@ -4265,9 +4280,10 @@ impl SharedTables {
     routee_props: &Props,
     count: usize,
   ) -> Result<Vec<PreparedRoutee>, ConfigurationException> {
-    (0..count)
-      .map(|_| {
-        let path = child_path(head_path, None);
+    (0_u64..)
+      .take(count)
+      .map(|number| {
+        let path = head_path.with_child(&ChildNames::child_name(number));
         let deployed = self.deployed_props(routee_props.clone(), &path);
         self
           .verify_configuration(&deployed, &path)
@@ -4533,13 +4549,14 @@ impl SharedTables {
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
-    let entry = ActorEntry {
+    let mut entry = ActorEntry {
       self_ref: self_ref.clone(),
       mailbox: Arc::clone(&mailbox),
       log_class,
       supervision: None,
       restart_history: RestartHistory::new(),
       deferred_pool: None,
+      child_names: ChildNames::default(),
     };
     if require_unique_name {
       if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
@@ -4593,6 +4610,9 @@ impl SharedTables {
             spawn_strategy,
           });
         }
+      }
+      if let Some(names) = s.entryless_child_names.remove(&self_ref.key()) {
+        entry.child_names = names;
       }
       s.actors.insert(self_ref.key(), entry);
       Ok(parent.as_ref().and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox))))
@@ -4836,7 +4856,7 @@ impl SharedTables {
     if builtin_parent {
       let label = match name {
         | Some(name) => name.to_string(),
-        | None => alloc::format!("${}", next_spawn_name()),
+        | None => ChildNames::test_actor_name(next_test_actor_number()),
       };
       let path = self.root.with_child("user").with_child(&label);
       if name.is_some() && self.tree.has_child_name(&self.user_guardian().path(), &label) {
@@ -4922,7 +4942,7 @@ impl SharedTables {
     handle.set_dead_letters(self.dead_letters());
     let label = match name {
       | Some(name) => name.to_string(),
-      | None => alloc::format!("${}", next_spawn_name()),
+      | None => ChildNames::test_actor_name(next_test_actor_number()),
     };
     let path = parent.path().with_child(&label);
     let child =
@@ -6245,7 +6265,7 @@ impl SharedTables {
     H: Fn(&ActorRef, Message) + Send + Sync + 'static,
   {
     self.assert_running();
-    let name = alloc::format!("${}", next_spawn_name());
+    let name = self.next_function_ref_name(parent);
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
@@ -6280,6 +6300,7 @@ impl SharedTables {
   /// its boundary. Returns `false` when another stop took it first.
   fn close_function_ref(&self, target: &ActorRef) -> bool {
     let reference = self.inner.with(|s| {
+      s.entryless_child_names.remove(&target.key());
       s.function_refs.iter().position(|reference| reference == target).map(|index| s.function_refs.remove(index))
     });
     let Some(reference) = reference else {
@@ -7957,6 +7978,27 @@ impl SharedTables {
         .collect()
     });
     candidates.into_iter().find(|(_, mailbox, running)| *running || mailbox.has_cell()).map(|(self_ref, _, _)| self_ref)
+  }
+
+  /// Returns the name for the next unnamed child of `parent` (Pekko's
+  /// `randomName`).
+  fn next_child_name(&self, parent: &ActorRef) -> String {
+    self.draw_child_name(parent, ChildNames::next_child)
+  }
+
+  /// Returns the name for the next function reference of `parent`, drawn
+  /// from the numbers of its children.
+  fn next_function_ref_name(&self, parent: &ActorRef) -> String {
+    self.draw_child_name(parent, ChildNames::next_function_ref)
+  }
+
+  /// Draws a name from the numbers of `parent`, which its entry keeps, or
+  /// the table of parents without one.
+  fn draw_child_name(&self, parent: &ActorRef, draw: fn(&mut ChildNames) -> String) -> String {
+    self.inner.with(|s| match s.actors.get_mut(&parent.key()) {
+      | Some(entry) => draw(&mut entry.child_names),
+      | None => draw(s.entryless_child_names.entry(parent.key()).or_default()),
+    })
   }
 
   /// Returns whether `target` is one of the system's guardians.
