@@ -19,13 +19,37 @@
 
 use std::{
   collections::{BTreeMap, BTreeSet},
+  error::Error,
+  future::{pending, ready, Future},
+  sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock, Weak,
+  },
+  task::{Poll, Waker},
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::{
-  ClusterDowningReason, CoordinatedShutdownConfig, CoordinatedShutdownSettings, CoordinatedShutdownSettingsError,
-  ShutdownPhaseConfig,
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    logging::{Info, LogEvent, Warning},
+    SchedulerSettings,
+  },
+  actor_ref::ActorRef,
+  actor_system::{
+    coordinated_shutdown::{
+      ClusterDowningReason, CoordinatedShutdown, CoordinatedShutdownConfig, CoordinatedShutdownId,
+      CoordinatedShutdownSettings, CoordinatedShutdownSettingsError, Reason, ShutdownPhaseConfig, UnknownReason,
+    },
+    ActorSystem,
+  },
+  event::EventClass,
+  message::Message,
+  routing::TimeoutException,
+  scheduler::{Cancellable, FnSchedulerTask, Scheduler, TaskExecutor},
+  setup::ActorSystemSetup,
 };
+use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 
 fn phase(depends_on: &[&str]) -> ShutdownPhaseConfig {
   ShutdownPhaseConfig {
@@ -215,4 +239,580 @@ fn coordinated_shutdown_must_not_allow_terminate_actor_system_off_and_run_by_act
     matches!(result, Err(CoordinatedShutdownSettingsError::Configuration(_))),
     "terminate-actor-system=off with run-by-actor-system-terminate=on was not rejected as a configuration: {result:?}"
   );
+}
+
+// The tasks and the run of the phases, cases 4 to 14. The original builds
+// `new CoordinatedShutdown(extSys, phases)`, which is private to Pekko; the
+// port creates the system's extension from settings with the same phases.
+// The scheduler runs on a manual clock: the original's sleeps, the work of
+// its `Future { ... }` bodies and the phase timeouts happen when a test moves
+// the clock. The test actor and the probes are a recorded list of messages.
+
+type TaskResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+/// The scheduler and the executor that later work runs on.
+type Timers = (Arc<dyn Scheduler>, Arc<dyn TaskExecutor>);
+
+const TICK: Duration = Duration::from_millis(10);
+
+struct ManualClock {
+  nanos: AtomicU64,
+}
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.nanos.load(Ordering::Acquire))
+  }
+}
+
+#[derive(Debug)]
+struct CustomReason;
+
+impl Reason for CustomReason {}
+
+/// What the tasks tell the test actor of the original, in order.
+#[derive(Clone, Default)]
+struct Messages(Arc<Mutex<Vec<String>>>);
+
+impl Messages {
+  fn tell(&self, message: &str) {
+    self.0.lock().unwrap().push(message.to_owned());
+  }
+
+  fn received(&self) -> Vec<String> {
+    self.0.lock().unwrap().clone()
+  }
+}
+
+/// The state of a [`later_on`] future: whether its body has run, and the
+/// waker of its task.
+#[derive(Default)]
+struct Later {
+  done: bool,
+  waker: Option<Waker>,
+}
+
+/// Returns a future that runs `body` once `delay` has passed on the
+/// scheduler and then succeeds, as the original's `Future { ... }` runs its
+/// body after the task's function has returned.
+fn later_on(
+  timers: &Timers,
+  delay: Duration,
+  body: impl FnOnce() + Send + 'static,
+) -> impl Future<Output = TaskResult> + Send + 'static {
+  let state = Arc::new(Mutex::new(Later::default()));
+  let fired = Arc::clone(&state);
+  let body = Mutex::new(Some(body));
+  let task = Arc::new(FnSchedulerTask::new(move || {
+    if let Some(body) = body.lock().unwrap().take() {
+      body();
+    }
+    let waker = {
+      let mut later = fired.lock().unwrap();
+      later.done = true;
+      later.waker.take()
+    };
+    if let Some(waker) = waker {
+      waker.wake();
+    }
+  }));
+  let (scheduler, executor) = timers;
+  let scheduled = scheduler.schedule_once(delay, task, Arc::clone(executor)).expect("the scheduler is running");
+  std::future::poll_fn(move |context| {
+    let _scheduled = &scheduled;
+    let mut later = state.lock().unwrap();
+    if later.done {
+      Poll::Ready(Ok(()))
+    } else {
+      later.waker = Some(context.waker().clone());
+      Poll::Pending
+    }
+  })
+}
+
+/// A task that tells `message` and succeeds at once.
+fn tell(
+  messages: &Messages,
+  message: &'static str,
+) -> impl FnOnce() -> std::future::Ready<TaskResult> + Send + 'static {
+  let messages = messages.clone();
+  move || {
+    messages.tell(message);
+    ready(TaskResult::Ok(()))
+  }
+}
+
+fn timed_phase(depends_on: &[&str], timeout: Duration, recover: bool, enabled: bool) -> ShutdownPhaseConfig {
+  ShutdownPhaseConfig {
+    depends_on: depends_on.iter().copied().map(str::to_owned).collect(),
+    timeout: Some(timeout),
+    recover: Some(recover),
+    enabled: Some(enabled),
+  }
+}
+
+/// A system whose coordinated shutdown has the given phases, with its manual
+/// clock and the warnings and infos it published.
+struct Shutdown {
+  system: ActorSystem,
+  clock: Arc<ManualClock>,
+  co: Arc<CoordinatedShutdown>,
+  logs: Arc<Mutex<Vec<String>>>,
+}
+
+impl Shutdown {
+  fn new(phases: Vec<(&str, ShutdownPhaseConfig)>) -> Self {
+    let config = CoordinatedShutdownConfig {
+      phases: phases.into_iter().map(|(name, phase)| (name.to_owned(), phase)).collect(),
+      ..CoordinatedShutdownConfig::default()
+    };
+    let settings = CoordinatedShutdownSettings::try_from(config).expect("the phases are valid");
+    let setup =
+      ActorSystemSetup::empty().with_setup(settings).with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+    let mut system = ActorSystem::with_setup("CoordinatedShutdownSpec", Arc::new(ChannelBoundary::new()), setup);
+    let clock = Arc::new(ManualClock { nanos: AtomicU64::new(0) });
+    system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&logs);
+    let collector = system.function_ref("coordinatedShutdownLogs", move |_: &ActorRef, message: Message| {
+      if let Some(warning) = message.downcast_ref::<Warning>() {
+        recorded.lock().unwrap().push(format!("warning: {}", warning.message()));
+      } else if let Some(info) = message.downcast_ref::<Info>() {
+        recorded.lock().unwrap().push(format!("info: {}", info.message()));
+      }
+    });
+    let stream = system.event_stream();
+    stream.subscribe(Some(collector.clone()), EventClass::of::<Warning>()).expect("the collector is non-null");
+    stream.subscribe(Some(collector), EventClass::of::<Info>()).expect("the collector is non-null");
+    system.run_until_idle();
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+    Self { system, clock, co, logs }
+  }
+
+  fn timers(&self) -> Timers {
+    (self.system.scheduler(), self.system.default_task_executor())
+  }
+
+  /// Moves the clock one tick at a time, running what the scheduler has due
+  /// after each tick, until `done` holds or `limit` has passed. Returns
+  /// whether `done` holds.
+  fn advance_until(&mut self, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let mut passed = Duration::ZERO;
+    while !done() {
+      if passed >= limit {
+        return false;
+      }
+      passed += TICK;
+      self.clock.nanos.fetch_add(u64::try_from(TICK.as_nanos()).unwrap(), Ordering::AcqRel);
+      for _ in 0..10_000 {
+        match self.system.advance_scheduler_tick() {
+          | TickOutcome::Advanced => {},
+          | TickOutcome::Sleep(_) | TickOutcome::Stopped => break,
+        }
+      }
+      self.system.run_until_idle();
+    }
+    true
+  }
+
+  /// The published warnings and infos, as `warning: ...` and `info: ...`.
+  fn logs(&mut self) -> Vec<String> {
+    self.system.run_until_idle();
+    self.logs.lock().unwrap().clone()
+  }
+}
+
+fn empty_phase() -> ShutdownPhaseConfig {
+  phase(&[])
+}
+
+// CoordinatedShutdown must "run ordered phases".
+#[test]
+fn coordinated_shutdown_must_run_ordered_phases() {
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"])), ("c", phase(&["b", "a"]))]);
+  let co = Arc::clone(&shutdown.co);
+  let test_actor = Messages::default();
+  co.add_task("a", "a1", tell(&test_actor, "A")).unwrap();
+  co.add_task("b", "b1", tell(&test_actor, "B")).unwrap();
+  co.add_task("b", "b2", {
+    let (timers, test_actor) = (shutdown.timers(), test_actor.clone());
+    // to verify that c is not performed before b
+    move || later_on(&timers, Duration::from_millis(100), move || test_actor.tell("B"))
+  })
+  .unwrap();
+  co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
+
+  let result = co.run(UnknownReason);
+
+  assert!(!shutdown.advance_until(Duration::from_millis(50), || result.is_completed()), "phase b waits for b2");
+  assert_eq!(test_actor.received(), ["A", "B"]);
+  assert!(shutdown.advance_until(Duration::from_secs(1), || result.is_completed()));
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert_eq!(test_actor.received(), ["A", "B", "B", "C"]);
+}
+
+// CoordinatedShutdown must "cancel shutdown tasks".
+#[test]
+fn coordinated_shutdown_must_cancel_shutdown_tasks() {
+  let shutdown = Shutdown::new(vec![("a", empty_phase())]);
+  let probe = Messages::default();
+  let create_task = |message: &'static str| {
+    let probe = probe.clone();
+    move || async move {
+      probe.tell(message);
+      TaskResult::Ok(())
+    }
+  };
+
+  let task1 = shutdown.co.add_cancellable_task("a", "copy1", create_task("copy1")).unwrap();
+  let task2 = shutdown.co.add_cancellable_task("a", "copy2", create_task("copy2")).unwrap();
+  let task3 = shutdown.co.add_cancellable_task("a", "copy3", create_task("copy3")).unwrap();
+
+  assert!(!task1.is_cancelled());
+  assert!(!task2.is_cancelled());
+  assert!(!task3.is_cancelled());
+
+  task2.cancel();
+  assert!(task2.is_cancelled());
+
+  let result = shutdown.co.run(UnknownReason);
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  let messages = probe.received();
+  assert_eq!(messages.len(), 2);
+  assert_eq!(messages.iter().collect::<BTreeSet<_>>().len(), 2);
+  for message in &messages {
+    assert!(message == "copy1" || message == "copy3", "Unexpected probe message {message}!");
+  }
+}
+
+// CoordinatedShutdown must "re-register the same task if requested".
+#[test]
+fn coordinated_shutdown_must_re_register_the_same_task_if_requested() {
+  let shutdown = Shutdown::new(vec![("a", empty_phase())]);
+  let test_probe = Messages::default();
+
+  let task_name = "labor";
+  let task = {
+    let test_probe = test_probe.clone();
+    move || async move {
+      test_probe.tell(task_name);
+      TaskResult::Ok(())
+    }
+  };
+
+  let task1 = shutdown.co.add_cancellable_task("a", task_name, task.clone()).unwrap();
+  let task2 = shutdown.co.add_cancellable_task("a", task_name, task.clone()).unwrap();
+  let task3 = shutdown.co.add_cancellable_task("a", task_name, task).unwrap();
+
+  for t in [&task1, &task2, &task3] {
+    assert!(!t.is_cancelled());
+  }
+
+  task1.cancel();
+  assert!(task1.is_cancelled());
+
+  let result = shutdown.co.run(UnknownReason);
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  let messages = test_probe.received();
+  assert_eq!(messages.len(), 2);
+  assert_eq!(messages.iter().collect::<BTreeSet<_>>().len(), 1);
+  assert_eq!(messages[0], task_name);
+}
+
+// CoordinatedShutdown must "honor registration and cancellation in later
+// phases". The work of each task runs after its function has returned: the
+// tasks of phase a one tick later, and those of phase b five ticks later.
+#[test]
+fn coordinated_shutdown_must_honor_registration_and_cancellation_in_later_phases() {
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
+  let co: Weak<CoordinatedShutdown> = Arc::downgrade(&shutdown.co);
+  let timers = shutdown.timers();
+  let test_probe = Messages::default();
+  let delay = |phase: &str| if phase == "a" { TICK } else { TICK * 5 };
+
+  // The original's `object TaskAB` reads each other's handle lazily.
+  let task_a: Arc<OnceLock<Arc<dyn Cancellable>>> = Arc::new(OnceLock::new());
+  let task_b: Arc<OnceLock<Arc<dyn Cancellable>>> = Arc::new(OnceLock::new());
+  let cancels = |phase: &'static str, other: &Arc<OnceLock<Arc<dyn Cancellable>>>, message: &'static str| {
+    let (other, test_probe, timers) = (Arc::clone(other), test_probe.clone(), timers.clone());
+    move || {
+      later_on(&timers, delay(phase), move || {
+        other.get().expect("the other task is registered").cancel();
+        test_probe.tell(message);
+      })
+    }
+  };
+  let registered = shutdown.co.add_cancellable_task("a", "taskA", cancels("a", &task_b, "A cancels B")).unwrap();
+  assert!(task_a.set(registered).is_ok());
+  let registered = shutdown.co.add_cancellable_task("b", "taskB", cancels("b", &task_a, "B cancels A")).unwrap();
+  assert!(task_b.set(registered).is_ok());
+
+  let adds = |phase: &'static str, to: &'static str, name: &'static str, message: &'static str| {
+    let (co, test_probe, timers) = (co.clone(), test_probe.clone(), timers.clone());
+    move || {
+      let inner = timers.clone();
+      later_on(&timers, delay(phase), move || {
+        let co = co.upgrade().expect("the shutdown runs");
+        co.add_cancellable_task(to, name, move || later_on(&inner, delay(to), move || test_probe.tell(message)))
+          .unwrap();
+      })
+    }
+  };
+  shutdown.co.add_cancellable_task("a", "taskA", adds("a", "b", "dependentTaskB", "A adds B")).unwrap();
+  shutdown.co.add_cancellable_task("a", "taskA", adds("a", "a", "dependentTaskA", "A adds A")).unwrap();
+  shutdown.co.add_cancellable_task("b", "taskB", adds("b", "a", "dependentTaskA", "B adds A")).unwrap();
+
+  for t in [task_a.get().unwrap(), task_b.get().unwrap()] {
+    assert!(!t.is_cancelled());
+  }
+
+  let result = shutdown.co.run(UnknownReason);
+
+  assert!(test_probe.received().is_empty(), "the functions of phase a have returned and their work has not run");
+  assert!(!task_b.get().unwrap().is_cancelled());
+  assert!(shutdown.advance_until(Duration::from_secs(1), || !test_probe.received().is_empty()));
+  assert_eq!(test_probe.received(), ["A cancels B"]);
+  assert!(task_b.get().unwrap().is_cancelled(), "the work of taskA cancelled taskB before phase b started");
+  assert!(!result.is_completed(), "phase b waits for the work of its tasks");
+  assert!(shutdown.advance_until(Duration::from_secs(1), || result.is_completed()));
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  let messages: BTreeSet<String> = test_probe.received().into_iter().collect();
+  assert_eq!(messages, BTreeSet::from(["A adds B".to_owned(), "A cancels B".to_owned()]));
+  shutdown.advance_until(TICK * 10, || false);
+  assert_eq!(test_probe.received().len(), 2, "a task added to a phase that has started never runs");
+}
+
+// CoordinatedShutdown must "cancel tasks across threads".
+#[test]
+fn coordinated_shutdown_must_cancel_tasks_across_threads() {
+  let shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
+  let co: Weak<CoordinatedShutdown> = Arc::downgrade(&shutdown.co);
+  let test_probe = Messages::default();
+
+  let message_a = "concurrentA";
+  let task = {
+    let test_probe = test_probe.clone();
+    move || {
+      let (co, test_probe) = (co.clone(), test_probe.clone());
+      async move {
+        test_probe.tell(message_a);
+        let probe = test_probe.clone();
+        co.upgrade()
+          .expect("the shutdown runs")
+          .add_cancellable_task("b", "concurrentB", move || async move {
+            probe.tell("BMessage(concurrentB)");
+            TaskResult::Ok(())
+          })
+          .unwrap();
+        TaskResult::Ok(())
+      }
+    }
+  };
+
+  let cancellables: Vec<Arc<dyn Cancellable>> =
+    (0..20).map(|_| shutdown.co.add_cancellable_task("a", "concurrentTaskA", task.clone()).unwrap()).collect();
+  let should_be_cancelled: Vec<Arc<dyn Cancellable>> = cancellables.iter().step_by(2).cloned().collect();
+  let cancels: Vec<Arc<dyn Cancellable>> =
+    cancellables.iter().flat_map(|_| should_be_cancelled.iter().cloned()).collect();
+  let next = std::sync::atomic::AtomicUsize::new(0);
+  std::thread::scope(|scope| {
+    for _ in 0..25 {
+      scope.spawn(|| {
+        while let Some(c) = cancels.get(next.fetch_add(1, Ordering::AcqRel)) {
+          assert!(c.cancel());
+        }
+      });
+    }
+  });
+
+  let result = shutdown.co.run(UnknownReason);
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  let messages = test_probe.received();
+  assert_eq!(messages.len(), 20);
+  assert_eq!(
+    messages.into_iter().collect::<BTreeSet<_>>(),
+    BTreeSet::from([message_a.to_owned(), "BMessage(concurrentB)".to_owned()])
+  );
+}
+
+// CoordinatedShutdown must "run from a given phase".
+#[test]
+fn coordinated_shutdown_must_run_from_a_given_phase() {
+  let shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"])), ("c", phase(&["b", "a"]))]);
+  let test_actor = Messages::default();
+  shutdown.co.add_task("a", "a1", tell(&test_actor, "A")).unwrap();
+  shutdown.co.add_task("b", "b1", tell(&test_actor, "B")).unwrap();
+  shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
+
+  let result = shutdown.co.run_from(CustomReason, Some("b"));
+
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert_eq!(test_actor.received(), ["B", "C"]);
+  assert!(is_custom_reason(shutdown.co.shutdown_reason()));
+}
+
+fn is_custom_reason(reason: Option<Arc<dyn Reason>>) -> bool {
+  reason.is_some_and(|reason| (&*reason as &dyn std::any::Any).is::<CustomReason>())
+}
+
+// CoordinatedShutdown must "only run once".
+#[test]
+fn coordinated_shutdown_must_only_run_once() {
+  let shutdown = Shutdown::new(vec![("a", empty_phase())]);
+  let test_actor = Messages::default();
+  shutdown.co.add_task("a", "a1", tell(&test_actor, "A")).unwrap();
+  assert!(shutdown.co.shutdown_reason().is_none());
+
+  let first = shutdown.co.run(CustomReason);
+  assert!(matches!(first.result(), Some(Ok(()))), "the run succeeds: {first:?}");
+  assert!(is_custom_reason(shutdown.co.shutdown_reason()));
+  assert_eq!(test_actor.received(), ["A"]);
+
+  let second = shutdown.co.run(UnknownReason);
+  assert!(matches!(second.result(), Some(Ok(()))), "the second run returns the first: {second:?}");
+  assert_eq!(test_actor.received(), ["A"], "no additional A");
+  assert!(is_custom_reason(shutdown.co.shutdown_reason()));
+}
+
+// CoordinatedShutdown must "continue after timeout or failure".
+#[test]
+fn coordinated_shutdown_must_continue_after_timeout_or_failure() {
+  let mut shutdown = Shutdown::new(vec![
+    ("a", empty_phase()),
+    ("b", timed_phase(&["a"], Duration::from_millis(100), true, true)),
+    ("c", phase(&["b", "a"])),
+  ]);
+  let test_actor = Messages::default();
+  shutdown
+    .co
+    .add_task("a", "a1", {
+      let test_actor = test_actor.clone();
+      move || {
+        test_actor.tell("A");
+        ready(Err::<(), Box<dyn Error + Send + Sync>>("boom".into()))
+      }
+    })
+    .unwrap();
+  shutdown
+    .co
+    .add_task("a", "a2", {
+      let (timers, test_actor) = (shutdown.timers(), test_actor.clone());
+      // to verify that b is not performed before a also in case of failure
+      move || later_on(&timers, Duration::from_millis(100), move || test_actor.tell("A"))
+    })
+    .unwrap();
+  shutdown
+    .co
+    .add_task("b", "b1", {
+      let test_actor = test_actor.clone();
+      move || {
+        test_actor.tell("B");
+        pending::<TaskResult>()
+      }
+    })
+    .unwrap();
+  shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
+
+  let result = shutdown.co.run(UnknownReason);
+
+  assert_eq!(test_actor.received(), ["A"], "b waits for a2 although a1 failed");
+  assert!(shutdown.advance_until(Duration::from_secs(1), || test_actor.received().len() > 1));
+  assert_eq!(test_actor.received(), ["A", "A", "B"]);
+  assert!(shutdown.advance_until(Duration::from_secs(1), || result.is_completed()));
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert_eq!(test_actor.received(), ["A", "A", "B", "C"]);
+  let logs = shutdown.logs();
+  let count = |line: &str| logs.iter().filter(|logged| *logged == line).count();
+  assert_eq!(count("warning: Task [a1] failed in phase [a]: boom"), 1);
+  assert_eq!(count("warning: Coordinated shutdown phase [b] timed out after 100 milliseconds"), 1);
+}
+
+// CoordinatedShutdown must "abort if recover=off".
+#[test]
+fn coordinated_shutdown_must_abort_if_recover_is_off() {
+  let mut shutdown = Shutdown::new(vec![
+    ("a", empty_phase()),
+    ("b", timed_phase(&["a"], Duration::from_millis(100), false, true)),
+    ("c", phase(&["b", "a"])),
+  ]);
+  let test_actor = Messages::default();
+  shutdown
+    .co
+    .add_task("b", "b1", {
+      let test_actor = test_actor.clone();
+      move || {
+        test_actor.tell("B");
+        pending::<TaskResult>()
+      }
+    })
+    .unwrap();
+  shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
+
+  let result = shutdown.co.run(UnknownReason);
+
+  assert_eq!(test_actor.received(), ["B"]);
+  assert!(shutdown.advance_until(Duration::from_secs(1), || result.is_completed()));
+  match result.result() {
+    | Some(Err(error)) => assert!(error.downcast_ref::<TimeoutException>().is_some(), "{error}"),
+    | other => panic!("the run fails with a TimeoutException: {other:?}"),
+  }
+  shutdown.advance_until(Duration::from_millis(100), || false);
+  assert_eq!(test_actor.received(), ["B"], "C not run");
+}
+
+// CoordinatedShutdown must "skip tasks in disabled phase".
+#[test]
+fn coordinated_shutdown_must_skip_tasks_in_disabled_phase() {
+  let mut shutdown = Shutdown::new(vec![
+    ("a", empty_phase()),
+    ("b", timed_phase(&["a"], Duration::from_millis(100), false, false)),
+    ("c", phase(&["b", "a"])),
+  ]);
+  let test_actor = Messages::default();
+  shutdown
+    .co
+    .add_task("b", "b1", {
+      let test_actor = test_actor.clone();
+      move || {
+        test_actor.tell("B");
+        ready(Err::<(), Box<dyn Error + Send + Sync>>("Was expected to not be executed".into()))
+      }
+    })
+    .unwrap();
+  shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
+
+  let result = shutdown.co.run(UnknownReason);
+
+  assert_eq!(test_actor.received(), ["C"]);
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  let logs = shutdown.logs();
+  assert_eq!(
+    logs.iter().filter(|logged| logged.starts_with("info: Phase [b] disabled through configuration")).count(),
+    1
+  );
+}
+
+// CoordinatedShutdown must "be possible to add tasks in later phase from task
+// in earlier phase".
+#[test]
+fn coordinated_shutdown_must_be_possible_to_add_tasks_in_later_phase_from_task_in_earlier_phase() {
+  let shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
+  let co: Weak<CoordinatedShutdown> = Arc::downgrade(&shutdown.co);
+  let test_actor = Messages::default();
+  shutdown
+    .co
+    .add_task("a", "a1", {
+      let test_actor = test_actor.clone();
+      move || {
+        test_actor.tell("A");
+        co.upgrade().expect("the shutdown runs").add_task("b", "b1", tell(&test_actor, "B")).unwrap();
+        ready(TaskResult::Ok(()))
+      }
+    })
+    .unwrap();
+
+  let result = shutdown.co.run(UnknownReason);
+
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert_eq!(test_actor.received(), ["A", "B"]);
 }

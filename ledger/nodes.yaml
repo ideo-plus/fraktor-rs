@@ -2435,7 +2435,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21）を移植し、7件とも成功している（#719）。残り24件はタスクの登録と実行、ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
+    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21、#719）と、タスクの登録と phase の実行の11件（ケース4〜14、#727）を移植した。残り13件は ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'receive-n']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -2444,8 +2444,8 @@ nodes:
     coverage: approx
   cases:
     total: 31
-    ported: 7
-    passing: 7
+    ported: 18
+    passing: 18
     excluded: []
   rust:
     crate: fraktor-actor
