@@ -1,36 +1,47 @@
 #!/usr/bin/env python3
 """Evidence for ledger cases outside the main test file (issue #225), for verify_green.
 
-Moved out of verify_green.py unchanged, to keep that file within its size limit.
-Runs `cargo test --list` and `--exact` for each listed case; nothing here writes the ledger.
+Moved out of verify_green.py, to keep that file within its size limit.
+Runs `cargo test --list` and `--exact` for each listed case, in the test run of the
+crate that contains the case's file (ledger_test_runs); nothing here writes the ledger.
 """
 import re
 import subprocess
 from pathlib import Path
 
 
-def check(crate: str, targets: list[dict]) -> tuple[bool, bool, str]:
+def check(targets: list[dict]) -> tuple[bool, bool, str]:
     """Run the --exact evidence for cases outside the main test file.
 
-    Returns (ok, ledger_rejected, detail). A test that is not listed, is
-    listed under a different module, or is listed more than once is a
-    ledger mismatch (ledger_rejected). A listed test that does not pass
-    exactly once is an ordinary failure.
+    Each case runs where the tests of its own crate run
+    (ledger_test_runs.TEST_RUNS), which need not be the crate under check.
+    Returns (ok, ledger_rejected, detail). A case no run reaches, a test
+    that is not listed, is listed under a different module, or is listed
+    more than once is a ledger mismatch (ledger_rejected). A listed test
+    that does not pass exactly once is an ordinary failure.
     """
     try:
         import ledger_case_targets
     except ImportError:
         return True, False, ""
-    names = []
+    by_run = {}
     for target in targets:
         full, errors = ledger_case_targets.full_names_for_outside(target, Path.cwd())
         if errors:
             return False, True, "; ".join(errors)
-        names.extend(full)
-    if not names:
-        return True, False, ""
+        for run, name in full:
+            by_run.setdefault(run, []).append(name)
+    for run, names in by_run.items():
+        ok, rejected, detail = _check_run(run, names)
+        if not ok:
+            return ok, rejected, detail
+    return True, False, ""
+
+
+def _check_run(run, names: list[str]) -> tuple[bool, bool, str]:
+    """List the run's tests, then run each name exactly once."""
     try:
-        proc = subprocess.run(["cargo", "test", "-p", crate, "--lib", "--", "--list"],
+        proc = subprocess.run(run.cargo_test("--", "--list"),
                               capture_output=True, text=True, timeout=540)
     except Exception as error:  # noqa: BLE001
         return False, False, f"cargo --list failed: {error}"
@@ -48,7 +59,7 @@ def check(crate: str, targets: list[dict]) -> tuple[bool, bool, str]:
                                  f"that fully qualified name, found {len(matches)}")
     for name in names:
         try:
-            proc = subprocess.run(["cargo", "test", "-p", crate, "--lib", name, "--", "--exact"],
+            proc = subprocess.run(run.cargo_test(name, "--", "--exact"),
                                   capture_output=True, text=True, timeout=540)
         except Exception as error:  # noqa: BLE001
             return False, False, f"cargo --exact failed for {name}: {error}"

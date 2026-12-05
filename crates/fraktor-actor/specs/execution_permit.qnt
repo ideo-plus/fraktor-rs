@@ -1,5 +1,5 @@
 // The execution permit of a system (#688, #689;
-// crates/fraktor-actor/src/kernel/executor/gated_executor.rs and
+// crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs and
 // crates/fraktor-actor/src/adaptor/held_permits.rs).
 //
 // A thread here is an execution context. A `std` build tells threads apart
@@ -10,7 +10,7 @@
 // keep `takenAt` below. The runs are replayed against both builds by
 // tools/no-std-reentry-verify/tests/execution_permit_mbt.rs, and random
 // traces of `step` against the `std` build by
-// crates/fraktor-actor/src/kernel/executor/execution_permit_mbt_test.rs.
+// crates/fraktor-actor-kernel/src/kernel/executor/execution_permit_mbt_test.rs.
 //
 // Each system has one permit. A thread that calls into a system either
 // takes the permit, reuses the permit it already holds further out on its

@@ -1,4 +1,4 @@
-// function_ref (crates/fraktor-actor/src/kernel/actor, the FunctionRef
+// function_ref (crates/fraktor-actor-kernel/src/kernel/actor, the FunctionRef
 // of #192: ActorContext::add_function_ref / remove_function_ref and the
 // executor's function ref registry).
 //

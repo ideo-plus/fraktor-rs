@@ -11,7 +11,12 @@ extern crate std;
 
 #[cfg(feature = "std")]
 pub mod adaptor;
-pub mod kernel;
+
+pub use fraktor_actor_kernel::kernel;
+/// Registers a library's extension at link time. The macro is defined at the
+/// root of the kernel crate (`fraktor_actor_kernel::library_extension!`); this
+/// keeps its old path `fraktor_actor::library_extension!` (#950).
+pub use fraktor_actor_kernel::library_extension;
 
 /// The execution host of a build without the standard library.
 ///
@@ -57,10 +62,12 @@ mod no_std_host {
 // The final binary links exactly one execution host
 // (`fraktor_actor_port::ExecutionHost`), and this crate alone defines it, with
 // the host of the build its features select (design §2.8, #999). A build on
-// the standard library links the adaptor's host. `links` in Cargo.toml makes
-// Cargo refuse a second crate that would define it too.
+// the standard library links the adaptor's host, and its deadline timer from
+// the same value, which an ask keeps its watchers' deadline with (#931 S10,
+// A2). `links` in Cargo.toml makes Cargo refuse a second crate that would
+// define them too.
 #[cfg(feature = "std")]
 extern crate fraktor_actor_adaptor_std as _;
 
 #[cfg(feature = "std")]
-fraktor_actor_port::define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost);
+fraktor_actor_port::define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost, deadlines);

@@ -8,7 +8,7 @@
 // the `setup` guard (`t_snap`), interleaved with concurrent `subscribe` calls
 // (`t_add` -> `t_reg`) and guarded by `boundary.is_none()` (`hasBoundary`).
 //
-// (c) Correspondence with production code (`crates/fraktor-actor/src/kernel/event/event_stream.rs`):
+// (c) Correspondence with production code (`crates/fraktor-actor-kernel/src/kernel/event/event_stream.rs`):
 //
 //   State variable        | Production state
 //   ----------------------+---------------------------------------------------------

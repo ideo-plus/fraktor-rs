@@ -17,12 +17,18 @@ extern crate std;
 #[cfg(test)]
 extern crate kernel_test_host as _;
 
-/// The directory of the bundle's source, so that `kernel.rs` and its child
-/// modules under `kernel/` resolve as they do in the bundle. A `#[path]` on
-/// the `kernel` module itself would look for the children beside `kernel.rs`.
-#[path = "../../../crates/fraktor-actor/src"]
-mod bundle_source {
+/// The source directory of the kernel crate `fraktor-actor-kernel`, so that
+/// `kernel.rs` and its child modules under `kernel/` resolve as they do
+/// there. A `#[path]` on the `kernel` module itself would look for the
+/// children beside `kernel.rs`. The kernel crate's own root names no test
+/// host, so this root stays (#950).
+///
+/// `kernel_src` is a symbolic link to that directory, inside this
+/// package: cargo-mutants does not follow a `#[path]` out of the package's
+/// directory (it found no mutant that way, run 47388126866).
+#[path = "kernel_src"]
+mod kernel_crate {
   pub mod kernel;
 }
 
-pub use bundle_source::kernel;
+pub use kernel_crate::kernel;

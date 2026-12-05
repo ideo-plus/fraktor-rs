@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Ask, future delivery and retry patterns for actors.
+//!
+//! Mirrors `org.apache.pekko.pattern.AskSupport`, `StatusReply`,
+//! `org.apache.pekko.pattern.PipeToSupport` and
+//! `org.apache.pekko.pattern.RetrySupport` for Rust futures. The ask family
+//! waits on the execution host and keeps its deadlines on the linked deadline
+//! timer, so it is built with `blocking-api` only (#931 S10, A2).
+
+#[cfg(feature = "blocking-api")]
+mod ask_error;
+#[cfg(feature = "blocking-api")]
+mod ask_future;
+#[cfg(feature = "blocking-api")]
+mod ask_protocol;
+#[cfg(feature = "blocking-api")]
+mod error_message;
+mod pipe;
+mod retry;
+#[cfg(feature = "blocking-api")]
+mod status_ask_error;
+#[cfg(feature = "blocking-api")]
+mod status_ask_future;
+#[cfg(feature = "blocking-api")]
+mod status_reply;
+#[cfg(feature = "blocking-api")]
+mod status_reply_ack;
+
+#[cfg(feature = "blocking-api")]
+pub use ask_error::AskError;
+#[cfg(feature = "blocking-api")]
+pub use ask_future::AskFuture;
+#[cfg(feature = "blocking-api")]
+pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer};
+#[cfg(feature = "blocking-api")]
+pub use error_message::ErrorMessage;
+pub use pipe::{pipe_to, pipe_to_selection};
+pub use retry::{retry, retry_with};
+#[cfg(feature = "blocking-api")]
+pub use status_ask_error::StatusAskError;
+#[cfg(feature = "blocking-api")]
+pub use status_ask_future::StatusAskFuture;
+#[cfg(feature = "blocking-api")]
+pub use status_reply::StatusReply;
+#[cfg(feature = "blocking-api")]
+pub use status_reply_ack::StatusReplyAck;

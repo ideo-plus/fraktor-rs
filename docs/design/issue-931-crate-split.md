@@ -441,6 +441,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 ```
 
 - `std` と `tokio` を同時に有効にしても組み立てられる。`tokio` は `pub mod tokio` を足すだけで、`adaptor` の中身は変えない。
+- 2026-12-05 の決まりで置き換わった：バンドルの `pub mod tokio`（feature `tokio`）は作らない。S8〜S12 では新しい利用者向けの再公開を足さない（再公開は利用者向けの機能で、後でオーナーが決める）。利用者は `fraktor_actor_adaptor_tokio` を直に使う（`docs/design/issue-952-s12-prep.md` の 5）。
 - どの実装を使うかは、系を組むときに選ぶ。boundary に `fraktor_actor::adaptor::ChannelBoundary` を渡すか、`fraktor_actor::tokio::TokioBoundary`（バンドルの newtype）を渡すかで決まる。
 - H1 を採る場合は、`fraktor_actor::tokio::TokioBoundary` の newtype も `new()` で std の host を登録する。tokio の boundary だけで組んだ系でも、host が既定のまま残らないようにするためである。H4 では、`tokio` は `std` を含むので、std の host の記号が必ず入る。
 - `ExecutionHost` は、どちらでも std のものを使う。tokio の task も、kernel を呼ぶ間はスレッドを移らない（kernel の呼び出しは同期で、`.await` をまたがない）。だからスレッドの名前で文脈を分けてよい。

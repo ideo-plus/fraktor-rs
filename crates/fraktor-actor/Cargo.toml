@@ -8,8 +8,8 @@ publish = false
 # The crate that defines the execution host symbol of the binary (design §2.8,
 # #999). Cargo refuses two packages with the same `links` in one graph, so
 # two versions or sources of this crate cannot both define it. `links` needs
-# a build script; build.rs, which writes the embedded linker script of
-# `library_extension!`, is that script.
+# a build script; build.rs is that script. The kernel's build script writes
+# the embedded linker script of `library_extension!` (#950).
 links = "fraktor_actor_execution_host"
 
 [lints]
@@ -17,29 +17,17 @@ workspace = true
 
 [features]
 default = ["std"]
-std = ["dep:fraktor-actor-adaptor-std", "critical-section/std"]
-test-support = []
+std = ["dep:fraktor-actor-adaptor-std", "fraktor-actor-kernel/blocking-api", "critical-section/std"]
+test-support = ["fraktor-actor-kernel/test-support"]
 
 [dependencies]
 fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }
+fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
-# Collects the extensions libraries register at link time (#277).
-# `library_extension!` expands to the macro linkme writes for the slice and
-# passes it `#![linkme_macro = ..]`, linkme's own protocol between its
-# attribute and that macro (#1044 C1). The exact version keeps that protocol
-# fixed; a change of the version is the control that shows it still holds.
-linkme = "=0.3.38"
-portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
-spin = { version = "0.9", default-features = false, features = ["spin_mutex", "once", "portable_atomic"] }
 
-# The kernel's `Arc` (kernel/sync.rs) comes from here only on targets without
-# pointer-sized atomics.
-[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]
-portable-atomic-util = { version = "0.2", default-features = false, features = ["alloc"] }
-
-# The identifier counters (kernel/id_allocator.rs) update inside a critical
-# section only on targets without 64-bit atomics; the final binary provides
-# the section implementation.
+# The kernel's identifier counters update inside a critical section on
+# targets without 64-bit atomics; the final binary provides the section
+# implementation, and `std` turns on the one of the standard library.
 [target.'cfg(not(target_has_atomic = "64"))'.dependencies]
 critical-section = { version = "1.2", default-features = false }
 

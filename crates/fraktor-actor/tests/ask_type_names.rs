@@ -18,12 +18,13 @@
 //! `fraktor_actor::adaptor` as a user builds them, and the names a log shows
 //! for them (#931 S10 proposals, item 3).
 //!
-//! The types are defined in the bundle's adaptor today, so each name starts
-//! with `fraktor_actor::adaptor::`. When S10 moves their definitions into the
-//! kernel's crate, the import paths stay and the names change to the
-//! definition's path; this test then states the new names.
+//! S10-3 (#950) moved their definitions into the kernel crate
+//! (`fraktor_actor_kernel::kernel::pattern` and `::actor`). The old import
+//! paths stay and name the same types; a name is the definition's path, so
+//! each name now starts with `fraktor_actor_kernel::kernel::`. Before the move
+//! it started with `fraktor_actor::adaptor::` (fb14591bf).
 
-use core::any::type_name;
+use core::any::{type_name, TypeId};
 use core::time::Duration;
 use std::sync::Arc;
 
@@ -36,11 +37,26 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::timeout::Timeout;
 
-/// The prefix of every name of the ask family's types today.
-const DEFINED_UNDER: &str = "fraktor_actor::adaptor::";
+/// The name of each type, which is the path of its definition in the kernel
+/// crate (#950).
+const ASK_FUTURE: &str = "fraktor_actor_kernel::kernel::pattern::ask_future::AskFuture";
+const ASK_ERROR: &str = "fraktor_actor_kernel::kernel::pattern::ask_error::AskError";
+const STATUS_ASK_FUTURE: &str = "fraktor_actor_kernel::kernel::pattern::status_ask_future::StatusAskFuture";
+const STATUS_ASK_ERROR: &str = "fraktor_actor_kernel::kernel::pattern::status_ask_error::StatusAskError";
+const STATUS_REPLY: &str = "fraktor_actor_kernel::kernel::pattern::status_reply::StatusReply";
+const STATUS_REPLY_ACK: &str = "fraktor_actor_kernel::kernel::pattern::status_reply_ack::StatusReplyAck";
+const ERROR_MESSAGE: &str = "fraktor_actor_kernel::kernel::pattern::error_message::ErrorMessage";
+const RESOLVE_ONE_FUTURE: &str = "fraktor_actor_kernel::kernel::actor::resolve_one_future::ResolveOneFuture";
+const ACTOR_NOT_FOUND: &str = "fraktor_actor_kernel::kernel::actor::actor_not_found::ActorNotFound";
 
-fn assert_defined_in_the_adaptor(name: &str) {
-  assert!(name.starts_with(DEFINED_UNDER), "{name} is not defined under the adaptor");
+/// Asserts that the old path names the type the kernel crate defines: the
+/// function coerces one into the other only when they are the same type,
+/// and their `TypeId`s agree.
+macro_rules! assert_same_type {
+  ($old:ty, $definition:ty) => {{
+    let _: fn($old) -> $definition = |value| value;
+    assert_eq!(TypeId::of::<$old>(), TypeId::of::<$definition>());
+  }};
 }
 
 #[test]
@@ -64,29 +80,39 @@ fn the_nine_types_are_built_through_their_old_paths() {
   assert!(matches!(status_failure, StatusAskError::Ask(_)));
   assert_eq!(error.to_string(), "refused");
   assert_eq!(not_found.path().to_string(), missing.to_string());
-  for name in [
-    type_name::<AskFuture>(),
-    type_name::<AskError>(),
-    type_name::<StatusAskFuture>(),
-    type_name::<StatusAskError>(),
-    type_name::<StatusReply>(),
-    core::any::type_name_of_val(&ack),
-    type_name::<ErrorMessage>(),
-    type_name::<ResolveOneFuture>(),
-    type_name::<ActorNotFound>(),
-  ] {
-    assert_defined_in_the_adaptor(name);
-  }
+  assert_eq!(type_name::<AskFuture>(), ASK_FUTURE);
+  assert_eq!(type_name::<AskError>(), ASK_ERROR);
+  assert_eq!(type_name::<StatusAskFuture>(), STATUS_ASK_FUTURE);
+  assert_eq!(type_name::<StatusAskError>(), STATUS_ASK_ERROR);
+  assert_eq!(type_name::<StatusReply>(), STATUS_REPLY);
+  assert_eq!(core::any::type_name_of_val(&ack), STATUS_REPLY_ACK);
+  assert_eq!(type_name::<ErrorMessage>(), ERROR_MESSAGE);
+  assert_eq!(type_name::<ResolveOneFuture>(), RESOLVE_ONE_FUTURE);
+  assert_eq!(type_name::<ActorNotFound>(), ACTOR_NOT_FOUND);
+}
+
+#[test]
+fn the_old_paths_name_the_types_the_kernel_crate_defines() {
+  use fraktor_actor_kernel::kernel::{actor, pattern};
+
+  assert_same_type!(AskFuture, pattern::AskFuture);
+  assert_same_type!(AskError, pattern::AskError);
+  assert_same_type!(StatusAskFuture, pattern::StatusAskFuture);
+  assert_same_type!(StatusAskError, pattern::StatusAskError);
+  assert_same_type!(StatusReply, pattern::StatusReply);
+  assert_same_type!(StatusReplyAck, pattern::StatusReplyAck);
+  assert_same_type!(ErrorMessage, pattern::ErrorMessage);
+  assert_same_type!(ResolveOneFuture, actor::ResolveOneFuture);
+  assert_same_type!(ActorNotFound, actor::ActorNotFound);
 }
 
 #[test]
 fn a_status_reply_payload_is_reported_under_its_definition() {
   let reported = Message::new(StatusReply::ack()).payload_type_name();
-  assert_eq!(reported, type_name::<StatusReply>());
-  assert_defined_in_the_adaptor(reported);
+  assert_eq!(reported, STATUS_REPLY);
 
   let reported = Message::new(StatusReplyAck).payload_type_name();
-  assert_eq!(reported, type_name::<StatusReplyAck>());
+  assert_eq!(reported, STATUS_REPLY_ACK);
 }
 
 #[test]
@@ -108,7 +134,7 @@ fn a_dead_letter_names_a_status_reply_under_its_definition() {
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &dead_actor);
 
-  let payload = type_name::<StatusReply>();
+  let payload = STATUS_REPLY;
   let expected =
     format!("Message [{payload}] from {test_actor} to {dead_actor} was not delivered. [1] dead letters encountered");
   let system = spec.system_mut();

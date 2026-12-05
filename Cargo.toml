@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/fraktor-actor", "crates/fraktor-actor-adaptor-std", "crates/fraktor-actor-port", "crates/fraktor-testkit"]
+members = ["crates/fraktor-actor", "crates/fraktor-actor-adaptor-std", "crates/fraktor-actor-kernel", "crates/fraktor-actor-port", "crates/fraktor-testkit"]
 resolver = "2"
 
 [workspace.lints.rust]
@@ -45,4 +45,8 @@ wrong_self_convention = "deny"
 # 4.0 seconds, and the build and run of the workspace tests together took no
 # longer (measured in run 47173686580 of #814).
 [profile.test.package.fraktor-actor]
+opt-level = 1
+
+# The kernel's code, which case 11 runs, moved to its own crate (#950).
+[profile.test.package.fraktor-actor-kernel]
 opt-level = 1

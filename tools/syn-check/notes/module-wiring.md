@@ -54,16 +54,15 @@
 
 ## 一覧ごとの、再公開してよい crate（#931 の S10-3、#950）
 
-`src/rules/module_wiring/port_reexport.rs` は、出所ごとに一覧（`Source`）を持つ。一覧は、`use` の最初の区切り（出所）、再公開してよい crate のディレクトリの名前（`reexporters`）、出所への届き方（`Origin`）、許すファイルとモジュールの道と名前の組（`allowed`）を持つ。届き方は2つある。`SameCrate` は `crate` を通る自分の crate で、manifest を読まない。`Sibling` は同じ workspace の隣のディレクトリの crate で、依存の値と、feature が含むべき項目を持つ。判定は、`use` の道を `[出所, モジュールの道…, 名前]` に分け、出所が同じで、ファイルの crate のディレクトリが `reexporters` にある一覧だけを照らす。モジュールの道は一覧のとおりに完全一致で比べる。
+`src/rules/module_wiring/port_reexport.rs` は、出所ごとに一覧（`Source`）を持つ。一覧は、`use` の最初の区切り（出所）、再公開してよい crate のディレクトリの名前（`reexporters`）、出所への届き方（`Origin`）、許すファイルとモジュールの道と名前の組（`allowed`）を持つ。届き方は `Sibling` の1つで、同じ workspace の隣のディレクトリの crate の、依存の値と、feature が含むべき項目を持つ（S10-3 の分割で、自分の crate を `crate` で通る `SameCrate` は消した）。判定は、`use` の道を `[出所, モジュールの道…, 名前]` に分け、出所が同じで、ファイルの crate のディレクトリが `reexporters` にある一覧だけを照らす。モジュールの道は一覧のとおりに完全一致で比べる。
 
 S10-3 で kernel を crate `fraktor-actor-kernel` に分けるため、再公開する crate を、規則全体の1つ（`fraktor-actor`）から一覧ごとに持たせる形に変えた。この変更は、crates を動かす PR より前に、規則だけの PR で入れる。抑制が無く（#1044）、CI は PR の crates に base の規則も流すためである。承認の範囲は、元帥の項目1985 の回答 `e38154` と項目2000 の回答 `e38169` で決まった（`docs/design/issue-950-kernel-split-plan.md` の「S10-3 の固定（承認の後）」）。
 
 | 一覧 | 出所 | 再公開してよい crate | 届き方 | 件数 |
 |:--|:--|:--|:--|:--|
-| `PORT` | `fraktor_actor_port` | `fraktor-actor-kernel`。移る間は `fraktor-actor` も | `{path="../fraktor-actor-port"}` | 17（変えない） |
+| `PORT` | `fraktor_actor_port` | `fraktor-actor-kernel` | `{path="../fraktor-actor-port"}` | 17（変えない） |
 | `ADAPTOR_STD` | `fraktor_actor_adaptor_std` | `fraktor-actor` | `{path="../fraktor-actor-adaptor-std",optional=true}`、`std` が `dep:fraktor-actor-adaptor-std` を含む | 10（変えない） |
 | `KERNEL_CRATE` | `fraktor_actor_kernel` | `fraktor-actor` | `{path="../fraktor-actor-kernel"}`、`std` が `fraktor-actor-kernel/blocking-api` を含む | 12 |
-| `KERNEL` | `crate` | `fraktor-actor` | 自分の crate（manifest を読まない） | 1。移る間だけ |
 
 `KERNEL_CRATE` の12件は、どれもファイルのトップレベルの `use` だけが通る。
 
@@ -72,26 +71,23 @@ S10-3 で kernel を crate `fraktor-actor-kernel` に分けるため、再公開
 
 `fraktor-actor` の `Cargo.toml` では、kernel の crate を指す宣言が `[dependencies]` の `fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }` の1つだけで、`[features]` の `std` が `"fraktor-actor-kernel/blocking-api"` を含むこと。`TerminationWaitError` の定義は kernel の crate の feature `blocking-api` の下にあり、再公開は `std` のときだけ組まれる `adaptor` にあるので、`std` が `blocking-api` を有効にすれば両者がそろう。隣のディレクトリの package の名前、workspace の `members` の条件は、ほかの `Sibling` の一覧と同じである。
 
-移る間の許可：この規則の PR がマージされた時点の main は、まだ分けていない。今の形（`fraktor-actor` が17件と `crate::kernel` の1件を再公開する）も、分けた後の形も、同じ規則で通す。crates を動かす PR で、`PORT` の `reexporters` の `fraktor-actor` と、一覧 `KERNEL` を消す。規則を厳しくする変更は、crates と同じ PR でよい（base の規則でも、その PR の規則でも通る）。
+移る間の許可（消した）：規則の PR がマージされた時点の main は、まだ分けていなかったので、分ける前の形（`fraktor-actor` が17件と `crate::kernel` の1件を再公開する）も通していた。crates を動かす S10-3 の PR で、`PORT` の `reexporters` の `fraktor-actor` と、一覧 `KERNEL` を消した。規則を厳しくする変更は、crates と同じ PR でよい（base の規則でも、その PR の規則でも通る）。分ける前の形の fixture のうち、kernel のファイルを試すもの（`allowed`、`rejected`、`renamed`、`registry`、`impostor`、`not_declared`、`multiline_string`、`outside_workspace`、`nested`、`mixed`、`group_rejected`）は、kernel のファイルを `crates/fraktor-actor-kernel` に移した。
 
 試験は `tests/module_wiring.rs` の次の7本である。
 
-- `todays_layout_passes_while_the_kernel_is_part_of_the_bundle`（`today_allowed`）、`the_layout_after_the_kernel_split_passes`（`split_allowed`、`kernel_dependency_allowed`）：今の形と分けた後の形が通る
+- `the_layout_before_the_kernel_split_fails`（`today_allowed`）：分ける前の形の、バンドルからの port の17件と `crate::kernel` の1件が落ちる。adaptor-std の10件は通る
+- `the_layout_after_the_kernel_split_passes`（`split_allowed`、`kernel_dependency_allowed`）：分けた後の形が通る
 - `a_crate_that_is_neither_the_bundle_nor_the_kernel_crate_cannot_reexport_the_port`（`third_crate`）：kernel の crate と同じ manifest の3つ目の crate（`fraktor-testkit`）の17件
 - `the_kernel_crate_cannot_reexport_what_only_the_bundle_may`（`kernel_crate_rejected`）：kernel の crate が adaptor-std の名前、`fraktor_actor_kernel` の名前、`crate::kernel` の `TerminationWaitError` を再公開する。manifest はバンドルの条件を満たす形にしてあり、落ちる理由は crate だけ
 - `reexports_from_the_kernel_crate_outside_the_approved_ones_fail`（`bundle_kernel_rejected`）：`pattern` の9件のほかの名前（`AskHandle`）、根で kernel のほかのモジュール（`actor`、`pattern`）、誤った出所（`ResolveOneFuture` を `pattern` から、`AskFuture` と `TerminationWaitError` を `actor` から）、一覧に無い kernel の型、別名、ワイルドカード、葉のモジュールを通る道、モジュールを欠いた道、一覧に無いファイル、インラインのモジュールの中、関数本体の中
 - `the_bundle_must_depend_on_the_kernel_crate_by_the_one_listed_path_dependency`：kernel の依存が registry の版（`kernel_registry`）、`package =` の付け替え（`kernel_renamed`）、`optional = true`（`kernel_optional`）、`std` が `blocking-api` を有効にしない（`kernel_blocking_api_not_enabled`）、`[dev-dependencies]` にだけある（`kernel_dev_only`）、2つの表に重ねて宣言（`kernel_declared_twice`）、一覧に無いキーを足す（`kernel_extra_key`）。どれも `kernel_dependency_allowed` から manifest を1か所だけ変えたもの
 - `the_kernel_crate_must_declare_the_port_once`（`kernel_port_declared_twice`）：kernel の crate が port を2つの表に重ねて宣言する
 
-## kernel からの再公開（#931 の S7、#947）
+## kernel からの再公開（#931 の S7、#947。S10-3 で消した）
 
-一覧 `KERNEL` は、`fraktor-actor` が自分の kernel から再公開する1件だけを許す。`src/adaptor.rs` のトップレベルの `pub use crate::kernel::actor_system::TerminationWaitError;` である。S10-3 で kernel を crate に分けるまでの許可で、crates を動かす PR で消し、`KERNEL_CRATE` の同じ名前の1件に替わる。S7 で型を adaptor から kernel に移し、`fraktor_actor::adaptor::TerminationWaitError` のパスを保つためのもので、オーナーが元帥の項目1955 の回答 `e37300` で承認した。
+一覧 `KERNEL` は、`fraktor-actor` が自分の kernel から再公開する1件（`src/adaptor.rs` の `pub use crate::kernel::actor_system::TerminationWaitError;`）を許していた。オーナーが元帥の項目1955 の回答 `e37300` で承認したもので、S10-3（#950）で kernel を crate `fraktor-actor-kernel` に分けたときに消し、`KERNEL_CRATE` の同じ名前の1件（`fraktor_actor_kernel::kernel::actor_system::TerminationWaitError`）に替えた。`std` を外した組み立てに旧いパス、新しいパス、`close` が無いことは、今も `tools/no-test-support-verify` の compile_fail の doc test（`E0432`、`E0599`）で確かめる。
 
-- 設計上の根拠：終了の判断（上限、終わったか、回すか、待つか）と、その結果の誤りの型は、kernel が持つ。`close` の戻り値の型なので、kernel が知る必要がある。外側のバンドルだけが、同じ型を今までの std 向けの公開面（`fraktor_actor::adaptor`）へ渡す。adaptor の側に型を残すと、kernel が adaptor を知ることになり、依存の向きが逆になる。型を port に置けば例外は要らないが、終了の待ちは port の契約ではない。この形なら adaptor から kernel への依存も増やさず、`adaptor` のモジュールが std のときだけ組まれるので、no_std には公開しない。「再公開したいから」ではなく、この依存の向きと公開の範囲を両立させるための例外である。
-- この例外は、#1045（module-wiring の個別の例外を、構造の規則でなくす）で外すことを追う。
-- ファイルと、`use` のパスの全体（`crate`、`kernel`、`actor_system`、`TerminationWaitError`）が完全に一致し、`as` で付け替えていないときだけ通る。ほかの一覧と違い、別の crate への依存は無いので、manifest は読まない（届き方は `SameCrate`）。
-- std の条件：`adaptor` のモジュールは `std` の feature のときだけ組まれるので、この再公開もそのときだけある。チェッカーは cfg を読まない。std を外した組み立てに旧いパス、新しいパス、`close` が無いことは、`tools/no-test-support-verify` の compile_fail の doc test（`E0432`、`E0599`）で確かめる。
-- 試験は `tests/module_wiring.rs` の `the_listed_reexport_from_the_kernel_passes` と `reexports_from_the_kernel_outside_the_listed_one_fail` で、出所の違い、名前の違い、別名、ワイルドカード、`self`・`super` から、葉を通る道、インラインのモジュールの中、一覧に無いファイルが、どれも落ちることを確かめる。
+試験は `tests/module_wiring.rs` の `the_reexport_from_the_bundles_own_kernel_fails_after_the_split`（`kernel_allowed`：前は通った1件が落ちる）と `reexports_from_the_kernel_outside_the_listed_one_fail`（`kernel_rejected`）である。
 
 ## 責務ごとのまとまり（#931 の S6c、#1010）
 
@@ -109,13 +105,13 @@ S6c で、`fraktor-actor-port` と `fraktor-actor-adaptor-std` を責務ごと�
 
 ## fraktor-actor-port からの再公開（#931 の S1、S4、S6b）
 
-一覧 `PORT` は、`fraktor-actor-port` に移した型の公開パスを保つために、一覧の7ファイル17件の再公開だけを許す。再公開する crate は、S10-3（#950）で kernel のファイルとともに `fraktor-actor-kernel` に移る。移る間は `fraktor-actor` も許す（上の「一覧ごとの、再公開してよい crate」）。S1（#940）は11件、S4（#943）は `src/kernel/io/dns.rs` の5件、S6b（#942）は `src/kernel/scheduler.rs` の `TickOutcome` の1件である。S6b の1件はオーナーが元帥の項目1910 の回答 `e36713` で承認した。test-support を付けたときだけ `#[doc(hidden)]` で公開し、付けないときは crate の中だけで見える（`pub(crate) use`）。どちらの形も、この1件として扱う。名前は完全一致で判定する（副元帥の条件）。
+一覧 `PORT` は、`fraktor-actor-port` に移した型の公開パスを保つために、一覧の7ファイル17件の再公開だけを許す。再公開する crate は、S10-3（#950）で kernel のファイルとともに `fraktor-actor-kernel` に移った（上の「一覧ごとの、再公開してよい crate」）。S1（#940）は11件、S4（#943）は `src/kernel/io/dns.rs` の5件、S6b（#942）は `src/kernel/scheduler.rs` の `TickOutcome` の1件である。S6b の1件はオーナーが元帥の項目1910 の回答 `e36713` で承認した。test-support を付けたときだけ `#[doc(hidden)]` で公開し、付けないときは crate の中だけで見える（`pub(crate) use`）。どちらの形も、この1件として扱う。名前は完全一致で判定する（副元帥の条件）。
 
 次のすべてを満たす葉だけが通る（元帥の裁定、msg_b9b0538b8417）。
 
 - ファイルのトップレベルの `use` である。同じファイルの中のインラインのモジュールや、関数の本体の中の `use` は通らない
 - `pub use fraktor_actor_port::<名前>;` か `pub use fraktor_actor_port::<まとまり>::<名前>;` の形で、`as` で付け替えていない。まとまりは一覧の各行が決める。根に残る名前（`Clock`、`DeadLetterJob`、`DeadLetterTrampoline`、`WakeSignal`）は2つの区切りだけ、ほかの名前は一覧のまとまりを通る3つの区切りだけが通る。1つの `use` に許す葉と許さない葉を混ぜた場合は、許さない葉だけが落ちる
-- ファイルが `fraktor-actor-kernel` の crate（移る間は `fraktor-actor` の crate も）の中にあり、crate の中のパスと名前の組が一覧にある。crate はディレクトリの名前で決める
+- ファイルが `fraktor-actor-kernel` の crate の中にあり、crate の中のパスと名前の組が一覧にある。crate はディレクトリの名前で決める
   - `src/kernel.rs`：`Clock`
   - `src/kernel/actor.rs`：`DeadLetterJob`、`DeadLetterTrampoline`
   - `src/kernel/dispatch.rs`：`WakeSignal`

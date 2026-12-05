@@ -329,13 +329,13 @@ def _static_targets(argv: list[str], crate: str, crate_source: str | None):
     return False, "", targets, completion_ids, single
 
 
-def _outside_evidence(crate: str, targets: list[dict]) -> tuple[bool, bool, str]:
+def _outside_evidence(targets: list[dict]) -> tuple[bool, bool, str]:
     """Delegate to outside_evidence (kept in its own module for size)."""
     try:
         import outside_evidence
     except ImportError:
         return True, False, ""
-    return outside_evidence.check(crate, targets)
+    return outside_evidence.check(targets)
 
 
 def _completion_for_single(crate: str, target: dict):
@@ -364,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
                           "crate_source": crate_source, "detail": static_detail},
                          ensure_ascii=False))
         return 0
-    evidence_ok, evidence_rejected, evidence_detail = _outside_evidence(crate, targets)
+    evidence_ok, evidence_rejected, evidence_detail = _outside_evidence(targets)
     if evidence_rejected:
         print(json.dumps({"all_pass": False, "ledger_rejected": True, "crate": crate,
                           "crate_source": crate_source, "detail": evidence_detail},

@@ -15,17 +15,19 @@
 // This file has been modified from the Apache Pekko original.
 
 //! The ten modules that #919 had moved under `kernel::util` are back at the
-//! kernel's root (owner's approval e37933, #931 S9). A user sees each of their
-//! types under `fraktor_actor::kernel::<module>`: the name `type_name` gives,
-//! and so the name a log or a dead letter prints, starts with that path and has
-//! no `::util::` in it, and the name a message reports for its payload is the
-//! name of the type the user imported.
+//! kernel's root (owner's approval e37933, #931 S9). A user imports each of
+//! their types from `fraktor_actor::kernel::<module>`. The name `type_name`
+//! gives, and so the name a log or a dead letter prints, is the path of the
+//! definition: since the kernel became its own crate (#950, #931 S10-3) it
+//! starts with `fraktor_actor_kernel::kernel::<module>`, and it has no
+//! `::util::` in it. The name a message reports for its payload is the name of
+//! the type the user imported.
 
 use core::any::type_name;
 
 /// The path every item of `module` is named under.
 fn module_path(module: &str) -> String {
-  format!("fraktor_actor::kernel::{module}::")
+  format!("fraktor_actor_kernel::kernel::{module}::")
 }
 
 /// Asserts that `name`, the name of an item of `module`, is under the

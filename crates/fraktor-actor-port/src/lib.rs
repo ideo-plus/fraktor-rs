@@ -12,6 +12,7 @@ extern crate alloc;
 
 mod boundary;
 mod dead_letter;
+mod deadline;
 mod dispatch;
 pub mod dns;
 mod host;
@@ -23,6 +24,7 @@ mod time;
 
 pub use boundary::Transport;
 pub use dead_letter::{DeadLetterJob, DeadLetterTrampoline};
+pub use deadline::{deadline_timer, DeadlineDecision, DeadlineJob, DeadlineTimer};
 pub use dispatch::WakeSignal;
 pub use host::{execution_host, ExecutionHost, PanicPayload};
 pub use time::Clock;

@@ -3,12 +3,16 @@
 
 Validates the files, module paths, comments and original cases of the
 outside entries, and rejects a case counted in the main file and outside.
+
+Each outside file is checked against the crate that contains it, not the
+crate of the main test file: a case may live in another crate of the
+workspace (#950, after the kernel moved to fraktor-actor-kernel).
 """
 from pathlib import Path
 
 from ledger_case_fields import OUTSIDE, _is_int
 from ledger_case_names import canonical_case, case_from_comments, parse_case_string
-from ledger_case_paths import _crate_dir, _resolve_repo_path
+from ledger_case_paths import _own_crate_dir, _resolve_repo_path
 from ledger_rust_cases import build_module_map, parse_rust_tests, parse_scala_cases
 
 
@@ -64,15 +68,20 @@ def _check_outside_entry(entry, ctx, errors):
         errors.append(prefix + f"{label}.file {file} is the main test file; "
                                "cases outside the main test file must live elsewhere")
         return None
-    crate_src = ctx["crate_src"]
-    if crate_src is None or crate_src.resolve() not in resolved_file.parents \
+    crate_dir = _own_crate_dir(ctx["repo_root"], resolved_file)
+    crate_src = crate_dir / "src" if crate_dir is not None else None
+    if crate_src is None or crate_src not in resolved_file.parents \
             or not resolved_file.name.endswith("_test.rs"):
-        errors.append(prefix + f"{label}.file {file} is not a *_test.rs under the crate src")
+        errors.append(prefix + f"{label}.file {file} is not a *_test.rs under the src "
+                               "of the crate that contains it")
         return None
     if not resolved_file.is_file():
         errors.append(prefix + f"{label}.file {file} does not exist")
         return None
-    module_paths = ctx["module_map"].get(str(resolved_file), [])
+    module_maps = ctx["module_maps"]
+    if crate_src not in module_maps:
+        module_maps[crate_src] = build_module_map(crate_src)
+    module_paths = module_maps[crate_src].get(str(resolved_file), [])
     if len(module_paths) != 1:
         errors.append(prefix + f"{label}.file {file} is not reached by exactly one "
                                "module path from the crate entry point")
@@ -99,14 +108,11 @@ def _check_outside(node, outside, env):
     prefix, errors = env["prefix"], env["errors"]
     original_cases = _original_cases(node.get("id"), env["pekko_root"],
                                      env["source_verified"], prefix, errors)
-    crate_dir = _crate_dir(repo_root, test_file)
-    crate_src = crate_dir / "src" if crate_dir is not None else None
     ctx = {"prefix": prefix, "test_file": test_file, "repo_root": repo_root,
            "resolved_main": _resolve_repo_path(repo_root, test_file),
-           "crate_src": crate_src, "original_cases": original_cases,
+           "original_cases": original_cases,
            "allow_bare_quoted": _allows_bare_quoted(node),
-           "module_map": build_module_map(crate_src) if crate_src is not None else {},
-           "seen_cases": set(), "seen_functions": set()}
+           "module_maps": {}, "seen_cases": set(), "seen_functions": set()}
     entries = []
     for index, entry in enumerate(outside):
         ctx["label"] = f"rust.{OUTSIDE}[{index}]"

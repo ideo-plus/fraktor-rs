@@ -1,5 +1,57 @@
 # 移行注記
 
+## kernel を crate fraktor-actor-kernel に分けた（#931 S10-3、#950。A2 はオーナーの承認 e38910、公開の仕様 e38904）
+
+`fraktor_actor::kernel` は、新しい crate `fraktor-actor-kernel` の `kernel` モジュールを再公開するようになりました。ask の一族の型と固有メソッドも kernel の crate に移りました。
+
+### パス
+
+- `fraktor_actor::kernel::...` のパスは、そのまま使えます。`fraktor_actor_kernel::kernel::...` でも同じ型に届きます。
+- ask の一族の9つの型（`AskFuture`、`AskError`、`StatusAskFuture`、`StatusAskError`、`StatusReply`、`StatusReplyAck`、`ErrorMessage`、`ResolveOneFuture`、`ActorNotFound`）と `TerminationWaitError` は、今までどおり `fraktor_actor::adaptor::...` で使えます（`std` のときだけ。今までと同じ条件です）。旧いパスと定義元のパスは同じ型です（`TypeId` が等しく、そのまま受け渡せます）。
+- `ActorRef::ask`、`ask_with_timeout`、`ask_with_status`、`ActorSelection::ask`、`ask_with_timeout`、`resolve_one` は、今までどおり呼べます。
+
+### 型の表示
+
+型の表示は、定義の crate の名前で始まります。`core::any::type_name`、`Message::payload_type_name()`、dead letter の行（`Message [<型名>] from ... was not delivered`）、診断のログに出ます。型名を文字列で完全一致させているフィルターは、新しい名前に直してください。port の型（`fraktor_actor_port::...`）と adaptor-std の型（`fraktor_actor_adaptor_std::...`）の表示は変わりません。
+
+| 型 | 旧い表示 | 新しい表示 |
+|:--|:--|:--|
+| `AskFuture` | `fraktor_actor::adaptor::ask_future::AskFuture` | `fraktor_actor_kernel::kernel::pattern::ask_future::AskFuture` |
+| `AskError` | `fraktor_actor::adaptor::ask_error::AskError` | `fraktor_actor_kernel::kernel::pattern::ask_error::AskError` |
+| `StatusAskFuture` | `fraktor_actor::adaptor::status_ask_future::StatusAskFuture` | `fraktor_actor_kernel::kernel::pattern::status_ask_future::StatusAskFuture` |
+| `StatusAskError` | `fraktor_actor::adaptor::status_ask_error::StatusAskError` | `fraktor_actor_kernel::kernel::pattern::status_ask_error::StatusAskError` |
+| `StatusReply` | `fraktor_actor::adaptor::status_reply::StatusReply` | `fraktor_actor_kernel::kernel::pattern::status_reply::StatusReply` |
+| `StatusReplyAck` | `fraktor_actor::adaptor::status_reply_ack::StatusReplyAck` | `fraktor_actor_kernel::kernel::pattern::status_reply_ack::StatusReplyAck` |
+| `ErrorMessage` | `fraktor_actor::adaptor::error_message::ErrorMessage` | `fraktor_actor_kernel::kernel::pattern::error_message::ErrorMessage` |
+| `ResolveOneFuture` | `fraktor_actor::adaptor::resolve_one_future::ResolveOneFuture` | `fraktor_actor_kernel::kernel::actor::resolve_one_future::ResolveOneFuture` |
+| `ActorNotFound` | `fraktor_actor::adaptor::actor_not_found::ActorNotFound` | `fraktor_actor_kernel::kernel::actor::actor_not_found::ActorNotFound` |
+| `TerminationWaitError` | `fraktor_actor::kernel::actor_system::termination_wait_error::TerminationWaitError` | `fraktor_actor_kernel::kernel::actor_system::termination_wait_error::TerminationWaitError` |
+| `Identify` | `fraktor_actor::kernel::actor::identify::Identify` | `fraktor_actor_kernel::kernel::actor::identify::Identify` |
+| `Timeout` | `fraktor_actor::kernel::timeout::timeout_value::Timeout` | `fraktor_actor_kernel::kernel::timeout::timeout_value::Timeout` |
+| `ByteString` | `fraktor_actor::kernel::byte_string::byte_string_value::ByteString` | `fraktor_actor_kernel::kernel::byte_string::byte_string_value::ByteString` |
+| ほかの kernel の型 | `fraktor_actor::kernel::<module>::...` | `fraktor_actor_kernel::kernel::<module>::...` |
+| 系のメッセージの種類（dead letter の行の `[...]`、マーカー `pekkoMessageClass`） | `fraktor_actor::kernel::dispatch::system_message::Create` など | `fraktor_actor_kernel::kernel::dispatch::system_message::Create` など（未測） |
+
+- 新しい表示は、分けた版（edd73b493）の `tests/ask_type_names.rs`、`tests/kernel_type_names.rs`、`tests/kernel_util_compatibility.rs` の完全一致の試験で実測しました（macOS）。`StatusReply` と `Timeout` は、dead letter の行の中の名前も実測しました。
+- 旧い表示は、分ける前の版で実測しました。ask の9つの型は fb14591bf の `tests/ask_type_names.rs`（`docs/design/issue-931-s10-proposals.md` §9）、`TerminationWaitError`、`Identify`、`Timeout` は 42f681615 の `tests/kernel_type_names.rs`、`ByteString` は 2f49791f4 の dead letter の行です。
+- 系のメッセージの種類は `concat!(module_path!(), "::Create")` から作るので、定義のモジュールのパスに従って変わる見込みですが、分けた版の dead letter の行では測っていません（未測）。
+
+### 自前の execution host（A2）
+
+- `fraktor-actor-port` の版が 0.1.0 になり、リンクの記号の名前が `__fraktor_actor_port_execution_host_v0_1_0` に変わりました。期限の時計の記号 `__fraktor_actor_port_deadline_timer_v0_1_0` が増えました。記号の名前が版を持つので、版の違う port の定義どうしが、同じ名前で組み合わさることはありません。
+- 旧い版（0.1.0 より前）の host との同居だけでは、リンクは失敗しません。同じバイナリに 0.1.0 の期限の時計つきの host があれば、新しい kernel はその記号を求めるので、それが選ばれて動きます（旧い host の目的のファイルを先にリンクに取らせても同じです）。
+- リンクが失敗するのは、次のときです。どちらも、欠けた記号（`…execution_host_v0_1_0` か `…deadline_timer_v0_1_0`）の名前つきの誤りになります。
+  - バイナリにある host が、旧い版のものだけのとき。
+  - 新しい kernel が求める版（0.1.0）の記号が欠けるとき。たとえば、別の版の port で登録した host しか無いときや、`blocking-api` を有効にしたのに、期限の時計を登録していないときです。
+- この扱いは、Linux（rust-lld）、macOS（ld64）、Windows（MSVC）の debug と release で同じでした（`docs/design/issue-931-s10-proposals.md` §28 の、旧い host と期限つきの host の行、旧い host だけの行、port の版の違いの行）。
+- 新しい公開名：`fraktor_actor_port::{DeadlineTimer, deadline_timer, DeadlineDecision, DeadlineJob}`。
+- host を登録するマクロ `fraktor_actor_port::define_execution_host!` は、公開の API になりました（今までは doc から隠していました）。形は2つです。
+  - `define_execution_host!(Host)`：host だけを登録します。kernel（`fraktor-actor-kernel`）の `blocking-api` を有効にしないビルドで使います。新しい port でも、今までの1つの引数の登録がそのまま使えます。
+  - `define_execution_host!(Host, deadlines)`：同じ値から期限の時計も登録します。`Host` は `ExecutionHost` と `DeadlineTimer` の両方を実装します。`blocking-api` を有効にして `ActorSystem` を使うときは、ask を一度も呼ばなくても、この形が要ります。系の開始が期限の時計を読むので、1つ目の形では、期限の記号（`__fraktor_actor_port_deadline_timer_v0_1_0`）の名前つきのリンクの誤りになります。
+- 1つのバイナリにリンクする host は、ちょうど1つです。マクロを呼ぶのは、バイナリの中の1つの crate が1回だけです。2つの crate が呼ぶと、重複した記号でリンクが落ちるか、どちらか一方がリンクされます。後者では、host と期限の時計の呼び出しが食い違うと、期限の時計を読んだところで panic します。
+- バンドル（`fraktor-actor`）は自分でマクロを呼びます。`std` では adaptor-std の `StdExecutionHost` を期限の時計つきで、`std` なしでは自前の host を登録します。バンドルに依存するバイナリでは、利用者はマクロを呼びません。バンドルを使わずに kernel を組むときだけ、host を選ぶ crate で1回呼びます。
+- 2つの形の例は、`define_execution_host!` の doc にあります。例はそれぞれ別のバイナリの doctest として動くので、1つのバイナリに host が2つになることはありません。
+
 ## kernel::util を解き、10モジュールを kernel 直下へ戻す（#931 S9、オーナーの承認 e37933）
 
 項目919 で `fraktor_actor::kernel::util` の下へ移した次の10モジュールの定義を、`fraktor_actor::kernel` の直下へ戻しました。

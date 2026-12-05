@@ -95,7 +95,7 @@ class PlacementTest(unittest.TestCase):
 
 
 class ReadCargoTest(unittest.TestCase):
-    def test_reads_fraktor_actors_out_dir_the_binary_and_the_errors(self):
+    def test_reads_the_kernel_crates_out_dir_the_binary_and_the_errors(self):
         lines = [
             "   Compiling fraktor-actor v0.0.0",
             json.dumps(
@@ -108,8 +108,15 @@ class ReadCargoTest(unittest.TestCase):
             json.dumps(
                 {
                     "reason": "build-script-executed",
+                    "package_id": "path+file:///w/crates/fraktor-actor-kernel#0.0.0",
+                    "out_dir": "/t/build/fraktor-actor-kernel-2/out",
+                }
+            ),
+            json.dumps(
+                {
+                    "reason": "build-script-executed",
                     "package_id": "path+file:///w/crates/fraktor-actor#0.0.0",
-                    "out_dir": "/t/build/fraktor-actor-2/out",
+                    "out_dir": "/t/build/fraktor-actor-3/out",
                 }
             ),
             json.dumps(
@@ -127,7 +134,7 @@ class ReadCargoTest(unittest.TestCase):
             ),
         ]
         build = check.read_cargo(0, "\n".join(lines))
-        self.assertEqual(str(build.out_dir), "/t/build/fraktor-actor-2/out")
+        self.assertEqual(str(build.out_dir), "/t/build/fraktor-actor-kernel-2/out")
         self.assertEqual(str(build.executable), "/t/thumbv7em-none-eabihf/debug/embedded-link-check")
         self.assertEqual(build.errors, ("error: linking with `rust-lld` failed\n",))
 
@@ -135,7 +142,7 @@ class ReadCargoTest(unittest.TestCase):
         line = json.dumps(
             {
                 "reason": "build-script-executed",
-                "package_id": "fraktor-actor 0.0.0 (path+file:///w/crates/fraktor-actor)",
+                "package_id": "fraktor-actor-kernel 0.0.0 (path+file:///w/crates/fraktor-actor-kernel)",
                 "out_dir": "/t/out",
             }
         )

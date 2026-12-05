@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The future that an `ask` completes and the `ask` that creates it, on top
+//! of the kernel's ask protocol (`ask_protocol`). The protocol keeps its
+//! watchers' deadline on the deadline timer the final binary links
+//! (`AskTimer::LINKED`, #931 S10, A2), so the kernel builds the asks without
+//! the standard library (#950).
+
+use core::fmt;
+use core::time::Duration;
+
+use crate::kernel::actor::ActorSelection;
+use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::message::Message;
+use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer};
+use crate::kernel::timeout::Timeout;
+
+#[cfg(test)]
+#[path = "ask_future_test.rs"]
+mod tests;
+
+/// The outcome of an `ask`, readable from the thread that waits for it.
+///
+/// Mirrors `org.apache.pekko.pattern.ask`, which pairs each question with a
+/// temporary actor and completes a `Future` when the reply arrives. The port
+/// uses a temporary function reference as the sender and stores the reply in a
+/// slot that the waiting thread observes. The kernel's ask protocol keeps the
+/// slot; this type is the user's handle on it.
+pub struct AskFuture {
+  handle: AskHandle,
+}
+
+impl AskFuture {
+  const fn new(handle: AskHandle) -> Self {
+    Self { handle }
+  }
+
+  /// Returns whether the ask has completed with a reply, a failure, or a timeout.
+  pub fn is_completed(&self) -> bool {
+    self.handle.is_completed()
+  }
+
+  /// Waits for the reply using `max` as the waiting limit.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the wait or the ask expires before a reply is returned.
+  pub fn await_result(&self, max: Duration) -> Message {
+    match self.try_await_result(max) {
+      | Ok(message) => message,
+      | Err(AskError::WaitTimedOut) => panic!("timeout ({max:?}) during ask while waiting for a reply"),
+      | Err(AskError::AskTimedOut) => panic!("ask deadline expired while waiting for a reply"),
+      | Err(AskError::Failed(cause)) => panic!("ask failed: {cause}"),
+    }
+  }
+
+  /// Waits for a reply and distinguishes the ask deadline from the wait limit.
+  ///
+  /// A wait timeout does not cancel the ask. When an ask has its own deadline,
+  /// a reply that arrives after this wait's limit can still be read by a later wait.
+  /// If this wait drives the actor, it can only return after the current step finishes.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`AskError::WaitTimedOut`] when this wait's limit passes first,
+  /// [`AskError::AskTimedOut`] when the ask's own deadline passed, and
+  /// [`AskError::Failed`] when the ask completed with a failure.
+  pub fn try_await_result(&self, max: Duration) -> Result<Message, AskError> {
+    self.handle.try_await_result(max).map_err(|failure| match failure {
+      | AskFailure::AskTimedOut => AskError::AskTimedOut,
+      | AskFailure::WaitTimedOut => AskError::WaitTimedOut,
+      | AskFailure::Failed(cause) => AskError::Failed(cause),
+    })
+  }
+
+  /// Sends the reply to `recipient` once it arrives.
+  ///
+  /// Mirrors `org.apache.pekko.pattern.PipeToSupport.pipeTo`: the reply is
+  /// forwarded from `recipient`'s perspective as a message, and a reply that
+  /// already arrived is sent at once. Pekko defaults the sender to
+  /// `ActorRef.noSender`, so a recipient that replies reaches dead letters; the
+  /// port uses a no-op reference for the same effect.
+  pub fn pipe_to(&self, recipient: ActorRef) {
+    self.handle.pipe_to(recipient);
+  }
+}
+
+impl fmt::Debug for AskFuture {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.debug_struct("AskFuture").field("completed", &self.is_completed()).finish()
+  }
+}
+
+impl ActorRef {
+  /// Sends `message` and waits for the first reply addressed to the sender.
+  ///
+  /// Mirrors `org.apache.pekko.pattern.AskableActorRef.?`: a temporary reply
+  /// handle is the sender, the question is sent with it, and the returned
+  /// future completes when the actor replies to that sender. The temporary
+  /// handle is a function reference, so the reply fills the slot before the
+  /// replying actor returns, which is why the caller can observe completion
+  /// straight after the send.
+  pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
+    self.start_ask(message, AskDeadline::Unspecified)
+  }
+
+  /// Sends a question whose result expires after `timeout`, independently
+  /// of how long any caller waits for it.
+  ///
+  /// A deadline beyond the range of the wait clock does not expire within the
+  /// clock's range. Each caller's waiting limit still applies.
+  pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
+    self.start_ask(message, AskDeadline::from_timeout(timeout))
+  }
+
+  fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
+    AskFuture::new(self.start_ask_with(deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)))
+  }
+}
+
+impl ActorSelection {
+  /// Sends `message` to this selection and waits for the first reply addressed
+  /// to the temporary sender.
+  ///
+  /// Mirrors `org.apache.pekko.pattern.AskableActorSelection.?`: a temporary
+  /// reply handle is passed as the sender to [`ActorSelection::tell`], and the
+  /// returned future completes when the first matching actor replies.
+  pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
+    AskFuture::new(
+      self.anchor().start_ask_with(AskDeadline::Unspecified, AskTimer::LINKED, |replier| self.tell(message, replier)),
+    )
+  }
+
+  /// Sends a question to this selection whose result expires after `timeout`,
+  /// independently of how long any caller waits for it.
+  ///
+  /// A zero timeout expires immediately and skips message delivery.
+  /// A deadline beyond the range of the wait clock does not expire within the
+  /// clock's range. Each caller's waiting limit still applies.
+  pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
+    AskFuture::new(self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), AskTimer::LINKED, |replier| {
+      if !timeout.duration().is_zero() {
+        self.tell(message, replier);
+      }
+    }))
+  }
+}

@@ -22,7 +22,13 @@ def workspace(adaptor: dict, port: dict | None = None) -> dict:
         "packages": [
             port or package("fraktor-actor-port"),
             adaptor,
-            package("fraktor-actor", ("fraktor-actor-port", None), ("fraktor-actor-adaptor-std", None)),
+            package("fraktor-actor-kernel", ("fraktor-actor-port", None)),
+            package(
+                "fraktor-actor",
+                ("fraktor-actor-port", None),
+                ("fraktor-actor-adaptor-std", None),
+                ("fraktor-actor-kernel", None),
+            ),
             package("fraktor-testkit", ("fraktor-actor", None)),
         ]
     }
@@ -51,13 +57,29 @@ class CrateDependenciesTest(unittest.TestCase):
         self.assertEqual(violations(workspace(adaptor, port)), ["fraktor-actor-port depends on fraktor-actor (dev)"])
 
     def test_a_fraktor_crate_outside_the_workspace_still_fails(self) -> None:
-        port = package("fraktor-actor-port", ("fraktor-actor-kernel", None))
+        port = package("fraktor-actor-port", ("fraktor-actor-adaptor-tokio", None))
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
-        self.assertEqual(violations(workspace(adaptor, port)), ["fraktor-actor-port depends on fraktor-actor-kernel (normal)"])
+        self.assertEqual(
+            violations(workspace(adaptor, port)), ["fraktor-actor-port depends on fraktor-actor-adaptor-tokio (normal)"]
+        )
 
     def test_a_missing_crate_fails(self) -> None:
         metadata = {"packages": [package("fraktor-actor-port")]}
-        self.assertEqual(violations(metadata), ["fraktor-actor-adaptor-std is not in the workspace"])
+        self.assertEqual(
+            violations(metadata),
+            ["fraktor-actor-adaptor-std is not in the workspace", "fraktor-actor-kernel is not in the workspace"],
+        )
+
+    def test_the_kernel_reaching_the_bundle_or_an_adaptor_fails_in_every_kind(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        for target in ("fraktor-actor", "fraktor-actor-adaptor-std", "fraktor-testkit"):
+            for kind in (None, "dev", "build"):
+                kernel = package("fraktor-actor-kernel", ("fraktor-actor-port", None), (target, kind))
+                metadata = workspace(adaptor)
+                metadata["packages"] = [kernel if p["name"] == "fraktor-actor-kernel" else p for p in metadata["packages"]]
+                self.assertEqual(
+                    violations(metadata), [f"fraktor-actor-kernel depends on {target} ({kind or 'normal'})"]
+                )
 
 
 if __name__ == "__main__":
