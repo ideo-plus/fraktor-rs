@@ -592,6 +592,6 @@ fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor
     }
     actor.receive(sender, message);
   });
-  let _ = own_path.set(reference.path());
+  own_path.set(reference.path()).ok();
   reference
 }
