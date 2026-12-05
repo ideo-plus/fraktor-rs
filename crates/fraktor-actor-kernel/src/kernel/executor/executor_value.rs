@@ -65,7 +65,7 @@ use crate::kernel::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
-    logging::{Debug, Error, EventSink, Warning},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
     DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -211,6 +211,7 @@ enum SpawnOrigin {
 struct ActorEntry {
   self_ref: ActorRef,
   mailbox: Arc<Mailbox<ActorCell>>,
+  log_class: ActorLogClass,
   supervision: Option<ParentEntry>,
   restart_history: RestartHistory,
   deferred_pool: Option<PoolRoutees>,
@@ -673,7 +674,7 @@ enum SystemGuardianPhase {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Props },
+  Pool { routee_props: Box<Props> },
   Group,
 }
 
@@ -751,7 +752,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let add_count = change as usize;
             let mut added = Vec::with_capacity(add_count);
             for _ in 0..add_count {
-              let child = context.spawn_pool_routee(routee_props.clone());
+              let child = context.spawn_pool_routee(Props::clone(routee_props));
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
@@ -1016,6 +1017,9 @@ struct ExecutorState {
   dispatch_settings: DispatchSettings,
   deployer: Deployer,
   scheduler_tick_duration: Duration,
+  /// The warning Pekko's scheduler logs when it raised the tick, held until
+  /// the event stream is installed.
+  tick_duration_warning: Option<String>,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
@@ -1383,6 +1387,7 @@ impl Executor {
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     fatal_error_settings: FatalErrorSettings,
   ) -> Self {
+    let (scheduler_settings, tick_duration_warning) = scheduler_settings.verified();
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let owner: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
@@ -1464,6 +1469,7 @@ impl Executor {
       dispatch_settings: DispatchSettings::default(),
       deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
+      tick_duration_warning,
       debug_lifecycle: false,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
@@ -2903,7 +2909,8 @@ impl SharedTables {
 
   /// Publishes a debug event that names `source` as its source.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
-    let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message);
+    let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
+      .with_diagnostics(empty_mdc(), self.actor_log_class(source));
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
       stream.publish(debug.clone());
@@ -2912,6 +2919,10 @@ impl SharedTables {
     if let Some(sink) = sink {
       sink.publish(&debug);
     }
+  }
+
+  fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
+    self.inner.with(|s| s.actors.get(&source.key()).map(|entry| entry.log_class))
   }
 
   /// Returns the live child of `parent` named `name`, if any.
@@ -2954,8 +2965,12 @@ impl SharedTables {
   /// Installs the event stream the system publishes its own events to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
     self.dispatcher_task_executor.set_event_stream(stream.clone());
-    let previous = self.inner.with(|s| s.event_stream.replace(stream));
+    let (previous, tick_duration_warning) =
+      self.inner.with(|s| (s.event_stream.replace(stream), s.tick_duration_warning.take()));
     drop(previous);
+    if let Some(warning) = tick_duration_warning {
+      self.publish_warning(&self.root_guardian, &warning);
+    }
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
@@ -3955,7 +3970,7 @@ impl SharedTables {
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       });
       return self.try_spawn_at(
         head_props,
@@ -3975,7 +3990,7 @@ impl SharedTables {
       let routee_props = routee_props.clone();
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       }
     });
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
@@ -4206,6 +4221,7 @@ impl SharedTables {
         mailbox.system_enqueue(SystemMessage::Suspend).ok();
       }
     }
+    let log_class = props.actor_log_class();
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities);
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
@@ -4213,6 +4229,7 @@ impl SharedTables {
     let entry = ActorEntry {
       self_ref: self_ref.clone(),
       mailbox: Arc::clone(&mailbox),
+      log_class,
       supervision: None,
       restart_history: RestartHistory::new(),
       deferred_pool: None,
@@ -5025,7 +5042,10 @@ impl SharedTables {
     let watchee_self = watchee == self_ref;
     let watcher_self = watcher == self_ref;
     if watchee_self && !watcher_self {
-      cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher);
+      let previous = cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone());
+      if previous.is_none() && self.is_debug_lifecycle() {
+        self.publish_debug(&self_ref, &alloc::format!("now watched by {watcher}"));
+      }
     } else if !watchee_self && watcher_self {
       self.cell_watch(cell, &watchee, None);
     }
@@ -5037,7 +5057,10 @@ impl SharedTables {
     let watchee_self = watchee == self_ref;
     let watcher_self = watcher == self_ref;
     if watchee_self && !watcher_self {
-      cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
+      let removed = cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
+      if removed.is_some() && self.is_debug_lifecycle() {
+        self.publish_debug(&self_ref, &alloc::format!("no longer watched by {watcher}"));
+      }
     } else if !watchee_self && watcher_self {
       self.cell_unwatch(cell, &watchee);
     }
@@ -6296,9 +6319,15 @@ impl SharedTables {
           return false;
         }
         let mailbox = Arc::clone(mailbox);
-        return mailbox
-          .with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()))
-          .is_some();
+        let previous =
+          mailbox.with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()));
+        if let Some(previous) = previous {
+          if previous.is_none() && self.is_debug_lifecycle() {
+            self.publish_debug(target, &alloc::format!("now watched by {watcher}"));
+          }
+          return true;
+        }
+        return false;
       }
     }
     if target.is_detached() {
@@ -6436,7 +6465,11 @@ impl SharedTables {
       if let Some(mailbox) = target.mailbox_endpoint() {
         if !mailbox.is_closed() {
           let mailbox = Arc::clone(mailbox);
-          if mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key())).is_some() {
+          let removed = mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key()));
+          if let Some(removed) = removed {
+            if removed.is_some() && self.is_debug_lifecycle() {
+              self.publish_debug(target, &alloc::format!("no longer watched by {watcher}"));
+            }
             return;
           }
         }

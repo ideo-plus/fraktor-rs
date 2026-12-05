@@ -1,6 +1,6 @@
 # #206 / #218 既知の例外の一覧（原典のファイルが決まらない 94 件）
 
-- 対象: [Issue #206](https://github.com/j5ik2o/fraktor-ng-rs/issues/206)、[Issue #218](https://github.com/j5ik2o/fraktor-ng-rs/issues/218)、[PR #215](https://github.com/j5ik2o/fraktor-ng-rs/pull/215)
+- 対象: [Issue #206](https://github.com/ideo-plus/fraktor-rs/issues/206)、[Issue #218](https://github.com/ideo-plus/fraktor-rs/issues/218)、[PR #215](https://github.com/ideo-plus/fraktor-rs/pull/215)
 - 根拠: 設計 [`docs/design/issue-206-license-policy.md`](./issue-206-license-policy.md) 前提 7.2・§1.3・§3.1・§3.4.4（C6）
 - 件数: 全 94 件（要確認 85 件、強い根拠あり・原典ファイル未特定 9 件）
 

@@ -33,6 +33,7 @@ version = "0.1.0"
 name = "link-check-indirect-user"
 version = "0.0.0"
 dependencies = [
+ "fraktor-actor-kernel",
  "link-check-middle",
 ]
 
@@ -48,6 +49,7 @@ name = "link-check-single-user"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor",
+ "fraktor-actor-kernel",
  "fraktor-actor-port",
 ]
 
@@ -56,5 +58,6 @@ name = "link-check-unified-user"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor",
+ "fraktor-actor-kernel",
  "link-check-middle",
 ]

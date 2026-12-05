@@ -1,6 +1,6 @@
 {extends:testing-review}
 
-## このプロジェクトでの追加（fraktor-ng-rs）
+## このプロジェクトでの追加（fraktor-rs）
 
 標準の testing-review への差分。このレビューの第一の仕事は、移植された
 テストと実装を **Pekko 原典と突き合わせる**ことである。編集はしない。

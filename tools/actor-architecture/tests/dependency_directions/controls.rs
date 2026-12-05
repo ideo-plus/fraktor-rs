@@ -317,7 +317,7 @@ impl Fixture {
       "pub struct ActorSystem;\nimpl ActorSystem { pub fn run_one(&mut self) {} }\npub fn drive() {}\n",
     );
     fixture.manifest(BUNDLE, &[PORT, KERNEL, STD, TOKIO]);
-    fixture.write(BUNDLE, "src/lib.rs", "pub use fraktor_actor_kernel::kernel;\n");
+    fixture.write(BUNDLE, "src/lib.rs", "pub fn start() {}\n");
     fixture
   }
 

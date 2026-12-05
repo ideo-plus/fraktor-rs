@@ -1,9 +1,9 @@
 # 設計：#296 と #297 dead letters の直しの残り（再送の入れ子、予備の道、閉じたメールボックスへの system message）
 
-[Issue #296](https://github.com/j5ik2o/fraktor-ng-rs/issues/296) と
-[Issue #297](https://github.com/j5ik2o/fraktor-ng-rs/issues/297) の設計である。親は
-[Issue #286](https://github.com/j5ik2o/fraktor-ng-rs/issues/286) で、実装はプルリクエスト
-[#295](https://github.com/j5ik2o/fraktor-ng-rs/pull/295)（マージ済み、基点は `526e4f2`）まで入っている。
+[Issue #296](https://github.com/ideo-plus/fraktor-rs/issues/296) と
+[Issue #297](https://github.com/ideo-plus/fraktor-rs/issues/297) の設計である。親は
+[Issue #286](https://github.com/ideo-plus/fraktor-rs/issues/286) で、実装はプルリクエスト
+[#295](https://github.com/ideo-plus/fraktor-rs/pull/295)（マージ済み、基点は `526e4f2`）まで入っている。
 原典は Pekko v2.0.0（`~/muse-work/pekko-v2.0.0` で読んだ）。
 
 状態：設計の案。実装はこの文書ではしない。テストは、テストの担当（Opus）がこの文書の

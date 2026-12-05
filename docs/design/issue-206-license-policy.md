@@ -1,12 +1,12 @@
 # 設計：#206 ライセンス表記とヘッダー運用の再設計（方針 C + (a)）
 
-- 対象: [Issue #206](https://github.com/j5ik2o/fraktor-ng-rs/issues/206)、[PR #215](https://github.com/j5ik2o/fraktor-ng-rs/pull/215)（ブランチ `j5ik2o/issue-206-license-notice`。設計レビュー 2 回目の固定 SHA は `b6a4d69`、3 回目は `365d6da`）
+- 対象: [Issue #206](https://github.com/ideo-plus/fraktor-rs/issues/206)、[PR #215](https://github.com/ideo-plus/fraktor-rs/pull/215)（ブランチ `j5ik2o/issue-206-license-notice`。設計レビュー 2 回目の固定 SHA は `b6a4d69`、3 回目は `365d6da`）
 - 状態: **設計レビュー 3 回目（要修正）の指摘と、元帥の決定（2026-11-26 の第 2 回・第 3 回、前提の 7）を入れた版。変わった点の再レビュー待ち。** 3 回目の指摘への答えは §10 にある。
 - **段 B（`MIT OR Apache-2.0` を付ける段）は当面行わない**（オーナーの指示、2026-11-26）。候補の 55 件も、当面は `Apache-2.0` の側（`保留`：ヘッダーを付けず、クレートの `license = "Apache-2.0"` で扱う）に置く。広げるのは、あとから決定のファイルで行える（決定 6）。
 - 置くのは、この設計、線引きの一覧（[TSV](./issue-206-file-origin.tsv)）、判定スクリプト（[`classify_file_origin.py`](../../tools/license-headers/classify_file_origin.py) と `origin_*.py`）、人の決定のファイル（[`issue-206-origin-decisions.tsv`](./issue-206-origin-decisions.tsv)）、`MIT OR Apache-2.0` の候補の一覧（[`issue-206-mit-candidates.md`](./issue-206-mit-candidates.md)）だけである。ルートのファイルの差し替え、ヘッダーの適用、ヘッダーツールの改修、スキルの更新は、設計の独立レビューを通してから行う。
 - 実測の基準: main（`f54008c`）を取り込んだ作業ツリー。`crates/**/*.rs` は 350 件ある。前の版の 324 件に、main に入った #205（FrequencySketch）、#207、#223 の 26 件が加わった。
 - **`MIT OR Apache-2.0` は、まだどのファイルにも付けない。** 候補の 55 件は、実装に関わっていない担当が 1 件ずつ原典と照らし、その結果を元帥が読んでから付ける（§8.1 の段 B）。
-- 関連 issue: [Issue #218](https://github.com/j5ik2o/fraktor-ng-rs/issues/218)（移植ファイルごとの原典著作権年範囲の保持）
+- 関連 issue: [Issue #218](https://github.com/ideo-plus/fraktor-rs/issues/218)（移植ファイルごとの原典著作権年範囲の保持）
 
 ## オーナー・元帥の決定事項（本設計の前提）
 
@@ -66,7 +66,7 @@
 |:---|:---|:---:|
 | `LICENSE`（PR #215 で追加済み・`main` 未マージ） | 削除する（`LICENSE-APACHE` へ置き換え） | A |
 | `LICENSE-APACHE`（新規） | 純粋な Apache License 2.0 原文（201 行、SHA-256 `c71d239d...`） | A |
-| `NOTICE`（更新） | `fraktor-ng-rs` の短い前置き＋原典 `pekko/NOTICE`（`9fbd2283b1`）74 行の一字一句同一の全文＋原典 `pekko/LICENSE` の hash-prospector の節（272〜299 行）と Caffeine の節（303〜305 行）の原文（決定 7.1、§2.4） | A |
+| `NOTICE`（更新） | `fraktor-rs` の短い前置き＋原典 `pekko/NOTICE`（`9fbd2283b1`）74 行の一字一句同一の全文＋原典 `pekko/LICENSE` の hash-prospector の節（272〜299 行）と Caffeine の節（303〜305 行）の原文（決定 7.1、§2.4） | A |
 | `README.md`（更新） | ライセンス節を追加。段 A は `Apache-2.0` の説明だけ、段 B で二重ライセンスと貢献条項（M4）を足す（§2.5） | A、B |
 | `crates/fraktor-actor/Cargo.toml`、`crates/fraktor-testkit/Cargo.toml` | `license = "Apache-2.0"` を追加（決定 6.3） | A |
 | `docs/design/issue-206-file-origin.tsv`、`issue-206-origin-decisions.tsv`、`tools/license-headers/classify_file_origin.py` と `origin_*.py`（この設計のコミットで置いた） | 線引き一覧（433 行）、人の決定、それを出す判定スクリプト。ヘッダーツールの入力は、この TSV の `走査範囲`、`付けるSPDX`、`原典ファイル`、`第三者の表示` の列（§3.4.2） | 済 |
@@ -85,7 +85,7 @@
 - **`scripts/aislop-check-bootstrap.mjs`**：`j5ik2o/ci` 正本の無改変写し（SHA-256 固定）であり編集しない。
 - **線引き一覧の `走査範囲 = other` の 83 行**（docs 62、ledger 14、tools 4、`.github` 1、`.gitignore` 1、`package.json` 1。いずれも判定は Pekko 由来・要確認で、決定 6.2 により `Apache-2.0`）：ヘッダーは付けない。ただし `--check --manifest` は、この 83 行にも「一覧と食い違う SPDX を書いていないこと」を確かめる（M1、§3.4.4 の C5）。転載が見つかった場合の扱い（`NOTICE` で足りるか、個別の表示が要るか）は、元帥の決定に従って別 issue にする。
 - **Python / JS の補助スクリプト（`tools/**/*.py`、`ledger/**/*.py`）および `tools/syn-check/src/**/*.rs`（33 件）**：`--check` が SPDX を求めるのは `crates/**/*.rs` だけとする。`tools/syn-check/src/**/*.rs` への SPDX 付与の拡大は、同じツールで対象ディレクトリを増やすだけで行えるため、必要なら別 issue で扱う（`tools/syn-check/Cargo.toml` の `license = "MIT OR Apache-2.0"` は段 B で設定する）。
-- **原典の著作権年範囲**：前の版は Lightbend の行を一律の `2009-2022` にしていたが、決定 6.4 により、原典のファイル先頭の表示を原文どおり写す（§3.1）。ファイルごとの年範囲（`2018-2022` など）と、Lightbend の行の無い Pekko だけのファイルは、これで原文どおりになる。[Issue #218](https://github.com/j5ik2o/fraktor-ng-rs/issues/218) は、決定 7.2 のとおり、適用の PR（段 A）がマージされてから閉じる。条件は、写した表示を検査する C6（§3.4.4）が入ることと、原典のファイルが決まらない 85 件の「既知の例外」の一覧（理由つき。§3.1）を置くこと。設計だけでは閉じない。
+- **原典の著作権年範囲**：前の版は Lightbend の行を一律の `2009-2022` にしていたが、決定 6.4 により、原典のファイル先頭の表示を原文どおり写す（§3.1）。ファイルごとの年範囲（`2018-2022` など）と、Lightbend の行の無い Pekko だけのファイルは、これで原文どおりになる。[Issue #218](https://github.com/ideo-plus/fraktor-rs/issues/218) は、決定 7.2 のとおり、適用の PR（段 A）がマージされてから閉じる。条件は、写した表示を検査する C6（§3.4.4）が入ることと、原典のファイルが決まらない 85 件の「既知の例外」の一覧（理由つき。§3.1）を置くこと。設計だけでは閉じない。
 - **`~/.orca/bots/fraktor-ng-rs/skills/fraktor-migration-intake/SKILL.md`**：この設計段階では変更せず、§6 に追記文面の案だけを残す（設計レビュー通過・実装適用時に反映する）。
 
 ---
@@ -170,13 +170,13 @@ SOFTWARE.
 
 ### 2.4 `NOTICE`
 
-- 決定どおり、Apache License 2.0 第 4 条 (d) に基づき、冒頭に `fraktor-ng-rs` が Apache Pekko の派生物である旨と原典のバージョン・固定 SHA を示す短い前置きを置き、区切り線の下に原典 `pekko/NOTICE`（v2.0.0、git `9fbd2283b1cf701c90a1223bf621942c191db61f`、全 74 行）を**1 バイトも省かず原文そのまま全文再掲**する。
+- 決定どおり、Apache License 2.0 第 4 条 (d) に基づき、冒頭に `fraktor-rs` が Apache Pekko の派生物である旨と原典のバージョン・固定 SHA を示す短い前置きを置き、区切り線の下に原典 `pekko/NOTICE`（v2.0.0、git `9fbd2283b1cf701c90a1223bf621942c191db61f`、全 74 行）を**1 バイトも省かず原文そのまま全文再掲**する。
 - 前回 PR #215 にあった「省略した節（MurmurHash 等）」の記述は削除する。
 - **原典 `pekko/LICENSE` の付録から 2 つの節を足す**（決定 7.1）：hash-prospector の節（272〜299 行。Unlicense の全文を含む）と Caffeine の節（303〜305 行）。原典の `NOTICE` の全文の後ろに、もう 1 本の区切り線を置いて、原文どおり写す。`fast_frequency_sketch.rs` の SPDX を `Apache-2.0` だけにする代わりに、表示をここと本文のコメントに残す（§2.1）。
 - 構成イメージ：
 
 ```text
-fraktor-ng-rs
+fraktor-rs
 
 This product is a Rust port of parts of Apache Pekko
 (https://pekko.apache.org/) and contains source code derived from it.
@@ -589,7 +589,7 @@ Pekko 由来 295 件のうち 210 件で決まり、85 件は決まらない（7
 
 #### 3.4.3 文言の完全一致に頼らない構造化ヘッダーブロック認識（F1 の解決）
 
-前の実装は `text.startswith(insertion)` というバイト完全一致のみに依存していたため、年号の更新（`2022-2026` → `2022-2027`）、[Issue #218](https://github.com/j5ik2o/fraktor-ng-rs/issues/218) のファイル固有 `Copyright` 行への変更、空行の誤削除（前レビュー E6）のいずれでも `--remove` が動かず、`--apply` が二重に SPDX を付けてしまった。
+前の実装は `text.startswith(insertion)` というバイト完全一致のみに依存していたため、年号の更新（`2022-2026` → `2022-2027`）、[Issue #218](https://github.com/ideo-plus/fraktor-rs/issues/218) のファイル固有 `Copyright` 行への変更、空行の誤削除（前レビュー E6）のいずれでも `--remove` が動かず、`--apply` が二重に SPDX を付けてしまった。
 
 これを解消するため、ヘッダーの解析を**プレフィックス分離＋構造化ブロック認識**に改める。
 
@@ -705,7 +705,7 @@ Pekko 由来ファイル（`Apache-2.0` のみ）と自作ファイル（`MIT OR
 
 ### 4.3 依存 crate のライセンス
 
-この節は、このリポジトリが依存する crate と、そのライセンスを記録する。#234 の段 0（[Issue #248](https://github.com/j5ik2o/fraktor-ng-rs/issues/248)、`fraktor-actor` の kernel を `no_std` で build できるようにする段）で足す依存を、段 0 のプルリクエストより前にここへ記録する。案は #234 の設計（[`issue-234-multithread-executor.md`](./issue-234-multithread-executor.md) の §7.4）にある。
+この節は、このリポジトリが依存する crate と、そのライセンスを記録する。#234 の段 0（[Issue #248](https://github.com/ideo-plus/fraktor-rs/issues/248)、`fraktor-actor` の kernel を `no_std` で build できるようにする段）で足す依存を、段 0 のプルリクエストより前にここへ記録する。案は #234 の設計（[`issue-234-multithread-executor.md`](./issue-234-multithread-executor.md) の §7.4）にある。
 
 | crate | 版 | 使う段 | ライセンス | 使い方 |
 |:---|:---|:---|:---|:---|

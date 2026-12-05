@@ -2,7 +2,7 @@
 
 状態：**green**。2026-11-25 に run 25 経由で副元帥が候補 A を承認した。原典 2 ケースは pass、除外 0。
 
-[Issue #162](https://github.com/j5ik2o/fraktor-ng-rs/issues/162) と [Issue #163](https://github.com/j5ik2o/fraktor-ng-rs/issues/163) を、同じ FSM 基盤を使う 1 つの移植単位として扱う。原典は Pekko v1.7.1（commit `9a54d1294c3ac7821bbed3c940769c3d5027d1ff`）の [AbstractFSMActorTest.java](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java) と [AbstractFSMWithStashActorTest.java](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java)。
+[Issue #162](https://github.com/ideo-plus/fraktor-rs/issues/162) と [Issue #163](https://github.com/ideo-plus/fraktor-rs/issues/163) を、同じ FSM 基盤を使う 1 つの移植単位として扱う。原典は Pekko v1.7.1（commit `9a54d1294c3ac7821bbed3c940769c3d5027d1ff`）の [AbstractFSMActorTest.java](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java) と [AbstractFSMWithStashActorTest.java](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java)。
 
 ## 対象ノード
 

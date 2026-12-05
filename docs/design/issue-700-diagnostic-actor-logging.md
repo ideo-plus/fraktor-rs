@@ -1,6 +1,6 @@
 # #700・#701：DiagnosticActorLogging と MDC の値の型
 
-差の一覧の一時的なずれ2行（#700、#701）を、原典 Pekko v2.0.0 どおりに戻す。戻したら、LoggerSpec の Ticket 3671 を移植済みに数え直し、2行を閉じる。[Issue #700](https://github.com/j5ik2o/fraktor-ng-rs/issues/700) · [Issue #701](https://github.com/j5ik2o/fraktor-ng-rs/issues/701)
+差の一覧の一時的なずれ2行（#700、#701）を、原典 Pekko v2.0.0 どおりに戻す。戻したら、LoggerSpec の Ticket 3671 を移植済みに数え直し、2行を閉じる。[Issue #700](https://github.com/ideo-plus/fraktor-rs/issues/700) · [Issue #701](https://github.com/ideo-plus/fraktor-rs/issues/701)
 
 ## 原典の振る舞い
 

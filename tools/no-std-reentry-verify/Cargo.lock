@@ -552,6 +552,7 @@ dependencies = [
  "cortex-m",
  "critical-section",
  "fraktor-actor",
+ "fraktor-actor-kernel",
  "itf",
  "serde",
  "spin",
