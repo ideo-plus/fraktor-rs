@@ -1,6 +1,6 @@
 # ゴール G0issue117：RestartStrategySpec
 
-[Issue #117](https://github.com/j5ik2o/fraktor-ng-rs/issues/117) の対象は Pekko v1.7.1 の `RestartStrategySpec`。原典は `OneForOneStrategy` の `maxNrOfRetries` と `withinTimeRange` の組合せで、子アクターの再起動許可がどう決まるかを5ケースで確かめる。 [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala)
+[Issue #117](https://github.com/ideo-plus/fraktor-rs/issues/117) の対象は Pekko v1.7.1 の `RestartStrategySpec`。原典は `OneForOneStrategy` の `maxNrOfRetries` と `withinTimeRange` の組合せで、子アクターの再起動許可がどう決まるかを5ケースで確かめる。 [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala)
 
 ## 対象ノード
 

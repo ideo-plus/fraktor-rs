@@ -38,6 +38,7 @@ use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 use super::all_for_one_children::AllForOneChildren;
 use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
+use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
 use super::supervision_sends::SupervisionSends;
@@ -59,12 +60,12 @@ use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
   actor::{
-    deploy::GroupKind,
+    deploy::{Deployer, GroupKind},
     dispatch_settings::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
-    logging::{Debug, Error, EventSink, Warning},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
     DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -94,10 +95,7 @@ use crate::kernel::{
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
-  scheduler::{
-    fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
-    TaskExecutor,
-  },
+  scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{Directive, ErrorCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
@@ -133,6 +131,10 @@ const POST_RESTART_CAUSE: &str = "PostRestartException";
 /// The cause name Pekko reports for a rejected timer delay.
 const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 
+/// The cause name Pekko reports when one of its own `assert`s fails in an
+/// actor's run.
+const ASSERTION_ERROR_CAUSE: &str = "AssertionError";
+
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
@@ -156,6 +158,15 @@ pub(crate) fn next_spawn_name() -> u64 {
   #[cfg(not(target_has_atomic = "64"))]
   {
     NEXT_SPAWN.next()
+  }
+}
+
+/// Returns the path of a child of `parent` named `name`, or under a
+/// generated name when none is given.
+fn child_path(parent: &ActorRef, name: Option<&str>) -> ActorPath {
+  match name {
+    | Some(name) => parent.path().with_child(name),
+    | None => parent.path().with_child(&alloc::format!("${}", next_spawn_name())),
   }
 }
 
@@ -200,6 +211,7 @@ enum SpawnOrigin {
 struct ActorEntry {
   self_ref: ActorRef,
   mailbox: Arc<Mailbox<ActorCell>>,
+  log_class: ActorLogClass,
   supervision: Option<ParentEntry>,
   restart_history: RestartHistory,
   deferred_pool: Option<PoolRoutees>,
@@ -662,7 +674,7 @@ enum SystemGuardianPhase {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Props },
+  Pool { routee_props: Box<Props> },
   Group,
 }
 
@@ -740,7 +752,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let add_count = change as usize;
             let mut added = Vec::with_capacity(add_count);
             for _ in 0..add_count {
-              let child = context.actor_of_with_strategy(routee_props.clone(), SupervisorStrategy::default_strategy());
+              let child = context.spawn_pool_routee(Props::clone(routee_props));
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
@@ -1003,7 +1015,11 @@ struct ExecutorState {
   clock: Option<Arc<dyn Clock>>,
   clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
+  deployer: Deployer,
   scheduler_tick_duration: Duration,
+  /// The warning Pekko's scheduler logs when it raised the tick, held until
+  /// the event stream is installed.
+  tick_duration_warning: Option<String>,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
@@ -1228,6 +1244,7 @@ pub(crate) struct SharedTables {
   dead_letters_shared: Arc<DeadLettersShared>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
+  dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
   not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
@@ -1370,6 +1387,7 @@ impl Executor {
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     fatal_error_settings: FatalErrorSettings,
   ) -> Self {
+    let (scheduler_settings, tick_duration_warning) = scheduler_settings.verified();
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let owner: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
@@ -1423,7 +1441,9 @@ impl Executor {
       Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
-    let default_task_executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+    let event_sink = Arc::new(spin::Mutex::new(None));
+    let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
+    let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -1447,7 +1467,9 @@ impl Executor {
       clock: None,
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
+      deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
+      tick_duration_warning,
       debug_lifecycle: false,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
@@ -1511,12 +1533,13 @@ impl Executor {
       tree,
       arrivals,
       root,
-      event_sink: Arc::new(spin::Mutex::new(None)),
+      event_sink,
       control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
       dead_letters,
       dead_letters_shared,
       scheduler,
       default_task_executor,
+      dispatcher_task_executor,
       not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
@@ -2886,7 +2909,8 @@ impl SharedTables {
 
   /// Publishes a debug event that names `source` as its source.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
-    let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message);
+    let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
+      .with_diagnostics(empty_mdc(), self.actor_log_class(source));
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
       stream.publish(debug.clone());
@@ -2895,6 +2919,10 @@ impl SharedTables {
     if let Some(sink) = sink {
       sink.publish(&debug);
     }
+  }
+
+  fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
+    self.inner.with(|s| s.actors.get(&source.key()).map(|entry| entry.log_class))
   }
 
   /// Returns the live child of `parent` named `name`, if any.
@@ -2936,8 +2964,13 @@ impl SharedTables {
 
   /// Installs the event stream the system publishes its own events to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
-    let previous = self.inner.with(|s| s.event_stream.replace(stream));
+    self.dispatcher_task_executor.set_event_stream(stream.clone());
+    let (previous, tick_duration_warning) =
+      self.inner.with(|s| (s.event_stream.replace(stream), s.tick_duration_warning.take()));
     drop(previous);
+    if let Some(warning) = tick_duration_warning {
+      self.publish_warning(&self.root_guardian, &warning);
+    }
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
@@ -3153,6 +3186,18 @@ impl SharedTables {
     } else {
       None
     }
+  }
+
+  /// Installs the deployments that override the dispatcher and mailbox
+  /// of a creation, from the system's [`Deployer`] setup.
+  pub(crate) fn set_deployer(&self, deployer: Deployer) {
+    let previous = self.inner.with(|s| core::mem::replace(&mut s.deployer, deployer));
+    drop(previous);
+  }
+
+  /// Returns `props` as the deployment for `path` overrides them.
+  fn deployed_props(&self, props: Props, path: &ActorPath) -> Props {
+    self.inner.with(|s| s.deployer.deployed_props(path, props))
   }
 
   /// Installs the dispatcher and mailbox definitions that spawn-time
@@ -3755,6 +3800,7 @@ impl SharedTables {
     if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
+    let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(
@@ -3785,17 +3831,35 @@ impl SharedTables {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> ActorRef {
+    self.assert_can_spawn_under(parent);
+    match self.try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit) {
+      | Ok(child) => child,
+      | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
+      | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
+    }
+  }
+
+  /// Starts a routee that the pool `head` adds, with the props the head
+  /// verified: the deployment for the routee's path is not consulted, as
+  /// for the pool's first routees (#1186).
+  pub(crate) fn spawn_pool_routee(&self, head: &ActorRef, props: Props) -> ActorRef {
+    self.assert_can_spawn_under(head);
+    let path = child_path(head, None);
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
+    self
+      .spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit)
+      .unwrap_or_else(|error| panic!("spawn cannot conflict on child name: {error:?}"))
+  }
+
+  fn assert_can_spawn_under(&self, parent: &ActorRef) {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
     self.assert_running();
-    let path = parent.path().with_child("$generated");
-    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
-    self
-      .try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit)
-      .expect("spawn cannot conflict on child name")
   }
 
-  /// Creates a child under `parent`, using the start and strategy rules of `origin`.
+  /// Creates a child under `parent`, using the start and strategy rules of
+  /// `origin`, after the deployment for its path has overridden `props` and
+  /// the result has been verified.
   fn try_spawn_child_with_origin(
     &self,
     parent: &ActorRef,
@@ -3804,12 +3868,22 @@ impl SharedTables {
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
+    let path = child_path(parent, name);
+    let props = self.deployed_props(props, &path);
+    self.verify_configuration(&props, &path)?;
+    self.spawn_child_at(parent, props, path, strategy, origin)
+  }
+
+  /// Creates a child at `path` with `props` as given.
+  fn spawn_child_at(
+    &self,
+    parent: &ActorRef,
+    props: Props,
+    path: ActorPath,
+    strategy: SupervisorStrategy,
+    origin: SpawnOrigin,
+  ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
-    let label = match name {
-      | Some(name) => name.to_string(),
-      | None => alloc::format!("${}", next_spawn_name()),
-    };
-    let path = parent.path().with_child(&label);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
@@ -3896,7 +3970,7 @@ impl SharedTables {
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       });
       return self.try_spawn_at(
         head_props,
@@ -3916,7 +3990,7 @@ impl SharedTables {
       let routee_props = routee_props.clone();
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
-        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       }
     });
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
@@ -3948,10 +4022,12 @@ impl SharedTables {
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
     let mut initial_routees = Vec::with_capacity(pool.count);
     for _ in 0..pool.count {
-      let result = self.try_spawn_child_with_origin(
+      // A routee keeps the props the head verified: the deployment for its
+      // path is not consulted until a refused routee can fail the pool (#1186).
+      let result = self.spawn_child_at(
         head,
         pool.props.clone(),
-        None,
+        child_path(head, None),
         SupervisorStrategy::default_strategy(),
         SpawnOrigin::Inherited,
       );
@@ -4145,6 +4221,7 @@ impl SharedTables {
         mailbox.system_enqueue(SystemMessage::Suspend).ok();
       }
     }
+    let log_class = props.actor_log_class();
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities);
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
@@ -4152,6 +4229,7 @@ impl SharedTables {
     let entry = ActorEntry {
       self_ref: self_ref.clone(),
       mailbox: Arc::clone(&mailbox),
+      log_class,
       supervision: None,
       restart_history: RestartHistory::new(),
       deferred_pool: None,
@@ -4307,11 +4385,12 @@ impl SharedTables {
     if name_taken_in_parent || self.tree.has_child_name(&parent.path(), name) {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
+    let path = parent.path().with_child(name);
+    let props = self.deployed_props(props, &path);
     if origin != SpawnOrigin::External {
-      self.verify_configuration(&props, &parent.path().with_child(name))?;
+      self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
-    let path = parent.path().with_child(name);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
@@ -4367,22 +4446,21 @@ impl SharedTables {
         }
       },
     }
-    if parent == &self.user_guardian {
+    if parent == &self.user_guardian || parent == &self.system_guardian {
       if let Some(name) = name {
-        if self.tree.has_child_name(&self.user_guardian.path(), name) {
+        if self.tree.has_child_name(&parent.path(), name) {
           return Err(InvalidActorNameException::name_taken(name).into());
         }
       }
     }
     let child = match name {
       | Some(name) => {
-        self.verify_configuration(&props, &parent.path().with_child(name))?;
+        let path = parent.path().with_child(name);
+        let props = self.deployed_props(props, &path);
+        self.verify_configuration(&props, &path)?;
         self.spawn_named_child_under(parent, props, name, strategy, SpawnOrigin::External)?
       },
-      | None => {
-        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
-        self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?
-      },
+      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?,
     };
     if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
@@ -4390,6 +4468,15 @@ impl SharedTables {
       self.point_child(child.key());
     }
     Ok(child)
+  }
+
+  /// Starts a named actor below `/system`, as `systemActorOf` attaches a
+  /// child to the system guardian (`ActorSystem.scala:941-942`). The system
+  /// guardian supervises it with the default strategy, as Pekko's
+  /// `systemGuardianStrategy` does (`ActorRefProvider.scala:539`).
+  pub(crate) fn try_spawn_system_actor(&self, props: Props, name: &str) -> Result<ActorRef, ActorCreationError> {
+    let system_guardian = self.system_guardian.clone();
+    self.try_spawn_child_from_weak(&system_guardian, props, Some(name), SupervisorStrategy::default_strategy())
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
@@ -4964,7 +5051,10 @@ impl SharedTables {
     let watchee_self = watchee == self_ref;
     let watcher_self = watcher == self_ref;
     if watchee_self && !watcher_self {
-      cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher);
+      let previous = cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone());
+      if previous.is_none() && self.is_debug_lifecycle() {
+        self.publish_debug(&self_ref, &alloc::format!("now watched by {watcher}"));
+      }
     } else if !watchee_self && watcher_self {
       self.cell_watch(cell, &watchee, None);
     }
@@ -4976,7 +5066,10 @@ impl SharedTables {
     let watchee_self = watchee == self_ref;
     let watcher_self = watcher == self_ref;
     if watchee_self && !watcher_self {
-      cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
+      let removed = cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
+      if removed.is_some() && self.is_debug_lifecycle() {
+        self.publish_debug(&self_ref, &alloc::format!("no longer watched by {watcher}"));
+      }
     } else if !watchee_self && watcher_self {
       self.cell_unwatch(cell, &watchee);
     }
@@ -6235,9 +6328,15 @@ impl SharedTables {
           return false;
         }
         let mailbox = Arc::clone(mailbox);
-        return mailbox
-          .with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()))
-          .is_some();
+        let previous =
+          mailbox.with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()));
+        if let Some(previous) = previous {
+          if previous.is_none() && self.is_debug_lifecycle() {
+            self.publish_debug(target, &alloc::format!("now watched by {watcher}"));
+          }
+          return true;
+        }
+        return false;
       }
     }
     if target.is_detached() {
@@ -6375,7 +6474,11 @@ impl SharedTables {
       if let Some(mailbox) = target.mailbox_endpoint() {
         if !mailbox.is_closed() {
           let mailbox = Arc::clone(mailbox);
-          if mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key())).is_some() {
+          let removed = mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key()));
+          if let Some(removed) = removed {
+            if removed.is_some() && self.is_debug_lifecycle() {
+              self.publish_debug(target, &alloc::format!("no longer watched by {watcher}"));
+            }
             return;
           }
         }
@@ -8122,8 +8225,13 @@ impl SharedTables {
   /// `pre_restart` sees the sender in the cell's [`FailedMessage`], or dead
   /// letters if the cell has no record. The first half clears the record
   /// before waiting for children to stop, as Pekko's `clearActorFields` does.
+  ///
+  /// A restart that reaches an actor whose mailbox is not suspended fails the
+  /// actor after `pre_restart`, as Pekko's `assert(mailbox.isSuspended)`
+  /// (`dungeon/FaultHandling.scala:113`) does in `systemInvoke`: the failure
+  /// goes to the parent and the second half does not run. The instance stays,
+  /// so the next `Recreate` runs `pre_restart` again.
   fn fault_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
-    debug_assert!(mailbox.is_suspended(), "a Recreate answers a suspend");
     if !cell.is_created() {
       self.publish_create_conversion(cell, "Recreate", Some(&cause));
       self.fault_create(cell, mailbox);
@@ -8186,6 +8294,12 @@ impl SharedTables {
       self.publish_failure_event(event);
     }
     cell.set_failed_message(None);
+    if !mailbox.is_suspended() {
+      // `clearActorFields` empties the behaviour stack (`ActorCell.scala:737-740`).
+      drop(old_stack);
+      self.fail_unsuspended_restart(cell, mailbox);
+      return;
+    }
     cell.restore_stack(old_stack);
     let (waits, displaced) = self.inner.with(|s| {
       let waits = s.parent_entry(&target).is_some_and(|entry| !entry.dying.is_empty());
@@ -8203,6 +8317,34 @@ impl SharedTables {
     } else {
       self.finish_recreate(cell, mailbox, cause);
     }
+  }
+
+  /// Fails `cell`, whose restart reached it while its mailbox was not
+  /// suspended, as the `AssertionError` of Pekko's `faultRecreate`
+  /// (`dungeon/FaultHandling.scala:113`) does through `handleInvokeFailure`
+  /// (`ActorCell.scala:542-543`).
+  ///
+  /// A system without a catcher lets the failure go to the caller, as a
+  /// failed restart does there.
+  fn fail_unsuspended_restart(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let message =
+      alloc::format!("assertion failed: mailbox must be suspended during restart, status={}", mailbox.current_status());
+    if self.inner.with(|s| s.catcher.is_none()) {
+      panic!("{message}");
+    }
+    let failure = Failure {
+      child: cell.self_ref(),
+      kind: FailureKind::NonException,
+      cause_name: ASSERTION_ERROR_CAUSE,
+      message,
+      cause_type: core::any::type_name::<String>(),
+      cause_payload: None,
+      original_actor: None,
+      initialization_path: None,
+      restart_cause: None,
+      escalation: false,
+    };
+    self.handle_invoke_failure(cell, mailbox, failure, &[]);
   }
 
   /// Runs the second half of a restart of `cell` (Pekko's `finishRecreate`).

@@ -22,7 +22,9 @@ RUNS = (
     "aFailedStartStoppedFromOutsideIsCreatedAgainTest",
     "aStuckParentStoppedAgainEndsTest",
     "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
+    "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
     "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
+    "aResumeAnswersOnlyTheFailedChildTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = (
@@ -77,6 +79,9 @@ FIXTURE = actor_fixture("actor_termination",
             ("ignore_stale_failed_envelope", "IgnoreStaleFailedEnvelope",
              ("aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",)),
             ("no_set_failed_on_terminate", "NoSetFailedOnTerminate", ("noSetFailedOnTerminateLeavesFailedUnsetTest",)),
+            ("recreate_unsuspended", "RecreateUnsuspended",
+             ("recreateUnsuspendedRestartsTheSkippedChildTest",)),
+            ("resume_siblings", "ResumeSiblings", ("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest",)),
         )
     ),
 )

@@ -24,6 +24,8 @@ ADAPTOR_STD = "fraktor-actor-adaptor-std"
 ADAPTOR_TOKIO = "fraktor-actor-adaptor-tokio"
 KERNEL = "fraktor-actor-kernel"
 BUNDLE = "fraktor-actor"
+TYPED = "fraktor-actor-typed"
+TESTKIT_TYPED = "fraktor-testkit-typed"
 KERNEL_TESTS = "kernel-source-tests"
 KERNEL_TEST_HOST = "kernel-test-host"
 
@@ -33,6 +35,8 @@ ALLOWED = {
     ADAPTOR_TOKIO: {PORT},
     KERNEL: {PORT},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
+    TYPED: {PORT, KERNEL},
+    TESTKIT_TYPED: {PORT, KERNEL, TYPED},
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}

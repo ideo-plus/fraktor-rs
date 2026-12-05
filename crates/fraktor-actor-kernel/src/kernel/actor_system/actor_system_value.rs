@@ -106,7 +106,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// way as this value.
 pub struct ActorSystem {
   name: String,
-  executor: Arc<GatedExecutor>,
+  pub(super) executor: Arc<GatedExecutor>,
   when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
@@ -236,6 +236,9 @@ impl ActorSystem {
     }
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
       Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
+    }
+    if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
+      Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
     }
     let debug = setup
       .get::<crate::kernel::actor::DebugSettings>()

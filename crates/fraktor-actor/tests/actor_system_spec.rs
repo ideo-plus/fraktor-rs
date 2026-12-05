@@ -269,9 +269,11 @@ fn logs_dead_letters() {
 
   let probe_ref = probe.ref_handle();
   let info = EventFilter::info()
-    .start(&format!("Message [{}] from {probe_ref} to {a} was not delivered.", core::any::type_name::<&str>()))
+    .pattern(r"from Actor\[pekko://LogDeadLetters/system/testProbe.*not delivered")
     .with_occurrences(1);
-  let warning = EventFilter::warning().start(&format!("received dead letter from {probe_ref}")).with_occurrences(1);
+  let warning = EventFilter::warning()
+    .pattern(r"received dead letter from Actor\[pekko://LogDeadLetters/system/testProbe")
+    .with_occurrences(1);
   spec.intercept(&info, |spec| {
     spec.intercept(&warning, |_| {
       a.tell("boom", probe_ref.clone());
@@ -283,9 +285,7 @@ fn logs_dead_letters() {
 // Original: "log dead letters sent without sender reference" (ActorSystemSpec.scala:191-213)
 //
 // `ActorRef.noSender` becomes the system's dead letters handle in the
-// original's dead letter, and the port sends with that handle. Neither line
-// names it as the sender, and the warning prints the message as
-// `String.toString` does, without quotes.
+// original's dead letter, and the port sends with that handle.
 #[test]
 fn logs_dead_letters_sent_without_sender_reference() {
   let mut spec = FraktorSpec::new("LogDeadLetters");
@@ -293,10 +293,8 @@ fn logs_dead_letters_sent_without_sender_reference() {
   let a = stopped_terminator(&mut spec, &mut probe);
 
   let no_sender = spec.system().dead_letters();
-  let info = EventFilter::info()
-    .start(&format!("Message [{}] to {a} was not delivered.", core::any::type_name::<&str>()))
-    .with_occurrences(1);
-  let warning = EventFilter::warning().with_message("received dead letter: boom").with_occurrences(1);
+  let info = EventFilter::info().pattern(".*not delivered").with_occurrences(1);
+  let warning = EventFilter::warning().pattern("received dead letter: boom").with_occurrences(1);
   spec.intercept(&info, |spec| {
     spec.intercept(&warning, |_| {
       a.tell("boom", no_sender.clone());

@@ -1,12 +1,12 @@
 # 設計：#207 actor kernel の unhandled 通知（Props::empty・ActorContext::unhandled・UnhandledMessage）
 
-[Issue #207](https://github.com/j5ik2o/fraktor-ng-rs/issues/207) の設計の記録である。原典は Pekko v2.0.0
+[Issue #207](https://github.com/ideo-plus/fraktor-rs/issues/207) の設計の記録である。原典は Pekko v2.0.0
 （commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）。この issue は
-[Issue #180](https://github.com/j5ik2o/fraktor-ng-rs/issues/180) から分割した [1a] で、
-[Issue #210](https://github.com/j5ik2o/fraktor-ng-rs/issues/210) が `PekkoSpecSpec` を green にするための
+[Issue #180](https://github.com/ideo-plus/fraktor-rs/issues/180) から分割した [1a] で、
+[Issue #210](https://github.com/ideo-plus/fraktor-rs/issues/210) が `PekkoSpecSpec` を green にするための
 kernel の土台である。
 
-状態：実装済み（[PR #217](https://github.com/j5ik2o/fraktor-ng-rs/pull/217)）。設計の独立レビュー：実施済み
+状態：実装済み（[PR #217](https://github.com/ideo-plus/fraktor-rs/pull/217)）。設計の独立レビュー：実施済み
 （2026-11-26、判定は要修正）。指摘 F1〜F5 の処理と、それで変わった箇所は §11 にある。
 
 ## 1. 何を変えるか、何を変えないか
@@ -31,10 +31,10 @@ kernel の土台である。
 - `Actor::receive`、ライフサイクルフック、behavior stack、stash、FSM、監督の判断、終了フック、
   dead letters の経路。`unhandled` はどれも変えない。
 - `PekkoSpecSpec` の Rust テストファイルと、台帳の `PekkoSpecSpec` ノード。後者は
-  [Issue #210](https://github.com/j5ik2o/fraktor-ng-rs/issues/210) の完了条件が green にすることで、
+  [Issue #210](https://github.com/ideo-plus/fraktor-rs/issues/210) の完了条件が green にすることで、
   この issue は 4 ケースのうち 0 ケースを移植する土台である（§8）。
 - 範囲の外：原典 `Actor.unhandled` の `Terminated` 分岐（`DeathPactException`）。§2 に理由を書き、
-  [Issue #219](https://github.com/j5ik2o/fraktor-ng-rs/issues/219) で追跡する。
+  [Issue #219](https://github.com/ideo-plus/fraktor-rs/issues/219) で追跡する。
 
 ## 2. 原典との対応
 
@@ -49,7 +49,7 @@ kernel の土台である。
 port の失敗モデルは panic の文字列を監督の判断材料にするもので、`DeathPactException` に当たる型も、
 それを Stop にする既定の判断もまだ無い。この分岐は監督の状態遷移を作るので、この issue では扱わない。
 `PekkoSpecSpec` の「warn about unhandled messages」は `42` を送るだけで、この分岐を通らない。
-この分岐は [Issue #219](https://github.com/j5ik2o/fraktor-ng-rs/issues/219) で移植する。それまでは
+この分岐は [Issue #219](https://github.com/ideo-plus/fraktor-rs/issues/219) で移植する。それまでは
 `unhandled` に渡した `Terminated` も他のメッセージと同じく報告し、アクターは生き続ける。最初に
 これが必要になるのは `DeathWatchSpec`（unported）の「fail a monitor which does not handle Terminated()」で、
 台帳の `DeathWatchSpec` ノードに #219 への注記を置いた（移植の担当が待ちの失敗をケースの除外で
@@ -140,7 +140,7 @@ P6 と P7 のアクター（`Stasher`）は、`"release"` より前に戻って�
 | 呼んだ後に `sender()` と `stash` を呼ぶ | 配信の sender が返り、現在のメッセージが stash される | P7 |
 | 購読者のいない stream、sink の無いシステム | 何も起きず panic しない | `unhandled_without_subscribers_or_a_sink_does_not_panic` |
 | `unhandled` をメッセージの外（`pre_start` など）で呼ぶ | sender はその時点の sender（通常は dead letters）。panic しない | なし（契約は `sender()` のとおり。呼び出し経路を作らない） |
-| `Terminated` を渡す | `U` を出し、アクターは生き続ける（原典は `DeathPactException` で落ちる）。§2 の範囲外 | なし（[Issue #219](https://github.com/j5ik2o/fraktor-ng-rs/issues/219)） |
+| `Terminated` を渡す | `U` を出し、アクターは生き続ける（原典は `DeathPactException` で落ちる）。§2 の範囲外 | なし（[Issue #219](https://github.com/ideo-plus/fraktor-rs/issues/219)） |
 | `Props::empty` のアクターを `UnhandledMessage` または全イベントの購読先にする | 通知が購読先に届き、空アクターがそれをまた未処理として報告するので止まらない。原典も `aroundReceive` が `emptyBehavior` に一致しないメッセージを `unhandled` にするため同じ循環になる。port は単一スレッドなので、`run_until_idle` が戻らない形で表に出る（独立レビューで実測）。利用側の誤用であり、購読先には未処理通知を扱うか無視するアクターを使う（`Props::empty` の doc コメントにも書く） | なし（原典と同じ。直さない） |
 
 ## 6. 状態遷移と Quint
@@ -180,7 +180,7 @@ sink はテストが付けたときだけ存在する（`FraktorSpec` が付け�
 
 - 原典のケースは 4 件で、この issue はそのうち 0 件を移植する（土台だけ）。green の条件は
   `passing == ported` かつ `ported + 除外 == total` なので、0/4 では green にできない。
-- [Issue #210](https://github.com/j5ik2o/fraktor-ng-rs/issues/210) の完了条件が「PekkoSpecSpec を
+- [Issue #210](https://github.com/ideo-plus/fraktor-rs/issues/210) の完了条件が「PekkoSpecSpec を
   移植し、ノードを green にする」であり、ノードの持ち主は #210 である。
 - 3 件の除外・作らないは人間の承認が要る。この issue では承認を得ていないので、件数を green に
   合わせる形では書かない（見込みや捏造を書かない）。
@@ -227,7 +227,7 @@ error: could not compile `fraktor-actor` (lib test) due to 2 previous errors
 
 | 指摘 | 決定 | 変わった箇所 |
 |:---|:---|:---|
-| F1 `Terminated` → `DeathPactException` の後回しが追跡されていない | 別件にして追跡を入れた | [Issue #219](https://github.com/j5ik2o/fraktor-ng-rs/issues/219) を作った。§1、§2、§5 の `Terminated` の行、`ActorContext::unhandled` の doc コメントから #219 へリンクした。台帳の `DeathWatchSpec` ノードに #219 への注記を置いた |
+| F1 `Terminated` → `DeathPactException` の後回しが追跡されていない | 別件にして追跡を入れた | [Issue #219](https://github.com/ideo-plus/fraktor-rs/issues/219) を作った。§1、§2、§5 の `Terminated` の行、`ActorContext::unhandled` の doc コメントから #219 へリンクした。台帳の `DeathWatchSpec` ノードに #219 への注記を置いた |
 | F2 §4・§5 の入力がテストと合わない | テストを設計に合わせた | P1〜P3 は 27 組を全件流す（§4）。P3 は文字列と独自型まで文面を完全に比べる。sink の無い経路の確かめ先を `unhandled_without_subscribers_or_a_sink_does_not_panic` に直した（§4、§5）。状態の行を直した |
 | F3 I3 のテストが無い | 直した | P5、P6 を足した（§3 の I3、§4）。M8 が P5 で落ちることを確かめた |
 | F4 「同じ文面」が正確でない | 直した | §2 に、前置きが同じことと、違い 3 点の表を書いた。§7 も合わせた |

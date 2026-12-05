@@ -39,5 +39,6 @@ name = "link-check-user"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor",
+ "fraktor-actor-kernel",
  "fraktor-actor-port 0.1.0",
 ]

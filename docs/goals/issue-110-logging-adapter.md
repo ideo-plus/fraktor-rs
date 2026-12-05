@@ -1,6 +1,6 @@
 # ゴール G0issue110：LoggingAdapterTest
 
-[Issue #110](https://github.com/j5ik2o/fraktor-ng-rs/issues/110) の対象は Pekko の `LoggingAdapterTest`（Java）。原典は `LoggingAdapterTest.java` の 4 ケースと、その 2 ケースが使う `ActorWithMDC.java` の 1 アクターである。原典は、ロガーへテンプレートと未展開の引数を渡す書式化が購読イベントの本文・レベル・MDC に現れること、原因付きログが送信した原因オブジェクトそのものを届けること、MDC をメッセージごとに設定・全レベル発行・クリアするアクターの連続した発行が購読先で観測できること、未指定 MDC が空になること、旧コンストラクターが引き続きイベントを生成できることを確かめる。
+[Issue #110](https://github.com/ideo-plus/fraktor-rs/issues/110) の対象は Pekko の `LoggingAdapterTest`（Java）。原典は `LoggingAdapterTest.java` の 4 ケースと、その 2 ケースが使う `ActorWithMDC.java` の 1 アクターである。原典は、ロガーへテンプレートと未展開の引数を渡す書式化が購読イベントの本文・レベル・MDC に現れること、原因付きログが送信した原因オブジェクトそのものを届けること、MDC をメッセージごとに設定・全レベル発行・クリアするアクターの連続した発行が購読先で観測できること、未指定 MDC が空になること、旧コンストラクターが引き続きイベントを生成できることを確かめる。
 
 - 原典（`LoggingAdapterTest.java`）: https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java
 - 原典（`ActorWithMDC.java`）: https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/event/ActorWithMDC.java

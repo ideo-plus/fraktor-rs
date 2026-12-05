@@ -6,7 +6,11 @@
 #[path = "../observe.rs"]
 mod observe;
 
-use fraktor_actor::kernel::ActorSystem;
+// The bundle defines the execution host the binary links, and nothing else
+// here names it.
+extern crate fraktor_actor as _;
+
+use fraktor_actor_kernel::ActorSystem;
 
 fn main() {
   observe::observe("own", &ActorSystem::new(observe::OwnBoundary));

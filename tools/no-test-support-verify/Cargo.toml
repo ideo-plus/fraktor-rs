@@ -13,12 +13,11 @@ with-test-support = ["fraktor-actor/test-support"]
 
 [dependencies]
 fraktor-actor = { path = "../../crates/fraktor-actor", default-features = false }
+fraktor-actor-kernel = { path = "../../crates/fraktor-actor-kernel" }
 
 [dev-dependencies]
 # The execution host the build links (#941).
 fraktor-actor-port = { path = "../../crates/fraktor-actor-port" }
-# The crate the adaptor types moved to; the old paths name its types (#946).
-fraktor-actor-adaptor-std = { path = "../../crates/fraktor-actor-adaptor-std" }
 
 # Keep this crate outside the root workspace so fraktor-actor's dev-dependencies
 # (which include fraktor-testkit) do not unify the `test-support` feature here.

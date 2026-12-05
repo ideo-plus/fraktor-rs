@@ -1,0 +1,160 @@
+name: Lean Verify
+
+# Proves properties of functions in fraktor-actor-kernel with Lean, from
+# Lean generated out of the Rust code by Charon and Aeneas (#1148, #1198). It is
+# not a required check. Design and measurements: docs/design/lean-pilot.md.
+on:
+  pull_request:
+    paths:
+      - crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs
+      - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
+      - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
+      - crates/fraktor-actor-port/src/time.rs
+      - tools/lean-verification/**
+      - .github/workflows/lean-verify.yml
+  workflow_dispatch:
+  schedule:
+    # Weekly, Monday 03:00 JST. The run on main also keeps the caches below
+    # alive, since GitHub evicts a cache that is not read for 7 days.
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  AENEAS_TAG: nightly-2026.12.04-bdd300b
+  AENEAS_SHA256: 6cba7e7f82ac6b013419de71f91c769463ad94729e56fb0f9f784cbd5308174d
+  AENEAS_LEAN_BUILD_SHA256: a606103049c98e63c1a11d2833b2dc3550315919f005fea7cb3edf54243ea01f
+  LEAN_DIR: tools/lean-verification
+  BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
+
+jobs:
+  verify:
+    name: Lean proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache the Aeneas release
+        uses: actions/cache@v4
+        with:
+          path: ~/aeneas-release
+          key: aeneas-release-${{ env.AENEAS_TAG }}-${{ env.AENEAS_SHA256 }}-${{ env.AENEAS_LEAN_BUILD_SHA256 }}
+
+      - name: Download and check the Aeneas release
+        run: |
+          set -euo pipefail
+          mkdir -p ~/aeneas-release out
+          cd ~/aeneas-release
+          # The mirror of the upstream release in this repository (#1198):
+          # https://github.com/AeneasVerif/aeneas/releases/tag/$AENEAS_TAG
+          base="https://github.com/ideo-plus/fraktor-rs/releases/download/aeneas-mirror-$AENEAS_TAG"
+          for name in aeneas-linux-x86_64.tar.gz lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz; do
+            [ -f "$name" ] || curl -sSfL -o "$name" "$base/$name"
+          done
+          printf '%s  %s\n%s  %s\n' \
+            "$AENEAS_SHA256" aeneas-linux-x86_64.tar.gz \
+            "$AENEAS_LEAN_BUILD_SHA256" lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz | sha256sum -c -
+          cd "$GITHUB_WORKSPACE/$LEAN_DIR"
+          mkdir -p .aeneas/backends/lean/.lake/build
+          tar xzf ~/aeneas-release/aeneas-linux-x86_64.tar.gz -C .aeneas
+          tar xzf ~/aeneas-release/lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz -C .aeneas/backends/lean/.lake/build
+
+      - name: Install the Charon toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$LEAN_DIR/.aeneas/rust-toolchain")
+          rustup toolchain install "$channel" --profile minimal -c rustc-dev,rust-src,llvm-tools
+          { "$LEAN_DIR/.aeneas/charon" version; "$LEAN_DIR/.aeneas/aeneas" -version; } | tee out/versions.txt
+
+      - name: Charon
+        working-directory: crates/fraktor-actor-kernel
+        run: |
+          set -euo pipefail
+          charon="$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon"
+          out="$GITHUB_WORKSPACE/out"
+          "$charon" cargo --preset=aeneas --start-from="$BITS_START" --rustc-arg=--cap-lints=warn \
+            --dest-file "$out/Generated.llbc" -- -p fraktor-actor-kernel
+          "$charon" cargo --preset=aeneas --start-from=crate::kernel::scheduler::round_up::round_up \
+            --rustc-arg=--cap-lints=warn --dest-file "$out/RoundUp.llbc" -- -p fraktor-actor-kernel
+          "$charon" cargo --preset=aeneas \
+            --start-from=crate::kernel::token_bucket::token_bucket_value::TokenBucket::offer \
+            --rustc-arg=--cap-lints=warn --dest-file "$out/TokenBucket.llbc" -- -p fraktor-actor-kernel
+
+      - name: Aeneas
+        working-directory: out
+        run: |
+          set -euo pipefail
+          aeneas="$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/aeneas"
+          "$aeneas" -backend lean -no-progress-bar -dest gen Generated.llbc
+          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_round_up RoundUp.llbc
+          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_token_bucket TokenBucket.llbc
+
+      # The committed Lean records what the proofs were written against. The
+      # proofs are checked against the regenerated Lean below, so a change
+      # that only shifts the source line numbers is a warning here.
+      - name: Compare the committed Lean with the regenerated Lean
+        id: drift
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          status=0
+          diff -u "$LEAN_DIR/FraktorBits/Generated.lean" out/gen/Generated.lean | tee out/generated.diff || status=1
+          for f in Types Funs TypesExternal_Template FunsExternal_Template; do
+            diff -u "$LEAN_DIR/RoundUp/$f.lean" "out/gen_round_up/$f.lean" | tee -a out/generated.diff || status=1
+            diff -u "$LEAN_DIR/TokenBucket/$f.lean" "out/gen_token_bucket/$f.lean" | tee -a out/generated.diff || status=1
+          done
+          exit $status
+
+      - name: Report a stale committed Lean
+        if: steps.drift.outcome == 'failure'
+        run: echo "::warning::The committed Lean differs from the regenerated Lean; see generated.diff in the artifact."
+
+      - name: Install Lean
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache the Lean build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.LEAN_DIR }}/.lake
+            ${{ env.LEAN_DIR }}/.aeneas/backends/lean/.lake
+          key: lean-build-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean-verification/lean-toolchain', 'tools/lean-verification/lake-manifest.json') }}
+
+      - name: Fetch the Mathlib cache
+        working-directory: ${{ env.LEAN_DIR }}
+        run: lake exe cache get
+
+      - name: lake build (proofs against the regenerated Lean)
+        working-directory: ${{ env.LEAN_DIR }}
+        run: |
+          set -euo pipefail
+          cp "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
+          cp "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/
+          cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
+          lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
+          if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
+
+      - name: Hand-written model of round_up against the Rust code
+        if: ${{ !cancelled() && steps.drift.outcome != '' }}
+        working-directory: ${{ env.LEAN_DIR }}
+        run: |
+          set -euo pipefail
+          lake build round_up_cases
+          lake exe round_up_cases > "$GITHUB_WORKSPACE/out/round_up_cases.txt"
+          cargo run --quiet --locked --release --manifest-path correspondence/Cargo.toml \
+            < "$GITHUB_WORKSPACE/out/round_up_cases.txt" | tee "$GITHUB_WORKSPACE/out/correspondence.txt"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-verify
+          path: out

@@ -911,7 +911,7 @@ nodes:
     module: actor-tests
     class: ActorMailboxSpec
     test_cases_approx: 33
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -922,14 +922,52 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 33
+    ported: 33
+    passing: 33
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_mailbox_spec.rs
+    tests_not_counted:
+    - test: actor_requirements_select_the_reference_queues
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: explicit_mailbox_and_dispatcher_choices_are_verified_in_priority_order
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: omitted_dispatcher_still_enforces_its_requirement
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: actor_binding_can_fall_back_to_dispatcher_binding
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: an_invalid_actor_binding_is_reported_even_if_the_default_queue_would_fit
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: stash_uses_a_deque_and_keeps_the_stash_capacity_from_props
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: balancing_dispatcher_selects_a_queue_with_multiple_consumer_semantics
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: pool_checks_routee_requirements_before_registering_the_router
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: pool_rejects_an_incompatible_head_mailbox
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: mailbox_selection_matches_quint
+      kind: auxiliary
+      reason: "#696 で追加した、mailbox_selection.qnt の固定トレースと負の対照を再生する MBT の試験。"
+    - test: mailbox_selection_rejects_quint_counterexamples
+      kind: auxiliary
+      reason: "#696 で追加した、mailbox_selection.qnt の固定トレースと負の対照を再生する MBT の試験。"
+    - test: queue_types_are_told_apart
+      kind: auxiliary
+      reason: "#196 で追加した、キューの型の観測（あふれ・Control の先行・deque 要件の受理）がそれぞれ外れうることを確かめる補助試験。"
+  goal: G0issue196
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/ActorModelSpec.scala
   name: actor-tests:ActorModelSpec
   kind: test
@@ -990,10 +1028,10 @@ nodes:
     module: actor-tests
     class: ActorRefSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち #288 で10件を移植し、10件すべて成功した。残るケース3（be serializable using Java Serialization on local node）とケース4（throw an exception on deserialize if no system in scope）は、Java の直列化と JavaSerializer.currentSystem を確かめるもので、オーナーの決定（docs/design/issue-198-fsm-timing-actor-ref.md §1.5 決定1・2）により直列化の移植まで延ばす（直列化の前提は #1185 で追う）。2件は総数に含めたまま未移植とし、直列化が入るまで red を維持する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-terminated', 'event-filter', 'test-latch']
     premise_flags: ['java-serialization', 'thread-sleep']
@@ -1001,14 +1039,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_ref_spec.rs
+  goal: G0issue198
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala
   name: actor-tests:ActorSelectionSpec
   kind: test
@@ -2394,10 +2432,10 @@ nodes:
     module: actor-tests
     class: CoordinatedShutdownSpec
     test_cases_approx: 31
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21）を移植し、7件とも成功している（#719）。残り24件はタスクの登録と実行、ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'receive-n']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -2405,13 +2443,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 31
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/coordinated_shutdown_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/event/DeadLetterListenerShutdownSpec.scala
   name: actor-tests:DeadLetterListenerShutdownSpec
@@ -2499,7 +2537,7 @@ nodes:
   # 前提（#207 の独立レビュー F1）: 「fail a monitor which does not handle Terminated()」は
   # Actor.unhandled の Terminated 分岐（DeathPactException と既定の Stop）が要る。未移植で、
   # 今の ActorContext::unhandled は Terminated も UnhandledMessage として報告し、Failed は来ない。
-  # 移植は https://github.com/j5ik2o/fraktor-ng-rs/issues/219 。待ちの失敗をケースの除外で済ませない。
+  # 移植は https://github.com/ideo-plus/fraktor-rs/issues/219 。待ちの失敗をケースの除外で済ませない。
   kind: test
   pekko:
     module: actor-tests
@@ -3103,10 +3141,10 @@ nodes:
     module: actor-tests
     class: FSMTimingSpec
     test_cases_approx: 0
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典10件のうち #288 で8件を移植し、8件すべて成功した。残るケース7（correctly cancel a named timer）とケース8（not get confused between named and state timers）は、状態関数の中で自分のメールボックスに印が積まれたこと（mailbox.hasMessages）を待ち、ケース8は外からの suspend／resume も使う。その口は #234 の段6（#257）で入るので、それを待つ。設計（docs/design/issue-198-fsm-timing-actor-ref.md §1.4・§1.5 決定5・6）に従い、2件は総数に含めたまま未移植とし、待ちを落とさずに移植できるまで red を維持する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'event-filter', 'within', 'await-cond', 'receive-while', 'ignore-msg']
     premise_flags: ['thread-sleep']
@@ -3114,14 +3152,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 10
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/fsm_timing_spec.rs
+  goal: G0issue198
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FSMTransitionSpec.scala
   name: actor-tests:FSMTransitionSpec
   kind: test
@@ -4095,10 +4133,10 @@ nodes:
     module: actor-tests
     class: LoggingReceiveSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典9件のうち DeathWatch のログを照合する1件を移植した（#1180）。
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4106,13 +4144,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest
@@ -8473,7 +8511,7 @@ nodes:
     module: actor-typed-tests
     class: OrElseSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -8484,14 +8522,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/or_else_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/routing/PoolRouterSpec.scala
   name: actor-typed-tests:PoolRouterSpec
   kind: test
@@ -9287,7 +9326,7 @@ nodes:
     module: actor-typed-tests
     class: TerminatedSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -9298,14 +9337,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/terminated_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TimerSpec.scala
   name: actor-typed-tests:TimerSpec
   kind: test

@@ -1,10 +1,10 @@
 # #432 LogEvent を一度購読して全レベルを受け取る
 
-fraktor-ng-rs の設計時の基点は main の `0eee37bec12d220454ab077a2b077204d85b09e9`、Apache Pekko の原典は v2.0.0 の `9fbd2283b1cf701c90a1223bf621942c191db61f`。購読と配送の観測は試験コミット `3e9e14bb8537f766980ccab588993262842a51b7` に固定した。
+fraktor-rs の設計時の基点は main の `0eee37bec12d220454ab077a2b077204d85b09e9`、Apache Pekko の原典は v2.0.0 の `9fbd2283b1cf701c90a1223bf621942c191db61f`。購読と配送の観測は試験コミット `3e9e14bb8537f766980ccab588993262842a51b7` に固定した。
 
 ## 固定原典が観測するもの
 
-システムのイベントストリームへ、一つのプローブが `LogEvent.class` を一度登録する。ロガーが送った値は元のレベル、本文、MDC、指定した原因を保って届く。4ケースのうち購読を使うのは次の3ケースで、各ケースの入力は異なる。[固定原典 LoggingAdapterTest.java](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java)・[GitHub #432](https://github.com/j5ik2o/fraktor-ng-rs/issues/432)
+システムのイベントストリームへ、一つのプローブが `LogEvent.class` を一度登録する。ロガーが送った値は元のレベル、本文、MDC、指定した原因を保って届く。4ケースのうち購読を使うのは次の3ケースで、各ケースの入力は異なる。[固定原典 LoggingAdapterTest.java](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java)・[GitHub #432](https://github.com/ideo-plus/fraktor-rs/issues/432)
 
 | 原典 / Rust のケース | 現行 Rust の購読 | 後続テストで維持する観測 |
 |---|---|---|
@@ -28,7 +28,7 @@ fraktor-ng-rs の設計時の基点は main の `0eee37bec12d220454ab077a2b07720
 
 親キーは `dyn LogEvent + 'static` に統一する。ボックス化した型や追加の auto trait を付けた型は別のキーになり得る。親キーが表すのは購読チャネルであり、プローブはこれまでどおり受信値を具体型で取り出す。公開 API の変更は型パラメータの制約緩和だけで、送出値、既存の Sized 呼び出し、no_std の依存関係を保つ。利用者が独自のイベント型を追加する場合は、そのストリームで親を明示する。trait 実装の自動探索、新しい親マーカー、配送用 enum、親への再 publish は不要である。
 
-#382 が照合するのは Error の内側の原因の上位型で、#432 が分類するのは外側のイベントの TypeId である。両者で共有できる設計原則は親子関係の明示登録まで。購読者を保持する BusState に原因の分類を持ち込む必要はなく、#432 は #382 の設計確定・実装・閉鎖に依存しない。[GitHub #382](https://github.com/j5ik2o/fraktor-ng-rs/issues/382)
+#382 が照合するのは Error の内側の原因の上位型で、#432 が分類するのは外側のイベントの TypeId である。両者で共有できる設計原則は親子関係の明示登録まで。購読者を保持する BusState に原因の分類を持ち込む必要はなく、#432 は #382 の設計確定・実装・閉鎖に依存しない。[GitHub #382](https://github.com/ideo-plus/fraktor-rs/issues/382)
 
 ## 後続の赤と合格条件
 

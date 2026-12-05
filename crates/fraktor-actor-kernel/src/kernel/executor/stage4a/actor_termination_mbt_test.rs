@@ -50,7 +50,7 @@
 //! actor waits on, and whether it failed fatally (#482, #486).
 //!
 //! Negative controls: the same runs with `init` in ten of the model's broken
-//! modes, and a run of its own for each of six more, must not replay. Each must
+//! modes, and a run of its own for each of eight more, must not replay. Each must
 //! part from the system at the state, after the action, and in the actors the
 //! mode changes.
 
@@ -185,6 +185,7 @@ enum Answer {
   Stop,
   Escalate,
   Default,
+  Resume,
 }
 
 impl Answer {
@@ -194,6 +195,7 @@ impl Answer {
       | "DStop" => Self::Stop,
       | "DEscalate" => Self::Escalate,
       | "DDefault" => Self::Default,
+      | "DResume" => Self::Resume,
       | other => panic!("unknown directive {other}"),
     }
   }
@@ -202,6 +204,7 @@ impl Answer {
     match self {
       | Self::Restart => Directive::Restart,
       | Self::Stop => Directive::Stop,
+      | Self::Resume => Directive::Resume,
       | Self::Default => SupervisorStrategy::default_decider(child, failure),
       | Self::Escalate => panic!("the decider failed"),
     }
@@ -827,7 +830,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 16] = [
+const REPLAYED: [&str; 18] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -844,6 +847,8 @@ const REPLAYED: [&str; 16] = [
   "aStuckParentStoppedAgainEndsTest",
   "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
   "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
+  "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
+  "aResumeAnswersOnlyTheFailedChildTest",
 ];
 
 #[test]
@@ -859,7 +864,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 16] = [
+const REJECTIONS: [Rejection; 18] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -984,6 +989,25 @@ const REJECTIONS: [Rejection; 16] = [
     "NoSetFailedOnTerminate",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_no_set_failed_on_terminate_traces.json"),
     &[("noSetFailedOnTerminateLeavesFailedUnsetTest", 6, "sysStep(\"p\", true)", &["p"])],
+  ),
+  // The restart that reaches the unsuspended c1 goes on to postRestart
+  // (fraktor's release build before #1150), so c1 neither fails nor tells p.
+  (
+    "RecreateUnsuspended",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_recreate_unsuspended_traces.json"),
+    &[(
+      "recreateUnsuspendedRestartsTheSkippedChildTest",
+      18,
+      "sysStep(\"c1\", true)",
+      &["c1", "p", "rootChildren", "guardianDown", "notices"],
+    )],
+  ),
+  // p's Resume for c1 also wakes c2, whose own failure waits for p, so the
+  // Recreate that answers it fails c2 instead of restarting it.
+  (
+    "ResumeSiblings",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_resume_siblings_traces.json"),
+    &[("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest", 15, "sysStep(\"c2\", true)", &["c2"])],
   ),
 ];
 

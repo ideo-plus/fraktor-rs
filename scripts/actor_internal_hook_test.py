@@ -8,8 +8,8 @@ import unittest
 
 
 ACTOR = """
-use fraktor_actor::kernel::actor::{Actor, ActorContext};
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
+use fraktor_actor_kernel::kernel::message::Message;
 
 pub struct ExternalActor;
 """
@@ -30,12 +30,13 @@ class ActorInternalHookTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="fraktor-external-actor-")
         cls.addClassCleanup(directory.cleanup)
         cls.root = Path(directory.name)
-        actor = Path(__file__).resolve().parent.parent / "crates" / "fraktor-actor"
+        crates = Path(__file__).resolve().parent.parent / "crates"
         (cls.root / "src").mkdir()
         (cls.root / "Cargo.toml").write_text(
             '[package]\nname = "external-actor-probe"\nversion = "0.0.0"\n'
             'edition = "2021"\n\n[dependencies]\n'
-            f'fraktor-actor = {{ path = {json.dumps(str(actor))} }}\n'
+            f'fraktor-actor = {{ path = {json.dumps(str(crates / "fraktor-actor"))} }}\n'
+            f'fraktor-actor-kernel = {{ path = {json.dumps(str(crates / "fraktor-actor-kernel"))} }}\n'
         )
 
     def check(self, source):
@@ -57,8 +58,8 @@ class ActorInternalHookTests(unittest.TestCase):
 
     def test_external_actor_can_still_be_installed(self):
         result = self.check(actor_impl() + """
-pub fn props() -> fraktor_actor::kernel::actor::Props {
-    fraktor_actor::kernel::actor::Props::new(|| ExternalActor)
+pub fn props() -> fraktor_actor_kernel::kernel::actor::Props {
+    fraktor_actor_kernel::kernel::actor::Props::new(|| ExternalActor)
 }
 """)
         self.assertEqual(result.returncode, 0, result.stderr)

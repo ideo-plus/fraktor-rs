@@ -111,7 +111,7 @@
 - **旧実装の癖: `#[path]` なしの `#[cfg(test)] mod tests;` を通す。** sibling `*_test.rs` の規約からは外れる形
   （`tests.rs` か `tests/` を読む）だが、旧実装は `is_tests_module_declaration` で通していた。旧実装のまま写した
 - **本番ファイルの `#![cfg(test)]`。** 旧実装はどの検出にもかけなかった。#958 で違反にした
-- **ng で sibling `*_test.rs` の規約を使うかどうか。** fraktor-ng-rs の移植テストは `crates/<crate>/tests/` に、
+- **ng で sibling `*_test.rs` の規約を使うかどうか。** fraktor-rs の移植テストは `crates/<crate>/tests/` に、
   ノード 1 件をファイル 1 件として置く。`is_tests_path` は `tests` ディレクトリを含むパスをテストファイルとみなすので、
   述語を変えなくてもそのまま当てはまる。合成テスト `ng_crate_layout_needs_no_other_predicate` で確かめたので、
   ルールは layout を見ていない。一方、`crates/<crate>/src/**` の中の単体テストを sibling `*_test.rs` に置くか、

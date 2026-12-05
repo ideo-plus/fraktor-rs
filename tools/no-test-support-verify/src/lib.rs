@@ -19,7 +19,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
-use fraktor_actor::kernel::{
+use fraktor_actor_kernel::kernel::{
   actor::ActorContext, actor_path::ActorPath, actor_ref::ActorRef, actor_system::WeakActorSystem,
 };
 
@@ -36,38 +36,22 @@ pub fn exercise_public_system_api(
   (system, dead_letters, resolved)
 }
 
-/// Without `test-support`, the old path of `TickOutcome` is not public: the
-/// kernel keeps it to itself (#931 S6b, #942). With the feature, this item and
-/// its doc test are not built.
-///
-/// ```compile_fail,E0603
-/// use fraktor_actor::kernel::scheduler::TickOutcome;
-/// ```
-#[cfg(not(feature = "with-test-support"))]
-pub fn tick_outcome_is_private_without_test_support() {}
-
 /// Without `std`, the blocking wait for the end of a system is not offered,
-/// as before #931 S7 (#947, #730): not the old path of its error,
+/// as before #931 S7 (#947, #730): not its error,
 ///
 /// ```compile_fail,E0432
-/// use fraktor_actor::adaptor::TerminationWaitError;
-/// ```
-///
-/// not the kernel's path it moved to,
-///
-/// ```compile_fail,E0432
-/// use fraktor_actor::kernel::actor_system::TerminationWaitError;
+/// use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
 /// ```
 ///
 /// and not `ActorSystem::close`.
 ///
 /// ```compile_fail,E0599
-/// fn close(system: &mut fraktor_actor::kernel::actor_system::ActorSystem) {
+/// fn close(system: &mut fraktor_actor_kernel::kernel::actor_system::ActorSystem) {
 ///   let _ = system.close();
 /// }
 /// ```
 ///
 /// With `std`, this item and its doc tests are not built;
-/// `tests/termination_wait_paths.rs` uses all three.
+/// `tests/termination_wait_paths.rs` uses both.
 #[cfg(not(feature = "std"))]
 pub fn blocking_wait_is_absent_without_std() {}

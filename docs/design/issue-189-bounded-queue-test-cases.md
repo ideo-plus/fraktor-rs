@@ -20,7 +20,7 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` の公開 API で検証�
 
 ## 残る 55 ケース
 
-タイムアウト付きの `offer` と `poll` は計 12 件ある。決定的に検証するには、キューの操作が期限付きで待機し、待機に入った時点と通知をテストから制御できる必要がある。`ActorSystem::set_clock` で実行器の時計は差し替えられる。`BoundedQueue::new` が受け取るのは容量と `LockFactory` で、`enqueue` と `dequeue` は期限を取らない。`ChannelBoundary::poll_within` は別のチャネルを `recv_timeout` で待つ。 [有界キュー](../../crates/fraktor-actor/src/kernel/dispatch/bounded_queue.rs) [チャネル境界](../../crates/fraktor-actor/src/adaptor/channel_boundary.rs) [待機実装を追跡する #256](https://github.com/j5ik2o/fraktor-ng-rs/issues/256)
+タイムアウト付きの `offer` と `poll` は計 12 件ある。決定的に検証するには、キューの操作が期限付きで待機し、待機に入った時点と通知をテストから制御できる必要がある。`ActorSystem::set_clock` で実行器の時計は差し替えられる。`BoundedQueue::new` が受け取るのは容量と `LockFactory` で、`enqueue` と `dequeue` は期限を取らない。`ChannelBoundary::poll_within` は別のチャネルを `recv_timeout` で待つ。 [有界キュー](../../crates/fraktor-actor/src/kernel/dispatch/bounded_queue.rs) [チャネル境界](../../crates/fraktor-actor/src/adaptor/channel_boundary.rs) [待機実装を追跡する #256](https://github.com/ideo-plus/fraktor-rs/issues/256)
 
 | 原典の節 | 開始行 | 移植に足りない前提 |
 |---|---:|---|

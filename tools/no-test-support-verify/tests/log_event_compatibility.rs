@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use fraktor_actor::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Mdc, Warning};
+// The bundle defines the execution host the binary links, and nothing else
+// here names it.
+extern crate fraktor_actor as _;
+
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Mdc, Warning};
 
 #[derive(Default)]
 struct ExternalEvent(Mdc);

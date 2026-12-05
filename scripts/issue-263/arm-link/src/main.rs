@@ -5,6 +5,9 @@
 
 #[cfg(feature = "provider")]
 extern crate cortex_m;
+// The bundle defines the execution host the binary links, and nothing else
+// here names it.
+extern crate fraktor_actor as _;
 
 use core::{
   alloc::{GlobalAlloc, Layout},
@@ -13,7 +16,7 @@ use core::{
   ptr::null_mut,
 };
 
-use fraktor_actor::kernel::double_linked_list::DoubleLinkedList;
+use fraktor_actor_kernel::kernel::double_linked_list::DoubleLinkedList;
 
 // The empty list needs no allocation. Fail any allocation if the ELF is run.
 struct LinkOnlyAllocator;

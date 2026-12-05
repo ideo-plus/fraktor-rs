@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf};
 
-use super::{violations, BUNDLE, KERNEL, PORT, STD, TOKIO};
+use super::{violations, BUNDLE, KERNEL, PORT, STD, TESTKIT_TYPED, TOKIO, TYPED};
 
 #[test]
 fn kernel_call_to_an_adaptor_is_rejected() {
@@ -83,6 +83,41 @@ fn adaptor_using_a_kernel_type_without_driving_it_is_rejected() {
   assert_eq!(
     fixture.violations(),
     ["crates/fraktor-actor-adaptor-tokio/src/lib.rs:1: fraktor_actor_kernel::kernel::actor_system::ActorSystem (forbidden actor crate dependency)"]
+  );
+}
+
+#[test]
+fn typed_crates_can_use_the_kernel_and_the_typed_layer() {
+  let fixture = Fixture::new("typed-kernel");
+  fixture.manifest(TYPED, &[PORT, KERNEL]);
+  fixture.write(TYPED, "src/lib.rs", "pub fn start() { fraktor_actor_kernel::kernel::actor_system::drive(); }\n");
+  fixture.manifest(TESTKIT_TYPED, &[PORT, KERNEL, TYPED]);
+  fixture.write(
+    TESTKIT_TYPED,
+    "src/lib.rs",
+    "pub fn run() {\n  fraktor_actor_typed::start();\n  fraktor_actor_kernel::kernel::actor_system::drive();\n}\n",
+  );
+  assert_eq!(fixture.violations(), Vec::<String>::new());
+}
+
+#[test]
+fn typed_crates_reaching_an_adaptor_or_the_bundle_are_rejected() {
+  let fixture = Fixture::new("typed-adaptor");
+  fixture.write(BUNDLE, "src/lib.rs", "pub use fraktor_actor_kernel::kernel;\npub fn start() {}\n");
+  fixture.manifest(TYPED, &[PORT, STD]);
+  fixture.write(
+    TYPED,
+    "src/lib.rs",
+    "pub fn wake(signal: &dyn fraktor_actor_port::WakeSignal) { fraktor_actor_adaptor_std::notify_input(signal); }\n",
+  );
+  fixture.manifest(TESTKIT_TYPED, &[PORT, BUNDLE]);
+  fixture.write(TESTKIT_TYPED, "src/lib.rs", "pub fn run() { fraktor_actor::start(); }\n");
+  assert_eq!(
+    fixture.violations(),
+    [
+      "crates/fraktor-actor-typed/src/lib.rs:1: fraktor_actor_adaptor_std::notify_input (forbidden actor crate dependency)",
+      "crates/fraktor-testkit-typed/src/lib.rs:1: fraktor_actor::start (forbidden actor crate dependency)",
+    ]
   );
 }
 
@@ -317,7 +352,7 @@ impl Fixture {
       "pub struct ActorSystem;\nimpl ActorSystem { pub fn run_one(&mut self) {} }\npub fn drive() {}\n",
     );
     fixture.manifest(BUNDLE, &[PORT, KERNEL, STD, TOKIO]);
-    fixture.write(BUNDLE, "src/lib.rs", "pub use fraktor_actor_kernel::kernel;\n");
+    fixture.write(BUNDLE, "src/lib.rs", "pub fn start() {}\n");
     fixture
   }
 

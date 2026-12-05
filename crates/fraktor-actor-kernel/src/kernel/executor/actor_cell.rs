@@ -162,14 +162,14 @@ impl DeathWatch {
     core::mem::take(&mut self.watching).into_values().collect()
   }
 
-  /// Records `watcher` as watching this cell.
-  pub(crate) fn insert_watched_by(&mut self, key: WatchKey, watcher: ActorRef) {
-    self.watched_by.insert(key, watcher);
+  /// Records `watcher` as watching this cell and returns the previous handle.
+  pub(crate) fn insert_watched_by(&mut self, key: WatchKey, watcher: ActorRef) -> Option<ActorRef> {
+    self.watched_by.insert(key, watcher)
   }
 
-  /// Removes `key` from the watchers of this cell.
-  pub(crate) fn remove_watched_by(&mut self, key: &WatchKey) {
-    self.watched_by.remove(key);
+  /// Removes `key` from the watchers of this cell and returns its handle.
+  pub(crate) fn remove_watched_by(&mut self, key: &WatchKey) -> Option<ActorRef> {
+    self.watched_by.remove(key)
   }
 
   /// Takes every watcher, leaving none.
