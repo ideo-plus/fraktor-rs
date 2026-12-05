@@ -56,13 +56,20 @@ class CheckPrQueueTest(unittest.TestCase):
 
     def start(self, name: str, slots: int) -> subprocess.Popen:
         expected = self.tickets() + 1
-        process = subprocess.Popen(
-            [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
-            env=self.env(slots), stderr=subprocess.PIPE, text=True,
-        )
+        with self.stderr(name).open("w", encoding="utf-8") as stderr:
+            process = subprocess.Popen(
+                [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
+                env=self.env(slots), stderr=stderr,
+            )
         self.processes.append(process)
         wait_until(lambda: self.tickets() == expected)
         return process
+
+    def stderr(self, name: str) -> Path:
+        return self.workspace / f"stderr-{name}"
+
+    def reported(self, name: str) -> str:
+        return self.stderr(name).read_text(encoding="utf-8")
 
     def started(self) -> list[str]:
         return self.log.read_text(encoding="utf-8").split() if self.log.exists() else []
@@ -74,47 +81,45 @@ class CheckPrQueueTest(unittest.TestCase):
         for name in "abc":
             self.release(name)
         for process in self.processes:
-            process.communicate(timeout=TIMEOUT)
+            process.wait(timeout=TIMEOUT)
 
-    def finish(self, process: subprocess.Popen) -> str:
-        _, error = process.communicate(timeout=TIMEOUT)
-        self.assertEqual(process.returncode, 0, error)
-        return error
+    def finish(self, process: subprocess.Popen) -> None:
+        process.wait(timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 0)
 
     def test_limit_one_runs_one_at_a_time_in_enqueue_order(self) -> None:
         a, b, c = (self.start(name, slots=1) for name in "abc")
         wait_until(lambda: self.started() == ["a"])
-        time.sleep(0.5)
+        wait_until(lambda: "順番待ち 1 番目（同時実行の上限 1" in self.reported("b"))
+        wait_until(lambda: "順番待ち 2 番目" in self.reported("c"))
         self.assertEqual(self.started(), ["a"])
+        self.assertIn(f"pid {a.pid}", self.reported("c"))
         self.release("a")
         wait_until(lambda: self.started() == ["a", "b"])
         self.release("b")
         wait_until(lambda: self.started() == ["a", "b", "c"])
         self.release("c")
-        self.assertEqual(self.finish(a), "")
-        self.assertIn("順番待ち 1 番目（同時実行の上限 1", self.finish(b))
-        waited = self.finish(c)
-        self.assertIn("順番待ち 2 番目", waited)
-        self.assertIn(f"pid {a.pid}", waited)
-        self.assertIn("順番が来ました", waited)
+        for process in (a, b, c):
+            self.finish(process)
+        self.assertEqual(self.reported("a"), "")
+        self.assertIn("順番が来ました", self.reported("c"))
         self.assertEqual(self.tickets(), 0)
 
     def test_limit_two_lets_two_runs_overlap(self) -> None:
         for name in "abc":
             self.start(name, slots=2)
-        wait_until(lambda: self.started() == ["a", "b"])
-        time.sleep(0.5)
-        self.assertEqual(self.started(), ["a", "b"])
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        wait_until(lambda: "順番待ち 1 番目（同時実行の上限 2" in self.reported("c"))
+        self.assertEqual(sorted(self.started()), ["a", "b"])
 
     def test_ticket_of_a_dead_owner_is_removed_instead_of_blocking(self) -> None:
         self.queue.mkdir()
         dead = self.queue / f"{0:020d}-1.ticket"
         dead.write_text('{"pid": 1, "worktree": "/gone", "enqueued": 0}', encoding="utf-8")
-        process = subprocess.Popen(
+        self.processes.append(subprocess.Popen(
             [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), "a"],
-            env=self.env(1), stderr=subprocess.PIPE, text=True,
-        )
-        self.processes.append(process)
+            env=self.env(1), stderr=subprocess.DEVNULL,
+        ))
         wait_until(lambda: self.started() == ["a"])
         self.assertFalse(dead.exists())
 

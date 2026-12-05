@@ -46,6 +46,7 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   exec python3 scripts/check_pr_queue.py run -- bash "$repo_root/scripts/check_pr.sh" "$@"
 fi
 
+python3 scripts/local_rust_pause_guard.py
 jobs="${FRAKTOR_JOBS:-2}"
 
 if $run_all; then

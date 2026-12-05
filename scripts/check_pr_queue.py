@@ -12,10 +12,16 @@ exits with its status. While waiting it prints its position and the runs ahead
 of it to stderr. `status` prints every live ticket.
 
 A ticket is a file in FRAKTOR_CHECK_PR_QUEUE_DIR (default
-$HOME/.cache/fraktor-rs/check-pr-queue) named by its enqueue time. Its owner
+$HOME/.cache/fraktor-rs/check-pr-queue) named by its place in the queue. Its owner
 holds an flock on it for as long as it lives, so a ticket whose lock can be
 taken belongs to a dead process and is removed by whoever finds it. Tickets are
 ordered by name, so the queue is first in, first out and nobody is ever killed.
+
+The limit is cooperative: it holds among the runs that use the same directory
+and the same FRAKTOR_CHECK_PR_SLOTS. The lock belongs to this process, not to
+the command, so a SIGKILL of this process frees the slot while the command may
+still run; handing the lock to the command would let any daemon it spawns hold
+the slot forever.
 """
 
 from __future__ import annotations
@@ -98,16 +104,22 @@ def live_tickets(directory: Path) -> list[Ticket]:
 def enqueue(directory: Path, worktree: str) -> tuple[Path, object]:
     """Create a locked ticket.
 
-    The ticket is locked before it becomes visible, and names are taken and
-    made visible under one queue-wide lock, so a ticket never appears behind a
-    later-named one that already counted itself among the running.
+    The ticket is locked before it becomes visible. Its name is the next number
+    of the queue-wide counter, taken and made visible under the counter's lock,
+    so a ticket never appears behind a later one that already counted itself
+    among the running, whatever the wall clock does.
     """
     directory.mkdir(parents=True, exist_ok=True)
     pid = os.getpid()
-    with (directory / ".enqueue.lock").open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+    with os.fdopen(os.open(directory / ".sequence", os.O_RDWR | os.O_CREAT, 0o644), "r+") as sequence:
+        fcntl.flock(sequence, fcntl.LOCK_EX)
+        number = int(sequence.read().strip() or 0) + 1
+        sequence.seek(0)
+        sequence.truncate()
+        sequence.write(str(number))
+        sequence.flush()
         enqueued = time.time()
-        name = f"{time.time_ns():020d}-{pid}.ticket"
+        name = f"{number:020d}-{pid}.ticket"
         staging = directory / f".{name}.tmp"
         handle = staging.open("w", encoding="utf-8")
         fcntl.flock(handle, fcntl.LOCK_EX)

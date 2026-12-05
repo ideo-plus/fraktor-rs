@@ -9,7 +9,8 @@ scoped check_pr.sh has something to check. node_modules/ and pekko/ are linked
 from this checkout and kept out of the change. Prints one JSON object: every run's
 end time and exit status, the time until the last run ended, and the
 1-minute load average sampled every 10 seconds. The worktrees are removed at the
-end; the logs stay.
+end, after any run still going (when the measurement is interrupted) has been
+stopped; the logs stay.
 
 Usage:
     python3 scripts/measure_check_pr_concurrency.py --runs 10 --ref origin/main \\
@@ -21,12 +22,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 REPO = Path(__file__).resolve().parent.parent
 # Prepared once per checkout and only read by the gates, so every run links them.
@@ -53,6 +55,9 @@ def main() -> int:
     parser.add_argument("--logs", help="directory for each run's output (default: discarded with the worktrees)")
     args = parser.parse_args()
 
+    touch = PurePosixPath(args.touch)
+    if touch.is_absolute() or ".." in touch.parts:
+        parser.error("--touch は作業ツリーの中の相対パスにしてください")
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir))
     logs = Path(args.logs) if args.logs else base / "logs"
@@ -63,10 +68,14 @@ def main() -> int:
     excludes.write_text("".join(f"/{shared}\n" for shared in SHARED), encoding="utf-8")
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.excludesFile", GIT_CONFIG_VALUE_0=str(excludes))
     worktrees = [base / f"run-{index}" for index in range(args.runs)]
+    processes: list[tuple[subprocess.Popen, object]] = []
     try:
         for worktree in worktrees:
             git("worktree", "add", "--detach", "-q", str(worktree), commit)
-            with (worktree / args.touch).open("a", encoding="utf-8") as touched:
+            target = (worktree / touch).resolve()
+            if not target.is_file() or not target.is_relative_to(worktree.resolve()):
+                raise SystemExit(f"error: --touch {touch} は作業ツリーの中のファイルではありません")
+            with target.open("a", encoding="utf-8") as touched:
                 touched.write("// check_pr concurrency measurement\n")
             for shared in SHARED:
                 if (REPO / shared).exists():
@@ -76,18 +85,16 @@ def main() -> int:
         started = time.monotonic()
         sampler = threading.Thread(target=sample_load, args=(samples, started, stop), daemon=True)
         sampler.start()
-        processes = []
         for index, worktree in enumerate(worktrees):
             output = (logs / f"run-{index}.log").open("w", encoding="utf-8")
             processes.append((subprocess.Popen(
                 ["bash", "scripts/check_pr.sh"], cwd=worktree, env=env,
-                stdout=output, stderr=subprocess.STDOUT,
+                stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
             ), output))
         runs = [None] * len(processes)
         while None in runs:
             for index, (process, output) in enumerate(processes):
                 if runs[index] is None and process.poll() is not None:
-                    output.close()
                     runs[index] = {
                         "pid": process.pid, "exit": process.returncode,
                         "ended_s": round(time.monotonic() - started, 1),
@@ -102,6 +109,11 @@ def main() -> int:
         }, ensure_ascii=False, indent=1))
         return 0 if all(run["exit"] == 0 for run in runs) else 1
     finally:
+        for process, output in processes:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+            process.wait()
+            output.close()
         for worktree in worktrees:
             if worktree.exists():
                 subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(worktree)], check=False)
