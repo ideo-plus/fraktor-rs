@@ -6802,7 +6802,7 @@ impl SharedTables {
       cause_name: ACTOR_KILLED_CAUSE,
       message: ACTOR_KILLED_MESSAGE.to_string(),
       cause_type: core::any::type_name::<ActorKilledException>(),
-      cause_payload: None,
+      cause_payload: Some(ErrorCause::from_payload(Box::new(ActorKilledException::new(ACTOR_KILLED_MESSAGE)))),
       original_actor: None,
       initialization_path: None,
       restart_cause: None,
