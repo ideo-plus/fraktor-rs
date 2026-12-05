@@ -1,23 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Lock levels and the order between them.
+//! Lock levels, and the macro that declares them in order.
 
 /// A level a lock sits at. Each lock of a [`KeyedCell`](crate::KeyedCell)
 /// names one, and a key names the level of the lock taken last.
 pub trait Level {}
-
-/// `Self` may be taken while a lock at level `A` is held.
-///
-/// [`lock_order!`](crate::lock_order) implements it along a declared chain,
-/// and for every later level of the chain, so the order is transitive. No
-/// level is after itself, which is what makes taking the same lock twice, or
-/// two locks of one level, fail to compile.
-pub trait LockAfter<A: Level>: Level {}
-
-/// The level of a key that holds no lock: every level is after it.
-pub enum Unlocked {}
-
-impl Level for Unlocked {}
 
 /// Declares levels and their order, first to last.
 ///

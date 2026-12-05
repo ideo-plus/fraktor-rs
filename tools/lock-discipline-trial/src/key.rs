@@ -14,7 +14,9 @@ use crate::level::Level;
 /// the section a key at the cell's level while it mutably borrows the key it
 /// was given. Code that receives no `&mut Key` (a `Waker`, a `Drop`, a
 /// `'static` callback) cannot take a keyed lock without claiming a root,
-/// and the root claim is checked at run time.
+/// and the root claim is checked at run time only when the host names its
+/// contexts. On a host without context names a nested root is not refused,
+/// so the same keyed lock can be entered again and may wait forever.
 ///
 /// It is neither `Send` nor `Sync`, so it stays in the context that holds the
 /// locks it stands for.

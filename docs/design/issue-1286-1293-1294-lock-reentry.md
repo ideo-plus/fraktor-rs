@@ -198,7 +198,7 @@ pub unsafe trait RawLock: Send + Sync {
 - `tools/lock-discipline-trial/` は独立した workspace の crate です。製品の crate からは使いません。
 - `cargo test --locked --manifest-path tools/lock-discipline-trial/Cargo.toml` が、検知の試験（`RawLock` を包む形 8件、`LockCell` の形 2件）、根の鍵の試験（4件）、doc の試験（compile_fail 6件と通る例 3件）を流します。panic を待つ試験は 10 秒まで待ち、止まることを確かめる試験は 300 ms 見て止まったとみなします。
 - 負の対照：同じ取り直しを検知なしの std のロックで行うと、止まったままになることを、別スレッドと時間の限りで確かめます（`the_same_reentry_without_the_detector_hangs`、`the_switch_shape_of_1282_hangs_without_the_detector`）。spin で止まると CPU を使い続けるので、負の対照は std のロックで行います。
-- `cargo check --locked --lib --target thumbv7em-none-eabihf` で、鍵と検知が `no_std` で組めることを確かめます。
+- `cargo check --locked --manifest-path tools/lock-discipline-trial/Cargo.toml --lib --target thumbv7em-none-eabihf` で、鍵と検知が `no_std` で組めることを確かめます。
 - `scripts/check_pr.sh` と CI の `check` のジョブがこれらを流します。
 
 ## 付録 A：kernel のロックの一覧（main `4abe8061a`）

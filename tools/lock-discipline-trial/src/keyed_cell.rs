@@ -7,10 +7,7 @@ use core::{cell::UnsafeCell, marker::PhantomData};
 
 use fraktor_actor_port::sync::RawLock;
 
-use crate::{
-  key::Key,
-  level::{Level, LockAfter},
-};
+use crate::{key::Key, level::Level, lock_after::LockAfter};
 
 /// A value behind a port lock at level `L`, reached only inside
 /// [`with`](Self::with), as the kernel's `LockCell`, which also takes a key.

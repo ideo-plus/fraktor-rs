@@ -7,10 +7,11 @@ use portable_atomic::{AtomicUsize, Ordering};
 use crate::{
   context::{host_context, NO_CONTEXT},
   key::Key,
-  level::Unlocked,
+  unlocked::Unlocked,
 };
 
-/// How many contexts can hold a root key at once in this prototype.
+/// How many contexts can hold a root key at once in this prototype; a
+/// further claim waits.
 const ROOT_SLOTS: usize = 64;
 
 /// The contexts that hold a root key now, one per slot.
@@ -37,6 +38,7 @@ impl Drop for RootSlot {
 /// key, and when it runs on a context that holds one it cannot claim another.
 ///
 /// A host that names no context cannot be checked, and every claim succeeds.
+/// When all the slots are taken, the claim waits for one to be freed.
 pub fn with_root_key<R>(f: impl FnOnce(&mut Key<Unlocked>) -> R) -> R {
   let _slot = claim(host_context());
   f(&mut Key::new())
@@ -46,13 +48,18 @@ fn claim(context: Option<usize>) -> RootSlot {
   let Some(context) = context else {
     return RootSlot(None);
   };
+  // Only this context writes its own name, and it is busy here, so the scan
+  // and the reservation below cannot race with another claim of the same
+  // name.
   if ROOTS.iter().any(|slot| slot.load(Ordering::Acquire) == context) {
     panic!("execution context {context} claimed a root lock key while it already holds one");
   }
-  for slot in &ROOTS {
-    if slot.compare_exchange(NO_CONTEXT, context, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-      return RootSlot(Some(slot));
+  loop {
+    for slot in &ROOTS {
+      if slot.compare_exchange(NO_CONTEXT, context, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        return RootSlot(Some(slot));
+      }
     }
+    core::hint::spin_loop();
   }
-  panic!("more than {ROOT_SLOTS} execution contexts hold a root lock key");
 }
