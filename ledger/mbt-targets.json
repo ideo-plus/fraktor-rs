@@ -601,13 +601,13 @@
     },
     "bug-1282": {
       "issue": 1282,
-      "behavior": "Switch の action・fold の枝・locked の中から同じ Switch のロックを取る操作を呼んでも、原典の再入できるモニタと同じく戻り、別の文脈は外側の操作が戻るまで待つ",
+      "behavior": "実行ホストが呼び手の文脈を名付ける（context_id が Some の）host では、Switch の action・fold の枝・locked の中から同じ Switch のロックを取る操作を呼んでも、原典の再入できるモニタと同じく戻り、別の文脈は外側の操作が戻るまで待つ。context_id が None の host（no_std の NoopExecutionHost など）では入り直しは戻らず、locked が渡す LockedSwitch の窓を使う",
       "spec": "crates/fraktor-actor/specs/switch.qnt",
       "module": "switch",
       "run": "actionSwitchesTheSameSwitchOffTest",
-      "replay": "switch",
+      "replay": "switch-reentry-runs",
       "evidence": {
-        "operation": "1 つの作業スレッドが switch_on_with・switch_off_with・locked を Switch 自身に対して呼び、その action や locked の閉包の中で、次の段の操作（入れ子の locked、switch_*_with、switch_on・switch_off）を同じ Switch に対して呼ぶ",
+        "operation": "run actionSwitchesTheSameSwitchOffTest と failingActionAfterANestedChangeTest の固定トレースを再生する。1 つの作業スレッドが switch_on_with・switch_off_with を Switch 自身に対して呼び、その action の中で同じ Switch に switch_on・switch_off を呼ぶ。乱択のトレース（switch_mbt）は入れ子の locked・switch_*_with も含めて照合する",
         "observation": "入れ子の操作が戻って応答を返し、on・hasOwner（モニタの保持）・frames・onAtLock がモデルと一致する。action の失敗は入れ子の変更があっても状態を from に戻す",
         "pending": {
           "quint": "仕様の変異は Rust の再生の側（switch_mbt_rejects_each_mutant）で持ち、仕様の run にはしていない。CI の記録はまだない",

@@ -30,7 +30,10 @@
 use alloc::{format, vec::Vec};
 use std::sync::mpsc::{Receiver, Sender};
 
-use quint_connect::{Driver, Result, State, Step};
+use quint_connect::{
+  runner::{run_test, Config, TestConfig},
+  Driver, Result, State, Step,
+};
 use serde::Deserialize;
 
 use super::super::Switch;
@@ -230,8 +233,8 @@ impl Driver for SwitchDriver {
 
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
-      | "init" => {
-        let start_on = pick_bool(step, "startOn")?;
+      | "init" | "initOff" => {
+        let start_on = if step.action_taken == "init" { pick_bool(step, "startOn")? } else { false };
         self.worker = None;
         let switch = Arc::new(Switch::new(start_on));
         self.worker = Some(WorkerHandle::spawn(Arc::clone(&switch)));
@@ -279,6 +282,30 @@ impl Driver for SwitchDriver {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn switch_mbt() {
   run_mbt("switch_mbt", "../../crates/fraktor-actor/specs/switch.qnt", None, "0x2a03", 50, 25, SwitchDriver::default());
+}
+
+// The runs whose trace takes a nested operation of the holder: random
+// traces may or may not reach them, so each is replayed on its own.
+const REENTRY_RUNS: [&str; 2] = ["actionSwitchesTheSameSwitchOffTest", "failingActionAfterANestedChangeTest"];
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn switch_mbt_replays_the_reentry_runs() {
+  for run in REENTRY_RUNS {
+    let config = Config {
+      test_name: run.into(),
+      gen_config: TestConfig {
+        spec: "../../crates/fraktor-actor/specs/switch.qnt".into(),
+        main: None,
+        test: run.into(),
+        max_samples: Some(1),
+        seed: "0x2a03".into(),
+      },
+    };
+    if let Err(error) = run_test(SwitchDriver::default(), config) {
+      panic!("{run}: {error}");
+    }
+  }
 }
 
 type Mutant = TraceMutant<'static, SwitchState>;

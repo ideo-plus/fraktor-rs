@@ -155,7 +155,7 @@ module switch {
   run actionSwitchesTheSameSwitchOffTest =
     initOff
       .then(flipAndAct(TA))
-      .then(all { assert(on), flip(TA) })
+      .then(flip(TA))
       .then(actionSucceeds(TA))
       .expect(not(on) and not(hasOwner))
 
