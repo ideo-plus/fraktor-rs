@@ -16,6 +16,8 @@
 
 //! The setup that carries the strategy the user guardian applies.
 
+use core::fmt;
+
 use crate::kernel::{setup::Setup, supervision::SupervisorStrategy, sync::Arc};
 
 /// Creates the strategy the user guardian applies to the top-level actors.
@@ -48,3 +50,9 @@ impl GuardianSupervisorStrategy {
 }
 
 impl Setup for GuardianSupervisorStrategy {}
+
+impl fmt::Debug for GuardianSupervisorStrategy {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.debug_struct("GuardianSupervisorStrategy").finish_non_exhaustive()
+  }
+}

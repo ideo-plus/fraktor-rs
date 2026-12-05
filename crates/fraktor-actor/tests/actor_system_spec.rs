@@ -52,6 +52,10 @@
 // (`TestEventListener.scala:570-580`), which the test kit's
 // `EventSinkRegistry` raises for each dead letter the system hands it.
 //
+// Case 20, "not include username in toString" (lines 412-428), was added
+// with the system's `Settings` and their redacted text (#735, a child of
+// #201; design docs/design/issue-735-settings-to-string.md).
+//
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
@@ -111,6 +115,10 @@
 //   configuration; the port builds a `FraktorSpec`, whose system logs dead
 //   letters at that level. `probe.expectTerminated(a)` is a `Terminated`
 //   that names `a`.
+// - Case 20: the port has no HOCON configuration. The original's
+//   `pekko.test.java.property.home = "${user.home}"` is a setup the test adds,
+//   whose `Debug` form the settings render, and the JVM's `user.name` and
+//   `user.home` are the environment variables that name them.
 
 mod support {
   mod split_mix64;
@@ -133,7 +141,7 @@ use fraktor_actor_kernel::kernel::actor_system::{
   ActorSystem, InvalidActorSystemNameException, RejectedExecutionException,
 };
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
 use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
@@ -703,4 +711,45 @@ fn does_not_allow_top_level_actor_creation_with_custom_guardian() {
   system.terminate();
   system.run_until_idle();
   assert!(system.is_terminated());
+}
+
+/// The original's `pekko.test.java.property.home = "${user.home}"`: a setup
+/// the test adds to the system's configuration, holding the home directory
+/// of the user running the process.
+#[derive(Debug)]
+struct JavaPropertyHome {
+  #[expect(dead_code, reason = "read only through Debug, which renders the settings")]
+  home: String,
+}
+
+impl Setup for JavaPropertyHome {}
+
+/// The first of `variables` that is set and not empty.
+fn environment(variables: &[&str]) -> String {
+  variables
+    .iter()
+    .find_map(|variable| std::env::var(variable).ok().filter(|value| !value.is_empty()))
+    .unwrap_or_else(|| panic!("none of {variables:?} is set"))
+}
+
+// Original: "not include username in toString" (ActorSystemSpec.scala:412-428)
+//
+// The original reads the JVM's `user.name` and `user.home`; the port reads
+// the environment variables that name them.
+#[test]
+fn does_not_include_username_in_to_string() {
+  let (user_name, user_home) = if cfg!(windows) {
+    (environment(&["USERNAME"]), environment(&["USERPROFILE"]))
+  } else {
+    (environment(&["USER", "LOGNAME"]), environment(&["HOME"]))
+  };
+  let setup = ActorSystemSetup::empty().with_setup(JavaPropertyHome { home: user_home.clone() });
+  let mut system = ActorSystem::with_setup("config-test-system", Arc::new(ChannelBoundary::new()), setup);
+
+  let debug_text = system.settings().to_string();
+  assert!(!debug_text.contains(&user_name), "the settings name the user: {debug_text}");
+  assert!(!debug_text.contains(&user_home), "the settings name the home directory: {debug_text}");
+  assert!(debug_text.contains("<username>"), "the settings do not mark the user name: {debug_text}");
+
+  system.close().expect("the system ends");
 }

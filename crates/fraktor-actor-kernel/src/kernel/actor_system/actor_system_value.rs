@@ -106,7 +106,7 @@ pub struct ActorSystem {
   name: String,
   pub(super) executor: Arc<GatedExecutor>,
   when_terminated: TerminationFuture,
-  boundary: Weak<dyn ShardBoundary>,
+  pub(super) boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,

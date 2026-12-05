@@ -83,6 +83,11 @@ impl ActorSystemSetup {
   pub fn and<T: Setup>(self, setup: T) -> Self {
     self.with_setup(setup)
   }
+
+  /// Returns the setups this set holds.
+  pub(crate) fn iter(&self) -> impl Iterator<Item = &dyn Setup> {
+    self.setups.values().map(|setup| setup.as_ref())
+  }
 }
 
 impl fmt::Debug for ActorSystemSetup {
