@@ -7,6 +7,7 @@ use archunit::{
   ImportKind, ProjectLocator, SourceOptions,
 };
 
+mod cfg_predicate;
 mod controls;
 mod test_modules;
 

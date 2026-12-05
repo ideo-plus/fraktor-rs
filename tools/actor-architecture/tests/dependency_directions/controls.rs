@@ -128,6 +128,13 @@ fn production_cannot_hide_a_dependency_in_a_file_named_like_a_test() {
     "#[cfg(not(any(not(test), target_os = \"none\")))]\nmod callback_test;\n",
   );
   assert!(fixture.violations().is_empty());
+
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    "#[cfg(all(any(test, unix), any(test, not(unix))))]\nmod callback_test;\n",
+  );
+  assert!(fixture.violations().is_empty());
 }
 
 #[test]
@@ -190,7 +197,7 @@ fn cfg_branches_must_use_a_module_archunit_can_inspect() {
   );
   assert_eq!(
     fixture.violations(),
-    [format!("{source}:3: ArchUnitRust cannot inspect repeated inline module imp; put cfg on items within one module")]
+    [format!("{source}:3: ArchUnitRust cannot inspect repeated module imp (first declaration at line 1); put cfg on items within one module")]
   );
 
   let shared_module = concat!(
@@ -211,6 +218,21 @@ fn cfg_branches_must_use_a_module_archunit_can_inspect() {
       "{source}:6: crate::kernel::actor_system::drive (kernel foundation depends on the actor runtime or facade)"
     )]
   );
+}
+
+#[test]
+fn mixed_module_declarations_are_rejected_in_both_orders() {
+  let fixture = Fixture::new("mixed-module-declarations");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel/timeout/imp.rs", "fn run() { crate::kernel::actor_system::drive(); }\n");
+  let inline = "#[cfg(target_has_atomic = \"64\")]\nmod imp {}\n";
+  let outlined = "#[cfg(not(target_has_atomic = \"64\"))]\nmod imp;\n";
+  let expected = "crates/fraktor-actor-kernel/src/kernel/timeout.rs:3: ArchUnitRust cannot inspect repeated module imp (first declaration at line 1); put cfg on items within one module".to_owned();
+  for (first, second) in [(inline, outlined), (outlined, inline)] {
+    fixture.write(KERNEL, "src/kernel/timeout.rs", &format!("{first}{second}"));
+    let found = fixture.violations();
+    assert!(found.contains(&expected), "{}", found.join("\n"));
+  }
 }
 
 struct Fixture(PathBuf);
