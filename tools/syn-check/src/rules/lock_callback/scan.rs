@@ -46,6 +46,10 @@ struct Binding {
 enum BindingKind {
   /// A lock guard, held until the block ends or `drop` releases it.
   Guard,
+  /// A borrow into a temporary guard that the `let` extends
+  /// (`let v = &*mutex.lock().unwrap();`). The guard is held until the block
+  /// ends: dropping or reassigning the borrow does not release it.
+  BorrowedGuard,
   /// A closure literal written right there, which is the author's own code.
   ClosureLiteral,
   /// Anything else.
@@ -60,7 +64,7 @@ impl<'c, 's> Scan<'c, 's> {
   pub(super) fn block(&mut self, block: &Block, locked: bool) {
     let outer = self.bindings.len();
     for stmt in &block.stmts {
-      let held = locked || self.bindings[outer..].iter().any(|binding| binding.kind == BindingKind::Guard);
+      let held = locked || self.bindings[outer..].iter().any(Binding::holds_guard);
       match stmt {
         | Stmt::Local(local) => self.local(local, held),
         | Stmt::Expr(expr, _) => {
@@ -88,10 +92,13 @@ impl<'c, 's> Scan<'c, 's> {
       self.expr(diverge, held);
     }
     let kind = if self.yields_guard(&init.expr) {
-      if !binds_a_value(&local.pat) && !matches!(init.expr.as_ref(), Expr::Reference(_)) {
+      if matches!(init.expr.as_ref(), Expr::Reference(_)) {
+        BindingKind::BorrowedGuard
+      } else if binds_a_value(&local.pat) {
+        BindingKind::Guard
+      } else {
         return;
       }
-      BindingKind::Guard
     } else if matches!(init.expr.as_ref(), Expr::Closure(_)) {
       BindingKind::ClosureLiteral
     } else {
@@ -101,7 +108,7 @@ impl<'c, 's> Scan<'c, 's> {
   }
 
   fn bind(&mut self, name: Option<String>, kind: BindingKind) {
-    if name.is_some() || kind == BindingKind::Guard {
+    if name.is_some() || kind != BindingKind::Value {
       self.bindings.push(Binding { name, kind });
     }
   }
@@ -120,8 +127,9 @@ impl<'c, 's> Scan<'c, 's> {
 
   /// `name = <value>;` in the block that starts at `outer`, when `name` refers
   /// to a binding of that block: a value that takes a lock makes it hold a
-  /// guard again, and any other value drops the guard it held. Like
-  /// `release`, it leaves the bindings of enclosing blocks as they are.
+  /// guard again, and a value that plainly holds none (see [`holds_no_guard`])
+  /// drops the guard it held. Any other value leaves it held. Like `release`,
+  /// it leaves the bindings of enclosing blocks as they are.
   fn relock(&mut self, outer: usize, expr: &Expr) {
     let Expr::Assign(assign) = expr else {
       return;
@@ -140,7 +148,7 @@ impl<'c, 's> Scan<'c, 's> {
     let binding = &mut self.bindings[index];
     if holds_guard {
       binding.kind = BindingKind::Guard;
-    } else if binding.kind == BindingKind::Guard {
+    } else if binding.kind == BindingKind::Guard && holds_no_guard(&assign.right) {
       binding.kind = BindingKind::Value;
     }
   }
@@ -352,6 +360,26 @@ fn place_root(expr: &Expr) -> &Expr {
     | Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => place_root(&unary.expr),
     | Expr::Paren(paren) => place_root(&paren.expr),
     | other => other,
+  }
+}
+
+impl Binding {
+  fn holds_guard(&self) -> bool {
+    matches!(self.kind, BindingKind::Guard | BindingKind::BorrowedGuard)
+  }
+}
+
+/// Whether `expr` plainly holds no guard: a literal, `()`, `None` or `Err(..)`.
+/// A value the scan cannot judge, such as `result.or_else(..)`, may still hold
+/// the guard it was made from.
+fn holds_no_guard(expr: &Expr) -> bool {
+  match expr {
+    | Expr::Lit(_) => true,
+    | Expr::Tuple(tuple) => tuple.elems.is_empty(),
+    | Expr::Path(path) => path.path.is_ident("None"),
+    | Expr::Call(call) => matches!(call.func.as_ref(), Expr::Path(path) if path.path.is_ident("Err")),
+    | Expr::Paren(paren) => holds_no_guard(&paren.expr),
+    | _ => false,
   }
 }
 

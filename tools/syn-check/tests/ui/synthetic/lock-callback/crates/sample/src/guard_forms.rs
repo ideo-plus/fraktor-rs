@@ -115,4 +115,16 @@ impl Shared {
     result = Err(());
     f();
   }
+
+  pub fn dropped_borrow(&self, f: impl Fn()) {
+    let value = &*self.state.lock().unwrap();
+    drop(value);
+    f();
+  }
+
+  pub fn reassigned_through_or_else(&self, f: impl Fn()) {
+    let mut result = self.state.try_lock();
+    result = result.or_else(|_| self.other.try_lock());
+    f();
+  }
 }
