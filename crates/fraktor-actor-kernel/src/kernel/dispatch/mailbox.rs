@@ -155,6 +155,10 @@ pub(crate) struct Mailbox<C> {
   shares_queue: bool,
   is_logger_queue: bool,
   has_bounded_deque: bool,
+  /// The executor of the mailbox's dispatcher among the executors of a
+  /// system whose dispatchers run on pools, or `None` when the caller
+  /// drives the mailbox by hand (#256).
+  pool_slot: Option<usize>,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
   reservations: Option<Arc<ReservationTracker>>,
@@ -218,6 +222,7 @@ impl<C: MailboxCell> Mailbox<C> {
       shares_queue,
       is_logger_queue: false,
       has_bounded_deque: false,
+      pool_slot: None,
       limits,
       executor,
       reservations: None,
@@ -579,6 +584,17 @@ impl<C: MailboxCell> Mailbox<C> {
   pub(crate) fn with_bounded_deque(mut self, has_bounded_deque: bool) -> Self {
     self.has_bounded_deque = has_bounded_deque;
     self
+  }
+
+  /// The mailbox, run on the executor `slot` of its system's pools.
+  pub(crate) fn with_pool_slot(mut self, slot: Option<usize>) -> Self {
+    self.pool_slot = slot;
+    self
+  }
+
+  /// Returns the executor of the system's pools this mailbox runs on.
+  pub(crate) fn pool_slot(&self) -> Option<usize> {
+    self.pool_slot
   }
 
   /// Returns whether a front insertion can fail because the queue is full.

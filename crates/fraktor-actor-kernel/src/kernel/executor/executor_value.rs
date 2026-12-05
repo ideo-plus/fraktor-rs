@@ -83,9 +83,9 @@ use crate::kernel::{
   actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
-    Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
-    Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage,
-    Throughput, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
+    DispatcherPool, Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask,
+    MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
+    SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -107,7 +107,7 @@ use crate::kernel::{
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, PanicPayload};
+use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -1079,6 +1079,9 @@ struct ExecutorState {
   /// registered.
   entryless_child_names: BTreeMap<ActorKey, ChildNames>,
   dispatchers: Dispatchers,
+  /// The slot among the pools of each dispatcher that has an executor of
+  /// its own, and the throughput of its runs (#256).
+  pool_slots: BTreeMap<String, (usize, Throughput)>,
   self_handle: Option<Weak<GatedExecutor>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
@@ -1495,6 +1498,7 @@ impl Executor {
       waiting_function_refs: Vec::new(),
       entryless_child_names: BTreeMap::new(),
       dispatchers: Dispatchers::with_defaults(),
+      pool_slots: BTreeMap::new(),
       self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
@@ -3102,8 +3106,85 @@ impl SharedTables {
   }
 
   pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
+    let pool = self.make_pool(&dispatchers);
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
+    if let Some((pool, slots)) = pool {
+      self.inner.with(|s| s.pool_slots = slots);
+      self.manual.install_pool(pool);
+    }
+  }
+
+  /// Makes the executor of each dispatcher of `dispatchers` that registers
+  /// one, its threads named `<system name>-<dispatcher id>` as Pekko's
+  /// `MonitorableThreadFactory` names them, and the pool that hands them
+  /// the system's tasks (#256).
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
+  /// a pool thread that runs a mailbox must be able to wait for the permit.
+  fn make_pool(&self, dispatchers: &Dispatchers) -> Option<(DispatcherPool, BTreeMap<String, (usize, Throughput)>)> {
+    let registrations = dispatchers.executor_registrations();
+    if registrations.is_empty() {
+      return None;
+    }
+    let gate = self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
+    assert!(
+      gate.upgrade().is_some_and(|gate| gate.waits()),
+      "a system whose dispatchers have executors needs DispatcherPrerequisites in its setup"
+    );
+    let system = self.root.root().address().system().to_string();
+    let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
+    let mut slots = BTreeMap::new();
+    for registration in registrations.iter().filter(|registration| !registration.pinned) {
+      slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
+      executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
+    }
+    let default_slot = slots.get(DEFAULT_DISPATCHER_ID).map(|(slot, _)| *slot);
+    let ticket_gate = gate.clone();
+    let ticket = Box::new(move |slot: usize| -> Ticket {
+      let gate = ticket_gate.clone();
+      Box::new(move || {
+        if let Some(gate) = gate.upgrade() {
+          Executor::lend(&gate, |executor| executor.run_ticket(slot));
+        }
+      })
+    });
+    let rejected = Box::new(move || {
+      if let Some(gate) = gate.upgrade() {
+        Executor::lend(&gate, |executor| executor.publish_rejected_registration());
+      }
+    });
+    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots))
+  }
+
+  /// Runs the first runnable task of the executor `slot` of the pools, on a
+  /// thread of that executor (#256).
+  fn run_ticket(&self, slot: usize) {
+    self.fire_due_timers();
+    if let Some(task) = self.manual.pop_for(slot) {
+      self.run_task(task, None);
+    }
+  }
+
+  /// Publishes that an executor refused a mailbox twice, as Pekko's
+  /// `Dispatcher.registerForExecution` publishes
+  /// `Error(e, getClass.getName, getClass, "registerForExecution was rejected twice!")`.
+  fn publish_rejected_registration(&self) {
+    let error = Error::new(
+      String::from("org.apache.pekko.dispatch.Dispatcher"),
+      ACTOR_LOG_CLASS,
+      "registerForExecution was rejected twice!",
+    );
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(error.clone());
+    }
+    let sink = self.event_sink.lock().clone();
+    if let Some(sink) = sink {
+      sink.publish(&error);
+    }
   }
 
   /// Resolves `id` against `DispatchSettings` (allowing alias chains to
@@ -3902,7 +3983,7 @@ impl SharedTables {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      let Some(task) = self.manual.pop() else {
+      let Some(task) = self.manual.pop_any() else {
         if polled {
           continue;
         }
@@ -4406,19 +4487,35 @@ impl SharedTables {
     requirement: Option<&MailboxRequirement>,
     deferred: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind) = self.inner.with(|s| {
+    let (capacities, kind, pool) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      (capacities, kind.into_owned())
+      let pool = match Self::lookup_dispatcher_in(s, dispatcher) {
+        | DispatcherLookup::Configured(terminal) => s.pool_slots.get(terminal).copied(),
+        | _ => None,
+      };
+      (capacities, kind.into_owned(), pool)
     });
-    self.build_mailbox_with_capacities(capacities, kind, deferred)
+    self.build_pooled_mailbox(capacities, kind, deferred, pool)
   }
 
   fn build_mailbox_with_capacities(
     &self,
+    capacities: (CapacityLimit, CapacityLimit),
+    kind: MailboxKind,
+    deferred: bool,
+  ) -> Result<BuiltMailbox, PanicPayload> {
+    self.build_pooled_mailbox(capacities, kind, deferred, None)
+  }
+
+  /// Builds a mailbox that runs on the executor `pool` names, with its
+  /// throughput, or by hand when it names none.
+  fn build_pooled_mailbox(
+    &self,
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
+    pool: Option<(usize, Throughput)>,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -4468,7 +4565,7 @@ impl SharedTables {
         crate::kernel::execution_host::catch_unwind(|| factory.create_queue(&SpinLockFactory))?
       },
     };
-    let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
+    let limits = RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput)| throughput));
     let weak_shared = self.self_shared();
     let refused_system_route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
       Arc::new(move |message, recipient| {
@@ -4484,7 +4581,8 @@ impl SharedTables {
         .with_reservations(Arc::clone(&self.reservations))
         .with_refused_system_route(refused_system_route)
         .with_logger_queue(is_logger_queue)
-        .with_bounded_deque(has_bounded_deque);
+        .with_bounded_deque(has_bounded_deque)
+        .with_pool_slot(pool.map(|(slot, _)| slot));
     Ok((capacities, Arc::new(mailbox)))
   }
 
@@ -7611,7 +7709,7 @@ impl SharedTables {
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      match self.manual.pop() {
+      match self.manual.pop_any() {
         | Some(task) => {
           idle_rounds = 0;
           self.run_task(task, None);
@@ -7635,7 +7733,7 @@ impl SharedTables {
     while self.queued_notices.load(Ordering::Relaxed) > 0 || self.manual.pending_dwms() > 0 {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      match self.manual.pop() {
+      match self.manual.pop_any() {
         | Some(task) => {
           idle_rounds = 0;
           self.run_task(task, None);
@@ -7729,6 +7827,9 @@ impl SharedTables {
       held.push(entry.mailbox.close());
     }
     let tasks = self.manual.close();
+    if let Some(pool) = self.manual.pool() {
+      pool.shutdown();
+    }
     drop(pending);
     drop(waiting_fn);
     drop(fn_refs);
