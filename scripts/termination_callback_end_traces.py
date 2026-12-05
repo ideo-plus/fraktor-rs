@@ -1,7 +1,8 @@
 """Regenerates crates/fraktor-actor/tests/termination_callback_end_traces.json (#707, #836).
 
 Spec: crates/fraktor-actor/specs/termination_callback_end.qnt, the runs in
-RUNS (every run except the ones that show a defect), with seed 0x707 and
+RUNS (every run except the ones that show a defect) and the defect runs in
+BUG_RUNS, which the replay must reject (the negative control), with seed 0x707 and
 the quint pinned in package-lock.json. The fixture maps each run to its
 states, keeping only the fields its replay in
 crates/fraktor-actor/tests/termination_callback_end_replay_test.rs reads.
@@ -29,6 +30,8 @@ RUNS = (
     "endFromACallbackTest", "endFromACallbackWithoutASiblingTest", "endOnTheNextDriveTest", "noEndTest",
     "terminateFromACallbackTest", "terminateFromACallbackWithoutASiblingTest", "terminateThenGoOnTest",
 )
+# The defects of #707 and #836: the end completes inside the callback.
+BUG_RUNS = ("bugEndsInsideTheCallbackTest", "bugTerminateEndsInsideTheCallbackTest")
 
 
 def generate() -> str:
@@ -38,7 +41,7 @@ def generate() -> str:
             cwd=ROOT, check=True, stdout=subprocess.DEVNULL,
         )
         traces = {}
-        for run in RUNS:
+        for run in RUNS + BUG_RUNS:
             states = json.loads(Path(out, f"{run}.itf.json").read_text())["states"]
             traces[run] = [{field: state[field] for field in FIELDS} for state in states]
     lines = [f"{json.dumps(run)}:{json.dumps(states, separators=(',', ':'))}" for run, states in traces.items()]

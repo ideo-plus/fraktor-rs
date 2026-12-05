@@ -237,6 +237,9 @@ impl ActorSystem {
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
       Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
     }
+    if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
+      Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
+    }
     let debug = setup
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
