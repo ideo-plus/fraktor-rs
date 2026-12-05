@@ -110,15 +110,9 @@ fn record_termination(shared: &Shared, terminated: &Terminated) {
 // the driver, and the panic drives the parent's strategy to `Stop` just as the
 // original's `Stop` does. Merely returning after the stop would never reach the
 // decider, so the panic is what makes the failure branch real.
-//
-// The original's `preStart` creates and watches one grandchild, so the port
-// keeps that single child in a field instead of asking the context for its
-// children, and `preRestart` reuses the kept handle rather than scanning a
-// children getter the port does not offer.
 struct RestartedActor {
   driver: ActorRef,
   shared: Arc<Shared>,
-  child: Option<ActorRef>,
 }
 
 impl Actor for RestartedActor {
@@ -149,27 +143,25 @@ impl Actor for RestartedActor {
       | Ok(child) => child,
       | Err(error) => panic!("the restarted actor could not start its child: {error}"),
     };
-    self.child = Some(context.watch(&child));
+    let _ = context.watch(&child);
   }
 
   // Original: `preRestart` saves the old child, unwatches it, and stops it.
   //
-  // The original iterates `context.children.foreach`; the case has exactly one
-  // grandchild, held in `self.child`, so the kept handle is reused instead of a
-  // children getter. `context.unwatch(child)` drops this actor's watch on the
-  // child alone; routing it through `WeakActorSystem::unwatch` would re-borrow
-  // the executor the hook is running inside, so it goes through this context.
+  // `context.unwatch(child)` drops this actor's watch on the child alone;
+  // routing it through `WeakActorSystem::unwatch` would re-borrow the executor
+  // the hook is running inside, so it goes through this context.
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
     _reason: &(dyn core::any::Any + Send),
     _message: Option<&Message>,
   ) {
-    let child = self.child.clone().expect("pre_start created the grandchild");
-    *self.shared.old_actor.lock().expect("the old actor slot is not poisoned") = Some(child.clone());
-    context.unwatch(&child);
-    context.stop(&child);
-    self.child = None;
+    for child in context.children() {
+      *self.shared.old_actor.lock().expect("the old actor slot is not poisoned") = Some(child.clone());
+      context.unwatch(&child);
+      context.stop(&child);
+    }
   }
 
   // Original: `postRestart` watches the colliding reference and pings itself.
@@ -243,7 +235,7 @@ impl Actor for RestartingActor {
     let driver = context.self_ref();
     let props = Props::new({
       let shared = Arc::clone(&self.shared);
-      move || RestartedActor { driver: driver.clone(), shared: Arc::clone(&shared), child: None }
+      move || RestartedActor { driver: driver.clone(), shared: Arc::clone(&shared) }
     });
     let child = match context.actor_of(props, "theRestartedOne") {
       | Ok(child) => child,
