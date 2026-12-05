@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Checks the directions of the dependencies between the fraktor crates (#931, design §9.4).
+"""Checks declared actor dependencies in the product and kernel test workspaces (#930).
 
-The port depends on no other fraktor crate, in the workspace or outside it. The kernel depends on the port
-alone among them, and knows nothing of the adaptors nor of the bundle. Each adaptor depends on the port
-alone among them: it knows nothing of the kernel, nor of the crate that
-assembles the actor system. Every kind of dependency counts, normal, dev and
-build, so a test cannot reach the kernel either.
-
-Reads `cargo metadata --format-version 1 --no-deps`, which reads the manifests
-without building. #930 replaces this check with ArchUnitRust.
+Cargo reports declarations even when their feature or target is inactive and
+when no Rust source uses them. The kernel test workspace resolves dependencies
+so the same check can examine its separate execution host package.
 
 Usage:
-    python3 scripts/check_crate_dependencies.py              # runs cargo metadata
-    python3 scripts/check_crate_dependencies.py --metadata <file>
+    python3 scripts/check_crate_dependencies.py                    # both workspaces
+    python3 scripts/check_crate_dependencies.py --metadata <file>  # saved root workspace metadata
 """
 
 from __future__ import annotations
@@ -28,47 +23,71 @@ PORT = "fraktor-actor-port"
 ADAPTOR_STD = "fraktor-actor-adaptor-std"
 ADAPTOR_TOKIO = "fraktor-actor-adaptor-tokio"
 KERNEL = "fraktor-actor-kernel"
+BUNDLE = "fraktor-actor"
+KERNEL_TESTS = "kernel-source-tests"
+KERNEL_TEST_HOST = "kernel-test-host"
 
-# The fraktor crates each crate may depend on.
 ALLOWED = {
     PORT: set(),
     ADAPTOR_STD: {PORT},
     ADAPTOR_TOKIO: {PORT},
     KERNEL: {PORT},
+    BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
 }
+KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT}, KERNEL_TEST_HOST: {PORT}}
+DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
 
 
-def violations(metadata: dict) -> list[str]:
+def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[str]:
     """Returns one line for each forbidden dependency, sorted."""
     found = []
     for package in metadata["packages"]:
         name = package["name"]
-        if name not in ALLOWED:
+        if name not in allowed:
             continue
         for dependency in package["dependencies"]:
             target = dependency["name"]
-            if target.startswith("fraktor-") and target not in ALLOWED[name]:
-                kind = dependency.get("kind") or "normal"
-                found.append(f"{name} depends on {target} ({kind})")
-    missing = sorted(set(ALLOWED) - {package["name"] for package in metadata["packages"]})
-    found.extend(f"{name} is not in the workspace" for name in missing)
+            kind = dependency.get("kind") or "normal"
+            local = dependency.get("path") is not None or target.startswith("fraktor-") or target in KERNEL_TEST_ALLOWED
+            if not local or target in allowed[name] or (kind == "dev" and target in DEV_ONLY.get(name, ())):
+                continue
+            platform = dependency.get("target")
+            suffix = f" for {platform}" if platform else ""
+            found.append(f"{name} depends on {target} ({kind}){suffix}")
+    missing = set(allowed) - {package["name"] for package in metadata["packages"]}
+    found.extend(f"{name} is missing from Cargo metadata" for name in missing)
     return sorted(found)
+
+
+def cargo_metadata(*flags: str) -> dict:
+    result = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", *flags],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    return json.loads(result.stdout)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--metadata", type=Path, help="read saved `cargo metadata` output instead of running it")
+    parser.add_argument("--metadata", type=Path, help="check saved root workspace metadata only")
     args = parser.parse_args(argv)
+    checked = len(ALLOWED)
     if args.metadata is None:
-        out = subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--no-deps"], check=True, capture_output=True, text=True
-        ).stdout
+        found = violations(cargo_metadata("--no-deps"))
+        if not found:
+            test_metadata = cargo_metadata(
+                "--locked", "--all-features", "--manifest-path", "tools/kernel-source-tests/Cargo.toml"
+            )
+            found = violations(test_metadata, KERNEL_TEST_ALLOWED)
+            checked += len(KERNEL_TEST_ALLOWED)
     else:
-        out = args.metadata.read_text(encoding="utf-8")
-    found = violations(json.loads(out))
+        found = violations(json.loads(args.metadata.read_text(encoding="utf-8")))
     for line in found:
         print(f"ERROR {line}", file=sys.stderr)
-    print(f"crate dependencies: {len(ALLOWED)} crate(s) checked, {len(found)} violation(s)")
+    print(f"crate dependencies: {checked} crate(s) checked, {len(found)} violation(s)")
     return 1 if found else 0
 
 

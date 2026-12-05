@@ -10,25 +10,27 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_crate_dependencies import violations  # noqa: E402
+from check_crate_dependencies import KERNEL_TEST_ALLOWED, violations  # noqa: E402
 
 
 def package(name: str, *dependencies: tuple[str, str | None]) -> dict:
     return {"name": name, "dependencies": [{"name": target, "kind": kind} for target, kind in dependencies]}
 
 
-def workspace(adaptor: dict, port: dict | None = None, *, tokio: dict | None = None) -> dict:
+def workspace(adaptor: dict, port: dict | None = None, *, bundle: dict | None = None) -> dict:
     return {
         "packages": [
             port or package("fraktor-actor-port"),
             adaptor,
-            tokio or package("fraktor-actor-adaptor-tokio", ("fraktor-actor-port", None), ("tokio", None)),
+            package("fraktor-actor-adaptor-tokio", ("fraktor-actor-port", None), ("tokio", None)),
             package("fraktor-actor-kernel", ("fraktor-actor-port", None)),
-            package(
+            bundle or package(
                 "fraktor-actor",
                 ("fraktor-actor-port", None),
                 ("fraktor-actor-adaptor-std", None),
+                ("fraktor-actor-adaptor-tokio", None),
                 ("fraktor-actor-kernel", None),
+                ("fraktor-testkit", "dev"),
             ),
             package("fraktor-testkit", ("fraktor-actor", None)),
         ]
@@ -52,14 +54,14 @@ class CrateDependenciesTest(unittest.TestCase):
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-testkit", "dev"))
         self.assertEqual(violations(workspace(adaptor)), ["fraktor-actor-adaptor-std depends on fraktor-testkit (dev)"])
 
-    def test_the_tokio_adaptor_reaching_the_kernel_fails_in_every_kind(self) -> None:
-        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
-        for kind in (None, "dev", "build"):
-            tokio = package("fraktor-actor-adaptor-tokio", ("fraktor-actor-kernel", kind))
-            self.assertEqual(
-                violations(workspace(adaptor, tokio=tokio)),
-                [f"fraktor-actor-adaptor-tokio depends on fraktor-actor-kernel ({kind or 'normal'})"],
-            )
+    def test_both_adaptors_reaching_the_kernel_fail_in_every_kind(self) -> None:
+        for name in ("fraktor-actor-adaptor-std", "fraktor-actor-adaptor-tokio"):
+            for kind in (None, "dev", "build"):
+                with self.subTest(name=name, kind=kind):
+                    metadata = workspace(package("fraktor-actor-adaptor-std"))
+                    adaptor = next(p for p in metadata["packages"] if p["name"] == name)
+                    adaptor["dependencies"].append({"name": "fraktor-actor-kernel", "kind": kind})
+                    self.assertEqual(violations(metadata), [f"{name} depends on fraktor-actor-kernel ({kind or 'normal'})"])
 
     def test_the_port_on_any_fraktor_crate_fails(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
@@ -78,9 +80,10 @@ class CrateDependenciesTest(unittest.TestCase):
         self.assertEqual(
             violations(metadata),
             [
-                "fraktor-actor-adaptor-std is not in the workspace",
-                "fraktor-actor-adaptor-tokio is not in the workspace",
-                "fraktor-actor-kernel is not in the workspace",
+                "fraktor-actor is missing from Cargo metadata",
+                "fraktor-actor-adaptor-std is missing from Cargo metadata",
+                "fraktor-actor-adaptor-tokio is missing from Cargo metadata",
+                "fraktor-actor-kernel is missing from Cargo metadata",
             ],
         )
 
@@ -94,6 +97,59 @@ class CrateDependenciesTest(unittest.TestCase):
                 self.assertEqual(
                     violations(metadata), [f"fraktor-actor-kernel depends on {target} ({kind or 'normal'})"]
                 )
+
+    def test_an_aliased_optional_target_dependency_still_reaches_the_kernel(self) -> None:
+        adaptor = {
+            "name": "fraktor-actor-adaptor-std",
+            "dependencies": [
+                {"name": "fraktor-actor-kernel", "rename": "platform", "optional": True, "target": "cfg(windows)"},
+            ],
+        }
+        self.assertEqual(
+            violations(workspace(adaptor)),
+            ["fraktor-actor-adaptor-std depends on fraktor-actor-kernel (normal) for cfg(windows)"],
+        )
+
+    def test_a_local_test_bridge_needs_no_fraktor_prefix_to_be_rejected(self) -> None:
+        adaptor = {
+            "name": "fraktor-actor-adaptor-std",
+            "dependencies": [{"name": "test-bridge", "kind": "dev", "path": "/repo/tools/test-bridge"}],
+        }
+        self.assertEqual(violations(workspace(adaptor)), ["fraktor-actor-adaptor-std depends on test-bridge (dev)"])
+
+    def test_the_bundle_may_use_testkit_only_in_tests(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        for kind in (None, "build"):
+            bundle = package("fraktor-actor", ("fraktor-testkit", kind))
+            self.assertEqual(
+                violations(workspace(adaptor, bundle=bundle)),
+                [f"fraktor-actor depends on fraktor-testkit ({kind or 'normal'})"],
+            )
+
+    def test_the_kernel_source_copy_and_host_can_use_the_port(self) -> None:
+        metadata = {
+            "packages": [
+                package("kernel-source-tests", ("fraktor-actor-port", None), ("kernel-test-host", "dev")),
+                package("kernel-test-host", ("fraktor-actor-port", None)),
+            ]
+        }
+        self.assertEqual(violations(metadata, KERNEL_TEST_ALLOWED), [])
+
+    def test_neither_the_kernel_source_copy_nor_its_host_can_link_the_kernel(self) -> None:
+        metadata = {
+            "packages": [
+                package("kernel-source-tests", ("fraktor-actor-kernel", "dev"), ("kernel-test-host", None)),
+                package("kernel-test-host", ("fraktor-actor-kernel", "build")),
+            ]
+        }
+        self.assertEqual(
+            violations(metadata, KERNEL_TEST_ALLOWED),
+            [
+                "kernel-source-tests depends on fraktor-actor-kernel (dev)",
+                "kernel-source-tests depends on kernel-test-host (normal)",
+                "kernel-test-host depends on fraktor-actor-kernel (build)",
+            ],
+        )
 
 
 if __name__ == "__main__":

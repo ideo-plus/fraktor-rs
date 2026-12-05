@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{fs, path::PathBuf};
+
+use super::{violations, BUNDLE, KERNEL, PORT, STD, TOKIO};
+
+#[test]
+fn kernel_call_to_an_adaptor_is_rejected() {
+  let fixture = Fixture::new("kernel-adaptor");
+  fixture.manifest(KERNEL, &[PORT, STD]);
+  fixture.write(STD, "src/lib.rs", "pub fn platform() {}\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub fn callback() { fraktor_actor_adaptor_std::platform(); }\n");
+
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-kernel/src/kernel.rs:1: fraktor_actor_adaptor_std::platform (forbidden actor crate dependency)"]
+  );
+}
+
+#[test]
+fn both_calls_from_a_foundation_to_the_runtime_are_rejected() {
+  let fixture = Fixture::new("foundation-runtime");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    "pub fn callback() {\n  crate::kernel::actor_system::drive();\n  crate::kernel::actor_system::drive();\n}\n",
+  );
+  let reason = "kernel foundation depends on the actor runtime or facade";
+  let source = "crates/fraktor-actor-kernel/src/kernel/timeout.rs";
+  assert_eq!(
+    fixture.violations(),
+    [2, 3].map(|line| format!("{source}:{line}: crate::kernel::actor_system::drive ({reason})"))
+  );
+}
+
+#[test]
+fn suppressing_an_import_is_rejected() {
+  let fixture = Fixture::new("suppression");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    "use crate::kernel::actor_system::drive; // archunit: ignore\npub fn callback() { drive(); }\n",
+  );
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-kernel/src/kernel/timeout.rs:1: ArchUnitRust suppression is forbidden"]
+  );
+}
+
+#[test]
+fn adaptor_driving_the_kernel_is_rejected() {
+  let fixture = Fixture::new("adaptor-drive");
+  fixture.manifest(STD, &[PORT, KERNEL]);
+  fixture.write(
+    STD,
+    "src/lib.rs",
+    concat!(
+      "pub fn drive(system: &mut fraktor_actor_kernel::kernel::actor_system::ActorSystem) {\n",
+      "  fraktor_actor_kernel::kernel::actor_system::ActorSystem::run_one(system);\n",
+      "}\n",
+    ),
+  );
+  assert_eq!(
+    fixture.violations(),
+    [
+      "crates/fraktor-actor-adaptor-std/src/lib.rs:1: fraktor_actor_kernel::kernel::actor_system::ActorSystem (forbidden actor crate dependency)",
+      "crates/fraktor-actor-adaptor-std/src/lib.rs:2: fraktor_actor_kernel::kernel::actor_system::ActorSystem::run_one (forbidden actor crate dependency)",
+    ]
+  );
+}
+
+#[test]
+fn adaptor_using_a_kernel_type_without_driving_it_is_rejected() {
+  let fixture = Fixture::new("adaptor-concrete-type");
+  fixture.manifest(TOKIO, &[PORT, KERNEL]);
+  fixture.write(
+    TOKIO,
+    "src/lib.rs",
+    "pub fn inspect(_: &fraktor_actor_kernel::kernel::actor_system::ActorSystem) {}\n",
+  );
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-adaptor-tokio/src/lib.rs:1: fraktor_actor_kernel::kernel::actor_system::ActorSystem (forbidden actor crate dependency)"]
+  );
+}
+
+#[test]
+fn adaptors_can_notify_an_input_port() {
+  let fixture = Fixture::new("notify-port");
+  assert_eq!(fixture.violations(), Vec::<String>::new());
+}
+
+#[test]
+fn bundle_helper_cannot_depend_on_the_wiring_that_owns_it() {
+  let fixture = Fixture::new("bundle-wiring");
+  fixture.write(BUNDLE, "src/lib.rs", "pub mod adaptor;\n");
+  fixture.write(BUNDLE, "src/adaptor.rs", "mod channel_boundary;\npub fn start() {}\n");
+  fixture.write(BUNDLE, "src/adaptor/channel_boundary.rs", "pub fn callback() { crate::adaptor::start(); }\n");
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor/src/adaptor/channel_boundary.rs:1: crate::adaptor::start (bundle wiring depends on its own facade)"]
+  );
+}
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+  fn new(name: &str) -> Self {
+    let root =
+      PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("actor-architecture-{}-{name}", std::process::id()));
+    fs::create_dir_all(&root).expect("create fixture workspace");
+    let fixture = Self(root);
+    fs::write(fixture.0.join("Cargo.toml"), "[workspace]\nresolver = '2'\nmembers = ['crates/*']\n")
+      .expect("write workspace manifest");
+    fixture.manifest(PORT, &[]);
+    fixture.write(PORT, "src/lib.rs", "pub trait WakeSignal { fn notify(&self); }\n");
+    for adaptor in [STD, TOKIO] {
+      fixture.manifest(adaptor, &[PORT]);
+      fixture.write(
+        adaptor,
+        "src/lib.rs",
+        "pub fn notify_input(signal: &dyn fraktor_actor_port::WakeSignal) { signal.notify(); }\n",
+      );
+    }
+    fixture.manifest(KERNEL, &[PORT]);
+    fixture.write(KERNEL, "src/lib.rs", "pub mod kernel;\n");
+    fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\n");
+    fixture.write(
+      KERNEL,
+      "src/kernel/actor_system.rs",
+      "pub struct ActorSystem;\nimpl ActorSystem { pub fn run_one(&mut self) {} }\npub fn drive() {}\n",
+    );
+    fixture.manifest(BUNDLE, &[PORT, KERNEL, STD, TOKIO]);
+    fixture.write(BUNDLE, "src/lib.rs", "pub use fraktor_actor_kernel::kernel;\n");
+    fixture
+  }
+
+  fn manifest(&self, package: &str, dependencies: &[&str]) {
+    let mut manifest = format!("[package]\nname = '{package}'\nversion = '0.0.0'\nedition = '2021'\n[dependencies]\n");
+    for dependency in dependencies {
+      use std::fmt::Write;
+      writeln!(manifest, "{dependency} = {{ path = '../{dependency}' }}").expect("write to string");
+    }
+    self.write(package, "Cargo.toml", &manifest);
+  }
+
+  fn write(&self, package: &str, relative_path: &str, contents: &str) {
+    let file = self.0.join("crates").join(package).join(relative_path);
+    fs::create_dir_all(file.parent().expect("fixture file parent")).expect("create fixture directory");
+    fs::write(file, contents).expect("write fixture file");
+  }
+
+  fn violations(&self) -> Vec<String> {
+    violations(&self.0)
+  }
+}
+
+impl Drop for Fixture {
+  fn drop(&mut self) {
+    drop(fs::remove_dir_all(&self.0));
+  }
+}

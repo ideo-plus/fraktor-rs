@@ -35,6 +35,9 @@ cargo clippy -j "$jobs" --locked -p fraktor-actor --features tokio --test port_c
 echo "==> [rust 3/7] cargo test"
 cargo test -j "$jobs" --locked --workspace
 cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract
+python3 scripts/check_crate_dependencies_test.py
+python3 scripts/check_crate_dependencies.py
+cargo test -j "$jobs" --locked --manifest-path tools/actor-architecture/Cargo.toml
 
 echo "==> [rust 4/7] cargo check (no_std, thumbv7em)"
 cargo check -j "$jobs" -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
