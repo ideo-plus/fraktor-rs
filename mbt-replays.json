@@ -111,6 +111,22 @@
       "step": "no-std reentry verify (#689)",
       "fixture": "tools/no-std-reentry-verify/tests/execution_permit_traces.json",
       "generator": "scripts/execution_permit_traces.py"
+    },
+    "execution-permit-publication-second-lend": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/execution_permit_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::execution_permit_mbt_test::publication_second_lend_matches_quint",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    },
+    "execution-permit-publication-second-lend-mutant": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/execution_permit_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::execution_permit_mbt_test::publication_second_lend_rejects_missing_reuse",
+      "job": "quint",
+      "step": "quint-connect MBT"
     }
   },
   "crates/fraktor-actor/specs/fsm_timing.qnt": {
