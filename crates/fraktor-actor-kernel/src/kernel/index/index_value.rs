@@ -75,7 +75,8 @@ impl<K, V> Index<K, V> {
   /// each key's values and decides when two values are the same set member.
   pub fn new<F>(map_size: usize, comparator: F) -> Self
   where
-    F: Fn(&V, &V) -> Ordering + Send + Sync + 'static, {
+    F: Fn(&V, &V) -> Ordering + Send + Sync + 'static,
+  {
     Self { table: Mutex::new(Arc::new(BTreeMap::new())), comparator: Box::new(comparator), map_size }
   }
 
@@ -108,7 +109,8 @@ impl<K, V> Index<K, V> {
   /// unspecified.
   pub fn for_each<F>(&self, mut f: F)
   where
-    F: FnMut(&K, &V), {
+    F: FnMut(&K, &V),
+  {
     let table = self.snapshot();
     for (key, values) in table.iter() {
       for value in values.iter() {
@@ -128,7 +130,11 @@ impl<K, V> Index<K, V> {
   /// released.
   fn publish(&self, seen: &Arc<Table<K, V>>, next: Arc<Table<K, V>>) -> Result<Arc<Table<K, V>>, Arc<Table<K, V>>> {
     let mut current = self.table.lock();
-    if Arc::ptr_eq(&current, seen) { Ok(core::mem::replace(&mut *current, next)) } else { Err(next) }
+    if Arc::ptr_eq(&current, seen) {
+      Ok(core::mem::replace(&mut *current, next))
+    } else {
+      Err(next)
+    }
   }
 
   /// Runs `change` on a snapshot until its next table is published, or until
@@ -265,7 +271,8 @@ impl<K: Ord, V: Clone> Index<K, V> {
   /// into this index; it observes that table, not later writes.
   pub fn find_value<F>(&self, key: &K, mut f: F) -> Option<V>
   where
-    F: FnMut(&V) -> bool, {
+    F: FnMut(&V) -> bool,
+  {
     let table = self.snapshot();
     table.get(key)?.iter().find(|value| f(value)).map(|value| V::clone(value))
   }

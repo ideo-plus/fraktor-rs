@@ -26,6 +26,8 @@
 
 use alloc::{string::String, vec::Vec};
 
+mod index_mbt_test;
+
 use super::Index;
 
 #[test]
@@ -237,7 +239,10 @@ fn user_code_may_read_the_same_index_from_every_method() {
     assert_eq!(pairs, [(1, 10), (1, 20), (2, 10)]);
     assert!(index.remove(&probe(1), &probe(10)));
     index.remove_value(&probe(10));
-    assert_eq!(index.remove_key(&probe(1)).map(|values| values.iter().map(|value| value.id).collect::<Vec<_>>()), Some(Vec::from([20])));
+    assert_eq!(
+      index.remove_key(&probe(1)).map(|values| values.iter().map(|value| value.id).collect::<Vec<_>>()),
+      Some(Vec::from([20]))
+    );
     assert!(index.is_empty());
     index.put(probe(3), probe(30));
     index.clear();
