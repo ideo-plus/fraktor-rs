@@ -175,7 +175,7 @@ impl ActorSystem {
   /// [`new`](Self::new) does, before anything of the system is created.
   /// Panics as [`new`](Self::new) does when a library extension fails.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
-    Self::start(name, boundary, setup).with_library_extensions()
+    Self::start(name, boundary, setup, None).with_library_extensions()
   }
 
   /// Starts the system without creating any extension. Every public
@@ -185,7 +185,12 @@ impl ActorSystem {
   ///
   /// Panics when `name` is not made of word characters, before anything of
   /// the system is created, so every constructor refuses it in the same way.
-  fn start(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
+  pub(super) fn start(
+    name: &str,
+    boundary: Arc<dyn ShardBoundary>,
+    setup: ActorSystemSetup,
+    guardian: Option<Props>,
+  ) -> Self {
     if let Err(error) = InvalidActorSystemNameException::check(name) {
       panic!("{error}");
     }
@@ -210,6 +215,7 @@ impl ActorSystem {
       scheduler_settings,
       boundary_catcher,
       fatal_error_settings,
+      guardian.is_some(),
     )));
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
@@ -239,6 +245,9 @@ impl ActorSystem {
     }
     if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
       Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
+    }
+    if let Some(guardian) = guardian {
+      Executor::lend(&executor, |executor| executor.install_user_guardian(guardian));
     }
     let debug = setup
       .get::<crate::kernel::actor::DebugSettings>()
@@ -295,7 +304,7 @@ impl ActorSystem {
 
   /// Creates the extensions libraries registered at link time, or
   /// terminates the system and panics with the failure.
-  fn with_library_extensions(mut self) -> Self {
+  pub(super) fn with_library_extensions(mut self) -> Self {
     if let Err(error) = LibraryExtension::load_all_into(&mut self) {
       self.terminate();
       panic!("the library extensions failed to load: {error}");
@@ -313,7 +322,7 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
-    let system = Self::start(name, boundary, setup);
+    let system = Self::start(name, boundary, setup, None);
     Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
     system.with_library_extensions()
   }
@@ -341,7 +350,7 @@ impl ActorSystem {
   #[doc(hidden)]
   pub fn without_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     let setup = ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false));
-    let system = Self::start(name, boundary, setup);
+    let system = Self::start(name, boundary, setup, None);
     Executor::lend(&system.executor, |executor| executor.clear_failure_catcher());
     system.with_library_extensions()
   }
@@ -353,7 +362,7 @@ impl ActorSystem {
     boundary: Arc<dyn ShardBoundary>,
     trampoline: Arc<dyn DeadLetterTrampoline>,
   ) -> Self {
-    let system = Self::start(name, boundary, ActorSystemSetup::empty());
+    let system = Self::start(name, boundary, ActorSystemSetup::empty(), None);
     system.set_dead_letter_trampoline(trampoline);
     system.with_library_extensions()
   }
@@ -469,7 +478,10 @@ impl ActorSystem {
   ) -> Result<ActorRef, crate::kernel::actor::ActorCreationError> {
     match name.into_option() {
       | Some(name) => self.try_actor_of(props, Some(name)),
-      | None => Err(crate::kernel::actor::InvalidActorNameException::null_name().into()),
+      | None => {
+        Executor::lend(&self.executor, |executor| executor.refuse_outside_top_level(Some("null")))?;
+        Err(crate::kernel::actor::InvalidActorNameException::null_name().into())
+      },
     }
   }
 
@@ -531,7 +543,7 @@ impl ActorSystem {
     boundary: Arc<dyn ShardBoundary>,
     startup: ExtensionStartup,
   ) -> Result<Self, ExtensionError> {
-    let mut system = Self::start(name, boundary, ActorSystemSetup::empty());
+    let mut system = Self::start(name, boundary, ActorSystemSetup::empty(), None);
     let created = LibraryExtension::load_all_into(&mut system).and_then(|()| startup.run(&mut system));
     if let Err(error) = created {
       system.terminate();

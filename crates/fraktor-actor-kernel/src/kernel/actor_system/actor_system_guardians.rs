@@ -14,8 +14,9 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The entries of an actor system that reach its guardians: the actors of
-//! `/system`.
+//! The entries of an actor system that reach its guardians: a system
+//! created around a guardian of its own, the guardians' handles, and the
+//! actors of `/system`.
 
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::InvalidActorNameException;
@@ -24,8 +25,58 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::actor_system_value::ActorSystem;
 use crate::kernel::executor::Executor;
+use crate::kernel::executor::ShardBoundary;
+use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::sync::Arc;
 
 impl ActorSystem {
+  /// Creates a running actor system as [`with_setup`](Self::with_setup)
+  /// does, whose `/user` guardian is the actor `guardian` describes.
+  ///
+  /// Mirrors the `guardianProps` argument of Pekko's `ActorSystemImpl`
+  /// (`ActorSystem.scala:827-834`), which the typed `ActorSystem` uses to
+  /// create its system around the guardian behavior. The original keeps the
+  /// argument internal to Pekko; the port makes it public because the typed
+  /// layer lives in another crate.
+  ///
+  /// The guardian is created directly below the root guardian, without a
+  /// deployment and never as a router (`ActorRefProvider.scala:565-591`).
+  /// Its own children are the system's top-level actors, so
+  /// [`actor_of`](Self::actor_of), [`actor_of_named`](Self::actor_of_named),
+  /// and [`try_actor_of`](Self::try_actor_of) refuse a top-level actor
+  /// created from outside with
+  /// [`UnsupportedOperationException`](crate::kernel::actor::UnsupportedOperationException).
+  /// The system ends once the guardian has stopped, whether it stopped
+  /// itself, failed (the root guardian stops it on any failure), or was
+  /// stopped by [`terminate`](Self::terminate). The
+  /// [`GuardianSupervisorStrategy`](crate::kernel::supervision::GuardianSupervisorStrategy)
+  /// of `setup` is not used: the guardian supervises its children itself.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`with_setup`](Self::with_setup) does.
+  pub fn with_guardian(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup, guardian: Props) -> Self {
+    Self::start(name, boundary, setup, Some(guardian)).with_library_extensions()
+  }
+
+  /// Returns the handle of the `/user` guardian, which supervises the
+  /// top-level actors.
+  ///
+  /// Mirrors `ExtendedActorSystem.guardian` (`ActorSystem.scala:764`). For
+  /// a system created by [`with_guardian`](Self::with_guardian), this is the
+  /// guardian it was given.
+  pub fn guardian(&self) -> ActorRef {
+    Executor::lend(&self.executor, |executor| executor.user_guardian().clone())
+  }
+
+  /// Returns the handle of the `/system` guardian, which supervises the
+  /// actors [`system_actor_of`](Self::system_actor_of) creates.
+  ///
+  /// Mirrors `ExtendedActorSystem.systemGuardian` (`ActorSystem.scala:769`).
+  pub fn system_guardian(&self) -> ActorRef {
+    Executor::lend(&self.executor, |executor| executor.system_guardian_handle())
+  }
+
   /// Starts a named actor below `/system` and returns a handle to it.
   ///
   /// Mirrors `ExtendedActorSystem.systemActorOf(props, name)`
