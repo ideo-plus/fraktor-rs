@@ -230,7 +230,7 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 
 試行の結果を受けて、Lean の検証を main に置き、`.github/workflows/lean-verify.yml`（Lean Verify）で流す。必須の検査（Fraktor CI Gate）には入れない。
 
-- 起動：`bits.rs`、`round_up.rs`、`tools/lean-verification/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
+- 起動：`bits.rs`、`round_up.rs`、`token_bucket_value.rs`、`fraktor-actor-port` の `time.rs`（`Clock`）、`tools/lean-verification/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
 - 中身：Charon と Aeneas で Lean を生成し、証明を再生成した Lean に対して `lake build` で確かめる。ブランチに置いた生成物との差分は警告だけにする。続けて、`round_up` の手書きのモデルと Rust の対応の試験を流す。
 
 置く前に決めることの3つは、次のように決めた。
@@ -244,5 +244,50 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 Aeneas の版を上げるときは、`AENEAS_TAG` と2つの sha256 を一緒に変える。cache の鍵が変わるので、古い cache は使われない。
 
 作業ブランチ `probe/1148-lean-pilot` は、この workflow が main に入ったら消す。
+
+## 次の対象：`TokenBucket::offer`
+
+`kernel::token_bucket::token_bucket_value::TokenBucket::offer`（本体 45 行）を、Lean Verify に足した。`token_bucket.qnt` の不変条件を全入力で示し、MBT と比べる。
+
+### Aeneas が扱えたもの
+
+- **`&mut self`**：Aeneas は `offer` を、元の `self` を受け取り、戻り値と更新後の `self` の組を返す純粋な関数に訳した（`offer : Clock C → TokenBucket C → I64 → Result (Result I64 TokenBucketError × TokenBucket C)`）。手で書き足したものはない。
+- **時計の trait `Clock`（`Send + Sync` を親に持つ）**：`monotonic` を持つ構造体 `Clock C` になり、`offer` の引数として明示的に渡される。`Send` と `Sync` は消えた。`C` は型の引数になった。証明は、時計の実装を問わず、任意の `Clock C` について成り立つ。
+- **外部の模型**：`axiom` は `Duration` と `Duration::as_nanos` の2件だけだった。`round_up` の模型を `CoreTime.lean` に切り出し、両方で使う。新しく書いた模型はない。
+
+### 証明した性質
+
+`TokenBucket/Proofs.lean`（234 行）の定理は次の3つである。使った公理は標準の3つだけである。
+
+| 定理 | 示すこと | `token_bucket.qnt` の対応 |
+|---|---|---|
+| `offer_negative` | `cost < 0` なら、状態を変えずに `NegativeCost` を返す | （仕様の外。Rust の単体試験の範囲） |
+| `offer_keeps_state` | `0 < period`、`0 ≤ available ≤ capacity`、`0 ≤ cost` のとき、時計がどんな値を返しても（時刻の差が `i64` で一回りしても）、`offer` は panic せず、後でも `0 ≤ available ≤ capacity` が成り立つ。`capacity` と `period` は変わらない。`last_update` は、元の値に period の整数倍を足したものに `2^64` を法として等しい | `availableWithinCapacity`、`lastUpdateOnGrid`（`2^64` を法として） |
+| `offer_delay` | 一回りがないとき（呼び出し側が `last_update` より前に offer しない、経過時間と `2 * period` と `cost * period` が `i64` に収まる）、返す delay は0か、ある `1 ≤ r ≤ cost` について `(r - 1) * period < delay ≤ r * period` を満たす | `delayNonNegative`、`delayIsEarliest` |
+
+`offer_keeps_state` は、1回の offer で不変条件が保たれることを示す。`init` の後の状態（`available = capacity`）は前提を満たすので、何回 offer しても成り立つ。
+
+### MBT との比較
+
+| 測るもの | Lean（Aeneas の案） | MBT（`token_bucket.qnt` と `token_bucket_mbt_test.rs`） |
+|---|---|---|
+| 入力の範囲 | `capacity`・`period`・`cost`・状態・時計の値は、`i64` のすべて。delay の性質は一回りしない範囲に限る | `Capacity = 5`、`Period = 3`、開始時刻3通り、`cost` は 0〜12、時間の進みは 0〜20 |
+| 時間の一回り | `availableWithinCapacity` と `lastUpdateOnGrid` は、一回りを含めて示した | 仕様は時刻を上限のない整数で表し、一回りは扱わない（Rust の単体試験が受け持つ） |
+| 呼び出しの列 | 1回の offer についての性質。列には帰納法で延びる | `init`・時間の進み・offer の列を生成し、Rust で再生する |
+| 負の対照 | 証明が落ちることで示す（`round_up` で確かめた形） | 仕様の壊した版（`naive`・`extra`・`nocap`）を Rust の再生が退ける |
+| 見つけたもの | なし | なし |
+
+Lean は、1回の offer の算術を全入力で押さえる。MBT は、呼び出しの列と、本物の時計を通した結合を押さえる。重なる性質は `availableWithinCapacity`、`lastUpdateOnGrid`、`delayNonNegative`、`delayIsEarliest` の4つで、Lean はこれらを MBT より広い入力で示した。MBT を Lean で置き換えるのではなく、両方を残すのがよい。
+
+### 量と手間
+
+| もの | 量 |
+|---|---|
+| 生成された Lean | `Funs` 100 行、`Types` 57 行 |
+| 新しく書いた模型 | なし（`CoreTime.lean` 37 行を `round_up` と共有） |
+| 証明 | 234 行。補題4つ（`saturating_add` の値、範囲の中の `bmod`、offer の後半の2つ）と定理3つ |
+| 手間 | 手元の `lake env lean` で15回ほど直して、約6分で通した（エージェントの作業時間） |
+
+Aeneas の `saturating_add` には値の補題がなかったので、`sat_add_val` を書いた。
 
 Refs #1148
