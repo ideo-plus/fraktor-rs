@@ -211,6 +211,8 @@ S12 の実装で、刻みごとの step の数を測って、費用の推定を�
 
 `spawn_system` の結合試験では、100 ms かかるアクター処理と scheduler callback をそれぞれ実行し、同じ current-thread runtime の別 task が予定した100回の起床（10 ms 間隔）からの最大遅れを測る。§6 の試作 (B) と同じく 50 ms 未満を合格とする。同期処理を worker に置いた対照では、アクター処理で 90.15 ms、scheduler callback で 91.39 ms 遅れ、両方が失敗した。blocking pool に渡すと、最大遅れはそれぞれ 1.83 ms、1.96 ms だった。 [対照のログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47466185935/job/145503460359#step:4:1) · [修正後の試験ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47466349884/job/145504016717#step:4:1)
 
+次の期限までの残り時間は join が終わった後に読む。駆動の permit を取らずタイマーの状態だけを読むので、待機を決める処理で終了の callback を実行しない。join を仮想時刻で 40 ms 遅らせた対照では、期限を過ぎた wheel の刻みまでさらに 10 ms 待とうとした。修正後は残り 0 ms を待ちの port に渡した。 [対照と修正後のログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47467575353/job/145508080595)
+
 `tokio_tick_shutdown.qnt` は、step が始まる前、実行中、長い sleep 中の3経路を表す。バンドルの `tick_shutdown_replay` は `beginStep` で実際の step を待ち、`requestShutdown` で shutdown を poll し、`stepSleeps` で step を解放する。`wakeSleeper` または `stopReady` で join が終わり、`returnShutdown` の時点で step が残らないことを確認する。待たない対照は `returnShutdown` で step が残り、通知を失う対照は `requestShutdown` で task が wheel を持ったままになる。モデルの範囲は1台の driver と、完了可能な step、存続する runtime である。バンドルの結合試験では、待機からのメッセージ配送とタイマー、終了通知に別 task が答える経路を確かめる。
 
 ## 8. 本番の driver で測った step と CPU 時間

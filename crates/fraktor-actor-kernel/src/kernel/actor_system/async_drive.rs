@@ -17,7 +17,6 @@
 use core::future::{poll_fn, Future};
 use core::pin::{pin, Pin};
 use core::task::Poll;
-use core::time::Duration;
 
 use fraktor_actor_port::{AsyncWakeSignal, TaskSpawner};
 use portable_atomic::{AtomicBool, Ordering};
@@ -74,9 +73,9 @@ impl ActorSystem {
       match tasks.spawn_blocking(move || drive_turn(system, start_shutdown)).await? {
         | DriveTurn::Finished(outcome) => return Ok(outcome),
         | DriveTurn::Ready(next) => system = next,
-        | DriveTurn::Idle(idle, limit) => {
+        | DriveTurn::Idle(idle) => {
           system = idle;
-          let mut wait = pin!(control.work.wait_async(limit));
+          let mut wait = pin!(control.work.wait_async(system.next_async_wait()));
           poll_fn(|context| match Pin::new(&mut terminated).poll(context) {
             | Poll::Ready(_) => Poll::Ready(()),
             | Poll::Pending => wait.as_mut().poll(context),
@@ -91,7 +90,7 @@ impl ActorSystem {
 enum DriveTurn {
   Finished(TerminationOutcome),
   Ready(ActorSystem),
-  Idle(ActorSystem, Option<Duration>),
+  Idle(ActorSystem),
 }
 
 fn drive_turn(mut system: ActorSystem, start_shutdown: bool) -> DriveTurn {
@@ -105,6 +104,5 @@ fn drive_turn(mut system: ActorSystem, start_shutdown: bool) -> DriveTurn {
   if let Some(outcome) = terminated.result() {
     return DriveTurn::Finished(outcome);
   }
-  let limit = system.next_async_wait();
-  DriveTurn::Idle(system, limit)
+  DriveTurn::Idle(system)
 }
