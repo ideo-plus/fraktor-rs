@@ -44,7 +44,9 @@ phase を始めた後に、その phase や過ぎた phase へ登録したタス
 3. タスクが一度も登録されていない phase は、すぐに終わったとみなす（728-731）。
 4. それ以外は、写し取った列のタスクをすべて `start` して関数を呼ぶ。走らせたタスクが 1 つも無ければ（全部取り消し済み）、その phase はすぐ終わる。走らせたタスクがあれば、関数をすべて呼び終えてから期限を予約する（737-761 で `phaseDef.run` の後に `after` を呼ぶのと同じ順）。
 
-phase は、走らせたタスクがすべて終わったときか、期限が来たときに終わる（`Future.firstCompletedOf`、762）。次の phase は、その時点で開く。phase には開いた順に番号（epoch）を振り、期限と完了の知らせに番号を付ける。終わった phase に遅れて届いた知らせは、次の phase の数に入らない。
+phase は、走らせたタスクがすべて終わったときか、期限が来たときに終わる（`Future.firstCompletedOf`、762）。次の phase は、その時点で開く。phase には開いた順に番号（epoch）を振り、期限と完了の知らせに番号を付ける。終わった phase に遅れて届いた知らせは、次の phase の数に入らない。期限の知らせは、列に積んだ時点でその phase に印を付ける。タスクの poll の途中で期限が来て、そのあと最後のタスクが終わっても、先に来た期限で phase を終える（単体試験 `a_timeout_that_fires_while_a_task_is_polled_wins_over_its_end`）。
+
+run が終わったら、登録表はタスクを手放し、その後に登録されたタスクも持たない。もう走らないタスクの関数が `CoordinatedShutdown` を `Arc` で持っていても、循環が残らない（単体試験 `a_task_added_after_the_run_ended_is_not_kept`）。
 
 ## 回復と期限
 
@@ -63,6 +65,9 @@ phase は、走らせたタスクがすべて終わったときか、期限が�
 - run の入力は 3 種類である。phase を開く（`Open`）、タスクを poll する（`Poll`）、期限が来た（`Deadline`）。入力は列に積み、`driving` の印を立てた 1 つの呼び出しだけが順に取り出して処理する。ほかのスレッドや再入した呼び出しは、入力を積むだけで戻る。同期で完了した future や、poll の中で自分を起こした waker も、再帰せずに同じ列で処理される。
 - 完了型 `CoordinatedShutdownFuture` は、最初の結果だけを持つ。待ち手の waker の複製はロックの前に作り、不要になった複製、敗れた結果、起こす waker はロックを外してから破棄・呼び出しする。
 - 取消で外した関数と、終わった future は、ロックを外してから破棄する。関数の `Drop` が別のタスクを取り消しても止まらない（単体試験 `a_cancelled_function_is_dropped_after_the_locks_are_released`）。
+- 駆動している呼び出しがタスクや future の panic で巻き戻っても、`driving` の印を外す。残った入力は次の入力が駆動する（単体試験 `a_panic_while_driving_leaves_the_run_drivable`）。
+- 駆動している呼び出しが無いとき、`wake` はその場で run を駆動し、呼んだスレッドで future を poll する。future が poll で取る mutex を持ったまま `wake` を呼ぶと止まるので、future はロックを外してから起こす前提を型の文書に書いた。原典は Future の続きを `internalDispatcher` で走らせる（717）。通知元と別の実行文脈で poll する直しは、系の dispatcher に載せる子 C で行う（[#1229](https://github.com/ideo-plus/fraktor-rs/issues/1229)）。
+- `alloc::task::Wake` と `Waker::from(Arc)` は、ポインターの atomic が無い target では使えない。そうした target の build は [#243](https://github.com/ideo-plus/fraktor-rs/issues/243) の範囲で、そこに書き足した。
 
 ActorSystem の実行許可の再入（#688、#689）には触れない。この段のタスクと完了は、試験のスレッドとスケジューラの tick から入る。受信の中で phase が進む場合の再入は、系と結線する子 C で確かめる。
 
@@ -114,11 +119,11 @@ kernel に汎用の Promise は足さない。タスクは `core::future::Future
 
 ## Quint と Rust の照合
 
-[`coordinated_shutdown_tasks.qnt`](../../crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt) は原典の `register`、`cancel`、`run` だけから書いた。3 つの phase（b の `enabled` と `recover` を初期で選ぶ）、6 つの登録、期限 2 tick を持つ。action は `register`、`cancel`、`start`、`complete`、`tick` で、名前付きの 9 本の run がすべての action を通る。不変条件は、理由が変わらない、結果が変わらない、タスクは自分の phase が開くときにだけ走り始める、取消と実行は戻らない、phase は順に開く、phase は全タスクの終了か期限か回復しない失敗でだけ終わり回復しない phase の不成功は run を終える、の 6 つである。
+[`coordinated_shutdown_tasks.qnt`](../../crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt) は原典の `register`、`cancel`、`run` だけから書いた。3 つの phase（b の `enabled` と `recover` を初期で選ぶ）、6 つの登録、期限 2 tick を持つ。action は `register`、`cancel`、`start`、`complete`、`tick` で、名前付きの 10 本の run がすべての action を通る。時刻は 6 で止めるが、開いている phase は期限まで進められる。不変条件は、理由が変わらない、結果が変わらない、タスクは自分の phase が開くときにだけ走り始める、取消と実行は戻らない、phase は順に開く、phase は全タスクの終了か期限か回復しない失敗でだけ終わる、の 6 つである。最後のものは、回復しない phase が不成功で終わったら、失敗なら `TaskFailed`、期限なら `TimedOut` で run を終え、後の phase を開かないことも求める。
 
 壊した版を 5 つ作り、どれも不変条件の違反になることを `quint run` で確かめた。取り消したタスクも走る、走っている phase へ足したタスクが加わる、回復しない phase が期限で先へ進む、最初のタスクの終了で次の phase が開く、2 回目の run が始め直す、の 5 つである。
 
-Rust の再生（`coordinated_shutdown_mbt_test.rs`）は、手動のスケジューラで作った `CoordinatedShutdown` に同じ action を与え、タスクの状態、理由、開いている phase、run の結果、最後の取消の戻り値、時刻を比べる。名前付きの run は `scripts/quint_run_fixtures.py` が書いた fixture から quint なしで再生し、壊した版の run は、壊した版が変える最後の step で Rust と食い違うことを確かめる。ランダムなトレースの照合は quint の job で流す。
+Rust の再生（`coordinated_shutdown_mbt_test.rs`）は、手動のスケジューラで作った `CoordinatedShutdown` に同じ action を与え、タスクの状態、理由、開いている phase、run の結果、最後の取消の戻り値、時刻を比べる。タスクの結果は、future が `Poll::Ready` で返したものを記録するので、期限を過ぎたタスクの future を poll し続けることも比べる。名前付きの run は `scripts/quint_run_fixtures.py` が書いた fixture から quint なしで再生し、壊した版の run は、壊した版が変える最後の step（位置で比べる）で Rust と食い違うことを確かめる。ランダムなトレースの照合は quint の job で流す。
 
 ## 原典と違うところ
 

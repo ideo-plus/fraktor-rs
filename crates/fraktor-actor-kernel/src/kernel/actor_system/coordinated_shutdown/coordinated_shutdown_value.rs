@@ -59,6 +59,9 @@ pub(crate) type ShutdownLog = Arc<dyn Fn(LogLevel, String) + Send + Sync>;
 /// ended, or when the phase times out. A task that captures the coordinated
 /// shutdown to add or cancel tasks should hold a [`Weak`](alloc::sync::Weak) reference: the
 /// shutdown owns its tasks until they start.
+///
+/// A wake of a task's future may poll the future on the waking thread, so
+/// the future must be woken with no lock held that its poll takes.
 pub struct CoordinatedShutdown {
   shared: Arc<Shared>,
 }
@@ -238,7 +241,26 @@ struct ActivePhase {
   recover: bool,
   timeout: Duration,
   outstanding: usize,
+  /// The timeout has fired. It is set when the timeout is queued, so a task
+  /// that ends after it does not end the phase as a success.
+  expired: bool,
   deadline: Option<Arc<dyn Cancellable>>,
+}
+
+/// Gives up the driving of the run if the driving call unwinds, so that a
+/// panic in a task, a future, the scheduler or the log does not leave the
+/// inputs queued for a driver that is gone.
+struct DrivingGuard<'a> {
+  driver: &'a spin::Mutex<Driver>,
+  armed: bool,
+}
+
+impl Drop for DrivingGuard<'_> {
+  fn drop(&mut self) {
+    if self.armed {
+      self.driver.lock().driving = false;
+    }
+  }
 }
 
 /// A task that has started and whose future has not ended.
@@ -266,6 +288,12 @@ impl Driver {
   fn is_current(&self, epoch: u64) -> bool {
     !self.ended && self.phase.as_ref().is_some_and(|phase| phase.epoch == epoch)
   }
+
+  /// Whether the phase opened as `epoch` is current and its timeout has not
+  /// fired.
+  fn is_current_and_open(&self, epoch: u64) -> bool {
+    self.is_current(epoch) && self.phase.as_ref().is_some_and(|phase| !phase.expired)
+  }
 }
 
 struct Shared {
@@ -292,18 +320,25 @@ impl Shared {
   fn submit(&self, input: Input) {
     {
       let mut driver = self.driver.lock();
+      if let Input::Deadline { epoch } = input {
+        if let Some(active) = driver.phase.as_mut().filter(|active| active.epoch == epoch) {
+          active.expired = true;
+        }
+      }
       driver.inputs.push_back(input);
       if driver.driving {
         return;
       }
       driver.driving = true;
     }
+    let mut guard = DrivingGuard { driver: &self.driver, armed: true };
     loop {
       let next = {
         let mut driver = self.driver.lock();
         let next = driver.inputs.pop_front();
         if next.is_none() {
           driver.driving = false;
+          guard.armed = false;
         }
         next
       };
@@ -358,6 +393,7 @@ impl Shared {
           recover: phase.recover(),
           timeout: phase.timeout(),
           outstanding: 0,
+          expired: false,
           deadline: None,
         });
         epoch
@@ -469,7 +505,7 @@ impl Shared {
       if task.recover {
         self.log(LogLevel::Warning, format!("Task [{}] failed in phase [{}]: {error}", task.name, task.phase));
       } else {
-        if self.driver.lock().is_current(epoch) {
+        if self.driver.lock().is_current_and_open(epoch) {
           self.finish(Err(Arc::from(error)));
         }
         return;
@@ -481,7 +517,7 @@ impl Shared {
       match driver.phase.as_mut() {
         | Some(active) if current => {
           active.outstanding -= 1;
-          active.outstanding == 0
+          active.outstanding == 0 && !active.expired
         },
         | _ => false,
       }
@@ -542,11 +578,16 @@ impl Shared {
     if let Some(deadline) = closed.and_then(|phase| phase.deadline) {
       deadline.cancel();
     }
+    self.registry.close();
     self.completion.complete(outcome);
   }
 }
 
 /// Wakes the run for the task at `index` of the phase opened as `epoch`.
+///
+/// When no call is driving the run, the wake drives it on the waking
+/// thread and polls the task there. A waker must therefore be called with
+/// no lock held that the task's future takes when it is polled.
 struct TaskWaker {
   shared: Weak<Shared>,
   epoch: u64,

@@ -17,6 +17,7 @@ RUNS = (
     "continueAfterTimeoutOrFailureTest",
     "abortAtDeadlineTest",
     "abortOnFailureTest",
+    "lateStartTimesOutTest",
     "skipDisabledPhaseTest",
 )
 

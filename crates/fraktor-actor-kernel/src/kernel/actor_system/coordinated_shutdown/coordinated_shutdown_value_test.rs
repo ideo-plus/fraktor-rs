@@ -176,25 +176,36 @@ fn shutdown() -> (CoordinatedShutdown, Arc<TestScheduler>) {
   (shutdown, scheduler)
 }
 
-/// A future that ends when `complete` is called on its slot.
+/// A future that ends when `complete` is called on its slot, and records
+/// whether the result it returned was a success.
 #[derive(Clone, Default)]
 struct Completion {
   slot: Arc<Mutex<(Option<TaskResult>, Option<Waker>)>>,
+  returned: Arc<Mutex<Option<bool>>>,
 }
 
 impl Completion {
   fn future(&self) -> impl Future<Output = TaskResult> + Send + 'static {
     let slot = Arc::clone(&self.slot);
+    let returned = Arc::clone(&self.returned);
     poll_fn(move |context| {
       let mut slot = slot.lock().unwrap();
       match slot.0.take() {
-        | Some(result) => Poll::Ready(result),
+        | Some(result) => {
+          *returned.lock().unwrap() = Some(result.is_ok());
+          Poll::Ready(result)
+        },
         | None => {
           slot.1 = Some(context.waker().clone());
           Poll::Pending
         },
       }
     })
+  }
+
+  /// Whether the future returned a success, once it has returned.
+  fn returned(&self) -> Option<bool> {
+    *self.returned.lock().unwrap()
   }
 
   fn complete(&self, result: TaskResult) {
@@ -377,4 +388,80 @@ fn a_run_that_ends_leaves_no_reference_from_its_scheduler_or_wakers() {
   drop(shutdown);
   assert!(shared.upgrade().is_none(), "the waker of the pending task holds the shutdown weakly");
   completion.complete(Ok(()));
+}
+
+#[test]
+fn a_task_added_after_the_run_ended_is_not_kept() {
+  let (shutdown, _scheduler) = shutdown();
+  let shutdown = Arc::new(shutdown);
+  let run = shutdown.run(UnknownReason);
+  assert!(matches!(run.result(), Some(Ok(()))), "the run ends: {run:?}");
+  let held = Arc::clone(&shutdown);
+  shutdown
+    .add_task("a", "late", move || {
+      let _held = &held;
+      ready(TaskResult::Ok(()))
+    })
+    .unwrap();
+  let shared = Arc::downgrade(&shutdown.shared);
+
+  drop(shutdown);
+
+  assert!(shared.upgrade().is_none(), "the late task's function, which holds the shutdown, was dropped");
+}
+
+#[test]
+fn a_panic_while_driving_leaves_the_run_drivable() {
+  let (shutdown, scheduler) = shutdown();
+  shutdown.add_task("a", "panics", || poll_fn(|_| -> Poll<TaskResult> { panic!("the task's future panics") })).unwrap();
+  let completion = Completion::default();
+  let pending = completion.clone();
+  shutdown.add_task("a", "waits", move || pending.future()).unwrap();
+
+  let panicked = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| shutdown.run(UnknownReason)));
+
+  assert!(panicked.is_err());
+  assert!(!shutdown.shared.driver.lock().driving, "the unwound call gave up the driving");
+  completion.complete(Ok(()));
+  scheduler.advance(Duration::from_millis(200));
+  let run = shutdown.run(UnknownReason);
+  assert!(matches!(run.result(), Some(Ok(()))), "the wake and the timeout still drive the run: {run:?}");
+}
+
+/// The timeout of phase b fires while the last task of b is polled, and the
+/// task then ends: the timeout came first, so the phase times out.
+#[test]
+fn a_timeout_that_fires_while_a_task_is_polled_wins_over_its_end() {
+  let scheduler = Arc::new(TestScheduler::default());
+  let (shutdown, _) = shutdown_with(settings(true, false, Duration::from_millis(200)), &scheduler);
+  let polls = Arc::new(AtomicUsize::new(0));
+  let counted = Arc::clone(&polls);
+  let timers = Arc::clone(&scheduler);
+  shutdown
+    .add_task("b", "late", move || {
+      poll_fn(move |context| {
+        if counted.fetch_add(1, Ordering::AcqRel) == 0 {
+          let waker = context.waker().clone();
+          let task: Arc<dyn SchedulerTask> =
+            Arc::new(crate::kernel::scheduler::FnSchedulerTask::new(move || waker.wake_by_ref()));
+          timers.schedule_once(Duration::from_millis(100), task, Arc::new(InlineTaskExecutor::new())).unwrap();
+          return Poll::Pending;
+        }
+        timers.advance(Duration::from_millis(100));
+        Poll::Ready(TaskResult::Ok(()))
+      })
+    })
+    .unwrap();
+  shutdown.add_task("c", "after", || ready(TaskResult::Ok(()))).unwrap();
+
+  let run = shutdown.run(UnknownReason);
+  scheduler.advance(Duration::from_millis(100));
+
+  assert_eq!(polls.load(Ordering::Acquire), 2);
+  match run.result() {
+    | Some(Err(error)) => {
+      assert!(error.downcast_ref::<crate::kernel::routing::TimeoutException>().is_some(), "{error}");
+    },
+    | other => panic!("the phase that does not recover times out: {other:?}"),
+  }
 }

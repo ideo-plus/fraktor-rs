@@ -84,6 +84,7 @@ struct Runs {
   continue_after_timeout_or_failure_test: Vec<FixtureStep>,
   abort_at_deadline_test: Vec<FixtureStep>,
   abort_on_failure_test: Vec<FixtureStep>,
+  late_start_times_out_test: Vec<FixtureStep>,
   skip_disabled_phase_test: Vec<FixtureStep>,
 }
 
@@ -92,7 +93,7 @@ impl Runs {
     itf::from_str(text).expect("decode the coordinated shutdown traces")
   }
 
-  fn all(&self) -> [(&'static str, &[FixtureStep]); 9] {
+  fn all(&self) -> [(&'static str, &[FixtureStep]); 10] {
     [
       ("runOrderedPhasesTest", self.run_ordered_phases_test.as_slice()),
       ("cancelShutdownTasksTest", self.cancel_shutdown_tasks_test.as_slice()),
@@ -102,6 +103,7 @@ impl Runs {
       ("continueAfterTimeoutOrFailureTest", self.continue_after_timeout_or_failure_test.as_slice()),
       ("abortAtDeadlineTest", self.abort_at_deadline_test.as_slice()),
       ("abortOnFailureTest", self.abort_on_failure_test.as_slice()),
+      ("lateStartTimesOutTest", self.late_start_times_out_test.as_slice()),
       ("skipDisabledPhaseTest", self.skip_disabled_phase_test.as_slice()),
     ]
   }
@@ -158,7 +160,6 @@ struct ShutdownDriver {
   handles: BTreeMap<i64, Arc<dyn Cancellable>>,
   started: Arc<Mutex<BTreeSet<i64>>>,
   completions: BTreeMap<i64, Completion>,
-  outcomes: BTreeMap<i64, Outcome>,
   run: Option<CoordinatedShutdownFuture>,
   cancelled: bool,
   now: i64,
@@ -180,7 +181,6 @@ impl ShutdownDriver {
       handles: BTreeMap::new(),
       started: Arc::new(Mutex::new(BTreeSet::new())),
       completions: BTreeMap::new(),
-      outcomes: BTreeMap::new(),
       run: None,
       cancelled: false,
       now: 0,
@@ -223,8 +223,9 @@ impl ShutdownDriver {
     self.run = Some(run);
   }
 
+  /// Gives task `id` its result. The outcome is what its future returns
+  /// when the shutdown polls it.
   fn complete(&mut self, id: i64, succeeded: bool) {
-    self.outcomes.insert(id, if succeeded { Outcome::Succeeded } else { Outcome::Failed });
     let result = if succeeded { Ok(()) } else { Err(Box::from("the task failed")) };
     self.completions[&id].complete(result);
   }
@@ -255,14 +256,14 @@ impl ShutdownDriver {
 }
 
 /// The first step of `run` after which the shutdown differs from the model:
-/// the action, the model's state and the shutdown's.
-fn first_difference(run: &[FixtureStep]) -> Option<(String, ShutdownState, ShutdownState)> {
+/// its index, the model's state and the shutdown's.
+fn first_difference(run: &[FixtureStep]) -> Option<(usize, ShutdownState, ShutdownState)> {
   let mut driver = ShutdownDriver::default();
-  for step in run {
+  for (index, step) in run.iter().enumerate() {
     driver.apply(&step.action).expect("an action of the model");
     let rust = ShutdownState::from_driver(&driver).expect("the state of the shutdown");
     if rust != step.state {
-      return Some((step.action.clone(), step.state.clone(), rust));
+      return Some((index, step.state.clone(), rust));
     }
   }
   None
@@ -279,7 +280,12 @@ impl State<ShutdownDriver> for ShutdownState {
           | Some(handle) if handle.is_cancelled() => Status::Cancelled,
           | Some(_) => Status::Pending,
         };
-        (id, Task { status, outcome: driver.outcomes.get(&id).copied().unwrap_or(Outcome::Incomplete) })
+        let outcome = match driver.completions.get(&id).and_then(Completion::returned) {
+          | None => Outcome::Incomplete,
+          | Some(true) => Outcome::Succeeded,
+          | Some(false) => Outcome::Failed,
+        };
+        (id, Task { status, outcome })
       })
       .collect();
     let reason = driver.shutdown.shutdown_reason().map_or(0, |reason| {
@@ -389,11 +395,11 @@ fn coordinated_shutdown_rejects_each_mutant_at_the_step_it_changes() {
     let steps =
       runs.all().into_iter().find_map(|(name, steps)| (name == run).then_some(steps)).expect("the mutant's run");
     assert!(!steps.is_empty(), "{run} is in the mutant's fixture");
-    let Some((action, _model, _rust)) = first_difference(steps) else {
+    let Some((index, _model, _rust)) = first_difference(steps) else {
       panic!("{run}: the shutdown follows the mutant");
     };
-    assert_eq!(action, at, "{run}: the shutdown differs from the mutant at another step");
     // The last step is the one the mutant changes.
-    assert_eq!(steps.last().map(|step| step.action.as_str()), Some(at), "{run}");
+    assert_eq!(index, steps.len() - 1, "{run}: the shutdown differs from the mutant at another step");
+    assert_eq!(steps[index].action, at, "{run}");
   }
 }

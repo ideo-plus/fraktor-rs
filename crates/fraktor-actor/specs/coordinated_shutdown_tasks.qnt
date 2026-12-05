@@ -121,7 +121,8 @@ module coordinated_shutdown_tasks {
     val later = { ...state, now: state.now + 1 }
     val expires = later.result == Open and later.active != 0 and later.now >= later.deadline
     all {
-      state.now < 6,
+      // Time is bounded, but a phase that has opened can always reach its deadline.
+      state.now < 6 or (state.active != 0 and state.now < state.deadline),
       transition(
         if (not(expires)) later
         else if (recovers(later, later.active)) openPhases(closePhase(later))
@@ -168,7 +169,11 @@ module coordinated_shutdown_tasks {
     before.batch.forall(id => state.tasks.get(id).outcome != Incomplete) or state.now >= before.deadline
       or state.result == TaskFailed,
     not(recovers(state, before.active)) and before.batch.exists(id => state.tasks.get(id).outcome != Succeeded)
-      implies state.result != Open,
+      implies all {
+        if (before.batch.exists(id => state.tasks.get(id).outcome == Failed)) state.result == TaskFailed
+        else state.result == TimedOut,
+        state.opened == before.opened,
+      },
   }
 
   val invariant = all {
@@ -256,6 +261,15 @@ module coordinated_shutdown_tasks {
       .then(start(1, 1))
       .then(complete(3, false)).expect(state.result == TaskFailed and state.tasks.get(5).status == Pending)
       .then(complete(4, true)).expect(state.result == TaskFailed and invariant)
+
+  // A phase that opens late still reaches its deadline.
+  run lateStartTimesOutTest =
+    initWith(true, false)
+      .then(register(3))
+      .then(tick).then(tick).then(tick).then(tick).then(tick)
+      .then(start(1, 2)).expect(state.active == 2 and state.now == 5)
+      .then(tick).expect(state.result == Open and state.now == 6)
+      .then(tick).expect(state.result == TimedOut and state.now == 7 and invariant)
 
   // "skip tasks in disabled phase".
   run skipDisabledPhaseTest =

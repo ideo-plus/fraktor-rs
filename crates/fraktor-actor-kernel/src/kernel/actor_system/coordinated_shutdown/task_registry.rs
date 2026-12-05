@@ -29,21 +29,42 @@ use crate::kernel::sync::Arc;
 /// (`actor/src/main/scala/org/apache/pekko/actor/CoordinatedShutdown.scala:405`
 /// and `:510-534`). A phase keeps its entry once a task was registered in it,
 /// even when every task has been cancelled, as the original's merge leaves an
-/// empty set behind.
+/// empty set behind. Once the run has ended, the registry keeps no task: a
+/// task can no longer run, and a task that holds the shutdown would keep it
+/// alive.
 pub(crate) struct TaskRegistry {
   phases: spin::Mutex<BTreeMap<String, Vec<Arc<ShutdownTask>>>>,
+  closed: spin::Mutex<bool>,
 }
 
 impl TaskRegistry {
   pub(crate) fn new() -> Self {
-    Self { phases: spin::Mutex::new(BTreeMap::new()) }
+    Self { phases: spin::Mutex::new(BTreeMap::new()), closed: spin::Mutex::new(false) }
   }
 
-  /// Adds a new task to `phase`, beside the tasks already there.
+  /// Adds a new task to `phase`, beside the tasks already there. After the
+  /// run has ended, the task is returned without being kept.
   pub(crate) fn register(self: &Arc<Self>, phase: &str, name: &str, factory: TaskFactory) -> Arc<ShutdownTask> {
     let task = Arc::new(ShutdownTask::new(String::from(phase), String::from(name), factory, Arc::downgrade(self)));
-    self.phases.lock().entry(String::from(phase)).or_default().push(Arc::clone(&task));
+    let mut phases = self.phases.lock();
+    let tasks = phases.entry(String::from(phase)).or_default();
+    if !*self.closed.lock() {
+      tasks.push(Arc::clone(&task));
+    }
+    drop(phases);
     task
+  }
+
+  /// Drops the tasks of every phase once the run has ended, after the lock
+  /// is released, and keeps no task registered later. The phases keep their
+  /// entries.
+  pub(crate) fn close(&self) {
+    let dropped: Vec<Vec<Arc<ShutdownTask>>> = {
+      let mut phases = self.phases.lock();
+      *self.closed.lock() = true;
+      phases.values_mut().map(core::mem::take).collect()
+    };
+    drop(dropped);
   }
 
   /// Removes `task`, which was cancelled, from its phase.
