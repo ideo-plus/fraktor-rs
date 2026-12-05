@@ -166,10 +166,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitSpec
     test_cases_approx: 34
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典35件のうち、NoEffects を確かめる3件を #1274 で behavior_test_kit_spec.rs に書き、withTimers と命令を外した縮めた fixture で回して成功した。fixture を原典どおりに戻せる T3（#1335）まで3件を tests_not_counted に置く。残る32件は typed の ActorContext に無い口（spawn・stop・watch は #1333、message adapter・ask は #1334、timers・scheduleOnce は #1335、ログは #1336、Props は #1337、receptionist は #1338）を使うので、その束で移す（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -177,13 +177,23 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 35
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs
+    tests_not_counted:
+    - test: behavior_test_kit_must_allow_expecting_no_effects_by_type
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
+    - test: behavior_test_kit_must_allow_expecting_no_effects
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
+    - test: behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_effect
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest
@@ -195,7 +205,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典18件（うち1件は本体の無い @Disabled）。javadsl の DSL で BehaviorTestKitSpec と同じ振る舞いを確かめる。Scala の版に畳むか、@Disabled の allowAssertionsUsingPartialFunctions と compile だけの canUseTimerScheduledInJavaApi を外すかは、計画の判断2としてオーナーの判断を待つ（#1274）。決まるまで未移植として数える。どのケースも BehaviorTestKitSpec と同じく #1333〜#1338 の口を使う（docs/design/issue-1274-behavior-test-kit-specs.md）。'
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -1054,10 +1064,10 @@ nodes:
     module: actor-tests
     class: ActorSelectionSpec
     test_cases_approx: 28
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典28件のうち9件を移植し、9件が通る（#1269）。残る19件は、移植に要る選択の API が無いので未移植のまま数える。文字列のパスでの選択と ActorContext.actorSelection（#1305）が「An ActorSystem must」の5件、「An ActorContext must」の6件、send messages to string path、forward to selection に要る。任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が send messages directly、send messages with correct sender、drop messages which cannot be delivered と、compare equally、print nicely、have a stringly serializable path に要る。Hash・原典の形の toString・toSerializationFormat（#1307）が compare equally、print nicely、have a stringly serializable path に要る。ActorSelection.forward（#1308）が forward to selection に要る。各 issue が閉じて残りのケースを移すまで red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond', 'receive-while', 'receive-n']
     premise_flags: ['nano-time']
@@ -1065,14 +1075,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 28
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_selection_spec.rs
+  goal: G0issue1269
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSelectionTest.java
   name: actor-tests:ActorSelectionTest
   kind: test
@@ -1502,10 +1512,10 @@ nodes:
     module: actor-tests
     class: AskSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典19件のうち11件を移植し、5件が通る（#1271）。落ちる6件は bug の番号つきの ignore で残し、passing に数えない（#1299 が L41・L50、#1300 が L72、#1301 が L94・L102・L117）。L258・L277 は #1302 をこの移植で直して通した。未移植の8件のうち、L132・L147・L164・L184・L201 はアクターの中で ActorSelection を作る口が無い（#1305）。L110 は ask に sender を渡す口が無い（#1304）。L56（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1513,13 +1523,21 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 19
+    ported: 11
+    passing: 5
+    excluded:
+    - name: "return broken promises on unsupported ActorRefs"
+      reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
+      approved_by: j5ik2o（オーナー。msg_37db0513b262、元帥経由）
+      approved_at: 2026-12-06
+    - name: "return broken promises on < 0 timeout"
+      reason: "v2.0.0 の AskSpec.scala L83-92。負の timeout のケースで、対象が Rust に無い。core::time::Duration は負を表せない。"
+      approved_by: j5ik2o（オーナー。msg_37db0513b262、元帥経由）
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/ask_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
@@ -2538,19 +2556,15 @@ nodes:
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
   name: actor-tests:DeathWatchSpec
-  # 前提（#207 の独立レビュー F1）: 「fail a monitor which does not handle Terminated()」は
-  # Actor.unhandled の Terminated 分岐（DeathPactException と既定の Stop）が要る。未移植で、
-  # 今の ActorContext::unhandled は Terminated も UnhandledMessage として報告し、Failed は来ない。
-  # 移植は https://github.com/ideo-plus/fraktor-rs/issues/219 。待ちの失敗をケースの除外で済ませない。
   kind: test
   pekko:
     module: actor-tests
     class: DeathWatchSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典11件のうち10件を移植し、10件が通る（#1269）。only notify when watching は、監視していないアクターへ InternalActorRef.sendSystemMessage で DeathWatchNotification を送る。試験からその口を使えないので未移植のまま数える（#1309）。#1309 が閉じてこのケースを移すまで red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'last-sender', 'event-filter', 'test-latch', 'receive-while']
     premise_flags: []
@@ -2558,14 +2572,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/death_watch_spec.rs
+  goal: G0issue1269
 - id: actor-tests/src/test/scala/org/apache/pekko/serialization/DecompressionSpec.scala
   name: actor-tests:DecompressionSpec
   kind: test
@@ -4517,7 +4531,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "原典8件は gracefulStop・pattern.after・pattern.timeout を試すが、fraktor にどれも無く移植できない（#1271 で確認、#1303）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-latch']
     premise_flags: ['eventually']
@@ -9269,7 +9283,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典2件（testProcessElementsInTheRightOrder、testAnyMatchAndContains）は、移植済みの StashBufferSpec の process elements in the right order と answer exists and contains correctly と同じ振る舞いを Java の API で確かめる。Scala の StashBufferSpec に畳むかは、#1274 の BehaviorTestKitTest と一緒にオーナーの判断を待つ（#1295、docs/design/issue-1295-stash-specs.md）。決まるまで未移植に数える。'
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9348,7 +9362,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典19件はどれも系に actor を spawn して TestProbe で確かめるので、#1295 では移さない（stub の context に書き換えない、#1273 の ActorContextSpec と同じ扱い）。待つ束は T1 が8件、T1・T5 が1件、T1・T7 が2件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件（ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9356,9 +9370,9 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 19
+    ported: 0
+    passing: 0
     excluded: []
   rust:
     crate: null

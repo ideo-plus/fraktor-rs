@@ -201,6 +201,40 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor/specs/event_stream_logging.qnt": {
+    "event-stream-logging": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/event/event_stream_logging_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::event::event_stream::tests::event_stream_logging_mbt_test::event_stream_logging_matches_quint_spec",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    },
+    "event-stream-logging-split-locks": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/event/event_stream_logging_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::event::event_stream::tests::event_stream_logging_mbt_test::rust_rejects_traces_that_change_the_level_without_the_guard",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    },
+    "event-stream-logging-non-reentrant": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/event/event_stream_logging_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::event::event_stream::tests::event_stream_logging_mbt_test::rust_rejects_traces_whose_holder_waits_for_itself",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    },
+    "event-stream-logging-forwarder-split": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/event/event_stream_logging_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::event::event_stream::tests::event_stream_logging_mbt_test::rust_rejects_traces_that_start_two_forwarders",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    }
+  },
   "crates/fraktor-actor/specs/execution_permit.qnt": {
     "execution-permit-dead-letters": {
       "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
@@ -399,6 +433,24 @@
       "fixture": "crates/fraktor-actor/tests/fixtures/router_mailbox_selection.json",
       "generator": "scripts/mailbox_selection_fixtures.py",
       "test": "kernel_crate::kernel::executor::executor_value::tests::router_mailbox_selection_mbt_test::router_mailboxes_reject_the_quint_counterexamples"
+    }
+  },
+  "crates/fraktor-actor/specs/switch.qnt": {
+    "switch": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/switch/switch_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::switch::switch_value::tests::switch_mbt_test::switch_mbt"
+    },
+    "switch-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/switch/switch_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::switch::switch_value::tests::switch_mbt_test::switch_mbt_rejects_each_mutant"
     }
   },
   "crates/fraktor-actor/specs/system_replay_tail.qnt": {

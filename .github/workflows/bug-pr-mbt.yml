@@ -5,39 +5,34 @@ run-name: >-
     || format('Bug PR MBT #{0} head={1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
 
 # A PR that closes a bug issue names the MBT route it changed, per issue, in
-# its body (#924, docs/design/qnt-gap-check.md (2)). This is its own workflow
-# so that `edited` re-judges a body edit: a run of Main PR CI on `edited`
-# would leave a newer check suite there and hide its Fraktor CI Gate (#694,
-# #785). A label change on the issue starts no run; re-run this workflow's
-# run on the PR, which reads the body and the labels again; ci.yml's
-# `jobs=bug-pr-mbt` judges any PR on a branch. The job reports and succeeds;
-# scripts/bug_pr_mbt.py --enforce is the form for requiring it.
+# its body (#924, docs/design/qnt-gap-check.md (2)). The body is written when
+# the PR is opened, and `edited` is not subscribed (#1251): review bots edit
+# PR bodies many times, and each edit would start a run that changes no MBT
+# line. A base change makes main-pr-base-change.yml ask for a new head, whose
+# push runs this workflow on the new base. After a body edit or a label change
+# on the issue, re-run this workflow's latest run on the PR; it reads the body
+# and the labels again. ci.yml's `jobs=bug-pr-mbt` judges any PR on a branch.
+# The job reports and succeeds; scripts/bug_pr_mbt.py --enforce is the form
+# for requiring it.
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, edited]
+    types: [opened, reopened, synchronize]
   merge_group:
     types: [checks_requested]
 
 permissions: {}
 
-# Bodies are edited right after a PR opens, by its author and by review bots,
-# all on one head. A title edit or a bot's body edit changes no MBT line and
-# no base, so its run starts no job and takes a group of its own (#1249). A
-# base change is judged again, since the judgment reads the diff to the base.
-# The other runs of one PR form one group: one in progress and at most one
-# pending. A newer run replaces the pending one before any of its jobs starts,
-# so no cancelled check run stays on the head (#1154); the run that stays reads
-# the body when it starts. A merge group run and a re-run, which keeps the head
-# of its first attempt, each have a group of their own, so a re-run never
+# The runs of one PR form one group: one in progress and at most one pending.
+# A newer run replaces the pending one before any of its jobs starts, so no
+# cancelled check run stays on the head (#1154); the run that stays reads the
+# body when it starts. A merge group run and a re-run, which keeps the head of
+# its first attempt, each have a group of their own, so a re-run never
 # replaces the current head's pending run.
 concurrency:
   group: >-
     ${{ github.event_name == 'merge_group'
       && format('bug-pr-mbt-merge-group-{0}', github.event.merge_group.head_sha)
-      || (github.event.action == 'edited' && !github.event.changes.base
-        && (github.event.sender.type == 'Bot' || !github.event.changes.body))
-      && format('bug-pr-mbt-skipped-{0}', github.run_id)
       || github.run_attempt != '1' && format('bug-pr-mbt-rerun-{0}', github.run_id)
       || format('bug-pr-mbt-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
@@ -45,10 +40,6 @@ concurrency:
 jobs:
   evidence:
     name: Bug PR MBT evidence
-    # The same condition as the skipped group of the concurrency above.
-    if: >-
-      ${{ github.event.action != 'edited' || github.event.changes.base
-        || (github.event.sender.type != 'Bot' && github.event.changes.body) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
