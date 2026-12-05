@@ -69,7 +69,7 @@ Pekko の typed は classic の上の「適応の層」（`actor-typed/src/main/
 | 1 | 生成 | `ActorContext::actor_of`（`actor/actor_context.rs:466`）、`ActorSystem::actor_of`（`actor_system/actor_system_value.rs:431`）、`Props::new`・`with_dispatcher`・`with_mailbox`（`actor/props.rs:96`・`155`・`178`） | 生成は安定。配置は動いている | #1167（deployment の mailbox・dispatcher が生成に使われない）、#1168（deployment の router） |
 | 2 | 系の生成と guardian | `ActorSystem::new(name, boundary)`（`actor_system_value.rs:143`）は guardian を受け取らない。系の actor を作る公開の口も無い | 無い | #267（guardian を与える構築子、ガーディアンを読む口）、#734（guardian を差し替えた系）。`systemActorOf` に当たる issue は無い |
 | 3 | ActorRef | `ActorRef::tell`（`actor_ref/actor_ref_value.rs:330`）、`path`（:257）。構築子はすべて `pub(crate)`（:108-231） | tell と path は安定 | kernel の外から ActorRef を作れない。typed の `ActorRef<T>` は Pekko と同じく typed の側の trait にし、kernel の ActorRef を包む実装と、試験用の実装（Pekko の `DebugRef`）を分ける（§3.3） |
-| 4 | ActorContext | `self_ref`、`child`（`actor_context.rs:476`）、`stop`（:727）、`system`（:159） | 安定。ただし children は動いている | #715（`children` の公開。今は `children_snapshot` が `pub(crate)`、:756） |
+| 4 | ActorContext | `self_ref`、`child`（`actor_context.rs:476`）、`stop`（:727）、`system`（:159） | 安定。`children`（名前順）も #715 で公開した | なし |
 | 5 | 監督 | 親の側は `SupervisorStrategy::with_decider`（`supervision/supervisor_strategy.rs:335`）。`Decider` は `Fn(&ActorRef, FailureKind) -> Directive`（:40）で原因を受け取らない。子の側で捕まえるのは port の `fraktor_actor_port::execution_host().catch`（`crates/fraktor-actor-port/src/host.rs:99`） | 子の中の Restart・Resume・Stop は安定。親の判断は動いている | #714（decider と post_restart が原因を受け取る）。#1150 と PR #1173（`FailureKind::NonException` の追加。`FailureKind` を網羅する match を壊す） |
 | 6 | 生存の hook | `Actor::pre_start`・`post_stop`・`pre_restart`・`post_restart`（`actor/actor_trait.rs:100`・`106`・`133`・`145`） | 動いている | #714 は `postRestart(reason)` を写すので、`post_restart` の signature が変わる見込み |
 | 7 | watch・Terminated | `watch`（`actor_context.rs:577`）、`watch_with`（:600）、`unwatch`（:648）、`is_watching`（:634）、`Terminated`（`actor/terminated.rs:35`）、`DeathPactException`、`FailureKind::DeathPact` | 安定。ただし `ChildFailed` の原因は動いている | `ChildFailed(ref, cause)` は親が原因を知る必要があり、#714 を待つ |
@@ -215,7 +215,6 @@ T1 のノードには、timers を使うケースがある（例：`TestProbeSpe
 | `systemActorOf` に当たる口（issue なし） | T1、T7、T8 | 原典の `TestProbe` は probe の actor を `systemActorOf` で作る（`TestProbeImpl.scala:98`）。receptionist も系の actor として作る |
 | #714（decider・post_restart が原因を受け取る） | T4 の一部、T9 | `ChildFailed` の原因。`post_restart` の signature が変わる |
 | #1150・PR #1173（`FailureKind::NonException`） | T4 | typed の adapter の decider は `FailureKind` を網羅して match するので、追加の後に書く |
-| #715（`children` の公開） | T1 | `ActorContext.children` |
 | #257（scheduler の port、dispatcher の寿命） | T3、T4 の backoff、T8 | timers と `ManualTime` |
 | #256、#258、#1167 | T6 | dispatcher と mailbox の選び方 |
 | #719・PR #1169、#727（CoordinatedShutdown） | T1 の `ActorSystemSpec` の一部 | typed の `terminate` は CoordinatedShutdown を流す |
