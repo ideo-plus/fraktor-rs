@@ -281,7 +281,7 @@ def _evidence(row: Row) -> str:
 
 def render_header(tag: str) -> list[str]:
     return [
-        f"# 原典 {tag} の Spec の移植の不足（実装のある機能）",
+        f"# 原典 {tag} の Spec の移植の不足（実装の根拠が見つかった機能）",
         "",
         "この文書は `ledger/tools/spec_port_gaps.py render` が生成する。手で直さない。"
         "差は `check` で出る（定時の CI が報告する）。",
@@ -337,7 +337,7 @@ def render_known(rows: list[Row]) -> list[str]:
 
 
 def render_gaps(found: list[Row]) -> list[str]:
-    lines = ["## 一覧（実装があり、移植が足りないノード）", "",
+    lines = ["## 一覧（実装の根拠があり、移植が足りないノード。unported の根拠は名前の一致による候補）", "",
              "| 優先度 | モジュール | 原典 | 状態 | 原典の件数 | 移植 | 除外・作らない | 不足 | 実装の根拠 |",
              "|---|---|---|---|---|---|---|---|---|"]
     for r in found:

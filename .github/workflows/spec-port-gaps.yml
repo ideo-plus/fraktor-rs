@@ -37,8 +37,8 @@ jobs:
             echo "## 原典の Spec の移植の不足（#1263）"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check > report.md 2> errors.txt
-          status=$?
+          status=0
+          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check > report.md 2> errors.txt || status=$?
           cat report.md errors.txt >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ]; then
             echo "::warning::一覧に差がある。uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render で作り直し、差分を PR にする"
