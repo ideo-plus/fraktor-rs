@@ -40,7 +40,16 @@ Pekko v2.0.0 の `faultRecreate` は、`preRestart` と `clearActorFields` の�
 
 `quint test` は 102 run すべて通る。`quint run --invariant=invariant` は 20 歩 10000 本と 40 歩 20000 本で違反なし。40 歩 20000 本のうち 8 本が巻き戻しの相に入った（手元）。bug の action を `step` の `unwind` の代わりに置いた写しは、どちらも 40 歩 50000 本の `quint run` で違反を返し、その種で `sysFailureReachesTheSupervisor` を破る（手元）。
 
-`quint verify` には足していない。この仕様はもともと `quint-verify.json` に無く（2600 行、4 actor の木で、違反に要る歩数が 19）、CI の確かめは `scripts/quint-check-specs.sh` の `quint test` と `quint run` である。
+`quint verify` には足していない。この仕様はもともと `quint-verify.json` に無い。CI の確かめは `scripts/quint-check-specs.sh` の `quint test` と `quint run` である。手元で `quint verify`（quint 0.35.0）を試したが、どちらも Apalache が仕様を受け付けずに止まった。
+
+- 仕様のまま：run の読み込みで `Input was not a valid representation of the QuintIR` になった。
+- run を除いた写し（`--max-steps=3`）：`Expected a constant integer expression. Found: Cardinality(...)` になった。子の集合の大きさのように、定数でない集合の大きさを使う所が多い。
+
+`quint verify` で確かめるには、仕様を Apalache の受け付ける形に書き直す必要がある。違反に要る歩数も 19 ある。どちらもこの issue の範囲を越えるので、`quint verify` の代わりに次のものを置いた。
+
+- `expect(not(invariant))` の run。
+- bug の action を `step` に入れた写しの `quint run`。
+- Rust の負の対照。
 
 ## 再生と負の対照
 
