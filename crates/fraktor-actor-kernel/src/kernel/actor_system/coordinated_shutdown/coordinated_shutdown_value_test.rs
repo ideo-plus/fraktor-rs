@@ -359,10 +359,12 @@ fn dropping_the_shutdown_releases_its_pending_tasks_and_their_handles_hold_no_re
     })
     .unwrap();
   let shared = Arc::downgrade(&shutdown.shared);
+  let registry = Arc::downgrade(&shutdown.shared.registry);
 
   drop(shutdown);
 
   assert!(shared.upgrade().is_none(), "a task handle does not keep the shutdown alive");
+  assert!(registry.upgrade().is_none(), "a task handle does not keep the registry alive");
   assert_eq!(Arc::strong_count(&marker), 2, "the handle still owns the pending task's function");
   assert!(handle.cancel(), "a pending task is cancelled after its shutdown is gone");
   assert_eq!(Arc::strong_count(&marker), 1, "the cancellation dropped the function");
@@ -412,20 +414,78 @@ fn a_task_added_after_the_run_ended_is_not_kept() {
 
 #[test]
 fn a_panic_while_driving_leaves_the_run_drivable() {
-  let (shutdown, scheduler) = shutdown();
-  shutdown.add_task("a", "panics", || poll_fn(|_| -> Poll<TaskResult> { panic!("the task's future panics") })).unwrap();
-  let completion = Completion::default();
-  let pending = completion.clone();
-  shutdown.add_task("a", "waits", move || pending.future()).unwrap();
+  let scheduler = Arc::new(TestScheduler::default());
+  let panicked_once = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&panicked_once);
+  let log: ShutdownLog = Arc::new(move |level, _message| {
+    if level == LogLevel::Warning && !flag.swap(true, Ordering::AcqRel) {
+      panic!("the log panics");
+    }
+  });
+  let shutdown = CoordinatedShutdown::new(
+    settings(true, true, Duration::from_millis(200)),
+    Arc::clone(&scheduler) as Arc<dyn Scheduler>,
+    Arc::new(InlineTaskExecutor::new()),
+    log,
+  );
+  let held = Completion::default();
+  let holder = held.clone();
+  shutdown.add_task("a", "holds", move || holder.future()).unwrap();
+  shutdown.add_task("a", "fails", || ready(Err::<(), Box<dyn Error + Send + Sync>>("boom".into()))).unwrap();
+  let waiting = Completion::default();
+  let waits = waiting.clone();
+  waiting.complete(Ok(()));
+  shutdown.add_task("a", "waits", move || waits.future()).unwrap();
 
   let panicked = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| shutdown.run(UnknownReason)));
 
-  assert!(panicked.is_err());
+  assert!(panicked.is_err(), "the warning of the failed task panicked out of the run");
   assert!(!shutdown.shared.driver.lock().driving, "the unwound call gave up the driving");
-  completion.complete(Ok(()));
-  scheduler.advance(Duration::from_millis(200));
+  assert_eq!(waiting.returned(), None, "the poll of `waits` was still queued");
+  held.complete(Ok(()));
+  assert_eq!(waiting.returned(), Some(true), "the next wake drove the poll that was left queued");
   let run = shutdown.run(UnknownReason);
-  assert!(matches!(run.result(), Some(Ok(()))), "the wake and the timeout still drive the run: {run:?}");
+  assert!(matches!(run.result(), Some(Ok(()))), "the run ended without waiting for the timeout: {run:?}");
+}
+
+#[test]
+fn a_panic_in_a_task_is_the_failure_of_the_task() {
+  let scheduler = Arc::new(TestScheduler::default());
+  let (shutdown, lines) = shutdown_with(settings(true, false, Duration::from_millis(200)), &scheduler);
+  shutdown.add_task("a", "throws", || -> core::future::Ready<TaskResult> { panic!("thrown") }).unwrap();
+  shutdown.add_task("a", "polls", || poll_fn(|_| -> Poll<TaskResult> { panic!("polled") })).unwrap();
+  shutdown.add_task("b", "fails", || poll_fn(|_| -> Poll<TaskResult> { panic!("not recovered") })).unwrap();
+
+  let run = shutdown.run(UnknownReason);
+
+  let lines = lines.lock().unwrap().clone();
+  assert!(lines.contains(&(
+    LogLevel::Warning,
+    String::from("Task [throws] in phase [a] threw an exception before its future could be constructed: thrown")
+  )));
+  assert!(lines.contains(&(LogLevel::Warning, String::from("Task [polls] failed in phase [a]: polled"))));
+  match run.result() {
+    | Some(Err(error)) => assert_eq!(error.to_string(), "not recovered"),
+    | other => panic!("the panic in phase b, which does not recover, fails the run: {other:?}"),
+  }
+  assert_eq!(scheduler.pending(), 0, "no phase waits for its timeout");
+}
+
+#[test]
+fn a_cancelled_timeout_kept_by_the_scheduler_does_not_keep_the_shutdown() {
+  let (shutdown, scheduler) = shutdown();
+  let completion = Completion::default();
+  let pending = completion.clone();
+  shutdown.add_task("a", "ends", move || pending.future()).unwrap();
+  let run = shutdown.run(UnknownReason);
+  completion.complete(Ok(()));
+  assert!(matches!(run.result(), Some(Ok(()))), "the run ends: {run:?}");
+  assert_eq!(scheduler.state.lock().unwrap().entries.len(), 1, "the scheduler still holds the cancelled timeout");
+  let shared = Arc::downgrade(&shutdown.shared);
+
+  drop(shutdown);
+
+  assert!(shared.upgrade().is_none(), "the timeout holds the shutdown weakly");
 }
 
 /// The timeout of phase b fires while the last task of b is polled, and the

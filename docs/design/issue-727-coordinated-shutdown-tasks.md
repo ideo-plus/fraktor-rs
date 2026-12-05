@@ -42,7 +42,7 @@ phase を始めた後に、その phase や過ぎた phase へ登録したタス
 1. 設定が無い phase（依存として名前だけがある phase）に来たら、`UndefinedPhase` の失敗で run を終える。原典は `phases(phaseName)` の `NoSuchElementException` で止まる（722）。
 2. `enabled = false` の phase は飛ばす。タスクが登録されていれば `Phase [b] disabled through configuration, skipping [1] tasks.` を Info で出す（723-727、ケース 13）。
 3. タスクが一度も登録されていない phase は、すぐに終わったとみなす（728-731）。
-4. それ以外は、写し取った列のタスクをすべて `start` して関数を呼ぶ。走らせたタスクが 1 つも無ければ（全部取り消し済み）、その phase はすぐ終わる。走らせたタスクがあれば、関数をすべて呼び終えてから期限を予約する（737-761 で `phaseDef.run` の後に `after` を呼ぶのと同じ順）。
+4. それ以外は、期限を予約してから、写し取った列のタスクをすべて `start` して関数を呼ぶ。走らせたタスクが 1 つも無ければ（全部取り消し済み）、期限を取り消して、その phase はすぐ終わる。原典は `phaseDef.run` の後に `after` を呼ぶ（737-761）。予約を先にしたのは、panic を捕まえない host でタスクの関数が panic しても、phase が期限で終わるようにするためである。期限の起点の差は、関数を呼ぶ間の時間だけである。
 
 phase は、走らせたタスクがすべて終わったときか、期限が来たときに終わる（`Future.firstCompletedOf`、762）。次の phase は、その時点で開く。phase には開いた順に番号（epoch）を振り、期限と完了の知らせに番号を付ける。終わった phase に遅れて届いた知らせは、次の phase の数に入らない。期限の知らせは、列に積んだ時点でその phase に印を付ける。タスクの poll の途中で期限が来て、そのあと最後のタスクが終わっても、先に来た期限で phase を終える（単体試験 `a_timeout_that_fires_while_a_task_is_polled_wins_over_its_end`）。
 
@@ -53,6 +53,8 @@ run が終わったら、登録表はタスクを手放し、その後に登録�
 - `recover = true` の phase のタスクが失敗したら、`Task [a1] failed in phase [a]: boom` を Warning で出し、そのタスクを終わったものと数える（436-441、ケース 11）。同じ phase のほかのタスクは引き続き待つ。
 - `recover = false` の phase のタスクが失敗したら、その失敗で run を終える（`Future.sequence` の失敗、494-496）。
 - 期限が来たとき、`recover = true` なら `Coordinated shutdown phase [b] timed out after 100 milliseconds` を Warning で出して次の phase へ進む。`recover = false` なら、同じ文の `TimeoutException` で run を終え、後の phase は開かない（750-755、ケース 11、12）。期限の文は Scala の `FiniteDuration.toString` を写す。phase の期限はミリ秒で読む（子 A の設計）ので、`1 millisecond` と `<数> milliseconds` の 2 通りだけを書く。
+- タスクの関数や future が panic したら、execution host がそれを捕まえる場合（std の host）は、原典の例外と同じくそのタスクの失敗にする。関数の panic は `Task [..] in phase [..] threw an exception before its future could be constructed: ..`（443-451）、future の panic は `Task [..] failed in phase [..]: ..` で、どちらも recover の決まりに従う（単体試験 `a_panic_in_a_task_is_the_failure_of_the_task`）。panic を捕まえない no_std の host では、panic は run を駆動していた呼び出しへ抜け、そのタスクは終わらず、phase は先に予約した期限で終わる。
+- 期限の予約は、スケジューラが閉じるときにも走らせる（`FnSchedulerTask::run_on_close`）。原典のスケジューラは閉じるときに残りの予約を走らせ、`after` の期限がそこで来る。`actor-system-terminate` の phase でこれを早すぎる期限として扱う分岐（745-747）は子 C で足す。
 - 期限の予約がスケジューラの停止（`ScheduleError::SchedulerShutDown`）で拒まれたら、期限なしでタスクを待つ。原典が `after` の `IllegalStateException` を捕まえて `result` を返す（758-760）のと同じである。ほかの予約エラーは run の失敗にする。
 - 期限を過ぎて次へ進んだ phase のタスクは、そのまま走り続ける。原典のタスクの Future は phase と無関係に完了まで進むので、移植でも future を捨てずに、起こされたら poll を続ける。
 
@@ -65,7 +67,10 @@ run が終わったら、登録表はタスクを手放し、その後に登録�
 - run の入力は 3 種類である。phase を開く（`Open`）、タスクを poll する（`Poll`）、期限が来た（`Deadline`）。入力は列に積み、`driving` の印を立てた 1 つの呼び出しだけが順に取り出して処理する。ほかのスレッドや再入した呼び出しは、入力を積むだけで戻る。同期で完了した future や、poll の中で自分を起こした waker も、再帰せずに同じ列で処理される。
 - 完了型 `CoordinatedShutdownFuture` は、最初の結果だけを持つ。待ち手の waker の複製はロックの前に作り、不要になった複製、敗れた結果、起こす waker はロックを外してから破棄・呼び出しする。
 - 取消で外した関数と、終わった future は、ロックを外してから破棄する。関数の `Drop` が別のタスクを取り消しても止まらない（単体試験 `a_cancelled_function_is_dropped_after_the_locks_are_released`）。
-- 駆動している呼び出しがタスクや future の panic で巻き戻っても、`driving` の印を外す。残った入力は次の入力が駆動する（単体試験 `a_panic_while_driving_leaves_the_run_drivable`）。
+- 駆動している呼び出しが、ログやスケジューラ、捕まえない host でのタスクの panic で巻き戻っても、`driving` の印を外す。残った入力は次の入力が駆動する（単体試験 `a_panic_while_driving_leaves_the_run_drivable`）。
+- タスクの終了は、`started` から外すのと同じロックの中で数える。そのロックより後に積まれた期限は、終わったタスクに勝たない。
+- run の結果は、登録表がタスクを手放す前に知らせる。手放した関数の `Drop` が panic しても、結果は届いている。
+- run はタスクの waker と期限の予約が駆動し、どちらも `CoordinatedShutdown` を弱参照で持つ。拡張は系と同じだけ生きるので、run が終わる前に所有者をすべて捨てると、run は進まず完了しない。この契約は `run_from` の文書に書いた。
 - 駆動している呼び出しが無いとき、`wake` はその場で run を駆動し、呼んだスレッドで future を poll する。future が poll で取る mutex を持ったまま `wake` を呼ぶと止まるので、future はロックを外してから起こす前提を型の文書に書いた。原典は Future の続きを `internalDispatcher` で走らせる（717）。通知元と別の実行文脈で poll する直しは、系の dispatcher に載せる子 C で行う（[#1229](https://github.com/ideo-plus/fraktor-rs/issues/1229)）。
 - `alloc::task::Wake` と `Waker::from(Arc)` は、ポインターの atomic が無い target では使えない。そうした target の build は [#243](https://github.com/ideo-plus/fraktor-rs/issues/243) の範囲で、そこに書き足した。
 
@@ -127,7 +132,9 @@ Rust の再生（`coordinated_shutdown_mbt_test.rs`）は、手動のスケジ�
 
 ## 原典と違うところ
 
+- `total_timeout` の合計は飽和加算にした。原典の `FiniteDuration` の加算は上限を超えると例外を投げる。
+
 - Debug のログ（`Performing phase [..] with [..] tasks` など）は出さない。原典も Debug が有効なときだけ出す。
 - ログの発生源の名前は `CoordinatedShutdown` にした。原典は `Logging(system, classOf[CoordinatedShutdown])` の名前を使う。
 - `total_timeout` は、依存として名前だけがある phase の期限を数えない。原典はそこで `IllegalArgumentException` を投げる。
-- タスクの関数が例外を投げる経路（443-451）は写さない。Rust の関数は panic 以外に失敗を返せず、失敗は future の `Err` で返す。
+- panic を捕まえない no_std の host では、panic したタスクは失敗にならず、phase は期限で終わる。std の host では原典の例外と同じく失敗になる。

@@ -23,7 +23,8 @@ use alloc::string::String;
 use alloc::task::Wake;
 use alloc::vec::Vec;
 use core::error::Error;
-use core::future::Future;
+use core::fmt;
+use core::future::{ready, Future};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
@@ -34,6 +35,7 @@ use crate::kernel::actor_system::coordinated_shutdown::task_registry::TaskRegist
 use crate::kernel::actor_system::coordinated_shutdown::{
   CoordinatedShutdownError, CoordinatedShutdownFuture, CoordinatedShutdownSettings, Reason, ShutdownPhase,
 };
+use crate::kernel::execution_host::{catch_unwind, ignore_unwind};
 use crate::kernel::extension::Extension;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, Scheduler, TaskExecutor};
@@ -61,7 +63,12 @@ pub(crate) type ShutdownLog = Arc<dyn Fn(LogLevel, String) + Send + Sync>;
 /// shutdown owns its tasks until they start.
 ///
 /// A wake of a task's future may poll the future on the waking thread, so
-/// the future must be woken with no lock held that its poll takes.
+/// the future must be woken with no lock held that its poll takes. A panic
+/// in a task's function or future is the failure of the task, as an
+/// exception is in the original, when the execution host catches panics (a
+/// host on the standard library does). On a host that catches nothing, the
+/// panic unwinds to the caller that drove the run, the task never ends, and
+/// its phase ends at its timeout.
 pub struct CoordinatedShutdown {
   shared: Arc<Shared>,
 }
@@ -164,6 +171,10 @@ impl CoordinatedShutdown {
   /// that times out ends the run with a failure when the phase does not
   /// recover, and is logged as a warning when it does. A `from_phase` that
   /// is not a phase runs no phase.
+  ///
+  /// The run is driven by the shutdown's tasks and timeouts, which hold the
+  /// shutdown weakly: the extension lives as long as its system, and a run
+  /// whose shutdown is dropped before it ends does not complete.
   pub fn run_from<R: Reason>(&self, reason: R, from_phase: Option<&str>) -> CoordinatedShutdownFuture {
     let reason: Arc<dyn Reason> = Arc::new(reason);
     let first = {
@@ -213,7 +224,14 @@ impl CoordinatedShutdown {
   /// nothing.
   pub fn total_timeout(&self) -> Duration {
     let phases = self.shared.settings.phases();
-    self.shared.registry.phases().iter().filter_map(|phase| phases.get(phase)).map(ShutdownPhase::timeout).sum()
+    self
+      .shared
+      .registry
+      .phases()
+      .iter()
+      .filter_map(|phase| phases.get(phase))
+      .map(ShutdownPhase::timeout)
+      .fold(Duration::ZERO, Duration::saturating_add)
   }
 
   /// The phases a task may be added to: the defined phases and the phases
@@ -268,7 +286,47 @@ struct StartedTask {
   name: String,
   phase: String,
   recover: bool,
+  /// The task's function panicked before it returned its future.
+  thrown: bool,
   future: Option<TaskFuture>,
+}
+
+/// The failure of a task whose function or future panicked, with the text
+/// the panic carried.
+#[derive(Debug)]
+struct TaskPanicked {
+  message: String,
+}
+
+impl TaskPanicked {
+  fn boxed(payload: fraktor_actor_port::PanicPayload) -> Box<dyn Error + Send + Sync> {
+    let message = match payload.downcast_ref::<&'static str>() {
+      | Some(text) => String::from(*text),
+      | None => payload.downcast_ref::<String>().cloned().unwrap_or_else(|| String::from("a panic")),
+    };
+    ignore_unwind(|| drop(payload));
+    Box::new(Self { message })
+  }
+}
+
+impl fmt::Display for TaskPanicked {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(&self.message)
+  }
+}
+
+impl Error for TaskPanicked {}
+
+/// What the end of a task does to its phase.
+enum Verdict {
+  /// The phase has ended or timed out; the end changes nothing.
+  Ignored,
+  /// The phase waits for other tasks.
+  Counted,
+  /// The last task of the phase has ended.
+  Settles,
+  /// The task failed in a phase that does not recover: the run fails.
+  Fails,
 }
 
 /// The state of the run. Only the thread that drives the run, the one that
@@ -287,6 +345,31 @@ struct Driver {
 impl Driver {
   fn is_current(&self, epoch: u64) -> bool {
     !self.ended && self.phase.as_ref().is_some_and(|phase| phase.epoch == epoch)
+  }
+
+  /// Counts the end of a task of the phase opened as `epoch`, in the same
+  /// lock that takes the task out, so a timeout queued after the end does not
+  /// win over it. A failure in a phase that recovers counts as an end
+  /// (`CoordinatedShutdown.scala:436-441`); in a phase that does not
+  /// recover, it ends the run.
+  fn count_end(&mut self, epoch: u64, recover: bool, succeeded: bool) -> Verdict {
+    if !self.is_current_and_open(epoch) {
+      return Verdict::Ignored;
+    }
+    if !succeeded && !recover {
+      return Verdict::Fails;
+    }
+    match self.phase.as_mut() {
+      | Some(active) => {
+        active.outstanding -= 1;
+        if active.outstanding == 0 {
+          Verdict::Settles
+        } else {
+          Verdict::Counted
+        }
+      },
+      | None => Verdict::Ignored,
+    }
   }
 
   /// Whether the phase opened as `epoch` is current and its timeout has not
@@ -398,11 +481,20 @@ impl Shared {
         });
         epoch
       };
+      // The timeout is scheduled before the tasks start, so that a phase
+      // whose task function panics still ends at its timeout.
+      self.arm_deadline(epoch, phase.timeout());
+      if !self.driver.lock().is_current(epoch) {
+        return;
+      }
       for (index, task) in tasks.iter().enumerate() {
         let Some(factory) = task.start() else {
           continue;
         };
-        let future = factory();
+        let (future, thrown): (TaskFuture, bool) = match catch_unwind(factory) {
+          | Ok(future) => (future, false),
+          | Err(payload) => (Box::pin(ready(Err(TaskPanicked::boxed(payload)))), true),
+        };
         let mut driver = self.driver.lock();
         driver.started.insert(
           (epoch, index),
@@ -410,6 +502,7 @@ impl Shared {
             name: String::from(task.name()),
             phase: name.clone(),
             recover: phase.recover(),
+            thrown,
             future: Some(future),
           },
         );
@@ -419,28 +512,24 @@ impl Shared {
         driver.inputs.push_back(Input::Poll { epoch, index });
       }
       drop(tasks);
-      let waiting = {
-        let mut driver = self.driver.lock();
-        let waiting = driver.phase.as_ref().is_some_and(|active| active.epoch == epoch && active.outstanding > 0);
-        if !waiting && driver.is_current(epoch) {
-          driver.phase = None;
-        }
-        waiting
-      };
+      let waiting =
+        self.driver.lock().phase.as_ref().is_some_and(|active| active.epoch == epoch && active.outstanding > 0);
       if waiting {
-        self.arm_deadline(epoch, phase.timeout());
         return;
       }
+      self.close_phase(epoch);
     }
   }
 
   /// Schedules the timeout of the phase opened as `epoch`
   /// (`after(timeout, system.scheduler)`, `CoordinatedShutdown.scala:740-761`).
   /// A scheduler that has shut down leaves the phase waiting for its tasks,
-  /// as the original catches the `IllegalStateException` of `after`.
+  /// as the original catches the `IllegalStateException` of `after`. A
+  /// scheduler that shuts down after the timeout was scheduled runs it then,
+  /// as the original's scheduler runs its pending tasks when it closes.
   fn arm_deadline(&self, epoch: u64, timeout: Duration) {
     let this = self.this.clone();
-    let task = Arc::new(FnSchedulerTask::new(move || {
+    let task = Arc::new(FnSchedulerTask::run_on_close(move || {
       if let Some(shared) = this.upgrade() {
         shared.submit(Input::Deadline { epoch });
       }
@@ -470,7 +559,10 @@ impl Shared {
       return;
     };
     let waker = Waker::from(Arc::new(TaskWaker { shared: self.this.clone(), epoch, index }));
-    let polled = future.as_mut().poll(&mut Context::from_waker(&waker));
+    let polled = match catch_unwind(|| future.as_mut().poll(&mut Context::from_waker(&waker))) {
+      | Ok(polled) => polled,
+      | Err(payload) => Poll::Ready(Err(TaskPanicked::boxed(payload))),
+    };
     drop(waker);
     match polled {
       | Poll::Pending => {
@@ -487,44 +579,38 @@ impl Shared {
         drop(unused);
       },
       | Poll::Ready(result) => {
-        let ended = self.driver.lock().started.remove(&(epoch, index));
+        let (ended, verdict) = {
+          let mut driver = self.driver.lock();
+          let ended = driver.started.remove(&(epoch, index));
+          let verdict = match &ended {
+            | Some(task) => driver.count_end(epoch, task.recover, result.is_ok()),
+            | None => Verdict::Ignored,
+          };
+          (ended, verdict)
+        };
         drop(future);
-        if let Some(task) = ended {
-          self.task_ended(epoch, &task, result);
+        if let (Some(task), Err(error)) = (&ended, &result) {
+          if task.recover && task.thrown {
+            self.log(
+              LogLevel::Warning,
+              format!(
+                "Task [{}] in phase [{}] threw an exception before its future could be constructed: {error}",
+                task.name, task.phase
+              ),
+            );
+          } else if task.recover {
+            self.log(LogLevel::Warning, format!("Task [{}] failed in phase [{}]: {error}", task.name, task.phase));
+          }
+        }
+        match (verdict, result) {
+          | (Verdict::Fails, Err(error)) => self.finish(Err(Arc::from(error))),
+          | (Verdict::Settles, _) => {
+            self.close_phase(epoch);
+            self.open_phases();
+          },
+          | _ => {},
         }
       },
-    }
-  }
-
-  /// Counts the end of a task of the phase opened as `epoch`. A failure of a
-  /// task in a phase that recovers is logged and counts as an end
-  /// (`CoordinatedShutdown.scala:436-441`); in a phase that does not
-  /// recover, it ends the run.
-  fn task_ended(&self, epoch: u64, task: &StartedTask, result: Result<(), Box<dyn Error + Send + Sync>>) {
-    if let Err(error) = result {
-      if task.recover {
-        self.log(LogLevel::Warning, format!("Task [{}] failed in phase [{}]: {error}", task.name, task.phase));
-      } else {
-        if self.driver.lock().is_current_and_open(epoch) {
-          self.finish(Err(Arc::from(error)));
-        }
-        return;
-      }
-    }
-    let settled = {
-      let mut driver = self.driver.lock();
-      let current = driver.is_current(epoch);
-      match driver.phase.as_mut() {
-        | Some(active) if current => {
-          active.outstanding -= 1;
-          active.outstanding == 0 && !active.expired
-        },
-        | _ => false,
-      }
-    };
-    if settled {
-      self.close_phase(epoch);
-      self.open_phases();
     }
   }
 
@@ -578,8 +664,8 @@ impl Shared {
     if let Some(deadline) = closed.and_then(|phase| phase.deadline) {
       deadline.cancel();
     }
-    self.registry.close();
     self.completion.complete(outcome);
+    self.registry.close();
   }
 }
 

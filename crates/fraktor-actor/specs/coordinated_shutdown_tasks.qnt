@@ -176,7 +176,16 @@ module coordinated_shutdown_tasks {
       },
   }
 
+  // A run fails on a task only in a phase that does not recover, when a task
+  // of the phase failed in this step.
+  val failsOnlyWithoutRecover = before.result == Open and state.result == TaskFailed implies all {
+    before.active != 0,
+    not(recovers(state, before.active)),
+    before.batch.exists(id => before.tasks.get(id).outcome == Incomplete and state.tasks.get(id).outcome == Failed),
+  }
+
   val invariant = all {
+    failsOnlyWithoutRecover,
     reasonIsKept,
     resultIsFinal,
     runsOnlyWhenItsPhaseOpens,
