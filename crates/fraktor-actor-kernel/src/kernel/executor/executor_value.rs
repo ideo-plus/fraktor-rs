@@ -4978,7 +4978,7 @@ impl SharedTables {
     if watchee_self && !watcher_self {
       let previous = cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone());
       if previous.is_none() && self.is_debug_lifecycle() {
-        self.publish_debug(&self_ref, &format!("now watched by {watcher}"));
+        self.publish_debug(&self_ref, &alloc::format!("now watched by {watcher}"));
       }
     } else if !watchee_self && watcher_self {
       self.cell_watch(cell, &watchee, None);
@@ -4993,7 +4993,7 @@ impl SharedTables {
     if watchee_self && !watcher_self {
       let removed = cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
       if removed.is_some() && self.is_debug_lifecycle() {
-        self.publish_debug(&self_ref, &format!("no longer watched by {watcher}"));
+        self.publish_debug(&self_ref, &alloc::format!("no longer watched by {watcher}"));
       }
     } else if !watchee_self && watcher_self {
       self.cell_unwatch(cell, &watchee);
@@ -6257,7 +6257,7 @@ impl SharedTables {
           mailbox.with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()));
         if let Some(previous) = previous {
           if previous.is_none() && self.is_debug_lifecycle() {
-            self.publish_debug(target, &format!("now watched by {watcher}"));
+            self.publish_debug(target, &alloc::format!("now watched by {watcher}"));
           }
           return true;
         }
@@ -6402,7 +6402,7 @@ impl SharedTables {
           let removed = mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key()));
           if let Some(removed) = removed {
             if removed.is_some() && self.is_debug_lifecycle() {
-              self.publish_debug(target, &format!("no longer watched by {watcher}"));
+              self.publish_debug(target, &alloc::format!("no longer watched by {watcher}"));
             }
             return;
           }
