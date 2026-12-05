@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+mod checked_cell;
 mod context;
 mod key;
 mod keyed_cell;
@@ -26,6 +27,7 @@ mod owner_record;
 mod root_key;
 mod spin_raw_lock;
 
+pub use checked_cell::CheckedCell;
 pub use context::host_context;
 pub use key::Key;
 pub use keyed_cell::KeyedCell;

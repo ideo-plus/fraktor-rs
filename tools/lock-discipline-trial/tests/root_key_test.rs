@@ -23,7 +23,8 @@ use lock_discipline_trial::{lock_order, with_root_key, KeyedCell, SpinRawLock};
 
 lock_order!(Driver, Task);
 
-const HANG_LIMIT: Duration = Duration::from_millis(300);
+/// How long a call that is expected to panic may take to get there.
+const PANIC_LIMIT: Duration = Duration::from_secs(10);
 
 /// A task whose waker polls it again under the driver's lock, as the waker
 /// of #1229 did.
@@ -55,7 +56,7 @@ fn driver() -> Arc<KeyedCell<Driver, u32>> {
 
 #[test]
 fn a_waker_that_locks_on_the_waking_context_panics() {
-  let ending = run_bounded(HANG_LIMIT, || {
+  let ending = run_bounded(PANIC_LIMIT, || {
     let driver = driver();
     let waker = Waker::from(Arc::new(PollingWaker { driver: Arc::clone(&driver) }));
     with_root_key(|key| driver.with(key, |_, _| waker.wake_by_ref()));

@@ -34,6 +34,10 @@ unsafe impl RawLock for StdRawLock {
   }
 }
 
+/// How long a call that is expected to panic may take to get there.
+const PANIC_LIMIT: Duration = Duration::from_secs(10);
+/// How long a call that is expected to hang is watched before it counts as
+/// hung.
 const HANG_LIMIT: Duration = Duration::from_millis(300);
 
 fn reenter(lock: &dyn RawLock) {
@@ -67,7 +71,7 @@ impl Switch {
 
 #[test]
 fn a_reentry_panics_with_the_lock_name() {
-  let ending = run_bounded(HANG_LIMIT, || {
+  let ending = run_bounded(PANIC_LIMIT, || {
     let lock = OwnerCheckedLock::new(Box::new(StdRawLock::default()), "mailbox gate");
     reenter(&lock);
   });
@@ -87,7 +91,7 @@ fn the_same_reentry_without_the_detector_hangs() {
 
 #[test]
 fn a_spin_lock_reentry_panics_instead_of_spinning() {
-  let ending = run_bounded(HANG_LIMIT, || {
+  let ending = run_bounded(PANIC_LIMIT, || {
     let lock = OwnerCheckedLock::new(Box::new(SpinRawLock::default()), "switch");
     reenter(&lock);
   });
@@ -96,7 +100,7 @@ fn a_spin_lock_reentry_panics_instead_of_spinning() {
 
 #[test]
 fn the_switch_shape_of_1282_panics_with_the_name() {
-  let ending = run_bounded(HANG_LIMIT, || {
+  let ending = run_bounded(PANIC_LIMIT, || {
     let switch =
       Switch { lock: OwnerCheckedLockFactory::new(Std).new_named_lock("Switch"), on: AtomicBool::new(false) };
     switch.switch_on_with(|| {

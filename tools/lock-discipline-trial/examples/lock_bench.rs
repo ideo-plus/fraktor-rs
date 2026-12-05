@@ -16,15 +16,17 @@ use std::{
 };
 
 use fraktor_actor_port::sync::RawLock;
-use lock_discipline_trial::{host_context, lock_order, with_root_key, KeyedCell, OwnerCheckedLock, SpinRawLock};
+use lock_discipline_trial::{
+  host_context, lock_order, with_root_key, CheckedCell, KeyedCell, OwnerCheckedLock, SpinRawLock,
+};
 
 lock_order!(Bench);
 
 const SINGLE_OPS: u64 = 2_000_000;
 const SINGLE_ROUNDS: usize = 15;
 const THREADS: usize = 4;
-const SHARED_OPS: u64 = 200_000;
-const SHARED_ROUNDS: usize = 9;
+const SHARED_OPS: u64 = 2_000_000;
+const SHARED_ROUNDS: usize = 7;
 
 #[derive(Default)]
 struct StdRawLock(Mutex<()>);
@@ -57,6 +59,19 @@ impl Counted {
     // SAFETY: the lock is held while the section runs.
     self.lock.lock(&mut || unsafe { *count += 1 });
   }
+
+  /// Panics unless every acquisition ran its section.
+  fn expect(&self, ops: u64) {
+    // SAFETY: the threads that bumped the count have been joined.
+    assert_eq!(unsafe { *self.count.get() }, ops, "every acquisition ran its section");
+  }
+
+  /// Reads the context as the detector does, outside the section, without
+  /// recording it: the control that tells the read from the record.
+  fn bump_after_reading_context(&self) {
+    black_box(host_context());
+    self.bump();
+  }
 }
 
 fn spin_lock() -> Box<dyn RawLock> {
@@ -87,7 +102,9 @@ fn single(name: &str, make: impl Fn() -> Box<dyn RawLock>) -> String {
   let samples = (0..SINGLE_ROUNDS)
     .map(|_| {
       let counted = Counted::new(make());
-      per_op(SINGLE_OPS, || (0..SINGLE_OPS).for_each(|_| black_box(&counted).bump()))
+      let ns = per_op(SINGLE_OPS, || (0..SINGLE_OPS).for_each(|_| black_box(&counted).bump()));
+      counted.expect(SINGLE_OPS);
+      ns
     })
     .collect();
   summary(name, samples)
@@ -108,11 +125,25 @@ fn single_keyed() -> String {
     .map(|_| {
       let cell = KeyedCell::<Bench, u64>::new(spin_lock(), 0);
       with_root_key(|key| {
-        per_op(SINGLE_OPS, || (0..SINGLE_OPS).for_each(|_| black_box(&cell).with(key, |n, _| *n += 1)))
+        let ns = per_op(SINGLE_OPS, || (0..SINGLE_OPS).for_each(|_| black_box(&cell).with(key, |n, _| *n += 1)));
+        assert_eq!(cell.with(key, |n, _| *n), SINGLE_OPS, "every acquisition ran its section");
+        ns
       })
     })
     .collect();
   summary("KeyedCell over the spin RawLock", samples)
+}
+
+fn single_checked_cell() -> String {
+  let samples = (0..SINGLE_ROUNDS)
+    .map(|_| {
+      let cell = CheckedCell::new(spin_lock(), "bench", 0_u64);
+      let ns = per_op(SINGLE_OPS, || (0..SINGLE_OPS).for_each(|_| black_box(&cell).with(|n| *n += 1)));
+      assert_eq!(cell.with(|n| *n), SINGLE_OPS, "every acquisition ran its section");
+      ns
+    })
+    .collect();
+  summary("CheckedCell over the spin RawLock", samples)
 }
 
 fn single_context() -> String {
@@ -129,6 +160,10 @@ fn single_context() -> String {
 }
 
 fn shared(name: &str, make: impl Fn() -> Box<dyn RawLock>) -> String {
+  shared_with(name, make, Counted::bump)
+}
+
+fn shared_with(name: &str, make: impl Fn() -> Box<dyn RawLock>, bump: fn(&Counted)) -> String {
   let samples = (0..SHARED_ROUNDS)
     .map(|_| {
       let counted = Arc::new(Counted::new(make()));
@@ -139,14 +174,16 @@ fn shared(name: &str, make: impl Fn() -> Box<dyn RawLock>) -> String {
           let barrier = Arc::clone(&barrier);
           std::thread::spawn(move || {
             barrier.wait();
-            (0..SHARED_OPS).for_each(|_| black_box(&*counted).bump());
+            (0..SHARED_OPS).for_each(|_| bump(black_box(&*counted)));
           })
         })
         .collect();
-      per_op(SHARED_OPS * THREADS as u64, || {
+      let ns = per_op(SHARED_OPS * THREADS as u64, || {
         barrier.wait();
         workers.into_iter().for_each(|worker| worker.join().expect("worker"));
-      })
+      });
+      counted.expect(SHARED_OPS * THREADS as u64);
+      ns
     })
     .collect();
   summary(name, samples)
@@ -163,6 +200,7 @@ fn main() {
     single("dyn RawLock (std)", std_lock),
     single("OwnerCheckedLock (std)", || checked(std_lock())),
     single_keyed(),
+    single_checked_cell(),
     single_context(),
   ] {
     out.push_str(&line);
@@ -173,6 +211,7 @@ fn main() {
   for line in [
     shared("dyn RawLock (spin)", spin_lock),
     shared("OwnerCheckedLock (spin)", || checked(spin_lock())),
+    shared_with("dyn RawLock (spin), context read outside", spin_lock, Counted::bump_after_reading_context),
     shared("dyn RawLock (std)", std_lock),
     shared("OwnerCheckedLock (std)", || checked(std_lock())),
   ] {
