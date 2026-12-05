@@ -16,8 +16,8 @@
 
 //! An actor whose log carries a diagnostic context for each message.
 
+use crate::kernel::actor::logging::{empty_mdc, LogPublisher, Mdc};
 use crate::kernel::actor::Actor;
-use crate::kernel::actor::Logging::{empty_mdc, LogPublisher, Mdc};
 use crate::kernel::message::Message;
 
 /// An actor whose log carries the diagnostic context of the message it is
@@ -36,7 +36,7 @@ use crate::kernel::message::Message;
 /// hands the factory the actor's log. The log publishes on the system's event
 /// stream with the actor's path as its source, as Pekko's `Logging(this)` does.
 /// Subscribers can read the concrete actor type through
-/// [`LogEvent::actor_log_class`](crate::kernel::actor::Logging::LogEvent::actor_log_class).
+/// [`LogEvent::actor_log_class`](crate::kernel::actor::logging::LogEvent::actor_log_class).
 pub trait DiagnosticActorLogging: Actor {
   /// Returns the log the diagnostic context is installed on.
   ///

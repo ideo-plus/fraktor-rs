@@ -19,7 +19,7 @@
 use alloc::string::ToString;
 use core::any::Any;
 
-use crate::kernel::actor::Logging::ActorLogClass;
+use crate::kernel::actor::logging::ActorLogClass;
 use crate::kernel::actor::{
   dispatch_settings::MailboxRequirement, Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging,
 };

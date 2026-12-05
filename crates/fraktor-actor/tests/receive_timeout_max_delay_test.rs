@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::Logging::{Error as LogError, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Error as LogError, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, Props, ReceiveTimeout, ReceiveTimeoutSetting, FSM_TIMER_MAX_DELAY,
 };

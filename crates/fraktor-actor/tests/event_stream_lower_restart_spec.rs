@@ -37,7 +37,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{
+use fraktor_actor::kernel::actor::logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};

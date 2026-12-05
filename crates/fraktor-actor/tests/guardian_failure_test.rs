@@ -59,9 +59,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 #[cfg(feature = "test-support")]
 use fraktor_actor::kernel::actor::test_support::ActorHandle;
-use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, IllegalStateException,
   InvalidActorNameException, Kill, PoisonPill, Props, SuppressedDeadLetter, Terminated,

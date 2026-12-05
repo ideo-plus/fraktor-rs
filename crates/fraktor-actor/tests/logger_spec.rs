@@ -50,7 +50,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::Logging::{
+use fraktor_actor::kernel::actor::logging::{
   Debug, Error, EventSink, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized, Mdc,
   MdcValue, Warning,
 };

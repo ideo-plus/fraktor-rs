@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Debug, Error, Info, LogEvent, LogLevel, LogPublisher, Warning};
+use fraktor_actor::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, LogPublisher, Warning};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use fraktor_actor::kernel::actor::Logging::{Debug, Error, Info, LogEvent, LogLevel, Mdc, Warning};
+use fraktor_actor::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Mdc, Warning};
 
 #[derive(Default)]
 struct ExternalEvent(Mdc);

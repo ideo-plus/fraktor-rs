@@ -21,7 +21,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{Info, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::logging::{Info, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{
   AllDeadLetters, DeadLetter, DeadLetterSuppression, Kill, PoisonPill, SuppressedDeadLetter, Terminated,
 };

@@ -19,7 +19,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{Debug, LogClass, LogEvent, LogLevel, LogPublisher};
+use fraktor_actor::kernel::actor::logging::{Debug, LogClass, LogEvent, LogLevel, LogPublisher};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, PoolKind, Props, RouterConfig,
   UnhandledMessage,

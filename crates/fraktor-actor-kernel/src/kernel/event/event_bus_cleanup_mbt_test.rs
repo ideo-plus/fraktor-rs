@@ -28,7 +28,7 @@ use serde::Deserialize;
 use super::super::{ActorEventBus, SharedSubscriptions};
 use super::mpsc;
 use crate::kernel::{
-  actor::{Logging::Debug, UnhandledMessage},
+  actor::{logging::Debug, UnhandledMessage},
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::{EventClass, EventStream},

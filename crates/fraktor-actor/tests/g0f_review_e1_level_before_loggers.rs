@@ -32,7 +32,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{Error, InitializeLogger, LogLevel};
+use fraktor_actor::kernel::actor::logging::{Error, InitializeLogger, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::EventStream;
@@ -56,7 +56,7 @@ impl Actor for ForwardingLogger {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
       let _ = bus;
-      context.tell(&context.self_ref(), fraktor_actor::kernel::actor::Logging::LoggerInitialized);
+      context.tell(&context.self_ref(), fraktor_actor::kernel::actor::logging::LoggerInitialized);
       return;
     }
     if message.is::<Error>() {

@@ -375,7 +375,7 @@ impl ActorSystem {
   /// `TestEventListener`; the event stream gets the `UnhandledMessage` either
   /// way. A sink outside tests therefore sees one warning per unhandled
   /// message. A system created without a sink drops the events.
-  pub fn set_event_sink(&self, sink: Arc<dyn crate::kernel::actor::Logging::EventSink>) {
+  pub fn set_event_sink(&self, sink: Arc<dyn crate::kernel::actor::logging::EventSink>) {
     Executor::lend(&self.executor, |executor| executor.set_event_sink(sink));
   }
 
@@ -993,7 +993,7 @@ impl ActorSystem {
   ///
   /// The test kit reads it back to arm an `EventFilter` for the duration of an
   /// `intercept`.
-  pub fn event_sink(&self) -> Option<Arc<dyn crate::kernel::actor::Logging::EventSink>> {
+  pub fn event_sink(&self) -> Option<Arc<dyn crate::kernel::actor::logging::EventSink>> {
     Executor::lend(&self.executor, |executor| executor.event_sink())
   }
 }

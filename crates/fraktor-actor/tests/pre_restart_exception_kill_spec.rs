@@ -37,7 +37,7 @@ use core::time::Duration;
 
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::Logging::{Error, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Error, LogEvent};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorKilledException, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

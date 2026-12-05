@@ -21,8 +21,8 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::fmt;
 
-use crate::kernel::actor::Logging::log_publisher::format_template;
-use crate::kernel::actor::Logging::{Error, Info, LogClass, LogMarker};
+use crate::kernel::actor::logging::log_publisher::format_template;
+use crate::kernel::actor::logging::{Error, Info, LogClass, LogMarker};
 use crate::kernel::event::EventStream;
 
 /// Publishes marked log events on an event stream.
@@ -55,7 +55,7 @@ impl LogMarkerAdapter {
   /// Mirrors `MarkerLoggingAdapter.info(marker, template, arg1)` when `arg1` is
   /// an array: Pekko spreads the array so that each element fills its own `{}`
   /// placeholder. The port takes the elements as one slice and formats them as
-  /// [`LogPublisher::log`](crate::kernel::actor::Logging::LogPublisher::log)
+  /// [`LogPublisher::log`](crate::kernel::actor::logging::LogPublisher::log)
   /// does: left to right, one element per placeholder, an unmatched `{}` left as
   /// written, and ` WARNING arguments left: <n>` for elements beyond the
   /// placeholders.

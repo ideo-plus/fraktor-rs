@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{EventSink, Info, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::logging::{EventSink, Info, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeadLetter, DeadLetterSuppression, Fsm, FsmState, FsmView, Kill, PoisonPill, Props,
   SuppressedDeadLetter, Terminated,

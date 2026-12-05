@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::vec::Vec;
 
 use super::MessageQueue;
-use crate::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
+use crate::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::next_actor_ref;

@@ -27,7 +27,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Debug, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, ActorCreationError, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
