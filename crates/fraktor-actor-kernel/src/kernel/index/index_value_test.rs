@@ -351,3 +351,53 @@ fn a_write_from_the_comparator_is_kept_and_the_enclosing_write_runs_again() {
     assert_eq!(index.value_iterator(&2), [99]);
   });
 }
+
+// #1340: `for_each` and `find_value` hand their closures clones, so a value
+// with interior mutability cannot be changed in the index through them.
+#[test]
+fn closures_receive_clones_not_the_stored_values() {
+  use core::cell::Cell;
+
+  let index: Index<u8, Cell<u8>> = Index::new(4, |a: &Cell<u8>, b: &Cell<u8>| a.get().cmp(&b.get()));
+  index.put(1, Cell::new(10));
+  index.put(1, Cell::new(20));
+  index.for_each(|_, value| value.set(99));
+  let found = index.find_value(&1, |value| {
+    value.set(98);
+    true
+  });
+  assert_eq!(found.map(|value| value.get()), Some(98));
+  assert_eq!(index.value_iterator(&1).iter().map(Cell::get).collect::<Vec<_>>(), [10, 20]);
+}
+
+// #1340: `remove_key` clones the values before it publishes the removal, so
+// a `Clone` that panics leaves the key and its values in the index.
+#[test]
+fn a_panicking_clone_leaves_the_key_in_place() {
+  use core::sync::atomic::{AtomicBool, Ordering};
+  use std::sync::Arc;
+
+  struct Fragile {
+    id: u8,
+    panics: Arc<AtomicBool>,
+  }
+
+  impl Clone for Fragile {
+    fn clone(&self) -> Self {
+      assert!(!self.panics.load(Ordering::SeqCst), "the clone panics");
+      Self { id: self.id, panics: Arc::clone(&self.panics) }
+    }
+  }
+
+  let panics = Arc::new(AtomicBool::new(false));
+  let index: Index<u8, Fragile> = Index::new(4, |a: &Fragile, b: &Fragile| a.id.cmp(&b.id));
+  index.put(1, Fragile { id: 10, panics: Arc::clone(&panics) });
+  panics.store(true, Ordering::SeqCst);
+  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| index.remove_key(&1)));
+  assert!(outcome.is_err(), "the clone panicked");
+  panics.store(false, Ordering::SeqCst);
+  assert_eq!(
+    index.remove_key(&1).map(|values| values.iter().map(|value| value.id).collect::<Vec<_>>()),
+    Some(Vec::from([10]))
+  );
+}

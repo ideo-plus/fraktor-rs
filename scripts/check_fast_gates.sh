@@ -65,6 +65,7 @@ if selected python; then
   uv run --with pyyaml python3 ledger/tools/reverify_against_test.py
   uv run --with pyyaml python3 ledger/tools/relocate_nodes_test.py
   uv run --with pyyaml python3 ledger/tools/report_ledger_1to1_test.py
+  uv run --with pyyaml python3 ledger/tools/spec_port_gaps_test.py
   uv run --with pyyaml python3 tools/license-headers/classify_file_origin_test.py
   uv run --with pyyaml python3 tools/license-headers/license_headers_test.py
   uv run --with pyyaml python3 tools/pekko-source/prepare_pekko_source_test.py
