@@ -26,6 +26,11 @@
 - `kill_is_a_message`：`Kill` が受信キューに入り、target が動き続ける。`sendKill` の段で退ける。
 - `queue_is_kept`：止まった target が受信キューを dead letters に送らない。止める段で退ける。
 
+[#1257](https://github.com/ideo-plus/fraktor-rs/issues/1257) で、上の 2 点（別のスレッドからの `Identify`・`Kill`、止まるときに処理中のメッセージ）も同じ仕様の run にした。`identifyFromAnotherThreadIsAnsweredTest` と `killFromAnotherThreadStopsTheWatchedTargetTest` は、中継のアクターが `receive` の中で起こしたスレッドから送り、系を駆動するスレッドが系を持ったままにする。`messageInHandGoesToDeadLettersTest` は、AutoPilot が target にもう 1 通送ってから target を止め、処理中のメッセージと後ろのメッセージの 2 通が dead letters に届くことを見る。負の対照は #1192 の最初の形を表す 2 つの変異で、どちらも再生が退ける。
+
+- `sender_enters_the_system`：送り手のスレッドが系に入って失敗し、答えも停止も起きない。`sendIdentifyFromAnotherThread`・`sendKillFromAnotherThread` の段で退ける。
+- `in_hand_is_kept`：処理中のメッセージと後ろのメッセージが dead letters に届かない。`stopWithAMessageInHand` の段で退ける。
+
 ## 残る差
 
 - 原典の `postStop` は watcher に `Terminated` を送る前に走る（`dungeon/FaultHandling.scala:247-269` の `finishTerminate`）。fraktor の `on_termination` は、kernel が watcher に知らせたあとで呼ばれる（`executor_value.rs` の `finish_function_ref`）。そのため `Terminated` を送ってから `DeadLetter` を送る。同じ probe が watch と dead letters の購読を兼ねると、受け取る順が原典と逆になりうる。kernel の function ref に止まる前の口が無いため、testkit だけでは合わせられない。
