@@ -1,0 +1,94 @@
+//! Cases for `lock-callback`: the shapes of PR #1258 and #1229 are reported,
+//! and the same code that drops the guard first is not.
+
+use std::path::PathBuf;
+
+use syn_check::{layout::Layout, options::Options};
+
+const SAMPLE: &str = "tests/ui/synthetic/lock-callback/crates/sample/src";
+
+fn violations(file: &str) -> Vec<(usize, String)> {
+  let options = Options { layout: Layout::Ng, rules: Some(vec!["lock-callback".to_string()]) };
+  let report = syn_check::run(&[PathBuf::from(format!("{SAMPLE}/{file}"))], &options).expect("run the checker");
+  report.violations.iter().map(|violation| (violation.position.line, violation.message.clone())).collect()
+}
+
+fn lines(file: &str) -> Vec<usize> {
+  violations(file).into_iter().map(|(line, _)| line).collect()
+}
+
+/// PR #1258：`contains` の `PartialEq`（19）、`head` の `cloned`（26）、`snapshot` の
+/// `cloned`（33）。ガードは同じファイルの `fn lock(&self) -> MutexGuard<..>` が返す一時値。
+/// ロックの中で `len` を読むだけの `size` は違反にならない。
+#[test]
+fn the_stash_buffer_of_pr_1258_is_reported() {
+  let found = violations("stash_buffer_held.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![19, 26, 33]);
+  assert!(found[0].1.contains("`contains`（`PartialEq` の実装）"), "{}", found[0].1);
+  assert!(found[1].1.contains("`cloned`（`Clone` の実装）"), "{}", found[1].1);
+}
+
+/// 負の対照：同じ 3 つを、ロックの中では `Arc` を写すだけにし、T の実装はガードを
+/// 落としてから呼ぶ形に直すと、何も報告しない。
+#[test]
+fn the_stash_buffer_that_releases_the_guard_first_passes() {
+  assert_eq!(lines("stash_buffer_released.rs"), Vec::<usize>::new());
+}
+
+/// #1229：`let` で持ったガード（20）、`if let` の頭で作った一時のガード（26）、
+/// `match` の頭で作った一時のガード（32、`wake_by_ref`）の下の wake を報告する。
+/// `drop` で落とした後、文が終わった後、ブロックを出た後の wake は報告しない。
+#[test]
+fn waking_under_the_guard_of_issue_1229_is_reported() {
+  let found = violations("task_waker.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![20, 26, 32]);
+  assert!(found[0].1.contains("`Waker::wake`"), "{}", found[0].1);
+  assert!(found[2].1.contains("`Waker::wake_by_ref`"), "{}", found[2].1);
+}
+
+/// 19：引数のクロージャ。24：フィールドが持つクロージャ。29：`for` の頭で作った一時の
+/// ガードの下でのクロージャ（`for` の本体の間ずっと生きる）。37：`for_each` に渡す
+/// クロージャ。41：引数の中で作った一時のガード（`write`）の下の呼び出し。
+/// `push` に渡して持たせるだけ、ガードの後、`if` の条件だけの一時のガード、
+/// その場で書いたクロージャは報告しない。
+#[test]
+fn closures_called_under_the_guard_are_reported() {
+  assert_eq!(lines("callbacks.rs"), vec![19, 24, 29, 37, 41]);
+}
+
+/// 14：`K: Ord` の引数 `key` との `==`。19：同じ `key` との `cmp`。23：`V: Clone` の
+/// `V` を返す関数の `clone`。`String` と `&str` の比較と、`Arc<u32>` を返す関数の
+/// `clone` は、境界つきの型引数に当たらないので報告しない。
+#[test]
+fn trait_calls_are_judged_by_the_bounded_generics() {
+  assert_eq!(lines("generic_bounds.rs"), vec![14, 19, 23]);
+}
+
+/// 試験のファイル（`*_test.rs`）は対象外。
+#[test]
+fn test_files_are_out_of_scope() {
+  assert_eq!(lines("lock_test.rs"), Vec::<usize>::new());
+}
+
+/// main に残る違反が直るまで、既定では動かない（#1266）。
+#[test]
+fn the_rule_is_off_by_default() {
+  assert!(syn_check::rule_ids().contains(&("lock-callback", false)));
+}
+
+/// main に入った StashBuffer の直しの形（`Arc<T>` と `Behavior<T>` を写すだけ）は報告しない。
+/// フィールドの型が T を値で持たないこと（`VecDeque<Arc<T>>`、`Option<Behavior<T>>`）で決まる。
+/// `Behavior<T>` を返す関数の `started.clone()` も、戻り値が T を値で持たないので報告しない。
+#[test]
+fn cloning_handles_to_the_generic_passes() {
+  assert_eq!(lines("handle_clones.rs"), Vec::<usize>::new());
+}
+
+/// `RawLock` を実装する impl の `lock` の本体（18 行目の `section()`）は対象外。
+/// 閉区間ロックそのもので、`section` は I16 で利用者のコードを呼ばない kernel の閉包
+/// だから（オーナーの許可、#1266）。同じ impl の `lock_twice`（24・25）、別の trait の
+/// `lock`（32）、固有の impl の `lock`（39）は対象のまま。
+#[test]
+fn only_the_lock_body_of_a_raw_lock_impl_is_out_of_scope() {
+  assert_eq!(lines("raw_lock.rs"), vec![24, 25, 32, 39]);
+}
