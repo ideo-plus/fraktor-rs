@@ -2274,10 +2274,10 @@ nodes:
     module: actor-tests
     class: ConfiguredLocalRoutingSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無い。wildcard-configure children は routee の生成する名前（原典 $a、移植 $<番号>）が違う。support custom router は FQCN で読む利用者のルーターが無い。system actor の1件は systemActorOf（#1212）待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond']
     premise_flags: []
@@ -2285,13 +2285,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/configured_local_routing_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ConsistencySpec.scala
   name: actor-tests:ConsistencySpec
@@ -5118,10 +5118,10 @@ nodes:
     module: actor-tests
     class: RoutingSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。残り8件は resizer・supervisorStrategy（#1217）、routee の除去、context.actorOf の同期の起動、ルーターでない送信で、この issue の範囲外"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5129,13 +5129,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/routing_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SWARUtilSpec.scala
   name: actor-tests:SWARUtilSpec

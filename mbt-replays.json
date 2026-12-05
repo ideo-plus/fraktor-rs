@@ -445,6 +445,16 @@
       "step": "cargo test",
       "fixture": "crates/fraktor-testkit/tests/test_probe_poison_pill_pill_is_a_message_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-probe-poison-pill-sender-mutants": {
+      "source": "crates/fraktor-testkit/tests/test_probe_poison_pill_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_probe_poison_pill_mbt_test",
+      "test": "test_probe_poison_pill_rejects_the_sender_entering_the_system",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_probe_poison_pill_sender_enters_the_system_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
     }
   },
   "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt": {

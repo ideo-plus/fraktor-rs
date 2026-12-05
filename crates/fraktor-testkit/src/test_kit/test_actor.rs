@@ -22,6 +22,7 @@ use std::sync::MutexGuard;
 
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use crate::test_kit::AutoPilot;
@@ -51,13 +52,17 @@ pub(crate) type Ignore = Box<dyn Fn(&Message) -> bool + Send>;
 /// sends to the same test actor only appends to the pending list.
 pub(crate) struct TestActor {
   mailbox: Mailbox,
-  queue: Mutex<VecDeque<ReceivedMessage>>,
+  queue: Mutex<Queue>,
   ignore: Mutex<Option<Ignore>>,
 }
 
 impl TestActor {
   pub(crate) fn new() -> Self {
-    Self { mailbox: Mailbox::new(), queue: Mutex::new(VecDeque::new()), ignore: Mutex::new(None) }
+    Self {
+      mailbox: Mailbox::new(),
+      queue: Mutex::new(Queue { messages: VecDeque::new(), stopped: None }),
+      ignore: Mutex::new(None),
+    }
   }
 
   /// Runs the auto pilot on `message`, then queues it unless it is ignored.
@@ -84,7 +89,15 @@ impl TestActor {
     guard.finish();
   }
 
+  /// Handles one message, or sends it to dead letters once the actor has
+  /// stopped, as Pekko's mailbox clean-up does with the messages a stopped
+  /// actor never processed.
   fn handle_one(&self, sender: &ActorRef, message: Message) {
+    let stopped = self.lock_queue().stopped.clone();
+    if let Some(stopped) = stopped {
+      stopped.send(message, sender.clone());
+      return;
+    }
     let mut pilot = self.mailbox.take_pilot();
     let Some(active) = pilot.as_mut() else {
       self.enqueue(sender, message);
@@ -110,7 +123,7 @@ impl TestActor {
 
   /// Takes the oldest queued message.
   pub(crate) fn take_next(&self) -> Option<ReceivedMessage> {
-    self.lock_queue().pop_front()
+    self.lock_queue().messages.pop_front()
   }
 
   /// Puts `received` back at the head of the queue, so the next wait takes it
@@ -119,7 +132,7 @@ impl TestActor {
   /// Mirrors the `queue.offerFirst(lastMessage)` with which Pekko's
   /// `receiveWhile` returns the message that ended it.
   pub(crate) fn put_back(&self, received: ReceivedMessage) {
-    self.lock_queue().push_front(received);
+    self.lock_queue().messages.push_front(received);
   }
 
   /// Sends every queued message to `dead_letters` as a `DeadLetter` addressed
@@ -127,12 +140,18 @@ impl TestActor {
   ///
   /// Mirrors `TestActor.postStop`, which tells `deadLetters` a
   /// `DeadLetter(m.msg, m.sender, self)` for each element of the queue, with
-  /// `m.sender` as the sender.
-  pub(crate) fn post_stop(&self, self_ref: &ActorRef, dead_letters: &ActorRef) {
-    let queued: Vec<ReceivedMessage> = self.lock_queue().iter().cloned().collect();
+  /// `m.sender` as the sender. A message still in hand when the actor stops
+  /// is queued afterwards; it is sent to dead letters as it is queued, as
+  /// Pekko's `postStop` finds it in the queue once `receive` has returned.
+  pub(crate) fn post_stop(&self, self_ref: &ActorRef, dead_letters: ActorRef) {
+    let stopped = Stopped { self_ref: self_ref.downgrade(), dead_letters };
+    let queued: Vec<ReceivedMessage> = {
+      let mut queue = self.lock_queue();
+      queue.stopped = Some(stopped.clone());
+      queue.messages.iter().cloned().collect()
+    };
     for received in queued {
-      let sender = received.sender().clone();
-      dead_letters.tell(DeadLetter::from_message(received.message().clone(), sender.clone(), self_ref.clone()), sender);
+      stopped.send(received.message().clone(), received.sender().clone());
     }
   }
 
@@ -144,10 +163,17 @@ impl TestActor {
     if ignored {
       return;
     }
-    self.lock_queue().push_back(ReceivedMessage::new(message, sender.clone()));
+    let stopped = {
+      let mut queue = self.lock_queue();
+      queue.messages.push_back(ReceivedMessage::new(message.clone(), sender.clone()));
+      queue.stopped.clone()
+    };
+    if let Some(stopped) = stopped {
+      stopped.send(message, sender.clone());
+    }
   }
 
-  fn lock_queue(&self) -> MutexGuard<'_, VecDeque<ReceivedMessage>> {
+  fn lock_queue(&self) -> MutexGuard<'_, Queue> {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 }
@@ -161,6 +187,29 @@ impl TestActor {
 /// stop handling and the decision to keep going: either the offering thread
 /// raises the flag and handles the message itself, or the handling thread sees
 /// it in the list before it lowers the flag.
+struct Queue {
+  messages: VecDeque<ReceivedMessage>,
+  stopped: Option<Stopped>,
+}
+
+/// Where the messages of a stopped test actor go.
+#[derive(Clone)]
+struct Stopped {
+  self_ref: WeakActorRef,
+  dead_letters: ActorRef,
+}
+
+impl Stopped {
+  /// Sends `message` to dead letters as a `DeadLetter` addressed to the
+  /// stopped actor, with `sender` as the sender.
+  fn send(&self, message: Message, sender: ActorRef) {
+    let Some(recipient) = self.self_ref.upgrade() else {
+      return;
+    };
+    self.dead_letters.tell(DeadLetter::from_message(message, sender.clone(), recipient), sender);
+  }
+}
+
 struct Mailbox {
   state: Mutex<MailboxState>,
   pilot: Mutex<Option<Box<dyn AutoPilot>>>,

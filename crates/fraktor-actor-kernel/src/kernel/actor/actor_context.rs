@@ -753,8 +753,8 @@ impl<'a> ActorContext<'a> {
     self.shared.receive_timeout_setting(self.self_ref.key())
   }
 
-  /// Returns every child of this actor as an owned snapshot, in the order they
-  /// were created and before any of them finishes its stop.
+  /// Returns every child of this actor as an owned snapshot, by name, before
+  /// any of them finishes its stop.
   ///
   /// Mirrors `ActorContext.children` as the default `pre_restart` reads it: a
   /// child that is already stopping stays in the snapshot, and a copy is

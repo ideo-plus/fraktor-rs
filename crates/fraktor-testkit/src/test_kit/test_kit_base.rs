@@ -23,6 +23,7 @@ use core::time::Duration;
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -30,12 +31,14 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::ActorIdentity;
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor::Identify;
 use fraktor_actor_kernel::kernel::actor::Kill;
 use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::SuppressedDeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
@@ -583,42 +586,55 @@ impl TestKitBase {
 ///
 /// The reference receives `PoisonPill`, `Kill`, and `Identify` itself, as
 /// Pekko's `ActorCell.autoReceiveMessage` does for the `TestActor`, so none of
-/// them reaches `actor`. `PoisonPill` stops the reference. `Kill` stops it as
-/// well, because the `ActorKilledException` it raises reaches the system
-/// guardian, whose default decider stops the child. `Identify` is answered
-/// with an `ActorIdentity` naming the reference, sent from the reference.
+/// them reaches `actor`. `Identify` is answered with an `ActorIdentity` naming
+/// the reference, sent from the reference. `PoisonPill` stops the reference,
+/// and so does `Kill`, because the `ActorKilledException` it raises reaches
+/// the system guardian, whose default decider stops the child.
+///
+/// The handler runs on the sender's thread, which may not hold the system's
+/// permit while another thread drives the system. It therefore asks the
+/// system guardian to stop the reference, as Pekko's `ActorSystem.stop` does,
+/// and the reference stops when the system next runs the guardian, as the
+/// pill runs from the `TestActor`'s mailbox in Pekko. A message that arrives
+/// after the pill or `Kill` goes to dead letters, as one queued behind it in
+/// Pekko's mailbox does once the actor has stopped; a dead letter that
+/// arrives then is dropped, as the stopped reference drops it, so a probe
+/// that subscribes to dead letters does not receive its own forever. The
+/// handler names its own reference through a weak handle, because a strong
+/// one would keep its own handler alive.
 ///
 /// Whatever stops the reference, `actor` then sends its queue to dead letters,
-/// as `TestActor.postStop` does.
-///
-/// The handler finds its own reference by path, because holding the reference
-/// would keep its own handler alive. The termination callback holds `actor`
+/// as `TestActor.postStop` does. The termination callback holds `actor`
 /// weakly, because the system keeps the callback until it ends; the stopped
 /// reference it is given still holds the handler, and through it `actor`.
 fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
-  let own_path = Arc::new(OnceLock::<ActorPath>::new());
-  let handler_path = Arc::clone(&own_path);
+  let own = Arc::new(OnceLock::<WeakActorRef>::new());
+  let handler_own = Arc::clone(&own);
   let handler_actor = Arc::clone(&actor);
-  let handler_system = system.clone();
+  let stopper = system.clone();
+  let stop_requested = AtomicBool::new(false);
   let reference = system.function_ref(name, move |sender: &ActorRef, message: Message| {
-    let auto_received = message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>();
-    if !auto_received {
+    let stops = message.is::<PoisonPill>() || message.is::<Kill>();
+    if !stops && !message.is::<Identify>() && !stop_requested.load(Ordering::Acquire) {
       handler_actor.receive(sender, message);
       return;
     }
-    let Some(path) = handler_path.get() else {
+    let Some(reference) = handler_own.get().and_then(WeakActorRef::upgrade) else {
       return;
     };
-    let own = handler_system.resolve_actor_ref(path);
-    match message.downcast_ref::<Identify>() {
-      | Some(identify) => {
-        sender.tell(ActorIdentity::from_message(identify.message_id().clone(), Some(own.clone())), own);
-      },
-      | None => handler_system.stop(&own),
+    if stops && !stop_requested.swap(true, Ordering::AcqRel) {
+      stopper.stop_through_guardian(&reference);
+    } else if !stop_requested.load(Ordering::Acquire) {
+      if let Some(identify) = message.downcast_ref::<Identify>() {
+        sender.tell(ActorIdentity::from_message(identify.message_id().clone(), Some(reference.clone())), reference);
+      }
+    } else if !message.is::<DeadLetter>() && !message.is::<SuppressedDeadLetter>() {
+      let letter = DeadLetter::from_message(message, sender.clone(), reference);
+      stopper.dead_letters().tell(letter, sender.clone());
     }
   });
+  own.set(reference.downgrade()).ok();
   let path = reference.path();
-  own_path.set(path.clone()).ok();
   let stopped_actor = Arc::downgrade(&actor);
   let stopped_system = system.clone();
   system.on_termination(move |stopped: &ActorRef| {
@@ -626,7 +642,7 @@ fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor
       return;
     }
     if let Some(actor) = stopped_actor.upgrade() {
-      actor.post_stop(stopped, &stopped_system.dead_letters());
+      actor.post_stop(stopped, stopped_system.dead_letters());
     }
   });
   reference
