@@ -26,9 +26,12 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Instant;
 
+use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -570,8 +573,25 @@ impl TestKitBase {
 }
 
 /// Creates a function reference in `system` whose messages run `actor`.
+///
+/// A `PoisonPill` stops the reference instead of reaching `actor`, as Pekko's
+/// `ActorCell.autoReceiveMessage` stops the `TestActor` before its `receive`
+/// sees the pill; the watchers of the reference are then told it has stopped.
+/// The handler finds its own reference by path, because holding the reference
+/// would keep its own handler alive.
 fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
-  system.function_ref(name, move |sender: &ActorRef, message: Message| {
+  let own_path = Arc::new(OnceLock::<ActorPath>::new());
+  let handler_path = Arc::clone(&own_path);
+  let stopper = system.clone();
+  let reference = system.function_ref(name, move |sender: &ActorRef, message: Message| {
+    if message.is::<PoisonPill>() {
+      if let Some(path) = handler_path.get() {
+        stopper.stop(&stopper.resolve_actor_ref(path));
+      }
+      return;
+    }
     actor.receive(sender, message);
-  })
+  });
+  own_path.set(reference.path()).ok();
+  reference
 }

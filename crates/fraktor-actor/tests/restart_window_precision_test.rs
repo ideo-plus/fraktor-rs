@@ -102,9 +102,7 @@ impl Actor for CountingWorker {
       self.pings.fetch_add(1, Ordering::SeqCst);
       return;
     }
-    if message.downcast_ref::<Crash>().is_some() {
-      panic!("Crashing...");
-    }
+    assert!(message.downcast_ref::<Crash>().is_none(), "Crashing...");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
