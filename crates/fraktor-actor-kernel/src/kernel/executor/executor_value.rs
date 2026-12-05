@@ -59,7 +59,7 @@ use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
-    deploy::GroupKind,
+    deploy::{Deployer, GroupKind},
     dispatch_settings::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
@@ -1003,6 +1003,7 @@ struct ExecutorState {
   clock: Option<Arc<dyn Clock>>,
   clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
+  deployer: Deployer,
   scheduler_tick_duration: Duration,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
@@ -1447,6 +1448,7 @@ impl Executor {
       clock: None,
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
+      deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       debug_lifecycle: false,
       function_parents: Vec::new(),
@@ -3155,6 +3157,18 @@ impl SharedTables {
     }
   }
 
+  /// Installs the deployments that override the dispatcher and mailbox
+  /// of a creation, from the system's [`Deployer`] setup.
+  pub(crate) fn set_deployer(&self, deployer: Deployer) {
+    let previous = self.inner.with(|s| core::mem::replace(&mut s.deployer, deployer));
+    drop(previous);
+  }
+
+  /// Returns `props` as the deployment for `path` overrides them.
+  fn deployed_props(&self, props: Props, path: &ActorPath) -> Props {
+    self.inner.with(|s| s.deployer.deployed_props(path, props))
+  }
+
   /// Installs the dispatcher and mailbox definitions that spawn-time
   /// resolution reads, from the system's [`DispatchSettings`] setup.
   pub(crate) fn set_dispatch_settings(&self, settings: DispatchSettings) {
@@ -3755,6 +3769,7 @@ impl SharedTables {
     if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
+    let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(
@@ -3788,11 +3803,11 @@ impl SharedTables {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
     self.assert_running();
-    let path = parent.path().with_child("$generated");
-    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
-    self
-      .try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit)
-      .expect("spawn cannot conflict on child name")
+    match self.try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit) {
+      | Ok(child) => child,
+      | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
+      | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
+    }
   }
 
   /// Creates a child under `parent`, using the start and strategy rules of `origin`.
@@ -3804,12 +3819,14 @@ impl SharedTables {
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
-    self.require_restart_clock(&strategy);
     let label = match name {
       | Some(name) => name.to_string(),
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
+    let props = self.deployed_props(props, &path);
+    self.verify_configuration(&props, &path)?;
+    self.require_restart_clock(&strategy);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
@@ -4307,11 +4324,12 @@ impl SharedTables {
     if name_taken_in_parent || self.tree.has_child_name(&parent.path(), name) {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
+    let path = parent.path().with_child(name);
+    let props = self.deployed_props(props, &path);
     if origin != SpawnOrigin::External {
-      self.verify_configuration(&props, &parent.path().with_child(name))?;
+      self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
-    let path = parent.path().with_child(name);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
@@ -4376,13 +4394,12 @@ impl SharedTables {
     }
     let child = match name {
       | Some(name) => {
-        self.verify_configuration(&props, &parent.path().with_child(name))?;
+        let path = parent.path().with_child(name);
+        let props = self.deployed_props(props, &path);
+        self.verify_configuration(&props, &path)?;
         self.spawn_named_child_under(parent, props, name, strategy, SpawnOrigin::External)?
       },
-      | None => {
-        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
-        self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?
-      },
+      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?,
     };
     if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });

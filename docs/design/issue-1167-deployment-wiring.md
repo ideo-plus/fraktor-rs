@@ -33,7 +33,7 @@
 
 ## ルーターの分岐
 
-原典の `actorOf` は、`props.deploy.routerConfig` が `NoRouter` のときだけ上の表を使う（`ActorRefProvider.scala:675-726`）。ルーターの分岐（`ActorRefProvider.scala:728-762`）は、節の `routerConfig` を `withFallback` で重ねるだけで、節の dispatcher と mailbox では上書きしない。移植も、`Props` にルーター（`router()` か `group_router()`）があるときは上書きしない。節の `router` を生成に使う配線（`FromConfig`）はこの issue の範囲外である。
+原典の `actorOf` は、`props.deploy.routerConfig` が `NoRouter` のときだけ上の表を使う（`ActorRefProvider.scala:675-726`）。ルーターの分岐（`ActorRefProvider.scala:728-762`）は、節の `routerConfig` を `withFallback` で重ねるだけで、節の dispatcher と mailbox では上書きしない。移植も、`Props` にルーター（`router()` か `group_router()`）があるときは上書きしない。節の `router` を生成に使う配線（`FromConfig`）はこの issue の範囲外とし、#1168 で扱う。
 
 Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorOf` で作り（`RouterConfig.scala:212`）、`lookupDeploy = true` で同じ表を通る。移植も routee の生成（`SpawnOrigin::Inherited`）で、routee の実際の path から引く。
 
