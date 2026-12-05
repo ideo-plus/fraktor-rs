@@ -20,13 +20,15 @@ on:
 # One run per PR. A push cancels the run for the older head; the cancelled
 # suite stays on that older head, and the new head gets a run of its own
 # (#1249). Only a push cancels, so a reopen on the same head waits instead.
-# A merge group run has a group of its own and is never cancelled.
+# A re-run keeps its push event, so only the first attempt cancels; re-running
+# a run for an older head does not cancel the current head's run. A merge
+# group run has a group of its own and is never cancelled.
 concurrency:
   group: >-
     ${{ github.event_name == 'merge_group'
       && format('main-pr-ci-merge-group-{0}', github.event.merge_group.head_sha)
       || format('main-pr-ci-pr-{0}', github.event.pull_request.number) }}
-  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == '1' }}
 
 jobs:
   ci:
