@@ -2462,6 +2462,10 @@ module actor_termination {
   // #1222: as above, under a function reference parent whose failing decider
   // resumes p; p's faultResume resumes its children by name
   // (resumeChildren, dungeon/Children.scala:216-222, FaultHandling.scala:151).
+  // The replay leaves this run out: the system answers the function
+  // reference's decision inside p's failing run, so p's Resume reaches the
+  // children while the runs their Suspend reserved still wait, and the order
+  // of the second send does not show.
   run childResumeGoesByNameTest =
     initWith(Fixed, false).then(rootIsAFunctionRef).then(spawn("p")).then(sysStep("p", true)).then(spawn("c2"))
       .then(sysStep("c2", true)).then(spawn("c1")).then(sysStep("c1", true)).then(send("p"))

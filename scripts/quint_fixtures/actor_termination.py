@@ -24,10 +24,9 @@ RUNS = (
     "aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",
     "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
     "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
-    # These end with sends pending, so the replay steps the actors and sees
+    # This ends with sends pending, so the replay steps the actors and sees
     # the order of a parent's sends to its children (#1222).
     "childSuspendAndRecreateGoByNameTest",
-    "childResumeGoesByNameTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = (
@@ -85,7 +84,7 @@ FIXTURE = actor_fixture("actor_termination",
             ("recreate_unsuspended", "RecreateUnsuspended",
              ("recreateUnsuspendedRestartsTheSkippedChildTest",)),
             ("creation_order_children", "CreationOrderChildren",
-             ("childSuspendAndRecreateGoByNameTest", "childResumeGoesByNameTest")),
+             ("childSuspendAndRecreateGoByNameTest",)),
         )
     ),
 )

@@ -873,7 +873,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 19] = [
+const REPLAYED: [&str; 18] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -892,7 +892,6 @@ const REPLAYED: [&str; 19] = [
   "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
   "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
   "childSuspendAndRecreateGoByNameTest",
-  "childResumeGoesByNameTest",
 ];
 
 #[test]
@@ -1050,10 +1049,7 @@ const REJECTIONS: [Rejection; 18] = [
   (
     "CreationOrderChildren",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_creation_order_children_traces.json"),
-    &[
-      ("childSuspendAndRecreateGoByNameTest", 8, "receive(\"p\", true, DRestart)", &["childSends"]),
-      ("childResumeGoesByNameTest", 9, "receive(\"p\", true, DEscalate)", &["childSends"]),
-    ],
+    &[("childSuspendAndRecreateGoByNameTest", 8, "receive(\"p\", true, DRestart)", &["childSends"])],
   ),
 ];
 
