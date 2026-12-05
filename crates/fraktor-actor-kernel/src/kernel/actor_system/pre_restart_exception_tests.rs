@@ -120,9 +120,7 @@ struct Failing;
 
 impl Actor for Failing {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("Expected");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "Expected");
   }
 }
 
