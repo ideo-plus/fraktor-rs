@@ -6010,10 +6010,10 @@ nodes:
     module: actor-tests
     class: TimerSpec
     test_cases_approx: 3
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "partial 13/22: 一般 Timers 13 件（TimerSpec 9 + TimersAndSupervisionSpec 1 + TimersAndStashSpec 3）を #600 で移植済み（全 13 件 pass）。残る FsmTimerSpec 9 件は FSM タイマ系（#471）の範囲のため未移植のまま維持する（11/26 オーナー決定）。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'test-latch', 'within']
     premise_flags: []
@@ -6022,9 +6022,10 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 13
-    passing: 13
+    ported: 22
+    passing: 22
     excluded: []
+    not_built: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/timer_spec.rs
@@ -6035,7 +6036,11 @@ nodes:
     - test: timers_discard_timers_from_failed_pre_start_after_initialization_restart
       kind: auxiliary
       reason: "#600 の補助回帰テスト（pre_start 失敗後の Initialization Restart で旧試行のタイマーが取消・新 TimerOwnerId へリセットされること）。"
-  goal: null
+    - test: fsm_timers_is_timer_active_follows_the_live_table_outside_state_functions
+      kind: auxiliary
+      reason: "#1208 の補助回帰テスト（Fsm::is_timer_active が状態関数の外から生きているタイマの表を読み、開始・取り消し・張り直し・単発の受理で値が変わること）。"
+  goal: G0issue199
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala
   name: actor-tests:TokenBucketSpec
   kind: test

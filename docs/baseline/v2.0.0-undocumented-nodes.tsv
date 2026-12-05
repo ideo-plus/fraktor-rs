@@ -29,6 +29,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala	no-r
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorTreeSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/Ticket669Spec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
