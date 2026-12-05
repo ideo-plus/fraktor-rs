@@ -131,6 +131,14 @@ class WorkflowLintTests(unittest.TestCase):
         for text in (on_step, in_job, in_workflow):
             self.assertEqual(rules(text), [])
 
+    def test_a_windows_runner_from_the_matrix_is_seen(self):
+        matrix = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}")
+        included = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix:\n        include:\n          - os: windows-2022\n    runs-on: ${{ matrix.os }}")
+        linux_only = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-15]\n    runs-on: ${{ matrix.os }}")
+        self.assertEqual(rules(matrix), ["windows-shell"])
+        self.assertEqual(rules(included), ["windows-shell"])
+        self.assertEqual(rules(linux_only), [])
+
     def test_explicit_pwsh_does_not_pass(self):
         self.assertEqual(rules(CI_BEFORE_1040.replace("        run: |", "        shell: pwsh\n        run: |")), ["windows-shell"])
 

@@ -20,6 +20,7 @@ These are the CI design bugs (type 3) of the shift-left classification of item 2
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,11 +84,26 @@ def default_shell(scope: dict) -> str | None:
     return ((scope.get("defaults") or {}).get("run") or {}).get("shell")
 
 
+MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+
+
+def runners(job: dict) -> list[str]:
+    """The runner labels of a job, with `${{ matrix.<key> }}` replaced by every value the matrix gives it."""
+    runs_on = str(job.get("runs-on", ""))
+    keys = MATRIX_REF.findall(runs_on)
+    if not keys:
+        return [runs_on]
+    matrix = ((job.get("strategy") or {}).get("matrix")) or {}
+    values = [str(v) for key in keys for v in (matrix.get(key) or [])]
+    values += [str(entry.get(key)) for entry in matrix.get("include") or [] for key in keys if isinstance(entry, dict) and key in entry]
+    return values or [runs_on]
+
+
 def windows_shell_violations(path: str, workflow: dict) -> list[Violation]:
     found = []
     for name, job in (workflow.get("jobs") or {}).items():
         job = job or {}
-        if "windows" not in str(job.get("runs-on", "")).lower():
+        if not any("windows" in runner.lower() for runner in runners(job)):
             continue
         for index, step in enumerate(job.get("steps") or []):
             script = step.get("run")
