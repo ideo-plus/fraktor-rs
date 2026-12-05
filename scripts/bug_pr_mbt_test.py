@@ -373,6 +373,23 @@ class BugPullRequestTests(unittest.TestCase):
             with self.subTest(issue=number):
                 self.assert_missing(self.verdict(f"MBT #{number}: bug-{number}", issues=(number,)), "経路の内容の追加・変更がない")
 
+    def test_a_rust_replay_is_shared_across_module_path_prefixes(self):
+        replays = {**REPLAYS[SPEC], "a": replay("other::a_replay"), "b": replay("kernel::demo::other::a_replay")}
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: replays})
+        self.repo.write(
+            SOURCE,
+            'mod other { #[test] fn a_replay() { replay("aTest"); } }\n'
+            'mod separate { #[test] fn a_replay() { replay("bTest"); } }\n',
+        )
+        self.base = self.repo.commit("two test names resolving to one replay function")
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        for number in (1, 2):
+            with self.subTest(issue=number):
+                self.assert_missing(self.verdict(f"MBT #{number}: bug-{number}", issues=(number,)), "経路の内容の追加・変更がない")
+
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**replays, "b": replay("kernel::demo::separate::a_replay")}})
+        self.assertTrue(self.verdict("MBT #1: bug-1").passed)
+
     def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
