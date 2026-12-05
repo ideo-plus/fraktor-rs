@@ -558,5 +558,23 @@
       "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_queue_is_kept_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
+  },
+  "crates/fraktor-actor/specs/fsm_handle_reentry.qnt": {
+    "fsm-handle-reentry": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/actor/test_support/fsm_handle_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::actor::test_support::fsm_handle::tests::fsm_handle_mbt_test::fsm_handle_mbt"
+    },
+    "fsm-handle-reentry-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/actor/test_support/fsm_handle_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::actor::test_support::fsm_handle::tests::fsm_handle_mbt_test::fsm_handle_mbt_rejects_each_mutant"
+    }
   }
 }
