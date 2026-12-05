@@ -18,12 +18,10 @@
 
 use core::time::Duration;
 
-use super::{
-  AtomicCancellable, Cancellable, FnSchedulerTask, NotCancellable, ScheduleError, SchedulerTask, TaskExecutor,
-};
+use super::{Cancellable, FnSchedulerTask, RepeatingMessageTask, ScheduleError, SchedulerTask, TaskExecutor};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::sync::Arc;
 
 #[cfg(test)]
 #[path = "scheduler_trait_test.rs"]
@@ -87,19 +85,8 @@ pub trait Scheduler: Send + Sync {
     sender: ActorRef,
     executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
-    let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
-    let handle_for_task: Weak<AtomicCancellable> = Arc::downgrade(&handle);
-    let task = Arc::new(FnSchedulerTask::new(move || {
-      receiver.send_message(message.clone(), sender.clone());
-      if receiver.mailbox_is_closed() {
-        if let Some(active) = handle_for_task.upgrade() {
-          active.cancel();
-        }
-      }
-    }));
-    let scheduled = self.schedule_with_fixed_delay(initial_delay, delay, task, executor)?;
-    handle.swap(scheduled);
-    Ok(handle)
+    let task = Arc::new(RepeatingMessageTask::new(receiver, message, sender));
+    self.schedule_with_fixed_delay(initial_delay, delay, task, executor)
   }
 
   /// Schedules `message` to be sent repeatedly to `receiver` at a fixed
@@ -113,19 +100,8 @@ pub trait Scheduler: Send + Sync {
     sender: ActorRef,
     executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
-    let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
-    let handle_for_task: Weak<AtomicCancellable> = Arc::downgrade(&handle);
-    let task = Arc::new(FnSchedulerTask::new(move || {
-      receiver.send_message(message.clone(), sender.clone());
-      if receiver.mailbox_is_closed() {
-        if let Some(active) = handle_for_task.upgrade() {
-          active.cancel();
-        }
-      }
-    }));
-    let scheduled = self.schedule_at_fixed_rate(initial_delay, interval, task, executor)?;
-    handle.swap(scheduled);
-    Ok(handle)
+    let task = Arc::new(RepeatingMessageTask::new(receiver, message, sender));
+    self.schedule_at_fixed_rate(initial_delay, interval, task, executor)
   }
 
   /// Returns the maximum scheduling frequency in Hz (`1.0 / tick_duration`).
