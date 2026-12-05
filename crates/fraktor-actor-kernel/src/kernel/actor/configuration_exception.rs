@@ -20,6 +20,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
+use crate::kernel::supervision::{CauseReadBusy, ErrorCause};
+
 /// The error for a configuration that fails verification when an actor
 /// is created.
 ///
@@ -27,23 +29,60 @@ use core::fmt;
 /// `LocalActorRefProvider.actorOf` and the `RoutedActorRef` constructor
 /// throw when a dispatcher is not configured or a router head would run
 /// on a balancing dispatcher.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// When creating an actor's queue fails, the value the queue factory threw is
+/// kept as the cause, as Pekko's `ConfigurationException(message, e)` keeps
+/// it (`ActorRefProvider.scala:720-725`).
+#[derive(Clone)]
 pub struct ConfigurationException {
   cause: String,
   source: Option<Box<ConfigurationException>>,
+  thrown: Option<ErrorCause>,
 }
 
 impl ConfigurationException {
   /// Creates the error with its message.
   pub fn new(message: String) -> Self {
-    Self { cause: message, source: None }
+    Self { cause: message, source: None, thrown: None }
   }
 
   /// Creates the error with its message and inner cause.
   pub fn with_source(message: String, source: ConfigurationException) -> Self {
-    Self { cause: message, source: Some(Box::new(source)) }
+    Self { cause: message, source: Some(Box::new(source)), thrown: None }
+  }
+
+  /// Creates the error with its message and the value a failed creation threw.
+  pub(crate) fn with_thrown(message: String, thrown: ErrorCause) -> Self {
+    Self { cause: message, source: None, thrown: Some(thrown) }
+  }
+
+  /// Calls `f` with the value the failed creation threw when it has type `T`.
+  ///
+  /// Mirrors `getCause` on the exception Pekko throws when creating the
+  /// mailbox fails. The answers are those of
+  /// [`Error::with_cause_ref`](crate::kernel::actor::logging::Error::with_cause_ref):
+  /// `Ok(None)` for no value or a value of another type, `Err(CauseReadBusy)`
+  /// while another call holds the value, and `Ok(Some(r))` otherwise.
+  pub fn with_cause_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, CauseReadBusy> {
+    match &self.thrown {
+      | Some(thrown) => thrown.with_ref::<T, R>(f),
+      | None => Ok(None),
+    }
   }
 }
+
+impl PartialEq for ConfigurationException {
+  fn eq(&self, other: &Self) -> bool {
+    let same_thrown = match (&self.thrown, &other.thrown) {
+      | (None, None) => true,
+      | (Some(left), Some(right)) => left.same_value(right),
+      | _ => false,
+    };
+    self.cause == other.cause && self.source == other.source && same_thrown
+  }
+}
+
+impl Eq for ConfigurationException {}
 
 impl fmt::Display for ConfigurationException {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
