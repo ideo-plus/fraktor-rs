@@ -22,14 +22,19 @@ MACRO = "define_execution_host"
 
 OPEN = {"(": ")", "[": "]", "{": "}"}
 
+SPACE_CHARACTERS = r"\s\u200e\u200f\ufeff"
+# Keep Unicode identifiers together without depending on a Unicode version.
+NON_ASCII_IDENTIFIER_CHAR = rf"[^\x00-\x7f{SPACE_CHARACTERS}]"
+IDENTIFIER = rf"(?:[A-Za-z_]|{NON_ASCII_IDENTIFIER_CHAR})(?:[A-Za-z0-9_]|{NON_ASCII_IDENTIFIER_CHAR})*"
+
 TOKEN = re.compile(
-    r"""(?P<space>\s+)
+    rf"""(?P<space>[{SPACE_CHARACTERS}]+)
     |(?P<line>//[^\n]*)
     |(?P<raw>[bc]?r(?P<hashes>\#*)"(?:.|\n)*?"(?P=hashes))
     |(?P<str>[bc]?"(?:\\.|[^"\\])*")
-    |(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])')
-    |(?P<lifetime>'[A-Za-z_][A-Za-z0-9_]*)
-    |(?P<ident>(?:r\#)?[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{{2}}|u\{{[0-9a-fA-F]+\}}|.)|[^\\'\n])')
+    |(?P<lifetime>'{IDENTIFIER})
+    |(?P<ident>(?:r\#)?{IDENTIFIER})
     |(?P<num>[0-9][A-Za-z0-9_.]*)
     |(?P<punct>->|.)""",
     re.VERBOSE | re.DOTALL,

@@ -264,6 +264,8 @@ class Sources(unittest.TestCase):
     def test_cfg_test_applies_to_the_body_after_a_const_argument_in_the_signature(self):
         for signature in (
             "fn outer() -> Marker<{ 1 }>",
+            "fn 東京() -> Marker<{ 1 }>",
+            "fn\u200er#℘() -> Marker<{ 1 }>",
             "pub(crate) fn outer<F: Fn() -> Marker<{ 1 }>>()",
             "fn outer<T>() where T: Bound<Marker<{ 1 }>>",
         ):
