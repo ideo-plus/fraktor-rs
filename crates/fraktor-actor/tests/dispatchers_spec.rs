@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Ports of Pekko v2.0.0
+//! `actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/DispatchersSpec.scala`.
+//!
+//! The original tells the dispatchers apart by the name of the thread an
+//! actor runs on. A system runs its actors on the calling thread until
+//! the thread pool dispatchers arrive, so the port gives each dispatcher
+//! its own mailbox kind and observes the order and the drops of the
+//! delivery instead. The mailbox kind is only on the dispatcher, never in
+//! a mailbox section, so the delivery changes only when the dispatcher
+//! chosen for the actor changes.
+
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ConfigurationException, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+
+const MY_DISPATCHER: &str = "myapp.mydispatcher";
+const THREAD_POOL_DISPATCHER: &str = "myapp.thread-pool-dispatcher";
+const PINNED_DISPATCHER: &str = "myapp.my-pinned-dispatcher";
+const BALANCING_DISPATCHER: &str = "myapp.balancing-dispatcher";
+const ALIASED_DISPATCHER: &str = "myapp.my-aliased-dispatcher";
+const MISSING_ALIASED_DISPATCHER: &str = "myapp.missing-aliased-dispatcher";
+
+/// What `myapp.mydispatcher` delivers: its control aware mailbox puts
+/// the control message first.
+const BY_MY_DISPATCHER: [&str; 3] = ["control", "first", "last"];
+/// What the pinned dispatcher delivers: its mailbox holds one message.
+const BY_PINNED_DISPATCHER: [&str; 1] = ["first"];
+/// What the default dispatcher delivers: the messages in sending order.
+const BY_DEFAULT_DISPATCHER: [&str; 3] = ["first", "control", "last"];
+
+type Received = Arc<Mutex<Vec<&'static str>>>;
+
+struct Control;
+impl ControlMessage for Control {}
+
+struct Recorder {
+  received: Received,
+}
+
+impl Actor for Recorder {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Control>() {
+      self.received.lock().unwrap().push("control");
+    } else if let Some(&text) = message.downcast_ref::<&'static str>() {
+      self.received.lock().unwrap().push(text);
+    }
+  }
+}
+
+fn settings() -> DispatchSettings {
+  let mut settings = DispatchSettings::new();
+  settings
+    .set_dispatcher_mailbox_kind(MY_DISPATCHER, MailboxKind::UnboundedControlAware)
+    .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0))
+    .set_dispatcher_mailbox_kind(PINNED_DISPATCHER, MailboxKind::Bounded)
+    .alias_dispatcher(ALIASED_DISPATCHER, MY_DISPATCHER)
+    .alias_dispatcher(MISSING_ALIASED_DISPATCHER, "myapp.missing-dispatcher");
+  settings
+}
+
+fn dispatchers() -> Dispatchers {
+  let configs = [
+    (MY_DISPATCHER, DispatcherKind::ForkJoin),
+    (THREAD_POOL_DISPATCHER, DispatcherKind::ForkJoin),
+    (PINNED_DISPATCHER, DispatcherKind::Pinned),
+    (BALANCING_DISPATCHER, DispatcherKind::Balancing),
+  ];
+  Dispatchers::new(configs.into_iter().map(|(id, kind)| DispatcherConfig { id: id.into(), kind }).collect())
+}
+
+fn deployer() -> Deployer {
+  Deployer::from_sections(["/echo1", "/echo2"].into_iter().map(|path| {
+    (path.to_string(), DeploymentSection { dispatcher: MY_DISPATCHER.into(), ..DeploymentSection::default() })
+  }))
+  .expect("the deployments of the spec are valid")
+}
+
+fn system() -> ActorSystem {
+  let setup = ActorSystemSetup::empty().with_setup(settings()).with_setup(dispatchers()).with_setup(deployer());
+  let system = ActorSystem::with_setup("DispatchersSpec", Arc::new(ChannelBoundary::new()), setup);
+  system.register_control_message::<Control>();
+  system
+}
+
+fn recorder() -> (Props, Received) {
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&received);
+  (Props::new(move || Recorder { received: Arc::clone(&sink) }), received)
+}
+
+/// Creates the actor from `configure(props)` under `name` and returns what
+/// it received from three messages sent before it ran.
+fn delivered(configure: impl FnOnce(Props) -> Props, name: Option<&str>) -> Vec<&'static str> {
+  let mut system = system();
+  let (props, received) = recorder();
+  let actor = system.try_actor_of(configure(props), name).expect("the dispatcher of the spec is configured");
+  send_three(&actor);
+  system.run_until_idle();
+  let delivered = std::mem::take(&mut *received.lock().unwrap());
+  delivered
+}
+
+fn send_three(actor: &ActorRef) {
+  actor.tell("first", actor.clone());
+  actor.tell(Control, actor.clone());
+  actor.tell("last", actor.clone());
+}
+
+fn assert_configuration_error(dispatcher: &str) {
+  let mut system = system();
+  let (props, _) = recorder();
+  let error = system.try_actor_of(props.with_dispatcher(dispatcher), None).expect_err("the dispatcher is missing");
+  assert!(error.is::<ConfigurationException>(), "expected a ConfigurationException, got {error:?}");
+  assert!(error.to_string().contains(dispatcher), "{error}");
+}
+
+// Original L172-176 ("complain about missing config"). The original looks
+// the id up on `Dispatchers`; the port has no lookup yet (#256) and sees
+// the same ConfigurationException where the creation verifies the id.
+#[test]
+fn complain_about_missing_config() {
+  assert_configuration_error("myapp.other-dispatcher");
+}
+
+// Original L194-197 ("get the correct types of dispatchers"). The original
+// builds one dispatcher per `type` and compares their classes; the port
+// registers one id per kind and compares the kinds the table records.
+#[test]
+fn get_the_correct_types_of_dispatchers() {
+  let types_and_kinds = [("PinnedDispatcher", DispatcherKind::Pinned), ("Dispatcher", DispatcherKind::ForkJoin)];
+  let all_dispatchers =
+    Dispatchers::new(types_and_kinds.iter().map(|&(id, kind)| DispatcherConfig { id: id.into(), kind }).collect());
+  for (id, kind) in types_and_kinds {
+    assert_eq!(all_dispatchers.kind_of(id), Some(kind), "{id}");
+  }
+}
+
+// Original L211-215 ("complain about missing aliased dispatchers").
+#[test]
+fn complain_about_missing_aliased_dispatchers() {
+  assert_configuration_error(MISSING_ALIASED_DISPATCHER);
+}
+
+// Original L273-275 ("use dispatcher in deployment config").
+#[test]
+fn use_dispatcher_in_deployment_config() {
+  assert_eq!(delivered(|props| props, Some("echo1")), BY_MY_DISPATCHER);
+}
+
+// Original L277-280 ("use dispatcher in deployment config, trumps code").
+#[test]
+fn use_dispatcher_in_deployment_config_trumps_code() {
+  assert_eq!(delivered(|props| props.with_dispatcher(PINNED_DISPATCHER), Some("echo2")), BY_MY_DISPATCHER);
+}
+
+// Negative control for the two deployment cases: without a section, the
+// actor gets the default dispatcher, so a creation that ignored the
+// section would fail `use_dispatcher_in_deployment_config`.
+#[test]
+fn without_a_section_the_default_dispatcher_delivers() {
+  assert_eq!(delivered(|props| props, Some("no-section")), BY_DEFAULT_DISPATCHER);
+}
+
+// Negative control for the trumps-code case: without a section, the
+// dispatcher of the code is used, so a creation that let the code win
+// over the section would fail `use_dispatcher_in_deployment_config_trumps_code`.
+#[test]
+fn without_a_section_the_dispatcher_of_the_code_delivers() {
+  assert_eq!(delivered(|props| props.with_dispatcher(PINNED_DISPATCHER), Some("no-section")), BY_PINNED_DISPATCHER);
+}
+
+// Negative control for the observation itself: naming the dispatcher in
+// code gives the same delivery as the section, so the delivery shows the
+// dispatcher and not the path.
+#[test]
+fn the_dispatcher_named_in_code_delivers_the_same_as_the_section() {
+  assert_eq!(delivered(|props| props.with_dispatcher(MY_DISPATCHER), Some("no-section")), BY_MY_DISPATCHER);
+}
