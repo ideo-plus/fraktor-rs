@@ -25,7 +25,7 @@
 
 ## 検証
 
-- `crates/fraktor-actor/tests/logging_receive_spec.rs` の `an_actor_must_log_supervision_events_if_requested` と `an_actor_must_log_life_cycle_events_if_requested`（原典 `LoggingReceiveSpec.scala:207-229, 255-318`）。どちらも修正前の main で落ちる（`fishForSpecificMessage` の時間切れ）。
+- `crates/fraktor-actor/tests/logging_receive_spec.rs` の `an_actor_must_log_supervision_events_if_requested` と `an_actor_must_log_life_cycle_events_if_requested`（原典 `LoggingReceiveSpec.scala:207-229, 255-318`）。どちらも修正前の main で落ちる（`fishForSpecificMessage` の時間切れ）。LifeCycle の1件は `now supervising` の全文が #1332 の表示の差に依存するので、台帳では #1332 が閉じるまで `tests_not_counted` に置き、移植済み・成功に数えない。
 - `crates/fraktor-actor/tests/lifecycle_stopping_debug_spec.rs` の `each_start_path_publishes_now_supervising_once_from_the_supervisor` は、`ActorSystem::actor_of`（ガーディアン）、`ActorContext::actor_of`、`WeakActorSystem::try_spawn_child`（親の `Supervise`）、`system_actor_of`（`/system` のガーディアン）の 4 つの始め方で、`now supervising` がちょうど 1 行、正しい送信元から出ることを見る。
 - 同じファイルの `parent_logs_started_before_now_supervising_a_child_from_pre_start` は、`pre_start` で子を作る親が `started` を出してから `now supervising` を出すことを見る。子を作ったその場で出す形では落ちる（`["now", "started"]`）。
 - `crates/fraktor-actor/tests/fsm_test.rs` の `explicit_failure_stop_with_child_publishes_error_then_stopping_debug` は、lifecycle を有効にした FSM の行の並びに、原典どおり `started`・`now supervising`・`stopped` が加わることを見る。
