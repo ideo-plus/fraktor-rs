@@ -1,6 +1,6 @@
 name: fraktor-porting-ng
 description: >-
-  fraktor-ng-rs の Pekko 移植パイプライン（ゴール単位）。
+  fraktor-rs の Pekko 移植パイプライン（ゴール単位）。
   サブワークフロー fraktor-port-node をノード1件ずつ呼び、ゴールが完了するまで
   繰り返す。設計の正は docs/decisions/takt-workflow-design.md。
 # ノード数と差し戻しから決まる全体予算。子 workflow と共有される
