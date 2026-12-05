@@ -1,6 +1,6 @@
 # ゴール G0issue121：classic TestTimeSpec
 
-[Issue #121](https://github.com/j5ik2o/fraktor-ng-rs/issues/121)（Orca 項目94）の対象は Pekko v1.7.1 の classic `TestTimeSpec`。原典は、時間倍率 2.0 の spec 上で 3 ケースを実行する。`awaitCond` の常に false な待機が倍率適用後の期限で時間切れになり、経過時間が `[2s, 3s)` に入ること、`awaitAssert` が最終 assertion の失敗を再送出すること、`within` の外で `remaining` を呼ぶと契約違反になることを確かめる。 [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/testkit/src/test/scala/org/apache/pekko/testkit/TestTimeSpec.scala#L20-L49)
+[Issue #121](https://github.com/ideo-plus/fraktor-rs/issues/121)（Orca 項目94）の対象は Pekko v1.7.1 の classic `TestTimeSpec`。原典は、時間倍率 2.0 の spec 上で 3 ケースを実行する。`awaitCond` の常に false な待機が倍率適用後の期限で時間切れになり、経過時間が `[2s, 3s)` に入ること、`awaitAssert` が最終 assertion の失敗を再送出すること、`within` の外で `remaining` を呼ぶと契約違反になることを確かめる。 [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/testkit/src/test/scala/org/apache/pekko/testkit/TestTimeSpec.scala#L20-L49)
 
 ## 対象ノード
 

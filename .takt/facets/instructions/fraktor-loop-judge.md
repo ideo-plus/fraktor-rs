@@ -1,6 +1,6 @@
 {extends:loop-monitor-reviewers-fix}
 
-## このプロジェクトでの追加（fraktor-ng-rs）
+## このプロジェクトでの追加（fraktor-rs）
 
 標準の loop-monitor-reviewers-fix への差分。このループは等価性レビューと
 実装（develop）の差し戻しである。

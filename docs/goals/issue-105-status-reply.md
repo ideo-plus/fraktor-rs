@@ -1,6 +1,6 @@
 # ゴール G0issue105：classic StatusReplySpec
 
-[GitHub #105](https://github.com/j5ik2o/fraktor-ng-rs/issues/105) の対象は、Pekko v1.7.1 の [Scala classic StatusReplySpec](https://raw.githubusercontent.com/apache/pekko/v1.7.1/actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala) の9件。台帳ノードは `actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala`。Rust 側は `crates/fraktor-actor/tests/status_reply_spec.rs` の9件で、除外は0件。基点は `cbfb4a118fa81ea0eb2dac4ec7fa5c07f35679a7`。
+[GitHub #105](https://github.com/ideo-plus/fraktor-rs/issues/105) の対象は、Pekko v1.7.1 の [Scala classic StatusReplySpec](https://raw.githubusercontent.com/apache/pekko/v1.7.1/actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala) の9件。台帳ノードは `actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala`。Rust 側は `crates/fraktor-actor/tests/status_reply_spec.rs` の9件で、除外は0件。基点は `cbfb4a118fa81ea0eb2dac4ec7fa5c07f35679a7`。
 
 ## 対象ノード
 

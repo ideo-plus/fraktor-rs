@@ -1,4 +1,4 @@
-# fraktor-ng-rs
+# fraktor-rs
 
 ## License / ライセンス
 
