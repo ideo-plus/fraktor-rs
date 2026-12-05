@@ -28,7 +28,7 @@ Pekko v2.0.0 の `SchedulerSpec.scala` にある39個のテスト宣言を、固
 | 158 | 300件を予約し、すべての配送時刻を調べる。Rust は各予約の期限を下限として比較する | `schedule_once_never_fires_prematurely` |
 | 192 | 0〜3秒の乱れた遅延で10万件の単発を予約し、10秒以内に全件が期限以降に実行される。乱数は再現できる決まった列にした | `schedule_once_survives_being_stressed_without_cancellation` |
 | 222 × 2 | メッセージ版とタスク版の反復予約からそれぞれ3回応答を得る | `fixed_delay_schedules_more_than_once`、`fixed_rate_schedules_more_than_once` |
-| 255 × 2 | 宛先の停止を検知すると次回の配送を予約しない。原典では呼び出し側が取消ハンドルを保持しない | `fixed_delay_stops_continuous_scheduling_if_receiving_actor_terminated`、`fixed_rate_stops_continuous_scheduling_if_receiving_actor_terminated`。ハンドルを捨てても止まらない不具合は [#1175](https://github.com/ideo-plus/fraktor-rs/issues/1175)（PR #1196）で直した |
+| 255 × 2 | 宛先が止まると、停止後の最初の回だけが dead letter になり、それより後の回は予約しない。停止後の受信数が増えないことと、dead letter が1件で止まることを確かめる | `fixed_delay_stops_continuous_scheduling_if_receiving_actor_terminated`、`fixed_rate_stops_continuous_scheduling_if_receiving_actor_terminated`。ハンドルを捨てても止まらない不具合は [#1175](https://github.com/ideo-plus/fraktor-rs/issues/1175)（PR #1196）で直し、ハンドルを捨てた場合は `repeating_message_scheduler_mbt_test` で確かめる |
 | 272 × 2 | 3回目の失敗を1件報告し、反復を停止する | `fixed_delay_stops_continuous_scheduling_if_task_throws_exception`、`fixed_rate_stops_continuous_scheduling_if_task_throws_exception`。系の既定の実行器が原因つきの Error を出すようにした（[#1176](https://github.com/ideo-plus/fraktor-rs/issues/1176)、PR #1203） |
 | 288 × 2 | 初回または3回目の失敗を1件報告し、反復を停止する | `fixed_delay_stops_continuous_scheduling_if_task_throws_illegal_state_exception`、`fixed_rate_stops_continuous_scheduling_if_task_throws_illegal_state_exception`。Error の件数は [#1176](https://github.com/ideo-plus/fraktor-rs/issues/1176) で観測できるようにした |
 | 319 × 2 | 初回の期限前に取り消すと実行は0回 | `fixed_delay_is_cancellable_during_initial_delay`、`fixed_rate_is_cancellable_during_initial_delay` |
@@ -57,14 +57,14 @@ Pekko v2.0.0 の `SchedulerSpec.scala` にある39個のテスト宣言を、固
 | 180 | wheel 周期の整数倍の期限でも単発を実行する | `schedule_once_handles_timeouts_equal_to_multiple_of_wheel_period` |
 | 480 | 単発では `tick × Int.MaxValue` を受理し、1 tick 長い予約を `DelayTooLong` で拒否する | `lars_schedule_once_rejects_tasks_scheduled_too_far_into_the_future` |
 | 489 | 100万件を予約して500 ms 後に全件を取り消し、実行数と取消数の和が予約数に等しく、その後1秒は何も実行しない | `lars_schedule_once_survives_being_stressed_with_cancellation` |
-| 524 | 別スレッドからゼロ遅延を投入しながら、2バケットの wheel に終了時実行タスクを100万件登録し、閉じたあとに全件が実行され、並行投入が10回を超える | `lars_schedule_once_survives_vicious_enqueueing` |
+| 524 | 別スレッドからゼロ遅延を投入しながら、2バケットの wheel に終了時実行タスクを100万件登録し、閉じたあとに全件が実行され、並行投入が10回を超える。並行投入のスレッドが10回を超えて進んだのを待ってから閉じる | `lars_schedule_once_survives_vicious_enqueueing` |
 | 554 | 時計が一度に進んでも、期限を過ぎた複数のバケットから4件を配送し、次の待機は1 tick、そのあと半 tick になる | `lars_executes_multiple_jobs_at_once_when_expiring_multiple_buckets` |
 | 569 | 駆動が5 tick 遅れても、取り込んだ予約を残り3 tick の期限まで発火させない | `lars_properly_defers_jobs_even_when_timer_thread_oversleeps` |
 | 584 | 2バケットの wheel が周回しても4件を期限順に配送する | `lars_correctly_wraps_around_wheel_rounds` |
 | 611 | 論理時計が符号付き64 bit の境界を越えても、4件を期限順に配送する | `lars_correctly_executes_jobs_when_clock_wraps_around` |
 | 638 | tick が符号付き32 bit の境界を越えても、40件を期限順に配送する。境界は20件目の前後にくる | `lars_correctly_wraps_around_ticks` |
 | 665 | 終了と予約が重なっても、受理した数だけ終了時に実行し、終了後は `SchedulerShutDown` で拒否する | `lars_reliably_rejects_jobs_when_shutting_down` |
-| 688 | `close` は保留中の `TaskRunOnClose` だけを実行する | `lars_runs_task_run_on_close_when_scheduler_is_closed` |
+| 688 | `close` は保留中の `TaskRunOnClose` だけを実行し、通常の単発は実行しない。2つを別のカウンターで数える | `lars_runs_task_run_on_close_when_scheduler_is_closed` |
 | 747 × 2 | 反復予約の初回遅延も `tick × Int.MaxValue` を上限とする | `lars_fixed_delay_rejects_periodic_tasks_scheduled_too_far_into_the_future`、`lars_fixed_rate_rejects_periodic_tasks_scheduled_too_far_into_the_future` |
 | 756 × 2 | 反復の間隔も `tick × Int.MaxValue` を上限とし、上限の設定でも初回は届く | `lars_fixed_delay_rejects_periodic_tasks_with_too_long_interval`、`lars_fixed_rate_rejects_periodic_tasks_with_too_long_interval` |
 | 870 | 1 ns の tick を補正モードで渡すと、Windows では10 ms、それ以外では1 ms で起動する。補正の口は [#1174](https://github.com/ideo-plus/fraktor-rs/issues/1174)（PR #1204）で足した。起動中の警告の出し先のずれは [#1187](https://github.com/ideo-plus/fraktor-rs/issues/1187) で追う | `lars_adjusts_the_tick_duration_when_verification_failure_is_not_an_error` |

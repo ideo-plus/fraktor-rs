@@ -30,7 +30,7 @@ use std::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{RevolverSchedulerDriver, SystemClock};
 use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props, SchedulerSettings};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
@@ -919,6 +919,16 @@ fn fixed_rate_schedules_more_than_once() {
 fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
   let (mut system, clock) = default_system_with_clock();
   let (actor, received) = spawn_recorder(&mut system);
+  let dead_letters = Arc::new(AtomicUsize::new(0));
+  let probe = system.function_ref("dead-letter-probe", {
+    let dead_letters = Arc::clone(&dead_letters);
+    move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<DeadLetter>().is_some() {
+        dead_letters.fetch_add(1, Ordering::AcqRel);
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
   let exec = system.default_task_executor();
 
   let _handle = mode
@@ -941,6 +951,11 @@ fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
 
   drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
   assert_eq!(received.lock().unwrap().len(), 1);
+  // The first round after the stop goes to dead letters and ends the
+  // repetition, so no later round reaches the stopped actor either.
+  assert_eq!(dead_letters.load(Ordering::Acquire), 1);
+  drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
+  assert_eq!(dead_letters.load(Ordering::Acquire), 1);
 }
 
 #[test]
@@ -1486,8 +1501,10 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
 
   // Another thread keeps enqueueing zero-delay tasks and moving the clock
   // until the scheduler refuses them after `close`.
+  let progress = Arc::new(AtomicUsize::new(0));
   let terminated = {
-    let (scheduler, clock, exec) = (Arc::clone(&scheduler), Arc::clone(&clock), Arc::clone(&exec));
+    let (scheduler, clock, exec, progress) =
+      (Arc::clone(&scheduler), Arc::clone(&clock), Arc::clone(&exec), Arc::clone(&progress));
     thread::spawn(move || {
       let mut rounds = 0usize;
       while scheduler
@@ -1497,6 +1514,7 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
         thread::sleep(Duration::from_millis(1));
         clock.advance(TICK);
         rounds += 1;
+        progress.store(rounds, Ordering::Release);
       }
       rounds
     })
@@ -1516,6 +1534,14 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
         Arc::clone(&exec),
       )
       .expect("enqueue");
+  }
+  // The original closes while the other thread is still enqueueing; wait for
+  // it to have run more than 10 rounds so a slow thread start cannot skew the
+  // count it reports.
+  let deadline = std::time::Instant::now() + Duration::from_secs(30);
+  while progress.load(Ordering::Acquire) <= 10 {
+    assert!(std::time::Instant::now() < deadline, "the enqueueing thread made no progress");
+    thread::sleep(Duration::from_millis(1));
   }
   driver.close();
 
@@ -1765,9 +1791,10 @@ fn lars_runs_task_run_on_close_when_scheduler_is_closed() {
   let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(Duration::ZERO));
   let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(TICK), clock);
   let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let normal = Arc::new(AtomicUsize::new(0));
   let counter = Arc::new(AtomicUsize::new(0));
 
-  let c1 = Arc::clone(&counter);
+  let c1 = Arc::clone(&normal);
   scheduler
     .schedule_once(
       Duration::from_secs(10),
@@ -1791,6 +1818,7 @@ fn lars_runs_task_run_on_close_when_scheduler_is_closed() {
 
   scheduler.close();
   assert_eq!(counter.load(Ordering::Acquire), 1);
+  assert_eq!(normal.load(Ordering::Acquire), 0);
 }
 
 // ---------------------------------------------------------------------------
