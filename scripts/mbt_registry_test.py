@@ -186,6 +186,17 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "`spec` がない"):
             mbt_registry.load_replays(self.tree)
 
+    def test_no_replay_registry_fails_the_selection_check(self):
+        with self.assertRaisesRegex(ValueError, "登録も無い"):
+            mbt_test_selection.load_replays(self.root)
+
+    def test_no_quint_registry_fails_the_manifest(self):
+        output = self.root / "manifest.json"
+        self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(output)]), 1)
+        write(self.root, mbt_registry.QUINT_FILE, {"specs": []})
+        self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(output)]), 1)
+        self.assertFalse(output.exists())
+
     def test_a_retired_target_is_read_from_its_own_file(self):
         write(self.root, f"{mbt_registry.RETIRED_DIR}/bug-9.json", "#9 の対象を別の run へ移管")
         self.assertEqual(mbt_registry.load_targets(self.tree)["retired"], {"bug-9": "#9 の対象を別の run へ移管"})

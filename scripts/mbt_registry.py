@@ -117,6 +117,11 @@ def exists(tree, single_file, directory):
     return tree.read(single_file) is not None or bool(tree.names(directory))
 
 
+def require(tree, single_file, directory):
+    if not exists(tree, single_file, directory):
+        raise ValueError(f"`{single_file}` も `{directory}/` の登録も無い")
+
+
 def load_targets(tree):
     """The targets and retired targets, as ``{"targets": ..., "retired": ...}``."""
     document = require_object(legacy(tree, TARGETS_FILE, {}), TARGETS_FILE)
@@ -204,7 +209,12 @@ def main(argv=None):
             tree = GitTree(args.root, args.commit) if args.commit else WorkTree(args.root)
             print(json.dumps(dump(tree), ensure_ascii=False, indent=2, sort_keys=True))
         elif args.command == "quint-manifest":
-            write_json(args.output, load_quint(WorkTree(args.root)))
+            tree = WorkTree(args.root)
+            require(tree, QUINT_FILE, QUINT_DIR)
+            manifest = load_quint(tree)
+            if not manifest["specs"]:
+                raise ValueError("Quint の検査の登録が1件も無い")
+            write_json(args.output, manifest)
         else:
             split(args.root)
     except ValueError as error:

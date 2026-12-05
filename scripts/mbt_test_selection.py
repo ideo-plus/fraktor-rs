@@ -89,7 +89,9 @@ class Replay:
 
 
 def load_replays(root):
-    rows = mbt_registry.load_replays(mbt_registry.WorkTree(root))
+    tree = mbt_registry.WorkTree(root)
+    mbt_registry.require(tree, mbt_registry.REPLAYS_FILE, mbt_registry.REPLAYS_DIR)
+    rows = mbt_registry.load_replays(tree)
     replays = [Replay.parse(spec, rid, row) for spec, entries in sorted(rows.items()) for rid, row in sorted(entries.items())]
     stray = [r for r in replays if r.job not in COLLECTING_JOBS]
     if stray:
