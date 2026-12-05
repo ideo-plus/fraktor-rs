@@ -10,7 +10,8 @@ from this checkout and kept out of the change. Prints one JSON object: every run
 end time and exit status, the time until the last run ended, and the
 1-minute load average sampled every 10 seconds. The worktrees are removed at the
 end, after every process of a run still going (when the measurement is
-interrupted by SIGINT or SIGTERM) has ended; the process group of a run already
+interrupted by SIGINT or SIGTERM, which are then ignored until the teardown,
+at most 60 seconds per run, is done) has ended; the process group of a run already
 reaped is never signalled, since its ID may have been reused. The logs stay.
 The JSON names the --env keys, not their values.
 
@@ -71,18 +72,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="python3 scripts/measure_check_pr_concurrency.py")
     parser.add_argument("--runs", type=int, required=True)
     parser.add_argument("--ref", required=True)
-    parser.add_argument("--touch", required=True, help="file each run appends one comment line to")
+    parser.add_argument("--touch", required=True, help=".rs file each run appends one // comment line to")
     parser.add_argument("--env", action="append", default=[], help="KEY=VALUE for every run")
     parser.add_argument("--dir", default=tempfile.gettempdir(), help="where the worktrees go")
-    parser.add_argument("--logs", help="directory for each run's output (default: discarded with the worktrees)")
+    parser.add_argument("--logs", help="directory for each run's output (default: logs/ beside the worktrees)")
     args = parser.parse_args()
 
     touch = PurePosixPath(args.touch)
-    if touch.is_absolute() or ".." in touch.parts:
-        parser.error("--touch は作業ツリーの中の相対パスにしてください")
+    if touch.is_absolute() or ".." in touch.parts or touch.suffix != ".rs":
+        parser.error("--touch は作業ツリーの中の .rs ファイルの相対パスにしてください")
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
-    base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir))
-    logs = Path(args.logs) if args.logs else base / "logs"
+    base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir)).resolve()
+    logs = Path(args.logs).resolve() if args.logs else base / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items() if key != "CARGO_TARGET_DIR"}
     env.update(item.split("=", 1) for item in args.env)
@@ -132,6 +133,8 @@ def main() -> int:
         }, ensure_ascii=False, indent=1))
         return 0 if all(run["exit"] == 0 for run in runs) else 1
     finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         for process, output in processes:
             if process.returncode is None:
                 stop_group(process)
