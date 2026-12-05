@@ -21,6 +21,8 @@ use core::cmp::Ordering;
 
 use spin::Mutex;
 
+use crate::kernel::sync::Arc;
+
 #[cfg(test)]
 #[path = "index_value_test.rs"]
 mod tests;
@@ -33,28 +35,32 @@ mod tests;
 /// values are the same set member when the comparator calls them equal, which
 /// need not agree with `Eq`.
 ///
-/// The whole map sits behind a single lock. Every public method takes the
-/// lock at most once and never calls user code while holding it: the methods
-/// that iterate or search ([`value_iterator`](Self::value_iterator),
-/// [`values`](Self::values), [`keys`](Self::keys), [`for_each`](Self::for_each)
-/// and [`find_value`](Self::find_value)) first copy a snapshot under the lock
-/// and then work on the snapshot after releasing it, so a closure may call
-/// back into the same `Index` without deadlocking, and it observes the
-/// snapshot, not later writes. Values and keys taken out by `put`,
-/// `remove`, `remove_key`, `remove_value` and `clear` are likewise dropped
-/// only after the lock is released, so a value's `Drop` may also call back
-/// into the index. The comparator is the one exception: it runs
-/// under the lock, inside `put`, `remove` and `remove_value`, so **a
-/// comparator must not call back into the `Index` it belongs to**.
+/// The index publishes immutable tables. The lock guards only the pointer to
+/// the current table: under it a method copies that pointer, or replaces it,
+/// and nothing else. Every lookup, comparison, `Clone` and `Drop` of a key or
+/// value runs outside the lock, on a snapshot. So the comparator, the keys'
+/// `Ord`, `PartialEq` and `Clone`, the values' `Clone`, the values' and keys'
+/// `Drop`, and the closures of [`for_each`](Self::for_each) and
+/// [`find_value`](Self::find_value) may all call back into the same `Index`;
+/// a read from them observes the snapshot it was given or a later table.
+///
+/// A writer builds the next table from its snapshot and publishes it only if
+/// no other write was published since it took the snapshot; otherwise it
+/// takes a new snapshot and runs again, as the original's `put` spins. A write
+/// made from the comparator therefore makes the enclosing write run again.
 ///
 /// `Index` is not `Clone`: share one instance between threads through an
 /// `Arc`. The `map_size` given to [`new`](Self::new) is only a capacity hint,
 /// as in the original; it is not observable.
 pub struct Index<K, V> {
-  values: Mutex<BTreeMap<K, Vec<V>>>,
+  table: Mutex<Arc<Table<K, V>>>,
   comparator: Box<Comparator<V>>,
   map_size: usize,
 }
+
+/// One published state of an [`Index`]: each key with its values in
+/// comparator order. A published table is never changed.
+type Table<K, V> = BTreeMap<Arc<K>, Arc<Vec<Arc<V>>>>;
 
 /// The comparator an Index orders and deduplicates its values by.
 type Comparator<V> = dyn Fn(&V, &V) -> Ordering + Send + Sync;
@@ -69,9 +75,8 @@ impl<K, V> Index<K, V> {
   /// each key's values and decides when two values are the same set member.
   pub fn new<F>(map_size: usize, comparator: F) -> Self
   where
-    F: Fn(&V, &V) -> Ordering + Send + Sync + 'static,
-  {
-    Self { values: Mutex::new(BTreeMap::new()), comparator: Box::new(comparator), map_size }
+    F: Fn(&V, &V) -> Ordering + Send + Sync + 'static, {
+    Self { table: Mutex::new(Arc::new(BTreeMap::new())), comparator: Box::new(comparator), map_size }
   }
 
   /// Returns the capacity hint this index was created with.
@@ -79,131 +84,158 @@ impl<K, V> Index<K, V> {
   pub const fn map_size_hint(&self) -> usize {
     self.map_size
   }
-}
-
-impl<K: Ord, V> Index<K, V> {
-  /// Adds `value` to the set of `key` and returns whether it was new.
-  ///
-  /// The comparator runs under the lock; it must not call back into this
-  /// index.
-  pub fn put(&self, key: K, value: V) -> bool {
-    let mut duplicate = None;
-    let added = {
-      let mut guard = self.values.lock();
-      let values = guard.entry(key).or_default();
-      match values.binary_search_by(|candidate| (self.comparator)(candidate, &value)) {
-        | Ok(_) => {
-          duplicate = Some(value);
-          false
-        },
-        | Err(position) => {
-          values.insert(position, value);
-          true
-        },
-      }
-    };
-    // A rejected duplicate is dropped after the lock is released, like the
-    // values the remove methods take out.
-    drop(duplicate);
-    added
-  }
-
-  /// Removes `value` from the set of `key` and returns whether it was there.
-  ///
-  /// A key whose set becomes empty is dropped, as in the original. The
-  /// comparator runs under the lock; it must not call back into this index.
-  pub fn remove(&self, key: &K, value: &V) -> bool {
-    let taken = {
-      let mut guard = self.values.lock();
-      let Some(values) = guard.get_mut(key) else {
-        return false;
-      };
-      match values.binary_search_by(|candidate| (self.comparator)(candidate, value)) {
-        | Ok(position) => {
-          let removed = values.remove(position);
-          let entry = if values.is_empty() { guard.extract_if(.., |k, _| k == key).next() } else { None };
-          Some((removed, entry))
-        },
-        | Err(_) => None,
-      }
-    };
-    match taken {
-      | Some((removed, entry)) => {
-        // The removed value, and the key and values of an emptied entry,
-        // are dropped after the lock is released: a value's `Drop` may call
-        // back into this index.
-        drop(removed);
-        drop(entry);
-        true
-      },
-      | None => false,
-    }
-  }
-
-  /// Removes `key` with all its values and returns them in comparator order,
-  /// or `None` when the key was not present.
-  ///
-  /// The original's `remove(key)` returns the removed values as an
-  /// `Option[Set[V]]`; the port returns them as a sorted `Vec`.
-  pub fn remove_key(&self, key: &K) -> Option<Vec<V>> {
-    // The entry is taken out under the lock and the stored key is dropped
-    // with it after the lock is released.
-    let entry = {
-      let mut guard = self.values.lock();
-      guard.extract_if(.., |k, _| k == key).next()
-    };
-    entry.map(|(_, values)| values)
-  }
-
-  /// Removes `value` from the set of every key.
-  ///
-  /// Keys whose sets become empty are dropped, as in the original. The
-  /// comparator runs under the lock; it must not call back into this index.
-  pub fn remove_value(&self, value: &V) {
-    let (removed, emptied) = {
-      let mut guard = self.values.lock();
-      let mut removed = Vec::new();
-      for values in guard.values_mut() {
-        if let Ok(position) = values.binary_search_by(|candidate| (self.comparator)(candidate, value)) {
-          removed.push(values.remove(position));
-        }
-      }
-      let emptied: Vec<(K, Vec<V>)> = guard.extract_if(.., |_, values| values.is_empty()).collect();
-      (removed, emptied)
-    };
-    // Removed values and emptied entries are dropped after the lock is
-    // released, as in `remove`.
-    drop(removed);
-    drop(emptied);
-  }
 
   /// Removes every key and value.
   ///
-  /// The taken map is dropped after the lock is released, as in `remove`.
+  /// The removed keys and values are dropped after the lock is released.
   pub fn clear(&self) {
-    let taken = {
-      let mut guard = self.values.lock();
-      core::mem::take(&mut *guard)
-    };
+    let empty = Arc::new(BTreeMap::new());
+    let taken = core::mem::replace(&mut *self.table.lock(), empty);
     drop(taken);
   }
 
   /// Returns whether the index holds no key.
   #[must_use]
   pub fn is_empty(&self) -> bool {
-    self.values.lock().is_empty()
+    self.snapshot().is_empty()
+  }
+
+  /// Calls `f` once for every key-value pair of one published table.
+  ///
+  /// `f` runs outside the lock, so it may call back into this index; it
+  /// observes that table, not later writes. Pairs come out grouped by key in
+  /// key order, each group in comparator order; the original's order is
+  /// unspecified.
+  pub fn for_each<F>(&self, mut f: F)
+  where
+    F: FnMut(&K, &V), {
+    let table = self.snapshot();
+    for (key, values) in table.iter() {
+      for value in values.iter() {
+        f(key, value);
+      }
+    }
+  }
+
+  /// Returns the current table. Under the lock only the pointer is copied.
+  fn snapshot(&self) -> Arc<Table<K, V>> {
+    Arc::clone(&self.table.lock())
+  }
+
+  /// Publishes `next` in place of `seen` when `seen` is still the current
+  /// table. Answers the replaced table, or `next` back when another write was
+  /// published since `seen`; either is dropped by the caller after the lock is
+  /// released.
+  fn publish(&self, seen: &Arc<Table<K, V>>, next: Arc<Table<K, V>>) -> Result<Arc<Table<K, V>>, Arc<Table<K, V>>> {
+    let mut current = self.table.lock();
+    if Arc::ptr_eq(&current, seen) { Ok(core::mem::replace(&mut *current, next)) } else { Err(next) }
+  }
+
+  /// Runs `change` on a snapshot until its next table is published, or until
+  /// it answers no next table, and answers its outcome.
+  fn write<R>(&self, mut change: impl FnMut(&Table<K, V>) -> (R, Option<Table<K, V>>)) -> R {
+    loop {
+      let seen = self.snapshot();
+      let (outcome, next) = change(&seen);
+      let Some(next) = next else {
+        return outcome;
+      };
+      if self.publish(&seen, Arc::new(next)).is_ok() {
+        return outcome;
+      }
+    }
+  }
+
+  /// Finds `value` among `values` by the comparator.
+  fn position(&self, values: &[Arc<V>], value: &V) -> Result<usize, usize> {
+    values.binary_search_by(|candidate| (self.comparator)(candidate, value))
+  }
+}
+
+impl<K: Ord, V> Index<K, V> {
+  /// Adds `value` to the set of `key` and returns whether it was new.
+  ///
+  /// A rejected duplicate is dropped after the lock is released.
+  pub fn put(&self, key: K, value: V) -> bool {
+    let key = Arc::new(key);
+    let value = Arc::new(value);
+    self.write(|table| {
+      let values = table.get(&*key).map_or(&[][..], |values| values.as_slice());
+      match self.position(values, &value) {
+        | Ok(_) => (false, None),
+        | Err(position) => {
+          let mut next_values = values.to_vec();
+          next_values.insert(position, Arc::clone(&value));
+          let mut next = table.clone();
+          next.insert(Arc::clone(&key), Arc::new(next_values));
+          (true, Some(next))
+        },
+      }
+    })
+  }
+
+  /// Removes `value` from the set of `key` and returns whether it was there.
+  ///
+  /// A key whose set becomes empty is dropped, as in the original. The removed
+  /// value is dropped after the lock is released.
+  pub fn remove(&self, key: &K, value: &V) -> bool {
+    self.write(|table| {
+      let Some(values) = table.get(key) else {
+        return (false, None);
+      };
+      let Ok(position) = self.position(values, value) else {
+        return (false, None);
+      };
+      let mut next = table.clone();
+      without_position(&mut next, key, values, position);
+      (true, Some(next))
+    })
+  }
+
+  /// Removes `value` from the set of every key.
+  ///
+  /// Keys whose sets become empty are dropped, as in the original.
+  pub fn remove_value(&self, value: &V) {
+    self.write(|table| {
+      let mut next: Option<Table<K, V>> = None;
+      for (key, values) in table {
+        if let Ok(position) = self.position(values, value) {
+          without_position(next.get_or_insert_with(|| table.clone()), key, values, position);
+        }
+      }
+      ((), next)
+    });
   }
 }
 
 impl<K: Ord, V: Clone> Index<K, V> {
+  /// Removes `key` with all its values and returns them in comparator order,
+  /// or `None` when the key was not present.
+  ///
+  /// The original's `remove(key)` returns a copy of the removed values as an
+  /// `Option[Iterable[V]]`; the port returns clones of them as a sorted `Vec`,
+  /// made after the lock is released.
+  pub fn remove_key(&self, key: &K) -> Option<Vec<V>> {
+    let removed = self.write(|table| match table.get(key) {
+      | None => (None, None),
+      | Some(values) => {
+        let mut next = table.clone();
+        next.remove(key);
+        (Some(Arc::clone(values)), Some(next))
+      },
+    });
+    removed.map(|values| values.iter().map(|value| V::clone(value)).collect())
+  }
+
   /// Returns a snapshot of the values of `key`, in comparator order.
   ///
   /// The original returns a live iterator over the weakly consistent
-  /// `ConcurrentHashMap` view; the port returns an owned snapshot taken under
-  /// the lock, so later writes do not appear in it.
+  /// `ConcurrentHashMap` view; the port returns clones of the values of one
+  /// published table, so later writes do not appear in it.
   #[must_use]
   pub fn value_iterator(&self, key: &K) -> Vec<V> {
-    self.values.lock().get(key).cloned().unwrap_or_default()
+    let table = self.snapshot();
+    table.get(key).map_or_else(Vec::new, |values| values.iter().map(|value| V::clone(value)).collect())
   }
 
   /// Returns every value in the index, deduplicated by comparator equality.
@@ -216,13 +248,11 @@ impl<K: Ord, V: Clone> Index<K, V> {
   /// comparator order.
   #[must_use]
   pub fn values(&self) -> Vec<V> {
-    let snapshot: Vec<Vec<V>> = self.values.lock().values().cloned().collect();
+    let table = self.snapshot();
     let mut out: Vec<V> = Vec::new();
-    for values in snapshot {
-      for value in values {
-        if !out.iter().any(|existing| (self.comparator)(existing, &value) == Ordering::Equal) {
-          out.push(value);
-        }
+    for value in table.values().flat_map(|values| values.iter()) {
+      if !out.iter().any(|existing| (self.comparator)(existing, value) == Ordering::Equal) {
+        out.push(V::clone(value));
       }
     }
     out
@@ -231,15 +261,13 @@ impl<K: Ord, V: Clone> Index<K, V> {
   /// Returns the first value of `key`, in comparator order, for which `f`
   /// returns `true`, or `None`.
   ///
-  /// The values are snapshotted under the lock and `f` runs after the lock is
-  /// released, so `f` may call back into this index; it observes the
-  /// snapshot, not later writes.
+  /// `f` runs on one published table, outside the lock, so it may call back
+  /// into this index; it observes that table, not later writes.
   pub fn find_value<F>(&self, key: &K, mut f: F) -> Option<V>
   where
-    F: FnMut(&V) -> bool,
-  {
-    let snapshot = self.value_iterator(key);
-    snapshot.into_iter().find(|value| f(value))
+    F: FnMut(&V) -> bool, {
+    let table = self.snapshot();
+    table.get(key)?.iter().find(|value| f(value)).map(|value| V::clone(value))
   }
 }
 
@@ -250,27 +278,22 @@ impl<K: Ord + Clone, V> Index<K, V> {
   /// `Vec`.
   #[must_use]
   pub fn keys(&self) -> Vec<K> {
-    self.values.lock().keys().cloned().collect()
+    let table = self.snapshot();
+    table.keys().map(|key| K::clone(key)).collect()
   }
 }
 
-impl<K: Ord + Clone, V: Clone> Index<K, V> {
-  /// Calls `f` once for every key-value pair of a snapshot of the index.
-  ///
-  /// The snapshot is taken under the lock and `f` runs after the lock is
-  /// released, so `f` may call back into this index; it observes the
-  /// snapshot, not later writes. Pairs come out grouped by key in key order,
-  /// each group in comparator order; the original's order is unspecified.
-  pub fn for_each<F>(&self, mut f: F)
-  where
-    F: FnMut(&K, &V),
-  {
-    let snapshot: Vec<(K, V)> = {
-      let guard = self.values.lock();
-      guard.iter().flat_map(|(key, values)| values.iter().map(move |value| (key.clone(), value.clone()))).collect()
-    };
-    for (key, value) in &snapshot {
-      f(key, value);
+/// Removes the value at `position` of `values`, the set of `key` in the
+/// table `next` was copied from, from `next`; drops `key` when its set
+/// becomes empty.
+fn without_position<K: Ord, V>(next: &mut Table<K, V>, key: &K, values: &[Arc<V>], position: usize) {
+  if values.len() == 1 {
+    next.remove(key);
+  } else {
+    let mut remaining = values.to_vec();
+    remaining.remove(position);
+    if let Some(slot) = next.get_mut(key) {
+      *slot = Arc::new(remaining);
     }
   }
 }
