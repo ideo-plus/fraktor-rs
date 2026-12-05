@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Checks that CI selects the Rust MBT replays that mbt-replays.json requires (#922).
+"""Checks that CI selects the Rust MBT replays that the MBT registry requires (#922).
 
 A replay row names the CI job and step that run it, the package (or the
 manifest of a crate outside the workspace), the test target and the test's
@@ -16,7 +16,7 @@ and then runs the command unchanged::
     python3 scripts/mbt_test_selection.py run --step "cargo test" -- cargo test --workspace
 
 ``check`` reads the list files of the job and fails, naming the replay ID,
-the targets of ledger/mbt-targets.json that use it and the step to look at,
+the targets of the MBT registry that use it and the step to look at,
 when a required replay is not selected: the step left no list, a list could
 not be taken, the step builds no such target, or the test is not compiled,
 is ignored, or is filtered out. Every command of the step that builds the
@@ -41,9 +41,9 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+import mbt_registry
+
 ROOT = Path(__file__).resolve().parents[1]
-REPLAYS = "mbt-replays.json"
-TARGETS = "ledger/mbt-targets.json"
 COLLECTING_JOBS = ("check", "quint", "no-std-reentry", "kernel-no-std")
 ISSUES = "https://github.com/ideo-plus/fraktor-rs/issues"
 MODE_FLAGS = {"--ignored": "ignored", "--include-ignored": "include-ignored"}
@@ -73,7 +73,7 @@ class Replay:
         if ("package" in row) == ("manifest" in row):
             missing.append("package か manifest のどちらか一方")
         if missing:
-            raise ValueError(f"{REPLAYS} の `{spec}` / `{replay_id}` に {', '.join(missing)} がない")
+            raise ValueError(f"再生の登録の `{spec}` / `{replay_id}` に {', '.join(missing)} がない")
         return Replay(
             replay_id, spec, row["job"], row["step"], row["target"], row["test"],
             row.get("package"), row.get("manifest"), row.get("selection_tracking_issue"),
@@ -89,7 +89,7 @@ class Replay:
 
 
 def load_replays(root):
-    rows = json.loads((root / REPLAYS).read_text(encoding="utf-8"))
+    rows = mbt_registry.load_replays(mbt_registry.WorkTree(root))
     replays = [Replay.parse(spec, rid, row) for spec, entries in sorted(rows.items()) for rid, row in sorted(entries.items())]
     stray = [r for r in replays if r.job not in COLLECTING_JOBS]
     if stray:
@@ -99,11 +99,8 @@ def load_replays(root):
 
 
 def targets_by_replay(root):
-    path = root / TARGETS
-    if not path.is_file():
-        return {}
     by_replay = {}
-    for name, target in json.loads(path.read_text(encoding="utf-8"))["targets"].items():
+    for name, target in mbt_registry.load_targets(mbt_registry.WorkTree(root))["targets"].items():
         by_replay.setdefault(target["replay"], []).append(name)
         evidence = target.get("evidence", {})
         mutant = evidence.get("rust", {})
