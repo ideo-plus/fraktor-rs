@@ -31,28 +31,86 @@ on:
 
 jobs:
   refresh:
-    if: ${{ github.event_name != 'merge_group' }}
+    if: >-
+      ${{ github.event_name != 'merge_group' && github.event_name != 'schedule'
+        && github.event_name != 'workflow_dispatch'
+        && (github.event_name != 'issue_comment' || github.event.issue.pull_request) }}
+    concurrency:
+      group: review-thread-writer-pr-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
-    permissions:
+    permissions: &review_permissions
       contents: read
       checks: write
       statuses: write
       issues: read
       pull-requests: read
     with:
-      # Event refresh mode: the newest run for a PR cancels the older ones and
-      # publishes on the head it evaluates. The job succeeds even with
-      # unresolved review state; the commit status carries the result.
-      pr_number: ${{ inputs.pr_number || github.event.pull_request.number }}
-      wait_for_other_checks: ${{ inputs.wait_for_other_checks }}
+      pr_number: ${{ github.event.pull_request.number || github.event.issue.number }}
+      wait_for_other_checks: "true"
       base_branch: main
       required_context: Check unresolved comments
       # Publish the status on Dependabot PRs too, so that a required status does not leave them waiting.
       skip_status_for_dependabot: "false"
-      extra_ignored_auto_report_author_patterns: |
+      extra_ignored_auto_report_author_patterns: &ignored_report_authors |
         coderabbitai	Review limit reached
         cursor	Bugbot couldn't run - usage limit reached
         chatgpt-codex-connector	Codex Review Summary
+      ci_ref: v1
+
+  select-prs:
+    name: Select PRs to refresh
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      numbers: ${{ steps.list.outputs.numbers }}
+    steps:
+      - name: Read requested PR or list open PRs
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_PR: ${{ inputs.pr_number }}
+        run: |
+          if [[ -n "$REQUESTED_PR" && "$REQUESTED_PR" != null ]]; then
+            if [[ ! "$REQUESTED_PR" =~ ^[0-9]+$ ]]; then
+              echo '::error::pr_number must contain only digits.'
+              exit 1
+            fi
+            number="$(sed 's/^0*//; s/^$/0/' <<< "$REQUESTED_PR")"
+            numbers="$(jq -cn --arg number "$number" '[$number]')"
+          else
+            numbers="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --state open --limit 257 --json number --jq '[.[].number | tostring]')"
+          fi
+          if [[ "$(jq 'length' <<< "$numbers")" -gt 256 ]]; then
+            echo '::error::More than 256 open main PRs exceed the Actions matrix limit.'
+            exit 1
+          fi
+          printf 'numbers=%s\n' "$numbers" >> "$GITHUB_OUTPUT"
+
+  refresh-selected-pr:
+    name: Refresh selected PR
+    needs: select-prs
+    if: ${{ needs.select-prs.outputs.numbers != '' && needs.select-prs.outputs.numbers != '[]' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        number: ${{ fromJSON(needs.select-prs.outputs.numbers) }}
+    concurrency:
+      group: review-thread-writer-pr-${{ matrix.number }}
+      queue: max
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+    permissions: *review_permissions
+    with:
+      pr_number: ${{ matrix.number }}
+      wait_for_other_checks: ${{ inputs.pr_number != '' && inputs.pr_number != 'null' && !inputs.wait_for_other_checks && 'false' || 'true' }}
+      base_branch: main
+      required_context: Check unresolved comments
+      skip_status_for_dependabot: "false"
+      extra_ignored_auto_report_author_patterns: *ignored_report_authors
       ci_ref: v1
 
   # The queue tests a merge group commit, which has no review threads of its
@@ -82,23 +140,19 @@ jobs:
 
   merge-group-review:
     needs: merge-group-pr
+    # The reusable workflow also publishes on the PR head.
+    concurrency:
+      group: review-thread-writer-pr-${{ needs.merge-group-pr.outputs.number }}
+      queue: max
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
-    permissions:
-      contents: read
-      checks: write
-      statuses: write
-      issues: read
-      pull-requests: read
+    permissions: *review_permissions
     with:
       pr_number: ${{ needs.merge-group-pr.outputs.number }}
       wait_for_other_checks: "false"
       base_branch: main
       required_context: Check unresolved comments
       skip_status_for_dependabot: "false"
-      extra_ignored_auto_report_author_patterns: |
-        coderabbitai	Review limit reached
-        cursor	Bugbot couldn't run - usage limit reached
-        chatgpt-codex-connector	Codex Review Summary
+      extra_ignored_auto_report_author_patterns: *ignored_report_authors
       ci_ref: v1
 
   merge-group-status:

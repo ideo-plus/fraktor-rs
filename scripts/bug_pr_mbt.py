@@ -7,9 +7,10 @@ names, per issue, either `MBT #<issue>: <target ID, run or test name>` or
 `MBT 対象外 #<issue>: <reason>` in its body. A named route is satisfied only
 when the PR's own diff changes that route's content: the `run` declaration in
 the module of its `.qnt`, the fixture entry keyed by the `run`, or the body of
-the replay's Rust test when no other target shares that test. Other runs and
-comments in the same files, unrelated specs, and moves or removals do not
-count. A `run` whose helper definitions changed but whose declaration did not
+the replay's Rust test when no other target shares that test. The run, key and
+test are the ones the head row names, read in base at the files' base paths.
+Other runs and comments in the same files, unrelated specs, and moves or
+removals do not count. A `run` whose helper definitions changed but whose declaration did not
 shows no evidence in the `.qnt`; its regenerated fixture entry does.
 
 The PR's diff is the merge base against the head for `pr`, and each merge
@@ -23,20 +24,22 @@ import re
 import subprocess
 import sys
 import traceback
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
-from bug_pr_mbt_routes import catalog_routes, route_evidence  # noqa: E402
+from bug_pr_mbt_routes import catalog_routes, replay_key, route_evidence, rust_test_path  # noqa: E402
 
-LIST_MARKER = r"^\s*(?:[-*+]\s+|\d+\.\s+)?"
+LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
 EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
 UNNUMBERED_EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外(?!\s*#\d)")
 CLAIM = re.compile(LIST_MARKER + r"MBT\s*#(\d+)\b\s*[:：]?\s*(.*)$")
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
-FENCE = re.compile(r"^\s*(```|~~~)")
+OPENING_FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+CLOSING_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 NAME_SEPARATORS = re.compile(r"[\s,、]+")
 
 
@@ -48,11 +51,16 @@ class Declarations:
 
 
 def body_lines(body):
-    in_fence = False
+    """Yield the lines outside HTML comments and top-level fenced code blocks."""
+    fence = None
     for line in HTML_COMMENT.sub("", body or "").splitlines():
-        if FENCE.match(line):
-            in_fence = not in_fence
-        elif not in_fence:
+        if fence is not None:
+            match = CLOSING_FENCE.fullmatch(line)
+            if match and match[1].startswith(fence):
+                fence = None
+        elif match := OPENING_FENCE.match(line):
+            fence = match[1]
+        else:
             yield line
 
 
@@ -109,25 +117,40 @@ def renamed_paths(base, head):
     return renames
 
 
-def base_route_of(route, base_routes, renames):
-    """The route as base had it: its base row, or its head row with moved files traced back."""
-    if route.target in base_routes:
-        return base_routes[route.target]
-    return replace(route, **{key: renames.get(getattr(route, key), getattr(route, key)) for key in ("spec", "fixture", "source")})
+def base_route_of(route, base_row, renames, base):
+    """The head route read in base: its own run, key and test, with each file traced to its base path.
+
+    A file is traced by Git's rename detection, or, when base has no file at the head path,
+    by the path the target's base row gave for it.
+    """
+    def base_path(key):
+        path = getattr(route, key)
+        if path is None or path in renames:
+            return renames.get(path, path)
+        if base_row is not None and getattr(base_row, key) is not None and base.read(path) is None:
+            return getattr(base_row, key)
+        return path
+
+    return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
 
 
 def judge_claim(issue, names, base, head, routes, base_routes):
     details, failed = [], False
     renames = renamed_paths(base, head)
-    shared_tests = {}
-    for route in routes.values():
-        if route.source and route.test:
-            shared_tests.setdefault((route.source, route.test), set()).add(route.target)
+    test_paths = {route.target: rust_test_path(route.test) for route in routes.values() if route.test}
+    source_counts = Counter(route.source for route in routes.values() if route.source and route.test)
+    shared_sources = {path: head.read(path) for path, count in source_counts.items() if count > 1}
+    replay_keys = {
+        route.target: replay_key(shared_sources.get(route.source), route)
+        for route in routes.values()
+    }
+    shared_tests = Counter(key for key in replay_keys.values() if key is not None)
     for name in names:
+        test_name = rust_test_path(name)
         candidates = [
             route
             for route in routes.values()
-            if name in (route.target, route.run, route.test) or (route.test is not None and name.endswith(f"::{route.test}"))
+            if name in (route.target, route.run) or test_paths.get(route.target, ())[-len(test_name):] == test_name
         ]
         own = [route for route in candidates if route.issue == issue]
         if not own:
@@ -137,8 +160,9 @@ def judge_claim(issue, names, base, head, routes, base_routes):
             failed = True
             continue
         for route in own:
-            shared = len(shared_tests.get((route.source, route.test), ())) > 1
-            evidence, problem = route_evidence(base, head, route, base_route_of(route, base_routes, renames), shared)
+            shared = shared_tests[replay_keys[route.target]] > 1
+            base_route = base_route_of(route, base_routes.get(route.target), renames, base)
+            evidence, problem = route_evidence(base, head, route, base_route, shared)
             if problem or not evidence:
                 details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
                 failed = True
