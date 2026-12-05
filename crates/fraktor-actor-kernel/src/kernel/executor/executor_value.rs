@@ -103,7 +103,7 @@ use crate::kernel::{
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline};
+use fraktor_actor_port::{Clock, DeadLetterTrampoline, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -884,6 +884,9 @@ pub(crate) struct UnsubscriberFollowUp {
 /// emptying it from the executor's side (the system stops) ends a
 /// publication that is still being sent, without waiting for it.
 type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
+
+/// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
+type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
 
 /// One unsubscriber's debug publication in progress: the watch change
 /// it ends with, the notices of the same unsubscriber that wait
@@ -3067,6 +3070,52 @@ impl SharedTables {
     )
   }
 
+  /// Builds the message of `ActorRefProvider.scala:723-725` for a queue
+  /// factory that threw while creating the actor at `path`.
+  fn queue_problem(path: &ActorPath, props: &Props) -> String {
+    let dispatcher = Self::effective_dispatcher(props.dispatcher());
+    let mailbox = Self::effective_mailbox(props.mailbox());
+    alloc::format!(
+      "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
+    )
+  }
+
+  /// Builds the message of the router branch of
+  /// `ActorRefProvider.scala:754-761` for a creation at `path`.
+  fn router_problem(path: &ActorPath, head: Option<&str>, routee: Option<&str>, mailbox: &str) -> String {
+    let head = Self::effective_dispatcher(head);
+    let routee = Self::effective_dispatcher(routee);
+    alloc::format!(
+      "configuration problem while creating [{path}] with router dispatcher [{head}] and mailbox [{mailbox}] and routee dispatcher [{routee}] and mailbox [{mailbox}]"
+    )
+  }
+
+  /// Builds the message of `ActorRefProvider.scala:759-761` for a queue
+  /// factory that threw while creating the router at `path` from `props`.
+  fn router_queue_problem(path: &ActorPath, props: &Props) -> String {
+    let head = props
+      .router()
+      .map(|router| router.router_dispatcher.as_deref())
+      .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
+      .flatten();
+    Self::router_problem(path, head, props.dispatcher(), Self::effective_mailbox(props.mailbox()))
+  }
+
+  /// Answers a queue factory that threw while creating an actor.
+  ///
+  /// The creation is refused with a `ConfigurationException` that keeps the
+  /// thrown value as its cause (`ActorRefProvider.scala:720-725`), except for
+  /// a routee that a pool's head starts, which lets the value unwind as
+  /// before: refusing the pool when a routee is refused is #1186. Only a
+  /// routee sets `rethrow`; any other child of a router head, such as one a
+  /// weak handle starts, is refused like any other actor.
+  fn refuse_queue(problem: String, payload: PanicPayload, rethrow: bool) -> ActorCreationError {
+    if rethrow {
+      crate::kernel::execution_host::resume_panic(payload);
+    }
+    ConfigurationException::with_thrown(problem, ErrorCause::from_payload(payload)).into()
+  }
+
   /// Builds the refusal of a router taken from a deployment that names
   /// none: `FromConfig.verifyConfig`'s exception, wrapped as the router
   /// branch of `ActorRefProvider.scala:754-759` wraps it.
@@ -3076,12 +3125,8 @@ impl SharedTables {
     routee: Option<&str>,
     mailbox: &str,
   ) -> ConfigurationException {
-    let head = Self::effective_dispatcher(head);
-    let routee = Self::effective_dispatcher(routee);
     ConfigurationException::with_source(
-      alloc::format!(
-        "configuration problem while creating [{path}] with router dispatcher [{head}] and mailbox [{mailbox}] and routee dispatcher [{routee}] and mailbox [{mailbox}]"
-      ),
+      Self::router_problem(path, head, routee, mailbox),
       ConfigurationException::new(alloc::format!(
         "Configuration missing for router [{path}] in 'pekko.actor.deployment' section."
       )),
@@ -3857,6 +3902,7 @@ impl SharedTables {
       SpawnOrigin::Explicit,
       ActorRefKind::TopLevel,
       name.is_some(),
+      false,
     )
   }
 
@@ -3884,7 +3930,7 @@ impl SharedTables {
     let path = child_path(head, None);
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     self
-      .spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit)
+      .spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit, true)
       .unwrap_or_else(|error| panic!("spawn cannot conflict on child name: {error:?}"))
   }
 
@@ -3908,10 +3954,12 @@ impl SharedTables {
     let path = child_path(parent, name);
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
-    self.spawn_child_at(parent, props, path, strategy, origin)
+    self.spawn_child_at(parent, props, path, strategy, origin, false)
   }
 
-  /// Creates a child at `path` with `props` as given.
+  /// Creates a child at `path` with `props` as given. `routee` says the child
+  /// is a routee a pool's head starts, whose queue failure unwinds as before
+  /// (#1186).
   fn spawn_child_at(
     &self,
     parent: &ActorRef,
@@ -3919,12 +3967,13 @@ impl SharedTables {
     path: ActorPath,
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
+    routee: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
     if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
-    self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
+    self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false, routee)
   }
 
   fn actor_selection_for_group(&self, head_ref: &ActorRef, path_str: &str) -> ActorSelection {
@@ -3960,9 +4009,10 @@ impl SharedTables {
     if let Some(group_config) = props.group_router().cloned() {
       let head_dispatcher = group_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
       let Some(logic) = routing_logic_for_group(&group_config.kind) else {
+        let problem = Self::router_queue_problem(&path, &props);
         let head_props =
           props.for_router_head(head_dispatcher, || RouterHeadActor { routed: None, mode: RouterHeadMode::Group });
-        return self.try_spawn_at(
+        return self.try_spawn_at_reporting(
           head_props,
           path,
           parent,
@@ -3970,9 +4020,15 @@ impl SharedTables {
           origin,
           ActorRefKind::RouterHead,
           require_unique_name,
+          Some(problem),
+          false,
         );
       };
-      let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred);
+      let (capacities, mailbox) = match self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred)
+      {
+        | Ok(built) => built,
+        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload, false)),
+      };
       let routed =
         Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
       let head_props = props.for_router_head(head_dispatcher, {
@@ -4005,11 +4061,12 @@ impl SharedTables {
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
     let routee_props = props.without_router();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
+      let problem = Self::router_queue_problem(&path, &props);
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
         mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
       });
-      return self.try_spawn_at(
+      return self.try_spawn_at_reporting(
         head_props,
         path,
         parent,
@@ -4017,9 +4074,14 @@ impl SharedTables {
         origin,
         ActorRefKind::RouterHead,
         require_unique_name,
+        Some(problem),
+        false,
       );
     };
-    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred);
+    let (capacities, mailbox) = match self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred) {
+      | Ok(built) => built,
+      | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload, false)),
+    };
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = props.for_router_head(head_dispatcher, {
@@ -4067,6 +4129,7 @@ impl SharedTables {
         child_path(head, None),
         SupervisorStrategy::default_strategy(),
         SpawnOrigin::Inherited,
+        true,
       );
       let Ok(routee_ref) = result else {
         break;
@@ -4087,13 +4150,39 @@ impl SharedTables {
     origin: SpawnOrigin,
     kind: ActorRefKind,
     require_unique_name: bool,
+    routee: bool,
   ) -> Result<ActorRef, ActorCreationError> {
-    let (capacities, mailbox) = self.build_actor_mailbox(
+    self.try_spawn_at_reporting(props, path, parent, strategy, origin, kind, require_unique_name, None, routee)
+  }
+
+  /// Starts the actor at `path`, reporting a queue factory that throws with
+  /// `router_problem` when the actor is a router head.
+  #[allow(clippy::too_many_arguments)]
+  fn try_spawn_at_reporting(
+    &self,
+    props: Props,
+    path: ActorPath,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    origin: SpawnOrigin,
+    kind: ActorRefKind,
+    require_unique_name: bool,
+    router_problem: Option<String>,
+    routee: bool,
+  ) -> Result<ActorRef, ActorCreationError> {
+    let built = self.build_actor_mailbox(
       props.dispatcher(),
       props.mailbox(),
       props.mailbox_requirement(),
       origin == SpawnOrigin::External,
     );
+    let (capacities, mailbox) = match built {
+      | Ok(built) => built,
+      | Err(payload) => {
+        let problem = router_problem.unwrap_or_else(|| Self::queue_problem(&path, &props));
+        return Err(Self::refuse_queue(problem, payload, routee));
+      },
+    };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
@@ -4111,7 +4200,10 @@ impl SharedTables {
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
-    let (capacities, mailbox) = self.build_mailbox_with_capacities(capacities, MailboxKind::Unbounded, false);
+    let (capacities, mailbox) = match self.build_mailbox_with_capacities(capacities, MailboxKind::Unbounded, false) {
+      | Ok(built) => built,
+      | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
+    };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
@@ -4122,7 +4214,7 @@ impl SharedTables {
     mailbox_name: Option<&str>,
     requirement: Option<&MailboxRequirement>,
     deferred: bool,
-  ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
+  ) -> Result<BuiltMailbox, PanicPayload> {
     let (capacities, kind) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
@@ -4136,7 +4228,7 @@ impl SharedTables {
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
-  ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
+  ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
       | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
@@ -4181,7 +4273,9 @@ impl SharedTables {
         ))
       },
       | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
-      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
+      | MailboxKind::Custom(factory, _) => {
+        crate::kernel::execution_host::catch_unwind(|| factory.create_queue(&SpinLockFactory))?
+      },
     };
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let weak_shared = self.self_shared();
@@ -4200,7 +4294,7 @@ impl SharedTables {
         .with_refused_system_route(refused_system_route)
         .with_logger_queue(is_logger_queue)
         .with_bounded_deque(has_bounded_deque);
-    (capacities, Arc::new(mailbox))
+    Ok((capacities, Arc::new(mailbox)))
   }
 
   fn select_actor_mailbox<'a>(
@@ -4431,7 +4525,7 @@ impl SharedTables {
     if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
-    self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true)
+    self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true, false)
   }
 
   /// Starts a child for a caller that only holds a non-owning handle and
@@ -4561,6 +4655,7 @@ impl SharedTables {
         SpawnOrigin::Explicit,
         ActorRefKind::TestActor,
         name.is_some(),
+        false,
       )?;
       self.attach_test_handle(&child, handle);
       return Ok(child);
@@ -4630,7 +4725,7 @@ impl SharedTables {
     };
     let path = parent.path().with_child(&label);
     let child =
-      self.try_spawn_at(props, path, Some(parent), strategy, origin, ActorRefKind::TestActor, name.is_some())?;
+      self.try_spawn_at(props, path, Some(parent), strategy, origin, ActorRefKind::TestActor, name.is_some(), false)?;
     self.attach_test_handle(&child, handle);
     Ok(child)
   }
