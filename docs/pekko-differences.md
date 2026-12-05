@@ -7,7 +7,7 @@
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
 #420・#421・#422・#423・#424・#425・#426・#428・#430・#431・#432・#437・#438・#440・#441・#444・#445・#446・
 #448・#449・#456・#457・#458・#459・#460・#461・#462・#465・#467・#470・
-#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#499・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703・#731・#836・#863・#864・#865・#866・#867・#1118・#1168・#1186 と、設計
+#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#499・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703・#731・#836・#863・#864・#865・#866・#867・#1118・#1168・#1186・#1187 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -168,3 +168,4 @@
 | 一時的（原典どおりに戻す） | 有界 mailbox であふれた `Terminated` の再登録 | `actor/Stash.scala:270-276`、`dispatch/Mailbox.scala:642-650`、`actor/dungeon/DeathWatch.scala:82-94・118-120` | fraktor は `unstash_all` であふれた `Terminated` を再登録していなかった。#1131 で原典どおり再登録し、同じ監視対象の次の通知を受信処理に渡すようにした。 | #1118 | ずれを戻す列（6c） | closed（#1131） |
 | 一時的（原典どおりに戻す） | deployment の router（`FromConfig`）をルーターの生成に使わない | `ActorRefProvider.scala:728-731`、`routing/RouterConfig.scala`（`FromConfig`） | 原典はルーターの `Props` に、`deployer.lookup(path)` で引いた節の `routerConfig` を `withFallback` で重ね、`FromConfig` の `Props` は節の `router` からルーターを得る。fraktor には `FromConfig` が無く、節の `router`（`Deploy::router`）を生成に使わない。節の `dispatcher`・`mailbox` は #1167 でルーターでない生成に使うようにし、ルーターの分岐では原典どおり使わない | #1168 | ずれを戻す列（6c） | open |
 | 一時的（原典どおりに戻す） | Pool の routee の生成で deployment の節を引かない | `routing/RouterConfig.scala:212`、`ActorRefProvider.scala:691-708`、`routing/RoutedActorCell.scala` | 原典の Pool は routee を head の `context.actorOf` で作り、routee の path に合う節の dispatcher・mailbox で `Props` を上書きする。上書きの結果が設定に合わなければ Pool の生成が `ConfigurationException` で失敗する。fraktor の `start_pool_routees` は routee の生成の失敗を捨てるため、#1167 では routee に節を当てず、head が検証した `Props` のまま作る | #1186 | ずれを戻す列（6c） | open |
+| 一時的（原典どおりに戻す） | 起動中の tick の補正の警告が届く先 | `ActorSystem.scala:985`（`startStdoutLogger`）・`:996`（`createScheduler`）、`LightArrayRevolverScheduler.scala:62-87`、`event/Logging.scala:85-205・1005-1148` | 原典は `error-on-tick-duration-verification-failed = off` で tick を補正したとき、起動中の `StandardOutLogger` に警告を出し、利用者がイベントストリームを購読して受け取ることはできない。fraktor には起動中の出力の経路が無い（`event_stream.rs:393`）ので、`Executor` が警告を持っておき、系の作成の途中でイベントストリームが入った時点で、`publish_warning` と同じ経路（ストリームとシンク）に1件出す。系の公開 API では、購読もシンクも作成の後にしか入れられないので、この警告を受け取る利用者はいない（原典で利用者が受け取れないのと同じ）。起動中の出力の口は #1187 で足す | #1187 | #1187 | open |

@@ -124,6 +124,7 @@ impl SchedulerInner {
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     lazy_start: bool,
   ) -> Self {
+    let (settings, _warning) = settings.verified();
     let tick_duration = settings.tick_duration();
     let tick_nanos = i64::try_from(tick_duration.as_nanos()).expect("tick_duration fits in i64 nanos");
     let wheel_size = settings.ticks_per_wheel() as usize;
@@ -421,6 +422,15 @@ pub struct LightArrayRevolverScheduler {
 impl LightArrayRevolverScheduler {
   /// Creates a new revolving-wheel scheduler configured by `settings` and timed
   /// by `clock`.
+  ///
+  /// A tick below the supported minimum is raised to it when
+  /// [`SchedulerSettings::error_on_tick_duration_verification_failed`] is off.
+  /// A scheduler made here has no log, so it does not warn about the change.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the tick is below 1 ms, or below 10 ms on Windows, and
+  /// [`SchedulerSettings::error_on_tick_duration_verification_failed`] is on.
   pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
     Self { inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::Standalone(clock), None, false)) }
   }
