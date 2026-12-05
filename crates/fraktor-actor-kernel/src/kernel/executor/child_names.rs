@@ -62,6 +62,7 @@ impl ChildNames {
 
   /// Returns the name `TestActorRef` gives an actor from its own counter,
   /// `"$" + Helpers.base64(number)` (`TestActorRef.scala:161-165`).
+  #[cfg(feature = "test-support")]
   pub(super) fn test_actor_name(number: u64) -> String {
     Self::encode(String::from("$$"), number)
   }

@@ -111,10 +111,10 @@ use fraktor_actor_port::{Clock, DeadLetterTrampoline, PanicPayload};
 #[path = "executor_value_test.rs"]
 mod tests;
 
-#[cfg(target_has_atomic = "64")]
+#[cfg(all(feature = "test-support", target_has_atomic = "64"))]
 static NEXT_SPAWN: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(not(target_has_atomic = "64"))]
+#[cfg(all(feature = "test-support", not(target_has_atomic = "64")))]
 static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
 
 /// The cause name Pekko reports when `Kill` ends an actor.
@@ -156,6 +156,7 @@ enum DispatcherLookup<'a> {
 /// Returns the next number from the counter that names test actors without a
 /// name, which `TestActorRef` keeps for the whole process
 /// (`TestActorRef.scala:161-165`).
+#[cfg(feature = "test-support")]
 fn next_test_actor_number() -> u64 {
   #[cfg(target_has_atomic = "64")]
   {

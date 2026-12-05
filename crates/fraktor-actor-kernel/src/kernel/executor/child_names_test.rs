@@ -58,6 +58,7 @@ fn a_pool_head_goes_on_after_its_first_routees() {
   assert_eq!(names.next_child(), "$d");
 }
 
+#[cfg(feature = "test-support")]
 #[test]
 fn test_actors_take_a_double_dollar() {
   assert_eq!(ChildNames::test_actor_name(0), "$$a");
