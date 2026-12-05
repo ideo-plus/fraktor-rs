@@ -37,7 +37,8 @@ NON_RUST_INPUTS = (
     "tools/pekko-source/*", "tools/takt-facets/*",
     "package.json", "package-lock.json", "mbt-replays.json", ".gitignore",
 )
-FULL_RUN_INPUTS = ("scripts/check_pr.sh", "scripts/select_rust_scope.py", "scripts/check_crate_dependencies*.py")
+# Read by cargo-free steps that a scoped run skips when no crate changed.
+FULL_RUN_INPUTS = ("scripts/check_crate_dependencies*.py",)
 
 
 def workspace_graph() -> dict[str, tuple[str, set[str]]]:
