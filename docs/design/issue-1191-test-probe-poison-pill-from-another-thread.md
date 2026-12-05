@@ -53,4 +53,5 @@
 ## 残る差
 
 - 別のスレッドで AutoPilot の実行が保留されている間に `PoisonPill` が届くと、保留されたメッセージが受信キューに入るより先に probe が止まり、watcher に `Terminated` が届くことがある。#1166 の設計の「残る差」の 1 つ目である。
+- 系のガーディアンが終了フックを待つ間（#634 で原典どおり `StopChild` を扱わない）に `PoisonPill` を送ると、probe はフックを待ち終えた系のガーディアンが子を止めるまで止まらない。原典の `TestActor` は自分の mailbox で止まるので、その間にも止まって `Terminated` が届く。probe の `Terminated` を待ってから `TerminationHookDone` を返すフックがあると、終了が進まない。
 - 根は、probe が mailbox を持たない function ref であることにある。原典どおり `TestActor` を mailbox を持つアクターにする件は、[#1213](https://github.com/ideo-plus/fraktor-rs/issues/1213) で追う。
