@@ -9154,7 +9154,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典2件（testProcessElementsInTheRightOrder、testAnyMatchAndContains）は、移植済みの StashBufferSpec の process elements in the right order と answer exists and contains correctly と同じ振る舞いを Java の API で確かめる。Scala の StashBufferSpec に畳むかは、#1274 の BehaviorTestKitTest と一緒にオーナーの判断を待つ（#1295、docs/design/issue-1295-stash-specs.md）。決まるまで未移植に数える。'
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9233,7 +9233,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典19件はどれも系に actor を spawn して TestProbe で確かめるので、#1295 では移さない（stub の context に書き換えない、#1273 の ActorContextSpec と同じ扱い）。待つ束は T1 が10件、T1・T5 が1件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件（ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9241,9 +9241,9 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 19
+    ported: 0
+    passing: 0
     excluded: []
   rust:
     crate: null

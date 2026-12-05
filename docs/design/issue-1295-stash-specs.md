@@ -1,0 +1,56 @@
+# StashSpec と StashBufferTest の移植の記録（#1295）
+
+状態：#1295 の PR の記録。計画は `docs/design/actor-typed-plan.md`（以下「計画」）、`StashBuffer` の設計は `docs/design/issue-1200-actor-typed-t0a.md`、同じ扱いの前例は `docs/design/issue-1273-behavior-actor-context-specs.md`。
+
+固定の版：Pekko v2.0.0 `9fbd2283b1cf`。
+
+## 結論
+
+`scaladsl/StashSpec`（19件）は、この PR では1件も移さない。どのケースも系に actor を spawn し、`TestProbe` で確かめる。typed にはまだ系も `TestProbe` も `Behaviors.supervise` も無い。`BehaviorTestKit` に書き換えると、試す対象が本物の actor cell ではなく stub の context になる。そのため #1273 の `ActorContextSpec` と同じく書き換えず、待つ束と理由を台帳に残す（中将の判断、2026-12-06）。
+
+`javadsl/StashBufferTest`（2件）は、Scala の `StashBufferSpec` に畳むかどうかがオーナーの判断待ちである。#1274 の `BehaviorTestKitTest` と一緒に伺う。決まるまで未移植に数える。
+
+## StashSpec のケースと待つ束
+
+原典は `AbstractStashSpec` の2件を、`ImmutableStashSpec`（関数で作る behavior）と `MutableStashSpec`（`AbstractBehavior` で作る behavior）の2つで回す。台帳の概数 19 は、この2件を1回ずつ数えた数である。移すときは `BehaviorSpec` と同じく、ケースごとの試験で2つの変種を回す。fraktor には `AbstractBehavior` が無いので、Mutable の変種は `ExtensibleBehavior` を実装した型で書く。
+
+| ケース（`StashSpec.scala` の行） | 系の外に要るもの | 待つ束 |
+|:--|:--|:--|
+| support unstash all（221） | | T1 |
+| support unstash a few at a time（242） | 自分宛ての `Unstash` と外からの `Msg` が mailbox で混ざる順 | T1 |
+| work with initial Behaviors.same（331） | | T1 |
+| work with intermediate Behaviors.same（349） | | T1 |
+| work with supervised initial Behaviors.same（371） | `supervise(..).onFailure(stop)` | T4 |
+| work with supervised intermediate Behaviors.same（394） | `supervise(..).onFailure(stop)` | T4 |
+| work with Behaviors.same when switching Behavior while unstashing one（419） | | T1 |
+| signal PostStop to the latest unstashed behavior on failure（477） | 監督の無い失敗で止まること、`LoggingTestKit` | T1、T5 |
+| signal PostStop to the latest unstashed behavior on failure with stop supervision（483） | `supervise(..).onFailure(stop)`、`LoggingTestKit` | T4、T5 |
+| signal PreRestart to the latest unstashed behavior on failure with restart supervision（517） | `restart`、`LoggingTestKit` | T4、T5 |
+| signal PreRestart ... with restart supervision and slow stopping child（527） | `restart`、子の停止を待つ間の監督の中の stash、`LoggingTestKit` | T4、T5 |
+| signal PreRestart ... with backoff supervision（539） | `restartWithBackoff`、`LoggingTestKit` | T3、T4、T5 |
+| signal PreRestart ... with backoff supervision and slow stopping child（553） | `restartWithBackoff`、子の停止を待つこと、`LoggingTestKit` | T3、T4、T5 |
+| handle resume correctly on failure unstashing（565） | `resume`、`LoggingTestKit` | T4、T5 |
+| be possible in combination with setup（612） | | T1 |
+| deal with unhandled the same way as normal unhandled（636） | 系の event stream の `UnhandledMessage`（`createUnhandledMessageProbe`） | T1 |
+| deal with initial stop（673） | `expectTerminated` | T1 |
+| deal with stop（688） | 系の dead letters（`createDeadLetterProbe`）、`expectTerminated` | T1 |
+| work with initial same（712） | | T1 |
+
+内訳：T1 が10件、T1・T5 が1件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件。backoff は再起動を `scheduleOnce` で予約するので T3 を待つ（計画 §4.1）。
+
+**移すときの注意。** fraktor の `Behaviors::with_stash` の factory は context を受け取らず、`unstash` と `unstash_all` は context を引数に取る（`issue-1200-actor-typed-t0a.md` の「context を引数に取る」）。原典が `withStash` の factory の中で直に `unstashAll` を呼ぶケース（331・349・371・394・419）は、`Behaviors::setup` を重ねて context を得る形で写す。振る舞いの差ではなく、写し方の差である。
+
+## StashBufferTest
+
+| ケース | 同じ振る舞いを確かめる StashBufferSpec のケース |
+|:--|:--|
+| testProcessElementsInTheRightOrder | process elements in the right order（`stash_buffer_spec.rs`） |
+| testAnyMatchAndContains | answer 'exists' and 'contains' correctly（Java の `anyMatch` は fraktor の `exists`） |
+
+fraktor は Scala と Java の DSL を1つにまとめた（`issue-1200-actor-typed-t0a.md`）。どちらのケースも、同じ `StashBuffer` の同じ操作を確かめる。畳むか、2本の試験として別に移すかは計画 §5.2 の判断 2 に当たり、オーナーが決める。判断が出たら、この PR の後に台帳を直す。
+
+## 確かめたこと
+
+- 原典の `StashSpec.scala` と `StashBufferTest.java`（v2.0.0）を読み、ケースの数と使うテストキットの機能を数えた。
+- typed の crate に系・`TestProbe`・`supervise`・`LoggingTestKit` が無いことを、`crates/fraktor-actor-typed/src` と `crates/fraktor-testkit-typed/src` で確かめた。
+- 受け入れ条件の `spec_port_gaps.py` は #1290 で入るので、この PR では流していない。
