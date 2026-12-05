@@ -9,6 +9,9 @@
 #![no_main]
 
 extern crate alloc;
+// The bundle defines the execution host the binary links, and nothing else
+// here names it.
+extern crate fraktor_actor as _;
 
 use alloc::sync::Arc;
 use core::alloc::{GlobalAlloc, Layout};
@@ -19,10 +22,10 @@ use core::time::Duration;
 
 use cortex_m as _;
 use cortex_m_rt::entry;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::extension::{Extension, ExtensionError, ExtensionId};
-use fraktor_actor::kernel::message::Envelope;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId};
+use fraktor_actor_kernel::kernel::message::Envelope;
 
 /// An extension this binary registers at link time.
 struct RegisteredHere;
@@ -40,7 +43,7 @@ impl ExtensionId for RegisteredHereId {
   }
 }
 
-fraktor_actor::library_extension!(RegisteredHereId);
+fraktor_actor_kernel::library_extension!(RegisteredHereId);
 
 /// The boundary of a single-shard system on a board.
 struct LocalBoundary;

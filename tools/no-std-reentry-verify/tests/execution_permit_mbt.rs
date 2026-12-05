@@ -49,7 +49,7 @@ use std::{
   thread,
 };
 
-use fraktor_actor::kernel::{
+use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
   actor_system::{ActorSystem, WeakActorSystem},

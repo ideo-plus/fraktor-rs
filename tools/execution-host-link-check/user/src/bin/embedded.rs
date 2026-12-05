@@ -8,12 +8,16 @@
 #![no_std]
 #![no_main]
 
+// The bundle defines the execution host the binary links, and nothing else
+// here names it.
+extern crate fraktor_actor as _;
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use fraktor_actor::kernel::{ActorSystem, ShardBoundary};
+use fraktor_actor_kernel::{ActorSystem, ShardBoundary};
 
 /// Names the one execution context of the board.
 struct OneContext;

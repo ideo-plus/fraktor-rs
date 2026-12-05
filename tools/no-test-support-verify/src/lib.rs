@@ -19,7 +19,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
-use fraktor_actor::kernel::{
+use fraktor_actor_kernel::kernel::{
   actor::ActorContext, actor_path::ActorPath, actor_ref::ActorRef, actor_system::WeakActorSystem,
 };
 
@@ -56,13 +56,13 @@ pub fn tick_outcome_is_private_without_test_support() {}
 /// not the kernel's path it moved to,
 ///
 /// ```compile_fail,E0432
-/// use fraktor_actor::kernel::actor_system::TerminationWaitError;
+/// use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
 /// ```
 ///
 /// and not `ActorSystem::close`.
 ///
 /// ```compile_fail,E0599
-/// fn close(system: &mut fraktor_actor::kernel::actor_system::ActorSystem) {
+/// fn close(system: &mut fraktor_actor_kernel::kernel::actor_system::ActorSystem) {
 ///   let _ = system.close();
 /// }
 /// ```
