@@ -232,10 +232,7 @@ fn unhandled_is_reported_as_a_warning_to_the_event_sink() {
   for input in Input::all() {
     for sender in &senders {
       input.tell(&empty, sender);
-      expected.push((
-        empty.path().to_string(),
-        format!("unhandled message from Actor[{}]: {}", sender.path(), input.warning_form()),
-      ));
+      expected.push((empty.path().to_string(), format!("unhandled message from {sender}: {}", input.warning_form())));
     }
   }
   spec.system_mut().run_until_idle();

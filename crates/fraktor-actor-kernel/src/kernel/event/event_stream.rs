@@ -494,7 +494,7 @@ impl EventStream {
           | None => format!("{message:?}"),
         },
       };
-      let text = format!("unhandled message from Actor[{}]: {message_text}", unhandled.sender().path());
+      let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
       bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
     });
     self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>()).ok();
