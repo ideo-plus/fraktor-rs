@@ -2499,7 +2499,7 @@ nodes:
   # 前提（#207 の独立レビュー F1）: 「fail a monitor which does not handle Terminated()」は
   # Actor.unhandled の Terminated 分岐（DeathPactException と既定の Stop）が要る。未移植で、
   # 今の ActorContext::unhandled は Terminated も UnhandledMessage として報告し、Failed は来ない。
-  # 移植は https://github.com/j5ik2o/fraktor-ng-rs/issues/219 。待ちの失敗をケースの除外で済ませない。
+  # 移植は https://github.com/ideo-plus/fraktor-rs/issues/219 。待ちの失敗をケースの除外で済ませない。
   kind: test
   pekko:
     module: actor-tests
@@ -4095,10 +4095,10 @@ nodes:
     module: actor-tests
     class: LoggingReceiveSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典9件のうち DeathWatch のログを照合する1件を移植した（#1180）。
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4106,13 +4106,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest

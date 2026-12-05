@@ -1,10 +1,10 @@
 # #531 消去付き報告中の平均ゲージ取得
 
-対象は `fraktor-testkit` の `MetricsKit::report_and_clear_metrics` と `average_gauge`。同名・同型の通常取得は、出力中も既存の平均ゲージの状態を共有する。報告前に11、writer 実行中に再取得したゲージへ33を加えると、両ハンドルが22を読む。write または flush が失敗した後も、元のハンドル、再取得したハンドル、登録から参照する状態は共通である。 [#531](https://github.com/j5ik2o/fraktor-ng-rs/issues/531)
+対象は `fraktor-testkit` の `MetricsKit::report_and_clear_metrics` と `average_gauge`。同名・同型の通常取得は、出力中も既存の平均ゲージの状態を共有する。報告前に11、writer 実行中に再取得したゲージへ33を加えると、両ハンドルが22を読む。write または flush が失敗した後も、元のハンドル、再取得したハンドル、登録から参照する状態は共通である。 [#531](https://github.com/ideo-plus/fraktor-rs/issues/531)
 
 ## #528 の33は明示消去後の再登録で保護する
 
-main `61bc2e613e695b7a2f718b51cfa9c33a59a9b34e` では、報告前に登録を `take_metrics` で持ち出す。空いたキーへの通常取得は新しいゲージを作るため、#528 の試験は33を残すことを確かめていた。通常取得を共有に変えると、再報告に出る値は22になる。別キーで報告前に登録されていたゲージと、報告中に新しく登録したゲージも失敗後に残る。 [#528 の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/61bc2e613e695b7a2f718b51cfa9c33a59a9b34e/crates/fraktor-testkit/tests/metrics_kit_file_descriptor_regression_test.rs#L226)
+main `61bc2e613e695b7a2f718b51cfa9c33a59a9b34e` では、報告前に登録を `take_metrics` で持ち出す。空いたキーへの通常取得は新しいゲージを作るため、#528 の試験は33を残すことを確かめていた。通常取得を共有に変えると、再報告に出る値は22になる。別キーで報告前に登録されていたゲージと、報告中に新しく登録したゲージも失敗後に残る。 [#528 の試験](https://github.com/ideo-plus/fraktor-rs/blob/61bc2e613e695b7a2f718b51cfa9c33a59a9b34e/crates/fraktor-testkit/tests/metrics_kit_file_descriptor_regression_test.rs#L226)
 
 同名のゲージだけを置換する公開 API はない。既存の `clear_metrics()` で現在の登録を明示的に消去し、そのキーを取得し直すと、新しいゲージを登録できる。報告中にこの順で33を加えた後に出力が失敗した場合は、登録済みの33が復元より優先する。報告が持ち出した別キーは現行どおり復元される。新しい API は設けず、この経路を通常取得とは別の試験で固定する。
 
@@ -13,7 +13,7 @@ main `61bc2e613e695b7a2f718b51cfa9c33a59a9b34e` では、報告前に登録を `
 - 出力するキーは報告開始時に選ぶ。`ConsoleReporter` は最初の write より前に値を読み取る。writer 中の追加登録や更新を最初の出力へ反映しない。成功時と flush 失敗時の出力には `same=11` が出る。
 - 成功時は最終 flush 後にレジストリのロック内で、その時点の登録全件を消去する。write や flush の途中で追加した別キーも消す。出力で失敗した場合は初回出力の境界を保ち、失敗後に再報告できるようにする。
 - レジストリのロックと writer の呼び出しを分離する。writer 稼働中も登録できる。出力ロックによる直列化は維持し、同じ kit から報告を再入させる契約は追加しない。
-- `ConsoleReporter` の失敗分類と呼び出し側での扱いは現行どおり。ファイルディスクリプタ取得の元のエラー、先に起きた write 失敗の優先、書式エラー時の復元、write・flush 失敗時の復元を既存の試験で検査する。 [報告コード](https://github.com/j5ik2o/fraktor-ng-rs/blob/61bc2e613e695b7a2f718b51cfa9c33a59a9b34e/crates/fraktor-testkit/src/metrics_kit/metrics_kit_value.rs#L374) · [出力コード](https://github.com/j5ik2o/fraktor-ng-rs/blob/61bc2e613e695b7a2f718b51cfa9c33a59a9b34e/crates/fraktor-testkit/src/metrics_kit/console_reporter.rs#L160)
+- `ConsoleReporter` の失敗分類と呼び出し側での扱いは現行どおり。ファイルディスクリプタ取得の元のエラー、先に起きた write 失敗の優先、書式エラー時の復元、write・flush 失敗時の復元を既存の試験で検査する。 [報告コード](https://github.com/ideo-plus/fraktor-rs/blob/61bc2e613e695b7a2f718b51cfa9c33a59a9b34e/crates/fraktor-testkit/src/metrics_kit/metrics_kit_value.rs#L374) · [出力コード](https://github.com/ideo-plus/fraktor-rs/blob/61bc2e613e695b7a2f718b51cfa9c33a59a9b34e/crates/fraktor-testkit/src/metrics_kit/console_reporter.rs#L160)
 
 ## 登録を保持するだけでは現在の消去と複数報告に影響する
 

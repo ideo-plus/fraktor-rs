@@ -21,6 +21,7 @@
 use alloc::boxed::Box;
 
 use crate::kernel::actor::dispatch_settings::MailboxRequirement;
+use crate::kernel::actor::logging::ActorLogClass;
 use crate::kernel::actor::logging::LogPublisher;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
@@ -47,6 +48,7 @@ type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send +
 /// so the recipe must be too.
 pub struct Props {
   factory: ActorFactory,
+  actor_log_class: ActorLogClass,
   mailbox_requirement: Option<Arc<MailboxRequirement>>,
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
@@ -116,6 +118,7 @@ impl Props {
   {
     Self {
       factory: Arc::new(move |context| Box::new(factory(context))),
+      actor_log_class: ActorLogClass::of::<A>(),
       mailbox_requirement: A::mailbox_requirement().map(Arc::new),
       dispatcher: None,
       mailbox: None,
@@ -138,7 +141,9 @@ impl Props {
     F: Fn(LogPublisher) -> A + Send + Sync + 'static,
     A: DiagnosticActorLogging + 'static,
   {
-    Self::new(move || DiagnosticActorAdapter::new(factory(LogPublisher::unbound())))
+    let mut props = Self::new(move || DiagnosticActorAdapter::new(factory(LogPublisher::unbound())));
+    props.actor_log_class = ActorLogClass::of::<A>();
+    props
   }
 
   /// Records the name of the dispatcher the actor should run on.
@@ -240,6 +245,7 @@ impl Props {
   pub(crate) fn without_router(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      actor_log_class: self.actor_log_class,
       mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
@@ -251,12 +257,17 @@ impl Props {
   pub(crate) fn create_actor(&self, context: &mut ActorContext<'_>) -> Box<dyn Actor> {
     (self.factory)(context)
   }
+
+  pub(crate) fn actor_log_class(&self) -> ActorLogClass {
+    self.actor_log_class
+  }
 }
 
 impl Clone for Props {
   fn clone(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      actor_log_class: self.actor_log_class,
       mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),

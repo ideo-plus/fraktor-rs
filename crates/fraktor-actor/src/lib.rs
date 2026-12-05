@@ -1,4 +1,4 @@
-//! Actor core for fraktor-ng-rs.
+//! Actor core for fraktor-rs.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]

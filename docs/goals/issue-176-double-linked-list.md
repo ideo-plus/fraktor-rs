@@ -2,9 +2,9 @@
 
 状態：**green**。原典 12 件を移植し、12 件とも pass。除外 0 件、作らない 0 件。
 
-[Issue #176](https://github.com/j5ik2o/fraktor-ng-rs/issues/176)（Orca 項目359）の対象は、Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の classic `DoubleLinkedListSpec`。原典は「DoubleLinkedList must」の下に 12 ケースを持ち、空のリスト、前後への追加、削除、前後への移動、先頭・末尾・隣の値を確かめてから無ければ挿入する操作、条件に合う間だけ進んでから挿入する操作を確かめる。 [原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/DoubleLinkedListSpec.scala) [原典の実装](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/DoubleLinkedList.scala)
+[Issue #176](https://github.com/ideo-plus/fraktor-rs/issues/176)（Orca 項目359）の対象は、Pekko v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）の classic `DoubleLinkedListSpec`。原典は「DoubleLinkedList must」の下に 12 ケースを持ち、空のリスト、前後への追加、削除、前後への移動、先頭・末尾・隣の値を確かめてから無ければ挿入する操作、条件に合う間だけ進んでから挿入する操作を確かめる。 [原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/DoubleLinkedListSpec.scala) [原典の実装](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/DoubleLinkedList.scala)
 
-同じ系統の [#124 RecencyList](issue-124-recency-list.md)、[#126 SegmentedRecencyList](issue-126-segmented-recency-list.md)、[#128 FrequencyList](issue-128-frequency-list.md) の続き。当初は [#177 FrequencySketchSpec](https://github.com/j5ik2o/fraktor-ng-rs/issues/177) と同じ PR の予定だったが、2026-11-25 に分担を変え、#177 は別の担当が単独の PR で扱う。
+同じ系統の [#124 RecencyList](issue-124-recency-list.md)、[#126 SegmentedRecencyList](issue-126-segmented-recency-list.md)、[#128 FrequencyList](issue-128-frequency-list.md) の続き。当初は [#177 FrequencySketchSpec](https://github.com/ideo-plus/fraktor-rs/issues/177) と同じ PR の予定だったが、2026-11-25 に分担を変え、#177 は別の担当が単独の PR で扱う。
 
 設計（不変条件、PBT の性質、Quint の仕様と検査の結果、壊しうる入力、影響）は [docs/design/issue-176-double-linked-list.md](../design/issue-176-double-linked-list.md)、Quint の仕様は `docs/design/specs/double_linked_list.qnt` にある。
 
@@ -138,4 +138,4 @@
 
 ## 設計の独立レビューへの対応（2026-11-26）
 
-設計は [docs/design/issue-176-double-linked-list.md](../design/issue-176-double-linked-list.md)。`81d2e00` に対する設計レビューの指摘 F1〜F8 の処理は、その §8 にある。PBT（`tests/double_linked_list_model_test.rs`、P1〜P5、原典外）を足し、`next_id` と `NEXT_LIST` のあふれを panic にそろえ、Quint の仕様のゴーストに値と独立の判定を持たせた。別件は [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212)（proptest）と [#213](https://github.com/j5ik2o/fraktor-ng-rs/issues/213)（Quint を CI で流す）。
+設計は [docs/design/issue-176-double-linked-list.md](../design/issue-176-double-linked-list.md)。`81d2e00` に対する設計レビューの指摘 F1〜F8 の処理は、その §8 にある。PBT（`tests/double_linked_list_model_test.rs`、P1〜P5、原典外）を足し、`next_id` と `NEXT_LIST` のあふれを panic にそろえ、Quint の仕様のゴーストに値と独立の判定を持たせた。別件は [#212](https://github.com/ideo-plus/fraktor-rs/issues/212)（proptest）と [#213](https://github.com/ideo-plus/fraktor-rs/issues/213)（Quint を CI で流す）。

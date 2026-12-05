@@ -110,7 +110,7 @@ Rust の import は旧パス `fraktor_actor::kernel::<module>::...` のまま使
 
 #### 修正前の比較実測（Rust `be0cf867`）
 
-[Rust の旧版](https://github.com/j5ik2o/fraktor-ng-rs/commit/be0cf867cfcbc75e05eb3df657f709e8fb6bbd75) と [Pekko v2.0.0](https://github.com/apache/pekko/commit/9fbd2283b1cf701c90a1223bf621942c191db61f) を比較しました。Pekko は `PekkoConsoleReporter` と `reportAndClearMetrics` の消去処理だけを動かしました。各条件で報告中の同一キーの再登録を避け、5回ずつ実行して同じ結果を得ました。
+[Rust の旧版](https://github.com/ideo-plus/fraktor-rs/commit/be0cf867cfcbc75e05eb3df657f709e8fb6bbd75) と [Pekko v2.0.0](https://github.com/apache/pekko/commit/9fbd2283b1cf701c90a1223bf621942c191db61f) を比較しました。Pekko は `PekkoConsoleReporter` と `reportAndClearMetrics` の消去処理だけを動かしました。各条件で報告中の同一キーの再登録を避け、5回ずつ実行して同じ結果を得ました。
 
 - **成功**　平均ゲージ1つで定期報告を無効にして同期の消去付き報告を行うと、出力は両者とも231バイトで一致しました。どちらも登録を消去し、次の報告にキーは出ませんでした。
 - **単独の write 失敗**　Pekko の `PrintStream` は `IOException` を吸収し、`checkError()` は真になりました。失敗した最初の17バイト以外は出力され、報告は正常に戻り、登録は消去されました。旧版の Rust では、直接報告は write エラーを返し、手動報告は `Ok(())` を返しました。いずれも失敗した write で出力が止まりました。消去付き報告は登録を復元し、次に正常な出力先へ報告すると同じキーが出ました。
@@ -119,7 +119,7 @@ Rust の import は旧パス `fraktor_actor::kernel::<module>::...` のまま使
 
 旧版でも復元時には再登録した値を優先しました。当時の試験 `failed_clear_restores_old_values_and_keeps_an_explicit_replacement` では、値42の平均ゲージを報告中に明示的に消去して同じキーに99を登録すると、次の報告に出た値は99でした。
 
-公式原典は [Pekko v2.0.0 の MetricsKit.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111) と [PekkoConsoleReporter.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L58-L59)、issue は [#530](https://github.com/j5ik2o/fraktor-ng-rs/issues/530) です。
+公式原典は [Pekko v2.0.0 の MetricsKit.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111) と [PekkoConsoleReporter.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L58-L59)、issue は [#530](https://github.com/ideo-plus/fraktor-rs/issues/530) です。
 
 ## fraktor-actor の監督失敗区分（#301）
 

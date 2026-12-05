@@ -1,8 +1,8 @@
 # 設計：#177 FrequencySketch／FastFrequencySketch（PR #205）
 
-[Issue #177](https://github.com/j5ik2o/fraktor-ng-rs/issues/177) と [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の設計の記録である。Pekko v2.0.0（`9fbd2283`）の classic `FrequencySketchSpec` を移植し、`kernel::frequency_sketch` に `FrequencySketch` と `FastFrequencySketch` を足した。
+[Issue #177](https://github.com/ideo-plus/fraktor-rs/issues/177) と [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の設計の記録である。Pekko v2.0.0（`9fbd2283`）の classic `FrequencySketchSpec` を移植し、`kernel::frequency_sketch` に `FrequencySketch` と `FastFrequencySketch` を足した。
 
-2026-11-25 のオーナーの決定で、実装の独立レビューを廃止し、設計の独立レビューに置き換えた。この PR は実装が先に済んでいたので、出来上がった時点（HEAD `148eaec`）の設計をあとから書いた。実装に関わっていない担当が、この文書を読んで設計をレビューする。#176 の前例は [PR #178](https://github.com/j5ik2o/fraktor-ng-rs/pull/178) の設計である。原典との対応と検証の記録は [ゴール文書](../goals/issue-177-frequency-sketch.md) にある。
+2026-11-25 のオーナーの決定で、実装の独立レビューを廃止し、設計の独立レビューに置き換えた。この PR は実装が先に済んでいたので、出来上がった時点（HEAD `148eaec`）の設計をあとから書いた。実装に関わっていない担当が、この文書を読んで設計をレビューする。#176 の前例は [PR #178](https://github.com/ideo-plus/fraktor-rs/pull/178) の設計である。原典との対応と検証の記録は [ゴール文書](../goals/issue-177-frequency-sketch.md) にある。
 
 ## 1. 何をどう変えたか
 
@@ -89,13 +89,13 @@ kernel に、TinyLFU のための count-min sketch を 2 つ足した。Pekko v2
 | I6 | 深さ：`depth >= 0`。0 を許し、`frequency` は `i32::MAX`、`size` は 0（I3） |
 | I7 | ハッシュ：`FrequencySketch` は `MurmurHash3.stringHash` の種 135283237、`rehash = finalizeHash(mixLast(hash, hash), 2)`、行の位置は `hash1 + row * hash2`。`FastFrequencySketch` は `String.hashCode`、hash-prospector の `rehash`、行ごとの `SEEDS`、位置は `((hash + seed) * seed + high32) as i32 & (width - 1)`。同じハッシュと設定なら、JVM と同じカウンタに落ちる |
 | I8 | 折り返し：数と計数は原典の `Int` と同じく `i32` で持ち、折り返す。`u64` の語のシフト量は 64 の剰余、`i32` のシフト量は 32 の剰余（JVM と同じ）。64 ビットから `i32` への変換は下位 32 ビット（`toInt`）。`f64` から `i64` は飽和し、NaN は 0。したがって 32／64 ビットのカウンタは `i32` に切り詰められ、`2^31` を超えると負になりうる（原典の `toInt` と同じ） |
-| I9 | 意味：`frequency(v)` は全行の `v` のカウンタの最小値。`size()` は I3 の `updated_size`。作成は不正な設定を `Err` で返し、成功した sketch の `increment` と `frequency` は panic しない（位置は必ず語の範囲に収まる）。ただし、有効でも行列が巨大な設定（幅が大きい、深さが大きい）は、確保の失敗でプロセスが abort しうる（32 ビットの対象では capacity overflow の panic）。`Err` にするかは [#220](https://github.com/j5ik2o/fraktor-ng-rs/issues/220) で決める |
+| I9 | 意味：`frequency(v)` は全行の `v` のカウンタの最小値。`size()` は I3 の `updated_size`。作成は不正な設定を `Err` で返し、成功した sketch の `increment` と `frequency` は panic しない（位置は必ず語の範囲に収まる）。ただし、有効でも行列が巨大な設定（幅が大きい、深さが大きい）は、確保の失敗でプロセスが abort しうる（32 ビットの対象では capacity overflow の panic）。`Err` にするかは [#220](https://github.com/ideo-plus/fraktor-rs/issues/220) で決める |
 
 I2 と I3 は Quint で確かめる。I3 の前半（数えるのは 1 行でもカウンタが増えた更新だけ）は、深さ 1 のインスタンス `single` の `oneRowSizeIsTheSize` と、PBT の P1 の完全一致で確かめる。I5、I7 は原典のソースと単体テスト（JVM の値）で、I1、I6、I9 は PBT と Quint で確かめる。I9 の「`frequency` は最小値」は Quint の `frequencyIsTheSmallestCounter` で確かめる。カウンタの位置（幅が 1 語より狭いときに、カウンタの添字を幅でマスクしないこと）は、Quint が位置を抽象化しているので捉えられず、単体テスト（JVM の値）で確かめる（§4、§5）。I8 の「32／64 ビットのカウンタは `2^31` で負になりうる」は、原典の `getCounter` が `Long` を `.toInt` するためである。この切り詰めを `2^31` 超えで実行する検査は無い（§5 の範囲の外）。
 
 ## 3. PBT の性質
 
-PBT は、固定 seed の SplitMix64 で設定と入力を選び、ランダムな更新の列を流して、毎回の更新の後で性質を確かめる形にした。失敗したときは seed、手の番号、設定を表示するので、同じ入力で再現できる。外部の依存は足していない（`proptest` を workspace の dev-dependency にするかは [#212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) で決める）。
+PBT は、固定 seed の SplitMix64 で設定と入力を選び、ランダムな更新の列を流して、毎回の更新の後で性質を確かめる形にした。失敗したときは seed、手の番号、設定を表示するので、同じ入力で再現できる。外部の依存は足していない（`proptest` を workspace の dev-dependency にするかは [#212](https://github.com/ideo-plus/fraktor-rs/issues/212) で決める）。
 
 | 番号 | 性質 | 確かめる不変条件 |
 |:---|:---|:---|
@@ -185,7 +185,7 @@ PBT は、固定 seed の SplitMix64 で設定と入力を選び、ランダム�
 | `counterBits` の各値（2、4、8、16、32、64）と不正値（-1、0、1、3、128） | 1 語のカウンタ数、飽和の最大値、読み出しの切り詰めが変わる。不正値は `UnsupportedCounterBits` | P7、単体テスト 5 通り、Quint の 2 ビットと 8 ビット |
 | 深さ 0 | 行が無く、`frequency` は `i32::MAX`、`size` は 0。行のバッファも確保しない（`vec![row; 0]` でも `row` は一度作られるので、行は 1 行ずつ作る） | P1、P2、P7、Quint の `noRows`、`frequency_sketch_allocation_test.rs` |
 | 深さが負 | `NegativeDepth`。原典は `NegativeArraySizeException` | P7、単体テスト |
-| 深さが非常に大きい（`i32::MAX` など）、幅が非常に大きい（例：容量 `2^28` と 64 ビットのカウンタで、幅 `2^30`、1 行 8 GiB） | 行列の確保で失敗し、プロセスが abort しうる（原典の配列確保と同じ）。PBT は深さ 8、構築する幅は `2^16` までにした | 範囲の外（この文書に記載）。`Err` にするかは [#220](https://github.com/j5ik2o/fraktor-ng-rs/issues/220) |
+| 深さが非常に大きい（`i32::MAX` など）、幅が非常に大きい（例：容量 `2^28` と 64 ビットのカウンタで、幅 `2^30`、1 行 8 GiB） | 行列の確保で失敗し、プロセスが abort しうる（原典の配列確保と同じ）。PBT は深さ 8、構築する幅は `2^16` までにした | 範囲の外（この文書に記載）。`Err` にするかは [#220](https://github.com/ideo-plus/fraktor-rs/issues/220) |
 | リセット倍率 `0`、負、NaN | 積の下位 32 ビットがリセットの大きさになる。0 以下ならリセットは走らない。負の倍率でも、下位 32 ビットが 1 以上なら走る（容量 1、倍率 `-4294967295.0` は 1 で、毎回走る） | P1、P4、Quint の `noReset`、単体テスト `a_negative_reset_product_truncated_to_one_resets_every_update`（JVM の値） |
 | リセット倍率 `1e12` | 積が `i32::MAX` に飽和し、`2^31 - 1` 回まで走らない | P1 |
 | リセットの直前と直後 | 奇数補正のずれ、`size` の取り違え、半減の境界 | P4、Quint（`resetHalvesAndAdjustsForOddCounters` と `inv`） |

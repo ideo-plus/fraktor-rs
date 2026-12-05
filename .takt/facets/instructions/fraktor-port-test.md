@@ -1,6 +1,6 @@
 {extends:write-tests-first}
 
-## このプロジェクトでの追加（fraktor-ng-rs）
+## このプロジェクトでの追加（fraktor-rs）
 
 標準の write-tests-first への差分。ここでのテストは新規に考えるもの
 ではなく、**Pekko 原典テストの移植**である。

@@ -1,6 +1,6 @@
 # ゴール G0issue108：MarkerLoggingSpec
 
-[Issue #108](https://github.com/j5ik2o/fraktor-ng-rs/issues/108) の対象は Pekko v1.7.1 のマーカー付きログ。原典は `MarkerLoggerAdapter` の 2 ケースで、マーカー付き `info` が本文と SECURITY マーカーを購読先へ届けること、マーカー付き `error` が原因例外の `getMessage` を本文と分離して届けることを確かめる。[Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/event/MarkerLoggingSpec.scala)
+[Issue #108](https://github.com/ideo-plus/fraktor-rs/issues/108) の対象は Pekko v1.7.1 のマーカー付きログ。原典は `MarkerLoggerAdapter` の 2 ケースで、マーカー付き `info` が本文と SECURITY マーカーを購読先へ届けること、マーカー付き `error` が原因例外の `getMessage` を本文と分離して届けることを確かめる。[Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/event/MarkerLoggingSpec.scala)
 
 ## 対象ノード
 

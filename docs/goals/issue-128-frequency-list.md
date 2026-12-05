@@ -1,6 +1,6 @@
 # ゴール G0issue128：classic FrequencyListSpec
 
-[Issue #128](https://github.com/j5ik2o/fraktor-ng-rs/issues/128)（Orca 項目140）の対象は、Pekko v1.7.1 の classic `FrequencyListSpec`。原典は「FrequencyList must」の下に3ケースを持つ。1ケースは頻度の昇順・降順と、同じ頻度の中での更新順、件数指定と skip 付きの両方向削除を確かめる。1ケースは1秒ずつ進める制御時計で全体の新旧順と窓による削除を確かめる。1ケースは dynamic aging の並びと削除結果を確かめる。 [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/FrequencyListSpec.scala) [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/FrequencyList.scala)
+[Issue #128](https://github.com/ideo-plus/fraktor-rs/issues/128)（Orca 項目140）の対象は、Pekko v1.7.1 の classic `FrequencyListSpec`。原典は「FrequencyList must」の下に3ケースを持つ。1ケースは頻度の昇順・降順と、同じ頻度の中での更新順、件数指定と skip 付きの両方向削除を確かめる。1ケースは1秒ずつ進める制御時計で全体の新旧順と窓による削除を確かめる。1ケースは dynamic aging の並びと削除結果を確かめる。 [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/FrequencyListSpec.scala) [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/FrequencyList.scala)
 
 ## 対象ノード
 
@@ -72,7 +72,7 @@ age を更新するのは `remove_least_frequent` と `remove_least_frequent_ski
 ### 独立レビュー（別系統のモデル）
 
 - 実施者: 実装者とは別の、読み取り専用のレビュー担当。モデルは Codex（OpenAI GPT-6.2 Sol）。コーディネーターが実セッションの turn_context（2026-11-24T10:12:35.974Z）で `gpt-6.2-sol` を確かめた。第2工程の修正と TAKT のレビューが同じ claude-opus-5-5 だったため、`docs/decisions/takt-workflow-design.md` §2.6 に従って別系統のレビューを足した。
-- 対象: PR #129 の固定 HEAD `cbe1edd34d116379360028973d4fc189fdad9636`。[移植テスト](https://github.com/j5ik2o/fraktor-ng-rs/blob/cbe1edd34d116379360028973d4fc189fdad9636/crates/fraktor-actor/tests/frequency_list_spec.rs)、[移植の実装](https://github.com/j5ik2o/fraktor-ng-rs/blob/cbe1edd34d116379360028973d4fc189fdad9636/crates/fraktor-actor/src/kernel/frequency_list/frequency_list_value.rs)。
+- 対象: PR #129 の固定 HEAD `cbe1edd34d116379360028973d4fc189fdad9636`。[移植テスト](https://github.com/ideo-plus/fraktor-rs/blob/cbe1edd34d116379360028973d4fc189fdad9636/crates/fraktor-actor/tests/frequency_list_spec.rs)、[移植の実装](https://github.com/ideo-plus/fraktor-rs/blob/cbe1edd34d116379360028973d4fc189fdad9636/crates/fraktor-actor/src/kernel/frequency_list/frequency_list_value.rs)。
 - 原典: Pekko 固定 SHA `9a54d1294c3ac7821bbed3c940769c3d5027d1ff` の原典テスト、`FrequencyList.scala`、`DoubleLinkedList.scala`。
 - 範囲: 原典と移植のテスト・実装の静的な照合。テストと台帳の再実行はレビュー担当の範囲外で、本書の実測を使う。全面的な API 互換性は対象外。
 - 判定: 原典3ケースはすべて観測上等価。操作の取りこぼし、アサーションの弱体化、近似はない。`Accesses`・`Age`・`Priority` の型分けと、aging と skip の並びの回帰テストも原典と等価。除外0。

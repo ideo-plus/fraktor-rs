@@ -18,6 +18,7 @@
 
 mod actor_name_arg;
 mod actor_name_arg_seal;
+mod actor_system_guardians;
 mod actor_system_value;
 mod async_drive;
 pub mod coordinated_shutdown;

@@ -1,6 +1,6 @@
 # ゴール G0issue124：classic RecencyListSpec
 
-[Issue #124](https://github.com/j5ik2o/fraktor-ng-rs/issues/124)（Orca 項目114）の対象は、Pekko v1.7.1 の classic `RecencyListSpec`。原典は、1秒ずつ進める制御時計で1ケース「RecencyList must track recency of elements」を実行する。 [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/RecencyListSpec.scala#L21-L128) [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/RecencyList.scala)
+[Issue #124](https://github.com/ideo-plus/fraktor-rs/issues/124)（Orca 項目114）の対象は、Pekko v1.7.1 の classic `RecencyListSpec`。原典は、1秒ずつ進める制御時計で1ケース「RecencyList must track recency of elements」を実行する。 [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/util/RecencyListSpec.scala#L21-L128) [原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/util/RecencyList.scala)
 
 ## 対象ノード
 

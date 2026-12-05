@@ -42,7 +42,7 @@
 
 ## 要判断
 
-- **`Layout::Ng` の対象を `crates/<crate>/examples/` と仮定した。** fraktor-ng-rs のクレートは `crates/<crate>/` にあるので、
+- **`Layout::Ng` の対象を `crates/<crate>/examples/` と仮定した。** fraktor-rs のクレートは `crates/<crate>/` にあるので、
   `modules/<crate>/` を読み替えた。ng で examples を禁止するのか、禁止するならどのクレートの階層か、は人間が決める必要がある
 - **ng には旧 `showcases/` に当たる置き場所がまだ無い。** 旧 lint は移動先を `showcases/std/<example-name>/main.rs` と案内した。
   ng のメッセージは移動先を名指しせず、「置き場所は未定」と書いている。置き場所が決まったらメッセージを直す

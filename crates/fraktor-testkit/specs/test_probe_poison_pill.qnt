@@ -10,6 +10,9 @@
 // dead letters and the queue does not change. The first PoisonPill stops the
 // target, and a watcher that watches it then holds one Terminated for it. A
 // later pill reaches a stopped target and changes nothing.
+//
+// `sendPoisonPillBugQueuesPill` is the behavior before #1166: the pill is
+// queued as a message and the target keeps running. It is not a `step`.
 module test_probe_poison_pill {
   var running: bool
   var watched: bool
@@ -49,6 +52,13 @@ module test_probe_poison_pill {
     watched' = watched, queued' = queued,
   }
 
+  action sendPoisonPillBugQueuesPill = all {
+    pills < 2,
+    pills' = pills + 1,
+    pillQueued' = (pillQueued or running),
+    running' = running, watched' = watched, queued' = queued, terminated' = terminated,
+  }
+
   action step = any { watchTarget, sendMessage, sendPoisonPill }
 
   val pillNeverQueued = not(pillQueued)
@@ -70,4 +80,11 @@ module test_probe_poison_pill {
       .then(sendPoisonPill)
       .then(sendMessage)
       .expect(not(running) and queued == 0 and terminated == 0)
+
+  run bugPillIsAMessageTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(sendPoisonPillBugQueuesPill)
+      .expect(running and pillQueued and terminated == 0 and not(pillNeverQueued) and not(stoppedByTheFirstPill) and not(invariant))
 }

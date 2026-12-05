@@ -1,6 +1,6 @@
 # #508 未処理メッセージの Debug に宛先の参照種別を記録する
 
-監査585の設計候補。調査基点は `001eedb8683ebec0ab70809ac126de15e0892f2a`。公開の `LogClass` を維持し、内部で宛先参照の種別を整数に対応づける方針は承認済み。下表の値と適用範囲は独立照合にかける提案であり、対応する EventStreamSpec のケースは照合と後続の試験が通るまで **deferred** とする。[課題 #508](https://github.com/j5ik2o/fraktor-ng-rs/issues/508)
+監査585の設計候補。調査基点は `001eedb8683ebec0ab70809ac126de15e0892f2a`。公開の `LogClass` を維持し、内部で宛先参照の種別を整数に対応づける方針は承認済み。下表の値と適用範囲は独立照合にかける提案であり、対応する EventStreamSpec のケースは照合と後続の試験が通るまで **deferred** とする。[課題 #508](https://github.com/ideo-plus/fraktor-rs/issues/508)
 
 本文で「独立照合」とした観測は、前候補 `7b56f584dc370469be1829ecc72aea5a8191b737` を対象に、レビュアーが main `2310cf61b334e4e60116dd9d35dd01ab3087d776` の一時コピーで行った試作による。末尾の試験条件は、後続の実装に対して改めて検証する。
 
@@ -29,7 +29,7 @@ fraktor の forwarder は既に宛先パスと送信者を含む本文を組み�
 
 独立照合の一時試作で、`context.actor_of` に Broadcast を設定した `Props::empty()` を渡して子を作り、42 を送った。fraktor は子の props を通常のセルに渡すため、候補式は −3 を返した。パスと本文は一致した。Pekko の provider は子でも router 分岐で `RoutedActorRef`（表では −5）を作り、通常のメッセージは routee に振り分ける。fraktor の最上位で head が未処理通知を出す試験は、現行の暫定実装を観測するものと位置づける。[fraktor の最上位と子の生成](../../crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2092-L2137)・[Pekko の router 生成](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/ActorRefProvider.scala#L728-L755)・[通常メッセージの振り分け](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/routing/RoutedActorCell.scala#L142-L150)
 
-#508 は生成済みの宛先参照に従って値を付ける。router 設定だけを見て子を −5 にすると、未実装の配送経路をテストが正しいものとして固定してしまう。routee の生成と振り分けは #269、子の生成口でも dispatcher・mailbox の設定検証をそろえる作業は #247 が扱う。子でも router 参照を生成するようになった時点で、その生成経路で −5 を付け、実際に未処理を報告した宛先を照合する。[#269](https://github.com/j5ik2o/fraktor-ng-rs/issues/269)・[#247 の追加条件](https://github.com/j5ik2o/fraktor-ng-rs/issues/247)
+#508 は生成済みの宛先参照に従って値を付ける。router 設定だけを見て子を −5 にすると、未実装の配送経路をテストが正しいものとして固定してしまう。routee の生成と振り分けは #269、子の生成口でも dispatcher・mailbox の設定検証をそろえる作業は #247 が扱う。子でも router 参照を生成するようになった時点で、その生成経路で −5 を付け、実際に未処理を報告した宛先を照合する。[#269](https://github.com/ideo-plus/fraktor-rs/issues/269)・[#247 の追加条件](https://github.com/ideo-plus/fraktor-rs/issues/247)
 
 ### 通知を直接組み立てた場合
 

@@ -5,7 +5,7 @@
 - 読んだコード：#702 の HEAD `76dedd452`（枝 `j5ik2o/issue-392-std-reentry`）。以下の行番号はこのコミットの `crates/fraktor-actor/src/kernel/executor/executor_value.rs`。
 - 枝：`j5ik2o/707-red-on-702` は、#637（#736、`16cc57f3`）が入った main の上に載せ直した。上の行番号は `76dedd452` のもので、いまの main とはずれている。
 - 原典：Apache Pekko v2.0.0 `9fbd2283b1cf701c90a1223bf621942c191db61f`
-- 切り出し元：#702 のレビュー [4785648240](https://github.com/j5ik2o/fraktor-ng-rs/pull/702#discussion_r4785648240)・[4785873289](https://github.com/j5ik2o/fraktor-ng-rs/pull/702#discussion_r4785873289)・[4785873279](https://github.com/j5ik2o/fraktor-ng-rs/pull/702#discussion_r4785873279)
+- 切り出し元：#702 のレビュー [4785648240](https://github.com/ideo-plus/fraktor-rs/pull/702#discussion_r4785648240)・[4785873289](https://github.com/ideo-plus/fraktor-rs/pull/702#discussion_r4785873289)・[4785873279](https://github.com/ideo-plus/fraktor-rs/pull/702#discussion_r4785873279)
 
 ## 原典の約束
 

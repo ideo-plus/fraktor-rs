@@ -2,13 +2,13 @@
 
 状態：**未承認（設計の独立レビュー第1回の指摘と、第2回の敵対的読みの指摘を反映した改訂版。伺うことは §8 に3件ある）**。
 
-[Issue #182](https://github.com/j5ik2o/fraktor-ng-rs/issues/182) の第1段（設計だけ）の記録である。実装は、この設計が通ってから行う。この文書は実装を含まない。第2段では、テストを Claude Opus の担当が先に red で書き、実装の担当はそのテストを書き換えずに通す実装だけを書く。設計に付く Quint の仕様（`crates/fraktor-actor/specs/test_actor_ref.qnt`）は、この段で置く（§6）。
+[Issue #182](https://github.com/ideo-plus/fraktor-rs/issues/182) の第1段（設計だけ）の記録である。実装は、この設計が通ってから行う。この文書は実装を含まない。第2段では、テストを Claude Opus の担当が先に red で書き、実装の担当はそのテストを書き換えずに通す実装だけを書く。設計に付く Quint の仕様（`crates/fraktor-actor/specs/test_actor_ref.qnt`）は、この段で置く（§6）。
 
 対象は Pekko v2.0.0 の `testkit/src/test/scala/org/apache/pekko/testkit/TestActorRefSpec.scala` である。原典の本体は `testkit/src/main/scala/org/apache/pekko/testkit/TestActorRef.scala`（`LocalActorRef` を継承し、Props に dispatcher の指定が無ければ `CallingThreadDispatcher` へ差し替え、`underlyingActor` と `receive` の直接呼び出しと `watch`／`unwatch` を足したもの。API 文書 `TestActorRef.scala:27-31` は「`receiveTimeout` を `None` にする」と書くが、v2.0.0 の本体にはその処理が無い。移植も触らない（§1 の注4、I3））と、`testkit/src/main/scala/org/apache/pekko/testkit/CallingThreadDispatcher.scala`、testkit の `reference.conf`（`pekko.test.calling-thread-dispatcher` の定義）である。
 
-台帳の対象ノードは `testkit/src/test/scala/org/apache/pekko/testkit/TestActorRefSpec.scala`（`testkit:TestActorRefSpec`、`test_cases_approx: 23`、`status: unported`）の1件だけである。第2段の終わりの見込みは **`status: red`、`cases.total: 23`、`ported: 20`、`passing: 20`** である（§7）。段7b（[Issue #259](https://github.com/j5ik2o/fraktor-ng-rs/issues/259)）が前提の3件（ケース3、5、6）は、弱めた版を書かずに unported のまま残す。この3件の扱いと、ノードが green にならないまま #182 を完了とするかどうかは、§8 で伺う。
+台帳の対象ノードは `testkit/src/test/scala/org/apache/pekko/testkit/TestActorRefSpec.scala`（`testkit:TestActorRefSpec`、`test_cases_approx: 23`、`status: unported`）の1件だけである。第2段の終わりの見込みは **`status: red`、`cases.total: 23`、`ported: 20`、`passing: 20`** である（§7）。段7b（[Issue #259](https://github.com/ideo-plus/fraktor-rs/issues/259)）が前提の3件（ケース3、5、6）は、弱めた版を書かずに unported のまま残す。この3件の扱いと、ノードが green にならないまま #182 を完了とするかどうかは、§8 で伺う。
 
-前提として読み直したものは次のとおりである。移植の規約（`.takt/facets/knowledge/fraktor-porting-rules.md`）、速さより Pekko の意味論を優先する決定（`docs/decisions/pekko-semantics-first.md`）、Scala・Java の書き方と Rust の対応表（`docs/decisions/scala-java-to-rust-correspondence.md`）、[Issue #181](https://github.com/j5ik2o/fraktor-ng-rs/issues/181) の設計と実装（`docs/design/issue-181-testfsmref.md`、`TestFsmRef` と kernel の `test_support`）、[Issue #200](https://github.com/j5ik2o/fraktor-ng-rs/issues/200) の設計（`docs/design/issue-200-receive-timeout.md` の §9、§10、§13。台帳を red のまま完了とした前例）、[Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234) の設計（`docs/design/issue-234-multithread-executor.md`。CallingThreadDispatcher は段7b、#259）。
+前提として読み直したものは次のとおりである。移植の規約（`.takt/facets/knowledge/fraktor-porting-rules.md`）、速さより Pekko の意味論を優先する決定（`docs/decisions/pekko-semantics-first.md`）、Scala・Java の書き方と Rust の対応表（`docs/decisions/scala-java-to-rust-correspondence.md`）、[Issue #181](https://github.com/ideo-plus/fraktor-rs/issues/181) の設計と実装（`docs/design/issue-181-testfsmref.md`、`TestFsmRef` と kernel の `test_support`）、[Issue #200](https://github.com/ideo-plus/fraktor-rs/issues/200) の設計（`docs/design/issue-200-receive-timeout.md` の §9、§10、§13。台帳を red のまま完了とした前例）、[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234) の設計（`docs/design/issue-234-multithread-executor.md`。CallingThreadDispatcher は段7b、#259）。
 
 ## 0. 変更の記録
 
@@ -17,7 +17,7 @@
 設計の独立レビュー（高7件・中5件・低4件）を受けて、次のとおり直した。指摘ごとの対応は §11 の表にある。
 
 1. **段7b が前提のケースの扱い**：「本体を green にして、同期性だけを別名の red のテストに分ける」形をやめた。弱めた版を green に数えない。ケース3、5、6 は unported のまま残し、台帳のノードは #200 の前例どおり `status: red`（23/20/20）で管理する（§7）。決めるのは上司なので、§8 で伺う。
-2. **#200 が main に入ったことの反映**：[PR #283](https://github.com/j5ik2o/fraktor-ng-rs/pull/283) で `ActorContext::set_receive_timeout` と `ActorContext::receive_timeout() -> ReceiveTimeoutSetting` が入った。ケース7は今の本体で移せるので、移す側へ移した（初版の提案1は取り下げ）。ケース9は、実行器が持つその actor の設定を読む形にし、初版の `receive_timeout_is_none() -> bool`（生成時に書いた値を読み戻すだけの同語反復）はやめた。
+2. **#200 が main に入ったことの反映**：[PR #283](https://github.com/ideo-plus/fraktor-rs/pull/283) で `ActorContext::set_receive_timeout` と `ActorContext::receive_timeout() -> ReceiveTimeoutSetting` が入った。ケース7は今の本体で移せるので、移す側へ移した（初版の提案1は取り下げ）。ケース9は、実行器が持つその actor の設定を読む形にし、初版の `receive_timeout_is_none() -> bool`（生成時に書いた値を読み戻すだけの同語反復）はやめた。
 3. **アクターの中からの生成（ケース1、3、5）**：`ActorContext` から生成する口を足した。テストのスレッドからの生成と、同じ実行器の関数1つを通る（入口で検査が違う形を作らない）。supervisor を省いた生成の親は `/user` であり、作ったアクターではない（I9 を訂正した）。
 4. **supervisor を指定した生成の監督戦略（ケース5、14）**：既定の戦略を固定で渡す形をやめた。子は supervisor の戦略に従う。supervisor がアクターなら、その `supervisor_strategy`（再起動の後の差し替えも含めて、今の値）を引き継ぐ。testkit の test actor は、原典の `TestActor` の `DelegatingSupervisorStrategy` の既定どおり stopping strategy を持つ（§3.4）。
 5. **underlying の読み取り**：`Props` の型消去で実装できない形（別トレイトの判定、factory の包み直し）をやめた。`Actor` trait に feature `test-support` の下の既定メソッド `underlying_snapshot` を足し、読み取りは、原典の `InternalGetActor` と同じくメールボックスを通る制御メッセージ（プローブ）で行う。プローブを処理するときに、実行器がその時点の個体のスナップショットを取る（§3.2）。処理のたびの書き直しは無くなり、`post_restart` の後の未更新の穴も無くなった。
@@ -117,17 +117,17 @@
 
 作らない・除外の確定は、この文書では1件もしない。数から外す・弱めるおそれのあるものは §8 にまとめた。
 
-## 2. 対応する本体が fraktor-ng-rs にすでにあるか
+## 2. 対応する本体が fraktor-rs にすでにあるか
 
-2026-11-27 の main（`53014ed`。#200 の [PR #283](https://github.com/j5ik2o/fraktor-ng-rs/pull/283) と #234 段4a の [PR #291](https://github.com/j5ik2o/fraktor-ng-rs/pull/291) が入った後）で確かめた。
+2026-11-27 の main（`53014ed`。#200 の [PR #283](https://github.com/ideo-plus/fraktor-rs/pull/283) と #234 段4a の [PR #291](https://github.com/ideo-plus/fraktor-rs/pull/291) が入った後）で確かめた。
 
-| 原典の本体 | fraktor-ng-rs の現状 |
+| 原典の本体 | fraktor-rs の現状 |
 |:---|:---|
 | `TestActorRef`（本体） | 無い。本件で用意する |
 | `CallingThreadDispatcher` の実行 | 無い。`DispatcherKind::CallingThread` の列挙子だけがある（`crates/fraktor-actor/src/kernel/dispatch/dispatcher_kind.rs`）。実行は #234 の段7b（#259）の担当であり、本件では作らない。台帳の `ledger/capabilities.yaml` は `calling-thread-dispatcher` の `provided_by` を `G0c` としているが、実行は入っていない（§9 で報告する） |
 | testkit の `reference.conf` の `pekko.test.calling-thread-dispatcher` | 無い。`FraktorSpec` のシステムは既定の dispatcher（`pekko.actor.default-dispatcher`）しか知らない。本件で `FraktorSpec` に足す（§3.3） |
 | dispatcher の表 | ある。`kernel::dispatch::Dispatchers`（`DispatcherConfig { id, kind }` の列、`has_dispatcher`、`kind_of`）が `ActorSystemSetup` の `Setup` としてシステムへ入る（`actor_system_value.rs` の `with_setup`）。`DispatchSettings` はメールボックスと stash の容量（`MailboxDefinition`）だけを持ち、種類を持たない。初版はこの2つを取り違えていた |
-| 生成時の設定の検証 | ある。`Executor::verify_configuration` が、Props の dispatcher 名（指定が無ければ既定の名前）が `Dispatchers` か `DispatchSettings` に定義されているかを見て、無ければ `ActorCreationError::Configuration` で拒否する。`try_spawn_user`（`ActorSystem::try_actor_of`／`actor_of_named` の経路）と `try_spawn_child_from_weak`（`WeakActorSystem::try_spawn_child`）が通る。`ActorContext::actor_of` は通らない（既知のずれ、[Issue #247](https://github.com/j5ik2o/fraktor-ng-rs/issues/247)、open） |
+| 生成時の設定の検証 | ある。`Executor::verify_configuration` が、Props の dispatcher 名（指定が無ければ既定の名前）が `Dispatchers` か `DispatchSettings` に定義されているかを見て、無ければ `ActorCreationError::Configuration` で拒否する。`try_spawn_user`（`ActorSystem::try_actor_of`／`actor_of_named` の経路）と `try_spawn_child_from_weak`（`WeakActorSystem::try_spawn_child`）が通る。`ActorContext::actor_of` は通らない（既知のずれ、[Issue #247](https://github.com/ideo-plus/fraktor-rs/issues/247)、open） |
 | 任意の親の下に子を作る口 | ある。`WeakActorSystem::try_spawn_child(parent, props, name, strategy)`。渡した `strategy` を子が自分のものとして持ち（`strategy_inherited = false`）、親の戦略を引き継がない。本件の supervisor 指定の生成には使えない（§3.4） |
 | アクターの中から子を作る口 | ある。`ActorContext::actor_of(props, name)`（親の戦略を引き継ぐ、`strategy_inherited = true`、設定は検証しない）と `actor_of_with_strategy`。`ActorContext` は実行器への `&mut Executor` を持つ。アクターの処理の間は実行器のロックが取られているので、その中から `WeakActorSystem` の口を呼ぶと `already borrowed` で panic する（`kernel/sync.rs` の `lock`） |
 | 親の戦略の表 | ある。実行器の `ParentEntry` が親ごとの戦略を持つ。アクターは開始（`ActorCell::create`）と再起動（`ActorCell::restart`）のたびに自分の `supervisor_strategy()` を登録する。引き継ぐ子の失敗は、失敗した時点の親の戦略で決まる（`strategy_for`） |
@@ -583,7 +583,7 @@ I7 の3列（(a) 止まった後に読み始めた、(b) 送った直後に止�
 
 ### PBT は足す
 
-原典外の性質テストを `crates/fraktor-testkit/tests/test_actor_ref_property_test.rs` に足す。依存は足さず、既存の移植（#177、#181）と同じく固定 seed の SplitMix64 で抽選する（`proptest` の採否は [Issue #212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) の判断に従う）。
+原典外の性質テストを `crates/fraktor-testkit/tests/test_actor_ref_property_test.rs` に足す。依存は足さず、既存の移植（#177、#181）と同じく固定 seed の SplitMix64 で抽選する（`proptest` の採否は [Issue #212](https://github.com/ideo-plus/fraktor-rs/issues/212) の判断に従う）。
 
 | 番号 | 性質 | 確かめる不変条件 |
 |:---:|:---|:---|
@@ -637,7 +637,7 @@ bash scripts/quint-check-specs.sh
 
 ### 7.2 台帳の扱い
 
-[Issue #200](https://github.com/j5ik2o/fraktor-ng-rs/issues/200) の `actor-tests:ReceiveTimeoutSpec`（15/14/14、`status: red`）と `actor-tests:ExtensionSpec`（8/5/5、`status: red`）の前例どおりにする。第2段の終わりで、対象ノードを次のとおり記録する。
+[Issue #200](https://github.com/ideo-plus/fraktor-rs/issues/200) の `actor-tests:ReceiveTimeoutSpec`（15/14/14、`status: red`）と `actor-tests:ExtensionSpec`（8/5/5、`status: red`）の前例どおりにする。第2段の終わりで、対象ノードを次のとおり記録する。
 
 - `status: red`、`cases.total: 23`、`ported: 20`、`passing: 20`、`excluded: []`
 - `triage.kind: pending`、`triage.reason` に「ケース3、5、6（送ったその場で処理が終わることそのものを見る）は #234 の段7b（#259）の CallingThreadDispatcher に依存するため後続の issue へ分け、数からは外さない。弱めた版は書かない」と、決めた人と日付を書く（決めた人は §8 の伺いの答えによる）。後続の issue を作る条件（段7b に依存させる）は `triage.reason` に書かず、この節の最後の項にだけ書く
