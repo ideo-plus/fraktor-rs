@@ -78,7 +78,7 @@ impl<S, D> Drop for TestFsmRef<S, D> {
 impl<S, D> TestFsmRef<S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,
-  D: Clone + Send + 'static,
+  D: Clone + Send + Sync + 'static,
 {
   /// Starts the machine `factory` builds below the guardian, under a
   /// generated name.

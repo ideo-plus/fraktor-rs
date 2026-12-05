@@ -18,6 +18,7 @@
 
 use alloc::boxed::Box;
 use core::any::Any;
+use core::mem;
 
 use spin::Mutex;
 
@@ -27,13 +28,19 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::DispatcherKind;
 use crate::kernel::sync::Arc;
 
+#[cfg(test)]
+#[path = "actor_handle_test.rs"]
+mod tests;
+
 struct ActorHandleState {
   has_started: bool,
   terminated: bool,
   generation: u64,
   next_sequence: u64,
   processed_sequence: u64,
-  snapshot: Option<Box<dyn Any + Send + Sync>>,
+  /// Shared, so a reader copies it out of the lock and clones the value
+  /// only after releasing it: the value's own `Clone` may read the handle.
+  snapshot: Option<Arc<dyn Any + Send + Sync>>,
   receive_timeout: ReceiveTimeoutSetting,
   dispatcher_kind: Option<DispatcherKind>,
   dead_letters: Option<ActorRef>,
@@ -134,8 +141,8 @@ impl ActorHandle {
   /// its type is `T`. The snapshot stays in the handle, so a test may
   /// read it more than once.
   pub fn read_snapshot<T: Any + Clone>(&self) -> Option<T> {
-    let shared = self.shared.lock();
-    shared.snapshot.as_ref().and_then(|snapshot| snapshot.downcast_ref::<T>()).cloned()
+    let snapshot = self.shared.lock().snapshot.as_ref().map(Arc::clone);
+    snapshot.and_then(|snapshot| snapshot.downcast_ref::<T>().cloned())
   }
 
   /// Returns the receive timeout the actor had when the last probe was
@@ -187,21 +194,29 @@ impl ActorHandle {
     snapshot: Option<Box<dyn Any + Send + Sync>>,
     receive_timeout: ReceiveTimeoutSetting,
   ) {
-    let mut shared = self.shared.lock();
-    if sequence > shared.processed_sequence {
-      shared.processed_sequence = sequence;
-    }
-    shared.snapshot = snapshot;
-    shared.receive_timeout = receive_timeout;
+    let snapshot = snapshot.map(Arc::from);
+    let replaced = {
+      let mut shared = self.shared.lock();
+      if sequence > shared.processed_sequence {
+        shared.processed_sequence = sequence;
+      }
+      shared.receive_timeout = receive_timeout;
+      mem::replace(&mut shared.snapshot, snapshot)
+    };
+    drop(replaced);
   }
 
   /// Records a read taken without a probe, off an instance that waits
   /// for its parent's decision: the snapshot and the receive timeout
   /// replace the ones the handle held, and the probe numbers stay.
   pub(crate) fn note_read(&self, snapshot: Option<Box<dyn Any + Send + Sync>>, receive_timeout: ReceiveTimeoutSetting) {
-    let mut shared = self.shared.lock();
-    shared.snapshot = snapshot;
-    shared.receive_timeout = receive_timeout;
+    let snapshot = snapshot.map(Arc::from);
+    let replaced = {
+      let mut shared = self.shared.lock();
+      shared.receive_timeout = receive_timeout;
+      mem::replace(&mut shared.snapshot, snapshot)
+    };
+    drop(replaced);
   }
 
   /// Returns whether a snapshot stands in the handle, of whatever type
