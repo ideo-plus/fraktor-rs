@@ -241,6 +241,13 @@ class SpecPortGapsTest(unittest.TestCase):
         row = gaps.build_rows([recorded], impl)[0]
         self.assertEqual((row.total, row.approx, row.ported, row.gap), (20, False, 1, 19))
 
+    def test_test_only_macros_at_file_scope_keep_the_rest_of_the_file(self):
+        for item in ("macro_rules! m { () => {} }", "helper! { struct DispatchersProbe; }",
+                     "helper!(DispatchersProbe);"):
+            kept = gaps.production_text(f"#[cfg(test)]\n{item}\npub struct Real;\n")
+            self.assertNotIn(item, kept)
+            self.assertIn("pub struct Real;", kept)
+
     def test_acronyms_match_their_camel_case_spelling(self):
         impl = gaps.Implementation(((1, "TestFsmRef", "fraktor-testkit", "a.rs"),
                                     (2, "test_fsm_ref_value", "fraktor-testkit", "b.rs")), {})

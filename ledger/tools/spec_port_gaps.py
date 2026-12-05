@@ -304,7 +304,7 @@ def render_summary(found: list[Row]) -> list[str]:
             if rows:
                 lines.append(f"| {module} | {priority} | {len(rows)} | {sum(r.gap for r in rows)} |")
     total = sum(r.gap for r in found)
-    lines += ["", f"合計 {len(found)} ノード、不足 {total} ケース（unported は概数を含む）。", ""]
+    lines += ["", f"合計 {len(found)} ノード、不足 {total} ケース（数えていないノードは概数）。", ""]
     return lines
 
 

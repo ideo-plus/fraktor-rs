@@ -5,6 +5,9 @@
 spec_port_gaps.py が、実装の根拠を探す前に使う。`cfg` の条件を読み、`test` が偽のときに
 成り立たない項目（試験モジュール・試験だけの型や関数・フィールド・enum の値）を、付いている
 ドキュメントコメントと属性ごと外す。かっこはコメントと文字列を読み飛ばして数える。
+
+Rust の構文解析器ではなく、手がかりによる近似である。迷ったら本文を残す側に倒す（外しすぎると
+実装の根拠が消え、一覧の不足が黙って消える。残しすぎても、一覧に候補が 1 つ増えるだけで目に見える）。
 """
 from __future__ import annotations
 
@@ -149,7 +152,11 @@ def _removal(text: str, masked: str, match: re.Match) -> tuple[int, int] | None:
     after = close + 1
     while next_attr := _ATTR.match(masked, _skip_space(masked, after)):
         after = _close(masked, next_attr.end() - 1) + 1
-    end = _item_end(masked, after) if _ITEM.match(masked, after) else _member_end(masked, after)
+    # 外側にブロックが無ければ（ファイルの直下）、何が続いても項目として扱う。マクロの呼び出しも
+    # `;` か波かっこの閉じで終わる。フィールドや enum の値の規則は、ブロックの中だけで使う。
+    in_block = _enclosing_open(masked, match.start()) is not None
+    member = in_block and not _ITEM.match(masked, after)
+    end = _member_end(masked, after) if member else _item_end(masked, after)
     return _attached_start(text, match.start()), end
 
 
