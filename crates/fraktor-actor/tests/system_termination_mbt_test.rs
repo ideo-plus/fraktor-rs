@@ -794,7 +794,7 @@ fn system_termination_replay_rejects_the_callbacks_twice_mutant() {
 fn system_termination_replay_rejects_the_completes_before_callbacks_mutant() {
   assert_rejects(
     include_str!("system_termination_completes_before_callbacks_traces.json"),
-    &[("ordinaryTest", "runCallbacks", &["log"])],
+    &[("ordinaryTest", "callbacksReturn", &["log"])],
   );
 }
 
