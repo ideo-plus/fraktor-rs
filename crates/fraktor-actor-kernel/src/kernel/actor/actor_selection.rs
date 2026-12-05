@@ -197,7 +197,7 @@ impl ActorSelection {
   /// address; a local anchor's path already carries the system's own
   /// address, which is that default address for a local provider.
   pub fn to_serialization_format(&self) -> String {
-    let mut builder = self.anchor().path().to_string();
+    let mut builder = self.original_anchor().path().to_string();
     if !self.inner.elements.is_empty() {
       if !builder.ends_with('/') {
         builder.push('/');
@@ -205,6 +205,18 @@ impl ActorSelection {
       builder.push_str(&self.elements_string());
     }
     builder
+  }
+
+  /// Returns the anchor the original would hold: Pekko's
+  /// `rootGuardianAt` answers dead letters for a path under another root,
+  /// where this port keeps the local root guardian and sends to dead letters
+  /// when the roots differ.
+  fn original_anchor(&self) -> &ActorRef {
+    if self.inner.path.root() == self.anchor().path().root() {
+      self.anchor()
+    } else {
+      &self.inner.carrier
+    }
   }
 
   fn elements_string(&self) -> String {
@@ -346,7 +358,7 @@ impl Hash for ActorSelection {
 /// `#<uid>` appears only when the anchor names an incarnation.
 impl fmt::Display for ActorSelection {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let anchor = self.anchor();
+    let anchor = self.original_anchor();
     write!(f, "ActorSelection[Anchor({}", anchor.path())?;
     if anchor.uid() != UNDEFINED_UID {
       write!(f, "#{}", anchor.uid())?;

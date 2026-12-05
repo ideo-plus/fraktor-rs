@@ -175,6 +175,16 @@ fn have_a_stringly_serializable_path() {
 }
 
 #[test]
+fn a_selection_under_another_root_is_anchored_at_dead_letters_as_in_the_original() {
+  let fixture = Fixture::new();
+  let foreign = ActorPath::from_string("pekko://OtherSystem/user/c2").expect("a valid path");
+  let selection = fixture.system.actor_selection(&foreign);
+
+  assert_eq!(selection.to_serialization_format(), "pekko://ActorSelectionSpec/deadLetters/user/c2");
+  assert_eq!(selection.to_string(), "ActorSelection[Anchor(pekko://ActorSelectionSpec/deadLetters), Path(/user/c2)]");
+}
+
+#[test]
 fn forward_to_selection_keeps_the_original_sender() {
   let mut fixture = Fixture::new();
   let senders = Arc::new(spin::Mutex::new(Vec::new()));
