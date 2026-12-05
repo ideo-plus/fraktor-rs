@@ -26,6 +26,13 @@
 // checked outside it. The system is shared behind a lock so the callback can
 // call `terminate`; the replay drives it outside through a weak handle,
 // without holding the lock.
+//
+// Each comparison keeps the first step at which the system differs from the
+// model. The negative control replays the spec's two defect runs, where the
+// end completes inside the callback: the nested drive of #707
+// (`bugEndsInsideTheCallbackTest`) and `terminate` of #836
+// (`bugTerminateEndsInsideTheCallbackTest`). The system must differ from each
+// at that step, in whether the end has completed.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -58,6 +65,8 @@ struct Traces {
   terminate_from_a_callback_test: Vec<Step>,
   terminate_from_a_callback_without_a_sibling_test: Vec<Step>,
   terminate_then_go_on_test: Vec<Step>,
+  bug_ends_inside_the_callback_test: Vec<Step>,
+  bug_terminate_ends_inside_the_callback_test: Vec<Step>,
 }
 
 fn traces() -> Traces {
@@ -81,6 +90,28 @@ impl Wake for WakeCount {
   }
 }
 
+/// What the replay compares with the model, in the model's terms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct State {
+  notified: Vec<String>,
+  completed: bool,
+  wakes: usize,
+}
+
+impl From<&Step> for State {
+  fn from(step: &Step) -> Self {
+    Self { notified: step.notified.clone(), completed: step.completed, wakes: step.wakes.len() }
+  }
+}
+
+/// The first step after which the system differs from the model.
+#[derive(Debug, PartialEq, Eq)]
+struct Divergence {
+  input: String,
+  model: State,
+  system: State,
+}
+
 /// What the replay compares with the model: the callbacks that ran, the end
 /// future, and how often it woke its waiter.
 #[derive(Clone)]
@@ -88,14 +119,26 @@ struct Observed {
   notified: Arc<Mutex<Vec<String>>>,
   future: TerminationFuture,
   wakes: Arc<WakeCount>,
+  divergence: Arc<Mutex<Option<Divergence>>>,
 }
 
 impl Observed {
+  fn state(&self) -> State {
+    State {
+      notified: self.notified.lock().expect("the notified list").clone(),
+      completed: self.future.is_completed(),
+      wakes: *self.wakes.0.lock().expect("the wake count"),
+    }
+  }
+
+  /// Compares the state after `step` with the model's, and keeps the first
+  /// difference.
   fn check(&self, step: &Step) {
-    let input = step.input.as_str();
-    assert_eq!(*self.notified.lock().expect("the notified list"), step.notified, "{input}: the callbacks that ran");
-    assert_eq!(self.future.is_completed(), step.completed, "{input}: the end completed");
-    assert_eq!(*self.wakes.0.lock().expect("the wake count"), step.wakes.len(), "{input}: wakes of the waiter");
+    let (model, system) = (State::from(step), self.state());
+    let mut divergence = self.divergence.lock().expect("the divergence");
+    if model != system && divergence.is_none() {
+      *divergence = Some(Divergence { input: step.input.clone(), model, system });
+    }
   }
 }
 
@@ -142,7 +185,8 @@ impl World {
     let waker = Waker::from(Arc::clone(&wakes));
     let mut polled = future.clone();
     assert!(matches!(Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
-    let observed = Observed { notified: Arc::new(Mutex::new(Vec::new())), future, wakes };
+    let observed =
+      Observed { notified: Arc::new(Mutex::new(Vec::new())), future, wakes, divergence: Arc::new(Mutex::new(None)) };
 
     let script = Arc::new(Mutex::new(VecDeque::new()));
     weak.on_termination({
@@ -187,7 +231,9 @@ impl Drop for World {
   }
 }
 
-fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
+/// Replays `steps` and returns the first step at which the system differs
+/// from the model.
+fn first_divergence(steps: Vec<Step>, expected_inputs: &[&str]) -> Option<Divergence> {
   let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
   assert_eq!(inputs.as_slice(), expected_inputs);
   let (ready, rest) = steps.split_first().expect("a run starts with its initial state");
@@ -210,6 +256,13 @@ fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
       | other => panic!("unexpected input outside the callback: {other}"),
     }
   }
+  let divergence = world.observed.divergence.lock().expect("the divergence").take();
+  drop(world);
+  divergence
+}
+
+fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
+  assert_eq!(first_divergence(steps, expected_inputs), None);
 }
 
 #[test]
@@ -245,4 +298,27 @@ fn termination_callback_end_replay_terminate_from_a_callback_without_a_sibling()
 #[test]
 fn termination_callback_end_replay_terminate_then_go_on() {
   replay(traces().terminate_then_go_on_test, &["ready", "stop_first", "terminate", "stop_second", "run", "return"]);
+}
+
+#[test]
+fn termination_callback_end_replay_rejects_each_end_inside_the_callback() {
+  let traces = traces();
+  for (run, steps, inputs, at) in [
+    (
+      "bugEndsInsideTheCallbackTest",
+      traces.bug_ends_inside_the_callback_test,
+      &["ready", "stop_first", "stop_second", "stop_user", "run"][..],
+      "run",
+    ),
+    (
+      "bugTerminateEndsInsideTheCallbackTest",
+      traces.bug_terminate_ends_inside_the_callback_test,
+      &["ready", "stop_first", "stop_second", "terminate"][..],
+      "terminate",
+    ),
+  ] {
+    let divergence = first_divergence(steps, inputs).unwrap_or_else(|| panic!("{run}: the system follows the defect"));
+    assert_eq!(divergence.input, at, "{run}: the system differs from the defect at another step");
+    assert!(divergence.model.completed && !divergence.system.completed, "{run}: {divergence:?}");
+  }
 }
