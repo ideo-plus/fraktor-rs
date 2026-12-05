@@ -211,6 +211,17 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); // aTest')
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
 
+    def test_removing_a_nested_rust_comment_does_not_satisfy(self):
+        self.repo.write(SOURCE, "/* outer /* inner */ { */\n" + RUST)
+        self.base = self.repo.commit("add a nested block comment")
+        self.repo.write(SOURCE, RUST)
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        verdict = self.verdict("MBT #1: bug-1")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SOURCE}` の `a_replay`", verdict.issues[0].details[0])
+
     def test_an_unrelated_spec_does_not_satisfy(self):
         self.repo.write(OTHER_SPEC, "module other {\n  val x = 2\n}\n")
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
