@@ -70,6 +70,7 @@ actor-tests/src/test/scala/org/apache/pekko/util/VersionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/WildcardIndexSpec.scala	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/OrElseSpec.scala	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala	no-report
+actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/AbstractSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/CoronerSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/DefaultTimeoutSpec.scala	no-report
