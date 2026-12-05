@@ -2,6 +2,7 @@
   "targets": {
     "bug-983": {
       "issue": 983,
+      "tracking_issue": 1353,
       "behavior": "致命的な失敗のあとの stop で、閉じた mailbox が返すセルの drop が panic しても、系に致命の印が残り、次の駆動で boundary を閉じて終了を完了させる",
       "spec": "crates/fraktor-actor/specs/fatal_stop_unwind.qnt",
       "module": "fatal_stop_unwind",
@@ -10,10 +11,26 @@
       "evidence": {
         "operation": "drop で1度だけ panic する actor を置き、系に致命の印を付けてから、Executor::with_permit を catch_unwind で囲んで2回呼ぶ",
         "observation": "1回目の駆動はセルの drop の panic で巻き戻り、boundary は開いたまま、印は残る。2回目の駆動が boundary を閉じ、終了の Future が完了する",
+        "reach": {
+          "fixture_key": "dropPanicEndsAtTheNextDriveTest",
+          "detail": "kernel-no-std の fatal_stop_replays_every_run_of_the_spec が dropPanicEndsAtTheNextDriveTest を本物の executor で再生し、1回目の駆動の巻き戻しのあとも印が残り、2回目の駆動で終了が完了する各段の状態がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244"
+        },
+        "quint": {
+          "target": "bug-983",
+          "run": "unwindBugLeavesTheEndOpenTest",
+          "invariant": "endIsReachable",
+          "detail": "修正前を表す unwindBugLeavesFatalClear のあとで endIsReachable と invariant が破れることを、quint test の run が expect(not(...)) で示して通った",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078394"
+        },
+        "rust": {
+          "target": "bug-983",
+          "replay": "fatal-stop-unwind-mutants",
+          "fixture_key": "dropPanicEndsAtTheNextDriveTest",
+          "detail": "unwind の段で、変異 unwind_leaves_fatal_clear は fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear が再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244"
+        },
         "pending": {
-          "reach": "dropPanicEndsAtTheNextDriveTest を kernel-no-std の fatal_stop_replays_every_run_of_the_spec で再生する。手元で通したが、CI の記録はまだない",
-          "quint": "修正前を表す unwindBugLeavesFatalClear を仕様に持ち、run unwindBugLeavesTheEndOpenTest で endIsReachable が破れることを expect(not(invariant)) で示す。変異の仕様は手元の quint verify（--max-steps 12）でも違反になった。CI の記録はまだない",
-          "rust": "unwind の段で、変異 unwind_leaves_fatal_clear は fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear が再生を退ける。CI の記録はまだない",
           "before_fix": "with_permit を guard なしの stop_all に戻すと、正の再生は unwind の段で fatal=false になって落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
         }
       }
@@ -419,25 +436,21 @@
           "target": "bug-1142",
           "run": "inlineDropBlocksReplyTest",
           "invariant": "cancellationKeepsWorkerFree",
-          "detail": "旧版を表す InlineDrop は cancelIdleDrive で WorkerCallback に進み、不変条件が破れる",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47473003041/job/145525801278"
+          "detail": "#1279 で駆動 Future の drop を cancelIdleDrive・handOffTermination・awaitReply に分けた。修正前を表す dropBugTerminatesInline のあとの awaitReply で cancellationKeepsWorkerFree と invariant が破れることを、quint test の run が expect(not(...)) で示して通った",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078394"
         },
         "rust": {
           "target": "bug-1142",
           "replay": "tokio-tick-shutdown-controls",
           "fixture_key": "inlineDropBlocksReplyTest",
-          "detail": "cancelIdleDrive で負の対照は WorkerCallback を期待する。実装は DetachedCallback になるため再生を退けた",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47473002903/job/145525800739"
+          "detail": "dropBugTerminatesInline の段で、負の対照は callback が worker にいることを期待する。実装は worker の外で観測するため、shutdown_quint_controls_fail_at_the_expected_actions が再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
         },
         "before_fix": {
           "target": "bug-1142",
           "commit": "ce3328ba5b09d866ccb3ea1d13b3fae9f862f603",
           "detail": "修正前は cancelIdleDrive で WorkerCallback になり、DetachedCallback を期待する再生が失敗した。同じ runtime からの返信待ちも Err(Timeout) になった",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47473134095/job/145526225372"
-        },
-        "pending": {
-          "quint": "#1279 で駆動 Future の drop を cancelIdleDrive・handOffTermination・awaitReply に分け、修正前を step に入れない dropBugTerminatesInline にした。inlineDropBlocksReplyTest は awaitReply で cancellationKeepsWorkerFree が破れる。手元で通したが、CI の記録はまだない",
-          "rust": "inlineDropBlocksReplyTest の dropBugTerminatesInline の段で、変異は callback が worker にいることを期待し、実装は worker の外で観測するので再生を退ける。drop をその場で走らせる修正前の形では、正の再生が handOffTermination の段で落ちた（手元）。CI の記録はまだない"
         }
       }
     },
@@ -487,6 +500,11 @@
       "evidence": {
         "operation": "固定遅延と固定レートで反復を予約し、取消ハンドルを破棄して生存中に2回配送する。宛先を停止してから制御時計を1周期ずつ進める",
         "observation": "停止後の最初の周期には dead letter が1件届き、2周期目以降も1件のままになる",
+        "reach": {
+          "fixture_key": "fixedDelayDroppedHandleTest",
+          "detail": "#1280 で周期を advancePeriod・checkTermination・endRound の3手に分けた。check の repeating_message_scheduler_matches_quint が fixedDelayDroppedHandleTest と fixedRateDroppedHandleTest を本物の scheduler で再生し、停止後の各周期の配送と dead letter の件数がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
+        },
         "quint": {
           "target": "bug-1175",
           "run": "fixedDelayDroppedHandleTest",
@@ -497,15 +515,18 @@
           "detail": "requires_retained_handle 変異では両モードの停止後2周期目に dead letter の件数が2に増え、不変条件が破れる",
           "url": "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/crates/fraktor-actor/tests/repeating_message_scheduler_requires_retained_handle_traces.json"
         },
+        "rust": {
+          "target": "bug-1175",
+          "replay": "repeating-message-scheduler-retained-handle-mutant",
+          "fixture_key": "fixedDelayDroppedHandleTest",
+          "detail": "停止後2周期目の endRound（15段目）で、変異 requires_retained_handle は dead letter 2件を期待する。実装は1件で止まるため、repeating_message_scheduler_rejects_a_second_dead_letter が固定遅延と固定レートの両方で再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
+        },
         "before_fix": {
           "target": "bug-1175",
           "commit": "a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe",
           "detail": "両モードの停止後2周期目の advancePeriod で、正の再生は dead letter の件数1を期待し、旧実装は2件を配送した。旧実装は変異トレースを受理し、停止後もメッセージの参照を保持した",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47485371528/job/145565686010"
-        },
-        "pending": {
-          "reach": "fixedDelayDroppedHandleTest と fixedRateDroppedHandleTest を check の repeating_message_scheduler_matches_quint で再生する。#1280 で周期を advancePeriod・checkTermination・endRound の3手に分け、手元で通したが、CI の記録はまだない",
-          "rust": "停止後2周期目の endRound（15段目）で、変異 requires_retained_handle は dead letter 2件を期待する。実装は1件で止まるため、repeating_message_scheduler_rejects_a_second_dead_letter が再生を退ける。run_repeating が常に Continue を返す修正前の形では、正の再生が同じ段で2件を観測して落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
         }
       }
     },
@@ -540,6 +561,13 @@
           "detail": "poisonPillFromAnotherThreadStopsTheWatchedProbeTest を本物の 2 つの probe と中継のアクターで再生し、各段の状態が一致した",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47493529460/job/145591399536"
         },
+        "quint": {
+          "target": "bug-1191",
+          "run": "bugSenderEntersTheSystemTest",
+          "invariant": "senderNeverFails",
+          "detail": "修正前を表す sendPoisonPillFromAnotherThreadBugSenderFails のあとで senderNeverFails・stoppedByTheFirstPill・invariant が破れることを、quint test の run が expect(not(...)) で示して通った",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078394"
+        },
         "rust": {
           "target": "bug-1191",
           "replay": "test-probe-poison-pill-sender-mutants",
@@ -552,14 +580,12 @@
           "commit": "28c554702ebbca01013bd4880ca422e478451873",
           "detail": "修正前は送り手のスレッドが already borrowed で panic し、target は running=true、Terminated は 0 のままで、正の run の再生が sendPoisonPillFromAnotherThread の段で失敗した。変異モデルの再生は受理した",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47491829322/job/145586102840"
-        },
-        "pending": {
-          "quint": "修正前を表す sendPoisonPillFromAnotherThreadBugSenderFails を仕様に持ち、run bugSenderEntersTheSystemTest で senderNeverFails と stoppedByTheFirstPill が破れて invariant が成り立たないことを quint test で示す。手元の quint test で通したが、CI の run の記録はまだない"
         }
       }
     },
     "bug-1192": {
       "issue": 1192,
+      "tracking_issue": 1353,
       "behavior": "test actor（TestProbe と TestKit の testActor）は Identify に自分を名乗る ActorIdentity を返し、Kill で止まる。Identify と Kill は受信キューに入らない。何で止まっても、受信キューに残る各メッセージを DeadLetter として dead letters に送る",
       "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
       "module": "test_actor_auto_receive",
@@ -592,6 +618,7 @@
     },
     "bug-1257": {
       "issue": 1257,
+      "tracking_issue": 1353,
       "behavior": "系を別のスレッドが駆動している間に、permit を持たないスレッドから test actor に Identify・Kill を送っても、送り手は失敗せず、Identify には target を名乗る ActorIdentity が返り、Kill で target が止まる。止まるときに処理中だったメッセージと、その後ろで処理を待っていたメッセージも dead letters に届く",
       "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
       "module": "test_actor_auto_receive",
@@ -600,15 +627,27 @@
       "evidence": {
         "operation": "observer の probe が target の probe を watch し、ふつうのメッセージを送ったあと、中継のアクターが receive の中で起こしたスレッドから Identify か Kill を送って join する。別の run では、target に AutoPilot を置き、AutoPilot が target にもう 1 通送ってから ActorSystem::stop で止める",
         "observation": "送り手のスレッドは panic せず、Identify には target を名乗る ActorIdentity が返り、Kill で target が止まって watcher に Terminated が一度届く。AutoPilot が処理していたメッセージと、その後ろのメッセージも、受信キューのメッセージと同じく target 宛ての DeadLetter として届く",
+        "reach": {
+          "fixture_key": "killFromAnotherThreadStopsTheWatchedTargetTest",
+          "detail": "check の test_actor_auto_receive_replays_the_selected_runs が identifyFromAnotherThreadIsAnsweredTest・killFromAnotherThreadStopsTheWatchedTargetTest・messageInHandGoesToDeadLettersTest を本物の 2 つの probe と中継のアクターで再生し、各段の状態がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
+        },
+        "rust": {
+          "target": "bug-1257",
+          "replay": "test-actor-auto-receive-sender-mutant",
+          "fixture_key": "killFromAnotherThreadStopsTheWatchedTargetTest",
+          "detail": "sendIdentifyFromAnotherThread・sendKillFromAnotherThread の段で、変異 sender_enters_the_system は senderFailed=true を期待する。実装は送り手を失敗させないため再生を退けた。in_hand_is_kept は stopWithAMessageInHand の段で、test_actor_auto_receive_rejects_the_kept_message_in_hand が同じく退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
+        },
         "pending": {
           "quint": "変異 sender_enters_the_system と in_hand_is_kept は fixture の変異として持ち、仕様の run にはしていない。手元の quint run（--max-steps 8、--max-samples 2000）でどちらも invariant の違反になることを確かめたが、CI の記録はない",
-          "rust": "再生 test-actor-auto-receive-sender-mutant と test-actor-auto-receive-in-hand-mutant が、それぞれ sendIdentifyFromAnotherThread・sendKillFromAnotherThread の段と stopWithAMessageInHand の段で変異を退ける。手元の cargo test で通したが、CI の記録はまだない",
           "before_fix": "修正（#1239）は main に入っており、修正前の形は main に無い。手元で Kill の扱いを WeakActorSystem::stop に戻し、止まった後の DeadLetter 送りを外した版で、正の再生が sendKillFromAnotherThread の段で senderFailed=true（already borrowed の panic）になって落ち、2 つの変異の再生は変異の側に従ったことを確かめた。CI の記録はない"
         }
       }
     },
     "bug-1283": {
       "issue": 1283,
+      "tracking_issue": 1353,
       "behavior": "Index の比較関数と、キーと値の Ord・PartialEq・Clone から同じ Index を読んでも戻る。比較関数の中で同じ Index に書くと、その書き込みは残り、外側の書き込みは新しい表でやり直す",
       "spec": "crates/fraktor-actor/specs/index_reentry.qnt",
       "module": "index_reentry",
@@ -617,10 +656,21 @@
       "evidence": {
         "operation": "worker のスレッドが Index<u8, u8> に put・remove をし、比較関数の中から同じ Index を読み（value_iterator）、書く（put・remove）",
         "observation": "比較関数が走る間、呼び手は Index のロックを持たない。入れ子の読み出しは戻り、入れ子の書き込みが公開されると外側の書き込みは写し直してやり直し、どちらの書き込みも残る",
+        "reach": {
+          "seed": "0x1283",
+          "samples": 50,
+          "steps": 25,
+          "detail": "quint (mbt) の index_mbt が index_reentry.qnt を seed 0x1283・50 試行・最大 25 段の乱択で Rust の Index に再生し、比較関数の中の読み出しと書き込みを含む各段の状態がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078278"
+        },
+        "rust": {
+          "target": "bug-1283",
+          "replay": "index-reentry-mutants",
+          "detail": "index_mbt_rejects_each_mutant が、比較関数をロックの中で走らせる user-code-under-the-lock（holdsLock の差）と、古い表を新しい表の上に公開する publish-over-a-newer-table（present か結果の差）の 2 つの変異のトレースを、同じ seed で最初に違う段で退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078278"
+        },
         "pending": {
-          "reach": "index_mbt の CI の run の記録はまだない。手元では index_mbt と index_mbt_rejects_each_mutant が通った",
           "quint": "変異 user-code-under-the-lock は noUserCodeUnderTheLock を破る。手元の確認だけで CI の記録はない",
-          "rust": "index_mbt_rejects_each_mutant が 2 つの変異を退けることを手元で確かめた。CI の記録はまだない",
           "before_fix": "修正前の index_value.rs は内部の形が違い、再生の driver が組めない。修正前の失敗は index_value_test.rs の回帰試験 5 本（30 秒の見張りで落ちる）で手元で確かめた"
         }
       }
