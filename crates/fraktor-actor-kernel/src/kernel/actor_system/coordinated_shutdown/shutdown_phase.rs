@@ -32,6 +32,10 @@ pub struct ShutdownPhase {
 }
 
 impl ShutdownPhase {
+  pub(crate) const fn new(depends_on: BTreeSet<String>, timeout: Duration, recover: bool, enabled: bool) -> Self {
+    Self { depends_on, timeout, recover, enabled }
+  }
+
   /// Returns the phases that must complete before this one starts.
   pub const fn depends_on(&self) -> &BTreeSet<String> {
     &self.depends_on

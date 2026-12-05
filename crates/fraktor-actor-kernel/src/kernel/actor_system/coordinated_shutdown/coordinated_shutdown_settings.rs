@@ -16,12 +16,21 @@
 
 //! The typed settings of `pekko.coordinated-shutdown`.
 
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use core::{any::TypeId, time::Duration};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  string::String,
+  vec::Vec,
+};
+use core::{
+  any::{Any, TypeId},
+  time::Duration,
+};
 
 use crate::kernel::{
+  actor::ConfigurationException,
   actor_system::coordinated_shutdown::{
-    CoordinatedShutdownConfig, CoordinatedShutdownSettingsError, Reason, ShutdownPhase, ShutdownReasonOverride,
+    CoordinatedShutdownConfig, CoordinatedShutdownSettingsError, Reason, ShutdownPhase, ShutdownPhaseConfig,
+    ShutdownReasonOverride,
   },
   setup::Setup,
 };
@@ -79,6 +88,18 @@ impl TryFrom<CoordinatedShutdownConfig> for CoordinatedShutdownSettings {
   /// depends transitively on itself, as `topologicalSort` rejects it
   /// (`CoordinatedShutdown.scala:336-367`).
   fn try_from(config: CoordinatedShutdownConfig) -> Result<Self, Self::Error> {
+    if config.run_by_actor_system_terminate && !config.terminate_actor_system {
+      return Err(CoordinatedShutdownSettingsError::Configuration(ConfigurationException::new(String::from(
+        "pekko.coordinated-shutdown.run-by-actor-system-terminate=on and \
+         pekko.coordinated-shutdown.terminate-actor-system=off is not a supported configuration combination.",
+      ))));
+    }
+    let phases: BTreeMap<String, ShutdownPhase> = config
+      .phases
+      .into_iter()
+      .map(|(name, phase)| (name, Self::resolve_phase(phase, config.default_phase_timeout)))
+      .collect();
+    let ordered_phases = Self::topological_sort(&phases)?;
     Ok(Self {
       close_actor_system_timeout: config.close_actor_system_timeout,
       terminate_actor_system: config.terminate_actor_system,
@@ -87,8 +108,8 @@ impl TryFrom<CoordinatedShutdownConfig> for CoordinatedShutdownSettings {
       run_by_shutdown_hook: config.run_by_shutdown_hook,
       run_by_actor_system_terminate: config.run_by_actor_system_terminate,
       reason_overrides: config.reason_overrides,
-      phases: BTreeMap::new(),
-      ordered_phases: Vec::new(),
+      phases,
+      ordered_phases,
     })
   }
 }
@@ -132,14 +153,14 @@ impl CoordinatedShutdownSettings {
   /// Returns whether the last phase terminates the actor system when the
   /// shutdown runs for `reason` (`terminate-actor-system` with the
   /// overrides of `reason`).
-  pub fn terminate_actor_system(&self, _reason: Option<&dyn Reason>) -> bool {
-    self.terminate_actor_system
+  pub fn terminate_actor_system(&self, reason: Option<&dyn Reason>) -> bool {
+    self.override_for(reason).and_then(|values| values.terminate_actor_system).unwrap_or(self.terminate_actor_system)
   }
 
   /// Returns whether the process exits after the shutdown that runs for
   /// `reason` (`exit-jvm` with the overrides of `reason`).
-  pub fn exit_process(&self, _reason: Option<&dyn Reason>) -> bool {
-    self.exit_process
+  pub fn exit_process(&self, reason: Option<&dyn Reason>) -> bool {
+    self.override_for(reason).and_then(|values| values.exit_process).unwrap_or(self.exit_process)
   }
 
   /// Returns the exit code of the process after the shutdown that runs for
@@ -147,8 +168,8 @@ impl CoordinatedShutdownSettings {
   ///
   /// Mirrors reading `exit-code` from `confWithOverrides`
   /// (`CoordinatedShutdown.scala:205-212`).
-  pub fn exit_code(&self, _reason: Option<&dyn Reason>) -> i32 {
-    i32::MIN
+  pub fn exit_code(&self, reason: Option<&dyn Reason>) -> i32 {
+    self.override_for(reason).and_then(|values| values.exit_code).unwrap_or(self.exit_code)
   }
 
   /// Returns the phases by name, with their defaults applied.
@@ -164,5 +185,68 @@ impl CoordinatedShutdownSettings {
   /// (`CoordinatedShutdown.scala:397`).
   pub fn ordered_phases(&self) -> &[String] {
     &self.ordered_phases
+  }
+
+  fn override_for(&self, reason: Option<&dyn Reason>) -> Option<&ShutdownReasonOverride> {
+    let reason: &dyn Any = reason?;
+    self.reason_overrides.get(&reason.type_id())
+  }
+
+  /// Applies the defaults `phasesFromConfig` falls back to
+  /// (`CoordinatedShutdown.scala:310-331`). The timeout is read in whole
+  /// milliseconds, as the original reads it with `getDuration(_, MILLISECONDS)`.
+  fn resolve_phase(phase: ShutdownPhaseConfig, default_timeout: Duration) -> ShutdownPhase {
+    let timeout = phase.timeout.unwrap_or(default_timeout);
+    let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    ShutdownPhase::new(
+      phase.depends_on,
+      Duration::from_millis(millis),
+      phase.recover.unwrap_or(true),
+      phase.enabled.unwrap_or(true),
+    )
+  }
+
+  /// Orders the phases by a depth-first search, as `topologicalSort` does
+  /// (`CoordinatedShutdown.scala:336-367`).
+  fn topological_sort(
+    phases: &BTreeMap<String, ShutdownPhase>,
+  ) -> Result<Vec<String>, CoordinatedShutdownSettingsError> {
+    let mut unmarked: BTreeSet<&str> = phases.keys().map(String::as_str).collect();
+    unmarked.extend(phases.values().flat_map(|phase| phase.depends_on().iter().map(String::as_str)));
+    let mut sort =
+      PhaseSort { phases, ordered: Vec::with_capacity(unmarked.len()), unmarked, in_progress: BTreeSet::new() };
+    while let Some(&first) = sort.unmarked.first() {
+      sort.visit(first)?;
+    }
+    Ok(sort.ordered)
+  }
+}
+
+/// The marks of the depth-first search that orders the phases.
+struct PhaseSort<'a> {
+  phases: &'a BTreeMap<String, ShutdownPhase>,
+  unmarked: BTreeSet<&'a str>,
+  in_progress: BTreeSet<&'a str>,
+  ordered: Vec<String>,
+}
+
+impl<'a> PhaseSort<'a> {
+  fn visit(&mut self, name: &'a str) -> Result<(), CoordinatedShutdownSettingsError> {
+    if self.in_progress.contains(name) {
+      return Err(CoordinatedShutdownSettingsError::PhaseCycle { phase: String::from(name) });
+    }
+    if self.unmarked.contains(name) {
+      self.in_progress.insert(name);
+      let phases = self.phases;
+      if let Some(phase) = phases.get(name) {
+        for dependency in phase.depends_on() {
+          self.visit(dependency)?;
+        }
+      }
+      self.unmarked.remove(name);
+      self.in_progress.remove(name);
+      self.ordered.push(String::from(name));
+    }
+    Ok(())
   }
 }
