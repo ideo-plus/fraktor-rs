@@ -9260,6 +9260,85 @@ mod stage4c2_tests {
     assert!(future.is_completed(), "the next drive must end the system the unwind left open");
   }
 
+  // #983: the stop that a drive starts for a fatal mark has the same guard as
+  // the one of `terminate_system`, so a panic in a cell's drop leaves the mark
+  // set and the next drive ends the system.
+  #[test]
+  fn a_panic_in_the_drop_of_a_cell_on_the_fatal_path_is_marked_fatal_and_the_next_drive_ends_the_system() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let log = CloseOrderLog::default();
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FatalPathDropPanic")));
+    let gate = GatedExecutor::new(Executor::new(
+      root,
+      Arc::new(CloseOrderBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
+    ));
+    let executor = gate.executor();
+    let for_actor = log.clone();
+    executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
+    executor.run_until_idle();
+
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    shared.mark_fatal();
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| Executor::with_permit(&gate, gate.take_permit(), None, |_| ())));
+
+    assert!(unwound.is_err(), "the cell's drop must unwind out of the drive");
+    assert_eq!(*log.lock().unwrap(), ["cell dropped"], "the unwind must leave the boundary open and the end pending");
+    assert!(shared.fatal.load(Ordering::Acquire), "the guard must mark the unwind fatal");
+
+    Executor::with_permit(&gate, gate.take_permit(), None, |_| ());
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
+    assert!(future.is_completed(), "the next drive must end the system the unwind left open");
+  }
+
+  // #983: the stop that ends a fatal delivery which interrupted the end has
+  // the guard too, so the drop's panic it swallows leaves the mark set.
+  #[test]
+  fn a_panic_in_the_drop_of_a_cell_when_the_fatal_delivery_ends_the_system_is_marked_fatal() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    let log = CloseOrderLog::default();
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FatalDeliveryDropPanic")));
+    let gate = GatedExecutor::new(Executor::new(
+      root,
+      Arc::new(CloseOrderBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
+    ));
+    let executor = gate.executor();
+    let for_actor = log.clone();
+    executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
+    executor.run_until_idle();
+
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    // A fatal delivery interrupted the end that had started.
+    shared.inner.with(|s| {
+      s.terminating_system = true;
+      s.fatal_delivery = FatalDelivery::ShutdownRequested;
+    });
+
+    shared.finish_fatal_termination();
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped"], "the unwind must leave the boundary open and the end pending");
+    assert!(shared.fatal.load(Ordering::Acquire), "the guard must mark the unwind fatal");
+
+    Executor::with_permit(&gate, gate.take_permit(), None, |_| ());
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
+    assert!(future.is_completed(), "the next drive must end the system the unwind left open");
+  }
+
   #[test]
   fn normal_termination_publishes_once_with_zero_active_reservations() {
     use core::future::Future;

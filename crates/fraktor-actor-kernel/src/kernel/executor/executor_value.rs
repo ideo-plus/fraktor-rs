@@ -7432,6 +7432,16 @@ impl SharedTables {
     }
   }
 
+  /// Stops everything as `stop_all` does, and marks the system fatal if the
+  /// stop unwinds. An unwind leaves before the boundary closes, so the mark
+  /// stays and the next drive runs the stop again and ends the system, as
+  /// the guard of `terminate_system` does (#983).
+  fn stop_all_marking_fatal_on_unwind(&self) {
+    let fatal = FatalOnUnwind::new(self);
+    self.stop_all();
+    fatal.disarm();
+  }
+
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
@@ -7665,7 +7675,7 @@ impl SharedTables {
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::kernel::execution_host::ignore_unwind(|| self.stop_all());
+      crate::kernel::execution_host::ignore_unwind(|| self.stop_all_marking_fatal_on_unwind());
     }
     self.inner.with(|s| s.fatal_delivery = FatalDelivery::Idle);
   }
@@ -9130,7 +9140,7 @@ impl Executor {
     let holder = gate.record_holder(declared);
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
-        executor.stop_all();
+        executor.stop_all_marking_fatal_on_unwind();
       }
       executor.run_reserved_termination();
       work(executor)
