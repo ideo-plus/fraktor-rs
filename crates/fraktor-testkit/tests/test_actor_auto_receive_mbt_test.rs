@@ -28,22 +28,36 @@
 // target. The target's own queue is never read, so a stop finds every message
 // that entered it.
 //
+// `sendIdentifyFromAnotherThread` and `sendKillFromAnotherThread` send from a
+// new thread that a relay actor starts and joins inside its own `receive`, so
+// the thread that drives the system holds it while the target's handler runs
+// on the new one; `senderFailed` is whether that thread panicked.
+// `stopWithAMessageInHand` installs a pilot on the target that sends the
+// target one more message and stops it, then sends the target the message
+// the pilot handles.
+//
 // The negative controls replay the runs of the copies that keep each behavior
 // from before #1192: `Identify` enters the queue, `Kill` enters the queue and
 // leaves the target running, and the stopped target keeps its queue from dead
-// letters.
+// letters. Two more replay the first form of #1192 (#1257): the sender on
+// another thread enters the system and fails, and the messages in hand and
+// pending when the target stops stay out of dead letters.
 
 use core::time::Duration;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Terminated};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
+};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_testkit::test_kit::{ReceiveWhile, TestProbe};
+use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
 use serde::Deserialize;
 
 const DRAIN: Duration = Duration::from_millis(100);
@@ -57,6 +71,7 @@ struct Observed {
   terminated: u32,
   identified: u32,
   unidentified: u32,
+  sender_failed: bool,
 }
 
 #[derive(Deserialize)]
@@ -84,12 +99,57 @@ enum Seen {
 struct Replay {
   system: ActorSystem,
   observer: TestProbe,
+  target: TestProbe,
   target_ref: ActorRef,
+  relay: ActorRef,
+  sender_failed: Arc<AtomicBool>,
   observed: Observed,
   sent: u32,
-  // The target probe stays alive for the whole run, so its reference keeps
-  // the test actor that `stopTarget` and the auto-received messages reach.
-  _target: TestProbe,
+}
+
+struct FromAnotherThread {
+  target: ActorRef,
+  sender: ActorRef,
+  // `None` sends `Kill`, `Some(id)` sends `Identify` with that id.
+  identify: Option<u32>,
+}
+
+/// Sends a message to the target from a thread it starts and joins inside
+/// its own `receive`, while the replay's thread drives the system.
+struct Relay {
+  sender_failed: Arc<AtomicBool>,
+}
+
+impl Actor for Relay {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
+      return;
+    };
+    let (target, sender, identify) = (request.target.clone(), request.sender.clone(), request.identify);
+    let sent = thread::spawn(move || match identify {
+      | Some(id) => target.tell(Identify::new(id), sender),
+      | None => target.tell(Kill, sender),
+    })
+    .join();
+    if sent.is_err() {
+      self.sender_failed.store(true, Ordering::SeqCst);
+    }
+  }
+}
+
+/// Sends the target one more message, then stops it, while the target
+/// handles the message the pilot runs on.
+struct StopWithAMessageBehind {
+  system: WeakActorSystem,
+  target: ActorRef,
+}
+
+impl AutoPilot for StopWithAMessageBehind {
+  fn run(&mut self, sender: &ActorRef, _message: Message) -> AutoPilotControl {
+    self.target.tell("behind", sender.clone());
+    self.system.stop(&self.target);
+    AutoPilotControl::NoAutoPilot
+  }
 }
 
 impl Replay {
@@ -101,11 +161,30 @@ impl Replay {
       .event_stream()
       .subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>())
       .expect("the observer is non-null");
+    let sender_failed = Arc::new(AtomicBool::new(false));
+    let relay = system.actor_of(Props::new({
+      let sender_failed = Arc::clone(&sender_failed);
+      move || Relay { sender_failed: Arc::clone(&sender_failed) }
+    }));
     system.run_until_idle();
     let target_ref = target.ref_handle();
-    let observed =
-      Observed { running: true, watched: false, dead_letters: 0, terminated: 0, identified: 0, unidentified: 0 };
-    Self { system, observer, target_ref, observed, sent: 0, _target: target }
+    let observed = Observed {
+      running: true,
+      watched: false,
+      dead_letters: 0,
+      terminated: 0,
+      identified: 0,
+      unidentified: 0,
+      sender_failed: false,
+    };
+    Self { system, observer, target, target_ref, relay, sender_failed, observed, sent: 0 }
+  }
+
+  fn send_from_another_thread(&mut self, identify: bool) {
+    self.sent += 1;
+    let identify = identify.then_some(self.sent);
+    let request = FromAnotherThread { target: self.target_ref.clone(), sender: self.observer.ref_handle(), identify };
+    self.observer.send(&self.relay, request);
   }
 
   fn step(&mut self, action: &str) {
@@ -123,6 +202,14 @@ impl Replay {
       | "sendKill" => self.observer.send(&self.target_ref, Kill),
       | "sendPoisonPill" => self.observer.send(&self.target_ref, PoisonPill),
       | "stopTarget" => self.system.stop(&self.target_ref),
+      | "sendIdentifyFromAnotherThread" => self.send_from_another_thread(true),
+      | "sendKillFromAnotherThread" => self.send_from_another_thread(false),
+      | "stopWithAMessageInHand" => {
+        self
+          .target
+          .set_auto_pilot(StopWithAMessageBehind { system: self.system.downgrade(), target: self.target_ref.clone() });
+        self.observer.send(&self.target_ref, "in hand");
+      },
       | other => panic!("unmapped Quint action {other}"),
     }
   }
@@ -142,6 +229,7 @@ impl Replay {
       }
     }
     self.observed.running = !self.system.is_actor_terminated(&self.target_ref);
+    self.observed.sender_failed = self.sender_failed.load(Ordering::SeqCst);
     self.observed
   }
 }
@@ -226,5 +314,23 @@ fn test_actor_auto_receive_rejects_the_kept_queue() {
     include_str!("test_actor_auto_receive_queue_is_kept_traces.json"),
     &["sendKill", "sendPoisonPill", "stopTarget"],
     |model, probe| probe.dead_letters > model.dead_letters,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_sender_entering_the_system() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_sender_enters_the_system_traces.json"),
+    &["sendIdentifyFromAnotherThread", "sendKillFromAnotherThread"],
+    |model, probe| model.sender_failed && !probe.sender_failed,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_kept_message_in_hand() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_in_hand_is_kept_traces.json"),
+    &["stopWithAMessageInHand"],
+    |model, probe| probe.dead_letters == model.dead_letters + 2,
   );
 }

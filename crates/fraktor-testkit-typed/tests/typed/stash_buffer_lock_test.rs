@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2018-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// A message's `Clone` and `PartialEq` may use the buffer that holds it, so the
+// buffer runs them without holding its lock (#1200).
+
+use std::sync::{
+  atomic::{AtomicUsize, Ordering},
+  Arc, Mutex,
+};
+
+use fraktor_actor_typed::{
+  behavior::{Behavior, Behaviors},
+  context::ActorContext,
+  stash::StashBuffer,
+};
+use fraktor_testkit_typed::behavior_test_kit::StubbedActorContext;
+
+// The buffer the messages look into, once it exists.
+type Home = Arc<Mutex<Option<StashBuffer<Probe>>>>;
+
+// A message whose `Clone` and `PartialEq` read the size of its buffer.
+struct Probe {
+  id: u32,
+  home: Home,
+}
+
+impl Probe {
+  fn buffer_size(&self) -> usize {
+    let buffer = self.home.lock().expect("home").clone();
+    buffer.map_or(0, |buffer| buffer.size())
+  }
+}
+
+impl Clone for Probe {
+  fn clone(&self) -> Self {
+    self.buffer_size();
+    Self { id: self.id, home: self.home.clone() }
+  }
+}
+
+impl PartialEq for Probe {
+  fn eq(&self, other: &Self) -> bool {
+    self.buffer_size();
+    self.id == other.id
+  }
+}
+
+fn stashed(ids: &[u32]) -> (StashBuffer<Probe>, Home) {
+  let home: Home = Arc::new(Mutex::new(None));
+  let buffer = StashBuffer::new(4);
+  *home.lock().expect("home") = Some(buffer.clone());
+  for &id in ids {
+    buffer.stash(Probe { id, home: home.clone() });
+  }
+  (buffer, home)
+}
+
+#[test]
+fn a_message_may_read_its_buffer_while_the_buffer_clones_or_compares_it() {
+  let (buffer, home) = stashed(&[1, 2]);
+
+  assert_eq!(buffer.head().map(|probe| probe.id), Some(1));
+  assert!(buffer.contains(&Probe { id: 2, home: home.clone() }));
+  assert!(!buffer.contains(&Probe { id: 3, home: home.clone() }));
+  let mut seen = Vec::new();
+  buffer.for_each(|probe| seen.push((probe.id, probe.buffer_size())));
+  assert_eq!(seen, [(1, 2), (2, 2)]);
+  assert!(buffer.exists(|probe| probe.buffer_size() == 2 && probe.id == 2));
+
+  home.lock().expect("home").take();
+}
+
+#[test]
+fn an_unstashed_message_may_read_its_buffer() {
+  let (buffer, home) = stashed(&[1, 2]);
+  let handled = Arc::new(AtomicUsize::new(0));
+  let counted = handled.clone();
+  let behavior: Behavior<Probe> = Behaviors::receive(move |_: &mut dyn ActorContext<Probe>, probe: Probe| {
+    counted.fetch_add(1, Ordering::SeqCst);
+    probe.buffer_size();
+    Behaviors::same()
+  });
+  let mut context = StubbedActorContext::new("StashBufferLock");
+
+  buffer.unstash_all(&mut context, behavior);
+
+  assert_eq!(handled.load(Ordering::SeqCst), 2);
+  assert!(buffer.is_empty());
+  home.lock().expect("home").take();
+}
