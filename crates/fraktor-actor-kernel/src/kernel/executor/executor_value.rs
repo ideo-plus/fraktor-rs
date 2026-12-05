@@ -7376,10 +7376,15 @@ impl SharedTables {
         shared.now_opt()
       }
     };
+    // A caller that sleeps without the permit (#256) may find on waking
+    // that another thread set a timer it must not sleep past; it returns, and
+    // its caller waits again against the new deadline.
+    let first_timer = self.earliest_timer_deadline();
+    let timers_moved = |shared: &Self| shared.earliest_timer_deadline() != first_timer;
     let Some(start) = wait_clock(self) else {
       while self.sleep_released(|| arrivals.wait(wait_cap)) {
-        if has_work(self) {
-          return true;
+        if has_work(self) || timers_moved(self) {
+          return has_work(self);
         }
       }
       return has_work(self);
@@ -7404,6 +7409,9 @@ impl SharedTables {
       self.fire_due_timers();
       if has_work(self) {
         return true;
+      }
+      if timers_moved(self) {
+        return false;
       }
       if signaled {
         if wait_clock(self).is_some_and(|reading| reading > now) {

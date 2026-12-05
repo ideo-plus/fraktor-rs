@@ -72,7 +72,10 @@ module execution_permit {
   // until the permit is handed to it.
   var waiting: int -> int
   // The threads that wait for each system's permit, first come first.
-  var waiters: int -> List[int]
+  // The thread that waits for each system's permit, or 0. With two threads
+  // at most one waits for a system: its holder cannot wait for it, so the
+  // first come is the only one, and a slot stands for the queue.
+  var waiters: int -> int
   // The system each thread sleeps in while it waits for work, or 0
   // (`await_envelope`). A sleeping thread does nothing until it wakes.
   var sleeping: int -> int
@@ -90,7 +93,7 @@ module execution_permit {
   action initWith(pool: Set[int]): bool = all {
     pooled' = pool,
     waiting' = threads.mapBy(_ => 0),
-    waiters' = systems.mapBy(_ => List()),
+    waiters' = systems.mapBy(_ => 0),
     sleeping' = threads.mapBy(_ => 0),
     depth' = threads.mapBy(_ => 0),
     frameSys' = tuples(threads, slots).mapBy(_ => 1),
@@ -154,7 +157,7 @@ module execution_permit {
       owner' = owner,
       last' = WAITING,
       waiting' = waiting.set(t, s),
-      waiters' = waiters.set(s, waiters.get(s).append(t)),
+      waiters' = waiters.set(s, t),
     } else all {
       depth' = depth,
       frameSys' = frameSys,
@@ -171,18 +174,25 @@ module execution_permit {
 
   action bugCallWaitingWhileHolding(t: int, s: int): bool = callWith(t, s, true)
 
-  // A thread whose only call took the permit of a system with waiters waits
-  // for work there (`await_envelope`): it gives the permit back as a leave
-  // does, so that a waiter takes it, and sleeps. `wake` takes it back.
-  def canSleep(t: int): bool =
-    idle(t) and depth.get(t) == 1 and frameTake.get((t, 0)) and pooled.contains(frameSys.get((t, 0)))
+  // A thread waits for work in the system of its innermost call
+  // (`await_envelope`) when that call took the permit of a system with
+  // waiters and it holds no other such permit (`sleep_released`): it gives
+  // the permit back as a leave does, so that a waiter takes it, and sleeps.
+  // `wake` takes it back. The permits of outer calls into systems without
+  // waiters stay held: no one waits for them.
+  def canSleep(t: int): bool = idle(t) and depth.get(t) > 0 and {
+    val top = depth.get(t) - 1
+    val s = frameSys.get((t, top))
+    frameTake.get((t, top)) and pooled.contains(s)
+      and systems.forall(other => (other != s and pooled.contains(other)) implies not(held(t, other)))
+  }
 
   action sleep(t: int): bool = all { canSleep(t), giveBack(t, false, true) }
 
   // The broken version sleeps holding the permit.
   action bugSleepHolding(t: int): bool = all {
     canSleep(t),
-    val s = frameSys.get((t, 0))
+    val s = frameSys.get((t, depth.get(t) - 1))
     all {
       depth' = depth,
       frameSys' = frameSys,
@@ -239,13 +249,13 @@ module execution_permit {
         owner' = owner,
         last' = WAITING,
         waiting' = waiting.set(t, s),
-        waiters' = waiters.set(s, waiters.get(s).append(t)),
+        waiters' = waiters.set(s, t),
       },
     },
   }
 
   // Who holds `s` after its holder gives it back: the first waiter, or no one.
-  def nextOwner(s: int): int = if (waiters.get(s).length() > 0) waiters.get(s)[0] else 0
+  def nextOwner(s: int): int = waiters.get(s)
 
   // The innermost call of `t` returns or unwinds. A permit it gives back
   // goes to the first thread that waits for it, whose call then takes it;
@@ -266,7 +276,7 @@ module execution_permit {
       frameSys' = if (w != 0) frameSys.set((w, depth.get(w)), s) else frameSys,
       frameTake' = if (w != 0) frameTake.set((w, depth.get(w)), true) else frameTake,
       waiting' = if (w != 0) waiting.set(w, 0) else waiting,
-      waiters' = if (w != 0) waiters.set(s, waiters.get(s).tail()) else waiters,
+      waiters' = if (w != 0) waiters.set(s, 0) else waiters,
       sleeping' = if (sleeps) sleeping.set(t, s) else sleeping,
       last' = if (sleeps) SLEPT else if (w != 0) HANDED else RETURNED,
       lastThread' = t,
@@ -283,11 +293,9 @@ module execution_permit {
   // The thread that is handed `s` when `t` unwinds, or 0.
   def heirOn(t: int, s: int): int = if (held(t, s)) nextOwner(s) else 0
 
-  // The systems `u` is handed when `t` unwinds: at most one, as a thread
-  // waits for one system at a time.
-  def handedTo(t: int, u: int): Set[int] = systems.filter(s => u != 0 and heirOn(t, s) == u)
-
-  def handedSystem(t: int, u: int): int = handedTo(t, u).fold(0, (_, s) => s)
+  // Whether `u` is handed a permit when `t` unwinds: the one system it
+  // waits for, when `t` holds it.
+  def handed(t: int, u: int): bool = u != t and waiting.get(u) != 0 and held(t, waiting.get(u))
 
   // A panic unwinds every call of `t`, and each permit it gives back goes
   // to the first thread that waits for it, as a leave does.
@@ -296,16 +304,16 @@ module execution_permit {
     depth.get(t) > 0,
     pooled' = pooled,
     sleeping' = sleeping,
-    depth' = threads.mapBy(u => if (u == t) 0 else if (handedTo(t, u).size() > 0) depth.get(u) + 1 else depth.get(u)),
+    depth' = threads.mapBy(u => if (u == t) 0 else if (handed(t, u)) depth.get(u) + 1 else depth.get(u)),
     frameSys' = tuples(threads, slots).mapBy(p =>
-      if (handedTo(t, p._1).size() > 0 and p._2 == depth.get(p._1)) handedSystem(t, p._1) else frameSys.get(p)),
+      if (handed(t, p._1) and p._2 == depth.get(p._1)) waiting.get(p._1) else frameSys.get(p)),
     frameTake' = tuples(threads, slots).mapBy(p =>
-      if (handedTo(t, p._1).size() > 0 and p._2 == depth.get(p._1)) true else frameTake.get(p)),
+      if (handed(t, p._1) and p._2 == depth.get(p._1)) true else frameTake.get(p)),
     takenAt' = tuples(threads, systems).mapBy(p =>
       if (p._1 == t) NOT_HELD else if (heirOn(t, p._2) == p._1) depth.get(p._1) else takenAt.get(p)),
     owner' = systems.mapBy(s => if (held(t, s)) heirOn(t, s) else owner.get(s)),
-    waiting' = threads.mapBy(u => if (handedTo(t, u).size() > 0) 0 else waiting.get(u)),
-    waiters' = systems.mapBy(s => if (heirOn(t, s) != 0) waiters.get(s).tail() else waiters.get(s)),
+    waiting' = threads.mapBy(u => if (handed(t, u)) 0 else waiting.get(u)),
+    waiters' = systems.mapBy(s => if (heirOn(t, s) != 0) 0 else waiters.get(s)),
     last' = if (systems.exists(s => heirOn(t, s) != 0)) HANDED else RETURNED,
     lastThread' = t,
     lastSystem' = 0,
@@ -406,14 +414,12 @@ module execution_permit {
 
   // A permit someone waits for is held: the holder hands it over and does
   // not leave it free for a thread that comes later (#256).
-  val noFreePermitWithWaiters = systems.forall(s => owner.get(s) == 0 implies waiters.get(s).length() == 0)
+  val noFreePermitWithWaiters = systems.forall(s => owner.get(s) == 0 implies waiters.get(s) == 0)
 
   // A thread is on the list of the system it waits for, once, and only a
   // system on a pool has waiters.
-  val waitersMatchWaiting = systems.forall(s => threads.forall(t =>
-    (waiting.get(t) == s) == waiters.get(s).indices().exists(i => waiters.get(s)[i] == t)))
-    and systems.forall(s => waiters.get(s).length() <= 1 or waiters.get(s)[0] != waiters.get(s)[1])
-    and systems.forall(s => waiters.get(s).length() > 0 implies pooled.contains(s))
+  val waitersMatchWaiting = systems.forall(s => threads.forall(t => (waiting.get(t) == s) == (waiters.get(s) == t)))
+    and systems.forall(s => waiters.get(s) != 0 implies pooled.contains(s))
 
   // Nobody waits for a permit whose holder sleeps: the holder would wake only
   // for work the waiter may be the one to bring (#256).
@@ -519,7 +525,7 @@ module execution_permit {
   run theHolderWaitsBehindTheWaiterTest =
     initWith(Set(1)).then(call(1, 1)).then(call(2, 1))
       .then(leave(1)).expect(owner.get(1) == 2)
-      .then(call(1, 1)).expect(last == WAITING and waiters.get(1) == [1])
+      .then(call(1, 1)).expect(last == WAITING and waiters.get(1) == 1)
       .then(leave(2)).expect(last == HANDED and owner.get(1) == 1 and invariant)
 
   // A holder that unwinds hands each permit to its first waiter.
@@ -551,6 +557,14 @@ module execution_permit {
       .then(sleep(1)).expect(last == SLEPT and owner.get(1) == 2 and depth.get(1) == 0 and invariant)
       .then(wake(1)).expect(last == WAITING and waiting.get(1) == 1)
       .then(leave(2)).expect(last == HANDED and owner.get(1) == 1 and depth.get(1) == 1 and invariant)
+
+  // A thread whose outer call holds a system without waiters sleeps in its
+  // inner call into a system with waiters: it gives back only the inner
+  // permit, and takes it back on waking.
+  run aSleeperKeepsTheOuterPermitOfASystemWithoutWaitersTest =
+    initWith(Set(2)).then(call(1, 1)).then(call(1, 2)).then(sleep(1))
+      .expect(last == SLEPT and owner.get(1) == 1 and owner.get(2) == 0 and depth.get(1) == 1 and invariant)
+      .then(wake(1)).expect(last == TAKEN and owner.get(2) == 1 and depth.get(1) == 2 and invariant)
 
   // A sleeper wakes and takes the permit back when no one holds it.
   run aSleeperTakesTheFreePermitBackTest =

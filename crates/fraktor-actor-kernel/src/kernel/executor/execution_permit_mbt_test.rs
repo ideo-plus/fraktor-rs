@@ -345,9 +345,35 @@ impl WorkerHandle {
   }
 }
 
-fn stop_workers(workers: &mut Vec<WorkerHandle>) {
-  workers.iter_mut().for_each(WorkerHandle::close);
-  workers.clear();
+impl PermitDriver {
+  // Closes every worker's channel before any is joined, so that each holder
+  // gives its permit back, and takes the answer of each waiter it was handed
+  // to. A waiter that is never handed the permit is reported and left
+  // behind instead of joined.
+  fn stop(&mut self) -> Result {
+    self.pause.set(false);
+    self.workers.iter_mut().for_each(WorkerHandle::close);
+    let waiters: Vec<i64> = self.queues.values().flatten().copied().collect();
+    let mut stranded = Vec::new();
+    for thread in waiters {
+      if self.worker(thread)?.answer("stop").is_err() {
+        stranded.push(thread);
+      }
+    }
+    self.queues.clear();
+    self.workers.clear();
+    if stranded.is_empty() {
+      Ok(())
+    } else {
+      Err(std::io::Error::other(format!("threads {stranded:?} were never handed the permit they waited for")).into())
+    }
+  }
+}
+
+impl Drop for PermitDriver {
+  fn drop(&mut self) {
+    drop(self.stop());
+  }
 }
 
 impl Drop for WorkerHandle {
@@ -365,24 +391,63 @@ impl Drop for WorkerHandle {
 // it. The model has no such state, so the comparison fails on it.
 const NO_SINGLE_HOLDER: i64 = -1;
 
-struct Signals;
+/// Holds back every waiter that wakes while the driver checks the permit a
+/// holder just gave back, so that the check sees the permit before the
+/// waiter it was handed to takes it.
+#[derive(Default)]
+struct Pause {
+  paused: std::sync::Mutex<bool>,
+  resumed: std::sync::Condvar,
+}
 
-impl WakeSignalFactory for Signals {
-  fn new_signal(&self) -> alloc::boxed::Box<dyn WakeSignal> {
-    alloc::boxed::Box::new(CondvarSignal::new())
+impl Pause {
+  fn set(&self, paused: bool) {
+    *self.paused.lock().expect("the pause") = paused;
+    self.resumed.notify_all();
+  }
+
+  fn hold(&self) {
+    let paused = self.paused.lock().expect("the pause");
+    drop(self.resumed.wait_while(paused, |paused| *paused).expect("the pause"));
   }
 }
 
-fn new_gate(pooled: bool) -> GatedExecutor {
+/// A signal that, once woken, waits until the driver lets it go on.
+struct PausedSignal {
+  signal: CondvarSignal,
+  pause: Arc<Pause>,
+}
+
+impl WakeSignal for PausedSignal {
+  fn notify(&self) {
+    self.signal.notify();
+  }
+
+  fn wait(&self, max: Duration) -> bool {
+    let raised = self.signal.wait(max);
+    self.pause.hold();
+    raised
+  }
+}
+
+struct Signals(Arc<Pause>);
+
+impl WakeSignalFactory for Signals {
+  fn new_signal(&self) -> alloc::boxed::Box<dyn WakeSignal> {
+    alloc::boxed::Box::new(PausedSignal { signal: CondvarSignal::new(), pause: Arc::clone(&self.0) })
+  }
+}
+
+fn new_gate(pooled: bool, pause: &Arc<Pause>) -> GatedExecutor {
   if pooled {
-    GatedExecutor::with_waiting(death_watch_executor(), Arc::new(Signals))
+    GatedExecutor::with_waiting(death_watch_executor(), Arc::new(Signals(Arc::clone(pause))))
   } else {
     GatedExecutor::new(death_watch_executor())
   }
 }
 
-fn new_gates(pool: &BTreeSet<i64>) -> Gates {
-  Arc::new([new_gate(pool.contains(&1)), new_gate(pool.contains(&2))])
+fn new_gates(pool: &BTreeSet<i64>, pause: &Arc<Pause>) -> Gates {
+  Arc::new([new_gate(pool.contains(&1), pause), new_gate(pool.contains(&2), pause)])
 }
 
 struct PermitDriver {
@@ -398,6 +463,7 @@ struct PermitDriver {
   // What each worker last answered to a query. A worker that waits for a
   // permit cannot answer, and nothing it holds changes while it waits.
   held: BTreeMap<i64, ([bool; 2], i64)>,
+  pause: Arc<Pause>,
   // How often each outcome was replayed, so the test can tell that the
   // traces reached all of them.
   outcomes: Arc<std::sync::Mutex<BTreeMap<i64, usize>>>,
@@ -406,13 +472,14 @@ struct PermitDriver {
 impl Default for PermitDriver {
   fn default() -> Self {
     Self {
-      gates: new_gates(&BTreeSet::new()),
+      gates: new_gates(&BTreeSet::new(), &Arc::new(Pause::default())),
       workers: Vec::new(),
       last: NONE,
       observed: None,
       queues: BTreeMap::new(),
       sleeping: BTreeMap::new(),
       held: BTreeMap::new(),
+      pause: Arc::new(Pause::default()),
       outcomes: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
     }
   }
@@ -455,8 +522,29 @@ impl PermitDriver {
   }
 
   // Takes the answer of each waiter whose permit was handed over in this
-  // step, and returns whether any was.
+  // step, and returns whether any was. A waiter that was handed the permit
+  // is held back until the permit is seen taken: a holder that left it free
+  // for a moment would let a later caller in ahead of the waiter.
   fn settle_hand_overs(&mut self) -> Result<bool> {
+    let checked = self.check_nothing_barges();
+    self.pause.set(false);
+    checked?;
+    self.take_hand_overs()
+  }
+
+  fn check_nothing_barges(&self) -> Result {
+    for system in SYSTEMS {
+      let gate = gate(&self.gates, system);
+      if self.queues.get(&system).map_or(0, VecDeque::len) > gate.waiter_count() && gate.try_take_permit().is_some() {
+        return Err(
+          std::io::Error::other(format!("the permit of system {system} was free before its waiter took it")).into(),
+        );
+      }
+    }
+    Ok(())
+  }
+
+  fn take_hand_overs(&mut self) -> Result<bool> {
     let mut handed = false;
     for system in SYSTEMS {
       let waiting = gate(&self.gates, system).waiter_count();
@@ -528,9 +616,9 @@ impl Driver for PermitDriver {
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "init" => {
-        stop_workers(&mut self.workers);
+        self.stop()?;
         let pool: BTreeSet<i64> = pick_value(step, "pool")?;
-        self.gates = new_gates(&pool);
+        self.gates = new_gates(&pool, &self.pause);
         self.workers = THREADS.iter().map(|_| WorkerHandle::spawn(Arc::clone(&self.gates))).collect();
         self.queues.clear();
         self.sleeping.clear();
@@ -550,16 +638,19 @@ impl Driver for PermitDriver {
         self.replayed(Self::outcome(ack)?)?;
       },
       | "leave" => {
+        self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::Leave, "leave")?;
         self.replayed(Self::outcome(ack)?)?;
       },
       | "unwindAll" => {
+        self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::UnwindAll, "unwindAll")?;
         self.replayed(Self::outcome(ack)?)?;
       },
       | "sleep" => {
+        self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let Ack::Slept { system } = self.worker(thread)?.request(Cmd::Sleep, "sleep")? else {
           return Err(std::io::Error::other("`sleep` answered something else").into());

@@ -61,6 +61,15 @@ fn waiting_gate() -> Arc<GatedExecutor> {
   Arc::new(GatedExecutor::with_waiting(executor(), Arc::new(Signals)))
 }
 
+/// Waits until `count` callers wait for the permit of `gate`.
+fn await_waiters(gate: &GatedExecutor, count: usize) {
+  let deadline = std::time::Instant::now() + WAIT;
+  while gate.waiter_count() < count {
+    assert!(std::time::Instant::now() < deadline, "{count} callers never waited for the permit");
+    thread::yield_now();
+  }
+}
+
 /// Takes the permit of `gate` on a new thread, reports it on `taken`, and
 /// holds it until `release` says so.
 fn hold_on_another_thread(
@@ -103,9 +112,9 @@ fn the_permit_goes_to_the_thread_that_waited_longest() {
   let (release_first, first) = hold_on_another_thread(&gate, "first", taken.clone());
   assert_eq!(takes.recv_timeout(WAIT).unwrap(), "first");
   let (release_second, second) = hold_on_another_thread(&gate, "second", taken.clone());
-  thread::sleep(SETTLE);
+  await_waiters(&gate, 1);
   let (release_third, third) = hold_on_another_thread(&gate, "third", taken);
-  thread::sleep(SETTLE);
+  await_waiters(&gate, 2);
 
   release_first.send(()).unwrap();
   assert_eq!(takes.recv_timeout(WAIT).unwrap(), "second");
@@ -124,7 +133,7 @@ fn a_permit_given_back_to_a_waiter_is_not_free_for_a_later_try() {
   let (release_first, first) = hold_on_another_thread(&gate, "first", taken.clone());
   takes.recv_timeout(WAIT).unwrap();
   let (release_second, second) = hold_on_another_thread(&gate, "second", taken);
-  thread::sleep(SETTLE);
+  await_waiters(&gate, 1);
 
   release_first.send(()).unwrap();
   assert_eq!(takes.recv_timeout(WAIT).unwrap(), "second");
