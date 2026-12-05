@@ -167,41 +167,6 @@ class CopiedRepository(unittest.TestCase):
         self.assertIn("fraktor-actor-inherits", found[0])
         self.assertIn("next to fraktor-actor ", found[0])
 
-    def test_a_module_whose_path_climbs_out_of_the_package_is_followed(self):
-        self.write(
-            "crates/fraktor-actor-climb/Cargo.toml",
-            '[package]\nname = "fraktor-actor-climb"\nversion = "0.0.0"\nedition = "2021"\n',
-        )
-        self.write("crates/fraktor-actor-climb/src/lib.rs", '#[path = "../../shared/host.rs"]\nmod host;\n')
-        self.write("crates/shared/host.rs", "fraktor_actor_port::define_execution_host!(Shared);\n")
-        found = check.violations(self.root)[1]
-        self.assertEqual(len(found), 1)
-        self.assertIn("defines the execution host at ../shared/host.rs:1 without links", found[0])
-
-    def test_tests_cargo_does_not_find_are_not_read(self):
-        self.write(
-            "crates/fraktor-actor-quiet/Cargo.toml",
-            """\
-            [package]
-            name = "fraktor-actor-quiet"
-            version = "0.0.0"
-            edition = "2021"
-            autotests = false
-
-            [dev-dependencies]
-            fraktor-actor = { path = "../fraktor-actor" }
-            """,
-        )
-        self.write("crates/fraktor-actor-quiet/src/lib.rs", "")
-        self.write("crates/fraktor-actor-quiet/tests/unused.rs", "fraktor_actor_port::define_execution_host!(OwnHost);\n")
-        self.assertEqual(check.violations(self.root)[1], [])
-        manifest = self.root / "crates/fraktor-actor-quiet/Cargo.toml"
-        manifest.write_text(
-            manifest.read_text(encoding="utf-8") + '\n[[test]]\nname = "unused"\npath = "tests/unused.rs"\n', encoding="utf-8"
-        )
-        self.assertEqual(len(check.violations(self.root)[1]), 1)
-
-
 class Sources(unittest.TestCase):
     def test_the_invocation_of_the_macro_is_a_definition(self):
         self.assertEqual(definitions("x::define_execution_host!(H, deadlines);\n"), [(1, False)])
@@ -278,36 +243,40 @@ class Sources(unittest.TestCase):
         """
         self.assertEqual(definitions(source), [(3, True), (5, False)])
 
+    def test_a_file_no_target_compiles_still_counts(self):
+        found = self.package_definitions({"src/lib.rs": "", "src/unused.rs": "define_execution_host!(Unused);\n"})
+        self.assertEqual(found, (["src/unused.rs:1"], []))
+
+    def test_a_cfg_test_mod_in_another_file_does_not_make_the_file_test_code(self):
+        found = self.package_definitions(
+            {
+                "src/lib.rs": '#[cfg(test)]\n#[path = "lib_test.rs"]\nmod tests;\n',
+                "src/lib_test.rs": "define_execution_host!(Test);\n",
+                "tests/own.rs": "define_execution_host!(Own);\n",
+                "benches/own.rs": "#[cfg(not(test))]\ndefine_execution_host!(Bench);\n",
+            }
+        )
+        self.assertEqual(found, (["src/lib_test.rs:1"], ["benches/own.rs:2", "tests/own.rs:1"]))
+
+    def test_target_and_nested_packages_are_not_read(self):
+        found = self.package_definitions(
+            {
+                "src/lib.rs": "",
+                "target/debug/build/out/gen.rs": "define_execution_host!(Generated);\n",
+                "fuzz/Cargo.toml": '[package]\nname = "fuzz"\n',
+                "fuzz/src/lib.rs": "define_execution_host!(Fuzz);\n",
+            }
+        )
+        self.assertEqual(found, ([], []))
+
     def package_definitions(self, files: dict[str, str]) -> tuple[list[str], list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             for relative, text in files.items():
                 path = Path(directory, relative)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(textwrap.dedent(text), encoding="utf-8")
-            return definitions_in_package(Path(directory), {"package": {"name": "p"}})
+            return definitions_in_package(Path(directory))
 
-    def test_a_path_a_cfg_attr_gives_is_followed(self):
-        found = self.package_definitions(
-            {
-                "src/lib.rs": '#[cfg_attr(unix, path = "unix_host.rs")]\nmod host;\n',
-                "src/host.rs": "",
-                "src/unix_host.rs": "define_execution_host!(Unix);\n",
-            }
-        )
-        self.assertEqual(found, (["src/unix_host.rs:1"], []))
-
-    def test_the_path_of_an_inline_module_is_the_directory_of_its_children(self):
-        found = self.package_definitions(
-            {
-                "src/lib.rs": '#[path = "hosts"]\nmod selected {\n  mod host;\n}\n',
-                "src/hosts/host.rs": "define_execution_host!(Host);\n",
-            }
-        )
-        self.assertEqual(found, (["src/hosts/host.rs:1"], []))
-
-    def test_module_declarations_carry_the_path_and_the_cfg(self):
-        source = SourceFile('#[cfg(test)]\n#[path = "x_test.rs"]\nmod tests;\npub(crate) mod host;\n', False)
-        self.assertEqual([(m.name, m.path, m.test) for m in source.modules], [("tests", "x_test.rs", True), ("host", None, False)])
 
 
 if __name__ == "__main__":

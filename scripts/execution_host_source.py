@@ -2,14 +2,16 @@
 """Finds where a package's Rust sources define the execution host symbols
 (#999), for scripts/check_execution_host_definers.py.
 
-The sources are read as tokens, not compiled: comments and string contents
-never count, the body of a `macro_rules!` never counts, and a module or item
-under a `cfg` that holds only in tests counts as test code. Modules declared
-with `mod name;` are followed from each crate root, with `#[path]`."""
+Every `.rs` file under the package's directory is read, whether a target
+compiles it or not; the modules are not resolved. A file under `tests/`,
+`benches/` or `examples/` is test code. Elsewhere, only a `cfg` in the file
+itself that holds only in tests makes an item, an inline module or the
+whole file (`#![cfg(test)]`) test code. The sources are read as tokens, not
+compiled: comments and string contents never count, and the body of a
+`macro_rules!` never counts."""
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,42 +120,10 @@ def implies_test(tokens: list[Token]) -> bool:
         return False
 
 
-@dataclass
-class Attribute:
-    """What the attributes of an item say: whether only tests compile it, the
-    `#[path]` it always has, and the paths a `cfg_attr` may give it."""
-
-    test: bool = False
-    path: str | None = None
-    conditional: tuple[str, ...] = ()
-
-    def merged(self, other: Attribute) -> Attribute:
-        return Attribute(self.test or other.test, other.path or self.path, self.conditional + other.conditional)
-
-
-def read_attribute(tokens: list[Token]) -> Attribute:
-    """The cfg and paths of one attribute's tokens, between the brackets."""
-    if len(tokens) > 2 and tokens[0].text == "cfg" and tokens[1].text == "(":
-        return Attribute(test=implies_test(tokens[2:-1]))
-    if len(tokens) == 3 and tokens[0].text == "path" and tokens[1].text == "=" and tokens[2].kind == "str":
-        return Attribute(path=string_value(tokens[2].text))
-    if len(tokens) > 2 and tokens[0].text == "cfg_attr":
-        paths = [
-            string_value(tokens[at + 2].text)
-            for at in range(2, len(tokens) - 2)
-            if tokens[at].text == "path" and tokens[at + 1].text == "=" and tokens[at + 2].kind == "str"
-        ]
-        return Attribute(conditional=tuple(paths))
-    return Attribute()
-
-
-@dataclass(frozen=True)
-class ModuleDeclaration:
-    name: str
-    path: str | None
-    conditional: tuple[str, ...]
-    test: bool
-    inline: tuple[str, ...]
+def cfg_implies_test(tokens: list[Token]) -> bool:
+    """Whether an attribute's tokens, between the brackets, are a `cfg` that
+    holds only in tests."""
+    return len(tokens) > 2 and tokens[0].text == "cfg" and tokens[1].text == "(" and implies_test(tokens[2:-1])
 
 
 def defines_at(tokens: list[Token], at: int, pairs: dict[int, int]) -> bool:
@@ -185,62 +155,46 @@ def item_end(tokens: list[Token], at: int, end: int, pairs: dict[int, int]) -> i
 
 
 class SourceFile:
-    """One file's definitions and the module declarations to follow."""
+    """One file's definitions, each with whether only tests compile it."""
 
     def __init__(self, text: str, test: bool) -> None:
         self.tokens = tokens_of(text)
         self.pairs = matching(self.tokens)
         self.definitions: list[tuple[int, bool]] = []
-        self.modules: list[ModuleDeclaration] = []
-        self.items(0, len(self.tokens), test, ())
+        self.items(0, len(self.tokens), test)
 
-    def items(self, at: int, end: int, test: bool, inline: tuple[str, ...]) -> None:
-        tokens, pending, lines = self.tokens, Attribute(), []
+    def items(self, at: int, end: int, test: bool) -> None:
+        tokens, pending, lines = self.tokens, False, []
         while at < end:
             if tokens[at].text == "#":
                 inner = at + 1 < end and tokens[at + 1].text == "!"
                 bracket = at + 1 + inner
                 close = self.pairs.get(bracket, bracket)
-                attribute = read_attribute(tokens[bracket + 1 : close])
+                gated = cfg_implies_test(tokens[bracket + 1 : close])
                 found = [tokens[step].line for step in range(bracket + 1, close) if defines_at(tokens, step, self.pairs)]
                 if inner:
-                    test = test or attribute.test
+                    test = test or gated
                     self.definitions += [(line, test) for line in found]
                 else:
-                    pending = pending.merged(attribute)
-                    lines += found
+                    pending, lines = pending or gated, lines + found
                 at = close + 1
                 continue
             last = item_end(tokens, at, end, self.pairs)
-            self.definitions += [(line, test or pending.test) for line in lines]
-            self.item(at, last, test or pending.test, pending, inline)
-            pending, lines, at = Attribute(), [], last
+            self.definitions += [(line, test or pending) for line in lines]
+            self.item(at, last, test or pending)
+            pending, lines, at = False, [], last
 
-    def item(self, at: int, end: int, test: bool, attribute: Attribute, inline: tuple[str, ...]) -> None:
+    def item(self, at: int, end: int, test: bool) -> None:
         tokens = self.tokens
-        if tokens[at].text == "macro_rules":
-            return
-        start = at
-        if tokens[start].text == "pub":
-            start += 1
-            if tokens[start].text == "(":
-                start = self.pairs.get(start, start) + 1
-        if tokens[start].text == "mod" and start + 2 < len(tokens):
-            name, after = tokens[start + 1].text, tokens[start + 2].text
-            if after == ";":
-                self.modules.append(ModuleDeclaration(name, attribute.path, attribute.conditional, test, inline))
-                return
-            if after == "{":
-                self.items(start + 3, self.pairs[start + 2], test, inline + (attribute.path or name,))
-                return
         step = at
         while step < end:
             if tokens[step].text == "macro_rules" and step + 3 < end:
                 step = self.pairs.get(step + 3, step + 3) + 1
                 continue
             if tokens[step].text == "{" and step in self.pairs:
-                # The items and statements of a body keep their own cfgs.
-                self.items(step + 1, self.pairs[step], test, inline)
+                # The items and statements of a body or an inline module keep
+                # their own cfgs.
+                self.items(step + 1, self.pairs[step], test)
                 step = self.pairs[step] + 1
                 continue
             if defines_at(tokens, step, self.pairs):
@@ -248,57 +202,29 @@ class SourceFile:
             step += 1
 
 
-def module_files(source: Path, root: bool, declaration: ModuleDeclaration) -> list[Path]:
-    """The files a `mod name;` of the source may name: the one it always
-    names, and each a `cfg_attr` may name instead."""
-    base = source.parent if root or source.name == "mod.rs" else source.parent / source.stem
-    directory = base.joinpath(*declaration.inline)
-    attributed = source.parent if not declaration.inline else directory
-    if declaration.path is not None:
-        files = [attributed / declaration.path]
-    else:
-        files = [directory / f"{declaration.name}.rs", directory / declaration.name / "mod.rs"]
-    return files + [attributed / path for path in declaration.conditional]
+TEST_FOLDERS = ("tests", "benches", "examples")
 
 
-def crate_roots(directory: Path, data: dict) -> list[tuple[Path, bool]]:
-    """Each crate root of the package, and whether only a test compiles it.
-    Files Cargo would find on its own count only while the package keeps that
-    discovery on (`autobins`, `autotests`, `autobenches`, `autoexamples`)."""
-    package = data["package"]
-    library = data["lib"]["path"] if "path" in data.get("lib", ()) else "src/lib.rs"
-    roots = [(directory / library, False)]
-    if package.get("autobins", True):
-        roots.append((directory / "src/main.rs", False))
-        roots += [(path, False) for path in sorted((directory / "src/bin").glob("*.rs"))]
-        roots += [(path, False) for path in sorted((directory / "src/bin").glob("*/main.rs"))]
-    roots += [(directory / target["path"], False) for target in data.get("bin", ()) if "path" in target]
-    for folder, table in (("tests", "test"), ("benches", "bench"), ("examples", "example")):
-        if package.get(f"auto{folder}", True):
-            roots += [(path, True) for path in sorted((directory / folder).glob("*.rs"))]
-            roots += [(path, True) for path in sorted((directory / folder).glob("*/main.rs"))]
-        roots += [(directory / target["path"], True) for target in data.get(table, ()) if "path" in target]
-    return [(path, test) for path, test in roots if path.exists()]
-
-
-def definitions_in_package(directory: Path, data: dict) -> tuple[list[str], list[str]]:
-    """Where the package's library and binaries, and where its tests alone,
-    define the host symbols, as `path:line` relative to the package."""
-    product, test_only = [], []
-    seen: set[tuple[Path, bool]] = set()
-    pending = [(path, test, True) for path, test in crate_roots(directory, data)]
-    while pending:
-        path, test, root = pending.pop()
-        key = (path.resolve(), test)
-        if key in seen:
+def rust_files(directory: Path) -> list[Path]:
+    """The `.rs` files of the package: under its directory, outside `target/`
+    and outside any directory that holds a package of its own."""
+    found = []
+    for path in sorted(directory.rglob("*.rs")):
+        between = path.relative_to(directory).parents
+        folders = [directory / parent for parent in between if parent != Path(".")]
+        if "target" in path.relative_to(directory).parts or any((folder / "Cargo.toml").exists() for folder in folders):
             continue
-        seen.add(key)
-        source = SourceFile(path.read_text(encoding="utf-8"), test)
-        where = Path(os.path.relpath(path.resolve(), directory.resolve())).as_posix()
+        found.append(path)
+    return found
+
+
+def definitions_in_package(directory: Path) -> tuple[list[str], list[str]]:
+    """Where the package's sources define the host symbols outside test code,
+    and where in test code, as `path:line` relative to the package."""
+    product, test_only = [], []
+    for path in rust_files(directory):
+        relative = path.relative_to(directory)
+        source = SourceFile(path.read_text(encoding="utf-8"), relative.parts[0] in TEST_FOLDERS)
         for line, only_in_tests in source.definitions:
-            (test_only if only_in_tests else product).append(f"{where}:{line}")
-        for declaration in source.modules:
-            for candidate in module_files(path, root, declaration):
-                if candidate.exists():
-                    pending.append((candidate, declaration.test, False))
+            (test_only if only_in_tests else product).append(f"{relative.as_posix()}:{line}")
     return sorted(set(product)), sorted(set(test_only))

@@ -12,11 +12,18 @@ structure: each crate that defines the symbols declares
 `links = "fraktor_actor_execution_host"`, and Cargo refuses a graph with two
 of them. This check keeps that structure:
 
-- a crate whose library or binaries define the symbols must declare `links`;
-- a definition only a test of the crate compiles (a `#[cfg(test)]` module,
-  `tests/`, `benches/`, `examples/`) links next to the crate's dependencies,
-  so none of them, and not the crate itself, may declare `links` or define
-  the symbols.
+- a crate whose sources define the symbols outside test code must declare
+  `links`;
+- a definition in test code links next to the crate's dependencies, so none
+  of them, and not the crate itself, may declare `links` or define the
+  symbols.
+
+Every `.rs` file under the package's directory is read, whether a target
+compiles it or not, and the modules are not resolved, so a file no build
+reads still counts. Test code is a file under `tests/`, `benches/` or
+`examples/`, or an item, inline module or file that a `cfg` in the same file
+gates to tests; a `#[cfg(test)] mod tests;` in another file does not make the
+file it names test code (execution_host_source.py).
 
 A definition is an invocation of `define_execution_host!`, an `export_name`
 naming either symbol, or a function so named with a body. The body of a
@@ -97,7 +104,7 @@ class Package:
         self.name = self.data["package"]["name"]
         self.links = self.data["package"].get("links")
         self.where = manifest.parent.relative_to(root).as_posix() or "."
-        self.product, self.test = definitions_in_package(manifest.parent, self.data)
+        self.product, self.test = definitions_in_package(manifest.parent)
 
 
 def closure(start: list[Path]) -> list[Path]:
