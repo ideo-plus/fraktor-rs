@@ -17,22 +17,11 @@
 // Ported from Pekko (Apache Pekko, actor-tests):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala
 //   (Pekko v2.0.0)
-// The case map is docs/goals/issue-1269-selection-death-watch-specs.md. Nine of
-// the twenty-eight cases are ported. The others need selection API the port
-// does not have yet:
-//   - a selection from a string path, and `ActorContext.actorSelection` (#1305)
-//   - `ActorSelection(anchorRef, path)` from any anchor (#1306)
-//   - `hashCode`, the original's `toString`, and `toSerializationFormat` (#1307)
-//   - `ActorSelection.forward` (#1308)
-//
-// The port selects with `ActorSystem::actor_selection(&ActorPath)`, which is
-// the original's `actorSelection(path: ActorPath)`. Where the original selects
-// with an absolute string such as "/user/missing" and the case is not about
-// the string, the port builds the same path, as the original's
-// `actorSelection(String)` anchors an absolute path at the root guardian just
-// as `actorSelection(ActorPath)` does. The original's `Node` answers only the
-// queries the ported cases send.
+// The case map is docs/goals/issue-1269-selection-death-watch-specs.md. The
+// cases that build `ActorSelection(anchorRef, path)` from any anchor are not
+// ported yet (#1306).
 
+use core::any::Any;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -54,9 +43,21 @@ const SPEC_SYSTEM_NAME: &str = "ActorSelectionSpec";
 #[derive(Clone, Debug)]
 struct Create(String);
 
+// Original: `final case class SelectString(path: String) extends Query`.
+#[derive(Clone, Debug)]
+struct SelectString(String);
+
+// Original: `final case class SelectPath(path: ActorPath) extends Query`.
+#[derive(Clone, Debug)]
+struct SelectPath(ActorPath);
+
 // Original: `final case class GetSender(to: ActorRef) extends Query`.
 #[derive(Clone, Debug)]
 struct GetSender(ActorRef);
+
+// Original: `final case class Forward(path: String, msg: Any) extends Query`.
+#[derive(Clone, Debug)]
+struct Forward(String, &'static str);
 
 // Original: `class Node extends Actor`.
 struct Node;
@@ -73,15 +74,31 @@ impl Actor for Node {
       context.tell(&sender, child);
       return;
     }
+    if let Some(SelectString(path)) = message.downcast_ref::<SelectString>() {
+      let selection = context.actor_selection_from_string(path);
+      context.tell(&sender, selection);
+      return;
+    }
+    if let Some(SelectPath(path)) = message.downcast_ref::<SelectPath>() {
+      let selection = context.actor_selection(path);
+      context.tell(&sender, selection);
+      return;
+    }
     if let Some(GetSender(to)) = message.downcast_ref::<GetSender>() {
       context.tell(to, sender);
+      return;
+    }
+    if let Some(Forward(path, msg)) = message.downcast_ref::<Forward>() {
+      let selection = context.actor_selection_from_string(path);
+      selection.forward(Message::new(*msg), context);
       return;
     }
     context.tell(&sender, message);
   }
 }
 
-// The original's spec body: `c1`, `c2`, `c21` and `idProbe`.
+// The original's spec body: `c1`, `c2`, `c21`, `user`, `syst`, `root` and
+// `idProbe`.
 struct Fixture {
   spec: FraktorSpec,
   c1: ActorRef,
@@ -144,6 +161,45 @@ impl Fixture {
     let selection = self.selection(path);
     self.identify(&selection)
   }
+
+  fn identify_str(&mut self, path: &str) -> Option<ActorRef> {
+    let selection = self.spec.system().actor_selection_from_string(path);
+    self.identify(&selection)
+  }
+
+  // Original: `sysImpl.guardian`, `sysImpl.systemGuardian` and
+  // `sysImpl.lookupRoot`, the actors at `/user`, `/system` and `/`.
+  fn user(&self) -> ActorRef {
+    self.spec.system().resolve_actor_ref(&self.user_path())
+  }
+
+  fn syst(&self) -> ActorRef {
+    self.spec.system().resolve_actor_ref(&self.root_path().with_child("system"))
+  }
+
+  fn root(&self) -> ActorRef {
+    self.spec.system().resolve_actor_ref(&self.root_path())
+  }
+
+  fn all(&self) -> [ActorRef; 3] {
+    [self.c1.clone(), self.c2.clone(), self.c21.clone()]
+  }
+
+  // Original: `def askNode(node: ActorRef, query: Query): Option[ActorRef]`.
+  fn ask_node<Q: Any + Send + Sync>(&mut self, node: &ActorRef, query: Q) -> Option<ActorRef> {
+    let reply = node.ask(query).await_result(self.timeout());
+    if let Some(reference) = reply.downcast_ref::<ActorRef>() {
+      return Some(reference.clone());
+    }
+    let selection =
+      reply.downcast_ref::<ActorSelection>().cloned().expect("the node answers with a reference or a selection");
+    self.identify(&selection)
+  }
+}
+
+// Original: `path.elements`.
+fn elements(reference: &ActorRef) -> Vec<String> {
+  reference.path().elements()
 }
 
 fn ask_create(spec: &FraktorSpec, parent: &ActorRef, name: &str) -> ActorRef {
@@ -205,7 +261,206 @@ fn an_actor_system_takes_actor_incarnation_into_account_when_comparing_actor_ref
   f.spec.terminate();
 }
 
+// "select actors by their string path representation"
+#[test]
+fn an_actor_system_selects_actors_by_their_string_path_representation() {
+  let mut f = Fixture::new();
+  for reference in f.all() {
+    assert_eq!(f.identify_str(&reference.path().to_string()), Some(reference.clone()));
+  }
+  for reference in f.all() {
+    assert_eq!(f.identify_str(&reference.path().to_string_without_address()), Some(reference.clone()));
+  }
+  f.spec.terminate();
+}
+
+// "select actors by their root-anchored relative path"
+#[test]
+fn an_actor_system_selects_actors_by_their_root_anchored_relative_path() {
+  let mut f = Fixture::new();
+  for reference in f.all() {
+    assert_eq!(f.identify_str(&reference.path().to_string_without_address()), Some(reference.clone()));
+  }
+  f.spec.terminate();
+}
+
+// "select actors by their relative path"
+#[test]
+fn an_actor_system_selects_actors_by_their_relative_path() {
+  let mut f = Fixture::new();
+  for reference in f.all() {
+    assert_eq!(f.identify_str(&elements(&reference).join("/")), Some(reference.clone()));
+  }
+  f.spec.terminate();
+}
+
+// "select system-generated actors"
+#[test]
+fn an_actor_system_selects_system_generated_actors() {
+  let mut f = Fixture::new();
+  let (user, syst, root) = (f.user(), f.syst(), f.root());
+  assert_eq!(f.identify_str("/user"), Some(user.clone()));
+  assert_eq!(f.identify_str("/system"), Some(syst.clone()));
+  assert_eq!(f.identify_path(&syst.path()), Some(syst.clone()));
+  assert_eq!(f.identify_str(&syst.path().to_string_without_address()), Some(syst.clone()));
+  assert_eq!(f.identify_str("/"), Some(root.clone()));
+  assert_eq!(f.identify_str(""), Some(root.clone()));
+  // Original: `RootActorPath(root.path.address)`.
+  assert_eq!(f.identify_path(&f.root_path()), Some(root.clone()));
+  assert_eq!(f.identify_str(".."), Some(root.clone()));
+  assert_eq!(f.identify_path(&root.path()), Some(root.clone()));
+  assert_eq!(f.identify_str(&root.path().to_string_without_address()), Some(root));
+  assert_eq!(f.identify_str("user"), Some(user.clone()));
+  assert_eq!(f.identify_str("system"), Some(syst.clone()));
+  assert_eq!(f.identify_str("user/"), Some(user));
+  assert_eq!(f.identify_str("system/"), Some(syst));
+  f.spec.terminate();
+}
+
+// "return ActorIdentity(None), respectively, for non-existing paths, and deadLetters"
+#[test]
+fn an_actor_system_returns_actor_identity_none_for_non_existing_paths_and_dead_letters() {
+  let mut f = Fixture::new();
+  assert_eq!(f.identify_str("a/b/c"), None);
+  assert_eq!(f.identify_str("a/b/c"), None);
+  assert_eq!(f.identify_str("pekko://all-systems/Nobody"), None);
+  assert_eq!(f.identify_str("pekko://all-systems/user"), None);
+  assert_eq!(f.identify_path(&f.user_path().with_child("hallo")), None);
+  assert_eq!(f.identify_str("foo://user"), None);
+  assert_eq!(f.identify_str("/deadLetters"), None);
+  assert_eq!(f.identify_str("deadLetters"), None);
+  assert_eq!(f.identify_str("deadLetters/"), None);
+  f.spec.terminate();
+}
+
+// --- "An ActorContext must" ---
+
+// "select actors by their path"
+#[test]
+fn an_actor_context_selects_actors_by_their_path() {
+  let mut f = Fixture::new();
+  for looker in f.all() {
+    for target in f.all() {
+      assert_eq!(f.ask_node(&looker, SelectPath(target.path())), Some(target.clone()));
+    }
+  }
+  f.spec.terminate();
+}
+
+// "select actors by their string path representation"
+#[test]
+fn an_actor_context_selects_actors_by_their_string_path_representation() {
+  let mut f = Fixture::new();
+  for looker in f.all() {
+    for target in f.all() {
+      let path = target.path().to_string_without_address();
+      assert_eq!(f.ask_node(&looker, SelectString(path.clone())), Some(target.clone()));
+      // With a trailing `/`.
+      assert_eq!(f.ask_node(&looker, SelectString(format!("{path}/"))), Some(target.clone()));
+    }
+  }
+  f.spec.terminate();
+}
+
+// "select actors by their root-anchored relative path"
+#[test]
+fn an_actor_context_selects_actors_by_their_root_anchored_relative_path() {
+  let mut f = Fixture::new();
+  for looker in f.all() {
+    for target in f.all() {
+      let anchored = target.path().to_string_without_address();
+      assert_eq!(f.ask_node(&looker, SelectString(anchored)), Some(target.clone()));
+      let slashed = format!("/{}/", elements(&target).join("/"));
+      assert_eq!(f.ask_node(&looker, SelectString(slashed)), Some(target.clone()));
+    }
+  }
+  f.spec.terminate();
+}
+
+fn check_relative(f: &mut Fixture, looker: &ActorRef, result: &ActorRef, elems: &[String]) {
+  let joined = elems.join("/");
+  assert_eq!(f.ask_node(looker, SelectString(joined.clone())), Some(result.clone()));
+  assert_eq!(f.ask_node(looker, SelectString(format!("{joined}/"))), Some(result.clone()));
+}
+
+fn up(levels: usize) -> Vec<String> {
+  vec!["..".to_string(); levels]
+}
+
+// "select actors by their relative path"
+#[test]
+fn an_actor_context_selects_actors_by_their_relative_path() {
+  let mut f = Fixture::new();
+  let (user, root) = (f.user(), f.root());
+  let (c1, c2, c21) = (f.c1.clone(), f.c2.clone(), f.c21.clone());
+  check_relative(&mut f, &c1, &user, &up(1));
+  for looker in [&c1, &c2] {
+    for target in f.all() {
+      let mut elems = up(1);
+      elems.extend(elements(&target).into_iter().skip(1));
+      check_relative(&mut f, looker, &target, &elems);
+    }
+  }
+  check_relative(&mut f, &c21, &user, &up(2));
+  check_relative(&mut f, &c21, &root, &up(3));
+  check_relative(&mut f, &c21, &root, &up(4));
+  f.spec.terminate();
+}
+
+// "find system-generated actors"
+#[test]
+fn an_actor_context_finds_system_generated_actors() {
+  let mut f = Fixture::new();
+  let root = f.root();
+  for target in [root.clone(), f.syst(), f.user()] {
+    for looker in f.all() {
+      assert_eq!(f.ask_node(&looker, SelectPath(target.path())), Some(target.clone()));
+      assert_eq!(f.ask_node(&looker, SelectString(target.path().to_string())), Some(target.clone()));
+      assert_eq!(f.ask_node(&looker, SelectString(format!("{}/", target.path()))), Some(target.clone()));
+    }
+    if target != root {
+      let c1 = f.c1.clone();
+      let path = format!("../../{}/", elements(&target).join("/"));
+      assert_eq!(f.ask_node(&c1, SelectString(path)), Some(target.clone()));
+    }
+  }
+  f.spec.terminate();
+}
+
+// "return deadLetters or ActorIdentity(None), respectively, for non-existing paths"
+#[test]
+fn an_actor_context_returns_dead_letters_or_actor_identity_none_for_non_existing_paths() {
+  let mut f = Fixture::new();
+  for looker in f.all() {
+    assert_eq!(f.ask_node(&looker, SelectString("a/b/c".to_string())), None);
+    assert_eq!(f.ask_node(&looker, SelectString("pekko://all-systems/Nobody".to_string())), None);
+    assert_eq!(f.ask_node(&looker, SelectPath(f.user_path().with_child("hallo"))), None);
+    // Original: `looker.path.child("hallo")` and
+    // `looker.path.descendant(Seq("a", "b").asJava)`.
+    assert_eq!(f.ask_node(&looker, SelectPath(looker.path().with_child("hallo"))), None);
+    assert_eq!(f.ask_node(&looker, SelectPath(looker.path().with_child("a").with_child("b"))), None);
+  }
+  f.spec.terminate();
+}
+
 // --- "An ActorSelection must" ---
+
+// "send messages to string path"
+#[test]
+fn an_actor_selection_sends_messages_to_string_path() {
+  let mut f = Fixture::new();
+  // The original sends without an implicit sender, so the sender is
+  // `deadLetters`.
+  let dead_letters = f.spec.system().dead_letters();
+  f.spec
+    .system()
+    .actor_selection_from_string("/user/c2/c21")
+    .tell(GetSender(f.spec.test_actor()), dead_letters.clone());
+  assert_eq!(f.spec.expect_msg_type::<ActorRef>(), dead_letters);
+  let last_sender = f.spec.test_kit_mut().last_message().expect("a message arrived").sender().clone();
+  assert_eq!(last_sender, f.c21);
+  f.spec.terminate();
+}
 
 // "send messages to actor path"
 #[test]
@@ -260,8 +515,7 @@ fn an_actor_selection_sends_selection_targeted_to_missing_actor_to_dead_letters(
   let mut p = TestProbe::new(f.spec.system_mut());
   f.spec.system().event_stream().subscribe(Some(p.ref_handle()), EventClass::of::<DeadLetter>());
   let test_actor = f.spec.test_actor();
-  // Original: `system.actorSelection("/user/missing")`.
-  f.selection(&f.user_path().with_child("missing")).tell("boom", test_actor.clone());
+  f.spec.system().actor_selection_from_string("/user/missing").tell("boom", test_actor.clone());
   let d = p.expect_msg_type::<DeadLetter>();
   assert_eq!(d.message().downcast_ref::<&'static str>(), Some(&"boom"));
   assert_eq!(d.sender(), &test_actor);
@@ -283,8 +537,9 @@ fn an_actor_selection_delivers_a_wildcard_selection_promptly_even_when_the_patte
   // It cannot match: the name has no 'b'.
   let pattern = format!("{}*b", "*a".repeat(12));
   let started = Instant::now();
-  // Original: `system.actorSelection(s"/user/backtrack/$pattern")`.
-  f.selection(&f.user_path().with_child("backtrack").with_child(&pattern))
+  f.spec
+    .system()
+    .actor_selection_from_string(&format!("/user/backtrack/{pattern}"))
     .tell(Identify::new(4_i32), probe.ref_handle());
   let identity = probe.expect_msg_type::<ActorIdentity>();
   assert_eq!(identity.correlation_id().downcast_ref::<i32>(), Some(&4));
@@ -311,12 +566,11 @@ fn an_actor_selection_identifies_actors_with_wildcard_selection_correctly() {
 
   let no_message = f.spec.test_kit_settings().expect_no_message_default_timeout();
   let mut probe = TestProbe::new(f.spec.system_mut());
-  let a = f.user_path().with_child("a");
-  let select = |path: &ActorPath, id: i32, probe: &TestProbe, f: &Fixture| {
-    f.selection(path).tell(Identify::new(id), probe.ref_handle());
+  let select = |path: &str, id: i32, probe: &TestProbe, f: &Fixture| {
+    f.spec.system().actor_selection_from_string(path).tell(Identify::new(id), probe.ref_handle());
   };
 
-  select(&a.with_child("*"), 1, &probe, &f);
+  select("/user/a/*", 1, &probe, &f);
   let first_two: Vec<Option<ActorRef>> = (0..2).map(|_| expect_identity(&mut probe, 1)).collect();
   let expected = [Some(b1.clone()), Some(b2.clone())];
   assert!(
@@ -325,30 +579,41 @@ fn an_actor_selection_identifies_actors_with_wildcard_selection_correctly() {
   );
   probe.expect_no_message(no_message);
 
-  select(&a.with_child("b1").with_child("*"), 2, &probe, &f);
+  select("/user/a/b1/*", 2, &probe, &f);
   assert_eq!(expect_identity(&mut probe, 2), None);
 
-  select(&a.with_child("*").with_child("c"), 3, &probe, &f);
+  select("/user/a/*/c", 3, &probe, &f);
   assert_eq!(expect_identity(&mut probe, 3), Some(c.clone()));
   probe.expect_no_message(no_message);
 
-  select(&a.with_child("b2").with_child("*").with_child("d"), 4, &probe, &f);
+  select("/user/a/b2/*/d", 4, &probe, &f);
   assert_eq!(expect_identity(&mut probe, 4), Some(d.clone()));
   probe.expect_no_message(no_message);
 
-  select(&a.with_child("*").with_child("*").with_child("d"), 5, &probe, &f);
+  select("/user/a/*/*/d", 5, &probe, &f);
   assert_eq!(expect_identity(&mut probe, 5), Some(d.clone()));
   probe.expect_no_message(no_message);
 
-  select(&a.with_child("*").with_child("c").with_child("*"), 6, &probe, &f);
+  select("/user/a/*/c/*", 6, &probe, &f);
   assert_eq!(expect_identity(&mut probe, 6), Some(d));
   probe.expect_no_message(no_message);
 
-  select(&a.with_child("b2").with_child("*").with_child("d").with_child("e"), 7, &probe, &f);
+  select("/user/a/b2/*/d/e", 7, &probe, &f);
   assert_eq!(expect_identity(&mut probe, 7), None);
   probe.expect_no_message(no_message);
 
-  select(&a.with_child("*").with_child("c").with_child("d").with_child("e"), 8, &probe, &f);
+  select("/user/a/*/c/d/e", 8, &probe, &f);
   probe.expect_no_message(no_message);
+  f.spec.terminate();
+}
+
+// "forward to selection"
+#[test]
+fn an_actor_selection_forwards_to_selection() {
+  let mut f = Fixture::new();
+  f.c2.tell(Forward("c21".to_string(), "hello"), f.spec.test_actor());
+  assert_eq!(f.spec.expect_msg_type::<&'static str>(), "hello");
+  let last_sender = f.spec.test_kit_mut().last_message().expect("a message arrived").sender().clone();
+  assert_eq!(last_sender, f.c21);
   f.spec.terminate();
 }

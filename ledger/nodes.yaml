@@ -1142,7 +1142,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典28件のうち9件を移植し、9件が通る（#1269）。残る19件は、移植に要る選択の API が無いので未移植のまま数える。文字列のパスでの選択と ActorContext.actorSelection（#1305）が「An ActorSystem must」の5件、「An ActorContext must」の6件、send messages to string path、forward to selection に要る。任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が send messages directly、send messages with correct sender、drop messages which cannot be delivered と、compare equally、print nicely、have a stringly serializable path に要る。Hash・原典の形の toString・toSerializationFormat（#1307）が compare equally、print nicely、have a stringly serializable path に要る。ActorSelection.forward（#1308）が forward to selection に要る。各 issue が閉じて残りのケースを移すまで red のままにする。"
+    reason: "原典28件のうち22件を移植し、22件が通る（#1269）。文字列のパスでの選択と ActorContext.actorSelection は #1305 で入れ、それが要る13件を移した。残る6件は、任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が要るので未移植のまま数える。send messages directly、send messages with correct sender、drop messages which cannot be delivered、compare equally、print nicely、have a stringly serializable path の6件。#1306 が閉じて残りのケースを移すまで red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond', 'receive-while', 'receive-n']
     premise_flags: ['nano-time']
@@ -1151,8 +1151,8 @@ nodes:
     coverage: approx
   cases:
     total: 28
-    ported: 9
-    passing: 9
+    ported: 22
+    passing: 22
     excluded: []
   rust:
     crate: fraktor-actor

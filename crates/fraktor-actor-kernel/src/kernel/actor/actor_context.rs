@@ -26,6 +26,7 @@
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorCreationError;
+use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::BehaviorStack;
 use crate::kernel::actor::DeathPactException;
 use crate::kernel::actor::DeliveryToken;
@@ -37,6 +38,7 @@ use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor::TimerScheduler;
 use crate::kernel::actor::TimerSchedulerImpl;
+use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
@@ -94,6 +96,25 @@ impl<'a> ActorContext<'a> {
   /// Returns a handle to the actor that is handling the message.
   pub fn self_ref(&self) -> ActorRef {
     self.self_ref.clone()
+  }
+
+  /// Returns a selection for `path`, anchored at the root guardian of its
+  /// address.
+  ///
+  /// Mirrors `ActorContext.actorSelection(path: ActorPath)`.
+  pub fn actor_selection(&self, path: &ActorPath) -> ActorSelection {
+    self.shared.actor_selection(path.clone())
+  }
+
+  /// Returns a selection for the string `path`, resolving a relative path
+  /// from this actor.
+  ///
+  /// Mirrors `ActorContext.actorSelection(path: String)`: a path starting
+  /// with `/` is anchored at the root guardian, any other relative path at
+  /// this actor, an absolute path at the root guardian of its address, and
+  /// an empty or malformed path selects dead letters.
+  pub fn actor_selection_from_string(&self, path: &str) -> ActorSelection {
+    self.shared.actor_selection_from_string(self.self_ref, path)
   }
 
   /// Returns a handle to the actor that sent the message being handled.
