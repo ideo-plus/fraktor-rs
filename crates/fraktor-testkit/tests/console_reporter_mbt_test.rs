@@ -36,12 +36,27 @@
 // call to the caller's thread; `construct` builds the kit. The other steps
 // (taking the stop lock, setting the flag, joining) happen inside the kit.
 //
-// Before each step the test performs, and at the end of the run, the test
-// waits, with a limit, until what it observes equals the model, and checks it
-// again a moment later: for each caller, whether its stop (or drop) is idle,
-// running, or has returned; how many of the thread's reports have printed;
-// and how many caller reports have printed. A call the model still runs is
-// held by the writer or by the join, never by the clock.
+// When the model's thread takes the output while a caller holds the writer,
+// the ticket is released there, so the real thread waits on the writer's lock
+// until the holder lets go, as the model's thread does.
+//
+// Before each step the test performs, before each step that lets the thread's
+// report go on (`wakeToStop`, `finishPrinting(ReporterThread)`), and at the
+// end of the run, the test waits, with a limit, until what it observes equals
+// the model, and checks it again a moment later (200 ms while the model still
+// runs a call): for each caller, whether its stop (or drop) is idle, running,
+// or has returned; how many of the thread's reports have printed; and how many
+// caller reports have printed. A call the model still runs is held by the
+// writer or by the join, never by the clock. Each command waits until the
+// caller's thread has begun it.
+//
+// One window is left open: between the start of a stop and the moment the
+// stop sets the flag, a scheduled wake can take the ticket the model gives the
+// final report. That report then stands for the final one, and the real final
+// report finds the gate closed and ends the thread; the run still compares
+// the same counts. The window is a few microseconds of a 10 ms interval. The
+// mutant without a final report is rejected either way, because a ticket the
+// model does not release keeps the stop from returning.
 //
 // The negative control replays runs of three mutants of the spec (a thread
 // at a zero interval, a stop without the final report, a stop after the join
@@ -51,7 +66,7 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Instant;
@@ -65,6 +80,9 @@ const INTERVAL: Duration = Duration::from_millis(10);
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 /// How long a state that matched must keep matching.
 const STEADY: Duration = Duration::from_millis(50);
+/// How long a call the model still runs must keep running: a call that
+/// returns at once has returned well before this.
+const STEADY_IN_CALL: Duration = Duration::from_millis(200);
 /// How long one replay, its teardown included, may take before the test
 /// reports where it stopped.
 const REPLAY_LIMIT: Duration = Duration::from_secs(60);
@@ -80,6 +98,8 @@ struct Row {
   #[serde(rename = "positiveInterval")]
   positive_interval: bool,
   writer: String,
+  #[serde(rename = "writerLock")]
+  writer_lock: String,
   thread: String,
   calls: BTreeMap<String, String>,
   printing: BTreeMap<String, String>,
@@ -306,6 +326,8 @@ struct Board {
   calls: BTreeMap<String, String>,
   caller_reports: u32,
   holding: BTreeMap<String, bool>,
+  /// How many commands each caller's thread has begun.
+  begun: BTreeMap<String, u32>,
   /// What each caller's thread is doing, for the report of a replay that
   /// does not end.
   doing: BTreeMap<String, &'static str>,
@@ -317,7 +339,8 @@ impl Default for Board {
       CALLERS.iter().map(|caller| ((*caller).to_owned(), "Idle".to_owned())).collect();
     let holding: BTreeMap<String, bool> = CALLERS.iter().map(|caller| ((*caller).to_owned(), false)).collect();
     let doing: BTreeMap<String, &'static str> = CALLERS.iter().map(|caller| ((*caller).to_owned(), "idle")).collect();
-    Self { calls, caller_reports: 0, holding, doing }
+    let begun: BTreeMap<String, u32> = CALLERS.iter().map(|caller| ((*caller).to_owned(), 0)).collect();
+    Self { calls, caller_reports: 0, holding, begun, doing }
   }
 }
 
@@ -362,7 +385,11 @@ fn spawn_caller(name: &'static str, board: Arc<Mutex<Board>>, writer_lock: Arc<W
           | Command::Hold => "taking the writer",
           | Command::Release => "releasing the writer",
         };
-        lock(&board).doing.insert(name.to_owned(), doing);
+        {
+          let mut board = lock(&board);
+          board.doing.insert(name.to_owned(), doing);
+          *board.begun.entry(name.to_owned()).or_default() += 1;
+        }
         match command {
           | Command::Shutdown(kit) => {
             kit.shutdown_metrics();
@@ -408,6 +435,11 @@ struct Replay {
   kit: Option<Arc<MetricsKit>>,
   stop_begun: bool,
   final_released: bool,
+  /// The thread's report went on at `takeTheOutput`, to wait for a writer
+  /// a caller holds, before the model's `finishPrinting`.
+  released_early: bool,
+  /// How many commands the test sent to each caller.
+  sent: BTreeMap<String, u32>,
 }
 
 impl Replay {
@@ -419,7 +451,18 @@ impl Replay {
       .map(|name| (name, spawn_caller(name, Arc::clone(&board), Arc::clone(&writer_lock))))
       .into_iter()
       .collect();
-    Self { shared, board, gate, writer_lock, callers, kit: None, stop_begun: false, final_released: false }
+    Self {
+      shared,
+      board,
+      gate,
+      writer_lock,
+      callers,
+      kit: None,
+      stop_begun: false,
+      final_released: false,
+      released_early: false,
+      sent: BTreeMap::new(),
+    }
   }
 
   fn observe(&self) -> Observed {
@@ -431,9 +474,10 @@ impl Replay {
   /// `STEADY`.
   fn settle(&self, step: &str, model: &Observed) -> Result<(), Failure> {
     let deadline = Instant::now() + SETTLE_LIMIT;
+    let steady = if model.calls.values().any(|call| call == "InCall") { STEADY_IN_CALL } else { STEADY };
     loop {
       if self.observe() == *model {
-        thread::sleep(STEADY);
+        thread::sleep(steady);
         if self.observe() == *model {
           return Ok(());
         }
@@ -445,9 +489,34 @@ impl Replay {
     }
   }
 
-  fn send(&self, who: &str, command: Command) -> Result<(), Failure> {
+  /// Hands `command` to the caller `who` and waits until its thread has
+  /// begun it.
+  fn send(&mut self, who: &str, command: Command) -> Result<(), Failure> {
     let caller = self.callers.get(who).ok_or_else(|| Failure::Stuck(format!("no caller {who}")))?;
-    caller.commands.send(command).map_err(|_| Failure::Stuck(format!("the caller {who} has ended")))
+    caller.commands.send(command).map_err(|_| Failure::Stuck(format!("the caller {who} has ended")))?;
+    let sent = self.sent.entry(who.to_owned()).or_default();
+    *sent += 1;
+    let sent = *sent;
+    let deadline = Instant::now() + SETTLE_LIMIT;
+    while lock(&self.board).begun.get(who).copied().unwrap_or_default() < sent {
+      if Instant::now() >= deadline {
+        return Err(Failure::Stuck(format!("the caller {who} did not begin its command")));
+      }
+      thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+  }
+
+  /// Whether the test compares the states before `row`: before each step it
+  /// performs, and before each step that lets the thread's report go on,
+  /// where every call the model still runs waits for the thread.
+  fn compares_before(&self, row: &Row) -> bool {
+    match row.step() {
+      | (name, _) if INPUTS.contains(&name) => true,
+      | ("wakeToStop" | "finalReport", _) => true,
+      | ("finishPrinting", "T") => !self.released_early,
+      | _ => false,
+    }
   }
 
   fn kit(&self) -> Result<Arc<MetricsKit>, Failure> {
@@ -491,6 +560,12 @@ impl Replay {
 
   fn step(&mut self, previous: &Row, row: &Row) -> Result<(), Failure> {
     match row.step() {
+      // The model's thread takes the output while a caller holds the writer:
+      // the real thread goes on, to wait for the writer's lock.
+      | ("takeTheOutput", "T") if row.writer_lock != "Free" => {
+        self.released_early = true;
+        self.gate.update(|state| state.released += 1);
+      },
       | ("initWith" | "takeTheOutput" | "setTheFlag" | "lookAtTheThread" | "joinReturn" | "waitReturn", _) => {},
       | ("construct", _) => self.construct(row)?,
       | ("wakeToReport", _) => {
@@ -504,8 +579,9 @@ impl Replay {
           self.final_released = true;
         }
         let accept = self.stop_begun && !self.final_released;
+        let release = u32::from(!std::mem::take(&mut self.released_early));
         self.gate.update(|state| {
-          state.released += 1;
+          state.released += release;
           state.accept = accept;
         });
       },
@@ -521,7 +597,10 @@ impl Replay {
         self.begin_stop("D");
         self.send("D", Command::DropKit(kit))?;
       },
-      | ("beginReport", who) => self.send(who, Command::Report(self.kit()?))?,
+      | ("beginReport", who) => {
+        let kit = self.kit()?;
+        self.send(who, Command::Report(kit))?;
+      },
       | ("holdTheWriter", who) => {
         self.send(who, Command::Hold)?;
         self.await_holding(who, true)?;
@@ -558,7 +637,7 @@ fn replay(rows: &[Row], shared: &Arc<Shared>) -> Result<(), Failure> {
   let mut previous: Option<&Row> = None;
   for row in rows {
     if let Some(before) = previous {
-      if INPUTS.contains(&row.step().0) {
+      if replay.compares_before(row) {
         shared.mark(format!("before {}", row.action));
         replay.settle(&row.action, &before.expected())?;
       }
@@ -584,9 +663,15 @@ fn replay_within_limit(rows: Vec<Row>) -> Result<(), Failure> {
     .name("console-reporter-replay".to_owned())
     .spawn(move || drop(done.send(replay(&rows, &replaying))))
     .expect("spawn the replay");
-  outcome
-    .recv_timeout(REPLAY_LIMIT)
-    .unwrap_or_else(|_| Err(Failure::Stuck(format!("no end within {REPLAY_LIMIT:?}: {}", shared.report()))))
+  match outcome.recv_timeout(REPLAY_LIMIT) {
+    | Ok(result) => result,
+    | Err(RecvTimeoutError::Timeout) => {
+      Err(Failure::Stuck(format!("no end within {REPLAY_LIMIT:?}: {}", shared.report())))
+    },
+    | Err(RecvTimeoutError::Disconnected) => {
+      Err(Failure::Stuck(format!("the replay thread ended without a result: {}", shared.report())))
+    },
+  }
 }
 
 #[test]
@@ -608,7 +693,8 @@ fn console_reporter_rejects_each_mutant() {
   for (mutant, json) in mutants {
     for (run, rows) in runs(json) {
       match replay_within_limit(rows) {
-        | Err(Failure::Diverged { model, kit, .. }) if model.calls != kit.calls => {},
+        // Each mutant changes where its run ends, not a state before.
+        | Err(Failure::Diverged { step, model, kit }) if step == "the end" && model.calls != kit.calls => {},
         | Ok(()) => panic!("{mutant} {run}: the kit follows the mutant"),
         | Err(failure) => panic!("{mutant} {run}: the kit must differ from the mutant in the calls: {failure}"),
       }

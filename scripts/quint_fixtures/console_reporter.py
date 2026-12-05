@@ -48,7 +48,8 @@ FIXTURE = Fixture(
     spec=SPEC,
     out="crates/fraktor-testkit/tests/console_reporter_traces.json",
     runs=RUNS,
-    fields=("console", "positiveInterval", "writer", "thread", "calls", "printing", "reports", "callerReports"),
+    fields=("console", "positiveInterval", "writer", "writerLock", "thread", "calls", "printing", "reports",
+            "callerReports"),
     project=project,
     mutants=(
         # The kit starts the thread whenever Console is on, also at a zero interval.
