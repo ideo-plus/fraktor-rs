@@ -7,8 +7,8 @@ use archunit::{
   ImportKind, ProjectLocator, SourceOptions,
 };
 
-#[path = "dependency_directions/controls.rs"]
 mod controls;
+mod test_modules;
 
 const PORT: &str = "fraktor-actor-port";
 const KERNEL: &str = "fraktor-actor-kernel";
@@ -53,7 +53,7 @@ fn violations(root: &Path) -> Vec<String> {
   let project = locate_project_from(&ProjectLocator::from_path(root)).expect("read workspace metadata");
   let options = SourceOptions::new().with_dev_targets(true);
   let extraction = extract_dependencies(&project, options).expect("extract Rust dependencies");
-  let mut violations = Vec::new();
+  let mut violations = test_modules::violations(&project, extraction.references());
   for diagnostic in extraction.diagnostics().iter().filter(|diagnostic| actor_crate(diagnostic.source()).is_some()) {
     let kind = diagnostic.kind();
     if matches!(kind, ExtractionDiagnosticKind::UnknownReference | ExtractionDiagnosticKind::AmbiguousReference)

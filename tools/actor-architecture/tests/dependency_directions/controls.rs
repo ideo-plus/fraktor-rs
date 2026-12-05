@@ -104,6 +104,43 @@ fn bundle_helper_cannot_depend_on_the_wiring_that_owns_it() {
   );
 }
 
+#[test]
+fn production_cannot_hide_a_dependency_in_a_file_named_like_a_test() {
+  let fixture = Fixture::new("test-module-scope");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel/timeout.rs", "mod callback_test;\n");
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout/callback_test.rs",
+    "pub fn callback() { crate::kernel::actor_system::drive(); }\n",
+  );
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-kernel/src/kernel/timeout.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/callback_test.rs must be gated by cfg(test)"]
+  );
+
+  fixture.write(KERNEL, "src/kernel/timeout.rs", "#[cfg(all(test, unix))]\nmod callback_test;\n");
+  assert!(fixture.violations().is_empty());
+}
+
+#[test]
+fn production_target_cannot_start_from_a_file_named_like_a_test() {
+  let fixture = Fixture::new("test-module-crate-root");
+  fixture.write(
+    KERNEL,
+    "Cargo.toml",
+    concat!(
+      "[package]\nname = 'fraktor-actor-kernel'\nversion = '0.0.0'\nedition = '2021'\n",
+      "[lib]\npath = 'src/lib_test.rs'\n",
+    ),
+  );
+  fixture.write(KERNEL, "src/lib_test.rs", "pub mod kernel;\n");
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-kernel/src/lib_test.rs: non-test Cargo target uses a test source file"]
+  );
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {

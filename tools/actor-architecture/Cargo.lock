@@ -7,6 +7,7 @@ name = "actor-architecture"
 version = "0.0.0"
 dependencies = [
  "archunit",
+ "syn 2.0.119",
 ]
 
 [[package]]

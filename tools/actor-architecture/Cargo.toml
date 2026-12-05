@@ -7,5 +7,6 @@ publish = false
 
 [dev-dependencies]
 archunit = "=0.0.4"
+syn = { version = "2", features = ["full"] }
 
 [workspace]
