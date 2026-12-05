@@ -7,10 +7,10 @@
 // apart by the one the boundary names (`ShardBoundary::reentry_context_id`):
 // the gate records that context as the holder while it holds the permit,
 // and a call reuses the permit only when its context is the holder. Both
-// keep `takenAt` below. The runs are replayed against both builds by
-// tools/no-std-reentry-verify/tests/execution_permit_mbt.rs, and random
-// traces of `step` against the `std` build by
-// crates/fraktor-actor-kernel/src/kernel/executor/execution_permit_mbt_test.rs.
+// keep `takenAt` below. The reentry and dead-letter runs are replayed against
+// both builds by tools/no-std-reentry-verify/tests/execution_permit_mbt.rs.
+// The kernel MBT in execution_permit_mbt_test.rs replays random traces of
+// `step` and a fixed publication trace on the threaded test host.
 //
 // Each system has one permit. A thread that calls into a system either
 // takes the permit, reuses the permit it already holds further out on its
@@ -157,6 +157,39 @@ module execution_permit {
 
   action bugReadDeadLettersBorrowing(t: int, s: int): bool = readDeadLettersWith(t, s, true)
 
+  // The second loan of a publication (Executor::try_lend, #688 C8).
+  // While the permit is held, its holder can finish publication inline.
+  // Another context gets no loan, so publication is deferred.
+  action publicationSecondLend(t: int, s: int, reuse: bool): bool = all {
+    owner.get(s) != 0,
+    depth' = depth,
+    frameSys' = frameSys,
+    frameTake' = frameTake,
+    takenAt' = takenAt,
+    owner' = owner,
+    last' = if (reuse and held(t, s)) REUSED else REFUSED,
+    lastThread' = t,
+    lastSystem' = s,
+  }
+
+  // Thread 1 enters system 1 and leaves after `caller` tries the second loan.
+  // The singleton picks carry both IDs into the replay.
+  action stepPublicationWith(caller: int, reuse: bool): bool = {
+    nondet t = Set(if (last == TAKEN) caller else 1).oneOf()
+    nondet s = Set(1).oneOf()
+    any {
+      all { last == 0, call(t, s) },
+      all { last == TAKEN, publicationSecondLend(t, s, reuse) },
+      all { last == REUSED or last == REFUSED, leave(t) },
+    }
+  }
+
+  action stepPublication = stepPublicationWith(1, true)
+
+  action stepPublicationFromAnotherContext = stepPublicationWith(2, true)
+
+  action stepPublicationWithoutReuse = stepPublicationWith(1, false)
+
   action step = {
     nondet t = threads.oneOf()
     nondet s = systems.oneOf()
@@ -253,4 +286,12 @@ module execution_permit {
   // The broken version breaks the invariant.
   run bugReadDeadLettersBorrowingTest =
     init.then(call(1, 1)).then(bugReadDeadLettersBorrowing(2, 1)).expect(not(deadLettersAnswer))
+
+  run publicationSecondLendTest = {
+    nondet caller = threads.oneOf()
+    val expected = if (caller == 1) REUSED else REFUSED
+    init.then(stepPublicationWith(caller, true)).expect(last == TAKEN)
+      .then(stepPublicationWith(caller, true)).expect(last == expected and owner.get(1) == 1)
+      .then(stepPublicationWith(caller, true)).expect(last == RETURNED and owner.get(1) == 0 and invariant)
+  }
 }

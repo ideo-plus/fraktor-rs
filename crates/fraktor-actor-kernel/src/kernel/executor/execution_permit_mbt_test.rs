@@ -15,7 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Model-based tests that replay `specs/execution_permit.qnt` traces against
-//! [`Executor::lend`] on two [`GatedExecutor`]s via `quint-connect`.
+//! [`Executor::lend`] and [`Executor::try_lend`] on [`GatedExecutor`]s via
+//! `quint-connect`.
 //!
 //! Each thread of the model is a worker thread whose call stack holds the
 //! nested `lend` calls of the trace: a `call` lends the executor to a closure
@@ -33,14 +34,17 @@ use alloc::{
 };
 use core::{cell::Cell, panic::AssertUnwindSafe, time::Duration};
 
-use quint_connect::{Driver, Result, State, Step};
+use quint_connect::{
+  runner::{run_test, Config, RunConfig},
+  Driver, Result, State, Step,
+};
 use serde::{Deserialize, Deserializer};
 
 use super::death_watch_executor;
 use crate::kernel::{
-  executor::{Executor, GatedExecutor},
+  executor::{executor_value::Executor, gated_executor::GatedExecutor},
   sync::Arc,
-  tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant},
+  tests::{assert_all_rejected, assert_rejects_mutants, pick_i64, rejected_as_named, run_mbt, TraceMutant},
 };
 
 // Threads and systems are 1 and 2 in the model; 0 is "no owner".
@@ -109,6 +113,7 @@ fn gate(gates: &Gates, system: i64) -> &GatedExecutor {
 
 enum Cmd {
   Call(i64),
+  PublicationSecondLend(i64),
   Leave,
   UnwindAll,
   Query,
@@ -117,6 +122,7 @@ enum Cmd {
 #[derive(Debug)]
 enum Ack {
   Entered { reused: bool },
+  PublicationLend { lent: bool },
   Refused,
   Left,
   Unwound,
@@ -161,6 +167,10 @@ impl Worker<'_> {
         }),
         | Cmd::Leave => return Exit::Leave,
         | Cmd::UnwindAll => std::panic::panic_any(UnwindAll),
+        | Cmd::PublicationSecondLend(system) => {
+          let lent = Executor::try_lend(gate(self.gates, system), |_| ()).is_some();
+          self.ack(Ack::PublicationLend { lent });
+        },
         | Cmd::Call(system) => {
           let reused = holds_permit(gate(self.gates, system));
           let entered = Cell::new(false);
@@ -303,8 +313,8 @@ impl PermitDriver {
   fn outcome(ack: Ack) -> Result<i64> {
     match ack {
       | Ack::Entered { reused: false } => Ok(TAKEN),
-      | Ack::Entered { reused: true } => Ok(REUSED),
-      | Ack::Refused => Ok(REFUSED),
+      | Ack::Entered { reused: true } | Ack::PublicationLend { lent: true } => Ok(REUSED),
+      | Ack::Refused | Ack::PublicationLend { lent: false } => Ok(REFUSED),
       | Ack::Left | Ack::Unwound => Ok(RETURNED),
       | Ack::Held { .. } => Err(std::io::Error::other("a query answered a step").into()),
     }
@@ -373,6 +383,12 @@ impl Driver for PermitDriver {
         let ack = self.worker(thread)?.request(Cmd::Call(system), "call")?;
         self.replayed(ack)?;
       },
+      | "publicationSecondLend" => {
+        let thread = pick_i64(step, "t")?;
+        let system = pick_i64(step, "s")?;
+        let ack = self.worker(thread)?.request(Cmd::PublicationSecondLend(system), "publicationSecondLend")?;
+        self.replayed(ack)?;
+      },
       | "leave" => {
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::Leave, "leave")?;
@@ -402,6 +418,50 @@ fn execution_permit_mbt() {
       assert!(outcomes.get(&outcome).copied().unwrap_or(0) > 0, "the traces never replayed {name}: {outcomes:?}");
     }
   }
+}
+
+fn publication_replay(step: &str) -> Config<RunConfig> {
+  Config {
+    test_name: step.to_string(),
+    gen_config: RunConfig {
+      spec: SPEC.to_string(),
+      main: None,
+      init: None,
+      step: Some(step.to_string()),
+      max_samples: Some(1),
+      max_steps: Some(3),
+      seed: SEED.to_string(),
+    },
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn publication_second_lend_matches_quint() {
+  for step in ["stepPublication", "stepPublicationFromAnotherContext"] {
+    if let Err(error) = run_test(PermitDriver::default(), publication_replay(step)) {
+      panic!("{step}: {error:#}");
+    }
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn publication_second_lend_rejects_missing_reuse() {
+  let step = "stepPublicationWithoutReuse";
+  assert_all_rejected([rejected_as_named(
+    step,
+    PermitDriver::default(),
+    Some("publicationSecondLend"),
+    |model, rust: &PermitState| {
+      model.last == REFUSED
+        && rust.last == REUSED
+        && model.depth == rust.depth
+        && model.owner == rust.owner
+        && model.held == rust.held
+    },
+    |observed| run_test(observed, publication_replay(step)),
+  )]);
 }
 
 type Mutant = TraceMutant<'static, PermitState>;
