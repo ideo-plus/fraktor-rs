@@ -580,6 +580,23 @@
           "before_fix": "修正（#1239）は main に入っており、修正前の形は main に無い。手元で Kill の扱いを WeakActorSystem::stop に戻し、止まった後の DeadLetter 送りを外した版で、正の再生が sendKillFromAnotherThread の段で senderFailed=true（already borrowed の panic）になって落ち、2 つの変異の再生は変異の側に従ったことを確かめた。CI の記録はない"
         }
       }
+    },
+    "bug-1282": {
+      "issue": 1282,
+      "behavior": "Switch の action・fold の枝・locked の中から同じ Switch のロックを取る操作を呼んでも、原典の再入できるモニタと同じく戻り、別の文脈は外側の操作が戻るまで待つ",
+      "spec": "crates/fraktor-actor/specs/switch.qnt",
+      "module": "switch",
+      "run": "actionSwitchesTheSameSwitchOffTest",
+      "replay": "switch",
+      "evidence": {
+        "operation": "1 つの作業スレッドが switch_on_with・switch_off_with・locked を Switch 自身に対して呼び、その action や locked の閉包の中で、次の段の操作（入れ子の locked、switch_*_with、switch_on・switch_off）を同じ Switch に対して呼ぶ",
+        "observation": "入れ子の操作が戻って応答を返し、on・hasOwner（モニタの保持）・frames・onAtLock がモデルと一致する。action の失敗は入れ子の変更があっても状態を from に戻す",
+        "pending": {
+          "quint": "仕様の変異は Rust の再生の側（switch_mbt_rejects_each_mutant）で持ち、仕様の run にはしていない。CI の記録はまだない",
+          "rust": "再生 switch-mutants が 4 つの変異（failure-keeps-the-flip、lock-reads-the-opposite、holder-cannot-change-inside、inner-exit-frees-the-monitor）を、それぞれ食い違う最初の状態で退ける。手元の cargo test で通したが、CI の記録はまだない",
+          "before_fix": "手元でモニタの入り直しを外した版（持ち主の判定を常に偽にし、spin::Mutex と同じく再入で待つ形）で、switch_mbt が入れ子の段の応答の待ちの時間切れで落ちることを確かめた。CI の記録はない"
+        }
+      }
     }
   },
   "retired": {}
