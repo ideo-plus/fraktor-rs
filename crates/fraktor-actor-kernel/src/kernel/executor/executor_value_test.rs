@@ -993,6 +993,80 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
 }
 
 #[test]
+fn unstash_counts_terminated_accepted_by_a_custom_deque_that_refuses_the_newest() {
+  use crate::kernel::actor::dispatch_settings::MailboxDefinition;
+  use crate::kernel::dispatch::{ClassifiedEnvelope, MessageQueueFactory};
+
+  struct NewestRefusingQueue(BoundedQueue);
+
+  impl MessageQueue for NewestRefusingQueue {
+    fn enqueue_classified(&self, envelope: ClassifiedEnvelope) -> Result<(), Envelope> {
+      self.0.enqueue_classified(envelope)
+    }
+
+    fn enqueue_first(&self, mut envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {
+      let room = usize::from(!self.0.has_messages());
+      let mut refused = envelopes.split_off(envelopes.len().min(room));
+      if let Err(remaining) = self.0.enqueue_first(envelopes) {
+        refused.extend(remaining);
+      }
+      if refused.is_empty() {
+        Ok(())
+      } else {
+        Err(refused)
+      }
+    }
+
+    fn dequeue(&self) -> Option<Envelope> {
+      self.0.dequeue()
+    }
+
+    fn has_messages(&self) -> bool {
+      self.0.has_messages()
+    }
+
+    fn number_of_messages(&self) -> usize {
+      self.0.number_of_messages()
+    }
+
+    fn drain(&self) -> Vec<Envelope> {
+      self.0.drain()
+    }
+  }
+
+  struct NewestRefusingFactory;
+
+  impl MessageQueueFactory for NewestRefusingFactory {
+    fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+      Arc::new(NewestRefusingQueue(BoundedQueue::new(1, locks)))
+    }
+  }
+
+  let executor = death_watch_executor();
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("newest-refusing", MailboxDefinition::new(None, None)).set_mailbox_kind(
+    "newest-refusing",
+    MailboxKind::Custom(Arc::new(NewestRefusingFactory), MailboxSemantics::BoundedDeque),
+  );
+  executor.set_dispatch_settings(settings);
+  let owner = executor.try_spawn_user(Props::new(|| Guardian).with_mailbox("newest-refusing"), None).unwrap();
+  let oldest = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let newest = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+
+  for (delivery, watchee) in [(1, &oldest), (2, &newest)] {
+    let notice = Terminated::new(watchee.clone(), true, false);
+    executor.stash(owner.clone(), delivery, Message::new(notice), watchee.clone());
+  }
+  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  executor.unstash_all(&owner, &mut death_watch);
+
+  assert!(death_watch.take_terminated(&oldest.watch_key()).is_some_and(|notice| notice.is_queued()));
+  assert!(death_watch.take_terminated(&newest.watch_key()).is_some_and(|notice| !notice.is_queued()));
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn enqueue_accounts_for_a_death_watch_notification_before_a_run_can_take_it() {
   let executor = death_watch_executor();
   let watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();

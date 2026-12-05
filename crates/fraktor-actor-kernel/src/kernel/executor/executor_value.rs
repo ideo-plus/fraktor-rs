@@ -5701,32 +5701,39 @@ impl SharedTables {
     }
     let mailbox = self.mailbox_of(owner);
     let backlog = mailbox.as_ref().map_or(0, |mailbox| mailbox.number_of_messages());
-    let terminated_keys: Vec<_> = stash
-      .iter()
-      .map(|(_, envelope)| envelope.message().downcast_ref::<Terminated>().map(|notice| notice.target().watch_key()))
-      .collect();
+    let watch_key =
+      |envelope: &Envelope| envelope.message().downcast_ref::<Terminated>().map(|notice| notice.target().watch_key());
+    let mut queued_terminations = BTreeMap::new();
+    for key in stash.iter().filter_map(|(_, envelope)| watch_key(envelope)) {
+      *queued_terminations.entry(key).or_insert(0_usize) += 1;
+    }
+    let mut count_refusals = |envelopes: &[Envelope]| {
+      for key in envelopes.iter().filter_map(watch_key) {
+        if let Some(count) = queued_terminations.get_mut(&key) {
+          *count = count.saturating_sub(1);
+        }
+      }
+    };
     let (overflow, remaining) = Self::split_stash_overflow(capacities, stash, backlog);
-    let overflow_count = overflow.len();
+    count_refusals(&overflow);
     self.publish_envelopes_to_dead_letters(overflow, owner);
     let refused = match &mailbox {
       | Some(mailbox) => Mailbox::send_first(mailbox, remaining).err().unwrap_or_default(),
       | None => remaining,
     };
-    let refused_count = overflow_count + refused.len();
+    count_refusals(&refused);
     self.publish_envelopes_to_dead_letters(refused, owner);
 
     let Some(mailbox) = mailbox.filter(|mailbox| !mailbox.is_closed()) else {
       return;
     };
-    let (overflowed, queued) = terminated_keys.split_at(refused_count.min(terminated_keys.len()));
     // Pekko's StashSupport.enqueueFirst calls terminatedQueuedFor even after an overflow.
-    if mailbox.has_bounded_deque() {
-      for key in overflowed.iter().flatten() {
-        death_watch.retain_rejected(*key, &mut None);
-      }
-    }
-    for key in queued.iter().flatten() {
-      if death_watch.queue_terminated(*key, &mut None) {
+    for (key, count) in queued_terminations {
+      if count == 0 {
+        if mailbox.has_bounded_deque() {
+          death_watch.retain_rejected(key, &mut None);
+        }
+      } else if death_watch.queue_terminated(key, &mut None) {
         self.queued_notices.fetch_add(1, Ordering::Relaxed);
       }
     }
