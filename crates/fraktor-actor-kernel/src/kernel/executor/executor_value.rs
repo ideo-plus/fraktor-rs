@@ -3973,7 +3973,6 @@ impl SharedTables {
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = props.for_router_head(head_dispatcher, {
       let routed = Arc::clone(&routed);
-      let routee_props = routee_props.clone();
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
         mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
