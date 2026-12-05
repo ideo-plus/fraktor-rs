@@ -657,9 +657,7 @@ fn mailbox_selection_rejects_quint_counterexamples() {
 //   - control-aware: a control message sent second is received first.
 //   - deque: a deque queue behaves like the plain queue of the same
 //     bound in the port, so this marker is observed as the creation's
-//     answer to a deque requirement. An actor that requires a deque,
-//     created with the same props and name in a system with the same
-//     configuration, is accepted.
+//     answer to queue requirements (see `shows`).
 //   `queue_types_are_told_apart` checks that every observation can fail.
 // - `Stash` implies a deque requirement in the original. A port actor
 //   declares it with `Actor::mailbox_requirement` (`Recorder<Deque>`).
@@ -794,19 +792,55 @@ fn reporting<N: QueueNeed + 'static>(received: Received) -> Props {
   Props::new(move || Recorder::<N> { received: Arc::clone(&received), flushing: false, need: PhantomData })
 }
 
+/// One of the original's reporting actor classes: how to build it, and
+/// whether it requires a deque as `Stash` does.
+#[derive(Clone, Copy)]
+struct Reporter {
+  props: fn(Received) -> Props,
+  requires_deque: bool,
+}
+
+const QUEUE_REPORTING_ACTOR: Reporter = Reporter { props: reporting::<AnyQueue>, requires_deque: false };
+const BOUNDED_QUEUE_REPORTING_ACTOR: Reporter = Reporter { props: reporting::<Bounded>, requires_deque: false };
+const BOUNDED_CONTROL_AWARE_QUEUE_REPORTING_ACTOR: Reporter =
+  Reporter { props: reporting::<BoundedControl>, requires_deque: false };
+const UNBOUNDED_CONTROL_AWARE_QUEUE_REPORTING_ACTOR: Reporter =
+  Reporter { props: reporting::<UnboundedControl>, requires_deque: false };
+const STASH_QUEUE_REPORTING_ACTOR: Reporter = Reporter { props: reporting::<Deque>, requires_deque: true };
+const STASH_QUEUE_REPORTING_ACTOR_WITH_PARAMS: Reporter = Reporter {
+  props: |received| Props::new(move || stash_reporting_with_params(17, "hello", Arc::clone(&received))),
+  requires_deque: true,
+};
+
 fn stash_reporting_with_params(_i: i32, _s: &str, received: Received) -> Recorder<Deque> {
   Recorder { received, flushing: false, need: PhantomData }
 }
 
-/// Whether the actor that `actor` and `configure` describe, created
-/// under `name`, shows the behaviour of `queue_type`.
-fn shows(actor: fn(Received) -> Props, configure: Configure<'_>, name: &str, queue_type: QueueType) -> bool {
-  let mut system = spec_system();
+fn creates(props: Props, configure: Configure<'_>, name: &str) -> bool {
+  spec_system().actor_of_named(configure(props), name).is_ok()
+}
+
+/// Whether `actor`, configured by `configure` and created under `name`,
+/// shows the behaviour of `queue_type`.
+///
+/// An actor that requires a deque is created only on a deque queue. For
+/// any other actor, a deque-requiring actor with the same props and name
+/// must be accepted, and a control-aware-requiring one refused: the
+/// refusal shows that the configuration fixes the queue, so the first
+/// acceptance is not the deque requirement choosing a queue of its own.
+fn shows(actor: Reporter, configure: Configure<'_>, name: &str, queue_type: QueueType) -> bool {
   if let QueueType::Deque = queue_type {
-    return system.actor_of_named(configure(reporting::<Deque>(Received::default())), name).is_ok();
+    return if actor.requires_deque {
+      creates((actor.props)(Received::default()), configure, name)
+    } else {
+      creates(reporting::<Deque>(Received::default()), configure, name)
+        && !creates(reporting::<ControlAware>(Received::default()), configure, name)
+    };
   }
+  let mut system = spec_system();
   let received = Received::default();
-  let reporter = system.actor_of_named(configure(actor(Arc::clone(&received))), name).expect("the actor is created");
+  let reporter =
+    system.actor_of_named(configure((actor.props)(Arc::clone(&received))), name).expect("the actor is created");
   let delivered = deliver(&mut system, &reporter, &received);
   match queue_type {
     | QueueType::Unbounded => delivered.len() == 3,
@@ -817,15 +851,14 @@ fn shows(actor: fn(Received) -> Props, configure: Configure<'_>, name: &str, que
 }
 
 /// `checkMailboxQueue` of the original.
-fn check_mailbox_queue(actor: fn(Received) -> Props, configure: Configure<'_>, name: &str, types: &[QueueType]) {
+fn check_mailbox_queue(actor: Reporter, configure: Configure<'_>, name: &str, types: &[QueueType]) {
   for &queue_type in types {
     assert!(shows(actor, configure, name, queue_type), "the queue of [{name}] is not {queue_type:?}");
   }
 }
 
-fn expect_configuration_exception(actor: fn(Received) -> Props, configure: Configure<'_>, name: &str) {
-  let mut system = spec_system();
-  let result = system.actor_of_named(configure(actor(Received::default())), name);
+fn expect_configuration_exception(actor: Reporter, configure: Configure<'_>, name: &str) {
+  let result = spec_system().actor_of_named(configure((actor.props)(Received::default())), name);
   assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "[{name}] was not refused: {:?}", result.err());
 }
 
@@ -833,31 +866,35 @@ fn expect_configuration_exception(actor: fn(Received) -> Props, configure: Confi
 fn queue_types_are_told_apart() {
   let types = [QueueType::Unbounded, QueueType::Bounded, QueueType::Deque, QueueType::ControlAware];
   let shown = [
-    ("unbounded-mailbox", [true, false, false, false]),
-    ("bounded-mailbox", [false, true, false, false]),
-    (UNBOUNDED_DEQUE, [true, false, true, false]),
-    (BOUNDED_DEQUE, [false, true, true, false]),
-    ("unbounded-control-aware-mailbox", [true, false, false, true]),
-    ("bounded-control-aware-mailbox", [false, true, false, true]),
+    (None, [true, false, false, false]),
+    (Some("unbounded-mailbox"), [true, false, false, false]),
+    (Some("bounded-mailbox"), [false, true, false, false]),
+    (Some(UNBOUNDED_DEQUE), [true, false, true, false]),
+    (Some(BOUNDED_DEQUE), [false, true, true, false]),
+    (Some("unbounded-control-aware-mailbox"), [true, false, false, true]),
+    (Some("bounded-control-aware-mailbox"), [false, true, false, true]),
   ];
   for (mailbox, expected) in shown {
-    let configure = |props: Props| props.with_mailbox(mailbox);
+    let configure = |props: Props| match mailbox {
+      | Some(mailbox) => props.with_mailbox(mailbox),
+      | None => props,
+    };
     for (queue_type, expected) in types.into_iter().zip(expected) {
-      let observed = shows(reporting::<AnyQueue>, &configure, "probe", queue_type);
-      assert_eq!(observed, expected, "{queue_type:?} of [{mailbox}]");
+      let observed = shows(QUEUE_REPORTING_ACTOR, &configure, "probe", queue_type);
+      assert_eq!(observed, expected, "{queue_type:?} of [{mailbox:?}]");
     }
   }
 }
 
 #[test]
 fn get_an_unbounded_message_queue_by_default() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "default-default", UNBOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "default-default", UNBOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_an_unbounded_deque_message_queue_when_it_is_only_configured_on_the_props() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &|props| props.with_mailbox(UNBOUNDED_DEQUE),
     "default-override-from-props",
     UNBOUNDED_DEQ_MAILBOX_TYPES,
@@ -866,33 +903,32 @@ fn get_an_unbounded_deque_message_queue_when_it_is_only_configured_on_the_props(
 
 #[test]
 fn get_a_bounded_message_queue_when_its_only_configured_with_requires_mailbox() {
-  check_mailbox_queue(reporting::<Bounded>, &as_given, "default-override-from-trait", BOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(BOUNDED_QUEUE_REPORTING_ACTOR, &as_given, "default-override-from-trait", BOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_an_unbounded_deque_message_queue_when_its_only_mixed_with_stash() {
-  let with_params: fn(Received) -> Props =
-    |received| Props::new(move || stash_reporting_with_params(17, "hello", Arc::clone(&received)));
-  check_mailbox_queue(reporting::<Deque>, &as_given, "default-override-from-stash", UNBOUNDED_DEQ_MAILBOX_TYPES);
-  check_mailbox_queue(reporting::<Deque>, &as_given, "default-override-from-stash2", UNBOUNDED_DEQ_MAILBOX_TYPES);
-  check_mailbox_queue(with_params, &as_given, "default-override-from-stash3", UNBOUNDED_DEQ_MAILBOX_TYPES);
-  check_mailbox_queue(with_params, &as_given, "default-override-from-stash4", UNBOUNDED_DEQ_MAILBOX_TYPES);
+  let types = UNBOUNDED_DEQ_MAILBOX_TYPES;
+  check_mailbox_queue(STASH_QUEUE_REPORTING_ACTOR, &as_given, "default-override-from-stash", types);
+  check_mailbox_queue(STASH_QUEUE_REPORTING_ACTOR, &as_given, "default-override-from-stash2", types);
+  check_mailbox_queue(STASH_QUEUE_REPORTING_ACTOR_WITH_PARAMS, &as_given, "default-override-from-stash3", types);
+  check_mailbox_queue(STASH_QUEUE_REPORTING_ACTOR_WITH_PARAMS, &as_given, "default-override-from-stash4", types);
 }
 
 #[test]
 fn get_a_bounded_message_queue_when_its_configured_as_mailbox() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "default-bounded", BOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "default-bounded", BOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_an_unbounded_deque_message_queue_when_its_configured_as_mailbox() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "default-unbounded-deque", UNBOUNDED_DEQ_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "default-unbounded-deque", UNBOUNDED_DEQ_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_a_bounded_control_aware_message_queue_when_its_configured_as_mailbox() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &as_given,
     "default-bounded-control-aware",
     BOUNDED_CONTROL_AWARE_MAILBOX_TYPES,
@@ -902,7 +938,7 @@ fn get_a_bounded_control_aware_message_queue_when_its_configured_as_mailbox() {
 #[test]
 fn get_an_unbounded_control_aware_message_queue_when_its_configured_as_mailbox() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &as_given,
     "default-unbounded-control-aware",
     UNBOUNDED_CONTROL_AWARE_MAILBOX_TYPES,
@@ -912,7 +948,7 @@ fn get_an_unbounded_control_aware_message_queue_when_its_configured_as_mailbox()
 #[test]
 fn get_a_bounded_control_aware_message_queue_when_its_only_configured_with_requires_mailbox() {
   check_mailbox_queue(
-    reporting::<BoundedControl>,
+    BOUNDED_CONTROL_AWARE_QUEUE_REPORTING_ACTOR,
     &as_given,
     "default-override-from-trait-bounded-control-aware",
     BOUNDED_CONTROL_AWARE_MAILBOX_TYPES,
@@ -922,7 +958,7 @@ fn get_a_bounded_control_aware_message_queue_when_its_only_configured_with_requi
 #[test]
 fn get_an_unbounded_control_aware_message_queue_when_its_only_configured_with_requires_mailbox() {
   check_mailbox_queue(
-    reporting::<UnboundedControl>,
+    UNBOUNDED_CONTROL_AWARE_QUEUE_REPORTING_ACTOR,
     &as_given,
     "default-override-from-trait-unbounded-control-aware",
     UNBOUNDED_CONTROL_AWARE_MAILBOX_TYPES,
@@ -931,47 +967,47 @@ fn get_an_unbounded_control_aware_message_queue_when_its_only_configured_with_re
 
 #[test]
 fn fail_to_create_actor_when_an_unbounded_dequeu_message_queue_is_configured_as_mailbox_overriding_request_mailbox() {
-  expect_configuration_exception(reporting::<Bounded>, &as_given, "default-unbounded-deque-override-trait");
+  expect_configuration_exception(BOUNDED_QUEUE_REPORTING_ACTOR, &as_given, "default-unbounded-deque-override-trait");
 }
 
 #[test]
 fn get_an_unbounded_message_queue_when_defined_in_dispatcher() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "unbounded-default", UNBOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "unbounded-default", UNBOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn fail_to_create_actor_when_an_unbounded_message_queue_is_defined_in_dispatcher_overriding_request_mailbox() {
-  expect_configuration_exception(reporting::<Bounded>, &as_given, "unbounded-default-override-trait");
+  expect_configuration_exception(BOUNDED_QUEUE_REPORTING_ACTOR, &as_given, "unbounded-default-override-trait");
 }
 
 #[test]
 fn get_a_bounded_message_queue_when_its_configured_as_mailbox_overriding_unbounded_in_dispatcher() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "unbounded-bounded", BOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "unbounded-bounded", BOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_a_bounded_message_queue_when_defined_in_dispatcher() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "bounded-default", BOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "bounded-default", BOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_a_bounded_message_queue_with_0_push_timeout_when_defined_in_dispatcher() {
   let name = "default-bounded-mailbox-with-zero-pushtimeout";
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, name, BOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, name, BOUNDED_MAILBOX_TYPES);
   let mut system = spec_system();
-  let actor = system.actor_of_named(reporting::<AnyQueue>(Received::default()), name).unwrap();
+  let actor = system.actor_of_named((QUEUE_REPORTING_ACTOR.props)(Received::default()), name).unwrap();
   assert_eq!(first_dead_letter(&mut system, &actor, SPEC_CAPACITY + 2), SPEC_CAPACITY + 1);
 }
 
 #[test]
 fn get_an_unbounded_message_queue_when_its_configured_as_mailbox_overriding_bounded_in_dispatcher() {
-  check_mailbox_queue(reporting::<AnyQueue>, &as_given, "bounded-unbounded", UNBOUNDED_MAILBOX_TYPES);
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &as_given, "bounded-unbounded", UNBOUNDED_MAILBOX_TYPES);
 }
 
 #[test]
 fn get_an_unbounded_message_queue_overriding_configuration_on_the_props() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &|props| props.with_mailbox(UNBOUNDED_DEQUE),
     "bounded-unbounded-override-props",
     UNBOUNDED_MAILBOX_TYPES,
@@ -981,7 +1017,7 @@ fn get_an_unbounded_message_queue_overriding_configuration_on_the_props() {
 #[test]
 fn get_a_bounded_deque_based_message_queue_if_configured_and_required() {
   check_mailbox_queue(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &as_given,
     "bounded-deque-requirements-configured",
     BOUNDED_DEQ_MAILBOX_TYPES,
@@ -990,18 +1026,22 @@ fn get_a_bounded_deque_based_message_queue_if_configured_and_required() {
 
 #[test]
 fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required() {
-  expect_configuration_exception(reporting::<Deque>, &as_given, "bounded-deque-require-unbounded-configured");
+  expect_configuration_exception(STASH_QUEUE_REPORTING_ACTOR, &as_given, "bounded-deque-require-unbounded-configured");
 }
 
 #[test]
 fn fail_with_a_bounded_deque_based_message_queue_if_not_configured() {
-  expect_configuration_exception(reporting::<Deque>, &as_given, "bounded-deque-require-unbounded-unconfigured");
+  expect_configuration_exception(
+    STASH_QUEUE_REPORTING_ACTOR,
+    &as_given,
+    "bounded-deque-require-unbounded-unconfigured",
+  );
 }
 
 #[test]
 fn get_a_bounded_deque_based_message_queue_if_configured_and_required_with_props() {
   check_mailbox_queue(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-bounded-dispatcher").with_mailbox(BOUNDED_DEQUE),
     "bounded-deque-requirements-configured-props",
     BOUNDED_DEQ_MAILBOX_TYPES,
@@ -1011,7 +1051,7 @@ fn get_a_bounded_deque_based_message_queue_if_configured_and_required_with_props
 #[test]
 fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required_with_props() {
   expect_configuration_exception(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-bounded-dispatcher").with_mailbox(UNBOUNDED_DEQUE),
     "bounded-deque-require-unbounded-configured-props",
   );
@@ -1020,7 +1060,7 @@ fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required_wi
 #[test]
 fn fail_with_a_bounded_deque_based_message_queue_if_not_configured_with_props() {
   expect_configuration_exception(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-bounded-dispatcher"),
     "bounded-deque-require-unbounded-unconfigured-props",
   );
@@ -1029,7 +1069,7 @@ fn fail_with_a_bounded_deque_based_message_queue_if_not_configured_with_props() 
 #[test]
 fn get_a_bounded_deque_based_message_queue_if_configured_and_required_with_props_dispatcher() {
   check_mailbox_queue(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-bounded-dispatcher"),
     "bounded-deque-requirements-configured-props-disp",
     BOUNDED_DEQ_MAILBOX_TYPES,
@@ -1039,7 +1079,7 @@ fn get_a_bounded_deque_based_message_queue_if_configured_and_required_with_props
 #[test]
 fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required_with_props_dispatcher() {
   expect_configuration_exception(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-bounded-dispatcher"),
     "bounded-deque-require-unbounded-configured-props-disp",
   );
@@ -1048,7 +1088,7 @@ fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required_wi
 #[test]
 fn fail_with_a_bounded_deque_based_message_queue_if_not_configured_with_props_dispatcher() {
   expect_configuration_exception(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-bounded-dispatcher"),
     "bounded-deque-require-unbounded-unconfigured-props-disp",
   );
@@ -1057,7 +1097,7 @@ fn fail_with_a_bounded_deque_based_message_queue_if_not_configured_with_props_di
 #[test]
 fn get_a_bounded_deque_based_message_queue_if_configured_and_required_with_props_mailbox() {
   check_mailbox_queue(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_mailbox(BOUNDED_DEQUE),
     "bounded-deque-requirements-configured-props-mail",
     BOUNDED_DEQ_MAILBOX_TYPES,
@@ -1067,7 +1107,7 @@ fn get_a_bounded_deque_based_message_queue_if_configured_and_required_with_props
 #[test]
 fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required_with_props_mailbox() {
   expect_configuration_exception(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &|props| props.with_mailbox(UNBOUNDED_DEQUE),
     "bounded-deque-require-unbounded-configured-props-mail",
   );
@@ -1076,7 +1116,7 @@ fn fail_with_a_unbounded_deque_based_message_queue_if_configured_and_required_wi
 #[test]
 fn fail_with_a_bounded_deque_based_message_queue_if_not_configured_with_props_mailbox() {
   expect_configuration_exception(
-    reporting::<Deque>,
+    STASH_QUEUE_REPORTING_ACTOR,
     &as_given,
     "bounded-deque-require-unbounded-unconfigured-props-mail",
   );
@@ -1085,7 +1125,7 @@ fn fail_with_a_bounded_deque_based_message_queue_if_not_configured_with_props_ma
 #[test]
 fn get_an_unbounded_message_queue_with_a_balancing_dispatcher() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("balancing-dispatcher"),
     "unbounded-balancing",
     UNBOUNDED_MAILBOX_TYPES,
@@ -1095,7 +1135,7 @@ fn get_an_unbounded_message_queue_with_a_balancing_dispatcher() {
 #[test]
 fn get_a_bounded_message_queue_with_a_balancing_bounded_dispatcher() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("balancing-bounded-dispatcher"),
     "bounded-balancing",
     BOUNDED_MAILBOX_TYPES,
@@ -1105,7 +1145,7 @@ fn get_a_bounded_message_queue_with_a_balancing_bounded_dispatcher() {
 #[test]
 fn get_a_bounded_message_queue_with_a_requiring_balancing_bounded_dispatcher() {
   check_mailbox_queue(
-    reporting::<AnyQueue>,
+    QUEUE_REPORTING_ACTOR,
     &|props| props.with_dispatcher("requiring-balancing-bounded-dispatcher"),
     "requiring-bounded-balancing",
     BOUNDED_MAILBOX_TYPES,
