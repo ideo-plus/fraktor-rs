@@ -61,7 +61,7 @@ use crate::kernel::{
   actor::{
     deploy::GroupKind,
     dispatch_settings::{
-      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement,
+      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
@@ -4039,6 +4039,10 @@ impl SharedTables {
       | MailboxKind::Custom(_, _) => {},
     }
     let is_logger_queue = matches!(kind, MailboxKind::Logger);
+    let has_bounded_deque = matches!(
+      kind,
+      MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
+    );
     let queue: Arc<dyn MessageQueue> = match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
       | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
@@ -4077,7 +4081,8 @@ impl SharedTables {
         .with_deferred_start(deferred)
         .with_reservations(Arc::clone(&self.reservations))
         .with_refused_system_route(refused_system_route)
-        .with_logger_queue(is_logger_queue);
+        .with_logger_queue(is_logger_queue)
+        .with_bounded_deque(has_bounded_deque);
     (capacities, Arc::new(mailbox))
   }
 
@@ -5698,23 +5703,26 @@ impl SharedTables {
     let backlog = mailbox.as_ref().map_or(0, |mailbox| mailbox.number_of_messages());
     let terminated_keys: Vec<_> = stash
       .iter()
-      .filter_map(|(_, envelope)| envelope.message().downcast_ref::<Terminated>())
-      .map(|notice| notice.target().watch_key())
+      .map(|(_, envelope)| envelope.message().downcast_ref::<Terminated>().map(|notice| notice.target().watch_key()))
       .collect();
     let (overflow, remaining) = Self::split_stash_overflow(capacities, stash, backlog);
+    let overflow_count = overflow.len();
     self.publish_envelopes_to_dead_letters(overflow, owner);
     let refused = match &mailbox {
       | Some(mailbox) => Mailbox::send_first(mailbox, remaining).err().unwrap_or_default(),
       | None => remaining,
     };
+    let refused_count = overflow_count + refused.len();
     self.publish_envelopes_to_dead_letters(refused, owner);
 
+    let Some(mailbox) = mailbox.filter(|mailbox| !mailbox.is_closed()) else {
+      return;
+    };
     // Pekko's StashSupport.enqueueFirst calls terminatedQueuedFor even after an overflow.
-    if mailbox.is_some_and(|mailbox| !mailbox.is_closed()) {
-      for key in terminated_keys {
-        if death_watch.queue_terminated(key, &mut None) {
-          self.queued_notices.fetch_add(1, Ordering::Relaxed);
-        }
+    let registration_start = if mailbox.has_bounded_deque() { 0 } else { refused_count };
+    for key in terminated_keys.into_iter().skip(registration_start).flatten() {
+      if death_watch.queue_terminated(key, &mut None) {
+        self.queued_notices.fetch_add(1, Ordering::Relaxed);
       }
     }
   }

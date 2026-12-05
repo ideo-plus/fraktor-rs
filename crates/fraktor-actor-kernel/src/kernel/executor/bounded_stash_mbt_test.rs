@@ -32,7 +32,7 @@ use super::{
 };
 use crate::kernel::{
   actor::{
-    dispatch_settings::{DispatchSettings, MailboxDefinition},
+    dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind},
     DeadLetter, SuppressedDeadLetter,
   },
   event::EventClass,
@@ -127,9 +127,17 @@ struct BoundedStashDriver {
 
 impl Default for BoundedStashDriver {
   fn default() -> Self {
+    Self::with_mailbox_kind(MailboxKind::Bounded)
+  }
+}
+
+impl BoundedStashDriver {
+  fn with_mailbox_kind(kind: MailboxKind) -> Self {
     let executor = death_watch_executor();
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded3", MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP));
+    settings
+      .define_dispatcher("bounded3", MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP))
+      .set_dispatcher_mailbox_kind("bounded3", kind);
     executor.set_dispatch_settings(settings);
 
     let dead_letter_bus = EventStreamBus::new();
@@ -175,9 +183,7 @@ impl Default for BoundedStashDriver {
 
     Self { executor, _dead_letter_bus: dead_letter_bus, actor, sender, mode, handled, dead, notice, next_id: 0 }
   }
-}
 
-impl BoundedStashDriver {
   fn stashed_ids(&self) -> Vec<i64> {
     self
       .executor
@@ -303,6 +309,18 @@ fn an_overflowed_unstashed_terminated_can_be_received_once() {
   assert_eq!(driver.notice.lock().receives, 1, "the first resend must reach receive");
   driver.resend_terminated();
   assert_eq!(driver.notice.lock().receives, 1, "the first delivery must consume the registration");
+}
+
+#[test]
+fn a_mailbox_without_front_insertion_does_not_reregister_terminated() {
+  let mut driver = BoundedStashDriver::with_mailbox_kind(MailboxKind::BoundedControlAware);
+  driver.stash_terminated();
+  assert_eq!(driver.queued_len(), 0, "the mailbox has room when it refuses front insertion");
+  driver.unstash_all();
+  assert_eq!(*driver.dead.lock(), [TERMINATED_ID]);
+
+  driver.resend_terminated();
+  assert_eq!(driver.notice.lock().receives, 0, "front insertion is unsupported by this mailbox");
 }
 
 #[test]
