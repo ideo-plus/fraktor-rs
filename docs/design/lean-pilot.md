@@ -16,11 +16,11 @@ Rust の純粋な計算1つから Lean 4 の定義を生成し、性質を証明
 
 port と kernel（#931 の分割後の配置）から、割り当て・並行・外部の状態のない計算を探した。port は trait の定義だけで、計算を持たない。kernel から次の5件を挙げる。
 
-| # | 関数 | 不変条件の候補 | 過去の bug と issue | 既存の試験（PBT はどれにもない） | 道具で扱える見込み |
+| # | 関数 | 不変条件の候補 | 過去の bug と issue | 既存の試験（proptest は使っていない。乱数の性質の試験は自前の SplitMix64 で書く） | 道具で扱える見込み |
 |---|---|---|---|---|---|
-| 1 | `kernel::frequency_sketch::bits::Bits::ceiling_power_of_two`、`power_of_two_exponent` | `1 ≤ v ≤ 2^30` なら結果は2の冪で `v ≤ r < 2v`。`power_of_two_exponent` はどの入力でも桁あふれで panic しない | 移植は #177。容量が0以下の扱いは #205 の後に決めた | `bits_test.rs` の単体試験4件。スケッチ全体の MBT（`frequency_sketch_mbt_test.rs`） | **実測で通った。** 使う演算（`wrapping_sub`、`leading_zeros`、`wrapping_shl`、`as`）は全部 Aeneas の標準の模型にある |
-| 2 | `kernel::scheduler::round_up::round_up`、`wheel_deadline_for_ticks`、`fixed_rate_next_deadline` | 関数ごとに分ける。`round_up`：`delay` か `tick` が0なら `delay` をそのまま返す。それ以外では結果は `tick` の倍数で `delay ≤ r < delay + tick`、あふれたら `Duration::MAX`。`wheel_deadline_for_ticks`：`ticks` か `tick` が0なら `at`、それ以外は起点からの tick の境界、あふれたら `None`。`fixed_rate_next_deadline`：`delay < tick` なら `now` に正の遅延を足した期限（tick の倍数とは限らない）。`delay ≥ tick` では、残りの遅延（`delay - drift` を 1ns 以上に切り上げた値）が1 tick 以上なら tick の境界、1 tick 未満なら `now`。どちらでも、計算か期限があふれたら `None` | #777（受信タイムアウトと FSM タイマーの期限を tick に揃える。#526、#587、#588） | `round_up_test.rs` の単体試験4件。tick を扱う MBT は `fsm_timing.qnt` と `executor_timer_deadline.qnt` にあるが、`round_up` の式を直接表すかは確かめていない（仕様の中の `tick` の grep での判断） | 抽出は通った。`Duration` の型と `MAX`・`new`・`is_zero`・`as_nanos`、`u128::saturating_mul`、`u64::try_from(u128)` の7件が `axiom` で残る |
-| 3 | `kernel::token_bucket::token_bucket_value::TokenBucket::offer` | どの入力でも `0 ≤ available_tokens ≤ capacity`（原典と違えて `saturating_add` にした箇所が守るもの） | 移植は #188 | `token_bucket.qnt` と `token_bucket_mbt_test.rs`、`token_bucket_value_test.rs` | 未試行。`&mut self` は Aeneas の後ろ向きの関数で扱える見込み。時計の trait の `monotonic()` が返す `Duration` は `axiom` になる見込み |
+| 1 | `kernel::frequency_sketch::bits::Bits::ceiling_power_of_two`、`power_of_two_exponent` | `1 ≤ v ≤ 2^30` なら結果は2の冪で `v ≤ r < 2v`。`power_of_two_exponent` はどの入力でも桁あふれで panic しない | 移植は #177。容量が0以下の扱いは #205 の後に決めた | `bits_test.rs` の試験4件。うち `bits_follow_their_definitions` は、境界値11件と、固定 seed の SplitMix64 で作った20,000件の入力を元の定義と比べる性質の試験。スケッチ全体の MBT（`frequency_sketch_mbt_test.rs`） | **実測で通った。** 使う演算（`wrapping_sub`、`leading_zeros`、`wrapping_shl`、`as`）は全部 Aeneas の標準の模型にある |
+| 2 | `kernel::scheduler::round_up::round_up`、`wheel_deadline_for_ticks`、`fixed_rate_next_deadline` | 関数ごとに分ける。`round_up`：`delay` か `tick` が0なら `delay` をそのまま返す。それ以外では結果は `tick` の倍数で `delay ≤ r < delay + tick`、あふれたら `Duration::MAX`。`wheel_deadline_for_ticks`：`ticks` か `tick` が0なら `at`、それ以外は起点からの tick の境界、あふれたら `None`。`fixed_rate_next_deadline`：`delay < tick` なら `now` に正の遅延を足した期限（tick の倍数とは限らない）。`delay ≥ tick` では、残りの遅延（`delay - drift` を 1ns 以上に切り上げた値）が1 tick 以上なら tick の境界、1 tick 未満なら `now`。どちらでも、計算か期限があふれたら `None` | #777（受信タイムアウトと FSM タイマーの期限を tick に揃える。#526、#587、#588） | `round_up_test.rs` の試験4件（固定の入力の表。乱数の試験はない）。tick を扱う MBT は `fsm_timing.qnt` と `executor_timer_deadline.qnt` にあるが、`round_up` の式を直接表すかは確かめていない（仕様の中の `tick` の grep での判断） | 抽出は通った。`Duration` の型と `MAX`・`new`・`is_zero`・`as_nanos`、`u128::saturating_mul`、`u64::try_from(u128)` の7件が `axiom` で残る |
+| 3 | `kernel::token_bucket::token_bucket_value::TokenBucket::offer` | どの入力でも `0 ≤ available_tokens ≤ capacity`（原典と違えて `saturating_add` にした箇所が守るもの） | 移植は #188 | `token_bucket.qnt` と `token_bucket_mbt_test.rs`、`token_bucket_value_test.rs`。後者の `the_state_stays_within_the_invariants_for_random_offers` は、64 の seed で乱数の `offer` を流して不変条件を確かめる性質の試験 | 未試行。`&mut self` は Aeneas の後ろ向きの関数で扱える見込み。時計の trait の `monotonic()` が返す `Duration` は `axiom` になる見込み |
 | 4 | `kernel::frequency_sketch::counter_matrix::CounterMatrix::locate`、`new` の mask の計算 | `column < row_width`、`slot + bits ≤ 64` | #177（深さ0で行を作らない直し 76d8d22） | `fast_frequency_sketch_test.rs` と上の MBT | 未試行。`Vec` を持つ構造体なので、`locate` だけを起点にする必要がある |
 | 5 | `kernel::scheduler::wheel_state::WheelState` の添字の式（`(future_tick as usize) & wheel_mask`） | `wheel_size` が2の冪なら添字は `wheel_size` 未満。tick の wrapping の算術 | #610、#777、#938 | `wheel_state_test.rs` | 未試行。構造体が `Arc<TaskHolder>` と `VecDeque` を持つので、式を純粋な関数として切り出さない限り抽出は重い |
 
@@ -96,7 +96,7 @@ port と kernel（#931 の分割後の配置）から、割り当て・並行・
 
 `Proofs.lean` が示すことは次の2つである。
 
-- `ceiling_spec`：`1 ≤ v ≤ 2^30` を満たすすべての `i32` の `v` で、`ceiling_power_of_two v` は失敗せずに値 `r` を返す。`r` は2の冪で、`v ≤ r < 2v` を満たす。既存の `bits_test.rs` は4つの入力を見るだけで、この証明は範囲の 2^30 個の入力すべてを覆う。
+- `ceiling_spec`：`1 ≤ v ≤ 2^30` を満たすすべての `i32` の `v` で、`ceiling_power_of_two v` は失敗せずに値 `r` を返す。`r` は2の冪で、`v ≤ r < 2v` を満たす。既存の `bits_test.rs` は、境界値11件と生成した20,000件の入力を元の定義と比べる。この証明は範囲の 2^30 個の入力すべてを覆う。
 - `exponent_spec`：すべての `i32` の `v` で、`power_of_two_exponent v` は桁あふれで失敗せず、`32 - leading_zeros(v.wrapping_sub(1))` を返す（`i32::MIN` でも減算はあふれず、ビット列で計算する）。Rust の `32 - x as i32` は debug build であふれると panic するので、この定理は panic しないことの証明になる。
 
 仮定のまま残るもの：
