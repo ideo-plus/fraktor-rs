@@ -44,6 +44,8 @@ pub struct FromConfig {
 - 節の `resizer` と `pool-dispatcher`（`DeployedRouter::Pool` の `resizer`・`use_pool_dispatcher`）。`RouterConfig` がどちらも持たない。原典の `FromConfig.withResizer`・`withSupervisorStrategy` と、`overrideUnsetConfig` が写す `supervisorStrategy`・`resizer` も同じ（#1217）。
 - 節が ConsistentHashing で `Props` のルーターが別の種類の Pool か Group のとき、原典の `ConsistentHashingPool.withFallback`・`ConsistentHashingGroup.withFallback`（`ConsistentHashing.scala:357-361・427-431`）は `IllegalArgumentException` を投げる。`ActorCreationError` にこの区分が無いので、移植は節の ConsistentHashing を使う。`hashMapping` は移植の型に無い（#1218）。
 
+節が Balancing・ConsistentHashing・TailChopping のルーターを選ぶと、移植はコードで書いた `Props` と同じく、配送の口を持たない head を作る（`routing_logic_for_pool`・`routing_logic_for_group` が `None` を返す）。原典はどの種類も配送して生成を拒まないので、移植独自の誤りで拒むことはせず、振り分けの実装を #1254 で扱う。
+
 ## 解決しない FromConfig の失敗
 
 節が無いか `from-code` のとき、`FromConfig` が残る。原典では次の順で失敗する。

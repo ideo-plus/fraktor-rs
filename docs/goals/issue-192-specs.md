@@ -23,8 +23,8 @@ Pekko v2.0.0 の `actor-tests` の3つの Spec（ProviderSelectionSpec、ActorWi
 
 ## 既知のずれ
 
-- E2（bounded mailbox への普通の tell のあふれ）：即時あふれ（`pushTimeOut = 0`）時の DeadLetter 配送は [issue #246](https://github.com/j5ik2o/fraktor-ng-rs/issues/246) で対応した。原典の `pushTimeOut > 0`（待機後の時間切れ、テスト設定では 500ms・既定では 10 秒）は未対応であり、[issue #256](https://github.com/j5ik2o/fraktor-ng-rs/issues/256)（#234 の段 5）へ引き継ぐ。「作らない・除外」として書くものではなく、台帳の `cases.excluded` にも入れない（元帥の決定、2026-11-26）。
-- H2（定義に無い dispatcher／mailbox の名前）：移植は定義に無い名前を無制限のまま受け入れているが、原典は `ConfigurationException` で拒む。一時的な互換の判断（green の SupervisorMiscSpec を守るため）であり、[issue #247]( https://github.com/j5ik2o/fraktor-ng-rs/issues/247 ) で直す。台帳の `cases.excluded` には入れない（元帥の決定、2026-11-26）。
+- E2（bounded mailbox への普通の tell のあふれ）：即時あふれ（`pushTimeOut = 0`）時の DeadLetter 配送は [issue #246](https://github.com/ideo-plus/fraktor-rs/issues/246) で対応した。原典の `pushTimeOut > 0`（待機後の時間切れ、テスト設定では 500ms・既定では 10 秒）は未対応であり、[issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)（#234 の段 5）へ引き継ぐ。「作らない・除外」として書くものではなく、台帳の `cases.excluded` にも入れない（元帥の決定、2026-11-26）。
+- H2（定義に無い dispatcher／mailbox の名前）：移植は定義に無い名前を無制限のまま受け入れているが、原典は `ConfigurationException` で拒む。一時的な互換の判断（green の SupervisorMiscSpec を守るため）であり、[issue #247]( https://github.com/ideo-plus/fraktor-rs/issues/247 ) で直す。台帳の `cases.excluded` には入れない（元帥の決定、2026-11-26）。
 - M7（他のセルの FunctionRef の除去）：忠実さの判断として書く。他のセルの FunctionRef の除去は、原典の `require` に対応して panic にする形で移した。黙って何もしない形は採らなかった。除去のあとの判定も、登録表ではなくパスの親との比較で行う。
 
 ## 除外の承認

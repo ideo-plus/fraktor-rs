@@ -1,6 +1,6 @@
 # ゴール G0issue96：SupervisorTreeSpec
 
-状態: 定義済み・未発行（2026-11-22 の準備時点）。この文書は、GitHub issue #96（https://github.com/j5ik2o/fraktor-ng-rs/issues/96）の単一ノードのゴール定義である。`goal_complete_gate.py` の完了関門が先頭行から ID を取るため、ゴール ID は専用の `G0issue96` とする。CI の実文書検証が小文字の ID を要求するため、準備時の `G0Issue96` から台帳とこの文書を合わせて改めた。
+状態: 定義済み・未発行（2026-11-22 の準備時点）。この文書は、GitHub issue #96（https://github.com/ideo-plus/fraktor-rs/issues/96）の単一ノードのゴール定義である。`goal_complete_gate.py` の完了関門が先頭行から ID を取るため、ゴール ID は専用の `G0issue96` とする。CI の実文書検証が小文字の ID を要求するため、準備時の `G0Issue96` から台帳とこの文書を合わせて改めた。
 
 この準備タスク自体は、ゴール文書の作成と台帳への `goal: G0issue96` のタグ付けだけを行い、そこでは止まる（Rust テスト作成、本番編集、`status` の `green` 化、CI・workflow 変更、後続タスクの登録・開始、PR 公開、merge はしない）。一方、この文書が定義するゴールそのものの完了は、後続の `fraktor-porting-ng` run が `status` を `unported` から green へ遷移させ、単一の merge-ready な PR として提出するところまでを指す。以下の完了条件と必須ゲートは、そのゴール完了（単一の merge-ready PR）に対する要求である。
 

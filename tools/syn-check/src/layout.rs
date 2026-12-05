@@ -4,9 +4,9 @@
 /// examples) keep one predicate per layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
-  /// fraktor-ng-rs: `crates/<crate>/src/kernel/**` and `crates/<crate>/src/adaptor/**`.
+  /// This repository (fraktor-rs): `crates/<crate>/src/kernel/**` and `crates/<crate>/src/adaptor/**`.
   Ng,
-  /// The old fraktor-rs: `modules/<name>-core*/` and `modules/<name>-adaptor-std/`.
+  /// The pre-rewrite fraktor-rs (j5ik2o/fraktor-rs): `modules/<name>-core*/` and `modules/<name>-adaptor-std/`.
   /// The legacy UI fixtures and the old corpus are checked with this layout.
   Legacy,
 }

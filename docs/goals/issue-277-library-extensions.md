@@ -4,7 +4,7 @@
 
 ## 目的
 
-[Issue #277](https://github.com/j5ik2o/fraktor-ng-rs/issues/277) は、Pekko v2.0.0 の `actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala` のうち、#193 から分けた2件を移す。
+[Issue #277](https://github.com/ideo-plus/fraktor-rs/issues/277) は、Pekko v2.0.0 の `actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala` のうち、#193 から分けた2件を移す。
 
 - ケース5「allow for auto-loading of library-extensions from reference.conf」：ライブラリが申し出た拡張が、利用者が何も渡さないシステムでも作られる。
 - ケース6「not create duplicate instances when auto-loading of library-extensions」：同じ拡張が何度申し出されても、作られるのは1回だけである。

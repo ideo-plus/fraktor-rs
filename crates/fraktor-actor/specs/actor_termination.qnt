@@ -210,6 +210,15 @@
 //                            (dungeon/FaultHandling.scala:113), and the
 //                            AssertionError is the actor's own failure
 //                            (ActorCell.scala:542-543).
+//   ResumeSiblings         : the decider's Resume resumes, with the cause,
+//                            every child of the deciding actor, not only the
+//                            one that failed. Pekko's handleFailure answers
+//                            Resume with resumeChild on the failed child alone,
+//                            under all-for-one too, and warns never to resume
+//                            another child: suspend and resume go in pairs
+//                            (actor/FaultHandling.scala:365-389, 429-435).
+//                            A sibling whose own failure waits for the
+//                            decision is woken before it.
 //
 // CI runs 20 steps (scripts/quint-check-specs.sh), which do not reach every
 // deep state (a Recreate kept aside while an actor waits for its restart's
@@ -242,7 +251,7 @@ module actor_termination {
     | PreRestartPanicAborts | PreRestartPanicFatal
     | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian | MarkAnyStop | UnmarkedStopDecision
     | StashWhileTerminating | RestartWhileTerminating | NoRestopWhileTerminating
-    | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | RecreateUnsuspended
+    | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | RecreateUnsuspended | ResumeSiblings
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -261,7 +270,11 @@ module actor_termination {
   type Sys = Create | Terminate | SelfStopAfterRestart | SupervisorStop(str)
     | Resume(bool) | Suspend | Recreate | Failed(Fail) | ChildTerm(Ref)
   type Msg = Plain | TermOf(Ref)
-  type Directive = DRestart | DStop | DEscalate | DDefault
+  // DResume is the decider's Resume: handleFailure resumes the failed child
+  // with the cause (resumeChild, actor/FaultHandling.scala:373-376, 434-435),
+  // before processFailure, so it takes no restart permission and is the same
+  // under one-for-one and all-for-one.
+  type Directive = DRestart | DStop | DEscalate | DDefault | DResume
   // The notice finishTerminate has still to send, after the first one.
   type Notice = NNone | NWatchers | NParent
 
@@ -557,6 +570,7 @@ module actor_termination {
       if (x.b.restarts > 0) sendSys({ ...x, b: { ...x.b, restarts: x.b.restarts - 1 } }, n, Recreate)
       else supervisionStop(md, x, n, ROOT, kind)
     | DStop => supervisionStop(md, x, n, ROOT, kind)
+    | DResume => sendSys(x, n, Resume(true))
     | DDefault => x
     | DEscalate =>
       if (x.fnRoot or md == GuardianIgnoresFailure) {
@@ -823,6 +837,7 @@ module actor_termination {
           else sendSys(x1, c, Recreate)
         } else stopAll
       | DStop => stopAll
+      | DResume => sendTo(x0, if (md == ResumeSiblings) a.children else Set(c), Resume(true))
       | DDefault => x0
       | DEscalate =>
         failActorWith(md, { ...x0, b: { ...x0.b, fails: less(x0.b.fails) } }, n, f.kind, rd, not(untold), true)
@@ -1325,8 +1340,8 @@ module actor_termination {
     nondet n = ACTORS.oneOf()
     nondet ok = Bool.oneOf()
     nondet fails = Bool.oneOf()
-    nondet d = Set(DRestart, DStop, DEscalate, DDefault).oneOf()
-    nondet rd = Set(DRestart, DStop, DEscalate, DDefault).oneOf()
+    nondet d = Set(DRestart, DStop, DEscalate, DDefault, DResume).oneOf()
+    nondet rd = Set(DRestart, DStop, DEscalate, DDefault, DResume).oneOf()
     nondet stopKids = Bool.oneOf()
     // Only a Failed reads `d`, so on a Recreate the step reuses it for the
     // preRestart: DEscalate (a failure, so only while `fails` lasts) is a
@@ -1557,6 +1572,42 @@ module actor_termination {
       .then(receive("g", false, DRestart))
       .expect(act(w, "c1").failed == "" and act(w, "c1").suspend == 0 and act(w, "g").suspend == 0 and settled
         and invariant)
+
+  // #478: the decider's Resume answers only the child that failed
+  // (actor/FaultHandling.scala:373-376, 429-435). c1 and c2 fail in receive,
+  // and both Failed wait on p's queue when p runs: p's Failed for c1 waits
+  // before c2 is sent to, as in the system, where p's one run decides both.
+  // p resumes c1 with the cause, while c2 stays suspended with its own
+  // failure until p restarts it.
+  run aResumeAnswersOnlyTheFailedChildTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(send("c2")).then(receive("c2", true, DRestart))
+      .then(runSys("p", true, DResume, DRestart, false))
+      .expect(act(w, "c1").sys == [Resume(true)] and act(w, "c2").sys == [] and act(w, "c2").suspend == 1
+        and act(w, "c2").failed == "c2" and w.b.restarts == RESTARTS and invariant)
+      .then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "c2").sys == [Recreate] and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c2", true))
+      .expect(act(w, "c1").suspend == 0 and act(w, "c1").failed == "" and act(w, "c1").restarts == 0
+        and act(w, "c2").suspend == 0 and act(w, "c2").failed == "" and act(w, "c2").restarts == 1
+        and settled and settledMeansResumed and invariant)
+
+  // The decider's Resume under all-for-one: Pekko's handleFailure answers it
+  // before processFailure (actor/FaultHandling.scala:365-389), so p resumes
+  // c1 alone and sends c2 nothing. The replay's strategies are one-for-one,
+  // so this run is the model's only.
+  run anAllForOneResumeAnswersOnlyTheFailedChildTest =
+    initWith(Fixed, true).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(runSys("p", true, DResume, DRestart, false))
+      .expect(act(w, "c1").sys == [Resume(true)] and act(w, "c2").sys == [] and w.b.restarts == RESTARTS
+        and invariant)
+      .then(sysStep("c1", true))
+      .expect(act(w, "c1").suspend == 0 and act(w, "c1").failed == "" and act(w, "c2").suspend == 0
+        and settled and settledMeansResumed and invariant)
 
   // #332: c1 fails in receive and suspends g, and the decider of p, a
   // child of the guardian, fails on c1's own failure under one-for-one. p's
@@ -2321,6 +2372,24 @@ module actor_termination {
       .then(sysStep("p", true)).then(sysStep("c1", true))
       .expect(act(w, "c1").preRestarts == 2 and act(w, "c1").restarts == 2 and act(w, "p").sys == []
         and not(recreateWhileSuspended))
+
+  // ResumeSiblings: aResumeAnswersOnlyTheFailedChildTest, where p's Resume
+  // for c1 also wakes c2, whose own failure still waits for p. The Recreate
+  // that answers c2's failure then reaches an unsuspended c2, whose
+  // faultRecreate fails on the assert (dungeon/FaultHandling.scala:113) and
+  // tells p instead of restarting.
+  run resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest =
+    initWith(ResumeSiblings, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(send("c2")).then(receive("c2", true, DRestart))
+      .then(runSys("p", true, DResume, DRestart, false))
+      .expect(act(w, "c2").sys == [Resume(true)])
+      .then(runSys("p", true, DRestart, DRestart, false)).then(sysStep("c1", true)).then(sysStep("c2", true))
+      .expect(act(w, "c2").suspend == 0 and act(w, "c2").failed == "")
+      .then(sysStep("c2", true))
+      .expect(act(w, "c2").restarts == 0 and act(w, "c2").failed == "c2"
+        and act(w, "p").sys.select(isFailed).length() == 1 and not(recreateReachesASuspendedActor))
 
   // aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest up to p's
   // failure, where the guardian stops p instead of restarting it, so no
