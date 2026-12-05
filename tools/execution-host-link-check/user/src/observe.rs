@@ -7,7 +7,7 @@
 
 use std::panic::{catch_unwind, set_hook, AssertUnwindSafe};
 
-use fraktor_actor::kernel::{ActorSystem, PermitOutcome, ShardBoundary};
+use fraktor_actor_kernel::{ActorSystem, PermitOutcome, ShardBoundary};
 
 /// A boundary of its own that does not wrap the standard one, and names no
 /// execution context.

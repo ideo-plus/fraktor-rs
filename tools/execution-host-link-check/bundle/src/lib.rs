@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The bundle of the link check. It re-exports the kernel under its path,
-//! and picks the execution host by its features: adaptor-std's with `std`,
-//! its own without.
+//! The bundle of the link check. It picks the execution host by its
+//! features: adaptor-std's with `std`, its own without.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-
-pub use fraktor_actor_kernel as kernel;
 
 // A dependency the bundle names nowhere else is not linked. This keeps
 // adaptor-std, and the host it defines, in every binary built with `std`
@@ -17,7 +14,7 @@ extern crate fraktor_actor_adaptor_std as _;
 /// The adaptors of the standard library.
 #[cfg(all(feature = "std", not(feature = "no-channel-boundary")))]
 pub mod adaptor {
-  use crate::kernel::{Envelope, ShardBoundary};
+  use fraktor_actor_kernel::{Envelope, ShardBoundary};
 
   /// The standard boundary: adaptor-std's channel, carrying envelopes.
   #[derive(Default)]
