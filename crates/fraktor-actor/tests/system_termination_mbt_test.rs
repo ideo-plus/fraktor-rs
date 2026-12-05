@@ -23,10 +23,14 @@
 // `request(RootFailure)` send `Kill` to `/system` and to the root guardian, the
 // hook actions register, stop, or release a termination hook,
 // `stopSystemChild` stops the child of `/system` through `ActorSystem::stop`,
-// and `registerCallback` registers a termination callback. Everything else the
-// model does (`postStop`, `closeRef`, `finish`, the phases of the system
-// guardian, the callbacks and the completion of `whenTerminated`) is the
-// system's own work, so the replay compares the model with the system wherever
+// and `registerCallback` registers a termination callback. `drive` tells the
+// leaf a message; its `receive` calls the system back as the run's
+// `reenterRegister` and `reenterTerminate` between `drive` and `release` say,
+// and the termination callback that runs last calls it back as the run's
+// `reenterRegister` between `runCallbacks` and `callbacksReturn` says (#1288).
+// Everything else the model does (`postStop`, `closeRef`, `finish`, the
+// phases of the system guardian, the end the `receive` reserved, the
+// callbacks and the completion of `whenTerminated`) is the system's own work, so the replay compares the model with the system wherever
 // the system has nothing left to do: before each input and at the end of the
 // run.
 //
@@ -47,7 +51,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::Context;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Wake, Waker};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -56,7 +60,7 @@ use fraktor_actor_kernel::kernel::actor::{
   TerminationHookDone,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
@@ -99,6 +103,7 @@ struct Traces {
   stop_child_while_waiting_test: Vec<Step>,
   system_failure_test: Vec<Step>,
   root_failure_test: Vec<Step>,
+  terminate_from_receive_test: Vec<Step>,
 }
 
 impl Traces {
@@ -117,6 +122,7 @@ impl Traces {
       ("stopChildWhileWaitingTest", self.stop_child_while_waiting_test),
       ("systemFailureTest", self.system_failure_test),
       ("rootFailureTest", self.root_failure_test),
+      ("terminateFromReceiveTest", self.terminate_from_receive_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -174,15 +180,95 @@ impl std::fmt::Display for Difference {
 
 type HeldRef = Arc<Mutex<Option<FunctionRef>>>;
 
+/// The replay's system. The leaf's `receive` takes it to call `terminate()`,
+/// so a drive runs the system through a `WeakActorSystem` without holding it.
+type SharedSystem = Arc<Mutex<Option<ActorSystem>>>;
+
+/// The termination callbacks the replay registers. Each records its name
+/// when it runs; the first registered, which runs last, then registers
+/// `from_callback`, as the run's `reenterRegister` inside the callbacks.
+#[derive(Clone)]
+struct Callbacks {
+  log: Log,
+  system: Arc<Mutex<Option<WeakActorSystem>>>,
+  from_callback: Arc<Mutex<Option<String>>>,
+}
+
+impl Callbacks {
+  fn new(log: Log) -> Self {
+    Self { log, system: Arc::default(), from_callback: Arc::default() }
+  }
+
+  fn callback(&self, name: String) -> impl FnOnce() + Send + 'static {
+    let log = self.log.clone();
+    let system = self.system.lock().expect("the handle").clone().expect("the replay set the handle");
+    let reentry = self.from_callback.lock().expect("the name").take();
+    move || {
+      log.push(name);
+      if let Some(other) = reentry {
+        let accepted = system.register_on_termination({
+          let log = log.clone();
+          let other = other.clone();
+          move || log.push(other)
+        });
+        if accepted.is_err() {
+          log.push(format!("refused:{other}"));
+        }
+      }
+    }
+  }
+
+  fn record_refusal(&self, name: &str, accepted: bool) {
+    if !accepted {
+      self.log.push(format!("refused:{name}"));
+    }
+  }
+}
+
+/// The calls the leaf's `receive` makes into the system, in order.
+#[derive(Clone)]
+enum Reentry {
+  Terminate,
+  Register(String),
+}
+
+/// What the leaf needs to call the system back from its `receive`.
+#[derive(Clone)]
+struct ReceiveReentries {
+  system: Weak<Mutex<Option<ActorSystem>>>,
+  calls: Arc<Mutex<Vec<Reentry>>>,
+  callbacks: Callbacks,
+}
+
 /// The leaf of the model: it owns a function ref whose handler records
 /// `handler`, and its `post_stop` records `postStop` and tells the ref once.
+/// Its `receive` records `receive`, calls the system back, and records
+/// `receiveReturns`.
 struct Leaf {
   reference: HeldRef,
   log: Log,
+  reentries: ReceiveReentries,
 }
 
 impl Actor for Leaf {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.log.push("receive");
+    let calls = self.reentries.calls.lock().expect("the calls").clone();
+    for call in calls {
+      match call {
+        | Reentry::Terminate => {
+          let shared = self.reentries.system.upgrade().expect("the replay holds the system");
+          shared.lock().expect("the system").as_mut().expect("the system is there").terminate();
+        },
+        | Reentry::Register(name) => {
+          let callback = self.reentries.callbacks.callback(name.clone());
+          let accepted = context.system().register_on_termination(callback).is_ok();
+          self.reentries.callbacks.record_refusal(&name, accepted);
+        },
+      }
+    }
+    self.log.push("receiveReturns");
+  }
 
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let log = self.log.clone();
@@ -207,6 +293,7 @@ impl Actor for Idle {
 struct Parent {
   reference: HeldRef,
   log: Log,
+  reentries: ReceiveReentries,
 }
 
 impl Actor for Parent {
@@ -215,8 +302,12 @@ impl Actor for Parent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let reference = self.reference.clone();
     let log = self.log.clone();
+    let reentries = self.reentries.clone();
     context
-      .actor_of(Props::new(move || Leaf { reference: reference.clone(), log: log.clone() }), "leaf")
+      .actor_of(
+        Props::new(move || Leaf { reference: reference.clone(), log: log.clone(), reentries: reentries.clone() }),
+        "leaf",
+      )
       .expect("the leaf's name is free");
     context.actor_of(Props::new(|| Idle), "sibling").expect("the sibling's name is free");
   }
@@ -251,26 +342,35 @@ impl Wake for CompletionWaker {
 }
 
 struct World {
-  system: ActorSystem,
+  system: SharedSystem,
+  weak: WeakActorSystem,
   // Keeps the recorder's system running while `system` ends.
   _outside: ActorSystem,
   log: Log,
   leaf: ActorRef,
   system_child: ActorRef,
   hooks: BTreeMap<String, (ActorRef, Arc<Mutex<usize>>)>,
+  calls: Arc<Mutex<Vec<Reentry>>>,
+  callbacks: Callbacks,
 }
 
 impl World {
   fn new(name: &str) -> Self {
     let mut system = ActorSystem::new(name, Arc::new(ChannelBoundary::new()));
+    let shared = SharedSystem::default();
     let log = Log::default();
+    let callbacks = Callbacks::new(log.clone());
+    *callbacks.system.lock().expect("the handle") = Some(system.downgrade());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let reentries =
+      ReceiveReentries { system: Arc::downgrade(&shared), calls: calls.clone(), callbacks: callbacks.clone() };
     let reference = HeldRef::default();
     let parent = system
       .actor_of_named(
         Props::new({
           let reference = reference.clone();
           let log = log.clone();
-          move || Parent { reference: reference.clone(), log: log.clone() }
+          move || Parent { reference: reference.clone(), log: log.clone(), reentries: reentries.clone() }
         }),
         "parent",
       )
@@ -332,7 +432,43 @@ impl World {
     }
     system.run_until_idle();
     assert!(log.entries().is_empty(), "nothing has ended yet: {:?}", log.entries());
-    Self { system, _outside: outside, log, leaf, system_child, hooks }
+    let weak = system.downgrade();
+    *shared.lock().expect("the system") = Some(system);
+    Self { system: shared, weak, _outside: outside, log, leaf, system_child, hooks, calls, callbacks }
+  }
+
+  /// Runs `body` on the system. The leaf's `receive` takes the system too, so
+  /// a drive that reaches it must not run inside `body`.
+  fn with<R>(&self, body: impl FnOnce(&mut ActorSystem) -> R) -> R {
+    body(self.system.lock().expect("the system").as_mut().expect("the system is there"))
+  }
+
+  /// Sets what the leaf's `receive` and the last termination callback call
+  /// back into the system: the run's calls between `drive` and `release`,
+  /// and between `runCallbacks` and `callbacksReturn`.
+  fn script(&self, steps: &[Step]) {
+    let mut region = "none";
+    for step in steps {
+      let action = step.action.as_str();
+      match action {
+        | "drive" => region = "receive",
+        | "runCallbacks" => region = "callbacks",
+        | "release" | "callbacksReturn" => region = "none",
+        | "reenterTerminate" => {
+          assert_eq!(region, "receive", "terminate() is called back from the receive");
+          self.calls.lock().expect("the calls").push(Reentry::Terminate);
+        },
+        | _ if action.starts_with("reenterRegister(") => {
+          let name = callback_name(action);
+          match region {
+            | "receive" => self.calls.lock().expect("the calls").push(Reentry::Register(name)),
+            | "callbacks" => *self.callbacks.from_callback.lock().expect("the name") = Some(name),
+            | other => panic!("{action} outside a call into user code: {other}"),
+          }
+        },
+        | _ => {},
+      }
+    }
   }
 
   fn hook(&self, action: &str) -> &ActorRef {
@@ -344,43 +480,49 @@ impl World {
   /// takes by itself.
   fn drive(&mut self, action: &str) -> bool {
     match action {
-      | "request(Individual)" => {
-        self.system.stop(&self.leaf);
-        self.system.run_until_idle();
-      },
+      | "request(Individual)" => self.with(|system| {
+        system.stop(&self.leaf);
+        system.run_until_idle();
+      }),
       | "request(System)" => {
-        self.system.terminate();
+        self.with(|system| system.terminate());
       },
-      | "request(SystemFailure)" | "request(RootFailure)" => {
-        let root = self.system.dead_letters().path().parent();
+      | "request(SystemFailure)" | "request(RootFailure)" => self.with(|system| {
+        let root = system.dead_letters().path().parent();
         let guardian = if action == "request(RootFailure)" { root } else { root.with_child("system") };
-        self.system.actor_selection(&guardian).tell(Kill, self.system.dead_letters());
-        self.system.run_until_idle();
-      },
+        system.actor_selection(&guardian).tell(Kill, system.dead_letters());
+        system.run_until_idle();
+      }),
       | _ if action.starts_with("registerCallback(") => {
-        let name = action.split('"').nth(1).unwrap_or_else(|| panic!("no callback named in {action}")).to_string();
-        let log = self.log.clone();
-        let entry = name.clone();
-        if self.system.register_on_termination(move || log.push(entry)).is_err() {
-          self.log.push(format!("refused:{name}"));
-        }
+        let name = callback_name(action);
+        let callback = self.callbacks.callback(name.clone());
+        let accepted = self.with(|system| system.register_on_termination(callback).is_ok());
+        self.callbacks.record_refusal(&name, accepted);
       },
-      | _ if action.starts_with("registerHook(") => {
-        self.hook(action).tell("register", self.system.dead_letters());
-        self.system.run_until_idle();
-      },
+      | _ if action.starts_with("registerHook(") => self.with(|system| {
+        self.hook(action).tell("register", system.dead_letters());
+        system.run_until_idle();
+      }),
       | _ if action.starts_with("hookDieBeforeUser(") || action.starts_with("hookDieWhileWaiting(") => {
         let hook = self.hook(action).clone();
-        self.system.stop(&hook);
-        self.system.run_until_idle();
+        self.with(|system| {
+          system.stop(&hook);
+          system.run_until_idle();
+        });
       },
-      | _ if action.starts_with("hookFinish(") => {
-        self.hook(action).tell("release", self.system.dead_letters());
-        self.system.run_until_idle();
-      },
-      | "stopSystemChild" => {
-        self.system.stop(&self.system_child);
-        self.system.run_until_idle();
+      | _ if action.starts_with("hookFinish(") => self.with(|system| {
+        self.hook(action).tell("release", system.dead_letters());
+        system.run_until_idle();
+      }),
+      | "stopSystemChild" => self.with(|system| {
+        system.stop(&self.system_child);
+        system.run_until_idle();
+      }),
+      // The leaf's `receive` takes the system, so the drive runs it through
+      // the weak handle.
+      | "drive" => {
+        self.leaf.tell("drive", self.weak.dead_letters());
+        self.weak.run_until_idle();
       },
       | "init"
       | "postStop"
@@ -388,8 +530,12 @@ impl World {
       | "enterSgTerminating"
       | "completeSgHooks"
       | "runCallbacks"
+      | "callbacksReturn"
+      | "reenterTerminate"
+      | "release"
+      | "settleReserved"
       | "completeWhenTerminated" => return false,
-      | _ if action.starts_with("finish(") => return false,
+      | _ if action.starts_with("finish(") || action.starts_with("reenterRegister(") => return false,
       | _ => panic!("unknown system termination action {action}"),
     }
     true
@@ -407,17 +553,25 @@ impl World {
       stopped_hooks: self
         .hooks
         .iter()
-        .filter(|(_, (hook, _))| self.system.is_actor_terminated(hook))
+        .filter(|(_, (hook, _))| self.weak.is_actor_terminated(hook))
         .map(|(name, _)| name.clone())
         .collect(),
-      terminated: self.system.is_terminated(),
-      outcome: self.system.when_terminated().result().map(|outcome| if outcome.is_ok() { "ok" } else { "failed" }),
+      terminated: self.with(|system| system.is_terminated()),
+      outcome: self
+        .with(|system| system.when_terminated())
+        .result()
+        .map(|outcome| if outcome.is_ok() { "ok" } else { "failed" }),
     }
   }
 }
 
+fn callback_name(action: &str) -> String {
+  action.split('"').nth(1).unwrap_or_else(|| panic!("no callback named in {action}")).to_string()
+}
+
 fn is_input(action: &str) -> bool {
-  action.starts_with("request(")
+  action == "drive"
+    || action.starts_with("request(")
     || action.starts_with("registerHook(")
     || action.starts_with("hookDieBeforeUser(")
     || action.starts_with("hookDieWhileWaiting(")
@@ -430,6 +584,7 @@ fn is_input(action: &str) -> bool {
 /// differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
   let mut world = World::new(run);
+  world.script(steps);
   // The hooks the system guardian tells when it starts to terminate.
   let mut notified = BTreeMap::new();
   for (index, step) in steps.iter().enumerate() {
@@ -465,7 +620,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
 #[test]
 fn system_termination_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("system_termination_traces.json")).runs();
-  assert_eq!(runs.len(), 9, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 10, "every replayed run is in the fixture");
   let differences: Vec<_> = runs
     .into_iter()
     .filter_map(|(run, steps)| replay(run, &steps).err().map(|difference| format!("{run}, {difference}")))
@@ -492,12 +647,16 @@ fn assert_rejects_with(fixture: &str, expected: &[(&str, &str, &[&str])], check:
 
 fn assert_log_counts(run: &str, difference: &Difference, events: &[&str], model_count: usize) {
   for &event in events {
-    assert_eq!(
-      (difference.model.count(event), difference.system.count(event)),
-      (model_count, 1),
-      "{run}: {event} counts (model, system) at {difference}"
-    );
+    assert_log_counts_of(run, difference, event, (model_count, 1));
   }
+}
+
+fn assert_log_counts_of(run: &str, difference: &Difference, event: &str, counts: (usize, usize)) {
+  assert_eq!(
+    (difference.model.count(event), difference.system.count(event)),
+    counts,
+    "{run}: {event} counts (model, system) at {difference}"
+  );
 }
 
 // Negative control: a copy of the spec whose `postStop` no longer reaches the
@@ -507,7 +666,7 @@ fn assert_log_counts(run: &str, difference: &Difference, events: &[&str], model_
 fn system_termination_replay_rejects_the_no_handler_mutant() {
   let mutant = Traces::load(include_str!("system_termination_no_handler_traces.json"));
   let runs = mutant.runs();
-  assert_eq!(runs.len(), 9);
+  assert_eq!(runs.len(), 10);
   for (run, steps) in runs {
     let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
     assert_log_counts(run, &difference, &["handler"], 0);
@@ -638,3 +797,33 @@ fn system_termination_replay_rejects_the_completes_before_callbacks_mutant() {
     &[("ordinaryTest", "runCallbacks", &["log"])],
   );
 }
+
+// Negative control (#688, #708): a copy whose `terminate()` from the leaf's
+// `receive` ends the system on the spot. The system reserves the end, so the
+// caller's `postStop` and the whole end come after its `receive` returns.
+#[test]
+fn system_termination_replay_rejects_the_terminate_at_once_in_the_receive_mutant() {
+  assert_rejects_with(
+    include_str!("system_termination_terminate_at_once_in_the_receive_traces.json"),
+    &[("terminateFromReceiveTest", "completeWhenTerminated", &["log"])],
+    |run, difference| {
+      let returns = |log: &[String]| log.iter().position(|entry| entry == "receiveReturns");
+      let post_stop = |log: &[String]| log.iter().position(|entry| entry == "postStop");
+      assert!(post_stop(&difference.model.log) < returns(&difference.model.log), "{run}, {difference}");
+      assert!(returns(&difference.system.log) < post_stop(&difference.system.log), "{run}, {difference}");
+    },
+  );
+}
+
+// Negative control: a copy that accepts a registration from a termination
+// callback. The system refuses it, as Pekko's `TerminationCallbacks.add` does
+// once the callbacks have started.
+#[test]
+fn system_termination_replay_rejects_the_register_from_a_callback_mutant() {
+  assert_rejects_with(
+    include_str!("system_termination_register_from_a_callback_traces.json"),
+    &[("terminateFromReceiveTest", "completeWhenTerminated", &["log"])],
+    |run, difference| assert_log_counts_of(run, difference, "refused:cbC", (0, 1)),
+  );
+}
+
