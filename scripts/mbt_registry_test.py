@@ -205,6 +205,22 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / mbt_registry.QUINT_FILE).read_text())["specs"], specs)
         self.assertFalse((self.root / mbt_registry.QUINT_DIR).exists())
 
+    def test_a_split_keeps_a_registry_that_has_no_entries(self):
+        write(self.root, mbt_registry.REPLAYS_FILE, {})
+        write(self.root, mbt_registry.TARGETS_FILE, {"targets": {}, "retired": {"bug-9": "#9 を外した"}})
+        mbt_registry.split(self.root)
+        self.assertEqual(mbt_test_selection.load_replays(self.root), [])
+        self.assertTrue(mbt_registry.exists(self.tree, mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR, mbt_registry.RETIRED_DIR))
+        self.assertFalse((self.root / mbt_registry.TARGETS_FILE).exists())
+
+    def test_a_single_file_without_its_list_is_rejected(self):
+        write(self.root, mbt_registry.TARGETS_FILE, {"target": {}})
+        with self.assertRaisesRegex(ValueError, "`targets` がない"):
+            mbt_registry.load_targets(self.tree)
+        write(self.root, mbt_registry.QUINT_FILE, {"spec": []})
+        with self.assertRaisesRegex(ValueError, "`specs` がない"):
+            mbt_registry.load_quint(self.tree)
+
     def test_a_retired_target_is_read_from_its_own_file(self):
         write(self.root, f"{mbt_registry.RETIRED_DIR}/bug-9.json", "#9 の対象を別の run へ移管")
         self.assertEqual(mbt_registry.load_targets(self.tree)["retired"], {"bug-9": "#9 の対象を別の run へ移管"})

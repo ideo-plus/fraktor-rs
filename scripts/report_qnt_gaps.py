@@ -337,9 +337,9 @@ def collect_sections(root, base, selection_job, directory):
     tree = mbt_registry.WorkTree(root)
     registries = (
         (mbt_registry.REPLAYS_FILE, mbt_registry.REPLAYS_DIR),
-        (mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR),
+        (mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR, mbt_registry.RETIRED_DIR),
     )
-    missing = [f"{file}・{directory}/" for file, directory in registries if not mbt_registry.exists(tree, file, directory)]
+    missing = [f"{file}・{dirs[0]}/" for file, *dirs in registries if not mbt_registry.exists(tree, file, *dirs)]
     replays = mbt_registry.load_replays(tree)
     catalog = mbt_registry.load_targets(tree)
     checks = check_targets(root, replays, catalog["targets"])

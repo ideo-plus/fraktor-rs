@@ -185,7 +185,7 @@ class Route:
 
 def catalog_routes(snapshot):
     """Read the targets and replays of one snapshot as routes keyed by target ID."""
-    if not mbt_registry.exists(snapshot, mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR):
+    if not mbt_registry.exists(snapshot, mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR, mbt_registry.RETIRED_DIR):
         return {}
     try:
         targets = mbt_registry.load_targets(snapshot)["targets"]

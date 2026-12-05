@@ -42,7 +42,7 @@ REPLAYS_FILE = "mbt-replays.json"
 REPLAYS_DIR = "mbt-replays"
 QUINT_FILE = "quint-verify.json"
 QUINT_DIR = "quint-verify"
-SOURCES = (TARGETS_FILE, TARGETS_DIR, REPLAYS_FILE, REPLAYS_DIR, QUINT_FILE, QUINT_DIR)
+REGISTRIES = ((TARGETS_FILE, TARGETS_DIR, RETIRED_DIR), (REPLAYS_FILE, REPLAYS_DIR), (QUINT_FILE, QUINT_DIR))
 
 
 @dataclass(frozen=True)
@@ -115,19 +115,32 @@ def require_object(value, path):
     return value
 
 
-def exists(tree, single_file, directory):
-    return tree.read(single_file) is not None or bool(tree.names(directory))
+def exists(tree, single_file, *directories):
+    return tree.read(single_file) is not None or any(tree.names(directory) for directory in directories)
 
 
-def require(tree, single_file, directory):
-    if not exists(tree, single_file, directory):
-        raise ValueError(f"`{single_file}` も `{directory}/` の登録も無い")
+def require(tree, single_file, *directories):
+    if not exists(tree, single_file, *directories):
+        raise ValueError(f"`{single_file}` も `{directories[0]}/` の登録も無い")
+
+
+def presence(tree):
+    return tuple(exists(tree, *registry) for registry in REGISTRIES)
+
+
+def required_key(document, key, kind, path):
+    if key not in document:
+        raise ValueError(f"`{path}` に `{key}` がない")
+    if not isinstance(document[key], kind):
+        raise ValueError(f"`{path}` の `{key}` の形が違う")
+    return document[key]
 
 
 def load_targets(tree):
     """The targets and retired targets, as ``{"targets": ..., "retired": ...}``."""
-    document = require_object(legacy(tree, TARGETS_FILE, {}), TARGETS_FILE)
-    merged = {"targets": dict(document.get("targets", {})), "retired": dict(document.get("retired", {}))}
+    document = require_object(legacy(tree, TARGETS_FILE, {"targets": {}}), TARGETS_FILE)
+    targets = required_key(document, "targets", dict, TARGETS_FILE)
+    merged = {"targets": dict(targets), "retired": dict(document.get("retired", {}))}
     for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
         for key, path, value in entry_files(tree, directory):
             if section == "targets":
@@ -153,7 +166,7 @@ def load_replays(tree):
 def load_quint(tree):
     """The Quint verify manifest, as ``{"specs": [...]}``. Each spec appears once."""
     document = require_object(legacy(tree, QUINT_FILE, {"specs": []}), QUINT_FILE)
-    specs = list(document.get("specs", []))
+    specs = list(required_key(document, "specs", list, QUINT_FILE))
     origin = {entry["spec"]: QUINT_FILE for entry in specs}
     for key, path, value in entry_files(tree, QUINT_DIR):
         entry = require_object(value, path)
@@ -201,21 +214,28 @@ def split(root):
     """Move every entry of the single files into its own file and delete the single files.
 
     The result is built and compared in a scratch copy first, so a failed split changes nothing.
+    A single file with no entries stays, so a registry that existed still exists.
     """
-    before = dump(WorkTree(root))
+    before = (dump(WorkTree(root)), presence(WorkTree(root)))
     planned = planned_files(WorkTree(root))
     with tempfile.TemporaryDirectory() as scratch:
         staged = Path(scratch)
-        for directory in (TARGETS_DIR, REPLAYS_DIR, QUINT_DIR):
-            if (root / directory).is_dir():
-                shutil.copytree(root / directory, staged / directory)
+        for registry in REGISTRIES:
+            if (root / registry[0]).is_file():
+                (staged / registry[0]).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / registry[0], staged / registry[0])
+            if (root / registry[1]).is_dir():
+                shutil.copytree(root / registry[1], staged / registry[1])
         for path, value in planned.items():
             write_json(staged / path, value)
-        if dump(WorkTree(staged)) != before:
+        moved = [registry[0] for registry in REGISTRIES if any(WorkTree(staged).names(d) for d in registry[1:])]
+        for path in moved:
+            (staged / path).unlink(missing_ok=True)
+        if (dump(WorkTree(staged)), presence(WorkTree(staged))) != before:
             raise ValueError("分けた後の登録が分ける前と一致しない")
     for path, value in planned.items():
         write_json(root / path, value)
-    for path in (TARGETS_FILE, REPLAYS_FILE, QUINT_FILE):
+    for path in moved:
         (root / path).unlink(missing_ok=True)
 
 
