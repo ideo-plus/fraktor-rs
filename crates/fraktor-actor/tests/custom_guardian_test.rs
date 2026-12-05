@@ -28,8 +28,9 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, PoisonPill, Props, UnsupportedOperationException,
+  Actor, ActorContext, ActorCreationError, PoisonPill, Props, Terminated, UnsupportedOperationException,
 };
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
@@ -253,4 +254,74 @@ fn a_test_actor_without_a_supervisor_is_a_child_of_the_provided_guardian() {
   let guardian_at = stops.iter().position(|entry| entry == "guardian:post_stop").expect("the guardian stopped");
   let probe_at = stops.iter().position(|entry| entry == "probe:post_stop").expect("the test actor stopped");
   assert!(probe_at < guardian_at, "the guardian stops after its test actor child: {stops:?}");
+}
+
+/// A guardian that keeps sending itself a tick, from `pre_start` on.
+struct Ticking {
+  ticks: Arc<Mutex<usize>>,
+}
+
+impl Actor for Ticking {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.self_ref().tell("tick", context.self_ref());
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    *self.ticks.lock().expect("ticks lock") += 1;
+    context.self_ref().tell("tick", context.self_ref());
+  }
+}
+
+// Pekko starts the guardian on its dispatcher, apart from building the system,
+// so a guardian that always has work left does not keep `with_guardian` from
+// returning.
+#[test]
+fn with_guardian_returns_for_a_guardian_that_always_has_work() {
+  let ticks = Arc::new(Mutex::new(0));
+  let props = Props::new({
+    let ticks = ticks.clone();
+    move || Ticking { ticks: ticks.clone() }
+  });
+  let mut system = ActorSystem::with_guardian(
+    "customGuardianTicking",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty(),
+    props,
+  );
+  assert_eq!(*ticks.lock().expect("ticks lock"), 0, "the guardian has not run while the system was built");
+
+  for _ in 0..4 {
+    system.run_one();
+  }
+  assert!(*ticks.lock().expect("ticks lock") > 0, "the guardian runs once the system is driven");
+
+  system.terminate();
+  system.run_until_idle();
+  assert!(system.is_terminated());
+}
+
+// The guardian is a cell, so its watchers hear of its end once, from the cell,
+// and not again when the system ends the `/user` branch.
+#[test]
+fn a_watcher_of_the_provided_guardian_is_told_once() {
+  let log = Log::default();
+  let mut system = guarded_system("customGuardianWatcher", &log);
+  let told = Arc::new(Mutex::new(0));
+  let watcher = system.function_ref("guardianWatcher", {
+    let told = told.clone();
+    move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some() {
+        *told.lock().expect("told lock") += 1;
+      }
+    }
+  });
+  let guardian = system.guardian();
+  system.watch(&watcher, &guardian);
+  system.run_until_idle();
+
+  system.terminate();
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert_eq!(*told.lock().expect("told lock"), 1);
 }

@@ -36,5 +36,13 @@ FIXTURE = actor_fixture("custom_guardian",
             ("    refused' = refused + 1,\n    accepted' = accepted,\n",
              "    refused' = refused,\n    accepted' = accepted + 1,\n"),
         ), ("guardianStopsItselfTest", "terminateStopsTheGuardianTest")),
+        # The end stops `/system` first and the child last.
+        Mutant("reversed_end_order", (
+            ("log' = [\"child\", \"guardian\", \"service\"],", "log' = [\"service\", \"guardian\", \"child\"],"),
+        )),
+        # The end fails `when_terminated`, as a failure of the root guardian does.
+        Mutant("root_fails", (
+            ("outcome' = \"ok\",", "outcome' = \"failed\","),
+        )),
     ),
 )

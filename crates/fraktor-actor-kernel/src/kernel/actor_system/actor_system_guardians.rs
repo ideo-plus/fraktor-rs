@@ -56,7 +56,9 @@ impl ActorSystem {
   ///
   /// Panics as [`with_setup`](Self::with_setup) does.
   pub fn with_guardian(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup, guardian: Props) -> Self {
-    Self::start(name, boundary, setup, Some(guardian)).with_library_extensions()
+    let system = Self::start(name, boundary, setup, Some(guardian)).with_library_extensions();
+    Executor::lend(&system.executor, |executor| executor.start_user_guardian());
+    system
   }
 
   /// Returns the handle of the `/user` guardian, which supervises the

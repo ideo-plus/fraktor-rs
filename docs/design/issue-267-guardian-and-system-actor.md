@@ -109,11 +109,12 @@ MBT：`system_termination.qnt` の `systemChild` は、`/system` の子の終わ
 
 | 擬似の guardian の振る舞い | 既定の系 | guardian を与えた系 |
 |:--|:--|:--|
-| `StopChild`（`ActorSystem::stop` がトップレベルの actor に） | executor が子を止める | 原典どおり普通のメッセージとして cell に届く。cell が扱わなければ unhandled |
+| `StopChild`（`ActorSystem::stop` がトップレベルの actor に） | executor が子を止める | 原典どおり普通のメッセージとして cell に届く。原典の `autoReceiveMessage` は `StopChild` を扱わない（`ActorCell.scala:587-601`）ので、cell が扱わなければ unhandled で、子は止まらない |
 | `Kill` | guardian の失敗として系を終える | cell の `ActorKilledException`。親の root の strategy が Stop にし、系が終わる |
 | `PoisonPill` | guardian を止め、系を終える | cell が止まり、系が終わる |
 | `Identify` | executor が答える | cell の普通の `Identify` の扱い |
 | watch の配達（`UserGuardianWatchDelivery`） | executor が guardian の hook を走らせる | 使わない。cell の death watch が扱う |
+| guardian の watcher への通知 | `/user` の枝が終わったときに executor が知らせる | cell が終わるときに知らせる。`/user` の枝の終わりでは知らせ直さない |
 | `user_guardian_*` の旗 | 使う | 使わない |
 | `stop_user_guardian` | トップレベルの actor を止め、空なら終了を予約する | 同じ（トップレベルの actor は cell の子）。cell 自身は、`terminate` が `/user` の枝を止めるときに止まる |
 | guardian の終わり | executor が `guardian_stopped` を呼ぶ | cell の終わり（`finish_terminate`）で `guardian_stopped` を呼び、終了を予約する |
@@ -127,7 +128,7 @@ MBT：`system_termination.qnt` の `systemChild` は、`/system` の子の終わ
 
 - cell は deployer を引かずに作り、router の Props も router にしない（原典の `new LocalActorRef` に合わせる）。
 - dispatcher は、Props が dispatcher を指していなければ既定の dispatcher にする。fraktor には internal dispatcher が無いので、既定の系と区別できる違いは今は無い。#256 の後に見直す。
-- `Create` は系の起動の中で積まれ、`start` の最後の `run_until_idle` で走る。したがって guardian の `pre_start` は、ライブラリの拡張の生成より前に走る。原典では `provider.init` が guardian を始め、その `preStart` は dispatcher の上で拡張の生成と並んで走るので、順は決まっていない。fraktor の順は、原典で起こりうる順の1つである。typed の `GuardianStartupBehavior` は、系ができた後に届く `Start` を待ってから利用者の Behavior を始めるので、この順に頼らない。
+- guardian の cell は起動の中で据えるが、`Create` はまだ積まない。`with_guardian` がライブラリの拡張を作り終えてから `Create` を積む（`start_user_guardian`）。したがって guardian の `pre_start` は、系ができた後、利用者が系を最初に動かしたときに走る。原典では `provider.init` が guardian を始め、その `preStart` は dispatcher の上で系の生成とは別に走るので、系の生成は guardian の仕事の終わりを待たない。fraktor も、自分へ送り続ける guardian があっても `with_guardian` は戻る。typed の `GuardianStartupBehavior` は、系ができた後に届く `Start` を待ってから利用者の Behavior を始めるので、この順に頼らない。
 
 ### 4.4 外からの生成の拒否
 
@@ -150,7 +151,7 @@ MBT：`system_termination.qnt` の `systemChild` は、`/system` の子の終わ
 - 入力：外からの生成、guardian へのメッセージ、guardian が自分で止まる、`PoisonPill`、guardian の失敗、`terminate`。
 - 不変条件：外からの生成はいつも拒まれる。系の終わりは guardian の終わりと同時で、post stop の順は子、guardian、`/system` の actor。root guardian は失敗しない（`when_terminated` は `Ok`）。
 - 再生：`crates/fraktor-actor/tests/custom_guardian_mbt_test.rs` が、`with_guardian` で作った系で各 run を流し、各段で model と比べる。
-- 負の対照：guardian の終わりで系が終わらない版（`guardian_end_keeps_system`）と、外からの生成を受ける版（`outside_accepted`）を、`scripts/quint_fixtures/custom_guardian.py` が書く。再生がそれぞれを、変えた段で退けることを確かめる。
+- 負の対照：不変条件ごとに1つ、壊した版を `scripts/quint_fixtures/custom_guardian.py` が書く。guardian の終わりで系が終わらない版（`guardian_end_keeps_system`）、外からの生成を受ける版（`outside_accepted`）、終わりの順が逆の版（`reversed_end_order`）、root が失敗する版（`root_fails`）である。再生がそれぞれを、変えた段で退けることを確かめる。
 
 ケース 19 の試験は `crates/fraktor-actor/tests/actor_system_spec.rs` に移す（原典 `ActorSystemSpec.scala:394-411`）。振る舞いの試験は `crates/fraktor-actor/tests/custom_guardian_test.rs` に置く。
 

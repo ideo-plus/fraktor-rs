@@ -27,8 +27,10 @@
 // model after every step.
 //
 // The negative controls replay the broken copies of the spec that
-// `scripts/quint_run_fixtures.py` writes, and check the step where the system
-// rejects each one.
+// `scripts/quint_run_fixtures.py` writes, one for each invariant: the end
+// leaves the system running, an outside creation is accepted, the end stops in
+// the reverse order, and the end fails the root guardian. Each check names the
+// step where the system rejects the copy.
 
 use std::sync::{Arc, Mutex};
 
@@ -304,6 +306,40 @@ fn custom_guardian_replay_rejects_the_outside_accepted_mutant() {
           && difference.system.refused == 1 => {},
       | Ok(()) => panic!("{run}: the system follows a model that accepts a top-level actor from outside"),
       | Err(difference) => panic!("{run}: the system must refuse the first outside creation: {difference:?}"),
+    }
+  }
+}
+
+const END_ACTIONS: [&str; 4] = ["stopGuardian", "poisonGuardian", "failGuardian", "terminate"];
+
+#[test]
+fn custom_guardian_replay_rejects_the_reversed_end_order_mutant() {
+  let runs = Traces::load(include_str!("custom_guardian_reversed_end_order_traces.json")).runs();
+  assert_eq!(runs.len(), 4);
+  for (run, steps) in runs {
+    match replay(run, &steps) {
+      | Err(difference)
+        if END_ACTIONS.contains(&difference.action.as_str())
+          && difference.model.log == ["service", "guardian", "child"]
+          && difference.system.log == ["child", "guardian", "service"] => {},
+      | Ok(()) => panic!("{run}: the system follows an end that stops /system first"),
+      | Err(difference) => panic!("{run}: the system must stop the child, the guardian, then /system: {difference:?}"),
+    }
+  }
+}
+
+#[test]
+fn custom_guardian_replay_rejects_the_root_fails_mutant() {
+  let runs = Traces::load(include_str!("custom_guardian_root_fails_traces.json")).runs();
+  assert_eq!(runs.len(), 4);
+  for (run, steps) in runs {
+    match replay(run, &steps) {
+      | Err(difference)
+        if END_ACTIONS.contains(&difference.action.as_str())
+          && difference.model.outcome == "failed"
+          && difference.system.outcome == "ok" => {},
+      | Ok(()) => panic!("{run}: the system follows an end that fails the root guardian"),
+      | Err(difference) => panic!("{run}: the system must end without a failure of the root guardian: {difference:?}"),
     }
   }
 }

@@ -548,8 +548,11 @@ struct SystemTerminationCallbacks {
 /// sends it to that child's guardian as an ordinary message, and the guardian
 /// stops the child in the order its own queue holds, as
 /// `ActorRefProvider.scala:328` and `:357` do. Nothing outside this module can
-/// make one, and no actor receives it: `handle_guardian_message` takes it
-/// before a guardian would report the message unhandled.
+/// make one, and the built-in guardians take it in `handle_guardian_message`
+/// before they would report the message unhandled. A guardian the system was
+/// given is an ordinary cell and receives it as an ordinary message, as a
+/// custom guardian does in Pekko, whose `autoReceiveMessage` has no case for
+/// it (`ActorCell.scala:587-601`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StopChild {
   child: ActorRef,
@@ -2266,11 +2269,14 @@ impl SharedTables {
   /// (`ActorRefProvider.scala:565-591`): directly, without a deployment or a
   /// router, below the root guardian, whose strategy stops it on any failure
   /// (`ActorRefProvider.scala:525-529`). The system calls this once while it
-  /// starts, before anything reaches `/user`.
+  /// starts, before anything reaches `/user`. The guardian does not run yet:
+  /// [`start_user_guardian`](Self::start_user_guardian) starts it once the
+  /// system has been built, as Pekko's guardian starts on its dispatcher
+  /// apart from the construction of the system.
   pub(crate) fn install_user_guardian(&self, props: Props) {
     let path = self.root.with_child("user");
     let (capacities, mailbox) =
-      match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), false) {
+      match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), true) {
         | Ok(built) => built,
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
@@ -2286,12 +2292,20 @@ impl SharedTables {
         props,
         Some(self.root_guardian.clone()),
         root_strategy,
-        SpawnOrigin::Explicit,
+        SpawnOrigin::External,
         ActorRefKind::Child,
         false,
         capacities,
       )
       .expect("a starting system has no other actor named /user");
+  }
+
+  /// Starts the guardian the system was given: its `Create` is queued, so the
+  /// next drive runs its `pre_start`. Does nothing for the built-in guardian.
+  pub(crate) fn start_user_guardian(&self) {
+    if self.has_provided_user_guardian() {
+      self.point_child(self.user_guardian().key());
+    }
   }
 
   /// Refuses a top-level actor created from outside a system whose `/user`
@@ -6727,7 +6741,8 @@ impl SharedTables {
       };
       told.is_some_and(|flag| core::mem::replace(flag, true))
     });
-    if already_told {
+    // A provided guardian is a cell, which told its watchers as it ended.
+    if already_told || (self.has_provided_user_guardian() && guardian == self.user_guardian()) {
       return;
     }
     self.notify_non_cell_watchers(guardian, true, false);
