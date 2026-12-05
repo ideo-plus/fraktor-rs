@@ -24,8 +24,12 @@ use spin::{Mutex, MutexGuard};
 use crate::{behavior::Behavior, context::ActorContext, stash::StashOverflowException};
 
 /// The messages of a buffer and the unstash it is in.
+///
+/// Each message is shared so that the buffer is only locked to copy the
+/// handles; `Clone` and `PartialEq` of a message run after the lock is
+/// released, so they may use the buffer.
 struct StashState<T: 'static> {
-  messages: VecDeque<T>,
+  messages: VecDeque<Arc<T>>,
   capacity: usize,
   /// The behavior of the unstash in progress, which a nested unstash that
   /// starts with `same` continues with.
@@ -103,7 +107,7 @@ impl<T: 'static> StashBuffer<T> {
     if state.messages.len() == state.capacity {
       return Err(StashOverflowException::new::<T>(state.capacity));
     }
-    state.messages.push_back(message);
+    state.messages.push_back(Arc::new(message));
     Ok(())
   }
 
@@ -118,7 +122,7 @@ impl<T: 'static> StashBuffer<T> {
   where
     T: PartialEq,
   {
-    self.lock().messages.contains(message)
+    self.snapshot().iter().any(|stashed| **stashed == *message)
   }
 
   /// Returns the oldest message, or `None` when the buffer is empty.
@@ -128,17 +132,15 @@ impl<T: 'static> StashBuffer<T> {
   where
     T: Clone,
   {
-    self.lock().messages.front().cloned()
+    let head = self.lock().messages.front().cloned();
+    head.map(|message| T::clone(&message))
   }
 
   /// Calls `f` with each message, oldest first.
   ///
   /// `f` sees the messages the buffer held when this was called, and may use
   /// the buffer itself.
-  pub fn for_each(&self, mut f: impl FnMut(&T))
-  where
-    T: Clone,
-  {
+  pub fn for_each(&self, mut f: impl FnMut(&T)) {
     for message in &self.snapshot() {
       f(message);
     }
@@ -146,11 +148,8 @@ impl<T: 'static> StashBuffer<T> {
 
   /// Returns whether `predicate` holds for a message, testing the oldest
   /// first.
-  pub fn exists(&self, predicate: impl FnMut(&T) -> bool) -> bool
-  where
-    T: Clone,
-  {
-    self.snapshot().iter().any(predicate)
+  pub fn exists(&self, mut predicate: impl FnMut(&T) -> bool) -> bool {
+    self.snapshot().iter().any(|message| predicate(message))
   }
 
   /// Lets `behavior` handle every message the buffer holds now, oldest first,
@@ -257,7 +256,10 @@ impl<T: 'static> StashBuffer<T> {
     }
   }
 
-  fn send_rest_to_dead_letters(&self, ctx: &mut dyn ActorContext<T>, mut remaining: usize, wrap: &dyn Fn(T) -> T) {
+  fn send_rest_to_dead_letters(&self, ctx: &mut dyn ActorContext<T>, mut remaining: usize, wrap: &dyn Fn(T) -> T)
+  where
+    T: Clone,
+  {
     while remaining > 0 {
       let Some(stashed) = self.take_head() else {
         return;
@@ -267,14 +269,17 @@ impl<T: 'static> StashBuffer<T> {
     }
   }
 
-  fn take_head(&self) -> Option<T> {
-    self.lock().messages.pop_front()
-  }
-
-  fn snapshot(&self) -> Vec<T>
+  /// Removes the oldest message; it is cloned only while a snapshot still
+  /// shares it.
+  fn take_head(&self) -> Option<T>
   where
     T: Clone,
   {
+    let head = self.lock().messages.pop_front();
+    head.map(|message| Arc::try_unwrap(message).unwrap_or_else(|shared| T::clone(&shared)))
+  }
+
+  fn snapshot(&self) -> Vec<Arc<T>> {
     self.lock().messages.iter().cloned().collect()
   }
 

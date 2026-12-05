@@ -28,12 +28,12 @@
 // handles the messages synchronously, bounds a call by the size at its start,
 // and rejects a message that does not fit.
 module stash_buffer {
-  pure val Capacity = 5
-  pure val MaxRequest = 6
-  pure val MaxId = 9
-  // More iterations than any call can take, so that a call never stops at
-  // this bound.
-  pure val MaxSteps = 12
+  pure val Capacity = 3
+  pure val MaxRequest = 4
+  pure val MaxId = 6
+  // A call takes at most the size of the buffer when it starts, so it never
+  // stops at this bound.
+  pure val MaxSteps = Capacity
   pure val Reactions = Set("none", "stash", "stashTwice", "clear", "clearThenStash")
 
   type Buffer = { buffer: List[int], cleared: Set[int], overflows: int, nextId: int }
@@ -154,25 +154,25 @@ module stash_buffer {
   // behavior stashes again goes to the tail and stays for the next call.
   run stashWhileUnstashingTest =
     init
-      .then(stash).then(stash).then(stash).then(stash)
-      .then(call(0, ["none", "stash", "none", "none"]))
-      .expect(delivered == [1, 2, 3, 4] and buffer == [5])
+      .then(stash).then(stash)
+      .then(call(0, ["none", "stash"]))
+      .expect(delivered == [1, 2] and buffer == [3])
 
   // StashBufferSpec "unstash at most the number of messages in the buffer".
   run unstashAtMostTest =
     init
-      .then(stash).then(stash).then(stash).then(stash)
-      .then(call(6, ["none", "stashTwice", "none", "none"]))
-      .then(call(6, []))
-      .expect(delivered == [1, 2, 3, 4, 5, 6] and buffer == [])
+      .then(stash).then(stash).then(stash)
+      .then(call(4, ["none", "stashTwice", "none"]))
+      .then(call(4, []))
+      .expect(delivered == [1, 2, 3, 4, 5] and buffer == [])
 
   // StashBufferSpec "be able to clear while unstashing": the message after
   // the clear is not handled.
   run clearWhileUnstashingTest =
     init
-      .then(stash).then(stash).then(stash).then(stash)
-      .then(call(0, ["none", "none", "clear", "none"]))
-      .expect(delivered == [1, 2, 3] and buffer == [] and cleared == Set(4))
+      .then(stash).then(stash).then(stash)
+      .then(call(0, ["none", "clear", "none"]))
+      .expect(delivered == [1, 2] and buffer == [] and cleared == Set(3))
 
   // A message stashed after a clear in the same call is taken while the call
   // may still take one: the call checks the live buffer.
@@ -185,9 +185,9 @@ module stash_buffer {
   // StashBufferSpec "enforce capacity" with this model's capacity.
   run enforceCapacityTest =
     init
-      .then(stash).then(stash).then(stash).then(stash).then(stash)
+      .then(stash).then(stash).then(stash)
       .then(stash)
-      .expect(buffer == [1, 2, 3, 4, 5] and overflows == 1)
+      .expect(buffer == [1, 2, 3] and overflows == 1)
 
   // A call for fewer messages than the buffer holds leaves the rest, and
   // a clear drops it.

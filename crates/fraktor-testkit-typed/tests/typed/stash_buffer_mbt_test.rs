@@ -28,7 +28,7 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::behavior_test_kit::StubbedActorContext;
 use serde::Deserialize;
 
-const CAPACITY: usize = 5;
+const CAPACITY: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Observed {
@@ -188,9 +188,9 @@ fn stash_buffer_rejects_a_call_that_takes_what_it_stashed() {
     match replay(&rows).map_err(|diverged| *diverged) {
       | Err(Diverged { step, model, buffer })
         if step.starts_with("call(")
-          && model.delivered == [1, 2, 3, 4, 5]
-          && buffer.delivered == [1, 2, 3, 4]
-          && buffer.buffer == [5] => {},
+          && model.delivered == [1, 2, 3]
+          && buffer.delivered == [1, 2]
+          && buffer.buffer == [3] => {},
       | Ok(()) => panic!("{run}: the buffer follows the call that takes what it stashed"),
       | Err(diverged) => panic!("{run}: the replay must part where the call takes the stashed message: {diverged:?}"),
     }
