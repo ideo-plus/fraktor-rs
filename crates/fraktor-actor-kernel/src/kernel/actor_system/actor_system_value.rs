@@ -209,17 +209,15 @@ impl ActorSystem {
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Arc::new(GatedExecutor::with_prerequisites(
-      Executor::new_with_scheduler(
-        Self::root_path(name),
-        boundary,
-        scheduler_settings,
-        boundary_catcher,
-        fatal_error_settings,
-        guardian.is_some(),
-      ),
-      setup.get::<crate::kernel::dispatch::DispatcherPrerequisites>(),
-    ));
+    let executor = Executor::new_with_scheduler(
+      Self::root_path(name),
+      boundary,
+      scheduler_settings,
+      boundary_catcher,
+      fatal_error_settings,
+      guardian.is_some(),
+    );
+    let executor = Arc::new(GatedExecutor::for_setup(&setup, executor));
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
     let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());

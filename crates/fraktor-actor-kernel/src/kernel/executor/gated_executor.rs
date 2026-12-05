@@ -24,6 +24,7 @@ use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::kernel::dispatch::DispatcherPrerequisites;
 use crate::kernel::executor::Executor;
+use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::{lock, Arc};
 
 #[cfg(test)]
@@ -170,10 +171,10 @@ impl GatedExecutor {
     }
   }
 
-  /// A gate whose callers wait for the permit when the system's setup holds
-  /// `prerequisites`, and one that refuses them at once otherwise.
-  pub(crate) fn with_prerequisites(executor: Executor, prerequisites: Option<&DispatcherPrerequisites>) -> Self {
-    match prerequisites {
+  /// A gate whose callers wait for the permit when `setup` holds
+  /// `DispatcherPrerequisites`, and one that refuses them at once otherwise.
+  pub(crate) fn for_setup(setup: &ActorSystemSetup, executor: Executor) -> Self {
+    match setup.get::<DispatcherPrerequisites>() {
       | Some(prerequisites) => Self::with_waiting(executor, Arc::clone(prerequisites.signals())),
       | None => Self::new(executor),
     }
