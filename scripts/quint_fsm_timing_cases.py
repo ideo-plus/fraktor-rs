@@ -76,21 +76,21 @@ MUTANTS = [
         ("namedMarkMatches", "m.inst == inst and ", "")],
         {"staleNamedNeverFires", "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
     Mutant("M09", "cancel leaves the timer in the table", [
-        ("cancelNamedTimer", "timers' = without(timers, name),", "timers' = timers,")],
+        ("cancelNamedTimerWith", "timers' = without(timers, name),", "timers' = timers,")],
         {"staleNamedNeverFires", "repeatedTimerKeepsFiringUntilCancelledTest"}),
     Mutant("M10", "replacing a timer keeps the old generation", [
-        ("startNamedTimer", "gen: namedGen + 1,",
+        ("startNamedTimerWith", "gen: namedGen + 1,",
          "gen: if (timers.keys().contains(name)) timers.get(name).gen else namedGen + 1,")],
         {"staleNamedNeverFires"}),
     Mutant("M11", "stop leaves the named timers", [
-        ("stopWith", "timers' = if (canTerminate) Map() else timers,", "timers' = timers,")],
+        ("stopWithTiming", "timers' = if (canTerminate) Map() else timers,", "timers' = timers,")],
         {"stoppedNeverArms", "stoppedNeverFires", "stopClearsAllTimersTest"}),
     Mutant("M12", "stop leaves the executor's state timer row", [
-        ("stopWith", "liveSid' = if (fromOrdinary or canTerminate) -1 else liveSid,",
+        ("stopWithTiming", "liveSid' = if (fromOrdinary or canTerminate) -1 else liveSid,",
          "liveSid' = if (fromOrdinary) -1 else liveSid,")],
         {"stoppedNeverArms", "stoppedNeverFires", "stopClearsAllTimersTest"}),
     Mutant("M13", "stop clears the slot (the stronger rule before #361)", [
-        ("stopWith", "stActive' = if (fromOrdinary) false else stActive,", "stActive' = false,")],
+        ("stopWithTiming", "stActive' = if (fromOrdinary) false else stActive,", "stActive' = false,")],
         {"stopKeepsStateTimerSlotTest"}),
     Mutant("M14", "an accepted Single stays in the table", [
         ("acceptNamedWith", "else if (single) without(timers, m.name) else timers,", "else timers,")],
@@ -140,7 +140,7 @@ MUTANTS = [
         ("applyTransitionWith", "val arms = valid and actualArm", "val arms = actualArm")],
         {"armedMatchesSelection", "gotoNonExistentUnderForMaxAfterArmsNothingTest"}),
     Mutant("M30", "stop sets the slot (#361)", [
-        ("stopWith", "stActive' = if (fromOrdinary) false else stActive,", "stActive' = true,")],
+        ("stopWithTiming", "stActive' = if (fromOrdinary) false else stActive,", "stActive' = true,")],
         {"stopAfterUnarmedMessageKeepsEmptySlotTest"}),
     Mutant("M31", "a named mark inherits the starter as sender (#369)", [
         ("namedTimerDue", "sender: DeadLetters,", "sender: Starter,")],
@@ -154,6 +154,23 @@ MUTANTS = [
     Mutant("M34", "stop() drops its Normal reason (#368)", [
         ("receiveStop", "receiveStopWith(Normal)", "receiveStopWith(NoStopReason)")],
         {"fsmStateStopRecordsNormalTest"}),
+    Mutant("M35", "a receive panic leaves the cancellation pending at the deadline (#378, #450)", [
+        ("cancelInFailingHandler", "val deadlines = without(timing.reservations, name)",
+         "val deadlines = if (site == ReceiveHandler) timing.reservations else without(timing.reservations, name)")],
+        {"cancelBeforePanicDoesNotDeliverTest"}),
+    Mutant("M36", "a test transition panic leaves the cancellation pending at the deadline (#450)", [
+        ("cancelInFailingHandler", "val deadlines = without(timing.reservations, name)",
+         "val deadlines = if (site == TestTransition) timing.reservations else without(timing.reservations, name)")],
+        {"cancelFromFailingTestTransitionDoesNotDeliverTest"}),
+    Mutant("M37", "zero-period replacement fails with the old reservation still armed (#376)", [
+        ("startZeroRepeat", "val cancelled = without(timing.reservations, name)", "val cancelled = timing.reservations")],
+        {"zeroFixedDelayCancelsOldReservationTest", "zeroFixedRateCancelsOldReservationTest"}),
+    Mutant("M38", "out-of-range delays are accepted without a useful deadline (#362)", [
+        ("timerDelayAccepted", "delayMs <= delayLimitMs(tickMs)", "true")],
+        {"defaultTickNamedDelayLimitTest", "configuredTickNamedDelayLimitTest", "stateDeadlineCheckedAfterTransitionTest"}),
+    Mutant("M39", "the delay limit is computed with a fixed 10 ms tick (#389)", [
+        ("timerDelayAccepted", "delayLimitMs(tickMs)", "delayLimitMs(DefaultTickMs)")],
+        {"configuredTickNamedDelayLimitTest", "stateDeadlineCheckedAfterTransitionTest"}),
 ]
 
 # (b): one predicate per action and branch of `step`.
