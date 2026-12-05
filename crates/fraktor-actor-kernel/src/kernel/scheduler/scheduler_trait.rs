@@ -42,6 +42,11 @@ pub trait Scheduler: Send + Sync {
   ) -> Result<Arc<dyn Cancellable>, ScheduleError>;
 
   /// Schedules `task` repeatedly, waiting `delay` after each execution finishes.
+  ///
+  /// Each round runs [`SchedulerTask::run_repeating`], not
+  /// [`SchedulerTask::run`], and a round that returns [`RepeatControl::Stop`](super::RepeatControl::Stop)
+  /// is the last one: no further round is scheduled. The message helpers rely
+  /// on this to stop once `receiver` terminates.
   fn schedule_with_fixed_delay(
     &self,
     initial_delay: Duration,
@@ -51,6 +56,11 @@ pub trait Scheduler: Send + Sync {
   ) -> Result<Arc<dyn Cancellable>, ScheduleError>;
 
   /// Schedules `task` repeatedly at a fixed `interval`, compensating for drift.
+  ///
+  /// Each round runs [`SchedulerTask::run_repeating`], not
+  /// [`SchedulerTask::run`], and a round that returns [`RepeatControl::Stop`](super::RepeatControl::Stop)
+  /// is the last one: no further round is scheduled. The message helpers rely
+  /// on this to stop once `receiver` terminates.
   fn schedule_at_fixed_rate(
     &self,
     initial_delay: Duration,

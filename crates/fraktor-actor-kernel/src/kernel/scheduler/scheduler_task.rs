@@ -33,6 +33,8 @@ pub trait SchedulerTask: Send + Sync {
   ///
   /// Returning [`RepeatControl::Stop`] mirrors Pekko's repeating body throwing
   /// `SchedulerException`. The default runs [`run`](Self::run) and continues.
+  /// A [`Scheduler`](super::Scheduler) calls this, instead of `run`, for each
+  /// round of a repeating reservation.
   fn run_repeating(&self) -> RepeatControl {
     self.run();
     RepeatControl::Continue
