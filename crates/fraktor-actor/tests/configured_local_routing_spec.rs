@@ -20,7 +20,7 @@
 //! cell; the port observes the routees `GetRoutees` reports instead.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -128,4 +128,68 @@ fn fail_with_an_exception_if_not_correct() {
   let mut system = system();
   let result = system.try_actor_of(Props::empty().with_from_config(FromConfig::default()), None);
   assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
+}
+
+// Original: `class Parent`, which answers `(props, name)` with a child.
+struct Parent;
+
+impl Actor for Parent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some((props, name)) = message.downcast_ref::<(Props, &'static str)>() else {
+      return;
+    };
+    let child = context.actor_of(props.clone(), name).expect("the parent starts the router");
+    let sender = context.sender();
+    context.tell(&sender, child);
+  }
+}
+
+// Original: `TestActors.echoActorProps`.
+struct Echo;
+
+impl Actor for Echo {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(&text) = message.downcast_ref::<&'static str>() {
+      let sender = context.sender();
+      context.tell(&sender, text);
+    }
+  }
+}
+
+struct Replies(Arc<Mutex<Vec<(&'static str, ActorRef)>>>);
+
+impl Actor for Replies {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(&text) = message.downcast_ref::<&'static str>() {
+      self.0.lock().unwrap().push((text, context.sender()));
+    }
+  }
+}
+
+// The original's `collectRouteePaths` sends "1" to "10" from the probe and
+// takes `lastSender` of each echo; the port keeps the sender of each reply.
+#[test]
+fn load_settings_from_config_for_local_child_router_of_system_actor() {
+  let mut system = system();
+  let parent = system.system_actor_of(Props::new(|| Parent), "sys-parent").unwrap();
+  let ask = parent.ask((Props::new(|| Echo).with_from_config(FromConfig::default()), "round"));
+  system.run_until_idle();
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the parent answers");
+  let router = reply.downcast_ref::<ActorRef>().expect("the reply is the router").clone();
+
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let probe = system.actor_of(Props::new({
+    let replies = Arc::clone(&replies);
+    move || Replies(Arc::clone(&replies))
+  }));
+  const MESSAGES: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+  for message in MESSAGES {
+    router.tell(message, probe.clone());
+    system.run_until_idle();
+  }
+  let replies = replies.lock().unwrap();
+  assert_eq!(replies.iter().map(|(text, _)| *text).collect::<Vec<_>>(), MESSAGES);
+  let children: BTreeSet<String> = replies.iter().map(|(_, sender)| sender.path().to_string()).collect();
+  assert_eq!(children.len(), 6, "{children:?}");
+  system.stop(&router);
 }
