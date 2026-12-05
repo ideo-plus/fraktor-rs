@@ -111,6 +111,17 @@ def deadline_scenarios() -> list[Scenario]:
         Scenario(f"{name}: control (ii) host-only and deadline macros mixed", ("host-only", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, **mixed),
         Scenario(f"{name}: control (ii) mixed, host A's object taken first", ("host-only-first", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, **mixed),
         Scenario(f"{name}: control (ii) mixed, host A defined in the binary", ("host-only-in-binary", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, **mixed),
+        # The user's own host and timer in the binary next to the bundle's
+        # (#953): one marker on both symbols, so recorded only.
+        Scenario(
+            f"{name}: user's own host with deadlines in the binary, and host with deadlines (#953)",
+            ("own-with-deadlines-in-binary", "with-deadlines", "blocking-api"),
+            ("ask",),
+            DUPLICATE,
+            recorded_only=True,
+            symbols=own,
+            **common,
+        ),
         Scenario(
             f"{name}: control (iii) blocking-api on, ask never called",
             ("host-only", "blocking-api"),
