@@ -911,7 +911,7 @@ nodes:
     module: actor-tests
     class: ActorMailboxSpec
     test_cases_approx: 33
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -922,14 +922,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 33
+    ported: 33
+    passing: 33
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_mailbox_spec.rs
+  goal: G0issue196
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/ActorModelSpec.scala
   name: actor-tests:ActorModelSpec
   kind: test
