@@ -141,9 +141,7 @@ impl Actor for CountingEmployee {
       self.pings.fetch_add(1, Ordering::SeqCst);
       return;
     }
-    if is_crash(&message) {
-      panic!("Crashing...");
-    }
+    assert!(!is_crash(&message), "Crashing...");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
@@ -162,9 +160,7 @@ struct ImmortalEmployee {
 
 impl Actor for ImmortalEmployee {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if is_crash(&message) {
-      panic!("Crashing...");
-    }
+    assert!(!is_crash(&message), "Crashing...");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
