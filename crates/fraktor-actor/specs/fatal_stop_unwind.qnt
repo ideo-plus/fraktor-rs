@@ -26,7 +26,9 @@
 //
 // `unwindBugLeavesFatalClear` is the behavior before #983: the stop of a
 // drive had no guard, so the unwind left the mark clear and no later drive
-// ended the system. It is not a `step`.
+// ended the system. It is not a `step`. `dropCellBugUnderLock` drops the
+// cell while the lock is held, which `noForeignDropUnderLock` rules out; the
+// replay cannot see the lock, so only the spec checks it.
 module fatal_stop_unwind {
   type Phase = Idle | Taken | Dropping | Unwinding | Closing | Completing
 
@@ -99,6 +101,12 @@ module fatal_stop_unwind {
     state' = { ...state, phase: Idle, dropPanics: false },
   }
 
+  // A drop that runs before the lock is let go. It is not a `step`.
+  action dropCellBugUnderLock = all {
+    state.phase == Taken, state.cellHeld,
+    state' = { ...state, phase: Closing, cellHeld: false, cellDropped: true, droppedUnderLock: state.locked },
+  }
+
   action closeBoundary = all {
     state.phase == Closing,
     state' = { ...state, phase: Completing, boundaryClosed: true },
@@ -148,4 +156,11 @@ module fatal_stop_unwind {
       .then(failFatally).then(drive).then(release).then(dropCell)
       .then(unwindBugLeavesFatalClear).expect(not(endIsReachable) and not(invariant))
       .then(drive).expect(not(state.completed) and state.phase == Idle)
+
+  // The stop drops the cell before it lets the lock go; the drop could call
+  // back into the system and spin on the lock.
+  run dropUnderTheLockTest =
+    initWith(false)
+      .then(failFatally).then(drive)
+      .then(dropCellBugUnderLock).expect(not(noForeignDropUnderLock) and not(invariant))
 }

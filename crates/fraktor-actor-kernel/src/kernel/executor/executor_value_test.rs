@@ -9301,7 +9301,9 @@ mod stage4c2_tests {
   }
 
   // #983: the stop that ends a fatal delivery which interrupted the end has
-  // the guard too, so the drop's panic it swallows leaves the mark set.
+  // the guard too, so the drop's panic it swallows leaves the mark set. As on
+  // every fatal unwind, the system's termination callbacks that stop took
+  // are dropped without running (the #480 row of docs/pekko-differences.md).
   #[test]
   fn a_panic_in_the_drop_of_a_cell_when_the_fatal_delivery_ends_the_system_is_marked_fatal() {
     use core::future::Future;
@@ -9318,6 +9320,13 @@ mod stage4c2_tests {
     let for_actor = log.clone();
     executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
     executor.run_until_idle();
+    let callback_runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let for_callback = std::sync::Arc::clone(&callback_runs);
+    executor
+      .register_system_termination(move || {
+        for_callback.fetch_add(1, Ordering::SeqCst);
+      })
+      .unwrap();
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
@@ -9338,6 +9347,7 @@ mod stage4c2_tests {
 
     assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
     assert!(future.is_completed(), "the next drive must end the system the unwind left open");
+    assert_eq!(callback_runs.load(Ordering::SeqCst), 0, "a fatal unwind drops the termination callbacks");
   }
 
   #[test]

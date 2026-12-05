@@ -7,7 +7,6 @@
       "module": "fatal_stop_unwind",
       "run": "dropPanicEndsAtTheNextDriveTest",
       "replay": "fatal-stop-unwind-runs",
-      "tracking_issue": 1265,
       "evidence": {
         "operation": "drop で1度だけ panic する actor を置き、系に致命の印を付けてから、Executor::with_permit を catch_unwind で囲んで2回呼ぶ",
         "observation": "1回目の駆動はセルの drop の panic で巻き戻り、boundary は開いたまま、印は残る。2回目の駆動が boundary を閉じ、終了の Future が完了する",

@@ -30,7 +30,7 @@ Rust の再生は、仕様が分けた手を1回の呼び出しの中で走ら�
 | `tokio_tick_shutdown.qnt` | 駆動の中止、callback の応答 | 中止した Future の drop がその場で走らせる終了と、同じ worker の待ち | #1150 | #1279 |
 | `repeating_message_scheduler.qnt` | 反復の予約と取り消し | ハンドルの手放しと `Weak` の昇格 | #1175 | #1280 |
 | `mailbox_scheduling.qnt` | 送り手と worker の手順 | mailbox の lock の区間、その中の外部の呼び出しと再入 | （AGENTS.md の Arc・ロックの行） | #1281 |
-| `system_termination.qnt` | 停止の順序、終了 callback | 受信の中から系を呼ぶ再入（#688・#689） | — | #1229 と同じ所で扱う |
+| `system_termination.qnt` | 停止の順序、終了 callback | 駆動の区間と、その中から系を呼ぶ再入（#688・#689） | — | #1288（#1229 の後） |
 
 ## fatal_stop_unwind.qnt（#983）
 
@@ -38,7 +38,9 @@ Rust の再生は、仕様が分けた手を1回の呼び出しの中で走ら�
 
 `pekko.jvm-exit-on-fatal-error` を切った系では、捕まえられなかった致命的な失敗のあと、uncaught handler が `terminate()` を呼ぶ（`ActorSystem.scala:894-896`）。終了は `whenTerminated` を完了させる（`ActorSystem.scala:1335-1363`）。actor の後片付けの失敗は終了を止めない。`finishTerminate` は `postStop` の失敗を捕まえて publish し、後の手を `finally` で全部走らせる（`dungeon/FaultHandling.scala:247-276`）。
 
-fraktor は、セルの drop を `finally` で囲めない。stop は、actor を executor の表からロックの中で取り出し、ロックを外してから、閉じた mailbox が返すセルを drop し、そのあと boundary を閉じて終了を完了させる（#957）。drop が panic すると stop から巻き戻るので、同じ呼び出しでは終了を完了できない。stop を囲む guard（`FatalOnUnwind`）が、boundary が開いているうちに系に致命の印を付け、次の駆動が stop をもう一度走らせて終える。原典は同じ `terminate` の中で終わり、fraktor は次の駆動で終わる。どちらも終了は完了する。
+fraktor は、セルの drop を `finally` で囲めない。stop は、actor を executor の表からロックの中で取り出し、ロックを外してから、閉じた mailbox が返すセルを drop し、そのあと boundary を閉じて終了を完了させる（#957）。drop が panic すると stop から巻き戻るので、同じ呼び出しでは終了を完了できない。stop を囲む guard（`FatalOnUnwind`）が、boundary が開いているうちに系に致命の印を付け、次の駆動が stop をもう一度走らせて終える。原典は同じ `terminate` の中で終わり、fraktor は次の駆動で終わる。どちらも終了は完了する。この時点の差は #971 の `terminate_system` の経路からあり、`docs/pekko-differences.md` に「環境の違い」の行として置いた。
+
+致命の印から走る stop は、系の終了 callback を走らせずに捨てる（`mark_fatal` と、印のある `stop_all`）。これは `docs/pekko-differences.md` の #480 の行（fatal unwind 後に利用者コードを再実行しない）のとおりで、この PR は変えない。`finish_fatal_termination` の経路では、直す前は drop の panic のあと callback は走るが終了は完了せず、直した後は終了が完了し callback は捨てられる。回帰の試験はこの後者を確かめる。
 
 ### 直したこと
 
@@ -50,9 +52,9 @@ fraktor は、セルの drop を `finally` で囲めない。stop は、actor �
 - action：`failFatally`、`drive`（印があれば印を消し、routes を閉じ、ロックの中で actor を取る）、`release`、`dropCell`、`unwind`（guard が印を付ける）、`closeBoundary`、`complete`。修正前は `unwindBugLeavesFatalClear`（印を付けない）で、`step` に入れない。
 - 不変条件：
   - `endIsReachable`：駆動の間で routes が閉じていれば、終了は完了しているか、印が残っている。
-  - `noForeignDropUnderLock`：セルの drop はロックの外で走る。
+  - `noForeignDropUnderLock`：セルの drop はロックの外で走る。Rust の再生からはロックが見えないので、仕様だけが守る。ロックの中で drop する `dropCellBugUnderLock`（`step` に入れない）と run `dropUnderTheLockTest` で、破れることを示す。
   - `boundaryClosesAfterTheDrop`、`completesAfterTheBoundary`：#957 の順序。
-- run：`endsWithoutPanicTest`、`dropPanicEndsAtTheNextDriveTest`、`unwindBugLeavesTheEndOpenTest`（`expect(not(endIsReachable) and not(invariant))`）。
+- run：`endsWithoutPanicTest`、`dropPanicEndsAtTheNextDriveTest`、`unwindBugLeavesTheEndOpenTest`（`expect(not(endIsReachable) and not(invariant))`）、`dropUnderTheLockTest`（`expect(not(noForeignDropUnderLock) and not(invariant))`）。
 
 ### 再生と負の対照
 

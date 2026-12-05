@@ -145,8 +145,10 @@ impl StopDriver {
   fn new(drop_panics: bool) -> Self {
     let log = DropLog::default();
     let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FatalStopUnwind")));
-    let gate =
-      GatedExecutor::new(Executor::new(root, Arc::new(LoggingBoundary { channel: ChannelBoundary::new(), log: log.clone() })));
+    let gate = GatedExecutor::new(Executor::new(
+      root,
+      Arc::new(LoggingBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
+    ));
     let executor = gate.executor();
     let for_actor = log.clone();
     executor
