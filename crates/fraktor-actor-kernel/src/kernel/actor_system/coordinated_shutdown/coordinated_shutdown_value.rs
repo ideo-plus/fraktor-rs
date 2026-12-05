@@ -335,7 +335,7 @@ impl Shared {
         self.finish(Err(Arc::new(CoordinatedShutdownError::UndefinedPhase { phase: name })));
         return;
       };
-      let tasks = self.registry.tasks(&name).filter(|_| false);
+      let tasks = self.registry.tasks(&name);
       if !phase.enabled() {
         if let Some(tasks) = tasks {
           self.log(
