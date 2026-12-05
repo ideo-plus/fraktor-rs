@@ -13,12 +13,14 @@ use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::AskError;
+use crate::kernel::pattern::NonPositiveAskTimeoutError;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::timeout::Timeout;
 
 use super::AskFuture;
 
 mod ask_reply_mbt_test;
+mod ask_start_mbt_test;
 
 /// An actor that ignores every message, so an `ask` it receives never replies.
 struct SilentActor;
@@ -263,7 +265,7 @@ fn an_explicit_ask_deadline_is_used_instead_of_a_fixed_timeout() {
   let ask = actor.ask_with_timeout("question", Timeout::new(timeout));
 
   let outcome = ask.try_await_result(Duration::from_millis(150));
-  assert!(matches!(outcome, Err(AskError::AskTimedOut)), "{outcome:?}");
+  assert!(matches!(outcome, Err(AskError::AskTimedOut(_))), "{outcome:?}");
   assert!(started.elapsed() >= timeout);
 }
 
@@ -378,7 +380,7 @@ fn a_reply_racing_the_deadline_gives_the_watcher_one_notice() {
     assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1);
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(notices.take().len(), 1, "the reply and the deadline gave one notice together");
-    assert!(matches!(future.try_await_result(Duration::ZERO), Ok(_) | Err(AskError::AskTimedOut)));
+    assert!(matches!(future.try_await_result(Duration::ZERO), Ok(_) | Err(AskError::AskTimedOut(_))));
   }
 }
 
@@ -453,4 +455,164 @@ fn an_ask_to_the_root_guardian_returns_a_future_instead_of_panicking() {
   let ask = root.ask_with_timeout("question", Timeout::new(Duration::from_millis(10)));
 
   assert!(ask.try_await_result(Duration::ZERO).is_err(), "the root guardian does not answer");
+}
+
+fn ask_timed_out(outcome: Result<Message, AskError>) -> alloc::string::String {
+  match outcome {
+    | Err(AskError::AskTimedOut(cause)) => alloc::string::ToString::to_string(cause.message()),
+    | other => panic!("expected the ask to fail with AskTimeoutException, got {other:?}"),
+  }
+}
+
+#[test]
+fn an_ask_to_dead_letters_fails_at_once_naming_the_recipient() {
+  let system = system();
+  let dead_letters = system.dead_letters();
+
+  let future = dead_letters.ask_with_timeout(42_i32, Timeout::new(Duration::from_secs(30)));
+
+  assert!(future.is_completed(), "an ask to dead letters completes at once");
+  assert_eq!(
+    ask_timed_out(future.try_await_result(Duration::ZERO)),
+    alloc::format!("Recipient [{dead_letters}] had already been terminated. Message of type [i32].")
+  );
+  assert!(dead_letters.ask("no deadline").is_completed(), "an ask without a deadline fails at once too");
+}
+
+#[test]
+fn an_ask_to_a_path_that_resolved_to_no_actor_fails_at_once() {
+  let system = system();
+  let unknown = system.dead_letters().path().parent().with_child("user").with_child("unknown");
+  let empty = system.resolve_actor_ref(&unknown);
+
+  let future = empty.ask_with_timeout(2.5_f64, Timeout::new(Duration::from_secs(30)));
+
+  assert!(future.is_completed(), "an ask to an empty reference completes at once");
+  assert!(ask_timed_out(future.try_await_result(Duration::ZERO)).starts_with("Recipient [Actor["));
+}
+
+#[test]
+fn an_ask_to_a_stopped_actor_fails_at_once_even_with_a_zero_timeout() {
+  let mut system = system();
+  let actor = system.actor_of(Props::new(|| SilentActor));
+  system.stop(&actor);
+  system.run_until_idle();
+
+  let future = actor.ask_with_timeout("question", Timeout::new(Duration::ZERO));
+
+  assert_eq!(
+    ask_timed_out(future.try_await_result(Duration::ZERO)),
+    alloc::format!("Recipient [{actor}] had already been terminated. Message of type [&str].")
+  );
+}
+
+#[test]
+fn an_ask_with_a_zero_timeout_fails_as_an_illegal_argument_and_sends_nothing() {
+  let mut system = system();
+  let received = Sink::default();
+  let sink = received.clone();
+  let target = system.function_ref("target", move |_: &ActorRef, message: Message| sink.record(message));
+
+  let future = target.ask_with_timeout("foo", Timeout::new(Duration::ZERO));
+  system.run_until_idle();
+
+  match future.try_await_result(Duration::from_secs(1)) {
+    | Err(AskError::Failed(cause)) => {
+      let cause = cause.downcast_ref::<NonPositiveAskTimeoutError>().expect("a NonPositiveAskTimeoutError");
+      assert_eq!(
+        cause.message(),
+        alloc::format!("Timeout length must be positive, question not sent to [{target}]. Message of type [&str].")
+      );
+    },
+    | other => panic!("expected the zero timeout to fail the ask, got {other:?}"),
+  }
+  assert!(received.take().is_empty(), "the question is not sent");
+}
+
+#[test]
+fn a_selection_ask_with_a_zero_timeout_names_the_selection() {
+  let mut system = system();
+  let received = Sink::default();
+  let sink = received.clone();
+  let target = system.function_ref("target", move |_: &ActorRef, message: Message| sink.record(message));
+  let selection = system.actor_selection(&target.path());
+
+  let future = selection.ask_with_timeout("foo", Timeout::new(Duration::ZERO));
+  system.run_until_idle();
+
+  match future.try_await_result(Duration::from_secs(1)) {
+    | Err(AskError::Failed(cause)) => assert_eq!(
+      alloc::string::ToString::to_string(&cause),
+      alloc::format!("Timeout length must be positive, question not sent to [{selection}]. Message of type [&str].")
+    ),
+    | other => panic!("expected the zero timeout to fail the ask, got {other:?}"),
+  }
+  assert!(received.take().is_empty(), "the question is not sent");
+}
+
+#[test]
+fn a_selection_displays_its_anchor_and_path_as_the_original() {
+  let system = system();
+  let user = system.dead_letters().path().parent().with_child("user");
+  let selection = system.actor_selection(&user.with_child("a").with_child("b*"));
+
+  let shown = alloc::string::ToString::to_string(&selection);
+
+  assert!(shown.starts_with("ActorSelection[Anchor("), "{shown}");
+  assert!(shown.ends_with("), Path(/user/a/b*)]"), "{shown}");
+  let root = alloc::string::ToString::to_string(&system.actor_selection(&user.parent()));
+  assert!(root.ends_with("), Path(/)]"), "{root}");
+}
+
+#[test]
+fn an_expired_ask_names_its_target_deadline_and_message_type() {
+  let mut system = system();
+  system.attach_wait_driver();
+  let silent = system.actor_of_named(Props::new(|| SilentActor), "silent").expect("spawn silent");
+
+  let future = silent.ask_with_timeout(17_i32, Timeout::new(Duration::from_millis(50)));
+
+  assert_eq!(
+    ask_timed_out(future.try_await_result(Duration::from_secs(5))),
+    alloc::format!(
+      "Ask timed out on [{silent}] after [50 ms]. Message of type [i32]. A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
+    )
+  );
+  assert!(alloc::string::ToString::to_string(&silent.path()).ends_with("/user/silent"));
+}
+
+#[test]
+fn an_ask_of_a_wrapped_message_names_the_payload_type() {
+  let mut system = system();
+  system.attach_wait_driver();
+  let silent = system.actor_of(Props::new(|| SilentActor));
+  let target = system.function_ref("target", |_: &ActorRef, _: Message| {});
+
+  let expired = silent.ask_with_timeout(Message::new(17_i32), Timeout::new(Duration::from_millis(20)));
+  let not_sent = target.ask_with_timeout(Message::new(17_i32), Timeout::new(Duration::ZERO));
+  let terminated = system.dead_letters().ask(Message::new(17_i32));
+
+  assert!(ask_timed_out(expired.try_await_result(Duration::from_secs(5))).contains("Message of type [i32]."));
+  match not_sent.try_await_result(Duration::ZERO) {
+    | Err(AskError::Failed(cause)) => {
+      assert!(alloc::string::ToString::to_string(&cause).ends_with("Message of type [i32]."), "{cause}");
+    },
+    | other => panic!("expected the zero timeout to fail the ask, got {other:?}"),
+  }
+  assert!(ask_timed_out(terminated.try_await_result(Duration::ZERO)).ends_with("Message of type [i32]."));
+}
+
+#[test]
+fn an_ask_to_a_stopped_function_reference_is_sent_and_fails_at_once_even_with_a_zero_timeout() {
+  let mut system = system();
+  let target = system.function_ref("target", |_: &ActorRef, _: Message| {});
+  system.stop(&target);
+  system.run_until_idle();
+
+  let future = target.ask_with_timeout("question", Timeout::new(Duration::ZERO));
+
+  assert_eq!(
+    ask_timed_out(future.try_await_result(Duration::ZERO)),
+    alloc::format!("Recipient [{target}] had already been terminated. Message of type [&str].")
+  );
 }

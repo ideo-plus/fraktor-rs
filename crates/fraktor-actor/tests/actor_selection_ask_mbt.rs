@@ -86,7 +86,7 @@ impl PendingAsk {
         assert!(!self.future.is_completed(), "an exhausted caller wait must leave the ask pending");
         AskResult::WaitLimit
       },
-      | Err(AskError::AskTimedOut) => AskResult::DeadlineExpired,
+      | Err(AskError::AskTimedOut(_)) => AskResult::DeadlineExpired,
       | Err(error) => return Err(io::Error::other(format!("unexpected ask error {error:?}")).into()),
     };
     Ok(())

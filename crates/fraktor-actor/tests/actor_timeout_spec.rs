@@ -103,7 +103,7 @@ fn use_implicitly_supplied_timeout() {
   let elapsed = started.elapsed();
 
   assert!(received_hallo.load(Ordering::SeqCst), "the actor must receive hallo without replying");
-  assert!(matches!(&result, Err(AskError::AskTimedOut)), "expected the ask's own timeout, got {result:?}");
+  assert!(matches!(&result, Err(AskError::AskTimedOut(_))), "expected the ask's own timeout, got {result:?}");
   assert!(elapsed >= fixture.default_timeout.duration(), "ask expired too early: {elapsed:?}");
 }
 
@@ -121,6 +121,6 @@ fn use_explicitly_supplied_timeout() {
   let elapsed = started.elapsed();
 
   assert!(received_hallo.load(Ordering::SeqCst), "the actor must receive hallo without replying");
-  assert!(matches!(&result, Err(AskError::AskTimedOut)), "expected the ask's own timeout, got {result:?}");
+  assert!(matches!(&result, Err(AskError::AskTimedOut(_))), "expected the ask's own timeout, got {result:?}");
   assert!(elapsed >= explicit_timeout.duration(), "ask expired too early: {elapsed:?}");
 }
