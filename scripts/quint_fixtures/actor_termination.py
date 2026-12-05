@@ -25,7 +25,7 @@ RUNS = (
     "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
     "enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest",
     "aResumeAnswersOnlyTheFailedChildTest",
-    # These end with sends pending, so the replay steps the actors and see
+    # These end with sends pending, so the replay steps the actors and sees
     # the order of a parent's sends to its children (#1222, #1230).
     "childSuspendAndRecreateGoByNameTest",
     "childTerminateGoesByNameTest",

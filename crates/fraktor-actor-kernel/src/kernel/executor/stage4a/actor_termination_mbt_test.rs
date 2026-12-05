@@ -49,8 +49,8 @@
 //! it also compares the suspend count, the perpetrator of the failure the
 //! actor waits on, and whether it failed fatally (#482, #486). A stepped run
 //! also compares, after each step, the order of each send that reaches two
-//! or more children of one parent with the order in which the sends reserve
-//! the runs of the children's mailboxes (#1222, #1230).
+//! or more idle children of one parent with the order in which the sends
+//! reserve the runs of those children's mailboxes (#1222, #1230).
 //!
 //! Negative controls: the same runs with `init` in twelve of the model's
 //! broken modes, and a run of its own for each of eight more, must not
@@ -133,7 +133,8 @@ struct ModelWorld {
   notices: Vec<(String, i64, i64)>,
   root_children: BTreeSet<String>,
   guardian_down: bool,
-  // The children each send to more than one child goes to, in its order.
+  // The idle children each send to more than one idle child goes to, in its
+  // order.
   child_sends: Vec<Vec<String>>,
 }
 
