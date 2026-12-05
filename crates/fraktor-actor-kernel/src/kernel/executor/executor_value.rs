@@ -3065,8 +3065,30 @@ impl SharedTables {
     )
   }
 
+  /// Builds the refusal of a router taken from a deployment that names
+  /// none: `FromConfig.verifyConfig`'s exception, wrapped as the router
+  /// branch of `ActorRefProvider.scala:754-759` wraps it.
+  fn missing_router_configuration(
+    path: &ActorPath,
+    head: Option<&str>,
+    routee: Option<&str>,
+    mailbox: &str,
+  ) -> ConfigurationException {
+    let head = Self::effective_dispatcher(head);
+    let routee = Self::effective_dispatcher(routee);
+    ConfigurationException::with_source(
+      alloc::format!(
+        "configuration problem while creating [{path}] with router dispatcher [{head}] and mailbox [{mailbox}] and routee dispatcher [{routee}] and mailbox [{mailbox}]"
+      ),
+      ConfigurationException::new(alloc::format!(
+        "Configuration missing for router [{path}] in 'pekko.actor.deployment' section."
+      )),
+    )
+  }
+
   /// Verifies the configuration of a creation at `path`, in Pekko's
-  /// order: the dispatcher, then the mailbox.
+  /// order: the dispatcher, then the mailbox, then a router left to be
+  /// taken from a deployment that names none.
   fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     self.inner.with(|s| {
       let routee = props.dispatcher();
@@ -3076,7 +3098,8 @@ impl SharedTables {
       let head = props
         .router()
         .map(|router| router.router_dispatcher.as_deref())
-        .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()));
+        .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
+        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()));
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
@@ -3109,6 +3132,9 @@ impl SharedTables {
       }
       if props.group_router().is_none() {
         Self::verify_mailbox_configuration(s, routee, mailbox, props.mailbox_requirement(), path)?;
+      }
+      if props.router_from_config().is_some() {
+        return Err(Self::missing_router_configuration(path, head.flatten(), routee, mailbox_name));
       }
       Ok(())
     })
@@ -3802,7 +3828,7 @@ impl SharedTables {
     }
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(
         props,
         path,
@@ -3884,7 +3910,7 @@ impl SharedTables {
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
@@ -4391,7 +4417,7 @@ impl SharedTables {
       self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true)
