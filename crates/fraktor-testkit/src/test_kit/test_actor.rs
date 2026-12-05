@@ -29,6 +29,10 @@ use crate::test_kit::AutoPilot;
 use crate::test_kit::AutoPilotControl;
 use crate::test_kit::ReceivedMessage;
 
+#[cfg(test)]
+#[path = "test_actor_test.rs"]
+mod tests;
+
 /// The filter that decides which messages the test actor drops.
 pub(crate) type Ignore = Box<dyn Fn(&Message) -> bool + Send>;
 
@@ -127,12 +131,20 @@ impl TestActor {
   }
 
   /// Puts `received` back at the head of the queue, so the next wait takes it
-  /// first.
+  /// first. Sends it to dead letters too when the actor has stopped, as
+  /// `post_stop` does with the messages it finds queued.
   ///
   /// Mirrors the `queue.offerFirst(lastMessage)` with which Pekko's
   /// `receiveWhile` returns the message that ended it.
   pub(crate) fn put_back(&self, received: ReceivedMessage) {
-    self.lock_queue().messages.push_front(received);
+    let stopped = {
+      let mut queue = self.lock_queue();
+      queue.messages.push_front(received.clone());
+      queue.stopped.clone()
+    };
+    if let Some(stopped) = stopped {
+      stopped.send(received.message().clone(), received.sender().clone());
+    }
   }
 
   /// Sends every queued message to `dead_letters` as a `DeadLetter` addressed
