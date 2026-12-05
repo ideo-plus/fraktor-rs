@@ -43,10 +43,12 @@
 //     stream (decision D4 of the #431 and #441 design), so cases 13, 14, 16 and
 //     17 build `EventStream::new(<system>, true)` and call `start_unsubscriber`
 //     themselves; the state those cases observe is the same.
-//   * Case 14 uses an actor of the same system as the stream. Pekko watches
-//     across systems; the port's `watch` is limited to one system, which is the
-//     documented limit of the port, and the case only asks that a subscriber
-//     which is already terminated is unsubscribed at once.
+//   * Case 14 uses an actor of the same system as the stream, and cases 16 and
+//     17 use probes of that system. The original takes them from another
+//     system; the cross-system variants of cases 14 and 16-17 are
+//     `r1_event_stream_unsubscribes_already_terminated_actor_from_other_system`
+//     and `r3_event_stream_debug_watching_and_unwatching_for_cross_system_probe`
+//     in `cross_system_death_watch_test.rs` (#449, #649).
 //   * `within` runs its body with the waits clamped to the time that is left, so
 //     the final `expectNoMessage()` inside it checks up to the end of the scope,
 //     as Pekko's `remainingOrDefault` does.

@@ -16,13 +16,22 @@
 
 //! Synchronous testing of a behavior without an actor system.
 
+mod any_inbox_ref;
 mod behavior_test_kit_value;
 mod effect;
 mod inbox_ref;
+mod message_queue;
+mod reply_inbox;
+mod spawned;
+mod spawned_anonymous;
 mod stubbed_actor_context;
+mod stubbed_child;
 mod test_inbox;
 
 pub use behavior_test_kit_value::BehaviorTestKit;
 pub use effect::Effect;
+pub use reply_inbox::ReplyInbox;
+pub use spawned::Spawned;
+pub use spawned_anonymous::SpawnedAnonymous;
 pub use stubbed_actor_context::StubbedActorContext;
 pub use test_inbox::TestInbox;

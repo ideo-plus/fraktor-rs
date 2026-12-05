@@ -266,7 +266,7 @@ impl<T: 'static> Behavior<T> {
   }
 
   /// Returns whether `other` is this very behavior, as Pekko's `eq` does.
-  fn is_instance(&self, other: &Behavior<T>) -> bool {
+  pub(crate) fn is_instance(&self, other: &Behavior<T>) -> bool {
     match (&self.kind, &other.kind) {
       | (Kind::Extensible(left), Kind::Extensible(right)) => Arc::ptr_eq(left, right),
       | (Kind::Intercepted(left), Kind::Intercepted(right)) => Arc::ptr_eq(left, right),

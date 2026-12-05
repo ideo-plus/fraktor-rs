@@ -16,7 +16,10 @@
 
 //! The context of a typed actor.
 
-use crate::{actor_ref::ActorRef, behavior::Behavior};
+use alloc::boxed::Box;
+use core::{any::Any, convert::Infallible};
+
+use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
 
 /// What a behavior can ask of the actor that runs it.
 ///
@@ -25,6 +28,12 @@ use crate::{actor_ref::ActorRef, behavior::Behavior};
 /// fraktor has one. The actor that runs the behavior provides the context: the
 /// kernel-backed actor in a running system, and the stubbed context of the
 /// test kit in a synchronous test.
+///
+/// The operations whose Pekko signature is generic in the type of another
+/// actor (`spawn`, `stop`, `watch`, …) take that actor with its type erased,
+/// so that a behavior can hold the context as `&mut dyn ActorContext<T>`. A
+/// behavior calls the typed operations of `dyn ActorContext<T>` instead,
+/// which erase the type and call these.
 pub trait ActorContext<T: 'static> {
   /// Returns the reference of the actor that runs the behavior.
   ///
@@ -48,4 +57,95 @@ pub trait ActorContext<T: 'static> {
   /// Mirrors sending a `DeadLetter` to `system.deadLetters`, as a stash does
   /// with the rest of its messages when the behavior stops while unstashing.
   fn send_to_dead_letters(&mut self, message: T);
+
+  /// Spawns a child actor that runs `behavior`, named `name` or, without a
+  /// name, under a name the context generates, and returns its reference.
+  ///
+  /// Behaviors call [`spawn`](#method.spawn) or
+  /// [`spawn_anonymous`](#method.spawn_anonymous), which erase the child's
+  /// message type and give its reference back typed.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is the name of another child, as Pekko throws
+  /// `InvalidActorNameException`.
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Stops `child`, a child of this actor.
+  ///
+  /// Behaviors call [`stop`](#method.stop).
+  ///
+  /// # Panics
+  ///
+  /// Panics when `child` is not a child of this actor, as Pekko throws
+  /// `IllegalArgumentException`.
+  fn stop_child(&mut self, child: &ActorRef<Infallible>);
+
+  /// Watches `other`, to be signalled with `Terminated` when it stops.
+  ///
+  /// Behaviors call [`watch`](#method.watch).
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>);
+
+  /// Stops watching `other`.
+  ///
+  /// Behaviors call [`unwatch`](#method.unwatch).
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>);
+
+  /// Watches `other`, to be sent `message` when it stops.
+  ///
+  /// Behaviors call [`watch_with`](#method.watch_with).
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T);
+}
+
+impl<T: 'static> dyn ActorContext<T> + '_ {
+  /// Spawns a child actor named `name` that runs `behavior`.
+  ///
+  /// Mirrors `ActorContext.spawn`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is the name of another child.
+  pub fn spawn<U: Send + 'static>(&mut self, behavior: Behavior<U>, name: &str) -> ActorRef<U> {
+    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed()
+  }
+
+  /// Spawns a child actor that runs `behavior`, under a name the context
+  /// generates.
+  ///
+  /// Mirrors `ActorContext.spawnAnonymous`.
+  pub fn spawn_anonymous<U: Send + 'static>(&mut self, behavior: Behavior<U>) -> ActorRef<U> {
+    self.spawn_child(ChildBehavior::new(behavior), None).typed()
+  }
+
+  /// Stops `child`, a child of this actor.
+  ///
+  /// Mirrors `ActorContext.stop`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `child` is not a child of this actor.
+  pub fn stop<U: 'static>(&mut self, child: &ActorRef<U>) {
+    self.stop_child(&child.to_nothing());
+  }
+
+  /// Watches `other`, to be signalled with `Terminated` when it stops.
+  ///
+  /// Mirrors `ActorContext.watch`.
+  pub fn watch<U: 'static>(&mut self, other: &ActorRef<U>) {
+    self.watch_ref(&other.to_nothing());
+  }
+
+  /// Stops watching `other`.
+  ///
+  /// Mirrors `ActorContext.unwatch`.
+  pub fn unwatch<U: 'static>(&mut self, other: &ActorRef<U>) {
+    self.unwatch_ref(&other.to_nothing());
+  }
+
+  /// Watches `other`, to be sent `message` when it stops.
+  ///
+  /// Mirrors `ActorContext.watchWith`.
+  pub fn watch_with<U: 'static>(&mut self, other: &ActorRef<U>, message: T) {
+    self.watch_ref_with(&other.to_nothing(), message);
+  }
 }

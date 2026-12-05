@@ -15,22 +15,102 @@
 // This file has been modified from the Apache Pekko original.
 
 // Ported from Pekko v2.0.0 (9fbd2283b1cf701c90a1223bf621942c191db61f),
-// actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/BehaviorTestKitSpec.scala.
+// actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/
+// BehaviorTestKitSpec.scala.
 
-use std::convert::Infallible;
+use std::{
+  convert::Infallible,
+  panic::{self, AssertUnwindSafe},
+  sync::OnceLock,
+};
 
-use fraktor_actor_typed::behavior::{Behavior, Behaviors};
-use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, Effect};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::{Behavior, Behaviors},
+};
+use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, Effect, Spawned, SpawnedAnonymous, TestInbox};
 
-/// The original `Parent.Command` has no value here: each of its commands
-/// needs a context operation the typed context lacks
-/// (docs/design/issue-1274-behavior-test-kit-specs.md).
-type Command = Infallible;
+/// The commands of the original `Parent` that the typed context supports so
+/// far: spawning, stopping and watching children (#1333). The others come with
+/// the context operations they need (#1334 to #1338).
+#[derive(Clone, Debug, PartialEq)]
+enum Command {
+  SpawnChild,
+  SpawnChildren(usize),
+  SpawnAnonymous(usize),
+  /// The original types the child as `ActorRef[String]`; stopping does not
+  /// use the message type.
+  StopChild(ActorRef<Infallible>),
+  SpawnAndWatchUnwatch(String),
+  SpawnAndWatchWith(String),
+  SpawnSession(ActorRef<ActorRef<String>>, ActorRef<String>),
+  /// The original replies with `Done`; `()` plays its part.
+  KillSession(ActorRef<String>, ActorRef<()>),
+}
 
-/// The original `Parent.init` without `Behaviors.withTimers` (#1335) and
-/// without its commands.
+/// The original `Parent.init` without `Behaviors.withTimers` (#1335), with the
+/// commands of [`Command`] and without the `Terminated` handler, which only
+/// logs (#1336). The original fails on a command it does not expect, such as
+/// spawning no children.
 fn parent_init() -> Behavior<Command> {
-  Behaviors::receive(|_, command: Command| match command {})
+  Behaviors::receive(|context, command: Command| {
+    match command {
+      | Command::SpawnChild => {
+        context.spawn(child_initial(), "child");
+      },
+      | Command::SpawnChildren(number_of_children) if number_of_children > 0 => {
+        for index in 0..number_of_children {
+          context.spawn(child_initial(), &format!("child{index}"));
+        }
+      },
+      | Command::SpawnAnonymous(number_of_children) if number_of_children > 0 => {
+        for _ in 0..number_of_children {
+          context.spawn_anonymous(child_initial());
+        }
+      },
+      | Command::StopChild(child) => context.stop(&child),
+      | Command::SpawnAndWatchUnwatch(name) => {
+        let child = context.spawn(child_initial(), &name);
+        context.watch(&child);
+        context.unwatch(&child);
+      },
+      | Command::SpawnAndWatchWith(ref name) => {
+        let child = context.spawn(child_initial(), name);
+        context.watch_with(&child, command.clone());
+      },
+      | Command::SpawnSession(reply_to, session_handler) => {
+        let session = context.spawn_anonymous(Behaviors::receive_message(move |message: String| {
+          session_handler.tell(message);
+          Behaviors::same()
+        }));
+        reply_to.tell(session);
+      },
+      | Command::KillSession(session, reply_to) => {
+        context.stop(&session);
+        reply_to.tell(());
+      },
+      | unexpected => panic!("Unexpected command: {unexpected:?}"),
+    }
+    Behaviors::same()
+  })
+}
+
+/// The original `Child.Action`, a sealed trait with no case.
+type Action = Infallible;
+
+/// The original `Child.initial`. It is one value, as the original `val` is:
+/// an effect compares the spawned behavior by identity.
+fn child_initial() -> Behavior<Action> {
+  static INITIAL: OnceLock<Behavior<Action>> = OnceLock::new();
+  INITIAL.get_or_init(|| Behaviors::receive(|_, message: Action| match message {})).clone()
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+  match (payload.downcast_ref::<String>(), payload.downcast_ref::<&str>()) {
+    | (Some(message), _) => message.clone(),
+    | (None, Some(message)) => (*message).to_owned(),
+    | (None, None) => String::new(),
+  }
 }
 
 // BehaviorTestKit must "allow expecting NoEffects by type".
@@ -47,12 +127,155 @@ fn behavior_test_kit_must_allow_expecting_no_effects() {
   testkit.expect_effect(&Effect::NoEffects);
 }
 
+// BehaviorTestKit must "return if effects have taken place".
+#[test]
+fn behavior_test_kit_must_return_if_effects_have_taken_place() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  assert!(!testkit.has_effects());
+  testkit.run(Command::SpawnAnonymous(1));
+  assert!(testkit.has_effects());
+}
+
+// BehaviorTestKit must "allow assertions using partial functions - no match".
+#[test]
+fn behavior_test_kit_must_allow_assertions_using_partial_functions_no_match() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnChildren(1));
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    testkit.expect_effect_matching(|effect| matches!(effect, Effect::SpawnedAnonymous(_)).then_some(()));
+  }));
+  let Err(payload) = outcome else { panic!("the effect was expected not to match") };
+  let message = panic_message(payload.as_ref());
+  assert!(message.starts_with("expected matching effect but got: "), "{message}");
+}
+
+// BehaviorTestKit must "allow assertions using partial functions - match".
+#[test]
+fn behavior_test_kit_must_allow_assertions_using_partial_functions_match() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnChildren(1));
+  let child_name = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Spawned(spawned) => Some(spawned.child_name().to_owned()),
+    | _ => None,
+  });
+  assert_eq!(child_name, "child0");
+}
+
 // BehaviorTestKit must "allow assertions using partial functions - match on NoEffect".
 #[test]
 fn behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_effect() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let has_effects = testkit.expect_effect_matching(|effect| match effect {
     | Effect::NoEffects => Some(false),
+    | _ => None,
   });
   assert!(!has_effects);
+}
+
+// BehaviorTestKit's spawn must "create children when no props specified".
+#[test]
+fn behavior_test_kit_spawn_must_create_children_when_no_props_specified() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnChildren(2));
+  let effects = testkit.retrieve_all_effects();
+  assert_eq!(
+    effects,
+    vec![
+      Effect::Spawned(Spawned::new(child_initial(), "child0")),
+      Effect::Spawned(Spawned::new(child_initial(), "child1")),
+    ]
+  );
+}
+
+// BehaviorTestkit's spawnAnonymous must "create children when no props specified and record
+// effects".
+#[test]
+fn behavior_test_kit_spawn_anonymous_must_create_children_when_no_props_specified_and_record_effects() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnAnonymous(2));
+  let effects = testkit.retrieve_all_effects();
+  assert_eq!(
+    effects,
+    vec![
+      Effect::SpawnedAnonymous(SpawnedAnonymous::new(child_initial())),
+      Effect::SpawnedAnonymous(SpawnedAnonymous::new(child_initial())),
+    ]
+  );
+}
+
+// BehaviorTestKit's watch must "record effects for watching and unwatching".
+#[test]
+fn behavior_test_kit_watch_must_record_effects_for_watching_and_unwatching() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnAndWatchUnwatch("hello".to_owned()));
+  let child = testkit.child_inbox_named::<Action>("hello").actor_ref().to_nothing();
+  assert_eq!(
+    testkit.retrieve_all_effects(),
+    vec![
+      Effect::Spawned(Spawned::new(child_initial(), "hello")),
+      Effect::Watched(child.clone()),
+      Effect::Unwatched(child),
+    ]
+  );
+}
+
+// BehaviorTestKit's watch must "record effects for watchWith".
+#[test]
+fn behavior_test_kit_watch_must_record_effects_for_watch_with() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  let spawn_and_watch_with = Command::SpawnAndWatchWith("hello".to_owned());
+  testkit.run(spawn_and_watch_with.clone());
+  let child = testkit.child_inbox_named::<Action>("hello").actor_ref().to_nothing();
+  assert_eq!(
+    testkit.retrieve_all_effects(),
+    vec![Effect::Spawned(Spawned::new(child_initial(), "hello")), Effect::WatchedWith(child, spawn_and_watch_with),]
+  );
+}
+
+// BehaviorTestKit's child actor support must "allow retrieving and killing".
+#[test]
+fn behavior_test_kit_child_actor_support_must_allow_retrieving_and_killing() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  let h = TestInbox::<String>::new();
+
+  let session_ref = testkit
+    .run_ask::<ActorRef<String>>(|reply_to| Command::SpawnSession(reply_to, h.actor_ref().clone()))
+    .receive_reply();
+
+  let s = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::SpawnedAnonymous(spawned) => Some(spawned.clone()),
+    | _ => None,
+  });
+  // must be able to get the created ref, even without explicit reply
+  assert!(s.child_ref().is_some_and(|child| *child == session_ref));
+
+  let session = testkit.child_test_kit(&session_ref);
+  session.run("hello".to_owned());
+  assert_eq!(h.receive_all(), vec!["hello".to_owned()]);
+
+  testkit.run_ask(|reply_to| Command::KillSession(session_ref.clone(), reply_to)).expect_reply(());
+
+  testkit.expect_effect_matching(|effect| matches!(effect, Effect::Stopped(_)).then_some(()));
+}
+
+// BehaviorTestKit's child actor support must "stop and restart a named child".
+#[test]
+fn behavior_test_kit_child_actor_support_must_stop_and_restart_a_named_child() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnChild);
+  let child = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Spawned(spawned) => Some(spawned.clone()),
+    | _ => None,
+  });
+
+  let Some(child_ref) = child.child_ref() else { panic!("a recorded effect carries the child") };
+  testkit.run(Command::StopChild(child_ref.clone()));
+  testkit.expect_effect(&Effect::Stopped(child.child_name().to_owned()));
+
+  testkit.run(Command::SpawnChild);
+  let new_child = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Spawned(spawned) => Some(spawned.clone()),
+    | _ => None,
+  });
+  assert_eq!(child.child_name(), new_child.child_name());
 }

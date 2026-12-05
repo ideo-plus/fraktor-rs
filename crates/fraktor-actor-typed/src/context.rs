@@ -17,5 +17,7 @@
 //! The context a behavior runs in.
 
 mod actor_context;
+mod child_behavior;
 
 pub use actor_context::ActorContext;
+pub use child_behavior::ChildBehavior;
