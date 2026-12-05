@@ -416,6 +416,10 @@
           "commit": "ce3328ba5b09d866ccb3ea1d13b3fae9f862f603",
           "detail": "修正前は cancelIdleDrive で WorkerCallback になり、DetachedCallback を期待する再生が失敗した。同じ runtime からの返信待ちも Err(Timeout) になった",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47473134095/job/145526225372"
+        },
+        "pending": {
+          "quint": "#1279 で駆動 Future の drop を cancelIdleDrive・handOffTermination・awaitReply に分け、修正前を step に入れない dropBugTerminatesInline にした。inlineDropBlocksReplyTest は awaitReply で cancellationKeepsWorkerFree が破れる。手元で通したが、CI の記録はまだない",
+          "rust": "inlineDropBlocksReplyTest の dropBugTerminatesInline の段で、変異は callback が worker にいることを期待し、実装は worker の外で観測するので再生を退ける。drop をその場で走らせる修正前の形では、正の再生が handOffTermination の段で落ちた（手元）。CI の記録はまだない"
         }
       }
     },

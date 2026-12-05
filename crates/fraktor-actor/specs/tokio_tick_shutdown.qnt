@@ -2,15 +2,29 @@
 // The runtime stays alive and each step can return. A scheduler shutdown
 // wakes the driver and joins its last step. Cancelling an idle actor driver
 // lets another task on the runtime reply to a termination callback.
+//
+// In Pekko v2.0.0 `terminate()` returns at once (`ActorSystem.scala:1120-1134`)
+// and the termination callbacks run on the dispatcher, chained by `andThen`
+// (`ActorSystem.scala:1335-1363`), not on the caller's thread. Dropping the
+// driver's Future on a tokio worker has no counterpart there: the drop of the
+// Future drops the system, and the drop starts the termination and its
+// callbacks. `cancelIdleDrive` is that drop. `handOffTermination` runs the
+// termination off the worker, as the dispatcher does; `awaitReply` is the
+// callback waiting for a reply from another task of the same runtime.
+//
+// Before #1142 the drop ran the termination in place, on the worker, and the
+// callback waited inside the drop, so the replying task could never run.
+// `dropBugTerminatesInline` is that drop; it is not in `step`.
 module tokio_tick_shutdown {
-  type Phase = Ready | InStep | Sleeping | Finished | ActorIdle | DetachedCallback | WorkerCallback | CallbackReplied
-  type Mode = JoinAndWake | ReturnEarly | LoseWake | InlineDrop
+  type Phase = Ready | InStep | Sleeping | Finished | ActorIdle | Dropped | CallbackRunning | AwaitingReply | CallbackReplied
+  type Mode = JoinAndWake | ReturnEarly | LoseWake
   type State = {
     phase: Phase,
     mode: Mode,
     requested: bool,
     notified: bool,
     returned: bool,
+    callbackOnWorker: bool,
     log: List[str],
   }
 
@@ -18,13 +32,12 @@ module tokio_tick_shutdown {
 
   action initWith(mode: Mode): bool = s' = {
     phase: Ready, mode: mode, requested: false,
-    notified: false, returned: false, log: List(),
+    notified: false, returned: false, callbackOnWorker: false, log: List(),
   }
 
   action init = initWith(JoinAndWake)
   action initReturnEarly = initWith(ReturnEarly)
   action initLoseWake = initWith(LoseWake)
-  action initInlineDrop = initWith(InlineDrop)
 
   action beginStep = all {
     s.phase == Ready, not(s.requested),
@@ -69,11 +82,28 @@ module tokio_tick_shutdown {
 
   action cancelIdleDrive = all {
     s.phase == ActorIdle,
-    s' = { ...s, phase: if (s.mode == InlineDrop) WorkerCallback else DetachedCallback },
+    s' = { ...s, phase: Dropped },
   }
 
+  action handOffTermination = all {
+    s.phase == Dropped,
+    s' = { ...s, phase: CallbackRunning, callbackOnWorker: false },
+  }
+
+  // Before #1142: the drop terminates the system on the worker that dropped the Future.
+  action dropBugTerminatesInline = all {
+    s.phase == Dropped,
+    s' = { ...s, phase: CallbackRunning, callbackOnWorker: true },
+  }
+
+  action awaitReply = all {
+    s.phase == CallbackRunning,
+    s' = { ...s, phase: AwaitingReply },
+  }
+
+  // The replying task runs on the worker, so it runs only while the worker is free.
   action replyToCallback = all {
-    s.phase == DetachedCallback,
+    s.phase == AwaitingReply, not(s.callbackOnWorker),
     s' = { ...s, phase: CallbackReplied },
   }
 
@@ -84,13 +114,15 @@ module tokio_tick_shutdown {
 
   action step = any {
     beginStep, stepSleeps, sleepElapsed, requestShutdown, stopReady,
-    wakeSleeper, returnShutdown, actorDriveIdles, cancelIdleDrive, replyToCallback, finishCallback,
+    wakeSleeper, returnShutdown, actorDriveIdles, cancelIdleDrive, handOffTermination, awaitReply,
+    replyToCallback, finishCallback,
     all { s.phase == Finished, s.returned or not(s.requested), s' = s },
   }
 
   val joined = s.returned implies s.phase == Finished
   val closeWakesSleep = (s.phase == Sleeping and s.requested) implies s.notified
-  val cancellationKeepsWorkerFree = s.phase != WorkerCallback
+  // While the callback waits, the task that replies can run, so the termination completes.
+  val cancellationKeepsWorkerFree = s.phase == AwaitingReply implies not(s.callbackOnWorker)
   val invariant = joined and closeWakesSleep and cancellationKeepsWorkerFree
 
   def has(event: str): bool = s.log.indices().exists(i => s.log[i] == event)
@@ -118,10 +150,11 @@ module tokio_tick_shutdown {
       .expect(not(closeWakesSleep) and s.phase == Sleeping)
 
   run abortIdleDriveTest =
-    init.then(actorDriveIdles).then(cancelIdleDrive).then(replyToCallback).then(finishCallback)
+    init.then(actorDriveIdles).then(cancelIdleDrive).then(handOffTermination).then(awaitReply)
+      .then(replyToCallback).then(finishCallback)
       .expect(invariant and s.phase == Finished)
 
   run inlineDropBlocksReplyTest =
-    initInlineDrop.then(actorDriveIdles).then(cancelIdleDrive)
-      .expect(not(cancellationKeepsWorkerFree))
+    init.then(actorDriveIdles).then(cancelIdleDrive).then(dropBugTerminatesInline).then(awaitReply)
+      .expect(not(cancellationKeepsWorkerFree) and not(invariant))
 }
