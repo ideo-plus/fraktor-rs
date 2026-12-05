@@ -10,9 +10,11 @@ from this checkout and kept out of the change. Prints one JSON object: every run
 end time and exit status, the time until the last run ended, and the
 1-minute load average sampled every 10 seconds. The worktrees are removed at the
 end, after every process of a run still going (when the measurement is
-interrupted by SIGINT or SIGTERM, which are then ignored until the teardown,
-at most 60 seconds per run, is done) has ended; the process group of a run already
-reaped is never signalled, since its ID may have been reused. The logs stay.
+interrupted by SIGINT or SIGTERM, which only set a flag checked between steps
+and are ignored during the teardown of at most 60 seconds per run) has ended;
+the process group of a run already reaped is never signalled, since its ID may
+have been reused. Each run builds into its own worktree's target/ and goes
+through the queue whatever the caller's environment. The logs stay.
 The JSON names the --env keys, not their values.
 
 Usage:
@@ -48,24 +50,36 @@ def sample_load(samples: list[tuple[float, float]], started: float, stop: thread
         stop.wait(10)
 
 
-def signal_group(process: subprocess.Popen, signum: int) -> bool:
-    """Send signum to the run's process group; False once the group is gone."""
-    process.poll()
-    try:
-        os.killpg(process.pid, signum)
-    except ProcessLookupError:
-        return False
-    return True
+def leader_exited(process: subprocess.Popen) -> bool:
+    """Whether the run's leader exited, without reaping it."""
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 def stop_group(process: subprocess.Popen) -> None:
-    """End a run's whole process group: SIGTERM, then SIGKILL after 60 seconds."""
+    """End an unreaped run's whole process group: SIGTERM, then SIGKILL.
+
+    SIGKILL follows once the leader exits, or after 60 seconds. The leader is
+    reaped only after the last signal, so the group ID cannot be reused by an
+    unrelated group while it is being signalled.
+    """
+    signal_group(process, signal.SIGTERM)
     deadline = time.monotonic() + 60
-    alive = signal_group(process, signal.SIGTERM)
-    while alive:
+    while not leader_exited(process) and time.monotonic() < deadline:
         time.sleep(0.5)
-        alive = signal_group(process, signal.SIGKILL if time.monotonic() > deadline else 0)
+    signal_group(process, signal.SIGKILL)
     process.wait()
+
+
+def signal_group(process: subprocess.Popen, signum: int) -> bool:
+    """Signal the run's group; False when only its exited leader is left.
+
+    macOS answers EPERM for a group whose only member is an unreaped zombie.
+    """
+    try:
+        os.killpg(process.pid, signum)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 def main() -> int:
@@ -85,16 +99,26 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir)).resolve()
     logs = Path(args.logs).resolve() if args.logs else base / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    env = {key: value for key, value in os.environ.items() if key != "CARGO_TARGET_DIR"}
+    # Each run builds into its own target/, and every run goes through the queue.
+    inherited = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
+    env = {key: value for key, value in os.environ.items() if key not in inherited}
     env.update(item.split("=", 1) for item in args.env)
     excludes = base / "excludes"
     excludes.write_text("".join(f"/{shared}\n" for shared in SHARED), encoding="utf-8")
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.excludesFile", GIT_CONFIG_VALUE_0=str(excludes))
     worktrees = [base / f"run-{index}" for index in range(args.runs)]
     processes: list[tuple[subprocess.Popen, object]] = []
-    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+    interrupted = threading.Event()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda _signum, _frame: interrupted.set())
+
+    def stop_if_interrupted() -> None:
+        if interrupted.is_set():
+            raise SystemExit("interrupted: stopping the runs and removing the worktrees")
+
     try:
         for worktree in worktrees:
+            stop_if_interrupted()
             git("worktree", "add", "--detach", "-q", str(worktree), commit)
             target = (worktree / touch).resolve()
             if not target.is_file() or not target.is_relative_to(worktree.resolve()):
@@ -112,11 +136,14 @@ def main() -> int:
         for index, worktree in enumerate(worktrees):
             output = (logs / f"run-{index}.log").open("w", encoding="utf-8")
             processes.append((subprocess.Popen(
-                ["bash", "scripts/check_pr.sh"], cwd=worktree, env=env,
+                ["bash", "scripts/check_pr.sh"], cwd=worktree,
+                env={**env, "CARGO_TARGET_DIR": str(worktree / "target")},
                 stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
             ), output))
+            stop_if_interrupted()
         runs = [None] * len(processes)
         while None in runs:
+            stop_if_interrupted()
             for index, (process, output) in enumerate(processes):
                 if runs[index] is None and process.poll() is not None:
                     runs[index] = {
@@ -127,7 +154,8 @@ def main() -> int:
         stop.set()
         sampler.join()
         print(json.dumps({
-            "ref": args.ref, "commit": commit, "runs": args.runs, "env": [item.split("=", 1)[0] for item in args.env], "touch": args.touch,
+            "ref": args.ref, "commit": commit, "runs": args.runs, "touch": args.touch,
+            "env": [item.split("=", 1)[0] for item in args.env],
             "total_s": max(run["ended_s"] for run in runs), "per_run": runs,
             "load_1m": samples, "logs": str(logs),
         }, ensure_ascii=False, indent=1))
