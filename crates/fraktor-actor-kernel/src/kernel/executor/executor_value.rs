@@ -2923,12 +2923,7 @@ impl SharedTables {
   /// `LightArrayRevolverScheduler.close` logs
   /// `log.error(e, "exception while executing timer task")`
   /// (`LightArrayRevolverScheduler.scala:190-197`).
-  fn publish_timer_task_failure(
-    &self,
-    message: String,
-    cause_type: &'static str,
-    payload: FailurePayload,
-  ) {
+  fn publish_timer_task_failure(&self, message: String, cause_type: &'static str, payload: FailurePayload) {
     let mut error = Error::with_cause_and_message(
       cause_type.to_string(),
       message,

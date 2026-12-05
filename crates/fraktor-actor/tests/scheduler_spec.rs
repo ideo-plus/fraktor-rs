@@ -607,10 +607,8 @@ fn terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_res
   assert_eq!(ran.load(Ordering::Acquire), 3);
   let root = ActorPath::from_string("pekko://SchedulerSpec").expect("the root path parses").to_string();
   let errors = sink.0.lock().unwrap();
-  let logged: Vec<_> = errors
-    .iter()
-    .map(|error| (error.source.as_str(), error.message.as_str(), error.cause.as_deref()))
-    .collect();
+  let logged: Vec<_> =
+    errors.iter().map(|error| (error.source.as_str(), error.message.as_str(), error.cause.as_deref())).collect();
   let expected = (root.as_str(), "exception while executing timer task", Some(std::any::type_name::<&'static str>()));
   assert_eq!(logged, vec![expected, expected]);
 }

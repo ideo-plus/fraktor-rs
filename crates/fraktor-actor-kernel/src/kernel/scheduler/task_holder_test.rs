@@ -203,7 +203,8 @@ fn a_failing_run_on_close_task_returns_its_cause_instead_of_reporting_it_to_its_
     TaskHolder::new(Arc::new(FnSchedulerTask::run_on_close(|| {})), 1, Arc::clone(&executor) as Arc<dyn TaskExecutor>);
   let catcher: Arc<dyn FailureCatcher> = Arc::new(FailingCatcher);
 
-  let Some(RunOutcome::Failed { message, cause_type, payload }) = holder.run_on_close_with_catcher(Some(&catcher)) else {
+  let Some(RunOutcome::Failed { message, cause_type, payload }) = holder.run_on_close_with_catcher(Some(&catcher))
+  else {
     panic!("the failing close task must return its failure");
   };
 
