@@ -1,6 +1,6 @@
 # StashSpec と StashBufferTest の移植の記録（#1295）
 
-状態：#1295 の PR の記録。計画は `docs/design/actor-typed-plan.md`（以下「計画」）、`StashBuffer` の設計は `docs/design/issue-1200-actor-typed-t0a.md`、同じ扱いの前例は `docs/design/issue-1273-behavior-actor-context-specs.md`。
+状態：#1295 の PR の記録。計画は `docs/design/actor-typed-plan.md`（以下「計画」）、`StashBuffer` の設計は `docs/design/issue-1200-actor-typed-t0a.md`、同じ扱いの前例は #1273 の PR #1327（`ActorContextSpec` の残すケースの扱い。その記録 `docs/design/issue-1273-behavior-actor-context-specs.md` は #1327 で入る）。
 
 固定の版：Pekko v2.0.0 `9fbd2283b1cf`。
 
