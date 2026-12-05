@@ -3050,10 +3050,10 @@ nodes:
     module: actor-tests
     class: EventStreamSpec
     test_cases_approx: 17
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: "原典137行の未処理メッセージは Debug の宛先パス、クラス、送り手を含む本文まで照合済み（#318、#508）。別の系の購読者と ask の一時参照の自動解除は #449 で解消した。"
+    reason: "原典18件を移植し18件とも成功している（#1270 で再確認）が、移植済みに数えるのは14件。13・14・16・17 番（unsubscribe an actor on its termination・unsubscribe the actor, when it subscribes already in terminated state・unwatch an actor from unsubscriber when that actor unsubscribes from the stream・…from channels it subscribed）は、系の stream に debug の旗の口が無い（docs/design/issue-431-441-system-start.md の D4、元帥承認）ため debug を有効にした別の stream で確かめており、原典との一時的な差（#1360）が閉じるまで数えない。#434 で unported に下げた理由の差は閉じている：未処理メッセージの文面は #318、Debug の宛先パス・クラス・送り手は #508、系の起動での unsubscriber は #431、別の系の購読者と ask の一時参照の自動解除は #449 と #649。14・16・17 番の別の系の形は cross_system_death_watch_test.rs の r1・r3 が確かめる。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -3062,12 +3062,25 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 18
-    passing: 18
+    ported: 14
+    passing: 14
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/event_stream_spec.rs
+    tests_not_counted:
+    - test: an_event_stream_must_unsubscribe_an_actor_on_its_termination
+      kind: deferred
+      reason: "原典320–347行。系の stream に debug の旗の口が無く、debug を有効にした別の stream で確かめている。一時的な差 #1360 が閉じて系の stream で確かめるまで数えない。"
+    - test: an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_terminated_state
+      kind: deferred
+      reason: "原典349–378行。系の stream に debug の旗の口が無く、debug を有効にした別の stream で確かめている。一時的な差 #1360 が閉じて系の stream で確かめるまで数えない。"
+    - test: an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsubscribes_from_the_stream
+      kind: deferred
+      reason: "原典397–415行。系の stream に debug の旗の口が無く、debug を有効にした別の stream で確かめている。一時的な差 #1360 が閉じて系の stream で確かめるまで数えない。"
+    - test: an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsubscribes_from_channels_it_subscribed
+      kind: deferred
+      reason: "原典417–452行。系の stream に debug の旗の口が無く、debug を有効にした別の stream で確かめている。一時的な差 #1360 が閉じて系の stream で確かめるまで数えない。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
@@ -4102,7 +4115,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "原典3件（resolve an implicit LogSource for the result of getClass・for a class literal・for a wildcard class）は未移植（#1270）。3件は Scala の型クラス LogSource の implicit 解決が Class[? <: T] と Class[?] で働くこと（原典の注では Scala 3 でコンパイルできなかった回帰）を、(名前の文字列, Class) の組と Logging(system, getClass) が BusLogging になることで見る。fraktor には LogSource に当たる型も実行時のクラスも無く、LogPublisher::new が源の文字列と LogClass を呼び手から直接受けるので、主張に届く公開面が無い。除外にするかはオーナーの判断待ち（中将から元帥経由で伺い中）。除外とも作らないとも記録しない"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -4110,9 +4123,9 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 0
+    passing: 0
     excluded: []
   rust:
     crate: null
