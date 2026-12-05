@@ -28,9 +28,10 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
+use fraktor_actor_kernel::kernel::actor::logging::{Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException,
-  Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Kill, PoolKind, Props, RouterConfig, Terminated, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -1311,4 +1312,65 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
     "configuration problem while creating [pekko://ThrowingRouterMailbox/user/middle/router] with router dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox] and routee dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]",
   );
   assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+struct TerminationWatcher(mpsc::Sender<ActorRef>);
+
+impl Actor for TerminationWatcher {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      self.0.send(terminated.target().clone()).unwrap();
+    }
+  }
+}
+
+fn record_errors(system: &mut ActorSystem) -> Arc<std::sync::Mutex<Vec<ErrorEvent>>> {
+  let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let sink = Arc::clone(&seen);
+  let listener = system.function_ref("mailbox-failure-errors", move |_: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<ErrorEvent>() {
+      sink.lock().unwrap().push(error.clone());
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<ErrorEvent>()).unwrap();
+  seen
+}
+
+fn assert_top_level_stops_after_initialization_failure(system_name: &str, props: Props, starts: &Arc<AtomicUsize>) {
+  let mut system = error_mailbox_system(system_name);
+  let errors = record_errors(&mut system);
+  let (terminated, ends) = mpsc::channel();
+  let watcher = system.actor_of(Props::new(move || TerminationWatcher(terminated.clone())));
+  let actor = system.actor_of_named(props, "top").expect("a top-level actor is created before its cell");
+  system.watch(&watcher, &actor);
+  system.run_until_idle();
+
+  assert_eq!(ends.try_recv().ok(), Some(actor.clone()), "the actor whose mailbox threw must stop");
+  let errors = errors.lock().unwrap();
+  let initialization: Vec<_> =
+    errors.iter().filter(|error| error.cause_name() == Some("ActorInitializationException")).collect();
+  assert_eq!(initialization.len(), 1, "one ActorInitializationException is logged: {errors:?}");
+  let expected = format!("pekko://{system_name}/user/top: failure while creating ActorCell");
+  assert_eq!(initialization[0].cause_message(), Some(expected.as_str()));
+  assert_eq!(initialization[0].with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a top-level
+// actor" (L512-516): RepointableActorRef.scala L113-120, Dispatch.scala L114-121.
+#[test]
+fn top_level_actor_whose_mailbox_throws_logs_one_initialization_failure_and_stops() {
+  let starts = Arc::new(AtomicUsize::new(0));
+  let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX);
+  assert_top_level_stops_after_initialization_failure("ThrowingTopLevelMailbox", props, &starts);
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a top-level
+// router" (L529-533).
+#[test]
+fn top_level_router_whose_mailbox_throws_logs_one_initialization_failure_and_stops() {
+  let starts = Arc::new(AtomicUsize::new(0));
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
+  assert_top_level_stops_after_initialization_failure("ThrowingTopLevelRouterMailbox", props, &starts);
 }

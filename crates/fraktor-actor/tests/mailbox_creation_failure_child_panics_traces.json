@@ -1,0 +1,3 @@
+{
+"childTest":[{"action":"init","log":[]},{"action":"spawnChild","log":["child:panicked"]}]
+}

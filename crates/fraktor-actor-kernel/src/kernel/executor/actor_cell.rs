@@ -38,6 +38,7 @@ use crate::kernel::{
   message::{Envelope, Message},
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::PanicPayload;
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
 pub(crate) struct DeferredReply {
@@ -230,6 +231,9 @@ pub(crate) struct ActorCell {
   #[cfg(feature = "test-support")]
   strategy: SupervisorStrategy,
   failed_start: bool,
+  /// The value creating this cell's mailbox threw, which its first `Create`
+  /// raises instead of building the actor (`dungeon/Dispatch.scala:114-121`).
+  creation_failure: Option<PanicPayload>,
   failed_fatally: bool,
   failed_message: Option<FailedMessage>,
   /// Per-actor mutable state lent to `ActorContext` (DeathWatch, stash,
@@ -263,6 +267,7 @@ impl ActorCell {
       #[cfg(feature = "test-support")]
       strategy: SupervisorStrategy::default_strategy(),
       failed_start: false,
+      creation_failure: None,
       failed_fatally: false,
       failed_message: None,
       local: CellLocalState::new(capacities),
@@ -557,6 +562,17 @@ impl ActorCell {
   /// is no instance, which a retry of the start clears.
   pub(crate) fn has_failed_start(&self) -> bool {
     self.failed_start
+  }
+
+  /// Keeps `thrown`, the value creating this cell's mailbox threw, for the
+  /// first `Create` to raise.
+  pub(crate) fn set_creation_failure(&mut self, thrown: PanicPayload) {
+    self.creation_failure = Some(thrown);
+  }
+
+  /// Takes the value the first `Create` raises, if creating the mailbox threw.
+  pub(crate) fn take_creation_failure(&mut self) -> Option<PanicPayload> {
+    self.creation_failure.take()
   }
 
   /// Records that the start failed.

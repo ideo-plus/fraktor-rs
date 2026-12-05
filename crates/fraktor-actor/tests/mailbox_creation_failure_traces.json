@@ -1,0 +1,4 @@
+{
+"childTest":[{"action":"init","log":[]},{"action":"spawnChild","log":["child:refused:configuration"]}],
+"topLevelTest":[{"action":"init","log":[]},{"action":"spawnTopLevel","log":["top:created"]},{"action":"makeCell","log":["top:created"]},{"action":"create","log":["top:created"]},{"action":"decideStop","log":["top:created","error:ActorInitializationException:failure while creating ActorCell"]},{"action":"terminate","log":["top:created","error:ActorInitializationException:failure while creating ActorCell","terminated"]}]
+}

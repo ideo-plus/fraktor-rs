@@ -1,0 +1,3 @@
+{
+"topLevelTest":[{"action":"init","log":[]},{"action":"spawnTopLevel","log":["top:created"]},{"action":"makeCell","log":["top:created"]},{"action":"create","log":["top:created"]},{"action":"decideStop","log":["top:created","error:ActorInitializationException:exception during creation"]},{"action":"terminate","log":["top:created","error:ActorInitializationException:exception during creation","terminated"]}]
+}
