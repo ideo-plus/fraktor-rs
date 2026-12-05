@@ -18,7 +18,7 @@ main（26e8f7b94）で 28 件の違反が出る。直すまでは `default_enabl
 
 `RawLock::lock` の実装は閉区間ロックそのもので、ガードの下で `section` を呼ぶ。`section` は `LockCell::with` の閉包で、利用者のコードを呼ばない約束（I16）がある。規則の側で除外するかどうかは、例外を足すことに当たるのでオーナーの判断を待っている。除外は入れておらず、違反として一覧に残している。
 
-**既定で有効にする段取り。** 上の issue がすべて閉じ、`RawLock` の 2 件の扱いが決まって main の違反が 0 件になったら、次を 1 つの PR で行う。
+**既定で有効にする段取り（#1287）。** 上の issue がすべて閉じ、`RawLock` の 2 件の扱いが決まって main の違反が 0 件になったら、次を 1 つの PR で行う。
 
 1. `src/rules/lock_callback.rs` の `default_enabled` を消す（既定の `true` に戻す）。
 2. `tests/lock_callback.rs` の `the_rule_is_off_by_default` を消す。
