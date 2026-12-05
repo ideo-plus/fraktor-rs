@@ -14,13 +14,18 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Integration tests for `SmallestMailboxRoutingLogic` and `PoolKind::SmallestMailbox`.
+//! Ports of Pekko v2.0.0
+//! `actor-tests/src/test/scala/org/apache/pekko/routing/SmallestMailboxSpec.scala`.
 //!
-//! Mirrors `org.apache.pekko.routing.SmallestMailboxSpec` within the single-shard
-//! `ManualExecutor` runtime (the multi-threaded `TestLatch` blocking variant is
-//! tracked separately under issue #256).
+//! The original blocks the busy routee on a latch in its own thread while
+//! the test thread sends the next messages. A system runs its actors on
+//! the calling thread, so the busy routee sends the next messages itself
+//! while it handles the busy message: it is processing and has a message
+//! of its own queued, as the original's busy routee is. The tests after
+//! the ported case check the routing logic and the empty pool, which the
+//! original does not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -88,6 +93,73 @@ impl Actor for DeadLetterCollector {
       }
     }
   }
+}
+
+type UsedActors = Arc<Mutex<BTreeMap<u32, String>>>;
+
+/// The original's routee. `(busy, receivedLatch)` becomes `Busy`, and
+/// `(msg: Int, receivedLatch)` becomes the number itself.
+struct Busy {
+  router: ActorRef,
+}
+
+struct UsedActorRoutee {
+  used_actors: UsedActors,
+}
+
+impl Actor for UsedActorRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let path = context.self_ref().path().to_string();
+    if let Some(busy) = message.downcast_ref::<Busy>() {
+      self.used_actors.lock().unwrap().insert(0, path);
+      let self_ref = context.self_ref();
+      context.tell(&self_ref, "another in busy mailbox");
+      // While busy, the routee stands for the original's test thread.
+      for msg in 1..=3_u32 {
+        busy.router.tell(msg, context.self_ref());
+      }
+    } else if let Some(&msg) = message.downcast_ref::<u32>() {
+      self.used_actors.lock().unwrap().insert(msg, path);
+    }
+  }
+}
+
+/// Sends the busy message through a pool of three of `pool` and returns
+/// who received the busy message and the three after it.
+fn used_actors(pool: PoolKind) -> BTreeMap<u32, String> {
+  let mut system = new_system("SmallestMailboxSpec");
+  let used_actors = UsedActors::default();
+  let router = system.actor_of(
+    Props::new({
+      let used_actors = Arc::clone(&used_actors);
+      move || UsedActorRoutee { used_actors: Arc::clone(&used_actors) }
+    })
+    .with_router(RouterConfig { pool, nr_of_instances: 3, router_dispatcher: None }),
+  );
+  system.run_until_idle();
+  router.tell(Busy { router: router.clone() }, system.dead_letters());
+  system.run_until_idle();
+  let used = used_actors.lock().unwrap().clone();
+  used
+}
+
+// --- "smallest mailbox pool" ---
+#[test]
+fn deliver_messages_to_idle_actor() {
+  let used = used_actors(PoolKind::SmallestMailbox);
+  let busy_path = used.get(&0).expect("the busy routee is recorded");
+  for msg in 1..=3 {
+    let path = used.get(&msg).expect("the message is delivered");
+    assert_ne!(path, busy_path, "message {msg} went to the busy routee: {used:?}");
+  }
+}
+
+/// A round robin pool sends the third message to the busy routee, so the
+/// observation of the case tells the smallest mailbox apart.
+#[test]
+fn a_round_robin_pool_sends_to_the_busy_routee() {
+  let used = used_actors(PoolKind::RoundRobin);
+  assert_eq!(used.get(&3), used.get(&0), "{used:?}");
 }
 
 #[test]

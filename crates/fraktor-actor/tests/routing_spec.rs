@@ -14,8 +14,11 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Ports of the Pekko v2.0.0 `RoutingSpec` cases that take a router from
-//! the deployment section of its path.
+//! Ports of Pekko v2.0.0
+//! `actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala`.
+//!
+//! The original's `testActor` receives the replies and the `Terminated`
+//! notices; the port collects them with a probe actor, or asks.
 
 use core::error::Error;
 use core::time::Duration;
@@ -137,4 +140,177 @@ fn allow_external_configuration() {
     vec![("/routed", DeploymentSection { router: RouterSelection::RoundRobinPool, ..DeploymentSection::default() })],
   );
   assert!(system.actor_of_named(test_actor().with_from_config(FromConfig::default()), "routed").is_ok());
+}
+
+// Original: `class Echo extends Actor { def receive = { case _ => sender() ! self } }`
+struct Echo;
+
+impl Actor for Echo {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let sender = context.sender();
+    context.tell(&sender, context.self_ref());
+  }
+}
+
+/// Stands for the original's `testActor`: keeps every `ActorRef`,
+/// `Terminated` and text it receives, in order.
+#[derive(Clone, Debug, PartialEq)]
+enum Received {
+  Ref(ActorRef),
+  Terminated(ActorRef, bool),
+  Text(String),
+}
+
+struct Probe {
+  watch: Vec<ActorRef>,
+  received: Arc<Mutex<Vec<Received>>>,
+}
+
+impl Actor for Probe {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    for target in &self.watch {
+      context.watch(target);
+    }
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    let received = if let Some(actor_ref) = message.downcast_ref::<ActorRef>() {
+      Received::Ref(actor_ref.clone())
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      Received::Terminated(terminated.target().clone(), terminated.existence_confirmed())
+    } else if let Some(&text) = message.downcast_ref::<&'static str>() {
+      Received::Text(text.to_string())
+    } else if let Some(text) = message.downcast_ref::<String>() {
+      Received::Text(text.clone())
+    } else {
+      return;
+    };
+    self.received.lock().unwrap().push(received);
+  }
+}
+
+fn probe(system: &mut ActorSystem, watch: Vec<ActorRef>) -> (ActorRef, Arc<Mutex<Vec<Received>>>) {
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let probe = system.actor_of(Props::new({
+    let received = Arc::clone(&received);
+    move || Probe { watch: watch.clone(), received: Arc::clone(&received) }
+  }));
+  system.run_until_idle();
+  (probe, received)
+}
+
+fn take(received: &Arc<Mutex<Vec<Received>>>) -> Vec<Received> {
+  core::mem::take(&mut *received.lock().unwrap())
+}
+
+// The original receives `c1` and `c2` with `expectMsgType`; the replies
+// come in the order the round robin chose. It then waits with `awaitCond`
+// until the router has handled `Terminated(c2)`; the port runs the system
+// until it is idle, after which the router has handled it.
+#[test]
+fn evict_terminated_routees() {
+  let mut system = system();
+  let router = system.actor_of(Props::new(|| Echo).with_router(RouterConfig {
+    pool: PoolKind::RoundRobin,
+    nr_of_instances: 2,
+    router_dispatcher: None,
+  }));
+  system.run_until_idle();
+  let (test_actor, received) = probe(&mut system, vec![router.clone()]);
+  router.tell("", test_actor.clone());
+  router.tell("", test_actor.clone());
+  system.run_until_idle();
+  let replies = take(&received);
+  let [Received::Ref(c1), Received::Ref(c2)] = replies.as_slice() else {
+    panic!("the routees answer with themselves: {replies:?}");
+  };
+  let (c1, c2) = (c1.clone(), c2.clone());
+  assert_ne!(c1, c2, "the round robin takes both routees");
+
+  let (_watch_c2, c2_received) = probe(&mut system, vec![c2.clone()]);
+  system.stop(&c2);
+  system.run_until_idle();
+  assert_eq!(take(&c2_received), [Received::Terminated(c2.clone(), true)]);
+
+  router.tell("", test_actor.clone());
+  router.tell("", test_actor.clone());
+  system.run_until_idle();
+  assert_eq!(take(&received), [Received::Ref(c1.clone()), Received::Ref(c1.clone())]);
+
+  system.stop(&c1);
+  system.run_until_idle();
+  assert_eq!(take(&received), [Received::Terminated(router, true)]);
+}
+
+struct StartsRouter;
+
+impl Actor for StartsRouter {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() != Some(&"start") {
+      return;
+    }
+    let router = context
+      .actor_of(
+        Props::new(|| Forwarder).with_router(RouterConfig {
+          pool: PoolKind::RoundRobin,
+          nr_of_instances: 2,
+          router_dispatcher: None,
+        }),
+        "router",
+      )
+      .expect("the router starts");
+    router.ask("hello").pipe_to(context.sender());
+  }
+}
+
+// Original: `def receive = { case x => sender() ! x }`
+struct Forwarder;
+
+impl Actor for Forwarder {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(&text) = message.downcast_ref::<&'static str>() {
+      let sender = context.sender();
+      context.tell(&sender, text);
+    }
+  }
+}
+
+// The original creates the router with `context.actorOf(props)`; the port
+// names it, as `ActorContext::actor_of` takes a name.
+#[test]
+fn start_in_line_for_context_actor_of() {
+  let mut system = system();
+  let (test_actor, received) = probe(&mut system, Vec::new());
+  let starter = system.actor_of(Props::new(|| StartsRouter));
+  starter.tell("start", test_actor);
+  system.run_until_idle();
+  assert_eq!(take(&received), [Received::Text("hello".to_string())]);
+}
+
+// Original: `class Actor1 extends Actor { def receive = { case msg => testActor.forward(msg) } }`
+struct Actor1 {
+  test_actor: ActorRef,
+}
+
+impl Actor for Actor1 {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.test_actor.forward(message, context);
+  }
+}
+
+// --- "no router" ---
+// The original's `NoRouter.props(routeeProps)` is `routeeProps` itself: a
+// `Props` without a router configuration.
+#[test]
+fn send_message_to_connection() {
+  let mut system = system();
+  let (test_actor, received) = probe(&mut system, Vec::new());
+  let routed_actor = system.actor_of(Props::new({
+    let test_actor = test_actor.clone();
+    move || Actor1 { test_actor: test_actor.clone() }
+  }));
+  routed_actor.tell("hello", test_actor.clone());
+  routed_actor.tell("end", test_actor);
+  system.run_until_idle();
+  assert_eq!(take(&received), [Received::Text("hello".to_string()), Received::Text("end".to_string())]);
 }
