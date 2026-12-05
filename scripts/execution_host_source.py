@@ -120,16 +120,30 @@ def implies_test(tokens: list[Token]) -> bool:
 
 @dataclass
 class Attribute:
+    """What the attributes of an item say: whether only tests compile it, the
+    `#[path]` it always has, and the paths a `cfg_attr` may give it."""
+
     test: bool = False
     path: str | None = None
+    conditional: tuple[str, ...] = ()
+
+    def merged(self, other: Attribute) -> Attribute:
+        return Attribute(self.test or other.test, other.path or self.path, self.conditional + other.conditional)
 
 
 def read_attribute(tokens: list[Token]) -> Attribute:
-    """The cfg and path of one attribute's tokens, between the brackets."""
+    """The cfg and paths of one attribute's tokens, between the brackets."""
     if len(tokens) > 2 and tokens[0].text == "cfg" and tokens[1].text == "(":
         return Attribute(test=implies_test(tokens[2:-1]))
     if len(tokens) == 3 and tokens[0].text == "path" and tokens[1].text == "=" and tokens[2].kind == "str":
         return Attribute(path=string_value(tokens[2].text))
+    if len(tokens) > 2 and tokens[0].text == "cfg_attr":
+        paths = [
+            string_value(tokens[at + 2].text)
+            for at in range(2, len(tokens) - 2)
+            if tokens[at].text == "path" and tokens[at + 1].text == "=" and tokens[at + 2].kind == "str"
+        ]
+        return Attribute(conditional=tuple(paths))
     return Attribute()
 
 
@@ -137,6 +151,7 @@ def read_attribute(tokens: list[Token]) -> Attribute:
 class ModuleDeclaration:
     name: str
     path: str | None
+    conditional: tuple[str, ...]
     test: bool
     inline: tuple[str, ...]
 
@@ -192,16 +207,16 @@ class SourceFile:
                     test = test or attribute.test
                     self.definitions += [(line, test) for line in found]
                 else:
-                    pending = Attribute(pending.test or attribute.test, attribute.path or pending.path)
+                    pending = pending.merged(attribute)
                     lines += found
                 at = close + 1
                 continue
             last = item_end(tokens, at, end, self.pairs)
             self.definitions += [(line, test or pending.test) for line in lines]
-            self.item(at, last, test or pending.test, pending.path, inline)
+            self.item(at, last, test or pending.test, pending, inline)
             pending, lines, at = Attribute(), [], last
 
-    def item(self, at: int, end: int, test: bool, path: str | None, inline: tuple[str, ...]) -> None:
+    def item(self, at: int, end: int, test: bool, attribute: Attribute, inline: tuple[str, ...]) -> None:
         tokens = self.tokens
         if tokens[at].text == "macro_rules":
             return
@@ -213,15 +228,20 @@ class SourceFile:
         if tokens[start].text == "mod" and start + 2 < len(tokens):
             name, after = tokens[start + 1].text, tokens[start + 2].text
             if after == ";":
-                self.modules.append(ModuleDeclaration(name, path, test, inline))
+                self.modules.append(ModuleDeclaration(name, attribute.path, attribute.conditional, test, inline))
                 return
             if after == "{":
-                self.items(start + 3, self.pairs[start + 2], test, inline + (name,))
+                self.items(start + 3, self.pairs[start + 2], test, inline + (attribute.path or name,))
                 return
         step = at
         while step < end:
             if tokens[step].text == "macro_rules" and step + 3 < end:
                 step = self.pairs.get(step + 3, step + 3) + 1
+                continue
+            if tokens[step].text == "{" and step in self.pairs:
+                # The items and statements of a body keep their own cfgs.
+                self.items(step + 1, self.pairs[step], test, inline)
+                step = self.pairs[step] + 1
                 continue
             if defines_at(tokens, step, self.pairs):
                 self.definitions.append((tokens[step].line, test))
@@ -229,13 +249,16 @@ class SourceFile:
 
 
 def module_files(source: Path, root: bool, declaration: ModuleDeclaration) -> list[Path]:
-    """The files a `mod name;` of the source may name."""
+    """The files a `mod name;` of the source may name: the one it always
+    names, and each a `cfg_attr` may name instead."""
     base = source.parent if root or source.name == "mod.rs" else source.parent / source.stem
-    if declaration.path is not None:
-        directory = source.parent if not declaration.inline else base.joinpath(*declaration.inline)
-        return [directory / declaration.path]
     directory = base.joinpath(*declaration.inline)
-    return [directory / f"{declaration.name}.rs", directory / declaration.name / "mod.rs"]
+    attributed = source.parent if not declaration.inline else directory
+    if declaration.path is not None:
+        files = [attributed / declaration.path]
+    else:
+        files = [directory / f"{declaration.name}.rs", directory / declaration.name / "mod.rs"]
+    return files + [attributed / path for path in declaration.conditional]
 
 
 def crate_roots(directory: Path, data: dict) -> list[tuple[Path, bool]]:
@@ -278,5 +301,4 @@ def definitions_in_package(directory: Path, data: dict) -> tuple[list[str], list
             for candidate in module_files(path, root, declaration):
                 if candidate.exists():
                     pending.append((candidate, declaration.test, False))
-                    break
     return sorted(set(product)), sorted(set(test_only))

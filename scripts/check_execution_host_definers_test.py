@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_execution_host_definers as check  # noqa: E402
-from execution_host_source import SourceFile  # noqa: E402
+from execution_host_source import SourceFile, definitions_in_package  # noqa: E402
 
 LINKS_LINE = 'links = "fraktor_actor_execution_host"'
 
@@ -266,6 +266,44 @@ class Sources(unittest.TestCase):
 
     def test_an_inner_cfg_test_makes_the_file_test_code(self):
         self.assertEqual(definitions("#![cfg(test)]\ndefine_execution_host!(A);\n"), [(2, True)])
+
+    def test_cfg_test_inside_a_function_body_makes_the_item_test_code(self):
+        source = """\
+        fn outer() {
+          #[cfg(test)]
+          #[export_name = "__fraktor_actor_port_execution_host_v0_1_0"]
+          fn host() {}
+          define_execution_host!(Product);
+        }
+        """
+        self.assertEqual(definitions(source), [(3, True), (5, False)])
+
+    def package_definitions(self, files: dict[str, str]) -> tuple[list[str], list[str]]:
+        with tempfile.TemporaryDirectory() as directory:
+            for relative, text in files.items():
+                path = Path(directory, relative)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(textwrap.dedent(text), encoding="utf-8")
+            return definitions_in_package(Path(directory), {"package": {"name": "p"}})
+
+    def test_a_path_a_cfg_attr_gives_is_followed(self):
+        found = self.package_definitions(
+            {
+                "src/lib.rs": '#[cfg_attr(unix, path = "unix_host.rs")]\nmod host;\n',
+                "src/host.rs": "",
+                "src/unix_host.rs": "define_execution_host!(Unix);\n",
+            }
+        )
+        self.assertEqual(found, (["src/unix_host.rs:1"], []))
+
+    def test_the_path_of_an_inline_module_is_the_directory_of_its_children(self):
+        found = self.package_definitions(
+            {
+                "src/lib.rs": '#[path = "hosts"]\nmod selected {\n  mod host;\n}\n',
+                "src/hosts/host.rs": "define_execution_host!(Host);\n",
+            }
+        )
+        self.assertEqual(found, (["src/hosts/host.rs:1"], []))
 
     def test_module_declarations_carry_the_path_and_the_cfg(self):
         source = SourceFile('#[cfg(test)]\n#[path = "x_test.rs"]\nmod tests;\npub(crate) mod host;\n', False)
