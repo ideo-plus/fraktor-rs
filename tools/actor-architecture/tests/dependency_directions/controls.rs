@@ -121,6 +121,13 @@ fn production_cannot_hide_a_dependency_in_a_file_named_like_a_test() {
 
   fixture.write(KERNEL, "src/kernel/timeout.rs", "#[cfg(all(test, unix))]\nmod callback_test;\n");
   assert!(fixture.violations().is_empty());
+
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    "#[cfg(not(any(not(test), target_os = \"none\")))]\nmod callback_test;\n",
+  );
+  assert!(fixture.violations().is_empty());
 }
 
 #[test]
@@ -165,6 +172,44 @@ fn nested_test_modules_are_checked_when_a_production_path_reaches_them() {
       "crates/fraktor-actor-kernel/src/kernel/timeout/support.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/support/callback_test.rs must be gated by cfg(test)",
       "crates/fraktor-actor-kernel/src/kernel/timeout/support.rs:2: crate::kernel::actor_system::drive (kernel foundation depends on the actor runtime or facade)",
     ]
+  );
+}
+
+#[test]
+fn cfg_branches_must_use_a_module_archunit_can_inspect() {
+  let fixture = Fixture::new("cfg-branches");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  let source = "crates/fraktor-actor-kernel/src/kernel/timeout.rs";
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    concat!(
+      "#[cfg(target_has_atomic = \"64\")]\nmod imp {}\n",
+      "#[cfg(not(target_has_atomic = \"64\"))]\nmod imp { fn run() { crate::kernel::actor_system::drive(); } }\n",
+    ),
+  );
+  assert_eq!(
+    fixture.violations(),
+    [format!("{source}:3: ArchUnitRust cannot inspect repeated inline module imp; put cfg on items within one module")]
+  );
+
+  let shared_module = concat!(
+    "pub fn base() {}\nmod imp {\n",
+    "  #[cfg(target_has_atomic = \"64\")]\n  fn run() { crate::kernel::timeout::base(); }\n",
+    "  #[cfg(not(target_has_atomic = \"64\"))]\n  fn run() { CALL; }\n}\n",
+  );
+  fixture.write(KERNEL, "src/kernel/timeout.rs", &shared_module.replace("CALL", "crate::kernel::timeout::base()"));
+  assert!(fixture.violations().is_empty());
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    &shared_module.replace("CALL", "crate::kernel::actor_system::drive()"),
+  );
+  assert_eq!(
+    fixture.violations(),
+    [format!(
+      "{source}:6: crate::kernel::actor_system::drive (kernel foundation depends on the actor runtime or facade)"
+    )]
   );
 }
 

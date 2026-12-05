@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-  collections::{BTreeMap, BTreeSet},
+  collections::{btree_map::Entry, BTreeMap, BTreeSet},
   fs,
 };
 
@@ -36,7 +36,7 @@ pub(super) fn production_modules<'a>(
   let mut imports = BTreeMap::<_, BTreeSet<_>>::new();
   for reference in references.iter().filter(|reference| reference.kind() == ImportKind::Mod) {
     let source = reference.source();
-    if let Some(target) = reference.internal_target().filter(|target| *target != source) {
+    if let Some(target) = reference.internal_target() {
       let module = reference.referenced_path().rsplit("::").next().expect("module name");
       imports.entry(source).or_default().insert((reference.line(), module, target));
     }
@@ -50,10 +50,15 @@ pub(super) fn production_modules<'a>(
     let Some(imports) = imports.get(file) else { continue };
     let source = fs::read_to_string(project.root().join(file)).expect("read module declarations");
     let parsed = syn::parse_file(&source).expect("parse module declarations");
-    let mut guarded = BTreeMap::new();
-    guarded_modules(&parsed.items, false, &mut guarded);
+    let mut declarations = ModuleDeclarations::default();
+    declarations.inspect(&parsed.items, false);
+    findings.extend(declarations.duplicates.iter().map(|(line, name)| {
+      format!(
+        "{file}:{line}: ArchUnitRust cannot inspect repeated inline module {name}; put cfg on items within one module"
+      )
+    }));
     for &(line, module, target) in imports {
-      if guarded.get(&(line, module.to_owned())) == Some(&true) {
+      if target == file || declarations.test_only.get(&(line, module.to_owned())) == Some(&true) {
         continue;
       }
       if test_source(target) {
@@ -66,37 +71,70 @@ pub(super) fn production_modules<'a>(
   ProductionModules { files, violations: findings }
 }
 
-fn guarded_modules(items: &[Item], inherited_guard: bool, declarations: &mut BTreeMap<(usize, String), bool>) {
-  for item in items {
-    let Item::Mod(module) = item else { continue };
-    let guarded = inherited_guard
-      || module
-        .attrs
-        .iter()
-        .any(|attr| attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|meta| requires_test(&meta)));
-    declarations
-      .entry((module.span().start().line, module.ident.to_string()))
-      .and_modify(|previous| *previous &= guarded)
-      .or_insert(guarded);
-    if let Some((_, children)) = &module.content {
-      guarded_modules(children, guarded, declarations);
+#[derive(Default)]
+struct ModuleDeclarations {
+  test_only: BTreeMap<(usize, String), bool>,
+  duplicates: Vec<(usize, String)>,
+}
+
+impl ModuleDeclarations {
+  fn inspect(&mut self, items: &[Item], inherited_guard: bool) {
+    let mut inline_modules = BTreeMap::new();
+    for item in items {
+      let Item::Mod(module) = item else { continue };
+      let guarded = inherited_guard
+        || module.attrs.iter().any(|attr| {
+          attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|meta| outside_tests(&meta) == Some(false))
+        });
+      let line = module.span().start().line;
+      let name = module.ident.to_string();
+      self.test_only.entry((line, name.clone())).and_modify(|previous| *previous &= guarded).or_insert(guarded);
+      if let Some((_, children)) = &module.content {
+        match inline_modules.entry(name) {
+          | Entry::Vacant(entry) => {
+            entry.insert(guarded);
+          },
+          | Entry::Occupied(mut entry) => {
+            *entry.get_mut() &= guarded;
+            if !*entry.get() {
+              self.duplicates.push((line, entry.key().clone()));
+            }
+          },
+        }
+        self.inspect(children, guarded);
+      }
     }
   }
 }
 
-fn requires_test(predicate: &Meta) -> bool {
+fn outside_tests(predicate: &Meta) -> Option<bool> {
   match predicate {
-    | Meta::Path(path) => path.is_ident("test"),
+    | Meta::Path(path) => path.is_ident("test").then_some(false),
     | Meta::List(list) => {
-      let Ok(children) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
-        return false;
-      };
+      let children = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
       if list.path.is_ident("all") {
-        children.iter().any(requires_test)
+        combine_predicates(&children, false)
+      } else if list.path.is_ident("any") {
+        combine_predicates(&children, true)
+      } else if list.path.is_ident("not") && children.len() == 1 {
+        outside_tests(children.first()?).map(|value| !value)
       } else {
-        list.path.is_ident("any") && !children.is_empty() && children.iter().all(requires_test)
+        None
       }
     },
-    | Meta::NameValue(_) => false,
+    | Meta::NameValue(_) => None,
   }
+}
+
+fn combine_predicates(children: &Punctuated<Meta, Token![,]>, decisive: bool) -> Option<bool> {
+  let mut known = Some(!decisive);
+  for value in children.iter().map(outside_tests) {
+    if value == Some(decisive) {
+      return value;
+    }
+    if value.is_none() {
+      known = None;
+    }
+  }
+  known
 }
