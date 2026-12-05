@@ -45,6 +45,11 @@ module execution_permit {
   // the permits as they are. Only the broken version reaches READ_REFUSED.
   pure val READ = 5
   pure val READ_REFUSED = 6
+  // A call into a system that runs on a pool (#256): it waits for the
+  // permit instead of being refused, and the holder hands the permit to the
+  // waiter that came first when it gives the permit back.
+  pure val WAITING = 7
+  pure val HANDED = 8
 
   var depth: int -> int
   var frameSys: (int, int) -> int
@@ -57,12 +62,27 @@ module execution_permit {
   // returns like a leave and names no system.
   var lastThread: int
   var lastSystem: int
+  // The systems whose callers wait for the permit: those that run on a pool
+  // (#256, stage 5a of #234). A call into another system is refused at once.
+  var pooled: Set[int]
+  // The system each thread waits for, or 0. A waiting thread does nothing
+  // until the permit is handed to it.
+  var waiting: int -> int
+  // The threads that wait for each system's permit, first come first.
+  var waiters: int -> List[int]
 
   pure val NOT_HELD = maxDepth
 
   def held(t: int, s: int): bool = takenAt.get((t, s)) != NOT_HELD
 
-  action init = all {
+  def holdsAny(t: int): bool = systems.exists(s => held(t, s))
+
+  def idle(t: int): bool = waiting.get(t) == 0
+
+  action initWith(pool: Set[int]): bool = all {
+    pooled' = pool,
+    waiting' = threads.mapBy(_ => 0),
+    waiters' = systems.mapBy(_ => List()),
     depth' = threads.mapBy(_ => 0),
     frameSys' = tuples(threads, slots).mapBy(_ => 1),
     frameTake' = tuples(threads, slots).mapBy(_ => false),
@@ -73,27 +93,58 @@ module execution_permit {
     lastSystem' = 0,
   }
 
+  // A system that refuses another thread at once: one without a pool, as
+  // every system was before #256, and every system of a no_std build.
+  action initRefusing = initWith(Set())
+
+  action init = initAny
+
+  action keepWaits = all { pooled' = pooled, waiting' = waiting, waiters' = waiters }
+
+  // Any systems may run on a pool, for the random runs.
+  action initAny = {
+    nondet pool = systems.powerset().oneOf()
+    initWith(pool)
+  }
+
   action push(t: int, s: int, take: bool): bool = all {
     depth' = depth.set(t, depth.get(t) + 1),
     frameSys' = frameSys.set((t, depth.get(t)), s),
     frameTake' = frameTake.set((t, depth.get(t)), take),
   }
 
-  // A call into `s` from thread `t` (`Executor::lend`).
-  action call(t: int, s: int): bool = all {
+  // A call into `s` from thread `t` (`Executor::lend`). With `mayWaitHolding`,
+  // the broken version, a thread waits even while it holds another permit.
+  action callWith(t: int, s: int, mayWaitHolding: bool): bool = all {
+    idle(t),
     depth.get(t) < maxDepth,
     lastThread' = t,
     lastSystem' = s,
+    pooled' = pooled,
     if (held(t, s)) all {
       push(t, s, false),
       takenAt' = takenAt,
       owner' = owner,
       last' = REUSED,
+      waiting' = waiting,
+      waiters' = waiters,
     } else if (owner.get(s) == 0) all {
       push(t, s, true),
       takenAt' = takenAt.set((t, s), depth.get(t)),
       owner' = owner.set(s, t),
       last' = TAKEN,
+      waiting' = waiting,
+      waiters' = waiters,
+    } else if (pooled.contains(s) and (mayWaitHolding or not(holdsAny(t)))) all {
+      // W1: only a thread that holds no permit waits.
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      last' = WAITING,
+      waiting' = waiting.set(t, s),
+      waiters' = waiters.set(s, waiters.get(s).append(t)),
     } else all {
       depth' = depth,
       frameSys' = frameSys,
@@ -101,36 +152,74 @@ module execution_permit {
       takenAt' = takenAt,
       owner' = owner,
       last' = REFUSED,
+      waiting' = waiting,
+      waiters' = waiters,
     },
   }
 
-  // The innermost call of `t` returns or unwinds.
-  action leave(t: int): bool = all {
+  action call(t: int, s: int): bool = callWith(t, s, false)
+
+  action bugCallWaitingWhileHolding(t: int, s: int): bool = callWith(t, s, true)
+
+  // Who holds `s` after its holder gives it back: the first waiter, or no one.
+  def nextOwner(s: int): int = if (waiters.get(s).length() > 0) waiters.get(s)[0] else 0
+
+  // The innermost call of `t` returns or unwinds. A permit it gives back
+  // goes to the first thread that waits for it, whose call then takes it;
+  // with `barges`, the broken version, it is left free for anyone.
+  action leaveWith(t: int, barges: bool): bool = all {
+    idle(t),
     depth.get(t) > 0,
+    pooled' = pooled,
     val top = depth.get(t) - 1
     val took = frameTake.get((t, top))
     val s = frameSys.get((t, top))
+    val w = if (took and not(barges)) nextOwner(s) else 0
     all {
-      depth' = depth.set(t, top),
-      frameSys' = frameSys,
-      frameTake' = frameTake,
-      takenAt' = if (took) takenAt.set((t, s), NOT_HELD) else takenAt,
-      owner' = if (took) owner.set(s, 0) else owner,
-      last' = RETURNED,
+      takenAt' = if (w != 0) takenAt.set((t, s), NOT_HELD).set((w, s), depth.get(w))
+        else if (took) takenAt.set((t, s), NOT_HELD) else takenAt,
+      owner' = if (took) owner.set(s, w) else owner,
+      depth' = if (w != 0) depth.set(t, top).set(w, depth.get(w) + 1) else depth.set(t, top),
+      frameSys' = if (w != 0) frameSys.set((w, depth.get(w)), s) else frameSys,
+      frameTake' = if (w != 0) frameTake.set((w, depth.get(w)), true) else frameTake,
+      waiting' = if (w != 0) waiting.set(w, 0) else waiting,
+      waiters' = if (w != 0) waiters.set(s, waiters.get(s).tail()) else waiters,
+      last' = if (w != 0) HANDED else RETURNED,
       lastThread' = t,
       lastSystem' = s,
     },
   }
 
-  // A panic unwinds every call of `t`.
+  action leave(t: int): bool = leaveWith(t, false)
+
+  action bugLeaveBarging(t: int): bool = leaveWith(t, true)
+
+  // The thread that is handed `s` when `t` unwinds, or 0.
+  def heirOn(t: int, s: int): int = if (held(t, s)) nextOwner(s) else 0
+
+  // The systems `u` is handed when `t` unwinds: at most one, as a thread
+  // waits for one system at a time.
+  def handedTo(t: int, u: int): Set[int] = systems.filter(s => u != 0 and heirOn(t, s) == u)
+
+  def handedSystem(t: int, u: int): int = handedTo(t, u).fold(0, (_, s) => s)
+
+  // A panic unwinds every call of `t`, and each permit it gives back goes
+  // to the first thread that waits for it, as a leave does.
   action unwindAll(t: int): bool = all {
+    idle(t),
     depth.get(t) > 0,
-    depth' = depth.set(t, 0),
-    frameSys' = frameSys,
-    frameTake' = frameTake,
-    takenAt' = tuples(threads, systems).mapBy(p => if (p._1 == t) NOT_HELD else takenAt.get(p)),
-    owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),
-    last' = RETURNED,
+    pooled' = pooled,
+    depth' = threads.mapBy(u => if (u == t) 0 else if (handedTo(t, u).size() > 0) depth.get(u) + 1 else depth.get(u)),
+    frameSys' = tuples(threads, slots).mapBy(p =>
+      if (handedTo(t, p._1).size() > 0 and p._2 == depth.get(p._1)) handedSystem(t, p._1) else frameSys.get(p)),
+    frameTake' = tuples(threads, slots).mapBy(p =>
+      if (handedTo(t, p._1).size() > 0 and p._2 == depth.get(p._1)) true else frameTake.get(p)),
+    takenAt' = tuples(threads, systems).mapBy(p =>
+      if (p._1 == t) NOT_HELD else if (heirOn(t, p._2) == p._1) depth.get(p._1) else takenAt.get(p)),
+    owner' = systems.mapBy(s => if (held(t, s)) heirOn(t, s) else owner.get(s)),
+    waiting' = threads.mapBy(u => if (handedTo(t, u).size() > 0) 0 else waiting.get(u)),
+    waiters' = systems.mapBy(s => if (heirOn(t, s) != 0) waiters.get(s).tail() else waiters.get(s)),
+    last' = if (systems.exists(s => heirOn(t, s) != 0)) HANDED else RETURNED,
     lastThread' = t,
     lastSystem' = 0,
   }
@@ -143,6 +232,7 @@ module execution_permit {
   // `borrows`, the read goes through the permit, as before #430: it reuses a
   // permit its thread holds and is refused while another thread holds it.
   action readDeadLettersWith(t: int, s: int, borrows: bool): bool = all {
+    keepWaits,
     depth' = depth,
     frameSys' = frameSys,
     frameTake' = frameTake,
@@ -162,6 +252,7 @@ module execution_permit {
   // Another context gets no loan, so publication is deferred.
   action publicationSecondLend(t: int, s: int, reuse: bool): bool = all {
     owner.get(s) != 0,
+    keepWaits,
     depth' = depth,
     frameSys' = frameSys,
     frameTake' = frameTake,
@@ -217,7 +308,27 @@ module execution_permit {
   // A read of the dead letters is never refused (#430).
   val deadLettersAnswer = last != READ_REFUSED
 
+  // W1 (#256): a thread waits only while it holds no permit at all.
+  val waiterHoldsNothing = threads.forall(t => waiting.get(t) != 0 implies not(holdsAny(t)))
+
+  // No two threads wait for each other's permits.
+  val noWaitCycle = tuples(threads, threads).forall(p =>
+    not(waiting.get(p._1) != 0 and owner.get(waiting.get(p._1)) == p._2
+      and waiting.get(p._2) != 0 and owner.get(waiting.get(p._2)) == p._1))
+
+  // A permit someone waits for is held: the holder hands it over and does
+  // not leave it free for a thread that comes later (#256).
+  val noFreePermitWithWaiters = systems.forall(s => owner.get(s) == 0 implies waiters.get(s).length() == 0)
+
+  // A thread is on the list of the system it waits for, once, and only a
+  // system on a pool has waiters.
+  val waitersMatchWaiting = systems.forall(s => threads.forall(t =>
+    (waiting.get(t) == s) == waiters.get(s).indices().exists(i => waiters.get(s)[i] == t)))
+    and systems.forall(s => waiters.get(s).length() <= 1 or waiters.get(s)[0] != waiters.get(s)[1])
+    and systems.forall(s => waiters.get(s).length() > 0 implies pooled.contains(s))
+
   val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord and deadLettersAnswer
+    and waiterHoldsNothing and noWaitCycle and noFreePermitWithWaiters and waitersMatchWaiting
 
   // The runs of `call`, `leave` and `unwindAll` below have a Rust
   // counterpart in crates/fraktor-actor/tests/system_reentry_test.rs that
@@ -230,7 +341,7 @@ module execution_permit {
   // Reentry from receive on the same thread is reused
   // (`run_one_from_receive_delivers_to_another_actor_before_the_receive_returns`).
   run sameThreadReentryIsReusedTest =
-    init.then(call(1, 1)).expect(last == TAKEN)
+    initRefusing.then(call(1, 1)).expect(last == TAKEN)
       .then(call(1, 1)).expect(last == REUSED)
       .then(leave(1)).expect(owner.get(1) == 1)
       .then(leave(1)).expect(owner.get(1) == 0)
@@ -238,19 +349,19 @@ module execution_permit {
   // Another thread is refused while the first one drives the system
   // (`another_thread_is_refused_while_a_receive_drives_the_system`).
   run anotherThreadIsRefusedTest =
-    init.then(call(1, 1))
+    initRefusing.then(call(1, 1))
       .then(call(2, 1)).expect(last == REFUSED and owner.get(1) == 1 and depth.get(2) == 0)
 
   // A call through another system reaches the first system again
   // (`reentry_through_another_system_reaches_the_first_system_again`).
   run reentryThroughAnotherSystemTest =
-    init.then(call(1, 1)).then(call(1, 2)).expect(last == TAKEN)
+    initRefusing.then(call(1, 1)).then(call(1, 2)).expect(last == TAKEN)
       .then(call(1, 1)).expect(last == REUSED and owner.get(1) == 1 and owner.get(2) == 1)
 
   // An unwind gives every permit back, so another thread can take it
   // (`the_system_is_free_again_after_a_nested_call_unwinds`).
   run unwindReturnsThePermitTest =
-    init.then(call(1, 1)).then(call(1, 1)).then(call(1, 2))
+    initRefusing.then(call(1, 1)).then(call(1, 1)).then(call(1, 2))
       .then(unwindAll(1)).expect(owner.get(1) == 0 and owner.get(2) == 0)
       .then(call(2, 1)).expect(last == TAKEN)
 
@@ -261,7 +372,7 @@ module execution_permit {
   // `another_context_is_refused_while_a_receive_runs` in
   // tools/no-std-reentry-verify/tests/declared_context.rs).
   run interleavedThreadsTest =
-    init.then(call(1, 1)).expect(last == TAKEN)
+    initRefusing.then(call(1, 1)).expect(last == TAKEN)
       .then(call(1, 2)).expect(last == TAKEN)
       .then(call(2, 2)).expect(last == REFUSED)
       .then(call(2, 1)).expect(last == REFUSED)
@@ -277,7 +388,7 @@ module execution_permit {
   // thread drives the system, from its own thread and from the driver
   // (`a_handle_from_a_stopped_actor_reads_dead_letters_on_another_thread`).
   run deadLettersFromAnotherThreadTest =
-    init.then(readDeadLetters(2, 1)).expect(last == READ)
+    initRefusing.then(readDeadLetters(2, 1)).expect(last == READ)
       .then(call(1, 1)).expect(last == TAKEN)
       .then(readDeadLetters(2, 1)).expect(last == READ and owner.get(1) == 1)
       .then(readDeadLetters(1, 1)).expect(last == READ)
@@ -285,13 +396,58 @@ module execution_permit {
 
   // The broken version breaks the invariant.
   run bugReadDeadLettersBorrowingTest =
-    init.then(call(1, 1)).then(bugReadDeadLettersBorrowing(2, 1)).expect(not(deadLettersAnswer))
+    initRefusing.then(call(1, 1)).then(bugReadDeadLettersBorrowing(2, 1)).expect(not(deadLettersAnswer))
 
   run publicationSecondLendTest = {
     nondet caller = threads.oneOf()
     val expected = if (caller == 1) REUSED else REFUSED
-    init.then(stepPublicationWith(caller, true)).expect(last == TAKEN)
+    initRefusing.then(stepPublicationWith(caller, true)).expect(last == TAKEN)
       .then(stepPublicationWith(caller, true)).expect(last == expected and owner.get(1) == 1)
       .then(stepPublicationWith(caller, true)).expect(last == RETURNED and owner.get(1) == 0 and invariant)
   }
+
+  // A thread waits for the permit of a system on a pool and is handed it
+  // when the holder returns.
+  run waitOnAPoolTest =
+    initWith(Set(1)).then(call(1, 1)).expect(last == TAKEN)
+      .then(call(2, 1)).expect(last == WAITING and waiting.get(2) == 1 and depth.get(2) == 0)
+      .then(leave(1)).expect(last == HANDED and owner.get(1) == 2 and depth.get(2) == 1 and waiting.get(2) == 0)
+      .then(leave(2)).expect(last == RETURNED and owner.get(1) == 0 and invariant)
+
+  // W1: a thread that holds a permit is refused instead of waiting, so two
+  // threads never wait for each other.
+  run aHolderIsRefusedOnAPoolTest =
+    initWith(Set(1, 2)).then(call(1, 1)).then(call(2, 2))
+      .then(call(1, 2)).expect(last == REFUSED and waiting.get(1) == 0)
+      .then(call(2, 1)).expect(last == REFUSED and waiting.get(2) == 0 and invariant)
+
+  // The holder that gives the permit back to a waiter cannot take it again
+  // ahead of the waiter: it waits behind.
+  run theHolderWaitsBehindTheWaiterTest =
+    initWith(Set(1)).then(call(1, 1)).then(call(2, 1))
+      .then(leave(1)).expect(owner.get(1) == 2)
+      .then(call(1, 1)).expect(last == WAITING and waiters.get(1) == [1])
+      .then(leave(2)).expect(last == HANDED and owner.get(1) == 1 and invariant)
+
+  // A holder that unwinds hands each permit to its first waiter.
+  run anUnwindHandsThePermitOverTest =
+    initWith(Set(1)).then(call(1, 1)).then(call(1, 1)).then(call(2, 1))
+      .then(unwindAll(1)).expect(last == HANDED and owner.get(1) == 2 and depth.get(1) == 0 and invariant)
+
+  // A system without a pool still refuses another thread at once.
+  run aSystemWithoutAPoolStillRefusesTest =
+    initWith(Set(2)).then(call(1, 1))
+      .then(call(2, 1)).expect(last == REFUSED and waiting.get(2) == 0 and invariant)
+
+  // The broken version that waits while holding a permit deadlocks.
+  run bugCallWaitingWhileHoldingTest =
+    initWith(Set(1, 2)).then(call(1, 1)).then(call(2, 2))
+      .then(bugCallWaitingWhileHolding(1, 2)).expect(last == WAITING)
+      .then(bugCallWaitingWhileHolding(2, 1)).expect(last == WAITING and not(noWaitCycle))
+
+  // The broken version that leaves a given-back permit free lets a later
+  // caller overtake the waiter.
+  run bugLeaveBargingTest =
+    initWith(Set(1)).then(call(1, 1)).then(call(2, 1))
+      .then(bugLeaveBarging(1)).expect(not(noFreePermitWithWaiters))
 }
