@@ -28,7 +28,8 @@ use quint_connect::{
 use serde::Deserialize;
 
 use super::{
-  death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props, RunOutcome, Terminated,
+  death_watch_executor, AcquireCell, Actor, ActorContext, ActorRef, Envelope, EventStreamBus, Executor, Message, Next,
+  Props, Terminated,
 };
 use crate::kernel::{
   actor::{
@@ -218,9 +219,15 @@ impl BoundedStashDriver {
   }
 
   fn unstash_all(&self) {
-    // Deliver the command outside the mailbox so its backlog stays full.
-    let outcome = self.executor.receive_directly(&self.actor, Message::new(Unstash), self.sender.clone());
-    assert!(matches!(outcome, RunOutcome::Completed));
+    // Invoke the command as the current delivery, leaving the queued backlog in place.
+    let mailbox = self.executor.mailbox_of(&self.actor).expect("the stash actor has a mailbox");
+    let AcquireCell::Acquired(mut cell) = mailbox.acquire_cell_for_run() else {
+      panic!("the stash actor's cell is available between steps");
+    };
+    let envelope = Envelope::without_recipient(Message::new(Unstash), self.sender.clone());
+    let outcome = self.executor.invoke(&mut cell, &mailbox, envelope);
+    mailbox.put_back_cell(cell);
+    assert!(matches!(outcome, Next::Continue));
   }
 
   fn resend_terminated(&self) {
