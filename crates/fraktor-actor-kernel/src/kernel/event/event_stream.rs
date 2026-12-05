@@ -39,6 +39,7 @@ use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
+use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::NullSubscriber;
@@ -116,6 +117,7 @@ pub struct EventStream {
   boundary: Option<Arc<dyn ShardBoundary>>,
   gate: Option<BoundaryGate>,
   setup: Arc<spin::Mutex<StreamSetup>>,
+  logging_guard: Arc<ReentrantGuard>,
 }
 
 impl EventStream {
@@ -141,7 +143,8 @@ impl EventStream {
     let bus = EventStreamBus::new();
     bus.set_debug(debug);
     let setup = Arc::new(spin::Mutex::new(StreamSetup::new()));
-    let stream = Self { system, bus, debug, boundary, gate, setup };
+    let logging_guard = Arc::new(ReentrantGuard::new());
+    let stream = Self { system, bus, debug, boundary, gate, setup, logging_guard };
     // The four log levels are subclasses of the `dyn LogEvent` channel, as
     // Pekko's `Logging` class hierarchy declares. Registering them here gives
     // both a system-owned stream and a directly made one the same links before
@@ -366,8 +369,11 @@ impl EventStream {
   /// absolute set rather than [`EventStream::set_log_level`]'s difference from
   /// the saved level keeps a `set_log_level` made before any logger started
   /// from leaving the loggers subscribed to nothing.
+  ///
+  /// As in Pekko, the loggers and the level are saved together under the
+  /// logging guard after the subscriptions are made, so a concurrent
+  /// [`EventStream::set_log_level`] sees either the old pair or the new one.
   pub fn start_default_loggers(&self, loggers: &[ActorRef], level: LogLevel) {
-    self.setup.lock().loggers = loggers.to_vec();
     for logger in loggers {
       logger.tell(InitializeLogger::new(self.bus.clone()), logger.clone());
     }
@@ -384,7 +390,10 @@ impl EventStream {
         }
       }
     }
-    self.setup.lock().log_level = Some(level);
+    let _entered = self.logging_guard.enter(self.context());
+    let mut setup = self.setup.lock();
+    setup.loggers = loggers.to_vec();
+    setup.log_level = Some(level);
   }
 
   /// Stops the default loggers the way `LoggingBus.stopDefaultLoggers` does:
@@ -407,25 +416,45 @@ impl EventStream {
   /// before and that the new setting accepts is subscribed, and a level they
   /// listened to and the new setting drops is unsubscribed. `Error < Warning <
   /// Info < Debug`, so a higher setting also accepts the less severe levels.
+  ///
+  /// The whole change runs under the logging guard, as Pekko's runs under
+  /// `guard`: calls from other contexts wait for it, so the saved level
+  /// always names the subscriptions the last finished call made. A call
+  /// from further in on the same call stack, such as a function reference
+  /// that a subscription's debug event reaches, enters the guard again.
   pub fn set_log_level(&self, level: LogLevel) {
-    let (previous, loggers) = {
-      let setup = self.setup.lock();
-      (setup.log_level, setup.loggers.clone())
-    };
-    for candidate in LOG_LEVELS {
-      let class = candidate.event_class();
-      if previous.is_none_or(|old| candidate > old) && candidate <= level {
-        for logger in &loggers {
-          self.subscribe(Some(logger.clone()), class).ok();
-        }
-      }
-      if previous.is_some_and(|old| candidate <= old) && candidate > level {
-        for logger in &loggers {
-          self.unsubscribe(Some(logger.clone()), class).ok();
-        }
-      }
+    let _entered = self.logging_guard.enter(self.context());
+    let (previous, loggers) = self.logging_setup();
+    for (candidate, subscribe) in level_changes(previous, level) {
+      self.change_logger_subscriptions(&loggers, candidate, subscribe);
     }
     self.setup.lock().log_level = Some(level);
+  }
+
+  /// The saved level and the default loggers, read under one lock.
+  fn logging_setup(&self) -> (Option<LogLevel>, Vec<ActorRef>) {
+    let setup = self.setup.lock();
+    (setup.log_level, setup.loggers.clone())
+  }
+
+  /// Subscribes each of `loggers` to the channel of `level`, or unsubscribes
+  /// it when `subscribe` is `false`.
+  fn change_logger_subscriptions(&self, loggers: &[ActorRef], level: LogLevel, subscribe: bool) {
+    let class = level.event_class();
+    for logger in loggers {
+      if subscribe {
+        self.subscribe(Some(logger.clone()), class).ok();
+      } else {
+        self.unsubscribe(Some(logger.clone()), class).ok();
+      }
+    }
+  }
+
+  /// Names the caller's execution context for the logging guard: the one
+  /// the execution host names, or else the one the boundary names.
+  fn context(&self) -> Option<usize> {
+    crate::kernel::execution_host::context_id()
+      .or_else(|| self.boundary.as_ref().and_then(|boundary| boundary.reentry_context_id()))
   }
 
   /// Returns the current log level of the default loggers, if set.
@@ -439,11 +468,18 @@ impl EventStream {
   /// `LoggingBus.startDefaultLoggers` installs: it subscribes to
   /// [`UnhandledMessage`](crate::kernel::actor::UnhandledMessage) and publishes
   /// a `Debug` that names the sender, the message, and the recipient.
+  ///
+  /// Starting it again changes nothing, as Pekko's second `systemActorOf`
+  /// with the same name is refused: the check and the mark share one lock,
+  /// so callers that start it at once still start one forwarder.
   pub fn start_unhandled_message_forwarder(&self) {
-    if self.setup.lock().forwarder_started {
-      return;
+    {
+      let mut setup = self.setup.lock();
+      if setup.forwarder_started {
+        return;
+      }
+      setup.forwarder_started = true;
     }
-    self.setup.lock().forwarder_started = true;
     let bus = self.bus.downgrade();
     let forwarder = self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: &ActorRef, message: Message| {
       let Some(unhandled) = message.downcast_ref::<crate::kernel::actor::UnhandledMessage>() else {
@@ -569,3 +605,18 @@ impl StreamSetup {
 
 /// The levels of a log event, from the most severe to the least.
 const LOG_LEVELS: [LogLevel; 4] = [LogLevel::Error, LogLevel::Warning, LogLevel::Info, LogLevel::Debug];
+
+/// The subscriptions that moving the loggers from `previous` to `level`
+/// changes, in the order `LoggingBus.setLogLevel` makes them: first every
+/// level to subscribe (`true`), then every level to unsubscribe (`false`).
+fn level_changes(previous: Option<LogLevel>, level: LogLevel) -> Vec<(LogLevel, bool)> {
+  let added = LOG_LEVELS
+    .into_iter()
+    .filter(|candidate| previous.is_none_or(|old| *candidate > old) && *candidate <= level)
+    .map(|candidate| (candidate, true));
+  let dropped = LOG_LEVELS
+    .into_iter()
+    .filter(|candidate| previous.is_some_and(|old| *candidate <= old) && *candidate > level)
+    .map(|candidate| (candidate, false));
+  added.chain(dropped).collect()
+}
