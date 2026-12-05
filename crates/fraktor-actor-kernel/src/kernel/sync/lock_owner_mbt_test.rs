@@ -16,6 +16,7 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -179,7 +180,18 @@ fn mismatch(message: String) -> std::io::Error {
   std::io::Error::other(message)
 }
 
+// How often a replay took the steps the owner record is for: a re-entry of
+// the cell, a take that waited for the other context, and an entry of the
+// monitor by its holder.
+#[derive(Default)]
+struct Reached {
+  reentries: AtomicUsize,
+  waits: AtomicUsize,
+  nested_monitor: AtomicUsize,
+}
+
 struct LockOwnerDriver {
+  reached: Arc<Reached>,
   locks: Arc<Locks>,
   workers: BTreeMap<String, Worker>,
   stacks: BTreeMap<String, Vec<String>>,
@@ -196,7 +208,7 @@ impl Default for LockOwnerDriver {
     let workers = CONTEXTS.iter().map(|t| ((*t).to_string(), Worker::spawn(Arc::clone(&locks)))).collect();
     let stacks = CONTEXTS.iter().map(|t| ((*t).to_string(), Vec::new())).collect();
     let waits = CONTEXTS.iter().map(|t| ((*t).to_string(), String::new())).collect();
-    Self { locks, workers, stacks, waits, reentry_panics: 0 }
+    Self { reached: Arc::new(Reached::default()), locks, workers, stacks, waits, reentry_panics: 0 }
   }
 }
 
@@ -241,9 +253,15 @@ impl LockOwnerDriver {
     let held_by_other = self.holder(lock) == Self::other(t);
     self.send(t, cmd)?;
     match self.ack(t, if held_by_other { WINDOW } else { PATIENCE })? {
-      | Some(Ack::Entered) => self.push(t, lock),
+      | Some(Ack::Entered) => {
+        if self.holder(lock) == t {
+          self.reached.nested_monitor.fetch_add(1, Ordering::Relaxed);
+        }
+        self.push(t, lock);
+      },
       | Some(_) => return Err(mismatch(format!("{t} answered a take of the {lock} with something else")).into()),
       | None if held_by_other => {
+        self.reached.waits.fetch_add(1, Ordering::Relaxed);
         self.waits.insert(t.to_string(), lock.to_string());
       },
       | None => return Err(mismatch(format!("{t} did not take the free {lock}")).into()),
@@ -283,6 +301,7 @@ impl LockOwnerDriver {
     match self.ack(t, PATIENCE)? {
       | Some(Ack::Panicked(Some(message))) if message.contains(&format!("lock `{CELL_NAME}` taken again")) => {
         self.reentry_panics += 1;
+        self.reached.reentries.fetch_add(1, Ordering::Relaxed);
         Ok(())
       },
       | Some(Ack::Panicked(other)) => Err(mismatch(format!("the re-entry of {t} answered {other:?}")).into()),
@@ -324,7 +343,10 @@ impl Driver for LockOwnerDriver {
   fn step(&mut self, step: &Step) -> Result {
     let t = || pick_value::<String>(step, "t");
     match step.action_taken.as_str() {
-      | "init" => *self = Self::default(),
+      | "init" => {
+        let reached = Arc::clone(&self.reached);
+        *self = Self { reached, ..Self::default() };
+      },
       | "enterCell" => self.enter(&t()?, CELL, Cmd::EnterCell)?,
       | "reenterCell" => self.reenter(&t()?)?,
       | "returnFromCell" => self.leave(&t()?, CELL, Cmd::Return)?,
@@ -340,7 +362,14 @@ impl Driver for LockOwnerDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn lock_owner_mbt() {
-  run_mbt("lock_owner_mbt", SPEC, None, SEED, SAMPLES, STEPS, LockOwnerDriver::default());
+  let driver = LockOwnerDriver::default();
+  let reached = Arc::clone(&driver.reached);
+  run_mbt("lock_owner_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
+  // The traces are random; the replay counts only when it took the steps
+  // the record decides.
+  assert!(reached.reentries.load(Ordering::Relaxed) > 0, "no trace took the cell again");
+  assert!(reached.waits.load(Ordering::Relaxed) > 0, "no trace made a context wait");
+  assert!(reached.nested_monitor.load(Ordering::Relaxed) > 0, "no trace entered the monitor again");
 }
 
 type Mutant = TraceMutant<'static, LockOwnerState>;
