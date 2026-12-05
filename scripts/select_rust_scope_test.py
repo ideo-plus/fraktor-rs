@@ -44,7 +44,7 @@ class SelectRustScopeTest(unittest.TestCase):
 
     def test_non_rust_changes_select_nothing(self) -> None:
         self.assertEqual(
-            scope_for_paths(["docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_src_hygiene.py"], GRAPH),
+            scope_for_paths(["docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_pr.sh"], GRAPH),
             set(),
         )
 
@@ -52,7 +52,7 @@ class SelectRustScopeTest(unittest.TestCase):
         for path in (
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tools/syn-check/src/main.rs",
             "docs/design/specs/frequency_sketch_test.qnt", "crates/stray.txt",
-            "scripts/check_pr.sh", "scripts/select_rust_scope.py",
+            "scripts/check_crate_dependencies.py",
         ):
             with self.subTest(path=path):
                 self.assertIsNone(scope_for_paths(["crates/fraktor-actor-port/src/lib.rs", path], GRAPH))
