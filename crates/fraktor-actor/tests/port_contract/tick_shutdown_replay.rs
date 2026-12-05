@@ -63,9 +63,11 @@ impl SchedulerTick for Wheel {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct State {
   phase: String,
   returned: bool,
+  callback_on_worker: bool,
 }
 
 #[derive(Deserialize)]
@@ -169,7 +171,7 @@ fn replay(name: &str) -> Option<&'static str> {
   })
 }
 
-fn replay_idle_abort(name: &str) -> Option<(String, String, &'static str)> {
+fn replay_idle_abort(name: &str) -> Option<(String, bool)> {
   let runtime = Builder::new_current_thread().enable_time().build().unwrap();
   let worker = thread::current().id();
   let boundary = Arc::new(ObservedBoundary::new());
@@ -184,18 +186,21 @@ fn replay_idle_abort(name: &str) -> Option<(String, String, &'static str)> {
       let mut disagreement = None;
       for row in trace(name) {
         match row.action.as_str() {
-          | "init" | "initInlineDrop" => {},
+          | "init" => {},
           | "actorDriveIdles" => boundary.wait_until_idle().await,
-          | "cancelIdleDrive" => {
-            driver.abort();
-            let callback = (&mut started).await.unwrap();
-            let observed = if callback == worker { "WorkerCallback" } else { "DetachedCallback" };
-            if row.s.phase != observed {
+          | "cancelIdleDrive" => driver.abort(),
+          | "handOffTermination" | "dropBugTerminatesInline" => {
+            let on_worker = (&mut started).await.unwrap() == worker;
+            if row.s.callback_on_worker != on_worker {
               drop(reply.take());
               assert!((&mut outcome).await.unwrap().is_err());
-              disagreement = Some((row.action, row.s.phase, observed));
+              disagreement = Some((row.action, on_worker));
               break;
             }
+          },
+          | "awaitReply" => {
+            let waiting = matches!(outcome.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+            assert!(waiting, "the callback waits for the reply");
           },
           | "replyToCallback" => {
             let reply = reply.take().unwrap();
@@ -225,8 +230,5 @@ fn shutdown_quint_runs_replay_on_the_tokio_driver() {
 fn shutdown_quint_controls_fail_at_the_expected_actions() {
   assert_eq!(replay("returnsBeforeJoinTest"), Some("returnShutdown"));
   assert_eq!(replay("losesWakeTest"), Some("requestShutdown"));
-  assert_eq!(
-    replay_idle_abort("inlineDropBlocksReplyTest"),
-    Some(("cancelIdleDrive".to_owned(), "WorkerCallback".to_owned(), "DetachedCallback")),
-  );
+  assert_eq!(replay_idle_abort("inlineDropBlocksReplyTest"), Some(("dropBugTerminatesInline".to_owned(), false)),);
 }

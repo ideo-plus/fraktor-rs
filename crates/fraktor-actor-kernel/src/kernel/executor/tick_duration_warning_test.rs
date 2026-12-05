@@ -45,6 +45,7 @@ fn executor_with(settings: SchedulerSettings) -> Executor {
     settings,
     None,
     FatalErrorSettings::defaults(),
+    false,
   )
 }
 

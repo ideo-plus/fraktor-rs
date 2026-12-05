@@ -109,6 +109,15 @@
       "full_timeout_sec": 120
     },
     {
+      "spec": "crates/fraktor-actor/specs/tokio_tick_shutdown.qnt",
+      "main": "tokio_tick_shutdown",
+      "invariant": "invariant",
+      "max_steps": 8,
+      "timeout_sec": 60,
+      "full_max_steps": 10,
+      "full_timeout_sec": 120
+    },
+    {
       "spec": "crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt",
       "main": "mailbox_dead_letter_routing",
       "invariant": "invariant",
@@ -230,6 +239,15 @@
       "main": "index_reentry",
       "invariant": "invariant",
       "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/fsm_handle_reentry.qnt",
+      "main": "fsm_handle_reentry",
+      "invariant": "invariant",
+      "max_steps": 6,
       "timeout_sec": 60,
       "full_max_steps": 8,
       "full_timeout_sec": 90
