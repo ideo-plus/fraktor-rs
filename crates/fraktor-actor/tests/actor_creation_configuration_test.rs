@@ -25,18 +25,23 @@ use std::{
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
+  DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
+};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException,
   Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers, DEFAULT_DISPATCHER_ID};
+use fraktor_actor_kernel::kernel::dispatch::{
+  DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory, DEFAULT_DISPATCHER_ID,
+};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
 
 const UNKNOWN_DISPATCHER: &str = "missing-dispatcher";
@@ -1233,4 +1238,77 @@ mod test_actor_creation {
       assert_illegal_state(result, IllegalStateException::terminating());
     }
   }
+}
+
+const ERROR_MAILBOX: &str = "error-mailbox";
+
+#[derive(Debug, PartialEq)]
+struct DeliberateFailure(&'static str);
+
+const FAILURE: DeliberateFailure = DeliberateFailure("deliberate test failure");
+
+/// The queue factory of `SupervisorSpec.Mailbox`, whose `create` throws.
+struct ThrowingQueue;
+
+impl MessageQueueFactory for ThrowingQueue {
+  fn create_queue(&self, _: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    std::panic::panic_any(FAILURE)
+  }
+}
+
+fn error_mailbox_system(name: &str) -> ActorSystem {
+  let mut settings = DispatchSettings::new();
+  settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
+  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty().with_setup(settings))
+}
+
+fn assert_thrown_queue(result: Result<ActorRef, ActorCreationError>, expected: &str) {
+  let error = match result {
+    | Err(ActorCreationError::Configuration(error)) => error,
+    | other => panic!("expected ConfigurationException for a throwing mailbox, got {other:?}"),
+  };
+  assert_eq!(error.to_string(), expected);
+  assert_eq!(error.with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a normal child
+// actor" (L518-527): ActorRefProvider.scala L711-725.
+#[test]
+fn child_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
+  let mut system = error_mailbox_system("ThrowingChildMailbox");
+  let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
+  let starts = Arc::new(AtomicUsize::new(0));
+  let failing = counting_props(&starts).with_mailbox(ERROR_MAILBOX);
+  let (refused, slot, retry) = in_context(&mut system, &parent, move |context| {
+    let refused = context.actor_of(failing.clone(), "child");
+    let slot = context.child("child");
+    let retry = context.actor_of(Props::empty(), "child");
+    (refused, slot, retry)
+  });
+
+  assert_thrown_queue(
+    refused,
+    "configuration problem while creating [pekko://ThrowingChildMailbox/user/middle/child] with dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]",
+  );
+  assert!(slot.is_none(), "a refused child stayed registered");
+  assert!(retry.is_ok(), "the name stays free after the refusal: {retry:?}");
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a router"
+// (L535-544): ActorRefProvider.scala L745-762.
+#[test]
+fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
+  let mut system = error_mailbox_system("ThrowingRouterMailbox");
+  let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
+  let starts = Arc::new(AtomicUsize::new(0));
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let failing = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
+  let refused = in_context(&mut system, &parent, move |context| context.actor_of(failing.clone(), "router"));
+
+  assert_thrown_queue(
+    refused,
+    "configuration problem while creating [pekko://ThrowingRouterMailbox/user/middle/router] with router dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox] and routee dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]",
+  );
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
