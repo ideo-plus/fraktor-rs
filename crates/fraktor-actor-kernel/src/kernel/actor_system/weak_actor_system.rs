@@ -443,10 +443,12 @@ impl WeakActorSystem {
   /// another thread drives. The guardian stops `target` when the system next
   /// runs it, in the order its queue holds, and the watchers of `target` are
   /// told once it has stopped. A function reference under `/system` stops
-  /// then too, where [`stop`](Self::stop) stops it at once. The system
-  /// guardian leaves the request unhandled while it waits for termination
-  /// hooks, as [`stop`](Self::stop) does. Pekko stops any other target
-  /// directly, which needs the permit here; use [`stop`](Self::stop) for it.
+  /// then too, where [`stop`](Self::stop) stops it at once. While the system
+  /// guardian waits for termination hooks it leaves the request for an actor
+  /// unhandled, as [`stop`](Self::stop) does, and still stops a function
+  /// reference, which [`stop`](Self::stop) stops in every phase. Pekko stops
+  /// any other target directly, which needs the permit here; use
+  /// [`stop`](Self::stop) for it.
   pub fn stop_through_guardian(&self, target: &ActorRef) -> bool {
     self.upgrade().executor().tell_guardian_to_stop(target)
   }

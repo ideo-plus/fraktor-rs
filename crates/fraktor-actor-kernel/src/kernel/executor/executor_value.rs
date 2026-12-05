@@ -3648,6 +3648,17 @@ impl SharedTables {
           self.remove_termination_hook(&target);
           return true;
         }
+        // A function reference below `/system` stops at once from
+        // `WeakActorSystem::stop` in every phase, so the `StopChild` that
+        // `WeakActorSystem::stop_through_guardian` sends for one stops it
+        // here too. It stands for a test actor that Pekko stops from its own
+        // mailbox while the hooks run (#1191); an actor keeps waiting (#634).
+        if let Some(stop_child) = message.downcast_ref::<StopChild>() {
+          if self.inner.with(|s| s.function_refs.contains(&stop_child.child)) {
+            self.stop(&stop_child.child);
+            return true;
+          }
+        }
         false
       },
       | SystemGuardianPhase::Stopped => false,

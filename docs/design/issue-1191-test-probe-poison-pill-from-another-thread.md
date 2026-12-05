@@ -24,7 +24,7 @@
 
 `ActorSystem.stop` の `/user` と `/system` の枝（`ActorSystem.scala:975-976`）の写しである。ガーディアンへ `StopChild(target)` を送って戻り、系の permit を取らない。ガーディアンは次に系が動くときに、自分のキューの順で `target` を止める。止まった `target` を watch している側には `Terminated` が届く。ほかの対象に原典は `actor.stop()` を直接呼ぶが、それには permit が要るので、この口は何も送らずに `false` を返す。
 
-実装は `Executor::tell_guardian_to_stop` で、作ったときに決まって変わらないガーディアンと dead letters の ref だけを読み、ガーディアンの境界へ積む。止まったガーディアンに届いた `StopChild` は、#634 の経路どおり `DeadLetter` になる。系のガーディアンが終了フックを待つ間は `StopChild` を扱わない。これは原典と、既存の `WeakActorSystem::stop` と同じである。
+実装は `Executor::tell_guardian_to_stop` で、作ったときに決まって変わらないガーディアンと dead letters の ref だけを読み、ガーディアンの境界へ積む。止まったガーディアンに届いた `StopChild` は、#634 の経路どおり `DeadLetter` になる。系のガーディアンが終了フックを待つ間、アクターへの `StopChild` は扱わない。これは原典と、既存の `WeakActorSystem::stop` と同じである（#634）。ただし、対象が `/system` の function ref なら、その間も止める。既存の `WeakActorSystem::stop` は function ref をどの段階でもその場で止め、#1191 の前は終了フックを待つ間の `PoisonPill` でも probe が止まっていた。原典の `TestActor` も、その間に自分の mailbox で止まる。止めないと、probe の `Terminated` を待ってから `TerminationHookDone` を返すフックが答えられず、終了が進まない。
 
 既存の `WeakActorSystem::stop` は変えない。
 
@@ -48,10 +48,9 @@
 - `tests/test_probe_poison_pill_mbt_test.rs` の再生では、中継のアクターが自分の `receive` の中で新しいスレッドを起こし、そこから `PoisonPill` を送って join する。系を駆動するスレッドが送りのあいだずっと permit を持つので、時間の競り合いに頼らずに場面を作れる。
 - 負の対照は、修正前の振る舞いを表す変異 `sender_enters_the_system` である。送り手が系に入って失敗し、probe は動いたままになる。再生は `sendPoisonPillFromAnotherThread` の段でこれを退ける。#1166 の変異 `pill_is_a_message` は、もとの 2 つの run だけで使う。仕様の中でも、#1190 にならい、修正前の振る舞いを `sendPoisonPillFromAnotherThreadBugSenderFails` として持つ（`step` には入れない）。run `bugSenderEntersTheSystemTest` は、`senderNeverFails` と `stoppedByTheFirstPill` が破れて `invariant` が成り立たないことを `quint test` で示す。
 - `PoisonPill` と次の駆動のあいだに送ったメッセージは、`test_probe_test.rs` の `a_message_sent_after_the_poison_pill_goes_to_dead_letters` で確かめる。dead letters を購読した probe でそのあいだに送っても戻ることは、`a_probe_that_subscribes_to_dead_letters_does_not_receive_its_own_after_the_poison_pill` で確かめる。
-- `stop_through_guardian` は `system_reentry_test.rs` で確かめる。別のスレッドから呼んでも拒まれず、アクターは止まる。ガーディアンの子でない対象には何も送らない。
+- `stop_through_guardian` は `system_reentry_test.rs` で確かめる。別のスレッドから呼んでも拒まれず、アクターは止まる。ガーディアンの子でない対象には何も送らない。終了フックを待つ間に function ref は止まり、アクターは待ち続けることは、`system_termination_test.rs` の `stop_through_guardian_stops_a_function_reference_while_waiting_for_a_hook` で確かめる。
 
 ## 残る差
 
 - 別のスレッドで AutoPilot の実行が保留されている間に `PoisonPill` が届くと、保留されたメッセージが受信キューに入るより先に probe が止まり、watcher に `Terminated` が届くことがある。#1166 の設計の「残る差」の 1 つ目である。
-- 系のガーディアンが終了フックを待つ間（#634 で原典どおり `StopChild` を扱わない）に `PoisonPill` を送ると、probe はフックを待ち終えた系のガーディアンが子を止めるまで止まらない。原典の `TestActor` は自分の mailbox で止まるので、その間にも止まって `Terminated` が届く。probe の `Terminated` を待ってから `TerminationHookDone` を返すフックがあると、終了が進まない。
 - 根は、probe が mailbox を持たない function ref であることにある。原典どおり `TestActor` を mailbox を持つアクターにする件は、[#1213](https://github.com/ideo-plus/fraktor-rs/issues/1213) で追う。
