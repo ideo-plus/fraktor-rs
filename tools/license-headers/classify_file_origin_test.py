@@ -232,6 +232,22 @@ class KeepAttribution(unittest.TestCase):
         self.assertEqual(hashes[self.HEADED], header)
 
 
+class PekkoTypes(unittest.TestCase):
+    def test_paths_are_in_path_order_whatever_the_directory_order(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            for rel in ("persistence/src/F.scala", "actor/src/F.scala"):
+                (tree / rel).parent.mkdir(parents=True)
+                (tree / rel).write_text("class TimerMode\n", encoding="utf-8")
+            listed = sorted(tree.rglob("*"), reverse=True)
+            with mock.patch.object(Path, "rglob", lambda self, pattern: iter(listed)):
+                index = p.pekko_types(tree)
+        self.assertEqual(index["TimerMode"], ["actor/src/F.scala", "persistence/src/F.scala"])
+
+
 class DecisionFile(unittest.TestCase):
     """決定のファイルの検査（設計レビュー 3 回目の M2、L1 (c)）。"""
 
