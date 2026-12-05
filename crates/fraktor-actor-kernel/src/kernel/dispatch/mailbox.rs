@@ -125,6 +125,7 @@ pub(crate) struct Mailbox<C> {
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
   is_logger_queue: bool,
+  has_bounded_deque: bool,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
   reservations: Option<Arc<ReservationTracker>>,
@@ -186,6 +187,7 @@ impl<C: MailboxCell> Mailbox<C> {
       queue,
       shares_queue,
       is_logger_queue: false,
+      has_bounded_deque: false,
       limits,
       executor,
       reservations: None,
@@ -516,6 +518,17 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Returns whether this mailbox is backed by a logger queue.
   pub(crate) fn is_logger_queue(&self) -> bool {
     self.is_logger_queue
+  }
+
+  /// Marks a queue whose front insertion can overflow.
+  pub(crate) fn with_bounded_deque(mut self, has_bounded_deque: bool) -> Self {
+    self.has_bounded_deque = has_bounded_deque;
+    self
+  }
+
+  /// Returns whether a front insertion can fail because the queue is full.
+  pub(crate) fn has_bounded_deque(&self) -> bool {
+    self.has_bounded_deque
   }
 
   /// Closes the mailbox and returns what it held: the normal messages (none

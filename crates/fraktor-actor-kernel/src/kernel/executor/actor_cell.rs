@@ -126,7 +126,7 @@ pub(crate) struct DeathWatch {
   watching: BTreeMap<WatchKey, (ActorRef, Option<Message>)>,
   /// Pekko's `watchedBy`: the watchers of this cell.
   watched_by: BTreeMap<WatchKey, ActorRef>,
-  /// Pekko's `terminatedQueued` with the mailbox acceptance recorded.
+  /// Pekko's `terminatedQueued` with the delivery state used for accounting.
   terminated_notices: BTreeMap<WatchKey, TerminatedNotice>,
 }
 

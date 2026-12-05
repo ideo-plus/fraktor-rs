@@ -320,6 +320,8 @@ impl<'a> ActorContext<'a> {
   /// target before it is handled cancels it. Notices for one target share one
   /// record, as Pekko keys `terminatedQueued` by the target, so the first one
   /// handled consumes it and the others are dropped.
+  /// If the notice overflows a bounded deque and goes to dead letters, the
+  /// record lets the actor receive a later `Terminated` for the same target.
   pub fn unstash_all(&mut self) {
     let stash = core::mem::take(&mut self.local.stash);
     self.shared.unstash_envelopes(self.self_ref, &mut self.local.death_watch, self.local.capacities, stash);
