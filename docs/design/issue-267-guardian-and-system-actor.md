@@ -52,7 +52,7 @@ actor-typed の計画（`docs/design/actor-typed-plan.md` §2 の面 2・20、§
 答え：
 
 - `ActorSystem::guardian() -> ActorRef` と `ActorSystem::system_guardian() -> ActorRef` を足す。原典と一対一に対応する公開の口である。今は `resolve_actor_ref(&root.with_child("user"))` で同じ handle を引けるが、typed の系の `tell` は guardian に送る（`ActorSystemAdapter.tell`）ので、名前のついた口にする。#734 の PR で足す。
-- guardian の dispatcher を読む口は足さない。原典に公開の口が無く、試験専用の口は足さない決まりである。ActorSystemDispatcherSpec のそのケースをどう移すかは、dispatcher の識別子を持つ #256 の後に決める。
+- guardian の dispatcher を読む口は足さない。原典に公開の口が無く、試験専用の口は足さない決まりである。ActorSystemDispatcherSpec のそのケースをどう移すかは、dispatcher の識別子を持つ #256 の後に決める。#267 は、この延期と問い1 の #256 への回しを含めて、設計が main に入れば閉じる（中将の判断、2026-12-05）。
 
 ### 問い3：利用者が guardian を与えて系を作る構築子
 
@@ -80,11 +80,13 @@ impl WeakActorSystem {
 
 - 名前の引数は `actor_of_named` と同じ `ActorNameArg` にする。`None` は原典の `null` の名前に当たり、`actor name must not be null` で拒む。
 - 原典は拒否を例外で投げる。fraktor は名前つきの生成の口（`actor_of_named`）と同じく、`ActorCreationError` を返す。
-- 口は `actor_system/actor_system_value/guardians.rs` に置く（`actor_system_value.rs` は aislop の 1000 行の上限の近くにあるため）。実装は executor の `try_spawn_system_actor` で、`/system` の handle を親にして、既存の `try_spawn_child_from_weak` を呼ぶ。監督は既定の strategy にする（原典の `systemGuardianStrategy`）。deployment は原典どおり引く。
+- 口は `actor_system/actor_system_value/guardians.rs` に置く（`actor_system_value.rs` は aislop の 1000 行の上限の近くにあるため）。実装は executor の `try_spawn_system_actor` で、`/system` の handle を親にして、既存の `try_spawn_child_from_weak` を呼ぶ。監督は既定の strategy にする（原典の `systemGuardianStrategy`）。deployment の mailbox と dispatcher は、`/user` の生成と同じ `deployed_props` で引く。deployment の router（`FromConfig` など）を生成に使わない差は、`/user` の生成と共通の既存の差で、#1168 で直す。
 - `try_spawn_child_from_weak` は、これまで `/user` の下の名前だけを tree（`has_child_name`）でも検査していた。`/system` の下の名前も同じく tree で検査する。`/system` の下には、系が自分で作る actor（dead letters の listener など）も並ぶからである。
 - 受け手は actor の中から `ActorContext::system()` で `WeakActorSystem` を得て呼べる。typed の `TestProbe` と receptionist はこの形で使う。
 
 試験は `crates/fraktor-actor/tests/system_actor_of_test.rs` に置く。確かめるのは、パスが `/system/<name>` になること、名前の検査（使用中・空・不正・`null`）、`/user` と `/system` で名前が別であること、終了した系で拒むこと、終了のときに `/user` の actor の後に止まること、actor の中から weak の handle で呼べること、である。
+
+`/system` が終了の段（hook の返事を待つ間）にあるときの生成は拒まない。原典の `SystemGuardian` は、hook がすべて返事をした後で初めて `context.stop(self)` を呼ぶ（`ActorRefProvider.scala:373-377`）。それまでは子の表が終わりかけにならないので、`attachChild` は生成を受ける（`dungeon/Children.scala` の `makeChild` は `childrenRefs.isTerminating` だけを見る）。fraktor も、`/system` が止まり始める（`system_guardian_down`）まで受ける。
 
 MBT：`system_termination.qnt` の `systemChild` は、`/system` の子の終わりの順を表す。この再生（`system_termination_mbt_test.rs`）の `systemChild` を `system_actor_of` で作るように替え、新しい口で作った子が model の順で止まることを、既存の再生と負の対照で確かめる。生成の口自体は状態を持たないので、新しい .qnt は足さない。
 
