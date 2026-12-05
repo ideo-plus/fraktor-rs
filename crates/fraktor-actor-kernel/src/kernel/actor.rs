@@ -16,10 +16,6 @@
 
 //! Actors, their context, and the recipes that create them.
 
-// Public path fixed by the Pekko port (org.apache.pekko.event.Logging).
-#[allow(non_snake_case)]
-pub mod Logging;
-
 mod actor_context;
 mod actor_creation_error;
 mod actor_identity;
@@ -64,6 +60,7 @@ mod illegal_state_exception;
 mod influence_receive_timeout_timer_msg;
 mod invalid_actor_name_exception;
 mod kill;
+pub mod logging;
 mod not_influence_receive_timeout;
 mod not_influence_receive_timeout_timer_msg;
 mod poison_pill;

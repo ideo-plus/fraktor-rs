@@ -47,7 +47,7 @@ mod tests;
 /// because the port treats `any` as the parent of every class.
 ///
 /// The table is shared by cloning the handle. A logger receives it through
-/// [`InitializeLogger`](crate::kernel::actor::Logging::InitializeLogger), so it
+/// [`InitializeLogger`](crate::kernel::actor::logging::InitializeLogger), so it
 /// must be usable from another thread and cannot hold the actor system. It
 /// therefore owns only the channel data, while the stream that creates it adds
 /// the debug reporting and the watch on a subscriber's termination.
@@ -161,7 +161,7 @@ impl EventStreamBus {
   /// Returns the subscribers a debug event published on this bus
   /// would reach, in the order publishing would reach them.
   pub(crate) fn debug_recipients(&self) -> alloc::vec::Vec<ActorRef> {
-    self.state.lock().recipients_of(EventClass::of::<crate::kernel::actor::Logging::Debug>())
+    self.state.lock().recipients_of(EventClass::of::<crate::kernel::actor::logging::Debug>())
   }
 
   /// Returns a weak handle to the shared state of this table.

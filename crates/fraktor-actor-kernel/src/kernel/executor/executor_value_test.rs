@@ -291,8 +291,8 @@ impl Drop for RecoveryScope {
 struct RecoveryEventSink(Arc<Mutex<RecoveryObservations>>);
 
 impl EventSink for RecoveryEventSink {
-  fn publish(&self, event: &dyn crate::kernel::actor::Logging::LogEvent) {
-    let cause = event.cause_name().unwrap_or(crate::kernel::actor::Logging::Error::NO_CAUSE_NAME);
+  fn publish(&self, event: &dyn crate::kernel::actor::logging::LogEvent) {
+    let cause = event.cause_name().unwrap_or(crate::kernel::actor::logging::Error::NO_CAUSE_NAME);
     self.0.lock().unwrap().events.push((cause.to_string(), event.log_source().to_string()));
   }
 
@@ -1601,7 +1601,7 @@ fn run_recovery(
       .events
       .iter()
       .filter(|(cause, source)| {
-        cause == crate::kernel::actor::Logging::Error::NO_CAUSE_NAME && source == &child.path().to_string()
+        cause == crate::kernel::actor::logging::Error::NO_CAUSE_NAME && source == &child.path().to_string()
       })
       .count(),
     create_conversions
@@ -4293,7 +4293,7 @@ mod stage4a {
 
   #[test]
   fn issue301_inline_resume_restarts_a_fatal_child_for_its_own_failure() {
-    use crate::kernel::actor::Logging::{Error, LogEvent};
+    use crate::kernel::actor::logging::{Error, LogEvent};
 
     let mut system = with_catcher("FatalChildInlineResume");
     let log = new_log();
@@ -4577,7 +4577,7 @@ mod stage4a {
   }
 
   fn child_after_two_failed_restarts() -> CascadingRun {
-    use crate::kernel::actor::Logging::{Error, LogEvent};
+    use crate::kernel::actor::logging::{Error, LogEvent};
 
     let mut system = with_catcher("CascadingRestartFailures");
     let errors = Arc::new(Mutex::new(Vec::new()));

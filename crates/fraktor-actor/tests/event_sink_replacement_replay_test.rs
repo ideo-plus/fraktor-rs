@@ -34,7 +34,7 @@ use std::{
 use fraktor_actor::{
   adaptor::ChannelBoundary,
   kernel::{
-    actor::Logging::{EventSink, LogEvent},
+    actor::logging::{EventSink, LogEvent},
     actor_system::ActorSystem,
   },
 };

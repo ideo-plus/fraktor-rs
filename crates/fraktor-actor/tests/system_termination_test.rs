@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::Logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
+use fraktor_actor::kernel::actor::logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeadLetter, FunctionRef, Kill, PoisonPill, Props, RegisterTerminationHook, Terminated,
   TerminationHook, TerminationHookDone, UnhandledMessage,

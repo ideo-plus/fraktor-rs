@@ -21,9 +21,8 @@ use fraktor_actor::{
   kernel::{
     actor::{
       dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics},
-      Actor, ActorContext, DeadLetter,
-      Logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning},
-      Props,
+      logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning},
+      Actor, ActorContext, DeadLetter, Props,
     },
     actor_ref::ActorRef,
     actor_system::ActorSystem,

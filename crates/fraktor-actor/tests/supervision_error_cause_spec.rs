@@ -33,7 +33,7 @@ use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Error, LogClass, LogEvent, LogPublisher};
+use fraktor_actor::kernel::actor::logging::{Error, LogClass, LogEvent, LogPublisher};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

@@ -16,9 +16,9 @@
 
 //! The facts every log event carries.
 
-use crate::kernel::actor::Logging::log_level::LogLevel;
-use crate::kernel::actor::Logging::ActorLogClass;
-use crate::kernel::actor::Logging::Mdc;
+use crate::kernel::actor::logging::log_level::LogLevel;
+use crate::kernel::actor::logging::ActorLogClass;
+use crate::kernel::actor::logging::Mdc;
 
 /// The facts that every log event carries.
 ///

@@ -21,9 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
-  DeadLetter, DeadLetterLogLimit, DeadLetterSettings, Dropped,
-  Logging::{Info, LogEvent},
-  Terminated, UnhandledMessage,
+  logging::{Info, LogEvent},
+  DeadLetter, DeadLetterLogLimit, DeadLetterSettings, Dropped, Terminated, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;

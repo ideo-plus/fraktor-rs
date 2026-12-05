@@ -38,9 +38,8 @@ use std::sync::Mutex;
 
 use crate::kernel::{
   actor::{
-    Actor, ActorContext, ActorKilledException, IllegalStateException,
-    Logging::{EventSink, LogEvent},
-    Props,
+    logging::{EventSink, LogEvent},
+    Actor, ActorContext, ActorKilledException, IllegalStateException, Props,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,

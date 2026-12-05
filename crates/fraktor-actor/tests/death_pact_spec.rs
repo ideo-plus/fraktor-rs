@@ -31,7 +31,7 @@ use core::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::Logging::{Error, LogEvent};
+use fraktor_actor::kernel::actor::logging::{Error, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeathPactException, Kill, Props, Terminated, UnhandledMessage,
 };

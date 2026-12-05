@@ -58,7 +58,7 @@
 use core::fmt;
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{Error, Info, LogClass, LogEvent, LogMarker, LogMarkerAdapter};
+use fraktor_actor::kernel::actor::logging::{Error, Info, LogClass, LogEvent, LogMarker, LogMarkerAdapter};
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_testkit::event_filter::EventFilter;

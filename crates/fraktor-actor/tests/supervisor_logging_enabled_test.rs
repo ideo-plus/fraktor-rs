@@ -20,7 +20,7 @@ use core::any::Any;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Error as LogError, EventSink, LogEvent, LogLevel, Warning};
+use fraktor_actor::kernel::actor::logging::{Error as LogError, EventSink, LogEvent, LogLevel, Warning};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;

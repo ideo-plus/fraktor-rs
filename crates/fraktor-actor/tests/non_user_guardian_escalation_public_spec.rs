@@ -23,9 +23,8 @@ use fraktor_actor::{
   adaptor::ChannelBoundary,
   kernel::{
     actor::{
-      Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings,
-      Logging::{Error, EventSink, LogEvent, LogLevel},
-      Props,
+      logging::{Error, EventSink, LogEvent, LogLevel},
+      Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props,
     },
     actor_path::ActorPath,
     actor_ref::ActorRef,

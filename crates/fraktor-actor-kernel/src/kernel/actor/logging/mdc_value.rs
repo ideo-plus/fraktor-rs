@@ -62,7 +62,7 @@ enum Comparison {
 /// # Examples
 ///
 /// ```
-/// use fraktor_actor_kernel::kernel::actor::Logging::{Mdc, MdcValue};
+/// use fraktor_actor_kernel::kernel::actor::logging::{Mdc, MdcValue};
 ///
 /// let mut mdc = Mdc::new();
 /// mdc.insert(String::from("requestId"), MdcValue::from(1_i32));

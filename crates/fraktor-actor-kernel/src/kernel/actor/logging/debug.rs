@@ -19,11 +19,11 @@
 use alloc::string::String;
 use alloc::string::ToString;
 
-use crate::kernel::actor::Logging::empty_mdc;
-use crate::kernel::actor::Logging::log_event::LogEvent;
-use crate::kernel::actor::Logging::log_level::LogLevel;
-use crate::kernel::actor::Logging::ActorLogClass;
-use crate::kernel::actor::Logging::Mdc;
+use crate::kernel::actor::logging::empty_mdc;
+use crate::kernel::actor::logging::log_event::LogEvent;
+use crate::kernel::actor::logging::log_level::LogLevel;
+use crate::kernel::actor::logging::ActorLogClass;
+use crate::kernel::actor::logging::Mdc;
 
 /// A debug event.
 ///

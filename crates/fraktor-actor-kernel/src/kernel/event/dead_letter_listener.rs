@@ -25,12 +25,12 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::time::Duration;
 
+use crate::kernel::actor::logging::Info;
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
 use crate::kernel::actor::DeadLetterSettings;
 use crate::kernel::actor::Dropped;
-use crate::kernel::actor::Logging::Info;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor_ref::ActorRef;

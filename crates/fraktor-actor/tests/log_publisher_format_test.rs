@@ -32,7 +32,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{Debug, Error, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue};
+use fraktor_actor::kernel::actor::logging::{Debug, Error, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue};
 use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;

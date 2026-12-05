@@ -77,7 +77,7 @@ use core::{fmt, time::Duration};
 
 use std::sync::Arc;
 
-use fraktor_actor::kernel::actor::Logging::{
+use fraktor_actor::kernel::actor::logging::{
   empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning,
 };
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
