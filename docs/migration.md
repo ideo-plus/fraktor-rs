@@ -133,6 +133,16 @@ FailureKind::PostRestart => Directive::Stop,
 
 再起動失敗も再試行する方針では、この分岐から `Directive::Restart` を返します。その場合も監督戦略の再試行枠が適用されます。`one_for_one_restarting_initialization_failures` が対象にするのは初回開始の失敗です。
 
+## fraktor-actor の Exception でない失敗の区分（#1150）
+
+`FailureKind::NonException` を足しました。Pekko の `Exception` でない失敗（`NonFatal` の `java.lang.Error`）に当たる区分です。今は、停止していないアクターに再起動が届いたときに使います。原典の `faultRecreate` の `assert` が `AssertionError` を投げる所（`dungeon/FaultHandling.scala:113`）で、そのアクター自身の失敗として親へ報告されます。
+
+`FailureKind` を網羅的に `match` するコードには、新しい分岐が必要です。原典の既定の decider に合わせる場合は、次の分岐を足してください。`default_decider`、`stopping_strategy`、`all_for_one` の既定の判断も Escalate です。
+
+```rust
+FailureKind::NonException => Directive::Escalate,
+```
+
 ## fraktor-actor の dead letter listener の登録パス（#460）
 
 dead letter listener の登録名を Pekko v2.0.0 と同じ `deadLetterListener` に変えました。既定の起動でも `start_dead_letter_listener` による明示の置き換えでも、パスは `/system/deadLetterListener` です。型名の `DeadLetterListener` と設定の `DeadLetterSettings` は変わりません。
