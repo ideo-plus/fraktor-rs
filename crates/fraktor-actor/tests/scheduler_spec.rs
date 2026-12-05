@@ -1668,19 +1668,38 @@ fn lars_reliably_rejects_jobs_when_shutting_down() {
   let driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
   let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   let counter = Arc::new(AtomicUsize::new(0));
+  let accepted = Arc::new(AtomicUsize::new(0));
+  let closed = Arc::new(AtomicBool::new(false));
 
-  let sched_for_closer = Arc::clone(&scheduler);
-  let closer = std::thread::spawn(move || {
-    std::thread::sleep(Duration::from_millis(5));
-    sched_for_closer.close();
-  });
+  // The closer starts once scheduling is under way instead of after a fixed
+  // sleep, so closing always overlaps the scheduling loop however the threads
+  // are paced.
+  let close_after = 100_000usize;
+  let closer = {
+    let scheduler = Arc::clone(&scheduler);
+    let accepted = Arc::clone(&accepted);
+    let closed = Arc::clone(&closed);
+    thread::spawn(move || {
+      while accepted.load(Ordering::Acquire) < close_after {
+        thread::yield_now();
+      }
+      scheduler.close();
+      closed.store(true, Ordering::Release);
+    })
+  };
 
   let headroom = 200usize;
-  let cap = 200_000usize;
+  let cap = 1_000_000usize;
   let mut successes = 0usize;
   let mut failures = 0usize;
 
-  for _ in 0..cap {
+  while failures < headroom {
+    if successes == cap {
+      while !closed.load(Ordering::Acquire) {
+        thread::yield_now();
+      }
+    }
+    let closed_before_schedule = closed.load(Ordering::Acquire);
     let c = Arc::clone(&counter);
     match scheduler.schedule_once(
       Duration::from_millis(100),
@@ -1689,20 +1708,19 @@ fn lars_reliably_rejects_jobs_when_shutting_down() {
       })),
       Arc::clone(&exec),
     ) {
-      | Ok(_) => successes += 1,
-      | Err(ScheduleError::SchedulerShutDown(_)) => {
-        failures += 1;
-        if failures >= headroom {
-          break;
-        }
+      | Ok(_) => {
+        assert!(!closed_before_schedule, "accepted a job after close returned");
+        successes += 1;
+        accepted.store(successes, Ordering::Release);
       },
+      | Err(ScheduleError::SchedulerShutDown(_)) => failures += 1,
       | Err(other) => panic!("unexpected error: {other}"),
     }
   }
 
   closer.join().expect("closer thread");
   driver.close();
-  assert!(successes < cap);
+  assert!(successes >= close_after);
   assert_eq!(failures, headroom);
   assert_eq!(counter.load(Ordering::Acquire), successes);
 }
