@@ -4,9 +4,19 @@
 
 crate をまたいで型を出していた再エクスポートを、すべて消しました。型は、定義の元の crate のパスで import してください。利用者向けの再エクスポートは、リリース前に改めて定義します。
 
+使う定義の元の crate は、`Cargo.toml` の `[dependencies]` に足してください。`fraktor-actor` だけに依存していると、`fraktor_actor_kernel` などの名前は解決できません。
+
+```toml
+[dependencies]
+fraktor-actor = { path = "…/crates/fraktor-actor" }
+fraktor-actor-kernel = { path = "…/crates/fraktor-actor-kernel" }        # kernel の型
+fraktor-actor-port = { path = "…/crates/fraktor-actor-port" }            # port の型
+fraktor-actor-adaptor-std = { path = "…/crates/fraktor-actor-adaptor-std" }  # adaptor-std の型
+```
+
 | 消したパス | 定義の元のパス |
 |---|---|
-| `fraktor_actor::kernel::...` | `fraktor_actor_kernel::kernel::...` |
+| `fraktor_actor::kernel::...`（下の port の型を除く） | `fraktor_actor_kernel::kernel::...` |
 | `fraktor_actor::library_extension!` | `fraktor_actor_kernel::library_extension!` |
 | `fraktor_actor::adaptor::{AskFuture, AskError, StatusAskFuture, StatusAskError, StatusReply, StatusReplyAck, ErrorMessage}` | `fraktor_actor_kernel::kernel::pattern::...` |
 | `fraktor_actor::adaptor::{ResolveOneFuture, ActorNotFound}` | `fraktor_actor_kernel::kernel::actor::...` |
@@ -14,12 +24,14 @@ crate をまたいで型を出していた再エクスポートを、すべて�
 | `fraktor_actor::adaptor::{CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher}` | `fraktor_actor_adaptor_std::...` |
 | `fraktor_actor::adaptor::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError}` | `fraktor_actor_adaptor_std::id::...` |
 | `fraktor_actor::adaptor::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError}` | `fraktor_actor_adaptor_std::dns::...` |
-| `fraktor_actor_kernel::kernel::Clock`、`kernel::actor::{DeadLetterJob, DeadLetterTrampoline}`、`kernel::dispatch::WakeSignal` | `fraktor_actor_port::...` |
+| `fraktor_actor::kernel::` と `fraktor_actor_kernel::kernel::` の下の port の型。`Clock`、`actor::{DeadLetterJob, DeadLetterTrampoline}`、`dispatch::WakeSignal` | `fraktor_actor_port::...` |
 | `fraktor_actor_kernel::kernel::io::dns::{HostDnsConfiguration, NameserverAddressError, ResolvConf, ResolvConfParseError, ResolvConfParser}` | `fraktor_actor_port::dns::...` |
 | `fraktor_actor_kernel::kernel::io::dns::{IdGenerationError, IdGenerator, IdGeneratorPolicy}` | `fraktor_actor_port::id::...` |
 | `fraktor_actor_kernel::kernel::scheduler::TickOutcome`（`test-support` のとき） | `fraktor_actor_port::scheduler::TickOutcome` |
 | `fraktor_actor_kernel::kernel::supervision::{FailureCatcher, RunOutcome}` | `fraktor_actor_port::supervision::...` |
 | `fraktor_actor_kernel::kernel::sync::{LockFactory, RawLock}` | `fraktor_actor_port::sync::...` |
+
+port の型の行（`fraktor_actor_port::...` へ移る行）は、`fraktor_actor::kernel::` の下の同じパスにも当てはまります。たとえば `fraktor_actor::kernel::sync::LockFactory` は `fraktor_actor_port::sync::LockFactory` へ直します。`fraktor_actor_kernel::kernel::sync::LockFactory` は残っていません。
 
 `fraktor_actor::adaptor` の `ChannelBoundary`、`attach_wait_driver`、`SpawnedActorSystem` などは、`fraktor-actor` が定義する型なので、パスは変わりません。
 
