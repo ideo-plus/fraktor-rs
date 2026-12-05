@@ -167,8 +167,8 @@ fn each_actor_of_a_pinned_dispatcher_runs_on_its_own_thread() {
   let mut system = pooled_system("PoolPinned", dispatchers);
   let (threads, ran) = mpsc::channel();
   let threads = Arc::new(Mutex::new(threads));
-  let props = Props::new(move || ThreadEcho { threads: Arc::clone(&threads) })
-    .with_dispatcher("myapp.my-pinned-dispatcher");
+  let props =
+    Props::new(move || ThreadEcho { threads: Arc::clone(&threads) }).with_dispatcher("myapp.my-pinned-dispatcher");
   let first = system.actor_of(props.clone());
   let second = system.actor_of(props);
   first.tell("which thread?", system.dead_letters());
