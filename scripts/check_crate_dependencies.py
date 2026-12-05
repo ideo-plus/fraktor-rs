@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checks declared actor dependencies in the product and kernel test workspaces (#930).
 
+The port, the kernel and the kernel's test packages also declare no logging
+facade (#1219): the kernel only publishes log events, and the logger that
+hands them to `tracing` lives in the bundle.
+
 Cargo reports declarations even when their feature or target is inactive and
 when no Rust source uses them. The kernel test workspace resolves dependencies
 so the same check can examine its separate execution host package.
@@ -36,6 +40,8 @@ ALLOWED = {
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
+LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
+FACADE_FREE = {PORT, KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
 
 
 def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[str]:
@@ -49,10 +55,14 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
             target = dependency["name"]
             kind = dependency.get("kind") or "normal"
             local = dependency.get("path") is not None or target.startswith("fraktor-") or target in KERNEL_TEST_ALLOWED
-            if not local or target in allowed[name] or (kind == "dev" and target in DEV_ONLY.get(name, ())):
-                continue
             platform = dependency.get("target")
             suffix = f" for {platform}" if platform else ""
+            if not local:
+                if name in FACADE_FREE and target in LOGGING_FACADES:
+                    found.append(f"{name} depends on the logging facade {target} ({kind}){suffix}")
+                continue
+            if target in allowed[name] or (kind == "dev" and target in DEV_ONLY.get(name, ())):
+                continue
             found.append(f"{name} depends on {target} ({kind}){suffix}")
     missing = set(allowed) - {package["name"] for package in metadata["packages"]}
     found.extend(f"{name} is missing from Cargo metadata" for name in missing)

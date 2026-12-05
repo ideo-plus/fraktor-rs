@@ -25,6 +25,8 @@ use tokio::task::{JoinError, JoinHandle};
 mod channel_boundary;
 #[cfg(feature = "tokio")]
 mod tokio_boundary;
+#[cfg(feature = "tracing")]
+mod tracing_logger;
 mod wait_driver;
 
 pub use fraktor_actor_adaptor_std::dns::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError};
@@ -48,6 +50,8 @@ pub use fraktor_actor_kernel::kernel::pattern::StatusReply;
 pub use fraktor_actor_kernel::kernel::pattern::StatusReplyAck;
 
 pub use channel_boundary::ChannelBoundary;
+#[cfg(feature = "tracing")]
+pub use tracing_logger::TracingLogger;
 pub use wait_driver::attach_wait_driver;
 
 #[cfg(feature = "tokio")]

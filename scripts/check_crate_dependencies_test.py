@@ -151,6 +151,40 @@ class CrateDependenciesTest(unittest.TestCase):
             ],
         )
 
+    def test_the_bundle_and_the_adaptors_may_use_a_logging_facade(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None), ("log", None))
+        bundle = package("fraktor-actor", ("fraktor-actor-kernel", None), ("tracing-core", None))
+        self.assertEqual(violations(workspace(adaptor, bundle=bundle)), [])
+
+    def test_the_port_and_the_kernel_reaching_a_logging_facade_fail_in_every_kind(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        for name in ("fraktor-actor-port", "fraktor-actor-kernel"):
+            for facade in ("log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"):
+                for kind in (None, "dev", "build"):
+                    with self.subTest(name=name, facade=facade, kind=kind):
+                        metadata = workspace(adaptor)
+                        crate = next(p for p in metadata["packages"] if p["name"] == name)
+                        crate["dependencies"].append({"name": facade, "kind": kind})
+                        self.assertEqual(
+                            violations(metadata),
+                            [f"{name} depends on the logging facade {facade} ({kind or 'normal'})"],
+                        )
+
+    def test_the_kernel_source_copy_and_its_host_reaching_a_logging_facade_fail(self) -> None:
+        metadata = {
+            "packages": [
+                package("kernel-source-tests", ("fraktor-actor-port", None), ("tracing", "dev")),
+                package("kernel-test-host", ("fraktor-actor-port", None), ("log", None)),
+            ]
+        }
+        self.assertEqual(
+            violations(metadata, KERNEL_TEST_ALLOWED),
+            [
+                "kernel-source-tests depends on the logging facade tracing (dev)",
+                "kernel-test-host depends on the logging facade log (normal)",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
