@@ -13,8 +13,8 @@ end, after every process of a run still going (when the measurement is
 interrupted by SIGINT or SIGTERM, which only set a flag checked between steps
 and are ignored during the teardown of at most 60 seconds per run) has ended;
 the process group of a run already reaped is never signalled, since its ID may
-have been reused. Each run builds into its own worktree's target/ and goes
-through the queue whatever the caller's environment. The logs stay.
+have been reused. Each run builds into its own worktree's default target
+directories and goes through the queue whatever the caller's environment. The logs stay.
 The JSON names the --env keys, not their values.
 
 Usage:
@@ -33,11 +33,16 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path, PurePosixPath
 
 REPO = Path(__file__).resolve().parent.parent
 # Prepared once per checkout and only read by the gates, so every run links them.
 SHARED = ("node_modules", "pekko")
+# Each run builds into its worktree's default target directories (setting one
+# would move the tools' CARGO_TARGET_TMPDIR under the ignored /target/), and
+# every run goes through the queue, so these never reach a run.
+RESERVED_ENV = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
 
 
 def git(*args: str) -> str:
@@ -48,6 +53,37 @@ def sample_load(samples: list[tuple[float, float]], started: float, stop: thread
     while not stop.is_set():
         samples.append((round(time.monotonic() - started, 1), os.getloadavg()[0]))
         stop.wait(10)
+
+
+def cargo_configs_setting_target_dir(directory: Path, cargo_home: Path) -> list[Path]:
+    """Cargo config files a run in directory reads that set build.target-dir."""
+    homes = {cargo_home, *(parent / ".cargo" for parent in (directory, *directory.parents))}
+    # In one directory Cargo reads `config` and ignores `config.toml` beside it.
+    candidates = sorted(
+        cargo / "config" if (cargo / "config").is_file() else cargo / "config.toml" for cargo in homes
+    )
+    return [
+        path for path in candidates
+        if path.is_file() and "target-dir" in tomllib.loads(path.read_text("utf-8")).get("build", {})
+    ]
+
+
+def prepare_worktree(worktree: Path, commit: str, touch: PurePosixPath, env: dict[str, str]) -> None:
+    """Check out commit at worktree, append the measured change and link the shared inputs."""
+    git("worktree", "add", "--detach", "-q", str(worktree), commit)
+    # As Cargo does: an empty CARGO_HOME means the default, a relative one is from the run's cwd.
+    cargo_home = worktree / (env.get("CARGO_HOME") or Path(env.get("HOME") or Path.home()) / ".cargo")
+    if shared := cargo_configs_setting_target_dir(worktree, cargo_home):
+        listed = "、".join(map(str, shared))
+        raise SystemExit(f"error: build.target-dir を設定した Cargo の設定があり、全実行が同じ target を使います: {listed}")
+    target = (worktree / touch).resolve()
+    if not target.is_file() or not target.is_relative_to(worktree.resolve()):
+        raise SystemExit(f"error: --touch {touch} は作業ツリーの中のファイルではありません")
+    with target.open("a", encoding="utf-8") as touched:
+        touched.write("// check_pr concurrency measurement\n")
+    for shared in SHARED:
+        if (REPO / shared).exists():
+            (worktree / shared).symlink_to(REPO / shared)
 
 
 def leader_exited(process: subprocess.Popen) -> bool:
@@ -95,14 +131,15 @@ def main() -> int:
     touch = PurePosixPath(args.touch)
     if touch.is_absolute() or ".." in touch.parts or touch.suffix != ".rs":
         parser.error("--touch は作業ツリーの中の .rs ファイルの相対パスにしてください")
+    overrides = dict(item.split("=", 1) for item in args.env)
+    if reserved := sorted(set(overrides) & set(RESERVED_ENV)):
+        parser.error(f"--env では {'、'.join(reserved)} を指定できません（各実行の target と順番待ちを保つため）")
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir)).resolve()
     logs = Path(args.logs).resolve() if args.logs else base / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    # Each run builds into its own target/, and every run goes through the queue.
-    inherited = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
-    env = {key: value for key, value in os.environ.items() if key not in inherited}
-    env.update(item.split("=", 1) for item in args.env)
+    env = {key: value for key, value in os.environ.items() if key not in RESERVED_ENV}
+    env.update(overrides)
     excludes = base / "excludes"
     excludes.write_text("".join(f"/{shared}\n" for shared in SHARED), encoding="utf-8")
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.excludesFile", GIT_CONFIG_VALUE_0=str(excludes))
@@ -119,15 +156,7 @@ def main() -> int:
     try:
         for worktree in worktrees:
             stop_if_interrupted()
-            git("worktree", "add", "--detach", "-q", str(worktree), commit)
-            target = (worktree / touch).resolve()
-            if not target.is_file() or not target.is_relative_to(worktree.resolve()):
-                raise SystemExit(f"error: --touch {touch} は作業ツリーの中のファイルではありません")
-            with target.open("a", encoding="utf-8") as touched:
-                touched.write("// check_pr concurrency measurement\n")
-            for shared in SHARED:
-                if (REPO / shared).exists():
-                    (worktree / shared).symlink_to(REPO / shared)
+            prepare_worktree(worktree, commit, touch, env)
         samples: list[tuple[float, float]] = []
         stop = threading.Event()
         started = time.monotonic()
@@ -137,7 +166,7 @@ def main() -> int:
             output = (logs / f"run-{index}.log").open("w", encoding="utf-8")
             processes.append((subprocess.Popen(
                 ["bash", "scripts/check_pr.sh"], cwd=worktree,
-                env={**env, "CARGO_TARGET_DIR": str(worktree / "target")},
+                env=env,
                 stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
             ), output))
             stop_if_interrupted()
