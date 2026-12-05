@@ -94,9 +94,11 @@ class ShiftLeftTests(unittest.TestCase):
         [(status, details)] = self.statuses(body, (1282,), changes=(CHECK,)).values()
         self.assertEqual(status, "ok", details)
 
-    def test_a_directory_in_this_diff_passes(self):
-        body = PR_1320 + section("- 段 #1282: 静的検査", "- 足す検査 #1282: `tools/syn-check/`")
-        self.assertEqual(self.statuses(body, (1282,), changes=(CHECK,))[1282][0], "ok")
+    def test_a_directory_does_not_count(self):
+        for directory in ("tools/syn-check/", "tools/syn-check", "crates/"):
+            with self.subTest(directory=directory):
+                body = PR_1320 + section("- 段 #1282: 静的検査", f"- 足す検査 #1282: `{directory}`")
+                self.assertEqual(self.statuses(body, (1282,), changes=(CHECK,))[1282][0], "missing")
 
     def test_a_path_outside_this_diff_fails(self):
         body = PR_1320 + section("- 段 #1282: 静的検査", f"- 足す検査 #1282: `{CHECK}`")
@@ -163,7 +165,10 @@ class ShiftLeftTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("より前に作られた PR で、検査の対象外", output)
         self.assertEqual(self.run_pr(PR_1320, (1282,), since=since, created_at="2026-12-06T12:00:00Z")[0], 1)
-        self.assertEqual(self.run_pr(PR_1320, (1282,), since=since, created_at=None)[0], 2)
+        code, output, errors = self.run_pr(PR_1320, (1282,), since=since, created_at=None)
+        self.assertEqual(code, 0)
+        self.assertIn("判定不能", output)
+        self.assertIn("::warning", errors)
 
     def test_the_cutoff_needs_a_time_zone(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

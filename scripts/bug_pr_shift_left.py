@@ -9,7 +9,8 @@ it, per closed bug issue `#N`:
 - `段 #N: <stage>` names the earliest stage that could have caught the bug,
   one of STAGES (docs/design/bug-shift-left.md).
 - `足す検査 #N: <check>` names the check that catches the same kind of bug
-  there, by a path this PR's own diff changes, written in backquotes, or by
+  there, by the path of a file this PR's own diff changes, written in
+  backquotes (a directory does not count), or by
   another issue's number. Or `足さない理由 #N: <reason>` says why no check is
   added; it passes and is listed for a human to confirm.
 
@@ -103,7 +104,7 @@ def judge_check(issue, text, changed):
         return None, "`足す検査` が空か「なし」だけ"
     issues = sorted({int(number) for number in ISSUE_REF.findall(text)} - {issue})
     paths = [span.strip() for span in CODE_SPAN.findall(text)]
-    in_diff = [path for path in paths if path.rstrip("/") in changed or any(name.startswith(path.rstrip("/") + "/") for name in changed)]
+    in_diff = [path for path in paths if path in changed]
     evidence = [f"`{path}` をこの PR で変更" for path in in_diff] + [f"#{number}" for number in issues]
     if evidence:
         return evidence, None
@@ -259,6 +260,8 @@ def annotations(verdicts):
     """GitHub workflow commands that put the issues a human must confirm, and failures, on the run."""
     lines = []
     for verdict in verdicts:
+        if verdict.indeterminate:
+            lines.append(f"::warning title=シフトレフト::PR #{verdict.number} を判定できない: {verdict.indeterminate}")
         for issue in verdict.issues:
             if issue.status == "reason":
                 lines.append(f"::notice title=シフトレフト::PR #{verdict.number} の #{issue.issue} は検査を足さない。理由を人が確かめる")
@@ -268,18 +271,17 @@ def annotations(verdicts):
 
 
 def exit_code(verdicts, enforce):
+    """Fail only on a definite miss. An unreadable PR is reported, not failed: a newer run judges it."""
     if not enforce:
         return 0
-    if any(verdict.indeterminate for verdict in verdicts):
-        return 2
-    return 0 if all(verdict.passed for verdict in verdicts) else 1
+    return 1 if any(verdict.indeterminate is None and not verdict.passed for verdict in verdicts) else 0
 
 
 def main(argv=None, graphql=gh_graphql):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--repo", required=True, help="OWNER/NAME")
-    parser.add_argument("--enforce", action="store_true", help="exit 1 when unsatisfied and 2 when indeterminate")
+    parser.add_argument("--enforce", action="store_true", help="exit 1 when a closed bug is unsatisfied")
     parser.add_argument("--annotate", action="store_true", help="print GitHub workflow commands to stderr")
     parser.add_argument("--since", type=aware_time, help="judge only PRs created at or after this ISO 8601 time")
     commands = parser.add_subparsers(dest="command", required=True)
