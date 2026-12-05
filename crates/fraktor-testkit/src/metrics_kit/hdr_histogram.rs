@@ -18,6 +18,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::metrics_kit::console_reporter::HistogramSnapshot;
 use crate::metrics_kit::MetricsError;
 
 /// The lowest discernible value, the one the original builds with.
@@ -159,13 +160,12 @@ impl HdrHistogram {
     self.inner.lock().expect("histogram lock").max()
   }
 
-  /// Calls `f` with a borrow of the histogram while the lock is held.
+  /// Takes the snapshot a report prints, under the lock.
   ///
-  /// A report copies only the values it prints into `f`, so this never
-  /// clones the histogram's `counts` array. `f` must not perform I/O: a
-  /// report takes its reading here and releases the lock before writing.
-  pub(crate) fn with_inner<T>(&self, f: impl FnOnce(&hdrhistogram::Histogram<u64>) -> T) -> T {
-    let inner = self.inner.lock().expect("histogram lock");
-    f(&inner)
+  /// The snapshot copies only the recorded buckets, so this never clones the
+  /// histogram's `counts` array, and the lock is released before the report
+  /// writes anything.
+  pub(crate) fn snapshot(&self) -> HistogramSnapshot {
+    HistogramSnapshot::from_histogram(&self.inner.lock().expect("histogram lock"))
   }
 }
