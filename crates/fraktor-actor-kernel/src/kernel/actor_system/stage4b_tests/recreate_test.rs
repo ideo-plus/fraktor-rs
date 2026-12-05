@@ -518,7 +518,15 @@ fn setup_stale_failed_fixture(
   name: &str,
   with_pause_marker: bool,
 ) -> (ActorSystem, ActorRef, ActorRef, ActorRef, ActorRef, ActorRef) {
-  let log = new_log();
+  setup_stale_failed_fixture_logging(name, with_pause_marker, &new_log())
+}
+
+fn setup_stale_failed_fixture_logging(
+  name: &str,
+  with_pause_marker: bool,
+  log: &Log,
+) -> (ActorSystem, ActorRef, ActorRef, ActorRef, ActorRef, ActorRef) {
+  let log = Arc::clone(log);
   let kids = Arc::new(Mutex::new(Vec::new()));
   let waiter = Arc::new(Mutex::new(None));
   let mut system = with_catcher_without_exit(name);
@@ -598,24 +606,33 @@ fn issue482_normal_message_clears_stale_failed_so_hook_failure_suspends_all_chil
   );
 }
 
-#[cfg(debug_assertions)]
 #[test]
-fn issue482_recreate_on_skipped_unsuspended_child_trips_fault_recreate_assert() {
+fn issue1150_recreate_on_skipped_unsuspended_child_fails_the_child_and_its_parent_restarts_it() {
   // Pekko v2.0.0 `dungeon/FaultHandling.scala:113`: when `p` keeps surviving
   // children across restart and `c1` was skipped from Suspend by the stale
   // `Failed(c1)` envelope, `finishRecreate` sends `Recreate` to unsuspended
-  // `c1`, tripping `fault_recreate`'s suspended-mailbox assertion.
-  let (mut system, _guardian, _failing, _c1, c2, _c3) = setup_stale_failed_fixture("Issue482RecreateAssert", false);
+  // `c1`. `faultRecreate` runs `preRestart` and `clearActorFields`, and its
+  // `assert(mailbox.isSuspended)` fails: `systemInvoke` hands the
+  // `AssertionError` to `handleInvokeFailure` (`ActorCell.scala:542-543`), so
+  // `c1` suspends itself and tells `p`, with no `postRestart`. `p`'s strategy
+  // restarts it, and the next `Recreate` finds `c1` suspended and its
+  // instance still there (`clearActorFields` leaves `actor` set,
+  // `ActorCell.scala:737-740`), so `preRestart` runs again before
+  // `postRestart`.
+  let log = new_log();
+  let (mut system, _guardian, _failing, c1, c2, _c3) =
+    setup_stale_failed_fixture_logging("Issue1150RecreateUnsuspended", false, &log);
 
   system.stop(&c2);
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    system.run_until_idle();
-  }));
-  let err = outcome.expect_err("Recreate on unsuspended `c1` must trip fault_recreate's debug_assert");
-  let message = err
-    .downcast_ref::<&str>()
-    .copied()
-    .or_else(|| err.downcast_ref::<String>().map(String::as_str))
-    .unwrap_or("<non-string panic>");
-  assert!(message.contains("a Recreate answers a suspend"), "unexpected panic message: {message}");
+  system.run_until_idle();
+
+  let c1_lifecycle: Vec<String> = entries(&log).into_iter().filter(|entry| entry.starts_with("c1:")).collect();
+  assert_eq!(
+    c1_lifecycle,
+    ["c1:pre_start", "c1:pre_restart", "c1:post_restart", "c1:pre_restart", "c1:pre_restart", "c1:post_restart"],
+    "the restart that reaches the unsuspended c1 must stop after pre_restart, and p's restart must run pre_restart \
+     again"
+  );
+  assert!(!system.is_actor_terminated(&c1), "c1 must survive its failed restart");
+  assert_eq!(counts_of(&mut system, &[&c1]), alloc::vec![Some(0)], "c1's second restart must answer its own suspend");
 }

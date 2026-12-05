@@ -850,6 +850,7 @@ fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions()
       let answer = match kind {
         | FailureKind::Initialization | FailureKind::MessageHandling => Directive::Restart,
         | FailureKind::Killed | FailureKind::DeathPact | FailureKind::PostRestart => Directive::Stop,
+        | FailureKind::NonException => Directive::Escalate,
       };
       recorded_decisions.lock().unwrap().push((child.clone(), kind, answer));
       answer

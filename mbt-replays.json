@@ -281,6 +281,38 @@
       "generator": "scripts/terminate_from_receive_traces.py"
     }
   },
+  "crates/fraktor-actor/specs/termination_callback_end.qnt": {
+    "termination-callback-end": {
+      "source": "crates/fraktor-actor/tests/termination_callback_end_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "termination_callback_end_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/termination_callback_end_traces.json",
+      "generator": "scripts/termination_callback_end_traces.py",
+      "test": "termination_callback_end_replay_end_from_a_callback"
+    },
+    "termination-callback-end-terminate": {
+      "source": "crates/fraktor-actor/tests/termination_callback_end_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "termination_callback_end_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/termination_callback_end_traces.json",
+      "generator": "scripts/termination_callback_end_traces.py",
+      "test": "termination_callback_end_replay_terminate_from_a_callback"
+    },
+    "termination-callback-end-defects": {
+      "source": "crates/fraktor-actor/tests/termination_callback_end_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "termination_callback_end_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/termination_callback_end_traces.json",
+      "generator": "scripts/termination_callback_end_traces.py",
+      "test": "termination_callback_end_replay_rejects_each_end_inside_the_callback"
+    }
+  },
   "crates/fraktor-actor/specs/tokio_tick_shutdown.qnt": {
     "tokio-tick-shutdown": {
       "source": "crates/fraktor-actor/tests/port_contract/tick_shutdown_replay.rs",
@@ -346,6 +378,28 @@
       "job": "check",
       "step": "cargo test",
       "fixture": "crates/fraktor-testkit/tests/console_reporter_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
+  "crates/fraktor-testkit/specs/test_probe_poison_pill.qnt": {
+    "test-probe-poison-pill": {
+      "source": "crates/fraktor-testkit/tests/test_probe_poison_pill_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_probe_poison_pill_mbt_test",
+      "test": "test_probe_poison_pill_replays_the_selected_runs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_probe_poison_pill_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-probe-poison-pill-mutants": {
+      "source": "crates/fraktor-testkit/tests/test_probe_poison_pill_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_probe_poison_pill_mbt_test",
+      "test": "test_probe_poison_pill_rejects_the_queued_pill",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_probe_poison_pill_pill_is_a_message_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
   }

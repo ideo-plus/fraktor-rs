@@ -133,6 +133,10 @@ const POST_RESTART_CAUSE: &str = "PostRestartException";
 /// The cause name Pekko reports for a rejected timer delay.
 const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 
+/// The cause name Pekko reports when one of its own `assert`s fails in an
+/// actor's run.
+const ASSERTION_ERROR_CAUSE: &str = "AssertionError";
+
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
@@ -8122,8 +8126,13 @@ impl SharedTables {
   /// `pre_restart` sees the sender in the cell's [`FailedMessage`], or dead
   /// letters if the cell has no record. The first half clears the record
   /// before waiting for children to stop, as Pekko's `clearActorFields` does.
+  ///
+  /// A restart that reaches an actor whose mailbox is not suspended fails the
+  /// actor after `pre_restart`, as Pekko's `assert(mailbox.isSuspended)`
+  /// (`dungeon/FaultHandling.scala:113`) does in `systemInvoke`: the failure
+  /// goes to the parent and the second half does not run. The instance stays,
+  /// so the next `Recreate` runs `pre_restart` again.
   fn fault_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
-    debug_assert!(mailbox.is_suspended(), "a Recreate answers a suspend");
     if !cell.is_created() {
       self.publish_create_conversion(cell, "Recreate", Some(&cause));
       self.fault_create(cell, mailbox);
@@ -8186,6 +8195,12 @@ impl SharedTables {
       self.publish_failure_event(event);
     }
     cell.set_failed_message(None);
+    if !mailbox.is_suspended() {
+      // `clearActorFields` empties the behaviour stack (`ActorCell.scala:737-740`).
+      drop(old_stack);
+      self.fail_unsuspended_restart(cell, mailbox);
+      return;
+    }
     cell.restore_stack(old_stack);
     let (waits, displaced) = self.inner.with(|s| {
       let waits = s.parent_entry(&target).is_some_and(|entry| !entry.dying.is_empty());
@@ -8203,6 +8218,34 @@ impl SharedTables {
     } else {
       self.finish_recreate(cell, mailbox, cause);
     }
+  }
+
+  /// Fails `cell`, whose restart reached it while its mailbox was not
+  /// suspended, as the `AssertionError` of Pekko's `faultRecreate`
+  /// (`dungeon/FaultHandling.scala:113`) does through `handleInvokeFailure`
+  /// (`ActorCell.scala:542-543`).
+  ///
+  /// A system without a catcher lets the failure go to the caller, as a
+  /// failed restart does there.
+  fn fail_unsuspended_restart(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let message =
+      alloc::format!("assertion failed: mailbox must be suspended during restart, status={}", mailbox.current_status());
+    if self.inner.with(|s| s.catcher.is_none()) {
+      panic!("{message}");
+    }
+    let failure = Failure {
+      child: cell.self_ref(),
+      kind: FailureKind::NonException,
+      cause_name: ASSERTION_ERROR_CAUSE,
+      message,
+      cause_type: core::any::type_name::<String>(),
+      cause_payload: None,
+      original_actor: None,
+      initialization_path: None,
+      restart_cause: None,
+      escalation: false,
+    };
+    self.handle_invoke_failure(cell, mailbox, failure, &[]);
   }
 
   /// Runs the second half of a restart of `cell` (Pekko's `finishRecreate`).

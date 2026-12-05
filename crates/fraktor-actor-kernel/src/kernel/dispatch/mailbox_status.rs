@@ -54,6 +54,11 @@ impl MailboxStatus {
     self.0.load(Ordering::Acquire)
   }
 
+  /// Returns the status word (Pekko's `currentStatus`).
+  pub(crate) fn current(&self) -> u32 {
+    self.load()
+  }
+
   pub(crate) fn is_closed(&self) -> bool {
     self.load() & CLOSED != 0
   }
