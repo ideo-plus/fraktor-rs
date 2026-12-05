@@ -618,7 +618,7 @@ impl Actor for InitializingParent {
   // failed restart is restarted as well.
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(
-      |_, failure| match failure {
+      |_, failure| match failure.kind() {
         | FailureKind::Initialization | FailureKind::PostRestart => Directive::Restart,
         | _ => Directive::Stop,
       },

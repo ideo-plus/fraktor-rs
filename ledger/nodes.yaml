@@ -2274,10 +2274,10 @@ nodes:
     module: actor-tests
     class: ConfiguredLocalRoutingSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無い。wildcard-configure children は routee の生成する名前（原典 $a、移植 $<番号>）が違う。support custom router は FQCN で読む利用者のルーターが無い。system actor の1件は systemActorOf（#1212）待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond']
     premise_flags: []
@@ -2285,13 +2285,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/configured_local_routing_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ConsistencySpec.scala
   name: actor-tests:ConsistencySpec
@@ -2435,7 +2435,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21）を移植し、7件とも成功している（#719）。残り24件はタスクの登録と実行、ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
+    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21、#719）と、タスクの登録と phase の実行の11件（ケース4〜14、#727）を移植した。残り13件は ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'receive-n']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -2444,8 +2444,8 @@ nodes:
     coverage: approx
   cases:
     total: 31
-    ported: 7
-    passing: 7
+    ported: 18
+    passing: 18
     excluded: []
   rust:
     crate: fraktor-actor
@@ -5118,10 +5118,10 @@ nodes:
     module: actor-tests
     class: RoutingSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。残り8件は resizer・supervisorStrategy（#1217）、routee の除去、context.actorOf の同期の起動、ルーターでない送信で、この issue の範囲外"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5129,13 +5129,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/routing_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SWARUtilSpec.scala
   name: actor-tests:SWARUtilSpec
@@ -6010,10 +6010,10 @@ nodes:
     module: actor-tests
     class: TimerSpec
     test_cases_approx: 3
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "partial 13/22: 一般 Timers 13 件（TimerSpec 9 + TimersAndSupervisionSpec 1 + TimersAndStashSpec 3）を #600 で移植済み（全 13 件 pass）。残る FsmTimerSpec 9 件は FSM タイマ系（#471）の範囲のため未移植のまま維持する（11/26 オーナー決定）。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'test-latch', 'within']
     premise_flags: []
@@ -6022,9 +6022,10 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 13
-    passing: 13
+    ported: 22
+    passing: 22
     excluded: []
+    not_built: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/timer_spec.rs
@@ -6035,7 +6036,11 @@ nodes:
     - test: timers_discard_timers_from_failed_pre_start_after_initialization_restart
       kind: auxiliary
       reason: "#600 の補助回帰テスト（pre_start 失敗後の Initialization Restart で旧試行のタイマーが取消・新 TimerOwnerId へリセットされること）。"
-  goal: null
+    - test: fsm_timers_is_timer_active_follows_the_live_table_outside_state_functions
+      kind: auxiliary
+      reason: "#1208 の補助回帰テスト（Fsm::is_timer_active が状態関数の外から生きているタイマの表を読み、開始・取り消し・張り直し・単発の受理で値が変わること）。"
+  goal: G0issue199
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala
   name: actor-tests:TokenBucketSpec
   kind: test

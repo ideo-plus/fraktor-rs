@@ -1718,6 +1718,42 @@ fn system_and_weak_stop_leave_system_children_alive_while_waiting_for_a_hook() {
   }
 }
 
+/// A function reference below `/system` that is stopped through the system
+/// guardian while it waits for a hook stops at once, as `stop` stops it in
+/// every phase, so a hook that waits for its `Terminated` can answer (#1191).
+#[test]
+fn stop_through_guardian_stops_a_function_reference_while_waiting_for_a_hook() {
+  let log = Log::default();
+  let mut system = new_system("StopThroughGuardianDuringHook");
+  let guardian = system_guardian(&system);
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let probe = system.function_ref("probe", |_: &ActorRef, _: Message| {});
+  let actor = start_below(&system, &guardian, "actor", &log);
+  system.run_until_idle();
+
+  system.terminate();
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+  assert!(!system.is_terminated());
+
+  assert!(system.downgrade().stop_through_guardian(&probe));
+  assert!(system.downgrade().stop_through_guardian(&actor));
+  system.run_until_idle();
+
+  assert_eq!(
+    (system.is_actor_terminated(&probe), system.is_actor_terminated(&actor)),
+    (true, false),
+    "the function reference stops while the actor waits for the hook"
+  );
+  assert!(!system.is_terminated());
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert!(system.is_actor_terminated(&actor));
+}
+
 #[test]
 fn system_guardian_async_flush_hook_completes_during_terminate() {
   let log = Log::default();

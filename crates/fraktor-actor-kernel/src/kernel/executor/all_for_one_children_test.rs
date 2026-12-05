@@ -41,7 +41,7 @@ fn cause(text: &str) -> RestartCause {
     cause_type: "&str",
     message: String::from(text).into(),
     cause_payload: None,
-    initialization_path: None,
+    actor_path: None,
   }
 }
 

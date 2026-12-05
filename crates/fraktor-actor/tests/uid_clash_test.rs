@@ -47,7 +47,7 @@ use std::sync::Mutex;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Terminated};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::{Directive, FailureKind, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::supervision::{Directive, FailureCause, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -224,7 +224,7 @@ impl Actor for RestartingActor {
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let shared = Arc::clone(&self.shared);
-    SupervisorStrategy::one_for_one(1).with_decider(move |_child, _kind: FailureKind| {
+    SupervisorStrategy::one_for_one(1).with_decider(move |_child, _kind: &FailureCause| {
       let recorded = {
         let report = shared.termination.lock().expect("the termination report is not poisoned");
         report.received.is_some()

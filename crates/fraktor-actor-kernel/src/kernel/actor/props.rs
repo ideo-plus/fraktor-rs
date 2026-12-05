@@ -54,6 +54,7 @@ pub struct Props {
   mailbox: Option<Arc<str>>,
   router: Option<crate::kernel::actor::RouterConfig>,
   group_router: Option<crate::kernel::actor::GroupRouterConfig>,
+  from_config: Option<crate::kernel::actor::FromConfig>,
 }
 
 /// The actor that [`Props::empty`] builds.
@@ -124,6 +125,7 @@ impl Props {
       mailbox: None,
       router: None,
       group_router: None,
+      from_config: None,
     }
   }
 
@@ -203,6 +205,7 @@ impl Props {
   pub fn with_router(mut self, router: crate::kernel::actor::RouterConfig) -> Self {
     self.router = Some(router);
     self.group_router = None;
+    self.from_config = None;
     self
   }
 
@@ -221,12 +224,39 @@ impl Props {
   pub fn with_group_router(mut self, router: crate::kernel::actor::GroupRouterConfig) -> Self {
     self.group_router = Some(router);
     self.router = None;
+    self.from_config = None;
     self
   }
 
   /// Returns the group router the recipe records, when one was set.
   pub fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
     self.group_router.as_ref()
+  }
+
+  /// Records that this recipe's actor heads the router the deployment
+  /// section of its path names, clearing any pool or group router
+  /// previously set on this recipe.
+  ///
+  /// Mirrors `Props.withRouter(FromConfig)`, which `FromConfig.props`
+  /// builds.
+  pub fn with_from_config(mut self, from_config: crate::kernel::actor::FromConfig) -> Self {
+    self.from_config = Some(from_config);
+    self.router = None;
+    self.group_router = None;
+    self
+  }
+
+  pub(crate) fn router_from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
+    self.from_config.as_ref()
+  }
+
+  /// Returns whether the recipe records a router of any kind: a pool, a
+  /// group, or one taken from the deployment.
+  ///
+  /// Mirrors `props.routerConfig != NoRouter`, the test that sends a
+  /// creation down the router branch of `LocalActorRefProvider.actorOf`.
+  pub(crate) fn has_router(&self) -> bool {
+    self.router.is_some() || self.group_router.is_some() || self.from_config.is_some()
   }
 
   /// Builds head props with the original mailbox and the head's dispatcher.
@@ -251,6 +281,7 @@ impl Props {
       mailbox: self.mailbox.clone(),
       router: None,
       group_router: None,
+      from_config: None,
     }
   }
 
@@ -273,6 +304,7 @@ impl Clone for Props {
       mailbox: self.mailbox.clone(),
       router: self.router.clone(),
       group_router: self.group_router.clone(),
+      from_config: self.from_config.clone(),
     }
   }
 }

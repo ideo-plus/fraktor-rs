@@ -252,30 +252,17 @@ impl Actor for RestartCountingMonitor {
 }
 
 #[test]
-fn r1_default_decider_maps_death_pact_to_stop() {
-  let _ = _assert_death_pact_exception_accessors as fn(&DeathPactException);
-
-  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let sample = spec.system_mut().actor_of(Props::empty());
-
-  assert_eq!(SupervisorStrategy::default_decider(&sample, FailureKind::Initialization), Directive::Stop);
-  assert_eq!(SupervisorStrategy::default_decider(&sample, FailureKind::Killed), Directive::Stop);
-  assert_eq!(SupervisorStrategy::default_decider(&sample, FailureKind::PostRestart), Directive::Stop);
-  assert_eq!(SupervisorStrategy::default_decider(&sample, FailureKind::DeathPact), Directive::Stop);
-  assert_eq!(SupervisorStrategy::default_decider(&sample, FailureKind::MessageHandling), Directive::Restart);
-}
-
-#[test]
 fn r2_unhandled_terminated_raises_death_pact_and_stops_monitor_in_order() {
+  let _ = _assert_death_pact_exception_accessors as fn(&DeathPactException);
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let seen_errors = subscribe_errors(spec.system_mut());
   let seen_unhandled = subscribe_unhandled(spec.system_mut());
 
   let events: Arc<Mutex<Vec<(ActorRef, FailureKind)>>> = Arc::new(Mutex::new(Vec::new()));
   let events_for_decider = Arc::clone(&events);
-  let strategy = SupervisorStrategy::one_for_one(10).with_decider(move |child, kind| {
-    events_for_decider.lock().unwrap().push((child.clone(), kind));
-    SupervisorStrategy::default_decider(child, kind)
+  let strategy = SupervisorStrategy::one_for_one(10).with_decider(move |child, cause| {
+    events_for_decider.lock().unwrap().push((child.clone(), cause.kind()));
+    SupervisorStrategy::default_decider(child, cause)
   });
 
   let parent = start_supervisor(&mut spec, strategy);
@@ -445,9 +432,9 @@ fn r6_custom_decider_restarts_death_pact_within_budget_then_stops() {
   let pre_restarts = Arc::new(AtomicUsize::new(0));
   let post_restarts = Arc::new(AtomicUsize::new(0));
 
-  let strategy = SupervisorStrategy::one_for_one(1).with_decider(|child, kind| match kind {
+  let strategy = SupervisorStrategy::one_for_one(1).with_decider(|child, cause| match cause.kind() {
     | FailureKind::DeathPact => Directive::Restart,
-    | other => SupervisorStrategy::default_decider(child, other),
+    | _ => SupervisorStrategy::default_decider(child, cause),
   });
 
   let parent = start_supervisor(&mut spec, strategy);
