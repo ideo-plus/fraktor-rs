@@ -1711,7 +1711,7 @@ impl Executor {
   }
 
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
-    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
+    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults(), false)
   }
 
   /// Registers `watcher` for `target` with `message` as the notice, by
@@ -7683,7 +7683,7 @@ mod actor_creation_configuration {
     let system = ActorSystem::new("TopLevelConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     Executor::lend(system.executor_for_test(), |executor| {
       let name = "candidate";
-      let user = executor.user_guardian.path();
+      let user = executor.user_guardian().path();
       let actor_count = executor.actor_count();
       let props = Props::empty().with_mailbox("missing-mailbox");
       let result = executor.try_spawn_user(props, Some(name));
@@ -7739,7 +7739,7 @@ mod actor_creation_configuration {
     let parent = system.function_ref("parent", |_, _| {});
     let weak = system.downgrade();
     let (actor_count, top_level_name_count) = Executor::lend(system.executor_for_test(), |executor| {
-      let user = executor.user_guardian.path();
+      let user = executor.user_guardian().path();
       assert!(!executor.has_parent_entry(&parent));
       assert!(executor.manual.is_empty());
       (executor.actor_count(), executor.tree.children_of(&user).len())
@@ -7758,7 +7758,7 @@ mod actor_creation_configuration {
     let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
 
     Executor::lend(system.executor_for_test(), |executor| {
-      let user = executor.user_guardian.path();
+      let user = executor.user_guardian().path();
       assert!(!executor.has_parent_entry(&parent), "refusal registered the parent or reserved a child name");
       assert_eq!(executor.tree.children_of(&user).len(), top_level_name_count, "refusal reserved a top-level name");
       assert_no_actor_scheduled(executor, actor_count);
@@ -7843,7 +7843,7 @@ mod actor_creation_configuration {
         system.function_ref("parent", |_, _| {})
       };
       let snapshot = |executor: &Executor| {
-        let user = executor.user_guardian.path();
+        let user = executor.user_guardian().path();
         (
           executor.tree.children_of(&user).len(),
           executor.has_parent_entry(&parent),
@@ -8082,7 +8082,7 @@ mod actor_creation_configuration {
         system.actor_of_named(router_with_dispatcher(Some("")), name)
       }));
       Executor::lend(system.executor_for_test(), |executor| {
-        let user = executor.user_guardian.path();
+        let user = executor.user_guardian().path();
         assert!(!executor.tree.has_child_name(&user, name), "{alias}: refusal reserved the name");
         assert_eq!(
           executor.inner.with(|s| s.ref_parents.len()),
@@ -8735,7 +8735,7 @@ mod stage4c2_tests {
   #[test]
   fn actor_tree_unifies_top_level_user_children() {
     let executor = stage4c2_executor();
-    let user = executor.user_guardian.clone();
+    let user = executor.user_guardian().clone();
     let top = executor.try_spawn_user(Props::empty(), Some("shared-name")).unwrap();
     let tree = executor.actor_tree();
 
@@ -9811,7 +9811,7 @@ fn user_guardian_receive_keeps_a_newer_failure_sender_of_the_same_child() {
 fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
   let executor = death_watch_executor();
   executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Resume));
-  let user = executor.user_guardian.clone();
+  let user = executor.user_guardian().clone();
   let failing = executor.try_spawn_user(Props::new(|| Guardian), Some("failing")).unwrap();
   let target = executor.try_spawn_user(Props::new(|| Guardian), Some("target")).unwrap();
   executor.run_until_idle();
