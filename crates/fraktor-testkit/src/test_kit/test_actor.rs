@@ -178,15 +178,12 @@ impl TestActor {
   }
 }
 
-/// The pending messages of the test actor and whether some thread is already
-/// handling one.
+/// The messages the test actor has queued, and where a message goes once the
+/// actor has stopped.
 ///
-/// `offer` decides "is somebody handling messages?" and appends to the pending
-/// list in one lock, and `next_or_release` takes the next message or lowers the
-/// flag in one lock. A message therefore cannot slip in between the decision to
-/// stop handling and the decision to keep going: either the offering thread
-/// raises the flag and handles the message itself, or the handling thread sees
-/// it in the list before it lowers the flag.
+/// `messages` and `stopped` share one lock, so a message is either in the
+/// snapshot `post_stop` takes or is seen as stopped by `enqueue`: whichever
+/// side reaches the lock first, the message reaches dead letters exactly once.
 struct Queue {
   messages: VecDeque<ReceivedMessage>,
   stopped: Option<Stopped>,
@@ -210,6 +207,15 @@ impl Stopped {
   }
 }
 
+/// The pending messages of the test actor and whether some thread is already
+/// handling one.
+///
+/// `offer` decides "is somebody handling messages?" and appends to the pending
+/// list in one lock, and `next_or_release` takes the next message or lowers the
+/// flag in one lock. A message therefore cannot slip in between the decision to
+/// stop handling and the decision to keep going: either the offering thread
+/// raises the flag and handles the message itself, or the handling thread sees
+/// it in the list before it lowers the flag.
 struct Mailbox {
   state: Mutex<MailboxState>,
   pilot: Mutex<Option<Box<dyn AutoPilot>>>,
