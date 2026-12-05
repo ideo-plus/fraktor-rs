@@ -10,16 +10,28 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 QUEUE = Path(__file__).resolve().parent / "check_pr_queue.py"
+# Records its start, then holds its slot until the test creates release-<name>.
 WORK = (
-    "import sys, time\n"
+    "import os, sys, time\n"
     "log, name = sys.argv[1], sys.argv[2]\n"
-    "open(log, 'a').write(f'start {name} {time.time()}\\n')\n"
-    "time.sleep(1.0)\n"
-    "open(log, 'a').write(f'end {name} {time.time()}\\n')\n"
+    "open(log, 'a').write(name + '\\n')\n"
+    "release = os.path.join(os.path.dirname(log), 'release-' + name)\n"
+    "while not os.path.exists(release):\n"
+    "    time.sleep(0.05)\n"
 )
+TIMEOUT = 30.0
+
+
+def wait_until(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + TIMEOUT
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.05)
 
 
 class CheckPrQueueTest(unittest.TestCase):
@@ -28,7 +40,9 @@ class CheckPrQueueTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
         self.queue = self.workspace / "queue"
-        self.log = self.workspace / "work.log"
+        self.log = self.workspace / "started.log"
+        self.processes: list[subprocess.Popen] = []
+        self.addCleanup(self.release_all)
 
     def env(self, slots: int) -> dict[str, str]:
         return {
@@ -37,75 +51,82 @@ class CheckPrQueueTest(unittest.TestCase):
             "FRAKTOR_CHECK_PR_SLOTS": str(slots),
         }
 
+    def tickets(self) -> int:
+        return len(list(self.queue.glob("*.ticket"))) if self.queue.is_dir() else 0
+
     def start(self, name: str, slots: int) -> subprocess.Popen:
+        expected = self.tickets() + 1
         process = subprocess.Popen(
             [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
             env=self.env(slots), stderr=subprocess.PIPE, text=True,
         )
-        time.sleep(0.2)
+        self.processes.append(process)
+        wait_until(lambda: self.tickets() == expected)
         return process
 
-    def finish(self, processes: list[subprocess.Popen]) -> list[str]:
-        errors = []
-        for process in processes:
-            _, error = process.communicate(timeout=30)
-            self.assertEqual(process.returncode, 0, error)
-            errors.append(error)
-        return errors
+    def started(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").split() if self.log.exists() else []
 
-    def runs(self) -> dict[str, tuple[float, float]]:
-        events = {}
-        for line in self.log.read_text(encoding="utf-8").splitlines():
-            kind, name, at = line.split()
-            events.setdefault(name, {})[kind] = float(at)
-        return {name: (times["start"], times["end"]) for name, times in events.items()}
+    def release(self, name: str) -> None:
+        (self.workspace / f"release-{name}").touch()
 
-    def max_concurrency(self) -> int:
-        edges = sorted(
-            (at, 1 if index == 0 else -1)
-            for start_end in self.runs().values()
-            for index, at in enumerate(start_end)
-        )
-        running = peak = 0
-        for _, step in edges:
-            running += step
-            peak = max(peak, running)
-        return peak
+    def release_all(self) -> None:
+        for name in "abc":
+            self.release(name)
+        for process in self.processes:
+            process.communicate(timeout=TIMEOUT)
 
-    def test_limit_one_runs_in_enqueue_order_and_reports_the_position(self) -> None:
-        processes = [self.start(name, slots=1) for name in ("a", "b", "c")]
-        errors = self.finish(processes)
-        self.assertEqual(self.max_concurrency(), 1)
-        runs = self.runs()
-        self.assertEqual(sorted(runs, key=lambda name: runs[name][0]), ["a", "b", "c"])
-        self.assertEqual(errors[0], "")
-        self.assertIn("順番待ち 1 番目（同時実行の上限 1", errors[1])
-        self.assertIn("順番待ち 2 番目", errors[2])
-        self.assertIn(f"pid {processes[0].pid}", errors[2])
-        self.assertIn("順番が来ました", errors[2])
-        self.assertEqual(list(self.queue.glob("*.ticket")), [])
+    def finish(self, process: subprocess.Popen) -> str:
+        _, error = process.communicate(timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 0, error)
+        return error
+
+    def test_limit_one_runs_one_at_a_time_in_enqueue_order(self) -> None:
+        a, b, c = (self.start(name, slots=1) for name in "abc")
+        wait_until(lambda: self.started() == ["a"])
+        time.sleep(0.5)
+        self.assertEqual(self.started(), ["a"])
+        self.release("a")
+        wait_until(lambda: self.started() == ["a", "b"])
+        self.release("b")
+        wait_until(lambda: self.started() == ["a", "b", "c"])
+        self.release("c")
+        self.assertEqual(self.finish(a), "")
+        self.assertIn("順番待ち 1 番目（同時実行の上限 1", self.finish(b))
+        waited = self.finish(c)
+        self.assertIn("順番待ち 2 番目", waited)
+        self.assertIn(f"pid {a.pid}", waited)
+        self.assertIn("順番が来ました", waited)
+        self.assertEqual(self.tickets(), 0)
 
     def test_limit_two_lets_two_runs_overlap(self) -> None:
-        self.finish([self.start(name, slots=2) for name in ("a", "b", "c")])
-        self.assertEqual(self.max_concurrency(), 2)
+        for name in "abc":
+            self.start(name, slots=2)
+        wait_until(lambda: self.started() == ["a", "b"])
+        time.sleep(0.5)
+        self.assertEqual(self.started(), ["a", "b"])
 
     def test_ticket_of_a_dead_owner_is_removed_instead_of_blocking(self) -> None:
         self.queue.mkdir()
         dead = self.queue / f"{0:020d}-1.ticket"
         dead.write_text('{"pid": 1, "worktree": "/gone", "enqueued": 0}', encoding="utf-8")
-        self.finish([self.start("a", slots=1)])
+        process = subprocess.Popen(
+            [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), "a"],
+            env=self.env(1), stderr=subprocess.PIPE, text=True,
+        )
+        self.processes.append(process)
+        wait_until(lambda: self.started() == ["a"])
         self.assertFalse(dead.exists())
-        self.assertIn("a", self.runs())
 
     def test_status_lists_running_and_waiting_runs(self) -> None:
-        processes = [self.start(name, slots=1) for name in ("a", "b")]
+        a = self.start("a", slots=1)
+        b = self.start("b", slots=1)
         listing = subprocess.run(
             [sys.executable, str(QUEUE), "status"], env=self.env(1),
             capture_output=True, text=True, check=True,
         ).stdout
-        self.finish(processes)
-        self.assertIn(f"実行中: pid {processes[0].pid}", listing)
-        self.assertIn(f"順番待ち 1 番目: pid {processes[1].pid}", listing)
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn(f"順番待ち 1 番目: pid {b.pid}", listing)
 
     def test_exit_status_of_the_command_is_returned(self) -> None:
         result = subprocess.run(

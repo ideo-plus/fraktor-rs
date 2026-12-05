@@ -96,17 +96,24 @@ def live_tickets(directory: Path) -> list[Ticket]:
 
 
 def enqueue(directory: Path, worktree: str) -> tuple[Path, object]:
-    """Create a locked ticket. The lock is taken before the ticket becomes visible."""
+    """Create a locked ticket.
+
+    The ticket is locked before it becomes visible, and names are taken and
+    made visible under one queue-wide lock, so a ticket never appears behind a
+    later-named one that already counted itself among the running.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     pid = os.getpid()
-    enqueued = time.time()
-    name = f"{time.time_ns():020d}-{pid}.ticket"
-    staging = directory / f".{name}.tmp"
-    handle = staging.open("w", encoding="utf-8")
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    json.dump({"pid": pid, "worktree": worktree, "enqueued": enqueued}, handle)
-    handle.flush()
-    staging.rename(directory / name)
+    with (directory / ".enqueue.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        enqueued = time.time()
+        name = f"{time.time_ns():020d}-{pid}.ticket"
+        staging = directory / f".{name}.tmp"
+        handle = staging.open("w", encoding="utf-8")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        json.dump({"pid": pid, "worktree": worktree, "enqueued": enqueued}, handle)
+        handle.flush()
+        staging.rename(directory / name)
     return directory / name, handle
 
 
