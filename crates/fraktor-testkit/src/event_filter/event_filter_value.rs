@@ -20,15 +20,15 @@ use std::string::String;
 use std::string::ToString;
 
 use fraktor_actor_kernel::kernel::actor::logging::{Error, LogEvent, LogLevel};
+use regex_lite::Regex;
 
 use crate::event_filter::CauseHierarchy;
 
 /// How a filter's text narrows the events it matches.
 ///
 /// Mirrors the one text a Pekko `EventFilter` carries: a `message` is
-/// compared whole, a `start` as a prefix, and the port's `contains` as
-/// a part of the message, which stands in for the original's regular
-/// expression `pattern` for the texts the ported tests name.
+/// compared whole, a `start` as a prefix, and a `pattern` is a regular
+/// expression searched for anywhere in the message.
 #[derive(Clone, Debug)]
 enum EventFilterText {
   /// No text restriction.
@@ -37,8 +37,8 @@ enum EventFilterText {
   Exact(String),
   /// The text must start with this.
   Start(String),
-  /// The text must contain this.
-  Contains(String),
+  /// The text must contain a match of this.
+  Pattern(Regex),
 }
 
 /// Decides whether a log event is one that a test expects.
@@ -187,10 +187,9 @@ impl EventFilter {
           || (self.level == LogLevel::Error
             && event.cause_message().is_some_and(|cause| cause.starts_with(prefix.as_str())))
       },
-      | EventFilterText::Contains(fragment) => {
-        event.message().contains(fragment.as_str())
-          || (self.level == LogLevel::Error
-            && event.cause_message().is_some_and(|cause| cause.contains(fragment.as_str())))
+      | EventFilterText::Pattern(pattern) => {
+        pattern.is_match(event.message())
+          || (self.level == LogLevel::Error && event.cause_message().is_some_and(|cause| pattern.is_match(cause)))
       },
     }
   }
@@ -231,15 +230,21 @@ impl EventFilter {
     self
   }
 
-  /// Returns this filter narrowed to the events whose message contains
-  /// `fragment`.
+  /// Returns this filter narrowed to the events whose message contains a
+  /// match of the regular expression `pattern`.
   ///
-  /// The port's stand-in for Pekko's regular-expression `pattern`,
-  /// whose `findFirstIn` is a part match: for a text without regular
-  /// expression characters the two agree. A filter that needs a real
-  /// pattern belongs to a later port.
-  pub fn contains(mut self, fragment: &str) -> Self {
-    self.text = EventFilterText::Contains(fragment.to_string());
+  /// Mirrors the `pattern` argument of Pekko's event filters, which
+  /// builds a `Regex` and accepts a message when `findFirstIn` finds a
+  /// match anywhere in it. For an error the cause's message is searched
+  /// as well, as Pekko's `ErrorFilter` matches either.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `pattern` is not a valid regular expression, as Pekko's
+  /// `new Regex(pattern)` throws.
+  pub fn pattern(mut self, pattern: &str) -> Self {
+    let regex = Regex::new(pattern).unwrap_or_else(|error| panic!("invalid event filter pattern {pattern:?}: {error}"));
+    self.text = EventFilterText::Pattern(regex);
     self
   }
 

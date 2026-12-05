@@ -230,7 +230,7 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 
 試行の結果を受けて、Lean の検証を main に置き、`.github/workflows/lean-verify.yml`（Lean Verify）で流す。必須の検査（Fraktor CI Gate）には入れない。
 
-- 起動：`bits.rs`、`round_up.rs`、`tools/lean-verification/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
+- 起動：`bits.rs`、`round_up.rs`、`token_bucket_value.rs`、`fraktor-actor-port` の `time.rs`（`Clock`）、`tools/lean-verification/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
 - 中身：Charon と Aeneas で Lean を生成し、証明を再生成した Lean に対して `lake build` で確かめる。ブランチに置いた生成物との差分は警告だけにする。続けて、`round_up` の手書きのモデルと Rust の対応の試験を流す。
 
 置く前に決めることの3つは、次のように決めた。
@@ -244,5 +244,54 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 Aeneas の版を上げるときは、新しい版の写しの release（タグ `aeneas-mirror-<上流のタグ>`）を先に作り、`AENEAS_TAG` と2つの sha256 を一緒に変える。cache の鍵が変わるので、古い cache は使われない。
 
 作業ブランチ `probe/1148-lean-pilot` は、この workflow が main に入ったら消す。
+
+## 次の対象：`TokenBucket::offer`
+
+`kernel::token_bucket::token_bucket_value::TokenBucket::offer`（本体 45 行）を、Lean Verify に足した。`token_bucket.qnt` の不変条件を全入力で示し、MBT と比べる。
+
+### Aeneas が扱えたもの
+
+- **`&mut self`**：Aeneas は `offer` を、元の `self` を受け取り、戻り値と更新後の `self` の組を返す純粋な関数に訳した（`offer : Clock C → TokenBucket C → I64 → Result (Result I64 TokenBucketError × TokenBucket C)`）。手で書き足したものはない。
+- **時計の trait `Clock`（`Send + Sync` を親に持つ）**：`monotonic` を持つ構造体 `Clock C` になり、`offer` の引数として明示的に渡される。`Send` と `Sync` は消えた。`C` は型の引数になった。証明は、時計の実装を問わず、任意の `Clock C` について成り立つ。
+- **外部の模型**：`axiom` は `Duration` と `Duration::as_nanos` の2件だけだった。`round_up` の模型を `CoreTime.lean` に切り出し、両方で使う。新しく書いた模型はない。
+
+### 証明した性質
+
+`TokenBucket/Proofs.lean`（359 行）の定理は次の4つである。使った公理は標準の3つだけである。
+
+| 定理 | 示すこと | `token_bucket.qnt` の対応 |
+|---|---|---|
+| `offer_negative` | `cost < 0` なら、状態を変えずに `NegativeCost` を返す | （仕様の外。Rust の単体試験の範囲） |
+| `offer_keeps_state` | `0 < period`、`0 ≤ available ≤ capacity`、`0 ≤ cost` のとき、時計がどんな値を返しても（時刻の差が `i64` で一回りしても）、`offer` は panic せず、後でも `0 ≤ available ≤ capacity` が成り立つ。`capacity` と `period` は変わらない | `availableWithinCapacity` |
+| `offer_step` | 一回りがないとき（呼び出し側が `last_update` より前に offer しない、経過時間・`2 * period`・`cost * period`・`now + cost * period` が `i64` に収まる）、`offer` は `offerWith("none", cost)` の遷移そのものになる。経過時間を `e`、到着後の数を `A = min(available + e / period, capacity)` とすると、`cost ≤ A` なら delay 0・`available = A - cost`・`last_update = last_update + (e / period) * period`。そうでなければ delay `(cost - A) * period - e % period`・`available = 0`・`last_update = last_update + (e / period + cost - A) * period` | `offerWith("none", cost)` |
+| `offer_qnt_invariants` | `offer_step` から、`lastRemaining = cost - A` として4つの不変条件を導く | `availableWithinCapacity`、`lastUpdateOnGrid`、`delayNonNegative`、`delayIsEarliest` |
+
+`offer_keeps_state` は、1回の offer で不変条件が保たれることを示す。`init` の後の状態（`available = capacity`）は前提を満たすので、何回 offer しても成り立つ。
+
+最初の版では、`lastUpdateOnGrid` を一回りを含めて「`2^64` を法として period の整数倍だけ動く」と述べていた。レビューで、period が奇数ならどの値どうしもこの関係を満たすので、意味がないと指摘された。`delayIsEarliest` も、残りの数 `r` を存在量化していたので弱かった。直した版では、一回りのない範囲で `offer` の遷移を等式で示し、`lastRemaining` を実際の残りの数に結びつけた。一回りを含む範囲で示すのは、`availableWithinCapacity` と panic しないことだけである。
+
+### MBT との比較
+
+| 測るもの | Lean（Aeneas の案） | MBT（`token_bucket.qnt` と `token_bucket_mbt_test.rs`） |
+|---|---|---|
+| 入力の範囲 | `capacity`・`period`・`cost`・状態・時計の値は、`i64` のすべて。delay の性質は一回りしない範囲に限る | `Capacity = 5`、`Period = 3`、開始時刻3通り、`cost` は 0〜12、時間の進みは 0〜20 |
+| 時間の一回り | `availableWithinCapacity` と panic しないことは、一回りを含めて示した。遷移の等式と残りの3つの不変条件は、一回りのない範囲に限る | 仕様は時刻を上限のない整数で表し、一回りは扱わない（Rust の単体試験が受け持つ） |
+| 呼び出しの列 | 1回の offer についての性質。列には帰納法で延びる | `init`・時間の進み・offer の列を生成し、Rust で再生する |
+| 負の対照 | 証明が落ちることで示す（`round_up` で確かめた形） | 仕様の壊した版（`naive`・`extra`・`nocap`）を Rust の再生が退ける |
+| 見つけたもの | なし | なし |
+
+Lean は、1回の offer の算術を全入力で押さえる。MBT は、呼び出しの列と、本物の時計を通した結合を押さえる。重なる性質は `availableWithinCapacity`、`lastUpdateOnGrid`、`delayNonNegative`、`delayIsEarliest` の4つで、Lean はこれらを MBT より広い入力で示した。MBT を Lean で置き換えるのではなく、両方を残すのがよい。
+
+### 量と手間
+
+| もの | 量 |
+|---|---|
+| 生成された Lean | `Funs` 100 行、`Types` 57 行 |
+| 新しく書いた模型 | なし（`CoreTime.lean` 37 行を `round_up` と共有） |
+| 証明 | 359 行。補題5つ（`saturating_add` の値、範囲の中の `bmod`、商の範囲、offer の後半の2つ）と定理4つ |
+| 手間 | 最初の版は手元の `lake env lean` で15回ほど直して約6分、レビューの指摘を受けた書き直しは約2分で通した（エージェントの作業時間） |
+| CI の時間 | `Bits`・`round_up`・`TokenBucket` を合わせて2分23秒（run [47494996540](https://github.com/ideo-plus/fraktor-rs/actions/runs/47494996540)、cache が当たった run）。cache の無い初回は5分40秒だった（#1199 の run [47490560066](https://github.com/ideo-plus/fraktor-rs/actions/runs/47490560066)） |
+
+Aeneas の `saturating_add` には値の補題がなかったので、`sat_add_val` を書いた。
 
 Refs #1148

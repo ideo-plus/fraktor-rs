@@ -16,7 +16,9 @@ const KERNEL: &str = "fraktor-actor-kernel";
 const STD: &str = "fraktor-actor-adaptor-std";
 const TOKIO: &str = "fraktor-actor-adaptor-tokio";
 const BUNDLE: &str = "fraktor-actor";
-const ACTOR_CRATES: &[&str] = &[PORT, KERNEL, STD, TOKIO, BUNDLE];
+const TYPED: &str = "fraktor-actor-typed";
+const TESTKIT_TYPED: &str = "fraktor-testkit-typed";
+const ACTOR_CRATES: &[&str] = &[PORT, KERNEL, STD, TOKIO, BUNDLE, TYPED, TESTKIT_TYPED];
 
 const FOUNDATIONS: &[&str] = &[
   "actor_path",
@@ -100,7 +102,7 @@ fn forbidden_direction(reference: &DependencyReference, production: bool) -> Opt
   let from = actor_crate(source)?;
   let to = actor_crate(target)?;
   if from != to {
-    return (from != BUNDLE && to != PORT).then_some("forbidden actor crate dependency");
+    return (!allowed_crates(from).contains(&to)).then_some("forbidden actor crate dependency");
   }
   if !production {
     return None;
@@ -112,6 +114,17 @@ fn forbidden_direction(reference: &DependencyReference, production: bool) -> Opt
     return Some("bundle wiring depends on its own facade");
   }
   None
+}
+
+/// The actor crates each actor crate may reference, the same table as
+/// `ALLOWED` in scripts/check_crate_dependencies.py.
+fn allowed_crates(from: &str) -> &'static [&'static str] {
+  match from {
+    | BUNDLE => &[PORT, KERNEL, STD, TOKIO],
+    | TYPED => &[PORT, KERNEL],
+    | TESTKIT_TYPED => &[PORT, KERNEL, TYPED],
+    | _ => &[PORT],
+  }
 }
 
 fn actor_crate(file: &str) -> Option<&str> {

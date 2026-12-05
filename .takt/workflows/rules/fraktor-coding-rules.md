@@ -6,7 +6,7 @@ Rust のコードやテストを計画、移植、作成、実装、修正、ま
 
 - **type-per-file**：1ファイルに置く `pub` の struct / enum / trait は1つだけ。type alias、union、`pub(crate)` などの限定公開は数えない。cfg で切り替える同名の型は1つと数える。テスト側のファイル（`tests/` 配下、`*_test.rs`）は対象外
 - **mod-file**：`mod.rs` は作らない。モジュールは `foo.rs` と `foo/` ディレクトリの階層で表す
-- **module-wiring**：再エクスポート（可視性を付けた `use`）は、末端モジュール（子モジュールを持たないモジュール）の直属の親だけが、`pub use child::Type;` の形で行う。`self` / `super` / `crate` を経由した再エクスポート、`as` での付け替え、子モジュールを介さない再エクスポートは書かない。直属の子でないもの（ほかのクレート、`core`、`std`、孫モジュール）からの再エクスポートも書かない。末端モジュールは可視性なしの `mod foo;` で宣言する。`#[path]` と `include!` でモジュールを結線しない。例外は `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` だけ。`prelude` という名前のモジュールは対象外。crate の分割（#931）の間、`fraktor-actor` が `fraktor-actor-port` の型を `fraktor_actor::kernel::…` のパスで再公開する組み込みの例外がある。一覧は `tools/syn-check/notes/module-wiring.md` にあり、広げるには人間の承認が要る。足す必要が出たら、書かずに報告して止まる
+- **module-wiring**：再エクスポート（可視性を付けた `use`）は、末端モジュール（子モジュールを持たないモジュール）の直属の親だけが、`pub use child::Type;` の形で行う。`self` / `super` / `crate` を経由した再エクスポート、`as` での付け替え、子モジュールを介さない再エクスポートは書かない。直属の子でないもの（ほかのクレート、`core`、`std`、孫モジュール）からの再エクスポートも書かない。末端モジュールは可視性なしの `mod foo;` で宣言する。`#[path]` と `include!` でモジュールを結線しない。例外は `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` だけ。名前やパスや crate を名指しした例外は無い（`prelude` という名前のモジュールも対象。#1045）。親子関係の無い再エクスポートは、便利さを理由にしても書かない。crate の中のコードと試験は、型を定義の元の crate のパス（`fraktor_actor_kernel::kernel::…`、`fraktor_actor_port::…` など）で名指しする。再エクスポートが要りそうなときは、書かずに報告して止まる
 - **module-examples**：`crates/<crate>/examples/` に example を置かない（暫定。代わりの置き場所は未定）
 
 **記述の配置**

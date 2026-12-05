@@ -97,9 +97,6 @@ mod transition;
 mod unhandled_message;
 mod unsubscribe_transition_call_back;
 
-pub use fraktor_actor_port::DeadLetterJob;
-pub use fraktor_actor_port::DeadLetterTrampoline;
-
 pub use actor_context::ActorContext;
 pub use actor_creation_error::ActorCreationError;
 pub use actor_identity::ActorIdentity;

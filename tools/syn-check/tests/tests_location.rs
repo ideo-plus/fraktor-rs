@@ -370,7 +370,7 @@ fn find_inner_cfg_test_attributes_in_a_test_file() {
   assert_eq!(findings("src/clean_test.rs"), Vec::<Finding>::new());
 }
 
-// fraktor-ng-rs の配置: `crates/<crate>/tests/<node>.rs` は `tests` ディレクトリなのでテストファイル、
+// fraktor-rs の配置: `crates/<crate>/tests/<node>.rs` は `tests` ディレクトリなのでテストファイル、
 // `crates/<crate>/src/**` は本番ファイル。述語を変えずにそのまま当てはまる。
 #[test]
 fn ng_crate_layout_needs_no_other_predicate() {
