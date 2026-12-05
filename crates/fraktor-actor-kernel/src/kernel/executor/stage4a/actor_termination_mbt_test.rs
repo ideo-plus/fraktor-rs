@@ -50,9 +50,9 @@
 //! actor waits on, and whether it failed fatally (#482, #486). A stepped run
 //! also compares, after each step, the order of each send that reaches two
 //! or more children of one parent with the order in which the sends reserve
-//! the runs of the children's mailboxes (#1222).
+//! the runs of the children's mailboxes (#1222, #1230).
 //!
-//! Negative controls: the same runs with `init` in eleven of the model's
+//! Negative controls: the same runs with `init` in twelve of the model's
 //! broken modes, and a run of its own for each of eight more, must not
 //! replay. Each must part from the system at the state, after the action,
 //! and in the actors, or the order of the sends, the mode changes.
@@ -876,7 +876,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 19] = [
+const REPLAYED: [&str; 21] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -896,6 +896,8 @@ const REPLAYED: [&str; 19] = [
   "aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest",
   "aResumeAnswersOnlyTheFailedChildTest",
   "childSuspendAndRecreateGoByNameTest",
+  "childTerminateGoesByNameTest",
+  "childTerminateOfARetriedStartGoesByNameTest",
 ];
 
 #[test]
@@ -911,7 +913,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 19] = [
+const REJECTIONS: [Rejection; 20] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -1061,6 +1063,16 @@ const REJECTIONS: [Rejection; 19] = [
     "CreationOrderChildren",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_creation_order_children_traces.json"),
     &[("childSuspendAndRecreateGoByNameTest", 8, "receive(\"p\", true, DRestart)", &["childSends"])],
+  ),
+  // p's stop and its retried start reach c2, spawned first, before c1
+  // (fraktor before #1230).
+  (
+    "CreationOrderTerminate",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_creation_order_terminate_traces.json"),
+    &[
+      ("childTerminateGoesByNameTest", 8, "sysStep(\"p\", true)", &["childSends"]),
+      ("childTerminateOfARetriedStartGoesByNameTest", 9, "sysStep(\"p\", true)", &["childSends"]),
+    ],
   ),
 ];
 
