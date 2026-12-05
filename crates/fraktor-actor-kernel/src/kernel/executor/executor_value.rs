@@ -727,7 +727,7 @@ enum DeferredPool {
   /// Prepared when the user guardian starts the head, as Pekko's
   /// `RoutedActorCell.start` creates them inside `point`
   /// (`routing/RoutedActorCell.scala:114-128`).
-  OnSupervise(PoolPlan),
+  OnSupervise(Box<PoolPlan>),
 }
 
 /// What the user guardian needs to prepare the first routees of an
@@ -4368,13 +4368,13 @@ impl SharedTables {
       return Ok(head_ref);
     }
     let pool = match plan_props {
-      | Some((props, routee_props)) => DeferredPool::OnSupervise(PoolPlan {
+      | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
         endpoint: routed,
         props,
         head_dispatcher: head_dispatcher.to_string(),
         routee_props,
         count: router_config.nr_of_instances,
-      }),
+      })),
       | None => DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees }),
     };
     if deferred {
@@ -5541,7 +5541,7 @@ impl SharedTables {
       match pool {
         | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
         | Some(DeferredPool::OnSupervise(plan)) => {
-          if let Err(error) = self.start_planned_pool(&child, plan) {
+          if let Err(error) = self.start_planned_pool(&child, *plan) {
             self.fail_user_guardian_for_routees(&child, error);
             return;
           }
