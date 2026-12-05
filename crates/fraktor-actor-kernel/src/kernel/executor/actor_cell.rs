@@ -23,8 +23,9 @@ use core::any::Any;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
+use crate::kernel::supervision::FailureCause;
 #[cfg(feature = "test-support")]
-use crate::kernel::supervision::{FailureCause, SupervisorStrategy};
+use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::{
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
