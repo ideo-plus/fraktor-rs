@@ -23,7 +23,7 @@ crate をまたいで型を出していた再エクスポートを、すべて�
 
 `fraktor_actor::adaptor` の `ChannelBoundary`、`attach_wait_driver`、`SpawnedActorSystem` などは、`fraktor-actor` が定義する型なので、パスは変わりません。
 
-最終のバイナリの execution host は `fraktor-actor` が定めます。kernel の型だけを使い、`fraktor_actor` の項目を何も名指ししないバイナリは、`extern crate fraktor_actor as _;` を書いて `fraktor-actor` をリンクの対象に入れてください。型の表示（`core::any::type_name` など）は変わりません。
+バンドル（`fraktor-actor`）の execution host を使うバイナリで、kernel の型だけを使い、`fraktor_actor` の項目を何も名指ししないものは、`extern crate fraktor_actor as _;` を書いて `fraktor-actor` をリンクの対象に入れてください。バンドルを使わず、`define_execution_host!` で自前の host を登録するバイナリには要りません。書くと、バンドルの host と記号が重なります。型の表示（`core::any::type_name` など）は変わりません。
 
 ## kernel を crate fraktor-actor-kernel に分けた（#931 S10-3、#950。A2 はオーナーの承認 e38910、公開の仕様 e38904）
 
