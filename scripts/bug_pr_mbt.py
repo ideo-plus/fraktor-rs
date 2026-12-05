@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
-from bug_pr_mbt_routes import catalog_routes, route_evidence, rust_test_path  # noqa: E402
+from bug_pr_mbt_routes import catalog_routes, replay_key, route_evidence, rust_test_path  # noqa: E402
 
 LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
 EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
@@ -138,11 +138,13 @@ def judge_claim(issue, names, base, head, routes, base_routes):
     details, failed = [], False
     renames = renamed_paths(base, head)
     test_paths = {route.target: rust_test_path(route.test) for route in routes.values() if route.test}
-    shared_tests = Counter(
-        (route.source, test_paths[route.target])
+    source_counts = Counter(route.source for route in routes.values() if route.source and route.test)
+    shared_sources = {path: head.read(path) for path, count in source_counts.items() if count > 1}
+    replay_keys = {
+        route.target: replay_key(shared_sources.get(route.source), route)
         for route in routes.values()
-        if route.source and route.test
-    )
+    }
+    shared_tests = Counter(key for key in replay_keys.values() if key is not None)
     for name in names:
         test_name = rust_test_path(name)
         candidates = [
@@ -158,7 +160,7 @@ def judge_claim(issue, names, base, head, routes, base_routes):
             failed = True
             continue
         for route in own:
-            shared = shared_tests[route.source, test_paths.get(route.target)] > 1
+            shared = shared_tests[replay_keys[route.target]] > 1
             base_route = base_route_of(route, base_routes.get(route.target), renames, base)
             evidence, problem = route_evidence(base, head, route, base_route, shared)
             if problem or not evidence:

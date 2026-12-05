@@ -131,8 +131,14 @@ def rust_test_path(test):
     return tuple(normalize("NFC", part.removeprefix("r#")) for part in test.split("::"))
 
 
-def rust_test_body(source, test):
-    """Return the comment-free tokens of the body of the test `test`, a full libtest name, or None.
+@dataclass(frozen=True)
+class RustTest:
+    path: tuple[str, ...]
+    body: list[str]
+
+
+def rust_test(source, test):
+    """Resolve a full libtest name to an in-file path and comment-free body tokens.
 
     The file's own module path is not known, so the function's in-file mod path and name
     must be the whole of `test` or end it at a `::` boundary.
@@ -149,10 +155,11 @@ def rust_test_body(source, test):
             continue
         end = closing_index(tokens, start)
         if end is not None:
-            matches.append(("::".join(path), tokens[start : end + 1]))
+            matches.append(RustTest(path, tokens[start : end + 1]))
     if len(matches) > 1:
-        raise AmbiguousTest(f"`{test}` に合う関数が複数ある: {', '.join(path for path, _ in matches)}")
-    return matches[0][1] if matches else None
+        paths = ", ".join("::".join(match.path) for match in matches)
+        raise AmbiguousTest(f"`{test}` に合う関数が複数ある: {paths}")
+    return matches[0] if matches else None
 
 
 def fixture_entry(source, run):
@@ -204,6 +211,17 @@ def catalog_routes(snapshot):
     return routes
 
 
+def replay_key(source, route):
+    """Identify a replay by its source file and the function resolved inside it."""
+    if source is None or route.test is None:
+        return None
+    try:
+        replay = rust_test(source, route.test)
+    except AmbiguousTest:
+        return None
+    return None if replay is None else (route.source, replay.path)
+
+
 def route_parts(snapshot, route, with_rust):
     """The content of the route in one snapshot, per kind. A row without `run` has only its Rust replay."""
     parts = {}
@@ -215,7 +233,8 @@ def route_parts(snapshot, route, with_rust):
     if with_rust:
         source = None if route.source is None or route.test is None else snapshot.read(route.source)
         try:
-            parts["rust"] = None if source is None else rust_test_body(source, route.test)
+            replay = None if source is None else rust_test(source, route.test)
+            parts["rust"] = None if replay is None else replay.body
         except AmbiguousTest as error:
             parts["rust"] = error
     return parts

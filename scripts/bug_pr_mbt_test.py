@@ -648,22 +648,22 @@ class RouteContentTests(unittest.TestCase):
 
     def test_a_rust_test_is_found_by_its_mods_in_the_file(self):
         source = "fn top() { a(); }\nmod inner { fn t() { b(); } impl X { fn t() { c(); } } }\nfn f() { fn t() { d(); } }\nmod decl;"
-        self.assertIn("a", bug_pr_mbt_routes.rust_test_body(source, "crate_path::top"))
-        self.assertIn("b", bug_pr_mbt_routes.rust_test_body(source, "inner::t"))
-        self.assertIn("b", bug_pr_mbt_routes.rust_test_body(source, "path::to::inner::t"))
-        self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "t"))
-        self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "other::t"))
+        self.assertIn("a", bug_pr_mbt_routes.rust_test(source, "crate_path::top").body)
+        self.assertIn("b", bug_pr_mbt_routes.rust_test(source, "inner::t").body)
+        self.assertIn("b", bug_pr_mbt_routes.rust_test(source, "path::to::inner::t").body)
+        self.assertIsNone(bug_pr_mbt_routes.rust_test(source, "t"))
+        self.assertIsNone(bug_pr_mbt_routes.rust_test(source, "other::t"))
         with self.assertRaises(bug_pr_mbt_routes.AmbiguousTest):
-            bug_pr_mbt_routes.rust_test_body("fn t() {}\nmod tests { fn t() { b(); } }", "a::tests::t")
+            bug_pr_mbt_routes.rust_test("fn t() {}\nmod tests { fn t() { b(); } }", "a::tests::t")
 
     def test_rust_bodies_keep_strings_and_drop_comments(self):
         source = 'fn a() { let s = "/* }"; // }\n let r = r#"{ */"#; let c = \'}\'; }\nfn a_b() {}'
-        body = bug_pr_mbt_routes.rust_test_body(source, "a")
+        body = bug_pr_mbt_routes.rust_test(source, "a").body
         self.assertEqual(body[-1], "}")
         self.assertIn('"/* }"', body)
         self.assertIn('r#"{ */"#', body)
         self.assertNotIn("// }", body)
-        self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "missing"))
+        self.assertIsNone(bug_pr_mbt_routes.rust_test(source, "missing"))
 
 
 if __name__ == "__main__":
