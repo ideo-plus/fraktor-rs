@@ -62,7 +62,11 @@ impl BoundedControlAwareQueue {
     is_control: impl Fn(&Message) -> bool + Send + Sync + 'static,
     locks: &dyn LockFactory,
   ) -> Self {
-    Self { capacity, is_control: Box::new(is_control), queues: LockCell::new(locks.new_lock(), Queues::default()) }
+    Self {
+      capacity,
+      is_control: Box::new(is_control),
+      queues: LockCell::new(locks.new_lock(), "BoundedControlAwareQueue::queues", Queues::default()),
+    }
   }
 }
 
