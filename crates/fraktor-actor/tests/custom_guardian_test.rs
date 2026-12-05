@@ -26,6 +26,7 @@
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, PoisonPill, Props, UnsupportedOperationException,
 };
@@ -220,4 +221,36 @@ fn terminate_stops_the_guardian_after_its_children_and_before_system_actors() {
 
   assert!(system.is_terminated());
   assert_eq!(post_stops(&log), vec!["child:post_stop", "guardian:post_stop", "service:post_stop"]);
+}
+
+// `TestActorRef` takes `system.guardian` as its supervisor when none is given
+// (`TestActorRef.scala:176`), so on a system with a guardian of its own the
+// test actor is an ordinary child of that guardian, not a refused top-level
+// actor.
+#[test]
+fn a_test_actor_without_a_supervisor_is_a_child_of_the_provided_guardian() {
+  let log = Log::default();
+  let mut system = guarded_system("customGuardianTestActor", &log);
+  let handle = ActorHandle::new();
+  let probe_log = log.clone();
+  let probe = system
+    .downgrade()
+    .try_spawn_test_actor(
+      None,
+      Props::new(move || Leaf { name: "probe", log: probe_log.clone() }),
+      Some("probe"),
+      handle.clone(),
+    )
+    .expect("a test actor is created below the provided guardian");
+  system.run_until_idle();
+
+  assert_eq!(probe.path(), system.guardian().path().with_child("probe"));
+  assert!(handle.has_started());
+
+  system.terminate();
+  system.run_until_idle();
+  let stops = post_stops(&log);
+  let guardian_at = stops.iter().position(|entry| entry == "guardian:post_stop").expect("the guardian stopped");
+  let probe_at = stops.iter().position(|entry| entry == "probe:post_stop").expect("the test actor stopped");
+  assert!(probe_at < guardian_at, "the guardian stops after its test actor child: {stops:?}");
 }

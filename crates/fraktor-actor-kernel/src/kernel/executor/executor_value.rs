@@ -4710,7 +4710,7 @@ impl SharedTables {
       if self.guardian_is_down(parent) {
         return Err(IllegalStateException::terminating().into());
       }
-      if parent == self.user_guardian() {
+      if self.builtin_user_guardian() == Some(parent) {
         let guardian_strategy = self.inner.with(|s| s.guardian_strategy.clone());
         self.require_restart_clock(&guardian_strategy);
       }
@@ -4789,7 +4789,11 @@ impl SharedTables {
       return Err(IllegalStateException::terminating().into());
     }
     let parent = supervisor.cloned().unwrap_or_else(|| self.user_guardian().clone());
-    if parent == *self.user_guardian() {
+    // A provided guardian is a cell, so a test actor below it is an
+    // ordinary child, as `TestActorRef` takes `system.guardian` as its
+    // supervisor (`TestActorRef.scala:176`).
+    let builtin_parent = self.builtin_user_guardian() == Some(&parent);
+    if builtin_parent {
       let (down, guardian_strategy) = self.inner.with(|s| (s.user_guardian_down, s.guardian_strategy.clone()));
       if down {
         return Err(IllegalStateException::terminating().into());
@@ -4798,7 +4802,7 @@ impl SharedTables {
     }
     let dispatcher_name = Self::effective_dispatcher(props.dispatcher()).to_string();
     let dispatcher_kind = self.inner.with(|s| s.dispatchers.kind_of(&dispatcher_name));
-    if parent == *self.user_guardian() {
+    if builtin_parent {
       let label = match name {
         | Some(name) => name.to_string(),
         | None => alloc::format!("${}", next_spawn_name()),
