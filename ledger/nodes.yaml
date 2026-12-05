@@ -911,7 +911,7 @@ nodes:
     module: actor-tests
     class: ActorMailboxSpec
     test_cases_approx: 33
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -922,14 +922,52 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 33
+    ported: 33
+    passing: 33
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_mailbox_spec.rs
+    tests_not_counted:
+    - test: actor_requirements_select_the_reference_queues
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: explicit_mailbox_and_dispatcher_choices_are_verified_in_priority_order
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: omitted_dispatcher_still_enforces_its_requirement
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: actor_binding_can_fall_back_to_dispatcher_binding
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: an_invalid_actor_binding_is_reported_even_if_the_default_queue_would_fit
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: stash_uses_a_deque_and_keeps_the_stash_capacity_from_props
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: balancing_dispatcher_selects_a_queue_with_multiple_consumer_semantics
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: pool_checks_routee_requirements_before_registering_the_router
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: pool_rejects_an_incompatible_head_mailbox
+      kind: auxiliary
+      reason: "#696 で追加した、Mailboxes の選択規則を原典のケースより細かく確かめる補助試験。"
+    - test: mailbox_selection_matches_quint
+      kind: auxiliary
+      reason: "#696 で追加した、mailbox_selection.qnt の固定トレースと負の対照を再生する MBT の試験。"
+    - test: mailbox_selection_rejects_quint_counterexamples
+      kind: auxiliary
+      reason: "#696 で追加した、mailbox_selection.qnt の固定トレースと負の対照を再生する MBT の試験。"
+    - test: queue_types_are_told_apart
+      kind: auxiliary
+      reason: "#196 で追加した、キューの型の観測（あふれ・Control の先行・deque 要件の受理）がそれぞれ外れうることを確かめる補助試験。"
+  goal: G0issue196
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/ActorModelSpec.scala
   name: actor-tests:ActorModelSpec
   kind: test
