@@ -6769,3 +6769,110 @@ D1・D4、反論型の 2・5）に合わせて、閉じる文を実装済みの�
   `DeathWatchNotification` を自分に積む（`dungeon/FaultHandling.scala:190-195`）。fraktor にはローカルでない子が無いので、当たる
   分岐が無い。`Children.stop` の `RepointableRef` の開始の条件（`dungeon/Children.scala:139-142`）も写さない（fraktor の生成には
   `UnstartedCell` に当たる窓が無い。11.13.23）。この節の「原典どおり」は、ローカルの通常の停止の範囲である
+
+### 11.14 段 5 で決めること（[Issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)）
+
+#### 11.14.1 段 5 の行と main の食い違い（main `5cf96363a`、2026-12-05）
+
+§6 の段 5 の行は、段 4 のあとで mailbox の実行が並んで走れることを前提にしている。main はそうなっていない。
+
+| 項目 | 段 5 の行の前提 | main |
+|:---|:---|:---|
+| 系に入る口 | 自分のセルと、短いロックの共有の表を借りる | すべての口が、系に 1 つの permit（`GatedExecutor`、`spin::Mutex`）を `Executor::lend` で取る（69 か所）。`receive` も permit の中で走る（`run_until_idle` から `lend`）。別のスレッドは即 panic する（D5、`execution_permit.qnt`） |
+| 実行器の port | kernel の `TaskExecutor`（`execute`、`shutdown`） | port には `WakeSignal` しか無い。kernel には `ManualExecutor` だけがある |
+| `Dispatchers` | id から dispatcher への表 | id と種類を引くだけの表。実行を持たない |
+| permit の扱い | 行に書いていない | 段 5 で何にするかが決まっていない |
+| 実行の場所を渡す口 | 行に無い | #267 の設計（PR #1212）が、`ActorSystemSetup` の値として渡す形の実装をこの段に回している |
+
+#### 11.14.2 原典で見えること
+
+- `DispatcherActorsSpec`：遅いアクター（1 件 50ms）が速いアクターを塞がない。throughput 5 で番が回るので、実行が 1 本ずつでも通る見込み（推測。未測）
+- `DispatcherActorSpec`：throughput のケースは `fixed-pool-size = 1` で、もともと 1 本ずつ
+- `PinnedActorSpec`：tell と ask だけ
+- `ConsistencySpec`：実行が重ならなくても通る。原典に「同時に実行中の mailbox の最大数」を読む公開の口は無い。足すと試験専用の口になるので足さない
+- 必須になるのは、別のスレッドから系を呼べること（拒まない）と、プールのスレッドが mailbox を回すことである
+
+#### 11.14.3 分け方（元帥の裁定、2026-12-05）
+
+| 段 | issue | 中身 |
+|:---|:---|:---|
+| 5a | #256 | permit を『待つ』にできるようにする。port の `DispatcherExecutor`、adaptor-std の `ThreadPoolExecutor`・Pinned・スレッドの名前・`scaled_pool_size`、`Dispatchers` の登録表と dispatcher ごとの実行、断られたときの扱い（I15）、`BootstrapSetup` に当たる実行の場所の口。mailbox の実行は、プールのスレッドが permit を取って 1 本ずつ回す |
+| 5b | #1223 | `BlockingBoundedQueue`（`pushTimeOut > 0`）、§11.8 の L2、bounded が満杯のときのアクターのレベルの試験 |
+| 5c | #1224 | permit をなくし、mailbox の実行を並べる。`ExecutorState` の洗い出しと、`execution_permit.qnt` を置き換える仕様 |
+| 別 | #1225 | EventStream の設定の操作の原子性 |
+| 別 | #1226 | ReceiveTimeout と FSM のタイマを Scheduler の port で予約する |
+
+5a は #1191（ガーディアンに `StopChild` を tell する口。送り手のスレッドで permit を取らない）のマージの後の main に載せる（中将、2026-12-05）。
+
+元帥が 5a に付けた条件（2026-12-05）：
+
+1. permit を『待つ』にしても、即 panic がデッドロックに変わらない。permit を持ったまま待つことが起きないことを、MBT（不変条件、Rust の再生、負の対照）で確かめる（11.14.5）。MBT で確かめるのは、系のライブラリが入る待ち（permit どうしの待ちと、`await_envelope` などライブラリ自身の眠り）である。利用者のコードが `receive` の中で入る待ち（ラッチ、blocking の ask）は、ライブラリからは見えず、下の「残る差」に置く
+2. 5a の直列の実行は、原典の並列度との一時的なずれとして `docs/pekko-differences.md` に載せ、#1224 を参照する。台帳では移植済みに数えない
+3. 原典の DispatcherActorsSpec と ConsistencySpec を 5a で実際に移して、直列でも通ることを確かめる。通らなければ、観測できる意味論の差があるので、止めて中将へ上げる
+「同時に実行中の mailbox の最大数」は足さない（11.14.2）。§7.5 の S1〜S7 と P1〜P3 は、ローカルの Rust のビルドが止まっている間は未測と書く。
+
+#### 11.14.4 5a の形
+
+**実行の場所の口（#267 の問い1）**：原典は `BootstrapSetup.defaultExecutionContext: Option[ExecutionContext]`
+（`ActorSystem.scala:154-163`）で、与えられると既定の dispatcher がそれで mailbox を回す
+（`AbstractDispatcher.scala:597-622` の `DefaultExecutorServiceConfigurator`）。fraktor の `ExecutionContext` に当たる型は、
+すでに公開の `kernel::scheduler::TaskExecutor`（`execute(Box<dyn FnOnce() + Send>)`）である。原典と一対一の
+`BootstrapSetup`（`default_execution_context: Option<Arc<dyn TaskExecutor>>`）を `Setup` として足し、
+`ActorSystemSetup` で渡す。与えられないとき（`ActorSystem::new` の既定）は、今の手で回す dispatcher のまま。
+
+**dispatcher の実行器**：原典の dispatcher は `ExecutorService` を持ち、`execute` は `RejectedExecutionException` で断りうる
+（`Dispatcher.scala:146-172`）。公開の `TaskExecutor::execute` は断りを返せない。シグネチャは変えず
+（変えるなら中将へ question）、port に `DispatcherExecutor`（`execute(task) -> Result<(), RejectedExecution>`、`shutdown`）を
+足す。名前の `…Service` は syn-check の `ambiguous-suffix` に当たるので、Java の `ExecutorService` の名前は使わない。`TaskExecutor` を包む実装は断らない（原典の `ec.execute(command)` と同じ）。
+
+| 置き場所 | 型 | 中身 |
+|:---|:---|:---|
+| port（crate の根） | trait `DispatcherExecutor` と `RejectedExecution` | `execute`、`shutdown`。Java の `ExecutorService` と `RejectedExecutionException` の役 |
+| kernel `dispatch` | `MessageDispatcher` の `register_for_execution` | `canBeScheduledForExecution` と `setAsScheduled` のあと `execute`。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）、呼び手にエラー。§3.5 と I15 |
+| kernel `dispatch` | `Dispatchers` | 今の引くだけの表に、id から dispatcher（実行器と throughput と期限）への登録を足す。§3.2 の表の行 |
+| adaptor-std | `ThreadPoolExecutor` | 固定の N 本。`Mutex<VecDeque<Task>>` と `Condvar`。スレッドの名前は `<システム名>-<dispatcher id>-<番号>` |
+| adaptor-std | `scaled_pool_size(min, factor, max)` | `ThreadPoolConfig.scaledPoolSize` と同じ式 |
+| adaptor-std | Pinned | スレッド 1 本、throughput `u32::MAX`。持ち主以外の登録を断る（`PinnedDispatcher.scala`） |
+
+**permit を『待つ』にする**：プールのスレッドは、1 回の mailbox の実行の間、系の permit を取る。permit は今の
+`spin::Mutex` の `try_lock` のままにし、取れなかったときに待つかどうかを系の実行の場所で分ける。
+
+- 実行の場所を与えない系（`ActorSystem::new`、no_std）：今のまま、別のスレッドを即 panic で断る（D5）。既存の
+  `already borrowed` の試験はそのまま通る
+- 実行の場所を与えた系：permit が外れるのを、port の `WakeSignal` で待つ。permit を返す呼び手が `notify` する。
+  kernel は止まって待たない。待つのは adaptor が渡した signal である
+
+**permit を待っても止まらないこと（W1〜W3）**：
+
+| 番号 | 起きうる止まり | 決まり |
+|:---|:---|:---|
+| W1 | 系をまたぐ入れ子：スレッド A が系 1 の permit を持ったまま系 2 を待ち、B が系 2 を持ったまま系 1 を待つ | 待ってよいのは、どの系の permit も持たないスレッドだけ。1 つでも持っていれば、今のとおり即座に断る。持っているかどうかは、各 gate の `holder`（実行の場所の ID）を、kernel の静的な表（持ち手の数を数える）で引く |
+| W2 | 同じスレッドの再入 | 今のとおり `holder` で見分けて使い回す。待たない |
+| W3 | permit を持ったまま、ほかのロック（§3.2 の 1〜4）を取ってから permit を取りに行く | permit は §3.2 の順序の 0 番（いちばん外）。`LockCell::with` の中で系に入らない（I16）ので起きない |
+
+W1 により、待っているスレッドは何も持たないので、待ちの向きの環はできない。
+
+**残る差（`docs/pekko-differences.md` に一時的として載せる）**：利用者のコードが `receive` の中で入る待ちは、5a では
+permit を持ったままになる。5c（#1224）で permit をなくして直す。原典は別々のアクターを並べて走らせるので、どれも止まらない。
+
+- 別のスレッドが系を呼んで初めて解ける待ち（利用者のラッチなど）：今は相手が panic するが、5a では止まったままになる
+- 同じ系のアクターへの blocking の ask：`WaitDrivers` が待つスレッドで系を回すのは、そのスレッドが `attach_wait_driver`
+  で登録されているときだけである。プールのスレッドは登録しない（中将の確認、2026-12-05：プールのある系では blocking の
+  待ちは系を回さない。5a-2 で入れる）。そのため、プールのスレッドの `receive` の中の ask は、応答側の mailbox が permit を取れず、期限まで
+  応答を受け取れない。原典では、応答側は別のスレッドで動く
+
+#### 11.14.5 5a の Quint と MBT
+
+- `execution_permit.qnt` に `wait` の手と、待っているスレッドの表 `waiting: int -> int` を足す。不変条件は
+  `waiterHoldsNothing`（待つスレッドはどの系の permit も持たない）と `noWaitCycle`（待ちの向きのグラフに環が無い）。
+  負の対照は、permit を持ったまま待たせる版で、2 スレッド 2 系の 4 手で `noWaitCycle` が破れる
+- ライブラリ自身の眠りも同じモデルに入れる（11.14.3 の条件 1）。今の `ActorSystem::await_envelope` は `Executor::lend` の中、
+  つまり permit を持ったまま到着を待つ。手は、到着を待って眠る `sleep` と、到着で起きる `wake` を足す。到着を運ぶのは、
+  permit を取って mailbox を回すプールのスレッドである。`waiterHoldsNothing` を、眠っているスレッドにも広げる。
+  待ちの向きのグラフには、眠るスレッドから到着を運ぶスレッドへの辺を足す。負の対照は、permit を持ったまま眠る今の形で、
+  眠るスレッドとプールのスレッドの 2 本で `noWaitCycle` が破れる（眠る側は到着を待ち、プールの側は permit を待つ）。
+  Rust の再生では、`await_envelope` が permit を返してから眠ることを確かめる
+- 実行の場所を与えない系では `wait` に行かず、今の `REFUSED` のままであることを run で確かめる
+- Rust の再生は既存の `execution_permit_mbt_test.rs`（と `tools/no-std-reentry-verify`）を延ばし、壊した版を退ける
+- `mailbox_scheduling.qnt` に `reject` と I15（断られて試し直しも断られたら、scheduled の bit が下りている）を足す。
+  負の対照は bit を下ろさない版。Rust の再生は `mailbox_scheduling_mbt_test.rs` を延ばす

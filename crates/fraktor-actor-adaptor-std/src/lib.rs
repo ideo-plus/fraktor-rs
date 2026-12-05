@@ -2,7 +2,8 @@
 //!
 //! Each type here implements a port of `fraktor-actor-port`: waiting and
 //! waking, clocks, locks, catching a panic, carrying values, the host the
-//! process runs on, and the timer of real-time deadlines. This crate depends on the port alone and knows nothing of
+//! process runs on, the timer of real-time deadlines, and the threads that run
+//! the mailboxes of a dispatcher. This crate depends on the port alone and knows nothing of
 //! the kernel; the crate that assembles the actor system (`fraktor-actor`)
 //! wires them in (#931 S6b, #946).
 
@@ -20,6 +21,8 @@ pub mod id;
 mod scheduler;
 mod supervision;
 mod sync;
+mod thread_pool_config;
+mod thread_pool_executor;
 mod time;
 
 pub use boundary::ChannelBoundary;
@@ -29,4 +32,6 @@ pub use host::StdExecutionHost;
 pub use scheduler::RevolverSchedulerDriver;
 pub use supervision::UnwindCatcher;
 pub use sync::StdLockFactory;
+pub use thread_pool_config::scaled_pool_size;
+pub use thread_pool_executor::ThreadPoolExecutor;
 pub use time::SystemClock;
