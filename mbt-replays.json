@@ -611,6 +611,24 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor/specs/index_reentry.qnt": {
+    "index-reentry": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/index/index_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::index::index_value::tests::index_mbt_test::index_mbt"
+    },
+    "index-reentry-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/index/index_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::index::index_value::tests::index_mbt_test::index_mbt_rejects_each_mutant"
+    }
+  },
   "crates/fraktor-actor/specs/fsm_handle_reentry.qnt": {
     "fsm-handle-reentry": {
       "source": "crates/fraktor-actor-kernel/src/kernel/actor/test_support/fsm_handle_mbt_test.rs",
