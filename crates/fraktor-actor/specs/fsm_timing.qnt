@@ -78,8 +78,11 @@
 //   (`namedTimerDue` only needs the row). Pekko's scheduler fires it once.
 //   This is wider than Pekko; the extra marks are dropped after the first
 //   acceptance.
-// - Not modelled: real time and the order of deadlines, `FixedDelay` versus
-//   `FixedRate` (both are `repeat`), replies (`replying`), transition
+// - Fixed traces also model named reservations across a failed handler,
+//   zero-period rejections, and the tick-based delay limit
+//   (`LightArrayRevolverScheduler.scala:243-253`). Elapsed time is explicit
+//   in those traces. Random steps abstract away elapsed time and the choice
+//   between fixed delay and fixed rate. Other omissions are replies (`replying`), transition
 //   notifications, `whenUnhandled` swaps, the initial state's timeout armed by
 //   `initialize()`, and subscriptions. The deadline model for short-period
 //   FixedRate is in executor_timer_deadline.qnt. See design section 6 for tests.
@@ -93,6 +96,16 @@ module fsm_timing {
   type Endpoint = Machine | DeadLetters | Starter
   type NamedMark = { inst: int, name: str, gen: int, eid: int, sender: Endpoint }
   type StateMark = { inst: int, gen: int, sid: int }
+  type CancelSite = ReceiveHandler | TestTransition
+  type RepeatMode = FixedDelay | FixedRate
+  type Timing = {
+    tickMs: int,
+    nowMs: int,
+    reservations: str -> int,
+    name: str,
+    delayMs: int,
+    failure: str,
+  }
 
   // States: 0 has no default stateTimeout; 1 and 2 have a default stateTimeout;
   // 9 has no registered state function.
@@ -104,6 +117,8 @@ module fsm_timing {
   pure val Targets = Set(SNoTimeout, SWithTimeoutA, SWithTimeoutB, SNonExistent)
   pure val Names = Set("a", "b")
   pure val NoName = "-"
+  pure val DefaultTickMs = 10
+  pure val CustomTickMs = 20
 
   pure def defaultHasTimeout(s: int): bool =
     s == SWithTimeoutA or s == SWithTimeoutB
@@ -116,7 +131,7 @@ module fsm_timing {
       | NoOverride => defaultHasTimeout(targetState)
     }
 
-  pure def without(table: str -> TimerRow, name: str): str -> TimerRow =
+  pure def without(table: str -> a, name: str): str -> a =
     table.keys().exclude(Set(name)).mapBy(k => table.get(k))
 
   pure def eidsOf(table: str -> TimerRow): Set[int] =
@@ -234,8 +249,11 @@ module fsm_timing {
   var namedDispatch: List[(Endpoint, Endpoint)]
   // Instance id of the state timeout mark accepted on the last step (-1 otherwise, #424).
   var lastAcceptedStateInst: int
+  // Fixed runs distinguish the named timer table from the executor's deadlines.
+  // A failed replacement can leave a table entry whose reservation was cancelled.
+  var timing: Timing
 
-  action init = all {
+  action initWithTick(tickMs: int): bool = all {
     alive' = true,
     curInst' = 0,
     nextInst' = 1,
@@ -268,7 +286,10 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = "init",
+    timing' = { tickMs: tickMs, nowMs: 0, reservations: Map(), name: NoName, delayMs: 0, failure: "" },
   }
+
+  action init = initWithTick(DefaultTickMs)
 
   action keepLifecycle = all {
     alive' = alive,
@@ -408,6 +429,7 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = label,
+    timing' = timing,
   }
 
   action receiveOrdinary(kind: TransitionKind, target: int, ov: TimeoutOverride): bool =
@@ -416,7 +438,7 @@ module fsm_timing {
   // Starts or replaces a named timer (from a state function or `onTransition`).
   // Uses `namedGen` independently of `stateGen`, leaving any armed state timer
   // intact (I2, I3).
-  action startNamedTimer(name: str, repeat: bool): bool = all {
+  action startNamedTimerWith(name: str, repeat: bool, label: str, nextTiming: Timing): bool = all {
     alive,
     timers' = timers.put(name, { gen: namedGen + 1, repeat: repeat, eid: nextEid }),
     namedGen' = namedGen + 1,
@@ -432,11 +454,15 @@ module fsm_timing {
     acceptedRepeat' = NoName,
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
-    lastAction' = if (timers.keys().contains(name)) "start:replace" else "start:new",
+    lastAction' = label,
+    timing' = nextTiming,
   }
 
+  action startNamedTimer(name: str, repeat: bool): bool =
+    startNamedTimerWith(name, repeat, if (timers.keys().contains(name)) "start:replace" else "start:new", timing)
+
   // Cancels a named timer without touching the state timer (I2, I3).
-  action cancelNamedTimer(name: str): bool = all {
+  action cancelNamedTimerWith(name: str, label: str, nextTiming: Timing): bool = all {
     alive,
     timers' = without(timers, name),
     deadEids' = if (timers.keys().contains(name)) deadEids.union(Set(timers.get(name).eid)) else deadEids,
@@ -452,8 +478,12 @@ module fsm_timing {
     acceptedRepeat' = NoName,
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
-    lastAction' = if (timers.keys().contains(name)) "cancel:present" else "cancel:absent",
+    lastAction' = label,
+    timing' = nextTiming,
   }
+
+  action cancelNamedTimer(name: str): bool =
+    cancelNamedTimerWith(name, if (timers.keys().contains(name)) "cancel:present" else "cancel:absent", timing)
 
   // A registered named timer can become due after the actor stops. The
   // executor consumes its row; the stopped actor cannot receive the mark.
@@ -482,6 +512,7 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = "namedDue",
+    timing' = timing,
   }
 
   // Executor deadline fires for the currently armed state timer and enqueues
@@ -517,6 +548,7 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = "stateDue",
+    timing' = timing,
   }
 
   action stateTimerDue = stateTimerDueWith(true)
@@ -559,6 +591,7 @@ module fsm_timing {
       namedDispatch' = [(Machine, m.sender)],
       lastAcceptedStateInst' = -1,
       lastAction' = "acceptNamed",
+      timing' = timing,
     }
   }
 
@@ -579,6 +612,7 @@ module fsm_timing {
       if (m.inst != curInst) "dropNamed:inst"
       else if (not(timers.keys().contains(m.name))) "dropNamed:absent"
       else "dropNamed:gen",
+    timing' = timing,
   }
 
   pure def namedMarkMatches(m: NamedMark, inst: int, table: str -> TimerRow): bool =
@@ -615,6 +649,7 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = m.inst,
     lastAction' = "acceptState",
+    timing' = timing,
   }
 
   action dropState(m: StateMark): bool = all {
@@ -631,6 +666,7 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = "dropState:gen",
+    timing' = timing,
   }
 
   // State timeout mark reception (Pekko FSM.scala:818-821, #424): generation
@@ -681,13 +717,14 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = "restart",
+    timing' = timing,
   }
 
   action restartActor = restartWith(nextInst, nextInst + 1)
 
   // An ordinary receipt clears the state timer slot before applying its
   // answer. External stop leaves the slot as it is (FSM.scala:849-853, 939).
-  action stopWith(reason: StopReason, fromOrdinary: bool): bool = all {
+  action stopWithTiming(reason: StopReason, fromOrdinary: bool, label: str, nextTiming: Timing): bool = all {
     alive,
     alive' = false,
     curInst' = curInst,
@@ -717,8 +754,12 @@ module fsm_timing {
     acceptedRepeat' = NoName,
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
-    lastAction' = if (fromOrdinary) "stopFromState" else "stop",
+    lastAction' = label,
+    timing' = nextTiming,
   }
+
+  action stopWith(reason: StopReason, fromOrdinary: bool): bool =
+    stopWithTiming(reason, fromOrdinary, if (fromOrdinary) "stopFromState" else "stop", timing)
 
   action stopActor = stopWith(Shutdown, false)
 
@@ -730,6 +771,122 @@ module fsm_timing {
       stopWith(reason, true)
 
   action receiveStop = receiveStopWith(Normal)
+
+  // ---- Timed operations for fixed runs ----
+
+  // The boundary inputs are whole ticks, so no fractional tick needs rounding.
+  pure def delayLimitMs(tickMs: int): int = 2147483647 * tickMs
+
+  pure def timerDelayAccepted(tickMs: int, delayMs: int): bool =
+    delayMs <= delayLimitMs(tickMs)
+
+  action keepTimersDuringTimedStep(nextTiming: Timing, nextNamedGen: int, label: str): bool = all {
+    alive,
+    keepLifecycle,
+    keepStateMachine,
+    keepMarks,
+    keepStaleFlags,
+    keepFireLog,
+    timers' = timers,
+    deadEids' = deadEids,
+    nextEid' = nextEid,
+    namedGen' = nextNamedGen,
+    acceptedSingle' = NoName,
+    acceptedSingles' = acceptedSingles,
+    acceptedRepeat' = NoName,
+    namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
+    lastAction' = label,
+    timing' = nextTiming,
+  }
+
+  // PoisonPill is sent directly, without a generation mark (FSM.scala:142-145).
+  // A late cancellation can therefore stop the actor even after its timer
+  // table entry has been removed.
+  action startTimedPoisonPill(name: str, delayMs: int): bool = {
+    val reservations = timing.reservations
+    val request = { ...timing, name: name, delayMs: delayMs, failure: "" }
+    if (timerDelayAccepted(timing.tickMs, delayMs)) {
+      // Before the check was added, an out-of-range request appeared to
+      // succeed but had no usable deadline.
+      val armed = delayMs <= delayLimitMs(timing.tickMs)
+      val nextDeadlines = if (armed) reservations.put(name, timing.nowMs + delayMs) else without(reservations, name)
+      startNamedTimerWith(name, false, "startTimedPoisonPill", { ...request, reservations: nextDeadlines })
+    } else {
+      val rejected = { ...request, reservations: without(reservations, name), failure: "tooFar" }
+      keepTimersDuringTimedStep(rejected, namedGen + 1, "startTimedPoisonPill")
+    }
+  }
+
+  // Both repeating modes cancel the old reservation before checkPeriod
+  // throws. The timer table still contains the old entry (FSM.scala:596-605).
+  action startZeroRepeat(name: str, mode: RepeatMode): bool = {
+    val cancelled = without(timing.reservations, name)
+    val rejected = { ...timing, reservations: cancelled, name: name, delayMs: 0, failure: "zeroPeriod" }
+    val label = if (mode == FixedDelay) "startZeroFixedDelay" else "startZeroFixedRate"
+    keepTimersDuringTimedStep(rejected, namedGen + 1, label)
+  }
+
+  // The two handler entry points share the cancellation rule. The broken
+  // variants only delay the executor cancellation, leaving the old deadline
+  // eligible to fire before the queued operation could flush.
+  action cancelInFailingHandler(name: str, site: CancelSite): bool = {
+    val label = if (site == ReceiveHandler) "cancelFromReceive" else "cancelFromTestTransition"
+    val deadlines = without(timing.reservations, name)
+    all {
+      not(stActive) and liveSid == -1,
+      cancelNamedTimerWith(name, label, { ...timing, reservations: deadlines, name: name, failure: "handler" }),
+    }
+  }
+
+  action advanceTimedClock(nowMs: int): bool = {
+    val due = timing.reservations.keys().exists(name => timing.reservations.get(name) <= nowMs)
+    val nextTiming = { ...timing, nowMs: nowMs, name: NoName, delayMs: 0, failure: "" }
+    all {
+      nowMs >= timing.nowMs,
+      if (due)
+        stopWithTiming(Shutdown, false, "advanceTimedClock", { ...nextTiming, reservations: Map() })
+      else
+        keepTimersDuringTimedStep(nextTiming, namedGen, "advanceTimedClock"),
+    }
+  }
+
+  // A synchronous TestFSMRef move commits before attempting to arm the
+  // selected deadline (FSM.scala:886-912; TestFSMRef.scala:50-58).
+  // These runs start the move without a standing state timer.
+  action setStateTimed(target: int, ov: TimeoutOverride, delayMs: int): bool = {
+    val valid = ValidStates.contains(target)
+    val clears = clearsOnMissingState(Goto, target)
+    val finite = ov == OverrideAfter
+    val failed = valid and finite and not(timerDelayAccepted(timing.tickMs, delayMs))
+    val armed = valid and finite and not(failed)
+    val nextTiming = {
+      ...timing,
+      reservations: if (clears) Map() else timing.reservations,
+      delayMs: delayMs,
+      failure: if (failed) "tooFar" else "",
+    }
+    all {
+      alive and not(stActive) and liveSid == -1 and ov != NoOverride,
+      applyTransitionWith(stateGen, Goto, target, ov, false, armed),
+      liveSids' = if (armed) Set(nextSid) else Set(),
+      keepLifecycle,
+      keepMarks,
+      keepStaleFlags,
+      keepFireLog,
+      timers' = if (clears) Map() else timers,
+      deadEids' = if (clears) deadEids.union(eidsOf(timers)) else deadEids,
+      namedGen' = namedGen,
+      nextEid' = nextEid,
+      acceptedSingle' = NoName,
+      acceptedSingles' = acceptedSingles,
+      acceptedRepeat' = NoName,
+      namedDispatch' = [],
+      lastAcceptedStateInst' = -1,
+      lastAction' = "setStateTimed",
+      timing' = nextTiming,
+    }
+  }
 
   // ---- Negative-control defective actions ----
   // Each one is a real action called with other arguments (one argument, or
@@ -753,6 +910,7 @@ module fsm_timing {
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
     lastAction' = "bug",
+    timing' = timing,
   }
 
   // Defect 1: ignores `forMax(Infinite)` and arms the target state's default.
@@ -888,6 +1046,8 @@ module fsm_timing {
             // preserved when accepting a prior instance's mark under #424).
             (stActive and (liveSid == -1 or liveSid == stSid)
               and not(lastOverride == OverrideAfter or (lastOverride == NoOverride and defaultHasTimeout(lastTarget))))
+          else if (lastAction == "setStateTimed")
+            (stActive == (lastOverride == OverrideAfter and timing.delayMs <= delayLimitMs(timing.tickMs)))
           else (stActive == (lastOverride == OverrideAfter or (lastOverride == NoOverride and defaultHasTimeout(lastTarget)))))
 
   // I1: `forMax(Infinite)` never arms a fresh state timer deadline; a
@@ -944,6 +1104,76 @@ module fsm_timing {
     and repeatStaysInTable
 
   // ---- Positive tests ----
+
+  run cancelBeforePanicDoesNotDeliverTest =
+    init
+      .then(startTimedPoisonPill("a", 50))
+      .then(cancelInFailingHandler("a", ReceiveHandler))
+      .expect(not(timers.keys().contains("a")))
+      .then(advanceTimedClock(60))
+      .expect(alive)
+
+  run cancelFromFailingTestTransitionDoesNotDeliverTest =
+    init
+      .then(startTimedPoisonPill("a", 50))
+      .then(cancelInFailingHandler("a", TestTransition))
+      .expect(not(timers.keys().contains("a")))
+      .then(advanceTimedClock(60))
+      .expect(alive and state == SNoTimeout)
+
+  run zeroFixedDelayCancelsOldReservationTest =
+    init
+      .then(startTimedPoisonPill("a", 50))
+      .then(startZeroRepeat("a", FixedDelay))
+      .expect(timing.failure == "zeroPeriod" and timers.keys().contains("a"))
+      .then(advanceTimedClock(60))
+      .expect(alive)
+
+  run zeroFixedRateCancelsOldReservationTest =
+    init
+      .then(startTimedPoisonPill("a", 50))
+      .then(startZeroRepeat("a", FixedRate))
+      .expect(timing.failure == "zeroPeriod" and timers.keys().contains("a"))
+      .then(advanceTimedClock(60))
+      .expect(alive)
+
+  run defaultTickNamedDelayLimitTest =
+    init
+      .then(startTimedPoisonPill("b", delayLimitMs(DefaultTickMs) + DefaultTickMs))
+      .expect(timing.failure == "tooFar" and timers == Map() and timing.reservations == Map())
+      .then(startTimedPoisonPill("a", delayLimitMs(DefaultTickMs)))
+      .expect(timing.failure == "" and timers.keys().contains("a"))
+      .then(advanceTimedClock(delayLimitMs(DefaultTickMs) - DefaultTickMs))
+      .expect(alive)
+      .then(advanceTimedClock(delayLimitMs(DefaultTickMs)))
+      .expect(not(alive))
+
+  run configuredTickNamedDelayLimitTest =
+    initWithTick(CustomTickMs)
+      .then(startTimedPoisonPill("b", delayLimitMs(CustomTickMs) + CustomTickMs))
+      .expect(timing.failure == "tooFar" and timers == Map() and timing.reservations == Map())
+      .then(startTimedPoisonPill("a", delayLimitMs(CustomTickMs)))
+      .expect(timing.failure == "" and timers.keys().contains("a"))
+      .then(advanceTimedClock(delayLimitMs(CustomTickMs) - CustomTickMs))
+      .expect(alive)
+      .then(advanceTimedClock(delayLimitMs(CustomTickMs)))
+      .expect(not(alive))
+
+  run stateDeadlineCheckedAfterTransitionTest =
+    initWithTick(CustomTickMs)
+      .then(setStateTimed(SNonExistent, OverrideAfter, delayLimitMs(CustomTickMs) + CustomTickMs))
+      .expect(timing.failure == "" and state == SNoTimeout and not(stActive))
+      .then(setStateTimed(SWithTimeoutA, OverrideAfter, delayLimitMs(CustomTickMs) + CustomTickMs))
+      .expect(timing.failure == "tooFar" and state == SWithTimeoutA and not(stActive) and liveSid == -1)
+      .then(setStateTimed(SWithTimeoutB, OverrideAfter, delayLimitMs(CustomTickMs)))
+      .expect(timing.failure == "" and state == SWithTimeoutB and stActive and liveSid != -1)
+
+  run infiniteTimeoutSkipsDelayCheckTest =
+    initWithTick(CustomTickMs)
+      .then(setStateTimed(SWithTimeoutA, OverrideInfinite, 0))
+      .expect(timing.failure == "" and state == SWithTimeoutA and infiniteNeverArms)
+      .then(receiveOrdinary(Goto, SWithTimeoutB, OverrideInfinite))
+      .expect(state == SWithTimeoutB and infiniteNeverArms)
 
   run namedPayloadOnlyAtMachineTest =
     init

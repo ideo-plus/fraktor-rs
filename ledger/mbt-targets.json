@@ -27,6 +27,154 @@
       "run": "closedChildTest",
       "replay": "closed-mailbox-watch"
     },
+    "bug-362": {
+      "issue": 362,
+      "behavior": "FSM のタイマーは上限ちょうどで予約でき、上限を超える期限は失敗する",
+      "spec": "crates/fraktor-actor/specs/fsm_timing.qnt",
+      "module": "fsm_timing",
+      "run": "defaultTickNamedDelayLimitTest",
+      "replay": "fsm-timing-boundaries",
+      "evidence": {
+        "operation": "10 ms の系で、上限を 1 tick 超えるタイマーと上限ちょうどのタイマーを開始する",
+        "observation": "上限超過は tooFar で失敗して表に載らず、上限ちょうどの PoisonPill は期限に届く",
+        "reach": {
+          "fixture_key": "timer_boundaries",
+          "detail": "defaultTickNamedDelayLimitTest の開始 2 回と期限前後の生存状態を照合した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "quint": {
+          "target": "bug-362",
+          "run": "defaultTickNamedDelayLimitTest",
+          "invariant": "上限超過では timing.failure が tooFar になり、予約が残らない",
+          "detail": "M38 は上限超過の開始に成功を返すため expect に失敗する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445471322/job/145433706569"
+        },
+        "rust": {
+          "target": "bug-362",
+          "replay": "fsm-timing-boundary-mutants",
+          "fixture_key": "timer_boundaries",
+          "detail": "startTimedPoisonPill で M38 は成功して名前 b を表に残すが、実装は tooFar で失敗して表は空になる",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "before_fix": {
+          "target": "bug-362",
+          "commit": "f2308fc0d9fc56ed6c039d5fc6798a0a359b60c7",
+          "detail": "上限の検査を外すと startTimedPoisonPill が成功して名前 b が表に残り、tooFar と空の表を期待した再生が失敗した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542220"
+        }
+      }
+    },
+    "bug-376": {
+      "issue": 376,
+      "behavior": "間隔 0 の繰り返しタイマーを同じ名前で始めると、古い予約を取り消してから失敗する",
+      "spec": "crates/fraktor-actor/specs/fsm_timing.qnt",
+      "module": "fsm_timing",
+      "run": "zeroFixedDelayCancelsOldReservationTest",
+      "replay": "fsm-timing-boundaries",
+      "evidence": {
+        "operation": "PoisonPill を予約した名前で、間隔 0 の固定遅延または固定頻度のタイマーを始めて古い期限を越える",
+        "observation": "zeroPeriod が返り、名前が表に残っていても古い PoisonPill は届かない",
+        "reach": {
+          "fixture_key": "timer_boundaries",
+          "detail": "zeroFixedDelayCancelsOldReservationTest と zeroFixedRateCancelsOldReservationTest の開始結果と生存状態を照合した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "quint": {
+          "target": "bug-376",
+          "run": "zeroFixedDelayCancelsOldReservationTest",
+          "invariant": "古い期限を越えても alive",
+          "detail": "M37 では古い予約が残り、固定遅延と固定頻度の両方で expect に失敗する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445471322/job/145433706569"
+        },
+        "rust": {
+          "target": "bug-376",
+          "replay": "fsm-timing-boundary-mutants",
+          "fixture_key": "timer_boundaries",
+          "detail": "advanceTimedClock で M37 のアクターは止まるが、実装では両方の繰り返し方式で生存する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "before_fix": {
+          "target": "bug-376",
+          "commit": "f2308fc0d9fc56ed6c039d5fc6798a0a359b60c7",
+          "detail": "間隔 0 の検査を取消より前に戻すと、advanceTimedClock で古い PoisonPill が届き、両方の再生が生存状態の差で失敗した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542789"
+        }
+      }
+    },
+    "bug-378": {
+      "issue": 378,
+      "behavior": "受信の中で取り消したタイマーは、ハンドラが panic しても発火しない",
+      "spec": "crates/fraktor-actor/specs/fsm_timing.qnt",
+      "module": "fsm_timing",
+      "run": "cancelBeforePanicDoesNotDeliverTest",
+      "replay": "fsm-timing-boundaries",
+      "evidence": {
+        "operation": "受信ハンドラで PoisonPill の予約を取り消し、時計を元の期限より先に進めてから panic する",
+        "observation": "ハンドラの失敗が返り、時計を進めてもアクターが生存する",
+        "reach": {
+          "fixture_key": "timer_boundaries",
+          "detail": "cancelBeforePanicDoesNotDeliverTest の cancelFromReceive で失敗理由と生存状態を照合した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "quint": {
+          "target": "bug-378",
+          "run": "cancelBeforePanicDoesNotDeliverTest",
+          "invariant": "取消の後に古い期限を越えても alive",
+          "detail": "M35 では取消が保留の間に PoisonPill が届き、expect に失敗する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445471322/job/145433706569"
+        },
+        "rust": {
+          "target": "bug-378",
+          "replay": "fsm-timing-boundary-mutants",
+          "fixture_key": "timer_boundaries",
+          "detail": "cancelFromReceive で失敗理由は同じだが、M35 は停止し、実装では生存する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "before_fix": {
+          "target": "bug-378",
+          "commit": "f2308fc0d9fc56ed6c039d5fc6798a0a359b60c7",
+          "detail": "受信の panic 時の flush を外すと古い PoisonPill が届き、cancelFromReceive は alive の差で失敗した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542608"
+        }
+      }
+    },
+    "bug-389": {
+      "issue": 389,
+      "behavior": "FSM のタイマーの上限は設定された tick の長さに従う",
+      "spec": "crates/fraktor-actor/specs/fsm_timing.qnt",
+      "module": "fsm_timing",
+      "run": "configuredTickNamedDelayLimitTest",
+      "replay": "fsm-timing-boundaries",
+      "evidence": {
+        "operation": "20 ms の系で、上限を 1 tick 超えるタイマーと上限ちょうどのタイマーを開始する",
+        "observation": "超過は拒否され、上限ちょうどの PoisonPill は期限に届く",
+        "reach": {
+          "fixture_key": "timer_boundaries",
+          "detail": "configuredTickNamedDelayLimitTest の開始 2 回と期限前後の生存状態を照合した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "quint": {
+          "target": "bug-389",
+          "run": "configuredTickNamedDelayLimitTest",
+          "invariant": "設定の上限ちょうどは timing.failure が空で予約される",
+          "detail": "M39 は 10 ms の上限で 20 ms の上限ちょうどの開始を拒み、expect に失敗する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445471322/job/145433706569"
+        },
+        "rust": {
+          "target": "bug-389",
+          "replay": "fsm-timing-boundary-mutants",
+          "fixture_key": "timer_boundaries",
+          "detail": "startTimedPoisonPill で M39 は tooFar を返すが、実装は上限ちょうどを受け付ける",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "before_fix": {
+          "target": "bug-389",
+          "commit": "8352498e49eb441f77b614a5aa88fe4338a38b0a",
+          "detail": "上限の計算を 10 ms 固定に戻すと、20 ms の系で上限ちょうどの開始が tooFar になり、再生が失敗した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445619040/job/145434210508"
+        }
+      }
+    },
     "bug-395": {
       "issue": 395,
       "tracking_issue": 891,
@@ -107,6 +255,43 @@
       "module": "system_replay_tail",
       "run": "replayTailTest",
       "replay": "system-replay-tail"
+    },
+    "bug-450": {
+      "issue": 450,
+      "behavior": "TestFsmRef からの遷移が panic したときも、ハンドラで取り消したタイマーは発火しない",
+      "spec": "crates/fraktor-actor/specs/fsm_timing.qnt",
+      "module": "fsm_timing",
+      "run": "cancelFromFailingTestTransitionDoesNotDeliverTest",
+      "replay": "fsm-timing-boundaries",
+      "evidence": {
+        "operation": "set_state が呼んだ遷移ハンドラで PoisonPill の予約を取り消し、古い期限を越えてから panic する",
+        "observation": "呼び手に失敗が届き、アクターは遷移前の状態のまま生存する",
+        "reach": {
+          "fixture_key": "timer_boundaries",
+          "detail": "cancelFromFailingTestTransitionDoesNotDeliverTest の cancelFromTestTransition で失敗理由、状態、生存状態を照合した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "quint": {
+          "target": "bug-450",
+          "run": "cancelFromFailingTestTransitionDoesNotDeliverTest",
+          "invariant": "取消の後に古い期限を越えても alive",
+          "detail": "M36 では set_state の取消が保留の間に PoisonPill が届き、expect に失敗する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445471322/job/145433706569"
+        },
+        "rust": {
+          "target": "bug-450",
+          "replay": "fsm-timing-boundary-mutants",
+          "fixture_key": "timer_boundaries",
+          "detail": "cancelFromTestTransition で失敗理由は同じだが、M36 は停止し、実装では生存する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542742"
+        },
+        "before_fix": {
+          "target": "bug-450",
+          "commit": "f2308fc0d9fc56ed6c039d5fc6798a0a359b60c7",
+          "detail": "テストからの同期遷移の panic 時の flush を外すと古い PoisonPill が届き、cancelFromTestTransition は alive の差で失敗した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47445424079/job/145433542608"
+        }
+      }
     },
     "bug-634": {
       "issue": 634,
