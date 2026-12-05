@@ -429,6 +429,15 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
   }
 
+  /// Terminates the system without running its coordinated shutdown.
+  ///
+  /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`),
+  /// which the coordinated shutdown calls in its last phase. Calling it again
+  /// changes nothing.
+  pub(crate) fn final_terminate(&self) {
+    Executor::lend(&self.upgrade(), |executor| executor.terminate_system());
+  }
+
   /// Asks the guardian of `target` to stop it, from any thread, when `target`
   /// is a child of `/user` or `/system`. Returns whether `target` has such a
   /// guardian and the request was handed to that guardian's route; nothing is

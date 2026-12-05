@@ -46,8 +46,9 @@ use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownSettings;
+use crate::kernel::actor_system::coordinated_shutdown::{
+  ActorSystemTerminateReason, CoordinatedShutdownId, CoordinatedShutdownSettings,
+};
 use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::FatalErrorSettings;
@@ -970,14 +971,37 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
   /// which starts the shutdown and answers its own `whenTerminated` future.
+  /// When `run-by-actor-system-terminate` is on, the call runs the system's
+  /// [`CoordinatedShutdown`](crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdown)
+  /// with [`ActorSystemTerminateReason`], whose last phase terminates the
+  /// system; the system ends once the tasks of the earlier phases have ended
+  /// or timed out. Otherwise, or when the shutdown's phases leave out
+  /// `actor-system-terminate`, the call terminates the system directly.
   /// Calling it again is a no-op that answers the same handle, as in Pekko.
   /// The returned value is not `#[must_use]`, so an existing call that only
   /// states the intent keeps compiling.
   pub fn terminate(&mut self) -> TerminationFuture {
     if !self.is_terminated() {
-      Executor::lend(&self.executor, |executor| executor.terminate_system());
+      let run_by_terminate = self
+        .setup
+        .get::<CoordinatedShutdownSettings>()
+        .map_or(true, CoordinatedShutdownSettings::run_by_actor_system_terminate);
+      let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
+      match coordinated.filter(|coordinated| coordinated.terminates_system()) {
+        | Some(coordinated) => drop(coordinated.run(ActorSystemTerminateReason)),
+        | None => self.final_terminate(),
+      }
     }
     self.when_terminated.clone()
+  }
+
+  /// Terminates the system without running its coordinated shutdown.
+  ///
+  /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`).
+  fn final_terminate(&self) {
+    if !self.is_terminated() {
+      Executor::lend(&self.executor, |executor| executor.terminate_system());
+    }
   }
 
   /// Registers `callback` to run once when the system terminates.
@@ -1079,10 +1103,14 @@ impl Drop for ActorSystem {
     // A dropped system gets no later call, so when its end unwinds, the drop
     // drives it once more after the unwinding has ended. The termination
     // callbacks the end has taken run then, as the next drive would run them.
+    // A shutdown task that is still waiting would hold the end back, and
+    // nothing drives the system after the drop, so the drop then terminates
+    // the system directly.
     let executor = Arc::clone(&self.executor);
     crate::kernel::execution_host::settle_unwind(
       || {
         self.terminate();
+        self.final_terminate();
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());

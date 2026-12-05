@@ -25,18 +25,23 @@ use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 use core::future::{ready, Future};
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
 use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::coordinated_shutdown::coordinated_shutdown_future::RunOutcome;
 use crate::kernel::actor_system::coordinated_shutdown::shutdown_task::{TaskFactory, TaskFuture};
 use crate::kernel::actor_system::coordinated_shutdown::task_registry::TaskRegistry;
+use crate::kernel::actor_system::coordinated_shutdown::termination_watcher::TerminationWatcher;
 use crate::kernel::actor_system::coordinated_shutdown::{
   CoordinatedShutdownError, CoordinatedShutdownFuture, CoordinatedShutdownSettings, Reason, ShutdownPhase,
 };
+use crate::kernel::actor_system::{TerminationFuture, WeakActorSystem};
 use crate::kernel::execution_host::{catch_unwind, ignore_unwind};
 use crate::kernel::extension::Extension;
+use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, Scheduler, TaskExecutor};
 use crate::kernel::sync::{Arc, Weak};
@@ -47,6 +52,10 @@ mod tests;
 
 /// Where the coordinated shutdown publishes its log lines.
 pub(crate) type ShutdownLog = Arc<dyn Fn(LogLevel, String) + Send + Sync>;
+
+/// The phase whose task terminates the actor system
+/// (`PhaseActorSystemTerminate`, `CoordinatedShutdown.scala:96`).
+const PHASE_ACTOR_SYSTEM_TERMINATE: &str = "actor-system-terminate";
 
 /// Runs the tasks registered in the phases of a shutdown, phase by phase.
 ///
@@ -92,8 +101,50 @@ impl CoordinatedShutdown {
       scheduler,
       executor,
       log,
+      terminates_system: AtomicBool::new(false),
+      system: spin::Mutex::new(None),
+      termination_watcher: TerminationWatcher::new(),
     });
     Self { shared }
+  }
+
+  /// Ties the shutdown to `system`, and adds the task that terminates it to
+  /// the `actor-system-terminate` phase.
+  ///
+  /// Mirrors `initPhaseActorSystemTerminate` (`CoordinatedShutdown.scala:238-276`):
+  /// when `terminate-actor-system` holds for the reason of the run, the task
+  /// terminates the system and ends when `when_terminated` completes;
+  /// otherwise it ends at once. The original's phases always include
+  /// `actor-system-terminate`, because they are merged with
+  /// `reference.conf`. The port's settings replace the phases, so a shutdown
+  /// whose phases leave it out gets no task, as the original's constructor
+  /// without `init` does.
+  pub(crate) fn init(&self, system: WeakActorSystem, when_terminated: TerminationFuture) {
+    *self.shared.system.lock() = Some(system.clone());
+    let shared = self.shared.this.clone();
+    let added = self.add_task(PHASE_ACTOR_SYSTEM_TERMINATE, "terminate-system", move || {
+      let terminating = shared.upgrade().is_some_and(|shared| {
+        let reason = shared.reason.lock().clone();
+        shared.settings.terminate_actor_system(reason.as_deref())
+      });
+      if terminating {
+        system.final_terminate();
+      }
+      async move {
+        if terminating {
+          when_terminated.await.map(drop).map_err(|failure| Box::new(failure) as Box<dyn Error + Send + Sync>)
+        } else {
+          Ok(())
+        }
+      }
+    });
+    self.shared.terminates_system.store(added.is_ok(), Ordering::Release);
+  }
+
+  /// Returns whether a run of this shutdown terminates its system, which
+  /// holds when its phases include `actor-system-terminate`.
+  pub(crate) fn terminates_system(&self) -> bool {
+    self.shared.terminates_system.load(Ordering::Acquire)
   }
 
   /// Adds `task` to `phase` and returns the handle that cancels it.
@@ -144,6 +195,46 @@ impl CoordinatedShutdown {
     T: Future<Output = Result<(), Box<dyn Error + Send + Sync>>> + Send + 'static,
   {
     self.add_cancellable_task(phase, task_name, task).map(drop)
+  }
+
+  /// Adds to `phase` a task that sends `stop_message`, when there is one,
+  /// to `actor` and ends when `actor` has ended.
+  ///
+  /// Mirrors `CoordinatedShutdown.addActorTerminationTask`
+  /// (`CoordinatedShutdown.scala:648-656`). The task fails with a
+  /// `TimeoutException` when `actor` has not ended within the timeout of
+  /// `phase`. The same actor may be waited for by several tasks, in one
+  /// phase or in several.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`add_cancellable_task`](Self::add_cancellable_task).
+  ///
+  /// # Panics
+  ///
+  /// The task panics when it runs in a shutdown that no system created, as
+  /// one made by
+  /// [`register_extension`](crate::kernel::actor_system::ActorSystem::register_extension)
+  /// always is.
+  pub fn add_actor_termination_task(
+    &self,
+    phase: &str,
+    task_name: &str,
+    actor: &ActorRef,
+    stop_message: Option<Message>,
+  ) -> Result<(), CoordinatedShutdownError> {
+    let shared = self.shared.this.clone();
+    let actor = actor.clone();
+    let phase_name = String::from(phase);
+    self.add_task(phase, task_name, move || {
+      let shared = shared.upgrade().expect("the shutdown runs its own task");
+      let system = shared.system.lock().clone().expect("the shutdown was created by its system");
+      if let Some(message) = stop_message {
+        actor.tell(message, system.dead_letters());
+      }
+      let timeout = shared.settings.phases().get(&phase_name).map_or(Duration::ZERO, ShutdownPhase::timeout);
+      shared.termination_watcher.watch(&system, &actor, timeout)
+    })
   }
 
   /// Returns the reason the run was started with, or `None` before the
@@ -389,6 +480,9 @@ struct Shared {
   scheduler: Arc<dyn Scheduler>,
   executor: Arc<dyn TaskExecutor>,
   log: ShutdownLog,
+  terminates_system: AtomicBool,
+  system: spin::Mutex<Option<WeakActorSystem>>,
+  termination_watcher: TerminationWatcher,
 }
 
 impl Shared {

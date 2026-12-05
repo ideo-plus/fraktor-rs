@@ -2540,7 +2540,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21、#719）と、タスクの登録と phase の実行の11件（ケース4〜14、#727）を移植した。残り13件は ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
+    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21、#719）と、タスクの登録と phase の実行の11件（ケース4〜14、#727）と、系との結線の3件と actor の終了を待つタスクの5件（ケース18〜20・27〜31、#1261）を移植した。残り5件は OS の終了のフック（JVM hook の4件と access extension after system termination）で、フックの port が無いので別の issue で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'receive-n']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -2549,8 +2549,8 @@ nodes:
     coverage: approx
   cases:
     total: 31
-    ported: 18
-    passing: 18
+    ported: 26
+    passing: 26
     excluded: []
   rust:
     crate: fraktor-actor
