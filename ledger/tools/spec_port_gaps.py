@@ -85,7 +85,7 @@ UNCATCHABLE = (
 )
 
 _TYPE_DEF = re.compile(r"\b(?:struct|enum|trait|type)\s+([A-Z]\w*)")
-# 本番のファイルの中の試験だけの部分。インラインの試験モジュールはそこからファイルの末尾まで、
+# 本番のファイルの中の試験だけの部分。インラインの試験モジュールはその波かっこの中まで、
 # `#[cfg(test)]` の付いた型は宣言の頭だけを外す（どちらも実装の根拠にしない）。
 _INLINE_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+\s*\{")
 _TEST_ONLY_ITEM = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?"
@@ -176,9 +176,21 @@ def _is_production(path: Path) -> bool:
             and not path.name.endswith(("_test.rs", "_tests.rs")))
 
 
+def _block_end(text: str, open_brace: int) -> int:
+    """`open_brace` の波かっこに対応する閉じかっこの次の位置。文字列の中のかっこは数えない。"""
+    depth = 0
+    for match in re.finditer(r'"(?:\\.|[^"\\])*"|[{}]', text[open_brace:]):
+        token = match.group(0)
+        depth += {"{": 1, "}": -1}.get(token, 0)
+        if depth == 0:
+            return open_brace + match.end()
+    return len(text)
+
+
 def production_text(text: str) -> str:
-    inline = _INLINE_TEST_MOD.search(text)
-    return _TEST_ONLY_ITEM.sub("", text[:inline.start()] if inline else text)
+    while inline := _INLINE_TEST_MOD.search(text):
+        text = text[:inline.start()] + text[_block_end(text, inline.end() - 1):]
+    return _TEST_ONLY_ITEM.sub("", text)
 
 
 def index_implementation(crates: Path, pekko: Path) -> Implementation:

@@ -151,6 +151,12 @@ class SpecPortGapsTest(unittest.TestCase):
         self.assertNotIn("DispatchersFake", kept)
         self.assertNotIn("DispatchersInline", kept)
 
+    def test_production_code_after_an_inline_test_module_is_kept(self):
+        text = '#[cfg(test)]\nmod tests {\n  fn f() { let _ = "}"; }\n}\npub struct Dispatchers;\n'
+        kept = gaps.production_text(text)
+        self.assertIn("pub struct Dispatchers;", kept)
+        self.assertNotIn("fn f()", kept)
+
     def test_versioned_source_directories_render_apart(self):
         rows = [gaps.Row(f"actor-tests/src/test/{d}/org/apache/pekko/util/LineNumberSpec.scala",
                          "actor-tests", "LineNumberSpec", "unported", 7, True, 0, 0, None)
