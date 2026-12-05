@@ -44,7 +44,7 @@ pub(crate) fn is_under_tests_dir(path: &Path) -> bool {
 
 /// Whether `path` is `crates/<crate>/src/<module>.rs` or under `crates/<crate>/src/<module>/`.
 ///
-/// In fraktor-ng-rs a crate keeps its platform-independent code in the `kernel`
+/// In fraktor-rs a crate keeps its platform-independent code in the `kernel`
 /// module and its std implementation in the `adaptor` module.
 pub(crate) fn is_ng_module_source(path: &Path, module: &str) -> bool {
   let components: Vec<&str> = path.components().filter_map(|component| component.as_os_str().to_str()).collect();

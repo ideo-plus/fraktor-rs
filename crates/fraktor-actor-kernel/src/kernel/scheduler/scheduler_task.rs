@@ -16,6 +16,8 @@
 
 //! Task trait accepted by [`Scheduler`](super::Scheduler).
 
+use super::RepeatControl;
+
 /// A unit of work scheduled on a [`Scheduler`](super::Scheduler).
 ///
 /// Mirrors Pekko's `Runnable` / `Scheduler.TaskRunOnClose` /
@@ -25,6 +27,18 @@
 pub trait SchedulerTask: Send + Sync {
   /// Executes the scheduled task body.
   fn run(&self);
+
+  /// Executes one round of a fixed-delay or fixed-rate reservation and tells
+  /// the scheduler whether to schedule the next round.
+  ///
+  /// Returning [`RepeatControl::Stop`] mirrors Pekko's repeating body throwing
+  /// `SchedulerException`. The default runs [`run`](Self::run) and continues.
+  /// A [`Scheduler`](super::Scheduler) calls this, instead of `run`, for each
+  /// round of a repeating reservation.
+  fn run_repeating(&self) -> RepeatControl {
+    self.run();
+    RepeatControl::Continue
+  }
 
   /// Called via [`TaskExecutor`](super::TaskExecutor) when the task is
   /// cancelled before execution.

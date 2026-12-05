@@ -239,6 +239,7 @@ LABELS = '''
       | DRestart => if (w.b.restarts > 0) "receive_failGuardianRestarts" else "receive_failGuardianOverBudget"
       | DDefault => if (w.b.restarts > 0) "receive_failGuardianRestarts" else "receive_failGuardianOverBudget"
       | DStop => "receive_failGuardianStops"
+      | DResume => "receive_failGuardianResumes"
       | DEscalate =>
         if (w.fnRoot) "receive_failFunctionRefDeciderFailsResumes" else "receive_failGuardianDeciderFailsGoesDown"
     }
@@ -279,6 +280,7 @@ LABELS = '''
             if (w.b.restarts == 0) "sys_failedRestartOverBudget"
             else if (isAllForOne(w, n)) "sys_failedAllForOneRestart" else "sys_failedRestart"
           | DStop => "sys_failedStop"
+          | DResume => "sys_failedResume"
           | DEscalate => "sys_failedDeciderFails"
           | DDefault => "sys_nothing"
         }

@@ -1,4 +1,4 @@
-# Agent Rules & Enforcement Table (`fraktor-ng-rs`)
+# Agent Rules & Enforcement Table (`fraktor-rs`)
 
 このファイルは、TAKT 配下・TAKT 外を問わず本リポジトリで作業する全エージェント向けの単一入口である。
 移植規約の詳細正本は `.takt/facets/knowledge/fraktor-porting-rules.md`、Rust 構造規約の要約は `.takt/workflows/rules/fraktor-coding-rules.md`、チェッカー定義の正本は `tools/syn-check/README.md` にある。

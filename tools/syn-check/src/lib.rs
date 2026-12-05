@@ -1,4 +1,4 @@
-//! Static checker for the fraktor-ng-rs structure rules.
+//! Static checker for the fraktor-rs structure rules.
 //!
 //! The checker parses each file once with syn and runs every selected rule on
 //! it. It never compiles the code it checks, so it has no type information,

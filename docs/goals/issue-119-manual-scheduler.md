@@ -1,6 +1,6 @@
 # ゴール G0issue119：ExplicitlyTriggeredSchedulerSpec
 
-[Issue #119](https://github.com/j5ik2o/fraktor-ng-rs/issues/119) の対象は Pekko v1.7.1 の `ExplicitlyTriggeredSchedulerSpec`。原典は、実時間を見ずに手動で時刻を進めるテスト用スケジューラ `ExplicitlyTriggeredScheduler` の振る舞いを8ケースで確かめる。 [Pekko v1.7.1 の原典テスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/testkit/src/test/scala/org/apache/pekko/testkit/ExplicitlyTriggeredSchedulerSpec.scala)
+[Issue #119](https://github.com/ideo-plus/fraktor-rs/issues/119) の対象は Pekko v1.7.1 の `ExplicitlyTriggeredSchedulerSpec`。原典は、実時間を見ずに手動で時刻を進めるテスト用スケジューラ `ExplicitlyTriggeredScheduler` の振る舞いを8ケースで確かめる。 [Pekko v1.7.1 の原典テスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/testkit/src/test/scala/org/apache/pekko/testkit/ExplicitlyTriggeredSchedulerSpec.scala)
 
 ## 対象ノード
 

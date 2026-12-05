@@ -816,10 +816,10 @@ fn inserts_its_path_in_an_actor_initialization_exception() {
   // match: the cause text itself has to name the failed path.
   spec.system().event_stream().subscribe(Some(test_actor), EventClass::of::<Error>()).expect("subscribe to Error");
   // The original wraps the case in
-  // `EventFilter.typed("ActorInitializationException").contains("/user/failingActor:").with_occurrences(1)`
+  // `EventFilter[ActorInitializationException](occurrences = 1, pattern = "/user/failingActor:")`
   // (design section 1.3, case 2): exactly one error on the failing path, and
   // any other kind of error on the same subscription is not part of that count.
-  let filter = EventFilter::typed("ActorInitializationException").contains("/user/failingActor:").with_occurrences(1);
+  let filter = EventFilter::typed("ActorInitializationException").pattern("/user/failingActor:").with_occurrences(1);
   let (created, text) = spec.intercept(&filter, |spec| {
     let (tx, rx) = promise_pair();
     // `throw new IllegalStateException` (`:282`): no message, so the text that

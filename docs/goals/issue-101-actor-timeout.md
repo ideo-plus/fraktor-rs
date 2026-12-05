@@ -1,6 +1,6 @@
 # ゴール G0issue101：classic ActorTimeoutSpec
 
-[Issue #101](https://github.com/j5ik2o/fraktor-ng-rs/issues/101) の対象は Pekko v1.7.1 の classic ask。原典では、`Props.empty` で作った実アクターに `"hallo"` を送り、返信がないため ask に設定した期限で `AskTimeoutException` が発生することを確かめる。ask には 200 ms、呼び出し側の待機にはさらに 500 ms の余裕を与える。警告のミュートはフィクスチャの設定に含まれる。 [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala#L25-L46)
+[Issue #101](https://github.com/ideo-plus/fraktor-rs/issues/101) の対象は Pekko v1.7.1 の classic ask。原典では、`Props.empty` で作った実アクターに `"hallo"` を送り、返信がないため ask に設定した期限で `AskTimeoutException` が発生することを確かめる。ask には 200 ms、呼び出し側の待機にはさらに 500 ms の余裕を与える。警告のミュートはフィクスチャの設定に含まれる。 [Pekko v1.7.1 の原典](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala#L25-L46)
 
 ## 対象ノード
 

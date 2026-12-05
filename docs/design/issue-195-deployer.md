@@ -1,6 +1,6 @@
 # 設計：#195 DeployerSpec（deployment の読み取りと Deploy の引き当て）
 
-[Issue #195](https://github.com/j5ik2o/fraktor-ng-rs/issues/195) の設計の記録である。Pekko v2.0.0 の actor-tests にある actor の `DeployerSpec` を Rust へ移植し、台帳の対象ノードを green にする。本書は第1段（設計）であり、実装は設計レビューが通ってから第2段で行う。本書の段では台帳を触らない。
+[Issue #195](https://github.com/ideo-plus/fraktor-rs/issues/195) の設計の記録である。Pekko v2.0.0 の actor-tests にある actor の `DeployerSpec` を Rust へ移植し、台帳の対象ノードを green にする。本書は第1段（設計）であり、実装は設計レビューが通ってから第2段で行う。本書の段では台帳を触らない。
 
 原典（Pekko v2.0.0）:
 
@@ -9,7 +9,7 @@
 - ルーター側は [RouterConfig.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/routing/RouterConfig.scala) の `RouterConfig`／`Pool`、各プールの `Config` コンストラクタ（`RoundRobinPool`、`RandomPool`、`ScatterGatherFirstCompletedPool`、`ConsistentHashingPool`）、[Resizer.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/routing/Resizer.scala) の `DefaultResizer` と `Resizer.fromConfig`
 - 既定値は `actor/src/main/resources/reference.conf` の `pekko.actor.deployment.default`（`router = "from-code"`、`nr-of-instances = 1`、`within = 5 seconds`、`virtual-nodes-factor = 10`、`resizer { enabled = off, lower-bound = 1, upper-bound = 10, pressure-threshold = 1, rampup-rate = 0.2, backoff-threshold = 0.3, backoff-rate = 0.1, messages-per-resize = 10 }`）と `pekko.actor.router.type-mapping` である
 
-移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/j5ik2o/fraktor-ng-rs/pull/205) の `docs/design/issue-177-frequency-sketch.md` と `docs/goals/issue-177-frequency-sketch.md`、および直近の `docs/design/issue-192-specs.md`（特に HOCON を型付きの入力に写す忠実さの判断 E1／E2）である。方針は `docs/decisions/pekko-semantics-first.md`（速さより Pekko の意味論を優先する。JVM・Scala に固有の振る舞いは1件ずつオーナーに伺う）に従う。
+移植の規約は `.takt/facets/knowledge/fraktor-porting-rules.md` に従う。形の前例は [PR #205](https://github.com/ideo-plus/fraktor-rs/pull/205) の `docs/design/issue-177-frequency-sketch.md` と `docs/goals/issue-177-frequency-sketch.md`、および直近の `docs/design/issue-192-specs.md`（特に HOCON を型付きの入力に写す忠実さの判断 E1／E2）である。方針は `docs/decisions/pekko-semantics-first.md`（速さより Pekko の意味論を優先する。JVM・Scala に固有の振る舞いは1件ずつオーナーに伺う）に従う。
 
 作業場所は Mac mini の `~/muse-work/fraktor-ng-rs-195`、ブランチは `main` から切った `j5ik2o/issue-195-deployer` である。ほかのボットやワーカーの作業フォルダでは流さず、書き込みもしない。
 
@@ -89,7 +89,7 @@ DeployerSpec の大半は HOCON の `pekko.actor.deployment` の節を読むケ�
 
 ### 1.3 重なりと前提の切り分け
 
-- **ルーターの振り分けそのもの（#269）とは重ならない。** DeployerSpec は `lookup` の結果の `Deploy` だけを見て、ルーターへメッセージを送らない。既存の `RouterConfig` の文書も「振り分けは [Issue #269](https://github.com/j5ik2o/fraktor-ng-rs/issues/269)」と切り分けている。本件はその切り分けを保ち、`Deploy` の中身の一致までで止める。プールの種類の値が #269 の実装と共有されるため、§2.4 の追加は #269 と同じ型を広げる形にし、別型を作らない。
+- **ルーターの振り分けそのもの（#269）とは重ならない。** DeployerSpec は `lookup` の結果の `Deploy` だけを見て、ルーターへメッセージを送らない。既存の `RouterConfig` の文書も「振り分けは [Issue #269](https://github.com/ideo-plus/fraktor-rs/issues/269)」と切り分けている。本件はその切り分けを保ち、`Deploy` の中身の一致までで止める。プールの種類の値が #269 の実装と共有されるため、§2.4 の追加は #269 と同じ型を広げる形にし、別型を作らない。
 - **#270 と重なるケースは、本書では作らない。** 指示で挙げられた後続 issue（#270）と重なるケースがある場合は第2段の着手前に照合し、重なったケースはそちらへ譲って本件では重ねて作らない。本書の16件の中では、ルーターの振る舞いそのものを見るケースは無く、直接の重なりは見当たらない。
 - **複数スレッドの実行器・dispatcher の段（#234、段の issue #250〜#260）には依存しない。** DeployerSpec のケースは dispatcher を**名前の文字列**としてだけ見て、dispatcher の実体もスレッドも使わない。ケース3（`my-dispatcher`）も名前の一致だけである。したがって本件の16件はすべて「#234 の段の後」に回さず、先に進められる。逆に、引き当てた `Deploy` を実際の生成へつなぐ配線（`LocalActorRefProvider` が `lookup` の結果で `Props` を上書きする経路）は本件の範囲外であり、その配線が複数スレッドの実行器を前提にする場合はそちらで扱う。
 - **`PoolKind` を広げることの接点（#269 と #194）**：振る舞いとしては #269 と重ならないが、`PoolKind` は `#[non_exhaustive]` の付いていない公開の列挙であり、種類を足すと接点が2つできる。(1) #269 の振り分けの `match` は新しい種類を扱わなければならなくなる。#269 の範囲は5種の振り分けであり、consistent-hashing の振り分けを #269 で作るか別の issue に回すかは、#269 の設計で決める事項として本書から申し送る。本件では振り分けを作らない。(2) #194 の `tests/actor_configuration_verification_property_test.rs` は `PoolKind` の全種を手で並べて組み合わせを確かめており、新しい種類はその表から黙って漏れる。第2段では、この性質の表へ新しい種類を足す作業を本件に含める（できれば網羅を `match` で強制する形に直す。§7）。また、種類を足した時点で `Props::with_router` に新しい種類を渡せるようになり、head だけの最小のルーターとして通る点も影響として記録する。

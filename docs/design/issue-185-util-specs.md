@@ -1,8 +1,8 @@
 # 設計：#185 util の3 Spec（ByteStringInitializationSpec、AsciiStringCopySpec、DurationSpec）
 
-[Issue #185](https://github.com/j5ik2o/fraktor-ng-rs/issues/185) の設計の記録である。対象は Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある util の3つの Spec で、依存する issue は無い。この文書は第1段（設計だけ）であり、実装と台帳の更新は、設計レビューが通ってから第2段で行う。
+[Issue #185](https://github.com/ideo-plus/fraktor-rs/issues/185) の設計の記録である。対象は Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の actor-tests にある util の3つの Spec で、依存する issue は無い。この文書は第1段（設計だけ）であり、実装と台帳の更新は、設計レビューが通ってから第2段で行う。
 
-結論を先に書く。**本体の新規追加は無い。** 3つの Spec が検証する対象は、fraktor-ng-rs のコードではなく、JVM と Scala 標準ライブラリの仕組み（クラスローダによるクラス初期化の順序、JDK の `String` の内部表現を読む最適化、`scala.concurrent.duration.Duration`）である。fraktor-actor の中で対応する役割を担うのは、既存の `ByteString` と、kernel 全体が使う `core::time::Duration` と、kernel の `Clock` の port を実装する手動の時計であり、この3つで足りる。残るケースは、作らない区分（`not_built`）と除外（`excluded`）の提案として §7 にまとめ、レビューで決めてほしい点として §8 に挙げた。作らない区分と除外は、オーナーが承認した（元帥の項目406、2026-11-26）。提案が承認されれば、台帳の3ノードのうち DurationSpec は green に、ByteStringInitializationSpec と AsciiStringCopySpec は全件が作らない区分になるため green ではなく `not_built` になる（§7）。issue の文面は「対象ノードを green にする」だが、作らない区分は rollup が処理済みとして数える区分であり、状態の名前が変わる点をレビューで確認してほしい。
+結論を先に書く。**本体の新規追加は無い。** 3つの Spec が検証する対象は、fraktor-rs のコードではなく、JVM と Scala 標準ライブラリの仕組み（クラスローダによるクラス初期化の順序、JDK の `String` の内部表現を読む最適化、`scala.concurrent.duration.Duration`）である。fraktor-actor の中で対応する役割を担うのは、既存の `ByteString` と、kernel 全体が使う `core::time::Duration` と、kernel の `Clock` の port を実装する手動の時計であり、この3つで足りる。残るケースは、作らない区分（`not_built`）と除外（`excluded`）の提案として §7 にまとめ、レビューで決めてほしい点として §8 に挙げた。作らない区分と除外は、オーナーが承認した（元帥の項目406、2026-11-26）。提案が承認されれば、台帳の3ノードのうち DurationSpec は green に、ByteStringInitializationSpec と AsciiStringCopySpec は全件が作らない区分になるため green ではなく `not_built` になる（§7）。issue の文面は「対象ノードを green にする」だが、作らない区分は rollup が処理済みとして数える区分であり、状態の名前が変わる点をレビューで確認してほしい。
 
 ## 1. 何を移植するか
 

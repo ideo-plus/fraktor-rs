@@ -1,6 +1,6 @@
 # ゴール G0issue98：Ticket669Spec
 
-GitHub issue #98（https://github.com/j5ik2o/fraktor-ng-rs/issues/98）の単一ノードの移植記録。`goal_complete_gate.py` が先頭行から専用のゴール ID `G0issue98` を読む。
+GitHub issue #98（https://github.com/ideo-plus/fraktor-rs/issues/98）の単一ノードの移植記録。`goal_complete_gate.py` が先頭行から専用のゴール ID `G0issue98` を読む。
 
 この準備タスク自体は、ゴール文書の作成と台帳への `goal: G0issue98` のタグ付けだけを行い、そこで止まる（Rust テスト作成、本番編集、`status` の `green` 化、CI・workflow 変更、後続タスクの登録・開始、PR 公開、merge はしない）。一方、この文書が定義するゴールそのものの完了は、後続の `fraktor-porting-ng` run が `status` を `unported` から green へ遷移させ、単一の merge-ready な PR として提出するところまでを指す。以下の完了条件と必須ゲートは、そのゴール完了（単一の merge-ready PR）に対する要求である。
 
