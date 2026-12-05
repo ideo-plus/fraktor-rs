@@ -31,6 +31,7 @@ issue の本文の表は `KERNEL_CRATE` を1件としているが、S10-3（#112
 - **A' 向き＋形＋模写**：A に加えて、再公開の置き場所のモジュールのパスが、出所の中の定義のモジュールのパスと同じである（kernel の crate は `kernel` の下に port を写す、など）。
 - **B マウント**：crate をまたぐ再公開は、バンドルの crate の根（`src/lib.rs`）でだけ許す。許す形は2つある。1つは、依存先の crate の根に `pub mod` がちょうど1つあるときの、そのモジュールを同じ名前で再公開する形である。もう1つは、その crate が `#[macro_export]` で出す macro を同じ名前で再公開する形である。依存先の公開面を丸ごと載せるだけで、項目は選べない。
 - **C 再公開なし**：crate をまたぐ再公開を一切許さない。
+- **D 定義を旧いパスに置く**：再公開に頼らず、旧いパスを定義の場所にして利用者を満たす。モジュールの置き方とバンドルの責務の定義で解く案である（オーナーの補足のコメント）。
 
 | 一覧 | 件数 | A | A' | B | C |
 |:--|--:|--:|--:|--:|--:|
@@ -57,8 +58,19 @@ issue の本文の表は `KERNEL_CRATE` を1件としているが、S10-3（#112
 - **A は公開のパスを全部保つが、許す範囲を広げる。** 依存の向きが合えば、どの項目でもどこへでも再公開できる。「新しい公開」を止めない。一覧を広げないという決まりに反するので採らない。
 - **A' も「新しい公開」を止めない。** 模写の位置に新しい型を置けば通る。しかも今の39件のうち25件が模写の位置にないので、パスの移行が要る。移行が要るうえに穴が残るので採らない。
 - **項目を選ばずに今の39件をすべて通し、かつ「新しい公開」を止める規則は、調べた範囲には無い。** 39件は、#931 で型が動いた跡という履歴の事実でしか他と区別できない。それを判定に使うには、何らかの一覧が要る。一覧を別のファイルに移すのは是正に数えない（issue の条件）。
-- **B は項目を選べない形にすることで「新しい公開」を構造的に止める。** バンドルが出せるのは、依存先がもともと公開しているものを丸ごと、だけである。公開面が増えるのは、定義の元の crate が `pub` の項目を足したときだけで、それは通常の API の変更として PR の `pub_api_diff` に出る。
+- **B は項目を選べない形にすることで「新しい公開」を構造的に止める。** バンドルが出せるのは、依存先の役目の名前の名前空間を丸ごと、だけである。公開面が増えるのは、定義の元の crate が `pub` の項目を足したときだけで、それは通常の API の変更として PR の `pub_api_diff` に出る。ただし B は旧いパスを保たない。37件の利用者を移行させる（3.2）。issue の本文の「fraktor_actor の公開のパスを保つ」とは両立しないので、オーナーの承認が要る。
 - **C は規則がいちばん単純だが、`fraktor_actor::kernel::…` の名前空間ごと公開のパスが消える。** バンドルを1つの依存として使う利用者の入口がなくなる。オーナーは再公開を利用者向けの機能として残す前提なので、C は推奨しない。
+
+D を依存の向きで群ごとに判定した。
+
+| 群 | 旧いパス | 定義をそこに置くと | 判定 |
+|:--|:--|:--|:--|
+| `PORT` 17件 | `fraktor_actor::kernel::…` | port の型を kernel（かバンドル）で定義することになる。adaptor は port の型を実装するので、adaptor が kernel（かバンドル）を知る向きになる | 不可（adaptor は kernel を知らない、に反する） |
+| `ADAPTOR_STD` 10件 | `fraktor_actor::adaptor::…` | adaptor-std の型をバンドルで定義する。向きはバンドル → port で合う。ただし #931 S6b（#946）で分けた adaptor-std の crate をバンドルへ戻すことになり、port の契約の試験（`port_contract`）の相手も変わる | 向きは可。crate の分割を戻すので、別の設計の判断になる |
+| `KERNEL_CRATE` の `kernel` と `library_extension` | `fraktor_actor::kernel`、`fraktor_actor::library_extension!` | kernel をバンドルへ戻す（S10-3 を戻す） | 不可（分割そのものを戻す） |
+| `KERNEL_CRATE` の10件 | `fraktor_actor::adaptor::…` | ask の型と `TerminationWaitError` をバンドルで定義する。S10-3 で kernel へ移したのは kernel が使うからで、戻すと kernel がバンドルを知る向きになる | 不可 |
+
+D は、`ADAPTOR_STD` の分割を戻す場合を除いて、依存の向きと両立しない。
 
 ## 3. 推奨：B（バンドルの根でのマウントだけを許す）
 
@@ -70,16 +82,20 @@ crate をまたぐ `pub use`（先頭のセグメントが外部の crate の名
 2. **置き場所。** その crate の根のファイル（`src/lib.rs`）のトップレベルにある。インラインモジュールや関数の本体の中は通らない。
 3. **形。** パスはちょうど `S::x` の2つのセグメントで、束縛名が `x` と同じ（`as` もワイルドカードも無い）。
 4. **依存。** `S` は、同じ workspace の隣の crate への `[dependencies]` のパス依存として、1度だけ宣言されている。今の `Dependency::is_declared_by` と manifest の読み取りを使い回す。ただし、値は一覧から取らず、`S` のディレクトリ名から決める。
-5. **載せるもの。** `S` の根のファイルに `pub mod` がちょうど1つあり、`x` がそのモジュールである。または、`x` が `S` の中で `#[macro_export]` が付いた `macro_rules!` の名前である。
+5. **載せるもの。** `S` の根のファイルに `pub mod` がちょうど1つあり、その名前が `S` の package 名の `fraktor-actor-` より後ろ（`-` を `_` に替えたもの）と同じである。`fraktor-actor-kernel` なら `kernel` である。このとき `x` は、そのモジュールか、`S` の中で `#[macro_export]` が付いた `macro_rules!` の名前である。2つの枝は同じ前提を共有する。マウントできない crate（port、adaptor-std など）の macro は通らない。
 6. **feature。** 依存が `optional = true` のときは、その `pub use` に `#[cfg(feature = "f")]` が付き、`f` の一覧が `dep:S` を含む。
 
 この規則で `port_reexport.rs` の3つの一覧と、`KERNEL_CRATE` の `blocking-api` の条件はなくなる。規則の側に残るのは、`links` の値と、上の6つの条件だけである。
+
+今の依存先でこの前提を満たすのは kernel の crate だけである（根の `pub mod` の数は、port 5、adaptor-std 2、adaptor-tokio 0、kernel 1）。`pub mod` が1つでも名前が役目と違うもの（たとえば adaptor-std が `dns` だけを残した場合）は通らない。規則の限界として、ある crate が自分の役目の名前のモジュール1つに公開面をまとめれば、バンドルはそれを丸ごと載せられる。これは「依存先の公開面を丸ごと載せる」という規則どおりの振る舞いで、項目を選んで足す公開にはならない。
 
 今の main では、2件（`pub use fraktor_actor_kernel::kernel;` と `pub use fraktor_actor_kernel::library_extension;`）だけがこの規則で通る。
 
 ### 3.2 公開のパスの移行（オーナーの承認が要る）
 
-B を入れるには、37件の再公開を外す。外した後の利用者のパスは、どれも今すでに存在する。新しい公開は足さない。
+B を入れるには、37件の再公開を外す。B は旧いパスを保たず、利用者を移行させる案である。外した後の利用者のパスは、どれも今すでに存在する。新しい公開は足さない。
+
+代わりに利用者が負うもの：port と adaptor-std の27件を名前で使う利用者は、`fraktor-actor-port` と `fraktor-actor-adaptor-std` に直接依存する。バンドル1つへの依存では足りなくなる。これは C の欠点と同じ種類で、範囲が27件に限られる。ask の型など kernel の10件は、バンドルの `kernel` のマウントを通るので、依存は増えない。
 
 | 外す再公開 | 件数 | 移行先（今すでにあるパス） |
 |:--|--:|:--|
@@ -91,9 +107,10 @@ B を入れるには、37件の再公開を外す。外した後の利用者の�
   - パスそのものを確かめる試験：`crates/fraktor-actor/tests/kernel_type_names.rs`（`fraktor_actor::adaptor::TerminationWaitError`）と `crates/fraktor-actor/tests/ask_type_names.rs`（ask の9件）。どちらも「旧いパスが同じ型を指す」ことを確かめるためにある。外した後は、移行先のパスで同じ型の同一性を確かめる形に書き換える。
   - 利用者向けの文書：`docs/migration.md` の「今までどおり `fraktor_actor::adaptor::...` で使えます」の段と表。
   - 規約の記述：`AGENTS.md` の Rust 構造規約の行と、`tools/syn-check/notes/module-wiring.md`。
-  - `tools/execution-host-link-check/user`：使うのはバンドルが定義する `fraktor_actor::adaptor::ChannelBoundary` だけで、影響しない。
-  - workspace の外の利用者：全 crate が `publish = false` で、版は `0.0.0`。crates.io の利用者はいない。
-- **互換の期間。** 置かない。`pub use` に付けた `#[deprecated]` は rustc が警告しないので、期間を置いても警告で知らせる手段がない。利用者は workspace の中だけで、段3で先に移す。
+  - `tools/no-test-support-verify`：旧いパスの契約を利用者の立場で確かめる試験がある。`tests/port_paths.rs`（`use fraktor_actor::kernel as old;` で port の型）、`tests/tick_outcome.rs`、`tests/dns_port_compatibility.rs`、`tests/adaptor_std_paths.rs`（`use fraktor_actor::adaptor as old;`）、`tests/termination_wait_paths.rs`、`src/lib.rs` の doctest（`TickOutcome` と `TerminationWaitError` の旧いパス）。外すなら、移行先のパスの試験に置き換えるか、試験ごと外す。どちらにするかは承認と合わせて決める。
+  - `tools/` のほかの利用者（`execution-host-link-check`、`no-std-reentry-verify`、`embedded-link-check`）：`use` の木を葉に分けて見た範囲では、使うのは `fraktor_actor::kernel::…`（マウントで残る）と、バンドルが定義する `fraktor_actor::adaptor::ChannelBoundary` だけで、37件には当たらない。
+  - workspace の外の利用者：6つの crate のどれも `publish = false` で、版は `0.0.0`。crates.io の利用者はいない。
+- **互換の期間。** 置かない。rustc は `use` に付けた `#[deprecated]` で利用者に警告を出さないので、期間を置いても警告で知らせる手段がない（既知の制約。ビルドの停止中のため未実測）。利用者は workspace と `tools/` の中だけで、段3で先に移す。
 - **導入する版。** 未公開の `0.0.0` のまま、`CHANGELOG.md` の未リリースの節に、外したパスと移行先を書く。
 
 B を承認しない場合（39件のパスを全部保つ場合）、調べた範囲では一覧なしで「新しい公開」を止める規則が無い（2章）。その場合は、どの公開のパスを保つかをオーナーが決めるまで、一覧を残すことになる。
@@ -108,6 +125,7 @@ fixture は今の `today_allowed`、`split_allowed` と同じく、`tests/ui/` �
   - 今の main の形（39件）：37件が落ち、2件が通る。
   - 別の crate：`links` の無い crate（testkit の形）が同じ `pub use` を書く。
   - 別の名前・別名：`pub use fraktor_actor_kernel::kernel as k;`。
+  - 役目の名前と違う唯一の `pub mod`：依存先の根に `pub mod dns;` だけがある crate を、`pub use S::dns;` で載せる。
   - ワイルドカード：`pub use fraktor_actor_kernel::*;`。
   - 新しい公開：バンドルの根で、依存先の型を1つ選ぶ（`pub use fraktor_actor_port::Transport;`）。
   - `pub mod` が2つ以上ある crate のモジュールのマウント（`pub use fraktor_actor_port::sync;`）。
@@ -128,9 +146,9 @@ fixture は今の `today_allowed`、`split_allowed` と同じく、`tests/ui/` �
 | `fraktor_actor::adaptor::…` の adaptor-std の10件 | `fraktor_actor_adaptor_std::…` | 28 | 26 | `fraktor-actor/tests` 24、`fraktor-testkit/src` 2、`fraktor-testkit/tests` 2 |
 | `fraktor_actor::adaptor::…` の kernel の10件 | `fraktor_actor_kernel::kernel::…` | 31 | 12 | `fraktor-actor/tests` |
 | `fraktor_actor::library_extension!` | `fraktor_actor_kernel::library_extension!` | 3 | 2 | `fraktor-actor/tests` 2、`fraktor-testkit/tests` 1 |
-| kernel の crate の中で、port の17件を kernel のパス（`crate::`、`super::`、`fraktor_actor_kernel::kernel::`）で使うもの | `fraktor_actor_port::…` | 0 | 0 | kernel はすでに `fraktor_actor_port::…` を直接使っている（104か所） |
+| kernel の crate の中で、port の17件を kernel のパス（`crate::`、`super::`、`fraktor_actor_kernel::kernel::`）で使うもの | `fraktor_actor_port::…` | 0（下限） | 0 | kernel はすでに `fraktor_actor_port::…` を直接使っている（104か所）。`use super::*` と、同じファイルの中での名前の利用は数えていないので、書き換えのときに確かめる |
 
-- ワイルドカードの import と `as` の別名は無かった。モジュールの import（`use fraktor_actor::kernel::sync;` のあと `sync::X`）が7か所ある（`fraktor-actor/tests` 6、`fraktor-testkit/src` 1）。書き換えの後に、葉を手で確かめる。
+- ワイルドカードの import は無かった。`as` の別名は6か所ある（`Logging::Error as LogError` など5か所と、`kernel_util_compatibility.rs` の macro の中の `fraktor_actor::kernel::$module as imported`）。どれも定義の元のパスに替えても別名はそのまま使える。数え方は `///` と `//!` の doctest を含まない。doctest の中のパスは、crates で8行ある。モジュールの import（`use fraktor_actor::kernel::sync;` のあと `sync::X`）が7か所ある（`fraktor-actor/tests` 6、`fraktor-testkit/src` 1）。書き換えの後に、葉を手で確かめる。
 - `fraktor_actor::adaptor::{ChannelBoundary, attach_wait_driver}` はバンドルが定義するので、定義の元のパスのまま残す。
 - **パスそのものを確かめる試験は書き換えない。** `kernel_type_names.rs`、`ask_type_names.rs`、`kernel_util_compatibility.rs` は、利用者のパスが同じ型を指すことを確かめる試験である。段3の一括の書き換えから外す。扱いは 3.2 の承認と合わせて決める（中将への question）。
 - **依存の追加。** `fraktor-testkit` は、今は `fraktor-actor` だけに依存している。定義の元のパスを使うには、`fraktor-actor-kernel`（`test-support`）、`fraktor-actor-port`、`fraktor-actor-adaptor-std` へのパス依存を足す。向きは testkit → 各 crate なので、kernel → port だけ、adaptor は kernel を知らない、という決まりには触れない。Rust のビルドが止まっている間は `Cargo.lock` を手で書き、CI の generate-lockfile の差分で確かめる。
@@ -142,9 +160,10 @@ fixture は今の `today_allowed`、`split_allowed` と同じく、`tests/ui/` �
 module-wiring は、PR の crates に base の規則も流す（`notes/module-wiring.md`）。そのため次の順にする。
 
 1. 段3の書き換え（上の①〜③）。今の一覧の規則のままで通る。
-2. 37件の再公開を外し、規則を B に置き換える。外す側は base の規則（一覧）でも通り、置き換えた規則は外した後の crates で通る。パスの試験、`docs/migration.md`、`AGENTS.md`、notes をここで直す。最後の PR で Closes #1045。
+2. 公開のパスを外すことの承認。issue の本文は、公開のパスの削除や移行が要るなら、別の設計の issue を立てて、実施の前にオーナーの承認を取ると決めている。3.2 の4つの項目（影響先、移行先、互換の期間、導入する版）をその issue に書く。
+3. 承認の後、37件の再公開を外し、規則を B に置き換える。外す側は base の規則（一覧）でも通り、置き換えた規則は外した後の crates で通る。パスの試験、`docs/migration.md`、`AGENTS.md`、notes をここで直す。
 
-2 は 3.2 の承認の後に行う。承認を待つ間に 1 を進める。
+承認を待つ間に 1 を進める。承認が得られない場合、#1045 を閉じる PR の形は中将と決め直す。
 
 ## 6. 状態を持たない変更であること
 
