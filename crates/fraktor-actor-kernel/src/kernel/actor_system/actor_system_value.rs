@@ -54,8 +54,6 @@ use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::FatalErrorSettings;
 use crate::kernel::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor_system::RejectedExecutionException;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::{TerminationWaitError, WaitDeadline};
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
@@ -985,7 +983,7 @@ impl ActorSystem {
       let run_by_terminate = self
         .setup
         .get::<CoordinatedShutdownSettings>()
-        .map_or(true, CoordinatedShutdownSettings::run_by_actor_system_terminate);
+        .is_none_or(CoordinatedShutdownSettings::run_by_actor_system_terminate);
       let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
       match coordinated.filter(|coordinated| coordinated.terminates_system()) {
         | Some(coordinated) => drop(coordinated.run(ActorSystemTerminateReason)),
@@ -1042,59 +1040,6 @@ impl ActorSystem {
   /// `intercept`.
   pub fn event_sink(&self) -> Option<Arc<dyn crate::kernel::actor::logging::EventSink>> {
     Executor::lend(&self.executor, |executor| executor.event_sink())
-  }
-}
-
-#[cfg(feature = "blocking-api")]
-impl ActorSystem {
-  /// Lets the blocking waits of the calling context drive this system.
-  ///
-  /// The port drives a system from one context at a time, so a ported test
-  /// that asks an actor and waits for the reply on its own thread has to run
-  /// the system while it waits. After this call, a wait of this context on
-  /// the system - `AskFuture::await_result` for an actor of the system,
-  /// [`TerminationFuture::await_result`] for its end - steps the system one
-  /// message at a time until it completes or its limit passes. A context that
-  /// did not attach only waits, so another context has to drive the system.
-  /// Attaching again from the same context changes nothing.
-  pub fn attach_wait_driver(&self) {
-    self.when_terminated.wait_drivers().attach(&self.downgrade());
-  }
-
-  /// Terminates the system and waits for it to end.
-  ///
-  /// Mirrors `ActorSystem.close` (`ActorSystem.scala:1137-1141`), the
-  /// `AutoCloseable` side of the system: `terminate()`, and then a wait of at
-  /// most `pekko.coordinated-shutdown.close-actor-system-timeout` for
-  /// `whenTerminated`. The limit is read from the
-  /// [`CoordinatedShutdownSettings`] of the system's setup, 60 seconds by
-  /// default, and measured on the execution host's wait clock. Once it
-  /// returns `Ok`, the future of [`when_terminated`](ActorSystem::when_terminated)
-  /// is complete. A system that ended because its root guardian failed has
-  /// ended too, so `close` answers `Ok` for it, as the original's
-  /// `whenTerminated` completes in either case.
-  ///
-  /// The original's dispatcher threads finish the termination while `close`
-  /// waits. Here the wait drives the system itself, one message at a time, so
-  /// an end that `terminate()` does not finish, such as one whose termination
-  /// hook answers later from another thread, is finished by the wait.
-  /// Dropping the system only terminates it, as before.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`TerminationWaitError::WaitTimedOut`] when the system has not
-  /// ended within the limit, where the original throws `TimeoutException`.
-  pub fn close(&mut self) -> Result<(), TerminationWaitError> {
-    let limit = self.setup().get::<CoordinatedShutdownSettings>().map_or_else(
-      || CoordinatedShutdownSettings::defaults().close_actor_system_timeout(),
-      CoordinatedShutdownSettings::close_actor_system_timeout,
-    );
-    let future = self.terminate();
-    if WaitDeadline::after(limit).drive(|| self.run_one(), || future.is_completed()) {
-      Ok(())
-    } else {
-      Err(TerminationWaitError::WaitTimedOut)
-    }
   }
 }
 

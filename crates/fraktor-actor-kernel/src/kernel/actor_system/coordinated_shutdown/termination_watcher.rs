@@ -67,6 +67,28 @@ fn settle(waiter: &Waiter, outcome: Result<(), TimeoutException>) -> bool {
   true
 }
 
+/// Fails `waiter` when `timeout` passes before `actor` ends
+/// (`WatchedTimedOut`, `CoordinatedShutdown.scala:948-952`).
+fn arm_timeout(system: &WeakActorSystem, actor: &ActorRef, timeout: Duration, waiter: &Waiter) {
+  let expired = Arc::clone(waiter);
+  let message = format!(
+    "Actor [{actor}] termination timed out after [{} milliseconds] during coordinated shutdown",
+    timeout.as_millis()
+  );
+  let task = Arc::new(FnSchedulerTask::new(move || {
+    settle(&expired, Err(TimeoutException::new(message.clone())));
+  }));
+  if let Ok(timer) = system.scheduler().schedule_once(timeout, task, system.default_task_executor()) {
+    let mut waiting = waiter.lock();
+    if waiting.outcome.is_none() {
+      waiting.timer = Some(timer);
+      return;
+    }
+    drop(waiting);
+    timer.cancel();
+  }
+}
+
 /// What the watcher knows: the tasks waiting for each actor it watches,
 /// and the actors it has seen end.
 #[derive(Default)]
@@ -123,7 +145,7 @@ impl TerminationWatcher {
       }
     };
     if first.is_some() {
-      self.arm_timeout(system, actor, timeout, &waiter);
+      arm_timeout(system, actor, timeout, &waiter);
     }
     if first == Some(true) {
       let handle = self.handle(system);
@@ -139,28 +161,6 @@ impl TerminationWatcher {
         },
       }
     })
-  }
-
-  /// Fails `waiter` when `timeout` passes before `actor` ends
-  /// (`WatchedTimedOut`, `CoordinatedShutdown.scala:948-952`).
-  fn arm_timeout(&self, system: &WeakActorSystem, actor: &ActorRef, timeout: Duration, waiter: &Waiter) {
-    let expired = Arc::clone(waiter);
-    let message = format!(
-      "Actor [{actor}] termination timed out after [{} milliseconds] during coordinated shutdown",
-      timeout.as_millis()
-    );
-    let task = Arc::new(FnSchedulerTask::new(move || {
-      settle(&expired, Err(TimeoutException::new(message.clone())));
-    }));
-    if let Ok(timer) = system.scheduler().schedule_once(timeout, task, system.default_task_executor()) {
-      let mut waiting = waiter.lock();
-      if waiting.outcome.is_none() {
-        waiting.timer = Some(timer);
-        return;
-      }
-      drop(waiting);
-      timer.cancel();
-    }
   }
 
   /// Returns the watcher's function reference, creating it on first use.
