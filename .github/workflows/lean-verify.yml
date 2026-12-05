@@ -1,6 +1,6 @@
 name: Lean Verify
 
-# Proves properties of pure functions in fraktor-actor-kernel with Lean, from
+# Proves properties of functions in fraktor-actor-kernel with Lean, from
 # Lean generated out of the Rust code by Charon and Aeneas (#1148, #1198). It is
 # not a required check. Design and measurements: docs/design/lean-pilot.md.
 on:
@@ -8,6 +8,8 @@ on:
     paths:
       - crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs
       - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
+      - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
+      - crates/fraktor-actor-port/src/time.rs
       - tools/lean-verification/**
       - .github/workflows/lean-verify.yml
   workflow_dispatch:
@@ -80,6 +82,9 @@ jobs:
             --dest-file "$out/Generated.llbc" -- -p fraktor-actor-kernel
           "$charon" cargo --preset=aeneas --start-from=crate::kernel::scheduler::round_up::round_up \
             --rustc-arg=--cap-lints=warn --dest-file "$out/RoundUp.llbc" -- -p fraktor-actor-kernel
+          "$charon" cargo --preset=aeneas \
+            --start-from=crate::kernel::token_bucket::token_bucket_value::TokenBucket::offer \
+            --rustc-arg=--cap-lints=warn --dest-file "$out/TokenBucket.llbc" -- -p fraktor-actor-kernel
 
       - name: Aeneas
         working-directory: out
@@ -88,6 +93,7 @@ jobs:
           aeneas="$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/aeneas"
           "$aeneas" -backend lean -no-progress-bar -dest gen Generated.llbc
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_round_up RoundUp.llbc
+          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_token_bucket TokenBucket.llbc
 
       # The committed Lean records what the proofs were written against. The
       # proofs are checked against the regenerated Lean below, so a change
@@ -101,6 +107,7 @@ jobs:
           diff -u "$LEAN_DIR/FraktorBits/Generated.lean" out/gen/Generated.lean | tee out/generated.diff || status=1
           for f in Types Funs TypesExternal_Template FunsExternal_Template; do
             diff -u "$LEAN_DIR/RoundUp/$f.lean" "out/gen_round_up/$f.lean" | tee -a out/generated.diff || status=1
+            diff -u "$LEAN_DIR/TokenBucket/$f.lean" "out/gen_token_bucket/$f.lean" | tee -a out/generated.diff || status=1
           done
           exit $status
 
@@ -132,6 +139,7 @@ jobs:
           set -euo pipefail
           cp "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
           cp "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/
+          cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
           lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
 

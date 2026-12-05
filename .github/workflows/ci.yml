@@ -149,7 +149,8 @@ jobs:
       # The kernel builds without std (#234 stage 0). thumbv7em has 32-bit CAS;
       # thumbv6m, which has none, is added after stage 0b (#243).
       # The port crate is checked on its own (#931 stage S1, #940), and the
-      # bundle without std keeps its public entry points as before.
+      # bundle without std keeps its public entry points as before. The typed
+      # layer builds without std too (#1200).
       # A warning fails the check: an item that only std or test-support code
       # reads must be built under the same cfg as its reader (#1041).
       - name: cargo check (no_std, thumbv7em)
@@ -160,6 +161,7 @@ jobs:
           cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor-kernel --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
+          cargo check -p fraktor-actor-typed --target thumbv7em-none-eabihf
       # The kernel's blocking waits (#931 stage S7, #947) build only under the
       # kernel crate's feature blocking-api, which the bundle's std turns on
       # (#950). Turning it on without std checks that the waits use only the

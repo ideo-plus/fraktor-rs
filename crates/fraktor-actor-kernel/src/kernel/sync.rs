@@ -21,18 +21,15 @@
 //! `alloc::sync`; the others use `portable_atomic_util`, whose atomics fall
 //! back to a critical section that the adaptor provides.
 //!
-//! It also holds the lock port. The
-//! kernel never assumes a kind of lock: a [`LockFactory`] that the adaptor
-//! passes makes a [`RawLock`] for each value the kernel guards, and the
-//! kernel reaches the value only through a closed section (`LockCell::with`).
-//! [`SpinLockFactory`] is the kernel's default for a system that one thread
-//! drives.
+//! The kernel never assumes a kind of lock: a
+//! [`LockFactory`](fraktor_actor_port::sync::LockFactory) that the adaptor
+//! passes makes a [`RawLock`](fraktor_actor_port::sync::RawLock) for each
+//! value the kernel guards, and the kernel reaches the value only through a
+//! closed section (`LockCell::with`). [`SpinLockFactory`] is the kernel's
+//! default for a system that one thread drives.
 
 mod lock_cell;
 mod spin_lock_factory;
-
-pub use fraktor_actor_port::sync::LockFactory;
-pub use fraktor_actor_port::sync::RawLock;
 
 pub(crate) use lock_cell::LockCell;
 pub use spin_lock_factory::SpinLockFactory;

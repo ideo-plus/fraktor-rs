@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The intercepted behavior, seen from `around_signal`.
+
+use crate::{
+  behavior::{Behavior, Signal},
+  context::ActorContext,
+};
+
+/// Passes a signal on to the intercepted behavior.
+///
+/// Mirrors `BehaviorInterceptor.SignalTarget`.
+pub struct SignalTarget<'a, T: 'static> {
+  nested: &'a Behavior<T>,
+}
+
+impl<'a, T: 'static> SignalTarget<'a, T> {
+  pub(crate) const fn new(nested: &'a Behavior<T>) -> Self {
+    Self { nested }
+  }
+
+  /// Lets the intercepted behavior handle `signal`, and returns its next
+  /// behavior.
+  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
+    self.nested.interpret_signal(ctx, signal)
+  }
+}
