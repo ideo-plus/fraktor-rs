@@ -287,6 +287,7 @@ Lean は、1回の offer の算術を全入力で押さえる。MBT は、呼び
 | 新しく書いた模型 | なし（`CoreTime.lean` 37 行を `round_up` と共有） |
 | 証明 | 234 行。補題4つ（`saturating_add` の値、範囲の中の `bmod`、offer の後半の2つ）と定理3つ |
 | 手間 | 手元の `lake env lean` で15回ほど直して、約6分で通した（エージェントの作業時間） |
+| CI の時間 | `Bits`・`round_up`・`TokenBucket` を合わせて2分23秒（run [47494996540](https://github.com/ideo-plus/fraktor-rs/actions/runs/47494996540)、cache が当たった run）。cache の無い初回は5分40秒だった（#1199 の run [47490560066](https://github.com/ideo-plus/fraktor-rs/actions/runs/47490560066)） |
 
 Aeneas の `saturating_add` には値の補題がなかったので、`sat_add_val` を書いた。
 
