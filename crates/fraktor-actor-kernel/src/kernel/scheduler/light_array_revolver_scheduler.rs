@@ -27,8 +27,8 @@ use spin::Mutex;
 
 use super::wheel_state::WheelState;
 use super::{
-  round_up, AtomicCancellable, Cancellable, NotCancellable, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
-  TaskHolder,
+  round_up, AtomicCancellable, Cancellable, NotCancellable, RepeatControl, ScheduleError, Scheduler, SchedulerTask,
+  TaskExecutor, TaskHolder,
 };
 use crate::kernel::actor::{check_max_delay, SchedulerSettings};
 use crate::kernel::executor::ShardBoundary;
@@ -124,6 +124,7 @@ impl SchedulerInner {
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     lazy_start: bool,
   ) -> Self {
+    let (settings, _warning) = settings.verified();
     let tick_duration = settings.tick_duration();
     let tick_nanos = i64::try_from(tick_duration.as_nanos()).expect("tick_duration fits in i64 nanos");
     let wheel_size = settings.ticks_per_wheel() as usize;
@@ -171,22 +172,23 @@ impl SchedulerInner {
     Ok(())
   }
 
-  fn run_task_with_catcher(
+  fn run_round_with_catcher(
     failure_catcher: Option<&Arc<dyn FailureCatcher>>,
     task: &Arc<dyn SchedulerTask>,
     executor: &Arc<dyn TaskExecutor>,
-  ) -> bool {
+  ) -> RepeatControl {
     if let Some(catcher) = failure_catcher {
-      match catcher.run(&mut || task.run()) {
-        | RunOutcome::Completed => false,
+      let mut control = RepeatControl::Continue;
+      let outcome = catcher.run(&mut || control = task.run_repeating());
+      match outcome {
+        | RunOutcome::Completed => control,
         | RunOutcome::Failed { message, .. } => {
           executor.report_failure(&message);
-          true
+          RepeatControl::Stop
         },
       }
     } else {
-      task.run();
-      false
+      task.run_repeating()
     }
   }
 
@@ -335,8 +337,8 @@ impl Clone for FixedDelayTask {
 
 impl SchedulerTask for FixedDelayTask {
   fn run(&self) {
-    let aborted = SchedulerInner::run_task_with_catcher(self.failure_catcher.as_ref(), &self.task, &self.executor);
-    if !aborted && !self.handle.is_cancelled() {
+    let control = SchedulerInner::run_round_with_catcher(self.failure_catcher.as_ref(), &self.task, &self.executor);
+    if control == RepeatControl::Continue && !self.handle.is_cancelled() {
       if let Some(scheduler) = self.scheduler.upgrade() {
         let next_delay = round_up(self.delay, scheduler.tick_duration);
         let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
@@ -382,9 +384,9 @@ impl Clone for FixedRateTask {
 
 impl SchedulerTask for FixedRateTask {
   fn run(&self) {
-    let aborted = SchedulerInner::run_task_with_catcher(self.failure_catcher.as_ref(), &self.task, &self.executor);
+    let control = SchedulerInner::run_round_with_catcher(self.failure_catcher.as_ref(), &self.task, &self.executor);
     let prev_expected = self.next_run_nanos.fetch_add(self.interval_nanos, Ordering::AcqRel);
-    if !aborted && !self.handle.is_cancelled() {
+    if control == RepeatControl::Continue && !self.handle.is_cancelled() {
       if let Some(scheduler) = self.scheduler.upgrade() {
         let drift_nanos = scheduler.fixed_rate_clock_nanos().wrapping_sub(prev_expected);
         let next_delay_nanos = self.interval_nanos.saturating_sub(drift_nanos).max(1) as u64;
@@ -421,6 +423,15 @@ pub struct LightArrayRevolverScheduler {
 impl LightArrayRevolverScheduler {
   /// Creates a new revolving-wheel scheduler configured by `settings` and timed
   /// by `clock`.
+  ///
+  /// A tick below the supported minimum is raised to it when
+  /// [`SchedulerSettings::error_on_tick_duration_verification_failed`] is off.
+  /// A scheduler made here has no log, so it does not warn about the change.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the tick is below 1 ms, or below 10 ms on Windows, and
+  /// [`SchedulerSettings::error_on_tick_duration_verification_failed`] is on.
   pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
     Self { inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::Standalone(clock), None, false)) }
   }

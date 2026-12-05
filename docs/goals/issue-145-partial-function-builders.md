@@ -1,6 +1,6 @@
 # ゴール G0issue145：classic の部分関数ビルダーの2スイートを作らない区分で記録する
 
-[Issue #145](https://github.com/j5ik2o/fraktor-ng-rs/issues/145) と [Issue #146](https://github.com/j5ik2o/fraktor-ng-rs/issues/146)（Orca 項目222）の対象は、Pekko v1.7.1 の次の2つの Java テストである。`Match` は `PFBuilder` で部分関数を組むので、2つのノードを1つのゴールにまとめた。
+[Issue #145](https://github.com/ideo-plus/fraktor-rs/issues/145) と [Issue #146](https://github.com/ideo-plus/fraktor-rs/issues/146)（Orca 項目222）の対象は、Pekko v1.7.1 の次の2つの Java テストである。`Match` は `PFBuilder` で部分関数を組むので、2つのノードを1つのゴールにまとめた。
 
 - `PFBuilderTest`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/japi/pf/PFBuilderTest.java)、[原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/java/org/apache/pekko/japi/pf/PFBuilder.java)。1ケース
 - `MatchBuilderTest`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/java/org/apache/pekko/japi/MatchBuilderTest.java)、[原典の実装](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/java/org/apache/pekko/japi/pf/Match.java)。3ケース
@@ -18,7 +18,7 @@
 
 ## 経緯と決定
 
-1. main `95f19d0` を基準に、原典4ケースを先に移植した（隔離枝 [`j5ik2o/issue-145-146-match-builder`](https://github.com/j5ik2o/fraktor-ng-rs/tree/j5ik2o/issue-145-146-match-builder)、HEAD [`20fffb6`](https://github.com/j5ik2o/fraktor-ng-rs/commit/20fffb68592028789b48735716d100ce54538538)）。製品差分は0で、2本とも `E0432 unresolved import fraktor_actor::kernel::partial_function` の compile-red だった（`cargo test -p fraktor-actor --test pf_builder_test` と `--test match_builder_test` は終了値101。`verify_red.py` は2ノードとも `expected_compile_error`、`excluded: 0`）。already_green ではない。製品に部分関数や `Match` に当たる型がない。
+1. main `95f19d0` を基準に、原典4ケースを先に移植した（隔離枝 [`j5ik2o/issue-145-146-match-builder`](https://github.com/ideo-plus/fraktor-rs/tree/j5ik2o/issue-145-146-match-builder)、HEAD [`20fffb6`](https://github.com/ideo-plus/fraktor-rs/commit/20fffb68592028789b48735716d100ce54538538)）。製品差分は0で、2本とも `E0432 unresolved import fraktor_actor::kernel::partial_function` の compile-red だった（`cargo test -p fraktor-actor --test pf_builder_test` と `--test match_builder_test` は終了値101。`verify_red.py` は2ノードとも `expected_compile_error`、`excluded: 0`）。already_green ではない。製品に部分関数や `Match` に当たる型がない。
 2. 4ケースを移植するには、kernel に新しい公開モジュール（部分関数、そのビルダー、不成立の誤り）を足す必要があった。担当は公開する前に調整担当へ報告した。調べた範囲では、非公開のままでは検証できない。台帳のゲート（`verify_red.py`・`verify_green.py`）は `cargo test -p <crate> --test <stem>` で統合テストだけを走らせ、統合テストからは `pub` しか見えないためである。
 3. オーナーの決定（元帥の項目223、2026-11-25、副元帥経由）：「作らない区分を認める（理由を台帳に書いて対象外にする）」。Rust の言語機能で代わりが効く Java 向けの補助は、公開 API として作らない。
 4. 本 PR は、main `8c8d455` を起点にした別の枝で、台帳・文書・集計だけを変える。隔離枝から実装やコミットは取り込んでいない。製品の公開 API は足していない。隔離枝は先行テストと red の証拠として残す。
@@ -149,7 +149,7 @@ fn generic_class_with_predicate_alternative() {
 
 ## 独立レビュー（別系統のモデル）
 
-固定 HEAD `b20191f` を、Codex の GPT-6.2 Sol が読み取り専用で1回レビューした（`docs/decisions/takt-workflow-design.md` §2.6、[PR のコメント](https://github.com/j5ik2o/fraktor-ng-rs/pull/165#issuecomment-7147906343)）。4ケースを作らないとする個別判断は妥当で、台帳の不正な記録について P2 の指摘が3件あり、差し戻しになった。副元帥の承認で、同じ担当が1回だけ追加で直した。
+固定 HEAD `b20191f` を、Codex の GPT-6.2 Sol が読み取り専用で1回レビューした（`docs/decisions/takt-workflow-design.md` §2.6、[PR のコメント](https://github.com/ideo-plus/fraktor-rs/pull/165#issuecomment-7147906343)）。4ケースを作らないとする個別判断は妥当で、台帳の不正な記録について P2 の指摘が3件あり、差し戻しになった。副元帥の承認で、同じ担当が1回だけ追加で直した。
 
 | 指摘 | 対応 |
 |:---|:---|

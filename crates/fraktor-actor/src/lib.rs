@@ -1,4 +1,4 @@
-//! Actor core for fraktor-ng-rs.
+//! Actor core for fraktor-rs.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
@@ -11,12 +11,6 @@ extern crate std;
 
 #[cfg(feature = "std")]
 pub mod adaptor;
-
-pub use fraktor_actor_kernel::kernel;
-/// Registers a library's extension at link time. The macro is defined at the
-/// root of the kernel crate (`fraktor_actor_kernel::library_extension!`); this
-/// keeps its old path `fraktor_actor::library_extension!` (#950).
-pub use fraktor_actor_kernel::library_extension;
 
 /// The execution host of a build without the standard library.
 ///

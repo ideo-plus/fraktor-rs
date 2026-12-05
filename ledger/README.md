@@ -1,6 +1,6 @@
 # ledger — リポジトリ台帳（進捗の正）
 
-ここが fraktor-ng-rs の進捗の正になる場所である。台帳の本体は `nodes.yaml` である。
+ここが fraktor-rs の進捗の正になる場所である。台帳の本体は `nodes.yaml` である。
 2026-11-11 に、baseline から全 1,262 ノードを変換器で生成した。
 
 スキーマの叩き台は `docs/decisions/ledger-schema-draft.md`。

@@ -1,12 +1,12 @@
 # 単件の system drain でキューの容量を再利用する
 
-[#533](https://github.com/j5ik2o/fraktor-ng-rs/issues/533) では、ゲート内で system queue が1件なら `pop_front` し、キューの容量を残す。複数件は今までどおり一括取得する。基点は main の `d1f905a9c0aac9dfcfb78a8d97f6f60b64163508`。
+[#533](https://github.com/ideo-plus/fraktor-rs/issues/533) では、ゲート内で system queue が1件なら `pop_front` し、キューの容量を残す。複数件は今までどおり一括取得する。基点は main の `d1f905a9c0aac9dfcfb78a8d97f6f60b64163508`。
 
 ## 単件を繰り返すと毎回バッファを取り直す
 
-[#532](https://github.com/j5ik2o/fraktor-ng-rs/pull/532) が導入した `take_system_batch` は、件数にかかわらず `mem::take` でキューをバッファごと移す。単件を処理し終えると run がバッファを解放し、次の enqueue はゲート内でバッファを割り当て直す。
+[#532](https://github.com/ideo-plus/fraktor-rs/pull/532) が導入した `take_system_batch` は、件数にかかわらず `mem::take` でキューをバッファごと移す。単件を処理し終えると run がバッファを解放し、次の enqueue はゲート内でバッファを割り当て直す。
 
-先行測定では、同じ MailboxCell で Suspend と Resume を交互に一通ずつ enqueue、予約、run した。初回各1通とウォームアップ100組を除く20,000通で、enqueue の `alloc` は変更前の `bd440533` で0回、#532 の `909274f` で20,000回だった。後者は1回416バイトを要求し、同じ区間の run で20,000回解放した。予約と run の割り当てはいずれも0回だった。 [レビュー指摘](https://github.com/j5ik2o/fraktor-ng-rs/pull/532#discussion_r4737652292)
+先行測定では、同じ MailboxCell で Suspend と Resume を交互に一通ずつ enqueue、予約、run した。初回各1通とウォームアップ100組を除く20,000通で、enqueue の `alloc` は変更前の `bd440533` で0回、#532 の `909274f` で20,000回だった。後者は1回416バイトを要求し、同じ区間の run で20,000回解放した。予約と run の割り当てはいずれも0回だった。 [レビュー指摘](https://github.com/ideo-plus/fraktor-rs/pull/532#discussion_r4737652292)
 
 ## 取得と flag の更新を同じゲートで行う
 

@@ -37,8 +37,9 @@ crates の Pekko 由来の行には、ヘッダーへ表示を写す元の `原�
     --decisions   人の決定。既定は docs/design/issue-206-origin-decisions.tsv
     --out-tsv     既定は docs/design/issue-206-file-origin.tsv
     --out-summary 指定したときだけ集計の JSON を書く
+    --check       一覧を書かずに作り直し、コミットされた一覧とバイト単位で比べる（違えば 1 で終わる）
 
-対象の集合は `git ls-files` で決める（追跡していないファイルは入らない）。出力の TSV は、
+対象の集合は `git ls-files` で決める（追跡していないファイルと、シンボリックリンクは入らない）。出力の TSV は、
 このスクリプトと決定のファイルから作り直せる。ライセンス作業のためのファイル
 （SELF_EXCLUDE_FILES、SELF_EXCLUDE_DIRS）は走査しない。
 """
@@ -126,6 +127,9 @@ def target_files(repo):
     others = []
     for posix in sorted(name for name in out.stdout.split("\0") if name):
         path = repo / posix
+        # 追跡しているシンボリックリンクは、指す先のファイルが別の行で載るので飛ばす。
+        if path.is_symlink():
+            continue
         if not path.is_file():
             raise SystemExit(f"追跡しているのに作業ツリーに無いファイル: {posix}")
         parts = Path(posix).parts
@@ -163,10 +167,12 @@ def previous_rows(path):
     spdx_i = header.index("付けるSPDX")
     source_i = header.index("決定の出典")
     out = {}
-    for line in lines[1:]:
+    for number, line in enumerate(lines[1:], start=2):
         if not line:
             continue
         cells = line.split("\t")
+        if len(cells) != len(header):
+            raise SystemExit(f"{path}:{number}: 列の数が {len(cells)} で、見出しの {len(header)} と合わない")
         out[cells[path_i]] = (cells[flag_i], cells[reason_i], cells[spdx_i], cells[source_i])
     return out
 
@@ -275,14 +281,33 @@ def build_notice_hashes(rows, decided, origins, pekko):
     return hashes
 
 
-def write_tsv(path, rows, decided, origins, hashes, moved):
+def render_tsv(rows, decided, origins, hashes, moved):
     lines = ["\t".join(TSV_HEADER)]
     for rel, scope, verdict, kind, snippet, flag, reason in rows:
         spdx, source = decided[rel]
         sources, third = origins[rel]
         cells = [rel, verdict, kind, mask_moved(snippet.replace("\t", " "), moved), flag, reason, scope]
         lines.append("\t".join(cells + [spdx, source, ";".join(sources), ";".join(third), hashes[rel]]))
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
+
+
+def differing_lines(expected, actual):
+    """作り直した一覧と、コミットされた一覧の食い違う行（unified diff の `+`・`-` の行）。"""
+    import difflib
+
+    diff = difflib.unified_diff(
+        expected.splitlines(keepends=True), actual.splitlines(keepends=True), "committed", "regenerated", n=0
+    )
+    out = []
+    for line in diff:
+        if line[:1] not in "+-" or line[:3] in ("+++", "---"):
+            continue
+        # 行末が `\n` だけの行はそのまま出し、`\r\n` や末尾の改行の欠けは見える形で出す。
+        if line.endswith("\n") and not line.endswith("\r\n"):
+            out.append(line[:-1])
+        else:
+            out.append(line[0] + repr(line[1:]))
+    return out
 
 
 def summarize(rows, decided, origins, ledger):
@@ -334,6 +359,11 @@ def parse_args(argv):
         help="一覧の TSV（既定は docs/design/issue-206-file-origin.tsv）",
     )
     parser.add_argument("--out-summary", type=Path, default=None, help="集計の JSON（指定したときだけ書く）")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="一覧を書かずに作り直し、docs/design/issue-206-file-origin.tsv とバイト単位で比べる（違えば 1 で終わる）",
+    )
     parser.add_argument("--pekko-tree", type=Path, default=None, help="原典の展開先（省略時は一時ディレクトリ）")
     return parser.parse_args(argv)
 
@@ -349,7 +379,17 @@ def main(argv=None):
         decided = apply_decisions(rows, load_decisions(decisions_path), decisions_path.name)
         origins = build_origins(rows, texts, ledger, pekko)
         hashes = build_notice_hashes(rows, decided, origins, pekko)
-    write_tsv(args.out_tsv, rows, decided, origins, hashes, moved_ids(repo))
+    text = render_tsv(rows, decided, origins, hashes, moved_ids(repo))
+    if args.check:
+        committed_bytes = (repo / MANIFEST_DEFAULT).read_bytes()
+        if committed_bytes == text.encode("utf-8"):
+            print(f"{MANIFEST_DEFAULT}: 作り直した出力と一致する")
+            return 0
+        lines = differing_lines(committed_bytes.decode("utf-8", errors="replace"), text)
+        print(f"{MANIFEST_DEFAULT}: 作り直した出力と {len(lines)} 行が食い違う", file=sys.stderr)
+        print("\n".join(lines[:50]), file=sys.stderr)
+        return 1
+    args.out_tsv.write_text(text, encoding="utf-8")
     summary = summarize(rows, decided, origins, ledger)
     if args.out_summary:
         args.out_summary.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

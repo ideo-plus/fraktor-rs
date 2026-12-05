@@ -1,6 +1,6 @@
 # 設計：#181 TestFSMRefSpec（testkit の TestFSMRef を用意する）
 
-[Issue #181](https://github.com/j5ik2o/fraktor-ng-rs/issues/181) の第1段（設計だけ）の記録である。実装は、別の担当がこの設計をレビューして通ってから、別途指示を受けて行う。この文書は実装を含まない。
+[Issue #181](https://github.com/ideo-plus/fraktor-rs/issues/181) の第1段（設計だけ）の記録である。実装は、別の担当がこの設計をレビューして通ってから、別途指示を受けて行う。この文書は実装を含まない。
 
 対象は Pekko v2.0.0 の `testkit/src/test/scala/org/apache/pekko/testkit/TestFSMRefSpec.scala` である。原典の本体は `testkit/src/main/scala/org/apache/pekko/testkit/TestFSMRef.scala`（`TestActorRef` を継承し、`stateName`、`stateData`、`setState`、タイマの proxy を足したもの）と、`actor/src/main/scala/org/apache/pekko/actor/FSM.scala` である。
 
@@ -27,23 +27,23 @@
 
 作らない・除外の提案は0件である。本 Spec には、provider をクラス名で選ぶケースのような、JVM や設定ファイルに固有のケースは無い。HOCON の設定を写す部分も本 Spec には無い（`PekkoSpec` の設定は土台の話で、本 Spec のケースは設定値を見ていない）。そのため、前例（#154 の D1、G0b の決定 E）の「HOCON は型付きの入力にする」という判断は、本件では生成の選択肢（名前と supervisor）を型付きの引数で受ける形にだけ効く（§3）。
 
-注1（ケース1とケース2の同期性）：原典は `fsm ! "go"` の直後の行で `stateName` を読む。ケース2の「タイマを開始した後に `isTimerActive` が真」「取り消した後に偽」も、移植では制御メッセージを通るので同じく非同期である。原典の `TestActorRef` は CallingThreadDispatcher で動くので、送信がその場で処理される。今の fraktor-ng-rs の実行器では送信はキューに入り、待ちの運転手が処理するので、直後に読むと古い状態が見えうる。移植のテストは、送信の後で `awaitCond` に当たる `FraktorSpec::await_cond` で状態が変わるまで待ってから確かめる形にする。待ちは、ハンドルが持つ「処理を終えた制御メッセージの通し番号」が、送った最後の番号に達することでも待てるようにし、値の一致だけでは空振りで通らないようにする（§3.1、§4 の I6）。送信したその場で処理されるという強い同期性そのものを確かめる形への書き戻しは、testkit の CallingThreadDispatcher（[Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234) の段7b、[Issue #259](https://github.com/j5ik2o/fraktor-ng-rs/issues/259)）の後とする。これはケースの除外ではなく、待ち方の違いである。アサーションの内容（状態名と状態データの遷移）は弱めない。
+注1（ケース1とケース2の同期性）：原典は `fsm ! "go"` の直後の行で `stateName` を読む。ケース2の「タイマを開始した後に `isTimerActive` が真」「取り消した後に偽」も、移植では制御メッセージを通るので同じく非同期である。原典の `TestActorRef` は CallingThreadDispatcher で動くので、送信がその場で処理される。今の fraktor-rs の実行器では送信はキューに入り、待ちの運転手が処理するので、直後に読むと古い状態が見えうる。移植のテストは、送信の後で `awaitCond` に当たる `FraktorSpec::await_cond` で状態が変わるまで待ってから確かめる形にする。待ちは、ハンドルが持つ「処理を終えた制御メッセージの通し番号」が、送った最後の番号に達することでも待てるようにし、値の一致だけでは空振りで通らないようにする（§3.1、§4 の I6）。送信したその場で処理されるという強い同期性そのものを確かめる形への書き戻しは、testkit の CallingThreadDispatcher（[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234) の段7b、[Issue #259](https://github.com/ideo-plus/fraktor-rs/issues/259)）の後とする。これはケースの除外ではなく、待ち方の違いである。アサーションの内容（状態名と状態データの遷移）は弱めない。
 
 注2（ケース1の状態タイムアウト）：ケース1の後半は `setState(timeout = 100.millis)` の後、80〜500ミリ秒の範囲で状態タイムアウトが発火し、`StateTimeout` のイベントで状態2へ移ることを見る。今の `Fsm` にはタイマも状態タイムアウトも無い（§2）。この部分は §3.4 のタイマ発火の案（案Aか案Bか）をレビューで確定してから実装する。確定できない場合は、ケース1を「状態データの読み書き（タイムアウト以外）」と「状態タイムアウト」に分け、後者だけを保留として報告し、台帳を green にしない。
 
-## 2. 対応する本体が fraktor-ng-rs にすでにあるか
+## 2. 対応する本体が fraktor-rs にすでにあるか
 
 2026-11-26 の main（`f08cc4a`）で確かめた。
 
-| 原典の本体 | fraktor-ng-rs の現状 |
+| 原典の本体 | fraktor-rs の現状 |
 |:---|:---|
-| `FSM`（状態関数、`goto`、`stay`、`using`、遷移の通知） | ある。`crates/fraktor-actor/src/kernel/actor/fsm.rs` の `Fsm<S, D>` と `fsm_state.rs` の `FsmState<S, D>`（[Issue #194](https://github.com/j5ik2o/fraktor-ng-rs/issues/194)、PR #244 で `FsmView` が入った）。状態関数は `Props` の factory の中で `Fsm` の値として組み立てる形である |
+| `FSM`（状態関数、`goto`、`stay`、`using`、遷移の通知） | ある。`crates/fraktor-actor/src/kernel/actor/fsm.rs` の `Fsm<S, D>` と `fsm_state.rs` の `FsmState<S, D>`（[Issue #194](https://github.com/ideo-plus/fraktor-rs/issues/194)、PR #244 で `FsmView` が入った）。状態関数は `Props` の factory の中で `Fsm` の値として組み立てる形である |
 | `FSM.stateName`、`FSM.stateData`（本体の外から読む口） | 無い。`Fsm::current` は非公開で、外から読めるのは状態関数へ渡す `FsmView<S>`（`listener_count` と `state_name` だけ、データは無い）だけである |
 | `FSM.applyState`（`TestFSMRef.setState` の実体） | 無い。遷移は `Fsm::make_transition`（非公開）がイベント処理の中でだけ行う |
 | FSM のタイマ（`startTimerWithFixedDelay`、`startTimerAtFixedRate`、`startSingleTimer`、`cancelTimer`、`isTimerActive`、`isStateTimerActive`） | 無い。`fsm.rs` のモジュール文書が「Timers, state timeouts, and `onTermination` are not part of it」と明記している |
 | `StateTimeout` | 無い。`crates/` の全体に同名の型は無い |
 | `ActorContext` から scheduler を取る口 | 無い。`ActorContext` の公開メソッドにスケジューリングは無く、`ActorSystem` にも scheduler の公開口は無い（testkit には `ManualScheduler` があるが、アクターへはつながっていない） |
-| `TestActorRef`（`TestFSMRef` の親クラス） | 無い。`crates/fraktor-testkit` に同名の型は無い。[Issue #182](https://github.com/j5ik2o/fraktor-ng-rs/issues/182) で別に移す対象である |
+| `TestActorRef`（`TestFSMRef` の親クラス） | 無い。`crates/fraktor-testkit` に同名の型は無い。[Issue #182](https://github.com/ideo-plus/fraktor-rs/issues/182) で別に移す対象である |
 | `TestFSMRef` | 無い。台帳の `needs` の `test-fsm-ref` が未充足である |
 | 任意の親の下に子を作る口（ケース5と6の supervisor 指定） | ある。`ActorSystem::downgrade()` が返す `WeakActorSystem::spawn_child(parent, props, name, strategy)` が、親と名前を指定した生成を持つ |
 | guardian（ケース3の既定の supervisor） | ある。`ActorSystem::resolve_actor_ref` で `/user` のパスを解決できる |
@@ -194,9 +194,9 @@ where S: Clone + PartialEq + Send + Sync + 'static, D: Clone + Send + 'static {
 
 supervisor を指定する生成には、名前の拒否を `Result` で返す口が要る。既存の口を探した結果、`WeakActorSystem::spawn_child` は名前を拒否されると panic する形しかなく、`ActorSystem` 側には `try_actor_of`（トップレベル用）があるが、任意の親の下で `Result` を返す口は無い。並行の PR にも同じ口は無いことを確かめたうえで、kernel に `WeakActorSystem::try_spawn_child(parent, props, name, strategy) -> Result<ActorRef, ActorCreationError>` を足し、`spawn_child` はその上に panic する形で残す。渡す監督戦略は既定の戦略である。新しい公開 API なので、§8 の確認点に挙げる。
 
-子の生成の経路は、今は名前の検査だけであり、トップレベルの生成が通る設定の検証（dispatcher とルーターの検証）を通らない。戻り値を `ActorCreationError` にすると、設定の検証もされると読める形になるので、子の経路にも同じ検証を通す。入口によって検査が違う形は、[Issue #278](https://github.com/j5ik2o/fraktor-ng-rs/issues/278) がトップレベルで直している欠陥の型であり、子の側で同じ形を作らない。実装の段では、既存の検証の関数を探して子の経路からも使う。`try_spawn_child` の名前の引数は、既存の `spawn_child` と `try_actor_of` に揃えて `Option<&str>` とする。名前なしの生成（ケース5の、supervisor を指定して名前は自動採番の形）が要るためである。`spawn_child` は、名前ありと名前なしの両方を `try_spawn_child` へ委譲し、誤りでは panic する形に載せ替える。親がもう生きていない場合と、システムが終了している場合は、`try_spawn_child` では `Err` を返し（トップレベルの `try_spawn_user` が終了を `Err` で返す形に揃える）、`spawn_child` の panic はその上に残る。
+子の生成の経路は、今は名前の検査だけであり、トップレベルの生成が通る設定の検証（dispatcher とルーターの検証）を通らない。戻り値を `ActorCreationError` にすると、設定の検証もされると読める形になるので、子の経路にも同じ検証を通す。入口によって検査が違う形は、[Issue #278](https://github.com/ideo-plus/fraktor-rs/issues/278) がトップレベルで直している欠陥の型であり、子の側で同じ形を作らない。実装の段では、既存の検証の関数を探して子の経路からも使う。`try_spawn_child` の名前の引数は、既存の `spawn_child` と `try_actor_of` に揃えて `Option<&str>` とする。名前なしの生成（ケース5の、supervisor を指定して名前は自動採番の形）が要るためである。`spawn_child` は、名前ありと名前なしの両方を `try_spawn_child` へ委譲し、誤りでは panic する形に載せ替える。親がもう生きていない場合と、システムが終了している場合は、`try_spawn_child` では `Err` を返し（トップレベルの `try_spawn_user` が終了を `Err` で返す形に揃える）、`spawn_child` の panic はその上に残る。
 
-既存の公開 API である `ActorContext::actor_of`（名前ありの子の生成で、`InvalidActorNameException` を返す）は、戻り値の型を変えない。設定の検証は、issue #247（ https://github.com/j5ik2o/fraktor-ng-rs/issues/247 ）が直すまでは名前の検査だけとする（既知のずれであり、理由は §9 の末尾に書く）。#247 で、`actor_of` も設定の検証を通す形に `try_spawn_child` とそろえる。
+既存の公開 API である `ActorContext::actor_of`（名前ありの子の生成で、`InvalidActorNameException` を返す）は、戻り値の型を変えない。設定の検証は、issue #247（ https://github.com/ideo-plus/fraktor-rs/issues/247 ）が直すまでは名前の検査だけとする（既知のずれであり、理由は §9 の末尾に書く）。#247 で、`actor_of` も設定の検証を通す形に `try_spawn_child` とそろえる。
 
 ケース3〜6が原典で確かめる `underlyingActor.supervisor` と `underlyingActor.name` は、原典ではアクターが構築時に `context.parent` と `context.self.path.name` を自分のフィールドへ記録したものである。移植では、本体を返さないので、`TestFsmRef` が生成時に決まった supervisor と名前を保持して返す。ただし、それだけをテストで引数と比べるのは、自分の入力を返すだけの同語反復になり、実際にその親の子としてその名前で作られたことを確かめていない。そこで、パスでの確認を必須にする。`actor_ref().path().parent()` が supervisor のパス（ケース3では `resolve_actor_ref` で解決した `/user` の guardian のパス）と等しいことと、`actor_ref().path()` の名前が指定の名前であることを、ケース3〜6のすべてで見る。加えて、テストの機械の状態関数がメッセージを受けたときに `context.self_ref()`（アクター自身から見た参照）を記録し、その path の親と名前も同じであることを確かめる。原典のアクターが `context.parent` と `context.self.path.name` を自分のフィールドへ記録する形と同じで、面は増やさない。
 
@@ -212,7 +212,7 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 - kernel は時間を数えない。発火の要求の出口を1つだけ作る。ハンドルが「張った、取り消した」の記録を持ち、testkit の期限のスレッドがそれを読んで、期限が来たら世代を載せた印を送り返すだけにする。判定は受信の中で行う。
 - 期限のスレッドは、`TestFsmRef` の drop と、対象のアクターの停止で止める。
 
-案B（`ActorContext` に scheduler の口を足す形）は採らない。kernel の `Scheduler` の port は [Issue #234](https://github.com/j5ik2o/fraktor-ng-rs/issues/234) の段6（[Issue #257](https://github.com/j5ik2o/fraktor-ng-rs/issues/257)）が持ち主であり、いま本件がその port の形と公開 API を先に決めると二重になる。案Aでも kernel は時間を数えず、Scheduler の port 越しに時刻へ触れるという移植の規約に反しない。kernel の `Fsm` に公開のタイマ API を足さない限り、案Aは「testkit の外では発火しない」という約束を足すことにはならず、未移植の機能が無いだけである。その代わり、API 文書で「タイマは `TestFsmRef` の下でだけ動く」と約束しないことと、`fsm.rs` のモジュール文書の「Timers … are not part of it」を、表と判定はあるが発火は段6の port の後である、という正確な文へ直すことが条件である。
+案B（`ActorContext` に scheduler の口を足す形）は採らない。kernel の `Scheduler` の port は [Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234) の段6（[Issue #257](https://github.com/ideo-plus/fraktor-rs/issues/257)）が持ち主であり、いま本件がその port の形と公開 API を先に決めると二重になる。案Aでも kernel は時間を数えず、Scheduler の port 越しに時刻へ触れるという移植の規約に反しない。kernel の `Fsm` に公開のタイマ API を足さない限り、案Aは「testkit の外では発火しない」という約束を足すことにはならず、未移植の機能が無いだけである。その代わり、API 文書で「タイマは `TestFsmRef` の下でだけ動く」と約束しないことと、`fsm.rs` のモジュール文書の「Timers … are not part of it」を、表と判定はあるが発火は段6の port の後である、という正確な文へ直すことが条件である。
 
 後追いを別件として切る。段6（#257）が入ったら、発火の要求の出口を Scheduler の port へ差し替え、そのときに FSM の内側からのタイマの公開 API を足して、FSMTimingSpec と FSMActorSpec へ進む。kernel の表と判定は作り直さずに済む形にしてある。
 
@@ -224,7 +224,7 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 
 同期の `TestFsmRef::set_state` は、Pekko の `TestFSMRef.setState` と同じく旧予約と世代を保つ（#370）。明示した有限期限は同じ世代に追加する。たとえば旧50 ms、新200 msなら、各期限にその時点の状態へ `StateTimeout` が届く。公開の `FsmControl::SetState` をメールボックスに送る場合と汎用の直接受信に渡す場合は、先に旧予約を取り消し、世代を進める。
 
-同期経路では、`test-support` の `FsmHandle::set_state_on_caller` が呼び出し固有の確認メッセージを送り、先行メッセージの処理を待つ。executor の貸出中に確認を再検査し、遷移とタイマ操作の反映を終えてから、その要求専用の返信で超過を返す。遷移やタイマ操作の失敗、本体の停止は超過より先に呼び手へ伝わる。期限を省略すると旧予約は残る。遷移先の既定期限を追加する仕様は #375 で追跡する。固定版 `5114e7e` に、その[設計](https://github.com/j5ik2o/fraktor-ng-rs/blob/5114e7e16c30de18661d4528509327f7c164872b/docs/design/issue-370-375-set-state-timer.md)と[Quint モデル](https://github.com/j5ik2o/fraktor-ng-rs/blob/5114e7e16c30de18661d4528509327f7c164872b/crates/fraktor-actor/specs/test_fsm_ref.qnt)を保存している。
+同期経路では、`test-support` の `FsmHandle::set_state_on_caller` が呼び出し固有の確認メッセージを送り、先行メッセージの処理を待つ。executor の貸出中に確認を再検査し、遷移とタイマ操作の反映を終えてから、その要求専用の返信で超過を返す。遷移やタイマ操作の失敗、本体の停止は超過より先に呼び手へ伝わる。期限を省略すると旧予約は残る。遷移先の既定期限を追加する仕様は #375 で追跡する。固定版 `5114e7e` に、その[設計](https://github.com/ideo-plus/fraktor-rs/blob/5114e7e16c30de18661d4528509327f7c164872b/docs/design/issue-370-375-set-state-timer.md)と[Quint モデル](https://github.com/ideo-plus/fraktor-rs/blob/5114e7e16c30de18661d4528509327f7c164872b/crates/fraktor-actor/specs/test_fsm_ref.qnt)を保存している。
 
 ### 3.6 no_std で書けるか
 
@@ -252,7 +252,7 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 | 入力 | 何が起きうるか | 扱い |
 |:---|:---|:---|
 | 空文字のタイマ名 | 原典は名前を検証しないので、空文字も1つの名前として動く | 拒否しない。空文字をキーとして表に入れる。テストに1件足す（原典外） |
-| 空文字のアクター名（ケース4と6） | 既存の名前の検証（`actor_of_named`、つまり `try_actor_of` の経路）が拒否する | `Err` を返す。原典は例外を投げるので、対応する失敗として扱う。`with_name` は、名前付き生成を1本化する [PR #281](https://github.com/j5ik2o/fraktor-ng-rs/pull/281)（#278）のマージの後に、その経路へ乗せる |
+| 空文字のアクター名（ケース4と6） | 既存の名前の検証（`actor_of_named`、つまり `try_actor_of` の経路）が拒否する | `Err` を返す。原典は例外を投げるので、対応する失敗として扱う。`with_name` は、名前付き生成を1本化する [PR #281](https://github.com/ideo-plus/fraktor-rs/pull/281)（#278）のマージの後に、その経路へ乗せる |
 | ワイルドカードを含む名前 | アクター名の検証は既存の経路の仕事である。タイマ名にはワイルドカードの意味論は無い（完全一致のキーである） | タイマ名は展開や照合をしない。連続したワイルドカード文字もただの文字列として扱う |
 | 非常に長いタイマ名・状態名 | 確保は文字列の長さに比例する | 上限は設けない（原典も設けない）。PBT の抽選に長い文字列を含める |
 | タイムアウト `Duration::ZERO` | 期限が即時になる | 状態タイマは次の機会に発火する。テストでは `await_cond` で届くことを確かめる |
@@ -274,7 +274,7 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 
 ### PBT は足す
 
-原典外の性質テストを `crates/fraktor-testkit/tests/test_fsm_ref_property_test.rs` に足す。依存は足さず、既存の移植（#177 など）と同じく固定 seed の SplitMix64 で抽選する（`proptest` の採否は [Issue #212](https://github.com/j5ik2o/fraktor-ng-rs/issues/212) の判断に従う）。
+原典外の性質テストを `crates/fraktor-testkit/tests/test_fsm_ref_property_test.rs` に足す。依存は足さず、既存の移植（#177 など）と同じく固定 seed の SplitMix64 で抽選する（`proptest` の採否は [Issue #212](https://github.com/ideo-plus/fraktor-rs/issues/212) の判断に従う）。
 
 | 番号 | 性質 | 確かめる不変条件 |
 |:---:|:---|:---|
@@ -382,11 +382,11 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 
 テストの担当が足した面：`TestFsmRef::send_sentinel` と `TestFsmRef::processed_sequence`（kernel 側の番兵の組み立てと処理済みの番号の読み取りは feature `test-support` の下）。理由：§3.1・P1・I5 の番兵の待ちを書くため。
 
-実装で設計から変えた点：`ActorContext::actor_of` へ設定の検証を足すと、移植済みの SupervisorMiscSpec（設定に無いディスパッチャ名で子を作るケース）が壊れるため、検証の追加を取り下げた。定義に無いディスパッチャ名を受け入れるのは既知のずれとして issue #247（ https://github.com/j5ik2o/fraktor-ng-rs/issues/247 ）で直す（中将の判断、2026-11-27）。
+実装で設計から変えた点：`ActorContext::actor_of` へ設定の検証を足すと、移植済みの SupervisorMiscSpec（設定に無いディスパッチャ名で子を作るケース）が壊れるため、検証の追加を取り下げた。定義に無いディスパッチャ名を受け入れるのは既知のずれとして issue #247（ https://github.com/ideo-plus/fraktor-rs/issues/247 ）で直す（中将の判断、2026-11-27）。
 
 ## 10. #390：`set_state` を呼んだ側で動かす（2026-11-29）
 
-[Issue #390](https://github.com/j5ik2o/fraktor-ng-rs/issues/390) の設計である。`TestFsmRef::set_state` の遷移と上限の判定が、非同期に書かれるスナップショットに頼っている。原典は、呼んだ側のスレッドで機械を直接動かす。この節は、その約束を利用者に見える形で写す。同じ所にある [#380](https://github.com/j5ik2o/fraktor-ng-rs/issues/380)（遷移で張ったタイマをその場で届けない）も同じ実装 PR で閉じる（§10.6、§10.8 の D4）。
+[Issue #390](https://github.com/ideo-plus/fraktor-rs/issues/390) の設計である。`TestFsmRef::set_state` の遷移と上限の判定が、非同期に書かれるスナップショットに頼っている。原典は、呼んだ側のスレッドで機械を直接動かす。この節は、その約束を利用者に見える形で写す。同じ所にある [#380](https://github.com/ideo-plus/fraktor-rs/issues/380)（遷移で張ったタイマをその場で届けない）も同じ実装 PR で閉じる（§10.6、§10.8 の D4）。
 
 行番号は、断らない限り main `3204849` のものである。原典は Apache Pekko v2.0.0 で、`git -C ~/Sources/github.com/j5ik2o/pekko show v2.0.0:<path>` で読んだ。
 

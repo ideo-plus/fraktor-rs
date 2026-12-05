@@ -1,4 +1,4 @@
-# Pekko 移植の規約（fraktor-ng-rs）
+# Pekko 移植の規約（fraktor-rs）
 
 Pekko v2.0.0 のテストを正とする規約の要約。矛盾時は決定文書を優先。
 

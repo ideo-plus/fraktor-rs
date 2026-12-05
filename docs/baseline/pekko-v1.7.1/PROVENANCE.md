@@ -10,7 +10,7 @@
   （Fable への判断層設計の投入用に 2026-11-11 に作成されたパッケージ）
 - zip の SHA-256: `985b361710ccd00ba3dd2ec386b49710067b9cb6c9b0983623fd4b77c4e5efba`
 - zip 原物の保管場所: Muse ワークスペース（`~/workspace/your_files/`）。git には入れない
-- fraktor-ng-rs への取り込み決定: 2026-11-11（凍結＋PROVENANCE 方式をユーザーが採用）
+- fraktor-rs への取り込み決定: 2026-11-11（凍結＋PROVENANCE 方式をユーザーが採用）
 - 分析対象: Apache Pekko `https://github.com/apache/pekko.git`、基準タグ **v1.7.1**
   （安定版 v1.x 系の最大。v1.8.0-M0 等のマイルストーンと RC は除外）
 - 分析の生成物一式（再実行可能な抽出スクリプト含む）はワークスペースの
