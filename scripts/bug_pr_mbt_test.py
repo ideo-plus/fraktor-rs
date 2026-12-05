@@ -222,6 +222,17 @@ class BugPullRequestTests(unittest.TestCase):
         self.assertTrue(verdict.passed, verdict)
         self.assertIn(f"`{SOURCE}` の `a_replay`", verdict.issues[0].details[0])
 
+    def test_removing_a_raw_c_string_outside_the_replay_does_not_satisfy(self):
+        self.repo.write(SOURCE, 'const UNUSED: &core::ffi::CStr = cr#"a" { "b"#;\n' + RUST)
+        self.base = self.repo.commit("raw C string before the replay")
+        self.repo.write(SOURCE, RUST)
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        verdict = self.verdict("MBT #1: bug-1")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SOURCE}` の `a_replay`", verdict.issues[0].details[0])
+
     def test_an_unrelated_spec_does_not_satisfy(self):
         self.repo.write(OTHER_SPEC, "module other {\n  val x = 2\n}\n")
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
