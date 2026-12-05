@@ -557,6 +557,26 @@
       "step": "cargo test",
       "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_queue_is_kept_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-sender-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_sender_entering_the_system",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_sender_enters_the_system_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-in-hand-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_kept_message_in_hand",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_in_hand_is_kept_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
     }
   },
   "crates/fraktor-actor/specs/fsm_handle_reentry.qnt": {
