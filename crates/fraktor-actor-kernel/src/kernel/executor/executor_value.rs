@@ -4443,9 +4443,9 @@ impl SharedTables {
         }
       },
     }
-    if parent == &self.user_guardian {
+    if parent == &self.user_guardian || parent == &self.system_guardian {
       if let Some(name) = name {
-        if self.tree.has_child_name(&self.user_guardian.path(), name) {
+        if self.tree.has_child_name(&parent.path(), name) {
           return Err(InvalidActorNameException::name_taken(name).into());
         }
       }
@@ -4465,6 +4465,15 @@ impl SharedTables {
       self.point_child(child.key());
     }
     Ok(child)
+  }
+
+  /// Starts a named actor below `/system`, as `systemActorOf` attaches a
+  /// child to the system guardian (`ActorSystem.scala:941-942`). The system
+  /// guardian supervises it with the default strategy, as Pekko's
+  /// `systemGuardianStrategy` does (`ActorRefProvider.scala:539`).
+  pub(crate) fn try_spawn_system_actor(&self, props: Props, name: &str) -> Result<ActorRef, ActorCreationError> {
+    let system_guardian = self.system_guardian.clone();
+    self.try_spawn_child_from_weak(&system_guardian, props, Some(name), SupervisorStrategy::default_strategy())
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
