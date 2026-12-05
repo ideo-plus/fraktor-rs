@@ -97,8 +97,8 @@ fn props(trace: &Trace, fail_start: Option<FailureSentinel>) -> Props {
 
 fn escalate(trace: &Trace, stage: &'static str) -> SupervisorStrategy {
   let trace = trace.clone();
-  SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded).with_decider(move |actor, kind| {
-    record(&trace, format!("{stage} {kind:?} {}", actor.path()));
+  SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded).with_decider(move |actor, cause| {
+    record(&trace, format!("{stage} {:?} {}", cause.kind(), actor.path()));
     Directive::Escalate
   })
 }
@@ -293,9 +293,9 @@ fn exercise_post_restart(system_branch: bool) {
   let trace = Trace::default();
   let selected = trace.clone();
   // Without a dead-letter listener, the first child installs the governing strategy.
-  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
-    record(&selected, format!("{kind:?} {}", child.path()));
-    if kind == FailureKind::PostRestart {
+  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, cause| {
+    record(&selected, format!("{:?} {}", cause.kind(), child.path()));
+    if cause.kind() == FailureKind::PostRestart {
       Directive::Escalate
     } else {
       Directive::Restart

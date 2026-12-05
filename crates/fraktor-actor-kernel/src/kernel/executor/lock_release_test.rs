@@ -237,9 +237,9 @@ fn an_explicit_decider_runs_and_releases_its_capture_outside_the_executor_locks(
       let weak_capture = Arc::downgrade(&capture);
       let calls = Arc::new(AtomicUsize::new(0));
       let called = Arc::clone(&calls);
-      let strategy = SupervisorStrategy::default_strategy().with_decider(move |child, kind| {
+      let strategy = SupervisorStrategy::default_strategy().with_decider(move |child, cause| {
         assert!(capture.locks.enter().is_some());
-        assert_eq!(kind, FailureKind::Killed);
+        assert_eq!(cause.kind(), FailureKind::Killed);
         assert!(capture.locks.tables().unwrap().has_entry(child));
         called.fetch_add(1, Ordering::SeqCst);
         Directive::Stop

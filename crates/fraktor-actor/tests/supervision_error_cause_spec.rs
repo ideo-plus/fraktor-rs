@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::logging::{Error, LogClass, LogEvent, LogPublisher};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorKilledException, Kill, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -795,4 +795,58 @@ fn r10_shared_cause_reads_concurrently_without_a_loan() {
   let delivered = error.cause().expect("the shared cause is kept");
   let typed = delivered.downcast::<SharedCause>().expect("the shared cause downcasts");
   assert!(Arc::ptr_eq(&sent, &typed), "the shared allocation must be the one the logger sent");
+}
+
+// #714: a `Kill` fails the actor with an ActorKilledException
+// (ActorCell.scala:521, Actor.scala:177); the parent's decider and the
+// `Error` event the parent publishes carry that one value.
+#[test]
+fn r11_kill_hands_the_same_actor_killed_exception_to_the_decider_and_the_event() {
+  struct KillParent {
+    decided: Arc<Mutex<Vec<bool>>>,
+    child: Arc<Mutex<Option<ActorRef>>>,
+  }
+
+  impl Actor for KillParent {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let child = context.actor_of(Props::new(|| StrPanicActor), "killed").expect("start the child");
+      *self.child.lock().unwrap() = Some(child);
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+    fn supervisor_strategy(&self) -> SupervisorStrategy {
+      let decided = Arc::clone(&self.decided);
+      SupervisorStrategy::default_strategy().with_decider(move |child, cause| {
+        decided.lock().unwrap().push(cause.is::<ActorKilledException>());
+        SupervisorStrategy::default_decider(child, cause)
+      })
+    }
+  }
+
+  let mut system = new_system("CauseR11Kill");
+  let errors = subscribe_errors(&mut system);
+  let decided = Arc::new(Mutex::new(Vec::new()));
+  let child_slot = Arc::new(Mutex::new(None));
+  system.actor_of(Props::new({
+    let (decided, child_slot) = (Arc::clone(&decided), Arc::clone(&child_slot));
+    move || KillParent { decided: Arc::clone(&decided), child: Arc::clone(&child_slot) }
+  }));
+  system.run_until_idle();
+  let child = child_slot.lock().unwrap().clone().expect("the parent started its child");
+
+  child.tell(Kill, system.dead_letters());
+  system.run_until_idle();
+
+  assert_eq!(*decided.lock().unwrap(), vec![true], "the decider reads an ActorKilledException");
+  let recorded = errors.lock().unwrap();
+  let killed = recorded
+    .iter()
+    .find(|error| error.cause_name() == Some("ActorKilledException"))
+    .unwrap_or_else(|| panic!("Kill publishes ActorKilledException: {:?}", describe_errors(recorded.iter())));
+  assert!(killed.is_cause::<ActorKilledException>());
+  assert_eq!(
+    killed.with_cause_ref::<ActorKilledException, _>(|cause| cause.message().to_string()),
+    Ok(Some(String::from("Kill")))
+  );
 }

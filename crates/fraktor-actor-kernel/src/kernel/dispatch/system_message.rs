@@ -78,8 +78,10 @@ pub(crate) struct RestartCause {
   /// The value that caused the failure, carried across the restart the way
   /// Pekko's `Recreate` carries the `Throwable` it answered.
   pub(crate) cause_payload: Option<ErrorCause>,
-  /// The original actor's path when the cause is an initialization exception.
-  pub(crate) initialization_path: Option<Arc<ActorPath>>,
+  /// The actor the cause's wrapper names: the original actor of an
+  /// initialization exception, or the actor whose restart failed for a
+  /// failed restart ([`FailureKind::PostRestart`]).
+  pub(crate) actor_path: Option<Arc<ActorPath>>,
 }
 
 impl RestartCause {
@@ -97,7 +99,7 @@ impl RestartCause {
         message: CauseMessage::new(original.message.as_str().into()),
         cause_type: original.cause_type,
         cause_payload: original.cause_payload.clone(),
-        initialization_path: original.initialization_path.clone(),
+        actor_path: original.actor_path.clone(),
       });
       caused_by.extend(original.message.caused_by.iter().cloned());
     }
@@ -106,7 +108,10 @@ impl RestartCause {
       message: CauseMessage { text: failure.message.clone(), caused_by },
       cause_type: failure.cause_type,
       cause_payload: failure.cause_payload.clone(),
-      initialization_path: failure.initialization_path.clone(),
+      actor_path: match failure.restart_cause.as_deref() {
+        | Some((path, _)) => Some(Arc::new(path.clone())),
+        | None => failure.initialization_path.clone(),
+      },
     }
   }
 }
@@ -138,6 +143,11 @@ impl CauseMessage {
   /// Returns the failure's own message.
   pub(crate) fn as_str(&self) -> &str {
     &self.text
+  }
+
+  /// Returns the causes the reported failure wraps, nearest first.
+  pub(crate) fn caused_by(&self) -> &[RestartCause] {
+    &self.caused_by
   }
 }
 

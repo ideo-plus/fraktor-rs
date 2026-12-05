@@ -57,7 +57,7 @@ use crate::kernel::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
-  supervision::{Directive, SupervisorStrategy},
+  supervision::{Directive, FailureCause, SupervisorStrategy},
   sync::{Arc, Weak},
 };
 
@@ -314,7 +314,7 @@ fn restart_requests(tables: &SharedTables, parent: &ActorRef, child: &ActorRef) 
 fn spawn_child(system: &ActorSystem, parent: &ActorRef, shared: &Shared, creations: &Arc<AtomicUsize>) -> ActorRef {
   let decider = {
     let shared = shared.clone();
-    move |child: &ActorRef, failure| {
+    move |child: &ActorRef, failure: &FailureCause| {
       let choice = {
         let mut script = shared.lock().unwrap();
         script.decisions += 1;
