@@ -284,6 +284,7 @@ dependencies = [
 name = "fraktor-testkit-typed"
 version = "0.0.0"
 dependencies = [
+ "fraktor-actor",
  "fraktor-actor-kernel",
  "fraktor-actor-typed",
  "serde",

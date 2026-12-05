@@ -1,0 +1,162 @@
+//! The typed actors of a kernel system, seen through the test kit (#1394):
+//! the adapter delivers messages and signals as Pekko's `ActorAdapter` does,
+//! and the probe's checks fail where Pekko's fail.
+
+use std::{
+  panic::{self, AssertUnwindSafe},
+  sync::{Arc, Weak},
+  time::Duration,
+};
+
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::{Behavior, Behaviors, Signal},
+};
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+const SHORT: Duration = Duration::from_millis(50);
+
+fn panic_message(action: impl FnOnce()) -> String {
+  let payload = panic::catch_unwind(AssertUnwindSafe(action)).expect_err("the check passes");
+  match (payload.downcast_ref::<String>(), payload.downcast_ref::<&str>()) {
+    | (Some(text), _) => text.clone(),
+    | (None, Some(text)) => (*text).to_owned(),
+    | (None, None) => String::from("<non-text panic>"),
+  }
+}
+
+fn echo(probe: ActorRef<String>) -> Behavior<String> {
+  Behaviors::receive_message(move |message: String| {
+    probe.tell(message);
+    Behaviors::same()
+  })
+}
+
+#[test]
+fn a_spawned_behavior_receives_what_its_reference_is_sent() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(echo(probe.actor_ref().clone()));
+  actor.tell(String::from("hello"));
+  probe.expect_message(String::from("hello"));
+}
+
+#[test]
+fn post_stop_goes_to_the_behavior_that_returned_stopped() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let reply = probe.actor_ref().clone();
+  let actor = kit.spawn(Behaviors::receive_with_signal(
+    |_, _: String| Behaviors::stopped(),
+    move |_, signal| {
+      if *signal == Signal::PostStop {
+        reply.tell(String::from("post-stop"));
+      }
+      Behaviors::same()
+    },
+  ));
+  actor.tell(String::from("stop"));
+  probe.expect_message(String::from("post-stop"));
+  probe.expect_terminated(&actor);
+}
+
+#[test]
+fn a_deferred_behavior_that_never_started_is_not_sent_post_stop() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let actor: ActorRef<String> = kit.spawn(Behaviors::setup(|_| Behaviors::stopped::<String>()));
+  probe.expect_terminated(&actor);
+  probe.expect_no_message();
+}
+
+#[test]
+fn the_test_kit_names_and_stops_the_actors_it_spawns() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn_named(echo(probe.actor_ref().clone()), "echo");
+  assert_eq!(actor.path().to_string_without_address(), "/user/echo");
+  kit.stop(&actor);
+  probe.expect_terminated(&actor);
+}
+
+#[test]
+fn a_spawn_the_guardian_refuses_answers_with_a_stopped_actor() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  kit.spawn_named(Behaviors::ignore::<String>(), "taken");
+  let refused = kit.spawn_named(Behaviors::ignore::<String>(), "taken");
+  assert!(refused.path().name().starts_with('$'), "{refused:?}");
+  probe.expect_terminated(&refused);
+}
+
+#[test]
+fn expecting_another_message_fails() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  probe.actor_ref().tell(String::from("a"));
+  let message = panic_message(|| {
+    probe.expect_message(String::from("b"));
+  });
+  assert_eq!(message, "expected \"b\", found \"a\"");
+}
+
+#[test]
+fn expecting_a_message_that_never_arrives_times_out() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let message = panic_message(|| {
+    probe.expect_message_within(SHORT, String::from("b"));
+  });
+  assert_eq!(message, "timeout (50ms) during expectMessage while waiting for \"b\"");
+}
+
+#[test]
+fn expecting_no_message_fails_when_one_arrives() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  probe.actor_ref().tell(String::from("a"));
+  let message = panic_message(|| probe.expect_no_message());
+  assert_eq!(message, "Received unexpected message \"a\"");
+}
+
+#[test]
+fn expecting_the_termination_of_a_running_actor_times_out() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn_named(Behaviors::ignore::<String>(), "running");
+  let message = panic_message(|| probe.expect_terminated_within(&actor, SHORT));
+  assert_eq!(message, "timeout (50ms) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop");
+}
+
+#[test]
+fn expecting_the_termination_of_one_actor_fails_when_another_stops() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let first = kit.spawn_named(Behaviors::ignore::<String>(), "first");
+  let second = kit.spawn_named(Behaviors::ignore::<String>(), "second");
+  panic_message(|| probe.expect_terminated_within(&first, SHORT));
+  kit.stop(&first);
+  let message = panic_message(|| probe.expect_terminated(&second));
+  assert_eq!(
+    message,
+    "expected [pekko://ActorTestKitTest/user/second] to stop, but saw [pekko://ActorTestKitTest/user/first] stop"
+  );
+}
+
+#[test]
+fn shutting_down_drops_the_behaviors_of_the_actors() {
+  let held = Arc::new(());
+  let weak: Weak<()> = Arc::downgrade(&held);
+  {
+    let mut kit = ActorTestKit::new("ActorTestKitTest");
+    let probe = kit.create_test_probe::<String>();
+    let actor = kit.spawn(Behaviors::receive_message(move |_: String| {
+      let _held = &held;
+      Behaviors::same()
+    }));
+    actor.tell(String::from("touch"));
+    probe.expect_no_message();
+    kit.shutdown_test_kit();
+  }
+  assert!(weak.upgrade().is_none(), "a behavior outlived its system");
+}

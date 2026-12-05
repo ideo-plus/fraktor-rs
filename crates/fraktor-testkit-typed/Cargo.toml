@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+fraktor-actor = { path = "../fraktor-actor" }
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-typed = { path = "../fraktor-actor-typed" }
 
@@ -53,6 +54,11 @@ path = "tests/testkit/behavior_test_kit_spec.rs"
 [[test]]
 name = "behavior_test_kit_effect_test"
 path = "tests/testkit/behavior_test_kit_effect_test.rs"
+
+# The typed actors of a kernel system through ActorTestKit and TestProbe (#1394).
+[[test]]
+name = "actor_test_kit_test"
+path = "tests/testkit/actor_test_kit_test.rs"
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }

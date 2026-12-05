@@ -1,0 +1,73 @@
+//! The timeouts of the typed test kit.
+
+use std::time::Duration;
+
+/// The timeouts the typed test kit waits with.
+///
+/// Mirrors `org.apache.pekko.actor.testkit.typed.TestKitSettings` with the
+/// values of its `reference.conf`: every timeout is dilated by the time
+/// factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TestKitSettings {
+  time_factor: f64,
+}
+
+impl TestKitSettings {
+  /// Returns the settings of `reference.conf`, with a time factor of 1.
+  pub const fn new() -> Self {
+    Self { time_factor: 1.0 }
+  }
+
+  /// Returns the settings that dilate every timeout by `time_factor`.
+  ///
+  /// Mirrors `pekko.actor.testkit.typed.timefactor`.
+  pub const fn with_time_factor(time_factor: f64) -> Self {
+    Self { time_factor }
+  }
+
+  /// Returns the time factor.
+  pub const fn time_factor(&self) -> f64 {
+    self.time_factor
+  }
+
+  /// Returns `duration` scaled by the time factor.
+  ///
+  /// Mirrors `TestKitSettings.dilated`.
+  pub fn dilated(&self, duration: Duration) -> Duration {
+    duration.mul_f64(self.time_factor)
+  }
+
+  /// Returns how long an expectation waits by default (`single-expect-default`).
+  pub fn single_expect_default_timeout(&self) -> Duration {
+    self.dilated(Duration::from_secs(3))
+  }
+
+  /// Returns how long `expect_no_message` waits by default
+  /// (`expect-no-message-default`).
+  pub fn expect_no_message_default_timeout(&self) -> Duration {
+    self.dilated(Duration::from_millis(100))
+  }
+
+  /// Returns how long the test kit waits for its guardian (`default-timeout`).
+  pub fn default_timeout(&self) -> Duration {
+    self.dilated(Duration::from_secs(5))
+  }
+
+  /// Returns how long shutting the test kit down waits for its system
+  /// (`system-shutdown-default`).
+  pub fn default_actor_system_shutdown_timeout(&self) -> Duration {
+    self.dilated(Duration::from_secs(10))
+  }
+
+  /// Returns whether a shutdown that times out fails
+  /// (`throw-on-shutdown-timeout`).
+  pub const fn throw_on_shutdown_timeout(&self) -> bool {
+    true
+  }
+}
+
+impl Default for TestKitSettings {
+  fn default() -> Self {
+    Self::new()
+  }
+}
