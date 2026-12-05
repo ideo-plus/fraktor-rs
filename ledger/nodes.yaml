@@ -2785,7 +2785,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は JVM・HOCON に固有の候補としてオーナーの判断待ち（決まるまで total に含めた未移植）"
+    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -2796,7 +2796,27 @@ nodes:
     total: 22
     ported: 5
     passing: 5
-    excluded: []
+    excluded:
+    - name: "get config for dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "get config for aliased dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "return empty config for missing dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "return empty config for missing aliased dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "throw ConfigurationException if type does not exist"
+      reason: "原典は type を文字列で書き、存在しない型を ConfigurationException で拒む。fraktor の DispatcherKind は enum で、存在しない型を書けない（作れるが設計で作らない）。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/dispatchers_spec.rs
@@ -2811,7 +2831,6 @@ nodes:
       kind: auxiliary
       reason: "#1268 の負の対照。配送が path でなく dispatcher で決まることを示す。"
   goal: null
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DnsClientSpec.scala
   name: actor-tests:DnsClientSpec
   kind: test
