@@ -80,7 +80,7 @@ impl WeakActorSystem {
 
 - 名前の引数は `actor_of_named` と同じ `ActorNameArg` にする。`None` は原典の `null` の名前に当たり、`actor name must not be null` で拒む。
 - 原典は拒否を例外で投げる。fraktor は名前つきの生成の口（`actor_of_named`）と同じく、`ActorCreationError` を返す。
-- 実装は executor の `try_spawn_system_actor` で、`/system` の handle を親にして、既存の `try_spawn_child_from_weak` を呼ぶ。監督は既定の strategy にする（原典の `systemGuardianStrategy`）。deployment は原典どおり引く。
+- 口は `actor_system/actor_system_value/guardians.rs` に置く（`actor_system_value.rs` は aislop の 1000 行の上限の近くにあるため）。実装は executor の `try_spawn_system_actor` で、`/system` の handle を親にして、既存の `try_spawn_child_from_weak` を呼ぶ。監督は既定の strategy にする（原典の `systemGuardianStrategy`）。deployment は原典どおり引く。
 - `try_spawn_child_from_weak` は、これまで `/user` の下の名前だけを tree（`has_child_name`）でも検査していた。`/system` の下の名前も同じく tree で検査する。`/system` の下には、系が自分で作る actor（dead letters の listener など）も並ぶからである。
 - 受け手は actor の中から `ActorContext::system()` で `WeakActorSystem` を得て呼べる。typed の `TestProbe` と receptionist はこの形で使う。
 
