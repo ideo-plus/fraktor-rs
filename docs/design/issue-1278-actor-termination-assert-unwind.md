@@ -31,7 +31,10 @@ Pekko v2.0.0 の `faultRecreate` は、`preRestart` と `clearActorFields` の�
 
 ## 不変条件
 
-`sysFailureReachesTheSupervisor`：system message の処理が投げた incarnation は、巻き戻しが済んでから、親の答え（`Recreate`、原因つきの `Resume`、`Terminate`、`SupervisorStop`）が届くまで、失敗を持つ（`failed` が空でないか、`FailedFatally`）。開いている incarnation だけが対象である。親の答えが届く前に `stop` で閉じた incarnation は、`finishTerminate` が `failed` を空にするので対象から外れる。この不変条件が見るのは、actor 自身が失敗を持つこと（`failed` と `fatal`）だけである。親へ `Failed` を送ったことは見ない。`failed` を残したまま `tellFailure` の送信だけを失う変異は、この不変条件では捕まらない。
+`sysFailureReachesTheSupervisor`：system message の処理が投げた incarnation は、巻き戻しが済んでから、親の答え（`Recreate`、原因つきの `Resume`、`Terminate`、`SupervisorStop`）が届くまで、失敗を持つ（`failed` が空でないか、`FailedFatally`）。対象は `w.g.thrown` にあり、開いていて、巻き戻しの済んだ incarnation である。次の2つは対象から外れる。
+
+- `handleSys` が `w.g.thrown` から外したもの。`Recreate`、原因つきの `Resume`、`Terminate`、`SupervisorStop` を処理したときに外れる。親の答えでなく外からの `stop` による `Terminate` でも外れ、子の終了を待つ間は開いたままでも検査しない（`handleTerminate` は `failed` に自分を記録する）。
+- 閉じた incarnation。`finishTerminate` が `failed` を空にする。この不変条件が見るのは、actor 自身が失敗を持つこと（`failed` と `fatal`）だけである。親へ `Failed` を送ったことは見ない。`failed` を残したまま `tellFailure` の送信だけを失う変異は、この不変条件では捕まらない。
 
 送ることは、ほかの2つで確かめる。
 
