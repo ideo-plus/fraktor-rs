@@ -30,15 +30,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from select_fast_gates import git_output, merge_base, tracked_paths  # noqa: E402
 
 ALL = "all"
-# Paths no cargo build or test reads. fnmatchcase matches '/' with '*'.
+# Paths no cargo command of check_pr.sh reads. fnmatchcase matches '/' with '*'.
+# The other tools/ projects are built only by the PR's CI.
 NON_RUST_INPUTS = (
-    "*.md", ".takt/*", ".github/*", ".claude/*", ".agents/*", "ledger/*",
-    "scripts/*", "tools/license-headers/*", "tools/merge-gate/*",
-    "tools/pekko-source/*", "tools/takt-facets/*",
+    "*.md", ".takt/*", ".github/*", ".claude/*", ".agents/*", "ledger/*", "scripts/*", "tools/*",
+    "docs/baseline/*", "docs/design/issue-206-*", "quint-verify.json",
     "package.json", "package-lock.json", "mbt-replays.json", ".gitignore",
 )
-# Read by cargo-free steps that a scoped run skips when no crate changed.
-FULL_RUN_INPUTS = ("scripts/check_crate_dependencies*.py",)
+# Checked before NON_RUST_INPUTS: check_pr.sh runs these tools and scripts in every non-empty scope.
+FULL_RUN_INPUTS = (
+    "tools/actor-architecture/*", "tools/no-std-reentry-verify/*", "tools/syn-check/*",
+    "scripts/check_crate_dependencies*.py",
+)
 
 
 def workspace_graph() -> dict[str, tuple[str, set[str]]]:
@@ -69,9 +72,10 @@ def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]
         )
         if owner is not None:
             touched.add(owner)
-        elif any(fnmatchcase(path, pattern) for pattern in FULL_RUN_INPUTS):
-            return None
-        elif not any(fnmatchcase(path, pattern) for pattern in NON_RUST_INPUTS):
+        elif any(fnmatchcase(path, pattern) for pattern in FULL_RUN_INPUTS) or not any(
+            fnmatchcase(path, pattern) for pattern in NON_RUST_INPUTS
+        ):
+            print(f"info: {path} is outside the crate graph; checking the whole workspace", file=sys.stderr)
             return None
     selected = set(touched)
     while True:

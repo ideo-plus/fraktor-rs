@@ -44,13 +44,19 @@ class SelectRustScopeTest(unittest.TestCase):
 
     def test_non_rust_changes_select_nothing(self) -> None:
         self.assertEqual(
-            scope_for_paths(["docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_pr.sh"], GRAPH),
+            scope_for_paths([
+                "docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_pr.sh",
+                "docs/design/issue-206-file-origin.tsv", "docs/baseline/v2.0.0-undocumented-nodes.tsv",
+                "quint-verify.json", "tools/kernel-loom-tests/src/lib.rs",
+            ], GRAPH),
             set(),
         )
 
     def test_inputs_outside_the_cargo_graph_select_the_whole_workspace(self) -> None:
         for path in (
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tools/syn-check/src/main.rs",
+            "tools/actor-architecture/tests/dependency_directions/main.rs",
+            "tools/no-std-reentry-verify/src/lib.rs",
             "docs/design/specs/frequency_sketch_test.qnt", "crates/stray.txt",
             "scripts/check_crate_dependencies.py",
         ):
