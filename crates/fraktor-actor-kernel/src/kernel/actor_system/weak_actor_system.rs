@@ -30,6 +30,7 @@ use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::Executor;
@@ -150,6 +151,26 @@ impl WeakActorSystem {
     strategy: SupervisorStrategy,
   ) -> Result<ActorRef, ActorCreationError> {
     Executor::lend(&self.upgrade(), |executor| executor.try_spawn_child_from_weak(parent, props, name, strategy))
+  }
+
+  /// Starts a named actor below `/system`, as
+  /// [`ActorSystem::system_actor_of`](crate::kernel::actor_system::ActorSystem::system_actor_of)
+  /// does, from a handle an actor holds.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorCreationError`] when the name is invalid or taken below
+  /// `/system`, when the system or its system guardian is terminating, or
+  /// when the configuration is refused.
+  pub fn system_actor_of<'name>(
+    &self,
+    props: Props,
+    name: impl ActorNameArg<'name>,
+  ) -> Result<ActorRef, ActorCreationError> {
+    match name.into_option() {
+      | Some(name) => Executor::lend(&self.upgrade(), |executor| executor.try_spawn_system_actor(props, name)),
+      | None => Err(crate::kernel::actor::InvalidActorNameException::null_name().into()),
+    }
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.

@@ -473,6 +473,36 @@ impl ActorSystem {
     }
   }
 
+  /// Starts a named actor below `/system` and returns a handle to it.
+  ///
+  /// Mirrors `ExtendedActorSystem.systemActorOf(props, name)`
+  /// (`ActorSystem.scala:778`, `:941-942`), which attaches a child to the
+  /// system guardian. Libraries and the typed layer use it for the actors
+  /// they own, such as a test probe or a receptionist; applications use
+  /// [`actor_of`](Self::actor_of). The actor ends after every actor below
+  /// `/user` when the system terminates, and the system guardian supervises
+  /// it with the default strategy.
+  ///
+  /// The name is taken as in [`actor_of_named`](Self::actor_of_named):
+  /// `None` stands for Pekko's `null` name and is refused.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorCreationError`](crate::kernel::actor::ActorCreationError)
+  /// when the name is invalid or taken below `/system`, when the system or
+  /// its system guardian is terminating, or when the configuration is
+  /// refused.
+  pub fn system_actor_of<'name>(
+    &mut self,
+    props: Props,
+    name: impl ActorNameArg<'name>,
+  ) -> Result<ActorRef, crate::kernel::actor::ActorCreationError> {
+    match name.into_option() {
+      | Some(name) => Executor::lend(&self.executor, |executor| executor.try_spawn_system_actor(props, name)),
+      | None => Err(crate::kernel::actor::InvalidActorNameException::null_name().into()),
+    }
+  }
+
   /// Starts a top-level actor, named when `name` is given, after both
   /// the name checks and the configuration checks.
   ///
