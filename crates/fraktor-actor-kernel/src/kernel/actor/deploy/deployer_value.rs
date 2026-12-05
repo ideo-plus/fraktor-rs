@@ -33,6 +33,7 @@ use super::scope::Scope;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::PoolKind;
 use crate::kernel::actor_path::ActorPath;
+use crate::kernel::setup::Setup;
 use crate::kernel::wildcard_index::WildcardIndex;
 
 #[cfg(test)]
@@ -49,7 +50,7 @@ mod tests;
 /// value and replaces it through `&mut self`, which the cases (a
 /// single-threaded lookup) cannot tell apart. Wiring the result into
 /// actor creation is a later stage and is not built here.
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Deployer {
   index: WildcardIndex<Deploy>,
 }
@@ -144,6 +145,8 @@ impl Deployer {
     self.lookup(&refs)
   }
 }
+
+impl Setup for Deployer {}
 
 /// Splits a deployment path the way Java's `path.split("/").drop(1)`
 /// does: trailing empty strings are dropped, and then the first
