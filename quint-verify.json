@@ -120,7 +120,7 @@
     {
       "spec": "crates/fraktor-actor/specs/system_termination.qnt",
       "main": "system_termination",
-      "invariant": "reentryInvariant",
+      "invariant": "receiveReentryInvariant",
       "max_steps": 6,
       "timeout_sec": 60,
       "full_max_steps": 8,

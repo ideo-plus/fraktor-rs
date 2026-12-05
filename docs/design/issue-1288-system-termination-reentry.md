@@ -25,6 +25,7 @@ fraktor では、受信は系の駆動が実行許可（permit）を持つ間に
 | 受信の中からの `terminate()`（予約して戻る） | `reenterTerminate` | 入る |
 | 受信の中からの `terminate()` がその場で終了を始める（修正前） | `reenterTerminateBugAtOnce` | 入らない |
 | 受信の中・callback の中からの `registerOnTermination` | `reenterRegister(c)` | 入る |
+| callback の中からの登録を受け付ける（壊した形） | `reenterRegisterBugAccepted(c)` | 入らない |
 | 受信が戻る（区間の終了） | `release` | 入る |
 | 駆動が予約を消費して終了を始める | `settleReserved` | 入る |
 | callback が戻る（callback の区間の終了） | `callbacksReturn` | 入る |
@@ -33,18 +34,21 @@ fraktor では、受信は系の駆動が実行許可（permit）を持つ間に
 
 ## 不変条件
 
-`reentryInvariant`（`invariant` の一部）：
+`invariant` に次を足した。
 
 - `endAfterTheReceive`：受信の区間の間は終了が始まっていない。受信を記録した run では、終了の記録（`postStop`、各アクターの終了、`whenTerminated`）は `receiveReturns` の後にある。
 - `registrationClosedInCallbacks`：callback が始まった後は、受け付けた callback がすべて走っている。callback の中からの登録を受け付けると破れる。
 - `region` の値、`callbacks` の区間は callback が走った後だけ、予約は終了が始まる前だけ。
 
-既存の `invariant` は `0.to(i - 1)` を使うので `quint verify`（Apalache）が受け付けない。`quint-verify.json` には `reentryInvariant` を載せた（`max_steps` 6、full は 8）。手元では 8 段で違反なし（約47秒）、`reenterTerminate` を修正前の形にした写しは2段目で違反を返した。
+既存の `invariant` は `0.to(i - 1)` を使うので `quint verify`（Apalache）が受け付けない。そこで受信の区間の部分を `receiveReentryInvariant` に分け、`quint-verify.json` に載せた（`max_steps` 6、full は 8）。手元では 8 段で違反なし（約36秒）、`reenterTerminate` を修正前の形にした写しは2段目で違反を返した。
+
+callback の区間は `runCallbacks` までに13段かかる。`registrationClosedInCallbacks` を 14 段で `quint verify` にかけると、手元で15分たっても終わらなかった。そのためこの不変条件は `quint verify` に載せず、run `registerFromACallbackTest`（`quint test`）と、CI の `quint run --invariant=invariant` のシミュレーションで確かめる。callback の中の登録を受け付ける写しは、20段・10000本のシミュレーションで毎回すぐ違反を返した（手元で3回）。
 
 ## run
 
 - `terminateFromReceiveTest`：callback を1つ登録し、葉の受信の中で別の callback を登録して `terminate()` を呼ぶ。受信が戻ってから終了が進み、callback が逆順に走り、最後に走る callback の中からの登録は拒まれる。
 - `terminateAtOnceInTheReceiveTest`：`reenterTerminateBugAtOnce` で、受信の中で終了が始まり、`postStop` が受信の戻りより先に記録されることを `expect(not(endAfterTheReceive) and not(invariant))` で示す。
+- `registerFromACallbackTest`：`reenterRegisterBugAccepted` で callback の中からの登録を受け付けると、`expect(not(registrationClosedInCallbacks) and not(invariant))` で破れることを示す。
 
 既存の run には、`runCallbacks` の後に `callbacksReturn` を足した。
 

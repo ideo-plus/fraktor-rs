@@ -209,6 +209,13 @@ module system_termination {
   }
   // `registerOnTermination` from the `receive` or from a callback.
   action reenterRegister(c: str): bool = all { region != "none", register(c) }
+  // A registration from a callback that is accepted. It is not a `step`.
+  action reenterRegisterBugAccepted(c: str): bool = all {
+    region == "callbacks", allCallbacks.contains(c), not(callbacks.indices().exists(i => callbacks[i] == c)),
+    callbacks' = callbacks.append(c),
+    log' = log, requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
+  }
   action release = all {
     region == "receive",
     region' = "none", reserved' = reserved, log' = log.append("receiveReturns"),
@@ -242,17 +249,19 @@ module system_termination {
   // Every accepted callback has run once the callbacks have started: a
   // registration from a callback is refused.
   val registrationClosedInCallbacks = callbacksRan implies callbacks.indices().forall(i => logged(log, callbacks[i]))
-  // The part of `invariant` about the calls back into the system, in the
-  // operators `quint verify` takes (#1288).
-  val reentryInvariant = all {
+  // The part of `invariant` about a call back from the `receive`, in the
+  // operators `quint verify` takes (#1288). The callbacks run only after
+  // thirteen steps, deeper than `quint verify` ends in time, so
+  // `registrationClosedInCallbacks` is checked by the runs and the simulation.
+  val receiveReentryInvariant = all {
     regions.contains(region),
-    region == "callbacks" implies callbacksRan,
     reserved implies requested == Idle,
     endAfterTheReceive,
-    registrationClosedInCallbacks,
   }
   val invariant = all {
-    reentryInvariant,
+    receiveReentryInvariant,
+    region == "callbacks" implies callbacksRan,
+    registrationClosedInCallbacks,
     sgPhase == "active" or sgPhase == "terminating" or sgPhase == "stopped",
     sgPhase == "active" implies hooks == registrations.exclude(dead),
     sgPhase == "terminating" implies (requested == System and userFinished),
@@ -373,4 +382,13 @@ module system_termination {
   run terminateAtOnceInTheReceiveTest = init
     .then(drive).then(reenterTerminateBugAtOnce).expect(not(endAfterTheReceive) and not(invariant))
     .then(postStop).expect(not(endAfterTheReceive) and not(invariant))
+  // A callback registers another, and the registration is accepted: the
+  // new callback never runs.
+  run registerFromACallbackTest = init
+    .then(registerCallback("cbA")).then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).then(runCallbacks)
+    .then(reenterRegisterBugAccepted("cbB")).expect(not(registrationClosedInCallbacks) and not(invariant))
 }
