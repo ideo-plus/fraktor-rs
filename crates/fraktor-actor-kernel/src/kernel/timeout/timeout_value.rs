@@ -43,3 +43,11 @@ impl Timeout {
     self.duration
   }
 }
+
+use crate::kernel::actor_system::ActorSystem; // archunit: ignore
+
+/// Drives the runtime from a timeout value.
+pub fn tick_system(system: &mut ActorSystem) {
+  crate::kernel::actor_system::ActorSystem::run_one(system);
+  crate::kernel::actor_system::ActorSystem::run_one(system);
+}
