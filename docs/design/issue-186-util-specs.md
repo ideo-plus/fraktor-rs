@@ -215,6 +215,7 @@ impl LockedSwitch<'_> {
 - 戻り値の `bool` は原典どおり「実際に状態が移った／action が実行されたか」である。
 - 状態を戻す仕組み（レビューの M5）：action つきの切り替えは、状態を移した直後に drop ガード（`revert_guard.rs`）を置く。ガードは、action が成功して切り替えが確定した時点で解除され、それ以外の経路（`Err` の返却、panic による unwind）では drop のときに状態を元の値へ戻す。戻しはロックを持っている間に起きなければならないため、ガードはロックのガードより後に宣言し、ロックのガードより先に drop される寿命にする。戻し方そのものは原典と同じ `compare_exchange(!from, from)` とする（ロックの下では store と同じ結果になるが、原典の形を残す）。drop ガードは core だけで書けるため no_std を保てる。原典は `Throwable` をすべて捕まえて戻すため、panic の経路も覆う必要がある。panic のときに状態が戻ることは、原典の外のテスト（`switch_extra_test.rs`、統合テストは std なので `catch_unwind` が使える）で1件確かめる。
 - 再入（レビューの H2 と推奨2）：原典のモニタは再入可能だが `spin::Mutex` は再入可能ではない。`locked` の中から `self` のロックを取る操作（`switch_on` など）を呼ぶと止まる。そこで `locked` は、ロックを取り直さずに使える窓口 `LockedSwitch` をクロージャへ渡し、原典のケース6がしている再入はこの窓口で受ける。窓口経由でない再入が止まることは rustdoc に明記する。no_std では持ち主のスレッドを識別できないため、型で完全には防げないことも rustdoc に書く。
+  - #1282 で変えた：排他は `spin::Mutex<()>` から再入できるモニタ（`kernel/sync/reentrant_monitor.rs`）に替えた。モニタは実行ホストの `context_id` で持ち主の文脈を覚え、持ち主の入り直しは深さを足して通し、ほかの文脈は外側の操作が戻るまで待たせる。action、`fold` の枝、`locked` の中から同じ `Switch` の操作を呼んでも原典どおり戻る。`context_id` が `None` の host（`no_std` の `NoopExecutionHost`）では見分けられないので、その host での入り直しは戻らず、`LockedSwitch` の窓が道になる（`docs/pekko-differences.md` の環境の違いの行）。
 - 原典の action は名前渡しであり、状態が移らないときは評価されない。移植の `FnOnce` も同じであり、移らないときは呼ばない。
 
 no_std：`AtomicBool` は core、`spin::Mutex` は no_std 対応の既存依存、drop ガードは core の `Drop` だけであり、kernel に置ける。ケース6の検証自体はスレッドを使うため統合テスト（std）側で行う。
@@ -277,7 +278,7 @@ S5 の確かめ方（原典の外のテスト、`switch_extra_test.rs`）：チ�
 
 このファイルは fraktor-actor で最初の `crates/*/specs/` の仕様になる。既存の actor の仕様（frequency_sketch など）は `docs/design/specs/` にあり CI の対象外だが、それらを移すことはこの issue の範囲外であり、ここでは触れない。
 
-モデルの中身：状態は「off／on」と、ロックの持ち主（なし／スレッドA／スレッドB）と、action の実行中であるかを持つ。遷移は、ロックの取得と解放、CAS による状態の反転、action の成功（確定）と失敗（drop ガードによる戻し）、窓口経由の再入（ロックを取り直さない遷移）である。不変条件 `invariant` は、ロックの持ち主が最大で1つであることと、action の実行中は状態が反転した値であり持ち主がそのスレッドであることの組にする。S5 は状態の述語ではなく遷移の性質であるため、そのままでは不変条件に入らない。そこで履歴の変数を2つ足す：`locked` に入ったときの状態 `onAtLock` と、最後に状態を変えたスレッド `lastChanger` である。そのうえで「`locked` の中に A が居る間は、`on == onAtLock` であるか `lastChanger == A` である」を `invariant` の一部にする（再レビューの L-a の案）。`run` は、切り替えの成功と失敗と戻しを含む名前が `Test` で終わるものを1本以上置く。再入の禁止そのものは Quint では表さず、API の形（`LockedSwitch`）と rustdoc で受ける（レビューの L4 の試し書きでも同じ結論だった）。
+モデルの中身：状態は「off／on」と、ロックの持ち主（なし／スレッドA／スレッドB）と、action の実行中であるかを持つ。遷移は、ロックの取得と解放、CAS による状態の反転、action の成功（確定）と失敗（drop ガードによる戻し）、窓口経由の再入（ロックを取り直さない遷移）である。不変条件 `invariant` は、ロックの持ち主が最大で1つであることと、action の実行中は状態が反転した値であり持ち主がそのスレッドであることの組にする。S5 は状態の述語ではなく遷移の性質であるため、そのままでは不変条件に入らない。そこで履歴の変数を2つ足す：`locked` に入ったときの状態 `onAtLock` と、最後に状態を変えたスレッド `lastChanger` である。そのうえで「`locked` の中に A が居る間は、`on == onAtLock` であるか `lastChanger == A` である」を `invariant` の一部にする（再レビューの L-a の案）。`run` は、切り替えの成功と失敗と戻しを含む名前が `Test` で終わるものを1本以上置く。再入の禁止そのものは Quint では表さず、API の形（`LockedSwitch`）と rustdoc で受ける（レビューの L4 の試し書きでも同じ結論だった）。#1282 で、モデルは持ち主の呼び出しの入れ子（`frames`、深さは2まで）と、action の中の同じ `Switch` の切り替え（`flip`）を持つ形に変えた。Rust の再生（`switch_mbt_test.rs`）は入れ子の操作を `Switch` 自身に対して呼ぶので、入り直せないモニタでは応答の待ちが切れて落ちる。
 
 ## 5. 判断事項への決定（レビューの推奨を採る）
 

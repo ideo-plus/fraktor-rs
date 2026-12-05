@@ -8,11 +8,12 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
   # A new review comment, a reply included, comes with a submitted review,
-  # whose run sees it, so `created` is left out (#1249).
+  # whose run sees it (#1249). `pull_request_review_comment` is not
+  # subscribed (#1251): in three hours every one of its 79 runs came from a
+  # review bot editing or deleting its comments. A person's edit or
+  # deletion is seen by the next evaluated event of the PR.
   pull_request_review:
     types: [submitted, edited, dismissed]
-  pull_request_review_comment:
-    types: [edited, deleted]
   issue_comment:
     types: [created, edited, deleted]
   merge_group:
@@ -36,14 +37,25 @@ on:
 # starts, so the replaced run leaves no check run on the head. The run that
 # stays reads the PR head and its review state when its job starts, so it
 # covers the replaced events (#1249). Merge group, schedule and manual runs
-# each get a group of their own and are never replaced. So does a change to
-# CodeRabbit's summary comment, which the evaluation ignores: its run starts
-# no job, and must not replace a pending run that would evaluate.
+# each get a group of their own and are never replaced.
+#
+# Review bots send most events, and a bot event starts no job when it seldom
+# changes the verdict (#1251): a bot's edit of its review, and CodeRabbit's
+# summary comment, which the evaluation ignores. Such a run takes a group of
+# its own, so it never replaces a pending run that would evaluate. Every
+# submitted review is evaluated, with or without a body, since a review with
+# no body can still open threads, and so is a dismissal, which can clear a
+# summary. A `pull_request` event is always evaluated, whoever sends it, so
+# every new head gets the status (#783, #1154). An edit only makes a summary
+# newer than its acknowledgement, so the status it leaves green is caught by
+# the merge group run, which evaluates again before merging.
 concurrency:
   group: >-
     ${{ (github.event.pull_request.number || github.event.issue.pull_request)
-      && !(github.event_name == 'issue_comment' && github.event.comment.user.login == 'coderabbitai[bot]'
-        && contains(github.event.comment.body, '<!-- This is an auto-generated comment: summarize by coderabbit.ai -->'))
+      && !(github.event.sender.type == 'Bot'
+        && (github.event_name == 'pull_request_review' && github.event.action == 'edited'
+          || github.event_name == 'issue_comment' && github.event.comment.user.login == 'coderabbitai[bot]'
+            && contains(github.event.comment.body, '<!-- This is an auto-generated comment: summarize by coderabbit.ai -->')))
       && format('review-thread-event-pr-{0}', github.event.pull_request.number || github.event.issue.number)
       || format('review-thread-run-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -54,8 +66,10 @@ jobs:
       ${{ github.event_name != 'merge_group' && github.event_name != 'schedule'
         && github.event_name != 'workflow_dispatch'
         && (github.event_name != 'issue_comment' || github.event.issue.pull_request)
-        && !(github.event_name == 'issue_comment' && github.event.comment.user.login == 'coderabbitai[bot]'
-          && contains(github.event.comment.body, '<!-- This is an auto-generated comment: summarize by coderabbit.ai -->')) }}
+        && !(github.event.sender.type == 'Bot'
+          && (github.event_name == 'pull_request_review' && github.event.action == 'edited'
+            || github.event_name == 'issue_comment' && github.event.comment.user.login == 'coderabbitai[bot]'
+              && contains(github.event.comment.body, '<!-- This is an auto-generated comment: summarize by coderabbit.ai -->'))) }}
     # Writers to one PR's status take turns: event, manual and merge group
     # runs share this queue. The workflow concurrency lets at most one event
     # run of a PR in, so the queue stays short.
