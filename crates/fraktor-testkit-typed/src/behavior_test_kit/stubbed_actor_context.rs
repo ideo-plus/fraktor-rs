@@ -16,16 +16,28 @@
 
 //! The actor context of a synchronous test.
 
-use std::collections::VecDeque;
+use std::{
+  any::Any,
+  collections::{BTreeMap, VecDeque},
+  convert::Infallible,
+};
 
 use fraktor_actor_kernel::kernel::{
   actor_path::{ActorPath, RootActorPath},
   address::Address,
 };
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behavior, context::ActorContext};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::Behavior,
+  context::{ActorContext, ChildBehavior},
+};
 
 use crate::behavior_test_kit::{
+  behavior_test_kit_value::BehaviorTestKit,
   effect::Effect,
+  spawned::Spawned,
+  spawned_anonymous::SpawnedAnonymous,
+  stubbed_child::StubbedChild,
   test_inbox::{next_uid, TestInbox},
 };
 
@@ -40,7 +52,9 @@ pub struct StubbedActorContext<T: 'static> {
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
-  effects: VecDeque<Effect>,
+  effects: VecDeque<Effect<T>>,
+  children: BTreeMap<String, StubbedChild>,
+  anonymous_children: u64,
 }
 
 impl<T: Send + 'static> StubbedActorContext<T> {
@@ -56,13 +70,20 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Creates the context of the actor at `path` with `uid`.
   pub(crate) fn at(path: ActorPath, uid: i32) -> Self {
+    Self::with_inbox(TestInbox::at(path, uid))
+  }
+
+  /// Creates the context of the actor whose own inbox is `self_inbox`.
+  pub(crate) fn with_inbox(self_inbox: TestInbox<T>) -> Self {
     let dead_letters = TestInbox::at(Self::system_root().with_child("deadLetters"), next_uid());
     Self {
-      self_inbox: TestInbox::at(path, uid),
+      self_inbox,
       dead_letters,
       current: None,
       unhandled: Vec::new(),
       effects: VecDeque::new(),
+      children: BTreeMap::new(),
+      anonymous_children: 0,
     }
   }
 
@@ -101,8 +122,87 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   }
 
   /// Takes the oldest recorded effect out of the record.
-  pub(crate) fn poll_effect(&mut self) -> Option<Effect> {
+  pub(crate) fn poll_effect(&mut self) -> Option<Effect<T>> {
     self.effects.pop_front()
+  }
+
+  /// Returns whether an effect is recorded and not taken yet.
+  pub(crate) fn has_effects(&self) -> bool {
+    !self.effects.is_empty()
+  }
+
+  /// Returns the inbox of `child`, a child this context spawned.
+  ///
+  /// Mirrors `StubbedActorContext.childInbox(ref)`. The child's behavior
+  /// starts on the first read of the child.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `child` is not a child of this context, or its messages are
+  /// not of type `U`.
+  pub fn child_inbox<U: Send + 'static>(&mut self, child: &ActorRef<U>) -> &TestInbox<U> {
+    self.child_test_kit(child).self_inbox()
+  }
+
+  /// Returns the inbox of the child named `name`, when this context spawned
+  /// one.
+  ///
+  /// Mirrors `StubbedActorContext.childInbox(name)`. The child's behavior
+  /// starts on the first read of the child.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the messages of the child are not of type `U`.
+  pub fn child_inbox_named<U: Send + 'static>(&mut self, name: &str) -> Option<&TestInbox<U>> {
+    self.children.get_mut(name).map(|child| child.test_kit::<U>().self_inbox())
+  }
+
+  /// Returns the test kit of `child`, a child this context spawned.
+  ///
+  /// Mirrors `StubbedActorContext.childTestKit`. The child's behavior starts
+  /// on the first read of the child.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `child` is not a child of this context, or its messages are
+  /// not of type `U`.
+  pub fn child_test_kit<U: Send + 'static>(&mut self, child: &ActorRef<U>) -> &mut BehaviorTestKit<U> {
+    let own = self.self_inbox.actor_ref().clone();
+    match self.children.get_mut(child.path().name()) {
+      | Some(stubbed) if stubbed.actor_ref() == child => stubbed.test_kit(),
+      | _ => panic!("{child:?} is not a child of {own:?}"),
+    }
+  }
+
+  /// Returns whether this context has a child named `name`.
+  pub(crate) fn has_child(&self, name: &str) -> bool {
+    self.children.contains_key(name)
+  }
+
+  /// Returns the names of the children, in order.
+  ///
+  /// Mirrors `StubbedActorContext.childrenNames`.
+  pub(crate) fn children_names(&self) -> Vec<&str> {
+    self.children.keys().map(String::as_str).collect()
+  }
+
+  fn next_anonymous_name(&mut self) -> String {
+    let name = base64(self.anonymous_children);
+    self.anonymous_children += 1;
+    name
+  }
+}
+
+/// Encodes `number` as Pekko's `Helpers.base64` does, after a `$`.
+fn base64(mut number: u64) -> String {
+  const CHARS: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+~";
+  let mut name = String::from("$");
+  loop {
+    name.push(char::from(CHARS[(number & 63) as usize]));
+    number >>= 6;
+    if number == 0 {
+      return name;
+    }
   }
 }
 
@@ -124,5 +224,47 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn send_to_dead_letters(&mut self, message: T) {
     self.dead_letters.actor_ref().tell(message);
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    let child_name = match name {
+      | Some(name) if self.children.contains_key(name) => panic!("actor name {name} is already taken"),
+      | Some(name) => name.to_owned(),
+      | None => self.next_anonymous_name(),
+    };
+    let path = self.self_inbox.actor_ref().path().with_child(&child_name);
+    let child = StubbedChild::new(behavior.clone(), path, next_uid());
+    let actor_ref = child.actor_ref().clone();
+    self.children.insert(child_name.clone(), child);
+    let effect = match name {
+      | Some(_) => Effect::Spawned(Spawned::of(behavior, &child_name, actor_ref.to_nothing())),
+      | None => Effect::SpawnedAnonymous(SpawnedAnonymous::of(behavior, actor_ref.to_nothing())),
+    };
+    self.effects.push_back(effect);
+    actor_ref
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    self.effects.push_back(Effect::Stopped(child.path().name().to_owned()));
+    let own = self.self_inbox.actor_ref();
+    if child.path().parent() != *own.path() {
+      panic!(
+        "Only direct children of an actor can be stopped through the actor context, but [{child:?}] is not a child \
+         of [{own:?}]. Stopping other actors has to be expressed as an explicit stop message that the actor accepts."
+      );
+    }
+    self.children.remove(child.path().name());
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.effects.push_back(Effect::Watched(other.clone()));
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.effects.push_back(Effect::Unwatched(other.clone()));
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T) {
+    self.effects.push_back(Effect::WatchedWith(other.clone(), message));
   }
 }

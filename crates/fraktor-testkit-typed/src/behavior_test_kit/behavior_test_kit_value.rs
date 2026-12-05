@@ -18,13 +18,18 @@
 
 use std::{
   any::Any,
+  fmt::Debug,
   panic::{self, AssertUnwindSafe},
 };
 
-use fraktor_actor_typed::behavior::{Behavior, Signal};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::{Behavior, Signal},
+};
 
 use crate::behavior_test_kit::{
   effect::Effect,
+  reply_inbox::ReplyInbox,
   stubbed_actor_context::StubbedActorContext,
   test_inbox::{next_uid, TestInbox},
 };
@@ -53,7 +58,19 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Panics when the started behavior is `same` or `unhandled`.
   pub fn named(initial_behavior: Behavior<T>, name: &str) -> Self {
     let path = StubbedActorContext::<T>::user_guardian().with_child(name);
-    let mut context = StubbedActorContext::at(path, next_uid());
+    Self::started(initial_behavior, StubbedActorContext::at(path, next_uid()))
+  }
+
+  /// Starts `initial_behavior` as the actor whose own inbox is `self_inbox`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the started behavior is `same` or `unhandled`.
+  pub(crate) fn with_inbox(initial_behavior: Behavior<T>, self_inbox: TestInbox<T>) -> Self {
+    Self::started(initial_behavior, StubbedActorContext::with_inbox(self_inbox))
+  }
+
+  fn started(initial_behavior: Behavior<T>, mut context: StubbedActorContext<T>) -> Self {
     let current = initial_behavior.clone().start(&mut context).validate_as_initial();
     context.set_current_behavior(current.clone());
     Self { context, current, returned: initial_behavior }
@@ -130,7 +147,10 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// # Panics
   ///
   /// Panics when the effect is another one.
-  pub fn expect_effect(&mut self, expected: &Effect) {
+  pub fn expect_effect(&mut self, expected: &Effect<T>)
+  where
+    T: PartialEq + Debug,
+  {
     match self.context.poll_effect() {
       | Some(effect) => assert!(*expected == effect, "expected: {expected:?} but found {effect:?}"),
       | None => assert!(*expected == Effect::NoEffects, "expected: {expected:?} but no effects were recorded"),
@@ -147,12 +167,92 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// # Panics
   ///
   /// Panics when `matcher` does not match the effect.
-  pub fn expect_effect_matching<R>(&mut self, matcher: impl FnOnce(&Effect) -> Option<R>) -> R {
+  pub fn expect_effect_matching<R>(&mut self, matcher: impl FnOnce(&Effect<T>) -> Option<R>) -> R
+  where
+    T: Debug,
+  {
     let effect = self.context.poll_effect().unwrap_or(Effect::NoEffects);
     match matcher(&effect) {
       | Some(result) => result,
       | None => panic!("expected matching effect but got: {effect:?}"),
     }
+  }
+
+  /// Returns whether an effect is recorded and not taken yet.
+  ///
+  /// Mirrors `BehaviorTestKit.hasEffects`.
+  pub fn has_effects(&self) -> bool {
+    self.context.has_effects()
+  }
+
+  /// Takes the oldest recorded effect, or [`Effect::NoEffects`] when none was
+  /// recorded.
+  ///
+  /// Mirrors `BehaviorTestKit.retrieveEffect`.
+  pub fn retrieve_effect(&mut self) -> Effect<T> {
+    self.context.poll_effect().unwrap_or(Effect::NoEffects)
+  }
+
+  /// Takes every recorded effect, oldest first.
+  ///
+  /// Mirrors `BehaviorTestKit.retrieveAllEffects`.
+  pub fn retrieve_all_effects(&mut self) -> Vec<Effect<T>> {
+    std::iter::from_fn(|| self.context.poll_effect()).collect()
+  }
+
+  /// Returns the inbox of `child`, a child the behavior spawned.
+  ///
+  /// Mirrors `BehaviorTestKit.childInbox(ref)`, which reads the child by the
+  /// name in its path.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::child_inbox_named`] does.
+  pub fn child_inbox<U: Send + 'static>(&mut self, child: &ActorRef<U>) -> &TestInbox<U> {
+    self.child_inbox_named(child.path().name())
+  }
+
+  /// Returns the inbox of the child named `name`.
+  ///
+  /// Mirrors `BehaviorTestKit.childInbox(name)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the behavior spawned no child named `name`, as Pekko does,
+  /// and as [`StubbedActorContext::child_inbox_named`] does.
+  pub fn child_inbox_named<U: Send + 'static>(&mut self, name: &str) -> &TestInbox<U> {
+    if !self.context.has_child(name) {
+      panic!("Child not created: {name}. Children created: [{}]", self.context.children_names().join(","));
+    }
+    match self.context.child_inbox_named(name) {
+      | Some(inbox) => inbox,
+      | None => unreachable!("the child {name} was just found"),
+    }
+  }
+
+  /// Returns the test kit of `child`, a child the behavior spawned.
+  ///
+  /// Mirrors `BehaviorTestKit.childTestKit`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`StubbedActorContext::child_test_kit`] does.
+  pub fn child_test_kit<U: Send + 'static>(&mut self, child: &ActorRef<U>) -> &mut BehaviorTestKit<U> {
+    self.context.child_test_kit(child)
+  }
+
+  /// Lets the behavior handle the message `message_factory` makes with a
+  /// reference to reply to, and returns the inbox of the reply.
+  ///
+  /// Mirrors `BehaviorTestKit.runAsk`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::run`] does.
+  pub fn run_ask<R: Send + 'static>(&mut self, message_factory: impl FnOnce(ActorRef<R>) -> T) -> ReplyInbox<R> {
+    let reply_to = TestInbox::named("replyTo");
+    self.run(message_factory(reply_to.actor_ref().clone()));
+    ReplyInbox::new(reply_to)
   }
 
   /// Returns whether the actor is still alive.
