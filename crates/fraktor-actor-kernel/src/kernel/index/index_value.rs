@@ -125,16 +125,21 @@ impl<K, V> Index<K, V> {
   }
 
   /// Publishes `next` in place of `seen` when `seen` is still the current
-  /// table. Answers the replaced table, or `next` back when another write was
-  /// published since `seen`; either is dropped by the caller after the lock is
+  /// table, and answers whether it did. The replaced table, or `next` when
+  /// another write was published since `seen`, is dropped after the lock is
   /// released.
-  fn publish(&self, seen: &Arc<Table<K, V>>, next: Arc<Table<K, V>>) -> Result<Arc<Table<K, V>>, Arc<Table<K, V>>> {
-    let mut current = self.table.lock();
-    if Arc::ptr_eq(&current, seen) {
-      Ok(core::mem::replace(&mut *current, next))
-    } else {
-      Err(next)
-    }
+  fn publish(&self, seen: &Arc<Table<K, V>>, next: Arc<Table<K, V>>) -> bool {
+    let outcome = {
+      let mut current = self.table.lock();
+      if Arc::ptr_eq(&current, seen) {
+        Ok(core::mem::replace(&mut *current, next))
+      } else {
+        Err(next)
+      }
+    };
+    let published = outcome.is_ok();
+    drop(outcome);
+    published
   }
 
   /// Runs `change` on a snapshot until its next table is published, or until
@@ -146,7 +151,7 @@ impl<K, V> Index<K, V> {
       let Some(next) = next else {
         return outcome;
       };
-      if self.publish(&seen, Arc::new(next)).is_ok() {
+      if self.publish(&seen, Arc::new(next)) {
         return outcome;
       }
     }
