@@ -42,12 +42,16 @@ mod tests;
 /// `Ord`, `PartialEq` and `Clone`, the values' `Clone`, the values' and keys'
 /// `Drop`, and the closures of [`for_each`](Self::for_each) and
 /// [`find_value`](Self::find_value) may all call back into the same `Index`;
-/// a read from them observes the snapshot it was given or a later table.
+/// a read from them observes the snapshot it was given or a later table. The
+/// closures receive clones, never the stored keys and values.
 ///
-/// A writer builds the next table from its snapshot and publishes it only if
-/// no other write was published since it took the snapshot; otherwise it
-/// takes a new snapshot and runs again, as the original's `put` spins. A write
-/// made from the comparator therefore makes the enclosing write run again.
+/// A write that changes the index builds the next table from its snapshot and
+/// publishes it only if no other write was published since it took the
+/// snapshot; otherwise it takes a new snapshot and runs again, as the
+/// original's `put` spins. A write that changes nothing (a duplicate `put`, or
+/// a `remove` of a missing value) answers from its snapshot and publishes
+/// nothing. So a write made from the comparator makes the enclosing write run
+/// again only when the enclosing write changes the index.
 ///
 /// `Index` is not `Clone`: share one instance between threads through an
 /// `Arc`. The `map_size` given to [`new`](Self::new) is only a capacity hint,
@@ -99,24 +103,6 @@ impl<K, V> Index<K, V> {
   #[must_use]
   pub fn is_empty(&self) -> bool {
     self.snapshot().is_empty()
-  }
-
-  /// Calls `f` once for every key-value pair of one published table.
-  ///
-  /// `f` runs outside the lock, so it may call back into this index; it
-  /// observes that table, not later writes. Pairs come out grouped by key in
-  /// key order, each group in comparator order; the original's order is
-  /// unspecified.
-  pub fn for_each<F>(&self, mut f: F)
-  where
-    F: FnMut(&K, &V),
-  {
-    let table = self.snapshot();
-    for (key, values) in table.iter() {
-      for value in values.iter() {
-        f(key, value);
-      }
-    }
   }
 
   /// Returns the current table. Under the lock only the pointer is copied.
@@ -225,17 +211,19 @@ impl<K: Ord, V: Clone> Index<K, V> {
   ///
   /// The original's `remove(key)` returns a copy of the removed values as an
   /// `Option[Iterable[V]]`; the port returns clones of them as a sorted `Vec`,
-  /// made after the lock is released.
+  /// made outside the lock.
   pub fn remove_key(&self, key: &K) -> Option<Vec<V>> {
-    let removed = self.write(|table| match table.get(key) {
+    // The values are cloned before the removal is published, so a panicking
+    // `Clone` leaves the key in place.
+    self.write(|table| match table.get(key) {
       | None => (None, None),
       | Some(values) => {
+        let removed = clones(values);
         let mut next = table.clone();
         next.remove(key);
-        (Some(Arc::clone(values)), Some(next))
+        (Some(removed), Some(next))
       },
-    });
-    removed.map(|values| values.iter().map(|value| V::clone(value)).collect())
+    })
   }
 
   /// Returns a snapshot of the values of `key`, in comparator order.
@@ -246,7 +234,7 @@ impl<K: Ord, V: Clone> Index<K, V> {
   #[must_use]
   pub fn value_iterator(&self, key: &K) -> Vec<V> {
     let table = self.snapshot();
-    table.get(key).map_or_else(Vec::new, |values| values.iter().map(|value| V::clone(value)).collect())
+    table.get(key).map_or_else(Vec::new, |values| clones(values))
   }
 
   /// Returns every value in the index, deduplicated by comparator equality.
@@ -262,8 +250,9 @@ impl<K: Ord, V: Clone> Index<K, V> {
     let table = self.snapshot();
     let mut out: Vec<V> = Vec::new();
     for value in table.values().flat_map(|values| values.iter()) {
-      if !out.iter().any(|existing| (self.comparator)(existing, value) == Ordering::Equal) {
-        out.push(V::clone(value));
+      let candidate = V::clone(value);
+      if !out.iter().any(|existing| (self.comparator)(existing, &candidate) == Ordering::Equal) {
+        out.push(candidate);
       }
     }
     out
@@ -272,14 +261,18 @@ impl<K: Ord, V: Clone> Index<K, V> {
   /// Returns the first value of `key`, in comparator order, for which `f`
   /// returns `true`, or `None`.
   ///
-  /// `f` runs on one published table, outside the lock, so it may call back
-  /// into this index; it observes that table, not later writes.
+  /// `f` runs on clones of the values of one published table, outside the
+  /// lock, so it may call back into this index; it observes that table, not
+  /// later writes.
   pub fn find_value<F>(&self, key: &K, mut f: F) -> Option<V>
   where
     F: FnMut(&V) -> bool,
   {
     let table = self.snapshot();
-    table.get(key)?.iter().find(|value| f(value)).map(|value| V::clone(value))
+    table.get(key)?.iter().find_map(|value| {
+      let candidate = V::clone(value);
+      f(&candidate).then_some(candidate)
+    })
   }
 }
 
@@ -293,6 +286,31 @@ impl<K: Ord + Clone, V> Index<K, V> {
     let table = self.snapshot();
     table.keys().map(|key| K::clone(key)).collect()
   }
+}
+
+impl<K: Clone, V: Clone> Index<K, V> {
+  /// Calls `f` once for every key-value pair of one published table.
+  ///
+  /// `f` runs outside the lock on clones of the pairs, so it may call back
+  /// into this index; it observes that table, not later writes. Pairs come
+  /// out grouped by key in key order, each group in comparator order; the
+  /// original's order is unspecified.
+  pub fn for_each<F>(&self, mut f: F)
+  where
+    F: FnMut(&K, &V),
+  {
+    let table = self.snapshot();
+    for (key, values) in table.iter() {
+      for value in values.iter() {
+        f(&K::clone(key), &V::clone(value));
+      }
+    }
+  }
+}
+
+/// Clones the values of one set, in comparator order.
+fn clones<V: Clone>(values: &[Arc<V>]) -> Vec<V> {
+  values.iter().map(|value| V::clone(value)).collect()
 }
 
 /// Removes the value at `position` of `values`, the set of `key` in the
