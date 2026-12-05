@@ -22,5 +22,6 @@
    - CodeRabbit の要約のコメントの変更は、run ごとに別の group に入れ、ジョブを作らない。
    - Bug PR MBT の `edited` のうち、タイトルだけの編集とボットによる本文の編集も、同じようにジョブを作らない。base の変更は、差分が変わるので判定し直す。
    - ジョブを作らない run を PR の group に入れると、評価すべき待ちを押し出してしまう。だから group を分ける。
+   - #1251 で、さらに減らした。RTR は `pull_request_review_comment` を購読しない。ボットによるレビューの編集と、本文の無いボットのレビュー（既存のスレッドへの返信）も、ジョブを作らない。Bug PR MBT は `edited` を購読しない。
 4. merge_group、schedule、workflow_dispatch の run は、それぞれ別の group に入れ、畳まない。
 5. RTR のジョブの段のキュー（`review-thread-writer-pr-N`、`queue: max`）は残す。PR の status に書く event、手動、merge group の評価が順に動く。event の run は1本までしか入らないので、merge group の評価が待つのは、最大で event の評価1本と手動の評価の分になる。
