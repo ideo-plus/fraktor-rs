@@ -111,7 +111,7 @@ impl SchedulerClock {
 /// Where the scheduler logs a task that failed while it closed: the message
 /// of the failure, the name of the type of the value the task threw, and the
 /// value itself when the task panicked.
-type TimerTaskLog = Arc<dyn Fn(String, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
+pub(crate) type TimerTaskLog = Arc<dyn Fn(String, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
 
 struct SchedulerInner {
   tick_duration: Duration,
@@ -473,10 +473,7 @@ impl LightArrayRevolverScheduler {
   /// failure to, as Pekko's `LightArrayRevolverScheduler` logs it to the
   /// system's `log` (`LightArrayRevolverScheduler.scala:188-205`). A
   /// scheduler without this log drops the failure.
-  pub(crate) fn set_timer_task_log(
-    &self,
-    log: Arc<dyn Fn(String, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>,
-  ) {
+  pub(crate) fn set_timer_task_log(&self, log: TimerTaskLog) {
     let previous = self.inner.timer_task_log.lock().replace(log);
     drop(previous);
   }
