@@ -50,7 +50,7 @@
 
 ```rust
 #[derive(Clone)]
-pub struct FailureCause { repr: Arc<Repr> }
+pub struct FailureCause { chain: Arc<Vec<CauseLink>>, at: usize }
 
 impl FailureCause {
   pub fn kind(&self) -> FailureKind;                       // defaultDecider の分類
@@ -58,12 +58,12 @@ impl FailureCause {
   pub fn is<T: Any>(&self) -> bool;                        // case _: T
   pub fn with_ref<T: Any, R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, CauseReadBusy>;
   pub fn cause(&self) -> Option<&FailureCause>;            // 包みの getCause
-  pub fn original_cause(&self) -> Option<&FailureCause>;   // PostRestartException.originalCause
+  pub fn original_cause(&self) -> Option<FailureCause>;    // PostRestartException.originalCause
   pub fn actor_path(&self) -> Option<&ActorPath>;          // 包みの getActor
 }
 ```
 
-作る関数（`thrown`、`wrapping`）は `pub(crate)` にする。原典でも `ActorInitializationException` と `PostRestartException` の構築は `private[pekko]` で、利用者は自分の値を投げるだけである。
+作る関数（`thrown`、`from_chain`、`CauseLink`）は `pub(crate)` にする。原典でも `ActorInitializationException` と `PostRestartException` の構築は `private[pekko]` で、利用者は自分の値を投げるだけである。
 
 決めた理由：
 
@@ -72,6 +72,9 @@ impl FailureCause {
 3. **値の同一性を保つ。** 原典は escalate でも `Recreate` でも同じ `Throwable` を渡す。`ErrorCause` は中で `Arc` を持つので、`Failure` の複製、escalate で上の親が受け取る値、`Recreate` が運ぶ値は、すべて同じ値を指す。
 4. **`Kill` も値を持つ。** `DeathPact` の失敗はすでに `DeathPactException` の値を持つ。`Kill` の失敗は値を持たないので、`FailureCause` を作るときに `ActorKilledException` を入れ、`is::<ActorKilledException>()` で原典の `case _: ActorKilledException` と同じ判定ができるようにする。publish する事象は変えない。
 5. **値を読めないことがある時点。** 実行器は原典の `handleFailure` と同じく、decider を呼んでから失敗を publish する（`handle_failed` の `choose_decision` の後に `log_supervision_failure`）。decider が読むときには、その値はまだ誰にも貸されていない。再起動のフックは publish の後に走るので、別のスレッドの event sink が同じ値をその瞬間に借りていれば `CauseReadBusy` になりうる。原典の `Throwable` はいつでも読めるので、これは Rust で `Sync` でない値を共有するための差である。今の単一スレッドの実行器では重ならない。
+
+6. **原因の鎖を平たく持つ。** 再起動の失敗の原因（`PostRestartException.originalCause`）は入れ子になり、`PostRestart` を Restart し続ける decider の下では、失敗のたびに 1 つ長くなる。入れ子の値を型の入れ子で持つと、作るときと捨てるときにその長さだけ再帰する。`FailureCause` は鎖を `Vec<CauseLink>` で 1 つの `Arc` に並べて持ち、自分の位置を添字で指す。`original_cause()` は同じ鎖の次の位置を指す値を返す（参照でなく値を返すのはこのため）。作るのも捨てるのもループで、深さによらずスタックを使わない。
+7. **入れ子の包みは自分の actor を指す。** `RestartCause` の包みのパスの欄（`actor_path`。初期化の失敗では元の actor、再起動の失敗では再起動に失敗した actor）に、再起動に失敗した actor のパスも入れる。子の再起動の失敗を親が Escalate し、親の再起動もまた失敗したとき、内側の包みの `actor_path()` と文言は子を指す。
 
 `FailureCause` には `PartialEq` を付けない。原典の `Throwable` の比較は既定で同一性であり、値の比較は `with_ref` で行う。
 

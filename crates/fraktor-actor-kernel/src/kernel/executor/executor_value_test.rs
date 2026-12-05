@@ -32,6 +32,7 @@ mod bounded_stash_mbt_test;
 mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
+mod failure_cause_chain_test;
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;
@@ -4413,7 +4414,7 @@ mod stage4a {
         cause_type: "&str",
         message: "boom".into(),
         cause_payload: None,
-        initialization_path: None,
+        actor_path: None,
       }),
     };
 
@@ -4824,7 +4825,7 @@ mod stage4a {
       cause_type: "RuntimeException",
       message: String::from("synthetic resume during termination").into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     };
     assert!(
       super::Mailbox::system_send(&parent_mailbox, SystemMessage::Resume { cause: Some(synthetic_cause) }).is_ok()
@@ -6719,7 +6720,7 @@ mod closed_mailbox_system_messages {
       cause_type: "&str",
       message: id.into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     }
   }
 

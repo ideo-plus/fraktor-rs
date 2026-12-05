@@ -15,9 +15,10 @@
 // This file has been modified from the Apache Pekko original.
 
 use alloc::boxed::Box;
-use alloc::string::String;
+use alloc::{string::String, vec, vec::Vec};
 
 use crate::kernel::actor_path::ActorPath;
+use crate::kernel::supervision::CauseLink;
 use crate::kernel::supervision::ErrorCause;
 use crate::kernel::supervision::FailureCause;
 use crate::kernel::supervision::FailureKind;
@@ -61,20 +62,47 @@ fn a_clone_shares_the_one_value() {
 #[test]
 fn a_failed_restart_wraps_its_own_cause_and_the_original() {
   let path = ActorPath::from_string("pekko://test/user/child").expect("the test path is valid");
-  let cause = FailureCause::wrapping(
-    FailureKind::PostRestart,
-    String::from("pekko://test/user/child: exception in postRestart(class Thrown)"),
-    path.clone(),
-    thrown(2),
-    Some(thrown(1)),
-  );
+  let cause = FailureCause::from_chain(vec![
+    CauseLink::wrapping(
+      FailureKind::PostRestart,
+      String::from("pekko://test/user/child: exception in postRestart(class Thrown)"),
+      path.clone(),
+      thrown(2),
+    ),
+    CauseLink::thrown(
+      FailureKind::MessageHandling,
+      String::from("thrown"),
+      Some(ErrorCause::from_payload(Box::new(Thrown(1)))),
+    ),
+  ]);
 
   assert_eq!(cause.kind(), FailureKind::PostRestart);
   assert!(!cause.is::<Thrown>());
   assert_eq!(cause.actor_path(), Some(&path));
   assert_eq!(cause.cause().and_then(|inner| inner.with_ref::<Thrown, _>(|value| value.0).ok().flatten()), Some(2));
-  assert_eq!(
-    cause.original_cause().and_then(|original| original.with_ref::<Thrown, _>(|value| value.0).ok().flatten()),
-    Some(1)
-  );
+  let original = cause.original_cause().expect("the failed restart wraps its original cause");
+  assert_eq!(original.with_ref::<Thrown, _>(|value| value.0), Ok(Some(1)));
+  assert!(original.original_cause().is_none());
+}
+
+// A chain of failed restarts grows by one cause per failure; walking it and
+// dropping it use no stack per cause.
+#[test]
+fn a_deep_chain_is_walked_and_dropped_without_recursion() {
+  const DEPTH: usize = 200_000;
+  let path = ActorPath::from_string("pekko://test/user/child").expect("the test path is valid");
+  let mut chain: Vec<CauseLink> =
+    (0..DEPTH).map(|_| CauseLink::wrapping(FailureKind::PostRestart, String::new(), path.clone(), thrown(0))).collect();
+  chain.push(CauseLink::thrown(FailureKind::MessageHandling, String::new(), None));
+  let cause = FailureCause::from_chain(chain);
+
+  let mut links = 1;
+  let mut current = cause.original_cause();
+  while let Some(next) = current {
+    links += 1;
+    current = next.original_cause();
+  }
+
+  assert_eq!(links, DEPTH + 1);
+  drop(cause);
 }

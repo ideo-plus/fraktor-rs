@@ -98,7 +98,9 @@ use crate::kernel::{
     fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
     TaskExecutor,
   },
-  supervision::{Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy},
+  supervision::{
+    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
+  },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
@@ -8205,7 +8207,7 @@ impl SharedTables {
       cause.cause_name,
       cause.message.as_str(),
       cause.cause_payload.clone(),
-      cause.initialization_path.as_deref(),
+      cause.actor_path.as_deref(),
     );
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.inner.with(|s| s.catcher.clone());
@@ -8497,82 +8499,105 @@ impl SharedTables {
       | FailureKind::Initialization => {
         let child = failure.child.path();
         let origin = failure.initialization_path.as_deref().or(failure.original_actor.as_ref()).unwrap_or(&child);
-        FailureCause::wrapping(
+        FailureCause::from_chain(alloc::vec![CauseLink::wrapping(
           FailureKind::Initialization,
           Self::initialization_cause_message(origin, &failure.message),
           origin.clone(),
           thrown(FailureKind::MessageHandling),
-          None,
-        )
+        )])
       },
       | FailureKind::PostRestart => {
-        let (actor_path, original) = match failure.restart_cause.as_deref() {
-          | Some((path, original)) => {
-            (path.clone(), Some(Self::restart_cause_value(path, original, original.message.caused_by())))
-          },
-          | None => (failure.child.path(), None),
-        };
-        FailureCause::wrapping(
+        let actor_path =
+          failure.restart_cause.as_deref().map_or_else(|| failure.child.path(), |(path, _)| path.clone());
+        let mut chain = alloc::vec![CauseLink::wrapping(
           FailureKind::PostRestart,
           Self::post_restart_cause_message(failure),
           actor_path,
           thrown(FailureKind::MessageHandling),
-          original,
-        )
+        )];
+        if let Some((path, original)) = failure.restart_cause.as_deref() {
+          Self::push_restart_causes(&mut chain, path, original);
+        }
+        FailureCause::from_chain(chain)
       },
       | FailureKind::Killed => Self::killed_cause(&failure.message, failure.cause_payload.clone()),
       | kind => thrown(kind),
     }
   }
 
-  /// Returns the cause a failed restart of the actor at `actor_path`
-  /// answered, as `PostRestartException.originalCause` holds it.
+  /// Appends to `chain` the cause a restart answered and, while that cause
+  /// is a failed restart, the causes it wraps in turn, as
+  /// `PostRestartException.originalCause` nests them.
   ///
-  /// `chain` is the causes `cause` wraps, nearest first. A restart that
-  /// answered a failed restart itself wraps the head of that chain.
-  fn restart_cause_value(actor_path: &ActorPath, cause: &RestartCause, chain: &[RestartCause]) -> FailureCause {
-    let thrown = |kind| FailureCause::thrown(kind, cause.message.as_str().into(), cause.cause_payload.clone());
-    match cause.cause_name {
-      | ACTOR_INITIALIZATION_CAUSE => {
-        let origin = cause.initialization_path.as_deref().unwrap_or(actor_path);
-        FailureCause::wrapping(
-          FailureKind::Initialization,
-          Self::initialization_cause_message(origin, cause.message.as_str()),
-          origin.clone(),
-          thrown(FailureKind::MessageHandling),
-          None,
-        )
-      },
-      | POST_RESTART_CAUSE => {
-        let head = chain.first();
-        let original = chain.split_first().map(|(head, rest)| Self::restart_cause_value(actor_path, head, rest));
-        let original_type = head.map_or(cause.cause_type, |head| {
-          if head.cause_name == POST_RESTART_CAUSE {
-            head.cause_name
-          } else {
-            head.cause_type
-          }
-        });
-        FailureCause::wrapping(
-          FailureKind::PostRestart,
-          alloc::format!("{actor_path}: exception in postRestart(class {original_type})"),
-          actor_path.clone(),
-          thrown(FailureKind::MessageHandling),
-          original,
-        )
-      },
-      | ACTOR_KILLED_CAUSE => Self::killed_cause(cause.message.as_str(), cause.cause_payload.clone()),
-      | DEATH_PACT_CAUSE => thrown(FailureKind::DeathPact),
-      | ASSERTION_ERROR_CAUSE => thrown(FailureKind::NonException),
-      | _ => thrown(FailureKind::MessageHandling),
+  /// `fallback_path` names the actor of a failed restart whose own path was
+  /// not recorded. The loop keeps the stack flat however long the chain is.
+  fn push_restart_causes(chain: &mut Vec<CauseLink>, fallback_path: &ActorPath, cause: &RestartCause) {
+    let mut current = cause;
+    let mut rest = cause.message.caused_by();
+    loop {
+      let thrown = |kind| FailureCause::thrown(kind, current.message.as_str().into(), current.cause_payload.clone());
+      let link = match current.cause_name {
+        | ACTOR_INITIALIZATION_CAUSE => {
+          let origin = current.actor_path.as_deref().unwrap_or(fallback_path);
+          CauseLink::wrapping(
+            FailureKind::Initialization,
+            Self::initialization_cause_message(origin, current.message.as_str()),
+            origin.clone(),
+            thrown(FailureKind::MessageHandling),
+          )
+        },
+        | POST_RESTART_CAUSE => {
+          let actor_path = current.actor_path.as_deref().unwrap_or(fallback_path);
+          let original_type = rest.first().map_or(current.cause_type, |head| {
+            if head.cause_name == POST_RESTART_CAUSE {
+              head.cause_name
+            } else {
+              head.cause_type
+            }
+          });
+          CauseLink::wrapping(
+            FailureKind::PostRestart,
+            alloc::format!("{actor_path}: exception in postRestart(class {original_type})"),
+            actor_path.clone(),
+            thrown(FailureKind::MessageHandling),
+          )
+        },
+        | ACTOR_KILLED_CAUSE => CauseLink::thrown(
+          FailureKind::Killed,
+          current.message.as_str().into(),
+          Some(Self::killed_value(current.message.as_str(), current.cause_payload.clone())),
+        ),
+        | DEATH_PACT_CAUSE => {
+          CauseLink::thrown(FailureKind::DeathPact, current.message.as_str().into(), current.cause_payload.clone())
+        },
+        | ASSERTION_ERROR_CAUSE => {
+          CauseLink::thrown(FailureKind::NonException, current.message.as_str().into(), current.cause_payload.clone())
+        },
+        | _ => CauseLink::thrown(
+          FailureKind::MessageHandling,
+          current.message.as_str().into(),
+          current.cause_payload.clone(),
+        ),
+      };
+      chain.push(link);
+      match (current.cause_name, rest.split_first()) {
+        | (POST_RESTART_CAUSE, Some((head, tail))) => {
+          current = head;
+          rest = tail;
+        },
+        | _ => return,
+      }
     }
   }
 
   /// Returns the cause of a `Kill`, whose value is the
   /// [`ActorKilledException`] Pekko throws for it.
   fn killed_cause(message: &str, value: Option<ErrorCause>) -> FailureCause {
-    let value = value.unwrap_or_else(|| ErrorCause::from_payload(Box::new(ActorKilledException::new(message))));
-    FailureCause::thrown(FailureKind::Killed, message.into(), Some(value))
+    FailureCause::thrown(FailureKind::Killed, message.into(), Some(Self::killed_value(message, value)))
+  }
+
+  fn killed_value(message: &str, value: Option<ErrorCause>) -> ErrorCause {
+    value.unwrap_or_else(|| ErrorCause::from_payload(Box::new(ActorKilledException::new(message))))
   }
 
   fn root_guardian_cause_message(failure: &Failure) -> String {
@@ -8620,7 +8645,7 @@ impl SharedTables {
       | None => alloc::format!("changing {action} into Create after null"),
       | Some(cause) if cause.cause_name == ACTOR_INITIALIZATION_CAUSE => {
         let cell_path = cell.self_ref().path();
-        let origin = cause.initialization_path.as_deref().unwrap_or(&cell_path);
+        let origin = cause.actor_path.as_deref().unwrap_or(&cell_path);
         let cause_message = Self::initialization_cause_message(origin, cause.message.as_str());
         alloc::format!("changing {action} into Create after {}: {cause_message}", cause.cause_name)
       },

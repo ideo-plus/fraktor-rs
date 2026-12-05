@@ -16,7 +16,7 @@
 
 //! The value a failure raised, as a supervisor sees it.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use core::any::Any;
 use core::fmt;
 
@@ -51,56 +51,66 @@ mod tests;
 ///
 /// A clone shares the value, as Pekko passes one `Throwable` along an
 /// escalation.
+///
+/// The causes a chain of failed restarts wraps are kept side by side, one
+/// link each, so a chain of any length is built and dropped without
+/// recursion.
 #[derive(Clone)]
 pub struct FailureCause {
-  repr: Arc<Repr>,
+  chain: Arc<Vec<CauseLink>>,
+  at: usize,
 }
 
-struct Repr {
+/// One cause of a chain: a cause before the last is a failed restart that
+/// wraps the next one as its original cause.
+#[derive(Clone)]
+pub(crate) struct CauseLink {
   kind: FailureKind,
   message: String,
   value: Option<ErrorCause>,
   actor_path: Option<ActorPath>,
   cause: Option<FailureCause>,
-  original_cause: Option<FailureCause>,
+}
+
+impl CauseLink {
+  /// Returns the link for a value the actor raised itself.
+  pub(crate) fn thrown(kind: FailureKind, message: String, value: Option<ErrorCause>) -> Self {
+    Self { kind, message, value, actor_path: None, cause: None }
+  }
+
+  /// Returns the link for the wrapper Pekko raises around `cause` for the
+  /// actor at `actor_path`.
+  pub(crate) fn wrapping(kind: FailureKind, message: String, actor_path: ActorPath, cause: FailureCause) -> Self {
+    Self { kind, message, value: None, actor_path: Some(actor_path), cause: Some(cause) }
+  }
 }
 
 impl FailureCause {
   /// Returns the cause for a value the actor raised itself.
   pub(crate) fn thrown(kind: FailureKind, message: String, value: Option<ErrorCause>) -> Self {
-    Self { repr: Arc::new(Repr { kind, message, value, actor_path: None, cause: None, original_cause: None }) }
+    Self::from_chain(alloc::vec![CauseLink::thrown(kind, message, value)])
   }
 
-  /// Returns the wrapper Pekko raises around `cause` for the actor at
-  /// `actor_path`.
-  pub(crate) fn wrapping(
-    kind: FailureKind,
-    message: String,
-    actor_path: ActorPath,
-    cause: FailureCause,
-    original_cause: Option<FailureCause>,
-  ) -> Self {
-    Self {
-      repr: Arc::new(Repr {
-        kind,
-        message,
-        value: None,
-        actor_path: Some(actor_path),
-        cause: Some(cause),
-        original_cause,
-      }),
-    }
+  /// Returns the first cause of `chain`, each of whose links before the last
+  /// wraps the next one as its original cause.
+  pub(crate) fn from_chain(chain: Vec<CauseLink>) -> Self {
+    assert!(!chain.is_empty(), "a cause chain has at least one link");
+    Self { chain: Arc::new(chain), at: 0 }
+  }
+
+  fn link(&self) -> &CauseLink {
+    &self.chain[self.at]
   }
 
   /// Returns the class of the failure, as `defaultDecider` tells them apart.
   pub fn kind(&self) -> FailureKind {
-    self.repr.kind
+    self.link().kind
   }
 
   /// Returns `Throwable.getMessage`: the text of the actor's panic, or the
   /// wrapper's own text.
   pub fn message(&self) -> &str {
-    &self.repr.message
+    &self.link().message
   }
 
   /// Returns whether the value the actor raised has the concrete type `T`,
@@ -108,7 +118,7 @@ impl FailureCause {
   ///
   /// A wrapper has no value of its own; read its [`cause`](Self::cause).
   pub fn is<T: Any>(&self) -> bool {
-    self.repr.value.as_ref().is_some_and(ErrorCause::is::<T>)
+    self.link().value.as_ref().is_some_and(ErrorCause::is::<T>)
   }
 
   /// Borrows the value the actor raised as `&T` and calls `f` with it.
@@ -122,7 +132,7 @@ impl FailureCause {
   ///
   /// Returns [`CauseReadBusy`] while another reader holds the value.
   pub fn with_ref<T: Any, R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, CauseReadBusy> {
-    match &self.repr.value {
+    match &self.link().value {
       | Some(value) => value.with_ref::<T, R>(f),
       | None => Ok(None),
     }
@@ -130,31 +140,33 @@ impl FailureCause {
 
   /// Returns `getCause` of a wrapper: the cause it was raised around.
   pub fn cause(&self) -> Option<&FailureCause> {
-    self.repr.cause.as_ref()
+    self.link().cause.as_ref()
   }
 
   /// Returns `PostRestartException.originalCause`: the cause of the restart
-  /// that failed.
-  pub fn original_cause(&self) -> Option<&FailureCause> {
-    self.repr.original_cause.as_ref()
+  /// that failed. It shares the chain this cause belongs to.
+  pub fn original_cause(&self) -> Option<FailureCause> {
+    let next = self.at + 1;
+    (next < self.chain.len()).then(|| Self { chain: Arc::clone(&self.chain), at: next })
   }
 
   /// Returns the actor a wrapper names (`ActorInitializationException.getActor`),
   /// as its path.
   pub fn actor_path(&self) -> Option<&ActorPath> {
-    self.repr.actor_path.as_ref()
+    self.link().actor_path.as_ref()
   }
 }
 
 impl fmt::Debug for FailureCause {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let link = self.link();
     formatter
       .debug_struct("FailureCause")
-      .field("kind", &self.repr.kind)
-      .field("message", &self.repr.message)
-      .field("actor_path", &self.repr.actor_path)
-      .field("cause", &self.repr.cause)
-      .field("original_cause", &self.repr.original_cause)
+      .field("kind", &link.kind)
+      .field("message", &link.message)
+      .field("actor_path", &link.actor_path)
+      .field("cause", &link.cause)
+      .field("original_causes", &(self.chain.len() - self.at - 1))
       .finish_non_exhaustive()
   }
 }

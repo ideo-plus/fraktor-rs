@@ -204,7 +204,7 @@ fn token(cause: Option<&FailureCause>) -> i64 {
 fn observed(cause: &FailureCause) -> Cause {
   match cause.kind() {
     | FailureKind::PostRestart => {
-      Cause { kind: Kind::PostRestart, value: token(cause.cause()), original: token(cause.original_cause()) }
+      Cause { kind: Kind::PostRestart, value: token(cause.cause()), original: token(cause.original_cause().as_ref()) }
     },
     | _ => Cause { kind: Kind::Thrown, value: token(Some(cause)), original: 0 },
   }
