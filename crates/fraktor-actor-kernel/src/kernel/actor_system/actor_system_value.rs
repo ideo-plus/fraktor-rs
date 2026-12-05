@@ -71,8 +71,6 @@ use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::DeadLetterTrampoline;
 
-mod guardians;
-
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
 mod tests;
@@ -108,7 +106,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// way as this value.
 pub struct ActorSystem {
   name: String,
-  executor: Arc<GatedExecutor>,
+  pub(super) executor: Arc<GatedExecutor>,
   when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,

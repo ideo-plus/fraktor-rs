@@ -160,8 +160,8 @@ impl WeakActorSystem {
   /// # Errors
   ///
   /// Returns [`ActorCreationError`] when the name is invalid or taken below
-  /// `/system`, when the system or its system guardian is terminating, or
-  /// when the configuration is refused.
+  /// `/system`, once the system guardian has begun to stop or the system has
+  /// terminated, or when the configuration is refused.
   pub fn system_actor_of<'name>(
     &self,
     props: Props,

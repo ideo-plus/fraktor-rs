@@ -17,12 +17,12 @@
 //! The entries of an actor system that reach its guardians: the actors of
 //! `/system`.
 
-use super::ActorSystem;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
+use crate::kernel::actor_system::actor_system_value::ActorSystem;
 use crate::kernel::executor::Executor;
 
 impl ActorSystem {
@@ -42,9 +42,11 @@ impl ActorSystem {
   /// # Errors
   ///
   /// Returns [`ActorCreationError`]
-  /// when the name is invalid or taken below `/system`, when the system or
-  /// its system guardian is terminating, or when the configuration is
-  /// refused.
+  /// when the name is invalid or taken below `/system`, once the system
+  /// guardian has begun to stop or the system has terminated, or when the
+  /// configuration is refused. While `/system` waits for its termination
+  /// hooks it still takes actors, as Pekko's system guardian does until it
+  /// stops itself.
   pub fn system_actor_of<'name>(
     &mut self,
     props: Props,
