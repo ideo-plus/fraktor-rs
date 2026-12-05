@@ -9,6 +9,7 @@ with `mod name;` are followed from each crate root, with `#[path]`."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,6 +69,15 @@ def tokens_of(text: str) -> list[Token]:
     return found
 
 
+def string_value(text: str) -> str:
+    """The contents of a string literal's token, raw or not, without escapes resolved."""
+    body = text.lstrip("bc")
+    if body.startswith("r"):
+        hashes = len(body) - len(body[1:].lstrip("#")) - 1
+        return body[2 + hashes : len(body) - 1 - hashes]
+    return body[1:-1]
+
+
 def matching(tokens: list[Token]) -> dict[int, int]:
     """The index of the closing delimiter of each opening one."""
     pairs, stack = {}, []
@@ -119,7 +129,7 @@ def read_attribute(tokens: list[Token]) -> Attribute:
     if len(tokens) > 2 and tokens[0].text == "cfg" and tokens[1].text == "(":
         return Attribute(test=implies_test(tokens[2:-1]))
     if len(tokens) == 3 and tokens[0].text == "path" and tokens[1].text == "=" and tokens[2].kind == "str":
-        return Attribute(path=tokens[2].text.strip('"'))
+        return Attribute(path=string_value(tokens[2].text))
     return Attribute()
 
 
@@ -138,7 +148,7 @@ def defines_at(tokens: list[Token], at: int, pairs: dict[int, int]) -> bool:
     if token.text == MACRO and following is not None and following.text == "!":
         return True
     if token.text == "export_name" and at + 2 < len(tokens) and tokens[at + 2].kind == "str":
-        return tokens[at + 1].text == "=" and tokens[at + 2].text.strip('"').startswith(PREFIXES)
+        return tokens[at + 1].text == "=" and string_value(tokens[at + 2].text).startswith(PREFIXES)
     if token.text == "fn" and following is not None and following.text.startswith(PREFIXES):
         step = at + 2
         while step < len(tokens) and tokens[step].text not in ("{", ";"):
@@ -170,25 +180,26 @@ class SourceFile:
         self.items(0, len(self.tokens), test, ())
 
     def items(self, at: int, end: int, test: bool, inline: tuple[str, ...]) -> None:
-        tokens, pending = self.tokens, Attribute()
+        tokens, pending, lines = self.tokens, Attribute(), []
         while at < end:
             if tokens[at].text == "#":
                 inner = at + 1 < end and tokens[at + 1].text == "!"
                 bracket = at + 1 + inner
                 close = self.pairs.get(bracket, bracket)
                 attribute = read_attribute(tokens[bracket + 1 : close])
-                for step in range(bracket + 1, close):
-                    if defines_at(tokens, step, self.pairs):
-                        self.definitions.append((tokens[step].line, test or pending.test or attribute.test))
+                found = [tokens[step].line for step in range(bracket + 1, close) if defines_at(tokens, step, self.pairs)]
                 if inner:
                     test = test or attribute.test
+                    self.definitions += [(line, test) for line in found]
                 else:
                     pending = Attribute(pending.test or attribute.test, attribute.path or pending.path)
+                    lines += found
                 at = close + 1
                 continue
             last = item_end(tokens, at, end, self.pairs)
+            self.definitions += [(line, test or pending.test) for line in lines]
             self.item(at, last, test or pending.test, pending.path, inline)
-            pending, at = Attribute(), last
+            pending, lines, at = Attribute(), [], last
 
     def item(self, at: int, end: int, test: bool, path: str | None, inline: tuple[str, ...]) -> None:
         tokens = self.tokens
@@ -228,18 +239,22 @@ def module_files(source: Path, root: bool, declaration: ModuleDeclaration) -> li
 
 
 def crate_roots(directory: Path, data: dict) -> list[tuple[Path, bool]]:
-    """Each crate root of the package, and whether only a test compiles it."""
+    """Each crate root of the package, and whether only a test compiles it.
+    Files Cargo would find on its own count only while the package keeps that
+    discovery on (`autobins`, `autotests`, `autobenches`, `autoexamples`)."""
+    package = data["package"]
     library = data["lib"]["path"] if "path" in data.get("lib", ()) else "src/lib.rs"
     roots = [(directory / library, False)]
-    roots.append((directory / "src/main.rs", False))
-    roots += [(path, False) for path in sorted((directory / "src/bin").glob("*.rs"))]
-    roots += [(path, False) for path in sorted((directory / "src/bin").glob("*/main.rs"))]
-    roots += [(directory / target["path"], False) for target in data.get("bin", []) if "path" in target]
-    for folder in ("tests", "benches", "examples"):
-        roots += [(path, True) for path in sorted((directory / folder).glob("*.rs"))]
-        roots += [(path, True) for path in sorted((directory / folder).glob("*/main.rs"))]
-    for table in ("test", "bench", "example"):
-        roots += [(directory / target["path"], True) for target in data.get(table, []) if "path" in target]
+    if package.get("autobins", True):
+        roots.append((directory / "src/main.rs", False))
+        roots += [(path, False) for path in sorted((directory / "src/bin").glob("*.rs"))]
+        roots += [(path, False) for path in sorted((directory / "src/bin").glob("*/main.rs"))]
+    roots += [(directory / target["path"], False) for target in data.get("bin", ()) if "path" in target]
+    for folder, table in (("tests", "test"), ("benches", "bench"), ("examples", "example")):
+        if package.get(f"auto{folder}", True):
+            roots += [(path, True) for path in sorted((directory / folder).glob("*.rs"))]
+            roots += [(path, True) for path in sorted((directory / folder).glob("*/main.rs"))]
+        roots += [(directory / target["path"], True) for target in data.get(table, ()) if "path" in target]
     return [(path, test) for path, test in roots if path.exists()]
 
 
@@ -256,7 +271,7 @@ def definitions_in_package(directory: Path, data: dict) -> tuple[list[str], list
             continue
         seen.add(key)
         source = SourceFile(path.read_text(encoding="utf-8"), test)
-        where = path.relative_to(directory).as_posix()
+        where = Path(os.path.relpath(path.resolve(), directory.resolve())).as_posix()
         for line, only_in_tests in source.definitions:
             (test_only if only_in_tests else product).append(f"{where}:{line}")
         for declaration in source.modules:

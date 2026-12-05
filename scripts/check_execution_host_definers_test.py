@@ -141,6 +141,66 @@ class CopiedRepository(unittest.TestCase):
         self.assertIn("defines the execution host in a test at tests/own_host.rs:2", found[0])
         self.assertIn("fraktor-actor", found[0])
 
+    def test_a_test_host_next_to_a_bundle_inherited_from_the_workspace_fails(self):
+        root = self.root / "Cargo.toml"
+        text = root.read_text(encoding="utf-8")
+        root.write_text(
+            text.replace("[workspace]\n", '[workspace.dependencies]\nfraktor-actor = { path = "crates/fraktor-actor" }\n\n[workspace]\n', 1),
+            encoding="utf-8",
+        )
+        self.write(
+            "crates/fraktor-actor-inherits/Cargo.toml",
+            """\
+            [package]
+            name = "fraktor-actor-inherits"
+            version = "0.0.0"
+            edition = "2021"
+
+            [dev-dependencies]
+            fraktor-actor = { workspace = true }
+            """,
+        )
+        self.write("crates/fraktor-actor-inherits/src/lib.rs", "")
+        self.write("crates/fraktor-actor-inherits/tests/own_host.rs", "fraktor_actor_port::define_execution_host!(OwnHost);\n")
+        found = check.violations(self.root)[1]
+        self.assertEqual(len(found), 1)
+        self.assertIn("fraktor-actor-inherits", found[0])
+        self.assertIn("next to fraktor-actor ", found[0])
+
+    def test_a_module_whose_path_climbs_out_of_the_package_is_followed(self):
+        self.write(
+            "crates/fraktor-actor-climb/Cargo.toml",
+            '[package]\nname = "fraktor-actor-climb"\nversion = "0.0.0"\nedition = "2021"\n',
+        )
+        self.write("crates/fraktor-actor-climb/src/lib.rs", '#[path = "../../shared/host.rs"]\nmod host;\n')
+        self.write("crates/shared/host.rs", "fraktor_actor_port::define_execution_host!(Shared);\n")
+        found = check.violations(self.root)[1]
+        self.assertEqual(len(found), 1)
+        self.assertIn("defines the execution host at ../shared/host.rs:1 without links", found[0])
+
+    def test_tests_cargo_does_not_find_are_not_read(self):
+        self.write(
+            "crates/fraktor-actor-quiet/Cargo.toml",
+            """\
+            [package]
+            name = "fraktor-actor-quiet"
+            version = "0.0.0"
+            edition = "2021"
+            autotests = false
+
+            [dev-dependencies]
+            fraktor-actor = { path = "../fraktor-actor" }
+            """,
+        )
+        self.write("crates/fraktor-actor-quiet/src/lib.rs", "")
+        self.write("crates/fraktor-actor-quiet/tests/unused.rs", "fraktor_actor_port::define_execution_host!(OwnHost);\n")
+        self.assertEqual(check.violations(self.root)[1], [])
+        manifest = self.root / "crates/fraktor-actor-quiet/Cargo.toml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8") + '\n[[test]]\nname = "unused"\npath = "tests/unused.rs"\n', encoding="utf-8"
+        )
+        self.assertEqual(len(check.violations(self.root)[1]), 1)
+
 
 class Sources(unittest.TestCase):
     def test_the_invocation_of_the_macro_is_a_definition(self):
@@ -180,6 +240,14 @@ class Sources(unittest.TestCase):
     def test_a_function_named_after_the_symbol_with_a_body_is(self):
         source = "#[no_mangle]\nfn __fraktor_actor_port_execution_host_v0_1_0() -> (u8, u8) { (0, 0) }\n"
         self.assertEqual(definitions(source), [(2, False)])
+
+    def test_a_raw_string_export_name_is_a_definition(self):
+        source = '#[export_name = r#"__fraktor_actor_port_execution_host_v0_1_0"#]\nfn host() {}\n'
+        self.assertEqual(definitions(source), [(1, False)])
+
+    def test_cfg_test_after_export_name_makes_it_test_code(self):
+        source = '#[export_name = "__fraktor_actor_port_execution_host_v0_1_0"]\n#[cfg(test)]\nfn host() {}\n'
+        self.assertEqual(definitions(source), [(1, True)])
 
     def test_cfg_test_items_and_modules_are_test_code(self):
         source = """\

@@ -54,16 +54,37 @@ def manifests(root: Path) -> list[Path]:
     return [path for path in listed if "package" in tomllib.loads(path.read_text(encoding="utf-8"))]
 
 
+def workspace_root(manifest: Path, data: dict) -> tuple[Path, dict] | None:
+    """The manifest of the workspace the package belongs to, and its data."""
+    if "workspace" in data:
+        return manifest, data
+    for directory in manifest.resolve().parent.parents:
+        candidate = directory / "Cargo.toml"
+        if candidate.exists():
+            parsed = tomllib.loads(candidate.read_text(encoding="utf-8"))
+            if "workspace" in parsed:
+                return candidate, parsed
+    return None
+
+
 def path_dependencies(manifest: Path, data: dict, kinds: tuple[str, ...]) -> list[Path]:
-    """The manifests of the path dependencies of the given kinds, targets included."""
+    """The manifests of the path dependencies of the given kinds, targets
+    included, and those inherited with `workspace = true`."""
     tables = [data]
     tables += list(data.get("target", {}).values())
     found = []
     for table in tables:
         for kind in kinds:
-            for spec in table.get(kind, {}).values():
-                if isinstance(spec, dict) and "path" in spec:
+            for name, spec in table.get(kind, {}).items():
+                if not isinstance(spec, dict):
+                    continue
+                if "path" in spec:
                     found.append((manifest.parent / spec["path"] / "Cargo.toml").resolve())
+                elif spec.get("workspace") is True and (root := workspace_root(manifest, data)) is not None:
+                    shared = root[1]["workspace"].get("dependencies", {})
+                    inherited = shared.get(name)
+                    if isinstance(inherited, dict) and "path" in inherited:
+                        found.append((root[0].parent / inherited["path"] / "Cargo.toml").resolve())
     return found
 
 
