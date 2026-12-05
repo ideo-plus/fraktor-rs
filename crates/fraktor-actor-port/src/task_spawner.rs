@@ -35,5 +35,5 @@ pub trait TaskSpawner {
   ///
   /// The function can be called while the task executor is shutting down.
   /// Destruction may complete after a cancelled task has been joined.
-  fn detached_dropper<T: Send + 'static>(&self) -> impl FnOnce(T) + Send + 'static;
+  fn detached_dropper<T: Send + 'static>(&self) -> impl FnOnce(T) + Send + 'static + use<Self, T>;
 }

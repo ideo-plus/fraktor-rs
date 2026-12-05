@@ -44,7 +44,7 @@ impl TaskSpawner for TokioSpawner {
     self.0.spawn_blocking(work)
   }
 
-  fn detached_dropper<T: Send + 'static>(&self) -> impl FnOnce(T) + Send + 'static {
+  fn detached_dropper<T: Send + 'static>(&self) -> impl FnOnce(T) + Send + 'static + use<T> {
     let handle = self.0.clone();
     move |value| {
       drop(thread::spawn(move || {
