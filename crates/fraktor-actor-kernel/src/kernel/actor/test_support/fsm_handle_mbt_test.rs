@@ -18,10 +18,14 @@
 //! against [`FsmHandle`](super::super::FsmHandle) via `quint-connect`
 //! (#1285).
 //!
-//! Every state and data value the driver hands the handle shares one hook,
-//! which the driver arms before each call. The first `Clone` or `PartialEq`
-//! the call runs is the model's user code: it reports whether the handle's
-//! lock is held and, when it is free, reads the handle's state name and data.
+//! Every state and data value the driver makes has a hook of its own, shared
+//! by its copies. Before each call the driver arms the hooks of the values
+//! the call copies or compares: the values a write is given, or the ones the
+//! snapshot holds. Each armed hook is the model's user code: on its value's
+//! first `Clone` or `PartialEq` it reports whether the handle's lock is held
+//! and, when it is free, reads the handle's state name and data. A write
+//! arms both the state's hook and the data's, so the data cloner is observed
+//! apart from the state's `Clone`.
 
 use alloc::{boxed::Box, format, vec};
 use core::any::Any;
@@ -90,6 +94,7 @@ impl Clone for Value {
 impl PartialEq for Value {
   fn eq(&self, other: &Self) -> bool {
     self.hook.run();
+    other.hook.run();
     self.value == other.value
   }
 }
@@ -109,7 +114,8 @@ struct HandleState {
 
 struct HandleDriver {
   handle: Handle,
-  hook: Arc<Hook>,
+  /// The hooks of the state and the data the snapshot holds.
+  published: Option<(Arc<Hook>, Arc<Hook>)>,
   nested: Nested,
   last_name: i64,
   last_data: i64,
@@ -120,7 +126,7 @@ impl Default for HandleDriver {
   fn default() -> Self {
     Self {
       handle: Handle::new(),
-      hook: Arc::new(Hook::default()),
+      published: None,
       nested: Nested::default(),
       last_name: 0,
       last_data: 0,
@@ -137,19 +143,55 @@ fn cloner() -> FsmDataCloner<Value> {
 }
 
 impl HandleDriver {
-  fn value(&self, value: i64) -> Value {
-    Value { value, hook: Arc::clone(&self.hook) }
+  fn value(value: i64) -> Value {
+    Value { value, hook: Arc::new(Hook::default()) }
   }
 
-  /// Runs `call` with the hook armed and records what its user code read.
-  fn with_user_code<T>(&mut self, name: &str, call: impl FnOnce(&Self) -> T) -> Result<T> {
-    *self.hook.nested.lock() = None;
-    *self.hook.armed.lock() = Some(self.handle.clone());
+  fn published(&self, name: &str) -> Result<(Arc<Hook>, Arc<Hook>)> {
+    self.published.clone().ok_or_else(|| std::io::Error::other(format!("`{name}` before a snapshot")).into())
+  }
+
+  /// Runs `call` with `hooks` armed and records what its user code read:
+  /// every armed hook must have run, and all must have read the same.
+  fn with_user_code<T>(&mut self, name: &str, hooks: &[&Arc<Hook>], call: impl FnOnce(&Self) -> T) -> Result<T> {
+    for hook in hooks {
+      *hook.nested.lock() = None;
+      *hook.armed.lock() = Some(self.handle.clone());
+    }
     let answer = call(self);
-    self.hook.armed.lock().take();
-    let nested = self.hook.nested.lock().take();
-    self.nested = nested.ok_or_else(|| std::io::Error::other(format!("`{name}` ran no user code")))?;
+    let mut read = None;
+    for hook in hooks {
+      hook.armed.lock().take();
+      let nested = hook.nested.lock().take();
+      let nested = nested.ok_or_else(|| std::io::Error::other(format!("`{name}` ran not all its user code")))?;
+      match read {
+        | None => read = Some(nested),
+        | Some(first) if (first.holds_lock, first.name, first.data) == (nested.holds_lock, nested.name, nested.data) =>
+          {},
+        | Some(_) => {
+          return Err(std::io::Error::other(format!("the user code of `{name}` read different values")).into())
+        },
+      }
+    }
+    self.nested = read.ok_or_else(|| std::io::Error::other(format!("`{name}` armed no user code")))?;
     Ok(answer)
+  }
+
+  fn write(&mut self, name: &str, step: &Step, install: bool) -> Result {
+    let (state, data) = (Self::value(pick_value(step, "s")?), Self::value(pick_value(step, "d")?));
+    let hooks = (Arc::clone(&state.hook), Arc::clone(&data.hook));
+    self.with_user_code(name, &[&hooks.0, &hooks.1], |driver| {
+      if install {
+        driver.handle.install(Some((&state, &data)), cloner());
+      } else {
+        driver.handle.write_snapshot(&state, &data);
+      }
+    })?;
+    if install {
+      self.handle.set_state_names(vec![Self::value(1)]);
+    }
+    self.published = Some(hooks);
+    Ok(())
   }
 }
 
@@ -184,27 +226,25 @@ impl Driver for HandleDriver {
         *self = Self::default();
         Ok(())
       },
-      | "install" => {
-        let (state, data) = (self.value(pick_value(step, "s")?), self.value(pick_value(step, "d")?));
-        self.with_user_code("install", |driver| driver.handle.install(Some((&state, &data)), cloner()))?;
-        self.handle.set_state_names(vec![self.value(1)]);
-        Ok(())
-      },
-      | "write" => {
-        let (state, data) = (self.value(pick_value(step, "s")?), self.value(pick_value(step, "d")?));
-        self.with_user_code("write", |driver| driver.handle.write_snapshot(&state, &data))
-      },
+      | "install" => self.write("install", step, true),
+      | "write" => self.write("write", step, false),
       | "readName" => {
-        self.last_name = self.with_user_code("readName", |driver| driver.handle.state_name())?.map_or(0, |s| s.value);
+        let (state, _) = self.published("readName")?;
+        self.last_name =
+          self.with_user_code("readName", &[&state], |driver| driver.handle.state_name())?.map_or(0, |s| s.value);
         Ok(())
       },
       | "readData" => {
-        self.last_data = self.with_user_code("readData", |driver| driver.handle.state_data())?.map_or(0, |d| d.value);
+        let (_, data) = self.published("readData")?;
+        self.last_data =
+          self.with_user_code("readData", &[&data], |driver| driver.handle.state_data())?.map_or(0, |d| d.value);
         Ok(())
       },
       | "hasState" => {
-        let asked = self.value(pick_value(step, "s")?);
-        self.last_found = self.with_user_code("hasState", |driver| driver.handle.has_state_function(&asked))?;
+        let asked = Self::value(pick_value(step, "s")?);
+        let hook = Arc::clone(&asked.hook);
+        self.last_found =
+          self.with_user_code("hasState", &[&hook], |driver| driver.handle.has_state_function(&asked))?;
         Ok(())
       },
       | other => Err(std::io::Error::other(format!("unexpected handle action `{other}`")).into()),

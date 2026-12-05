@@ -23,9 +23,12 @@ module fsm_handle_reentry {
   var snapData: int
   // Whether the last call ran its user code while holding the lock.
   var holdsLock: bool
-  // What the last call's user code read from the handle.
+  // What the last call's user code read from the handle, and the snapshot
+  // the handle held before the call.
   var nestedName: int
   var nestedData: int
+  var beforeName: int
+  var beforeData: int
   // What the last read answered.
   var lastName: int
   var lastData: int
@@ -38,6 +41,8 @@ module fsm_handle_reentry {
     holdsLock' = false,
     nestedName' = 0,
     nestedData' = 0,
+    beforeName' = 0,
+    beforeData' = 0,
     lastName' = 0,
     lastData' = 0,
     lastFound' = false,
@@ -49,6 +54,8 @@ module fsm_handle_reentry {
     holdsLock' = false,
     nestedName' = name,
     nestedData' = data,
+    beforeName' = snapName,
+    beforeData' = snapData,
   }
 
   // The machine attaches: the snapshot becomes its starting state.
@@ -125,9 +132,10 @@ module fsm_handle_reentry {
 
   // User code never runs while its caller holds the lock.
   val noUserCodeUnderTheLock = not(holdsLock)
-  // User code reads a snapshot only once the machine has attached.
-  val nestedReadsAWrittenSnapshot = (nestedName == 0) iff (nestedData == 0)
-  val invariant = noUserCodeUnderTheLock and nestedReadsAWrittenSnapshot
+  // User code reads the snapshot the handle held before the call: a write
+  // publishes its values only after its user code has run.
+  val userCodeReadsTheSnapshotBeforeTheCall = nestedName == beforeName and nestedData == beforeData
+  val invariant = noUserCodeUnderTheLock and userCodeReadsTheSnapshotBeforeTheCall
 
   run writeReadsThePreviousSnapshotTest =
     init

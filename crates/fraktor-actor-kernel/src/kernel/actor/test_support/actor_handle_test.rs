@@ -14,8 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The snapshot's own `Clone` may read the same handle and returns
-//! (#1285). Pekko's `TestActorRef.underlyingActor` reads the actor's
+//! The snapshot's own `Clone` and `Drop` may read the same handle and
+//! return (#1285). Pekko's `TestActorRef.underlyingActor` reads the actor's
 //! field without a lock, so the value's code may read it again.
 
 use alloc::boxed::Box;
@@ -26,6 +26,8 @@ use std::thread;
 use super::ActorHandle;
 use crate::kernel::actor::ReceiveTimeoutSetting;
 use crate::kernel::sync::Arc;
+
+const RETURN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A snapshot whose `Clone` reads the handle it sits in, once.
 struct Reading {
@@ -44,6 +46,31 @@ impl Clone for Reading {
   }
 }
 
+/// A snapshot whose `Drop` reads the handle it sat in, once.
+struct DropReading {
+  handle: Arc<spin::Mutex<Option<ActorHandle>>>,
+  seen: Arc<spin::Mutex<Option<u64>>>,
+}
+
+impl Drop for DropReading {
+  fn drop(&mut self) {
+    let handle = self.handle.lock().take();
+    if let Some(handle) = handle {
+      *self.seen.lock() = Some(handle.processed_sequence());
+    }
+  }
+}
+
+/// Runs `call` on a thread of its own, failing the test when it spins on
+/// the handle's lock instead of returning.
+fn returns<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+  let (tx, rx) = mpsc::channel();
+  thread::spawn(move || {
+    let _sent = tx.send(call());
+  });
+  rx.recv_timeout(RETURN_TIMEOUT).expect("the handle did not return while the snapshot read it")
+}
+
 #[test]
 fn read_snapshot_returns_when_the_snapshot_clone_reads_the_handle() {
   let handle = ActorHandle::new();
@@ -53,13 +80,29 @@ fn read_snapshot_returns_when_the_snapshot_clone_reads_the_handle() {
   handle.note_probe(4, Some(Box::new(reading)), ReceiveTimeoutSetting::Undefined);
   *armed.lock() = Some(handle.clone());
 
-  let (tx, rx) = mpsc::channel();
+  let shared = Arc::downgrade(&handle.shared);
+
   let reader = handle.clone();
-  thread::spawn(move || {
-    let _sent = tx.send(reader.read_snapshot::<Reading>().map(|snapshot| snapshot.value));
-  });
-  let read = rx.recv_timeout(Duration::from_secs(5)).expect("the handle did not return while the snapshot read it");
+  let read = returns(move || reader.read_snapshot::<Reading>().map(|snapshot| snapshot.value));
 
   assert_eq!(read, Some(73));
   assert_eq!(*seen.lock(), Some(4));
+  drop(handle);
+  assert!(shared.upgrade().is_none(), "the snapshot kept the handle's state alive");
+}
+
+#[test]
+fn note_probe_drops_the_replaced_snapshot_outside_the_lock() {
+  let handle = ActorHandle::new();
+  let seen = Arc::new(spin::Mutex::new(None));
+  let armed = Arc::new(spin::Mutex::new(None));
+  let replaced = DropReading { handle: Arc::clone(&armed), seen: Arc::clone(&seen) };
+  handle.note_probe(1, Some(Box::new(replaced)), ReceiveTimeoutSetting::Undefined);
+  *armed.lock() = Some(handle.clone());
+
+  let writer = handle.clone();
+  returns(move || writer.note_probe(2, Some(Box::new(7_u32)), ReceiveTimeoutSetting::Undefined));
+
+  assert_eq!(*seen.lock(), Some(2), "the replaced snapshot's drop reads the new probe number");
+  assert_eq!(handle.read_snapshot::<u32>(), Some(7));
 }
