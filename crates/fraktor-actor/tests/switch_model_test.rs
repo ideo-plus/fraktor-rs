@@ -26,6 +26,9 @@ use core::convert::Infallible;
 use std::panic::{self, AssertUnwindSafe};
 
 use fraktor_actor_kernel::kernel::switch::Switch;
+// The switch names the caller's context through the execution host this
+// crate defines; the binary links it only when it names the crate.
+use fraktor_actor as _;
 
 struct SplitMix64 {
   state: u64,

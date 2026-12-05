@@ -120,7 +120,7 @@ GitHub の読み取り権限で PR の本文と head を取得する。GraphQL �
 
 ### bug PR の判定を実行する
 
-[`bug_pr_mbt.py`](../../scripts/bug_pr_mbt.py) が判定し、[`bug-pr-mbt.yml`](../../.github/workflows/bug-pr-mbt.yml) の `Bug PR MBT evidence` が `pull_request` の `opened`、`reopened`、`synchronize`、`edited` と `merge_group` で動かす（#924）。本文には、閉じる bug issue ごとに次のどちらかを 1 行で書く。
+[`bug_pr_mbt.py`](../../scripts/bug_pr_mbt.py) が判定し、[`bug-pr-mbt.yml`](../../.github/workflows/bug-pr-mbt.yml) の `Bug PR MBT evidence` が `pull_request` の `opened`、`reopened`、`synchronize` と `merge_group` で動かす（#924）。`edited` は購読しない。レビューのボットが本文を何度も編集し、そのたびに run が起きるからである（#1251）。本文は PR を作る時点で書き切る。本文には、閉じる bug issue ごとに次のどちらかを 1 行で書く。
 
 ```text
 MBT #708：bug-708
@@ -141,7 +141,7 @@ MBT 対象外 #1068：期限の計算の溢れの直しで、状態を持たな�
 
 本文、close 先（`excludeUserLinked: true`）、ラベルは、判定の前後に 2 回 GraphQL で読む。close 先とラベルを全件読めない場合、GraphQL のエラー、2 回の読み取りの不一致、起動時と違う head は、判定不能として報告する。マージキューでは、`base_sha..head_sha` の first-parent のコミットごとに、`headCommit` が一致するキューの項目から PR を決め、Git でそのコミットの親が前のコミットか `base_sha` であることを確かめる。最後の PR は ref の `pr-<番号>` と一致しなければならない。対応しないコミットがあれば判定不能とする。合っている PR ごとに、そのコミットの差分だけで判定するので、前の PR の `.qnt` の変更が後ろの bug PR を通すことはない。
 
-job は報告をサマリーに書き、充足しなくても成功で終わる。判定の途中で例外が出たときも、判定不能として報告する。必須にするときは `--enforce` を付ける。未充足なら終了コード 1、判定不能なら 2 で落ちる。issue のラベルだけを変えたときは、PR の `Bug PR MBT` の実行を再実行すれば、本文とラベルを読み直す。main に入る前のブランチや過去の PR は、`gh workflow run ci.yml --ref <ブランチ> -f jobs=bug-pr-mbt -f pr_numbers="820 1075"` で判定できる。`python3 scripts/bug_pr_mbt_test.py` は、一時リポジトリのコミットと GitHub の偽の応答で、別経路の変更、別の PR の変更、取得の欠けなどの対照を再現する。
+job は報告をサマリーに書き、充足しなくても成功で終わる。判定の途中で例外が出たときも、判定不能として報告する。必須にするときは `--enforce` を付ける。未充足なら終了コード 1、判定不能なら 2 で落ちる。本文を編集したときと、issue のラベルだけを変えたときは、PR の `Bug PR MBT` の最新の実行を再実行すれば、本文とラベルを読み直す。base を変えたときは、`main-pr-base-change.yml` が新しい head を求め、その push でこの workflow が新しい base で動く。main に入る前のブランチや過去の PR は、`gh workflow run ci.yml --ref <ブランチ> -f jobs=bug-pr-mbt -f pr_numbers="820 1075"` で判定できる。`python3 scripts/bug_pr_mbt_test.py` は、一時リポジトリのコミットと GitHub の偽の応答で、別経路の変更、別の PR の変更、取得の欠けなどの対照を再現する。
 
 初期は PR の報告だけに出す。必須にする前に `merge_group` でも issue ラベルと本文を取り直し、各 PR の差分に対して同じ判定をする。現行のキューは複数 PR をまとめられるため、グループ全体の一つの差分を入力にすると、前の PR の `.qnt` 変更が別の bug PR を通してしまう。`MergeQueueEntry` の base・head とイベントの SHA を突き合わせ、グループに含まれる PR を解決できるか CI で試してから必須にする。外部 fork での読み取り権限と、本文・ラベル更新後の再評価も確認する。 [既存のキュー検査](../../.github/workflows/review-thread-resolution.yml)、[GitHub の merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
 

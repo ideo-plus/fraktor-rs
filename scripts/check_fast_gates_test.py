@@ -105,6 +105,7 @@ class FastGatesTest(unittest.TestCase):
             "tools/merge-gate/merge_queue_gate.py": ("python", "aislop"),
             "scripts/check_src_hygiene_test.py": ("python", "aislop"),
             "scripts/bug_pr_mbt.py": ("python", "aislop"),
+            "scripts/gha_expr.py": ("python", "aislop"),
             "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
             "scripts/aislop-accepted.json": ("aislop",),
         }
