@@ -14,8 +14,9 @@
 ## 方針
 
 1. RTR と Bug PR MBT は、concurrency を workflow の段に置き、PR ごとの group にする。`cancel-in-progress` は付けない。実行中1本と待ち1本になり、新しい run が来ると、待っていた run はジョブを作る前に消える。
-2. Main PR CI と Quint Verify は、push（`synchronize`）の最初の試行（`run_attempt` が1）のときだけ、古い head の実行中の run を取り消す。古い head の run を再実行しても、今の head の run は取り消さない。取り消しの跡は古い head にだけ残る。Gate は `if: !cancelled()` にし、取り消された run の Gate が runner の待ちに残らないようにする。
-   - 例外が1つある。A から B へ push し、すぐ A へ戻すと、A の取り消された run の跡が今の head に残る。そうなったら、新しいコミットを push して head を変える。
+2. Main PR CI と Quint Verify は、push（`synchronize`）のときだけ、古い head の実行中の run を取り消す。取り消しの跡は古い head にだけ残る。Gate は `if: !cancelled()` にし、取り消された run の Gate が runner の待ちに残らないようにする。
+   - 再実行（`run_attempt` が2以上）は、最初の試行の head を使う。だから、run ごとに別の group に入れ、今の head の run を取り消したり、待ちを押し出したりしないようにする。Bug PR MBT も同じにする。RTR の再実行は、今の head と状態を読むので、PR の group のままでよい。
+   - A から B へ push し、すぐ A へ戻した場合は、この受入条件の対象外とする。このとき、A の取り消された run の跡が今の head に残る。戻し方は、新しいコミットを push して head を変えることとする。
 3. 起動を条件で減らす。
    - RTR は `pull_request_review_comment` の `created` を外す。
    - CodeRabbit の要約のコメントの変更は、run ごとに別の group に入れ、ジョブを作らない。

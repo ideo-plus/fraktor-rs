@@ -14,16 +14,16 @@ permissions:
 
 # One run per PR. A push cancels the run for the older head; the cancelled
 # suite stays on that older head (#1249). Only a push cancels, so a reopen on
-# the same head waits instead. Only the first attempt cancels, so re-running a
-# run for an older head does not cancel the current head's run. Merge group,
-# schedule and manual runs each get a group of their own and are never
-# cancelled.
+# the same head waits instead. A re-run keeps the head of its first attempt,
+# so it takes a group of its own and neither cancels nor replaces the current
+# head's run. Merge group, schedule and manual runs each get a group of their
+# own and are never cancelled.
 concurrency:
   group: >-
-    ${{ github.event_name == 'pull_request'
+    ${{ github.event_name == 'pull_request' && github.run_attempt == '1'
       && format('quint-verify-pr-{0}', github.event.pull_request.number)
       || format('quint-verify-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == '1' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 jobs:
   changes:

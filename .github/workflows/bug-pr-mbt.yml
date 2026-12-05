@@ -28,7 +28,9 @@ permissions: {}
 # The other runs of one PR form one group: one in progress and at most one
 # pending. A newer run replaces the pending one before any of its jobs starts,
 # so no cancelled check run stays on the head (#1154); the run that stays reads
-# the body when it starts. A merge group run has a group of its own.
+# the body when it starts. A merge group run and a re-run, which keeps the head
+# of its first attempt, each have a group of their own, so a re-run never
+# replaces the current head's pending run.
 concurrency:
   group: >-
     ${{ github.event_name == 'merge_group'
@@ -36,6 +38,7 @@ concurrency:
       || (github.event.action == 'edited' && !github.event.changes.base
         && (github.event.sender.type == 'Bot' || !github.event.changes.body))
       && format('bug-pr-mbt-skipped-{0}', github.run_id)
+      || github.run_attempt != '1' && format('bug-pr-mbt-rerun-{0}', github.run_id)
       || format('bug-pr-mbt-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
 
