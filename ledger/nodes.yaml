@@ -5390,6 +5390,9 @@ nodes:
     - test: clock_switch_during_tick_control_without_a_switch
       kind: auxiliary
       reason: "#639 手動 tick の時計読み取り中の並行操作で、時計を交換しない場合の単発予約の発火時刻を検証する。"
+    - test: terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_rest
+      kind: auxiliary
+      reason: "#1211 系の終了で close のタスクが失敗したとき、原典の close（LightArrayRevolverScheduler.scala:188-205）どおり系の log に出し、後のタスクも走ることを検証する回帰テスト。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala
   name: actor-tests:SegmentedRecencyListSpec
