@@ -102,6 +102,14 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     self.context.self_inbox()
   }
 
+  /// Returns the context the behavior runs with.
+  ///
+  /// Mirrors `BehaviorTestKitImpl.context`, which `BehaviorSpec` uses to let
+  /// the current behavior interpret a message outside of [`Self::run`].
+  pub fn context_mut(&mut self) -> &mut StubbedActorContext<T> {
+    &mut self.context
+  }
+
   /// Returns the behavior the last message or signal left the actor with.
   pub fn current_behavior(&self) -> &Behavior<T> {
     &self.current

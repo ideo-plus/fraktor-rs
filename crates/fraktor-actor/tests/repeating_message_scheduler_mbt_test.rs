@@ -69,6 +69,7 @@ impl Actor for ObserveDeliveries {
 struct Snapshot {
   rate: bool,
   deliveries: Deliveries,
+  idle: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +83,7 @@ struct Step {
 struct Runs {
   fixed_delay_dropped_handle_test: Vec<Step>,
   fixed_rate_dropped_handle_test: Vec<Step>,
+  retained_handle_test: Option<Vec<Step>>,
   explicit_cancellation_test: Option<Vec<Step>>,
 }
 
@@ -140,6 +142,7 @@ impl World {
       | "advancePeriod" => {
         self.clock.0.fetch_add(1, Ordering::Relaxed);
       },
+      | "checkTermination" | "endRound" => {},
       | _ => panic!("unknown action {action}"),
     }
     self.system.run_until_idle();
@@ -158,12 +161,16 @@ struct Mismatch<'a> {
   observed: Deliveries,
 }
 
+/// Compares the deliveries at the end of each round. A reschedule after the
+/// detected stop shows up as the second dead letter of the next round, which
+/// each run that detects the stop takes; the release of the message is checked
+/// by `stopped_receiver_releases_message_with_reentrant_drop`.
 fn replay(steps: &[Step]) -> Result<(), Mismatch<'_>> {
   let mut world = World::new(steps[0].s.rate);
   for (index, step) in steps.iter().enumerate().skip(1) {
     let observed = world.apply(&step.action);
     let expected = step.s.deliveries;
-    if observed != expected {
+    if step.s.idle && observed != expected {
       return Err(Mismatch { index, action: &step.action, expected, observed });
     }
   }
@@ -179,6 +186,7 @@ fn repeating_message_scheduler_matches_quint() {
     .filter_map(|(name, steps)| replay(steps).err().map(|failure| (name, failure)))
     .collect();
   assert!(failures.is_empty(), "{failures:?}");
+  assert_eq!(replay(&runs.retained_handle_test.expect("the retained handle")), Ok(()));
   assert_eq!(replay(&runs.explicit_cancellation_test.expect("the cancellation control")), Ok(()));
 }
 
@@ -190,8 +198,8 @@ fn repeating_message_scheduler_rejects_a_second_dead_letter() {
     assert_eq!(
       replay(steps),
       Err(Mismatch {
-        index: 7,
-        action: "advancePeriod",
+        index: 15,
+        action: "endRound",
         expected: Deliveries { live: 2, dead: 2 },
         observed: Deliveries { live: 2, dead: 1 },
       }),

@@ -40,7 +40,7 @@ struct DeliveryOrderDriver {
 impl DeliveryOrderDriver {
   fn init(&mut self) {
     let mut executor = death_watch_executor();
-    let guardian = executor.user_guardian.clone();
+    let guardian = executor.user_guardian().clone();
     let subscriber = executor.dead_letters();
     let bus = EventStreamBus::new();
     bus.set_debug(true);
@@ -82,7 +82,7 @@ impl Driver for DeliveryOrderDriver {
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "init" => self.init(),
-      | "finishPublication" => self.executor.complete_debug(&self.executor.user_guardian),
+      | "finishPublication" => self.executor.complete_debug(self.executor.user_guardian()),
       | "takeNext" => self.take_next()?,
       | action => return Err(std::io::Error::other(format!("unexpected action {action}")).into()),
     }

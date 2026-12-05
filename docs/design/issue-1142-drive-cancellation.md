@@ -6,4 +6,4 @@ Tokio adaptor は、OS スレッドを起動して `Handle` のコンテキス�
 
 `SpawnedActorSystem::shutdown().await` は、runtime が動いている間に終了を要求し、hook と callback を終えた driver の完了を待つ。Future の中止や runtime の停止では、系の終了処理が別スレッドで続く。完了を確認してから runtime を止めるには、runtime を動かしたまま `shutdown().await` を待つ。
 
-`tokio_tick_shutdown.qnt` は、1つの系、1つの終了 callback、同じ current-thread runtime 上の返信 task を扱う。`actorDriveIdles` は `AsyncWakeSignal` の待機、`cancelIdleDrive` は中止後の callback の実行場所、`replyToCallback` と `finishCallback` は返信と callback の完了に対応する。旧版では `cancelIdleDrive` が `WorkerCallback` に進み、返信 task が動けない。 [修正前の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47471356656/job/145520425916)
+`tokio_tick_shutdown.qnt` は、1つの系、1つの終了 callback、同じ current-thread runtime 上の返信 task を扱う。`actorDriveIdles` は `AsyncWakeSignal` の待機、`cancelIdleDrive` は駆動 Future の drop、`handOffTermination` は終了を worker の外へ渡すこと、`awaitReply` は callback が返信を待つこと、`replyToCallback` と `finishCallback` は返信と callback の完了に対応する。旧版は `step` に入れない `dropBugTerminatesInline` で、drop がその場の worker で終了を走らせ、返信 task が動けない（#1279、`docs/design/issue-1279-tokio-tick-shutdown-drop.md`）。 [修正前の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47471356656/job/145520425916)

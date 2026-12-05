@@ -33,6 +33,7 @@ mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
 mod failure_cause_chain_test;
+mod fatal_stop_unwind_mbt_test;
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;
@@ -1710,7 +1711,7 @@ impl Executor {
   }
 
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
-    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
+    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults(), false)
   }
 
   /// Registers `watcher` for `target` with `message` as the notice, by
@@ -7682,7 +7683,7 @@ mod actor_creation_configuration {
     let system = ActorSystem::new("TopLevelConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     Executor::lend(system.executor_for_test(), |executor| {
       let name = "candidate";
-      let user = executor.user_guardian.path();
+      let user = executor.user_guardian().path();
       let actor_count = executor.actor_count();
       let props = Props::empty().with_mailbox("missing-mailbox");
       let result = executor.try_spawn_user(props, Some(name));
@@ -7738,7 +7739,7 @@ mod actor_creation_configuration {
     let parent = system.function_ref("parent", |_, _| {});
     let weak = system.downgrade();
     let (actor_count, top_level_name_count) = Executor::lend(system.executor_for_test(), |executor| {
-      let user = executor.user_guardian.path();
+      let user = executor.user_guardian().path();
       assert!(!executor.has_parent_entry(&parent));
       assert!(executor.manual.is_empty());
       (executor.actor_count(), executor.tree.children_of(&user).len())
@@ -7757,7 +7758,7 @@ mod actor_creation_configuration {
     let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
 
     Executor::lend(system.executor_for_test(), |executor| {
-      let user = executor.user_guardian.path();
+      let user = executor.user_guardian().path();
       assert!(!executor.has_parent_entry(&parent), "refusal registered the parent or reserved a child name");
       assert_eq!(executor.tree.children_of(&user).len(), top_level_name_count, "refusal reserved a top-level name");
       assert_no_actor_scheduled(executor, actor_count);
@@ -7842,7 +7843,7 @@ mod actor_creation_configuration {
         system.function_ref("parent", |_, _| {})
       };
       let snapshot = |executor: &Executor| {
-        let user = executor.user_guardian.path();
+        let user = executor.user_guardian().path();
         (
           executor.tree.children_of(&user).len(),
           executor.has_parent_entry(&parent),
@@ -8081,7 +8082,7 @@ mod actor_creation_configuration {
         system.actor_of_named(router_with_dispatcher(Some("")), name)
       }));
       Executor::lend(system.executor_for_test(), |executor| {
-        let user = executor.user_guardian.path();
+        let user = executor.user_guardian().path();
         assert!(!executor.tree.has_child_name(&user, name), "{alias}: refusal reserved the name");
         assert_eq!(
           executor.inner.with(|s| s.ref_parents.len()),
@@ -8734,7 +8735,7 @@ mod stage4c2_tests {
   #[test]
   fn actor_tree_unifies_top_level_user_children() {
     let executor = stage4c2_executor();
-    let user = executor.user_guardian.clone();
+    let user = executor.user_guardian().clone();
     let top = executor.try_spawn_user(Props::empty(), Some("shared-name")).unwrap();
     let tree = executor.actor_tree();
 
@@ -9270,6 +9271,118 @@ mod stage4c2_tests {
     assert!(future.is_completed(), "the next drive must end the system the unwind left open");
   }
 
+  // #983: the stop that a drive starts for a fatal mark has the same guard as
+  // the one of `terminate_system`, so a panic in a cell's drop leaves the mark
+  // set and the next drive ends the system.
+  #[test]
+  fn a_panic_in_the_drop_of_a_cell_on_the_fatal_path_is_marked_fatal_and_the_next_drive_ends_the_system() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let log = CloseOrderLog::default();
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FatalPathDropPanic")));
+    let gate = GatedExecutor::new(Executor::new(
+      root,
+      Arc::new(CloseOrderBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
+    ));
+    let executor = gate.executor();
+    let for_actor = log.clone();
+    executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
+    executor.run_until_idle();
+
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    shared.mark_fatal();
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| Executor::with_permit(&gate, gate.take_permit(), None, |_| ())));
+
+    assert!(unwound.is_err(), "the cell's drop must unwind out of the drive");
+    assert_eq!(*log.lock().unwrap(), ["cell dropped"], "the unwind must leave the boundary open and the end pending");
+    assert!(shared.fatal.load(Ordering::Acquire), "the guard must mark the unwind fatal");
+
+    Executor::with_permit(&gate, gate.take_permit(), None, |_| ());
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
+    assert!(future.is_completed(), "the next drive must end the system the unwind left open");
+  }
+
+  // Records whether its `Drop` ran while the thread unwound, where a panic
+  // would abort the process, and panics in it otherwise.
+  struct PanicsOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+  impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+      if std::thread::panicking() {
+        self.0.store(true, Ordering::SeqCst);
+      } else {
+        panic!("the callback's capture failed to drop");
+      }
+    }
+  }
+
+  // #983: the stop that ends a fatal delivery which interrupted the end has
+  // the guard too, so the drop's panic it swallows leaves the mark set. As on
+  // every fatal unwind, the system's termination callbacks that stop took
+  // are dropped without running (the #480 row of docs/pekko-differences.md).
+  // They are dropped after the unwind is caught, so a callback whose capture
+  // panics in its drop does not panic while the thread unwinds.
+  #[test]
+  fn a_panic_in_the_drop_of_a_cell_when_the_fatal_delivery_ends_the_system_is_marked_fatal() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    let log = CloseOrderLog::default();
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FatalDeliveryDropPanic")));
+    let gate = GatedExecutor::new(Executor::new(
+      root,
+      Arc::new(CloseOrderBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
+    ));
+    let executor = gate.executor();
+    let for_actor = log.clone();
+    executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
+    executor.run_until_idle();
+    let callback_runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let for_callback = std::sync::Arc::clone(&callback_runs);
+    let dropped_while_unwinding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let capture = PanicsOnDrop(std::sync::Arc::clone(&dropped_while_unwinding));
+    executor
+      .register_system_termination(move || {
+        let _capture = &capture;
+        for_callback.fetch_add(1, Ordering::SeqCst);
+      })
+      .unwrap();
+
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    // A fatal delivery interrupted the end that had started.
+    shared.inner.with(|s| {
+      s.terminating_system = true;
+      s.fatal_delivery = FatalDelivery::ShutdownRequested;
+    });
+
+    shared.finish_fatal_termination();
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped"], "the unwind must leave the boundary open and the end pending");
+    assert!(shared.fatal.load(Ordering::Acquire), "the guard must mark the unwind fatal");
+
+    Executor::with_permit(&gate, gate.take_permit(), None, |_| ());
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
+    assert!(future.is_completed(), "the next drive must end the system the unwind left open");
+    assert_eq!(callback_runs.load(Ordering::SeqCst), 0, "a fatal unwind drops the termination callbacks");
+    assert!(
+      !dropped_while_unwinding.load(Ordering::SeqCst),
+      "the callbacks must be dropped after the unwind is caught"
+    );
+  }
+
   #[test]
   fn normal_termination_publishes_once_with_zero_active_reservations() {
     use core::future::Future;
@@ -9698,7 +9811,7 @@ fn user_guardian_receive_keeps_a_newer_failure_sender_of_the_same_child() {
 fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
   let executor = death_watch_executor();
   executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Resume));
-  let user = executor.user_guardian.clone();
+  let user = executor.user_guardian().clone();
   let failing = executor.try_spawn_user(Props::new(|| Guardian), Some("failing")).unwrap();
   let target = executor.try_spawn_user(Props::new(|| Guardian), Some("target")).unwrap();
   executor.run_until_idle();

@@ -28,6 +28,14 @@ pub(crate) fn is_test_file_name(path: &Path) -> bool {
     .is_some_and(|name| name == "tests.rs" || name.ends_with("_test.rs") || name.ends_with("_tests.rs"))
 }
 
+/// Whether a `benches` or `examples` directory is on the path.
+pub(crate) fn is_bench_or_example(path: &Path) -> bool {
+  path.components().any(|component| {
+    let name = component.as_os_str();
+    name == "benches" || name == "examples"
+  })
+}
+
 /// Whether a `tests` directory is on the path.
 ///
 /// A `tests` directory directly followed by `ui` does not count, so that the

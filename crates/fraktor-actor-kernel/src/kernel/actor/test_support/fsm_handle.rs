@@ -18,6 +18,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::any::Any;
+use core::mem;
 use core::time::Duration;
 
 use portable_atomic::AtomicBool;
@@ -35,14 +37,28 @@ use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
+#[cfg(test)]
+#[path = "fsm_handle_test.rs"]
+mod tests;
+
 /// How a snapshot copies the machine's data, set up by the machine when
 /// it attaches: the snapshot is the port's replacement for the reference
 /// Pekko's `stateData` hands out, so it holds a copy, and the copy is
 /// made through this when the machine writes its state.
-pub type FsmDataCloner<D> = Arc<dyn Fn(&D) -> D + Send + Sync>;
+///
+/// The copy is shared behind its type, so a reader takes it out of the
+/// handle's lock and copies it again with the lock released: the data's
+/// own `Clone` may read the same handle.
+pub type FsmDataCloner<D> = Arc<dyn Fn(&D) -> Arc<dyn Any + Send + Sync> + Send + Sync>;
+
+/// The state name and data a snapshot holds. A reader copies the shared
+/// pointers under the handle's lock and the values themselves only after
+/// releasing it, so the state's and the data's own `Clone` run outside
+/// the lock.
+type FsmSnapshot<S> = (Arc<S>, Arc<dyn Any + Send + Sync>);
 
 struct FsmShared<S, D> {
-  snapshot: Option<(S, D)>,
+  snapshot: Option<FsmSnapshot<S>>,
   /// Set by `clear_snapshot` when the instance stops, cleared when a new
   /// instance attaches. The snapshot is kept meanwhile and reads as
   /// empty only once the actor's mailbox has closed.
@@ -56,7 +72,7 @@ struct FsmShared<S, D> {
   generation: u64,
   actor_ref: Option<ActorRef>,
   started: bool,
-  state_names: Vec<S>,
+  state_names: Arc<Vec<S>>,
 }
 
 /// The handle a test and a state machine hold between them.
@@ -92,7 +108,7 @@ impl<S, D> Default for FsmHandle<S, D> {
 impl<S, D> FsmShared<S, D> {
   /// Returns the snapshot a reader sees: none once the instance has
   /// stopped and the actor's mailbox has closed.
-  fn readable_snapshot(&self) -> Option<&(S, D)> {
+  fn readable_snapshot(&self) -> Option<&FsmSnapshot<S>> {
     let stopped = self.snapshot_released && self.actor_ref.as_ref().is_none_or(ActorRef::is_mailbox_closed);
     if stopped {
       return None;
@@ -117,7 +133,7 @@ impl<S, D> FsmHandle<S, D> {
         generation: 0,
         actor_ref: None,
         started: false,
-        state_names: Vec::new(),
+        state_names: Arc::new(Vec::new()),
       })),
     }
   }
@@ -128,16 +144,18 @@ impl<S, D> FsmHandle<S, D> {
   where
     S: Clone,
   {
-    self.shared.lock().readable_snapshot().map(|(state, _)| state.clone())
+    let state = self.shared.lock().readable_snapshot().map(|(state, _)| Arc::clone(state));
+    state.map(|state| S::clone(&state))
   }
 
   /// Returns a copy of the state data of the snapshot, or `None` before
   /// the machine has written one and once it has stopped for good.
   pub fn state_data(&self) -> Option<D>
   where
-    D: Clone,
+    D: Clone + 'static,
   {
-    self.shared.lock().readable_snapshot().map(|(_, data)| data.clone())
+    let data = self.shared.lock().readable_snapshot().map(|(_, data)| Arc::clone(data));
+    data.and_then(|data| data.downcast_ref::<D>().cloned())
   }
 
   /// Returns whether a timer of `name` stands in the machine's table.
@@ -253,25 +271,35 @@ impl<S, D> FsmHandle<S, D> {
   where
     S: Clone,
   {
-    let mut shared = self.shared.lock();
-    shared.snapshot = snapshot.map(|(state, data)| (state.clone(), data_cloner(data)));
-    shared.snapshot_released = false;
-    shared.data_cloner = Some(data_cloner);
-    shared.timers.clear();
-    shared.state_timer = None;
-    shared.state_timer_active = false;
+    let snapshot = snapshot.map(|(state, data)| (Arc::new(state.clone()), data_cloner(data)));
+    let replaced = {
+      let mut shared = self.shared.lock();
+      shared.snapshot_released = false;
+      shared.state_timer = None;
+      shared.state_timer_active = false;
+      (
+        mem::replace(&mut shared.snapshot, snapshot),
+        shared.data_cloner.replace(data_cloner),
+        mem::take(&mut shared.timers),
+      )
+    };
+    drop(replaced);
   }
 
-  /// Writes the machine's current state into the snapshot.
+  /// Writes the machine's current state into the snapshot. The copies
+  /// are made before the lock is taken; the machine is the only writer,
+  /// so nothing is written between taking its cloner and storing them.
   pub fn write_snapshot(&self, state: &S, data: &D)
   where
     S: Clone,
   {
-    let mut shared = self.shared.lock();
-    if let Some(cloner) = &shared.data_cloner {
-      let data = cloner(data);
-      shared.snapshot = Some((state.clone(), data));
-    }
+    let cloner = self.shared.lock().data_cloner.clone();
+    let Some(cloner) = cloner else {
+      return;
+    };
+    let snapshot = (Arc::new(state.clone()), cloner(data));
+    let replaced = self.shared.lock().snapshot.replace(snapshot);
+    drop(replaced);
   }
 
   /// Empties the snapshot only, as a stop does: the timer records
@@ -294,7 +322,8 @@ impl<S, D> FsmHandle<S, D> {
   /// the machine from outside reads them to tell whether a move it
   /// asks for can take place at all.
   pub fn set_state_names(&self, names: Vec<S>) {
-    self.shared.lock().state_names = names;
+    let replaced = mem::replace(&mut self.shared.lock().state_names, Arc::new(names));
+    drop(replaced);
   }
 
   /// Returns whether `state` is one of the states that have a state
@@ -303,7 +332,8 @@ impl<S, D> FsmHandle<S, D> {
   where
     S: PartialEq,
   {
-    self.shared.lock().state_names.iter().any(|name| name == state)
+    let names = Arc::clone(&self.shared.lock().state_names);
+    names.iter().any(|name| name == state)
   }
 
   /// Records a named timer the machine started, replacing the record of

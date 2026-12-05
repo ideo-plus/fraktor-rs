@@ -72,6 +72,7 @@ use crate::kernel::{
     InvalidActorNameException, Kill, NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout,
     ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
+    UnsupportedOperationException,
   },
   actor_path::ActorPath,
   actor_ref::{
@@ -547,8 +548,11 @@ struct SystemTerminationCallbacks {
 /// sends it to that child's guardian as an ordinary message, and the guardian
 /// stops the child in the order its own queue holds, as
 /// `ActorRefProvider.scala:328` and `:357` do. Nothing outside this module can
-/// make one, and no actor receives it: `handle_guardian_message` takes it
-/// before a guardian would report the message unhandled.
+/// make one, and the built-in guardians take it in `handle_guardian_message`
+/// before they would report the message unhandled. A guardian the system was
+/// given is an ordinary cell and receives it as an ordinary message, as a
+/// custom guardian does in Pekko, whose `autoReceiveMessage` has no case for
+/// it (`ActorCell.scala:587-601`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StopChild {
   child: ActorRef,
@@ -1271,7 +1275,9 @@ pub(crate) struct SharedTables {
   /// the system termination can deliver them before the next branch stops.
   queued_notices: AtomicUsize,
   root_guardian: ActorRef,
-  user_guardian: ActorRef,
+  /// The `/user` handle: the built-in guardian's handle, set at creation, or
+  /// the cell of a provided guardian, set once by `install_user_guardian`.
+  user_guardian: spin::Once<ActorRef>,
   system_guardian: ActorRef,
   termination: TerminationFuture,
   reservations: Arc<ReservationTracker>,
@@ -1400,6 +1406,7 @@ impl Executor {
     scheduler_settings: SchedulerSettings,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     fatal_error_settings: FatalErrorSettings,
+    user_guardian_provided: bool,
   ) -> Self {
     let (scheduler_settings, tick_duration_warning) = scheduler_settings.verified();
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
@@ -1444,7 +1451,8 @@ impl Executor {
       .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
-    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_user_guardian(user_guardian.key());
+    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
+    let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
     #[cfg(feature = "blocking-api")]
     let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
     let manual = Arc::new(manual);
@@ -1537,7 +1545,11 @@ impl Executor {
     };
     let tree = Arc::new(ActorTree::new(&SpinLockFactory));
     tree.insert_guardian(None, None, root_guardian.clone());
-    tree.insert_guardian(Some(&root), Some(String::from("user")), user_guardian.clone());
+    let user_guardian_slot = spin::Once::new();
+    if !user_guardian_provided {
+      tree.insert_guardian(Some(&root), Some(String::from("user")), user_guardian.clone());
+      user_guardian_slot.call_once(|| user_guardian);
+    }
     tree.insert_guardian(Some(&root), Some(String::from("system")), system_guardian.clone());
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
@@ -1564,7 +1576,7 @@ impl Executor {
       next_delivery: IdAllocator::new(0),
       queued_notices: AtomicUsize::new(0),
       root_guardian,
-      user_guardian,
+      user_guardian: user_guardian_slot,
       system_guardian,
       termination,
       reservations: Arc::new(ReservationTracker::new()),
@@ -1584,6 +1596,33 @@ impl Executor {
 }
 
 impl SharedTables {
+  /// Returns the `/user` handle.
+  ///
+  /// # Panics
+  ///
+  /// Panics when a provided guardian has not been installed yet; the system
+  /// installs it before anything reaches `/user`.
+  pub(crate) fn user_guardian(&self) -> &ActorRef {
+    self.user_guardian.get().expect("the /user guardian is installed while the system starts")
+  }
+
+  /// Returns the `/user` handle while it is the built-in guardian, whose
+  /// behavior the executor itself carries out.
+  fn builtin_user_guardian(&self) -> Option<&ActorRef> {
+    (!self.has_provided_user_guardian()).then(|| self.user_guardian())
+  }
+
+  /// Returns the `/system` handle.
+  pub(crate) fn system_guardian_handle(&self) -> ActorRef {
+    self.system_guardian.clone()
+  }
+
+  /// Returns whether `/user` is a guardian the system was given, a cell of its
+  /// own, rather than the built-in guardian without a cell.
+  pub(crate) fn has_provided_user_guardian(&self) -> bool {
+    self.user_guardian().mailbox_endpoint().is_some()
+  }
+
   /// Returns a cloned strong handle to `SharedTables` from its weak self slot.
   fn self_shared(&self) -> Weak<SharedTables> {
     self.inner.with(|s| s.self_shared.clone())
@@ -1765,7 +1804,7 @@ impl SharedTables {
     }
     let answer_dwn = self.inner.with(|s| {
       let live_function = s.function_refs.contains(target) || s.waiting_function_refs.contains(target);
-      let untold_guardian = (target == &self.user_guardian && !s.user_guardian_told)
+      let untold_guardian = (self.builtin_user_guardian() == Some(target) && !s.user_guardian_told)
         || (target == &self.system_guardian && !s.system_guardian_told)
         || (target == &self.root_guardian && !s.root_guardian_told);
       if live_function || untold_guardian {
@@ -1796,7 +1835,7 @@ impl SharedTables {
   fn non_cell_rem_watcher(&self, target: &ActorRef, watchee: ActorRef, watcher: ActorRef) {
     let removed: Vec<(ActorRef, ActorRef)> = self.inner.with(|s| {
       let live_function = s.function_refs.contains(target) || s.waiting_function_refs.contains(target);
-      let untold_guardian = (target == &self.user_guardian && !s.user_guardian_told)
+      let untold_guardian = (self.builtin_user_guardian() == Some(target) && !s.user_guardian_told)
         || (target == &self.system_guardian && !s.system_guardian_told)
         || (target == &self.root_guardian && !s.root_guardian_told);
       if live_function || untold_guardian {
@@ -1861,9 +1900,11 @@ impl SharedTables {
     }
   }
 
-  /// Identifies the /user handle by its identity and delivery endpoint.
+  /// Identifies the built-in /user handle by its identity and delivery
+  /// endpoint. A provided guardian is an ordinary cell, so no handle is the
+  /// built-in guardian then.
   pub(crate) fn is_user_guardian(&self, actor: &ActorRef) -> bool {
-    Self::same_watch_target(actor, &self.user_guardian)
+    !self.has_provided_user_guardian() && Self::same_watch_target(actor, self.user_guardian())
   }
 
   /// Holds the watch beyond this invocation of the guardian's hook.
@@ -1883,7 +1924,7 @@ impl SharedTables {
         let payload_type = |value: &Message| value.payload_type_id();
         return previous.message.as_ref().map(payload_type) != message.as_ref().map(payload_type);
       }
-      let watcher = self.user_guardian.clone();
+      let watcher = self.user_guardian().clone();
       s.non_cell_watching.push(NonCellWatch {
         watcher: watcher.clone(),
         watchee: target.clone(),
@@ -1921,7 +1962,7 @@ impl SharedTables {
   fn queue_user_guardian_unwatch(&self, state: &mut ExecutorState, watchee: &ActorRef) {
     state.user_guardian_watch_commands.push_back((
       watchee.clone(),
-      SystemMessage::Unwatch { watchee: watchee.clone(), watcher: self.user_guardian.clone() },
+      SystemMessage::Unwatch { watchee: watchee.clone(), watcher: self.user_guardian().clone() },
     ));
   }
 
@@ -1972,7 +2013,7 @@ impl SharedTables {
 
   fn post_user_guardian_watch_delivery(&self, delivery: UserGuardianWatchDelivery) {
     let sender = delivery.notice.target().clone();
-    self.user_guardian.send_message(Message::new(delivery), sender);
+    self.user_guardian().send_message(Message::new(delivery), sender);
   }
 
   fn receive_user_guardian_watch_delivery(&self, delivery: &UserGuardianWatchDelivery, sender: ActorRef) -> bool {
@@ -1987,8 +2028,8 @@ impl SharedTables {
       }
     });
     match pending {
-      | Some((_, Some(custom))) => self.publish_unhandled(custom, sender, self.user_guardian.clone()),
-      | Some((_, None)) => self.guardian_stopped(&self.user_guardian),
+      | Some((_, Some(custom))) => self.publish_unhandled(custom, sender, self.user_guardian().clone()),
+      | Some((_, None)) => self.guardian_stopped(self.user_guardian()),
       | None => return false,
     }
     true
@@ -2221,6 +2262,60 @@ impl SharedTables {
       path,
       Arc::downgrade(&self.tree),
     )
+  }
+
+  /// Starts the guardian the system was given as the cell of `/user`, as
+  /// `LocalActorRefProvider.guardian` creates it from `guardianProps`
+  /// (`ActorRefProvider.scala:565-591`): directly, without a deployment or a
+  /// router, below the root guardian, whose strategy stops it on any failure
+  /// (`ActorRefProvider.scala:525-529`). The system calls this once while it
+  /// starts, before anything reaches `/user`. The guardian does not run yet:
+  /// [`start_user_guardian`](Self::start_user_guardian) starts it once the
+  /// system has been built, as Pekko's guardian starts on its dispatcher
+  /// apart from the construction of the system.
+  pub(crate) fn install_user_guardian(&self, props: Props) {
+    let path = self.root.with_child("user");
+    let (capacities, mailbox) =
+      match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), true) {
+        | Ok(built) => built,
+        | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
+      };
+    let guardian = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox))
+      .with_kind(ActorRefKind::Child);
+    self.user_guardian.call_once(|| guardian.clone());
+    let root_strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
+    self
+      .install_actor(
+        guardian,
+        mailbox,
+        path,
+        props,
+        Some(self.root_guardian.clone()),
+        root_strategy,
+        SpawnOrigin::External,
+        ActorRefKind::Child,
+        false,
+        capacities,
+      )
+      .expect("a starting system has no other actor named /user");
+  }
+
+  /// Starts the guardian the system was given: its `Create` is queued, so the
+  /// next drive runs its `pre_start`. Does nothing for the built-in guardian.
+  pub(crate) fn start_user_guardian(&self) {
+    if self.has_provided_user_guardian() {
+      self.point_child(self.user_guardian().key());
+    }
+  }
+
+  /// Refuses a top-level actor created from outside a system whose `/user`
+  /// is a guardian it was given, as `ActorSystemImpl.actorOf` does
+  /// (`ActorSystem.scala:944-967`), before the name is checked.
+  pub(crate) fn refuse_outside_top_level(&self, name: Option<&str>) -> Result<(), ActorCreationError> {
+    if self.has_provided_user_guardian() {
+      return Err(UnsupportedOperationException::outside_top_level(name).into());
+    }
+    Ok(())
   }
 
   /// Starts the dead letter listener with `settings` and returns its
@@ -3286,7 +3381,7 @@ impl SharedTables {
     if *path == self.root {
       Some(self.root_guardian.clone())
     } else if *path == self.root.with_child("user") {
-      Some(self.user_guardian.clone())
+      Some(self.user_guardian().clone())
     } else if *path == self.root.with_child("system") {
       Some(self.system_guardian.clone())
     } else {
@@ -3374,7 +3469,7 @@ impl SharedTables {
   /// Returns every top-level actor, in name order, from the unified
   /// [`ActorTree`].
   fn top_level_actors(&self) -> Vec<ActorRef> {
-    self.tree.children_of(&self.user_guardian.path())
+    self.tree.children_of(&self.user_guardian().path())
   }
 
   fn reserve_termination(&self) {
@@ -3423,7 +3518,7 @@ impl SharedTables {
       self.stop_user_guardian();
       return;
     }
-    if user_stopping && !self.tree.has_cell_children(&self.user_guardian.path()) {
+    if user_stopping && !self.tree.has_cell_children(&self.user_guardian().path()) {
       self.reserve_termination();
     }
   }
@@ -3465,7 +3560,7 @@ impl SharedTables {
   /// other guardian stops the system branch first.
   fn stop_guardian(&self, guardian: &ActorRef) {
     let user_already_stopping = self.inner.with(|s| s.user_guardian_stopping || s.user_guardian_told);
-    if guardian == &self.user_guardian || user_already_stopping {
+    if guardian == self.user_guardian() || user_already_stopping {
       self.stop_user_guardian();
     } else {
       self.inner.with(|s| s.termination_order = TerminationOrder::SystemFirst);
@@ -3642,7 +3737,7 @@ impl SharedTables {
       self.guardian_stopped(guardian);
       return GuardianReceipt::Completed;
     }
-    if let Some(stop_child) = message.downcast_ref::<StopChild>().filter(|_| guardian == &self.user_guardian) {
+    if let Some(stop_child) = message.downcast_ref::<StopChild>().filter(|_| guardian == self.user_guardian()) {
       self.stop_from_context(guardian, &stop_child.child);
       return GuardianReceipt::Completed;
     }
@@ -3895,6 +3990,7 @@ impl SharedTables {
   /// Starts a top-level actor after both the name checks and the
   /// configuration checks.
   pub(crate) fn try_spawn_user(&self, props: Props, name: Option<&str>) -> Result<ActorRef, ActorCreationError> {
+    self.refuse_outside_top_level(name)?;
     if let Some(name) = name {
       validate_actor_name(name)?;
     }
@@ -3912,7 +4008,7 @@ impl SharedTables {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = self.root.with_child("user").with_child(&label);
-    if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
+    if name.is_some() && self.tree.has_child_name(&self.user_guardian().path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
     let props = self.deployed_props(props, &path);
@@ -3973,7 +4069,7 @@ impl SharedTables {
 
   fn assert_can_spawn_under(&self, parent: &ActorRef) {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
-    assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
+    assert!(!(parent == self.user_guardian() && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
     self.assert_running();
   }
 
@@ -4570,7 +4666,8 @@ impl SharedTables {
     // the top-level entry point. A guardian that is stopping, or that is
     // already down, refuses the child as `attachChild` does; the refusal is
     // recorded so a child-terminated hook that tried it fails the guardian.
-    if parent == &self.user_guardian {
+    // A provided guardian is a cell with a table of its own.
+    if self.builtin_user_guardian() == Some(parent) {
       let user_down = self.inner.with(|s| s.user_guardian_down);
       if self.is_terminated() || user_down {
         self.inner.with(|s| s.hook_child_creation_refused = true);
@@ -4641,7 +4738,7 @@ impl SharedTables {
       if self.guardian_is_down(parent) {
         return Err(IllegalStateException::terminating().into());
       }
-      if parent == &self.user_guardian {
+      if self.builtin_user_guardian() == Some(parent) {
         let guardian_strategy = self.inner.with(|s| s.guardian_strategy.clone());
         self.require_restart_clock(&guardian_strategy);
       }
@@ -4671,7 +4768,7 @@ impl SharedTables {
         }
       },
     }
-    if parent == &self.user_guardian || parent == &self.system_guardian {
+    if parent == self.user_guardian() || parent == &self.system_guardian {
       if let Some(name) = name {
         if self.tree.has_child_name(&parent.path(), name) {
           return Err(InvalidActorNameException::name_taken(name).into());
@@ -4722,8 +4819,12 @@ impl SharedTables {
     if self.is_terminated() {
       return Err(IllegalStateException::terminating().into());
     }
-    let parent = supervisor.cloned().unwrap_or_else(|| self.user_guardian.clone());
-    if parent == self.user_guardian {
+    let parent = supervisor.cloned().unwrap_or_else(|| self.user_guardian().clone());
+    // A provided guardian is a cell, so a test actor below it is an
+    // ordinary child, as `TestActorRef` takes `system.guardian` as its
+    // supervisor (`TestActorRef.scala:176`).
+    let builtin_parent = self.builtin_user_guardian() == Some(&parent);
+    if builtin_parent {
       let (down, guardian_strategy) = self.inner.with(|s| (s.user_guardian_down, s.guardian_strategy.clone()));
       if down {
         return Err(IllegalStateException::terminating().into());
@@ -4732,13 +4833,13 @@ impl SharedTables {
     }
     let dispatcher_name = Self::effective_dispatcher(props.dispatcher()).to_string();
     let dispatcher_kind = self.inner.with(|s| s.dispatchers.kind_of(&dispatcher_name));
-    if parent == self.user_guardian {
+    if builtin_parent {
       let label = match name {
         | Some(name) => name.to_string(),
         | None => alloc::format!("${}", next_spawn_name()),
       };
       let path = self.root.with_child("user").with_child(&label);
-      if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
+      if name.is_some() && self.tree.has_child_name(&self.user_guardian().path(), &label) {
         return Err(InvalidActorNameException::name_taken(&label).into());
       }
       self.verify_configuration(&props, &path)?;
@@ -4793,8 +4894,12 @@ impl SharedTables {
         | None => (SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit),
       }
     } else {
+      // A provided guardian is started with the system, as Pekko's
+      // `LocalActorRef` is, so only an unstarted top-level actor is refused
+      // (`TestActorRef.scala:37-41` refuses only a `RepointableActorRef`).
+      let provided_guardian = self.has_provided_user_guardian() && &parent == self.user_guardian();
       if let Some(created) = self.with_cell(&parent, ActorCell::is_created) {
-        if !created && !self.is_running(&parent) {
+        if !created && !self.is_running(&parent) && !provided_guardian {
           panic!(
             "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
           );
@@ -5590,8 +5695,8 @@ impl SharedTables {
       return;
     }
     let parent = target.path().parent();
-    let guardian = if parent == self.user_guardian.path() {
-      Some(self.user_guardian.clone())
+    let guardian = if parent == self.user_guardian().path() {
+      Some(self.user_guardian().clone())
     } else if parent == self.system_guardian.path() {
       Some(self.system_guardian.clone())
     } else {
@@ -5623,8 +5728,8 @@ impl SharedTables {
   /// the system has closed its routes, the guardian's gate drops the message.
   pub(crate) fn tell_guardian_to_stop(&self, target: &ActorRef) -> bool {
     let parent = target.path().parent();
-    let guardian = if parent == self.user_guardian.path() {
-      &self.user_guardian
+    let guardian = if parent == self.user_guardian().path() {
+      self.user_guardian()
     } else if parent == self.system_guardian.path() {
       &self.system_guardian
     } else {
@@ -5679,7 +5784,7 @@ impl SharedTables {
     // its parent is the user guardian; the children spawned under the
     // guardian handle itself are top-level actors too. Both are the
     // children Pekko's `/user` cell sees in its own table.
-    let under_user_guardian = parent.as_ref().is_none_or(|parent| parent == &self.user_guardian);
+    let under_user_guardian = parent.as_ref().is_none_or(|parent| self.builtin_user_guardian() == Some(parent));
     self.run_post_stop(cell, sender);
     target.clear_routed_routees();
     self.stop_function_refs_of(&target);
@@ -5754,6 +5859,12 @@ impl SharedTables {
     });
     drop(removed_entry);
     drop(removed_parents);
+    // A provided guardian is watched by `/system` in the original, which
+    // starts the end of the system once `/user` has terminated
+    // (`ActorRefProvider.scala:346-357`).
+    if self.has_provided_user_guardian() && &target == self.user_guardian() {
+      self.guardian_stopped(&target);
+    }
     self.check_guardian_branch_progress();
   }
 
@@ -5923,7 +6034,7 @@ impl SharedTables {
       return;
     };
     let siblings = self.top_level_actors();
-    let user = self.user_guardian.clone();
+    let user = self.user_guardian().clone();
     let mut stack = BehaviorStack::new();
     let mut local = super::actor_cell::CellLocalState::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited));
     let frame = self.enter_frame(&user);
@@ -6619,7 +6730,7 @@ impl SharedTables {
     self.inner.with(|s| {
       let live_function = s.function_refs.contains(target) || s.waiting_function_refs.contains(target);
       let untold_guardian = [
-        (&self.user_guardian, s.user_guardian_told),
+        (self.user_guardian(), s.user_guardian_told || self.has_provided_user_guardian()),
         (&self.system_guardian, s.system_guardian_told),
         (&self.root_guardian, s.root_guardian_told),
       ]
@@ -6645,7 +6756,7 @@ impl SharedTables {
   fn is_untold_guardian(&self, target: &ActorRef) -> bool {
     self.inner.with(|s| {
       [
-        (&self.user_guardian, s.user_guardian_told),
+        (self.user_guardian(), s.user_guardian_told || self.has_provided_user_guardian()),
         (&self.system_guardian, s.system_guardian_told),
         (&self.root_guardian, s.root_guardian_told),
       ]
@@ -6658,7 +6769,7 @@ impl SharedTables {
   /// The first call tells the watchers and a later one does nothing.
   fn tell_guardian(&self, guardian: &ActorRef) {
     let already_told = self.inner.with(|s| {
-      let told = if guardian == &self.user_guardian {
+      let told = if guardian == self.user_guardian() {
         Some(&mut s.user_guardian_told)
       } else if guardian == &self.system_guardian {
         Some(&mut s.system_guardian_told)
@@ -6669,7 +6780,8 @@ impl SharedTables {
       };
       told.is_some_and(|flag| core::mem::replace(flag, true))
     });
-    if already_told {
+    // A provided guardian is a cell, which told its watchers as it ended.
+    if already_told || (self.has_provided_user_guardian() && guardian == self.user_guardian()) {
       return;
     }
     self.notify_non_cell_watchers(guardian, true, false);
@@ -6764,7 +6876,7 @@ impl SharedTables {
     let (handled, dropped) = self.inner.with(|s| {
       let live_function = s.function_refs.contains(target) || s.waiting_function_refs.contains(target);
       let untold_guardian = [
-        (&self.user_guardian, s.user_guardian_told),
+        (self.user_guardian(), s.user_guardian_told || self.has_provided_user_guardian()),
         (&self.system_guardian, s.system_guardian_told),
         (&self.root_guardian, s.root_guardian_told),
       ]
@@ -7340,7 +7452,7 @@ impl SharedTables {
         self.tell_guardian(&system);
         self.deliver_pending_notices();
         self.close_user_guardian_watch();
-        let user = self.user_guardian.clone();
+        let user = self.user_guardian().clone();
         self.drive_branch(&user);
         self.tell_guardian(&user);
         self.deliver_pending_notices();
@@ -7354,7 +7466,7 @@ impl SharedTables {
         return;
       }
       self.close_user_guardian_watch();
-      let user = self.user_guardian.clone();
+      let user = self.user_guardian().clone();
       self.drive_branch(&user);
       self.tell_guardian(&user);
       self.deliver_pending_notices();
@@ -7390,7 +7502,7 @@ impl SharedTables {
         .map(|entry| entry.self_ref.clone())
         .collect()
     });
-    if guardian == &self.user_guardian {
+    if guardian == self.user_guardian() {
       for actor in self.top_level_actors() {
         if !actors.contains(&actor) {
           actors.push(actor);
@@ -7496,6 +7608,19 @@ impl SharedTables {
       if self.is_terminated() {
         break;
       }
+    }
+  }
+
+  /// Stops everything as `stop_all` does, and marks the system fatal if the
+  /// stop unwinds. An unwind leaves before the boundary closes, so the mark
+  /// stays and the next drive runs the stop again and ends the system, as
+  /// the guard of `terminate_system` does (#983). The mark is set after the
+  /// unwind is caught, so the drop of the callbacks it discards does not run
+  /// while the thread unwinds.
+  fn stop_all_marking_fatal_on_unwind(&self) {
+    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all()) {
+      self.mark_fatal();
+      crate::kernel::execution_host::resume_panic(payload);
     }
   }
 
@@ -7672,7 +7797,9 @@ impl SharedTables {
     }
     self.fatal.store(true, Ordering::Release);
     let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
-    drop(dropped);
+    for callback in dropped {
+      crate::kernel::execution_host::ignore_unwind(|| drop(callback));
+    }
   }
 
   /// Records a delivery panic which has not yet reached an executor caller.
@@ -7732,7 +7859,7 @@ impl SharedTables {
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::kernel::execution_host::ignore_unwind(|| self.stop_all());
+      crate::kernel::execution_host::ignore_unwind(|| self.stop_all_marking_fatal_on_unwind());
     }
     self.inner.with(|s| s.fatal_delivery = FatalDelivery::Idle);
   }
@@ -7834,7 +7961,7 @@ impl SharedTables {
 
   /// Returns whether `target` is one of the system's guardians.
   fn is_guardian(&self, target: &ActorRef) -> bool {
-    target == &self.root_guardian || target == &self.user_guardian || target == &self.system_guardian
+    target == &self.root_guardian || self.builtin_user_guardian() == Some(target) || target == &self.system_guardian
   }
 
   /// Returns the guardian whose path is `path`, if any.
@@ -7949,7 +8076,7 @@ impl SharedTables {
       }
       return true;
     }
-    if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
+    if recipient == self.root_guardian || recipient == *self.user_guardian() || recipient == self.system_guardian {
       let started_with = self.is_user_guardian(&recipient).then(|| self.user_guardian_sender_generation());
       let receipt = self.handle_guardian_message(&recipient, message.clone(), sender.clone(), started_with);
       if receipt == GuardianReceipt::Unhandled {
@@ -8014,7 +8141,7 @@ impl SharedTables {
   }
 
   fn user_guardian_cannot_decide(&self) -> bool {
-    self.is_terminated() || self.fatal.load(Ordering::Acquire) || self.guardian_is_down(&self.user_guardian)
+    self.is_terminated() || self.fatal.load(Ordering::Acquire) || self.guardian_is_down(self.user_guardian())
   }
 
   fn can_decide_user_failure(&self, child: &ActorRef, table_parent: Option<&ActorRef>) -> bool {
@@ -8023,7 +8150,7 @@ impl SharedTables {
     }
     match table_parent {
       | Some(parent) => self.is_child_in_table(parent, child),
-      | None => self.tree.child_of(&self.user_guardian.path(), child.path().name()).as_ref() == Some(child),
+      | None => self.tree.child_of(&self.user_guardian().path(), child.path().name()).as_ref() == Some(child),
     }
   }
 
@@ -8035,7 +8162,7 @@ impl SharedTables {
     }
     let previous = self.inner.with(|s| s.replace_user_guardian_failure_sender(child));
     drop(previous);
-    let inputs = self.decision_inputs(&self.user_guardian, &failure, false);
+    let inputs = self.decision_inputs(self.user_guardian(), &failure, false);
     let decision = self.choose_decision(&failure, &inputs);
     if !self.can_decide_user_failure(child, table_parent) {
       return;
@@ -8044,7 +8171,7 @@ impl SharedTables {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let local = match directive {
           | Directive::Escalate => {
-            self.guardian_failed_with_failure(&self.user_guardian, &failure);
+            self.guardian_failed_with_failure(self.user_guardian(), &failure);
             return;
           },
           | Directive::Resume => LocalDirective::Resume,
@@ -8059,7 +8186,7 @@ impl SharedTables {
         }
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
-        self.guardian_failed(&self.user_guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
+        self.guardian_failed(self.user_guardian(), cause_type, &message, payload.map(ErrorCause::from_payload));
       },
     }
   }
@@ -8178,7 +8305,7 @@ impl SharedTables {
   /// `table_parent` is made from.
   fn decision_inputs(&self, table_parent: &ActorRef, failure: &Failure, parent_not_top: bool) -> DecisionInputs {
     self.inner.with(|s| {
-      let governing = if table_parent == &self.user_guardian {
+      let governing = if self.builtin_user_guardian() == Some(table_parent) {
         Some(s.guardian_strategy.clone())
       } else {
         s.parent_entry(table_parent).map(|entry| entry.strategy.clone())
@@ -8275,7 +8402,7 @@ impl SharedTables {
       | LocalDirective::Restart => true,
       | LocalDirective::Stop => false,
     };
-    let user_decision = table_parent.is_none() || table_parent == Some(&self.user_guardian);
+    let user_decision = table_parent.is_none() || table_parent == self.builtin_user_guardian();
     if all_for_one == AllForOne::Governing && user_decision {
       let siblings = self.top_level_actors();
       let granted = if restart {
@@ -8290,7 +8417,7 @@ impl SharedTables {
               if !self.has_entry(sibling) {
                 continue;
               }
-              let parent = self.is_child_in_table(&self.user_guardian, sibling).then_some(&self.user_guardian);
+              let parent = self.is_child_in_table(self.user_guardian(), sibling).then_some(self.user_guardian());
               if !self.request_permission_for(parent, sibling, limit, window, now) {
                 granted = false;
                 break;
@@ -9211,7 +9338,7 @@ impl Executor {
     let holder = gate.record_holder(declared);
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
-        executor.stop_all();
+        executor.stop_all_marking_fatal_on_unwind();
       }
       executor.run_reserved_termination();
       work(executor)

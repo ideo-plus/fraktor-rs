@@ -22,13 +22,16 @@ use core::fmt;
 use crate::kernel::actor::ConfigurationException;
 use crate::kernel::actor::IllegalStateException;
 use crate::kernel::actor::InvalidActorNameException;
+use crate::kernel::actor::UnsupportedOperationException;
 
 /// The ways starting an actor can be refused, as one error.
 ///
 /// Pekko throws all of them from the same `actorOf` call: the name checks
 /// raise `InvalidActorNameException`, a defunct parent or system raises
-/// `IllegalStateException`, and the configuration checks raise
-/// `ConfigurationException`. The port's combined entry points
+/// `IllegalStateException`, the configuration checks raise
+/// `ConfigurationException`, and a system created with a guardian of its own
+/// raises `UnsupportedOperationException` for a top-level actor created from
+/// outside. The port's combined entry points
 /// ([`ActorSystem::try_actor_of`](crate::kernel::actor_system::ActorSystem::try_actor_of)
 /// and [`ActorSystem::actor_of_named`](crate::kernel::actor_system::ActorSystem::actor_of_named))
 /// return this one error so a caller matches a single value.
@@ -40,6 +43,9 @@ pub enum ActorCreationError {
   IllegalState(IllegalStateException),
   /// The configuration failed verification.
   Configuration(ConfigurationException),
+  /// The system was created with a guardian of its own, which alone creates
+  /// the top-level actors.
+  UnsupportedOperation(UnsupportedOperationException),
 }
 
 impl ActorCreationError {
@@ -57,6 +63,7 @@ impl ActorCreationError {
       | ActorCreationError::InvalidName(error) => error.is::<T>(),
       | ActorCreationError::IllegalState(error) => error.is::<T>(),
       | ActorCreationError::Configuration(_) => TypeId::of::<T>() == TypeId::of::<ConfigurationException>(),
+      | ActorCreationError::UnsupportedOperation(error) => error.is::<T>(),
     }
   }
 }
@@ -67,6 +74,7 @@ impl fmt::Display for ActorCreationError {
       | ActorCreationError::InvalidName(error) => write!(formatter, "{error}"),
       | ActorCreationError::IllegalState(error) => write!(formatter, "{error}"),
       | ActorCreationError::Configuration(error) => write!(formatter, "{error}"),
+      | ActorCreationError::UnsupportedOperation(error) => write!(formatter, "{error}"),
     }
   }
 }
@@ -77,6 +85,7 @@ impl fmt::Debug for ActorCreationError {
       | ActorCreationError::InvalidName(error) => write!(formatter, "{error:?}"),
       | ActorCreationError::IllegalState(error) => write!(formatter, "{error:?}"),
       | ActorCreationError::Configuration(error) => write!(formatter, "{error:?}"),
+      | ActorCreationError::UnsupportedOperation(error) => write!(formatter, "{error:?}"),
     }
   }
 }
@@ -87,6 +96,7 @@ impl core::error::Error for ActorCreationError {
       | ActorCreationError::InvalidName(error) => error.source(),
       | ActorCreationError::IllegalState(error) => error.source(),
       | ActorCreationError::Configuration(error) => error.source(),
+      | ActorCreationError::UnsupportedOperation(error) => error.source(),
     }
   }
 }
@@ -106,5 +116,11 @@ impl From<IllegalStateException> for ActorCreationError {
 impl From<ConfigurationException> for ActorCreationError {
   fn from(error: ConfigurationException) -> Self {
     ActorCreationError::Configuration(error)
+  }
+}
+
+impl From<UnsupportedOperationException> for ActorCreationError {
+  fn from(error: UnsupportedOperationException) -> Self {
+    ActorCreationError::UnsupportedOperation(error)
   }
 }

@@ -1,5 +1,23 @@
 {
   "targets": {
+    "bug-983": {
+      "issue": 983,
+      "behavior": "致命的な失敗のあとの stop で、閉じた mailbox が返すセルの drop が panic しても、系に致命の印が残り、次の駆動で boundary を閉じて終了を完了させる",
+      "spec": "crates/fraktor-actor/specs/fatal_stop_unwind.qnt",
+      "module": "fatal_stop_unwind",
+      "run": "dropPanicEndsAtTheNextDriveTest",
+      "replay": "fatal-stop-unwind-runs",
+      "evidence": {
+        "operation": "drop で1度だけ panic する actor を置き、系に致命の印を付けてから、Executor::with_permit を catch_unwind で囲んで2回呼ぶ",
+        "observation": "1回目の駆動はセルの drop の panic で巻き戻り、boundary は開いたまま、印は残る。2回目の駆動が boundary を閉じ、終了の Future が完了する",
+        "pending": {
+          "reach": "dropPanicEndsAtTheNextDriveTest を kernel-no-std の fatal_stop_replays_every_run_of_the_spec で再生する。手元で通したが、CI の記録はまだない",
+          "quint": "修正前を表す unwindBugLeavesFatalClear を仕様に持ち、run unwindBugLeavesTheEndOpenTest で endIsReachable が破れることを expect(not(invariant)) で示す。変異の仕様は手元の quint verify（--max-steps 12）でも違反になった。CI の記録はまだない",
+          "rust": "unwind の段で、変異 unwind_leaves_fatal_clear は fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear が再生を退ける。CI の記録はまだない",
+          "before_fix": "with_permit を guard なしの stop_all に戻すと、正の再生は unwind の段で fatal=false になって落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
+        }
+      }
+    },
     "bug-1180": {
       "issue": 1180,
       "behavior": "debug.lifecycle が有効なとき、監視者の追加と削除につき監視対象が Debug を1件ずつ出す",
@@ -416,6 +434,10 @@
           "commit": "ce3328ba5b09d866ccb3ea1d13b3fae9f862f603",
           "detail": "修正前は cancelIdleDrive で WorkerCallback になり、DetachedCallback を期待する再生が失敗した。同じ runtime からの返信待ちも Err(Timeout) になった",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47473134095/job/145526225372"
+        },
+        "pending": {
+          "quint": "#1279 で駆動 Future の drop を cancelIdleDrive・handOffTermination・awaitReply に分け、修正前を step に入れない dropBugTerminatesInline にした。inlineDropBlocksReplyTest は awaitReply で cancellationKeepsWorkerFree が破れる。手元で通したが、CI の記録はまだない",
+          "rust": "inlineDropBlocksReplyTest の dropBugTerminatesInline の段で、変異は callback が worker にいることを期待し、実装は worker の外で観測するので再生を退ける。drop をその場で走らせる修正前の形では、正の再生が handOffTermination の段で落ちた（手元）。CI の記録はまだない"
         }
       }
     },
@@ -480,6 +502,10 @@
           "commit": "a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe",
           "detail": "両モードの停止後2周期目の advancePeriod で、正の再生は dead letter の件数1を期待し、旧実装は2件を配送した。旧実装は変異トレースを受理し、停止後もメッセージの参照を保持した",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47485371528/job/145565686010"
+        },
+        "pending": {
+          "reach": "fixedDelayDroppedHandleTest と fixedRateDroppedHandleTest を check の repeating_message_scheduler_matches_quint で再生する。#1280 で周期を advancePeriod・checkTermination・endRound の3手に分け、手元で通したが、CI の記録はまだない",
+          "rust": "停止後2周期目の endRound（15段目）で、変異 requires_retained_handle は dead letter 2件を期待する。実装は1件で止まるため、repeating_message_scheduler_rejects_a_second_dead_letter が再生を退ける。run_repeating が常に Continue を返す修正前の形では、正の再生が同じ段で2件を観測して落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
         }
       }
     },

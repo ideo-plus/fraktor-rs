@@ -116,7 +116,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, Kill, Props, Terminated, UnsupportedOperationException,
+};
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{
@@ -657,4 +659,25 @@ fn close_method_terminates_actor_system() {
   let mut system = ActorSystem::new("default", Arc::new(ChannelBoundary::new()));
   system.close().expect("close ends the system");
   assert!(system.when_terminated().is_completed());
+}
+
+// Original: "not allow top-level actor creation with custom guardian"
+// (ActorSystemSpec.scala:394-411). The original builds `ActorSystemImpl` with
+// `guardianProps = Some(Props.empty)`; the port's entry for it is
+// `ActorSystem::with_guardian`.
+#[test]
+fn does_not_allow_top_level_actor_creation_with_custom_guardian() {
+  let mut system =
+    ActorSystem::with_guardian("custom", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty(), Props::empty());
+
+  let unnamed = system.try_actor_of(Props::empty(), None).expect_err("an unnamed top-level actor is refused");
+  assert!(matches!(unnamed, ActorCreationError::UnsupportedOperation(_)), "{unnamed:?}");
+  assert!(unnamed.is::<UnsupportedOperationException>());
+  let named = system.actor_of_named(Props::empty(), "empty").expect_err("a named top-level actor is refused");
+  assert!(matches!(named, ActorCreationError::UnsupportedOperation(_)), "{named:?}");
+  assert!(named.is::<UnsupportedOperationException>());
+
+  system.terminate();
+  system.run_until_idle();
+  assert!(system.is_terminated());
 }

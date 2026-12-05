@@ -1257,6 +1257,9 @@ nodes:
     - test: close_method_terminates_actor_system
       kind: deferred
       reason: "原典339–343行（#730、#201 の子 B）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
+    - test: does_not_allow_top_level_actor_creation_with_custom_guardian
+      kind: deferred
+      reason: "原典394–411行（#734、#201 の子 E2）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-267-guardian-and-system-actor.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1676,6 +1679,7 @@ nodes:
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/BalancingDispatcherSpec.scala
   name: actor-tests:BalancingDispatcherSpec
+  # Balancing の dispatcher（#258）待ち。mailbox.rs は名前の一致で、仕事を分け合う実装は無い（#1268）。
   kind: test
   pekko:
     module: actor-tests
@@ -2645,7 +2649,7 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
   name: actor-tests:DispatchFailureReportingSpec
   # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
-  # 一時的なずれ #393（jvm-exit-on-fatal-error に当たる公開設定が無い）が open の間は green にしない。
+  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。DispatchFailureReporting と実行の拒否の経路が無く #256 待ち（#1268）。
   kind: test
   pekko:
     module: actor-tests
@@ -2781,10 +2785,10 @@ nodes:
     module: actor-tests
     class: DispatchersSpec
     test_cases_approx: 22
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -2792,13 +2796,46 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 22
+    ported: 5
+    passing: 5
+    excluded:
+    - name: "get config for dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "get config for aliased dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "return empty config for missing dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "return empty config for missing aliased dispatcher"
+      reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: "throw ConfigurationException if type does not exist"
+      reason: "原典は type を文字列で書き、存在しない型を ConfigurationException で拒む。fraktor の DispatcherKind は enum で、存在しない型を書けない（作れるが設計で作らない）。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatchers_spec.rs
+    tests_not_counted:
+    - test: without_a_section_the_default_dispatcher_delivers
+      kind: auxiliary
+      reason: "#1268 の負の対照。節を無視して既定の dispatcher を選ぶ版では use_dispatcher_in_deployment_config の配送が変わることを示す。"
+    - test: without_a_section_the_dispatcher_of_the_code_delivers
+      kind: auxiliary
+      reason: "#1268 の負の対照。コードの指定を節より優先する版では use_dispatcher_in_deployment_config_trumps_code の配送が変わることを示す。"
+    - test: the_dispatcher_named_in_code_delivers_the_same_as_the_section
+      kind: auxiliary
+      reason: "#1268 の負の対照。配送が path でなく dispatcher で決まることを示す。"
+    - test: an_alias_of_a_configured_dispatcher_delivers_by_its_target
+      kind: auxiliary
+      reason: "#1268 の対照。別名の先がある dispatcher では生成が通り、先の dispatcher で配送されることを示す（complain_about_missing_aliased_dispatchers の拒否が別名の解決から来ることの裏付け）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DnsClientSpec.scala
   name: actor-tests:DnsClientSpec
@@ -6540,10 +6577,10 @@ nodes:
     module: actor-typed-tests
     class: ActorContextSpec
     test_cases_approx: 22
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典22件のうち、compile だけを確かめる be usable from Behavior.interpretMessage の1件を #1273 で移した。not allow null messages は除外した。残る20件は系に actor を spawn して TestProbe で確かめるので、系とテストキットが入る T1 以降に移す（束ごとの内訳は docs/design/issue-1273-behavior-actor-context-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6551,13 +6588,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 22
+    ported: 1
+    passing: 1
+    excluded:
+    - name: "not allow null messages"
+      reason: "原典（ActorContextSpec.scala:662-669）は JVM の null を送ると InvalidMessageException になることを確かめる。Rust の参照と値に null は無く、null を送るコードが書けないので、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorLoggingSpec.scala
   name: actor-typed-tests:ActorLoggingSpec
@@ -7040,10 +7081,10 @@ nodes:
     module: actor-typed-tests
     class: BehaviorSpec
     test_cases_approx: 24
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典24件のうち23件を #1273 で behavior_spec.rs に書き、移せる8変種（Full・Receive・ReceiveMessageWithSame・ImmutableWithSignalScala・ImmutableScala・MutableScala・DeferredScala・InterceptScala）で回して成功した。Java の DSL の6変種は Scala の同名の変種に畳んだ（オーナー、2026-12-06）。どのケースも transformMessages（T1）と supervise（T4）の変種でも回るので、変種が揃うまで23件を tests_not_counted に置く（#1311、docs/design/issue-1273-behavior-actor-context-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: []
@@ -7051,13 +7092,87 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 24
+    ported: 0
+    passing: 0
+    excluded:
+    - name: "must react to PreStart"
+      reason: "原典（BehaviorSpec.scala:207-209）の本体は ScalaTest の pending だけで、確かめる中身が無い。typed に PreStart の signal も無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/behavior_spec.rs
+    tests_not_counted:
+    - test: lifecycle_must_react_to_post_stop
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: lifecycle_must_react_to_post_stop_after_a_message
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: lifecycle_must_react_to_pre_restart
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: lifecycle_must_react_to_pre_restart_after_a_message
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: lifecycle_must_react_to_terminated
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: lifecycle_must_react_to_terminated_after_a_message
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: lifecycle_must_react_to_a_message_after_terminated
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: messages_must_react_to_two_messages
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: messages_must_react_to_a_message_after_missing_one
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: messages_must_react_to_a_message_after_ignoring_one
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: unhandled_must_return_unhandled
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: stopping_must_stop
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: becoming_must_be_in_state_a
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: becoming_must_switch_to_state_b
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: becoming_must_switch_back_to_state_a
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_post_stop_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_post_stop_after_a_message_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_pre_restart_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_pre_restart_after_a_message_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_terminated_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_terminated_after_a_message_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: become_with_lifecycle_must_react_to_a_message_after_terminated_after_swap
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
+    - test: reuse_must_be_reusable
+      kind: deferred
+      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
   goal: null
 - id: actor-typed-tests/src/test/java/jdocs/org/apache/pekko/typed/BubblingSampleTest.java
   name: actor-typed-tests:BubblingSampleTest
