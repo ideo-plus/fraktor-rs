@@ -102,6 +102,335 @@ jobs:
       # Runs python tests, Pekko baseline/differences, license headers, and src hygiene
       # via the same script contributors run locally (`check:aislop` stays its own step
       # so prepare_pekko_source_test.py verifies its placement after `npm ci`).
+      - name: Measure six Clippy lints and reject two manual assertions
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1141-restart-strategy-landing-063f6959a-v2-063f6959a'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 18e6784223eb9df1dabc1ebea041e16033fddd31 063f6959acff4b51524afefb951e21ab19e688b5 <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor/tests/restart_strategy_spec.rs')
+          sites={'CountingEmployee':144,'ImmortalEmployee':165}
+          old_guard='    if is_crash(&message) {\n      panic!("Crashing...");\n    }'
+          new_guard='    assert!(!is_crash(&message), "Crashing...");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def inside(s,actor,fn):
+              lo=s.index('impl Actor for '+actor+' {');hi=s.index('\n}',lo)
+              return s[:lo]+fn(s[lo:hi])+s[hi:]
+          def subst(s,old,new):
+              assert s.count(old)==1,old
+              return s.replace(old,new)
+          def edited(s):
+              for actor in sites:
+                  s=inside(s,actor,lambda body:subst(body,old_guard,new_guard))
+              return s
+          def equal(before,after):
+              for actor,line in sites.items():
+                  lo=before.index('impl Actor for '+actor+' {')
+                  at=before.index(old_guard,lo)
+                  assert at<before.index('\n}',lo) and before[:at].count('\n')+1==line,(actor,line)
+              assert edited(before)==after,'bytes outside the two guards differ'
+
+          from collections import Counter
+          from pathlib import Path
+          import json
+          import subprocess as sp
+          import sys
+
+          base, head = sys.argv[1:3]
+          target = Path('crates/fraktor-actor/tests/restart_strategy_spec.rs')
+          def source(ref):
+              return sp.check_output(['git', 'show', ref + ':' + str(target)], text=True)
+          old, new = map(source, (base, head))
+          assert target.read_text() == new
+          equal(old,new)
+
+          names = ('needless_pass_by_value','unreachable','manual_assert','missing_const_for_fn','must_use_candidate')
+          def clippy(targets, extra=()):
+              cmd = ['cargo','clippy','--workspace',targets,'--message-format=json','--','-D','warnings',*extra]
+              p = sp.run(cmd, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+              ds = []
+              for line in p.stdout.splitlines():
+                  msg = json.loads(line)
+                  if msg.get('reason') == 'compiler-message':
+                      ds.append(msg['message'])
+              return p.returncode, ds, p.stderr
+
+          def diagnostic_sites(ds):
+              return {(m['code']['code'],s['file_name'],s['line_start'],s['column_start'])
+                      for m in ds if (m.get('code') or {}).get('code','').startswith('clippy::')
+                      for s in m['spans'] if s['is_primary']}
+
+          def strict(label,s,want):
+              anchor='\n\nuse core::time::Duration;'
+              assert s.count(anchor)==1
+              target.write_text(s.replace(anchor,'\n#![deny(clippy::manual_assert)]\nuse core::time::Duration;'))
+              code, ds, err=clippy('--all-targets')
+              errors=[m for m in ds if m['level']=='error']
+              found=diagnostic_sites(errors)
+              assert code==(101 if want else 0) and len(found)==len(errors)==want,(label,code,found,err[-2500:])
+              for lint,path,row,col in found:
+                  assert (lint,path)==('clippy::manual_assert',str(target)) and s.splitlines()[row-1].strip().startswith('if ')
+              print('DENY',label,'exit='+str(code),sorted(found),flush=True)
+              return found
+
+          def inventory(label, s):
+              target.write_text(s)
+              result=set()
+              for scope, lint_names in [('--all-targets', names),('--lib',('expect_used',))]:
+                  flags=[flag for name in lint_names for flag in ('--force-warn','clippy::'+name)]
+                  code, ds, err = clippy(scope,flags)
+                  assert code==0,(scope,code,err[-2500:])
+                  vals = {r for r in diagnostic_sites(ds) if r[0][8:] in lint_names}
+                  result.update(vals)
+              counts=Counter(r[0] for r in result)
+              print('INVENTORY',label,json.dumps(dict(sorted(counts.items()))),'expect_build='+str(sum(n=='clippy::expect_used' and f.endswith('/build.rs') for n,f,_,_ in result)),flush=True)
+              return result
+
+          try:
+              original=strict('parent',old,2)
+              strict('fixed',new,0)
+              before, after = inventory('parent',old), inventory('fixed',new)
+              removed=before-after
+              assert removed==original and not after-before,(removed,original,after-before)
+              assert not [r for r in after if r[0]=='clippy::manual_assert' and r[1]==str(target)]
+              print('REMOVED',sorted(removed),'ADDED',sorted(after-before),flush=True)
+              for name,path,line,col in sorted(after):
+                  print('CLIPPY_SITE',name,path,line,col,sep='\t')
+          finally:
+              target.write_text(new)
+          sp.run(['git','diff','--exit-code','--',str(target)],check=True)
+          PROOF
+      - name: Compare Crash payloads, supervision and restart limits
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1141-restart-strategy-landing-063f6959a-v2-063f6959a'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 18e6784223eb9df1dabc1ebea041e16033fddd31 063f6959acff4b51524afefb951e21ab19e688b5 <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor/tests/restart_strategy_spec.rs')
+          sites={'CountingEmployee':144,'ImmortalEmployee':165}
+          old_guard='    if is_crash(&message) {\n      panic!("Crashing...");\n    }'
+          new_guard='    assert!(!is_crash(&message), "Crashing...");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def inside(s,actor,fn):
+              lo=s.index('impl Actor for '+actor+' {');hi=s.index('\n}',lo)
+              return s[:lo]+fn(s[lo:hi])+s[hi:]
+          def subst(s,old,new):
+              assert s.count(old)==1,old
+              return s.replace(old,new)
+          def edited(s):
+              for actor in sites:
+                  s=inside(s,actor,lambda body:subst(body,old_guard,new_guard))
+              return s
+          def equal(before,after):
+              for actor,line in sites.items():
+                  lo=before.index('impl Actor for '+actor+' {')
+                  at=before.index(old_guard,lo)
+                  assert at<before.index('\n}',lo) and before[:at].count('\n')+1==line,(actor,line)
+              assert edited(before)==after,'bytes outside the two guards differ'
+
+          import hashlib,os,sys
+          from collections import Counter
+          tag='RS1698|'
+          test='restart_strategy_spec'
+          cmd=['cargo','test','-p','fraktor-actor','--test',test,'--','--test-threads=1','--format','pretty','--color','never']
+          cases=['stops_after_max_restarts_within_time_range','restarts_one_hundred_times_without_limits','restarts_after_time_range_expires','stops_after_max_retries_without_time_range','stops_and_notifies_parent_with_only_time_range']
+          extra_name='proof_restart_crash_inputs'
+          causes=[3,100,3,3,2]
+          # pings, restarts, stops, terminated, clock, processed crashes, notifications, matching target
+          shots=[
+           ['2|1|1|false|0|-|-|-','3|2|2|false|0|-|-|-','3|2|3|true|1000|-|-|-'],
+           ['-|100|-|false|-|-|-|-'],
+           ['1|1|1|false|0|-|-|-','2|2|2|false|0|-|-|-','3|3|3|false|700|-|-|-'],
+           ['2|1|1|false|0|-|-|-','3|2|2|false|0|-|-|-','3|2|3|true|700|-|-|-'],
+           ['2|1|1|false|0|1|0|false','2|1|2|true|0|2|1|true'],
+          ]
+          helpers=r'''
+          fn proof_input(m: &Message) -> &'static str {
+            if is_crash(m) { "Crash" } else if is_ping(m) { "Ping" } else { "other" }
+          }
+          fn proof_guard(site: &str, message: &Message, f: impl FnOnce()) {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+              Ok(()) => eprintln!("RS1698|guard|{site}|{}|return", proof_input(message)),
+              Err(e) => {
+                if let Some(v)=e.downcast_ref::<&'static str>() {
+                  eprintln!("RS1698|guard|{site}|{}|panic|static-str|{v}", proof_input(message));
+                } else if let Some(v)=e.downcast_ref::<String>() {
+                  eprintln!("RS1698|guard|{site}|{}|panic|String|{v}", proof_input(message));
+                } else { eprintln!("RS1698|guard|{site}|{}|panic|other", proof_input(message)); }
+                std::panic::resume_unwind(e)
+              }
+            }
+          }
+          fn proof_errors(spec: &mut FraktorSpec) -> Arc<std::sync::Mutex<Vec<String>>> {
+            use fraktor_actor::kernel::actor::PROOF_LOG_MODULE::{Error, LogEvent};
+            use fraktor_actor::kernel::event::EventClass;
+            let out=Arc::new(std::sync::Mutex::new(Vec::new()));
+            let dst=Arc::clone(&out);
+            let system=spec.system_mut();
+            let sink=system.function_ref("proof-errors",move |_: &ActorRef,m: Message|{
+              if let Some(e)=m.downcast_ref::<Error>() {
+                let employee=e.log_source().ends_with("/employee");
+                let typed=e.is_cause::<&'static str>();
+                let id=e.cause_type_id()==Some(std::any::TypeId::of::<&'static str>());
+                let shared=e.cause().and_then(|c| c.downcast_ref::<&'static str>().copied()).unwrap_or("-");
+                let loan=e.with_cause_ref::<&'static str,_>(|x| *x).unwrap().unwrap_or("-");
+                let row=format!("{employee}|{typed}|{id}|{shared}|{loan}|{}|{}",e.cause_name().unwrap_or("-"),e.message());
+                eprintln!("RS1698|error|{row}");
+                dst.lock().unwrap().push(row);
+              }
+            });
+            system.event_stream().subscribe(Some(sink),EventClass::of::<Error>()).unwrap();
+            out
+          }
+          #[test]
+          fn proof_restart_crash_inputs() {
+            for site in ["CountingEmployee","ImmortalEmployee"] {
+              let mut spec=FraktorSpec::new(SPEC_SYSTEM_NAME);
+              let observed=proof_errors(&mut spec);
+              let strategy=SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(),RestartWindow::Unbounded).with_decider(restart_on_throwable);
+              let boss=supervisor(&mut spec,strategy);
+              let restarts=Arc::new(AtomicUsize::new(0));
+              let pings=Arc::new(AtomicUsize::new(0));
+              let child=if site=="CountingEmployee" {
+                let r=Arc::clone(&restarts);let p=Arc::clone(&pings);
+                employee_under(&spec,&boss,move || CountingEmployee{pings:Arc::clone(&p),restarts:Arc::clone(&r),stops:Arc::new(AtomicUsize::new(0))})
+              } else {
+                let r=Arc::clone(&restarts);
+                employee_under(&spec,&boss,move || ImmortalEmployee{restarts:Arc::clone(&r)})
+              };
+              for (name,want,pings_want) in [("borrowed",0,0),("owned",0,0),("ping1",0,1),("int",0,1),("crash1",1,1),("ping2",1,2),("crash2",2,2)] {
+                let sender=spec.test_actor();
+                match name {
+                  "borrowed" => child.tell("Crash",sender),
+                  "owned" => child.tell(String::from("Crash"),sender),
+                  "ping1"|"ping2" => child.tell(Ping,sender),
+                  "int" => child.tell(42u32,sender),
+                  "crash1"|"crash2" => child.tell(Crash,sender),
+                  _ => unreachable!(),
+                }
+                spec.system_mut().run_until_idle();
+                let n=restarts.load(Ordering::SeqCst);
+                let count=pings.load(Ordering::SeqCst);
+                let errors=observed.lock().unwrap();
+                let dead=spec.system().is_actor_terminated(&child);
+                eprintln!("RS1698|boundary|{site}|{name}|{n}|{count}|{}|{dead}",errors.len());
+                assert_eq!(n,want,"unexpected restart count for {site} {name}");
+                assert_eq!(count,if site=="CountingEmployee"{pings_want}else{0},"unexpected ping count");
+                assert_eq!(errors.len(),want,"supervisor error count");
+                assert!(errors.iter().all(|r| r=="true|true|true|Crashing...|Crashing...|&str|Crashing..."),"supervisor-visible cause mismatch: {errors:?}");
+                assert!(!dead);
+              }
+              spec.terminate();
+            }
+          }
+          '''
+          def setup(source,logmod,mut=None):
+              for actor in sites:
+                  def edit(body):
+                      current=old_guard if old_guard in body else new_guard
+                      val=current
+                      if mut==('drop',actor):
+                          val=val.replace('!is_crash(&message)','!is_ping(&message)')
+                      elif mut==('type',actor):
+                          val='    if is_crash(&message) { std::panic::panic_any(String::from("Crashing...")); }'
+                      elif mut==('text',actor):
+                          val=val.replace('Crashing...','wrong text')
+                      elif mut==('owned',actor):
+                          val=val.replace('!is_crash(&message)','!(is_crash(&message) || message.is::<String>())')
+                      body=subst(body,current,'    proof_guard("'+actor+'", &message, || {\n'+val+'\n    });')
+                      return body
+                  source=inside(source,actor,edit)
+              marker='fn restart_on_throwable(_child: &ActorRef, _failure: FailureKind) -> Directive {'
+              source=subst(source,marker,marker+'\n  eprintln!("RS1698|decider|{}|{_failure:?}|Restart",_child.path().to_string().ends_with("/employee"));')
+              for idx,name in enumerate(cases):
+                  lo=source.index('fn '+name+'() {');hi=source.index('\n}',lo);part=source[lo:hi]
+                  anchor='  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);'
+                  part=subst(part,anchor,anchor+'\n  let _observer=proof_errors(&mut spec);')
+                  if mut==('clock',name):part=subst(part,'clock.set_millis(1000);','clock.set_millis(1001);')
+                  def fmtfield(expr):return expr+'.to_string()' if expr else '"-".to_owned()'
+                  names=['pings' if idx!=1 else None,'restarts','stops' if idx!=1 else None]
+                  args=[fmtfield(n+'.load(Ordering::SeqCst)' if n else None) for n in names]
+                  args+=['spec.system().is_actor_terminated(&employee)',fmtfield('clock.monotonic().as_millis()' if idx!=1 else None)]
+                  args+=[fmtfield(n+'.load(Ordering::SeqCst)' if idx==4 else None) for n in ('crashes','terminated')]
+                  args+=[fmtfield('(terminated_target.lock().unwrap().as_ref()==Some(&employee))' if idx==4 else None)]
+                  op='  spec.system_mut().run_until_idle();'
+                  assert part.count(op)==len(shots[idx])
+                  part=part.replace(op,op+'\n  eprintln!("RS1698|shot|{}|{}|{}|{}|{}|{}|{}|{}",'+','.join(args)+');')
+                  source=source[:lo]+part+source[hi:]
+              return source+'\n'+helpers.replace('PROOF_LOG_MODULE',logmod)
+          def test_run(s,label,testname=None,expected=0):
+              if f.read_text()!=s:f.write_text(s)
+              tail=[testname,'--exact','--nocapture'] if testname else []
+              proc=sp.run(cmd+tail,capture_output=True,text=True,env=dict(os.environ,CARGO_TERM_COLOR='never'))
+              output=proc.stdout+'\n'+proc.stderr
+              result='0 passed; 1 failed;' if expected else ('1 passed; 0 failed;' if testname else '5 passed; 0 failed;')
+              if proc.returncode!=expected or result not in proc.stdout:
+                  raise ValueError(f'{label} {testname}: {proc.returncode}; {output[-8500:]}')
+              rows=[ln.partition(tag)[2] for ln in output.splitlines() if tag in ln]
+              return rows,output
+          def ordered(rows):
+              # A subscriber and an actor are separate observation channels. Retain every
+              # record and the order within each channel, irrespective of stdout/stderr scheduling.
+              return [r for channel in ('guard','decider','error','shot','boundary') for r in rows if r.startswith(channel+'|')]
+          def digest(rows):return hashlib.sha256(('\n'.join(rows)+'\n').encode()).hexdigest()
+          def main():
+              a,b=sys.argv[1:3]
+              old,new=[git('show',r+':'+str(f)) for r in (a,b)]
+              equal(old,new)
+              logmod=re.search(r'use fraktor_actor::kernel::actor::(Logging|logging)::',git('show',b+':crates/fraktor-actor/tests/supervision_error_cause_spec.rs')).group(1)
+              neg=[('drop','CountingEmployee',cases[0],'the first crash restarts the employee'),('drop','ImmortalEmployee',cases[1],'each crash restarts the employee'),('clock',cases[0],cases[0],'the third crash inside the window does not restart'),('type','CountingEmployee',extra_name,'supervisor-visible cause mismatch'),('text','ImmortalEmployee',extra_name,'supervisor-visible cause mismatch'),('owned','ImmortalEmployee',extra_name,'unexpected restart count for ImmortalEmployee owned')]
+              if '--prepare' in sys.argv:
+                  dest=Path(sys.argv[-1]);dest.mkdir(exist_ok=True)
+                  for label,s in [('parent',old),('fixed',new)]: (dest/(label+'.rs')).write_text(setup(s,logmod))
+                  for i,(k,act,n,label) in enumerate(neg):(dest/(str(i)+'.rs')).write_text(setup(new,logmod,(k,act)))
+                  return
+              source_names=lambda s:re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+              assert source_names(old)==source_names(new)==cases
+              executions=[]
+              try:
+                  for label,s in [('parent',old),('fixed',new)]:
+                      _,out=test_run(s,label)
+                      named=re.findall(r'^test (\w+) \.\.\.',out,re.M)
+                      assert sorted(named)==sorted(cases),(label,named)
+                      print('SUITE',label,'passed=5 named='+','.join(named),flush=True)
+                      monitored=setup(s,logmod);records=[]
+                      for idx,name in enumerate(cases):
+                          rows,_=test_run(monitored,label,name)
+                          print('OBSERVED',label,name,Counter(r.split('|')[0] for r in rows),flush=True)
+                          for r in rows:
+                              if r.startswith(('shot|','error|')) and idx!=1:print('SAMPLE',r,flush=True)
+                          assert [r[5:] for r in rows if r.startswith('shot|')]==shots[idx],(idx,rows[-16:])
+                          ds=[r for r in rows if r.startswith('decider|')];es=[r for r in rows if r.startswith('error|')]
+                          assert ds==['decider|true|MessageHandling|Restart']*causes[idx],(name,ds[:5],len(ds))
+                          assert es==['error|true|true|true|Crashing...|Crashing...|&str|Crashing...']*causes[idx],(name,es[:5],len(es))
+                          gs=[r for r in rows if r.startswith('guard|') and '|panic|' in r]
+                          if idx<4:assert gs==['guard|'+('ImmortalEmployee' if idx==1 else 'CountingEmployee')+'|Crash|panic|static-str|Crashing...']*causes[idx],(name,gs[:3],len(gs))
+                          records.extend(name+'|'+r for r in ordered(rows))
+                      bounds,_=test_run(monitored,label,extra_name)
+                      bounds=[r for r in bounds if r.startswith('boundary|')]
+                      assert len(bounds)==len(set(bounds))==14,bounds
+                      executions.append((records,bounds))
+                  assert executions[0]==executions[1],'before/after cause, delivery, or supervisor observations differ'
+                  observed,bounds=executions[1]
+                  print('TRACE_MATCH',len(observed),'records',digest(observed),flush=True)
+                  for row in observed:print('TRACE_ROW',row)
+                  print('BOUNDARY_MATCH',len(bounds),'records',digest(bounds),flush=True)
+                  for row in bounds:print('BOUNDARY_ROW',row)
+                  for kind,actor,case,reason in neg:
+                      rows,out=test_run(setup(new,logmod,(kind,actor)),kind,case,101)
+                      assert reason in out,(kind,actor,out[-2600:])
+                      print('NEGATIVE',kind,actor,'exit=101',case,repr(reason),flush=True)
+                      if kind=='type':assert any('|String|Crashing...' in r for r in rows),rows[-15:]
+                      if kind=='text':assert any('|static-str|wrong text' in r for r in rows),rows[-15:]
+                      if kind=='owned':assert 'boundary|ImmortalEmployee|owned|1|0|1|false' in rows,rows[-20:]
+              finally:f.write_text(new)
+              sp.run(['git','diff','--exit-code','--',str(f)],check=True)
+          if __name__=='__main__':main()
+          PROOF
       - name: Fast gates (python, ledger, license, hygiene)
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
@@ -234,6 +563,12 @@ jobs:
       # items of PRs merged in parallel can be checked for overlap (#279).
       # It only reports: it never fails the job. The checkout is the test
       # merge of base and head, so base..HEAD is what the PR adds.
+      - name: Compare public APIs on the actual two revisions
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1141-restart-strategy-landing-063f6959a-v2-063f6959a'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          uv run python3 scripts/pub_api_diff.py --base 18e6784223eb9df1dabc1ebea041e16033fddd31 --head 063f6959acff4b51524afefb951e21ab19e688b5 --summary "$GITHUB_STEP_SUMMARY"
       - name: PR public API additions
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
