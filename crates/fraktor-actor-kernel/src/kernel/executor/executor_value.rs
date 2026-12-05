@@ -8195,11 +8195,13 @@ impl SharedTables {
       self.publish_failure_event(event);
     }
     cell.set_failed_message(None);
-    cell.restore_stack(old_stack);
     if !mailbox.is_suspended() {
+      // `clearActorFields` empties the behaviour stack (`ActorCell.scala:737-740`).
+      drop(old_stack);
       self.fail_unsuspended_restart(cell, mailbox);
       return;
     }
+    cell.restore_stack(old_stack);
     let (waits, displaced) = self.inner.with(|s| {
       let waits = s.parent_entry(&target).is_some_and(|entry| !entry.dying.is_empty());
       let displaced = if waits {

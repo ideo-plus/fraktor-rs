@@ -561,7 +561,7 @@ module actor_termination {
     | DEscalate =>
       if (x.fnRoot or md == GuardianIgnoresFailure) {
         val x1 = if (x.fnRoot) x else { ...x, guardianDown: true, g: { ...x.g, guardianDowns: x.g.guardianDowns + 1 } }
-        if (kind == StartFailure) x1 else sendSys(x1, n, Resume(true))
+        if (not(act(x1, n).inst)) x1 else sendSys(x1, n, Resume(true))
       } else stopGuardian(md, x)
     }
   }
@@ -824,7 +824,8 @@ module actor_termination {
         } else stopAll
       | DStop => stopAll
       | DDefault => x0
-      | DEscalate => failActor(md, { ...x0, b: { ...x0.b, fails: less(x0.b.fails) } }, n, false, rd, not(untold), true)
+      | DEscalate =>
+        failActorWith(md, { ...x0, b: { ...x0.b, fails: less(x0.b.fails) } }, n, f.kind, rd, not(untold), true)
     }
   }
 
@@ -2287,6 +2288,23 @@ module actor_termination {
       .then(sysStep("c1", true))
       .expect(act(w, "c1").preRestarts == 3 and act(w, "c1").restarts == 2 and act(w, "c1").suspend == 0
         and act(w, "c1").failed == "" and settled and invariant)
+
+  // The run above up to c1's failure, decided by the default deciders: the
+  // AssertionError is not an Exception, so p's defaultDecider escalates it
+  // (actor/FaultHandling.scala:218-223, :308, :371), p's failure keeps the
+  // cause (dungeon/FaultHandling.scala:313-314, 226-234), and the /user
+  // guardian escalates it too and goes down.
+  run aNonExceptionFailureEscalatesByDefaultTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(sysStep("p", true)).then(sysStep("c1", true))
+      .then(stop("c2")).then(sysStep("c2", true)).then(tellRest("c2"))
+      .then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .then(send("c1")).then(receive("c1", false, DRestart))
+      .then(sysStep("p", true)).then(sysStep("c1", true))
+      .then(runSys("p", true, DDefault, DDefault, false))
+      .expect(w.guardianDown and act(w, "p").failed == "c1" and act(w, "c1").restarts == 1 and invariant)
 
   // RecreateUnsuspended (fraktor's release build before #1150): the restart
   // that reaches the unsuspended c1 goes on to finishRecreate, so c1 restarts
