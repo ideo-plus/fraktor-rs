@@ -25,6 +25,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 SUMMARY_MARK = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"
 PR = 42
 BOT_AND = re.compile(r"'Bot'\s*&&")
+EDITED_ONLY = re.compile(r"github\.event\.action == 'edited'")
+SKIP_NO_BODY = "(github.event.action == 'edited' || !github.event.review.body)"
 
 # The definition on main before #1251, kept as the negative control.
 BEFORE_GROUP = """${{ (github.event.pull_request.number || github.event.issue.pull_request)
@@ -72,10 +74,11 @@ EVENTS = [
     ("PR opened", pr_event("opened", "j5ik2o"), True),
     ("bot review with a body", review("submitted", "coderabbitai[bot]", "Actionable comments posted: 2"), True),
     ("Bugbot review with a body", review("submitted", "cursor[bot]", "Bugbot found 1 issue"), True),
-    ("bot reply in a thread", review("submitted", "coderabbitai[bot]", None), False),
-    ("bot reply with an empty body", review("submitted", "coderabbitai[bot]", ""), False),
+    ("bot reply in a thread", review("submitted", "coderabbitai[bot]", None), True),
+    ("bot review with an empty body", review("submitted", "coderabbitai[bot]", ""), True),
     ("bot review edited", review("edited", "coderabbitai[bot]", "Actionable comments posted: 2"), False),
     ("bot review dismissed", review("dismissed", "cursor[bot]", "Bugbot found 1 issue"), True),
+    ("bot review with no body dismissed", review("dismissed", "coderabbitai[bot]", None), True),
     ("person replies in a thread", review("submitted", "j5ik2o", None), True),
     ("person dismisses a review", review("dismissed", "j5ik2o", "x"), True),
     ("person acknowledges", comment("created", "j5ik2o", "対応済み：直した"), True),
@@ -142,17 +145,24 @@ class ReviewThreadResolutionTriggers(unittest.TestCase):
     def test_review_comment_edits_start_no_run(self):
         self.assertNotIn("pull_request_review_comment", self.triggers)
 
-    def test_before_1251_bot_replies_and_edits_took_a_runner(self):
+    def test_before_1251_bot_review_edits_took_a_runner(self):
         found = violations(replay(BEFORE_GROUP, BEFORE_IF, BEFORE_TRIGGERS))
+        self.assertEqual(found, ["bot review edited: job runs"])
+
+    def test_skipping_reviews_with_no_body_misses_new_threads_and_dismissals(self):
+        broken_if, edits_if = EDITED_ONLY.subn(SKIP_NO_BODY, self.job_if)
+        broken_group, edits_group = EDITED_ONLY.subn(SKIP_NO_BODY, self.group)
+        self.assertEqual((edits_if, edits_group), (1, 1))
+        found = violations(replay(broken_group, broken_if, self.triggers))
         self.assertEqual(found, [
-            "bot reply in a thread: job runs",
-            "bot reply with an empty body: job runs",
-            "bot review edited: job runs",
+            "bot reply in a thread: job skipped",
+            "bot review with an empty body: job skipped",
+            "bot review with no body dismissed: job skipped",
         ])
 
     def test_a_skipped_bot_event_in_the_pr_group_is_caught(self):
         found = violations(replay(BEFORE_GROUP, self.job_if, self.triggers))
-        self.assertIn("bot reply in a thread: group does not match the job", found)
+        self.assertIn("bot review edited: group does not match the job", found)
 
     def test_skipping_every_bot_event_loses_the_status_on_a_dependabot_push(self):
         broken_if, edits_if = BOT_AND.subn("'Bot' ||", self.job_if)
@@ -161,10 +171,10 @@ class ReviewThreadResolutionTriggers(unittest.TestCase):
         found = violations(replay(broken_group, broken_if, self.triggers))
         self.assertIn("push by Dependabot: job skipped", found)
 
-    def test_a_burst_of_bot_replies_takes_no_runner(self):
-        replies = [review("submitted", "coderabbitai[bot]", None) for _ in range(4)]
-        self.assertEqual(burst(BEFORE_GROUP, BEFORE_IF, replies), (4, 2))
-        self.assertEqual(burst(self.group, self.job_if, replies), (4, 0))
+    def test_a_burst_of_bot_review_edits_takes_no_runner(self):
+        edits = [review("edited", "coderabbitai[bot]", "Actionable comments posted: 1") for _ in range(4)]
+        self.assertEqual(burst(BEFORE_GROUP, BEFORE_IF, edits), (4, 2))
+        self.assertEqual(burst(self.group, self.job_if, edits), (4, 0))
 
     def test_a_bot_review_still_flips_the_status(self):
         events = [review("submitted", "cursor[bot]", "Bugbot found 1 issue"),
