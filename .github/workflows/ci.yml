@@ -195,6 +195,12 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --features with-test-support
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
           cargo check -j2 -p fraktor-actor --no-default-features --features test-support
+      # The prototypes of the lock re-entry design: the detector's tests, the
+      # compile_fail doc tests of the keys, and their build without std.
+      - name: lock discipline trial (#1286, #1293, #1294)
+        run: |
+          cargo test -j2 --locked --manifest-path tools/lock-discipline-trial/Cargo.toml
+          cargo check -j2 --locked --manifest-path tools/lock-discipline-trial/Cargo.toml --lib --target thumbv7em-none-eabihf
       # The checker's own tests, the public API lister's among them (#279).
       - name: syn-check tests
         run: cargo test --quiet --locked --manifest-path tools/syn-check/Cargo.toml
