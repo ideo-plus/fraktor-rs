@@ -24,7 +24,7 @@ fraktor-actor-adaptor-std = { path = "…/crates/fraktor-actor-adaptor-std" }  #
 | `fraktor_actor::adaptor::{CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher}` | `fraktor_actor_adaptor_std::...` |
 | `fraktor_actor::adaptor::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError}` | `fraktor_actor_adaptor_std::id::...` |
 | `fraktor_actor::adaptor::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError}` | `fraktor_actor_adaptor_std::dns::...` |
-| `fraktor_actor::kernel::` と `fraktor_actor_kernel::kernel::` の下の port の型。`Clock`、`actor::{DeadLetterJob, DeadLetterTrampoline}`、`dispatch::WakeSignal` | `fraktor_actor_port::...` |
+| `fraktor_actor::kernel::` と `fraktor_actor_kernel::kernel::` の下の port の型。`Clock`、`actor::{DeadLetterJob, DeadLetterTrampoline}`、`dispatch::WakeSignal` | crate の根の `fraktor_actor_port::{Clock, DeadLetterJob, DeadLetterTrampoline, WakeSignal}`（`actor::`・`dispatch::` は付けない） |
 | `fraktor_actor_kernel::kernel::io::dns::{HostDnsConfiguration, NameserverAddressError, ResolvConf, ResolvConfParseError, ResolvConfParser}` | `fraktor_actor_port::dns::...` |
 | `fraktor_actor_kernel::kernel::io::dns::{IdGenerationError, IdGenerator, IdGeneratorPolicy}` | `fraktor_actor_port::id::...` |
 | `fraktor_actor_kernel::kernel::scheduler::TickOutcome`（`test-support` のとき） | `fraktor_actor_port::scheduler::TickOutcome` |
