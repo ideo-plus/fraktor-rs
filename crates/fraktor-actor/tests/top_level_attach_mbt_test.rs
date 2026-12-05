@@ -119,7 +119,8 @@ impl Replay {
       let seen = Arc::clone(&seen);
       move |_: &ActorRef, message: Message| {
         if let Some(event) = message.downcast_ref::<Error>() {
-          if event.log_source().ends_with(TOP_LEVEL_PATH) && event.cause_name() == Some("ActorInitializationException") {
+          if event.log_source().ends_with(TOP_LEVEL_PATH) && event.cause_name() == Some("ActorInitializationException")
+          {
             seen.lock().unwrap().init_failures += 1;
           }
         }

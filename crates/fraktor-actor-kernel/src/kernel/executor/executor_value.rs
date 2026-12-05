@@ -4276,12 +4276,8 @@ impl SharedTables {
     require_unique_name: bool,
     router_problem: Option<String>,
   ) -> Result<ActorRef, ActorCreationError> {
-    let built = self.build_actor_mailbox(
-      props.dispatcher(),
-      props.mailbox(),
-      props.mailbox_requirement(),
-      origin.is_deferred(),
-    );
+    let built =
+      self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), origin.is_deferred());
     let ((capacities, mailbox), creation_failure) = match built {
       | Ok(built) => (built, None),
       | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
