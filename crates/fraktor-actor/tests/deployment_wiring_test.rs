@@ -240,3 +240,27 @@ fn a_routee_the_pool_adds_is_deployed_by_its_generated_path() {
   system.run_until_idle();
   assert_eq!(received.lock().unwrap().len(), 4, "each of the two bounded routees drops its third message");
 }
+
+fn spawn_outside(system: &ActorSystem, parent: &ActorRef, props: Props) -> Result<ActorRef, ActorCreationError> {
+  system.downgrade().try_spawn_child(parent, props, Some("pool"), SupervisorStrategy::default_strategy())
+}
+
+#[test]
+fn a_pool_started_from_outside_its_parent_is_deployed_by_its_routees_paths() {
+  let mut system = system(&[("/parent/pool/*", section("", BOUNDED))]);
+  let parent = system.actor_of_named(recorder().0, "parent").unwrap();
+  let (props, received) = recorder();
+  let head = spawn_outside(&system, &parent, props.with_router(pool(1))).unwrap();
+  system.run_until_idle();
+  assert_eq!(burst(&mut system, &head, &received), ["first", "second"]);
+}
+
+#[test]
+fn a_pool_started_from_outside_its_parent_is_refused_before_it_is_registered() {
+  let mut system = system(&[("/parent/pool/*", section("absent", ""))]);
+  let parent = system.actor_of_named(recorder().0, "parent").unwrap();
+  let (props, _) = recorder();
+  let error = spawn_outside(&system, &parent, props.clone().with_router(pool(1))).unwrap_err();
+  assert!(matches!(error, ActorCreationError::Configuration(_)), "{error}");
+  assert!(spawn_outside(&system, &parent, props).is_ok(), "the refused pool left its name taken");
+}
