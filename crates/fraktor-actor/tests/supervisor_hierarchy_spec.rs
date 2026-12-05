@@ -272,7 +272,7 @@ impl Actor for FailResumer {
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let counts = Arc::clone(&self.counts);
-    one_for_one(move |_, failure| match failure {
+    one_for_one(move |_, failure| match failure.kind() {
       | FailureKind::Initialization if counts.attempts.load(Ordering::SeqCst).is_multiple_of(2) => Directive::Resume,
       | FailureKind::Initialization => Directive::Restart,
       | _ => Directive::Escalate,
