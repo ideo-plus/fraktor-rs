@@ -38,6 +38,7 @@ use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 use super::all_for_one_children::AllForOneChildren;
 use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
+use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
 use super::supervision_sends::SupervisionSends;
@@ -94,10 +95,7 @@ use crate::kernel::{
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
-  scheduler::{
-    fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
-    TaskExecutor,
-  },
+  scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
     CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
   },
@@ -1248,6 +1246,7 @@ pub(crate) struct SharedTables {
   dead_letters_shared: Arc<DeadLettersShared>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
+  dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
   not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
@@ -1444,7 +1443,9 @@ impl Executor {
       Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
-    let default_task_executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+    let event_sink = Arc::new(spin::Mutex::new(None));
+    let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
+    let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -1534,12 +1535,13 @@ impl Executor {
       tree,
       arrivals,
       root,
-      event_sink: Arc::new(spin::Mutex::new(None)),
+      event_sink,
       control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
       dead_letters,
       dead_letters_shared,
       scheduler,
       default_task_executor,
+      dispatcher_task_executor,
       not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
@@ -2964,6 +2966,7 @@ impl SharedTables {
 
   /// Installs the event stream the system publishes its own events to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
+    self.dispatcher_task_executor.set_event_stream(stream.clone());
     let (previous, tick_duration_warning) =
       self.inner.with(|s| (s.event_stream.replace(stream), s.tick_duration_warning.take()));
     drop(previous);
