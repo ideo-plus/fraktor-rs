@@ -1594,9 +1594,9 @@ impl SharedTables {
     self.mailbox_of(target)?.with_cell_mut(change)
   }
 
-  /// Returns every child in the table of `parent`, in the order they were
-  /// created, from its creation until `parent` has handled its
-  /// `ChildTerminated` (Pekko's `children`).
+  /// Returns every child in the table of `parent`, by name, from its
+  /// creation until `parent` has handled its `ChildTerminated` (Pekko's
+  /// `children`, which walks a `TreeMap` keyed by name).
   pub(crate) fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
     self.tree.children_of(&parent.path())
   }
@@ -3250,9 +3250,7 @@ impl SharedTables {
   /// Returns every top-level actor, in name order, from the unified
   /// [`ActorTree`].
   fn top_level_actors(&self) -> Vec<ActorRef> {
-    let mut actors = self.tree.children_of(&self.user_guardian.path());
-    actors.sort_by(|left, right| left.path().name().cmp(right.path().name()));
-    actors
+    self.tree.children_of(&self.user_guardian.path())
   }
 
   fn reserve_termination(&self) {
@@ -5554,8 +5552,7 @@ impl SharedTables {
       }
       Some(entry.strategy.clone())
     })?;
-    let mut siblings = self.children_of(&parent);
-    siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
+    let siblings = self.children_of(&parent);
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
     let catcher = self.inner.with(|s| {

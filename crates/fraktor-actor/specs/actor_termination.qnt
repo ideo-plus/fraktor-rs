@@ -210,6 +210,14 @@
 //                            (dungeon/FaultHandling.scala:113), and the
 //                            AssertionError is the actor's own failure
 //                            (ActorCell.scala:542-543).
+//   CreationOrderChildren  : handleInvokeFailure's and faultSuspend's
+//                            Suspend, faultResume's Resume and
+//                            finishRecreate's Recreate go to the children in
+//                            the order they were created (fraktor before
+//                            #1222). Pekko walks the children in a TreeMap
+//                            keyed by name (dungeon/ChildrenContainer.scala:
+//                            120-138; dungeon/Children.scala:209-222;
+//                            dungeon/FaultHandling.scala:279-293).
 //
 // CI runs 20 steps (scripts/quint-check-specs.sh), which do not reach every
 // deep state (a Recreate kept aside while an actor waits for its restart's
@@ -242,7 +250,7 @@ module actor_termination {
     | PreRestartPanicAborts | PreRestartPanicFatal
     | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian | MarkAnyStop | UnmarkedStopDecision
     | StashWhileTerminating | RestartWhileTerminating | NoRestopWhileTerminating
-    | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | RecreateUnsuspended
+    | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | RecreateUnsuspended | CreationOrderChildren
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -321,6 +329,8 @@ module actor_termination {
     // asks every child to stop each time (dungeon/FaultHandling.scala:188),
     // so such a stop reaches the actor created again and it ends.
     stoppedSinceUndo: bool,
+    // When this incarnation was spawned: the spawns made before it.
+    created: int,
   }
 
   type Ghost = {
@@ -374,6 +384,10 @@ module actor_termination {
     decidedUnderADownGuardian: bool,
     sysDead: int,
     deadLettered: int,
+    // The children each send that reaches two or more children of one
+    // parent goes to (a Suspend, a Resume or a Recreate), in the order it
+    // sends to them.
+    childSends: List[List[str]],
   }
 
   type Budget = { spawns: int, stops: int, fails: int, messages: int, restarts: int }
@@ -399,7 +413,7 @@ module actor_termination {
     phase: Free, inc: inc, inst: false, instance: 0, finalStopInstance: 0, preRestarts: 0, handledCreate: false, children: Set(), toDie: Set(), wait: WNone,
     sys: [], stash: [], replay: 0, queue: [], suspend: 0, failed: "", staleFailed: "", staleFailedInc: 0, resumedWhileTerminating: false,
     startDecided: false, postStops: 0, restarts: 0,
-    pending: NNone, restarting: 0, fatal: false, undone: 0, stoppedSinceUndo: false,
+    pending: NNone, restarting: 0, fatal: false, undone: 0, stoppedSinceUndo: false, created: 0,
   }
 
   pure def act(x: World, n: str): Actor = x.actors.get(n)
@@ -455,6 +469,22 @@ module actor_termination {
 
   pure def sendTo(x: World, targets: Set[str], m: Sys): World = targets.fold(x, (acc, c) => sendSys(acc, c, m))
   pure def sendTerminateTo(x: World, targets: Set[str]): World = sendTo(x, targets, Terminate)
+
+  // The children of one parent ordered as Pekko's TreeMap walks them, by
+  // name; CreationOrderChildren orders them by their spawn.
+  pure val NAME_RANK = Map("c1" -> 0, "c2" -> 1, "g" -> 2, "p" -> 3)
+  pure def childOrder(md: Mode, x: World, c: str): int =
+    if (md == CreationOrderChildren) act(x, c).created else NAME_RANK.get(c)
+  pure def inChildOrder(md: Mode, x: World, targets: Set[str]): List[str] =
+    range(0, targets.size()).foldl([], (acc, i) => targets.filter(c =>
+      targets.filter(o => childOrder(md, x, o) < childOrder(md, x, c)).size() == i).fold(acc, (l, c) => l.append(c)))
+  // Sends `m(c)` to each of `targets` in the order of the children, and
+  // records the order when it reaches more than one.
+  pure def sendToChildren(md: Mode, x: World, targets: Set[str], m: (str) => Sys): World = {
+    val order = inChildOrder(md, x, targets)
+    val x1 = order.foldl(x, (acc, c) => sendSys(acc, c, m(c)))
+    if (order.length() > 1) { ...x1, g: { ...x1.g, childSends: x1.g.childSends.append(order) } } else x1
+  }
   // The ghost's record that a parent stopped `targets` itself.
   pure def recordAsked(x: World, targets: Set[str]): World =
     { ...x, g: { ...x.g, asked: x.g.asked.union(targets.map(c => refOf(x, c))) } }
@@ -588,7 +618,7 @@ module actor_termination {
       { ...x, g: { ...x.g, staleFailedSkipped: x.g.staleFailedSkipped.union(Set(refOf(x, a.staleFailed))) } }
       else x
     val x1 = updA(x0, n, y => { ...y, suspend: y.suspend + 1, failed: if (not(isFailedNow) and not(a.fatal)) perp else y.failed })
-    val x2 = if (md == NoSuspendChildren) x1 else sendTo(x1, a.children.exclude(skip), Suspend)
+    val x2 = if (md == NoSuspendChildren) x1 else sendToChildren(md, x1, a.children.exclude(skip), _ => Suspend)
     tellFailure(md, x2, n, kind, rd, told)
   }
 
@@ -664,7 +694,7 @@ module actor_termination {
       else tellFailure(md, x3, n, PostRestartFailure, rd, true)
     } else {
       val x3 = updA(x2, n, y => { ...y, restarts: y.restarts + 1 })
-      if (md == NoSurvivorRecreate) x3 else sendTo(x3, a.children, Recreate)
+      if (md == NoSurvivorRecreate) x3 else sendToChildren(md, x3, a.children, _ => Recreate)
     }
   }
 
@@ -732,7 +762,7 @@ module actor_termination {
         resumedWhileTerminating: y.resumedWhileTerminating or (byFailure and y.wait == WTermination),
       })
       if (md == NoSuspendChildren) x1
-      else a.children.fold(x1, (acc, c) => sendSys(acc, c, Resume(byFailure and c == a.failed and md != ResumeWithoutCause)))
+      else sendToChildren(md, x1, a.children, c => Resume(byFailure and c == a.failed and md != ResumeWithoutCause))
     }
   }
 
@@ -740,7 +770,7 @@ module actor_termination {
   pure def faultSuspend(md: Mode, x: World, n: str): World = {
     val a = act(x, n)
     val x1 = updA(x, n, y => { ...y, suspend: y.suspend + 1 })
-    if (md == NoSuspendChildren) x1 else sendTo(x1, a.children, Suspend)
+    if (md == NoSuspendChildren) x1 else sendToChildren(md, x1, a.children, _ => Suspend)
   }
 
   // faultRecreate (dungeon/FaultHandling.scala:92-118): the retried start when
@@ -946,6 +976,7 @@ module actor_termination {
       else isOpen(w, q) and Set(WNone, WRecreation).contains(act(w, q).wait),
       val born = {
         ...fresh(act(w, n).inc + 1), phase: Unborn, sys: range(0, carried).foldl([Create], (acc, _) => acc.append(Suspend)),
+        created: SPAWNS - w.b.spawns,
       }
       setWorld(setChildren({ ...updA(w, n, _ => born), b: { ...w.b, spawns: w.b.spawns - 1 } }, q,
         childrenOf(w, q).union(Set(n)))),
@@ -1268,6 +1299,11 @@ module actor_termination {
   // so FailedFatally and FailedRef(perpetrator) never hold at the same time (FH72-87).
   val fatalExcludesFailed = ACTORS.forall(n => not(act(w, n).fatal) or act(w, n).failed == "")
 
+  // #1222: a parent's Suspend, Resume and Recreate reach its children by
+  // name, as Pekko's TreeMap of the children walks them.
+  val childSendsGoByName = w.g.childSends.foldl(true, (ok, order) =>
+    ok and order.indices().forall(i => i == 0 or NAME_RANK.get(order[i - 1]) < NAME_RANK.get(order[i])))
+
   val invariant = noCloseBeforeChildren and noLostChildTerminated and namesHeldWhileLive and heldNamesHaveActors
     and noticesAfterTheEnd and noticesOnce and postStopOnce and parentLearnsBeforeWatchers
     and noTerminatedToAStoppingWatcher and createBeforeTerminate and noReceiveWithoutInstance and noReceiveWhileWaiting
@@ -1279,6 +1315,7 @@ module actor_termination {
     and aDownGuardianLeavesNoActor and guardianGoesDownOnce and noDecisionUnderADownGuardian
     and restartWaitsForWhatTheParentStopped and terminationKeepsOnlyFailed and noRestartWhileTerminating
     and undoneStopStaysSuspended and aStopAfterAnUndoEnds and terminatingMarksSelfFailed and fatalExcludesFailed
+    and childSendsGoByName
 
   // ---- initial states and the step ---------------------------------------
 
@@ -1309,7 +1346,7 @@ module actor_termination {
         preRestartPanicSetFatal: false, postRestartDecisions: 0,
         deepestRestart: 0, asked: Set(), restartWaitedForAnUnaskedChild: false,
         restartedBeforeAnAskedChildEnded: false, restartedWhileTerminating: false, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false,
-        sysDead: 0, deadLettered: 0,
+        sysDead: 0, deadLettered: 0, childSends: [],
       },
       b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: restarts },
     },
@@ -2405,4 +2442,40 @@ module actor_termination {
         and w.g.staleFailedSkipped == Set() and invariant)
       .then(sysStep("p", true)).then(sysStep("c1", true)).then(sysStep("c1", true))
       .expect(not(w.g.recreateReachedUnsuspended) and act(w, "c1").restarts == 1 and act(w, "c1").suspend == 0 and invariant)
+
+  // #1222: p's children are spawned c2 first, then c1. p's failure suspends
+  // them (handleInvokeFailure's suspendChildren, dungeon/Children.scala:
+  // 209-214, FaultHandling.scala:225) and p's restart recreates the ones it
+  // keeps (finishRecreate's survivors, dungeon/FaultHandling.scala:279-293),
+  // both by name, as Pekko's TreeMap of the children walks them. The run
+  // ends with each Recreate pending, so the replay steps the actors and sees
+  // the order in which the sends reserve the children's mailboxes.
+  run childSuspendAndRecreateGoByNameTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c2")).then(sysStep("c2", true))
+      .then(spawn("c1")).then(sysStep("c1", true)).then(send("p")).then(receive("p", true, DRestart))
+      .expect(w.g.childSends == [["c1", "c2"]] and act(w, "c1").sys == [Suspend] and act(w, "c2").sys == [Suspend]
+        and act(w, "p").sys == [Recreate] and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c2", true)).then(sysStep("p", true))
+      .expect(w.g.childSends == [["c1", "c2"], ["c1", "c2"]] and act(w, "c1").sys == [Recreate]
+        and act(w, "c2").sys == [Recreate] and act(w, "p").restarts == 1 and invariant)
+
+  // #1222: as above, under a function reference parent whose failing decider
+  // resumes p; p's faultResume resumes its children by name
+  // (resumeChildren, dungeon/Children.scala:216-222, FaultHandling.scala:151).
+  run childResumeGoesByNameTest =
+    initWith(Fixed, false).then(rootIsAFunctionRef).then(spawn("p")).then(sysStep("p", true)).then(spawn("c2"))
+      .then(sysStep("c2", true)).then(spawn("c1")).then(sysStep("c1", true)).then(send("p"))
+      .then(receive("p", true, DEscalate))
+      .expect(w.g.childSends == [["c1", "c2"]] and act(w, "p").sys == [Resume(true)] and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c2", true)).then(sysStep("p", true))
+      .expect(w.g.childSends == [["c1", "c2"], ["c1", "c2"]] and act(w, "c1").sys == [Resume(false)]
+        and act(w, "c2").sys == [Resume(false)] and invariant)
+
+  // CreationOrderChildren: childSuspendAndRecreateGoByNameTest, where p's
+  // failure suspends c2 before c1.
+  run creationOrderChildrenSuspendsTheOlderChildFirstTest =
+    initWith(CreationOrderChildren, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c2"))
+      .then(sysStep("c2", true)).then(spawn("c1")).then(sysStep("c1", true)).then(send("p"))
+      .then(receive("p", true, DRestart))
+      .expect(w.g.childSends == [["c2", "c1"]] and not(childSendsGoByName))
 }
