@@ -103,8 +103,8 @@ impl TaskHolder {
     let task = self.task.lock().take();
     if let Some(task) = task {
       if let Some(catcher) = catcher {
-        if let RunOutcome::Failed { message, .. } = catcher.run(&mut || task.run()) {
-          self.executor.report_failure(&message);
+        if let RunOutcome::Failed { message, cause_type, payload } = catcher.run(&mut || task.run()) {
+          self.executor.report_failure_with_cause(&message, cause_type, payload);
         }
       } else {
         task.run();
