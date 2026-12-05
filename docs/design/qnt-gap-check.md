@@ -85,7 +85,7 @@ bug PR は自分の CI の run の URL を本文や台帳に書けない。push 
 2. 修正が入った main のコミットを含む、成功した `Main PR CI` の run（merge group か main への push）を選ぶ。`gh api repos/ideo-plus/fraktor-rs/actions/runs/<run>/jobs` で job の ID を得る。
 3. 対応表の `job` が指す job のログで、再生の試験が `test <名前> ... ok` と出ていることを確かめる。Quint の変異検出は `quint (specs)` のログで `ok <run> passed` を確かめる。`#[ignore]` の行は通過に数えない。
 4. 種類ごとに上の表のキーで記録を書き、`url` に `https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>` を入れて、`pending` の同じ種類を消す。`detail` には、手元の結果ではなく、その job で通った試験と観測した差を書く。
-5. 仕様の `run` が無い変異（fixture やトレースだけの変異）は Quint の証跡にならない。修正前の実装を CI で流した記録も、probe ブランチを作らずには得られない。これらは `pending` に理由を残し、対象行の `tracking_issue` で追う。
+5. Quint の証跡は、名前付き `run` か乱択の再現条件（`seed`・`samples`・`steps`）で、CI が不変条件の破れを示したときに入れる。変異を CI のどの job も Quint で流していない（fixture やトレースだけの変異）なら、証跡にならない。修正前の実装を CI で流した記録も、probe ブランチを作らずには得られない。これらは `pending` に理由を残し、対象行の `tracking_issue` で追う。
 6. `python3 scripts/report_qnt_gaps.py --base origin/main` で、埋めた種類が「記録あり」になったことを確かめる。
 
 ### 必須化の候補は新規・変更の対象から判定する
