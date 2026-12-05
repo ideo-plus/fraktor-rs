@@ -3522,33 +3522,52 @@ mod stage4a {
   /// Runs the system until idle and returns, in order, whose run each run of
   /// `named`'s mailboxes was. A child's run is reserved by the first message
   /// that reaches its idle mailbox, so this is the order of a parent's sends
-  /// across its idle children.
-  fn reserved_runs(system: &mut ActorSystem, named: &[(&'static str, &ActorRef)]) -> Vec<&'static str> {
-    let mut reserved = Vec::new();
+  /// across its idle children. The first run of `held` goes at once; its later
+  /// runs wait until nothing else is left, so the children have handled what
+  /// the first run sent them before the later runs send them more. The second
+  /// list holds what was reserved from then on.
+  fn reserved_runs(
+    system: &mut ActorSystem,
+    named: &[(&'static str, &ActorRef)],
+    held: Option<&ActorRef>,
+  ) -> [Vec<&'static str>; 2] {
+    let mut reserved = [Vec::new(), Vec::new()];
     Executor::lend(system.executor_for_test(), |executor| {
       let mailboxes: Vec<_> =
         named.iter().filter_map(|(name, actor)| executor.mailbox_of(actor).map(|mailbox| (*name, mailbox))).collect();
+      let held_mailbox = held.and_then(|actor| executor.mailbox_of(actor));
+      let mut held_ran = false;
+      let mut aside = Vec::new();
+      let mut phase = 0;
       loop {
         let polled = executor.take_one_from_boundary();
-        let Some(task) = executor.manual.pop() else {
+        let Some((task, turn)) = executor.manual.pop() else {
           if polled {
             continue;
           }
-          return;
+          if aside.is_empty() {
+            return;
+          }
+          phase = 1;
+          for task in core::mem::take(&mut aside) {
+            executor.manual.submit(task);
+          }
+          continue;
         };
-        if let super::ManualTask::Run(run) = &task.0 {
-          reserved.extend(mailboxes.iter().find(|(_, mailbox)| run.is_for(mailbox)).map(|(name, _)| *name));
+        if let super::ManualTask::Run(run) = &task {
+          if phase == 0 && held_mailbox.as_ref().is_some_and(|mailbox| run.is_for(mailbox)) {
+            if held_ran {
+              aside.push(task);
+              continue;
+            }
+            held_ran = true;
+          }
+          reserved[phase].extend(mailboxes.iter().find(|(_, mailbox)| run.is_for(mailbox)).map(|(name, _)| *name));
         }
-        executor.run_task(task, None);
+        executor.run_task((task, turn), None);
       }
     });
     reserved
-  }
-
-  /// Each round of sends reached `a` before `b`; the order of creation is
-  /// `b` first.
-  fn assert_by_name(reserved: &[&'static str]) {
-    assert!(!reserved.is_empty() && reserved.chunks(2).all(|round| round == ["a", "b"]), "reserved {reserved:?}");
   }
 
   /// A parent that fails on `"boom"` and keeps every default hook.
@@ -3582,9 +3601,10 @@ mod stage4a {
     let mut system = with_catcher("DefaultPreRestartOrder");
     let [parent, a, b] = parent_of_b_then_a(&mut system, Props::new(|| DefaultHooks), None);
     parent.tell("boom", parent.clone());
-    // The failure suspends a and b, and the restart's default pre_restart
+    // The failure suspends a and b; the restart's default pre_restart then
     // stops them.
-    assert_by_name(&reserved_runs(&mut system, &[("a", &a), ("b", &b)]));
+    let [suspended, stopped] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], Some(&parent));
+    assert_eq!((suspended, stopped), (alloc::vec!["a", "b"], alloc::vec!["a", "b"]));
     assert!(system.is_actor_terminated(&a) && system.is_actor_terminated(&b));
   }
 
@@ -3595,7 +3615,8 @@ mod stage4a {
     let keeping = Node::new("parent", &log).failing_on("boom").on_pre_restart(|_| {});
     let [parent, a, b] = parent_of_b_then_a(&mut system, keeping.props(), None);
     parent.tell("boom", parent.clone());
-    assert_by_name(&reserved_runs(&mut system, &[("a", &a), ("b", &b)]));
+    let [suspended, recreated] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], Some(&parent));
+    assert_eq!((suspended, recreated), (alloc::vec!["a", "b"], alloc::vec!["a", "b"]));
     assert!(!system.is_actor_terminated(&a) && !system.is_actor_terminated(&b));
   }
 
@@ -3608,7 +3629,8 @@ mod stage4a {
     let failing = Node::new("parent", &log).failing_on("boom");
     let [parent, a, b] = parent_of_b_then_a(&mut system, failing.props(), Some(&grand));
     parent.tell("boom", parent.clone());
-    assert_by_name(&reserved_runs(&mut system, &[("a", &a), ("b", &b)]));
+    let [suspended, resumed] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], Some(&parent));
+    assert_eq!((suspended, resumed), (alloc::vec!["a", "b"], alloc::vec!["a", "b"]));
   }
 
   #[test]
@@ -3622,10 +3644,11 @@ mod stage4a {
     let keeping = Node::new("parent", &log).on_pre_restart(|_| {});
     let [_parent, a, b] = parent_of_b_then_a(&mut system, keeping.props(), Some(&grand));
     sibling.tell("boom", sibling.clone());
-    // The grandparent's all-for-one restart suspends the parent, whose
-    // faultSuspend suspends a and b; the parent's restart then recreates
-    // them.
-    assert_by_name(&reserved_runs(&mut system, &[("a", &a), ("b", &b)]));
+    // The grandparent's all-for-one restart sends the parent a Suspend and
+    // then a Recreate, which one run of the parent handles: its faultSuspend
+    // reserves the runs of a and b, so the Recreate after it reserves none.
+    let [suspended, after] = reserved_runs(&mut system, &[("a", &a), ("b", &b)], None);
+    assert_eq!((suspended, after), (alloc::vec!["a", "b"], Vec::<&str>::new()));
   }
 
   // A strategy whose decider panics, and counts how often it was asked.
