@@ -5383,16 +5383,24 @@ impl SharedTables {
   }
 
   /// Completes system work for calling-thread children that a calling-thread
-  /// parent is stopping. Their termination notices return to the parent's
-  /// active mailbox run. Children on other dispatchers keep their queued turns.
-  /// This is the child-stop path of Pekko's `CallingThreadDispatcher.systemDispatch`.
+  /// parent is stopping, in the order the parent's table walks them, which is
+  /// the order of the `Terminate` sends. Their termination notices return to
+  /// the parent's active mailbox run. Children on other dispatchers keep their
+  /// queued turns. This is the child-stop path of Pekko's
+  /// `CallingThreadDispatcher.systemDispatch`.
   #[cfg(feature = "test-support")]
   fn run_calling_thread_child_stops(&self, parent: &ActorCell) {
     if parent.handle().and_then(ActorHandle::dispatcher_kind) != Some(DispatcherKind::CallingThread) {
       return;
     }
     let target = parent.self_ref();
-    let children = self.inner.with(|s| s.parent_entry(&target).map(|entry| entry.dying.clone()).unwrap_or_default());
+    let children: Vec<_> = self.inner.with(|s| {
+      s.parent_entry(&target)
+        .map(|entry| {
+          entry.children.iter().map(|record| record.child.key()).filter(|key| entry.dying.contains(key)).collect()
+        })
+        .unwrap_or_default()
+    });
     let mut env = self.shared_arc();
     for child_key in children {
       let Some(mailbox) = self.inner.with(|s| s.actors.get(&child_key).map(|entry| Arc::clone(&entry.mailbox))) else {
