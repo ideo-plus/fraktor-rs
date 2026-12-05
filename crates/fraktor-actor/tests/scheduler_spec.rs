@@ -1144,6 +1144,8 @@ fn fixed_rate_is_cancellable_after_initial_delay() {
 
 fn check_notify_callback_if_cancel_after_initial_delay(mode: RepeatMode) {
   let (mut system, clock) = default_system_with_clock();
+  let runs = Arc::new(AtomicUsize::new(0));
+  let runs_clone = Arc::clone(&runs);
   let cancelled = Arc::new(AtomicUsize::new(0));
   let cancelled_clone = Arc::clone(&cancelled);
 
@@ -1153,7 +1155,9 @@ fn check_notify_callback_if_cancel_after_initial_delay(mode: RepeatMode) {
       Duration::from_millis(90),
       Duration::from_millis(500),
       Arc::new(FnSchedulerTask::with_on_cancel(
-        || {},
+        move || {
+          runs_clone.fetch_add(1, Ordering::AcqRel);
+        },
         move || {
           cancelled_clone.fetch_add(1, Ordering::AcqRel);
         },
@@ -1162,7 +1166,8 @@ fn check_notify_callback_if_cancel_after_initial_delay(mode: RepeatMode) {
     )
     .expect("schedule");
 
-  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  drive_system_for(&mut system, &clock, Duration::from_millis(290), TICK);
+  assert_eq!(runs.load(Ordering::Acquire), 1, "the first run happens after the initial delay");
   assert!(handle.cancel());
   assert_eq!(cancelled.load(Ordering::Acquire), 1);
 }

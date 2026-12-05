@@ -33,7 +33,7 @@ Pekko v2.0.0 の `SchedulerSpec.scala` にある39個のテスト宣言を、固
 | 288 × 2 | 初回または3回目の失敗を1件報告し、反復を停止する | `fixed_delay_stops_continuous_scheduling_if_task_throws_illegal_state_exception`、`fixed_rate_stops_continuous_scheduling_if_task_throws_illegal_state_exception`。Error の件数は [#1176](https://github.com/ideo-plus/fraktor-rs/issues/1176) で観測できるようにした |
 | 319 × 2 | 初回の期限前に取り消すと実行は0回 | `fixed_delay_is_cancellable_during_initial_delay`、`fixed_rate_is_cancellable_during_initial_delay` |
 | 335 × 2 | 初回の実行後、次の期限前に取り消すと実行は1回 | `fixed_delay_is_cancellable_after_initial_delay`、`fixed_rate_is_cancellable_after_initial_delay` |
-| 351 × 2 | 初回の実行後の取消を1回通知する。原典の2登録は同じ固定遅延 API を呼び、Rust は両 API を試す | `fixed_delay_notifies_callback_if_cancel_performed_after_initial_delay`、`fixed_rate_notifies_callback_if_cancel_performed_after_initial_delay` |
+| 351 × 2 | 初回の期限（90 ms）で1回実行したあとの取消を、1回通知する。初回の実行回数も確かめる。原典の2登録は同じ固定遅延 API を呼び、Rust は両 API を試す | `fixed_delay_notifies_callback_if_cancel_performed_after_initial_delay`、`fixed_rate_notifies_callback_if_cancel_performed_after_initial_delay` |
 | 371 × 2 | `AllForOneStrategy(3, 1秒)` の下で再起動をまたいで同じ宛先へ反復配送を継続し、クラッシュの Error は1件だけ出る | `fixed_delay_picks_up_schedule_after_actor_restart`、`fixed_rate_picks_up_schedule_after_actor_restart` |
 | 402 × 2 | 初回1秒、間隔300 ms の予約で3回目の配達時刻を測る | `fixed_delay_schedules_with_different_initial_delay_and_frequency`、`fixed_rate_schedules_with_different_initial_delay_and_frequency` |
 | 425 | 固定レートは tick の粒度による遅れを補正する | `fixed_rate_adjusts_for_scheduler_inaccuracy` |
@@ -57,7 +57,7 @@ Pekko v2.0.0 の `SchedulerSpec.scala` にある39個のテスト宣言を、固
 | 180 | wheel 周期の整数倍の期限でも単発を実行する | `schedule_once_handles_timeouts_equal_to_multiple_of_wheel_period` |
 | 480 | 単発では `tick × Int.MaxValue` を受理し、1 tick 長い予約を `DelayTooLong` で拒否する | `lars_schedule_once_rejects_tasks_scheduled_too_far_into_the_future` |
 | 489 | 100万件を予約して500 ms 後に全件を取り消し、実行数と取消数の和が予約数に等しく、その後1秒は何も実行しない | `lars_schedule_once_survives_being_stressed_with_cancellation` |
-| 524 | 別スレッドからゼロ遅延を投入しながら、2バケットの wheel に終了時実行タスクを100万件登録し、閉じたあとに全件が実行され、並行投入が10回を超える。並行投入のスレッドが10回を超えて進んだのを待ってから閉じる | `lars_schedule_once_survives_vicious_enqueueing` |
+| 524 | 別スレッドがゼロ遅延の投入を続ける間に、2バケットの wheel に終了時実行タスクを100万件登録する。閉じたあとに全件が実行され、別スレッドの投入が合計で10回を超える。原典と同じく、登録の最中に何回進んだかは数えない。閉じるのは、別スレッドが10回を超えて進んだのを待ってから | `lars_schedule_once_survives_vicious_enqueueing` |
 | 554 | 時計が一度に進んでも、期限を過ぎた複数のバケットから4件を配送し、次の待機は1 tick、そのあと半 tick になる | `lars_executes_multiple_jobs_at_once_when_expiring_multiple_buckets` |
 | 569 | 駆動が5 tick 遅れても、取り込んだ予約を残り3 tick の期限まで発火させない | `lars_properly_defers_jobs_even_when_timer_thread_oversleeps` |
 | 584 | 2バケットの wheel が周回しても4件を期限順に配送する | `lars_correctly_wraps_around_wheel_rounds` |
