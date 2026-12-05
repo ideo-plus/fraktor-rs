@@ -25,7 +25,7 @@
 // Not here yet: the 17 cases that wait for the message `PingPongActor` sends
 // from `postRestart(reason)` (cases 5 to 16 and 24 to 28), which come with the
 // cause-carrying `post_restart` of #714 (#721); case 18 ("not lose system
-// messages ..."), which needs #256, #714, #715 and a regex event filter
+// messages ..."), which needs #256, #714 and a regex event filter
 // (#724); and the four "log pre-creation check failures" cases 19 to 22,
 // which need a mailbox whose creation can fail (#725). The ledger node stays
 // red until they are ported or a human excludes them.
