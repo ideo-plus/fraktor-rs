@@ -36,6 +36,7 @@ pub(super) struct Scan<'c, 's> {
 
 /// What a `let` bound, so that `drop(name)` and a call of `name` refer to the
 /// binding in scope rather than to every binding of that name.
+#[derive(Clone)]
 struct Binding {
   name: Option<String>,
   kind: BindingKind,
@@ -87,7 +88,7 @@ impl<'c, 's> Scan<'c, 's> {
       self.expr(diverge, held);
     }
     let kind = if self.yields_guard(&init.expr) {
-      if matches!(local.pat, Pat::Wild(_)) {
+      if !binds_a_value(&local.pat) {
         return;
       }
       BindingKind::Guard
@@ -200,7 +201,9 @@ impl<'c, 's> Scan<'c, 's> {
         false
       },
       | Expr::Closure(closure) => {
+        let outside = self.bindings.clone();
         self.expr(&closure.body, locked);
+        self.bindings = outside;
         false
       },
       | Expr::Let(expr_let) => self.expr(&expr_let.expr, locked),
@@ -343,9 +346,28 @@ fn place_root(expr: &Expr) -> &Expr {
   }
 }
 
-/// The name a call calls, when its callee is a single identifier.
+/// Whether `pat` binds a name, so that the value it matches is kept. `_` and
+/// `Ok(_)` drop the value at the end of the `let`.
+fn binds_a_value(pat: &Pat) -> bool {
+  struct Finder(bool);
+  impl<'ast> syn::visit::Visit<'ast> for Finder {
+    fn visit_pat_ident(&mut self, _pat: &'ast syn::PatIdent) {
+      self.0 = true;
+    }
+  }
+  let mut finder = Finder(false);
+  syn::visit::Visit::visit_pat(&mut finder, pat);
+  finder.0
+}
+
+/// The name a call calls, when its callee is a single identifier, inside any
+/// parentheses.
 fn callee_name(call: &ExprCall) -> Option<String> {
-  let Expr::Path(path) = call.func.as_ref() else {
+  let mut callee = call.func.as_ref();
+  while let Expr::Paren(syn::ExprParen { expr, .. }) | Expr::Group(syn::ExprGroup { expr, .. }) = callee {
+    callee = &**expr;
+  }
+  let Expr::Path(path) = callee else {
     return None;
   };
   path.path.get_ident().map(ToString::to_string)

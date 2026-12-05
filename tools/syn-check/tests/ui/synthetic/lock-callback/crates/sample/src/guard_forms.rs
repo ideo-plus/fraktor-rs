@@ -73,4 +73,25 @@ impl Shared {
     f();
     let _ = value;
   }
+
+  pub fn wildcard_pattern(&self, f: impl Fn()) {
+    let Ok(_) = self.state.lock() else {
+      return;
+    };
+    f();
+  }
+
+  pub fn closure_assigns_guard(&self, f: impl Fn()) {
+    let mut result = Err(());
+    let _acquire = || {
+      result = self.state.lock();
+    };
+    f();
+  }
+
+  pub fn parenthesized_literal(&self) {
+    let g = || {};
+    let _guard = self.state.lock().unwrap();
+    (g)();
+  }
 }
