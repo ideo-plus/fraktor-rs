@@ -69,7 +69,7 @@ impl<'c, 's> Scan<'c, 's> {
             continue;
           }
           self.expr(expr, held);
-          self.relock(expr);
+          self.relock(outer, expr);
         },
         | Stmt::Item(_) | Stmt::Macro(_) => {},
       }
@@ -88,7 +88,7 @@ impl<'c, 's> Scan<'c, 's> {
       self.expr(diverge, held);
     }
     let kind = if self.yields_guard(&init.expr) {
-      if !binds_a_value(&local.pat) {
+      if !binds_a_value(&local.pat) && !matches!(init.expr.as_ref(), Expr::Reference(_)) {
         return;
       }
       BindingKind::Guard
@@ -118,8 +118,11 @@ impl<'c, 's> Scan<'c, 's> {
     }
   }
 
-  /// `name = <lock>;` makes the binding in scope hold a guard again.
-  fn relock(&mut self, expr: &Expr) {
+  /// `name = <value>;` in the block that starts at `outer`, when `name` refers
+  /// to a binding of that block: a value that takes a lock makes it hold a
+  /// guard again, and any other value drops the guard it held. Like
+  /// `release`, it leaves the bindings of enclosing blocks as they are.
+  fn relock(&mut self, outer: usize, expr: &Expr) {
     let Expr::Assign(assign) = expr else {
       return;
     };
@@ -129,10 +132,16 @@ impl<'c, 's> Scan<'c, 's> {
     let Some(name) = path.path.get_ident().map(ToString::to_string) else {
       return;
     };
-    if self.yields_guard(&assign.right)
-      && let Some(binding) = self.bindings.iter_mut().rev().find(|binding| binding.name.as_deref() == Some(&name))
-    {
+    let holds_guard = self.yields_guard(&assign.right);
+    let in_scope = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str()));
+    let Some(index) = in_scope.filter(|index| *index >= outer) else {
+      return;
+    };
+    let binding = &mut self.bindings[index];
+    if holds_guard {
       binding.kind = BindingKind::Guard;
+    } else if binding.kind == BindingKind::Guard {
+      binding.kind = BindingKind::Value;
     }
   }
 
@@ -347,7 +356,8 @@ fn place_root(expr: &Expr) -> &Expr {
 }
 
 /// Whether `pat` binds a name, so that the value it matches is kept. `_` and
-/// `Ok(_)` drop the value at the end of the `let`.
+/// `Ok(_)` drop the value at the end of the `let`, unless the value is a
+/// borrow, whose temporary the `let` extends.
 fn binds_a_value(pat: &Pat) -> bool {
   struct Finder(bool);
   impl<'ast> syn::visit::Visit<'ast> for Finder {

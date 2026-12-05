@@ -94,4 +94,25 @@ impl Shared {
     let _guard = self.state.lock().unwrap();
     (g)();
   }
+
+  pub fn borrowed_wildcard(&self, f: impl Fn()) {
+    let _ = &*self.state.lock().unwrap();
+    f();
+  }
+
+  pub fn relocked_in_inner_block(&self, f: impl Fn()) {
+    let guard;
+    {
+      guard = self.state.lock().unwrap();
+      drop(guard);
+    }
+    f();
+  }
+
+  pub fn reassigned_to_a_value(&self, f: impl Fn()) {
+    let mut result = Err(());
+    result = self.state.try_lock();
+    result = Err(());
+    f();
+  }
 }
