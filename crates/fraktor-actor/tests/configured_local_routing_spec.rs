@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Ports of Pekko v2.0.0 `ConfiguredLocalRoutingSpec`: the router of a
+//! creation is taken from the `Props` or from the deployment section of
+//! its path. The original reads the router configuration of the routed
+//! cell; the port observes the routees `GetRoutees` reports instead.
+
+use core::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
+    Actor, ActorContext, ActorCreationError, FromConfig, PoolKind, Props, RouterConfig,
+  },
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  message::Message,
+  routing::{GetRoutees, Routee, Routees},
+  setup::ActorSystemSetup,
+};
+
+type Deliveries = Arc<Mutex<BTreeMap<String, usize>>>;
+
+struct CountingRoutee(Deliveries);
+
+impl Actor for CountingRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    *self.0.lock().unwrap().entry(context.self_ref().path().to_string()).or_insert(0) += 1;
+  }
+}
+
+fn pool(kind: RouterSelection, nr_of_instances: i32) -> DeploymentSection {
+  DeploymentSection {
+    router: kind,
+    nr_of_instances: NumberOfInstances::Value(nr_of_instances),
+    ..DeploymentSection::default()
+  }
+}
+
+fn system() -> ActorSystem {
+  let mut config_section = pool(RouterSelection::RandomPool, 4);
+  config_section.pool_dispatcher_given = true;
+  let paths = DeploymentSection {
+    router: RouterSelection::RandomGroup,
+    routees_paths: vec!["/user/service1".to_string(), "/user/service2".to_string()],
+    ..DeploymentSection::default()
+  };
+  let sections = [
+    ("/config", config_section),
+    ("/paths", paths),
+    ("/weird", pool(RouterSelection::RoundRobinPool, 3)),
+    ("/weird/*", pool(RouterSelection::RoundRobinPool, 2)),
+    ("/sys-parent/round", pool(RouterSelection::RoundRobinPool, 6)),
+  ];
+  let deployer = Deployer::from_sections(sections.into_iter().map(|(path, section)| (path.to_string(), section)))
+    .expect("the deployments are valid");
+  let setup = ActorSystemSetup::empty().with_setup(deployer);
+  ActorSystem::with_setup("ConfiguredLocalRoutingSpec", Arc::new(ChannelBoundary::new()), setup)
+}
+
+fn routees_of(system: &mut ActorSystem, router: &ActorRef) -> Vec<Routee> {
+  let ask = router.ask(GetRoutees);
+  system.run_until_idle();
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().to_vec()
+}
+
+#[test]
+fn be_picked_up_from_props() {
+  let mut system = system();
+  let deliveries = Deliveries::default();
+  let routee = Props::new({
+    let deliveries = Arc::clone(&deliveries);
+    move || CountingRoutee(Arc::clone(&deliveries))
+  });
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 12, router_dispatcher: None };
+  let actor = system.actor_of_named(routee.with_router(router), "someOther").unwrap();
+  system.run_until_idle();
+
+  let routees = routees_of(&mut system, &actor);
+  assert_eq!(routees.len(), 12);
+  assert!(routees.iter().all(|routee| matches!(routee, Routee::ActorRef(_))));
+  for n in 0..12_u32 {
+    actor.tell(n, system.dead_letters());
+  }
+  system.run_until_idle();
+  let deliveries = deliveries.lock().unwrap();
+  assert_eq!(deliveries.len(), 12, "each of the 12 routees takes a turn");
+  assert!(deliveries.values().all(|&count| count == 1));
+}
+
+#[test]
+fn use_routees_paths_from_config() {
+  let mut system = system();
+  let router = RouterConfig { pool: PoolKind::Random, nr_of_instances: 12, router_dispatcher: None };
+  let actor = system.actor_of_named(Props::empty().with_router(router), "paths").unwrap();
+  system.run_until_idle();
+
+  let paths: Vec<Vec<String>> = routees_of(&mut system, &actor)
+    .into_iter()
+    .map(|routee| match routee {
+      | Routee::ActorSelection(selection) => selection.path().elements(),
+      | other => panic!("a group routes to selections, not {other:?}"),
+    })
+    .collect();
+  assert_eq!(paths, [["user", "service1"], ["user", "service2"]]);
+}
+
+#[test]
+fn fail_with_an_exception_if_not_correct() {
+  let mut system = system();
+  let result = system.try_actor_of(Props::empty().with_from_config(FromConfig::default()), None);
+  assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
+}

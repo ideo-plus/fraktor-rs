@@ -3784,7 +3784,7 @@ impl SharedTables {
     }
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(
         props,
         path,
@@ -3866,7 +3866,7 @@ impl SharedTables {
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
@@ -4371,7 +4371,7 @@ impl SharedTables {
       self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
-    if props.router().is_some() || props.group_router().is_some() {
+    if props.has_router() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true)
