@@ -20,7 +20,7 @@ actor-typed の計画（`docs/design/actor-typed-plan.md` §2 の面 2・20、§
 - **guardian を与えた系の `/user`** は、組み込みの擬似の guardian ではなく、与えた Props で作る本物の cell にする。`/user` の handle の識別子は変えない（§4.2）。
 - **外からのトップレベルの生成の拒否**：`ActorCreationError` に変種 `UnsupportedOperation(UnsupportedOperationException)` を足す。原典の `UnsupportedOperationException` に一対一に対応する（中将の判断の案 A、2026-12-05）。網羅の match を直す（§4.4）。
 - **#267 の問い1（実行の場所を渡す口）の実装は #256 に回す**（§2）。
-- **#267 の問い2（guardian を読む口）**：`ActorSystem::guardian()` と `system_guardian()` を、原典の `ExtendedActorSystem.guardian`・`systemGuardian`（`ActorSystem.scala:760-768`）に当たる口として #734 の PR で足す。guardian の dispatcher を読む口は原典に公開のものが無いので足さず、#256 で決める（§2）。
+- **#267 の問い2（guardian を読む口）**：`ActorSystem::guardian()` と `system_guardian()` を、原典の `ExtendedActorSystem.guardian`・`systemGuardian`（`ActorSystem.scala:764`、`:769`）に当たる口として #734 の PR で足す。guardian の dispatcher を読む口は原典に公開のものが無いので足さず、#256 で決める（§2）。
 
 ## 1. 原典の振る舞い
 
@@ -47,7 +47,7 @@ actor-typed の計画（`docs/design/actor-typed-plan.md` §2 の面 2・20、§
 
 ### 問い2：guardian と、guardian がどの dispatcher で動くかを外から読む口
 
-原典の公開の口は `ExtendedActorSystem.guardian` と `systemGuardian`（`ActorSystem.scala:760-768`）で、どちらも `InternalActorRef` を返す。ActorSystemDispatcherSpec は、guardian の dispatcher を `guardian.asInstanceOf[ActorRefWithCell].underlying.asInstanceOf[ActorCell].dispatcher.id` で読む。これは内部の型への cast で、公開の口ではない。
+原典の公開の口は `ExtendedActorSystem.guardian` と `systemGuardian`（`ActorSystem.scala:764`、`:769`）で、どちらも `InternalActorRef` を返す。ActorSystemDispatcherSpec は、guardian の dispatcher を `guardian.asInstanceOf[ActorRefWithCell].underlying.asInstanceOf[ActorCell].dispatcher.id` で読む。これは内部の型への cast で、公開の口ではない。
 
 答え：
 
@@ -94,33 +94,30 @@ MBT：`system_termination.qnt` の `systemChild` は、`/system` の子の終わ
 
 ### 4.1 データの形
 
-executor が `/user` の種類を1つの値で持つ。
+`/user` の handle を、executor の表（`SharedTables`）が一度だけ決まる値（`spin::Once<ActorRef>`）として持つ。
 
-```rust
-enum UserGuardian {
-  /// 組み込みの擬似の guardian。cell を持たず、executor が振る舞いを書く。
-  Builtin,
-  /// 与えた Props で作った本物の cell。
-  Provided,
-}
-```
+- 既定の系では、これまでどおり executor の生成のときに、cell を持たない擬似の guardian の handle を入れる。
+- guardian を与えた系では、生成のときには入れない。系の起動（`ActorSystem::start`）が setup を据えた後に `install_user_guardian(props)` を呼び、与えた Props の cell を据えて、その mailbox つきの handle を入れる。mailbox の選び方が setup の `DispatchSettings` を読むので、setup の後に据える。
+- どちらの系かは、`/user` の handle が mailbox を持つかで分かる（`has_provided_user_guardian`）。別の旗は持たない。
+- 擬似の guardian の振る舞いを走らせる分岐は、`builtin_user_guardian()`（既定の系のときだけ `/user` の handle を返す）と、既定の系のときだけ真になる `is_user_guardian` で見分ける。
 
-`/user` の `ActorRef` は executor の生成のときに決まる（`Executor::new_with_scheduler`、`executor/executor_value.rs:1419`）。`ManualExecutor::with_user_guardian` もこの handle の key を受け取る。`Provided` のときは、同じ識別子で mailbox つきの handle を作り、系の起動（`ActorSystem::start`）の中で cell を据える。Props は setup を読む前に executor に渡す必要があるので、`start` の引数に `Option<Props>` を足す（非公開の関数なので公開のシグネチャは変わらない）。
+`ManualExecutor::with_user_guardian` は、既定の系のときだけ `/user` の key を受け取る。tree にも、既定の系のときだけ擬似の guardian を `/user` として入れる。与えた guardian の cell は、`install_actor` が root の下に入れる。
 
 ### 4.2 擬似の guardian の振る舞いと、与えた guardian での扱い
 
-`deliver`（`executor_value.rs:7597-7637`）は、宛先の mailbox を先に探し、見つからないときだけ guardian の分岐へ進む。`/user` に cell があれば、`/user` 宛ての普通のメッセージは cell が受け、`handle_guardian_message` には来ない。
+`deliver`（`executor/executor_value.rs`）は、宛先の mailbox を先に探し、見つからないときだけ guardian の分岐へ進む。`/user` に cell があれば、`/user` 宛ての普通のメッセージは cell が受け、`handle_guardian_message` には来ない。
 
-| 擬似の guardian の振る舞い | 既定（`Builtin`） | 与えた guardian（`Provided`） |
+| 擬似の guardian の振る舞い | 既定の系 | guardian を与えた系 |
 |:--|:--|:--|
-| `StopChild`（`ActorSystem::stop` がトップレベルの actor に） | executor が子を止める | 原典どおり普通のメッセージとして cell に届く。cell が扱わなければ unhandled |
+| `StopChild`（`ActorSystem::stop` がトップレベルの actor に） | executor が子を止める | 原典どおり普通のメッセージとして cell に届く。原典の `autoReceiveMessage` は `StopChild` を扱わない（`ActorCell.scala:587-601`）ので、cell が扱わなければ unhandled で、子は止まらない |
 | `Kill` | guardian の失敗として系を終える | cell の `ActorKilledException`。親の root の strategy が Stop にし、系が終わる |
 | `PoisonPill` | guardian を止め、系を終える | cell が止まり、系が終わる |
 | `Identify` | executor が答える | cell の普通の `Identify` の扱い |
 | watch の配達（`UserGuardianWatchDelivery`） | executor が guardian の hook を走らせる | 使わない。cell の death watch が扱う |
+| guardian の watcher への通知 | `/user` の枝が終わったときに executor が知らせる | cell が終わるときに知らせる。`/user` の枝の終わりでは知らせ直さない |
 | `user_guardian_*` の旗 | 使う | 使わない |
-| `stop_user_guardian` | トップレベルの actor を止め、空なら終了を予約する | cell を止める。cell が子を止める |
-| `check_guardian_branch_progress` | `/user` の子が空なら終了を予約する | cell の終わりで終了を予約する |
+| `stop_user_guardian` | トップレベルの actor を止め、空なら終了を予約する | 同じ（トップレベルの actor は cell の子）。cell 自身は、`terminate` が `/user` の枝を止めるときに止まる |
+| guardian の終わり | executor が `guardian_stopped` を呼ぶ | cell の終わり（`finish_terminate`）で `guardian_stopped` を呼び、終了を予約する |
 | トップレベルの子の終わりの hook | executor が guardian の hook を走らせる | 走らせない。cell の `ChildTerminated` が扱う |
 | `ManualExecutor` の `/user` の番 | guardian 宛ての封筒を順に並べる | `/user` 宛ては mailbox に入るので、封筒の番は使われない |
 | `guardian_strategy`（setup の `GuardianSupervisorStrategy`） | トップレベルの子の監督 | 使わない。cell の `supervisor_strategy` が子を監督する |
@@ -131,14 +128,14 @@ enum UserGuardian {
 
 - cell は deployer を引かずに作り、router の Props も router にしない（原典の `new LocalActorRef` に合わせる）。
 - dispatcher は、Props が dispatcher を指していなければ既定の dispatcher にする。fraktor には internal dispatcher が無いので、既定の系と区別できる違いは今は無い。#256 の後に見直す。
-- `Create` は系の起動の中で積まれ、`start` の最後の `run_until_idle` で走る。したがって guardian の `pre_start` は、ライブラリの拡張の生成より前に走る。原典では `provider.init` が guardian を始め、その `preStart` は dispatcher の上で拡張の生成と並んで走るので、順は決まっていない。fraktor の順は、原典で起こりうる順の1つである。typed の `GuardianStartupBehavior` は、系ができた後に届く `Start` を待ってから利用者の Behavior を始めるので、この順に頼らない。
+- guardian の cell は起動の中で据えるが、`Create` はまだ積まない。`with_guardian` がライブラリの拡張を作り終えてから `Create` を積む（`start_user_guardian`）。したがって guardian の `pre_start` は、系ができた後、利用者が系を最初に動かしたときに走る。原典では `provider.init` が guardian を始め、その `preStart` は dispatcher の上で系の生成とは別に走るので、系の生成は guardian の仕事の終わりを待たない。fraktor も、自分へ送り続ける guardian があっても `with_guardian` は戻る。typed の `GuardianStartupBehavior` は、系ができた後に届く `Start` を待ってから利用者の Behavior を始めるので、この順に頼らない。
 
 ### 4.4 外からの生成の拒否
 
 - `ActorCreationError` に `UnsupportedOperation(UnsupportedOperationException)` を足す。`UnsupportedOperationException` は kernel の `actor` に新しく置く。
 - 文言は原典の classic の文言にする。名前つきは `cannot create top-level actor [<name>] from the outside on ActorSystem with custom user guardian`、名前なしは `cannot create top-level actor from the outside on ActorSystem with custom user guardian`。
 - 原典は guardian の Props のクラス名で typed の guardian かを見分け、typed の文言を出す（`isTypedGuardian`）。fraktor の typed の crate はまだ無いので、**typed の文言は typed の系を作る PR で決める**。そのときの案は、typed の構築子が kernel に「typed の guardian である」ことを渡す口を足すことである。今は classic の文言だけを持つ。
-- 名前の検査と拒否の順：原典は `guardianProps` を見てから `attachChild` を呼ぶので、名前の検査より先に拒む。fraktor も、名前を検査する前に拒む。
+- 名前の検査と拒否の順：原典は `guardianProps` を見てから `attachChild` を呼ぶので、名前の検査より先に拒む。fraktor も、名前を検査する前に拒む。原典の `actorOf(props, null)` は `[null]` を含む文言で拒むので、`actor_of_named(props, None)` も同じ文言で拒む。
 - 網羅の match を直したファイルの一覧は、#734 の PR の本文に書く（中将の指示）。
 
 ### 4.5 終わり方
@@ -149,15 +146,20 @@ enum UserGuardian {
 
 ### 4.6 MBT
 
-`system_termination.qnt` に、利用者の guardian の場合の入力を足す。guardian が自分で止まる入力と、guardian が失敗する入力である。どちらも、`/user` の枝、`/system` の枝、root の順で終わることを不変条件にする。再生は `system_termination_mbt_test.rs` に、`with_guardian` で作った系の world を足す。負の対照は、guardian の終わりで終了を予約しない壊した版を、再生が退けることを確かめる。
+新しい `crates/fraktor-actor/specs/custom_guardian.qnt` を書く。`system_termination.qnt` は既定の系の終了の段（hook、`/system` の段、失敗の順）を細かく表していて、guardian を与えた系の入力を足すと model が二重になるからである。
 
-ケース 19 の試験は `crates/fraktor-actor/tests/actor_system_spec.rs` に移す（原典 `ActorSystemSpec.scala:394-411`）。
+- 入力：外からの生成、guardian へのメッセージ、guardian が自分で止まる、`PoisonPill`、guardian の失敗、`terminate`。
+- 不変条件：外からの生成はいつも拒まれる。系の終わりは guardian の終わりと同時で、post stop の順は子、guardian、`/system` の actor。root guardian は失敗しない（`when_terminated` は `Ok`）。
+- 再生：`crates/fraktor-actor/tests/custom_guardian_mbt_test.rs` が、`with_guardian` で作った系で各 run を流し、各段で model と比べる。
+- 負の対照：不変条件ごとに1つ、壊した版を `scripts/quint_fixtures/custom_guardian.py` が書く。guardian の終わりで系が終わらない版（`guardian_end_keeps_system`）、外からの生成を受ける版（`outside_accepted`）、終わりの順が逆の版（`reversed_end_order`）、root が失敗する版（`root_fails`）である。再生がそれぞれを、変えた段で退けることを確かめる。
+
+ケース 19 の試験は `crates/fraktor-actor/tests/actor_system_spec.rs` に移す（原典 `ActorSystemSpec.scala:394-411`）。振る舞いの試験は `crates/fraktor-actor/tests/custom_guardian_test.rs` に置く。
 
 ## 5. PR の分け方
 
 | PR | 中身 | 閉じる issue |
 |:--|:--|:--|
 | 1 | この設計、`system_actor_of`、その試験、`system_termination` の再生の切り替え | #1206、#267 |
-| 2 | `with_guardian`、`guardian()`・`system_guardian()`、`UnsupportedOperation`、ケース 19、`system_termination.qnt` の拡張と再生と負の対照 | #734 |
+| 2 | `with_guardian`、`guardian()`・`system_guardian()`、`UnsupportedOperation`、ケース 19、`custom_guardian.qnt` と再生と負の対照 | #734 |
 
 #267 は、中将の判断（2026-12-05）で、設計が main に入れば閉じる。設計の独立レビューの条件は、オーナーの決まり（独立検証ワーカーは禁止）で外した（#267 のコメント）。
