@@ -41,7 +41,7 @@ use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::executor_id::ExecutorId;
-use super::gated_executor::GatedExecutor;
+use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
@@ -7089,6 +7089,17 @@ impl SharedTables {
     report.delivered > 0
   }
 
+  /// Runs `sleep`, giving the permit of the system back for its length when
+  /// other callers wait for it and this call took the permit itself, not
+  /// reused one further out on its stack (#256). A caller that sleeps while
+  /// it holds the permit would keep every waiter asleep with it.
+  fn sleep_released<R>(&self, sleep: impl FnOnce() -> R) -> R {
+    match self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)) {
+      | Some(gate) => gate.sleep_released(sleep),
+      | None => sleep(),
+    }
+  }
+
   /// Does what a run left, now that the actor is back in its mailbox.
   fn finish_run(&self) {
     self.fire_due_timers();
@@ -7345,7 +7356,7 @@ impl SharedTables {
       let mut waited = Duration::ZERO;
       while waited < wait_cap {
         let slice = (wait_cap - waited).min(POLL_SLICE);
-        if let Some(envelope) = self.boundary.poll_within(slice) {
+        if let Some(envelope) = self.sleep_released(|| self.boundary.poll_within(slice)) {
           self.manual.submit(ManualTask::Envelope(envelope));
         }
         waited += slice;
@@ -7366,7 +7377,7 @@ impl SharedTables {
       }
     };
     let Some(start) = wait_clock(self) else {
-      while arrivals.wait(wait_cap) {
+      while self.sleep_released(|| arrivals.wait(wait_cap)) {
         if has_work(self) {
           return true;
         }
@@ -7389,7 +7400,7 @@ impl SharedTables {
         self.fire_due_timers();
         return has_work(self);
       }
-      let signaled = arrivals.wait(deadline - now);
+      let signaled = self.sleep_released(|| arrivals.wait(deadline - now));
       self.fire_due_timers();
       if has_work(self) {
         return true;
@@ -9326,8 +9337,10 @@ impl Executor {
   /// as an actor's `receive` does when it calls back into its system, reuses
   /// it and runs `work` on the same shared executor, as Pekko lets `receive` reach the
   /// system (`ActorCell.scala:568-585`). Another thread is refused at once
-  /// with "already borrowed: re-entrant or concurrent use" until stage 5
-  /// (#256). A call reuses the permit when the gate records the caller's
+  /// with "already borrowed: re-entrant or concurrent use", unless the
+  /// system's setup holds `DispatcherPrerequisites`: then it waits for the
+  /// permit (#256, `GatedExecutor::take_permit`). A call reuses the permit
+  /// when the gate records the caller's
   /// execution context as its holder. The execution host names the context:
   /// a `std` build names each thread, whatever the boundary names (#688). A
   /// host that cannot tell contexts apart, as in a `no_std` build, leaves it
@@ -9336,7 +9349,7 @@ impl Executor {
   pub(crate) fn lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Self::with_reused_permit(gate.executor(), work);
+      return Self::with_reused_permit(gate, work);
     }
     Self::with_permit(gate, gate.take_permit(), declared, work)
   }
@@ -9346,14 +9359,16 @@ impl Executor {
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Some(Self::with_reused_permit(gate.executor(), work));
+      return Some(Self::with_reused_permit(gate, work));
     }
     let permit = gate.try_take_permit()?;
     Some(Self::with_permit(gate, permit, declared, work))
   }
 
   /// Escalates the delivery before it reaches the outer actor's catcher.
-  fn with_reused_permit<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
+  fn with_reused_permit<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
+    let executor = gate.executor();
+    let _reuse = gate.enter_reuse();
     crate::kernel::execution_host::settle_unwind(
       || work(executor),
       || {
@@ -9374,7 +9389,7 @@ impl Executor {
   /// callbacks run after the permit is given back.
   fn with_permit<R>(
     gate: &GatedExecutor,
-    permit: spin::MutexGuard<'_, ()>,
+    permit: Permit<'_>,
     declared: Option<usize>,
     work: impl FnOnce(&Executor) -> R,
   ) -> R {

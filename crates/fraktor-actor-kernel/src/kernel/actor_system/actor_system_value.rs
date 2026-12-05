@@ -55,6 +55,7 @@ use crate::kernel::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor_system::RejectedExecutionException;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::{TerminationWaitError, WaitDeadline};
+use crate::kernel::dispatch::DispatcherPrerequisites;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
@@ -209,14 +210,18 @@ impl ActorSystem {
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Arc::new(GatedExecutor::new(Executor::new_with_scheduler(
+    let executor = Executor::new_with_scheduler(
       Self::root_path(name),
       boundary,
       scheduler_settings,
       boundary_catcher,
       fatal_error_settings,
       guardian.is_some(),
-    )));
+    );
+    let executor = Arc::new(match setup.get::<DispatcherPrerequisites>() {
+      | Some(prerequisites) => GatedExecutor::with_waiting(executor, Arc::clone(prerequisites.signals())),
+      | None => GatedExecutor::new(executor),
+    });
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
     let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
