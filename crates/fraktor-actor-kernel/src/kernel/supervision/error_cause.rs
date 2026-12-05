@@ -115,6 +115,15 @@ impl ErrorCause {
     }
   }
 
+  /// Returns whether both hold the same value, not merely equal ones.
+  pub(crate) fn same_value(&self, other: &Self) -> bool {
+    match (self, other) {
+      | (Self::Shared(left), Self::Shared(right)) => Arc::ptr_eq(left, right),
+      | (Self::Captured { slot: left, .. }, Self::Captured { slot: right, .. }) => Arc::ptr_eq(left, right),
+      | _ => false,
+    }
+  }
+
   /// Returns the value as the shared pointer the logger takes, when it can be
   /// shared.
   pub(crate) fn shared(&self) -> Option<Arc<dyn Any + Send + Sync>> {
