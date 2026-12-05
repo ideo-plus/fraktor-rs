@@ -2,7 +2,7 @@
 
 [Apache Pekko](https://pekko.apache.org/)（と、その元になった Akka）の設計と意味論を Rust に写したプロジェクトです。Pekko v2.0.0 の振る舞いを基準にし、アクターの kernel は標準ライブラリなし（no_std）でも動きます。
 
-English | [日本語](README.ja.md)
+[English](README.md) | 日本語
 
 [![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
