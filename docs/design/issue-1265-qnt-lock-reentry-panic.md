@@ -62,3 +62,22 @@ fraktor は、セルの drop を `finally` で囲めない。stop は、actor �
 - 負の対照：fixture の変異 `unwind_leaves_fatal_clear`（`unwind` が印を付けない）。`dropPanicEndsAtTheNextDriveTest` を `unwind` で切った run を再生し、`unwind` の段で実装（`fatal=true`）が変異（`fatal=false`）と違うことを確かめる。
 - 修正前：`with_permit` を guard なしの `stop_all` に戻すと、正の再生は `unwind` の段で `fatal=false` になって落ち、負の対照は「実装が変異に従う」で落ちる（手元で確かめた）。
 - 回帰：`executor_value_test.rs` の `a_panic_in_the_drop_of_a_cell_on_the_fatal_path_is_marked_fatal_and_the_next_drive_ends_the_system`（`with_permit` の経路）と `a_panic_in_the_drop_of_a_cell_when_the_fatal_delivery_ends_the_system_is_marked_fatal`（`finish_fatal_termination` の経路）。どちらも修正前に落ちることを手元で確かめた。
+
+## mailbox_scheduling.qnt（#1281）
+
+### 原典との対応
+
+Pekko の mailbox はこの種のロックを持たない。状態語は compare-and-set で変わり、閉じた mailbox が残した物は `Mailbox.cleanUp` がロックを持たずに dead letters へ渡す（`dispatch/Mailbox.scala:354-368`）。fraktor の mailbox は、閉じたかどうか、system message の列、actor の置き場を1つのロック（`Mailbox` の gate）で守る。close は gate の中で閉じて中身を取り出し、gate を外してから、待っている送り手を起こし（`wake_waiting_senders`）、取り出した actor は呼び出し側が gate の外で drop する（`Mailbox::close`、`release_cell`）。drop と wake は mailbox の持たないコードで、そこから同じ mailbox を呼ぶと gate を取る。kernel のロックは再入できないので、gate を持ったままの drop や wake は戻らない。
+
+### 仕様
+
+- 状態：`st.gateHeld`、`st.cell`（`InSlot`・`WithRun`・`Owed`・`Dropping`・`Dropped`）、`st.wakeOwed`、ghost の `st.foreignCallUnderLock`・`st.reentryUnderLock`。
+- action：close（`closeOutside` と、Terminate を扱う `processSystem`）が gate を取ったまま終わり、`releaseGate` で外す。`wake`、`dropCell`、`dropDone` は gate の外でだけ走る。`reenter` は drop の最中に actor の `Drop` が同じ mailbox へ送る手で、閉じた mailbox なので dead letter になる。gate を取るほかの手（`send`、`control`、`decide`、`take`、system の列の手、`decideFinish`、`finishIdle`、`panicInvoke`）は gate が空くのを待つ。修正前に当たる振る舞いは `wakeBugUnderLock` と `dropCellBugUnderLock`（gate を持ったまま起こす・drop する）で、`step` に入れない。
+- 不変条件：`noForeignCallUnderLock`（wake と drop は gate の外で始まる）、`noReentryUnderLock`（gate を持つ間に mailbox へ戻る呼び出しが無い）、`openMailboxKeepsTheActor`（開いた mailbox の actor は置き場か run の手にある）。
+- run：`closeOutsideDropsTheActorOutsideTheGateTest`（gate を持つ間は `dropCell` が走れない）、`closeOutsideLetsGoOfTheGateFirstTest`、`terminateInTheRunDropsTheActorAtTheEndTest`、`theRunWaitsForTheGateTest`、`wakeUnderTheLockTest`・`dropUnderTheLockTest`（`expect(not(...) and not(invariant))`）。`wake` か `dropCell` から gate の条件を外すと、`quint run --invariant=invariant --max-steps=20` が違反を返す（手元で確かめた）。
+
+### 再生と負の対照
+
+- 再生：`crates/fraktor-actor-kernel/src/kernel/dispatch/mailbox_scheduling_mbt_test.rs`。状態語に加えて、actor の置き場を本物の `Mailbox` で再生する。`take` は `acquire_cell_for_run`、`finishIdle` と巻き戻しは `release_cell`、close は `Mailbox::close` を呼び、返ってきた actor を `dropCell` で預かり `dropDone` で drop する。actor の `Drop` は自分の mailbox へ送り、閉じていると断られて戻ることを確かめる。`Mailbox::close` は gate の解放と wake を1回の呼び出しの中で済ませるので、`releaseGate`・`wake`・`reenter` は再生では何もしない。gate を持つかどうかは仕様の不変条件だけで守る。gate の中で drop すると再生は戻らないので、`finishes_within` で囲んで時間切れで落とす。
+- 負の対照：仕様の変異 `close-drops-the-actor`（close が actor を取り出さずに drop する）と `closed-slot-keeps-the-actor`（閉じた置き場へ actor を戻す）。どちらも、実装の actor の置き場（`Owed`）が変異と違う段で退ける。
+- 修正前に当たる実装：`release_cell` が閉じた置き場で actor をその場で drop するように壊すと、正の再生は gate の中の drop で戻らず、期限の時間切れ（`the replay of mailbox_scheduling did not return within ...`）で落ちる（手元で、期限を 120 秒にして確かめた）。
