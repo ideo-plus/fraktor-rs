@@ -3677,6 +3677,17 @@ impl SharedTables {
           self.remove_termination_hook(&target);
           return true;
         }
+        // A function reference below `/system` stops at once from
+        // `WeakActorSystem::stop` in every phase, so the `StopChild` that
+        // `WeakActorSystem::stop_through_guardian` sends for one stops it
+        // here too. It stands for a test actor that Pekko stops from its own
+        // mailbox while the hooks run (#1191); an actor keeps waiting (#634).
+        if let Some(stop_child) = message.downcast_ref::<StopChild>() {
+          if self.inner.with(|s| s.function_refs.contains(&stop_child.child)) {
+            self.stop(&stop_child.child);
+            return true;
+          }
+        }
         false
       },
       | SystemGuardianPhase::Stopped => false,
@@ -5386,6 +5397,27 @@ impl SharedTables {
       return;
     }
     self.stop(target);
+  }
+
+  /// Sends [`StopChild`] for `target` to its guardian, when `target` is a
+  /// child of `/user` or `/system`, and returns whether it did.
+  ///
+  /// It reads only the guardians and the dead letters handle, which are
+  /// fixed when the executor is created, and posts to the guardian's
+  /// boundary, so the caller does not need the permit. A guardian that has
+  /// stopped takes the message as a `DeadLetter` when it is delivered. Once
+  /// the system has closed its routes, the guardian's gate drops the message.
+  pub(crate) fn tell_guardian_to_stop(&self, target: &ActorRef) -> bool {
+    let parent = target.path().parent();
+    let guardian = if parent == self.user_guardian.path() {
+      &self.user_guardian
+    } else if parent == self.system_guardian.path() {
+      &self.system_guardian
+    } else {
+      return false;
+    };
+    guardian.send_message(Message::new(StopChild { child: target.clone() }), self.dead_letters());
+    true
   }
 
   /// Asks `target` to stop on behalf of `owner`, marking a started child in

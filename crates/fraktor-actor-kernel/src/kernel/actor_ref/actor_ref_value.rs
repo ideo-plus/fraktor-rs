@@ -32,6 +32,7 @@ use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
+use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, SharedTables, WatchKey};
 #[cfg(not(target_has_atomic = "64"))]
@@ -40,6 +41,8 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::routing::{RoutedEndpoint, ScatterGatherRoutees};
 use crate::kernel::sync::{Arc, Weak};
+
+use super::weak_actor_ref::WeakActorRef;
 
 #[cfg(test)]
 #[path = "actor_ref_value_test.rs"]
@@ -119,6 +122,29 @@ impl ActorRef {
       owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  /// Returns a handle that names this actor without keeping where its
+  /// messages go alive.
+  ///
+  /// See [`WeakActorRef`] for when to hold one instead of an `ActorRef`.
+  pub fn downgrade(&self) -> WeakActorRef {
+    let identity = self.with_endpoint(Endpoint::Boundary(Arc::new(NoOpBoundary)));
+    WeakActorRef::new(identity, self.endpoint.downgrade())
+  }
+
+  /// Returns this handle sending to `endpoint` instead.
+  pub(crate) fn with_endpoint(&self, endpoint: Endpoint) -> Self {
+    Self {
+      id: self.id,
+      generation: self.generation,
+      uid: self.uid,
+      path: Arc::clone(&self.path),
+      endpoint,
+      owner_executor: self.owner_executor,
+      detached: self.detached,
+      kind: self.kind,
     }
   }
 
