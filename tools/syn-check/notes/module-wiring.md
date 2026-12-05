@@ -54,7 +54,7 @@
 
 ## 一覧ごとの、再公開してよい crate（#931 の S10-3、#950）
 
-`src/rules/module_wiring/port_reexport.rs` は、出所ごとに一覧（`Source`）を持つ。一覧は、`use` の最初の区切り（出所）、再公開してよい crate のディレクトリの名前（`reexporters`）、出所への届き方（`Origin`）、許すファイルとモジュールの道と名前の組（`allowed`）を持つ。届き方は `Sibling` の1つで、同じ workspace の隣のディレクトリの crate の、依存の値と、feature が含むべき項目を持つ（S10-3 の分割で、自分の crate を `crate` で通る `SameCrate` は消した）。判定は、`use` の道を `[出所, モジュールの道…, 名前]` に分け、出所が同じで、ファイルの crate のディレクトリが `reexporters` にある一覧だけを照らす。モジュールの道は一覧のとおりに完全一致で比べる。
+`src/rules/module_wiring/port_reexport.rs` は、出所ごとに一覧（`Source`）を持つ。判定は `use` のパスを `[出所, モジュールのパス…, 名前]` に分け、出所と再公開側の crate ディレクトリ名（`reexporter`）で一覧を選ぶ。ファイル、モジュールのパス、名前の組は `allowed` と完全一致で照合する。`dependency` は同じ workspace の隣の crate へのパス依存と、feature に必要な項目を指定する。
 
 S10-3 で kernel を crate `fraktor-actor-kernel` に分けるため、再公開する crate を、規則全体の1つ（`fraktor-actor`）から一覧ごとに持たせる形に変えた。この変更は、crates を動かす PR より前に、規則だけの PR で入れる。抑制が無く（#1044）、CI は PR の crates に base の規則も流すためである。承認の範囲は、元帥の項目1985 の回答 `e38154` と項目2000 の回答 `e38169` で決まった（`docs/design/issue-950-kernel-split-plan.md` の「S10-3 の固定（承認の後）」）。
 
@@ -69,9 +69,9 @@ S10-3 で kernel を crate `fraktor-actor-kernel` に分けるため、再公開
 - `src/lib.rs`：`pub use fraktor_actor_kernel::kernel;`（`fraktor_actor::kernel::...` のパスを保つ）と、`pub use fraktor_actor_kernel::library_extension;`（`fraktor_actor::library_extension!` のパスを保つ。kernel の crate の根の `#[macro_export]` の macro。オーナーの承認 e38934、元帥の項目2000）
 - `src/adaptor.rs`：`fraktor_actor_kernel::kernel::actor_system::TerminationWaitError`、`fraktor_actor_kernel::kernel::pattern::{AskFuture, AskError, StatusAskFuture, StatusAskError, StatusReply, StatusReplyAck, ErrorMessage}`、`fraktor_actor_kernel::kernel::actor::{ResolveOneFuture, ActorNotFound}`（`fraktor_actor::adaptor::...` のパスを保つ）
 
-`fraktor-actor` の `Cargo.toml` では、kernel の crate を指す宣言が `[dependencies]` の `fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }` の1つだけで、`[features]` の `std` が `"fraktor-actor-kernel/blocking-api"` を含むこと。`TerminationWaitError` の定義は kernel の crate の feature `blocking-api` の下にあり、再公開は `std` のときだけ組まれる `adaptor` にあるので、`std` が `blocking-api` を有効にすれば両者がそろう。隣のディレクトリの package の名前、workspace の `members` の条件は、ほかの `Sibling` の一覧と同じである。
+`fraktor-actor` の `Cargo.toml` では、kernel の crate を指す宣言が `[dependencies]` の `fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }` の1つだけで、`[features]` の `std` が `"fraktor-actor-kernel/blocking-api"` を含むこと。`TerminationWaitError` の定義は kernel の crate の feature `blocking-api` の下にあり、再公開は `std` のときだけ組まれる `adaptor` にあるので、`std` が `blocking-api` を有効にすれば両者がそろう。隣のディレクトリの package 名と workspace の `members` も、ほかの一覧と同じ条件で照合する。
 
-移る間の許可（消した）：規則の PR がマージされた時点の main は、まだ分けていなかったので、分ける前の形（`fraktor-actor` が17件と `crate::kernel` の1件を再公開する）も通していた。crates を動かす S10-3 の PR で、`PORT` の `reexporters` の `fraktor-actor` と、一覧 `KERNEL` を消した。規則を厳しくする変更は、crates と同じ PR でよい（base の規則でも、その PR の規則でも通る）。分ける前の形の fixture のうち、kernel のファイルを試すもの（`allowed`、`rejected`、`renamed`、`registry`、`impostor`、`not_declared`、`multiline_string`、`outside_workspace`、`nested`、`mixed`、`group_rejected`）は、kernel のファイルを `crates/fraktor-actor-kernel` に移した。
+規則を先にマージしたときは、分割前の `fraktor-actor` からの再公開も通した。S10-3（#1122）で `PORT` から `fraktor-actor` を外し、同じ crate の再公開用の一覧 `KERNEL` を消した。移行後の一覧はそれぞれ再公開元を1つ、再公開する crate を1つ持ち、両者を結ぶ workspace 内のパス依存を直接照合する。分割前の構成は拒否を確かめる fixture として残している。
 
 試験は `tests/module_wiring.rs` の次の7本である。
 
