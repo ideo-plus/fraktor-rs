@@ -74,7 +74,7 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 
 ## 未移植の139件
 
-原典のメソッドに当たる公開 API が無い132件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement に分けた（オーナーの判断）。
+原典のメソッドに当たる公開 API が無い132件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement #1400 に分けた（オーナーの判断）。
 
 | 群 | 件数 | 原典の行 | 足りない公開 API |
 |---|---|---|---|
@@ -87,4 +87,4 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | `ByteIterator` の読み出し | 20 | 3038、3048、3067、3138、3153、3166、3174、3182、3348、3357、3367、3372、3377、3382、3387、3392、3397、3402、3407、3412 | `head`、`hasNext`、`span`、`copyToArray`、`getBytes`、`getByteString`、`asInputStream`、`getShorts`・`getInts`・`getLongs`、`getFloat`・`getDouble` と配列版 |
 | `ByteStringBuilder` の書き込み | 74 | 2737、2835、2846、2856、2868、2881、2891、3439、3451、3465〜3520 の12件、3533、3542〜3593 の10件、3605〜3664 の10件、3676〜3751 の11件、3763〜3840 の11件、3852〜3903 の10件 | `putByte`、`putBytes`、`asOutputStream`、`putShort`・`putInt`・`putLong`・`putLongPart`・`putFloat`・`putDouble` と配列版、`length`、`nonEmpty`（`putByte` による）、`sizeHint`、`clear` |
 | `toArrayUnsafe` | 1 | 2529 | `toArrayUnsafe` |
-| 直列化 | 7 | 2462、2468、2475、2486、2497、2506、2515 | Java の `ObjectOutputStream`・`writeReplace` に当たる fraktor の直列化（#1185 待ち） |
+| 直列化 | 7 | 2462、2468、2475、2486、2497、2506、2515 | Java の `ObjectOutputStream`・`writeReplace` に当たる fraktor の直列化。#1400（#1185 待ち） |
