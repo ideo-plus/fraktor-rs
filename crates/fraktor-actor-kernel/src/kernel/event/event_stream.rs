@@ -39,6 +39,7 @@ use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
+use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::NullSubscriber;
@@ -47,9 +48,6 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
-use reentrant_guard::ReentrantGuard;
-
-mod reentrant_guard;
 
 #[cfg(test)]
 #[path = "event_stream_test.rs"]

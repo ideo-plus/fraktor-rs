@@ -21,7 +21,7 @@
 
 ## 3. 設計
 
-### 3.1 再入できる guard（`event_stream/reentrant_guard.rs`）
+### 3.1 再入できる guard（`event/reentrant_guard.rs`）
 
 `ReentrantGuard` は、持ち主の文脈と深さを持つ guard である。値は守らず、相互排除だけを受け持つ（原典の `guard` と同じ）。守る値は、これまでどおり `setup` の短い lock の中に置く。こうすると、内側の呼び出しが外側の変えている値を `&mut` で二重に借りることがない。
 
@@ -30,7 +30,7 @@
 - 持たれているのに呼び手が文脈を名指せないときは、自分の再入か別の文脈かを見分けられない。待てば自分を待ち続けることがあるので、何が起きたかを書いた panic にする。kernel の `sync::lock` が D5 で「re-entrant or concurrent use」を panic にするのと同じ扱いである。
 - `Entered` を落とすたびに深さを 1 減らし、0 になったら持ち主を外す。panic で巻き戻っても外れる。
 
-置き場所は `event_stream` の子のモジュールにした。いまの利用者は `EventStream` だけで、`sync` に置くと親での再エクスポートが要る（再エクスポートは後で決める方針）。ほかでも要るようになったら `sync` へ移す。
+置き場所は `event` の private なモジュールにした。いまの利用者は `EventStream` だけで、`sync` に置くと親での再エクスポートが要る（再エクスポートは後で決める方針）。`event_stream` の子にすると、`event` が `event_stream` から再エクスポートしているので module-wiring の規則（末端モジュールの直属親だけが再エクスポートできる）に反する。ほかでも要るようになったら `sync` へ移す。
 
 ### 3.2 `EventStream` の変更
 

@@ -55,11 +55,7 @@ use quint_connect::{
 };
 use serde::Deserialize;
 
-use super::super::{
-  level_changes,
-  reentrant_guard::{Entered, ReentrantGuard},
-  EventStream,
-};
+use super::super::{level_changes, EventStream};
 use crate::kernel::{
   actor::{
     logging::{Debug, Error, Info, LogLevel, Warning},
@@ -67,7 +63,10 @@ use crate::kernel::{
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
-  event::EventClass,
+  event::{
+    reentrant_guard::{Entered, ReentrantGuard},
+    EventClass,
+  },
   message::Message,
   sync::Arc,
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},

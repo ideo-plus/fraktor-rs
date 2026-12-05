@@ -11,7 +11,7 @@
 // name, so a second start is refused and one forwarder runs.
 //
 // (c) Correspondence with production code (`crates/fraktor-actor-kernel/src/kernel/event/event_stream.rs`
-//     and `event_stream/reentrant_guard.rs`):
+//     and `event/reentrant_guard.rs`):
 //
 //   State variable  | Production state
 //   ----------------+---------------------------------------------------------
