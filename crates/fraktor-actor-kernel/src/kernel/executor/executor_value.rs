@@ -56,7 +56,7 @@ use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, Termin
 #[cfg(feature = "test-support")]
 use crate::kernel::dispatch::AcquireCell;
 #[cfg(not(target_has_atomic = "64"))]
-use crate::kernel::IdAllocator;
+use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
   actor::{
     deploy::GroupKind,
