@@ -89,6 +89,28 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor/specs/lifecycle_debug.qnt": {
+    "lifecycle-debug": {
+      "source": "crates/fraktor-actor/tests/lifecycle_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "lifecycle_debug_mbt_test",
+      "test": "lifecycle_debug_replays_lifecycle_and_disabled_logging",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/lifecycle_debug_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "lifecycle-debug-stopping-only": {
+      "source": "crates/fraktor-actor/tests/lifecycle_debug_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "lifecycle_debug_mbt_test",
+      "test": "lifecycle_debug_rejects_the_stopping_only_logs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/lifecycle_debug_stopping_only_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-actor/specs/escalate_supervision.qnt": {
     "escalation-publish": {
       "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",

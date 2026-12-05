@@ -2892,8 +2892,12 @@ impl SharedTables {
 
   /// Publishes a debug event that names `source` as its source.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
-    let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
-      .with_diagnostics(empty_mdc(), self.actor_log_class(source));
+    self.publish_debug_at(source.path().to_string(), self.actor_log_class(source), message);
+  }
+
+  /// Publishes a debug event from the actor at `source` whose class is `class`.
+  fn publish_debug_at(&self, source: String, class: Option<ActorLogClass>, message: &str) {
+    let debug = Debug::new(source, ACTOR_LOG_CLASS, message).with_diagnostics(empty_mdc(), class);
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
       stream.publish(debug.clone());
@@ -3211,6 +3215,15 @@ impl SharedTables {
   /// Returns whether actor lifecycle debug events are published.
   fn is_debug_lifecycle(&self) -> bool {
     self.inner.with(|s| s.debug_lifecycle)
+  }
+
+  /// Publishes the `now supervising` debug event of the parent at
+  /// `parent_path` (Pekko's `ActorCell.supervise`).
+  fn publish_supervising(&self, parent_path: &ActorPath, parent: Option<&ActorRef>, child: &ActorRef) {
+    if self.is_debug_lifecycle() {
+      let class = parent.and_then(|parent| self.actor_log_class(parent));
+      self.publish_debug_at(parent_path.to_string(), class, &alloc::format!("now supervising {child}"));
+    }
   }
 
   /// Installs the strategy the user guardian applies to the top-level actors.
@@ -4234,6 +4247,7 @@ impl SharedTables {
       },
     };
     if !deferred {
+      self.publish_supervising(&parent_path, parent.as_ref(), &self_ref);
       Mailbox::system_send(&mailbox, SystemMessage::Create).ok();
       if let Some(parent_mailbox) = parent_mailbox {
         let inherited = parent_mailbox.suspend_count();
@@ -4400,7 +4414,7 @@ impl SharedTables {
     if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
     } else {
-      self.point_child(child.key());
+      self.point_child(parent, child.key());
     }
     Ok(child)
   }
@@ -4925,16 +4939,17 @@ impl SharedTables {
     if self.is_terminating(parent) {
       self.abort_unstarted_child(child);
     } else {
-      self.point_child(child);
+      self.point_child(parent, child);
     }
   }
 
-  fn point_child(&self, child: ActorKey) {
+  fn point_child(&self, parent: &ActorRef, child: ActorKey) {
     let pending = self.inner.with(|s| {
       let entry = s.actors.get_mut(&child)?;
       Some((entry.self_ref.clone(), Arc::clone(&entry.mailbox), entry.deferred_pool.take()))
     });
     if let Some((child, mailbox, pool)) = pending {
+      self.publish_supervising(&parent.path(), Some(parent), &child);
       if let Some(pool) = pool {
         self.start_pool_routees(&child, pool);
       }
@@ -5104,7 +5119,14 @@ impl SharedTables {
     drop(frame);
     match outcome {
       | RunOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
-        | Ok(()) => cell.restore_stack(stack),
+        | Ok(()) => {
+          cell.restore_stack(stack);
+          if self.is_debug_lifecycle() {
+            let class = self.actor_log_class(&self_ref);
+            let started = alloc::format!("started ({})", class.map_or("", ActorLogClass::type_name));
+            self.publish_debug_at(self_ref.path().to_string(), class, &started);
+          }
+        },
         | Err(message) => {
           let has_catcher = self.inner.with(|s| s.catcher.is_some());
           if has_catcher {
@@ -5327,6 +5349,7 @@ impl SharedTables {
   /// Finishes the stop of `cell` (Pekko's `finishTerminate`).
   fn finish_terminate(&self, cell: &mut ActorCell) {
     let target = cell.self_ref();
+    let log_class = self.actor_log_class(&target);
     let sender = cell.failed_sender();
     let parent = cell.parent();
     // Every actor without a parent in this port is a top-level actor, so
@@ -5386,6 +5409,9 @@ impl SharedTables {
     }
     self.tell_watchers_we_died(cell, parent_notified_via_dwn, under_user_guardian);
     self.unwatch_watched_actors(cell);
+    if self.is_debug_lifecycle() {
+      self.publish_debug_at(target.path().to_string(), log_class, "stopped");
+    }
     self.run_termination_callbacks(&target);
     Self::flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
@@ -8168,6 +8194,9 @@ impl SharedTables {
       self.fault_resume(cell, mailbox, None);
       return;
     }
+    if self.is_debug_lifecycle() {
+      self.publish_debug(&target, "restarting");
+    }
     self.unstash_cell(cell);
     let reason = Self::failure_reason(
       &target,
@@ -8306,6 +8335,9 @@ impl SharedTables {
     match restarted {
       | RunOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
         | Ok(()) => {
+          if self.is_debug_lifecycle() {
+            self.publish_debug(&target, "restarted");
+          }
           for child in survivors {
             self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
           }

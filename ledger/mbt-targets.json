@@ -8,6 +8,14 @@
       "run": "registrationChangesTest",
       "replay": "death-watch-debug"
     },
+    "bug-1181": {
+      "issue": 1181,
+      "behavior": "debug.lifecycle が有効なとき、監督・起動・再起動・停止完了の Debug を原典の送信元から出す",
+      "spec": "crates/fraktor-actor/specs/lifecycle_debug.qnt",
+      "module": "lifecycle_debug",
+      "run": "lifecycleTest",
+      "replay": "lifecycle-debug"
+    },
     "bug-246": {
       "issue": 246,
       "tracking_issue": 885,
