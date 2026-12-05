@@ -20,10 +20,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Reverts the state in `on` back to `from` on drop, unless defused.
 ///
-/// The guard is declared after the switch's lock guard, so it drops while
-/// the lock is still held. The revert itself is the
-/// original's `compareAndSet(!from, from)`: under the lock a store would
-/// give the same result, but the original's form is kept. Because the
+/// The guard lives inside the section that holds the switch's monitor, so
+/// it drops while the monitor is still held. The revert itself is the
+/// original's `compareAndSet(!from, from)`: the action may have changed the
+/// state through the same switch, and the revert then leaves it alone, as
+/// in the original. Because the
 /// revert runs on drop, it covers both an action that returns `Err` and an
 /// action that panics, matching the original, which catches every
 /// `Throwable`.

@@ -166,10 +166,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitSpec
     test_cases_approx: 34
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典35件のうち、NoEffects を確かめる3件を #1274 で behavior_test_kit_spec.rs に書き、withTimers と命令を外した縮めた fixture で回して成功した。fixture を原典どおりに戻せる T3（#1335）まで3件を tests_not_counted に置く。残る32件は typed の ActorContext に無い口（spawn・stop・watch は #1333、message adapter・ask は #1334、timers・scheduleOnce は #1335、ログは #1336、Props は #1337、receptionist は #1338）を使うので、その束で移す（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -177,13 +177,23 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 35
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs
+    tests_not_counted:
+    - test: behavior_test_kit_must_allow_expecting_no_effects_by_type
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
+    - test: behavior_test_kit_must_allow_expecting_no_effects
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
+    - test: behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_effect
+      kind: deferred
+      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest
@@ -195,7 +205,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: '原典18件（うち1件は本体の無い @Disabled）。javadsl の DSL で BehaviorTestKitSpec と同じ振る舞いを確かめる。Scala の版に畳むか、@Disabled の allowAssertionsUsingPartialFunctions と compile だけの canUseTimerScheduledInJavaApi を外すかは、計画の判断2としてオーナーの判断を待つ（#1274）。決まるまで未移植として数える。どのケースも BehaviorTestKitSpec と同じく #1333〜#1338 の口を使う（docs/design/issue-1274-behavior-test-kit-specs.md）。'
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -2289,7 +2299,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無い。wildcard-configure children は routee の生成する名前（原典 $a、移植 $<番号>）が違う。support custom router は FQCN で読む利用者のルーターが無い。system actor の1件は systemActorOf（#1212）待ち"
+    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。load settings from config for local child router of system actor を移植した（#1267）。原典の collectRouteePaths の lastSender は、返信の送り手で見る。未移植：be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無く #1358 待ち（even with explicit deployment は #1217 も）。not get confused when trying to wildcard-configure children は、名前を与えない子の名前が原典の $a でなく $<系全体の番号> になり落ちる、#1356 待ち。support custom router は節の名前で利用者のルーターを作る登録表が無く #1359 待ち（除外しない、中将の判断）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond']
     premise_flags: []
@@ -2298,8 +2308,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 4
+    passing: 4
     excluded: []
   rust:
     crate: fraktor-actor
@@ -4842,10 +4852,10 @@ nodes:
     module: actor-tests
     class: RandomSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: "部分移植。random_spec.rs は分布・Broadcast 配送・停止を確認する。原典の停止前の返信、ask による分布計測、Broadcast 後の停止は未照合。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'test-latch', 'within']
     premise_flags: []
@@ -4854,13 +4864,24 @@ nodes:
     coverage: approx
   cases:
     total: 3
-    ported: null
-    passing: null
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/random_spec.rs
+    tests_not_counted:
+    - test: random_routing_logic_returns_no_routee_for_empty_slice
+      kind: auxiliary
+      reason: "#612 で追加した、RandomRoutingLogic が空の routee に NoRoutee を返すことを確かめる補助試験。"
+    - test: random_routing_logic_with_seed_is_deterministic_and_selects_valid_routees
+      kind: auxiliary
+      reason: "#612 で追加した、種を与えた RandomRoutingLogic の選択が再現することを確かめる補助試験。"
+    - test: empty_random_pool_routes_to_dead_letters
+      kind: auxiliary
+      reason: "#612 で追加した、routee の無い Random の Pool が dead letters へ送ることを確かめる補助試験。"
   goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/japi/pf/ReceiveBuilderTest.java
   name: actor-tests:ReceiveBuilderTest
   kind: test
@@ -5000,10 +5021,10 @@ nodes:
     module: actor-tests
     class: ResizerSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典13件のうち、Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）を移植した（#1267）。原典は節の Config から Resizer.fromConfig で読むが、移植は Deployer が round-robin-pool の節から作る DeployedRouter::Pool の resizer で見る。未移植：DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件（be possible to define programmatically・be possible to define in configuration・grow as needed under pressure・backoff・clamp AdjustPoolSize growth to upperBound・clamp AdjustPoolSize shrink to lowerBound）、optimal-size-exploring-resizer の2件（load MetricsBasedResizer・throws exception when both）は、resizer の振る舞いが無く #1357 待ち（Pool に resizer を持たせる #1217 のあと）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'event-filter', 'test-latch', 'within', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -5011,13 +5032,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/resizer_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala
   name: actor-tests:ResolvConfParserSpec
@@ -5107,10 +5128,10 @@ nodes:
     module: actor-tests
     class: RoundRobinSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: "部分移植。round_robin_spec.rs は Pool・Group・アクター内 Router の配送と管理を確認する。原典の ask による応答の集計、停止前の配送、Broadcast 後の停止は未照合。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-terminated', 'test-latch']
     premise_flags: []
@@ -5119,13 +5140,14 @@ nodes:
     coverage: approx
   cases:
     total: 7
-    ported: null
-    passing: null
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/round_robin_spec.rs
   goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/RouteeCreationSpec.scala
   name: actor-tests:RouteeCreationSpec
   kind: test
@@ -5162,7 +5184,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。残り8件は resizer・supervisorStrategy（#1217）、routee の除去、context.actorOf の同期の起動、ルーターでない送信で、この issue の範囲外"
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：default to all-for-one-always-escalate strategy は、Pool の routee の失敗が親へ上がらずその routee だけ再起動するため落ちる、#1355 待ち。set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5171,8 +5193,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 4
-    passing: 4
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
@@ -5547,10 +5569,10 @@ nodes:
     module: actor-tests
     class: SmallestMailboxSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: "部分移植。smallest_mailbox_spec.rs は手動実行器で振り分けを検証する。原典の別スレッドで routee を停止せずにブロックするケースは #256 に依存する。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'test-latch']
     premise_flags: []
@@ -5559,13 +5581,33 @@ nodes:
     coverage: approx
   cases:
     total: 1
-    ported: null
-    passing: null
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/smallest_mailbox_spec.rs
+    tests_not_counted:
+    - test: a_round_robin_pool_sends_to_the_busy_routee
+      kind: auxiliary
+      reason: "#1267 で追加した負の対照。同じ観測で Round Robin の Pool は busy の routee へ送るので、ケースの観測が smallest mailbox を見分けることを確かめる。"
+    - test: smallest_mailbox_routing_logic_returns_no_routee_for_empty_slice
+      kind: auxiliary
+      reason: "#612 で追加した、SmallestMailboxRoutingLogic が空の routee に NoRoutee を返すことを確かめる補助試験。"
+    - test: smallest_mailbox_pool_avoids_currently_processing_routee
+      kind: auxiliary
+      reason: "#612 で追加した、処理中の routee と自分宛ての待ちを持つ routee を避けることを、原典のケースより細かく確かめる補助試験。"
+    - test: smallest_mailbox_logic_selects_routee_with_fewest_queued_messages_in_second_pass
+      kind: auxiliary
+      reason: "#612 で追加した、二巡目でキューの最も短い routee を選ぶことを確かめる補助試験。"
+    - test: smallest_mailbox_logic_prefers_live_routee_over_terminated_and_falls_back_randomly_when_all_terminated
+      kind: auxiliary
+      reason: "#612 で追加した、止まった routee を避け、全員が止まったら無作為に選ぶことを確かめる補助試験。"
+    - test: empty_smallest_mailbox_pool_routes_to_dead_letters
+      kind: auxiliary
+      reason: "#612 で追加した、routee の無い SmallestMailbox の Pool が dead letters へ送ることを確かめる補助試験。"
   goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/StablePriorityDispatcherSpec.scala
   name: actor-tests:StablePriorityDispatcherSpec
   kind: test

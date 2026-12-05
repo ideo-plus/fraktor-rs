@@ -21,10 +21,12 @@ GATE_INPUTS = {
         "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", ".takt/*",
         ".github/workflows/*",
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
-        "scripts/check_pr.sh", "scripts/check_pekko_differences*.py",
+        "scripts/check_pr.sh", "scripts/check_pr_queue*.py", "scripts/select_rust_scope*.py",
+        "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "mbt-replays.json",
+        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
