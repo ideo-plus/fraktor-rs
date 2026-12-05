@@ -1,6 +1,6 @@
 # ByteStringSpec のケースと公開 API の対応
 
-Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件を移植し、残りは181件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
+Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件を移植し、残りは146件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
 
 ## #704 で移植した22件
 
@@ -52,70 +52,35 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 2399、2406 | `iterator().for_each(…)`、`iterator().fold(…)` |
 | 2411、2417、2428、2439、2447 | `to_vec`、`slice`、`take`、`drop`、`grouped`、`copy_to_array` |
 
-## 未移植の181件
+## #190 の続きで移植した35件
 
-### 範囲操作、等価性、要素取得（群2の残り23件）
+原典のメソッドに当たる公開 API があるケースだけを移した。別の API で代わりに確かめられても、原典のメソッドに当たる API が無いケースは移さず、下の未移植に残した（たとえば `lastIndexOf` を `index_of` で、範囲付きの `decodeString` を `slice(…).decode_string()` で書くことはしない）。Scala の列や反復子から受け継いだ汎用の操作（`foreach`、`toSeq`、`length`、`duplicate`、`takeWhile` など）は、群1と同じく Rust の `Iterator` の操作に対応させた。
 
-| 原典の行 | 公開 API と残した理由 |
+| 原典の行 | 公開 API |
 |---|---|
-| 1727、1966、2037 | `PartialEq` はある。ハッシュ値の一致と `HashSet` の重複排除には `Hash` が要る |
-| 1770、1793、1805、1812、1822 | `copy_to_array` は宛先の開始位置だけを取る。原典が比較するコピー元の範囲指定付き API は未実装 |
-| 1861、1880、1889、1895、1907 | `slice(…).decode_string()` は原典の比較対象に当たる。範囲付き復号 API は未実装 |
-| 2017、2030 | Rust の等価性は `ByteString` 同士に限る。異なる列型との対称な比較・ハッシュと、異なる型や `null` を受ける比較の扱いは要判断 |
-| 2063、2067、2071、2078、2086、2091、2107、2112 | `get`、`to_vec`、`iterator` で順方向・逆方向・反復・並行読みと範囲外を検証できる。原典の非公開 `byteAtUnchecked` を扱う8件は一緒に残す |
+| 697、754、1002、1044 | `index_of`、`index_of_from`。負の開始位置は `0` |
+| 2063、2067、2071、2078、2086、2091、2107、2112 | `get`（原典の `rope(i)`、`apply`）、`to_vec`、`iterator`。範囲外の `-1` は `usize::MAX`、並行読みは `std::thread::scope` |
+| 2683、2709、2722、2747 | `take_right`、`get`、`copy_to_array`、`grouped` |
+| 2773 | `iterator().for_each(…)` |
+| 2793 | `slice`。`eq` は共有する断片の一致で確かめる |
+| 2829 | `from_shared_range`。正準の空は、空との等価、コンパクト性、非空断片が0個 |
+| 2030 | `Option<ByteString>` の `PartialEq`。等価は `ByteString` どうしに限るので、原典の `String`・`Int` との比較は型検査で書けない（`byte_string_value.rs` の `impl PartialEq for ByteString` だけ）。原典の `null` は `None` に置き換えた（オーナーの判断） |
+| 3030、3043、3053、3058、3073、3078、3083、3088、3093、3098、3105、3110、3116、3127 | `ByteIterator` の `Iterator` の操作（`chain`、`next`、`count`、`clone`、`take_while`、`skip_while`、`position`、`index_of`、`collect`、`for_each`、`fold`、`skip`、`take`）。`likeVecIt` の `Vector` はモデルのバイト列 |
+| 3422 | `ByteStringBuilder::add_all`、`append`、`result` |
 
-### 検索（群3の残り19件）
+## 未移植の146件
 
-| 原典の行 | 公開 API と残した理由 |
-|---|---|
-| 697、754、1002、1044 | `index_of`、`index_of_from` が使える。検索のまとまりで扱う |
-| 726、820、885 | 逆方向検索の公開 API がない |
-| 1115、1128 | `index_of` の結果から包含を判定できる。検索のまとまりで扱う |
-| 1141 | `index_of_from` は検索の開始位置を取る。終端も指定する API は未実装 |
-| 1238、1252、1301、1357、1409 | 部分列の包含・検索・逆方向検索の公開 API がない |
-| 1473、1519、1595、1646 | 接頭列・接尾列の一致判定の公開 API がない |
+原典のメソッドに当たる公開 API が無い139件は、足りない API の群ごとに bug へ分けた。各 bug の本文に、移した試験のコードと原典の行を置いた。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement に分けた（オーナーの判断）。
 
-### イテレータ（群4の37件）
-
-| 原典の行 | 公開 API と残した理由 |
-|---|---|
-| 3030、3038、3043、3048、3053、3058 | `Iterator::chain`、`Peekable::peek`、`next`、`count`、`ByteIterator::clone` で連結、先読み、取得、残数、複製を写せる。イテレータのまとまりで扱う |
-| 3067 | `Iterator` に述語を境に同じ走査を二分する `span` がない。前後の消費順と後半の取得方法は要判断 |
-| 3073、3078、3083、3088 | `take_while`、`skip_while`、`position`、`ByteIterator::index_of` が使える。比較結果と残りのバイト列をイテレータのまとまりで扱う |
-| 3093、3098、3105、3110、3116、3127 | `collect`、`for_each`、`fold`、`skip`、`take` が使える。イテレータのまとまりで扱う |
-| 3138、3348、3357 | イテレータの `copy_into` はクレート内に限る。呼び出し側の配列への連続コピーを検証できる公開 API がない |
-| 3153、3166、3174 | `next` は1バイトを読む。指定数を配列や `ByteString` として読み出す専用の公開 API がない |
-| 3182 | `ByteString::as_input_stream` に `skip`、`read_range`、`read` がある。作成済みの `ByteIterator` を包んで読み取り位置を共有する公開 API がない |
-| 3210、3222、3287 | 原典が呼ぶ `ByteString.copyToBuffer` は書き込み後のバッファ位置を進める。既存の `copy_to_array` は書き込み先の開始位置を取る。バッファ位置とコピー元の開始位置を扱う API は未実装 |
-| 3367、3372、3377、3382、3387、3392 | `ByteIterator::get_short`、`get_int`、`get_long` と `ByteOrder` が使える。イテレータのまとまりで扱う |
-| 3397、3402、3407、3412 | 浮動小数点をデコードするイテレータの公開 API がない |
-
-### ビルダーの書き込み（群5の37件、群6の32件）
-
-| 原典の行 | 公開 API と残した理由 |
-|---|---|
-| 3422 | `ByteStringBuilder::add_all`、`append`、`result` が使える。ビルダーのまとまりで扱う |
-| 3439 | `add_all` でバイトを追加できる。`putByte` と部分配列を取る `putBytes` の公開 API がない |
-| 3451 | `OutputStream` に当たるビルダーの書き込みアダプターがない。どの書き込みインターフェースを提供するかは要判断 |
-| 3465、3470、3852、3857、3862、3867、3872、3877、3882、3888、3894、3903 | `ByteOrder` はある。ビルダーの `Short` 書き込みは未実装 |
-| 3475、3480、3542、3547、3552、3557、3562、3567、3572、3578、3584、3593 | `ByteOrder` はある。ビルダーの `Int` 書き込みは未実装 |
-| 3485、3490、3605、3611、3617、3623、3629、3635、3641、3647、3655、3664 | `ByteOrder` はある。ビルダーの `Long` 書き込みは未実装 |
-| 3495、3500 | `Long` のうち指定したバイト数を書き込む API がない |
-| 3505、3510、3676、3683、3690、3697、3704、3711、3718、3725、3731、3742、3751 | ビルダーの `Float` 書き込みは未実装 |
-| 3515、3520、3763、3770、3777、3784、3791、3798、3805、3814、3820、3831、3840 | ビルダーの `Double` 書き込みは未実装 |
-| 3528、3533 | `result().is_empty()` が使える。ビルダー自体の空判定の公開 API がない |
-
-### 直列化、数値の読み取り、表現の横断（群7の33件）
-
-| 原典の行 | 公開 API と残した理由 |
-|---|---|
-| 2462、2468、2475、2486、2497、2506、2515 | Java 直列化の7件。#190 の決定に従い、後続 issue で直列化の設計と一緒に扱う |
-| 2529 | `from_shared` と `as_non_empty_byte_slices` で単一配列の共有を確認できる。連結済みの値を単一配列として取り出す `toArrayUnsafe` の公開 API はない |
-| 2541、2563、2587、2611、2623、2643、2663 | `ByteIterator` は整数を読める。`ByteString` の開始位置を指定する整数読み取りと不足時のエラーを検証する公開 API がない |
-| 2683、2709、2722、2747 | `take_right`、`get`、`copy_to_array`、`grouped` が使える。群7の境界ケースとして残す |
-| 2737、2891 | ビルダーの `sizeHint` に対応する API がない |
-| 2756、2773 | `from_iterator` と `iterator().map(…)`、`iterator().for_each(…)` が使える。表現横断のまとまりで扱う |
-| 2793、2829 | `slice` と `from_shared_range` が使える。全範囲のバッキング共有と空の検査を表現横断のまとまりで扱う |
-| 2811、2821 | 部分列検索の公開 API がない。原典の `Seq[Int]` と `Byte` の値比較を扱うかは要判断 |
-| 2835、2846、2856、2868、2881 | `result` はある。原典が前提とする `sizeHint`、`putBytes`、`clear` と一時バッファの引き渡しを覆う公開 API がない |
-| 2901 | `len`、`PartialEq`、`as_byte_slices`、`get`、`iterator`、範囲操作、`copy_to_array`、`index_of`、`compact` が使える。`Hash`、直接の整数読み取り、`copyToBuffer` が未実装なのでケース全体を残す |
+| 群 | 件数 | 原典の行 | 足りない公開 API |
+|---|---|---|---|
+| 検索と照合 | 17 | 726、820、885、1115、1128、1141、1238、1252、1301、1357、1409、1473、1519、1595、1646、2811、2821 | `lastIndexOf`（終端付きも）、`contains`、範囲付きの `indexOf`、`containsSlice`、`indexOfSlice`、`lastIndexOfSlice`、`startsWith`、`endsWith`。2811・2821 の `Seq[Int]` は型で渡せないので、値で比べる部分を移す（オーナーの判断） |
+| ハッシュと列との等価 | 4 | 1727、1966、2017、2037 | `Hash`（表現によらず等しい値は同じハッシュ）、バイト列（`[u8]`・`Vec<u8>`）との等価 |
+| コピー元の位置付きの `copyToArray` | 5 | 1770、1793、1805、1812、1822 | `copyToArray(srcOffset, dest, destOffset, len)` |
+| 範囲付きの `decodeString` | 5 | 1861、1880、1889、1895、1907 | `decodeString(charset, from, until)` |
+| 位置を指定した整数の読み取り | 8 | 2541、2563、2587、2611、2623、2643、2663、2901 | `readShortBE`・`LE`、`readIntBE`・`LE`、`readLongBE`・`LE` と範囲外のエラー。2901 は `Hash` と `copyToBuffer` にもよる |
+| `copyToBuffer` | 3 | 3210、3222、3287 | `copyToBuffer(buffer)`、`copyToBuffer(buffer, offset)` |
+| `ByteIterator` の読み出し | 20 | 3038、3048、3067、3138、3153、3166、3174、3182、3348、3357、3367、3372、3377、3382、3387、3392、3397、3402、3407、3412 | `head`、`hasNext`、`span`、`copyToArray`、`getBytes`、`getByteString`、`asInputStream`、`getShorts`・`getInts`・`getLongs`、`getFloat`・`getDouble` と配列版 |
+| `ByteStringBuilder` の書き込み | 75 | 2737、2835、2846、2856、2868、2881、2891、3439、3451、3465〜3520 の12件、3528、3533、3542〜3593 の10件、3605〜3664 の10件、3676〜3751 の11件、3763〜3840 の11件、3852〜3903 の10件 | `putByte`、`putBytes`、`asOutputStream`、`putShort`・`putInt`・`putLong`・`putLongPart`・`putFloat`・`putDouble` と配列版、`length`、`isEmpty`・`nonEmpty`、`sizeHint`、`clear` |
+| `map` と `toArrayUnsafe` | 2 | 2529、2756 | `toArrayUnsafe`、`map` |
+| 直列化 | 7 | 2462、2468、2475、2486、2497、2506、2515 | Java の `ObjectOutputStream`・`writeReplace` に当たる fraktor の直列化（#1185 待ち） |

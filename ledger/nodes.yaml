@@ -1982,7 +1982,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件のうち群1の43件（#290）と、範囲操作など22件（#704）を移植した。未移植181件は docs/design/issue-190-bytestring-cases.md に記載。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。未移植のうち Java 直列化7件（ByteStringSpec.scala 2461-2527行）は、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）
+    reason: 原典246件のうち群1の43件（#290）、範囲操作など22件（#704）と、今の公開 API で書ける35件（#190）を移植した。未移植146件は docs/design/issue-190-bytestring-cases.md に記載。うち139件は公開 API が無く、API の群ごとに bug へ分けた。Java 直列化の7件は fraktor の直列化で同じ振る舞いを作る enhancement に分けた。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -1991,8 +1991,8 @@ nodes:
     coverage: approx
   cases:
     total: 246
-    ported: 65
-    passing: 65
+    ported: 100
+    passing: 100
     excluded: []
   rust:
     crate: fraktor-actor
