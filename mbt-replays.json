@@ -770,23 +770,5 @@
       "step": "quint-connect MBT",
       "test": "kernel_crate::kernel::actor::test_support::fsm_handle::tests::fsm_handle_mbt_test::fsm_handle_mbt_rejects_each_mutant"
     }
-  },
-  "crates/fraktor-actor/specs/lock_owner.qnt": {
-    "lock-owner": {
-      "source": "crates/fraktor-actor-kernel/src/kernel/sync/lock_owner_mbt_test.rs",
-      "manifest": "tools/kernel-source-tests/Cargo.toml",
-      "target": "kernel_source_tests",
-      "job": "quint",
-      "step": "quint-connect MBT",
-      "test": "kernel_crate::kernel::sync::lock_cell::tests::lock_owner_mbt_test::lock_owner_mbt"
-    },
-    "lock-owner-mutants": {
-      "source": "crates/fraktor-actor-kernel/src/kernel/sync/lock_owner_mbt_test.rs",
-      "manifest": "tools/kernel-source-tests/Cargo.toml",
-      "target": "kernel_source_tests",
-      "job": "quint",
-      "step": "quint-connect MBT",
-      "test": "kernel_crate::kernel::sync::lock_cell::tests::lock_owner_mbt_test::lock_owner_mbt_rejects_each_mutant"
-    }
   }
 }
