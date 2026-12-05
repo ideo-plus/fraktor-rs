@@ -191,7 +191,7 @@ fn grow(system: &mut ActorSystem, head: &ActorRef) -> String {
   let before = children(system).len();
   head.tell(AdjustPoolSize::new(1), system.dead_letters());
   system.run_until_idle();
-  let growth = if head.is_mailbox_closed() {
+  let growth = if head.mailbox_is_closed() {
     "head-failed"
   } else if children(system).len() > before {
     "added"
