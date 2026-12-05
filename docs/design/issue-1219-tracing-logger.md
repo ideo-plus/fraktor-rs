@@ -1,0 +1,100 @@
+# #1219 slf4j に当たる logger を tracing につなぐ
+
+Pekko v2.0.0 の `pekko-slf4j`（`Slf4jLogger`・`Slf4jLoggingFilter`）に当たるものを、Rust の `tracing` につなぐ logger として移す。原典は `slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala`、試験は同じモジュールの `Slf4jLoggerSpec.scala`（14件）と `Slf4jLoggingFilterSpec.scala`（4件）。
+
+## 決めたこと
+
+- kernel は `LogEvent` を出すだけで、`tracing` にも `log` にも依存しない。port も依存しない。
+- 事象を受けて `tracing` に渡す logger `TracingLogger` は、バンドル `fraktor-actor` の `src/adaptor/tracing_logger.rs` に置き、任意の feature `tracing` で組む。adaptor の crate は port しか使えず（#930）、logger は kernel のアクターと `LogEvent` を使うので、#304 の `StandardOutLogger` と同じくバンドルの adaptor に置く。新しい crate は作らない。
+- 依存は `tracing-core` 0.1.36（MIT）だけ。`tracing` の本体ではなく core を使うのは、実行時に作るメタデータを `tracing_core::callsite` で登録し、`Event::dispatch` に渡すため。どちらも同じ dispatcher を使うので、`tracing-subscriber` などの利用者側の subscriber にそのまま届く。0.1.36 は、長さが実行時に決まるフィールドの値を渡す `FieldSet::value_set_all` が入った最初の版。
+
+## 写し方
+
+| 原典（`Slf4jLogger`） | `TracingLogger` |
+|:---|:---|
+| `Error`・`Warning`・`Info`・`Debug` を `error`・`warn`・`info`・`debug` で出す | 同じ名前の `tracing` の `Level` の事象を1つ出す |
+| SLF4J の logger 名は logClass の名前。文字列の source なら logSource（`Logger.apply`） | target は、事象を出したアクターの型名（`ActorLogClass::type_name`）。無ければ log source |
+| 本文 | フィールド `message` |
+| marker（SLF4J の `Marker`） | フィールド `marker` に名前 |
+| cause（`Throwable`） | フィールド `cause` に `<名前>: <本文>`。本文の無い原因は名前だけ。`NoCause` は出さない |
+| MDC の `pekkoSource`・`sourceActorSystem`・`pekkoAddress` | 同じ名前のフィールド。`pekkoAddress` は根のパスのアドレス（`pekko://<系の名前>`）で、原典の `provider.addressString` と同じ値 |
+| MDC の `sourceThread`・`pekkoTimestamp` | まだ出さない。#304 の壁時計とスレッド名の口が main に入った後の PR で足す |
+| MDC の `pekkoUid` | 出さない。fraktor の系は uid を持たない（#1238） |
+| marker の属性を MDC に入れる | 出さない。`LogMarker` が属性を持たない（#1354） |
+| 事象の MDC を `String.valueOf` で MDC に入れる | 項目ごとのフィールド。文字列の値（`String` と `&'static str`、その `Some`）はその文字列、原典の `null` に当たる `None` は `null`、ほかの値は `Debug` の文字列。原典と同じく後から入れるので、`pekkoSource` などと同じ名前の項目はそれを上書きする |
+| `InitializeLogger` に `LoggerInitialized` を返し、`Slf4jLogger started` を出す | 同じ。文面は `TracingLogger started` |
+| `RequiresMessageQueue[LoggerMessageQueueSemantics]` | `mailbox_requirement` で `MailboxSemantics::Logger` を求める |
+| `receive` は部分関数で、ほかのメッセージは `unhandled` に渡る | ほかのメッセージは `ActorContext::unhandled` に渡す。ただし送り手が自分である `LoggerInitialized` は黙って受ける。`start_default_loggers` は logger 自身を送り手にして `InitializeLogger` を送るので、返事が logger に戻る。原典は一時的なアクターから ask し、そのアクターが返事を受ける |
+
+MDC の項目が `message`・`marker`・`cause` という名前のときは、同じ名前の2つ目のフィールドになる。SLF4J では MDC と本文・marker が別の場所にあり、`tracing` ではフィールドの名前が1つの場所にあるため。
+
+## 実行時に作るメタデータと上限
+
+`tracing` の事象は、target とフィールドの名前を `&'static str` で持つメタデータを要する（`tracing-core` の `Event::dispatch`、`FieldSet::new`）。マクロはそれをコンパイル時に作るが、logger の名前と MDC の鍵は事象ごとに変わる。
+
+`TracingLogger` は、レベル・target・フィールドの名前の並びの組を初めて見たときにメタデータを作り、leak して callsite を `tracing` に登録し、表に持つ。同じ組の事象はそれを使い回す。subscriber の `register_callsite` と `enabled` が target で絞り込めるので、`EnvFilter` のような target での絞り込みが効く。
+
+表の大きさの上限は 1024 組で、1組が leak する target とフィールドの名前は合わせて 1024 バイトまで（`MAX_SHAPE_BYTES`）とする。target はアクターの型名と、型の無い事象の log source で、フィールドの名前は logger のものと、利用者が決める MDC の鍵である。どちらも長さを利用者が決めるので、組の数だけでなく1組の名前の長さも区切る。これで leak する名前は、鍵や source を際限なく作る利用者でも 1 MiB までで、ほかに組ごとの callsite と名前の並びが加わる。名前が 1024 バイトを超える組と、上限を超えた後の新しい組の事象は、leak せずに、レベルごとに1つの予備の callsite で出す。予備の target は `fraktor_actor::adaptor::tracing_logger` で固定、フィールドは `message`、logger の名前の `logger`、残りのフィールドを `名前=値` で並べた `attributes` の3つである。予備の事象の target は元の logger の名前でないので、target で絞り込む subscriber（例：`EnvFilter` の `myapp=info`）は、元の target を許していても予備の事象を落とす。予備の事象も出したいときは、`fraktor_actor::adaptor::tracing_logger` の target も許すように設定する。上限と増え方は `TracingLogger` と `MAX_CALLSITES` の doc コメントにも書いた。
+
+## 依存の向きの検査
+
+`scripts/check_crate_dependencies.py`（#930）に、port・kernel・kernel の試験の crate（`kernel-source-tests`・`kernel-test-host`）が、`log`・`tracing`・`tracing-core`・`tracing-log`・`tracing-subscriber` を、normal・dev・build のどれでも宣言しない規則を足した。バンドルと adaptor は使ってよい。`scripts/check_crate_dependencies_test.py` に正と負の試験を足した。規則を外すと、足した試験の31の小試験が落ちる。
+
+## 試験
+
+- `crates/fraktor-actor/tests/slf4j_logger_spec.rs`：`TracingLogger` を系の logger として起動し、プロセスの大域の subscriber が受けた事象のレベル・target・フィールドを照合する。原典の logback の `logger=`、`%X{...}`、`msg=`、`marker=` に当たる。
+- `crates/fraktor-actor/tests/tracing_logger_callsite_limit_test.rs`：MDC の鍵の違う 1100 件を出し、leak が 1024 組で止まり、残りが予備の形（`logger` と `attributes`）で届くことを照合する。表を埋めるとほかの試験の事象の形が変わるので、別のバイナリにした。
+- `crates/fraktor-actor/tests/tracing_logger_test.rs`：原典の試験に無い2つ。ログの事象でないメッセージと、ほかの送り手からの `LoggerInitialized` が `UnhandledMessage` になり、自分の `LoggerInitialized` はならないこと。`&'static str` の MDC の値が引用符なしの文字列になること。
+- `crates/fraktor-actor/src/adaptor/tracing_callsites_test.rs`：8つのスレッドが同時に同じ形の callsite を求めても、callsite は1つで表は1組だけ増えること。レベルかフィールドの並びが違えば別の組になること。名前が 1024 バイトを超える組は表に入らないこと。
+- 統合試験はどれも `required-features = ["tracing"]`。CI の `check` に `--features tracing` の test と clippy の手順を足した。
+- 負の対照（手元）：MDC を入れないように壊すと「put custom MDC values when specified」が落ち、上限を外すと上限の試験が `1100 shapes were leaked` で落ちる。`unhandled` に渡さないと未処理の試験が待ちの期限で落ち、自分の `LoggerInitialized` も `unhandled` に渡すと同じ試験が件数 2 で落ち、`&'static str` を扱わないと MDC の試験が `"alice"` で落ちる。
+
+## 台帳
+
+`Slf4jLoggerSpec` の14件の扱い。行は原典の `Slf4jLoggerSpec.scala` のもの。
+
+| 件 | 行 | 扱い |
+|:---|:---|:---|
+| log info with marker | 134 | 移植済み |
+| support null marker | 194 | 移植済み。null の marker は marker の無い事象として移す |
+| include actorSystem name in sourceActorSystem | 252 | 移植済み |
+| log error with stackTrace | 105 | 試験はあるが未移植に数える。`sourceThread`（#304）と `pekkoUid`（#1238）を待つ。スタックの行は下の伺い (b) |
+| log info with parameters | 121 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
+| put custom MDC values when specified | 179 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
+| log info with marker and properties | 143 | 未移植。`LogMarker` に属性が無い（#1354） |
+| log info with slf4j marker | 154 | 未移植。下の伺い (a) |
+| log info with slf4j marker and MDC | 164 | 未移植。下の伺い (a) |
+| Support null values in custom MDC | 202 | 試験はあるが未移植に数える。null の値は `None` として移し、`ticketDesc=null` を照合する。`sourceThread`（#304）を待つ |
+| Logging(system, String) と Logging(eventStream, String)、Logging(system, class) と Logging(eventStream, class) の4件 | 216・225・234・243 | 未移植。log source を導く `LogSource` が kernel に無い。#1219 の後の PR で扱う |
+
+`sourceThread` を待つ4件は、台帳の `tests_not_counted` に `deferred` として載せ、差の一覧の #1219 の行が閉じるまで移植済みに数えない。
+
+### オーナーへの伺い：外す・部分で移す件
+
+台帳から外すかどうかは、オーナーが1件ずつ決める。返事が出るまで、下の件は未移植に数える。
+
+**(a) slf4j の Marker の2件**（154行「log info with slf4j marker」、164行「log info with slf4j marker and MDC」）
+
+- 原典：`MarkerFactory.getMarker("SLF")` に子の marker `ADDED` を足し、`Slf4jLogMarker` で包んで info を出し、logback の出力が `marker=[SLF [ ADDED ]]` を含むことを照合する。164行は MDC の `ticketDesc` も照合する。
+- Rust で表せない理由：`tracing` には marker が無く、子を持つ marker の木に当たる型も無い。`Slf4jLogMarker` は slf4j の型を包むための型で、包む先の型がこちらに無い。
+- 外した場合の影響：marker は名前のフィールドとして渡す（134行の件で照合する）。marker の木を作る利用者の手段が無いことは変わらない。MDC の照合は179行の件が受け持つ。
+
+**(b) 105行「log error with stackTrace」のスタックの行**
+
+- 原典：117行で `java.lang.RuntimeException: Simulated error`、118行で `at org.apache.pekko.event.slf4j.Slf4jLoggerSpec` を照合する。
+- Rust で表せない理由：`LogEvent` の原因は名前と本文の文字列しか持たず、Rust の原因の値はスタックを持たない。
+- 部分で移した場合の影響：117行に当たる `cause` のフィールド（`RuntimeException: Simulated error`）は照合する。118行のスタックの行だけを外す。原因の起きた場所を知りたい利用者は、`tracing` の span など別の手段に頼ることになる。
+
+## 分け方
+
+| PR | 中身 | issue |
+|:---|:---|:---|
+| 1（この PR） | 設計、`TracingLogger`、実行時の callsite の表、#930 の規則、`Slf4jLoggerSpec` のうち時刻とスレッドに頼らない分 | Refs #1219 |
+| 2 | kernel に `LoggingFilter`・`DefaultLoggingFilter` を原典どおり移し、`Slf4jLoggingFilter` に当たる絞り込みと `Slf4jLoggingFilterSpec` の4件。`log` を使う利用者への互換層（dispatcher の無いときに `log` の記録として出す、`tracing` の `log` feature と同じ働き） | Refs #1219 |
+| 3 | #304 の後、`sourceThread`・`pekkoTimestamp`。`LogSource` による log source の導出と4件 | Closes #1219 |
+
+## MBT
+
+MBT 対象外 #1219：`LogEvent` を `tracing` の事象に写す、状態を持たない変換である。
+
+callsite の表は1つの `Mutex` を持つが、外から見える状態は「形ごとに callsite は1つ」と「組は 1024 まで」の2つだけで、どちらも同じロックの中で決まる。ロックを外してから `tracing` に登録するまでの間に、別のスレッドが同じ callsite を使うことはある。そのときも interest は初めの sometimes のままで、事象のたびに subscriber の `enabled` に聞く。`tracing` 自身の `DefaultCallsite` も、登録の途中では sometimes を返して同じように振る舞う。順序で結果の変わる遷移が無いので Quint の模型は作らず、同時に求めるスレッドの試験と上限の試験で照合する。

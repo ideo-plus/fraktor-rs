@@ -26972,10 +26972,10 @@ nodes:
     module: slf4j
     class: Slf4jLoggerSpec
     test_cases_approx: 14
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く3件（log info with marker、support null marker、include actorSystem name in sourceActorSystem）を移植した（#1219）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行と pekkoUid（#1238）、slf4j の Marker の2件は、外すかどうかをオーナーに伺っている間、未移植と数える（docs/design/issue-1219-tracing-logger.md）。log info with marker and properties は LogMarker に属性が無く（#1354）、Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-cond']
     premise_flags: []
@@ -26983,13 +26983,26 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 14
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/slf4j_logger_spec.rs
+    tests_not_counted:
+    - test: slf4j_logger_must_log_error_with_stack_trace
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+    - test: slf4j_logger_must_log_info_with_parameters
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+    - test: slf4j_logger_must_put_custom_mdc_values_when_specified
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+    - test: slf4j_logger_must_support_null_values_in_custom_mdc
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
   goal: null
 - id: slf4j/src/test/scala/org/apache/pekko/event/slf4j/Slf4jLoggingFilterSpec.scala
   name: slf4j:Slf4jLoggingFilterSpec
