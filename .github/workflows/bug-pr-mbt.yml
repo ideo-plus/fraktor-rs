@@ -22,17 +22,19 @@ on:
 permissions: {}
 
 # Bodies are edited right after a PR opens, by its author and by review bots,
-# all on one head. A title edit or a bot's body edit changes no MBT line, so
-# its run starts no job and takes a group of its own (#1249). The other runs
-# of one PR form one group: one in progress and at most one pending. A newer
-# run replaces the pending one before any of its jobs starts, so no cancelled
-# check run stays on the head (#1154); the run that stays reads the body when
-# it starts. A merge group run has a group of its own.
+# all on one head. A title edit or a bot's body edit changes no MBT line and
+# no base, so its run starts no job and takes a group of its own (#1249). A
+# base change is judged again, since the judgment reads the diff to the base.
+# The other runs of one PR form one group: one in progress and at most one
+# pending. A newer run replaces the pending one before any of its jobs starts,
+# so no cancelled check run stays on the head (#1154); the run that stays reads
+# the body when it starts. A merge group run has a group of its own.
 concurrency:
   group: >-
     ${{ github.event_name == 'merge_group'
       && format('bug-pr-mbt-merge-group-{0}', github.event.merge_group.head_sha)
-      || (github.event.action == 'edited' && (github.event.sender.type == 'Bot' || !github.event.changes.body))
+      || (github.event.action == 'edited' && !github.event.changes.base
+        && (github.event.sender.type == 'Bot' || !github.event.changes.body))
       && format('bug-pr-mbt-skipped-{0}', github.run_id)
       || format('bug-pr-mbt-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
@@ -41,7 +43,9 @@ jobs:
   evidence:
     name: Bug PR MBT evidence
     # The same condition as the skipped group of the concurrency above.
-    if: ${{ github.event.action != 'edited' || (github.event.sender.type != 'Bot' && github.event.changes.body) }}
+    if: >-
+      ${{ github.event.action != 'edited' || github.event.changes.base
+        || (github.event.sender.type != 'Bot' && github.event.changes.body) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
