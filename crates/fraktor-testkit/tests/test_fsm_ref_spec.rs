@@ -56,7 +56,7 @@ const SETTLE_MAX: Duration = Duration::from_secs(3);
 fn settle<S, D>(spec: &mut FraktorSpec, fsm: &TestFsmRef<S, D>)
 where
   S: Clone + PartialEq + Send + Sync + 'static,
-  D: Clone + Send + 'static,
+  D: Clone + Send + Sync + 'static,
 {
   let sentinel = fsm.send_sentinel();
   spec.await_cond(|| fsm.processed_sequence() >= sentinel, SETTLE_MAX);

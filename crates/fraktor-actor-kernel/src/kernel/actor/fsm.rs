@@ -208,14 +208,19 @@ where
   /// data, which is why the copy is set up here, the one place that
   /// requires `D: Clone`: Pekko's `stateData` hands out a reference,
   /// which the port's ownership model does not allow for the actor
-  /// itself, so the snapshot is the reference's replacement.
+  /// itself, so the snapshot is the reference's replacement. The copy is
+  /// shared between the readers, who copy it again outside the handle's
+  /// lock, so the data must also be `Sync`.
   #[cfg(feature = "test-support")]
   pub fn attach_handle(&mut self, handle: FsmHandle<S, D>)
   where
-    D: Clone,
+    D: Clone + Sync,
   {
     let cloner: crate::kernel::actor::test_support::FsmDataCloner<D> =
-      crate::kernel::sync::Arc::new(|data: &D| data.clone());
+      crate::kernel::sync::Arc::new(|data: &D| {
+        let copy: Box<dyn core::any::Any + Send + Sync> = Box::new(data.clone());
+        crate::kernel::sync::Arc::from(copy)
+      });
     match self.current.as_ref() {
       | Some((state, data)) => handle.install(Some((state, data)), cloner),
       | None => handle.install(None, cloner),
