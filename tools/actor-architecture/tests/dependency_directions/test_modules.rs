@@ -1,42 +1,69 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, fs};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fs,
+};
 
 use archunit::{CargoProject, DependencyReference, ImportKind};
 use syn::{punctuated::Punctuated, spanned::Spanned, Item, Meta, Token};
 
 use super::{actor_crate, test_source};
 
-pub(super) fn violations(project: &CargoProject, references: &[DependencyReference]) -> Vec<String> {
+pub(super) struct ProductionModules<'a> {
+  pub(super) files: BTreeSet<&'a str>,
+  pub(super) violations: Vec<String>,
+}
+
+pub(super) fn production_modules<'a>(
+  project: &'a CargoProject,
+  references: &'a [DependencyReference],
+) -> ProductionModules<'a> {
   let mut findings = Vec::new();
-  for target in project.targets() {
+  let mut pending = Vec::new();
+  for target in project.targets().iter().filter(|target| !target.is_dev_only()) {
     let file = target.source().identifier();
-    if actor_crate(file).is_some() && test_source(file) && !target.is_dev_only() {
+    if actor_crate(file).is_none() {
+      continue;
+    }
+    if test_source(file) {
       findings.push(format!("{file}: non-test Cargo target uses a test source file"));
+    } else {
+      pending.push(file);
     }
   }
 
-  let mut imports = BTreeMap::<_, Vec<_>>::new();
+  let mut imports = BTreeMap::<_, BTreeSet<_>>::new();
   for reference in references.iter().filter(|reference| reference.kind() == ImportKind::Mod) {
     let source = reference.source();
-    let Some(target) = reference.internal_target() else { continue };
-    if actor_crate(source).is_some() && !test_source(source) && test_source(target) {
+    if let Some(target) = reference.internal_target().filter(|target| *target != source) {
       let module = reference.referenced_path().rsplit("::").next().expect("module name");
-      imports.entry(source).or_default().push((reference.line(), module, target));
+      imports.entry(source).or_default().insert((reference.line(), module, target));
     }
   }
-  for (file, imports) in imports {
+
+  let mut files = BTreeSet::new();
+  while let Some(file) = pending.pop() {
+    if !files.insert(file) {
+      continue;
+    }
+    let Some(imports) = imports.get(file) else { continue };
     let source = fs::read_to_string(project.root().join(file)).expect("read module declarations");
     let parsed = syn::parse_file(&source).expect("parse module declarations");
     let mut guarded = BTreeMap::new();
     guarded_modules(&parsed.items, false, &mut guarded);
-    for (line, module, target) in imports {
-      if guarded.get(&(line, module.to_owned())) != Some(&true) {
+    for &(line, module, target) in imports {
+      if guarded.get(&(line, module.to_owned())) == Some(&true) {
+        continue;
+      }
+      if test_source(target) {
         findings.push(format!("{file}:{line}: module {target} must be gated by cfg(test)"));
+      } else {
+        pending.push(target);
       }
     }
   }
-  findings
+  ProductionModules { files, violations: findings }
 }
 
 fn guarded_modules(items: &[Item], inherited_guard: bool, declarations: &mut BTreeMap<(usize, String), bool>) {

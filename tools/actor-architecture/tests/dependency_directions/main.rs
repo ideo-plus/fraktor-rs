@@ -53,18 +53,19 @@ fn violations(root: &Path) -> Vec<String> {
   let project = locate_project_from(&ProjectLocator::from_path(root)).expect("read workspace metadata");
   let options = SourceOptions::new().with_dev_targets(true);
   let extraction = extract_dependencies(&project, options).expect("extract Rust dependencies");
-  let mut violations = test_modules::violations(&project, extraction.references());
-  for diagnostic in extraction.diagnostics().iter().filter(|diagnostic| actor_crate(diagnostic.source()).is_some()) {
-    let kind = diagnostic.kind();
-    if matches!(kind, ExtractionDiagnosticKind::UnknownReference | ExtractionDiagnosticKind::AmbiguousReference)
-      || (kind == ExtractionDiagnosticKind::MissingModule && test_source(diagnostic.source()))
-    {
-      continue;
+  let production = test_modules::production_modules(&project, extraction.references());
+  let mut violations = production.violations;
+  for diagnostic in extraction.diagnostics().iter().filter(|diagnostic| production.files.contains(diagnostic.source()))
+  {
+    if !matches!(
+      diagnostic.kind(),
+      ExtractionDiagnosticKind::UnknownReference | ExtractionDiagnosticKind::AmbiguousReference
+    ) {
+      violations.push(format!("source extraction failed: {diagnostic:?}"));
     }
-    violations.push(format!("source extraction failed: {diagnostic:?}"));
   }
   for reference in extraction.references() {
-    if let Some(reason) = forbidden_direction(reference) {
+    if let Some(reason) = forbidden_direction(reference, production.files.contains(reference.source())) {
       violations.push(format!(
         "{}:{}: {} ({reason})",
         reference.source(),
@@ -86,7 +87,7 @@ fn violations(root: &Path) -> Vec<String> {
   violations
 }
 
-fn forbidden_direction(reference: &DependencyReference) -> Option<&'static str> {
+fn forbidden_direction(reference: &DependencyReference, production: bool) -> Option<&'static str> {
   if reference.kind() == ImportKind::Mod {
     return None;
   }
@@ -97,7 +98,7 @@ fn forbidden_direction(reference: &DependencyReference) -> Option<&'static str> 
   if from != to {
     return (from != BUNDLE && to != PORT).then_some("forbidden actor crate dependency");
   }
-  if test_source(source) {
+  if !production {
     return None;
   }
   if from == KERNEL && foundation(source) && !foundation(target) {

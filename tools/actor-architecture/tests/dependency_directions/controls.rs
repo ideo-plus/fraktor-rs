@@ -141,6 +141,33 @@ fn production_target_cannot_start_from_a_file_named_like_a_test() {
   );
 }
 
+#[test]
+fn nested_test_modules_are_checked_when_a_production_path_reaches_them() {
+  let fixture = Fixture::new("test-module-reachability");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel/timeout.rs", "#[cfg(test)]\nmod support;\n");
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout/support.rs",
+    "mod callback_test;\npub fn callback() { crate::kernel::actor_system::drive(); }\n",
+  );
+  fixture.write(KERNEL, "src/kernel/timeout/support/callback_test.rs", "");
+  assert!(fixture.violations().is_empty());
+
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    "#[cfg(test)]\nmod support;\n#[path = \"timeout/support.rs\"]\nmod runtime_support;\n",
+  );
+  assert_eq!(
+    fixture.violations(),
+    [
+      "crates/fraktor-actor-kernel/src/kernel/timeout/support.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/support/callback_test.rs must be gated by cfg(test)",
+      "crates/fraktor-actor-kernel/src/kernel/timeout/support.rs:2: crate::kernel::actor_system::drive (kernel foundation depends on the actor runtime or facade)",
+    ]
+  );
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {
