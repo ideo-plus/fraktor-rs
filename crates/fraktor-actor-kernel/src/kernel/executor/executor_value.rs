@@ -5359,6 +5359,26 @@ impl SharedTables {
     self.stop(target);
   }
 
+  /// Sends [`StopChild`] for `target` to its guardian, when `target` is a
+  /// child of `/user` or `/system`, and returns whether it did.
+  ///
+  /// It reads only the guardians and the dead letters handle, which are
+  /// fixed when the executor is created, and posts to the guardian's
+  /// boundary, so the caller does not need the permit. A guardian that has
+  /// stopped takes the message as a `DeadLetter` when it is delivered.
+  pub(crate) fn tell_guardian_to_stop(&self, target: &ActorRef) -> bool {
+    let parent = target.path().parent();
+    let guardian = if parent == self.user_guardian.path() {
+      &self.user_guardian
+    } else if parent == self.system_guardian.path() {
+      &self.system_guardian
+    } else {
+      return false;
+    };
+    guardian.send_message(Message::new(StopChild { child: target.clone() }), self.dead_letters());
+    true
+  }
+
   /// Asks `target` to stop on behalf of `owner`, marking a started child in
   /// `owner`'s table first.
   pub(crate) fn stop_from_context(&self, owner: &ActorRef, target: &ActorRef) {

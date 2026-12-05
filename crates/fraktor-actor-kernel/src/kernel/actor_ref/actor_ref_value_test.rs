@@ -140,3 +140,21 @@ impl ActorRef {
     }
   }
 }
+
+#[test]
+fn a_weak_handle_upgrades_to_the_same_actor_while_a_handle_exists() {
+  let original = reference(3, 1, "weak");
+  let weak = original.downgrade();
+  let upgraded = weak.upgrade().expect("a handle to the actor still exists");
+  assert!(upgraded == original, "the upgraded handle names the same actor");
+  assert_eq!(upgraded.path(), original.path(), "the upgraded handle keeps the path");
+  assert!(upgraded.shares_endpoint_with(&original), "the upgraded handle posts through the same handle");
+}
+
+#[test]
+fn a_weak_handle_does_not_keep_the_actor_alive() {
+  let original = reference(4, 0, "gone");
+  let weak = original.downgrade();
+  drop(original);
+  assert!(weak.upgrade().is_none(), "no handle to the actor is left");
+}

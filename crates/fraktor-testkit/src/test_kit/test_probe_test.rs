@@ -24,8 +24,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
+use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use super::TestProbe;
@@ -232,4 +235,28 @@ fn receive_while_takes_the_messages_of_the_probe() {
 
   assert_eq!(received, vec![1]);
   probe.expect_msg_within(Duration::from_millis(200), "stop");
+}
+
+#[test]
+fn a_message_sent_after_the_poison_pill_goes_to_dead_letters() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let mut target = TestProbe::with_name(&mut system, "target");
+  let mut watcher = TestProbe::with_name(&mut system, "watcher");
+  let mut listener = TestProbe::with_name(&mut system, "listener");
+  system
+    .event_stream()
+    .subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>())
+    .expect("subscribe to DeadLetter");
+  let target_ref = target.ref_handle();
+  watcher.watch(&target_ref);
+
+  target_ref.tell(PoisonPill, watcher.ref_handle());
+  target_ref.tell("after the pill", watcher.ref_handle());
+
+  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
+  assert_eq!(*terminated.target(), target_ref);
+  let letter = listener.expect_msg_type::<DeadLetter>();
+  assert!(*letter.message() == "after the pill", "the dead letter carries {:?}", letter.message());
+  assert_eq!(*letter.recipient(), target_ref);
+  target.expect_no_message(Duration::from_millis(100));
 }
