@@ -41,8 +41,8 @@ pub struct FromConfig {
 
 次の値は、この移植の型に入れる場所が無く、重ね合わせで落ちる。`docs/pekko-differences.md` に行を足し、issue で扱う。
 
-- 節の `resizer` と `pool-dispatcher`（`DeployedRouter::Pool` の `resizer`・`use_pool_dispatcher`）。`RouterConfig` がどちらも持たない。原典の `FromConfig.withResizer`・`withSupervisorStrategy` と、`overrideUnsetConfig` が写す `supervisorStrategy`・`resizer` も同じ。
-- 節が ConsistentHashing で `Props` のルーターが別の種類の Pool か Group のとき、原典の `ConsistentHashingPool.withFallback`・`ConsistentHashingGroup.withFallback`（`ConsistentHashing.scala:357-361・427-431`）は `IllegalArgumentException` を投げる。`ActorCreationError` にこの区分が無いので、移植は節の ConsistentHashing を使う。`hashMapping` は移植の型に無い。
+- 節の `resizer` と `pool-dispatcher`（`DeployedRouter::Pool` の `resizer`・`use_pool_dispatcher`）。`RouterConfig` がどちらも持たない。原典の `FromConfig.withResizer`・`withSupervisorStrategy` と、`overrideUnsetConfig` が写す `supervisorStrategy`・`resizer` も同じ（#1217）。
+- 節が ConsistentHashing で `Props` のルーターが別の種類の Pool か Group のとき、原典の `ConsistentHashingPool.withFallback`・`ConsistentHashingGroup.withFallback`（`ConsistentHashing.scala:357-361・427-431`）は `IllegalArgumentException` を投げる。`ActorCreationError` にこの区分が無いので、移植は節の ConsistentHashing を使う。`hashMapping` は移植の型に無い（#1218）。
 
 ## 解決しない FromConfig の失敗
 
@@ -65,7 +65,7 @@ pub struct FromConfig {
 | 原典のケース | 移植 |
 |---|---|
 | be picked up from Props | 移す。節の無い path で `RoundRobin` の 12 routee が順に1通ずつ受ける |
-| be overridable in config | 移さない。期待値 `RandomPool(4, usePoolDispatcher = true)` の `usePoolDispatcher` を移植の型が持たない（「重ね合わせで落ちる値」） |
+| be overridable in config | 移さない。期待値 `RandomPool(4, usePoolDispatcher = true)` の `usePoolDispatcher` を移植の型が持たない（「重ね合わせで落ちる値」、#1217） |
 | use routees.paths from config | 移す。Pool の `Props` が節の `random-group` で、`routees.paths` の2つの `ActorSelection` を routee にする |
 | be overridable in explicit deployment | 移さない。`Props.withDeploy` が無い |
 | be overridable in config even with explicit deployment | 移さない。`Props.withDeploy` が無い |

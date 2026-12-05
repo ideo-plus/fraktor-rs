@@ -153,18 +153,16 @@ impl Deployer {
 
   /// Returns `props` as the deployment found for `path` overrides them.
   ///
-  /// Mirrors the non-router branch of `LocalActorRefProvider.actorOf`,
-  /// which looks a creation's path up with `lookup(path.elements.drop(1))`
-  /// and lets the deployment's dispatcher and mailbox override the
-  /// `Props`. A router's `Props` are returned unchanged, as the router
-  /// branch of the original takes only the deployment's router.
+  /// Mirrors `LocalActorRefProvider.actorOf`, which looks a creation's
+  /// path up with `lookup(path.elements.drop(1))`. In the non-router
+  /// branch the deployment's dispatcher and mailbox override the
+  /// `Props`; in the router branch only the deployment's router is
+  /// taken, by `withFallback` over the router of the `Props`.
   pub(crate) fn deployed_props(&self, path: &ActorPath, props: Props) -> Props {
-    if props.router().is_some() || props.group_router().is_some() {
-      return props;
-    }
     let elements = path.elements();
     let refs: Vec<&str> = elements.iter().skip(1).map(String::as_str).collect();
     match self.lookup(&refs) {
+      | Some(deploy) if props.has_router() => deploy.routed_props(props),
       | Some(deploy) => deploy.override_props(props),
       | None => props,
     }

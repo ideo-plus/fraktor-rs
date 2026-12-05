@@ -241,6 +241,10 @@ impl Props {
     self
   }
 
+  pub(crate) fn from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
+    self.from_config.as_ref()
+  }
+
   /// Returns whether the recipe records a router of any kind: a pool, a
   /// group, or one taken from the deployment.
   ///

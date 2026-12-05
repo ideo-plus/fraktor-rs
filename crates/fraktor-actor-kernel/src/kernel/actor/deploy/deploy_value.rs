@@ -21,7 +21,9 @@ use alloc::string::String;
 use super::deployed_router::DeployedRouter;
 use super::deployment_section::DeploymentSection;
 use super::scope::Scope;
+use crate::kernel::actor::GroupRouterConfig;
 use crate::kernel::actor::Props;
+use crate::kernel::actor::RouterConfig;
 
 /// A deployment: the section that was read for a path, the router it
 /// was interpreted into, and the scope, dispatcher and mailbox it
@@ -62,6 +64,31 @@ impl Deploy {
       props
     } else {
       props.with_mailbox(&self.mailbox)
+    }
+  }
+
+  /// Returns router `props` with the router this deployment names, the
+  /// router of `props` kept when the deployment names none.
+  ///
+  /// Mirrors `deployment.routerConfig.withFallback(props.routerConfig)`
+  /// in the router branch of `LocalActorRefProvider.actorOf`. A
+  /// `from-code` section is `NoRouter`, whose `withFallback` keeps the
+  /// router of `props`. A pool or group section wins whole: its router
+  /// head takes the default dispatcher, since the original's
+  /// section-built routers read none, and the router of `props` is
+  /// replaced even when it is of the other family. A pool size below
+  /// zero creates no routees, as `RoutedActorCell.start` does.
+  pub(crate) fn routed_props(&self, props: Props) -> Props {
+    match &self.router {
+      | DeployedRouter::NoRouter => props,
+      | DeployedRouter::Pool { kind, nr_of_instances, .. } => props.with_router(RouterConfig {
+        pool: kind.clone(),
+        nr_of_instances: usize::try_from(*nr_of_instances).unwrap_or(0),
+        router_dispatcher: None,
+      }),
+      | DeployedRouter::Group { kind, paths } => {
+        props.with_group_router(GroupRouterConfig { kind: kind.clone(), paths: paths.clone(), router_dispatcher: None })
+      },
     }
   }
 }
