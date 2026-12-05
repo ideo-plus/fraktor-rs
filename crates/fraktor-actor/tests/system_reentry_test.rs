@@ -170,6 +170,38 @@ fn another_thread_is_refused_while_a_receive_drives_the_system() {
   assert_eq!(entries(&log), [ALREADY_BORROWED]);
 }
 
+/// A thread that is not driving the system asks the guardian to stop a
+/// top-level actor, as Pekko's `ActorSystem.stop` tells it `StopChild`; the
+/// request is not refused, and the actor stops when the system runs (#1191).
+#[test]
+fn another_thread_asks_the_guardian_to_stop_while_a_receive_drives_the_system() {
+  let mut system = ActorSystem::new("ReentryStopThroughGuardian", Arc::new(ChannelBoundary::new()));
+  let log: Log = Log::default();
+  let target = system.actor_of(recorder("target", &log));
+  let requested = target.clone();
+  let outer_log = log.clone();
+  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
+    let system = context.system();
+    let sent = std::thread::scope(|scope| {
+      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.stop_through_guardian(&requested)))).join().unwrap()
+    });
+    record(&outer_log, format!("sent {}", sent.map_or_else(panic_text, |sent| sent.to_string())));
+  }));
+  system.run_until_idle();
+  outer.tell("go", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(entries(&log), ["sent true"]);
+  assert!(system.is_actor_terminated(&target), "the guardian stopped the actor");
+}
+
+/// Only a child of `/user` or `/system` is stopped through its guardian;
+/// nothing is sent for any other target.
+#[test]
+fn a_target_outside_the_guardians_is_not_stopped_through_a_guardian() {
+  let system = ActorSystem::new("StopThroughGuardianOutside", Arc::new(ChannelBoundary::new()));
+  assert!(!system.downgrade().stop_through_guardian(&system.dead_letters()));
+}
+
 /// A boundary that names one execution context for every caller (#689).
 struct OneContextBoundary(ChannelBoundary);
 

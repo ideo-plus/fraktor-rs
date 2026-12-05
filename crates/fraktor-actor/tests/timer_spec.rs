@@ -17,11 +17,17 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.scala
 //
-// Covers all 13 general `Timers` cases from `TimerSpec` (9),
-// `TimersAndSupervisionSpec` (1), and `TimersAndStashSpec` (3), plus an
-// auxiliary regression test verifying `NotInfluenceReceiveTimeout` timer
-// delivery does not reset `ReceiveTimeout`.
-// `FsmTimerSpec` (9 cases) belongs to `#471` and is tracked separately.
+// Covers all 22 cases: the general `Timers` cases of `TimerSpec` (9),
+// the same nine run against `FsmTarget` by `FsmTimerSpec` (9),
+// `TimersAndSupervisionSpec` (1), and `TimersAndStashSpec` (3), plus
+// auxiliary regression tests. The case-by-case map is
+// docs/goals/issue-199-timer-spec.md.
+//
+// The original's `SlowThenBump` and `SlowThenThrow` hold the actor on a
+// `TestLatch` while the next tick lands in the mailbox. The port gets the
+// same mailbox order on the virtual clock: it enqueues `Bump` or `Throw`,
+// moves the clock past the next tick so the stale tick is queued behind
+// it, and only then runs the mailbox.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -32,8 +38,8 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, NotInfluenceReceiveTimeout, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
-  SchedulerSettings, Terminated,
+  Actor, ActorContext, Fsm, FsmState, FsmView, NotInfluenceReceiveTimeout, PoisonPill, Props, ReceiveTimeout,
+  ReceiveTimeoutSetting, SchedulerSettings, Terminated,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -199,12 +205,17 @@ struct Target {
   bump_count: i32,
 }
 
+type Initial = Arc<dyn Fn() -> i32 + Send + Sync>;
+
+/// Builds the actor under test, as `AbstractTimerSpec.target` does.
+type TargetFactory = fn(ActorRef, Duration, bool, Initial) -> Props;
+
+fn one() -> Initial {
+  Arc::new(|| 1)
+}
+
 impl Target {
-  fn props<F>(monitor: ActorRef, interval: Duration, repeat: bool, initial: F) -> Props
-  where
-    F: Fn() -> i32 + Send + Sync + 'static,
-  {
-    let initial = Arc::new(initial);
+  fn props(monitor: ActorRef, interval: Duration, repeat: bool, initial: Initial) -> Props {
     Props::new(move || Self { monitor: monitor.clone(), interval, repeat, bump_count: initial() })
   }
 
@@ -252,15 +263,109 @@ impl Actor for Target {
 }
 
 // ---------------------------------------------------------------------------
-// TimerSpec (9 cases, T1-T8)
+// FsmTarget: the original's `FsmTarget`, an `FSM` subclass, as an actor that
+// wraps an `Fsm` and adds the `preRestart` and `postStop` overrides.
 // ---------------------------------------------------------------------------
 
-// Pekko TimerSpec: "schedule non-repeated ticks"
-#[test]
-fn timers_schedule_non_repeated_ticks() {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TheState;
+
+struct FsmTarget {
+  fsm: Fsm<TheState, i32>,
+  monitor: ActorRef,
+  restarting: bool,
+}
+
+fn start_fsm_timer(view: &FsmView<TheState>, name: &str, message: Message, interval: Duration, repeat: bool) {
+  if repeat {
+    view.start_timer_with_fixed_delay(name, message, interval);
+  } else {
+    view.start_single_timer(name, message, interval);
+  }
+}
+
+impl FsmTarget {
+  fn props(monitor: ActorRef, interval: Duration, repeat: bool, initial: Initial) -> Props {
+    Props::new(move || Self::new(monitor.clone(), interval, repeat, initial()))
+  }
+
+  fn new(monitor: ActorRef, interval: Duration, repeat: bool, initial: i32) -> Self {
+    let mut fsm = Fsm::new();
+    fsm.start_with(TheState, initial);
+    // The original starts "T" in its constructor, before `initialize()`.
+    // The port starts it on the `TheState -> TheState` notice that
+    // `initialize()` triggers, the only transition this machine reports
+    // (#1209).
+    fsm.on_transition_with_view(
+      move |_context: &mut ActorContext<'_>, view: &FsmView<TheState>, _from: &TheState, _to: &TheState| {
+        start_fsm_timer(view, "T", Message::new(Tick(initial)), interval, repeat);
+      },
+    );
+    let tock_monitor = monitor.clone();
+    fsm.when(
+      TheState,
+      move |context: &mut ActorContext<'_>, view: &FsmView<TheState>, event: &Message, bump_count: &i32| {
+        if let Some(Tick(n)) = event.downcast_ref::<Tick>() {
+          context.tell(&tock_monitor, Event::Tock(*n));
+          Some(FsmState::stay())
+        } else if event.is::<Bump>() {
+          start_fsm_timer(view, "T", Message::new(Tick(bump_count + 1)), interval, repeat);
+          Some(FsmState::stay().using(bump_count + 1))
+        } else if event.is::<End>() {
+          Some(FsmState::stop())
+        } else if event.is::<Cancel>() {
+          view.cancel_timer("T");
+          Some(FsmState::stay())
+        } else if event.is::<Throw>() {
+          panic!("simulated exc");
+        } else if event.is::<AutoReceive>() {
+          start_fsm_timer(view, "A", Message::new(PoisonPill), interval, repeat);
+          Some(FsmState::stay())
+        } else {
+          None
+        }
+      },
+    );
+    fsm.initialize();
+    Self { fsm, monitor, restarting: false }
+  }
+}
+
+impl Actor for FsmTarget {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.fsm.pre_start(context);
+  }
+
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, reason: &(dyn Any + Send), message: Option<&Message>) {
+    self.restarting = true;
+    self.fsm.pre_restart(context, reason, message);
+    let active = self.fsm.is_timer_active("T");
+    context.tell(&self.monitor, Event::GotPreRestart(active));
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.fsm.post_stop_with_context(context);
+    if !self.restarting {
+      let active = self.fsm.is_timer_active("T");
+      context.tell(&self.monitor, Event::GotPostStop(active));
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.fsm.receive(context, message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AbstractTimerSpec (9 cases), run as `TimerSpec` against `Target` and as
+// `FsmTimerSpec` against `FsmTarget`
+// ---------------------------------------------------------------------------
+
+// Pekko AbstractTimerSpec: "schedule non-repeated ticks"
+fn schedule_non_repeated_ticks(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, Duration::from_millis(10), false, || 1));
+  let target = system.actor_of(target(probe, Duration::from_millis(10), false, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
@@ -275,12 +380,11 @@ fn timers_schedule_non_repeated_ticks() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "schedule repeated ticks"
-#[test]
-fn timers_schedule_repeated_ticks() {
+// Pekko AbstractTimerSpec: "schedule repeated ticks"
+fn schedule_repeated_ticks(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let target = system.actor_of(target(probe, INTERVAL, true, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
@@ -292,19 +396,18 @@ fn timers_schedule_repeated_ticks() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "replace timer"
-#[test]
-fn timers_replace_timer() {
+// Pekko AbstractTimerSpec: "replace timer"
+fn replace_timer(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let target = system.actor_of(target(probe, INTERVAL, true, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
   drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
   assert_eq!(take_events(&events), vec![Event::Tock(1)]);
 
-  // Enqueue Bump first, then let the scheduler fire the old-generation Tick(1)
+  // Enqueue Bump first, then let the timer fire the old-generation Tick(1)
   // into the mailbox before draining it. The stale Tick(1) must be discarded.
   target.tell(Bump, no_sender.clone());
   advance_scheduler_only(&system, &clock, INTERVAL + TICK, TICK);
@@ -319,12 +422,11 @@ fn timers_replace_timer() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "cancel timer"
-#[test]
-fn timers_cancel_timer() {
+// Pekko AbstractTimerSpec: "cancel timer"
+fn cancel_timer(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let target = system.actor_of(target(probe, INTERVAL, true, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
@@ -342,12 +444,11 @@ fn timers_cancel_timer() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "cancel timers when restarted"
-#[test]
-fn timers_cancel_timers_when_restarted() {
+// Pekko AbstractTimerSpec: "cancel timers when restarted"
+fn cancel_timers_when_restarted(target: TargetFactory) {
   let (mut system, _clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let target = system.actor_of(target(probe, INTERVAL, true, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
@@ -360,22 +461,21 @@ fn timers_cancel_timers_when_restarted() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "discard timers from old incarnation after restart, alt 1"
-#[test]
-fn timers_discard_timers_from_old_incarnation_after_restart_alt_1() {
+// Pekko AbstractTimerSpec: "discard timers from old incarnation after restart, alt 1"
+fn discard_timers_from_old_incarnation_after_restart_alt_1(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
   let start_counter = Arc::new(AtomicI32::new(0));
   let counter = Arc::clone(&start_counter);
   let target =
-    system.actor_of(Target::props(probe, INTERVAL, true, move || counter.fetch_add(1, Ordering::AcqRel) + 1));
+    system.actor_of(target(probe, INTERVAL, true, Arc::new(move || counter.fetch_add(1, Ordering::AcqRel) + 1)));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
   drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
   assert_eq!(take_events(&events), vec![Event::Tock(1)]);
 
-  // Enqueue Throw, then let the scheduler enqueue the old incarnation's next
+  // Enqueue Throw, then let the timer enqueue the old incarnation's next
   // Tick(1) behind it. After restart, the stale Tick(1) must be discarded.
   target.tell(Throw, no_sender.clone());
   advance_scheduler_only(&system, &clock, INTERVAL + TICK, TICK);
@@ -393,12 +493,11 @@ fn timers_discard_timers_from_old_incarnation_after_restart_alt_1() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "discard timers from old incarnation after restart, alt 2"
-#[test]
-fn timers_discard_timers_from_old_incarnation_after_restart_alt_2() {
+// Pekko AbstractTimerSpec: "discard timers from old incarnation after restart, alt 2"
+fn discard_timers_from_old_incarnation_after_restart_alt_2(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let target = system.actor_of(target(probe, INTERVAL, true, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
@@ -409,7 +508,7 @@ fn timers_discard_timers_from_old_incarnation_after_restart_alt_2() {
   drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
   assert_eq!(take_events(&events), vec![Event::Tock(2)]);
 
-  // Enqueue Throw, then let the scheduler enqueue the old incarnation's next
+  // Enqueue Throw, then let the timer enqueue the old incarnation's next
   // Tick(2) behind it. After restart, the stale Tick(2) must be discarded and
   // the new incarnation must emit Tock(1).
   target.tell(Throw, no_sender.clone());
@@ -425,12 +524,11 @@ fn timers_discard_timers_from_old_incarnation_after_restart_alt_2() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "cancel timers when stopped"
-#[test]
-fn timers_cancel_timers_when_stopped() {
+// Pekko AbstractTimerSpec: "cancel timers when stopped"
+fn cancel_timers_when_stopped(target: TargetFactory) {
   let (mut system, _clock) = default_system();
   let (probe, events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let target = system.actor_of(target(probe, INTERVAL, true, one()));
   let no_sender = system.dead_letters();
   system.run_until_idle();
 
@@ -439,18 +537,160 @@ fn timers_cancel_timers_when_stopped() {
   assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
 }
 
-// Pekko TimerSpec: "handle AutoReceivedMessages automatically"
-#[test]
-fn timers_handle_auto_received_messages_automatically() {
+// Pekko AbstractTimerSpec: "handle AutoReceivedMessages automatically"
+fn handle_auto_received_messages_automatically(target: TargetFactory) {
   let (mut system, clock) = default_system();
   let (probe, _events) = spawn_event_probe(&mut system);
-  let target = system.actor_of(Target::props(probe, Duration::from_millis(10), false, || 1));
+  let target = system.actor_of(target(probe, Duration::from_millis(10), false, one()));
   let no_sender = system.dead_letters();
   let saw_terminated = spawn_watcher(&mut system, &target);
 
   target.tell(AutoReceive, no_sender);
   drive_system_for(&mut system, &clock, Duration::from_millis(30), TICK);
   assert!(saw_terminated.load(Ordering::Acquire));
+}
+
+// TimerSpec ("Timers")
+
+#[test]
+fn timers_schedule_non_repeated_ticks() {
+  schedule_non_repeated_ticks(Target::props);
+}
+
+#[test]
+fn timers_schedule_repeated_ticks() {
+  schedule_repeated_ticks(Target::props);
+}
+
+#[test]
+fn timers_replace_timer() {
+  replace_timer(Target::props);
+}
+
+#[test]
+fn timers_cancel_timer() {
+  cancel_timer(Target::props);
+}
+
+#[test]
+fn timers_cancel_timers_when_restarted() {
+  cancel_timers_when_restarted(Target::props);
+}
+
+#[test]
+fn timers_discard_timers_from_old_incarnation_after_restart_alt_1() {
+  discard_timers_from_old_incarnation_after_restart_alt_1(Target::props);
+}
+
+#[test]
+fn timers_discard_timers_from_old_incarnation_after_restart_alt_2() {
+  discard_timers_from_old_incarnation_after_restart_alt_2(Target::props);
+}
+
+#[test]
+fn timers_cancel_timers_when_stopped() {
+  cancel_timers_when_stopped(Target::props);
+}
+
+#[test]
+fn timers_handle_auto_received_messages_automatically() {
+  handle_auto_received_messages_automatically(Target::props);
+}
+
+// FsmTimerSpec ("FSM Timers")
+
+#[test]
+fn fsm_timers_schedule_non_repeated_ticks() {
+  schedule_non_repeated_ticks(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_schedule_repeated_ticks() {
+  schedule_repeated_ticks(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_replace_timer() {
+  replace_timer(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_cancel_timer() {
+  cancel_timer(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_cancel_timers_when_restarted() {
+  cancel_timers_when_restarted(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_discard_timers_from_old_incarnation_after_restart_alt_1() {
+  discard_timers_from_old_incarnation_after_restart_alt_1(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_discard_timers_from_old_incarnation_after_restart_alt_2() {
+  discard_timers_from_old_incarnation_after_restart_alt_2(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_cancel_timers_when_stopped() {
+  cancel_timers_when_stopped(FsmTarget::props);
+}
+
+#[test]
+fn fsm_timers_handle_auto_received_messages_automatically() {
+  handle_auto_received_messages_automatically(FsmTarget::props);
+}
+
+// Auxiliary (#1208): `Fsm::is_timer_active` reads the live table from
+// outside the state functions, so it turns true and false as the timer
+// starts, is cancelled, is restarted, and delivers its single message.
+#[test]
+fn fsm_timers_is_timer_active_follows_the_live_table_outside_state_functions() {
+  struct ActiveTimerRecorder {
+    target: FsmTarget,
+    seen: Arc<Mutex<Vec<bool>>>,
+  }
+
+  impl ActiveTimerRecorder {
+    fn record(&self) {
+      self.seen.lock().unwrap().push(self.target.fsm.is_timer_active("T"));
+    }
+  }
+
+  impl Actor for ActiveTimerRecorder {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      self.target.pre_start(context);
+      self.record();
+    }
+
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      self.target.receive(context, message);
+      self.record();
+    }
+  }
+
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let recorder_seen = Arc::clone(&seen);
+  let actor = system.actor_of(Props::new(move || ActiveTimerRecorder {
+    target: FsmTarget::new(probe.clone(), Duration::from_millis(10), false, 1),
+    seen: Arc::clone(&recorder_seen),
+  }));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  actor.tell(Cancel, no_sender.clone());
+  system.run_until_idle();
+  actor.tell(Bump, no_sender);
+  system.run_until_idle();
+  drive_system_for(&mut system, &clock, Duration::from_millis(20), TICK);
+
+  assert_eq!(*seen.lock().unwrap(), vec![true, false, true, false]);
+  assert_eq!(take_events(&events), vec![Event::Tock(2)]);
 }
 
 // ---------------------------------------------------------------------------

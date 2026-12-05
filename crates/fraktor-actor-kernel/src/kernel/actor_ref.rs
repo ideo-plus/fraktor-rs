@@ -18,6 +18,7 @@
 
 mod actor_ref_value;
 mod endpoint;
+mod weak_actor_ref;
 
 pub(crate) use actor_ref_value::next_actor_id;
 pub(crate) use actor_ref_value::next_actor_ref;
@@ -29,3 +30,4 @@ pub(crate) use endpoint::Endpoint;
 pub(crate) use endpoint::GatedBoundary;
 pub(crate) use endpoint::RoutedBoundary;
 pub(crate) use endpoint::SystemRoute;
+pub use weak_actor_ref::WeakActorRef;

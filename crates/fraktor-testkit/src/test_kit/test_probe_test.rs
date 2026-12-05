@@ -20,12 +20,18 @@ use std::panic::catch_unwind;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::AllDeadLetters;
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
+use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use super::TestProbe;
@@ -232,4 +238,54 @@ fn receive_while_takes_the_messages_of_the_probe() {
 
   assert_eq!(received, vec![1]);
   probe.expect_msg_within(Duration::from_millis(200), "stop");
+}
+
+#[test]
+fn a_message_sent_after_the_poison_pill_goes_to_dead_letters() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let mut target = TestProbe::with_name(&mut system, "target");
+  let mut watcher = TestProbe::with_name(&mut system, "watcher");
+  let mut listener = TestProbe::with_name(&mut system, "listener");
+  system
+    .event_stream()
+    .subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>())
+    .expect("subscribe to DeadLetter");
+  let target_ref = target.ref_handle();
+  watcher.watch(&target_ref);
+
+  target_ref.tell(PoisonPill, watcher.ref_handle());
+  target_ref.tell("after the pill", watcher.ref_handle());
+
+  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
+  assert_eq!(*terminated.target(), target_ref);
+  let letter = listener.expect_msg_type::<DeadLetter>();
+  assert!(*letter.message() == "after the pill", "the dead letter carries {:?}", letter.message());
+  assert_eq!(*letter.recipient(), target_ref);
+  target.expect_no_message(Duration::from_millis(100));
+}
+
+#[test]
+fn a_probe_that_subscribes_to_dead_letters_does_not_receive_its_own_after_the_poison_pill() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let target = TestProbe::with_name(&mut system, "target");
+  let mut watcher = TestProbe::with_name(&mut system, "watcher");
+  let target_ref = target.ref_handle();
+  system
+    .event_stream()
+    .subscribe(Some(target_ref.clone()), EventClass::of::<AllDeadLetters>())
+    .expect("subscribe to AllDeadLetters");
+  watcher.watch(&target_ref);
+
+  let (sent, done) = mpsc::channel();
+  let sender = watcher.ref_handle();
+  let sending = target_ref.clone();
+  thread::spawn(move || {
+    sending.tell(PoisonPill, sender.clone());
+    sending.tell("after the pill", sender);
+    let _ = sent.send(());
+  });
+  done.recv_timeout(Duration::from_secs(10)).expect("the sends return although the probe receives dead letters");
+
+  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
+  assert_eq!(*terminated.target(), target_ref);
 }

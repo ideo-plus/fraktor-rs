@@ -23,16 +23,19 @@ use core::time::Duration;
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::SuppressedDeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
@@ -577,21 +580,39 @@ impl TestKitBase {
 /// A `PoisonPill` stops the reference instead of reaching `actor`, as Pekko's
 /// `ActorCell.autoReceiveMessage` stops the `TestActor` before its `receive`
 /// sees the pill; the watchers of the reference are then told it has stopped.
-/// The handler finds its own reference by path, because holding the reference
-/// would keep its own handler alive.
+///
+/// The handler runs on the sender's thread, which may not hold the system's
+/// permit while another thread drives the system. It therefore asks the
+/// system guardian to stop the reference, as Pekko's `ActorSystem.stop` does,
+/// and the reference stops when the system next runs the guardian, as the
+/// pill runs from the `TestActor`'s mailbox in Pekko. A message that arrives
+/// after the pill goes to dead letters, as one queued behind the pill in
+/// Pekko's mailbox does once the actor has stopped; a dead letter that
+/// arrives then is dropped, as the stopped reference drops it, so a probe
+/// that subscribes to dead letters does not receive its own forever. The
+/// handler names its own reference through a weak handle, because a strong
+/// one would keep its own handler alive.
 fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
-  let own_path = Arc::new(OnceLock::<ActorPath>::new());
-  let handler_path = Arc::clone(&own_path);
+  let own = Arc::new(OnceLock::<WeakActorRef>::new());
+  let handler_own = Arc::clone(&own);
   let stopper = system.clone();
+  let pill_seen = AtomicBool::new(false);
   let reference = system.function_ref(name, move |sender: &ActorRef, message: Message| {
-    if message.is::<PoisonPill>() {
-      if let Some(path) = handler_path.get() {
-        stopper.stop(&stopper.resolve_actor_ref(path));
-      }
+    let is_pill = message.is::<PoisonPill>();
+    if !is_pill && !pill_seen.load(Ordering::Acquire) {
+      actor.receive(sender, message);
       return;
     }
-    actor.receive(sender, message);
+    let Some(reference) = handler_own.get().and_then(WeakActorRef::upgrade) else {
+      return;
+    };
+    if is_pill && !pill_seen.swap(true, Ordering::AcqRel) {
+      stopper.stop_through_guardian(&reference);
+    } else if !message.is::<DeadLetter>() && !message.is::<SuppressedDeadLetter>() {
+      let letter = DeadLetter::from_message(message, sender.clone(), reference);
+      stopper.dead_letters().tell(letter, sender.clone());
+    }
   });
-  own_path.set(reference.path()).ok();
+  own.set(reference.downgrade()).ok();
   reference
 }
