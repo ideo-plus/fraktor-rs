@@ -30,3 +30,8 @@ pub use scheduler::RevolverSchedulerDriver;
 pub use supervision::UnwindCatcher;
 pub use sync::StdLockFactory;
 pub use time::SystemClock;
+
+/// Drives one turn of the system.
+pub fn drive_one(system: &mut fraktor_actor_kernel::kernel::actor_system::ActorSystem) -> bool {
+  system.run_one()
+}

@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 getrandom = "0.3"
 
