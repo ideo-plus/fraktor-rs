@@ -126,7 +126,7 @@ pub(crate) struct DeathWatch {
   watching: BTreeMap<WatchKey, (ActorRef, Option<Message>)>,
   /// Pekko's `watchedBy`: the watchers of this cell.
   watched_by: BTreeMap<WatchKey, ActorRef>,
-  /// Pekko's `terminatedQueued` with the mailbox acceptance recorded.
+  /// Pekko's `terminatedQueued` with the delivery state used for accounting.
   terminated_notices: BTreeMap<WatchKey, TerminatedNotice>,
 }
 
@@ -182,7 +182,7 @@ impl DeathWatch {
     self.terminated_notices.entry(key).or_insert_with(|| TerminatedNotice::Rejected(message.take()));
   }
 
-  /// Records acceptance and returns whether this key now counts as queued.
+  /// Registers `key` and returns whether it now counts as queued.
   /// Keeps the first value and leaves any unused message with the caller.
   pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: &mut Option<Message>) -> bool {
     match self.terminated_notices.entry(key) {

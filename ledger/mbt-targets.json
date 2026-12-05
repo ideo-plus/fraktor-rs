@@ -323,7 +323,7 @@
         "observation": "元の通知は dead letters に届き、送り直した通知は最初の一度だけ receive に届く",
         "reach": {
           "detail": "overflowedTerminatedIsReceivedOnceTest で満杯の mailbox への unstash と二度の再送を再生した",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47458391596/job/145477548633"
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47459576954/job/145481513423"
         },
         "quint": {
           "target": "bug-1118",
@@ -336,13 +336,13 @@
           "target": "bug-1118",
           "replay": "bounded-stash-mutants",
           "detail": "最初の ResendTerminated で、変異モデルの受信回数 0 と Rust の 1 が食い違い、再生を退けた",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47458391596/job/145477548633"
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47459576954/job/145481513423"
         },
         "before_fix": {
           "target": "bug-1118",
-          "commit": "b9871bfb3353dbd90c2020161ad81ccb82b8f9f6",
+          "commit": "5e5a3a1d052a358c401bd86a5daea932efbf8e7c",
           "detail": "旧実装は最初の再送を受信できず、正の run の再生に失敗した。再登録を省く変異モデルの再生は受理した",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47457205776/job/145473587638"
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47459423222/job/145481007424"
         }
       }
     }

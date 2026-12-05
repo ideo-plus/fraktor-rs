@@ -1237,8 +1237,8 @@ pub(crate) struct SharedTables {
   next_delivery: AtomicU64,
   #[cfg(not(target_has_atomic = "64"))]
   next_delivery: IdAllocator,
-  /// The `Terminated` notices already queued for a local watcher, counted so
-  /// the system termination can deliver them before the next branch stops.
+  /// The `Terminated` registrations counted as queued for local watchers.
+  /// System termination uses the count to drive pending deliveries.
   queued_notices: AtomicUsize,
   root_guardian: ActorRef,
   user_guardian: ActorRef,
