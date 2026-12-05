@@ -144,7 +144,7 @@ impl ChildList {
   }
 
   /// Returns the cell children by name, as Pekko's `TreeMap` keyed by name
-  /// walks them (`dungeon/ChildrenContainer.scala:120・134-138`); entries
+  /// walks them (`dungeon/ChildrenContainer.scala:120, 134-138`); entries
   /// that share a name keep the order they were inserted in.
   fn cells(&self) -> impl Iterator<Item = &TreeChild> {
     self.cells.by_name.values().flatten().filter_map(|number| self.entries.get(number))
