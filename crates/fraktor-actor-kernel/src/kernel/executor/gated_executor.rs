@@ -22,6 +22,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::kernel::dispatch::DispatcherPrerequisites;
 use crate::kernel::executor::Executor;
 use crate::kernel::sync::{lock, Arc};
 
@@ -169,10 +170,20 @@ impl GatedExecutor {
     }
   }
 
+  /// A gate whose callers wait for the permit when the system's setup holds
+  /// `prerequisites`, and one that refuses them at once otherwise.
+  pub(crate) fn with_prerequisites(executor: Executor, prerequisites: Option<&DispatcherPrerequisites>) -> Self {
+    match prerequisites {
+      | Some(prerequisites) => Self::with_waiting(executor, Arc::clone(prerequisites.signals())),
+      | None => Self::new(executor),
+    }
+  }
+
   /// A gate whose callers wait for the permit, sleeping on the signals
   /// `signals` makes.
   pub(crate) fn with_waiting(executor: Executor, signals: Arc<dyn WakeSignalFactory>) -> Self {
-    let waiting = WaitingPermit { signals, state: spin::Mutex::new(WaitingState { held: false, waiters: VecDeque::new() }) };
+    let waiting =
+      WaitingPermit { signals, state: spin::Mutex::new(WaitingState { held: false, waiters: VecDeque::new() }) };
     Self { waiting: Some(waiting), ..Self::new(executor) }
   }
 

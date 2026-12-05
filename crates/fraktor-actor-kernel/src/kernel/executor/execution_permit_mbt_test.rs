@@ -171,10 +171,7 @@ impl Worker<'_> {
   }
 
   fn held(&self) -> Ack {
-    Ack::Held {
-      held: [holds_permit(gate(self.gates, 1)), holds_permit(gate(self.gates, 2))],
-      depth: self.depth.get(),
-    }
+    Ack::Held { held: [holds_permit(gate(self.gates, 1)), holds_permit(gate(self.gates, 2))], depth: self.depth.get() }
   }
 
   // Sleeps in the call that took the permit of `system`, as `await_envelope`
@@ -449,9 +446,7 @@ impl PermitDriver {
     let gates = Arc::clone(&self.gates);
     let waiters = self.queues.get(&system).map_or(0, VecDeque::len);
     match self.worker(thread)?.request_or_wait(cmd, name, gate(&gates, system), waiters)? {
-      | Some(ack) => {
-        Self::outcome(ack)
-      },
+      | Some(ack) => Self::outcome(ack),
       | None => {
         self.queues.entry(system).or_default().push_back(thread);
         Ok(WAITING)
