@@ -6876,3 +6876,23 @@ permit を持ったままになる。5c（#1224）で permit をなくして直�
 - Rust の再生は既存の `execution_permit_mbt_test.rs`（と `tools/no-std-reentry-verify`）を延ばし、壊した版を退ける
 - `mailbox_scheduling.qnt` に `reject` と I15（断られて試し直しも断られたら、scheduled の bit が下りている）を足す。
   負の対照は bit を下ろさない版。Rust の再生は `mailbox_scheduling_mbt_test.rs` を延ばす
+
+#### 11.14.6 5a-2 の配線の形（原典との対応）
+
+| 原典 | 5a-2 の形 |
+|:---|:---|
+| `Dispatcher.registerForExecution`（`Dispatcher.scala:146-172`） | `Mailbox::hand_over` が `ManualTask::Run` を受けたとき、mailbox の dispatcher に実行器があれば、`ManualExecutor` の列に積まずに `DispatcherExecutor::execute` へ渡す。task は系の gate を `Weak` で持ち、permit を待って取り、今の `run_task` で 1 回の実行をする。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）を出し、run を捨てる（予約の数も返る） |
+| `MailboxRun` の `Again` | 今と同じく `ManualExecutor::submit` を通り、上の分岐で同じ実行器へ戻る |
+| `Dispatchers.registerConfigurator`（`Dispatchers.scala`） | `Dispatchers` のメソッドで、id ごとの実行器の作り方（固定の本数、`scaled_pool_size` の 3 つの値、Pinned）と throughput と期限を登録する。`DispatcherConfig` にフィールドは足さない（11.14.4） |
+| `BootstrapSetup.defaultExecutionContext` | 既定の dispatcher の実行器にする |
+| `MonitorableThreadFactory` の名前 | `<系の名前>-<dispatcher の id>` を `ThreadPoolExecutor::new` に渡す |
+
+`ManualExecutor` の列は、プールのある系でも、Run 以外の仕事（境界から来た封筒、`/user` の番、debug の公開の続き）に使う。
+その列が空でなくなったら、既定の dispatcher の実行器に、permit を取って列を空になるまで回す task を 1 つ渡す
+（重ねて渡さない印を持つ）。
+
+プールのある系で、今の `manual.is_empty()` で待つ「予約された終了」は、プールに渡した run も数える。数えるのは今の
+`ReservationTracker`（run が生きている間の予約の数）で、`MailboxRun` が drop されるまで数に入っている。
+
+blocking の待ち（`WaitDrivers`）は、プールのある系では系を回さず、待つだけにする（中将の確認、2026-12-05。原典の
+`Await.result` も呼び手のスレッドで系を回さない）。
