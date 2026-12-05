@@ -884,6 +884,9 @@ pub(crate) struct UnsubscriberFollowUp {
 /// publication that is still being sent, without waiting for it.
 type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
 
+/// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
+type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
+
 /// One unsubscriber's debug publication in progress: the watch change
 /// it ends with, the notices of the same unsubscriber that wait
 /// behind it, and the recipients it still owes.
@@ -4142,7 +4145,7 @@ impl SharedTables {
     mailbox_name: Option<&str>,
     requirement: Option<&MailboxRequirement>,
     deferred: bool,
-  ) -> Result<((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>), PanicPayload> {
+  ) -> Result<BuiltMailbox, PanicPayload> {
     let (capacities, kind) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
@@ -4156,7 +4159,7 @@ impl SharedTables {
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
-  ) -> Result<((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>), PanicPayload> {
+  ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
       | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
