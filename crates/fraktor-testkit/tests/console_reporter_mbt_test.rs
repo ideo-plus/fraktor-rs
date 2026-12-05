@@ -49,7 +49,7 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Debug};
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -65,6 +65,9 @@ const INTERVAL: Duration = Duration::from_millis(10);
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 /// How long a state that matched must keep matching.
 const STEADY: Duration = Duration::from_millis(50);
+/// How long one replay, its teardown included, may take before the test
+/// reports where it stopped.
+const REPLAY_LIMIT: Duration = Duration::from_secs(60);
 const CALLERS: [&str; 3] = ["A", "B", "D"];
 /// The steps the test performs; the kit takes the others itself.
 const INPUTS: [&str; 7] =
@@ -148,7 +151,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct GateState {
   /// Reports of the thread the model takes (`wakeToReport`) and the thread
   /// has not begun yet.
@@ -298,18 +301,45 @@ enum Command {
 }
 
 /// What the callers' threads did, as the test observes it.
+#[derive(Debug)]
 struct Board {
   calls: BTreeMap<String, String>,
   caller_reports: u32,
   holding: BTreeMap<String, bool>,
+  /// What each caller's thread is doing, for the report of a replay that
+  /// does not end.
+  doing: BTreeMap<String, &'static str>,
 }
 
-impl Board {
-  fn new() -> Self {
+impl Default for Board {
+  fn default() -> Self {
     let calls: BTreeMap<String, String> =
       CALLERS.iter().map(|caller| ((*caller).to_owned(), "Idle".to_owned())).collect();
     let holding: BTreeMap<String, bool> = CALLERS.iter().map(|caller| ((*caller).to_owned(), false)).collect();
-    Self { calls, caller_reports: 0, holding }
+    let doing: BTreeMap<String, &'static str> = CALLERS.iter().map(|caller| ((*caller).to_owned(), "idle")).collect();
+    Self { calls, caller_reports: 0, holding, doing }
+  }
+}
+
+/// What a replay shares with the test that waits for it.
+#[derive(Default)]
+struct Shared {
+  gate: Arc<Gate>,
+  board: Arc<Mutex<Board>>,
+  at: Mutex<String>,
+}
+
+impl Shared {
+  fn mark(&self, at: String) {
+    *lock(&self.at) = at;
+  }
+
+  /// Where the replay is, without waiting for a lock a stuck thread holds.
+  fn report(&self) -> String {
+    fn peek<T: Debug>(mutex: &Mutex<T>) -> String {
+      mutex.try_lock().map_or_else(|_| "(locked)".to_owned(), |value| format!("{:?}", *value))
+    }
+    format!("at {}; gate {}; callers {}", peek(&self.at), peek(&self.gate.state), peek(&*self.board))
   }
 }
 
@@ -325,6 +355,14 @@ fn spawn_caller(name: &'static str, board: Arc<Mutex<Board>>, writer_lock: Arc<W
     .spawn(move || {
       let mut holds = 0;
       for command in received {
+        let doing = match &command {
+          | Command::Shutdown(_) => "shutdown_metrics",
+          | Command::DropKit(_) => "drop",
+          | Command::Report(_) => "report_metrics",
+          | Command::Hold => "taking the writer",
+          | Command::Release => "releasing the writer",
+        };
+        lock(&board).doing.insert(name.to_owned(), doing);
         match command {
           | Command::Shutdown(kit) => {
             kit.shutdown_metrics();
@@ -351,6 +389,7 @@ fn spawn_caller(name: &'static str, board: Arc<Mutex<Board>>, writer_lock: Arc<W
             lock(&board).holding.insert(name.to_owned(), false);
           },
         }
+        lock(&board).doing.insert(name.to_owned(), "idle");
       }
       for _ in 0..holds {
         writer_lock.release();
@@ -361,6 +400,7 @@ fn spawn_caller(name: &'static str, board: Arc<Mutex<Board>>, writer_lock: Arc<W
 }
 
 struct Replay {
+  shared: Arc<Shared>,
   board: Arc<Mutex<Board>>,
   gate: Arc<Gate>,
   writer_lock: Arc<WriterLock>,
@@ -371,22 +411,15 @@ struct Replay {
 }
 
 impl Replay {
-  fn new() -> Self {
-    let board = Arc::new(Mutex::new(Board::new()));
+  fn new(shared: Arc<Shared>) -> Self {
+    let board = Arc::clone(&shared.board);
+    let gate = Arc::clone(&shared.gate);
     let writer_lock = Arc::new(WriterLock::default());
     let callers = CALLERS
       .map(|name| (name, spawn_caller(name, Arc::clone(&board), Arc::clone(&writer_lock))))
       .into_iter()
       .collect();
-    Self {
-      board,
-      gate: Arc::new(Gate::default()),
-      writer_lock,
-      callers,
-      kit: None,
-      stop_begun: false,
-      final_released: false,
-    }
+    Self { shared, board, gate, writer_lock, callers, kit: None, stop_begun: false, final_released: false }
   }
 
   fn observe(&self) -> Observed {
@@ -506,6 +539,7 @@ impl Drop for Replay {
   /// Lets every report print, ends the callers' threads once their calls
   /// return, then drops the kit, which stops its thread.
   fn drop(&mut self) {
+    self.shared.mark("teardown: joining the callers".to_owned());
     self.gate.update(|state| state.open = true);
     // Every caller first lets go of the writer, so no join waits on a hold.
     let threads: Vec<JoinHandle<()>> =
@@ -513,32 +547,51 @@ impl Drop for Replay {
     for thread in threads {
       drop(thread.join());
     }
+    self.shared.mark("teardown: dropping the kit".to_owned());
     drop(self.kit.take());
   }
 }
 
-fn replay(rows: &[Row]) -> Result<(), Failure> {
-  let mut replay = Replay::new();
+fn replay(rows: &[Row], shared: &Arc<Shared>) -> Result<(), Failure> {
+  let mut replay = Replay::new(Arc::clone(shared));
   let mut previous: Option<&Row> = None;
   for row in rows {
     if let Some(before) = previous {
       if INPUTS.contains(&row.step().0) {
+        shared.mark(format!("before {}", row.action));
         replay.settle(&row.action, &before.expected())?;
       }
     }
+    shared.mark(format!("step {}", row.action));
     replay.step(previous.unwrap_or(row), row)?;
     previous = Some(row);
   }
+  shared.mark("the end".to_owned());
   match previous {
     | Some(last) => replay.settle("the end", &last.expected()),
     | None => Err(Failure::Stuck("an empty run".to_owned())),
   }
 }
 
+/// Replays `rows` on a thread of its own, and reports where the replay is if
+/// it has not ended, teardown included, within `REPLAY_LIMIT`.
+fn replay_within_limit(rows: Vec<Row>) -> Result<(), Failure> {
+  let shared = Arc::new(Shared::default());
+  let (done, outcome) = mpsc::channel();
+  let replaying = Arc::clone(&shared);
+  thread::Builder::new()
+    .name("console-reporter-replay".to_owned())
+    .spawn(move || drop(done.send(replay(&rows, &replaying))))
+    .expect("spawn the replay");
+  outcome
+    .recv_timeout(REPLAY_LIMIT)
+    .unwrap_or_else(|_| Err(Failure::Stuck(format!("no end within {REPLAY_LIMIT:?}: {}", shared.report()))))
+}
+
 #[test]
 fn console_reporter_replays_the_selected_runs() {
   for (run, rows) in runs(include_str!("console_reporter_traces.json")) {
-    if let Err(failure) = replay(&rows) {
+    if let Err(failure) = replay_within_limit(rows) {
       panic!("{run}: {failure}");
     }
   }
@@ -553,7 +606,7 @@ fn console_reporter_rejects_each_mutant() {
   ];
   for (mutant, json) in mutants {
     for (run, rows) in runs(json) {
-      match replay(&rows) {
+      match replay_within_limit(rows) {
         | Err(Failure::Diverged { model, kit, .. }) if model.calls != kit.calls => {},
         | Ok(()) => panic!("{mutant} {run}: the kit follows the mutant"),
         | Err(failure) => panic!("{mutant} {run}: the kit must differ from the mutant in the calls: {failure}"),
