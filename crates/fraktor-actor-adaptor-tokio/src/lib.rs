@@ -41,3 +41,8 @@ pub use dispatch::TokioSignal;
 pub use scheduler::TokioTickDriver;
 pub use task_spawner::TokioSpawner;
 pub use time::TokioClock;
+
+/// Returns the supplied system.
+pub fn inspect(system: &fraktor_actor_kernel::kernel::actor_system::ActorSystem) -> &fraktor_actor_kernel::kernel::actor_system::ActorSystem {
+  system
+}
