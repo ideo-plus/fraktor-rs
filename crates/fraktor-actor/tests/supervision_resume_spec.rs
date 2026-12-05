@@ -244,9 +244,7 @@ impl Actor for FlakyPostRestartWorker {
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
     let call = self.counts.post_restart.fetch_add(1, Ordering::SeqCst) + 1;
-    if call == 1 {
-      panic!("first post_restart fails fatally");
-    }
+    assert!(call != 1, "first post_restart fails fatally");
   }
 
   fn post_stop(&mut self) {
@@ -545,9 +543,7 @@ fn resume_falls_back_on_initialization_and_post_restart_failures() {
     &init_supervisor,
     Props::new(move || {
       let attempt = init_attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
-      if attempt == 1 {
-        panic!("first initialization fails");
-      }
+      assert!(attempt != 1, "first initialization fails");
       PingWorker
     }),
   );
@@ -624,9 +620,7 @@ fn recreate_on_failed_start_publishes_changing_recreate_into_create_error() {
     &supervisor,
     Props::new(move || {
       let attempt = attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
-      if attempt == 1 {
-        panic!("boom in init for recreate");
-      }
+      assert!(attempt != 1, "boom in init for recreate");
       PingWorker
     }),
   );
@@ -669,9 +663,7 @@ fn resume_on_failed_start_publishes_changing_resume_into_create_error() {
     &supervisor,
     Props::new(move || {
       let attempt = attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
-      if attempt == 1 {
-        panic!("boom in init for resume");
-      }
+      assert!(attempt != 1, "boom in init for resume");
       PingWorker
     }),
   );
@@ -730,9 +722,7 @@ fn causeless_resume_on_failed_start_publishes_changing_resume_into_create_after_
   let child_slot_actor = Arc::clone(&child_slot);
   let child_props = Props::new(move || {
     let attempt = attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
-    if attempt == 1 {
-      panic!("child init fails before parent resume propagates");
-    }
+    assert!(attempt != 1, "child init fails before parent resume propagates");
     PingWorker
   });
   let parent = spawn_child(
