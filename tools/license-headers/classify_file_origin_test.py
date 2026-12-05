@@ -410,5 +410,52 @@ class Robustness(unittest.TestCase):
         self.assertEqual(e.classify("crates/a/src/own.rs", e.strip_own_header(headed), "crates", {}, PEKKO)[0], "自分で書いた")
 
 
+class Regeneration(unittest.TestCase):
+    """#1220：コミットされた一覧を、スクリプトで作り直せること。"""
+
+    def git_repo(self, tmp):
+        import subprocess
+
+        repo = Path(tmp)
+        (repo / "crates/a/src").mkdir(parents=True)
+        (repo / "crates/a/src/lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+        (repo / "tools/b").mkdir(parents=True)
+        (repo / "tools/b/src_link").symlink_to("../../crates/a/src", target_is_directory=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        return repo
+
+    def test_a_tracked_symlink_to_a_directory_is_skipped(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            crates, others = c.target_files(self.git_repo(tmp))
+        self.assertEqual(crates, ["crates/a/src/lib.rs"])
+        self.assertEqual(others, [])
+
+    def test_a_row_with_missing_columns_names_its_line(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "m.tsv"
+            full = "\t".join(["crates/a/src/ok.rs"] + [""] * (len(c.TSV_HEADER) - 1))
+            short = "\t".join(["crates/a/src/short.rs", "自分で書いた", "なし", "", "", "", "crates", "保留"])
+            manifest.write_text("\n".join(["\t".join(c.TSV_HEADER), full, short]) + "\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as raised:
+                c.previous_rows(manifest)
+        self.assertIn("m.tsv:3:", str(raised.exception))
+        self.assertIn("8", str(raised.exception))
+
+    def test_the_committed_manifest_has_every_column_on_every_row(self):
+        manifest = Path(__file__).resolve().parents[2] / c.MANIFEST_DEFAULT
+        self.assertIn("crates/fraktor-actor/src/adaptor.rs", c.previous_rows(manifest))
+
+    def test_differing_lines_lists_only_the_changed_rows(self):
+        committed = "h\na\tx\nb\ty\n"
+        regenerated = "h\na\tx\nb\tz\nc\tw\n"
+        self.assertEqual(c.differing_lines(committed, regenerated), ["-b\ty", "+b\tz", "+c\tw"])
+        self.assertEqual(c.differing_lines(committed, committed), [])
+
+
 if __name__ == "__main__":
     unittest.main()
