@@ -296,9 +296,18 @@ def differing_lines(expected, actual):
     import difflib
 
     diff = difflib.unified_diff(
-        expected.splitlines(), actual.splitlines(), "committed", "regenerated", n=0, lineterm=""
+        expected.splitlines(keepends=True), actual.splitlines(keepends=True), "committed", "regenerated", n=0
     )
-    return [line for line in diff if line[:1] in "+-" and line[:3] not in ("+++", "---")]
+    out = []
+    for line in diff:
+        if line[:1] not in "+-" or line[:3] in ("+++", "---"):
+            continue
+        # 行末が `\n` だけの行はそのまま出し、`\r\n` や末尾の改行の欠けは見える形で出す。
+        if line.endswith("\n") and not line.endswith("\r\n"):
+            out.append(line[:-1])
+        else:
+            out.append(line[0] + repr(line[1:]))
+    return out
 
 
 def summarize(rows, decided, origins, ledger):
@@ -372,11 +381,11 @@ def main(argv=None):
         hashes = build_notice_hashes(rows, decided, origins, pekko)
     text = render_tsv(rows, decided, origins, hashes, moved_ids(repo))
     if args.check:
-        committed = (repo / MANIFEST_DEFAULT).read_text(encoding="utf-8")
-        if committed == text:
+        committed_bytes = (repo / MANIFEST_DEFAULT).read_bytes()
+        if committed_bytes == text.encode("utf-8"):
             print(f"{MANIFEST_DEFAULT}: 作り直した出力と一致する")
             return 0
-        lines = differing_lines(committed, text)
+        lines = differing_lines(committed_bytes.decode("utf-8", errors="replace"), text)
         print(f"{MANIFEST_DEFAULT}: 作り直した出力と {len(lines)} 行が食い違う", file=sys.stderr)
         print("\n".join(lines[:50]), file=sys.stderr)
         return 1

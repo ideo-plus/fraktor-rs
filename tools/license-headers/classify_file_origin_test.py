@@ -456,6 +456,11 @@ class Regeneration(unittest.TestCase):
         self.assertEqual(c.differing_lines(committed, regenerated), ["-b\ty", "+b\tz", "+c\tw"])
         self.assertEqual(c.differing_lines(committed, committed), [])
 
+    def test_differing_lines_shows_line_ending_differences(self):
+        regenerated = "h\na\tx\n"
+        self.assertEqual(c.differing_lines("h\na\tx", regenerated), ["-'a\\tx'", "+a\tx"])
+        self.assertEqual(c.differing_lines("h\r\na\tx\n", regenerated), ["-'h\\r\\n'", "+h"])
+
 
 if __name__ == "__main__":
     unittest.main()
