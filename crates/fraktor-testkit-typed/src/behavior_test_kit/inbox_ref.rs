@@ -16,13 +16,12 @@
 
 //! The reference of a test inbox.
 
-use std::{
-  collections::VecDeque,
-  sync::{Arc, Mutex, PoisonError},
-};
+use std::marker::PhantomData;
 
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_typed::actor_ref::ActorRefImpl;
+
+use crate::behavior_test_kit::message_queue::MessageQueue;
 
 /// Queues each message it is told for the inbox that owns it.
 ///
@@ -30,18 +29,19 @@ use fraktor_actor_typed::actor_ref::ActorRefImpl;
 pub(crate) struct InboxRef<T> {
   path: ActorPath,
   uid: i32,
-  queue: Arc<Mutex<VecDeque<T>>>,
+  queue: MessageQueue,
+  _message: PhantomData<fn(T)>,
 }
 
 impl<T> InboxRef<T> {
-  pub(crate) fn new(path: ActorPath, uid: i32, queue: Arc<Mutex<VecDeque<T>>>) -> Self {
-    Self { path, uid, queue }
+  pub(crate) fn new(path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
+    Self { path, uid, queue, _message: PhantomData }
   }
 }
 
-impl<T: Send> ActorRefImpl<T> for InboxRef<T> {
+impl<T: Send + 'static> ActorRefImpl<T> for InboxRef<T> {
   fn tell(&self, message: T) {
-    self.queue.lock().unwrap_or_else(PoisonError::into_inner).push_back(message);
+    self.queue.push(Box::new(message));
   }
 
   fn path(&self) -> &ActorPath {

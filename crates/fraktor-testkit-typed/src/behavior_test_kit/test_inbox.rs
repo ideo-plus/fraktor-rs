@@ -17,11 +17,12 @@
 //! An inbox that collects the messages sent to its reference.
 
 use std::{
-  collections::VecDeque,
+  any::{type_name, Any},
   fmt::Debug,
+  marker::PhantomData,
   sync::{
     atomic::{AtomicI32, Ordering},
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc,
   },
 };
 
@@ -31,7 +32,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::actor_ref::ActorRef;
 
-use crate::behavior_test_kit::inbox_ref::InboxRef;
+use crate::behavior_test_kit::{inbox_ref::InboxRef, message_queue::MessageQueue};
 
 /// The uid the next inbox or test kit takes. Zero names no incarnation.
 static NEXT_UID: AtomicI32 = AtomicI32::new(1);
@@ -54,7 +55,8 @@ pub(crate) fn next_uid() -> i32 {
 /// Mirrors `org.apache.pekko.actor.testkit.typed.scaladsl.TestInbox`.
 pub struct TestInbox<T> {
   actor_ref: ActorRef<T>,
-  queue: Arc<Mutex<VecDeque<T>>>,
+  queue: MessageQueue,
+  _message: PhantomData<fn() -> T>,
 }
 
 impl<T: Send + 'static> TestInbox<T> {
@@ -74,9 +76,14 @@ impl<T: Send + 'static> TestInbox<T> {
 
   /// Creates an inbox whose reference names the actor at `path` with `uid`.
   pub(crate) fn at(path: ActorPath, uid: i32) -> Self {
-    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    Self::over(path, uid, MessageQueue::default())
+  }
+
+  /// Creates an inbox whose reference names the actor at `path` with `uid`,
+  /// and that reads the messages of `queue`.
+  pub(crate) fn over(path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
     let actor_ref = ActorRef::new(Arc::new(InboxRef::new(path, uid, queue.clone())));
-    Self { actor_ref, queue }
+    Self { actor_ref, queue, _message: PhantomData }
   }
 
   /// Returns the reference whose messages this inbox collects.
@@ -117,20 +124,23 @@ impl<T: Send + 'static> TestInbox<T> {
 
   /// Takes every message out of the inbox, oldest first.
   pub fn receive_all(&self) -> Vec<T> {
-    self.lock().drain(..).collect()
+    self.queue.take_all().into_iter().map(Self::unbox).collect()
   }
 
   /// Returns whether the inbox holds a message.
   pub fn has_messages(&self) -> bool {
-    !self.lock().is_empty()
+    !self.queue.is_empty()
   }
 
   fn poll(&self) -> Option<T> {
-    self.lock().pop_front()
+    self.queue.pop().map(Self::unbox)
   }
 
-  fn lock(&self) -> MutexGuard<'_, VecDeque<T>> {
-    self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+  fn unbox(message: Box<dyn Any + Send>) -> T {
+    match message.downcast::<T>() {
+      | Ok(message) => *message,
+      | Err(_) => panic!("an inbox of {} holds a message of another type", type_name::<T>()),
+    }
   }
 }
 

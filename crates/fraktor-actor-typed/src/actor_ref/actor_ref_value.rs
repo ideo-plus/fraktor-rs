@@ -16,8 +16,9 @@
 
 //! The handle that addresses a typed actor.
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 use core::{
+  any::Any,
   convert::Infallible,
   fmt,
   hash::{Hash, Hasher},
@@ -25,7 +26,7 @@ use core::{
 
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 
-use crate::actor_ref::{nothing_ref::NothingRef, ActorRefImpl};
+use crate::actor_ref::{any_actor_ref::AnyActorRef, nothing_ref::NothingRef, ActorRefImpl};
 
 /// A handle that sends messages of type `T` to one actor.
 ///
@@ -64,6 +65,17 @@ impl<T: 'static> ActorRef<T> {
   /// `Infallible` plays the part of `Nothing`.
   pub fn to_nothing(&self) -> ActorRef<Infallible> {
     ActorRef::new(Arc::new(NothingRef::new(self.inner.clone())))
+  }
+}
+
+impl ActorRef<Box<dyn Any + Send>> {
+  /// Returns a reference to the same actor that accepts `U`, and delivers
+  /// each message boxed.
+  ///
+  /// A context returns a spawned child as a reference of boxed messages;
+  /// `spawn` gives it back typed with the child's message type.
+  pub(crate) fn typed<U: Send + 'static>(&self) -> ActorRef<U> {
+    ActorRef::new(Arc::new(AnyActorRef::new(self.inner.clone())))
   }
 }
 
