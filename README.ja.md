@@ -45,17 +45,9 @@ cargo run
 
 ## 使い方
 
-アクターはメッセージを `Message` で受け取り、`ActorContext` を通して送り手に返事をする。下の例は、受け取ったメッセージをそのまま送り手に返すアクターを作り、1つ送って届いた返事を表示する。
+アクターはメッセージを `Message` で受け取り、`ActorContext` を通して送り手に返事をする。下のコードは、受け取ったメッセージをそのまま送り手に返すアクターを作り、1つ送って届いた返事を表示する。このコードは CI で [crates/fraktor-actor/tests/readme_hello_echo.rs](crates/fraktor-actor/tests/readme_hello_echo.rs) として確かめており、返事が `Hello, pekko!` であることを assert で見ている。
 
 ```rust
-use std::sync::Arc;
-use std::time::Duration;
-
-use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor::kernel::actor::{Actor, ActorContext};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-
 struct Echo;
 
 impl Actor for Echo {
@@ -69,12 +61,24 @@ fn main() {
   let mut system = ActorSystem::new("hello", Arc::new(ChannelBoundary::new()));
   attach_wait_driver(&system);
 
-  let echo = system.actor_of_named(fraktor_actor::kernel::actor::Props::new(|| Echo), "echo").expect("echo を起こす");
+  let echo = system.actor_of_named(Props::new(|| Echo), "echo").expect("echo を起こす");
   let reply = system.actor_selection(&echo.path()).ask("Hello, pekko!").await_result(Duration::from_secs(1));
   println!("{}", reply.downcast_ref::<&str>().expect("返ってきた文字列"));
 
   system.close().expect("系を閉じる");
 }
+```
+
+ファイル全体で使う import は次のとおり。
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
 ```
 
 系は呼び出したスレッドが動かす。`ActorSystem::new` で系を作り、`actor_of_named` でアクターを起こす。`actor_selection(..).ask(..)` はメッセージを送り、返事を待つ。`attach_wait_driver` を付けると、`await_result` の内側でスレッドを待たせられる。
@@ -87,7 +91,7 @@ fn main() {
 | `fraktor-actor-kernel` | アクターの kernel 本体。port の trait だけを見て書いてある。 | `no_std` |
 | `fraktor-actor-adaptor-std` | 標準ライブラリの上で port を実装する。 | `std` |
 | `fraktor-actor-adaptor-tokio` | Tokio の上で port を実装する。 | Tokio |
-| `fraktor-actor` | 利用者が依存するバンドル。kernel を再エクスポートし、`std` と `tokio` の feature を用意する。 | 任意 |
+| `fraktor-actor` | `std` の上で系を組み立てるバンドル。`adaptor` のモジュールを持ち、`std` と `tokio` の feature を出す。 | 任意 |
 | `fraktor-testkit` | kernel の上に作ったコードを試験するための、テスト用のアクターとプローブ。 | `std` |
 
 **Port & Adaptor の考え方。** kernel は標準ライブラリや実行環境を直接は呼ばない。外とのやり取りは `fraktor-actor-port` の trait だけを通し、その実装を `fraktor-actor-adaptor-std` か `fraktor-actor-adaptor-tokio` が環境ごとに渡す。最終的なバイナリがリンクする実行の host は1つだけである。kernel は port にしか依存しないので、同じ kernel のコードが標準ライブラリのある環境でも、`thumbv7em-none-eabihf` のような組み込みのターゲットでも組める。

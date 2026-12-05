@@ -2,7 +2,7 @@
 
 A project that ports the design and semantics of [Apache Pekko](https://pekko.apache.org/) (and of Akka, from which Pekko derives) to Rust. It keeps Pekko v2.0.0's behavior as the reference and runs the actor kernel without the standard library.
 
-[English](README.md) | 日本語
+English | [日本語](README.ja.md)
 
 [![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
@@ -45,17 +45,9 @@ The program in [Usage](#usage) prints `Hello, pekko!`. It needs nothing beyond a
 
 ## Usage
 
-An actor receives a `Message` and answers its sender through `ActorContext`. The example below defines an actor that echoes its message back, sends it one message, and prints the reply.
+An actor receives a `Message` and answers its sender through `ActorContext`. The code below defines an actor that echoes its message back, sends it one message, and prints the reply. This code is checked in CI as [crates/fraktor-actor/tests/readme_hello_echo.rs](crates/fraktor-actor/tests/readme_hello_echo.rs), where the reply is asserted to be `Hello, pekko!`.
 
 ```rust
-use std::sync::Arc;
-use std::time::Duration;
-
-use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor::kernel::actor::{Actor, ActorContext};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-
 struct Echo;
 
 impl Actor for Echo {
@@ -69,12 +61,24 @@ fn main() {
   let mut system = ActorSystem::new("hello", Arc::new(ChannelBoundary::new()));
   attach_wait_driver(&system);
 
-  let echo = system.actor_of_named(fraktor_actor::kernel::actor::Props::new(|| Echo), "echo").expect("start echo");
+  let echo = system.actor_of_named(Props::new(|| Echo), "echo").expect("start echo");
   let reply = system.actor_selection(&echo.path()).ask("Hello, pekko!").await_result(Duration::from_secs(1));
   println!("{}", reply.downcast_ref::<&str>().expect("the echoed text"));
 
   system.close().expect("close the system");
 }
+```
+
+The full file, imports included, uses these:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
 ```
 
 The system is driven by the calling thread: `ActorSystem::new` builds it, `actor_of_named` starts an actor, and `actor_selection(..).ask(..)` sends a message and waits for the reply. `attach_wait_driver` lets a thread wait inside `await_result`.
@@ -87,7 +91,7 @@ The system is driven by the calling thread: `ActorSystem::new` builds it, `actor
 | `fraktor-actor-kernel` | The actor kernel itself, written against the port traits. | `no_std` |
 | `fraktor-actor-adaptor-std` | The port implementations on the standard library. | `std` |
 | `fraktor-actor-adaptor-tokio` | The port implementations on Tokio. | Tokio |
-| `fraktor-actor` | The bundle a user depends on. It re-exports the kernel and provides the `std` and `tokio` features. | Optional |
+| `fraktor-actor` | The bundle that assembles a system on `std`. It holds the `adaptor` module and provides the `std` and `tokio` features. | Optional |
 | `fraktor-testkit` | Test actors and probes for testing code built on the kernel. | `std` |
 
 **Port & Adaptor.** The kernel never calls the standard library or a runtime directly. It reaches the outside world only through the traits in `fraktor-actor-port`, and `fraktor-actor-adaptor-std` or `fraktor-actor-adaptor-tokio` supplies those traits for a concrete environment. The final binary links exactly one execution host. Because the kernel depends on the port alone, the same kernel code builds for a standard-library host and for an embedded target such as `thumbv7em-none-eabihf`.
