@@ -483,6 +483,21 @@ impl<'a> ActorContext<'a> {
     self.shared.child_of(self.self_ref, name)
   }
 
+  /// Returns the handles of this actor's children, ordered by name.
+  ///
+  /// Mirrors `ActorContext.children`, which reads the child table Pekko keeps
+  /// as a `TreeMap` keyed by name. A child that has been asked to stop stays
+  /// in the list, and [`child`](Self::child) still finds it, until this actor
+  /// has handled its end; a name whose creation was refused is never listed.
+  /// Function references are not children here, as in Pekko.
+  ///
+  /// The list is a copy taken at the call, so the context can be used mutably
+  /// (for example to `stop` each child) while walking it.
+  #[must_use]
+  pub fn children(&self) -> Vec<ActorRef> {
+    self.shared.children_of(self.self_ref)
+  }
+
   /// Publishes a warning that names this actor as its source.
   ///
   /// Mirrors `log.warning(...)` of an FSM subclass: the executor builds
@@ -751,16 +766,6 @@ impl<'a> ActorContext<'a> {
   /// Mirrors `ActorContext.receiveTimeout`.
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
     self.shared.receive_timeout_setting(self.self_ref.key())
-  }
-
-  /// Returns every child of this actor as an owned snapshot, by name, before
-  /// any of them finishes its stop.
-  ///
-  /// Mirrors `ActorContext.children` as the default `pre_restart` reads it: a
-  /// child that is already stopping stays in the snapshot, and a copy is
-  /// needed because `unwatch` and `stop` borrow the context mutably.
-  pub(crate) fn children_snapshot(&self) -> Vec<ActorRef> {
-    self.shared.children_of(self.self_ref)
   }
 
   /// Ensures this actor has a parent table entry before its constructor runs.
