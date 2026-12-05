@@ -239,10 +239,9 @@ impl ConsoleReporter {
         let reading = match metric {
           | Metric::AveragingGauge(gauge) => MetricReading::AveragingGauge { value: gauge.value() },
           | Metric::FileDescriptorGauge(gauge) => MetricReading::FileDescriptor(gauge.reading()),
-          | Metric::HdrHistogram(histogram) => histogram.with_inner(|snapshot| MetricReading::HdrHistogram {
-            snapshot: HistogramSnapshot::from_histogram(snapshot),
-            unit: histogram.unit().to_owned(),
-          }),
+          | Metric::HdrHistogram(histogram) => {
+            MetricReading::HdrHistogram { snapshot: histogram.snapshot(), unit: histogram.unit().to_owned() }
+          },
           | Metric::KnownOpsInTimespanTimer(timer) => {
             MetricReading::KnownOpsInTimespanTimer { ops: timer.count(), elapsed_nanos: timer.elapsed() }
           },
