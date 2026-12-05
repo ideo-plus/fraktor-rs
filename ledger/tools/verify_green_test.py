@@ -20,6 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from verify_red_test import fixture_env
+
 VERIFY_GREEN = Path(__file__).resolve().parent / "verify_green.py"
 GUARD = Path(__file__).resolve().parents[2] / "scripts" / "local_rust_pause_guard.py"
 
@@ -73,7 +75,7 @@ def make_workspace(root: Path) -> None:
 def run_verify(script: Path, workspace: Path, crate: str) -> dict:
     response = workspace / "previous-response.txt"
     response.write_text(f"crate: {crate}\n", encoding="utf-8")
-    env = dict(os.environ, TAKT_PREVIOUS_RESPONSE_FILE=str(response))
+    env = fixture_env(TAKT_PREVIOUS_RESPONSE_FILE=str(response))
     proc = subprocess.run([sys.executable, str(script)], cwd=workspace, env=env,
                           capture_output=True, text=True, check=True)
     return json.loads(proc.stdout)
@@ -210,6 +212,46 @@ def test_outside_cases_run_where_their_crate_runs():
     assert not failed, failed
 
 
+def _interleaved_all_pass(outer: str | None, leak: bool) -> list[bool]:
+    """2 つの作業場を先に作り、順に verify_green を走らせて、それぞれの all_pass を返す。
+
+    outer は呼び出し元の CARGO_TARGET_DIR（None なら無し）。leak は子の環境へ outer を
+    そのまま渡す、直す前の振る舞い。
+    """
+    from outside_cases_test_fixture import workspace
+
+    saved = os.environ.pop("CARGO_TARGET_DIR", None)
+    if outer is not None:
+        os.environ["CARGO_TARGET_DIR"] = outer
+    try:
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            runs = [(Path(first), workspace(Path(first), "all_in_main")),
+                    (Path(second), workspace(Path(second), "carried_main"))]
+            results = []
+            for root, env in runs:
+                if leak:
+                    env["CARGO_TARGET_DIR"] = outer
+                proc = subprocess.run([sys.executable, str(VERIFY_GREEN)], cwd=root, env=env,
+                                      capture_output=True, text=True, check=True)
+                results.append(json.loads(proc.stdout)["all_pass"])
+            return results
+    finally:
+        os.environ.pop("CARGO_TARGET_DIR", None)
+        if saved is not None:
+            os.environ["CARGO_TARGET_DIR"] = saved
+
+
+def test_fixture_ignores_outer_cargo_target_dir():
+    """#1246: 呼び出し元の CARGO_TARGET_DIR の有無に関わらず、一時の crate は自分の試験を走らせる。"""
+    with tempfile.TemporaryDirectory() as outer:
+        assert _interleaved_all_pass(outer, leak=False) == [True, True]
+        assert not any(Path(outer).iterdir()), sorted(Path(outer).iterdir())
+    assert _interleaved_all_pass(None, leak=False) == [True, True]
+    # 負の対照：外の出力先を子に渡すと、後の作業場のビルドが先の作業場の試験バイナリになる。
+    with tempfile.TemporaryDirectory() as outer:
+        assert _interleaved_all_pass(outer, leak=True) == [True, False]
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary) / "workspace"
@@ -259,6 +301,7 @@ def main() -> int:
     test_mixed_completion()
     test_verify_green_lineage_entry_guard()
     test_outside_cases_run_where_their_crate_runs()
+    test_fixture_ignores_outer_cargo_target_dir()
     print("ok")
     return 0
 
