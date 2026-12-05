@@ -32,11 +32,14 @@ main（dde045c25）で 25 件の違反が出る。直すまでは `default_enabl
 - 関数呼び出し `lock(..)`、`try_lock(..)`（`crate::kernel::sync::lock(&mutex)` など）
 - 同じファイルにある関数で、戻り値の型に `Mutex` か `RwLock` を含み `Guard` で終わる名前の型（`MutexGuard`、`RwLockReadGuard`、`Option<spin::MutexGuard<..>>` など）があるものの呼び出し。PR #1258 の `fn lock(&self) -> MutexGuard<'_, StashState<T>>` がこれに当たる
 
-後ろに `unwrap()`、`expect(..)`、`unwrap_or_else(..)`、`unwrap_or_default()`、`?`、`.await` が続いても、ガードを返す式のままとみなす。
+後ろに `unwrap()`、`expect(..)`、`unwrap_or(..)`、`unwrap_or_else(..)`、`unwrap_or_default()`、`?`、`.await` が続いても、ガードを返す式のままとみなす。
 
 ### ガードが生きている区間
 
 - `let` で名前に束ねたガード（`let guard = ..`、`let Some(guard) = .. else { .. }`、`let guard: MutexGuard<..> = ..`）は、同じブロックの終わりまで生きる。同じブロックの文として `drop(guard)`（`mem::drop`、`core::mem::drop` も）があれば、そこで落ちる
+- `let` の右辺が、末尾の式でガードを返すブロック、`unsafe` のブロック、`if`（どちらかの枝）、`match`（どれかの腕）であるときも、束ねたガードとみなす。`let v = &mutex.lock().field;` や `let v = &*mutex.lock().unwrap();` のように、ガードの中の場所を借りる `let` も、一時のガードが `let` の終わりまで延びるので、束ねたガードとみなす
+- 同じ名前の `let` で隠しても、前のガードはブロックの終わりまで生きる。`drop(name)` は、その時点で名前が指す束縛（最後の `let`）だけを落とす。それが値の束縛なら、ガードは落ちない
+- 一度 `drop` した名前に `name = mutex.lock()` と代入し直すと、その束縛はまたガードを持つ
 - 名前に束ねない一時のガード（`self.lock().messages.contains(m)`）は、それを作った文が終わるまで生きる。式の中では、ガードを作った後に評価される部分（メソッドの鎖の先、後ろの引数、代入の左辺）が区間に入る
 - 次の頭で作った一時のガードは、本体の間も生きる。`match` の頭（すべての腕）、`if let` の頭（then の側。else は入らない）、`while let` の頭、`for` の頭。`let` を含まない `if` と `while` の条件で作ったガードは、条件の評価で落ちる
 - ブロックの末尾の式で作った一時のガードは、そのブロックを出ると落ちる（edition 2024）

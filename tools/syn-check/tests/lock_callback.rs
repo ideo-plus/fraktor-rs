@@ -92,3 +92,14 @@ fn cloning_handles_to_the_generic_passes() {
 fn only_the_lock_body_of_a_raw_lock_impl_is_out_of_scope() {
   assert_eq!(lines("raw_lock.rs"), vec![24, 25, 32, 39]);
 }
+
+/// ガードを束ねる形の幅。13：ブロックが返すガード。18：if が返すガード。23：`&*` で
+/// 借りて延びた一時のガード。28：`unwrap_or`。35：`drop` の後に代入で取り直したガード。
+/// 43：同じ名前で隠した後の `drop` は後のガードだけを落とし、前のガードは生きている。
+/// 50：値で隠した後の `drop(guard)` は値を落とすだけで、ガードは生きている。59：内側の
+/// ブロックで隠した閉包の後の、引数の閉包。68：`&mut F`（`F: FnMut`）を渡す。内側の
+/// ブロックの閉包そのもの（57）と、ブロックの中で落ちた一時のガードの後（73）は報告しない。
+#[test]
+fn guard_bindings_of_every_form_are_followed() {
+  assert_eq!(lines("guard_forms.rs"), vec![13, 18, 23, 28, 35, 43, 50, 59, 68]);
+}

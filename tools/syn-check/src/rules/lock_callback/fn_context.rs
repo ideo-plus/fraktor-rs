@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use quote::ToTokens;
 use syn::{
-  Block, Expr, FnArg, GenericArgument, GenericParam, Generics, Local, Pat, PatIdent, PathArguments, ReturnType,
-  Signature, Type, TypeParamBound, WherePredicate,
+  Block, FnArg, GenericArgument, GenericParam, Generics, Pat, PatIdent, PathArguments, ReturnType, Signature, Type,
+  TypeParamBound, WherePredicate,
   visit::{self, Visit},
 };
 
@@ -25,8 +25,8 @@ pub(super) struct FnContext<'a> {
   return_traits: BTreeSet<String>,
   facts: &'a FileFacts,
   /// Names bound by a parameter or a pattern in the body. Calling one calls a
-  /// closure or a function value. A `let` that binds a closure literal is left
-  /// out: that closure is written right there.
+  /// closure or a function value. The scan leaves out a name whose binding in
+  /// scope is a closure literal, which is written right there.
   callables: BTreeSet<String>,
   /// Parameters whose type is a closure: `impl FnMut(..)`, `&dyn Fn(..)`,
   /// `Box<dyn FnOnce(..)>` or a generic bounded by one of them.
@@ -56,7 +56,7 @@ impl<'a> FnContext<'a> {
       | ReturnType::Default => BTreeSet::new(),
     };
     bindings.visit_block(body);
-    let callables = bindings.names.difference(&bindings.closure_literals).cloned().collect();
+    let callables = bindings.names;
     Self { by_param, param_traits, return_traits, facts, callables, closure_params }
   }
 
@@ -197,6 +197,9 @@ fn implied(bound: &str) -> Vec<String> {
 const CLOSURE_TRAITS: [&str; 3] = ["Fn", "FnMut", "FnOnce"];
 
 fn is_closure_type(ty: &Type, by_param: &BTreeMap<String, BTreeSet<String>>) -> bool {
+  if let Type::Reference(reference) = ty {
+    return is_closure_type(&reference.elem, by_param);
+  }
   if let Type::Path(path) = ty
     && path.qself.is_none()
     && let Some(ident) = path.path.get_ident()
@@ -222,22 +225,12 @@ fn is_closure_type(ty: &Type, by_param: &BTreeMap<String, BTreeSet<String>>) -> 
 #[derive(Default)]
 struct Bindings {
   names: BTreeSet<String>,
-  closure_literals: BTreeSet<String>,
 }
 
 impl<'ast> Visit<'ast> for Bindings {
   fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
     self.names.insert(pat.ident.to_string());
     visit::visit_pat_ident(self, pat);
-  }
-
-  fn visit_local(&mut self, local: &'ast Local) {
-    if let Pat::Ident(ident) = &local.pat
-      && local.init.as_ref().is_some_and(|init| matches!(init.expr.as_ref(), Expr::Closure(_)))
-    {
-      self.closure_literals.insert(ident.ident.to_string());
-    }
-    visit::visit_local(self, local);
   }
 
   fn visit_item(&mut self, _item: &'ast syn::Item) {}
