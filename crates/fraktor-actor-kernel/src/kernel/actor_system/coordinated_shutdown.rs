@@ -14,8 +14,24 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The settings of the coordinated shutdown of an actor system.
+//! The settings and reasons of the coordinated shutdown of an actor system.
 
+mod cluster_downing_reason;
+mod cluster_join_unsuccessful_reason;
+mod coordinated_shutdown_config;
 mod coordinated_shutdown_settings;
+mod coordinated_shutdown_settings_error;
+mod reason;
+mod shutdown_phase;
+mod shutdown_phase_config;
+mod shutdown_reason_override;
 
+pub use cluster_downing_reason::ClusterDowningReason;
+pub use cluster_join_unsuccessful_reason::ClusterJoinUnsuccessfulReason;
+pub use coordinated_shutdown_config::CoordinatedShutdownConfig;
 pub use coordinated_shutdown_settings::CoordinatedShutdownSettings;
+pub use coordinated_shutdown_settings_error::CoordinatedShutdownSettingsError;
+pub use reason::Reason;
+pub use shutdown_phase::ShutdownPhase;
+pub use shutdown_phase_config::ShutdownPhaseConfig;
+pub use shutdown_reason_override::ShutdownReasonOverride;

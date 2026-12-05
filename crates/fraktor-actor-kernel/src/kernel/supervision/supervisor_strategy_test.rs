@@ -138,6 +138,21 @@ fn stopping_strategy_stops() {
   assert_eq!(strategy.decide(FailureKind::MessageHandling), Directive::Stop);
 }
 
+// Pekko's defaultDecider, stoppingDecider and makeDecider(List(classOf[Exception]))
+// match only an `Exception`; any other cause escalates (FaultHandling.scala:218-223,
+// :238-241, :259-261, :308, :371).
+#[test]
+fn a_failure_that_is_not_an_exception_escalates_under_the_strategies_that_match_exceptions() {
+  let child = child_ref("child");
+
+  assert_eq!(SupervisorStrategy::default_decider(&child, FailureKind::NonException), Directive::Escalate);
+  assert_eq!(SupervisorStrategy::default_strategy().decide(FailureKind::NonException), Directive::Escalate);
+  assert_eq!(SupervisorStrategy::stopping_strategy().decide(FailureKind::NonException), Directive::Escalate);
+  let all_for_one = SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded);
+  assert_eq!(all_for_one.decide_for_child(&child, FailureKind::NonException), Directive::Escalate);
+  assert_eq!(all_for_one.decide_for_child(&child, FailureKind::MessageHandling), Directive::Restart);
+}
+
 #[test]
 fn a_decider_sees_the_failing_child() {
   let child = child_ref("child");
@@ -253,6 +268,7 @@ fn a_cloned_strategy_preserves_the_decider_and_retry_limit() {
   let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, failure| match failure {
     | FailureKind::Initialization | FailureKind::DeathPact | FailureKind::PostRestart => Directive::Stop,
     | FailureKind::MessageHandling | FailureKind::Killed => Directive::Restart,
+    | FailureKind::NonException => Directive::Escalate,
   });
   let cloned = strategy.clone();
 
@@ -262,6 +278,7 @@ fn a_cloned_strategy_preserves_the_decider_and_retry_limit() {
     (FailureKind::PostRestart, Directive::Stop),
     (FailureKind::MessageHandling, Directive::Restart),
     (FailureKind::Killed, Directive::Restart),
+    (FailureKind::NonException, Directive::Escalate),
   ] {
     assert_eq!(strategy.decide_for_child(&child, failure), expected);
     assert_eq!(cloned.decide_for_child(&child, failure), expected);

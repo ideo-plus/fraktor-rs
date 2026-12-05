@@ -32,7 +32,9 @@ use super::router_selection::RouterSelection;
 use super::scope::Scope;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::PoolKind;
+use crate::kernel::actor::Props;
 use crate::kernel::actor_path::ActorPath;
+use crate::kernel::setup::Setup;
 use crate::kernel::wildcard_index::WildcardIndex;
 
 #[cfg(test)]
@@ -47,9 +49,14 @@ mod tests;
 /// The original holds the index in an `AtomicReference` and swaps it
 /// with a compare-and-set; the port holds the immutable index as a
 /// value and replaces it through `&mut self`, which the cases (a
-/// single-threaded lookup) cannot tell apart. Wiring the result into
-/// actor creation is a later stage and is not built here.
-#[derive(Debug)]
+/// single-threaded lookup) cannot tell apart.
+///
+/// Handed to an actor system through
+/// [`ActorSystemSetup`](crate::kernel::setup::ActorSystemSetup), the
+/// deployer is consulted when an actor that is not a router is created:
+/// the dispatcher and mailbox of the deployment found for the actor's
+/// path override the ones in its `Props`.
+#[derive(Clone, Debug, Default)]
 pub struct Deployer {
   index: WildcardIndex<Deploy>,
 }
@@ -143,7 +150,28 @@ impl Deployer {
     let refs: Vec<&str> = elements.iter().map(String::as_str).collect();
     self.lookup(&refs)
   }
+
+  /// Returns `props` as the deployment found for `path` overrides them.
+  ///
+  /// Mirrors the non-router branch of `LocalActorRefProvider.actorOf`,
+  /// which looks a creation's path up with `lookup(path.elements.drop(1))`
+  /// and lets the deployment's dispatcher and mailbox override the
+  /// `Props`. A router's `Props` are returned unchanged, as the router
+  /// branch of the original takes only the deployment's router.
+  pub(crate) fn deployed_props(&self, path: &ActorPath, props: Props) -> Props {
+    if props.router().is_some() || props.group_router().is_some() {
+      return props;
+    }
+    let elements = path.elements();
+    let refs: Vec<&str> = elements.iter().skip(1).map(String::as_str).collect();
+    match self.lookup(&refs) {
+      | Some(deploy) => deploy.override_props(props),
+      | None => props,
+    }
+  }
 }
+
+impl Setup for Deployer {}
 
 /// Splits a deployment path the way Java's `path.split("/").drop(1)`
 /// does: trailing empty strings are dropped, and then the first
