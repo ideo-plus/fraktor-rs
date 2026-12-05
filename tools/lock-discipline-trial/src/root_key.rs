@@ -2,28 +2,22 @@
 
 //! The key at the top of an execution context.
 
-use portable_atomic::{AtomicUsize, Ordering};
+use alloc::collections::BTreeSet;
 
-use crate::{
-  context::{host_context, NO_CONTEXT},
-  key::Key,
-  unlocked::Unlocked,
-};
+use crate::{context::host_context, key::Key, unlocked::Unlocked};
 
-/// How many contexts can hold a root key at once in this prototype; a
-/// further claim waits.
-const ROOT_SLOTS: usize = 64;
+/// The contexts that hold a root key now. The lock is held only to add or
+/// remove one name, never while a root's section runs, so it has no limit on
+/// how many contexts hold a root and no claim waits on another root's end.
+static ROOTS: spin::Mutex<BTreeSet<usize>> = spin::Mutex::new(BTreeSet::new());
 
-/// The contexts that hold a root key now, one per slot.
-static ROOTS: [AtomicUsize; ROOT_SLOTS] = [const { AtomicUsize::new(NO_CONTEXT) }; ROOT_SLOTS];
+/// Removes the context from the roots when its section returns or unwinds.
+struct RootClaim(Option<usize>);
 
-/// Frees the slot of a root key when its section returns or unwinds.
-struct RootSlot(Option<&'static AtomicUsize>);
-
-impl Drop for RootSlot {
+impl Drop for RootClaim {
   fn drop(&mut self) {
-    if let Some(slot) = self.0 {
-      slot.store(NO_CONTEXT, Ordering::Release);
+    if let Some(context) = self.0 {
+      ROOTS.lock().remove(&context);
     }
   }
 }
@@ -38,28 +32,17 @@ impl Drop for RootSlot {
 /// key, and when it runs on a context that holds one it cannot claim another.
 ///
 /// A host that names no context cannot be checked, and every claim succeeds.
-/// When all the slots are taken, the claim waits for one to be freed.
 pub fn with_root_key<R>(f: impl FnOnce(&mut Key<Unlocked>) -> R) -> R {
-  let _slot = claim(host_context());
+  let _claim = claim(host_context());
   f(&mut Key::new())
 }
 
-fn claim(context: Option<usize>) -> RootSlot {
+fn claim(context: Option<usize>) -> RootClaim {
   let Some(context) = context else {
-    return RootSlot(None);
+    return RootClaim(None);
   };
-  // Only this context writes its own name, and it is busy here, so the scan
-  // and the reservation below cannot race with another claim of the same
-  // name.
-  if ROOTS.iter().any(|slot| slot.load(Ordering::Acquire) == context) {
+  if !ROOTS.lock().insert(context) {
     panic!("execution context {context} claimed a root lock key while it already holds one");
   }
-  loop {
-    for slot in &ROOTS {
-      if slot.compare_exchange(NO_CONTEXT, context, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-        return RootSlot(Some(slot));
-      }
-    }
-    core::hint::spin_loop();
-  }
+  RootClaim(Some(context))
 }
