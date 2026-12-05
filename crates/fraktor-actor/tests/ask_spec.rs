@@ -97,7 +97,7 @@ fn return_broken_promises_on_empty_local_actor_refs() {
   let unknown = spec.system().dead_letters().path().parent().with_child("user").with_child("unknown");
   let empty = spec.system().resolve_actor_ref(&unknown);
 
-  let future = empty.ask_with_timeout(3.14_f64, five_seconds());
+  let future = empty.ask_with_timeout(2.5_f64, five_seconds());
 
   assert!(future.is_completed(), "an ask to an empty reference completes at once");
   assert!(matches!(future.try_await_result(Duration::ZERO), Err(AskError::AskTimedOut)));
