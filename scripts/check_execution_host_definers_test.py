@@ -189,6 +189,7 @@ class Sources(unittest.TestCase):
           #[link_name = "__fraktor_actor_port_execution_host_v0_1_0"]
           fn linked();
           fn __fraktor_actor_port_execution_host_v0_1_0();
+          fn __fraktor_actor_port_deadline_timer_v0_1_0() -> Marker<{ 1 }>;
         }
         """
         self.assertEqual(definitions(source), [])
@@ -209,6 +210,23 @@ class Sources(unittest.TestCase):
     def test_a_raw_string_export_name_is_a_definition(self):
         source = '#[export_name = r#"__fraktor_actor_port_execution_host_v0_1_0"#]\nfn host() {}\n'
         self.assertEqual(definitions(source), [(1, False)])
+
+    def test_an_escaped_export_name_is_a_definition(self):
+        for literal in (
+            r'"\x5f_fraktor_actor_port_execution_host_v0_1_0"',
+            r'"\u{5_f}_fraktor_actor_port_execution_host_v0_1_0"',
+            '"_\\\n    _fraktor_actor_port_execution_host_v0_1_0"',
+        ):
+            with self.subTest(literal=literal):
+                self.assertEqual(definitions(f"#[export_name = {literal}]\nfn host() {{}}\n"), [(1, False)])
+
+    def test_export_name_does_not_decode_raw_strings_or_escaped_backslashes(self):
+        for literal in (
+            r'r#"\x5f_fraktor_actor_port_execution_host_v0_1_0"#',
+            r'"\\x5f_fraktor_actor_port_execution_host_v0_1_0"',
+        ):
+            with self.subTest(literal=literal):
+                self.assertEqual(definitions(f"#[export_name = {literal}]\nfn host() {{}}\n"), [])
 
     def test_cfg_test_after_export_name_makes_it_test_code(self):
         source = '#[export_name = "__fraktor_actor_port_execution_host_v0_1_0"]\n#[cfg(test)]\nfn host() {}\n'
@@ -242,6 +260,28 @@ class Sources(unittest.TestCase):
         }
         """
         self.assertEqual(definitions(source), [(3, True), (5, False)])
+
+    def test_cfg_test_applies_to_the_body_after_braces_in_the_signature(self):
+        for signature in (
+            "fn outer() -> Marker<{ 1 }>",
+            "fn 東京() -> Marker<{ 1 }>",
+            "fn\u200er#℘() -> Marker<{ 1 }>",
+            "pub(crate) fn outer<F: Fn() -> Marker<{ 1 }>>()",
+            "fn outer<T>() where T: Bound<Marker<{ 1 }>>",
+            "fn outer() -> ty!{}",
+            "fn outer() -> ty!()",
+            "fn outer() -> !",
+        ):
+            with self.subTest(signature=signature):
+                source = f"""\
+                #[cfg(test)]
+                {signature} {{
+                  #[export_name = "__fraktor_actor_port_execution_host_v0_1_0"]
+                  fn host() {{}}
+                }}
+                define_execution_host!(Product);
+                """
+                self.assertEqual(definitions(source), [(3, True), (6, False)])
 
     def test_a_file_no_target_compiles_still_counts(self):
         found = self.package_definitions({"src/lib.rs": "", "src/unused.rs": "define_execution_host!(Unused);\n"})

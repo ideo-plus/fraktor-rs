@@ -22,18 +22,30 @@ MACRO = "define_execution_host"
 
 OPEN = {"(": ")", "[": "]", "{": "}"}
 
+SPACE_CHARACTERS = r"\s\u200e\u200f\ufeff"
+# Keep Unicode identifiers together without depending on a Unicode version.
+NON_ASCII_IDENTIFIER_CHAR = rf"[^\x00-\x7f{SPACE_CHARACTERS}]"
+IDENTIFIER = rf"(?:[A-Za-z_]|{NON_ASCII_IDENTIFIER_CHAR})(?:[A-Za-z0-9_]|{NON_ASCII_IDENTIFIER_CHAR})*"
+
 TOKEN = re.compile(
-    r"""(?P<space>\s+)
+    rf"""(?P<space>[{SPACE_CHARACTERS}]+)
     |(?P<line>//[^\n]*)
     |(?P<raw>[bc]?r(?P<hashes>\#*)"(?:.|\n)*?"(?P=hashes))
     |(?P<str>[bc]?"(?:\\.|[^"\\])*")
-    |(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])')
-    |(?P<lifetime>'[A-Za-z_][A-Za-z0-9_]*)
-    |(?P<ident>(?:r\#)?[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{{2}}|u\{{[0-9a-fA-F]+\}}|.)|[^\\'\n])')
+    |(?P<lifetime>'{IDENTIFIER})
+    |(?P<ident>(?:r\#)?{IDENTIFIER})
     |(?P<num>[0-9][A-Za-z0-9_.]*)
-    |(?P<punct>.)""",
+    |(?P<punct>->|.)""",
     re.VERBOSE | re.DOTALL,
 )
+
+STRING_ESCAPE = re.compile(
+    r"\\(?:x([0-7][0-9a-fA-F])|u\{((?:[0-9a-fA-F]_*){1,6})\}|(\n[ \t\n\r]*)|(.))",
+    re.DOTALL,
+)
+
+SIMPLE_ESCAPES = {"0": "\0", "n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
 
 
 @dataclass(frozen=True)
@@ -71,13 +83,27 @@ def tokens_of(text: str) -> list[Token]:
     return found
 
 
+def decode_escape(match: re.Match[str]) -> str:
+    ascii_hex, unicode_hex, continuation, simple = match.groups()
+    if ascii_hex is not None:
+        return chr(int(ascii_hex, 16))
+    if unicode_hex is not None:
+        codepoint = int(unicode_hex.replace("_", ""), 16)
+        if codepoint <= 0x10FFFF and not 0xD800 <= codepoint <= 0xDFFF:
+            return chr(codepoint)
+        return match[0]
+    if continuation is not None:
+        return ""
+    return SIMPLE_ESCAPES.get(simple, match[0])
+
+
 def string_value(text: str) -> str:
-    """The contents of a string literal's token, raw or not, without escapes resolved."""
+    """The value of a Rust string literal."""
     body = text.lstrip("bc")
     if body.startswith("r"):
         hashes = len(body) - len(body[1:].lstrip("#")) - 1
         return body[2 + hashes : len(body) - 1 - hashes]
-    return body[1:-1]
+    return STRING_ESCAPE.sub(decode_escape, body[1:-1])
 
 
 def matching(tokens: list[Token]) -> dict[int, int]:
@@ -135,23 +161,40 @@ def defines_at(tokens: list[Token], at: int, pairs: dict[int, int]) -> bool:
     if token.text == "export_name" and at + 2 < len(tokens) and tokens[at + 2].kind == "str":
         return tokens[at + 1].text == "=" and string_value(tokens[at + 2].text).startswith(PREFIXES)
     if token.text == "fn" and following is not None and following.text.startswith(PREFIXES):
-        step = at + 2
-        while step < len(tokens) and tokens[step].text not in ("{", ";"):
-            step = pairs.get(step, step) + 1
+        step = item_header_end(tokens, at, len(tokens), pairs)
         return step < len(tokens) and tokens[step].text == "{"
     return False
 
 
-def item_end(tokens: list[Token], at: int, end: int, pairs: dict[int, int]) -> int:
-    """The index after the item that starts at `at`."""
+def item_header_end(tokens: list[Token], at: int, end: int, pairs: dict[int, int]) -> int:
+    """The opening brace of the body, the terminating semicolon, or `end`."""
+    in_function, angles = False, 0
     while at < end:
         text = tokens[at].text
         if text == ";":
-            return at + 1
-        if text == "{":
-            return pairs.get(at, end - 1) + 1
-        at = pairs.get(at, at) + 1 if text in OPEN else at + 1
+            return at
+        if text == "{" and not angles:
+            macro_brace = in_function and tokens[at - 1].text == "!" and tokens[at - 2].kind == "ident"
+            if not macro_brace:
+                return at
+        if text == "fn" and at + 1 < end and tokens[at + 1].kind == "ident":
+            in_function = True
+        elif in_function and text == "<":
+            angles += 1
+        elif text == ">" and angles:
+            angles -= 1
+        at = pairs.get(at, at) + 1
     return end
+
+
+def item_end(tokens: list[Token], at: int, end: int, pairs: dict[int, int]) -> int:
+    """The index after the item that starts at `at`."""
+    last = item_header_end(tokens, at, end, pairs)
+    if last == end:
+        return end
+    if tokens[last].text == "{":
+        return pairs.get(last, end - 1) + 1
+    return last + 1
 
 
 class SourceFile:
