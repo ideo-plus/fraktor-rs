@@ -1,6 +1,6 @@
 # BoundedBlockingQueueSpec の即時操作と全件消去
 
-Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueue` の公開 API で検証できる 19 件を移植した（#189 で 7 件、項目2225 で 12 件）。62 件には `TimingTest` 10 件を含む。原典はコミット `9fbd2283b1cf701c90a1223bf621942c191db61f` の `actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala`。行番号はこの版を指す。 [原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala)
+Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueue` の公開 API で検証できる 21 件を移植した（#189 で 7 件、項目2225 で 14 件）。62 件には `TimingTest` 10 件を含む。原典はコミット `9fbd2283b1cf701c90a1223bf621942c191db61f` の `actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala`。行番号はこの版を指す。 [原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala)
 
 ## 移植するケース
 
@@ -36,28 +36,30 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueu
 | `offer with timeout` L310 | `offer_with_timeout_refuses_the_message_once_the_timeout_is_exceeded` |
 | `offer with timeout` L317 | `offer_with_timeout_returns_early_when_the_queue_gets_room` |
 | `offer with timeout` L341 | `offer_with_timeout_checks_the_queue_size_again_after_a_wake_up` |
+| `put` L93 | `put_never_takes_the_empty_marker_for_an_element` |
+| `offer` L247 | `offer_never_takes_the_empty_marker_for_an_element` |
+
+原典の `null` は `Option::None` に置き換える（オーナーの原則、2026-12-06）。原典の `put`・`offer` が `null` を拒むのは、`poll` が空を `null` で返すため、要素と空の印を取り違えないためである。Rust では空の印は `dequeue` の `None` で、`enqueue` は `Envelope` を値で受けるので `None` を入れられない。L93・L247 は、空のキューが `None` を返し、入れた要素は `Some` で返り、取り出したあとは再び `None` になることを見る。
 
 負の対照として、`wait_for_room` を待たずに `false` を返す版に変えると、待機を確かめる 7 件（L113、L124、L144、L178、L288、L317、L341）が落ちた。
 
-## 残る 43 ケース
+## 残る 41 ケース
 
 期限付きの `offer` は上の表で移した。残る期限付きの `poll` 6 件は、取り出す側が待つ操作を要する。fraktor のメールボックスでは取り出す側は実行器に予定されて動き、空のキューで待たない。 [待機実装を追跡する #256](https://github.com/ideo-plus/fraktor-rs/issues/256)
 
-区分 B は JVM・Java のコレクションに固有で、Rust で同じ振る舞いを作れない前提（`null`、背後のキューの注入、排出先の引数との同一性、`java.util.Iterator.remove`）。区分 C は原典の `BoundedBlockingQueue` が持ち、fraktor の `MessageQueue` に無い操作（期限の無い `take`、期限付きの `poll`、`remove`、`contains`、`peek`、集合の操作、`remainingCapacity`、容量 0 の拒否、`notEmpty` の通知）。区分 C は除外の候補にせず、`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox` とそれが使う有界の blocking queue を移す enhancement（起票待ち）で移す。区分 B の除外はオーナーの承認待ちで、承認まで台帳の `excluded` には入れない。
+区分 B は原典の API の形（背後のキューの注入、排出先の引数との同一性、`java.util.Iterator.remove`、`null` の引数）に関わり、今の `MessageQueue` には対応する口が無い前提。区分 C は原典の `BoundedBlockingQueue` が持ち、fraktor の `MessageQueue` に無い操作（期限の無い `take`、期限付きの `poll`、`remove`、`contains`、`peek`、集合の操作、`remainingCapacity`、容量 0 の拒否、`notEmpty` の通知）。区分 C は除外の候補にせず、`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox` とそれが使う有界の blocking queue を移す enhancement（起票待ち）で移す。区分 B の 8 件も除外せず、同じ enhancement の設計の論点（背後のキューを受け取るか、反復子の取り消しを型で防ぐか、`null` の引数を `Option` のどの口に置くか）で扱いを決める。
 
 | 原典の節 | 開始行 | 区分 | 移植に足りない前提 |
 |---|---:|---|---|
-| `Constructor` | 50 | B | 背後のキューを引数に取り、`null` を拒否する入口が要る。 |
+| `Constructor` | 50 | B | 背後のキューを `Option` で受け取り、`None` を拒否する口が要る。今の `new` は背後のキューを受け取らず、自分で記憶域を作る。 |
 | `Constructor` | 56 | B | 要素を入れた背後のキューを渡して拒否を確かめる入口が要る。 |
 | `Constructor` | 68 | C | 原典は容量 0 を拒否する。Rust は容量 0 のキューを作り、全件を拒否する。 |
 | `Constructor` | 74 | B | 要求容量より小さい背後のキューを注入して拒否を確かめる入口が要る。 |
 | `remainingCapacity` | 83 | C | 背後のキューへの直接投入、空き容量の問い合わせ、`getSize` の観測が要る。 |
-| `put` | 93 | B | `null` を投入して実行時の拒否を観測できる `put` が要る。 |
 | `put` | 107 | C | `put` が要素を入れた直後の `notEmpty` 通知を観測できる必要がある。 |
 | `take` | 185 | C | 空のまま `notEmpty` を待ち、取り出しを試みないことを観測できる必要がある。 |
 | `take` | 201 | C | 要素の投入で待機中の `take` を再開し、その取り出しを観測できる必要がある。 |
 | `take` | 220 | C | 空のまま `notEmpty` を通知し、件数の再確認と再待機を観測する手段が要る。 |
-| `offer` | 247 | B | `null` を投入して実行時の拒否を観測できる入口が要る。 |
 | `offer` | 268 | C | 投入成功時の `notEmpty` 通知を観測できる必要がある。 |
 | `offer with timeout` | 282 | C | 期限付きの投入が空きのある場合にも `notEmpty` を通知することを観測する手段が要る。 |
 | `poll` | 374 | C | 空のときにも背後のキューの `poll` を呼ぶことを観測できる必要がある。 |
@@ -77,7 +79,7 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueu
 | `contains` | 505 | C | 背後のキューへの直接投入と、投入値が含まれるか問い合わせる操作が要る。 |
 | `peek` | 522 | C | 先頭の値を取り出さずに読む操作が要る。 |
 | `peek` | 528 | C | 先頭を参照したあと、同じ要素がキューに残ることを観測できる必要がある。 |
-| `drainTo` | 537 | B | `null` を排出先の引数として渡し、拒否を受け取る操作が要る。 |
+| `drainTo` | 537 | B | 排出先を `Option` で受け取り、`None` を拒否する口が要る。今の `drain` は排出先を取らず、全件を新しい `Vec` で返す。 |
 | `drainTo` | 544 | B | 排出元自身を排出先として渡し、拒否を受け取る操作が要る。 |
 | `drainTo` | 551 | B | 背後のキューを排出先として渡し、拒否を受け取る操作が要る。 |
 | `containsAll` | 577 | C | 指定した集合の一部がキューに欠けるとき、`false` を返す包含判定が要る。 |

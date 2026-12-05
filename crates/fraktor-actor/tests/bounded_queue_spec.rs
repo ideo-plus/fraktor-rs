@@ -367,3 +367,33 @@ fn offer_with_timeout_checks_the_queue_size_again_after_a_wake_up() {
   assert!(sender.join().expect("the sender returns").0.is_ok());
   assert_eq!(probe.payload(queue.dequeue().expect("the waiting message")), "World");
 }
+
+// put must: reject null elements
+//
+// The original's null is the empty marker `poll` returns. Here the empty
+// marker is `None` from `dequeue`, and `put` takes an `Envelope`, which cannot
+// be `None`: the queue never mistakes the empty marker for an element.
+#[test]
+fn put_never_takes_the_empty_marker_for_an_element() {
+  let mut probe = EnvelopeProbe::new();
+  let queue = blocking_queue(&probe, 1, LONG, &[]);
+  assert!(queue.dequeue().is_none(), "an empty queue answers None");
+  assert!(offer_waiting(&queue, probe.envelope("Hello")).is_ok());
+  assert_eq!(queue.number_of_messages(), 1);
+  assert_eq!(probe.payload(queue.dequeue().expect("the element, not the empty marker")), "Hello");
+  assert!(queue.dequeue().is_none(), "the queue is empty again");
+  assert_eq!(queue.number_of_messages(), 0);
+}
+
+// offer must: reject null elements
+#[test]
+fn offer_never_takes_the_empty_marker_for_an_element() {
+  let mut probe = EnvelopeProbe::new();
+  let queue = BoundedQueue::new(1, &SpinLockFactory);
+  assert!(queue.dequeue().is_none(), "an empty queue answers None");
+  assert!(queue.enqueue(probe.envelope("Hello")).is_ok());
+  assert!(queue.has_messages());
+  assert_eq!(probe.payload(queue.dequeue().expect("the element, not the empty marker")), "Hello");
+  assert!(queue.dequeue().is_none(), "the queue is empty again");
+  assert!(!queue.has_messages());
+}
