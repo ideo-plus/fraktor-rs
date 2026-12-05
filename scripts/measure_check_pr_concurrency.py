@@ -10,8 +10,9 @@ from this checkout and kept out of the change. Prints one JSON object: every run
 end time and exit status, the time until the last run ended, and the
 1-minute load average sampled every 10 seconds. The worktrees are removed at the
 end, after every process of a run still going (when the measurement is
-interrupted) has ended; the logs stay. The JSON names the --env keys, not their
-values.
+interrupted by SIGINT or SIGTERM) has ended; the process group of a run already
+reaped is never signalled, since its ID may have been reused. The logs stay.
+The JSON names the --env keys, not their values.
 
 Usage:
     python3 scripts/measure_check_pr_concurrency.py --runs 10 --ref origin/main \\
@@ -90,6 +91,7 @@ def main() -> int:
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.excludesFile", GIT_CONFIG_VALUE_0=str(excludes))
     worktrees = [base / f"run-{index}" for index in range(args.runs)]
     processes: list[tuple[subprocess.Popen, object]] = []
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     try:
         for worktree in worktrees:
             git("worktree", "add", "--detach", "-q", str(worktree), commit)
@@ -131,7 +133,8 @@ def main() -> int:
         return 0 if all(run["exit"] == 0 for run in runs) else 1
     finally:
         for process, output in processes:
-            stop_group(process)
+            if process.returncode is None:
+                stop_group(process)
             output.close()
         for worktree in worktrees:
             if worktree.exists():
