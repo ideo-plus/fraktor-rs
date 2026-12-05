@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The single-definer bundle. It re-exports the kernel under its path and is
-//! the one crate that defines the execution host symbol: adaptor-std's host
-//! with `std`, its own without. The two definitions are under exclusive
-//! `cfg`s, and naming adaptor-std's host keeps adaptor-std linked.
+//! The single-definer bundle. It is the one crate that defines the execution
+//! host symbol: adaptor-std's host with `std`, its own without. The two
+//! definitions are under exclusive `cfg`s, and naming adaptor-std's host
+//! keeps adaptor-std linked.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-
-pub use fraktor_actor_kernel as kernel;
 
 /// The adaptors of the standard library.
 #[cfg(feature = "std")]
 pub mod adaptor {
-  use crate::kernel::{Envelope, ShardBoundary};
+  use fraktor_actor_kernel::{Envelope, ShardBoundary};
 
   /// The standard boundary: adaptor-std's channel, carrying envelopes.
   #[derive(Default)]

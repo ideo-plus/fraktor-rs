@@ -33,7 +33,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor::kernel::actor::ActorContext;
+use fraktor_actor_kernel::kernel::actor::ActorContext;
 use no_std_reentry_verify::{
   drive_outside_receive, on_receive, resolve_from_receive, run_one_from_receive, system, Log,
 };

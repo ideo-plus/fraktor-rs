@@ -9,6 +9,7 @@ autobins = false
 
 [dependencies]
 fraktor-actor = { path = "../bundle", default-features = false }
+fraktor-actor-kernel = { path = "../../kernel" }
 link-check-middle = { path = "../middle" }
 
 [[bin]]

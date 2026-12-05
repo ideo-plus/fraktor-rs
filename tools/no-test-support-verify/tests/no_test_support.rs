@@ -25,7 +25,7 @@ use std::sync::{
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::{
+use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor_path::ActorPath,
   actor_ref::ActorRef,
