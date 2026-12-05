@@ -33,11 +33,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 /// One hook call: the name of the child that terminated, and the names of
 /// the children the hook was given, in the order it was given them.

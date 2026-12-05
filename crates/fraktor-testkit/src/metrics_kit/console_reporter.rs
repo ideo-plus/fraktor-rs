@@ -24,7 +24,7 @@ use std::io;
 use std::io::Write;
 use std::sync::Mutex;
 
-use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
+use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 
 use crate::metrics_kit::known_ops_in_timespan_timer::{average_nanos, operations_per_second};
 use crate::metrics_kit::Metric;

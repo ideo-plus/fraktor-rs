@@ -20,17 +20,18 @@ use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::adaptor::{AskError, ChannelBoundary};
-use fraktor_actor::kernel::actor::deploy::GroupKind;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, GroupRouterConfig, PoolKind, Props, RouterConfig, Status, Terminated,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::routing::{AddRoutee, AskTimeoutException, Broadcast, Routee};
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::AskError;
+use fraktor_actor_kernel::kernel::routing::{AddRoutee, AskTimeoutException, Broadcast, Routee};
+use fraktor_actor_port::Clock;
 
 const WITHIN: Duration = Duration::from_secs(5);
 

@@ -41,16 +41,16 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::adaptor::UnwindCatcher;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::{
   ActorContext, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, StateTimeout, FSM_TIMER_MAX_DELAY,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_port::Clock;
 
 const SPEC_SYSTEM_NAME: &str = "FsmTimerMaxDelayTest";
 

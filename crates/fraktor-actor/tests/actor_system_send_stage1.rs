@@ -33,10 +33,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
-use fraktor_actor::kernel::event::EventStream;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor_kernel::kernel::event::EventStream;
+use fraktor_actor_kernel::kernel::message::Message;
 
 fn assert_send<T: Send>() {}
 fn assert_sync<T: Sync>() {}
@@ -48,8 +48,8 @@ fn actor_system_handles_are_send_and_sync() {
   assert_send_sync::<WeakActorSystem>();
   assert_send_sync::<EventStream>();
   // Kept from the design's prototype: these already passed before the stage.
-  assert_send::<fraktor_actor::kernel::actor_ref::ActorRef>();
-  assert_sync::<fraktor_actor::kernel::actor_ref::ActorRef>();
+  assert_send::<fraktor_actor_kernel::kernel::actor_ref::ActorRef>();
+  assert_sync::<fraktor_actor_kernel::kernel::actor_ref::ActorRef>();
   assert_send_sync::<Props>();
 }
 

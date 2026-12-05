@@ -27,11 +27,9 @@ use core::error::Error;
 use core::fmt;
 use core::time::Duration;
 
-use fraktor_actor::adaptor::ErrorMessage;
-use fraktor_actor::adaptor::StatusAskError;
-use fraktor_actor::adaptor::StatusReply;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::{ErrorMessage, StatusAskError, StatusReply};
+use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

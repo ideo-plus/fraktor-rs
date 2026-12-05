@@ -20,11 +20,11 @@
 // 3671 sets a new MDC on every message, so it cannot tell whether the MDC is
 // cleared; these cases pin the lifetime around it (#700).
 
-use fraktor_actor::kernel::actor::logging::{LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::logging::{LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 struct Recorder {

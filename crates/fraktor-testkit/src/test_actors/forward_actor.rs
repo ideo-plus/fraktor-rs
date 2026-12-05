@@ -16,11 +16,9 @@
 
 //! An actor that forwards the messages it receives to a target.
 
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::message::Message;
 
 /// Forwards each received message to a target, keeping the original sender.
 ///

@@ -20,22 +20,22 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::logging::{Error as LogError, LogEvent};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, Fsm, FsmState, FsmTimeout, FsmView, Props, ReceiveTimeout, ReceiveTimeoutSetting,
   SchedulerSettings, StateTimeout, FSM_TIMER_MAX_DELAY,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::WakeSignal;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_port::{Clock, WakeSignal};
 
 const SYSTEM_NAME: &str = "SchedulerSettingsMaxDelayTest";
 const TICK_20MS: Duration = Duration::from_millis(20);

@@ -16,15 +16,15 @@
 
 use core::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Props, Terminated,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::{EventClass, EventStream};
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;

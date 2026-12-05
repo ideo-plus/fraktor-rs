@@ -17,11 +17,11 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::kernel::actor::logging::{
+use fraktor_actor_kernel::kernel::actor::logging::{
   Debug, Error, EventSink, Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter, Warning,
 };
-use fraktor_actor::kernel::actor::{DeadLetter, Dropped, Props};
-use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::actor::{DeadLetter, Dropped, Props};
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 const MESSAGE_CLASS: &str = "pekkoMessageClass";

@@ -31,16 +31,11 @@ use std::sync::Mutex;
 use std::vec::Vec;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor::SuppressedDeadLetter;
-use fraktor_actor::kernel::actor::Terminated;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props, SuppressedDeadLetter, Terminated};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 
 struct Sink;
 
@@ -59,7 +54,7 @@ enum Seen {
 
 type Log = Arc<Mutex<Vec<Seen>>>;
 
-fn subscribe_collector(system: &mut ActorSystem, stream: fraktor_actor::kernel::event::EventStream) -> Log {
+fn subscribe_collector(system: &mut ActorSystem, stream: fraktor_actor_kernel::kernel::event::EventStream) -> Log {
   let log: Log = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&log);
   let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {

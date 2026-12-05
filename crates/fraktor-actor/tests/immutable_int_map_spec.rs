@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 
-use fraktor_actor::kernel::immutable_int_map::ImmutableIntMap;
+use fraktor_actor_kernel::kernel::immutable_int_map::ImmutableIntMap;
 
 struct SplitMix64 {
   state: u64,

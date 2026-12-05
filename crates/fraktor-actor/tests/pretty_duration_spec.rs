@@ -30,7 +30,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
+use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 
 fn finite(nanos: u64) -> PrettyDurationInput {
   PrettyDurationInput::Finite(Duration::from_nanos(nanos))

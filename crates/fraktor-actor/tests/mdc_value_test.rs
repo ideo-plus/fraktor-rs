@@ -23,10 +23,10 @@
 
 use std::collections::BTreeMap;
 
-use fraktor_actor::kernel::actor::logging::{
+use fraktor_actor_kernel::kernel::actor::logging::{
   empty_mdc, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning,
 };
-use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 #[derive(Debug, PartialEq)]

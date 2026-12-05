@@ -35,16 +35,11 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::DeadLetterLogLimit;
-use fraktor_actor::kernel::actor::DeadLetterSettings;
-use fraktor_actor::kernel::actor::Dropped;
-use fraktor_actor::kernel::actor::PoisonPill;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor::Terminated;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Dropped, PoisonPill, Props, Terminated,
+};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_port::Clock;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;

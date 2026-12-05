@@ -16,8 +16,8 @@
 
 //! The policy that a test actor applies to each message before queuing it.
 
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::message::Message;
 
 use crate::test_kit::AutoPilotControl;
 

@@ -22,7 +22,7 @@ use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
-use fraktor_actor::kernel::pattern::{retry, retry_with};
+use fraktor_actor_kernel::kernel::pattern::{retry, retry_with};
 
 const DELAY: Duration = Duration::from_millis(100);
 

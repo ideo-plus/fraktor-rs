@@ -36,16 +36,13 @@ use std::thread::ThreadId;
 use std::vec::Vec;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::DeadLetterSuppression;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor::SuppressedDeadLetter;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DeadLetter, DeadLetterSuppression, Props, SuppressedDeadLetter,
+};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 
 struct Sink;
 

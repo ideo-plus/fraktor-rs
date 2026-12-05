@@ -16,8 +16,8 @@
 
 use core::any::Any;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext};
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
+use fraktor_actor_kernel::kernel::message::Message;
 
 use super::TestActorRef;
 use crate::event_filter::EventFilter;

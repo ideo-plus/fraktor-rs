@@ -27,16 +27,17 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{Debug, LogEvent};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
-use fraktor_actor::kernel::event::{EventClass, EventStream};
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::supervision::{FailureCatcher, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
+use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_port::supervision::FailureCatcher;
 
 const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);

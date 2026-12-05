@@ -51,23 +51,23 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::adaptor::UnwindCatcher;
-use fraktor_actor::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel, Warning};
-use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel, Warning};
+use fraktor_actor_kernel::kernel::actor::test_support::{FsmControl, FsmTimerKind};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, CurrentState, DeadLetter, DebugSettings, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView,
   PoisonPill, Props, StateTimeout, SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated, Transition,
   FSM_TIMER_MAX_DELAY,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_port::Clock;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
@@ -89,7 +89,7 @@ fn counting_fsm(probe: ActorRef) -> Fsm<&'static str, u32> {
   fsm.when(
     "start",
     move |context: &mut ActorContext<'_>,
-          _view: &fraktor_actor::kernel::actor::FsmView<&'static str>,
+          _view: &fraktor_actor_kernel::kernel::actor::FsmView<&'static str>,
           event: &Message,
           data: &u32| {
       match *event.downcast_ref::<&'static str>()? {
@@ -107,7 +107,7 @@ fn counting_fsm(probe: ActorRef) -> Fsm<&'static str, u32> {
   fsm.when(
     "next",
     |_context: &mut ActorContext<'_>,
-     _view: &fraktor_actor::kernel::actor::FsmView<&'static str>,
+     _view: &fraktor_actor_kernel::kernel::actor::FsmView<&'static str>,
      _event: &Message,
      _data: &u32| None,
   );

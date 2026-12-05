@@ -25,7 +25,7 @@
 use core::convert::Infallible;
 use std::panic::{self, AssertUnwindSafe};
 
-use fraktor_actor::kernel::switch::Switch;
+use fraktor_actor_kernel::kernel::switch::Switch;
 
 struct SplitMix64 {
   state: u64,

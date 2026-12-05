@@ -27,16 +27,12 @@
 
 use std::sync::{mpsc, Arc};
 
-use fraktor_actor::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor::{DeadLetter, Kill, PoisonPill},
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    event::EventClass,
-    message::Message,
-  },
-};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::{DeadLetter, Kill, PoisonPill};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
 use crate::{ErrorEvent, World};

@@ -24,17 +24,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorIdentity, DeadLetter, Identify, NotInfluenceReceiveTimeout, PoisonPill, PoolKind, Props,
   ReceiveTimeout, RouterConfig, UnhandledMessage,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::routing::Broadcast;
-use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::routing::Broadcast;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))

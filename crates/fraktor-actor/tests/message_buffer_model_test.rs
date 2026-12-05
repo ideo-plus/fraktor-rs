@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use fraktor_actor::kernel::message_buffer::{MessageBuffer, MessageBufferMap};
+use fraktor_actor_kernel::kernel::message_buffer::{MessageBuffer, MessageBufferMap};
 
 struct SplitMix64(u64);
 

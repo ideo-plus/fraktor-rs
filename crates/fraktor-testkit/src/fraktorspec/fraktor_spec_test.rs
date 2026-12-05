@@ -20,13 +20,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::EventStream;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventStream;
+use fraktor_actor_kernel::kernel::message::Message;
 
 use super::FraktorSpec;
 use crate::event_filter::EventFilter;

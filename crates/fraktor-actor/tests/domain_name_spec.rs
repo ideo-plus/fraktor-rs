@@ -54,11 +54,11 @@
 //   `WireFormatError::Truncated`, the original's read past the end of the
 //   message.
 //
-// The port's types live at `fraktor_actor::kernel::io::dns`. Until they exist
+// The port's types live at `fraktor_actor_kernel::kernel::io::dns`. Until they exist
 // the file does not compile: that compile error is the intended red for this
 // node.
 
-use fraktor_actor::kernel::io::dns::{DomainName, WireFormatError, WireReader};
+use fraktor_actor_kernel::kernel::io::dns::{DomainName, WireFormatError, WireReader};
 
 fn label(s: &str) -> Vec<u8> {
   let mut bytes = vec![u8::try_from(s.len()).unwrap()];

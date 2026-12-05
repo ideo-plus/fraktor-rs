@@ -24,10 +24,10 @@ use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, Status};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::pattern::{pipe_to, pipe_to_selection};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Status};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::{pipe_to, pipe_to_selection};
 use fraktor_testkit::{fraktorspec::FraktorSpec, test_kit::TestProbe};
 
 const VALUE: i32 = 42;

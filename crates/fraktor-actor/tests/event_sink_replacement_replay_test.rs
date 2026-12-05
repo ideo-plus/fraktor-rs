@@ -31,13 +31,9 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor::logging::{EventSink, LogEvent},
-    actor_system::ActorSystem,
-  },
-};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use serde::Deserialize;
 
 type Log = Arc<Mutex<Vec<String>>>;

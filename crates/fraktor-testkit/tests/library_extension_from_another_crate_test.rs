@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Expands `fraktor_actor::library_extension!` in a crate that does not
+//! Expands `fraktor_actor_kernel::library_extension!` in a crate that does not
 //! depend on linkme.
 //!
 //! fraktor-testkit lists only fraktor-actor among the crates the macro's
@@ -25,8 +25,8 @@
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::extension::{Extension, ExtensionError, ExtensionId};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId};
 
 /// An extension registered from this crate.
 struct RegisteredHere;
@@ -44,7 +44,7 @@ impl ExtensionId for RegisteredHereId {
   }
 }
 
-fraktor_actor::library_extension!(RegisteredHereId);
+fraktor_actor_kernel::library_extension!(RegisteredHereId);
 
 #[test]
 fn a_registration_from_another_crate_reaches_a_new_system() {

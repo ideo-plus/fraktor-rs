@@ -27,7 +27,7 @@
 // exercised by these eight cases; supplementary regression tests in the
 // kernel pin them.
 
-use fraktor_actor::kernel::wildcard_index::{WildcardIndex, WildcardIndexError};
+use fraktor_actor_kernel::kernel::wildcard_index::{WildcardIndex, WildcardIndexError};
 
 fn empty_index() -> WildcardIndex<i32> {
   WildcardIndex::new()

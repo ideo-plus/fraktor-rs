@@ -46,10 +46,10 @@
 // tab-separated options input uses real tabs (`\t`).
 //
 // The port's `ResolvConfParser` and `ResolvConf` live at
-// `fraktor_actor::kernel::io::dns`. Until they exist the file does not compile:
+// `fraktor_actor_kernel::kernel::io::dns`. Until they exist the file does not compile:
 // that compile error is the intended red for this node.
 
-use fraktor_actor::kernel::io::dns::{ResolvConf, ResolvConfParser};
+use fraktor_actor_port::dns::{ResolvConf, ResolvConfParser};
 
 fn parse(text: &str) -> ResolvConf {
   ResolvConfParser::parse_lines(text.split(['\n', '\r'])).expect("the resolv.conf must parse")

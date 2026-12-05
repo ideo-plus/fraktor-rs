@@ -16,8 +16,8 @@
 
 //! The recipes that start the test actors.
 
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 
 use crate::test_actors::EchoActor;
 use crate::test_actors::ForwardActor;

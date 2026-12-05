@@ -61,14 +61,14 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fraktor_actor::kernel::actor::test_support::ActorHandle;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, Props, ReceiveTimeout, ReceiveTimeoutSetting, SuppressedDeadLetter, Terminated,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::RunOutcome;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_port::supervision::RunOutcome;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};

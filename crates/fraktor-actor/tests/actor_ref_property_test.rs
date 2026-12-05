@@ -22,15 +22,12 @@ mod support {
 
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::{
-  adaptor::{ChannelBoundary, UnwindCatcher},
-  kernel::{
-    actor::{Actor, ActorContext, Props},
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    message::Message,
-  },
-};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
 use support::SplitMix64;
 
 const NAMES: [&str; 4] = ["alpha", "beta", "gamma", "delta"];

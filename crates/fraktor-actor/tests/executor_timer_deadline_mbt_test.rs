@@ -46,17 +46,18 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{Error as LogError, LogEvent};
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, Fsm, FsmState, FsmView, Props, ReceiveTimeout, ReceiveTimeoutSetting, SchedulerSettings,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, TickOutcome};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_port::scheduler::TickOutcome;
+use fraktor_actor_port::Clock;
 use serde::Deserialize;
 
 const PROBE_MS: i64 = 200;
