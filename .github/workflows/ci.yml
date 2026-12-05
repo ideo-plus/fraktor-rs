@@ -39,6 +39,315 @@ env:
   MBT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
 
 jobs:
+  escalation-controls:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-landing-c795e668f-v1-c795e668f'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Measure six Clippy lints and reject one manual assertion
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-landing-c795e668f-v1-c795e668f'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 7f4fed28143c895264f87fdadf421dc7b8f05529 c795e668fa6ec27e9bd875ab45740241007c40b6 <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor-kernel/src/kernel/actor_system/pre_restart_exception_tests.rs')
+          cond="message.downcast_ref::<&'static str>()"
+          guard_old='    if '+cond+' == Some(&"boom") {\n      panic!("Expected");\n    }'
+          guard_new='    assert!('+cond+' != Some(&"boom"), "Expected");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old));return s.replace(old,new)
+          def names(s):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+          def equal(old,new):
+              assert old[:old.index(guard_old)].count('\n')+1==123
+              assert 'impl Actor for Failing {\n  fn receive' in old
+              assert subst(old,guard_old,guard_new)==new
+              assert names(old)==names(new) and len(names(old))==3
+
+          from collections import Counter
+          from pathlib import Path
+          import json
+          import subprocess as sp
+          import sys
+
+          base, head = sys.argv[1:3]
+          target = Path('crates/fraktor-actor-kernel/src/kernel/actor_system/pre_restart_exception_tests.rs')
+          def source(ref):
+              return sp.check_output(['git', 'show', ref + ':' + str(target)], text=True)
+          old, new = map(source, (base, head))
+          assert target.read_text() == new
+          equal(old,new)
+
+          names = ('needless_pass_by_value','unreachable','manual_assert','missing_const_for_fn','must_use_candidate')
+          def clippy(targets, extra=()):
+              cmd = ['cargo','clippy','--workspace',targets,'--message-format=json','--','-D','warnings',*extra]
+              p = sp.run(cmd, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+              ds = []
+              for line in p.stdout.splitlines():
+                  msg = json.loads(line)
+                  if msg.get('reason') == 'compiler-message':
+                      ds.append(msg['message'])
+              return p.returncode, ds, p.stderr
+
+          def diagnostic_sites(ds):
+              return {(m['code']['code'],s['file_name'],s['line_start'],s['column_start'])
+                      for m in ds if (m.get('code') or {}).get('code','').startswith('clippy::')
+                      for s in m['spans'] if s['is_primary']}
+
+          def strict(label,s,want):
+              anchor='\n\nuse alloc::string::{String, ToString};'
+              assert s.count(anchor)==1
+              target.write_text(s.replace(anchor,'\n#![deny(clippy::manual_assert)]\nuse alloc::string::{String, ToString};'))
+              code, ds, err=clippy('--all-targets')
+              errors=[m for m in ds if m['level']=='error']
+              found=diagnostic_sites(errors)
+              assert code==(101 if want else 0) and len(found)==len(errors)==want,(label,code,found,err[-2500:])
+              for lint,path,row,col in found:
+                  assert (lint,path)==('clippy::manual_assert',str(target)) and s.splitlines()[row-1].strip().startswith('if ')
+              print('DENY',label,'exit='+str(code),sorted(found),flush=True)
+              return found
+
+          def inventory(label, s):
+              target.write_text(s)
+              result=set()
+              for scope, lint_names in [('--all-targets', names),('--lib',('expect_used',))]:
+                  flags=[flag for name in lint_names for flag in ('--force-warn','clippy::'+name)]
+                  code, ds, err = clippy(scope,flags)
+                  assert code==0,(scope,code,err[-2500:])
+                  vals = {r for r in diagnostic_sites(ds) if r[0][8:] in lint_names}
+                  result.update(vals)
+              counts=Counter(r[0] for r in result)
+              print('INVENTORY',label,json.dumps(dict(sorted(counts.items()))),'expect_build='+str(sum(n=='clippy::expect_used' and f.endswith('/build.rs') for n,f,_,_ in result)),flush=True)
+              return result
+
+          try:
+              original=strict('parent',old,1)
+              strict('fixed',new,0)
+              before, after = inventory('parent',old), inventory('fixed',new)
+              removed=before-after
+              assert removed==original and not after-before,(removed,original,after-before)
+              assert not [r for r in after if r[0]=='clippy::manual_assert' and r[1]==str(target)]
+              print('REMOVED',sorted(removed),'ADDED',sorted(after-before),flush=True)
+              for name,path,line,col in sorted(after):
+                  print('CLIPPY_SITE',name,path,line,col,sep='\t')
+          finally:
+              target.write_text(new)
+          sp.run(['git','diff','--exit-code','--',str(target)],check=True)
+          PROOF
+      - name: Compare escalation paths, boundaries and panic payloads
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-landing-c795e668f-v1-c795e668f'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 7f4fed28143c895264f87fdadf421dc7b8f05529 c795e668fa6ec27e9bd875ab45740241007c40b6 <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor-kernel/src/kernel/actor_system/pre_restart_exception_tests.rs')
+          cond="message.downcast_ref::<&'static str>()"
+          guard_old='    if '+cond+' == Some(&"boom") {\n      panic!("Expected");\n    }'
+          guard_new='    assert!('+cond+' != Some(&"boom"), "Expected");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old));return s.replace(old,new)
+          def names(s):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+          def equal(old,new):
+              assert old[:old.index(guard_old)].count('\n')+1==123
+              assert 'impl Actor for Failing {\n  fn receive' in old
+              assert subst(old,guard_old,guard_new)==new
+              assert names(old)==names(new) and len(names(old))==3
+
+          import hashlib,sys,os
+          ref,head=sys.argv[1:3]
+          before,after=[git('show',r+':'+str(f)) for r in (ref,head)]
+          equal(before,after)
+          assert f.read_text()==after
+          affected='a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_child_as_its_sender'
+          helper=r'''
+          std::thread_local! { static PROOF_ROWS: std::cell::RefCell<alloc::vec::Vec<String>> = const { std::cell::RefCell::new(alloc::vec::Vec::new()) }; }
+          fn proof_mark(s:String) {
+            std::eprintln!("R1698|{s}");
+            PROOF_ROWS.with(|rec| rec.borrow_mut().push(s));
+          }
+          fn proof_input(m:&Message)->String {
+            if let Some(s)=m.downcast_ref::<&'static str>() { return std::format!("str({s})"); }
+            if let Some(s)=m.downcast_ref::<String>() { return std::format!("String({s})"); }
+            if let Some(v)=m.downcast_ref::<u8>() { return std::format!("u8({v})"); }
+            String::from("other")
+          }
+          fn proof_guard(m:&Message,guard:impl FnOnce()) {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(guard)) {
+              Ok(())=>proof_mark(std::format!("guard|{}|return",proof_input(m))),
+              Err(e)=>{
+                if let Some(t)=e.downcast_ref::<&'static str>() { proof_mark(std::format!("guard|{}|panic|static-str|{t}",proof_input(m))); }
+                else if let Some(t)=e.downcast_ref::<String>() { proof_mark(std::format!("guard|{}|panic|String|{t}",proof_input(m))); }
+                else { proof_mark(String::from("guard|unknown")); }
+                std::panic::resume_unwind(e)
+              }
+            }
+          }
+          '''
+          neighbors=r'''
+            let prior = errors.lock().unwrap().len();
+            for index in 0..5 {
+              match index {
+                0=>child.tell("", guardian.clone()),
+                1=>child.tell("Boom", guardian.clone()),
+                2=>child.tell("boom!", guardian.clone()),
+                3=>child.tell(String::from("boom"), guardian.clone()),
+                _=>child.tell(7u8, guardian.clone()),
+              }
+              system.run_until_idle();
+              assert!(seen_sender.lock().unwrap().is_none() && seen_failure_message.lock().unwrap().is_none(),"neighbor unexpectedly restarted the parent");
+              assert_eq!(errors.lock().unwrap().len(),prior,"neighbor changed the event sequence");
+              assert!(!system.is_actor_terminated(&child) && !system.is_actor_terminated(&parent),"neighbor terminated an actor");
+              proof_mark(std::format!("boundary|{index}|parent-and-child-alive|no-restart|no-new-event"));
+            }
+          '''
+          def instrument(src,bounds=False):
+              original=guard_old if guard_old in src else guard_new
+              src=subst(src,original,'    proof_guard(&message, || {\n'+original+'\n    });')
+              anchor='    *self.seen_sender.lock().unwrap() = Some(context.sender());'
+              src=subst(src,anchor,'    proof_mark(std::format!("pre_restart|sender={}|reason={:?}|Failure={}",context.sender().path().name(),_reason.downcast_ref::<&\'static str>(),message.is_some_and(|m|m.is::<Failure>())));\n'.replace("\'","'")+anchor)
+              origdec='|_, _| panic!("Parent won\'t")'.replace("\'","'")
+              src=subst(src,origdec,'|child,kind| { proof_mark(std::format!("decider|{}|{kind:?}",child.path().name())); panic!("Parent won\'t") }'.replace("\'","'"))
+              anchor='  child.tell("boom", guardian.clone());'
+              src=subst(src,anchor,(neighbors if bounds else '')+anchor)
+              # The original sink already captures published causes. Observe that same call,
+              # without adding subscriptions, actor traffic, locks from the product, or scheduler turns.
+              k='    self.errors.lock().unwrap().push(RecordedError {'
+              src=subst(src,k,'    if let Some(n)=event.cause_name() { proof_mark(std::format!("error|{}|{n}|{:?}|{}",event.log_source(),event.cause_message(),event.message())); }\n'+k)
+              k='  let seen = seen_sender.lock().unwrap().clone();'
+              src=subst(src,k,'  proof_mark(std::format!("parent-event|{}|{}|{}",pre_restart[0].log_source,pre_restart[0].cause_message.as_deref().unwrap(),pre_restart[0].message));\n'+k)
+              k='/// An all-for-one guardian'
+              idx=src.index(k);part=src[:idx].rstrip();assert part.endswith('}')
+              src=part[:-1]+r'''
+            PROOF_ROWS.with(|r| {
+              let rows=r.borrow();
+              assert!(rows.iter().any(|v|v=="guard|str(boom)|panic|static-str|Expected"),"original child panic payload: {rows:?}");
+            });
+          }'''+src[idx-2:]
+              k='  assert_eq!(error.to_string(), "Kill");';src=subst(src,k,k+'\n  proof_mark(std::format!("killed|{}|{}",error.message(),error));')
+              k='  assert_eq!(pre_restart[0].message, "sibling pre_restart boom");'
+              src=subst(src,k,k+'\n  proof_mark(std::format!("sibling-event|{}|{}|{}",pre_restart[0].log_source,pre_restart[0].cause_message.as_deref().unwrap(),pre_restart[0].message));')
+              return src+'\n'+helper
+          def run(s,label,blocking=False):
+              f.write_text(s)
+              cmd=['cargo','test','-j2','--locked','--manifest-path','tools/kernel-source-tests/Cargo.toml','--lib','--no-default-features','--features','test-support,blocking-api' if blocking else 'test-support','::pre_restart_exception_tests::','--','--test-threads=1','--show-output']
+              p=sp.run(cmd,capture_output=True,text=True,env=dict(os.environ,CARGO_TERM_COLOR='never',RUST_BACKTRACE='0',CARGO_INCREMENTAL='1'))
+              out=p.stdout+'\n'+p.stderr
+              cases={n.split('::')[-1]:state for n,state in re.findall(r'^test ([\w:]+) \.\.\. (ok|FAILED)$',out,re.M)}
+              if set(cases)!=set(names(before)):print(out[-9000:],flush=True);raise AssertionError((label,p.returncode,cases))
+              return p.returncode,cases,out
+          def passrun(s,label,blocking=False):
+              code,cases,out=run(s,label,blocking)
+              if code or set(cases.values())!={'ok'}:print(out[-10000:],flush=True);raise AssertionError((label,code,cases))
+              return cases,[r[6:] for r in out.splitlines() if r.startswith('R1698|')]
+          def require(rows,bounds):
+              # These events come from the existing test hosts and its publicly recorded exception.
+              for k in ('guard|str(boom)|panic|static-str|Expected','decider|c|MessageHandling','killed|Kill|Kill'):
+                  assert rows.count(k)==1,(k,rows)
+              assert any(v.startswith('pre_restart|sender=c|') and v.endswith('Failure=true') for v in rows),rows
+              assert any(v.startswith('parent-event|') and 'exception in preRestart(class &str, class ' in v and v.endswith("|Don't wanna!") for v in rows),rows
+              assert any(v.startswith('sibling-event|') and 'IllegalStateException' in v and v.endswith('|sibling pre_restart boom') for v in rows),rows
+              if bounds:
+                  for i,inp in enumerate(['str()','str(Boom)','str(boom!)','String(boom)','u8(7)']):
+                      assert rows.count('guard|'+inp+'|return')==1,rows
+                      assert rows.count('boundary|'+str(i)+'|parent-and-child-alive|no-restart|no-new-event')==1,rows
+          def negative(s,label,needle):
+              code,cases,out=run(s,label)
+              bad=[n for n,v in cases.items() if v=='FAILED']
+              assert code==101 and bad==[affected] and needle in out,(label,code,bad,needle,out[-3500:])
+              print('NEGATIVE',label,affected,'exit=101',repr(needle),flush=True)
+          try:
+              records={};boundary={}
+              for label,s in (('parent',before),('fixed',after)):
+                  normal,_=passrun(s,label);print('SUITE',label,'exit=0',sorted(normal),flush=True)
+                  blocking,_=passrun(s,label+' blocking',True);print('SUITE_BLOCKING',label,'exit=0',sorted(blocking),flush=True)
+                  _,rows=passrun(instrument(s),label+' trace');require(rows,False)
+                  _,extended=passrun(instrument(s,True),label+' boundary');require(extended,True)
+                  records[label]=rows;boundary[label]=extended
+              for key,data in [('TRACE',records),('BOUNDARY',boundary)]:
+                  rows=data['parent'];assert rows==data['fixed'],(key,data)
+                  print(key+'_MATCH',len(rows),'records',hashlib.sha256(('\n'.join(rows)+'\n').encode()).hexdigest(),flush=True)
+                  for row in rows: print(key+'_ROW',row,flush=True)
+              negative(subst(after,guard_new,guard_new.replace('&"boom"','&"boomer"')),'missing-trigger','left: 0')
+              for label,repl in [('payload-type','    if '+cond+' == Some(&"boom") { std::panic::panic_any(String::from("Expected")); }'),('payload-text',guard_new.replace('Expected','Unexpected'))]:
+                  negative(subst(instrument(after),guard_new,repl),label,'original child panic payload')
+              owned=guard_new.replace(' != Some(&"boom")',' != Some(&"boom") && message.downcast_ref::<String>().map(String::as_str) != Some("boom")')
+              negative(subst(instrument(after,True),guard_new,owned),'owned-input','neighbor unexpectedly restarted the parent')
+              negative(subst(after,'Some(context.sender())','Some(context.self_ref())'),'wrong-sender','is not the failed child')
+              negative(subst(after,'msg.is::<Failure>()',"msg.is::<&'static str>()"),'wrong-envelope','is not '+chr(96)+'Some(Failure)'+chr(96))
+          finally:
+              f.write_text(after)
+              sp.run(['git','diff','--exit-code','--',str(f)],check=True)
+          PROOF
+      - name: Read the typed restart reason and the original child failure
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-landing-c795e668f-v1-c795e668f'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 7f4fed28143c895264f87fdadf421dc7b8f05529 c795e668fa6ec27e9bd875ab45740241007c40b6 <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor-kernel/src/kernel/actor_system/pre_restart_exception_tests.rs')
+          cond="message.downcast_ref::<&'static str>()"
+          guard_old='    if '+cond+' == Some(&"boom") {\n      panic!("Expected");\n    }'
+          guard_new='    assert!('+cond+' != Some(&"boom"), "Expected");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old));return s.replace(old,new)
+          def names(s):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+          def equal(old,new):
+              assert old[:old.index(guard_old)].count('\n')+1==123
+              assert 'impl Actor for Failing {\n  fn receive' in old
+              assert subst(old,guard_old,guard_new)==new
+              assert names(old)==names(new) and len(names(old))==3
+
+          import sys,os
+          base,head=sys.argv[1:3]
+          before,after=[git('show',r+':'+str(f)) for r in (base,head)]
+          equal(before,after)
+          observation=r'''
+              let hook = _reason.downcast_ref::<crate::kernel::actor::logging::Error>().expect("hook reason is a logging::Error");
+              let reason = hook.with_cause_ref::<&'static str,_>(|v| *v).expect("available hook cause");
+              let child = message.and_then(|m|m.downcast_ref::<Failure>()).expect("hook has a Failure envelope");
+              let payload = child.cause_payload.as_ref().expect("Failure carries the child's panic");
+              let borrowed = payload.with_ref::<&'static str,_>(|v| *v).expect("available borrowed cause");
+              let owned = payload.with_ref::<String,_>(Clone::clone).expect("available owned cause");
+              std::eprintln!("T1698|Error|{}|{:?}|{}|{:?}|Failure|{}|{}|{:?}|{}|{:?}|{:?}",hook.cause_name().unwrap(),reason,hook.message(),context.sender().path().name(),child.child.path().name(),child.cause_type,child.kind,child.message,borrowed,owned);
+          '''
+          def measure(label,source):
+              f.write_text(subst(source,'    *self.seen_sender.lock().unwrap() = Some(context.sender());',observation+'\n    *self.seen_sender.lock().unwrap() = Some(context.sender());'))
+              v=sp.run(['cargo','test','-j2','--locked','--manifest-path','tools/kernel-source-tests/Cargo.toml','--lib','--no-default-features','--features','test-support','::pre_restart_exception_tests::','--','--test-threads=1','--show-output'],capture_output=True,text=True,env=dict(os.environ,CARGO_TERM_COLOR='never',RUST_BACKTRACE='0',CARGO_INCREMENTAL='1'))
+              out=v.stdout+'\n'+v.stderr
+              rows=[l for l in out.splitlines() if l.startswith('T1698|')]
+              assert v.returncode==0 and len(rows)==1 and '3 passed; 0 failed' in out,(label,v.returncode,rows,out[-6000:])
+              print('TYPED_HOOK',label,'exit=0',rows[0],flush=True)
+              return rows[0]
+          try:
+              a=measure('parent',before);b=measure('fixed',after);assert a==b
+              correct='T1698|Error|&str|Some("Parent won'+chr(39)+'t")|Parent won'+chr(39)+'t|"c"|Failure|c|&str|MessageHandling|Expected|Some("Expected")|None'
+              assert a==correct,(a,correct)
+              wrong=measure('changed-text',subst(after,guard_new,guard_new.replace('Expected','Altered')))
+              assert wrong!=correct and wrong.endswith('|Altered|Some("Altered")|None')
+              typewrong=measure('changed-type',subst(after,guard_new,'    if '+cond+' == Some(&"boom") { std::panic::panic_any(String::from("Expected")); }'))
+              assert typewrong!=correct and typewrong.endswith('|Expected|None|Some("Expected")')
+              print('TYPED_MATCH exact hook Error and Failed envelope; both single-site controls distinguished',flush=True)
+          finally:
+              f.write_text(after);sp.run(['git','diff','--exit-code','--',str(f)],check=True)
+          PROOF
+      - name: Compare public APIs on the actual two revisions
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-landing-c795e668f-v1-c795e668f'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          uv run python3 scripts/pub_api_diff.py --base 7f4fed28143c895264f87fdadf421dc7b8f05529 --head c795e668fa6ec27e9bd875ab45740241007c40b6 --summary "$GITHUB_STEP_SUMMARY"
+
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
     runs-on: ubuntu-latest
