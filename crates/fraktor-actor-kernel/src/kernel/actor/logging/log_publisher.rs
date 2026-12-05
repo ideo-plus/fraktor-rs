@@ -195,6 +195,7 @@ impl LogPublisher {
     let log_class = self.log_class.value();
     let actor_log_class = self.actor_log_class;
     match level {
+      | LogLevel::Off => {},
       | LogLevel::Error => {
         self.publish(Error::new(self.log_source.clone(), log_class, &message).with_diagnostics(mdc, actor_log_class))
       },
