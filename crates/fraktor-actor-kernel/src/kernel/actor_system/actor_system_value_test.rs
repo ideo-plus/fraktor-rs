@@ -25,6 +25,7 @@ use core::time::Duration;
 
 use std::sync::Mutex;
 
+use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Kill;
@@ -3107,4 +3108,47 @@ fn weak_actor_system_dead_letters_panics_after_system_is_dropped() {
   let weak = system.downgrade();
   drop(system);
   let _ = weak.dead_letters();
+}
+
+/// Subscribes a recorder of `Debug` events to the system's stream, then
+/// subscribes a second reference, and returns the debug texts the recorder saw.
+fn subscription_debug_texts(setup: ActorSystemSetup) -> Vec<String> {
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let observer = Arc::clone(&seen);
+  let mut system = ActorSystem::with_setup("EventStreamDebug", Arc::new(ChannelBoundary::new()), setup);
+  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      observer.lock().unwrap().push(debug.message().to_string());
+    }
+  });
+  let other = system.function_ref("other", |_sender: &ActorRef, _message: Message| {});
+  let stream = system.event_stream();
+  let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
+  assert!(stream.subscribe(Some(recorder), debug_channel).expect("the recorder is not null"));
+  let subscribing = alloc::format!("subscribing {} to channel", other.path());
+  assert!(stream.subscribe(Some(other), crate::kernel::event::EventClass::any()).expect("the reference is not null"));
+  system.run_until_idle();
+  let texts = seen.lock().unwrap().iter().filter(|text| text.starts_with(&subscribing)).cloned().collect();
+  system.terminate();
+  texts
+}
+
+/// Pekko `ActorSystemImpl` builds its stream with
+/// `new EventStream(this, DebugEventStream)` (ActorSystem.scala:984), so
+/// `pekko.actor.debug.event-stream = on` makes the system's own stream
+/// publish its subscriptions.
+#[test]
+fn the_event_stream_debug_setting_makes_the_system_stream_publish_subscriptions() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(crate::kernel::actor::DebugSettings::defaults().with_event_stream(true));
+
+  assert_eq!(subscription_debug_texts(setup).len(), 1);
+}
+
+/// Negative control of the case above: with the default settings
+/// (`pekko.actor.debug.event-stream = off`, the only behaviour before the
+/// setting existed) the system's stream publishes no subscription.
+#[test]
+fn the_system_stream_publishes_no_subscription_without_the_event_stream_debug_setting() {
+  assert!(subscription_debug_texts(ActorSystemSetup::empty()).is_empty());
 }

@@ -94,9 +94,19 @@ impl FraktorSpec {
   /// dispatcher's own id is the one the system uses, because the
   /// caller's definitions are placed before the testkit's.
   pub fn with_dispatchers(system_name: &str, configs: Vec<DispatcherConfig>) -> Self {
-    let mut spec = Self::with_hooks_and_dispatchers(system_name, Box::new(NoHooks), None, configs);
-    spec.hooks.at_startup(&mut spec.test_kit);
-    spec
+    Self::with_hooks_and_setup(system_name, Box::new(NoHooks), None, configs, ActorSystemSetup::empty())
+  }
+
+  /// Creates the spec whose system starts from `setup`, with no hooks.
+  ///
+  /// Mirrors `PekkoSpec(config)` and `ActorSystem(name, config)` for the
+  /// settings the port takes as typed setup values, such as
+  /// `DebugSettings` for `pekko.actor.debug.*`. The testkit adds its
+  /// calling-thread dispatcher definitions to `setup`, replacing any
+  /// `Dispatchers` value `setup` holds; use
+  /// [`with_dispatchers`](Self::with_dispatchers) for dispatchers.
+  pub fn with_setup(system_name: &str, setup: ActorSystemSetup) -> Self {
+    Self::with_hooks_and_setup(system_name, Box::new(NoHooks), None, Vec::new(), setup)
   }
 
   fn with_hooks_and_settings(
@@ -104,14 +114,15 @@ impl FraktorSpec {
     hooks: Box<dyn FraktorSpecHooks>,
     factor: Option<TestTimeFactor>,
   ) -> Self {
-    Self::with_hooks_and_dispatchers(system_name, hooks, factor, Vec::new())
+    Self::with_hooks_and_setup(system_name, hooks, factor, Vec::new(), ActorSystemSetup::empty())
   }
 
-  fn with_hooks_and_dispatchers(
+  fn with_hooks_and_setup(
     system_name: &str,
     hooks: Box<dyn FraktorSpecHooks>,
     factor: Option<TestTimeFactor>,
     configs: Vec<DispatcherConfig>,
+    setup: ActorSystemSetup,
   ) -> Self {
     // Every spec's system knows the calling-thread dispatcher, as
     // Pekko's testkit `reference.conf` defines
@@ -121,7 +132,7 @@ impl FraktorSpec {
     let mut definitions = configs;
     definitions
       .push(DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::CallingThread });
-    let setup = ActorSystemSetup::empty().and(Dispatchers::new(definitions));
+    let setup = setup.and(Dispatchers::new(definitions));
     let mut system = ActorSystem::with_setup_and_failure_catcher(
       system_name,
       Arc::new(ChannelBoundary::new()),
