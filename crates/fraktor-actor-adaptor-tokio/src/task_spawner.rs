@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::future::Future;
+use std::thread;
 
 use fraktor_actor_port::TaskSpawner;
 use tokio::runtime::Handle;
@@ -41,5 +42,15 @@ impl TaskSpawner for TokioSpawner {
 
   fn spawn_blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     self.0.spawn_blocking(work)
+  }
+
+  fn detached_dropper<T: Send + 'static>(&self) -> impl FnOnce(T) + Send + 'static {
+    let handle = self.0.clone();
+    move |value| {
+      drop(thread::spawn(move || {
+        let _entered = handle.enter();
+        drop(value);
+      }));
+    }
   }
 }
