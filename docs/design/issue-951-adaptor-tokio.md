@@ -1,6 +1,6 @@
 # #951 adaptor-tokio の crate（#931 S11）
 
-- 状態：S11 の前半。port だけに依存する crate と、port の契約の試験を入れる。バンドルへの配線は、S10 の確定に合わせて別の PR で入れ、その PR で #951 を閉じる（副元帥 msg_95f5d71eead2、中将 msg_871914dad90b）。
+- S11 の前半は [#1066](https://github.com/ideo-plus/fraktor-rs/pull/1066) で Tokio adaptor と契約試験を追加した。後半は S10 で分けた workspace とバンドルに接続する。
 - 元の設計：`docs/design/issue-931-crate-split.md` の §7、§9.3、決定 D8。
 
 ## 入れるもの
@@ -26,22 +26,16 @@ port の trait ごとに、契約の1項目を1つの汎用の関数にし、std
 | port | 項目の数 | 元にした試験 |
 |:---|---:|:---|
 | `Transport<E>` | 8 | adaptor-std の `boundary_test.rs`（#1015 の2本を含む）。2つの待ちが2つの post を1つずつ取る項目を足した |
-| `WakeSignal` | 3 | adaptor-std の `dispatch_test.rs` |
+| `WakeSignal` | 4 | adaptor-std の `dispatch_test.rs`。最大時間の待機を通知で終える項目を含む（#1068） |
 | `Clock` | 2 | 新規 |
 | `SchedulerTick` の driver | 3 | adaptor-std の `scheduler_test.rs`。driver を止めた後に wheel を進めない項目を足した |
 
 adaptor-std の単体の試験は、そのまま残す。
 
-## S10 までの仮の置き場所と、S10 での移し方
+## workspace と CI
 
-ルートの Cargo.toml とバンドルは、S10 の確定まで触らない。そのため次の3つは仮の形である。
+`fraktor-actor-adaptor-tokio` はルートの workspace に属し、ルートの `Cargo.lock` と lint 設定を使う。`scripts/check_crate_dependencies.py` が fraktor 内の依存先を `fraktor-actor-port` に限る。
 
-1. `crates/fraktor-actor-adaptor-tokio` は、単独の workspace として立つ。Cargo.toml に空の `[workspace]` とルートの lint の写しを持ち、Cargo.lock も crate の中に持つ。S10 でルートの workspace のメンバーにし、`[workspace]`、lint の写し、crate の Cargo.lock を消す。
-2. 契約の試験は `tools/port-contract-verify`（単独の workspace）に置く。S10 でバンドルの `tests/port_contract/` へ移し、この crate を消す。
-3. CI は ci.yml の job `adaptor-tokio` で流す。依存の向きは、この job が `cargo metadata` で確かめる。S10 で `scripts/check_crate_dependencies.py` の `ALLOWED` に adaptor-tokio の行を足し、この job を消す。ルートの `cargo test --workspace`、clippy、fmt が adaptor-tokio を覆うようになるためである。
+契約試験はバンドルの `tests/port_contract/` に置く。CI の `check` では、workspace の既定の試験で std の17件を実行する。バンドルの `--features tokio --test port_contract` では std と tokio の34件を実行する。`--no-default-features` は `thumbv7em-none-eabihf` 向けのビルドで確かめる。
 
-## この PR に入れないもの
-
-- バンドルの feature `tokio`（§4.2）。
-- 新しい公開のパス（`fraktor_actor::tokio::…`。§4.2 の `TokioBoundary` の newtype を含む）。再エクスポートの定義は、オーナーが後で決める。
-- `check_crate_dependencies.py` への行（上の 3）。
+バンドルの feature `tokio` は `std` と Tokio adaptor を有効にする。利用者は `fraktor_actor_adaptor_tokio` の型を直接使う。
