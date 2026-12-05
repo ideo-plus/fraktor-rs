@@ -154,3 +154,18 @@ uv run --with pyyaml python3 ledger/tools/check_needs.py \
 
 - 台帳スキーマの欄の名前と並び（叩き台のまま。粒度、ID、種別、ケース単位の除外は承認済み）
 - 状態遷移を誰（どのステップ）が書き込むかのワークフロー設計
+
+## 実装のある機能の Spec の移植の不足
+
+`tools/spec_port_gaps.py` は、台帳と原典から「fraktor に実装があるのに原典の Spec の移植が足りない
+ノード」の一覧を作り、`docs/baseline/v2.0.0-spec-port-gaps.md` に書く（#1263）。台帳は読むだけで
+書かない。unported のノードは、Spec の主題が fraktor の本番コード（モジュールに対応する crate だけ）に
+見つかったときだけ載せる。判定の規則と既知の漏れの負の対照は、一覧の冒頭と試験
+（`tools/spec_port_gaps_test.py`）にある。
+
+```sh
+uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render   # 一覧を作り直す
+uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check    # コミット済みの一覧との差（差があれば 1）
+```
+
+差は定時の CI（`.github/workflows/spec-port-gaps.yml`、必須ではない）が job summary に出す。
