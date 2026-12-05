@@ -16,8 +16,9 @@ run-name: >-
 # label, no closed `bug` issue and no MBT line in its body ends there, before
 # the full checkout (#1453). The job still runs, because a job's `if` cannot
 # read the labels of the issues the PR closes. A merge group is always judged.
-# The job reports and succeeds; scripts/bug_pr_mbt.py --enforce is the form
-# for requiring it.
+# The MBT step reports and succeeds; scripts/bug_pr_mbt.py --enforce is the
+# form for requiring it. The shift-left step (scripts/bug_pr_shift_left.py)
+# fails the job when a closed bug has no stage or no check.
 on:
   pull_request:
     branches: [main]
@@ -92,3 +93,29 @@ jobs:
             args=(pr --number "$PR_NUMBER" --base "$PR_BASE" --expect-head "$PR_HEAD")
           fi
           python3 scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The same PR body names, per closed bug, the earliest stage that could
+      # have caught it and the check added there (docs/design/bug-shift-left.md).
+      # Unlike the MBT evidence, this step fails when the section is missing.
+      # SHIFT_LEFT_SINCE is when the step came in: the PRs opened before it
+      # are not judged, so a new rule does not stop the PRs already open. A PR
+      # the triage finds no bug in closes no bug issue, so it is skipped too.
+      - name: Judge the shift-left section of each closed bug issue
+        if: steps.triage.outputs.judge != 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
+          SHIFT_LEFT_SINCE: "2026-12-06T12:00:00Z"
+        run: |
+          if [[ "$EVENT" == merge_group ]]; then
+            args=(merge-group --base "$GROUP_BASE" --head "$GROUP_HEAD" --head-ref "$GROUP_REF")
+          else
+            args=(pr --number "$PR_NUMBER" --base "$PR_BASE" --expect-head "$PR_HEAD")
+          fi
+          python3 scripts/bug_pr_shift_left.py --since "$SHIFT_LEFT_SINCE" --repo "$GITHUB_REPOSITORY" --enforce --annotate "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
