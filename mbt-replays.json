@@ -223,6 +223,28 @@
       "test": "kernel_crate::kernel::pattern::retry::tests::retry_mbt_test::retry_rejects_each_mutant_at_the_step_it_changes"
     }
   },
+  "crates/fraktor-actor/specs/router_mailbox_selection.qnt": {
+    "router-mailbox-selection": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/router_mailbox_selection_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "fixture": "crates/fraktor-actor/tests/fixtures/router_mailbox_selection.json",
+      "generator": "scripts/mailbox_selection_fixtures.py",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::router_mailbox_selection_mbt_test::router_mailboxes_match_the_quint_trace"
+    },
+    "router-mailbox-selection-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/router_mailbox_selection_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "fixture": "crates/fraktor-actor/tests/fixtures/router_mailbox_selection.json",
+      "generator": "scripts/mailbox_selection_fixtures.py",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::router_mailbox_selection_mbt_test::router_mailboxes_reject_the_quint_counterexamples"
+    }
+  },
   "crates/fraktor-actor/specs/system_replay_tail.qnt": {
     "system-replay-tail": {
       "source": "crates/fraktor-actor-kernel/src/kernel/executor/closed_mailbox_system_messages/system_replay_tail_mbt_test.rs",

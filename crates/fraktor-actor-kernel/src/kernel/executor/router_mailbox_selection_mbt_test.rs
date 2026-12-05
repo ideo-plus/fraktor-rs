@@ -16,7 +16,10 @@
 
 //! Replays Quint router creation traces through both actor creation entry points.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{
+  string::{String, ToString},
+  vec::Vec,
+};
 use core::any::TypeId;
 
 use serde::Deserialize;
@@ -25,15 +28,16 @@ use spin::Mutex;
 use super::{Actor, ActorContext, ActorRef, ActorSystem, ChannelBoundary, Executor, Message, Props};
 use crate::kernel::{
   actor::{
-    deploy::GroupKind,
+    deploy::{Deployer, DeploymentSection, GroupKind},
     dispatch_settings::{
       DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics, DEFAULT_MAILBOX_ID,
     },
     ActorCreationError, ActorIdentity, BehaviorStack, GroupRouterConfig, Identify, PoolKind, RouterConfig,
   },
   executor::CellLocalState,
-  routing::{GetRoutees, Routees},
+  routing::{AdjustPoolSize, GetRoutees, Routees},
   setup::ActorSystemSetup,
+  supervision::{GuardianSupervisorStrategy, SupervisorStrategy},
   sync::Arc,
 };
 
@@ -56,6 +60,18 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
   }
 }
 
+/// A parent that stops a child that fails, as the user guardian of the
+/// replay does, so that a failed router head is seen closed.
+struct StoppingParent;
+
+impl Actor for StoppingParent {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::stopping_strategy()
+  }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Input {
@@ -65,6 +81,9 @@ struct Input {
   head_needs_control: bool,
   routee_dispatcher_needs_control: bool,
   routee_actor_needs_control: bool,
+  instances: usize,
+  routee_deployment: bool,
+  grow: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -103,6 +122,15 @@ impl Input {
     settings
   }
 
+  /// The routees of `router` are `/router/$N` at the top level and
+  /// `/$parent/router/$N` under the replay's parent.
+  fn deployer(&self) -> Deployer {
+    let absent = DeploymentSection { dispatcher: "absent".to_string(), ..DeploymentSection::default() };
+    let sections = ["/router/*", "/*/router/*"].map(|path| (path.to_string(), absent.clone()));
+    Deployer::from_sections(if self.routee_deployment { sections.to_vec() } else { Vec::new() })
+      .expect("the routee deployments are valid")
+  }
+
   fn props(&self) -> Props {
     let props = if self.routee_actor_needs_control {
       Props::new(|| MailboxProbe::<true>)
@@ -118,7 +146,7 @@ impl Input {
     if self.pool {
       props.with_router(RouterConfig {
         pool: PoolKind::RoundRobin,
-        nr_of_instances: 1,
+        nr_of_instances: self.instances,
         router_dispatcher: Some(HEAD.into()),
       })
     } else {
@@ -130,23 +158,47 @@ impl Input {
     }
   }
 
-  fn replay(&self, parent_context: bool) -> Vec<MailboxObservation> {
-    let setup = ActorSystemSetup::empty().with_setup(self.settings());
+  fn replay(&self, parent_context: bool) -> (Vec<MailboxObservation>, String) {
+    let setup = ActorSystemSetup::empty()
+      .with_setup(self.settings())
+      .with_setup(self.deployer())
+      .with_setup(GuardianSupervisorStrategy::new(SupervisorStrategy::stopping_strategy));
     let mut system = ActorSystem::with_setup("RouterMailboxSelection", Arc::new(ChannelBoundary::new()), setup);
     Executor::lend(system.executor_for_test(), |executor| {
       executor.register_control_message(TypeId::of::<GetRoutees>());
     });
-    let parent = parent_context.then(|| system.actor_of(Props::empty()));
+    let parent = parent_context.then(|| system.actor_of(Props::new(|| StoppingParent)));
     system.run_until_idle();
     match spawn(&mut system, parent.as_ref(), self.props()) {
-      | Ok(head) => observe_mailboxes(&mut system, head),
+      | Ok(head) => {
+        let observed = observe_mailboxes(&mut system, &head);
+        let growth = if self.grow { grow(&mut system, &head) } else { String::new() };
+        (observed, growth)
+      },
       | Err(ActorCreationError::Configuration(_)) => {
         assert!(spawn(&mut system, parent.as_ref(), Props::empty()).is_ok(), "{}", self.name);
-        Vec::new()
+        (Vec::new(), String::new())
       },
       | Err(error) => panic!("{}: {error}", self.name),
     }
   }
+}
+
+/// Grows the pool `head` by one routee and names what that left.
+fn grow(system: &mut ActorSystem, head: &ActorRef) -> String {
+  let children =
+    |system: &ActorSystem| Executor::lend(system.executor_for_test(), |executor| executor.children_of(head));
+  let before = children(system).len();
+  head.tell(AdjustPoolSize::new(1), system.dead_letters());
+  system.run_until_idle();
+  let growth = if head.is_mailbox_closed() {
+    "head-failed"
+  } else if children(system).len() > before {
+    "added"
+  } else {
+    "unchanged"
+  };
+  String::from(growth)
 }
 
 fn spawn(system: &mut ActorSystem, parent: Option<&ActorRef>, props: Props) -> Result<ActorRef, ActorCreationError> {
@@ -160,9 +212,9 @@ fn spawn(system: &mut ActorSystem, parent: Option<&ActorRef>, props: Props) -> R
   }
 }
 
-fn observe_mailboxes(system: &mut ActorSystem, head: ActorRef) -> Vec<MailboxObservation> {
+fn observe_mailboxes(system: &mut ActorSystem, head: &ActorRef) -> Vec<MailboxObservation> {
   system.run_until_idle();
-  let routees = Executor::lend(system.executor_for_test(), |executor| executor.children_of(&head));
+  let routees = Executor::lend(system.executor_for_test(), |executor| executor.children_of(head));
   let delivered = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&delivered);
   let probe = system.function_ref("mailbox-replies", move |_, message| {
@@ -172,7 +224,7 @@ fn observe_mailboxes(system: &mut ActorSystem, head: ActorRef) -> Vec<MailboxObs
       sink.lock().push(String::from(*reply.correlation_id().downcast_ref::<&'static str>().unwrap()));
     }
   });
-  core::iter::once(head)
+  core::iter::once(head.clone())
     .chain(routees)
     .map(|actor| {
       let (capacity, stash) = Executor::lend(system.executor_for_test(), |executor| executor.capacities_of(&actor));
@@ -193,6 +245,13 @@ fn observe_mailboxes(system: &mut ActorSystem, head: ActorRef) -> Vec<MailboxObs
 struct Step {
   input: Input,
   observed: Vec<MailboxObservation>,
+  growth: String,
+}
+
+impl Step {
+  fn expected(&self) -> (&[MailboxObservation], &str) {
+    (&self.observed, &self.growth)
+  }
 }
 
 #[derive(Deserialize)]
@@ -203,6 +262,8 @@ struct Traces {
   without_head_check: Step,
   without_routee_dispatcher_check: Step,
   without_routee_actor_check: Step,
+  with_refused_routee_dropped: Step,
+  with_growth_refusal_ignored: Step,
 }
 
 fn traces() -> Traces {
@@ -213,9 +274,10 @@ fn traces() -> Traces {
 fn router_mailboxes_match_the_quint_trace() {
   for step in traces().fixed {
     for parent_context in [false, true] {
+      let (observed, growth) = step.input.replay(parent_context);
       assert_eq!(
-        step.input.replay(parent_context),
-        step.observed,
+        (observed.as_slice(), growth.as_str()),
+        step.expected(),
         "{} (parent_context={parent_context})",
         step.input.name
       );
@@ -231,11 +293,14 @@ fn router_mailboxes_reject_the_quint_counterexamples() {
     trace.without_head_check,
     trace.without_routee_dispatcher_check,
     trace.without_routee_actor_check,
+    trace.with_refused_routee_dropped,
+    trace.with_growth_refusal_ignored,
   ] {
     for parent_context in [false, true] {
+      let (observed, growth) = step.input.replay(parent_context);
       assert_ne!(
-        step.input.replay(parent_context),
-        step.observed,
+        (observed.as_slice(), growth.as_str()),
+        step.expected(),
         "{} (parent_context={parent_context})",
         step.input.name
       );

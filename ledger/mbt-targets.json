@@ -413,6 +413,18 @@
           "quint": "変異 pill_is_a_message は fixture の変異として持ち、仕様の run にはしていない。手元の quint run（--max-steps 8、--max-samples 2000）で invariant の違反を確かめたが、CI の記録はない"
         }
       }
+    },
+    "bug-1186": {
+      "issue": 1186,
+      "behavior": "Pool の routee が deployment の節で拒まれたら、head も routee も登録せずに生成を拒み、実行時に足す routee が拒まれたら head が失敗する",
+      "spec": "crates/fraktor-actor/specs/router_mailbox_selection.qnt",
+      "module": "router_mailbox_selection",
+      "run": "refusedRouteeLeavesNoPoolTest",
+      "replay": "router-mailbox-selection",
+      "evidence": {
+        "operation": "routee の path（/router/*）に未登録の dispatcher を指す節を置き、Pool を作る。routee 0 件の Pool を作って AdjustPoolSize(1) で routee を足す",
+        "observation": "Pool の生成は ConfigurationException で拒まれ、名前 router は空いたまま。足す routee が拒まれると head が失敗して止まる"
+      }
     }
   },
   "retired": {}
