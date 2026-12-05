@@ -57,6 +57,7 @@ Pekko v2.0.0 の `actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.sc
 - `SlowThenBump` と `SlowThenThrow` は、`TestLatch` でアクターを止めているあいだに次のティックを mailbox へ入れる。移植は仮想時刻でその順序を作る。`Bump` か `Throw` を先に積み、時計を次のティックの先へ進めて古い印を後ろに積ませ、その後で mailbox を回す。`ActorSystem::run_until_idle` は、mailbox を回す前に期限の来たタイマを撃つので、この順序になる。
 - `FsmTarget` は、`Fsm` を包むアクターにした。原典の `FSM` のサブクラスが上書きする `preRestart`・`postStop` を、包むアクターの `pre_restart`・`post_stop_with_context` で書く。`super.preRestart` は `Fsm` の `pre_restart`（既定の実装が `Fsm` の `post_stop_with_context` を呼び、`terminate` がタイマを終える）、`super.postStop` は `Fsm` の `post_stop_with_context` に当たる。
 - 原典の `FsmTarget` は、コンストラクタの中で `initialize()` より前に名前付きタイマ "T" を張る。fraktor の `Fsm` は状態関数と遷移ハンドラの外でタイマを張れないので、`initialize()` が起こす最初の遷移 `TheState -> TheState`（原典 `FSM.scala:690-701` も同じ通知を出す）を聞く `on_transition_with_view` のハンドラから張る。`FsmTarget` の状態関数は `stay()` と `stop()` しか返さないので、このハンドラが走るのは個体ごとに最初の遷移の1回だけである。利用者から見た振る舞い（最初のメッセージより前にタイマが張られ、再起動のたびに新しい個体で張り直される）は原典と同じである。`initialize()` を呼ばない機械では張れないというずれは残るので、#1209 で追い、`docs/pekko-differences.md` に一時的なずれとして載せた。
+- Pekko v2.0.0 の TimerSpec.scala（TimerSpec・FsmTimerSpec ほか）の22件は、`initialize()` への依存も `pre_start` からの数え始めも観測しない。したがって #1209 のずれはこのノードに入らず、台帳の TimerSpec は green とする（元帥判断 2026-12-05）。#1209 は開いたまま追う。
 
 ## 公開の口の追加（#1208）
 
