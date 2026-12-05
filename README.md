@@ -1,10 +1,118 @@
-# fraktor-ng-rs
+# fraktor-rs
 
-## License / ライセンス
+A Rust port of Apache Pekko's actor model. It keeps Pekko v2.0.0's behavior as the reference and runs the actor kernel without the standard library.
 
-Files derived from or ported from Apache Pekko (and Akka) are licensed under
-[Apache-2.0](./LICENSE-APACHE). See [NOTICE](./NOTICE) for the required upstream
-attribution notices. Each source file states its license in the
-`SPDX-License-Identifier` header at the top of the file.
+[English](README.md) | 日本語
 
-Apache Pekko（および Akka）に由来・移植したファイルは `Apache-2.0` です（[LICENSE-APACHE](./LICENSE-APACHE) と [NOTICE](./NOTICE) を参照してください）。各ファイルのライセンスは、ファイル先頭の `SPDX-License-Identifier` ヘッダーで確認できます。
+[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
+[![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
+[![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
+
+> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`), and the port is still closing the differences from Pekko listed in [docs/pekko-differences.md](docs/pekko-differences.md). The kernel builds without `std` (checked against `thumbv7em-none-eabihf` in CI).
+
+## Highlights
+
+- **Follows Pekko v2.0.0 semantics.** Behavior is decided case by case against the Pekko v2.0.0 source, and every place where this port still differs is recorded in [docs/pekko-differences.md](docs/pekko-differences.md).
+- **The actor kernel is `no_std`.** The kernel builds without the standard library and reaches its environment only through ports, so the same code can run on a standard-library host or an embedded target.
+- **Port & Adaptor split.** The kernel talks to the outside world through traits in `fraktor-actor-port`. The standard library and Tokio each provide their own adaptor, and the final binary links exactly one of them.
+- **Progress is tracked in a ledger.** Each Pekko test class is a node in [ledger/nodes.yaml](ledger/nodes.yaml), so what is ported and what is not is recorded in one place.
+
+## Quickstart
+
+### Requirements
+
+- Rust with the stable toolchain ([rust-toolchain.toml](rust-toolchain.toml) names `stable`)
+- Git
+
+### Install
+
+Add the dependencies to `Cargo.toml` from Git. The crates are not published to crates.io.
+
+```toml
+[dependencies]
+fraktor-actor = { git = "https://github.com/ideo-plus/fraktor-rs" }
+fraktor-actor-kernel = { git = "https://github.com/ideo-plus/fraktor-rs" }
+```
+
+### Run
+
+```sh
+cargo run
+```
+
+The program in [Usage](#usage) prints `Hello, pekko!`. It needs nothing beyond a fresh `cargo new` binary crate whose `Cargo.toml` has the two dependencies above.
+
+## Usage
+
+An actor receives a `Message` and answers its sender through `ActorContext`. The example below defines an actor that echoes its message back, sends it one message, and prints the reply.
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor::kernel::actor::{Actor, ActorContext};
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::message::Message;
+
+struct Echo;
+
+impl Actor for Echo {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let sender = context.sender();
+    context.tell(&sender, message);
+  }
+}
+
+fn main() {
+  let mut system = ActorSystem::new("hello", Arc::new(ChannelBoundary::new()));
+  attach_wait_driver(&system);
+
+  let echo = system.actor_of_named(fraktor_actor::kernel::actor::Props::new(|| Echo), "echo").expect("start echo");
+  let reply = system.actor_selection(&echo.path()).ask("Hello, pekko!").await_result(Duration::from_secs(1));
+  println!("{}", reply.downcast_ref::<&str>().expect("the echoed text"));
+
+  system.close().expect("close the system");
+}
+```
+
+The system is driven by the calling thread: `ActorSystem::new` builds it, `actor_of_named` starts an actor, and `actor_selection(..).ask(..)` sends a message and waits for the reply. `attach_wait_driver` lets a thread wait inside `await_result`.
+
+## Crate layout
+
+| Crate | Role | `std` |
+|:---|:---|:---|
+| `fraktor-actor-port` | The traits through which the kernel reaches its environment (execution host, clock, spawner, and so on). | `no_std` |
+| `fraktor-actor-kernel` | The actor kernel itself, written against the port traits. | `no_std` |
+| `fraktor-actor-adaptor-std` | The port implementations on the standard library. | `std` |
+| `fraktor-actor-adaptor-tokio` | The port implementations on Tokio. | Tokio |
+| `fraktor-actor` | The bundle a user depends on. It re-exports the kernel and provides the `std` and `tokio` features. | Optional |
+| `fraktor-testkit` | Test actors and probes for testing code built on the kernel. | `std` |
+
+**Port & Adaptor.** The kernel never calls the standard library or a runtime directly. It reaches the outside world only through the traits in `fraktor-actor-port`, and `fraktor-actor-adaptor-std` or `fraktor-actor-adaptor-tokio` supplies those traits for a concrete environment. The final binary links exactly one execution host. Because the kernel depends on the port alone, the same kernel code builds for a standard-library host and for an embedded target such as `thumbv7em-none-eabihf`.
+
+The bundle `fraktor-actor` takes the `std` feature by default and also offers `tokio`. The convenience imports a user will rely on are still being defined and will be settled before the first release, so use the paths shown above for now.
+
+## Documentation
+
+- Design decisions: [docs/decisions/](docs/decisions/)
+- Differences from Pekko v2.0.0: [docs/pekko-differences.md](docs/pekko-differences.md)
+- The actor-typed porting plan: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
+- The progress ledger: [ledger/README.md](ledger/README.md)
+- How this repository is built and checked: [AGENTS.md](AGENTS.md)
+
+## Getting help
+
+- Issues: https://github.com/ideo-plus/fraktor-rs/issues
+- Before reporting a difference from Pekko, check [docs/pekko-differences.md](docs/pekko-differences.md). If it is already listed, the place to restore it is written there.
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) carries the rules every change follows, and the table in it pairs each rule with the local command that checks it. Pekko v2.0.0 semantics come first, and a test comes before the port of each case.
+
+## License
+
+Apache-2.0. See [LICENSE-APACHE](LICENSE-APACHE).
+
+This product is a Rust port of parts of [Apache Pekko](https://pekko.apache.org/). Files derived from or ported from Apache Pekko (and Akka) keep the notices required by the Apache License, Version 2.0; the complete notices are in [NOTICE](NOTICE). Each source file states its license in the `SPDX-License-Identifier` header at the top of the file.
