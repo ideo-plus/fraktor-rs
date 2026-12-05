@@ -3275,7 +3275,8 @@ impl SharedTables {
         .router()
         .map(|router| router.router_dispatcher.as_deref())
         .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
-        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()));
+        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()))
+        .or_else(|| props.custom_router().map(|_| None));
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
@@ -4142,9 +4143,19 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let deferred = origin == SpawnOrigin::External;
-    if let Some(group_config) = props.group_router().cloned() {
-      let head_dispatcher = group_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-      let Some(logic) = routing_logic_for_group(&group_config.kind) else {
+    let head = if let Some(group_config) = props.group_router() {
+      let head_dispatcher =
+        group_config.router_dispatcher.clone().unwrap_or_else(|| String::from(DEFAULT_DISPATCHER_ID));
+      let router = routing_logic_for_group(&group_config.kind).map(|logic| Router::new(logic, Vec::new()));
+      Some((head_dispatcher, router, group_config.paths.clone()))
+    } else {
+      props
+        .custom_router()
+        .map(|custom| (String::from(DEFAULT_DISPATCHER_ID), Some(custom.create_router()), Vec::new()))
+    };
+    if let Some((head_dispatcher, router, paths)) = head {
+      let head_dispatcher = head_dispatcher.as_str();
+      let Some(router) = router else {
         let problem = Self::router_queue_problem(&path, &props);
         let head_props =
           props.for_router_head(head_dispatcher, || RouterHeadActor { routed: None, mode: RouterHeadMode::Group });
@@ -4164,8 +4175,7 @@ impl SharedTables {
         | Ok(built) => built,
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
-      let routed =
-        Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+      let routed = Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), router, self.dead_letters()));
       let head_props = props.for_router_head(head_dispatcher, {
         let routed = Arc::clone(&routed);
         move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
@@ -4183,12 +4193,11 @@ impl SharedTables {
         require_unique_name,
         capacities,
       )?;
-      let initial_routees = group_config
-        .paths
+      let group_routees = paths
         .iter()
         .map(|path_str| Routee::ActorSelection(self.actor_selection_for_group(&head_ref, path_str)))
         .collect();
-      routed.set_routees(initial_routees);
+      routed.add_routees(group_routees);
       return Ok(head_ref);
     }
 
