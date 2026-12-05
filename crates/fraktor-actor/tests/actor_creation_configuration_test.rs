@@ -1355,10 +1355,9 @@ fn weak_handle_child_whose_mailbox_throws_is_refused_with_the_thrown_value_as_ca
   assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
 
-// A weak handle can name a router head as the parent of an ordinary child.
-// Only a routee a head starts lets the thrown value unwind, so this child is
-// refused with the value as its cause like any other (ActorRefProvider.scala
-// L711-725).
+// A weak handle can name a router head as the parent of an ordinary child,
+// which is refused with the thrown value as its cause like any other
+// (ActorRefProvider.scala L711-725).
 #[test]
 fn weak_handle_child_of_a_router_head_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
   let mut system = error_mailbox_system("ThrowingWeakChildOfRouterHeadMailbox");
@@ -1400,17 +1399,64 @@ impl MessageQueueFactory for ThrowsAfter {
   }
 }
 
-// A pool's head makes its routees after it is registered, so a routee whose
-// mailbox throws is not turned into a refusal the pool would drop: the value
-// unwinds out of the creation as it did before, until a refused routee fails
-// the pool (#1186).
+// A routee is created by the head's `context.actorOf`, whose refusal fails
+// the router's creation with a ConfigurationException naming the router's and
+// the routees' configuration (ActorRefProvider.scala L745-762). Nothing stays
+// registered, so the name is free again.
+fn assert_refused_routee_queue(result: Result<ActorRef, ActorCreationError>, head: &str) {
+  let error = match result {
+    | Err(ActorCreationError::Configuration(error)) => error,
+    | other => panic!("expected ConfigurationException for a throwing routee mailbox, got {other:?}"),
+  };
+  assert_eq!(
+    error.to_string(),
+    format!(
+      "configuration problem while creating [{head}] with router dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox] and routee dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]"
+    )
+  );
+  let routee = error
+    .source()
+    .and_then(|source| source.downcast_ref::<ConfigurationException>())
+    .expect("the routee's refusal is the cause");
+  let prefix = format!("configuration problem while creating [{head}/$");
+  assert!(routee.to_string().starts_with(&prefix), "unexpected routee message: {routee}");
+  assert!(routee
+    .to_string()
+    .ends_with("] with dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]"));
+  assert_eq!(routee.with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
+}
+
 #[test]
-fn pool_whose_routee_mailbox_throws_does_not_return_a_pool_short_of_routees() {
+fn pool_whose_routee_mailbox_throws_is_refused_and_leaves_its_name_free() {
   let mut system = mailbox_system("ThrowingRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
   let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
-  let props = Props::empty().with_mailbox(ERROR_MAILBOX).with_router(router);
+  let starts = Arc::new(AtomicUsize::new(0));
+  let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
 
-  let unwound = catch_unwind(AssertUnwindSafe(|| system.try_actor_of(props, Some("pool"))))
-    .expect_err("the routee's thrown value must not become a pool short of routees");
-  assert_eq!(unwound.downcast_ref::<DeliberateFailure>(), Some(&FAILURE));
+  assert_refused_routee_queue(
+    system.try_actor_of(props.clone(), Some("pool")),
+    "pekko://ThrowingRouteeMailbox/user/pool",
+  );
+  assert!(system.try_actor_of(props, Some("pool")).is_ok(), "the refused pool left its name taken");
+  system.run_until_idle();
+  assert_eq!(starts.load(Ordering::SeqCst), 1, "only the routee of the accepted pool starts");
+}
+
+#[test]
+fn child_pool_whose_routee_mailbox_throws_is_refused_to_its_parent() {
+  let mut system = mailbox_system("ThrowingChildRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
+  let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let starts = Arc::new(AtomicUsize::new(0));
+  let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
+  let (refused, slot, retry) = in_context(&mut system, &parent, move |context| {
+    let refused = context.actor_of(props.clone(), "pool");
+    let slot = context.child("pool");
+    let retry = context.actor_of(props.clone(), "pool");
+    (refused, slot, retry)
+  });
+
+  assert_refused_routee_queue(refused, "pekko://ThrowingChildRouteeMailbox/user/middle/pool");
+  assert!(slot.is_none(), "the refused pool left a child registered");
+  assert!(retry.is_ok(), "the refused pool left its name taken");
 }

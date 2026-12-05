@@ -441,7 +441,7 @@ impl<'a> ActorContext<'a> {
     self.shared.spawn_child(&parent, props, None, strategy)
   }
 
-  /// Starts a routee of this pool head with the props the head verified.
+  /// Starts a routee that this pool head adds while it runs.
   pub(crate) fn spawn_pool_routee(&mut self, props: Props) -> ActorRef {
     let head = self.self_ref();
     self.shared.spawn_pool_routee(&head, props)
