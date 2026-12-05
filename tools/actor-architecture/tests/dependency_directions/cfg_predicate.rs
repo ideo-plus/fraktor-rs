@@ -2,15 +2,18 @@
 
 use syn::{punctuated::Punctuated, Attribute, Meta, Token};
 
-pub(super) fn requires_test(attrs: &[Attribute]) -> bool {
+const EVALUATION_LIMIT: usize = 4_096;
+
+pub(super) fn requires_test(attrs: &[&Attribute]) -> bool {
   let mut options = Vec::new();
   let mut predicates = Vec::new();
-  for attr in attrs.iter().filter(|attr| attr.path().is_ident("cfg")) {
+  for attr in attrs {
     if let Ok(predicate) = attr.parse_args::<Meta>() {
       predicates.push(Predicate::from_meta(predicate, &mut options));
     }
   }
-  !Predicate::All(predicates).satisfiable(&mut vec![None; options.len()])
+  let mut remaining = EVALUATION_LIMIT;
+  !Predicate::All(predicates).possibly_satisfiable(&mut vec![None; options.len()], &mut remaining)
 }
 
 enum Predicate {
@@ -54,16 +57,20 @@ impl Predicate {
     Self::Option(option)
   }
 
-  fn satisfiable(&self, assignments: &mut [Option<bool>]) -> bool {
+  fn possibly_satisfiable(&self, assignments: &mut [Option<bool>], remaining: &mut usize) -> bool {
+    if *remaining == 0 {
+      return true;
+    }
+    *remaining -= 1;
     if let Some(value) = self.evaluate(assignments) {
       return value;
     }
     let next = assignments.iter().position(Option::is_none).expect("unresolved option");
     assignments[next] = Some(false);
-    let mut possible = self.satisfiable(assignments);
+    let mut possible = self.possibly_satisfiable(assignments, remaining);
     if !possible {
       assignments[next] = Some(true);
-      possible = self.satisfiable(assignments);
+      possible = self.possibly_satisfiable(assignments, remaining);
     }
     assignments[next] = None;
     possible

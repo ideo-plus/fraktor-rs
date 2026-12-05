@@ -235,6 +235,59 @@ fn mixed_module_declarations_are_rejected_in_both_orders() {
   }
 }
 
+#[test]
+fn self_crate_aliases_cannot_hide_runtime_references() {
+  let fixture = Fixture::new("self-crate-alias");
+  fixture.write(KERNEL, "src/lib.rs", "extern crate self as kernel_root;\npub mod kernel;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor_system;\npub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel/timeout.rs", "pub fn run() { kernel_root::kernel::actor_system::drive(); }\n");
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-kernel/src/lib.rs:1: self (ArchUnitRust cannot resolve a self crate alias; use crate:: paths)"]
+  );
+
+  fixture.write(KERNEL, "src/lib.rs", "pub mod kernel;\n");
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    "pub fn base() {}\npub fn run() { crate::kernel::timeout::base(); }\n",
+  );
+  assert!(fixture.violations().is_empty());
+}
+
+#[test]
+fn inline_cfg_guards_are_evaluated_together() {
+  let fixture = Fixture::new("inline-cfg-guards");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod timeout;\n");
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    concat!("#[cfg(any(test, unix))]\nmod support {\n", "  #[cfg(any(test, not(unix)))]\n  mod callback_test;\n}\n",),
+  );
+  fixture.write(KERNEL, "src/kernel/timeout/support/callback_test.rs", "");
+  assert!(fixture.violations().is_empty());
+}
+
+#[test]
+fn exhausted_cfg_search_does_not_exempt_a_module() {
+  let fixture = Fixture::new("cfg-evaluation-limit");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod timeout;\n");
+  let repeated_options = (0..16).map(|index| format!("any(option_{index}, not(option_{index}))")).collect::<Vec<_>>();
+  fixture.write(
+    KERNEL,
+    "src/kernel/timeout.rs",
+    &format!(
+      "#[cfg(all({}, any(test, unix), any(test, not(unix))))]\nmod callback_test;\n",
+      repeated_options.join(", ")
+    ),
+  );
+  fixture.write(KERNEL, "src/kernel/timeout/callback_test.rs", "");
+  assert_eq!(
+    fixture.violations(),
+    ["crates/fraktor-actor-kernel/src/kernel/timeout.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/callback_test.rs must be gated by cfg(test)"]
+  );
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {

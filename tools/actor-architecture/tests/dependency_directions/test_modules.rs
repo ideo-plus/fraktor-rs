@@ -6,7 +6,7 @@ use std::{
 };
 
 use archunit::{CargoProject, DependencyReference, ImportKind};
-use syn::{spanned::Spanned, Item};
+use syn::{spanned::Spanned, Attribute, Item};
 
 use super::{actor_crate, cfg_predicate, test_source};
 
@@ -51,7 +51,7 @@ pub(super) fn production_modules<'a>(
     let source = fs::read_to_string(project.root().join(file)).expect("read module declarations");
     let parsed = syn::parse_file(&source).expect("parse module declarations");
     let mut declarations = ModuleDeclarations::default();
-    declarations.inspect(&parsed.items, false);
+    declarations.inspect(&parsed.items, &mut Vec::new());
     findings.extend(declarations.duplicates.iter().map(|(first, line, name)| {
       format!(
         "{file}:{line}: ArchUnitRust cannot inspect repeated module {name} (first declaration at line {first}); put cfg on items within one module"
@@ -78,11 +78,13 @@ struct ModuleDeclarations {
 }
 
 impl ModuleDeclarations {
-  fn inspect(&mut self, items: &[Item], inherited_guard: bool) {
+  fn inspect<'a>(&mut self, items: &'a [Item], cfgs: &mut Vec<&'a Attribute>) {
     let mut siblings = BTreeMap::new();
     for item in items {
       let Item::Mod(module) = item else { continue };
-      let guarded = inherited_guard || cfg_predicate::requires_test(&module.attrs);
+      let enclosing = cfgs.len();
+      cfgs.extend(module.attrs.iter().filter(|attr| attr.path().is_ident("cfg")));
+      let guarded = cfg_predicate::requires_test(cfgs);
       let line = module.span().start().line;
       let name = module.ident.to_string();
       self.test_only.entry((line, name.clone())).and_modify(|previous| *previous &= guarded).or_insert(guarded);
@@ -100,8 +102,9 @@ impl ModuleDeclarations {
         },
       }
       if let Some((_, children)) = &module.content {
-        self.inspect(children, guarded);
+        self.inspect(children, cfgs);
       }
+      cfgs.truncate(enclosing);
     }
   }
 }

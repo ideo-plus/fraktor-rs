@@ -89,6 +89,9 @@ fn violations(root: &Path) -> Vec<String> {
 }
 
 fn forbidden_direction(reference: &DependencyReference, production: bool) -> Option<&'static str> {
+  if production && reference.kind() == ImportKind::ExternCrate && reference.referenced_path() == "self" {
+    return Some("ArchUnitRust cannot resolve a self crate alias; use crate:: paths");
+  }
   if reference.kind() == ImportKind::Mod {
     return None;
   }
