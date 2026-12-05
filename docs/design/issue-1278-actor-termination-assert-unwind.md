@@ -31,7 +31,7 @@ Pekko v2.0.0 の `faultRecreate` は、`preRestart` と `clearActorFields` の�
 
 ## 不変条件
 
-`sysFailureReachesTheSupervisor`：system message の処理が投げた incarnation は、巻き戻しが済んでから、親の答え（`Recreate`、原因つきの `Resume`、`Terminate`、`SupervisorStop`）が届くまで、失敗を持つ（`failed` が空でないか、`FailedFatally`）。この不変条件が見るのは、actor 自身が失敗を持つこと（`failed` と `fatal`）だけである。親へ `Failed` を送ったことは見ない。`failed` を残したまま `tellFailure` の送信だけを失う変異は、この不変条件では捕まらない。
+`sysFailureReachesTheSupervisor`：system message の処理が投げた incarnation は、巻き戻しが済んでから、親の答え（`Recreate`、原因つきの `Resume`、`Terminate`、`SupervisorStop`）が届くまで、失敗を持つ（`failed` が空でないか、`FailedFatally`）。開いている incarnation だけが対象である。親の答えが届く前に `stop` で閉じた incarnation は、`finishTerminate` が `failed` を空にするので対象から外れる。この不変条件が見るのは、actor 自身が失敗を持つこと（`failed` と `fatal`）だけである。親へ `Failed` を送ったことは見ない。`failed` を残したまま `tellFailure` の送信だけを失う変異は、この不変条件では捕まらない。
 
 送ることは、ほかの2つで確かめる。
 
