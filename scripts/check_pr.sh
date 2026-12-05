@@ -60,4 +60,11 @@ for dir in crates/*/; do
   fi
 done
 
+# lock-callback is off by default while main still has violations (#1266).
+# Its violations are listed as warnings and do not fail the gates.
+echo "==> syn checker warnings (lock-callback, not a gate)"
+for dir in crates/*/; do
+  cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
+done
+
 echo "pre-PR gates: ALL PASS"
