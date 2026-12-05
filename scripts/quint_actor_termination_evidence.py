@@ -298,11 +298,13 @@ LABELS = '''
 
 '''
 
-STEP = """    any {
+STEP = """    if (w.unwinding != "") unwind(w.unwinding, rd)
+    else any {
       spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), receive(n, fails, rd), tellRest(n),
       all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
     }"""
-LABELLED_STEP = """    any {
+LABELLED_STEP = """    if (w.unwinding != "") all { unwind(w.unwinding, rd), last' = "unwind" }
+    else any {
       all { spawn(n), last' = labelSpawn(n) },
       all { send(n), last' = labelSend(n) },
       all { stop(n), last' = "stop" },
@@ -347,6 +349,9 @@ DEEP_STATES = {
     # WTermination sets failed = self (unless cleared by Resume(true)).
     "deep_staleFailedSkippedChild": 'w.g.staleFailedSkipped.size() > 0',
     "deep_recreatedUnsuspendedByStaleFailed": 'w.g.recreatedUnsuspended',
+    # #1278: a run of a system message threw (the assert of faultRecreate)
+    # and unwinds.
+    "deep_unwinding": 'w.unwinding != ""',
     "deep_terminatingWithSelfFailed":
         'ACTORS.exists(n => isOpen(w, n) and act(w, n).wait == WTermination and act(w, n).failed == n)',
     "deep_resumedWhileTerminating":
@@ -356,7 +361,7 @@ DEEP_STATES = {
 
 def instrumented(spec):
     # sys_nothing only makes labelRunSys total (runSys needs a system message).
-    labels = sorted(set(re.findall(r'"((?:spawn|send|receive|sys)_?\w*)"', LABELS)) - {"sys_nothing"} | {"stop", "tellRest", "killGuardian"})
+    labels = sorted(set(re.findall(r'"((?:spawn|send|receive|sys)_?\w*)"', LABELS)) - {"sys_nothing"} | {"stop", "tellRest", "killGuardian", "unwind"})
     actions = {
         "action_spawn": [x for x in labels if x.startswith("spawn")],
         "action_send": [x for x in labels if x.startswith("send")],
@@ -365,6 +370,7 @@ def instrumented(spec):
         "action_receive": [x for x in labels if x.startswith("receive")],
         "action_tellRest": ["tellRest"],
         "action_killGuardian": ["killGuardian"],
+        "action_unwind": ["unwind"],
     }
     witnesses = {f"label_{x}": f'last == "{x}"' for x in labels}
     witnesses.update({k: " or ".join(f'last == "{x}"' for x in v) for k, v in actions.items()})

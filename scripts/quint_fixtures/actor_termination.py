@@ -84,13 +84,16 @@ FIXTURE = actor_fixture("actor_termination",
             ("ignore_stale_failed_envelope", "IgnoreStaleFailedEnvelope",
              ("aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest",)),
             ("no_set_failed_on_terminate", "NoSetFailedOnTerminate", ("noSetFailedOnTerminateLeavesFailedUnsetTest",)),
-            ("recreate_unsuspended", "RecreateUnsuspended",
-             ("recreateUnsuspendedRestartsTheSkippedChildTest",)),
             ("resume_siblings", "ResumeSiblings", ("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest",)),
             ("creation_order_children", "CreationOrderChildren",
              ("childSuspendAndRecreateGoByNameTest",)),
             ("creation_order_terminate", "CreationOrderTerminate",
              ("childTerminateGoesByNameTest", "childTerminateOfARetriedStartGoesByNameTest")),
         )
+    ) + (
+        # fraktor before #1150 (#1278): the bug actions that `step` does not
+        # take, after c1's run throws at the assert of faultRecreate.
+        Mutant("assert_bug_goes_on_restarting", (), ("assertBugGoesOnRestartingTest",)),
+        Mutant("unwind_bug_ends_the_process", (), ("unwindBugEndsTheProcessTest",)),
     ),
 )
