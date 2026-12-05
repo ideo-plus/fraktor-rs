@@ -32,12 +32,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
 from bug_pr_mbt_routes import catalog_routes, route_evidence  # noqa: E402
 
-LIST_MARKER = r"^\s*(?:[-*+]\s+|\d+\.\s+)?"
+LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
 EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
 UNNUMBERED_EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外(?!\s*#\d)")
 CLAIM = re.compile(LIST_MARKER + r"MBT\s*#(\d+)\b\s*[:：]?\s*(.*)$")
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
-OPENING_FENCE = re.compile(r"^\s*(`{3,}(?=[^`]*$)|~{3,})")
+OPENING_FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+CLOSING_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 NAME_SEPARATORS = re.compile(r"[\s,、]+")
 
 
@@ -49,16 +50,12 @@ class Declarations:
 
 
 def body_lines(body):
-    """Yield the lines outside HTML comments and code blocks.
-
-    As in CommonMark, a fence closes only on a line of the same character, at least
-    as long as the opening, with nothing else on it.
-    """
+    """Yield the lines outside HTML comments and top-level fenced code blocks."""
     fence = None
     for line in HTML_COMMENT.sub("", body or "").splitlines():
         if fence is not None:
-            stripped = line.strip()
-            if stripped.startswith(fence) and stripped == stripped[0] * len(stripped):
+            match = CLOSING_FENCE.fullmatch(line)
+            if match and match[1].startswith(fence):
                 fence = None
         elif match := OPENING_FENCE.match(line):
             fence = match[1]

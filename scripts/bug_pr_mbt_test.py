@@ -341,13 +341,15 @@ class BugPullRequestTests(unittest.TestCase):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
         self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
-        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay("type::match")}})
         self.repo.write(SOURCE, 'mod r#type { #[test] fn r#match() { replay("aTest"); } }\n' + RUST)
         self.base = self.repo.commit("replay in a module with a raw identifier")
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
-        verdict = self.verdict("MBT #1: type::match")
-        self.assertTrue(verdict.passed, verdict)
-        self.assertIn(f"`{SOURCE}` の `type::match`", verdict.issues[0].details[0])
+        for test in ("type::match", "r#type::r#match"):
+            with self.subTest(test=test):
+                self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay(test)}})
+                verdict = self.verdict(f"MBT #1: {test}")
+                self.assertTrue(verdict.passed, verdict)
+                self.assertIn(f"`{SOURCE}` の `{test}`", verdict.issues[0].details[0])
 
     def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
         targets = json.loads(json.dumps(TARGETS))

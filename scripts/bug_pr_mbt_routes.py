@@ -25,7 +25,7 @@ RUST_TOKENS = re.compile(
     r'|b?"(?:\\.|[^"\\])*"'
     r"|b?'(?:\\.|[^\\'])'"
     r"|'[A-Za-z_][A-Za-z_0-9]*"
-    r"|[A-Za-z_][A-Za-z_0-9]*|\S"
+    r"|(?:r#)?[A-Za-z_][A-Za-z_0-9]*|\S"
 )
 RUST_BLOCK_COMMENT_MARKERS = re.compile(r"/\*|\*/")
 OPENERS = {"(": ")", "[": "]", "{": "}"}
@@ -123,17 +123,18 @@ def rust_test_body(source, test):
     must be the whole of `test` or end it at a `::` boundary.
     """
     tokens = list(rust_tokens(source))
+    test_path = tuple(part.removeprefix("r#") for part in test.split("::"))
     matches = []
     for mods, name, after in rust_test_functions(tokens):
-        path = "::".join((*mods, name))
-        if test != path and not test.endswith(f"::{path}"):
+        path = tuple(part.removeprefix("r#") for part in (*mods, name))
+        if test_path[-len(path):] != path:
             continue
         start = next((position for position in range(after, len(tokens)) if tokens[position] in ("{", ";")), None)
         if start is None or tokens[start] == ";":
             continue
         end = closing_index(tokens, start)
         if end is not None:
-            matches.append((path, tokens[start : end + 1]))
+            matches.append(("::".join(path), tokens[start : end + 1]))
     if len(matches) > 1:
         raise AmbiguousTest(f"`{test}` に合う関数が複数ある: {', '.join(path for path, _ in matches)}")
     return matches[0][1] if matches else None
