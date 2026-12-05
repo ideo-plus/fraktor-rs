@@ -27,6 +27,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from verify_red_test import fixture_env
+
 VERIFY_GREEN = Path(__file__).resolve().parent / "verify_green.py"
 GUARD = Path(__file__).resolve().parents[2] / "scripts" / "local_rust_pause_guard.py"
 
@@ -66,8 +68,8 @@ def run_verify(root: Path, crate: str, check_exit: int, hide: tuple[str, ...] = 
     response.write_text(f"crate: {crate}\n", encoding="utf-8")
     not_paused = root / "rust-build-pause.json"
     write(not_paused, '{"active": false}')
-    env = dict(os.environ, TAKT_PREVIOUS_RESPONSE_FILE=str(response),
-               FAKE_CHECK_AISLOP_EXIT=str(check_exit), FRAKTOR_LOCAL_RUST_PAUSE_FILE=str(not_paused))
+    env = fixture_env(TAKT_PREVIOUS_RESPONSE_FILE=str(response),
+                      FAKE_CHECK_AISLOP_EXIT=str(check_exit), FRAKTOR_LOCAL_RUST_PAUSE_FILE=str(not_paused))
     # 隠す実行物だけを外した PATH を作る。実行物のあるディレクトリごと外すと、
     # 同じディレクトリにある別の実行物（例えば /usr/bin の cargo と node）まで
     # 消えてしまうため、残す実行物へのシンボリックリンクだけを置いた専用の
