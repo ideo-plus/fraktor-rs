@@ -183,10 +183,10 @@ fn replay(rows: &[Row]) -> Result<(), Diverged> {
   Ok(())
 }
 
-fn assert_rejected(json: &str, steps: &[&str]) {
+fn assert_rejected(json: &str, steps: &[&str], fixed: impl Fn(&Observed, &Observed) -> bool) {
   for (run, rows) in runs(json) {
     match replay(&rows) {
-      | Err(diverged) if steps.contains(&diverged.step.as_str()) => {},
+      | Err(Diverged { step, model, probe }) if steps.contains(&step.as_str()) && fixed(&model, &probe) => {},
       | Ok(()) => panic!("{run}: the probe follows the copy from before #1192"),
       | Err(diverged) => panic!("{run}: the probe must leave the copy at one of {steps:?}: {diverged:?}"),
     }
@@ -204,12 +204,20 @@ fn test_actor_auto_receive_replays_the_selected_runs() {
 
 #[test]
 fn test_actor_auto_receive_rejects_the_queued_identify() {
-  assert_rejected(include_str!("test_actor_auto_receive_identify_is_a_message_traces.json"), &["sendIdentify"]);
+  assert_rejected(
+    include_str!("test_actor_auto_receive_identify_is_a_message_traces.json"),
+    &["sendIdentify"],
+    |model, probe| probe.identified == model.identified + 1,
+  );
 }
 
 #[test]
 fn test_actor_auto_receive_rejects_the_queued_kill() {
-  assert_rejected(include_str!("test_actor_auto_receive_kill_is_a_message_traces.json"), &["sendKill"]);
+  assert_rejected(
+    include_str!("test_actor_auto_receive_kill_is_a_message_traces.json"),
+    &["sendKill"],
+    |model, probe| model.running && !probe.running,
+  );
 }
 
 #[test]
@@ -217,5 +225,6 @@ fn test_actor_auto_receive_rejects_the_kept_queue() {
   assert_rejected(
     include_str!("test_actor_auto_receive_queue_is_kept_traces.json"),
     &["sendKill", "sendPoisonPill", "stopTarget"],
+    |model, probe| probe.dead_letters > model.dead_letters,
   );
 }
