@@ -39,7 +39,7 @@ use crate::kernel::actor_system::coordinated_shutdown::{
   CoordinatedShutdownError, CoordinatedShutdownFuture, CoordinatedShutdownSettings, Reason, ShutdownPhase,
 };
 use crate::kernel::actor_system::{TerminationFuture, WeakActorSystem};
-use crate::kernel::execution_host::{catch_unwind, ignore_unwind};
+use crate::kernel::execution_host::{catch_unwind, ignore_unwind, resume_panic};
 use crate::kernel::extension::Extension;
 use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
@@ -102,6 +102,7 @@ impl CoordinatedShutdown {
       executor,
       log,
       terminates_system: AtomicBool::new(false),
+      termination_panic: spin::Mutex::new(None),
       system: spin::Mutex::new(None),
       termination_watcher: TerminationWatcher::new(),
     });
@@ -119,16 +120,25 @@ impl CoordinatedShutdown {
   /// `reference.conf`. The port's settings replace the phases, so a shutdown
   /// whose phases leave it out gets no task, as the original's constructor
   /// without `init` does.
+  ///
+  /// The system's end can unwind, as the close of a boundary without a
+  /// catcher does (#635). The end still completes, so the task waits for it
+  /// as usual, and the call that drove the run resumes the unwind once the
+  /// run has taken its inputs, as the call that terminated the system did
+  /// before the shutdown ran it.
   pub(crate) fn init(&self, system: WeakActorSystem, when_terminated: TerminationFuture) {
     *self.shared.system.lock() = Some(system.clone());
     let shared = self.shared.this.clone();
     let added = self.add_task(PHASE_ACTOR_SYSTEM_TERMINATE, "terminate-system", move || {
-      let terminating = shared.upgrade().is_some_and(|shared| {
+      let shared = shared.upgrade();
+      let terminating = shared.as_ref().is_some_and(|shared| {
         let reason = shared.reason.lock().clone();
         shared.settings.terminate_actor_system(reason.as_deref())
       });
       if terminating {
-        system.final_terminate();
+        if let (Err(payload), Some(shared)) = (catch_unwind(|| system.final_terminate()), &shared) {
+          *shared.termination_panic.lock() = Some(payload);
+        }
       }
       async move {
         if terminating {
@@ -481,6 +491,8 @@ struct Shared {
   executor: Arc<dyn TaskExecutor>,
   log: ShutdownLog,
   terminates_system: AtomicBool,
+  /// The unwind of the system's end, kept for the call that drives the run.
+  termination_panic: spin::Mutex<Option<fraktor_actor_port::PanicPayload>>,
   system: spin::Mutex<Option<WeakActorSystem>>,
   termination_watcher: TerminationWatcher,
 }
@@ -523,7 +535,13 @@ impl Shared {
         | Some(Input::Open) => self.open_phases(),
         | Some(Input::Poll { epoch, index }) => self.poll_task(epoch, index),
         | Some(Input::Deadline { epoch }) => self.expire(epoch),
-        | None => return,
+        | None => {
+          let unwound = self.termination_panic.lock().take();
+          if let Some(payload) = unwound {
+            resume_panic(payload);
+          }
+          return;
+        },
       }
     }
   }
