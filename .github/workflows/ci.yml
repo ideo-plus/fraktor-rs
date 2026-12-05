@@ -39,6 +39,272 @@ env:
   MBT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
 
 jobs:
+  restart-window-controls:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1172-restart-window-paired-v1-23fb8e1ad'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Measure six Clippy lints and reject the manual assertion
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1172-restart-window-paired-v1-23fb8e1ad'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 20fd58ffd545ba43ea5aea42d8e7c9f95fe2c6b7 23fb8e1ad8f5a3ddf4352fef78eb014f3e58a842 <<'PROOF'
+          from pathlib import Path
+          import re, subprocess as sp
+          f=Path('crates/fraktor-actor/tests/restart_window_precision_test.rs')
+          guard_old='    if message.downcast_ref::<Crash>().is_some() {\n      panic!("Crashing...");\n    }'
+          guard_new='    assert!(message.downcast_ref::<Crash>().is_none(), "Crashing...");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old))
+              return s.replace(old,new)
+          def names(s):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+          def equal(old,new):
+              assert old[:old.index(guard_old)].count('\n')+1==105
+              assert 'struct CountingWorker {' in old
+              assert subst(old,guard_old,guard_new)==new
+              assert names(old)==names(new) and len(names(old))==8
+
+          from collections import Counter
+          from pathlib import Path
+          import json
+          import subprocess as sp
+          import sys
+
+          base, head = sys.argv[1:3]
+          target = f
+          def source(ref):
+              return sp.check_output(['git', 'show', ref + ':' + str(target)], text=True)
+          old, new = map(source, (base, head))
+          assert target.read_text() == new
+          equal(old,new)
+
+          names = ('needless_pass_by_value','unreachable','manual_assert','missing_const_for_fn','must_use_candidate')
+          def clippy(targets, extra=()):
+              cmd = ['cargo','clippy','--workspace',targets,'--message-format=json','--','-D','warnings',*extra]
+              p = sp.run(cmd, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+              ds = []
+              for line in p.stdout.splitlines():
+                  msg = json.loads(line)
+                  if msg.get('reason') == 'compiler-message':
+                      ds.append(msg['message'])
+              return p.returncode, ds, p.stderr
+
+          def diagnostic_sites(ds):
+              return {(m['code']['code'],s['file_name'],s['line_start'],s['column_start'])
+                      for m in ds if (m.get('code') or {}).get('code','').startswith('clippy::')
+                      for s in m['spans'] if s['is_primary']}
+
+          def strict(label,s,want):
+              anchor='\n\nuse core::time::Duration;'
+              assert s.count(anchor)==1
+              target.write_text(s.replace(anchor,'\n#![deny(clippy::manual_assert)]\nuse core::time::Duration;'))
+              code, ds, err=clippy('--all-targets')
+              errors=[m for m in ds if m['level']=='error']
+              found=diagnostic_sites(errors)
+              assert code==(101 if want else 0) and len(found)==len(errors)==want,(label,code,found,err[-2500:])
+              for lint,path,row,col in found:
+                  assert (lint,path)==('clippy::manual_assert',str(target)) and s.splitlines()[row-1].strip().startswith('if ')
+              print('DENY',label,'exit='+str(code),sorted(found),flush=True)
+              return found
+
+          def inventory(label, s):
+              target.write_text(s)
+              result=set()
+              for scope, lint_names in [('--all-targets', names),('--lib',('expect_used',))]:
+                  flags=[flag for name in lint_names for flag in ('--force-warn','clippy::'+name)]
+                  code, ds, err = clippy(scope,flags)
+                  assert code==0,(scope,code,err[-2500:])
+                  vals = {r for r in diagnostic_sites(ds) if r[0][8:] in lint_names}
+                  result.update(vals)
+              counts=Counter(r[0] for r in result)
+              print('INVENTORY',label,json.dumps(dict(sorted(counts.items()))),'expect_build='+str(sum(n=='clippy::expect_used' and f.endswith('/build.rs') for n,f,_,_ in result)),flush=True)
+              return result
+
+          try:
+              original=strict('parent',old,1)
+              strict('fixed',new,0)
+              before, after = inventory('parent',old), inventory('fixed',new)
+              removed=before-after
+              assert removed==original and not after-before,(removed,original,after-before)
+              assert not [r for r in after if r[0]=='clippy::manual_assert' and r[1]==str(target)]
+              print('REMOVED',sorted(removed),'ADDED',sorted(after-before),flush=True)
+              for name,path,line,col in sorted(after):
+                  print('CLIPPY_SITE',name,path,line,col,sep='\t')
+          finally:
+              target.write_text(new)
+          sp.run(['git','diff','--exit-code','--',str(target)],check=True)
+          PROOF
+      - name: Compare restart windows, sibling state, messages and panic payloads
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1172-restart-window-paired-v1-23fb8e1ad'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 20fd58ffd545ba43ea5aea42d8e7c9f95fe2c6b7 23fb8e1ad8f5a3ddf4352fef78eb014f3e58a842 <<'PROOF'
+          from pathlib import Path
+          import re, subprocess as sp
+          f=Path('crates/fraktor-actor/tests/restart_window_precision_test.rs')
+          guard_old='    if message.downcast_ref::<Crash>().is_some() {\n      panic!("Crashing...");\n    }'
+          guard_new='    assert!(message.downcast_ref::<Crash>().is_none(), "Crashing...");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old))
+              return s.replace(old,new)
+          def names(s):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+          def equal(old,new):
+              assert old[:old.index(guard_old)].count('\n')+1==105
+              assert 'struct CountingWorker {' in old
+              assert subst(old,guard_old,guard_new)==new
+              assert names(old)==names(new) and len(names(old))==8
+          from collections import Counter
+          from hashlib import sha256
+          import sys
+
+          base, head = sys.argv[1:3]
+          old, new = [git('show', v + ':' + str(f)) for v in (base, head)]
+          equal(old, new)
+          tests = names(old)
+          cmd = ['cargo', 'test', '-j2', '--locked', '-p', 'fraktor-actor', '--test', 'restart_window_precision_test']
+
+          def run_case(source, label, only=None, failure=None):
+              f.write_text(source)
+              options = [only, '--', '--exact'] if only else ['--']
+              r = sp.run(cmd + options + ['--test-threads=1', '--show-output'], stdout=sp.PIPE,
+                         stderr=sp.STDOUT, text=True, timeout=240)
+              selected = re.findall(r'^test (\w+) \.\.\. ', r.stdout, re.M)
+              totals = re.findall(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;', r.stdout, re.M)
+              expected = sorted([only] if only else tests)
+              measured = ('FAILED' if failure else 'ok',str(0 if failure else len(expected)),str(1 if failure else 0),'0','0',str(len(tests)-len(expected)))
+              if (r.returncode != (101 if failure else 0) or selected != expected or totals != [measured]
+                      or (failure and failure not in r.stdout)):
+                  raise AssertionError((label, r.returncode, selected, totals, expected, measured, failure, r.stdout[-7000:]))
+              print('TEST', label, 'exit='+str(r.returncode), 'cases='+str(len(selected)),
+                    'expected failure: '+failure if failure else ','.join(selected), flush=True)
+              return [s for s in r.stdout.splitlines() if s.startswith('OBS|')]
+
+          checkpoint = '  spec.system_mut().run_until_idle();'
+          max_ns = 2_147_483_647 * 1_000_000
+          second_times = [1_000_001, 1_000_000, 1_200_000, max_ns+1, max_ns, 25*86400*10**9, 0, 0]
+
+          def instrument(source, extra=False, override=None):
+              guard = override or (guard_new if guard_new in source else guard_old)
+              capture = '''    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+          GUARD
+              }));
+              if let Err(payload) = observed {
+                let value = if let Some(s) = payload.downcast_ref::<&'static str>() {
+                  format!("static-str={s}")
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                  format!("String={s}")
+                } else {
+                  "other".to_owned()
+                };
+                PANIC_VALUES.lock().unwrap().push(value);
+                std::panic::resume_unwind(payload);
+              }
+              let kind = if message.downcast_ref::<&'static str>().is_some() {
+                "str"
+              } else if message.downcast_ref::<String>().is_some() {
+                "String"
+              } else if message.downcast_ref::<u8>().is_some() {
+                "u8"
+              } else {
+                "other"
+              };
+              eprintln!("OBS|returned|{kind}");'''
+              source = subst(source, guard, capture.replace('GUARD',guard))
+              source = subst(source, 'struct CountingWorker {',
+                             'static PANIC_VALUES: Mutex<Vec<String>> = Mutex::new(Vec::new());\n\nstruct CountingWorker {')
+              for i,t in enumerate(tests):
+                  start=source.index('fn '+t+'() {')
+                  end=source.index('\n}',start)
+                  body=source[start:end]
+                  if extra and i==0:
+                      first='  worker.tell(Crash, spec.test_actor());'
+                      body=body.replace(first,'  worker.tell("Crash", spec.test_actor());\n'
+                                        '  worker.tell(String::from("Crash"), spec.test_actor());\n'
+                                        '  worker.tell(7u8, spec.test_actor());\n'+first,1)
+                  actors=['first','second'] if t.startswith('all_for_one') else ['worker']
+                  segments=body.split(checkpoint)
+                  assert len(segments)==(4 if i>=6 else 3)
+                  output=segments[0]
+                  for j,part in enumerate(segments[1:],1):
+                      output+=checkpoint+'\n'
+                      for actor in actors:
+                          rc=actor+'_restarts' if len(actors)>1 else 'restarts'
+                          pc=actor+'_pings' if len(actors)>1 else ('_pings' if '(worker, _pings,' in body else 'pings')
+                          output+=(f'  eprintln!("OBS|round|{t}|{j}|{{}}|{actor}|{{}}|{{}}|{{}}", '
+                                   f'clock.monotonic().as_nanos(), {rc}.load(Ordering::SeqCst), '
+                                   f'{pc}.load(Ordering::SeqCst), spec.system().is_actor_terminated(&{actor}));\n')
+                      output+=('  let seen: Vec<_> = PANIC_VALUES.lock().unwrap().drain(..).collect();\n'
+                               f'  eprintln!("OBS|cause|{t}|{j}|{{}}", seen.join(","));\n'
+                               '  assert_eq!(seen, ["static-str=Crashing..."], "unexpected Crash payload");\n'+part)
+                  source=source[:start]+output+source[end:]
+              return source
+
+          def check_observations(rows, extra):
+              expected = []
+              for i,t in enumerate(tests):
+                  for j,now in enumerate(([0,second_times[i],0] if i>=6 else [0,second_times[i]]),1):
+                      stop=(i in (1,4) and j==2) or j==3
+                      restarts=j-1 if stop else j
+                      pings=0 if i in (1,4) else restarts
+                      for actor in (['first','second'] if t.startswith('all_for_one') else ['worker']):
+                          expected.append(f'OBS|round|{t}|{j}|{now}|{actor}|{restarts}|{pings}|{str(stop).lower()}')
+                      expected.append(f'OBS|cause|{t}|{j}|static-str=Crashing...')
+              if extra:
+                  expected.extend('OBS|returned|'+s for s in ('str','String','u8'))
+              assert Counter(rows)==Counter(expected),(Counter(rows)-Counter(expected),Counter(expected)-Counter(rows))
+
+          try:
+              for label,source in [('original',old),('candidate',new)]:
+                  run_case(source,label)
+              for extra in (False, True):
+                  a=run_case(instrument(old,extra),'parent boundary='+str(extra))
+                  b=run_case(instrument(new,extra),'fixed boundary='+str(extra))
+                  check_observations(a, extra)
+                  check_observations(b, extra)
+                  assert a==b,(a,b)
+                  for row in a: print(row)
+                  print('MATCH',len(a),sha256('\n'.join(a).encode()).hexdigest(),'with unknown message types' if extra else 'original inputs',flush=True)
+              run_case(subst(new,guard_new,guard_new.replace('<Crash>','<u8>')), 'missed Crash',tests[0],
+                       'the first crash at t=0 restarts the worker')
+              run_case(subst(new,'self.pings.fetch_add(1','self.pings.fetch_add(2'), 'double-count Ping',tests[0],
+                       'the post-restart ping is served')
+              run_case(subst(new,'clock.set(Duration::from_millis(1) + Duration::from_nanos(1));',
+                            'clock.set(Duration::from_millis(1));'), 'truncated window inclusive point',tests[0],
+                       'the crash at 1ms + 1ns reopens the truncated 1ms window')
+              run_case(subst(new,'clock.set(Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS));',
+                            'clock.set(Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS) + Duration::from_nanos(1));'),
+                       'capped window plus one nanosecond',tests[4],'the second crash on the Int.MaxValue ms boundary is denied')
+              run_case(subst(new,'SupervisorStrategy::all_for_one(1, RestartWindow::Within(Duration::from_micros(1_500)))',
+                            'SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(Duration::from_micros(1_500))).with_decider(restart_on_throwable)'),
+                       'leave sibling running',tests[2],'second sibling restarts on initial crash')
+              run_case(subst(new,'SupervisorStrategy::all_for_one(2, RestartWindow::Within(THIRTY_DAYS))',
+                            'SupervisorStrategy::all_for_one(3, RestartWindow::Within(THIRTY_DAYS))'),
+                       'permit a third failure',tests[7],'third failure inside the 30-day window does not restart first')
+              for title,guard in [
+                  ('changed cause text',guard_new.replace('Crashing...','Altered')),
+                  ('owned cause instead of borrowed','    if message.downcast_ref::<Crash>().is_some() { std::panic::panic_any(String::from("Crashing...")); }'),
+                  ('treat String as Crash',guard_new.replace('::<Crash>().is_none()', '::<Crash>().is_none() && message.downcast_ref::<String>().is_none()')),
+              ]:
+                  changed=subst(new,guard_new,guard)
+                  run_case(instrument(changed,True,guard), title,tests[0],'unexpected Crash payload')
+          finally:
+              f.write_text(new)
+          sp.run(['git','diff','--exit-code','--',str(f)], check=True)
+          PROOF
+      - name: Compare public APIs on the actual two revisions
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1172-restart-window-paired-v1-23fb8e1ad'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          uv run python3 scripts/pub_api_diff.py --base 20fd58ffd545ba43ea5aea42d8e7c9f95fe2c6b7 --head 23fb8e1ad8f5a3ddf4352fef78eb014f3e58a842 --summary "$GITHUB_STEP_SUMMARY"
+
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
     runs-on: ubuntu-latest
