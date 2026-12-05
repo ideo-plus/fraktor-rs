@@ -205,9 +205,11 @@ S12 の実装で、刻みごとの step の数を測って、費用の推定を�
 
 `TokioTickDriver` は step を1件ずつ `spawn_blocking` に渡す。眠る場合は Tokio の timer を使う。`close` は scheduler を閉じ、`Notify` で眠っている task を起こす。`shutdown` はループの join を待つので、成功後に callback が使う資源を片づけられる。待っている側がキャンセルされても、join handle を保持して次の呼び出しで待てる。`SchedulerTick` の契約は既存の3操作を使う。
 
-系の非同期駆動では、バンドルが `fraktor_actor::adaptor::spawn_system` で `ActorSystem` を組み立てる。初期化で取り出した `ActorRef` は実行中も使える。runtime に載る `Future` は kernel が所有し、メッセージを1件処理するごとに他の task に譲る。仕事を待つ間は、境界の通知と kernel が求めた最短の期限を `AsyncWakeSignal` に渡す。系に属する scheduler の進行も同じ kernel の経路が持つ。Tokio 側は `TaskSpawner` を実装し、渡された `Future` の実行と join だけを担う。`SpawnedActorSystem::shutdown` は停止を要求し、kernel が終了を進めた task を join する。
+系の非同期駆動では、バンドルが `fraktor_actor::adaptor::spawn_system` で `ActorSystem` を組み立てる。初期化で取り出した `ActorRef` は実行中も使える。kernel の `Future` が `TaskSpawner::spawn_blocking` に同期処理を1回ずつ渡し、join が済んでから次へ進む。`run_one` が呼ぶ scheduler の callback とアクターの処理、および `terminate` が呼ぶ終了処理は、同じ runtime の blocking pool で動く。仕事を待つ間は、境界の通知と kernel が求めた最短の期限を `AsyncWakeSignal` に渡す。Tokio 側は `TaskSpawner` を実装し、kernel から渡された処理を実行して join の結果を返す。`SpawnedActorSystem::shutdown` は停止を要求し、kernel の駆動を join する。
 
 修正前は current-thread runtime で step が worker を塞ぎ、解放を送る task が step のタイムアウトまで動けなかった。ブランチ CI の `a_blocking_step_leaves_the_runtime_worker_free` が `SendError` で失敗した。 [修正前の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47462696648/job/145491852232)
+
+`spawn_system` の結合試験では、100 ms かかるアクター処理と scheduler callback をそれぞれ実行し、同じ current-thread runtime の別 task が予定した100回の起床（10 ms 間隔）からの最大遅れを測る。§6 の試作 (B) と同じく 50 ms 未満を合格とする。同期処理を worker に置いた対照では、アクター処理で 90.15 ms、scheduler callback で 91.39 ms 遅れ、両方が失敗した。blocking pool に渡すと、最大遅れはそれぞれ 1.83 ms、1.96 ms だった。 [対照のログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47466185935/job/145503460359#step:4:1) · [修正後の試験ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47466349884/job/145504016717#step:4:1)
 
 `tokio_tick_shutdown.qnt` は、step が始まる前、実行中、長い sleep 中の3経路を表す。バンドルの `tick_shutdown_replay` は `beginStep` で実際の step を待ち、`requestShutdown` で shutdown を poll し、`stepSleeps` で step を解放する。`wakeSleeper` または `stopReady` で join が終わり、`returnShutdown` の時点で step が残らないことを確認する。待たない対照は `returnShutdown` で step が残り、通知を失う対照は `requestShutdown` で task が wheel を持ったままになる。モデルの範囲は1台の driver と、完了可能な step、存続する runtime である。バンドルの結合試験では、待機からのメッセージ配送とタイマー、終了通知に別 task が答える経路を確かめる。
 

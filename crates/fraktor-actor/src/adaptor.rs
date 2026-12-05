@@ -50,12 +50,15 @@ pub use fraktor_actor_kernel::kernel::pattern::StatusReplyAck;
 pub use channel_boundary::ChannelBoundary;
 pub use wait_driver::attach_wait_driver;
 
+#[cfg(feature = "tokio")]
+type SystemTaskResult = Result<Result<Terminated, TerminationFailure>, JoinError>;
+
 /// Owns the task driving a system on Tokio.
 #[cfg(feature = "tokio")]
 pub struct SpawnedActorSystem {
   control: Arc<DriveControl<TokioSignal>>,
   terminated: TerminationFuture,
-  task: JoinHandle<Result<Terminated, TerminationFailure>>,
+  task: JoinHandle<SystemTaskResult>,
 }
 
 #[cfg(feature = "tokio")]
@@ -73,7 +76,7 @@ impl SpawnedActorSystem {
   /// A reported root guardian failure is the inner termination result.
   pub async fn shutdown(mut self) -> Result<Result<Terminated, TerminationFailure>, JoinError> {
     self.control.request_shutdown();
-    (&mut self.task).await
+    (&mut self.task).await?
   }
 }
 
@@ -104,6 +107,7 @@ pub fn spawn_system<T>(
   system.set_clock(Arc::new(TokioClock::new(handle)));
   let initialized = initialize(&mut system);
   let terminated = system.when_terminated();
-  let task = TokioSpawner::new(handle).spawn(system.drive_async(Arc::clone(&control)));
+  let tasks = TokioSpawner::new(handle);
+  let task = tasks.spawn(system.drive_async(Arc::clone(&control), tasks.clone()));
   (SpawnedActorSystem { control, terminated, task }, initialized)
 }

@@ -17,10 +17,12 @@
 use core::future::{poll_fn, Future};
 use core::pin::{pin, Pin};
 use core::task::Poll;
+use core::time::Duration;
 
-use fraktor_actor_port::AsyncWakeSignal;
+use fraktor_actor_port::{AsyncWakeSignal, TaskSpawner};
 use portable_atomic::{AtomicBool, Ordering};
 
+use super::termination_future::TerminationOutcome;
 use super::{ActorSystem, TerminationFailure};
 use crate::kernel::actor::Terminated;
 use crate::kernel::sync::Arc;
@@ -48,55 +50,61 @@ impl<S: AsyncWakeSignal> DriveControl<S> {
 impl ActorSystem {
   /// Owns and drives this system until it terminates.
   ///
-  /// The driver steps the system, then yields to other tasks. While idle it
-  /// waits on the boundary's work signal and the earliest timer deadline.
-  /// The caller supplies that signal through `control`. A shutdown request
-  /// starts termination and the driver continues until the system is done.
+  /// Each turn runs on the blocking executor supplied by `tasks`. The driver
+  /// joins it before starting another. While idle, it waits on the boundary's
+  /// work signal and the earliest timer deadline. The caller supplies the
+  /// signal through `control`. A shutdown request starts termination and the
+  /// driver continues until the system is done.
   ///
   /// # Errors
   ///
-  /// Returns the cause of a root guardian failure, like [`Self::when_terminated`].
-  pub async fn drive_async<S: AsyncWakeSignal>(
-    mut self,
+  /// Returns a spawner error if a turn could not be joined. A completed driver
+  /// returns the system's outcome, like [`Self::when_terminated`].
+  pub async fn drive_async<S: AsyncWakeSignal, P: TaskSpawner>(
+    self,
     control: Arc<DriveControl<S>>,
-  ) -> Result<Terminated, TerminationFailure> {
-    let mut terminated = self.when_terminated();
+    tasks: P,
+  ) -> Result<Result<Terminated, TerminationFailure>, P::Error> {
+    let mut system = self;
+    let mut terminated = system.when_terminated();
     let mut stopping = false;
     loop {
-      if !stopping && control.shutdown_requested.load(Ordering::Acquire) {
-        self.terminate();
-        stopping = true;
-      }
-      if let Some(outcome) = terminated.result() {
-        return outcome;
-      }
-      if self.run_one() {
-        yield_turn().await;
-        continue;
-      }
-      let mut wait = pin!(control.work.wait_async(self.next_async_wait()));
-      if let Some(outcome) = poll_fn(|context| match Pin::new(&mut terminated).poll(context) {
-        | Poll::Ready(outcome) => Poll::Ready(Some(outcome)),
-        | Poll::Pending => wait.as_mut().poll(context).map(|()| None),
-      })
-      .await
-      {
-        return outcome;
+      let start_shutdown = !stopping && control.shutdown_requested.load(Ordering::Acquire);
+      stopping |= start_shutdown;
+      match tasks.spawn_blocking(move || drive_turn(system, start_shutdown)).await? {
+        | DriveTurn::Finished(outcome) => return Ok(outcome),
+        | DriveTurn::Ready(next) => system = next,
+        | DriveTurn::Idle(idle, limit) => {
+          system = idle;
+          let mut wait = pin!(control.work.wait_async(limit));
+          poll_fn(|context| match Pin::new(&mut terminated).poll(context) {
+            | Poll::Ready(_) => Poll::Ready(()),
+            | Poll::Pending => wait.as_mut().poll(context),
+          })
+          .await;
+        },
       }
     }
   }
 }
 
-async fn yield_turn() {
-  let mut yielded = false;
-  poll_fn(|context| {
-    if yielded {
-      Poll::Ready(())
-    } else {
-      yielded = true;
-      context.waker().wake_by_ref();
-      Poll::Pending
-    }
-  })
-  .await;
+enum DriveTurn {
+  Finished(TerminationOutcome),
+  Ready(ActorSystem),
+  Idle(ActorSystem, Option<Duration>),
+}
+
+fn drive_turn(mut system: ActorSystem, start_shutdown: bool) -> DriveTurn {
+  if start_shutdown {
+    system.terminate();
+  }
+  let terminated = system.when_terminated();
+  if !terminated.is_completed() && system.run_one() {
+    return DriveTurn::Ready(system);
+  }
+  if let Some(outcome) = terminated.result() {
+    return DriveTurn::Finished(outcome);
+  }
+  let limit = system.next_async_wait();
+  DriveTurn::Idle(system, limit)
 }

@@ -26,4 +26,7 @@ pub trait TaskSpawner {
 
   /// Starts polling the task and returns its join handle.
   fn spawn<T: Send + 'static>(&self, task: impl Future<Output = T> + Send + 'static) -> Self::Join<T>;
+
+  /// Runs synchronous work away from the async executor's workers.
+  fn spawn_blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Self::Join<T>;
 }

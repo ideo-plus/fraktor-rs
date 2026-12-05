@@ -21,6 +21,7 @@ use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 
 /// Places a task on the Tokio runtime selected by the caller.
+#[derive(Clone)]
 pub struct TokioSpawner(Handle);
 
 impl TokioSpawner {
@@ -36,5 +37,9 @@ impl TaskSpawner for TokioSpawner {
 
   fn spawn<T: Send + 'static>(&self, task: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
     self.0.spawn(task)
+  }
+
+  fn spawn_blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+    self.0.spawn_blocking(work)
   }
 }
