@@ -225,7 +225,7 @@ fn strategy(strategy: Strategy, max_retries: u32) -> SupervisorStrategy {
   let on_death_pact = |directive: Directive| {
     SupervisorStrategy::one_for_one(max_retries).with_decider(move |child, cause| match cause.kind() {
       | FailureKind::DeathPact => directive,
-      | other => SupervisorStrategy::default_decider(child, other),
+      | _ => SupervisorStrategy::default_decider(child, cause),
     })
   };
   match strategy {

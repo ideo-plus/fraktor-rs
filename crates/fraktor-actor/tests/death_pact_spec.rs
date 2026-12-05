@@ -434,7 +434,7 @@ fn r6_custom_decider_restarts_death_pact_within_budget_then_stops() {
 
   let strategy = SupervisorStrategy::one_for_one(1).with_decider(|child, cause| match cause.kind() {
     | FailureKind::DeathPact => Directive::Restart,
-    | other => SupervisorStrategy::default_decider(child, other),
+    | _ => SupervisorStrategy::default_decider(child, cause),
   });
 
   let parent = start_supervisor(&mut spec, strategy);
