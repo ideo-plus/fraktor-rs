@@ -717,6 +717,7 @@ Pekko 由来ファイル（`Apache-2.0` のみ）と自作ファイル（`MIT OR
 | `byteorder` | 1.5.0 | #183 | Unlicense OR MIT | 推移的な依存。直接には依存せず、`hdrhistogram` を通して入る。`hdrhistogram` がヒストグラムの直列化でバイト順の変換を行うための土台になる |
 | `num-traits` | 0.2.19 | #183 | MIT OR Apache-2.0 | 推移的な依存。直接には依存せず、`hdrhistogram` を通して入る。`hdrhistogram` が数値型を一般的に扱うためのトレイトになる |
 | `autocfg` | 1.5.1 | #183 | Apache-2.0 OR MIT | 推移的な依存。直接には依存せず、`hdrhistogram` が依存する `num-traits` の build 依存として入る。`num-traits` の build 時にコンパイラの機能を検出するための土台になる |
+| `regex-lite` | 0.1.9 | #723 | MIT OR Apache-2.0 | `fraktor-testkit` の `EventFilter::pattern` の正規表現。原典の `pattern` は `scala.util.matching.Regex`（`java.util.regex`）の `findFirstIn` で部分一致を探し、`Regex::is_match` も部分一致を探す。依存の crate を持たない。`\w` などの文字クラスと、大文字小文字を区別しない照合は ASCII だけを見るため、`java.util.regex` の既定（`UNICODE_CHARACTER_CLASS` なし）と同じ側に立つ。`fraktor-testkit` は std の crate で、既定の機能（`std`、`string`）のまま使う |
 
 - ライセンスは、どちらも crates.io に公開された crate の `Cargo.toml` の `license` の欄で確かめた（`portable-atomic` 1.15.0、`portable-atomic-util` 0.2.8。どちらも `license = "Apache-2.0 OR MIT"`）。
 - 版は、#234 の設計の §7.4 に書かれていなかったため、この記録を書いた時点の最新の安定版を書いた。実際に使う版は段 0 で確定する。段 0 のプルリクエストでは、`cargo metadata` でライセンスを確かめ直し、使う版がこの記録と違う場合は、この節も合わせて直す。
@@ -724,6 +725,7 @@ Pekko 由来ファイル（`Apache-2.0` のみ）と自作ファイル（`MIT OR
 - `portable-atomic` 1.15.0 と `portable-atomic-util` 0.2.8 の版とライセンスは、段 0 の担当が `cargo metadata` で確かめ、この記録と一致している。
 - `hdrhistogram` 7.6.0 と `libc` 0.2.191 の版とライセンスは、#183 の担当が `cargo metadata` で確かめた（`hdrhistogram` は `license = "MIT/Apache-2.0"`、`libc` は `license = "MIT OR Apache-2.0"`）。どちらも #183 で追加した直接依存は `fraktor-testkit` のみであり、`fraktor-actor` の no_std には触らない（`libc` については、Linux の既定構成では `fraktor-actor` も `getrandom` 経由で推移的に依存する。ここで言うのは #183 が追加した直接依存の範囲である）。
 - `byteorder` 1.5.0、`num-traits` 0.2.19、`autocfg` 1.5.1 の版とライセンスは、#299 の担当が `cargo metadata` で確かめた（`byteorder` は `license = "Unlicense OR MIT"`、`num-traits` は `license = "MIT OR Apache-2.0"`、`autocfg` は `license = "Apache-2.0 OR MIT"`）。いずれも `hdrhistogram` の推移的な依存であり（`byteorder` と `num-traits` は `hdrhistogram` の直接の依存、`autocfg` は `num-traits` の build 依存）、このリポジトリからは直接には依存しない。
+- `regex-lite` 0.1.9 の版とライセンスは、#723 の担当が crates.io から取った `regex-lite-0.1.9.crate` の `Cargo.toml` で確かめた（`license = "MIT OR Apache-2.0"`、`[dependencies]` なし）。Cargo.lock の `checksum` は、その `.crate` の SHA-256 である。
 
 ---
 

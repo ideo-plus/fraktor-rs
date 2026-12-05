@@ -69,7 +69,7 @@ impl TimeoutFixture {
       .downcast::<EventSinkRegistry>()
       .expect("FraktorSpec installs EventSinkRegistry");
     // The original warning mute is configuration, not an event-count assertion.
-    let warning_filter = registry.arm(EventFilter::warning());
+    let warning_filter = registry.arm(EventFilter::warning().pattern(".*unhandled message from.*hallo"));
     Self { spec, default_timeout, leeway, registry, warning_filter }
   }
 
