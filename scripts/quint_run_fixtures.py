@@ -21,7 +21,7 @@ import sys
 import tempfile
 
 import quint_fixtures
-from quint_fixtures import ROOT, Fixture, balanced, run_span
+from quint_fixtures import ROOT, Fixture, balanced, declaration_end, run_span
 
 SEED = "0x739"
 
@@ -43,11 +43,17 @@ def run_body(source: str, run: str) -> str:
 
 
 def actions(source: str, run: str) -> list[str]:
-    """The run's first action and each `.then(...)` argument, in order."""
-    body = " ".join(run_body(source, run).split())
+    """The run's first action and each `.then(...)` argument, in order. An
+    action defined as a `.then` chain (console_reporter's `finalReport`)
+    leaves one state per link, so it stands for its links."""
+    return [link for step in chain(run_body(source, run), run) for link in links(source, step)]
+
+
+def chain(text: str, name: str) -> list[str]:
+    body = " ".join(text.split())
     first = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*(?:\([^()]*\))?)", body)
     if first is None:
-        raise SystemExit(f"run {run} does not start with an action")
+        raise SystemExit(f"{name} does not start with an action")
     found = [first.group(1)]
     position = first.end()
     while True:
@@ -57,6 +63,16 @@ def actions(source: str, run: str) -> list[str]:
         close = balanced(body, then + len(".then"))
         found.append(body[then + len(".then("): close - 1].strip())
         position = close
+
+
+def links(source: str, step: str) -> list[str]:
+    match = re.search(rf"\baction\s+{re.escape(step)}\s*=", source)
+    if match is None:
+        return [step]
+    start, end = match.end(), match.end() + declaration_end(source[match.end():])
+    if ".then(" not in source[start:end]:
+        return [step]
+    return [link for part in chain(source[start:end], step) for link in links(source, part)]
 
 
 def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str | None) -> str:

@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Replays named runs of `crates/fraktor-testkit/specs/console_reporter.qnt`
+// from the fixed fixture `console_reporter_traces.json` (written by
+// `python3 scripts/quint_run_fixtures.py console_reporter`, whose module
+// `scripts/quint_fixtures/console_reporter.py` says which runs it selects and
+// why) on a real `MetricsKit` and its scheduled report thread.
+//
+// The kit reports every 10 ms to a writer of the test. The writer passes each
+// write and flush through a re-entrant lock (the model's `ReentrantLock`, the
+// `StdoutLock`), which the callers A, B and D (each a thread of its own) take
+// and release for `holdTheWriter` and `releaseTheWriter`. The writer also
+// holds the reporter thread at the first write of each report, the only
+// place a test can reach between the wake and the report:
+// - a report the model takes (`wakeToReport`, or a report after a stop began
+//   until the model's final report is released) gets a ticket and waits until
+//   the replay reaches its `finishPrinting(ReporterThread)`;
+// - any other report fails at once, before it prints, so a wake the model
+//   does not take leaves nothing behind and the thread goes back to waiting.
+// `wakeToReport` and `wakeToStop` wait, with a limit, until the thread has
+// taken its ticket. `beginShutdown`, `beginDrop` and `beginReport` hand the
+// call to the caller's thread; `construct` builds the kit. The other steps
+// (taking the stop lock, setting the flag, joining) happen inside the kit.
+//
+// Before each step the test performs, and at the end of the run, the test
+// waits, with a limit, until what it observes equals the model, and checks it
+// again a moment later: for each caller, whether its stop (or drop) is idle,
+// running, or has returned; how many of the thread's reports have printed;
+// and how many caller reports have printed. A call the model still runs is
+// held by the writer or by the join, never by the clock.
+//
+// The negative control replays runs of three mutants of the spec (a thread
+// at a zero interval, a stop without the final report, a stop after the join
+// that joins again), which the kit must reject in the calls.
+
+use core::time::Duration;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::{self, Write};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle, ThreadId};
+use std::time::Instant;
+
+use fraktor_testkit::metrics_kit::{ConsoleReporterSettings, MetricsKit, MetricsKitSettings, MetricsReporterKind};
+use serde::Deserialize;
+
+/// The interval of the scheduled reports.
+const INTERVAL: Duration = Duration::from_millis(10);
+/// How long the kit may take to reach the model's state.
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
+/// How long a state that matched must keep matching.
+const STEADY: Duration = Duration::from_millis(50);
+const CALLERS: [&str; 3] = ["A", "B", "D"];
+/// The steps the test performs; the kit takes the others itself.
+const INPUTS: [&str; 7] =
+  ["construct", "wakeToReport", "beginReport", "holdTheWriter", "releaseTheWriter", "beginShutdown", "beginDrop"];
+
+#[derive(Deserialize)]
+struct Row {
+  action: String,
+  console: bool,
+  #[serde(rename = "positiveInterval")]
+  positive_interval: bool,
+  writer: String,
+  thread: String,
+  calls: BTreeMap<String, String>,
+  printing: BTreeMap<String, String>,
+  reports: u32,
+  #[serde(rename = "callerReports")]
+  caller_reports: u32,
+}
+
+impl Row {
+  /// The step's action name and its thread (`T` for `ReporterThread`, `D`
+  /// for `Drop`).
+  fn step(&self) -> (&str, &str) {
+    let (name, rest) = self.action.split_once('(').unwrap_or((self.action.as_str(), ""));
+    let who = match rest.trim_end_matches(')').trim_matches('"') {
+      | "ReporterThread" => "T",
+      | "Drop" => "D",
+      | other => other,
+    };
+    (name, who)
+  }
+
+  fn printing(&self, who: &str) -> bool {
+    self.printing.get(who).is_some_and(|print| print != "NoPrint")
+  }
+
+  /// The model's state as the test observes it: a report is printed once it
+  /// has left `printing`.
+  fn expected(&self) -> Observed {
+    let callers_printing = CALLERS.iter().filter(|caller| self.printing(caller)).count();
+    Observed {
+      calls: self.calls.clone(),
+      thread_reports: self.reports - u32::from(self.printing("T")),
+      caller_reports: self.caller_reports - u32::try_from(callers_printing).expect("three callers"),
+    }
+  }
+}
+
+type Runs = BTreeMap<String, Vec<Row>>;
+
+fn runs(json: &str) -> Runs {
+  serde_json::from_str(json).expect("decode the console reporter traces")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Observed {
+  calls: BTreeMap<String, String>,
+  thread_reports: u32,
+  caller_reports: u32,
+}
+
+#[derive(Debug)]
+enum Failure {
+  /// The kit did not reach the model's state before `step`.
+  Diverged { step: String, model: Observed, kit: Observed },
+  /// The replay itself could not go on.
+  Stuck(String),
+}
+
+impl fmt::Display for Failure {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      | Self::Diverged { step, model, kit } => write!(f, "before {step}: the model is {model:?}, the kit is {kit:?}"),
+      | Self::Stuck(reason) => write!(f, "the replay stopped: {reason}"),
+    }
+  }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct GateState {
+  /// Reports of the thread the model takes (`wakeToReport`) and the thread
+  /// has not begun yet.
+  authorized: u32,
+  /// Whether a report the replay did not authorize waits for a ticket: true
+  /// from the first stop until the model's final report is released.
+  accept: bool,
+  /// Tickets handed to the thread's reports.
+  arrived: u32,
+  /// Tickets the replay let print.
+  released: u32,
+  /// Every ticket prints (the end of the run).
+  open: bool,
+  /// The thread's reports that printed to the end.
+  printed: u32,
+}
+
+/// Where the reporter thread's reports wait for the replay.
+#[derive(Default)]
+struct Gate {
+  state: Mutex<GateState>,
+  changed: Condvar,
+}
+
+impl Gate {
+  /// The thread begins a report: it waits for the replay with a ticket, or
+  /// fails before it prints when the model takes no report now.
+  fn arrive(&self) -> io::Result<()> {
+    let mut state = lock(&self.state);
+    if state.authorized > 0 {
+      state.authorized -= 1;
+    } else if !state.accept {
+      return Err(io::Error::other("the model takes no report of the thread now"));
+    }
+    state.arrived += 1;
+    let ticket = state.arrived;
+    self.changed.notify_all();
+    while state.released < ticket && !state.open {
+      state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+    }
+    Ok(())
+  }
+
+  fn update(&self, change: impl FnOnce(&mut GateState)) {
+    change(&mut *lock(&self.state));
+    self.changed.notify_all();
+  }
+
+  fn printed(&self) -> u32 {
+    lock(&self.state).printed
+  }
+
+  /// Waits until the thread has taken `count` tickets.
+  fn await_tickets(&self, count: u32) -> Result<(), Failure> {
+    let deadline = Instant::now() + SETTLE_LIMIT;
+    let mut state = lock(&self.state);
+    while state.arrived < count {
+      let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+        return Err(Failure::Stuck(format!("the thread took {} of {count} tickets", state.arrived)));
+      };
+      state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
+    }
+    Ok(())
+  }
+}
+
+/// The writer's own lock: re-entrant, like the `StdoutLock`.
+#[derive(Default)]
+struct WriterLock {
+  owner: Mutex<Option<(ThreadId, u32)>>,
+  freed: Condvar,
+}
+
+impl WriterLock {
+  fn acquire(&self) {
+    let me = thread::current().id();
+    let mut owner = lock(&self.owner);
+    loop {
+      match *owner {
+        | None => {
+          *owner = Some((me, 1));
+          return;
+        },
+        | Some((holder, depth)) if holder == me => {
+          *owner = Some((me, depth + 1));
+          return;
+        },
+        | Some(_) => owner = self.freed.wait(owner).unwrap_or_else(PoisonError::into_inner),
+      }
+    }
+  }
+
+  fn release(&self) {
+    let mut owner = lock(&self.owner);
+    *owner = match *owner {
+      | Some((holder, depth)) if depth > 1 => Some((holder, depth - 1)),
+      | _ => None,
+    };
+    self.freed.notify_all();
+  }
+
+  /// One write through the lock.
+  fn pass(&self) {
+    self.acquire();
+    self.release();
+  }
+}
+
+/// The kit's writer. Only the kit's report thread has no name: the test's
+/// threads all have one.
+struct Output {
+  gate: Arc<Gate>,
+  lock: Arc<WriterLock>,
+  reporting: bool,
+}
+
+fn on_the_report_thread() -> bool {
+  thread::current().name().is_none()
+}
+
+impl Write for Output {
+  fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    if on_the_report_thread() && !self.reporting {
+      self.gate.arrive()?;
+      self.reporting = true;
+    }
+    self.lock.pass();
+    Ok(buf.len())
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    self.lock.pass();
+    if on_the_report_thread() && self.reporting {
+      self.reporting = false;
+      self.gate.update(|state| state.printed += 1);
+    }
+    Ok(())
+  }
+}
+
+enum Command {
+  Shutdown(Arc<MetricsKit>),
+  DropKit(Arc<MetricsKit>),
+  Report(Arc<MetricsKit>),
+  Hold,
+  Release,
+}
+
+/// What the callers' threads did, as the test observes it.
+struct Board {
+  calls: BTreeMap<String, String>,
+  caller_reports: u32,
+  holding: BTreeMap<String, bool>,
+}
+
+impl Board {
+  fn new() -> Self {
+    let calls: BTreeMap<String, String> =
+      CALLERS.iter().map(|caller| ((*caller).to_owned(), "Idle".to_owned())).collect();
+    let holding: BTreeMap<String, bool> = CALLERS.iter().map(|caller| ((*caller).to_owned(), false)).collect();
+    Self { calls, caller_reports: 0, holding }
+  }
+}
+
+struct Caller {
+  commands: Sender<Command>,
+  thread: JoinHandle<()>,
+}
+
+fn spawn_caller(name: &'static str, board: Arc<Mutex<Board>>, writer_lock: Arc<WriterLock>) -> Caller {
+  let (commands, received) = mpsc::channel();
+  let thread = thread::Builder::new()
+    .name(name.to_owned())
+    .spawn(move || {
+      let mut holds = 0;
+      for command in received {
+        match command {
+          | Command::Shutdown(kit) => {
+            kit.shutdown_metrics();
+            drop(kit);
+            lock(&board).calls.insert(name.to_owned(), "Returned".to_owned());
+          },
+          | Command::DropKit(kit) => {
+            drop(Arc::into_inner(kit).expect("the drop owns the last handle of the kit"));
+            lock(&board).calls.insert(name.to_owned(), "Returned".to_owned());
+          },
+          | Command::Report(kit) => {
+            kit.report_metrics().expect("a report without gauges reads nothing that fails");
+            drop(kit);
+            lock(&board).caller_reports += 1;
+          },
+          | Command::Hold => {
+            writer_lock.acquire();
+            holds += 1;
+            lock(&board).holding.insert(name.to_owned(), true);
+          },
+          | Command::Release => {
+            writer_lock.release();
+            holds -= 1;
+            lock(&board).holding.insert(name.to_owned(), false);
+          },
+        }
+      }
+      for _ in 0..holds {
+        writer_lock.release();
+      }
+    })
+    .expect("spawn a caller thread");
+  Caller { commands, thread }
+}
+
+struct Replay {
+  board: Arc<Mutex<Board>>,
+  gate: Arc<Gate>,
+  writer_lock: Arc<WriterLock>,
+  callers: BTreeMap<&'static str, Caller>,
+  kit: Option<Arc<MetricsKit>>,
+  stop_begun: bool,
+  final_released: bool,
+}
+
+impl Replay {
+  fn new() -> Self {
+    let board = Arc::new(Mutex::new(Board::new()));
+    let writer_lock = Arc::new(WriterLock::default());
+    let callers = CALLERS
+      .map(|name| (name, spawn_caller(name, Arc::clone(&board), Arc::clone(&writer_lock))))
+      .into_iter()
+      .collect();
+    Self {
+      board,
+      gate: Arc::new(Gate::default()),
+      writer_lock,
+      callers,
+      kit: None,
+      stop_begun: false,
+      final_released: false,
+    }
+  }
+
+  fn observe(&self) -> Observed {
+    let board = lock(&self.board);
+    Observed { calls: board.calls.clone(), thread_reports: self.gate.printed(), caller_reports: board.caller_reports }
+  }
+
+  /// Waits until the kit shows the model's state, and shows it again after
+  /// `STEADY`.
+  fn settle(&self, step: &str, model: &Observed) -> Result<(), Failure> {
+    let deadline = Instant::now() + SETTLE_LIMIT;
+    loop {
+      if self.observe() == *model {
+        thread::sleep(STEADY);
+        if self.observe() == *model {
+          return Ok(());
+        }
+      }
+      if Instant::now() >= deadline {
+        return Err(Failure::Diverged { step: step.to_owned(), model: model.clone(), kit: self.observe() });
+      }
+      thread::sleep(Duration::from_millis(1));
+    }
+  }
+
+  fn send(&self, who: &str, command: Command) -> Result<(), Failure> {
+    let caller = self.callers.get(who).ok_or_else(|| Failure::Stuck(format!("no caller {who}")))?;
+    caller.commands.send(command).map_err(|_| Failure::Stuck(format!("the caller {who} has ended")))
+  }
+
+  fn kit(&self) -> Result<Arc<MetricsKit>, Failure> {
+    self.kit.as_ref().map(Arc::clone).ok_or_else(|| Failure::Stuck("no kit".to_owned()))
+  }
+
+  fn await_holding(&self, who: &str, holding: bool) -> Result<(), Failure> {
+    let deadline = Instant::now() + SETTLE_LIMIT;
+    while lock(&self.board).holding.get(who) != Some(&holding) {
+      if Instant::now() >= deadline {
+        return Err(Failure::Stuck(format!("the caller {who} did not change its hold of the writer")));
+      }
+      thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+  }
+
+  /// A stop or a drop begins: from now on the thread's reports wait for a
+  /// ticket, until the model's final report is released.
+  fn begin_stop(&mut self, who: &str) {
+    self.stop_begun = true;
+    let accept = !self.final_released;
+    self.gate.update(|state| state.accept = accept);
+    lock(&self.board).calls.insert(who.to_owned(), "InCall".to_owned());
+  }
+
+  fn construct(&mut self, row: &Row) -> Result<(), Failure> {
+    if row.writer != "ReentrantLock" {
+      return Err(Failure::Stuck(format!("no writer for {}", row.writer)));
+    }
+    let reporters = if row.console { vec![MetricsReporterKind::Console] } else { Vec::new() };
+    let interval = if row.positive_interval { INTERVAL } else { Duration::ZERO };
+    let settings = MetricsKitSettings {
+      reporters,
+      console: ConsoleReporterSettings { scheduled_report_interval: interval, verbose: false },
+    };
+    let output = Output { gate: Arc::clone(&self.gate), lock: Arc::clone(&self.writer_lock), reporting: false };
+    self.kit = Some(Arc::new(MetricsKit::with_output(settings, Box::new(output))));
+    Ok(())
+  }
+
+  fn step(&mut self, previous: &Row, row: &Row) -> Result<(), Failure> {
+    match row.step() {
+      | ("initWith" | "takeTheOutput" | "setTheFlag" | "lookAtTheThread" | "joinReturn" | "waitReturn", _) => {},
+      | ("construct", _) => self.construct(row)?,
+      | ("wakeToReport", _) => {
+        self.gate.update(|state| state.authorized += 1);
+        self.gate.await_tickets(row.reports)?;
+      },
+      // A mutant whose final report is only the wake keeps the name.
+      | ("wakeToStop" | "finalReport", _) => self.gate.await_tickets(row.reports)?,
+      | ("finishPrinting", "T") => {
+        if previous.thread == "FinalReporting" {
+          self.final_released = true;
+        }
+        let accept = self.stop_begun && !self.final_released;
+        self.gate.update(|state| {
+          state.released += 1;
+          state.accept = accept;
+        });
+      },
+      | ("finishPrinting", _) => {},
+      | ("beginShutdown", who) => {
+        let kit = self.kit()?;
+        self.begin_stop(who);
+        self.send(who, Command::Shutdown(kit))?;
+      },
+      | ("beginDrop", who) => {
+        let kit = self.kit.take().ok_or_else(|| Failure::Stuck("no kit to drop".to_owned()))?;
+        self.begin_stop(who);
+        self.send(who, Command::DropKit(kit))?;
+      },
+      | ("beginReport", who) => self.send(who, Command::Report(self.kit()?))?,
+      | ("holdTheWriter", who) => {
+        self.send(who, Command::Hold)?;
+        self.await_holding(who, true)?;
+      },
+      | ("releaseTheWriter", who) => {
+        self.send(who, Command::Release)?;
+        self.await_holding(who, false)?;
+      },
+      | (other, _) => return Err(Failure::Stuck(format!("unexpected step `{other}`"))),
+    }
+    Ok(())
+  }
+}
+
+impl Drop for Replay {
+  /// Lets every report print, ends the callers' threads once their calls
+  /// return, then drops the kit, which stops its thread.
+  fn drop(&mut self) {
+    self.gate.update(|state| state.open = true);
+    // Every caller first lets go of the writer, so no join waits on a hold.
+    let threads: Vec<JoinHandle<()>> =
+      std::mem::take(&mut self.callers).into_values().map(|caller| caller.thread).collect();
+    for thread in threads {
+      drop(thread.join());
+    }
+    drop(self.kit.take());
+  }
+}
+
+fn replay(rows: &[Row]) -> Result<(), Failure> {
+  let mut replay = Replay::new();
+  let mut previous: Option<&Row> = None;
+  for row in rows {
+    if let Some(before) = previous {
+      if INPUTS.contains(&row.step().0) {
+        replay.settle(&row.action, &before.expected())?;
+      }
+    }
+    replay.step(previous.unwrap_or(row), row)?;
+    previous = Some(row);
+  }
+  match previous {
+    | Some(last) => replay.settle("the end", &last.expected()),
+    | None => Err(Failure::Stuck("an empty run".to_owned())),
+  }
+}
+
+#[test]
+fn console_reporter_replays_the_selected_runs() {
+  for (run, rows) in runs(include_str!("console_reporter_traces.json")) {
+    if let Err(failure) = replay(&rows) {
+      panic!("{run}: {failure}");
+    }
+  }
+}
+
+#[test]
+fn console_reporter_rejects_each_mutant() {
+  let mutants = [
+    ("thread_at_zero_interval", include_str!("console_reporter_thread_at_zero_interval_traces.json")),
+    ("no_final_report", include_str!("console_reporter_no_final_report_traces.json")),
+    ("second_stop_joins", include_str!("console_reporter_second_stop_joins_traces.json")),
+  ];
+  for (mutant, json) in mutants {
+    for (run, rows) in runs(json) {
+      match replay(&rows) {
+        | Err(Failure::Diverged { model, kit, .. }) if model.calls != kit.calls => {},
+        | Ok(()) => panic!("{mutant} {run}: the kit follows the mutant"),
+        | Err(failure) => panic!("{mutant} {run}: the kit must differ from the mutant in the calls: {failure}"),
+      }
+    }
+  }
+}
