@@ -4877,8 +4877,12 @@ impl SharedTables {
         | None => (SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit),
       }
     } else {
+      // A provided guardian is started with the system, as Pekko's
+      // `LocalActorRef` is, so only an unstarted top-level actor is refused
+      // (`TestActorRef.scala:37-41` refuses only a `RepointableActorRef`).
+      let provided_guardian = self.has_provided_user_guardian() && &parent == self.user_guardian();
       if let Some(created) = self.with_cell(&parent, ActorCell::is_created) {
-        if !created && !self.is_running(&parent) {
+        if !created && !self.is_running(&parent) && !provided_guardian {
           panic!(
             "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
           );

@@ -325,3 +325,36 @@ fn a_watcher_of_the_provided_guardian_is_told_once() {
   assert!(system.is_terminated());
   assert_eq!(*told.lock().expect("told lock"), 1);
 }
+
+// The guardian has not run its `Create` right after `with_guardian` returns,
+// but it is started with the system, as Pekko's `LocalActorRef` is, so a test
+// actor can be attached to it at once; only an unstarted top-level actor
+// refuses one (`TestActorRef.scala:37-41`, for a `RepointableActorRef`).
+#[test]
+fn a_test_actor_attaches_to_the_provided_guardian_before_the_system_is_driven() {
+  let log = Log::default();
+  let guardian_log = log.clone();
+  let mut system = ActorSystem::with_guardian(
+    "customGuardianEarlyTestActor",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty(),
+    Props::new(move || Guardian { log: guardian_log.clone() }),
+  );
+  let handle = ActorHandle::new();
+  let probe_log = log.clone();
+  let probe = system
+    .downgrade()
+    .try_spawn_test_actor(
+      None,
+      Props::new(move || Leaf { name: "probe", log: probe_log.clone() }),
+      Some("probe"),
+      handle.clone(),
+    )
+    .expect("a test actor attaches to the guardian before it has run");
+  system.run_until_idle();
+
+  assert_eq!(probe.path(), system.guardian().path().with_child("probe"));
+  assert!(handle.has_started());
+  assert!(log.entries().contains(&String::from("guardian:pre_start")));
+  system.terminate();
+}
