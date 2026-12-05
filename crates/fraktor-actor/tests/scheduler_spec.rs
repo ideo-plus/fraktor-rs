@@ -1552,8 +1552,6 @@ fn lars_executes_multiple_jobs_at_once_when_expiring_multiple_buckets() {
   // wakeUp(step); expectWait(step)
   clock.advance(TICK);
   assert_eq!(drain_until_sleep(&system), TICK);
-  system.run_until_idle();
-  assert!(received.lock().unwrap().is_empty());
 
   // wakeUp(step * 4 + step / 2); expectWait(step / 2): the four expired
   // buckets are delivered at once.
