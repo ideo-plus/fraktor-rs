@@ -170,6 +170,33 @@ class SpecPortGapsTest(unittest.TestCase):
         self.assertNotIn("DispatchersProbe", kept)
         self.assertIn("pub struct Real;", kept)
 
+    def test_semicolons_inside_brackets_do_not_end_a_test_only_item(self):
+        text = ("#[cfg(test)]\nfn helper() -> [u8; 1] {\n    struct DispatchersProbe;\n    [0]\n}\n"
+                "pub struct Real;\n")
+        kept = gaps.production_text(text)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("pub struct Real;", kept)
+
+    def test_test_only_fields_and_variants_keep_the_rest_of_the_file(self):
+        text = ("pub struct Provider {\n    #[cfg(test)]\n    probe: (),\n    kept: u8,\n}\n"
+                "pub enum Kind {\n    A,\n    #[cfg(test)]\n    DispatchersProbe\n}\n"
+                "/// ActorRefProvider.scala:691\nimpl Provider {}\n")
+        kept = gaps.production_text(text)
+        self.assertNotIn("probe", kept)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("kept: u8", kept)
+        self.assertIn("ActorRefProvider.scala:691", kept)
+        self.assertIn("impl Provider {}", kept)
+
+    def test_test_only_configurations_are_removed_and_any_is_kept(self):
+        self.assertEqual(gaps.production_text("#![cfg(test)]\npub struct DispatchersProbe;\n"), "")
+        text = ('#[cfg(all(test, feature = "std"))]\nstruct DispatchersProbe;\n'
+                "#[cfg(any(test, feature = \"std\"))]\npub struct Shared;\n// #[cfg(test)]\npub struct Real;\n")
+        kept = gaps.production_text(text)
+        self.assertNotIn("DispatchersProbe", kept)
+        self.assertIn("pub struct Shared;", kept)
+        self.assertIn("pub struct Real;", kept)
+
     def test_acronyms_match_their_camel_case_spelling(self):
         impl = gaps.Implementation(((1, "TestFsmRef", "fraktor-testkit", "a.rs"),
                                     (2, "test_fsm_ref_value", "fraktor-testkit", "b.rs")), {})

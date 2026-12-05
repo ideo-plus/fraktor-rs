@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pekko_baseline
 import rollup
+from spec_port_rust_text import production_text
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_LEDGER = REPO / "ledger" / "nodes.yaml"
@@ -85,11 +86,6 @@ UNCATCHABLE = (
 )
 
 _TYPE_DEF = re.compile(r"\b(?:struct|enum|trait|type)\s+([A-Z]\w*)")
-# `#[cfg(test)]` の付いた項目（試験モジュール・試験だけの型や関数）は、本体ごと実装の根拠から外す。
-_CFG_TEST = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*")
-# 波かっこを数えるときに読み飛ばす、コメント・文字列・raw 文字列・文字リテラル。
-_RUST_OPAQUE = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"'
-                          r"|b?'(?:\\.|[^'\\])'")
 _SCALA_CITE = re.compile(r"\b([A-Z]\w*)\.scala\b")
 # 最上位の定義だけを見る（入れ子の小さな型で主題を取り違えない）。
 _SCALA_DEF = re.compile(r"^(?:(?:private\[\w+\]|final|abstract|sealed|case)\s+)*(?:class|trait|object)\s+([A-Z]\w*)",
@@ -178,34 +174,6 @@ def subject_of(spec: str) -> str:
 def _is_production(path: Path) -> bool:
     return ("src" in path.parts and "tests" not in path.parts and path.name != "tests.rs"
             and not path.name.endswith(("_test.rs", "_tests.rs")))
-
-
-def _mask(text: str) -> str:
-    """コメントと文字列を同じ長さの空白に置き換える（位置を保ったまま、構文の記号だけを残す）。"""
-    return _RUST_OPAQUE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
-
-
-def _item_end(masked: str, start: int) -> int:
-    """`start` から始まる項目の終わり（`;` まで、または最初の波かっこに対応する閉じかっこまで）。"""
-    depth = 0
-    for index in range(start, len(masked)):
-        char = masked[index]
-        if char == ";" and depth == 0:
-            return index + 1
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return index + 1
-    return len(masked)
-
-
-def production_text(text: str) -> str:
-    """`#[cfg(test)]` の付いた項目を、本体ごと外した本文。"""
-    while match := _CFG_TEST.search(_mask(text)):
-        text = text[:match.start()] + text[_item_end(_mask(text), match.end()):]
-    return text
 
 
 def index_implementation(crates: Path, pekko: Path) -> Implementation:
