@@ -5,6 +5,7 @@ mod all_for_one_children;
 mod arrival_notice;
 mod boundary_gate;
 mod clock_generation;
+mod dispatcher_task_executor;
 mod executor_id;
 mod executor_value;
 mod failed_message;

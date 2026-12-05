@@ -179,8 +179,8 @@ impl SchedulerInner {
     if let Some(catcher) = failure_catcher {
       match catcher.run(&mut || task.run()) {
         | RunOutcome::Completed => false,
-        | RunOutcome::Failed { message, .. } => {
-          executor.report_failure(&message);
+        | RunOutcome::Failed { message, cause_type, payload } => {
+          executor.report_failure_with_cause(&message, cause_type, payload);
           true
         },
       }
