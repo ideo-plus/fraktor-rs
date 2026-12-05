@@ -48,3 +48,8 @@ pub mod timeout;
 pub mod token_bucket;
 pub mod version;
 pub mod wildcard_index;
+
+/// Creates a platform clock.
+pub fn platform_clock() -> fraktor_actor_adaptor_std::SystemClock {
+  fraktor_actor_adaptor_std::SystemClock::new()
+}
