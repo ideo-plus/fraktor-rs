@@ -171,8 +171,12 @@ def item_header_end(tokens: list[Token], at: int, end: int, pairs: dict[int, int
     in_function, angles = False, 0
     while at < end:
         text = tokens[at].text
-        if text == ";" or (text == "{" and not angles):
+        if text == ";":
             return at
+        if text == "{" and not angles:
+            macro_brace = in_function and tokens[at - 1].text == "!" and tokens[at - 2].kind == "ident"
+            if not macro_brace:
+                return at
         if text == "fn" and at + 1 < end and tokens[at + 1].kind == "ident":
             in_function = True
         elif in_function and text == "<":
