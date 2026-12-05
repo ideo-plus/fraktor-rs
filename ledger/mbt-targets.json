@@ -450,6 +450,34 @@
           "quint": "変異 pill_is_a_message は fixture の変異として持ち、仕様の run にはしていない。手元の quint run（--max-steps 8、--max-samples 2000）で invariant の違反を確かめたが、CI の記録はない"
         }
       }
+    },
+    "bug-1175": {
+      "issue": 1175,
+      "behavior": "反復配送の取消ハンドルを破棄したあとも、宛先が停止した回を最後に再予約を止める",
+      "spec": "crates/fraktor-actor/specs/repeating_message_scheduler.qnt",
+      "module": "repeating_message_scheduler",
+      "run": "fixedDelayDroppedHandleTest",
+      "replay": "repeating-message-scheduler",
+      "evidence": {
+        "operation": "固定遅延と固定レートで反復を予約し、取消ハンドルを破棄して生存中に2回配送する。宛先を停止してから制御時計を1周期ずつ進める",
+        "observation": "停止後の最初の周期には dead letter が1件届き、2周期目以降も1件のままになる",
+        "quint": {
+          "target": "bug-1175",
+          "run": "fixedDelayDroppedHandleTest",
+          "invariant": "invariant",
+          "seed": "0x1175",
+          "samples": 1000,
+          "steps": 12,
+          "detail": "requires_retained_handle 変異では両モードの停止後2周期目に dead letter の件数が2に増え、不変条件が破れる",
+          "url": "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/crates/fraktor-actor/tests/repeating_message_scheduler_requires_retained_handle_traces.json"
+        },
+        "before_fix": {
+          "target": "bug-1175",
+          "commit": "a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe",
+          "detail": "両モードの停止後2周期目の advancePeriod で、正の再生は dead letter の件数1を期待し、旧実装は2件を配送した。旧実装は変異トレースを受理し、停止後もメッセージの参照を保持した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47485371528/job/145565686010"
+        }
+      }
     }
   },
   "retired": {}
