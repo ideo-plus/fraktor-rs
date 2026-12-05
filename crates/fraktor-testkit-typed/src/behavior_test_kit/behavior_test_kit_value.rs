@@ -24,6 +24,7 @@ use std::{
 use fraktor_actor_typed::behavior::{Behavior, Signal};
 
 use crate::behavior_test_kit::{
+  effect::Effect,
   stubbed_actor_context::StubbedActorContext,
   test_inbox::{next_uid, TestInbox},
 };
@@ -119,6 +120,39 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// resolved against the current one.
   pub fn returned_behavior(&self) -> &Behavior<T> {
     &self.returned
+  }
+
+  /// Takes the oldest recorded effect and asserts that it is `expected`.
+  ///
+  /// Mirrors `BehaviorTestKit.expectEffect`: with no effect recorded, only
+  /// [`Effect::NoEffects`] is expected.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the effect is another one.
+  pub fn expect_effect(&mut self, expected: &Effect) {
+    match self.context.poll_effect() {
+      | Some(effect) => assert!(*expected == effect, "expected: {expected:?} but found {effect:?}"),
+      | None => assert!(*expected == Effect::NoEffects, "expected: {expected:?} but no effects were recorded"),
+    }
+  }
+
+  /// Takes the oldest recorded effect, or [`Effect::NoEffects`] when none was
+  /// recorded, and returns what `matcher` makes of it.
+  ///
+  /// Mirrors `BehaviorTestKit.expectEffectPF` and, since an effect's variant
+  /// is not a type of its own in Rust, `expectEffectType`: `matcher` returns
+  /// `None` for an effect it does not match.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `matcher` does not match the effect.
+  pub fn expect_effect_matching<R>(&mut self, matcher: impl FnOnce(&Effect) -> Option<R>) -> R {
+    let effect = self.context.poll_effect().unwrap_or(Effect::NoEffects);
+    match matcher(&effect) {
+      | Some(result) => result,
+      | None => panic!("expected matching effect but got: {effect:?}"),
+    }
   }
 
   /// Returns whether the actor is still alive.
