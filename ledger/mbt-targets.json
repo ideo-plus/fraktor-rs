@@ -480,6 +480,10 @@
           "commit": "a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe",
           "detail": "両モードの停止後2周期目の advancePeriod で、正の再生は dead letter の件数1を期待し、旧実装は2件を配送した。旧実装は変異トレースを受理し、停止後もメッセージの参照を保持した",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47485371528/job/145565686010"
+        },
+        "pending": {
+          "reach": "fixedDelayDroppedHandleTest と fixedRateDroppedHandleTest を check の repeating_message_scheduler_matches_quint で再生する。#1280 で周期を advancePeriod・checkTermination・endRound の3手に分け、手元で通したが、CI の記録はまだない",
+          "rust": "停止後2周期目の endRound（15段目）で、変異 requires_retained_handle は dead letter 2件を期待する。実装は1件で止まるため、repeating_message_scheduler_rejects_a_second_dead_letter が再生を退ける。run_repeating が常に Continue を返す修正前の形では、正の再生が同じ段で2件を観測して落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
         }
       }
     },
