@@ -129,7 +129,9 @@ impl<'c, 's> Scan<'c, 's> {
   /// to a binding of that block: a value that takes a lock makes it hold a
   /// guard again, and a value that plainly holds none (see [`holds_no_guard`])
   /// drops the guard it held. Any other value leaves it held. Like `release`,
-  /// it leaves the bindings of enclosing blocks as they are.
+  /// it leaves the guards of enclosing blocks as they are. A binding of a
+  /// closure literal, in any block, stops being one once anything but a
+  /// closure literal is assigned to it.
   fn relock(&mut self, outer: usize, expr: &Expr) {
     let Expr::Assign(assign) = expr else {
       return;
@@ -141,11 +143,16 @@ impl<'c, 's> Scan<'c, 's> {
       return;
     };
     let holds_guard = self.yields_guard(&assign.right);
-    let in_scope = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str()));
-    let Some(index) = in_scope.filter(|index| *index >= outer) else {
+    let Some(index) = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str())) else {
       return;
     };
     let binding = &mut self.bindings[index];
+    if binding.kind == BindingKind::ClosureLiteral && !matches!(assign.right.as_ref(), Expr::Closure(_)) {
+      binding.kind = BindingKind::Value;
+    }
+    if index < outer {
+      return;
+    }
     if holds_guard {
       binding.kind = BindingKind::Guard;
     } else if binding.kind == BindingKind::Guard && holds_no_guard(&assign.right) {
@@ -369,7 +376,8 @@ impl Binding {
   }
 }
 
-/// Whether `expr` plainly holds no guard: a literal, `()`, `None` or `Err(..)`.
+/// Whether `expr` plainly holds no guard: a literal, `()`, `None`, or `Err(..)`
+/// of values that plainly hold none.
 /// A value the scan cannot judge, such as `result.or_else(..)`, may still hold
 /// the guard it was made from.
 fn holds_no_guard(expr: &Expr) -> bool {
@@ -377,7 +385,10 @@ fn holds_no_guard(expr: &Expr) -> bool {
     | Expr::Lit(_) => true,
     | Expr::Tuple(tuple) => tuple.elems.is_empty(),
     | Expr::Path(path) => path.path.is_ident("None"),
-    | Expr::Call(call) => matches!(call.func.as_ref(), Expr::Path(path) if path.path.is_ident("Err")),
+    | Expr::Call(call) => {
+      matches!(call.func.as_ref(), Expr::Path(path) if path.path.is_ident("Err"))
+        && call.args.iter().all(holds_no_guard)
+    },
     | Expr::Paren(paren) => holds_no_guard(&paren.expr),
     | _ => false,
   }

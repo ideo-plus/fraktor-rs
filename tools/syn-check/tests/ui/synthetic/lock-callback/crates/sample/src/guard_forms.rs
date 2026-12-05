@@ -127,4 +127,17 @@ impl Shared {
     result = result.or_else(|_| self.other.try_lock());
     f();
   }
+
+  pub fn closure_replaced_by_callback(&self, callback: fn()) {
+    let mut g: fn() = || {};
+    g = callback;
+    let _guard = self.state.lock().unwrap();
+    g();
+  }
+
+  pub fn err_holding_a_guard(&self, f: impl Fn()) {
+    let mut result = self.state.lock();
+    result = Err(self.other.lock().unwrap());
+    f();
+  }
 }
