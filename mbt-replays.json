@@ -67,6 +67,28 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt": {
+    "coordinated-shutdown-tasks-runs": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/actor_system/coordinated_shutdown/coordinated_shutdown_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "fixture": "crates/fraktor-actor/tests/coordinated_shutdown_tasks_traces.json",
+      "generator": "scripts/quint_run_fixtures.py",
+      "test": "kernel_crate::kernel::actor_system::coordinated_shutdown::coordinated_shutdown_value::tests::coordinated_shutdown_mbt_test::coordinated_shutdown_replays_every_run_of_the_spec"
+    },
+    "coordinated-shutdown-tasks-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/actor_system/coordinated_shutdown/coordinated_shutdown_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "fixture": "crates/fraktor-actor/tests/coordinated_shutdown_tasks_traces.json",
+      "generator": "scripts/quint_run_fixtures.py",
+      "test": "kernel_crate::kernel::actor_system::coordinated_shutdown::coordinated_shutdown_value::tests::coordinated_shutdown_mbt_test::coordinated_shutdown_rejects_each_mutant_at_the_step_it_changes"
+    }
+  },
   "crates/fraktor-actor/specs/escalate_supervision.qnt": {
     "escalation-publish": {
       "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",

@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2016-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Unit tests of the run of the coordinated shutdown: the calls it makes
+//! without a lock held, and what it keeps alive.
+
+mod coordinated_shutdown_mbt_test;
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::error::Error;
+use core::future::{poll_fn, ready, Future};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::task::{Poll, Waker};
+use core::time::Duration;
+use std::sync::Mutex;
+
+use super::{finite_duration, CoordinatedShutdown, ShutdownLog};
+use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor_system::coordinated_shutdown::{
+  CoordinatedShutdownConfig, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
+};
+use crate::kernel::scheduler::{
+  Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
+};
+use crate::kernel::sync::Arc;
+
+type TaskResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+/// A scheduler whose time moves only when a test advances it.
+#[derive(Default)]
+struct TestScheduler {
+  state: Mutex<SchedulerState>,
+}
+
+#[derive(Default)]
+struct SchedulerState {
+  now: Duration,
+  entries: Vec<(Duration, Arc<dyn SchedulerTask>, Arc<TestCancellable>)>,
+}
+
+#[derive(Default)]
+struct TestCancellable {
+  cancelled: AtomicBool,
+}
+
+impl Cancellable for TestCancellable {
+  fn cancel(&self) -> bool {
+    !self.cancelled.swap(true, Ordering::AcqRel)
+  }
+
+  fn is_cancelled(&self) -> bool {
+    self.cancelled.load(Ordering::Acquire)
+  }
+}
+
+impl TestScheduler {
+  /// Moves the time forward by `by` and runs, outside the lock, each task
+  /// that is due and not cancelled.
+  fn advance(&self, by: Duration) {
+    let now = {
+      let mut state = self.state.lock().unwrap();
+      state.now += by;
+      state.now
+    };
+    loop {
+      let due = {
+        let mut state = self.state.lock().unwrap();
+        let index = state.entries.iter().position(|(at, _, _)| *at <= now);
+        index.map(|index| state.entries.remove(index))
+      };
+      let Some((_, task, handle)) = due else {
+        return;
+      };
+      if !handle.is_cancelled() {
+        task.run();
+      }
+    }
+  }
+
+  fn pending(&self) -> usize {
+    self.state.lock().unwrap().entries.iter().filter(|(_, _, handle)| !handle.is_cancelled()).count()
+  }
+}
+
+impl Scheduler for TestScheduler {
+  fn schedule_once(
+    &self,
+    delay: Duration,
+    task: Arc<dyn SchedulerTask>,
+    _executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    let handle = Arc::new(TestCancellable::default());
+    let mut state = self.state.lock().unwrap();
+    let at = state.now + delay;
+    state.entries.push((at, task, Arc::clone(&handle)));
+    Ok(handle)
+  }
+
+  fn schedule_with_fixed_delay(
+    &self,
+    _initial_delay: Duration,
+    _delay: Duration,
+    _task: Arc<dyn SchedulerTask>,
+    _executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    Err(ScheduleError::InvalidPeriod(String::from("the shutdown schedules only once")))
+  }
+
+  fn schedule_at_fixed_rate(
+    &self,
+    _initial_delay: Duration,
+    _interval: Duration,
+    _task: Arc<dyn SchedulerTask>,
+    _executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    Err(ScheduleError::InvalidPeriod(String::from("the shutdown schedules only once")))
+  }
+
+  fn max_frequency(&self) -> f64 {
+    1000.0
+  }
+}
+
+/// The phases a, b and c, each after the one before it.
+fn settings(enabled_b: bool, recover_b: bool, timeout: Duration) -> CoordinatedShutdownSettings {
+  let phase = |depends_on: &[&str], recover: bool, enabled: bool| ShutdownPhaseConfig {
+    depends_on: depends_on.iter().map(|name| (*name).to_string()).collect::<BTreeSet<_>>(),
+    timeout: Some(timeout),
+    recover: Some(recover),
+    enabled: Some(enabled),
+  };
+  let config = CoordinatedShutdownConfig {
+    phases: BTreeMap::from([
+      (String::from("a"), phase(&[], true, true)),
+      (String::from("b"), phase(&["a"], recover_b, enabled_b)),
+      (String::from("c"), phase(&["a", "b"], true, true)),
+    ]),
+    ..CoordinatedShutdownConfig::default()
+  };
+  CoordinatedShutdownSettings::try_from(config).expect("the phases a, b and c are valid")
+}
+
+type LogLines = Arc<Mutex<Vec<(LogLevel, String)>>>;
+
+fn shutdown_with(
+  settings: CoordinatedShutdownSettings,
+  scheduler: &Arc<TestScheduler>,
+) -> (CoordinatedShutdown, LogLines) {
+  let lines: LogLines = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&lines);
+  let log: ShutdownLog = Arc::new(move |level, message| recorded.lock().unwrap().push((level, message)));
+  let scheduler: Arc<dyn Scheduler> = Arc::clone(scheduler) as Arc<dyn Scheduler>;
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  (CoordinatedShutdown::new(settings, scheduler, executor, log), lines)
+}
+
+fn shutdown() -> (CoordinatedShutdown, Arc<TestScheduler>) {
+  let scheduler = Arc::new(TestScheduler::default());
+  let (shutdown, _) = shutdown_with(settings(true, true, Duration::from_millis(200)), &scheduler);
+  (shutdown, scheduler)
+}
+
+/// A future that ends when `complete` is called on its slot.
+#[derive(Clone, Default)]
+struct Completion {
+  slot: Arc<Mutex<(Option<TaskResult>, Option<Waker>)>>,
+}
+
+impl Completion {
+  fn future(&self) -> impl Future<Output = TaskResult> + Send + 'static {
+    let slot = Arc::clone(&self.slot);
+    poll_fn(move |context| {
+      let mut slot = slot.lock().unwrap();
+      match slot.0.take() {
+        | Some(result) => Poll::Ready(result),
+        | None => {
+          slot.1 = Some(context.waker().clone());
+          Poll::Pending
+        },
+      }
+    })
+  }
+
+  fn complete(&self, result: TaskResult) {
+    let waker = {
+      let mut slot = self.slot.lock().unwrap();
+      slot.0 = Some(result);
+      slot.1.take()
+    };
+    if let Some(waker) = waker {
+      waker.wake();
+    }
+  }
+}
+
+#[test]
+fn a_phase_timeout_is_written_as_a_scala_finite_duration() {
+  assert_eq!(finite_duration(Duration::from_millis(1)), "1 millisecond");
+  assert_eq!(finite_duration(Duration::from_millis(100)), "100 milliseconds");
+  assert_eq!(finite_duration(Duration::from_secs(5)), "5000 milliseconds");
+}
+
+#[test]
+fn a_task_may_add_cancel_and_run_from_its_function_and_its_future() {
+  let (shutdown, _scheduler) = shutdown();
+  let shutdown = Arc::new(shutdown);
+  let ran = Arc::new(Mutex::new(Vec::new()));
+  let victim = {
+    let ran = Arc::clone(&ran);
+    shutdown
+      .add_cancellable_task("b", "victim", move || {
+        ran.lock().unwrap().push("victim");
+        ready(TaskResult::Ok(()))
+      })
+      .unwrap()
+  };
+  let weak = Arc::downgrade(&shutdown);
+  let from_future = Arc::clone(&ran);
+  shutdown
+    .add_task("a", "registrar", move || {
+      let shutdown = weak.upgrade().expect("the shutdown runs");
+      assert!(victim.cancel(), "a pending task is cancelled from a running task's function");
+      let again = shutdown.run(UnknownReason);
+      assert!(!again.is_completed(), "a run from a task returns the run that is going on");
+      async move {
+        shutdown
+          .add_task("c", "late", move || {
+            from_future.lock().unwrap().push("late");
+            ready(TaskResult::Ok(()))
+          })
+          .unwrap();
+        TaskResult::Ok(())
+      }
+    })
+    .unwrap();
+
+  let run = shutdown.run(UnknownReason);
+
+  assert!(matches!(run.result(), Some(Ok(()))), "the run ends: {run:?}");
+  assert_eq!(*ran.lock().unwrap(), ["late"]);
+}
+
+#[test]
+fn a_waker_called_while_its_future_is_polled_polls_it_again() {
+  let (shutdown, _scheduler) = shutdown();
+  let polls = Arc::new(AtomicUsize::new(0));
+  let counted = Arc::clone(&polls);
+  shutdown
+    .add_task("a", "self-waking", move || {
+      poll_fn(move |context| {
+        if counted.fetch_add(1, Ordering::AcqRel) == 0 {
+          context.waker().wake_by_ref();
+          Poll::Pending
+        } else {
+          Poll::Ready(TaskResult::Ok(()))
+        }
+      })
+    })
+    .unwrap();
+
+  let run = shutdown.run(UnknownReason);
+
+  assert!(matches!(run.result(), Some(Ok(()))), "the run ends: {run:?}");
+  assert_eq!(polls.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn a_task_that_ends_on_another_thread_drives_the_next_phase() {
+  let (shutdown, scheduler) = shutdown();
+  let completion = Completion::default();
+  let first = completion.clone();
+  shutdown.add_task("a", "remote", move || first.future()).unwrap();
+  let second_ran = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&second_ran);
+  shutdown
+    .add_task("b", "after", move || {
+      flag.store(true, Ordering::Release);
+      ready(TaskResult::Ok(()))
+    })
+    .unwrap();
+
+  let run = shutdown.run(UnknownReason);
+  assert!(!run.is_completed());
+  assert_eq!(scheduler.pending(), 1, "phase a waits with its timeout scheduled");
+
+  std::thread::spawn(move || completion.complete(Ok(()))).join().unwrap();
+
+  assert!(second_ran.load(Ordering::Acquire));
+  assert!(matches!(run.result(), Some(Ok(()))), "the run ends: {run:?}");
+  assert_eq!(scheduler.pending(), 0, "the timeout of the ended phase is cancelled");
+}
+
+/// Cancels another task while it is dropped, which needs the registry.
+struct CancelOnDrop(Arc<Mutex<Option<Arc<dyn Cancellable>>>>);
+
+impl Drop for CancelOnDrop {
+  fn drop(&mut self) {
+    if let Some(other) = self.0.lock().unwrap().take() {
+      other.cancel();
+    }
+  }
+}
+
+#[test]
+fn a_cancelled_function_is_dropped_after_the_locks_are_released() {
+  let (shutdown, _scheduler) = shutdown();
+  let other = shutdown.add_cancellable_task("a", "other", || ready(TaskResult::Ok(()))).unwrap();
+  let slot = Arc::new(Mutex::new(Some(Arc::clone(&other))));
+  let guard = CancelOnDrop(Arc::clone(&slot));
+  let task = shutdown
+    .add_cancellable_task("a", "dropping", move || {
+      let _guard = &guard;
+      ready(TaskResult::Ok(()))
+    })
+    .unwrap();
+
+  assert!(task.cancel());
+
+  assert!(other.is_cancelled(), "the dropped function cancelled the other task");
+  assert!(shutdown.shared.registry.tasks("a").unwrap().is_empty());
+}
+
+#[test]
+fn dropping_the_shutdown_releases_its_pending_tasks_and_their_handles_hold_no_registry() {
+  let (shutdown, _scheduler) = shutdown();
+  let marker = Arc::new(());
+  let held = Arc::clone(&marker);
+  let handle = shutdown
+    .add_cancellable_task("a", "held", move || {
+      let _held = &held;
+      ready(TaskResult::Ok(()))
+    })
+    .unwrap();
+  let shared = Arc::downgrade(&shutdown.shared);
+
+  drop(shutdown);
+
+  assert!(shared.upgrade().is_none(), "a task handle does not keep the shutdown alive");
+  assert_eq!(Arc::strong_count(&marker), 2, "the handle still owns the pending task's function");
+  assert!(handle.cancel(), "a pending task is cancelled after its shutdown is gone");
+  assert_eq!(Arc::strong_count(&marker), 1, "the cancellation dropped the function");
+}
+
+#[test]
+fn a_run_that_ends_leaves_no_reference_from_its_scheduler_or_wakers() {
+  let scheduler = Arc::new(TestScheduler::default());
+  let (shutdown, lines) = shutdown_with(settings(true, true, Duration::from_millis(200)), &scheduler);
+  let completion = Completion::default();
+  let pending = completion.clone();
+  shutdown.add_task("a", "never", move || pending.future()).unwrap();
+  let run = shutdown.run(UnknownReason);
+  let shared = Arc::downgrade(&shutdown.shared);
+
+  scheduler.advance(Duration::from_millis(200));
+
+  assert!(matches!(run.result(), Some(Ok(()))), "the phase recovered from its timeout: {run:?}");
+  assert!(lines
+    .lock()
+    .unwrap()
+    .contains(&(LogLevel::Warning, String::from("Coordinated shutdown phase [a] timed out after 200 milliseconds"))));
+  drop(shutdown);
+  assert!(shared.upgrade().is_none(), "the waker of the pending task holds the shutdown weakly");
+  completion.complete(Ok(()));
+}

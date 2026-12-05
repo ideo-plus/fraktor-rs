@@ -14,24 +14,37 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The settings and reasons of the coordinated shutdown of an actor system.
+//! The coordinated shutdown of an actor system: its settings, its reasons,
+//! and the tasks it runs phase by phase.
 
 mod cluster_downing_reason;
 mod cluster_join_unsuccessful_reason;
 mod coordinated_shutdown_config;
+mod coordinated_shutdown_error;
+mod coordinated_shutdown_future;
+mod coordinated_shutdown_id;
 mod coordinated_shutdown_settings;
 mod coordinated_shutdown_settings_error;
+mod coordinated_shutdown_value;
 mod reason;
 mod shutdown_phase;
 mod shutdown_phase_config;
 mod shutdown_reason_override;
+mod shutdown_task;
+mod task_registry;
+mod unknown_reason;
 
 pub use cluster_downing_reason::ClusterDowningReason;
 pub use cluster_join_unsuccessful_reason::ClusterJoinUnsuccessfulReason;
 pub use coordinated_shutdown_config::CoordinatedShutdownConfig;
+pub use coordinated_shutdown_error::CoordinatedShutdownError;
+pub use coordinated_shutdown_future::CoordinatedShutdownFuture;
+pub use coordinated_shutdown_id::CoordinatedShutdownId;
 pub use coordinated_shutdown_settings::CoordinatedShutdownSettings;
 pub use coordinated_shutdown_settings_error::CoordinatedShutdownSettingsError;
+pub use coordinated_shutdown_value::CoordinatedShutdown;
 pub use reason::Reason;
 pub use shutdown_phase::ShutdownPhase;
 pub use shutdown_phase_config::ShutdownPhaseConfig;
 pub use shutdown_reason_override::ShutdownReasonOverride;
+pub use unknown_reason::UnknownReason;
