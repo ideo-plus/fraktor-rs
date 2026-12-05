@@ -22,6 +22,7 @@ old-host-first = ["old-host"]
 with-deadlines-on-port-v0-99-0 = ["with-deadlines", "deadline-host-with-deadlines?/port-v0-99-0"]
 # Host A is defined in the binary itself (src/hosts.rs).
 host-only-in-binary = []
+own-with-deadlines-in-binary = []
 # The kernel's knobs for the mechanisms of control (iii).
 start-reference-none = ["deadline-kernel/start-reference-none"]
 start-reference-used-static = ["deadline-kernel/start-reference-used-static"]

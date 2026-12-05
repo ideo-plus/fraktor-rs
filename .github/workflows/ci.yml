@@ -113,6 +113,13 @@ jobs:
         run: |
           python3 scripts/check_crate_dependencies_test.py
           python3 scripts/check_crate_dependencies.py
+      # Each crate that defines the execution host declares `links`, so that
+      # Cargo refuses a second one instead of the linker keeping one in
+      # silence (#999, design §2.8).
+      - name: execution host definers carry links (#999)
+        run: |
+          python3 scripts/check_execution_host_definers_test.py
+          python3 scripts/check_execution_host_definers.py
       # tools/kernel-source-tests builds the kernel's source with a copy of the
       # bundle's dependencies and features (#1021); the copy must not drift.
       - name: kernel source tests manifest (#1021)

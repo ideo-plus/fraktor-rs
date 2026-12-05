@@ -1,0 +1,266 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Finds where a package's Rust sources define the execution host symbols
+(#999), for scripts/check_execution_host_definers.py.
+
+The sources are read as tokens, not compiled: comments and string contents
+never count, the body of a `macro_rules!` never counts, and a module or item
+under a `cfg` that holds only in tests counts as test code. Modules declared
+with `mod name;` are followed from each crate root, with `#[path]`."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+PREFIXES = ("__fraktor_actor_port_execution_host_v", "__fraktor_actor_port_deadline_timer_v")
+
+MACRO = "define_execution_host"
+
+OPEN = {"(": ")", "[": "]", "{": "}"}
+
+TOKEN = re.compile(
+    r"""(?P<space>\s+)
+    |(?P<line>//[^\n]*)
+    |(?P<raw>[bc]?r(?P<hashes>\#*)"(?:.|\n)*?"(?P=hashes))
+    |(?P<str>[bc]?"(?:\\.|[^"\\])*")
+    |(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])')
+    |(?P<lifetime>'[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<ident>(?:r\#)?[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<num>[0-9][A-Za-z0-9_.]*)
+    |(?P<punct>.)""",
+    re.VERBOSE | re.DOTALL,
+)
+
+
+@dataclass(frozen=True)
+class Token:
+    kind: str
+    text: str
+    line: int
+
+
+def tokens_of(text: str) -> list[Token]:
+    """The tokens of Rust source, without comments, whitespace and lifetimes."""
+    found, at, line = [], 0, 1
+    while at < len(text):
+        if text.startswith("/*", at):
+            depth, end = 0, at
+            while end < len(text):
+                if text.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif text.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                    if depth == 0:
+                        break
+                else:
+                    end += 1
+        else:
+            match = TOKEN.match(text, at)
+            kind = match.lastgroup if match.lastgroup != "hashes" else "raw"
+            end = match.end()
+            if kind in ("raw", "str"):
+                found.append(Token("str", match.group(), line))
+            elif kind in ("ident", "num", "punct"):
+                found.append(Token(kind, match.group(), line))
+        line += text.count("\n", at, end)
+        at = end
+    return found
+
+
+def matching(tokens: list[Token]) -> dict[int, int]:
+    """The index of the closing delimiter of each opening one."""
+    pairs, stack = {}, []
+    for index, token in enumerate(tokens):
+        if token.kind != "punct":
+            continue
+        if token.text in OPEN:
+            stack.append(index)
+        elif token.text in OPEN.values() and stack:
+            pairs[stack.pop()] = index
+    return pairs
+
+
+def implies_test(tokens: list[Token]) -> bool:
+    """Whether a cfg predicate's tokens hold only when `test` does."""
+
+    def parse(at: int) -> tuple[bool, int]:
+        name = tokens[at].text
+        if at + 1 < len(tokens) and tokens[at + 1].text == "(":
+            values, at = [], at + 2
+            while tokens[at].text != ")":
+                value, at = parse(at)
+                values.append(value)
+                at += tokens[at].text == ","
+            if name == "all":
+                return any(values), at + 1
+            if name == "any":
+                return bool(values) and all(values), at + 1
+            return False, at + 1
+        at += 1
+        if at < len(tokens) and tokens[at].text == "=":
+            return False, at + 2
+        return name == "test", at
+
+    try:
+        return parse(0)[0] if tokens else False
+    except IndexError:
+        return False
+
+
+@dataclass
+class Attribute:
+    test: bool = False
+    path: str | None = None
+
+
+def read_attribute(tokens: list[Token]) -> Attribute:
+    """The cfg and path of one attribute's tokens, between the brackets."""
+    if len(tokens) > 2 and tokens[0].text == "cfg" and tokens[1].text == "(":
+        return Attribute(test=implies_test(tokens[2:-1]))
+    if len(tokens) == 3 and tokens[0].text == "path" and tokens[1].text == "=" and tokens[2].kind == "str":
+        return Attribute(path=tokens[2].text.strip('"'))
+    return Attribute()
+
+
+@dataclass(frozen=True)
+class ModuleDeclaration:
+    name: str
+    path: str | None
+    test: bool
+    inline: tuple[str, ...]
+
+
+def defines_at(tokens: list[Token], at: int, pairs: dict[int, int]) -> bool:
+    """Whether the token at `at` begins a definition of the host symbols."""
+    token = tokens[at]
+    following = tokens[at + 1] if at + 1 < len(tokens) else None
+    if token.text == MACRO and following is not None and following.text == "!":
+        return True
+    if token.text == "export_name" and at + 2 < len(tokens) and tokens[at + 2].kind == "str":
+        return tokens[at + 1].text == "=" and tokens[at + 2].text.strip('"').startswith(PREFIXES)
+    if token.text == "fn" and following is not None and following.text.startswith(PREFIXES):
+        step = at + 2
+        while step < len(tokens) and tokens[step].text not in ("{", ";"):
+            step = pairs.get(step, step) + 1
+        return step < len(tokens) and tokens[step].text == "{"
+    return False
+
+
+def item_end(tokens: list[Token], at: int, end: int, pairs: dict[int, int]) -> int:
+    """The index after the item that starts at `at`."""
+    while at < end:
+        text = tokens[at].text
+        if text == ";":
+            return at + 1
+        if text == "{":
+            return pairs.get(at, end - 1) + 1
+        at = pairs.get(at, at) + 1 if text in OPEN else at + 1
+    return end
+
+
+class SourceFile:
+    """One file's definitions and the module declarations to follow."""
+
+    def __init__(self, text: str, test: bool) -> None:
+        self.tokens = tokens_of(text)
+        self.pairs = matching(self.tokens)
+        self.definitions: list[tuple[int, bool]] = []
+        self.modules: list[ModuleDeclaration] = []
+        self.items(0, len(self.tokens), test, ())
+
+    def items(self, at: int, end: int, test: bool, inline: tuple[str, ...]) -> None:
+        tokens, pending = self.tokens, Attribute()
+        while at < end:
+            if tokens[at].text == "#":
+                inner = at + 1 < end and tokens[at + 1].text == "!"
+                bracket = at + 1 + inner
+                close = self.pairs.get(bracket, bracket)
+                attribute = read_attribute(tokens[bracket + 1 : close])
+                for step in range(bracket + 1, close):
+                    if defines_at(tokens, step, self.pairs):
+                        self.definitions.append((tokens[step].line, test or pending.test or attribute.test))
+                if inner:
+                    test = test or attribute.test
+                else:
+                    pending = Attribute(pending.test or attribute.test, attribute.path or pending.path)
+                at = close + 1
+                continue
+            last = item_end(tokens, at, end, self.pairs)
+            self.item(at, last, test or pending.test, pending.path, inline)
+            pending, at = Attribute(), last
+
+    def item(self, at: int, end: int, test: bool, path: str | None, inline: tuple[str, ...]) -> None:
+        tokens = self.tokens
+        if tokens[at].text == "macro_rules":
+            return
+        start = at
+        if tokens[start].text == "pub":
+            start += 1
+            if tokens[start].text == "(":
+                start = self.pairs.get(start, start) + 1
+        if tokens[start].text == "mod" and start + 2 < len(tokens):
+            name, after = tokens[start + 1].text, tokens[start + 2].text
+            if after == ";":
+                self.modules.append(ModuleDeclaration(name, path, test, inline))
+                return
+            if after == "{":
+                self.items(start + 3, self.pairs[start + 2], test, inline + (name,))
+                return
+        step = at
+        while step < end:
+            if tokens[step].text == "macro_rules" and step + 3 < end:
+                step = self.pairs.get(step + 3, step + 3) + 1
+                continue
+            if defines_at(tokens, step, self.pairs):
+                self.definitions.append((tokens[step].line, test))
+            step += 1
+
+
+def module_files(source: Path, root: bool, declaration: ModuleDeclaration) -> list[Path]:
+    """The files a `mod name;` of the source may name."""
+    base = source.parent if root or source.name == "mod.rs" else source.parent / source.stem
+    if declaration.path is not None:
+        directory = source.parent if not declaration.inline else base.joinpath(*declaration.inline)
+        return [directory / declaration.path]
+    directory = base.joinpath(*declaration.inline)
+    return [directory / f"{declaration.name}.rs", directory / declaration.name / "mod.rs"]
+
+
+def crate_roots(directory: Path, data: dict) -> list[tuple[Path, bool]]:
+    """Each crate root of the package, and whether only a test compiles it."""
+    roots = [(directory / data.get("lib", {}).get("path", "src/lib.rs"), False)]
+    roots.append((directory / "src/main.rs", False))
+    roots += [(path, False) for path in sorted((directory / "src/bin").glob("*.rs"))]
+    roots += [(path, False) for path in sorted((directory / "src/bin").glob("*/main.rs"))]
+    roots += [(directory / target["path"], False) for target in data.get("bin", []) if "path" in target]
+    for folder in ("tests", "benches", "examples"):
+        roots += [(path, True) for path in sorted((directory / folder).glob("*.rs"))]
+        roots += [(path, True) for path in sorted((directory / folder).glob("*/main.rs"))]
+    for table in ("test", "bench", "example"):
+        roots += [(directory / target["path"], True) for target in data.get(table, []) if "path" in target]
+    return [(path, test) for path, test in roots if path.exists()]
+
+
+def definitions_in_package(directory: Path, data: dict) -> tuple[list[str], list[str]]:
+    """Where the package's library and binaries, and where its tests alone,
+    define the host symbols, as `path:line` relative to the package."""
+    product, test_only = [], []
+    seen: set[tuple[Path, bool]] = set()
+    pending = [(path, test, True) for path, test in crate_roots(directory, data)]
+    while pending:
+        path, test, root = pending.pop()
+        key = (path.resolve(), test)
+        if key in seen:
+            continue
+        seen.add(key)
+        source = SourceFile(path.read_text(encoding="utf-8"), test)
+        where = path.relative_to(directory).as_posix()
+        for line, only_in_tests in source.definitions:
+            (test_only if only_in_tests else product).append(f"{where}:{line}")
+        for declaration in source.modules:
+            for candidate in module_files(path, root, declaration):
+                if candidate.exists():
+                    pending.append((candidate, declaration.test, False))
+                    break
+    return sorted(set(product)), sorted(set(test_only))
