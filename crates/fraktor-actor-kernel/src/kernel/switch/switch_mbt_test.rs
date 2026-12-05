@@ -15,16 +15,21 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Model-based tests that replay `specs/switch.qnt` traces against
-//! [`Switch`](super::super::Switch) and
-//! [`LockedSwitch`](super::super::super::locked_switch::LockedSwitch) via
-//! `quint-connect`.
+//! [`Switch`](super::super::Switch) via `quint-connect`.
 //!
-//! Because the driver uses a single worker thread to hold the lock across
-//! `acquire`..`release`, this test verifies the single-thread lock/flip/revert
-//! contract (`on`, `hasOwner`, `acting`, `actingFrom`, `onAtLock`), not
-//! multi-thread S5 contention.
+//! One worker thread runs every operation on the switch itself, nesting
+//! each operation the model runs inside a section in that section's
+//! closure, so a nested step enters the switch's monitor again, as an
+//! action that touches its own switch does (#1282). A monitor that does not
+//! let its holder enter again leaves the worker waiting, and the replay
+//! fails on the acknowledgement's timeout. The traces never let a second
+//! context enter while one holds the monitor, so one worker plays both of
+//! the model's contexts; the waiting of another context is tested in
+//! `crates/fraktor-actor/tests/switch_extra_test.rs`.
 
-use alloc::format;
+use alloc::{format, vec::Vec};
+use std::sync::mpsc::{Receiver, Sender};
+
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
@@ -34,14 +39,18 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_bool, run_mbt, TraceMutant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+struct FrameState {
+  acting: bool,
+  from: bool,
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct SwitchState {
   on: bool,
   #[serde(rename = "hasOwner")]
   has_owner: bool,
-  acting: bool,
-  #[serde(rename = "actingFrom")]
-  acting_from: bool,
+  frames: Vec<FrameState>,
   #[serde(rename = "onAtLock")]
   on_at_lock: bool,
 }
@@ -49,22 +58,78 @@ struct SwitchState {
 enum Cmd {
   Acquire,
   FlipAndAct,
+  Flip,
   FinishAction(core::result::Result<(), ()>),
   Release,
 }
 
 enum Ack {
-  Acquired { on_at_lock: bool },
-  Acting { acting_from: bool },
+  Acquired { on: bool },
+  Acting { from: bool },
+  Flipped { changed: bool },
   Finished { changed: core::result::Result<bool, ()> },
   Released,
 }
 
+// How a nested run of commands ended.
+enum Exit {
+  Released,
+  Finished(core::result::Result<(), ()>),
+  Closed,
+}
+
 const ACK_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 
+// Runs commands on `switch` until the innermost section ends, entering the
+// switch again for every section that a command opens.
+fn serve(switch: &Switch, cmds: &Receiver<Cmd>, acks: &Sender<Ack>) -> Exit {
+  loop {
+    match cmds.recv() {
+      | Err(_) => return Exit::Closed,
+      | Ok(Cmd::Release) => return Exit::Released,
+      | Ok(Cmd::FinishAction(outcome)) => return Exit::Finished(outcome),
+      | Ok(Cmd::Acquire) => {
+        let exit = switch.locked(|_held| {
+          acks.send(Ack::Acquired { on: switch.is_on() }).ok();
+          serve(switch, cmds, acks)
+        });
+        match exit {
+          | Exit::Released => acks.send(Ack::Released).ok(),
+          | Exit::Finished(_) => panic!("an action finished inside a locked section"),
+          | Exit::Closed => return Exit::Closed,
+        };
+      },
+      | Ok(Cmd::FlipAndAct) => {
+        let from = switch.is_on();
+        let mut closed = false;
+        let action = || {
+          acks.send(Ack::Acting { from }).ok();
+          match serve(switch, cmds, acks) {
+            | Exit::Finished(outcome) => outcome,
+            | Exit::Released => panic!("a locked section was released inside an action"),
+            | Exit::Closed => {
+              closed = true;
+              Err(())
+            },
+          }
+        };
+        let changed = if from { switch.switch_off_with(action) } else { switch.switch_on_with(action) };
+        if closed {
+          return Exit::Closed;
+        }
+        acks.send(Ack::Finished { changed }).ok();
+      },
+      | Ok(Cmd::Flip) => {
+        let changed = if switch.is_on() { switch.switch_off() } else { switch.switch_on() };
+        acks.send(Ack::Flipped { changed }).ok();
+      },
+    }
+  }
+}
+
 struct WorkerHandle {
-  cmd_tx: Option<std::sync::mpsc::Sender<Cmd>>,
-  ack_rx: std::sync::mpsc::Receiver<Ack>,
+  cmd_tx: Option<Sender<Cmd>>,
+  ack_rx: Receiver<Ack>,
   join: Option<std::thread::JoinHandle<()>>,
   timed_out: bool,
 }
@@ -73,55 +138,20 @@ impl WorkerHandle {
   fn spawn(switch: Arc<Switch>) -> Self {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
     let (ack_tx, ack_rx) = std::sync::mpsc::channel::<Ack>();
-    let join = std::thread::spawn(move || {
-      while let Ok(cmd) = cmd_rx.recv() {
-        match cmd {
-          | Cmd::Acquire => {
-            switch.locked(|held| {
-              let _ = ack_tx.send(Ack::Acquired { on_at_lock: held.is_on() });
-              while let Ok(inner) = cmd_rx.recv() {
-                match inner {
-                  | Cmd::FlipAndAct => {
-                    let from = held.is_on();
-                    let action = || {
-                      let _ = ack_tx.send(Ack::Acting { acting_from: from });
-                      match cmd_rx.recv() {
-                        | Ok(Cmd::FinishAction(outcome)) => outcome,
-                        | _ => Err(()),
-                      }
-                    };
-                    let changed = if from { held.switch_off_with(action) } else { held.switch_on_with(action) };
-                    let _ = ack_tx.send(Ack::Finished { changed });
-                  },
-                  | Cmd::Release => break,
-                  | Cmd::Acquire | Cmd::FinishAction(_) => {
-                    panic!("unexpected command while holding switch lock");
-                  },
-                }
-              }
-            });
-            let _ = ack_tx.send(Ack::Released);
-          },
-          | Cmd::FlipAndAct | Cmd::FinishAction(_) | Cmd::Release => {
-            panic!("unexpected command while unlocked");
-          },
-        }
-      }
+    let join = std::thread::spawn(move || match serve(&switch, &cmd_rx, &ack_tx) {
+      | Exit::Closed => {},
+      | Exit::Released | Exit::Finished(_) => panic!("a section ended outside any section"),
     });
     Self { cmd_tx: Some(cmd_tx), ack_rx, join: Some(join), timed_out: false }
   }
 
-  fn send(&self, cmd: Cmd) -> Result {
+  fn call(&mut self, cmd: Cmd, cmd_name: &str) -> Result<Ack> {
     self
       .cmd_tx
       .as_ref()
       .ok_or_else(|| std::io::Error::other("switch worker channel closed"))?
       .send(cmd)
       .map_err(std::io::Error::other)?;
-    Ok(())
-  }
-
-  fn recv_ack(&mut self, cmd_name: &str) -> Result<Ack> {
     match self.ack_rx.recv_timeout(ACK_TIMEOUT) {
       | Ok(ack) => Ok(ack),
       | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -139,7 +169,7 @@ impl WorkerHandle {
     self.cmd_tx.take();
     if let Some(handle) = self.join.take() {
       if !self.timed_out {
-        let _ = handle.join();
+        handle.join().ok();
       }
     }
   }
@@ -154,31 +184,42 @@ impl Drop for WorkerHandle {
 struct SwitchDriver {
   switch: Arc<Switch>,
   worker: Option<WorkerHandle>,
-  acting: bool,
-  acting_from: bool,
+  frames: Vec<FrameState>,
   on_at_lock: bool,
 }
 
 impl Default for SwitchDriver {
   fn default() -> Self {
-    Self { switch: Arc::new(Switch::new(false)), worker: None, acting: false, acting_from: false, on_at_lock: false }
+    Self { switch: Arc::new(Switch::new(false)), worker: None, frames: Vec::new(), on_at_lock: false }
   }
 }
 
 impl SwitchDriver {
-  fn worker_mut(&mut self) -> &mut WorkerHandle {
-    self.worker.as_mut().expect("switch worker initialized by init")
+  fn call(&mut self, cmd: Cmd, cmd_name: &str) -> Result<Ack> {
+    self.worker.as_mut().expect("switch worker initialized by init").call(cmd, cmd_name)
+  }
+
+  fn enter(&mut self, frame: FrameState) {
+    if self.frames.is_empty() {
+      self.on_at_lock = frame.from;
+    }
+    self.frames.push(frame);
+  }
+
+  fn leave(&mut self, acting: bool) -> Result {
+    match self.frames.pop() {
+      | Some(frame) if frame.acting == acting => Ok(()),
+      | _ => Err(std::io::Error::other("the innermost section is not the one the step leaves").into()),
+    }
   }
 }
 
 impl State<SwitchDriver> for SwitchState {
   fn from_driver(driver: &SwitchDriver) -> Result<Self> {
-    let has_owner = driver.switch.lock.try_lock().is_none();
     Ok(Self {
       on: driver.switch.is_on(),
-      has_owner,
-      acting: driver.acting,
-      acting_from: driver.acting_from,
+      has_owner: driver.switch.monitor.is_held(),
+      frames: driver.frames.clone(),
       on_at_lock: driver.on_at_lock,
     })
   }
@@ -193,61 +234,41 @@ impl Driver for SwitchDriver {
         let start_on = pick_bool(step, "startOn")?;
         self.worker = None;
         let switch = Arc::new(Switch::new(start_on));
-        let worker = WorkerHandle::spawn(Arc::clone(&switch));
+        self.worker = Some(WorkerHandle::spawn(Arc::clone(&switch)));
         self.switch = switch;
-        self.worker = Some(worker);
-        self.acting = false;
-        self.acting_from = start_on;
+        self.frames.clear();
         self.on_at_lock = start_on;
         Ok(())
       },
-      | "acquire" => {
-        self.worker_mut().send(Cmd::Acquire)?;
-        match self.worker_mut().recv_ack("acquire")? {
-          | Ack::Acquired { on_at_lock } => {
-            self.on_at_lock = on_at_lock;
-            Ok(())
-          },
-          | _ => Err(std::io::Error::other("expected Ack::Acquired").into()),
-        }
+      | "acquire" => match self.call(Cmd::Acquire, "acquire")? {
+        | Ack::Acquired { on } => {
+          self.enter(FrameState { acting: false, from: on });
+          Ok(())
+        },
+        | _ => Err(std::io::Error::other("expected Ack::Acquired").into()),
       },
-      | "flipAndAct" => {
-        self.worker_mut().send(Cmd::FlipAndAct)?;
-        match self.worker_mut().recv_ack("flipAndAct")? {
-          | Ack::Acting { acting_from } => {
-            self.acting = true;
-            self.acting_from = acting_from;
-            Ok(())
-          },
-          | _ => Err(std::io::Error::other("expected Ack::Acting").into()),
-        }
+      | "flipAndAct" => match self.call(Cmd::FlipAndAct, "flipAndAct")? {
+        | Ack::Acting { from } => {
+          self.enter(FrameState { acting: true, from });
+          Ok(())
+        },
+        | _ => Err(std::io::Error::other("expected Ack::Acting").into()),
       },
-      | "actionSucceeds" => {
-        self.worker_mut().send(Cmd::FinishAction(Ok(())))?;
-        match self.worker_mut().recv_ack("actionSucceeds")? {
-          | Ack::Finished { changed: Ok(true) } => {
-            self.acting = false;
-            Ok(())
-          },
-          | _ => Err(std::io::Error::other("expected Ack::Finished(Ok(true))").into()),
-        }
+      | "flip" => match self.call(Cmd::Flip, "flip")? {
+        | Ack::Flipped { changed: true } => Ok(()),
+        | _ => Err(std::io::Error::other("expected Ack::Flipped(true)").into()),
       },
-      | "actionFails" => {
-        self.worker_mut().send(Cmd::FinishAction(Err(())))?;
-        match self.worker_mut().recv_ack("actionFails")? {
-          | Ack::Finished { changed: Err(()) } => {
-            self.acting = false;
-            Ok(())
-          },
-          | _ => Err(std::io::Error::other("expected Ack::Finished(Err(()))").into()),
-        }
+      | "actionSucceeds" => match self.call(Cmd::FinishAction(Ok(())), "actionSucceeds")? {
+        | Ack::Finished { changed: Ok(true) } => self.leave(true),
+        | _ => Err(std::io::Error::other("expected Ack::Finished(Ok(true))").into()),
       },
-      | "release" => {
-        self.worker_mut().send(Cmd::Release)?;
-        match self.worker_mut().recv_ack("release")? {
-          | Ack::Released => Ok(()),
-          | _ => Err(std::io::Error::other("expected Ack::Released").into()),
-        }
+      | "actionFails" => match self.call(Cmd::FinishAction(Err(())), "actionFails")? {
+        | Ack::Finished { changed: Err(()) } => self.leave(true),
+        | _ => Err(std::io::Error::other("expected Ack::Finished(Err(()))").into()),
+      },
+      | "release" => match self.call(Cmd::Release, "release")? {
+        | Ack::Released => self.leave(false),
+        | _ => Err(std::io::Error::other("expected Ack::Released").into()),
       },
       | other => Err(std::io::Error::other(format!("unexpected switch action `{other}`")).into()),
     }
@@ -276,16 +297,31 @@ fn switch_mbt_rejects_each_mutant() {
       // A failing action leaves the switch flipped.
       Mutant {
         name: "failure-keeps-the-flip",
-        from: "acting' = false,\n    on' = actingFrom,",
-        to: "acting' = false,\n    on' = on,",
+        from: "leave(t, true, innermost.from),",
+        to: "leave(t, true, on),",
         differs: |model, rust| model.on != rust.on,
       },
-      // The holder of the lock reads the opposite of the state.
+      // The holder of the monitor reads the opposite of the state.
       Mutant {
         name: "lock-reads-the-opposite",
-        from: "onAtLock' = on,",
-        to: "onAtLock' = not(on),",
+        from: "val entryOnAtLock = if (hasOwner) onAtLock else on",
+        to: "val entryOnAtLock = if (hasOwner) onAtLock else not(on)",
         differs: |model, rust| model.on_at_lock != rust.on_at_lock,
+      },
+      // The holder's own change inside a section has no effect, as if the
+      // nested operation never ran.
+      Mutant {
+        name: "holder-cannot-change-inside",
+        from: "on' = not(on),\n    lastChanger' = t,\n    frames' = frames,",
+        to: "on' = if (hasOwner) on else not(on),\n    lastChanger' = t,\n    frames' = frames,",
+        differs: |model, rust| model.on != rust.on,
+      },
+      // Leaving an inner section frees the monitor the outer one still holds.
+      Mutant {
+        name: "inner-exit-frees-the-monitor",
+        from: "hasOwner' = frames.length() > 1,",
+        to: "hasOwner' = false,",
+        differs: |model, rust| model.has_owner != rust.has_owner,
       },
     ],
     SwitchDriver::default,
