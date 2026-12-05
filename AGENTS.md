@@ -6,7 +6,7 @@
 ## PR 前チェック（ローカル＝CI 同一コマンド）
 
 - 非 Rust 変更（台帳・文書・スクリプト）: `bash scripts/check_fast_gates.sh` で差分に関わるゲートを実行する。全件を実行するときは `--all` を付ける。
-- Rust 変更を含む PR 全体: `bash scripts/check_pr.sh`（既定並列数 `FRAKTOR_JOBS=2`）
+- Rust 変更を含む PR 全体: `bash scripts/check_pr.sh`（既定並列数 `FRAKTOR_JOBS=2`）。既定では変えた crate とそれに依存する crate だけを検査し、workspace 全体は `--all` か PR の CI で確かめる。マシン全体で同時に進むのは `FRAKTOR_CHECK_PR_SLOTS`（既定 3）本までで、残りは順番を待って位置を表示する。実行中と順番待ちの一覧は `python3 scripts/check_pr_queue.py status`
 - 環境前提（未準備時はスクリプト冒頭が自動検知して案内する）: `uv`、`npm ci`（`node_modules/`）、`pekko/`（未配置なら `tools/pekko-source/prepare_pekko_source.sh` が自動取得）、`rustup target add thumbv7em-none-eabihf`
 
 ## ルールと強制手段の対応表

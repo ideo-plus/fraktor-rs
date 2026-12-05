@@ -16,13 +16,18 @@
 
 //! The actor context of a synchronous test.
 
+use std::collections::VecDeque;
+
 use fraktor_actor_kernel::kernel::{
   actor_path::{ActorPath, RootActorPath},
   address::Address,
 };
 use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behavior, context::ActorContext};
 
-use crate::behavior_test_kit::test_inbox::{next_uid, TestInbox};
+use crate::behavior_test_kit::{
+  effect::Effect,
+  test_inbox::{next_uid, TestInbox},
+};
 
 /// An actor context with no actor system behind it.
 ///
@@ -35,6 +40,7 @@ pub struct StubbedActorContext<T: 'static> {
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
+  effects: VecDeque<Effect>,
 }
 
 impl<T: Send + 'static> StubbedActorContext<T> {
@@ -51,7 +57,13 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Creates the context of the actor at `path` with `uid`.
   pub(crate) fn at(path: ActorPath, uid: i32) -> Self {
     let dead_letters = TestInbox::at(Self::system_root().with_child("deadLetters"), next_uid());
-    Self { self_inbox: TestInbox::at(path, uid), dead_letters, current: None, unhandled: Vec::new() }
+    Self {
+      self_inbox: TestInbox::at(path, uid),
+      dead_letters,
+      current: None,
+      unhandled: Vec::new(),
+      effects: VecDeque::new(),
+    }
   }
 
   /// Returns the path of the user guardian of the stubbed system.
@@ -86,6 +98,11 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Forgets the messages the behavior left unhandled.
   pub fn clear_unhandled(&mut self) {
     self.unhandled.clear();
+  }
+
+  /// Takes the oldest recorded effect out of the record.
+  pub(crate) fn poll_effect(&mut self) -> Option<Effect> {
+    self.effects.pop_front()
   }
 }
 
