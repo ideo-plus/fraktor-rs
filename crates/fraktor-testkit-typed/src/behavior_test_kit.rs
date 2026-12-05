@@ -17,10 +17,12 @@
 //! Synchronous testing of a behavior without an actor system.
 
 mod behavior_test_kit_value;
+mod effect;
 mod inbox_ref;
 mod stubbed_actor_context;
 mod test_inbox;
 
 pub use behavior_test_kit_value::BehaviorTestKit;
+pub use effect::Effect;
 pub use stubbed_actor_context::StubbedActorContext;
 pub use test_inbox::TestInbox;
