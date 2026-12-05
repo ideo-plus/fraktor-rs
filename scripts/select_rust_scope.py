@@ -35,7 +35,7 @@ ALL = "all"
 NON_RUST_INPUTS = (
     "*.md", ".takt/*", ".github/*", ".claude/*", ".agents/*", "ledger/*", "scripts/*", "tools/*",
     "docs/baseline/*", "docs/design/issue-206-*", "quint-verify.json",
-    "package.json", "package-lock.json", "mbt-replays.json", ".gitignore",
+    "package.json", "package-lock.json", "mbt-replays.json", ".gitignore", "NOTICE", "LICENSE*",
 )
 # Checked before NON_RUST_INPUTS: check_pr.sh runs these tools and scripts in every non-empty scope.
 FULL_RUN_INPUTS = (
