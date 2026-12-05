@@ -85,6 +85,19 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def fixture_env(**overrides: str) -> dict[str, str]:
+    """一時の crate で cargo を走らせる子の環境。呼び出し元の CARGO_TARGET_DIR は引き継がない。
+
+    一時の crate は作業場ごとに名前も相対パスも同じなので、出力先を共有すると cargo は同じ
+    成果物の置き場を使い回す。先に作った作業場の試験には、後から別の作業場で建てた
+    試験バイナリが新しいものとして使われてしまう（#1246）。外すと、一時の crate は作業場の
+    target に、tools/syn-check は自分の既定の出力先に建つ。
+    """
+    env = {key: value for key, value in os.environ.items() if key != "CARGO_TARGET_DIR"}
+    env.update(overrides)
+    return env
+
+
 APPROVED_BY = "synthetic-human-approver"
 APPROVED_AT = "2026-11-20"
 

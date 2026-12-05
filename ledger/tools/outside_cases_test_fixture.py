@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from verify_red_test import BASELINE_TAG, TOOLS, prepare_baseline_source, write
+from verify_red_test import BASELINE_TAG, TOOLS, fixture_env, prepare_baseline_source, write
 
 MAIN = "crates/c/tests/s.rs"
 OUTSIDE = "cases_outside_test_file"
@@ -222,9 +222,10 @@ if [ "$1" = run ]; then exit 0; fi
 exec "$FIXTURE_CARGO" "$@"
 """)
     cargo.chmod(0o755)
-    return dict(os.environ, PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"],
-                FIXTURE_CARGO=shutil.which("cargo"), PEKKO_BASELINE_FILE=str(baseline),
-                PEKKO_ORIGINAL_ROOT=str(root / "pekko"), TAKT_PREVIOUS_RESPONSE_FILE=str(root / "response"))
+    return fixture_env(PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"],
+                       FIXTURE_CARGO=shutil.which("cargo"), PEKKO_BASELINE_FILE=str(baseline),
+                       PEKKO_ORIGINAL_ROOT=str(root / "pekko"),
+                       TAKT_PREVIOUS_RESPONSE_FILE=str(root / "response"))
 
 
 def _assert_broken_diagnostic(test, variant, diagnostic):
