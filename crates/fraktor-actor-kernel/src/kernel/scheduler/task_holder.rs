@@ -93,25 +93,24 @@ impl TaskHolder {
 
   /// Synchronously runs the task during scheduler shutdown, routing panics
   /// through `catcher` when supplied so subsequent close tasks still execute.
-  pub(crate) fn run_on_close_with_catcher(&self, catcher: Option<&Arc<dyn FailureCatcher>>) -> bool {
+  ///
+  /// Returns `None` when the task did not run, and the outcome of the run
+  /// otherwise: the scheduler, not the task's executor, logs a failure, as
+  /// `LightArrayRevolverScheduler.close` does.
+  pub(crate) fn run_on_close_with_catcher(&self, catcher: Option<&Arc<dyn FailureCatcher>>) -> Option<RunOutcome> {
     if !self.runs_on_close {
-      return false;
+      return None;
     }
     if self.state.compare_exchange(STATE_PENDING, STATE_EXECUTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
-      return false;
+      return None;
     }
-    let task = self.task.lock().take();
-    if let Some(task) = task {
-      if let Some(catcher) = catcher {
-        if let RunOutcome::Failed { message, cause_type, payload } = catcher.run(&mut || task.run()) {
-          self.executor.report_failure_with_cause(&message, cause_type, payload);
-        }
-      } else {
+    let task = self.task.lock().take()?;
+    match catcher {
+      | Some(catcher) => Some(catcher.run(&mut || task.run())),
+      | None => {
         task.run();
-      }
-      true
-    } else {
-      false
+        Some(RunOutcome::Completed)
+      },
     }
   }
 
