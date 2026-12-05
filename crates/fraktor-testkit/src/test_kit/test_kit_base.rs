@@ -33,6 +33,7 @@ use std::time::Instant;
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor::SuppressedDeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
@@ -586,9 +587,11 @@ impl TestKitBase {
 /// and the reference stops when the system next runs the guardian, as the
 /// pill runs from the `TestActor`'s mailbox in Pekko. A message that arrives
 /// after the pill goes to dead letters, as one queued behind the pill in
-/// Pekko's mailbox does once the actor has stopped. The handler names its own
-/// reference through a weak handle, because a strong one would keep its own
-/// handler alive.
+/// Pekko's mailbox does once the actor has stopped; a dead letter that
+/// arrives then is dropped, as the stopped reference drops it, so a probe
+/// that subscribes to dead letters does not receive its own forever. The
+/// handler names its own reference through a weak handle, because a strong
+/// one would keep its own handler alive.
 fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
   let own = Arc::new(OnceLock::<WeakActorRef>::new());
   let handler_own = Arc::clone(&own);
@@ -605,7 +608,7 @@ fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor
     };
     if is_pill && !pill_seen.swap(true, Ordering::AcqRel) {
       stopper.stop_through_guardian(&reference);
-    } else {
+    } else if !message.is::<DeadLetter>() && !message.is::<SuppressedDeadLetter>() {
       let letter = DeadLetter::from_message(message, sender.clone(), reference);
       stopper.dead_letters().tell(letter, sender.clone());
     }

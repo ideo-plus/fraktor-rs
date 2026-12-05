@@ -38,7 +38,7 @@
 
 - ハンドラーは自分の ref を `WeakActorRef` で持つ。
 - 最初の `PoisonPill` では、`stop_through_guardian` で系のガーディアンに止める要求を送るだけにする。送り手のスレッドでは permit を取らない。
-- 最初の `PoisonPill` のあとに届いたメッセージは、受信キューに入れず、probe を宛先とする `DeadLetter` として dead letters に送る。原典で mailbox の中の `PoisonPill` より後ろにあったメッセージが、止まったあとで dead letters に回るのと同じ結果になる。
+- 最初の `PoisonPill` のあとに届いたメッセージは、受信キューに入れず、probe を宛先とする `DeadLetter` として dead letters に送る。原典で mailbox の中の `PoisonPill` より後ろにあったメッセージが、止まったあとで dead letters に回るのと同じ結果になる。そのあいだに届いた `DeadLetter` と `SuppressedDeadLetter` は捨てる。止まった function ref の境界と同じ扱いで、dead letters を購読した probe が自分の dead letter を受け取り続けないためである。
 
 止まる時期は、送り手のスレッドでその場に止めていた #1166 から、次に系を駆動したときに変わる。`TestProbe` と `TestKit` の待つメソッドはどれも系を駆動するので、`expect_terminated` などで待つ試験の結果は変わらない。
 
@@ -47,7 +47,7 @@
 - `crates/fraktor-testkit/specs/test_probe_poison_pill.qnt` に、別のスレッドから送る段 `sendPoisonPillFromAnotherThread` と、送り手が失敗したかを表す `senderFailed` を足した。原典では送り手は失敗せず、この段は `sendPoisonPill` と同じように probe を止める。run は `poisonPillFromAnotherThreadStopsTheWatchedProbeTest` である。
 - `tests/test_probe_poison_pill_mbt_test.rs` の再生では、中継のアクターが自分の `receive` の中で新しいスレッドを起こし、そこから `PoisonPill` を送って join する。系を駆動するスレッドが送りのあいだずっと permit を持つので、時間の競り合いに頼らずに場面を作れる。
 - 負の対照は、修正前の振る舞いを表す変異 `sender_enters_the_system` である。送り手が系に入って失敗し、probe は動いたままになる。再生は `sendPoisonPillFromAnotherThread` の段でこれを退ける。#1166 の変異 `pill_is_a_message` は、もとの 2 つの run だけで使う。
-- `PoisonPill` と次の駆動のあいだに送ったメッセージは、`test_probe_test.rs` の `a_message_sent_after_the_poison_pill_goes_to_dead_letters` で確かめる。
+- `PoisonPill` と次の駆動のあいだに送ったメッセージは、`test_probe_test.rs` の `a_message_sent_after_the_poison_pill_goes_to_dead_letters` で確かめる。dead letters を購読した probe でそのあいだに送っても戻ることは、`a_probe_that_subscribes_to_dead_letters_does_not_receive_its_own_after_the_poison_pill` で確かめる。
 - `stop_through_guardian` は `system_reentry_test.rs` で確かめる。別のスレッドから呼んでも拒まれず、アクターは止まる。ガーディアンの子でない対象には何も送らない。
 
 ## 残る差
