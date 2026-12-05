@@ -171,3 +171,13 @@ fn a_router_head_keeps_the_mailbox_of_its_props() {
   system.run_until_idle();
   assert_eq!(burst(&mut system, &head, &received), BURST);
 }
+
+#[test]
+fn a_pool_routee_keeps_the_props_its_head_verified() {
+  let mut system = system(&[("/pool/*", section("absent", ""))]);
+  let (props, received) = recorder();
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let head = system.actor_of_named(props.with_router(router), "pool").unwrap();
+  system.run_until_idle();
+  assert_eq!(burst(&mut system, &head, &received), BURST);
+}

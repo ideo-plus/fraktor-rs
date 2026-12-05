@@ -35,7 +35,7 @@
 
 原典の `actorOf` は、`props.deploy.routerConfig` が `NoRouter` のときだけ上の表を使う（`ActorRefProvider.scala:675-726`）。ルーターの分岐（`ActorRefProvider.scala:728-762`）は、節の `routerConfig` を `withFallback` で重ねるだけで、節の dispatcher と mailbox では上書きしない。移植も、`Props` にルーター（`router()` か `group_router()`）があるときは上書きしない。節の `router` を生成に使う配線（`FromConfig`）はこの issue の範囲外とし、#1168 で扱う。
 
-Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorOf` で作り（`RouterConfig.scala:212`）、`lookupDeploy = true` で同じ表を通る。移植も routee の生成（`SpawnOrigin::Inherited`）で、routee の実際の path から引く。
+Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorOf` で作り（`RouterConfig.scala:212`）、`lookupDeploy = true` で同じ表を通る。上書きの結果が設定に合わなければ、`context.actorOf` が `ConfigurationException` を投げ、Pool の生成が失敗する。移植の `start_pool_routees` は routee の生成の失敗を捨て、routee の少ない Pool を成功として返す。そこでこの issue では routee に節を当てず、head が検証した `Props` のまま作る（これまでと同じ）。失敗を Pool の生成へ返す直しと、routee への節の適用は #1186 で扱う。
 
 ## 生成の入口
 
@@ -46,7 +46,8 @@ Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorO
 | `try_spawn_user` | `/user/<名前>` | 検証の前に上書きする |
 | `spawn_named_child_under` | `<親>/<名前>` | 検証の前に上書きする |
 | `try_spawn_child_from_weak`（名前あり） | `<親>/<名前>` | 入口の検証の前に上書きする |
-| `try_spawn_child_with_origin`（名前なし、routee） | `<親>/<生成した名前>` | 名前を先に生成し、その path で上書きしてから検証する。これまで呼び出し元が仮の `$generated` で検証していたのをここへ移す。仮の名前では、`/parent/*d` のような接尾辞の節で、実際の名前と引き当てがずれるため |
+| `try_spawn_child_with_origin`（名前なし） | `<親>/<生成した名前>` | 名前を先に生成し、その path で上書きしてから検証する。これまで呼び出し元が仮の `$generated` で検証していたのをここへ移す。仮の名前では、`/parent/*d` のような接尾辞の節で、実際の名前と引き当てがずれるため |
+| `start_pool_routees`（Pool の routee） | | 上書きしない（#1186）。head が検証した `Props` のまま `spawn_child_at` で作る |
 | `try_spawn_test_actor` | | 上書きしない。原典の `TestActorRef` は `LocalActorRef` を直接作り、`deployer` を引かない（`TestActorRef.scala:33-34`） |
 
 ## 試験
@@ -58,6 +59,7 @@ Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorO
 - 節の dispatcher で dispatcher の要件が効き、要件に合わない `Props` の生成を `ConfigurationException` で拒否する（原典 696 の後の 711-726）。
 - 子の生成（名前あり、名前なしで `*` の節）でも上書きする。
 - ルーターの `Props` には節を当てない。
+- routee の path に合う節（`/pool/*`）が未登録の dispatcher を指しても、Pool は routee を作って配送する（#1186 までの扱い）。
 - `..` の節は、未登録の dispatcher として拒否する。
 
 MBT は対象外とする。設定の解決であり、状態の順序や並行性に関わらないため。

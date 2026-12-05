@@ -159,6 +159,15 @@ pub(crate) fn next_spawn_name() -> u64 {
   }
 }
 
+/// Returns the path of a child of `parent` named `name`, or under a
+/// generated name when none is given.
+fn child_path(parent: &ActorRef, name: Option<&str>) -> ActorPath {
+  match name {
+    | Some(name) => parent.path().with_child(name),
+    | None => parent.path().with_child(&alloc::format!("${}", next_spawn_name())),
+  }
+}
+
 /// The cause Pekko throws when a defunct guardian is asked for a child.
 ///
 /// Mirrors the `IllegalStateException` of `Children.attachChild`.
@@ -3810,7 +3819,9 @@ impl SharedTables {
     }
   }
 
-  /// Creates a child under `parent`, using the start and strategy rules of `origin`.
+  /// Creates a child under `parent`, using the start and strategy rules of
+  /// `origin`, after the deployment for its path has overridden `props` and
+  /// the result has been verified.
   fn try_spawn_child_with_origin(
     &self,
     parent: &ActorRef,
@@ -3819,13 +3830,21 @@ impl SharedTables {
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
-    let label = match name {
-      | Some(name) => name.to_string(),
-      | None => alloc::format!("${}", next_spawn_name()),
-    };
-    let path = parent.path().with_child(&label);
+    let path = child_path(parent, name);
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
+    self.spawn_child_at(parent, props, path, strategy, origin)
+  }
+
+  /// Creates a child at `path` with `props` as given.
+  fn spawn_child_at(
+    &self,
+    parent: &ActorRef,
+    props: Props,
+    path: ActorPath,
+    strategy: SupervisorStrategy,
+    origin: SpawnOrigin,
+  ) -> Result<ActorRef, ActorCreationError> {
     self.require_restart_clock(&strategy);
     if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
@@ -3965,10 +3984,12 @@ impl SharedTables {
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
     let mut initial_routees = Vec::with_capacity(pool.count);
     for _ in 0..pool.count {
-      let result = self.try_spawn_child_with_origin(
+      // A routee keeps the props the head verified: the deployment for its
+      // path is not consulted until a refused routee can fail the pool (#1186).
+      let result = self.spawn_child_at(
         head,
         pool.props.clone(),
-        None,
+        child_path(head, None),
         SupervisorStrategy::default_strategy(),
         SpawnOrigin::Inherited,
       );
