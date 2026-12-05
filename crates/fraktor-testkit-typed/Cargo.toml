@@ -39,6 +39,11 @@ path = "tests/typed/stash_buffer_spec.rs"
 name = "stash_buffer_lock_test"
 path = "tests/typed/stash_buffer_lock_test.rs"
 
+# Replays crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt (#1312).
+[[test]]
+name = "stash_buffer_lending_mbt_test"
+path = "tests/typed/stash_buffer_lending_mbt_test.rs"
+
 # Replays crates/fraktor-actor-typed/specs/stash_buffer.qnt (#1200).
 [[test]]
 name = "stash_buffer_mbt_test"

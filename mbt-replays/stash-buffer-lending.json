@@ -1,0 +1,11 @@
+{
+  "spec": "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt",
+  "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_lending_mbt_test.rs",
+  "package": "fraktor-testkit-typed",
+  "target": "stash_buffer_lending_mbt_test",
+  "test": "stash_buffer_lending_replays_the_selected_runs",
+  "job": "check",
+  "step": "cargo test",
+  "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_lending_traces.json",
+  "generator": "scripts/quint_run_fixtures.py"
+}
