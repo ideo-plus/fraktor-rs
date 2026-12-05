@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, LogEvent};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings};
+use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, Error, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings, Kill};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -53,6 +53,111 @@ fn lifecycle_system() -> ActorSystem {
   }]);
   let setup = ActorSystemSetup::empty().and(settings).and(dispatchers);
   ActorSystem::with_setup("lifecycle", Arc::new(ChannelBoundary::new()), setup)
+}
+
+/// Receives events until each of `expected` matched indexes has been seen,
+/// skipping the events no matcher takes (Pekko's `expectMsgAllPF`).
+fn expect_all_matching(probe: &mut TestProbe, expected: usize, pick: impl Fn(&Message) -> Option<usize>) {
+  let mut seen = vec![false; expected];
+  while seen.contains(&false) {
+    let index = probe.fish_for_specific_message(TIMEOUT, &pick);
+    seen[index] = true;
+  }
+}
+
+fn debug_of<'a>(message: &'a Message, source: &str, class: Option<ActorLogClass>) -> Option<&'a Debug> {
+  message
+    .downcast_ref::<Debug>()
+    .filter(|event| event.log_source() == source && (class.is_none() || event.actor_log_class() == class))
+}
+
+#[test]
+fn an_actor_must_log_supervision_events_if_requested() {
+  let mut system = lifecycle_system();
+  let mut probe = TestProbe::new(&mut system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  let supervisor = TestActorRef::new(&mut system, || TestLogActor).actor_ref();
+  let lname = supervisor.path().parent().to_string();
+  let sname = supervisor.path().to_string();
+
+  probe.fish_for_specific_message(TIMEOUT, |message| {
+    debug_of(message, &lname, None).filter(|event| event.message().starts_with("now supervising")).map(|_| ())
+  });
+
+  TestActorRef::with_supervisor_and_name(&mut system, || TestLogActor, &supervisor, "none").unwrap();
+
+  probe.fish_for_specific_message(TIMEOUT, |message| {
+    debug_of(message, &sname, None).filter(|event| event.message().starts_with("now supervising")).map(|_| ())
+  });
+}
+
+#[test]
+fn an_actor_must_log_life_cycle_events_if_requested() {
+  let mut system = lifecycle_system();
+  let mut probe = TestProbe::new(&mut system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Error>()).unwrap());
+  let class = Some(ActorLogClass::of::<TestLogActor>());
+  let started = started_prefix(class);
+
+  let supervisor = TestActorRef::new(&mut system, || TestLogActor).actor_ref();
+  let sname = supervisor.path().to_string();
+  expect_all_matching(&mut probe, 2, |message| {
+    let event = message.downcast_ref::<Debug>()?;
+    if event.log_source() == sname && event.actor_log_class() == class && event.message().starts_with("started") {
+      Some(0)
+    } else if event.message().starts_with("now supervising") {
+      Some(1)
+    } else {
+      None
+    }
+  });
+
+  let actor =
+    TestActorRef::with_supervisor_and_name(&mut system, || TestLogActor, &supervisor, "none").unwrap().actor_ref();
+  let aname = actor.path().to_string();
+  let supervising = format!("now supervising {actor}");
+  expect_all_matching(&mut probe, 2, |message| {
+    if debug_of(message, &aname, class).is_some_and(|event| event.message().starts_with(&started)) {
+      Some(0)
+    } else if debug_of(message, &sname, class).is_some_and(|event| event.message() == supervising) {
+      Some(1)
+    } else {
+      None
+    }
+  });
+
+  actor.tell(Kill, probe.ref_handle());
+  expect_all_matching(&mut probe, 3, |message| {
+    if message.downcast_ref::<Error>().is_some_and(|event| {
+      event.log_source() == aname && event.cause_name() == Some("ActorKilledException") && event.message() == "Kill"
+    }) {
+      Some(0)
+    } else if debug_of(message, &aname, class).is_some_and(|event| event.message() == "restarting") {
+      Some(1)
+    } else if debug_of(message, &aname, class).is_some_and(|event| event.message() == "restarted") {
+      Some(2)
+    } else {
+      None
+    }
+  });
+
+  system.stop(&supervisor);
+  expect_all_matching(&mut probe, 3, |message| {
+    if debug_of(message, &aname, class).is_some_and(|event| event.message() == "stopped") {
+      Some(0)
+    } else if debug_of(message, &sname, class).is_some_and(|event| event.message() == "stopping") {
+      Some(1)
+    } else if debug_of(message, &sname, class).is_some_and(|event| event.message() == "stopped") {
+      Some(2)
+    } else {
+      None
+    }
+  });
+}
+
+fn started_prefix(class: Option<ActorLogClass>) -> String {
+  format!("started ({}", class.expect("the test actor has a log class").type_name())
 }
 
 #[test]

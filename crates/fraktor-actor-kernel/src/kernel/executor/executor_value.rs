@@ -1015,6 +1015,10 @@ struct ExecutorState {
   catcher: Option<Arc<dyn FailureCatcher>>,
   event_stream: Option<EventStream>,
   running: Vec<ActorKey>,
+  /// Children started while their supervisor runs, whose `now supervising`
+  /// waits for the end of that run, as Pekko's parent handles a child's
+  /// `Supervise` after the message or system message it is processing.
+  unannounced_children: Vec<(ActorRef, ActorRef)>,
   termination_callbacks: Vec<TerminationCallback>,
   termination_callback_queue: VecDeque<(ActorRef, Vec<TerminationCallback>)>,
   driving_termination_callbacks: bool,
@@ -1469,6 +1473,7 @@ impl Executor {
       catcher: failure_catcher,
       event_stream: None,
       running: Vec::new(),
+      unannounced_children: Vec::new(),
       termination_callbacks: Vec::new(),
       termination_callback_queue: VecDeque::new(),
       driving_termination_callbacks: false,
@@ -4517,6 +4522,12 @@ impl SharedTables {
           Mailbox::system_send(&mailbox, SystemMessage::Suspend).ok();
         }
       }
+      // This start sends no `Supervise`, so the supervisor logs taking the
+      // child here, or after its current run when it is running.
+      let supervisor = parent.or_else(|| self.guardian_at(&parent_path));
+      if let Some(supervisor) = supervisor {
+        self.announce_child(supervisor, self_ref.clone());
+      }
     }
     Ok(self_ref)
   }
@@ -4677,6 +4688,9 @@ impl SharedTables {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
     } else {
       self.point_child(child.key());
+      if self.is_guardian(parent) {
+        self.publish_now_supervising(parent, &child);
+      }
     }
     Ok(child)
   }
@@ -4821,6 +4835,7 @@ impl SharedTables {
   pub(crate) fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
     let in_run = InRunGuard::enter(self);
     let outcome = self.receive_directly_in_run(target, message, sender);
+    self.announce_children_of(target);
     let ready = in_run.finish();
     self.settle_after_run();
     if ready && !self.is_terminated() {
@@ -5197,7 +5212,7 @@ impl SharedTables {
       | SystemMessage::Recreate { cause } => self.fault_recreate(cell, mailbox, cause),
       | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, *failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
-      | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), child.key()),
+      | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), &child),
       | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, watchee, watcher),
       | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, watchee, watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
@@ -5206,11 +5221,60 @@ impl SharedTables {
     }
   }
 
-  fn handle_supervise(&self, parent: &ActorRef, child: ActorKey) {
+  fn handle_supervise(&self, parent: &ActorRef, child: &ActorRef) {
     if self.is_terminating(parent) {
-      self.abort_unstarted_child(child);
+      self.abort_unstarted_child(child.key());
     } else {
-      self.point_child(child);
+      self.point_child(child.key());
+      self.publish_now_supervising(parent, child);
+    }
+  }
+
+  /// Publishes `now supervising` for `parent` when lifecycle debugging is on
+  /// (`ActorCell.supervise`).
+  fn publish_now_supervising(&self, parent: &ActorRef, child: &ActorRef) {
+    if self.is_debug_lifecycle() {
+      self.publish_debug(parent, &alloc::format!("now supervising {child}"));
+    }
+  }
+
+  /// Logs that `parent` supervises `child`, holding the line until the end of
+  /// `parent`'s current run when `parent` is running.
+  fn announce_child(&self, parent: ActorRef, child: ActorRef) {
+    if !self.is_debug_lifecycle() {
+      return;
+    }
+    let now = self.inner.with(|s| {
+      if s.running.contains(&parent.key()) {
+        s.unannounced_children.push((parent, child));
+        None
+      } else {
+        Some((parent, child))
+      }
+    });
+    if let Some((parent, child)) = now {
+      self.publish_now_supervising(&parent, &child);
+    }
+  }
+
+  /// Logs the children `parent` started during the run that has just ended,
+  /// unless `parent` has begun to stop (`ActorCell.supervise` checks
+  /// `isTerminating`).
+  fn announce_children_of(&self, parent: &ActorRef) {
+    let children: Vec<ActorRef> = self.inner.with(|s| {
+      if s.unannounced_children.is_empty() {
+        return Vec::new();
+      }
+      let (taken, kept) =
+        core::mem::take(&mut s.unannounced_children).into_iter().partition(|(held, _)| held == parent);
+      s.unannounced_children = kept;
+      taken.into_iter().map(|(_, child)| child).collect()
+    });
+    if children.is_empty() || self.is_terminating(parent) {
+      return;
+    }
+    for child in children {
+      self.publish_now_supervising(parent, &child);
     }
   }
 
@@ -5389,7 +5453,13 @@ impl SharedTables {
     drop(frame);
     match outcome {
       | RunOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
-        | Ok(()) => cell.restore_stack(stack),
+        | Ok(()) => {
+          cell.restore_stack(stack);
+          if self.is_debug_lifecycle() {
+            let created = self.actor_log_class(&self_ref).map_or("", |class| class.type_name());
+            self.publish_debug(&self_ref, &alloc::format!("started ({created})"));
+          }
+        },
         | Err(message) => {
           let has_catcher = self.inner.with(|s| s.catcher.is_some());
           if has_catcher {
@@ -5700,11 +5770,15 @@ impl SharedTables {
     }
     self.tell_watchers_we_died(cell, parent_notified_via_dwn, under_user_guardian);
     self.unwatch_watched_actors(cell);
+    if self.is_debug_lifecycle() {
+      self.publish_debug(&target, "stopped");
+    }
     self.run_termination_callbacks(&target);
     Self::flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
     let (removed_entry, removed_parents) = self.inner.with(|s| {
       let entry = s.actors.remove(&target.key());
+      s.unannounced_children.retain(|(parent, _)| parent != &target);
       let mut kept = Vec::with_capacity(s.ref_parents.len());
       let mut dropped = Vec::new();
       for parent in core::mem::take(&mut s.ref_parents) {
@@ -7802,6 +7876,14 @@ impl SharedTables {
     target == &self.root_guardian || target == &self.user_guardian || target == &self.system_guardian
   }
 
+  /// Returns the guardian whose path is `path`, if any.
+  fn guardian_at(&self, path: &ActorPath) -> Option<ActorRef> {
+    [&self.root_guardian, &self.user_guardian, &self.system_guardian]
+      .into_iter()
+      .find(|guardian| &guardian.path() == path)
+      .cloned()
+  }
+
   /// Takes one subscription notice of an event stream.
   fn take_unsubscriber_notice(&self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
     let notice = message
@@ -8483,6 +8565,9 @@ impl SharedTables {
       self.fault_resume(cell, mailbox, None);
       return;
     }
+    if self.is_debug_lifecycle() {
+      self.publish_debug(&target, "restarting");
+    }
     self.unstash_cell(cell);
     let reason = Self::failure_reason(
       &target,
@@ -8621,6 +8706,9 @@ impl SharedTables {
     match restarted {
       | RunOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
         | Ok(()) => {
+          if self.is_debug_lifecycle() {
+            self.publish_debug(&target, "restarted");
+          }
           for child in survivors {
             self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
           }
@@ -9432,11 +9520,14 @@ impl MailboxCell for ActorCell {
   type Env = Arc<SharedTables>;
 
   fn invoke(&mut self, shared: &mut Arc<SharedTables>, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
-    shared.invoke(self, mailbox, envelope)
+    let next = shared.invoke(self, mailbox, envelope);
+    shared.announce_children_of(&self.self_ref());
+    next
   }
 
   fn system_invoke(&mut self, shared: &mut Arc<SharedTables>, mailbox: &Mailbox<Self>, message: SystemMessage) {
     shared.system_invoke(self, mailbox, message);
+    shared.announce_children_of(&self.self_ref());
   }
 
   fn route_closed_system_message(

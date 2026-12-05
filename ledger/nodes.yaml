@@ -4136,7 +4136,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典9件のうち DeathWatch のログを照合する1件を移植した（#1180）。
+    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と、Supervision・LifeCycle のログを照合する2件（#1181）を移植した。
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4145,8 +4145,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 1
-    passing: 1
+    ported: 3
+    passing: 3
     excluded: []
   rust:
     crate: fraktor-actor
