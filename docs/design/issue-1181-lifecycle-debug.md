@@ -30,7 +30,14 @@
 - 同じファイルの `parent_logs_started_before_now_supervising_a_child_from_pre_start` は、`pre_start` で子を作る親が `started` を出してから `now supervising` を出すことを見る。子を作ったその場で出す形では落ちる（`["now", "started"]`）。
 - `crates/fraktor-actor/tests/fsm_test.rs` の `explicit_failure_stop_with_child_publishes_error_then_stopping_debug` は、lifecycle を有効にした FSM の行の並びに、原典どおり `started`・`now supervising`・`stopped` が加わることを見る。
 
-MBT 対象外 #1181：ログの文面と出す時点だけの直しで、新しい状態を持たない。`Explicit`・`Inherited` の子のために足した `Supervise` は、指された mailbox に対しては何も変えず、親の番でログを出すだけである。
+足した `Supervise` は親の system message の列に入り、親の停止・再起動・子の停止との順序に関わるので、MBT で押さえる。`crates/fraktor-actor/specs/death_watch_debug.qnt`（#1180 の lifecycle の Debug の仕様）に、親の `Supervise` の番を表す変数 `supervision` と 3 つの action を足した。`startParentWithChild` は `pre_start` で子を作る親の `Create` と、そのあとの `Supervise` の番、`spawnFromMessage` はメッセージで作った子の番、`stopThenSpawn` は自分を止めてから子を作った親の番である。`supervisionInvariant` は、`now supervising` が lifecycle が有効なときだけ、親の `started` のあとにだけ出て、止まりかけの親からは出ないことを言う。
+
+`crates/fraktor-actor/tests/death_watch_debug_mbt_test.rs` が `supervisionOrderTest` と `supervisionDisabledTest` を本物の系で再生する。負の対照は 2 つで、どちらも再生が退ける。
+
+- `noSuperviseTest`（`Supervise` を送らない版）：`startParentWithChild` の段で、モデルは `started` だけを期待するが、実装は `now supervising` も出す。
+- `logWhileStoppingTest`（親の停止中にも出す版）：`stopThenSpawn` の段で、モデルは `now supervising` を期待するが、実装は出さない。
+
+MBT #1181：bug-1181（`death_watch_debug.qnt` の `supervisionOrderTest`）
 
 ## 残る差
 
