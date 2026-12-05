@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-//
-// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
-// at the repository root.
-
 //! The program the README's Usage section shows, kept as a test so that CI
 //! compiles and runs it (#2161). The README block and this file must stay the
 //! same.
