@@ -231,6 +231,7 @@ dependencies = [
 name = "fraktor-actor-adaptor-std"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "fraktor-actor-port",
  "getrandom",
  "windows-sys",
@@ -250,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "fraktor-actor-port"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "futures-core"

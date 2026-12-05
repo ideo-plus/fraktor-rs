@@ -23,6 +23,7 @@ use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 
 mod channel_boundary;
+mod standard_out_logger;
 #[cfg(feature = "tokio")]
 mod tokio_boundary;
 #[cfg(feature = "tracing")]
@@ -34,6 +35,7 @@ mod wait_driver;
 pub use channel_boundary::ChannelBoundary;
 #[cfg(feature = "tracing")]
 pub use tracing_logger::TracingLogger;
+pub use standard_out_logger::StandardOutLogger;
 pub use wait_driver::attach_wait_driver;
 
 #[cfg(feature = "tokio")]

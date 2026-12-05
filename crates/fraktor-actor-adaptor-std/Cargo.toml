@@ -10,6 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
+# Local time zone offsets for log timestamps (Pekko `Helpers.timestamp`, #304).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 getrandom = "0.3"
 
