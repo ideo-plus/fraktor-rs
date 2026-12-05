@@ -37,7 +37,7 @@
 ///   or in any interrupt, and also not on the same thread: a call to `lock`
 ///   from inside a section of the same lock must not run its section (it may
 ///   panic, or block forever, but it must not enter), and a call to
-///   `try_lock` from there returns `false` or panics;
+///   `try_lock` from there returns `false`;
 /// - make every write of one section visible to the sections that run after
 ///   it: releasing the lock is a release and taking it is an acquire, as for
 ///   any mutex, so that the end of a section happens before the start of the

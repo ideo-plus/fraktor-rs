@@ -371,8 +371,10 @@ unsafe impl fraktor_actor_port::sync::RawLock for CheckedLock {
 
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
     use std::sync::atomic::Ordering;
-    let Ok(_guard) = self.0.try_lock() else {
-      return false;
+    let _guard = match self.0.try_lock() {
+      | Ok(guard) => guard,
+      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(std::sync::TryLockError::WouldBlock) => return false,
     };
     self.1.store(true, Ordering::SeqCst);
     section();
