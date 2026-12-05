@@ -168,31 +168,75 @@ fn an_anonymous_child_is_deployed_by_its_generated_path() {
 fn a_router_head_keeps_the_mailbox_of_its_props() {
   let mut system = system(&[("/pool", section("", BOUNDED))]);
   let (props, received) = recorder();
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
-  let head = system.actor_of_named(props.with_router(router), "pool").unwrap();
+  let head = system.actor_of_named(props.with_router(pool(1)), "pool").unwrap();
   system.run_until_idle();
   assert_eq!(burst(&mut system, &head, &received), BURST);
 }
 
+fn pool(instances: usize) -> RouterConfig {
+  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: instances, router_dispatcher: None }
+}
+
 #[test]
-fn a_pool_routee_keeps_the_props_its_head_verified() {
-  let mut system = system(&[("/pool/*", section("absent", ""))]);
+fn a_pool_routee_is_deployed_by_its_generated_path() {
+  let mut system = system(&[("/pool/*", section("", BOUNDED))]);
   let (props, received) = recorder();
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
-  let head = system.actor_of_named(props.with_router(router), "pool").unwrap();
+  let head = system.actor_of_named(props.with_router(pool(1)), "pool").unwrap();
   system.run_until_idle();
-  assert_eq!(burst(&mut system, &head, &received), BURST);
+  assert_eq!(burst(&mut system, &head, &received), ["first", "second"]);
 }
 
 #[test]
-fn a_pool_grows_with_the_props_its_head_verified() {
+fn a_pool_whose_routee_is_refused_is_not_created() {
   let mut system = system(&[("/pool/*", section("absent", ""))]);
   let (props, _) = recorder();
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
-  let head = system.actor_of_named(props.with_router(router), "pool").unwrap();
-  head.tell(AdjustPoolSize::new(2), system.dead_letters());
+  let error = system.actor_of_named(props.clone().with_router(pool(1)), "pool").unwrap_err();
+  assert!(matches!(error, ActorCreationError::Configuration(_)), "{error}");
+  assert!(error.to_string().contains("with router dispatcher ["), "{error}");
+  assert!(system.actor_of_named(props, "pool").is_ok(), "the refused pool left its name taken");
+}
+
+struct PoolParent {
+  pool: Props,
+  report: mpsc::Sender<bool>,
+}
+
+impl Actor for PoolParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let refused = matches!(context.actor_of(self.pool.clone(), "pool"), Err(ActorCreationError::Configuration(_)));
+    self.report.send(refused).unwrap();
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+#[test]
+fn a_child_pool_whose_routee_is_refused_is_refused_to_its_parent() {
+  let mut system = system(&[("/parent/pool/*", section("absent", ""))]);
+  let (report, refusals) = mpsc::channel();
+  let pool = recorder().0.with_router(pool(1));
+  system
+    .actor_of_named(Props::new(move || PoolParent { pool: pool.clone(), report: report.clone() }), "parent")
+    .unwrap();
+  system.run_until_idle();
+  assert!(refusals.try_recv().expect("the parent tried to start the pool"));
+}
+
+#[test]
+fn a_routee_the_pool_adds_is_deployed_by_its_generated_path() {
+  let mut system = system(&[("/pool/*", section("", BOUNDED))]);
+  let (props, received) = recorder();
+  let head = system.actor_of_named(props.with_router(pool(1)), "pool").unwrap();
+  head.tell(AdjustPoolSize::new(1), system.dead_letters());
   let ask = head.ask(GetRoutees);
   system.run_until_idle();
   let reply = ask.try_await_result(Duration::from_secs(1)).expect("the pool answers");
-  assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 3);
+  assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 2);
+  for _ in 0..2 {
+    for text in BURST {
+      head.tell(text, head.clone());
+    }
+  }
+  system.run_until_idle();
+  assert_eq!(received.lock().unwrap().len(), 4, "each of the two bounded routees drops its third message");
 }
