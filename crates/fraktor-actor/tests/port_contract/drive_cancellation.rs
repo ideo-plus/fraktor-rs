@@ -17,6 +17,7 @@
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::{mpsc, Arc};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use fraktor_actor_adaptor_tokio::{TokioChannel, TokioSpawner};
@@ -27,9 +28,22 @@ use fraktor_actor_port::{AsyncWakeSignal, Transport, WakeSignal};
 use tokio::runtime::Builder;
 use tokio::sync::{oneshot, Notify};
 
-struct ObservedBoundary {
+pub(super) const DRIVER_TIMEOUT: Duration = Duration::from_secs(10);
+const CALLBACK_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(super) struct ObservedBoundary {
   transport: TokioChannel<Envelope>,
   idle: Notify,
+}
+
+impl ObservedBoundary {
+  pub(super) fn new() -> Self {
+    Self { transport: TokioChannel::new(), idle: Notify::new() }
+  }
+
+  pub(super) async fn wait_until_idle(&self) {
+    self.idle.notified().await;
+  }
 }
 
 impl ShardBoundary for ObservedBoundary {
@@ -83,36 +97,71 @@ impl AsyncWakeSignal for ObservedBoundary {
   }
 }
 
+pub(super) struct CallbackProbe {
+  pub(super) started: oneshot::Receiver<ThreadId>,
+  pub(super) reply: mpsc::Sender<()>,
+  pub(super) outcome: oneshot::Receiver<Result<(), mpsc::RecvTimeoutError>>,
+}
+
+impl CallbackProbe {
+  pub(super) fn register(system: &ActorSystem) -> Self {
+    let (started, observed_start) = oneshot::channel();
+    let (reply, receive_reply) = mpsc::channel();
+    let (outcome, observed_outcome) = oneshot::channel();
+    system
+      .register_on_termination(move || {
+        let _started = started.send(thread::current().id());
+        let _reported = outcome.send(receive_reply.recv_timeout(CALLBACK_REPLY_TIMEOUT));
+      })
+      .expect("the system registers the callback");
+    Self { started: observed_start, reply, outcome: observed_outcome }
+  }
+}
+
 #[test]
 fn aborting_an_idle_driver_leaves_the_runtime_free_for_termination_callbacks() {
   let runtime = Builder::new_current_thread().enable_time().build().unwrap();
-  let boundary = Arc::new(ObservedBoundary { transport: TokioChannel::new(), idle: Notify::new() });
+  let boundary = Arc::new(ObservedBoundary::new());
   let system = ActorSystem::new("DriveCancellation", boundary.clone());
-  let (request, requested) = oneshot::channel();
-  let (reply, receive_reply) = mpsc::channel();
-  let (observed, received) = oneshot::channel();
-  system
-    .register_on_termination(move || {
-      let _requested = request.send(());
-      let _observed = observed.send(receive_reply.recv_timeout(Duration::from_secs(2)));
-    })
-    .expect("the system registers the callback");
+  let CallbackProbe { started, reply, outcome } = CallbackProbe::register(&system);
   let tasks = TokioSpawner::new(runtime.handle());
   let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
 
   runtime.block_on(async {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(DRIVER_TIMEOUT, async {
       let answer = tokio::spawn(async move {
-        requested.await.expect("the callback asks for a reply");
+        started.await.expect("the callback asks for a reply");
         let _answered = reply.send(());
       });
-      boundary.idle.notified().await;
+      boundary.wait_until_idle().await;
       driver.abort();
       assert!(matches!(driver.await, Err(error) if error.is_cancelled()));
-      assert_eq!(received.await.unwrap(), Ok(()), "the callback must get a reply from the same runtime");
+      assert_eq!(outcome.await.unwrap(), Ok(()), "the callback must get a reply from the same runtime");
       answer.await.unwrap();
     })
     .await
     .expect("the idle wait and cancellation finish");
   });
+}
+
+#[test]
+fn a_callback_can_finish_after_the_idle_runtime_stops() {
+  let runtime = Builder::new_current_thread().enable_time().build().unwrap();
+  let boundary = Arc::new(ObservedBoundary::new());
+  let system = ActorSystem::new("RuntimeShutdown", boundary.clone());
+  let (reply, receive_reply) = mpsc::channel();
+  let (outcome, observed) = mpsc::channel();
+  system
+    .register_on_termination(move || {
+      let _reported = outcome.send(receive_reply.recv_timeout(DRIVER_TIMEOUT));
+    })
+    .expect("the system registers the callback");
+  let tasks = TokioSpawner::new(runtime.handle());
+  let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
+
+  runtime.block_on(async { tokio::time::timeout(DRIVER_TIMEOUT, boundary.wait_until_idle()).await.unwrap() });
+  drop(runtime);
+  assert!(driver.is_finished());
+  reply.send(()).expect("the callback can still take a reply after runtime shutdown");
+  assert_eq!(observed.recv_timeout(DRIVER_TIMEOUT), Ok(Ok(())));
 }
