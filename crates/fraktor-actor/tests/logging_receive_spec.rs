@@ -17,12 +17,14 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 // actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, Error, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings, Kill};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -127,6 +129,16 @@ fn an_actor_must_log_life_cycle_events_if_requested() {
     }
   });
 
+  let killed = Arc::new(AtomicUsize::new(0));
+  let counter = system.function_ref("countKilled", {
+    let killed = Arc::clone(&killed);
+    move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<Error>().is_some_and(|event| event.cause_name() == Some("ActorKilledException")) {
+        killed.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(counter), EventClass::of::<Error>()).unwrap());
   actor.tell(Kill, probe.ref_handle());
   expect_all_matching(&mut probe, 3, |message| {
     if message.downcast_ref::<Error>().is_some_and(|event| {
@@ -141,6 +153,9 @@ fn an_actor_must_log_life_cycle_events_if_requested() {
       None
     }
   });
+
+  system.run_until_idle();
+  assert_eq!(killed.load(Ordering::SeqCst), 1, "Kill logs its ActorKilledException once");
 
   system.stop(&supervisor);
   expect_all_matching(&mut probe, 3, |message| {

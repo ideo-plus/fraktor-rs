@@ -42,6 +42,6 @@ MBT #1181：bug-1181（`death_watch_debug.qnt` の `supervisionOrderTest`）
 ## 残る差
 
 - `started` のインスタンスの表示は、JVM の `toString` ではなくアクター型の名前である。
-- 子の参照の表示は `Actor[<パス>#<uid>]` で、原典の `TestActorRef` の `TestActor[<パス>]` とは違う（参照の `Display` の差で、#1181 では変えない）。
-- top-level の子は、原典ではガーディアンが `Supervise` を処理する番で出すが、fraktor のガーディアンは cell を持たないので、子を作ったその場で出す（#1205）。
-- 原典の LifeCycle の試験は `EventFilter[ActorKilledException](occurrences = 1).intercept` で `Kill` の Error を数えるが、この系は `EventSinkRegistry` を持たないので、probe が `Error` を受け取ることだけを見る。
+- kernel が文面に入れる子の参照は `Actor[<パス>#<uid>]` で、原典の `TestActorRef` の `TestActor[<パス>]` とは違う（#1332）。
+- top-level の子は、原典ではガーディアンが `Supervise` を処理する番で出すが、fraktor のガーディアンは cell を持たないので、子を作ったその場で出す。原典の行はガーディアンのアクター型（`LocalActorRefProvider.Guardian` など）を持つが、fraktor のガーディアンにはアクター型が無いので、型を付けない（どちらも #1205）。
+- 原典の LifeCycle の試験は `EventFilter[ActorKilledException](occurrences = 1).intercept` で `Kill` の Error を数える。この系は `EventSinkRegistry` を持たないので、event stream を購読する function ref で `ActorKilledException` の Error を数え、ちょうど 1 件であることを見る。
