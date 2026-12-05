@@ -16,6 +16,9 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::any::Any;
+
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use portable_atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
@@ -162,4 +165,49 @@ fn ticks_can_be_read_and_updated() {
   assert_eq!(holder.ticks(), 42);
   holder.set_ticks(7);
   assert_eq!(holder.ticks(), 7);
+}
+
+struct FailingCatcher;
+
+impl FailureCatcher for FailingCatcher {
+  fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+    body();
+    RunOutcome::Failed {
+      message: "close failed".into(),
+      cause_type: core::any::type_name::<&'static str>(),
+      payload: Some(Box::new("close failed")),
+    }
+  }
+}
+
+#[derive(Default)]
+struct CauseRecordingExecutor {
+  reported: Mutex<Vec<(alloc::string::String, &'static str, bool)>>,
+}
+
+impl TaskExecutor for CauseRecordingExecutor {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    task();
+  }
+
+  fn report_failure_with_cause(&self, message: &str, cause_type: &'static str, cause: Option<Box<dyn Any + Send>>) {
+    let is_str = cause.is_some_and(|cause| cause.downcast_ref::<&'static str>().is_some());
+    self.reported.lock().push((message.into(), cause_type, is_str));
+  }
+}
+
+#[test]
+fn a_failing_run_on_close_task_reports_its_cause() {
+  let executor = Arc::new(CauseRecordingExecutor::default());
+  let holder =
+    TaskHolder::new(Arc::new(FnSchedulerTask::run_on_close(|| {})), 1, Arc::clone(&executor) as Arc<dyn TaskExecutor>);
+  let catcher: Arc<dyn FailureCatcher> = Arc::new(FailingCatcher);
+
+  assert!(holder.run_on_close_with_catcher(Some(&catcher)));
+
+  let reported = executor.reported.lock();
+  assert_eq!(reported.len(), 1);
+  assert_eq!(reported[0].0, "close failed");
+  assert_eq!(reported[0].1, core::any::type_name::<&'static str>());
+  assert!(reported[0].2);
 }
