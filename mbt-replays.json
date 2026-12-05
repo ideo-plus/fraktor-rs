@@ -516,5 +516,47 @@
       "fixture": "crates/fraktor-testkit/tests/test_probe_poison_pill_sender_enters_the_system_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
+  },
+  "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt": {
+    "test-actor-auto-receive": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_replays_the_selected_runs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-identify-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_queued_identify",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_identify_is_a_message_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-kill-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_queued_kill",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_kill_is_a_message_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-queue-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_kept_queue",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_queue_is_kept_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
   }
 }
