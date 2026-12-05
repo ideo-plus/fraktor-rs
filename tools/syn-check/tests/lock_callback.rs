@@ -83,3 +83,12 @@ fn the_rule_is_off_by_default() {
 fn cloning_handles_to_the_generic_passes() {
   assert_eq!(lines("handle_clones.rs"), Vec::<usize>::new());
 }
+
+/// `RawLock` を実装する impl の `lock` の本体（18 行目の `section()`）は対象外。
+/// 閉区間ロックそのもので、`section` は I16 で利用者のコードを呼ばない kernel の閉包
+/// だから（オーナーの許可、#1266）。同じ impl の `lock_twice`（24・25）、別の trait の
+/// `lock`（32）、固有の impl の `lock`（39）は対象のまま。
+#[test]
+fn only_the_lock_body_of_a_raw_lock_impl_is_out_of_scope() {
+  assert_eq!(lines("raw_lock.rs"), vec![24, 25, 32, 39]);
+}

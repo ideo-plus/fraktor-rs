@@ -62,7 +62,7 @@ JSON の出力は次の形である。
 | `module-wiring` | module-wiring-lint | 末端モジュールの直属親以外での再エクスポート、末端モジュールの `pub mod`、`#[path]`、`include!` | 変わらない | [notes/module-wiring.md](notes/module-wiring.md) |
 | `port-adaptor-boundary` | port-adaptor-boundary-lint | adaptor の公開 struct が kernel の具象 API をフィールドに持つこと | 変わる | [notes/port-adaptor-boundary.md](notes/port-adaptor-boundary.md) |
 | `cfg-std-forbid` | cfg-std-forbid-lint | kernel の `#[cfg(feature = "std")]` と `use std::...` | 変わる | [notes/cfg-std-forbid.md](notes/cfg-std-forbid.md) |
-| `lock-callback` | なし（#1266） | ロックのガードが生きている区間での `Waker::wake`、閉包と関数の値の呼び出し、境界つきの型引数の `Clone`・`PartialEq`・`PartialOrd`・`Ord` の実装の呼び出し。試験、ベンチ、example のファイルは対象外。**警告**：既定では動かず、`--rules lock-callback` で選ぶ | 変わらない | [notes/lock-callback.md](notes/lock-callback.md) |
+| `lock-callback` | なし（#1266） | ロックのガードが生きている区間での `Waker::wake`、閉包と関数の値の呼び出し、境界つきの型引数の `Clone`・`PartialEq`・`PartialOrd`・`Ord` の実装の呼び出し。試験、ベンチ、example のファイルと、`RawLock` を実装する impl の `lock` の本体は対象外。**警告**：既定では動かず、`--rules lock-callback` で選ぶ | 変わらない | [notes/lock-callback.md](notes/lock-callback.md) |
 
 `lock-callback` は main に違反が残る間、既定では動かない。CI は別の段で警告として流し、件数をジョブの要約に出す。既定で有効にする段取りは [notes/lock-callback.md](notes/lock-callback.md) にある。
 

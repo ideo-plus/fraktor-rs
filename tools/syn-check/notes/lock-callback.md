@@ -6,7 +6,7 @@
 
 ## 状態：警告（既定では動かない）
 
-main（dde045c25）で 27 件の違反が出る。直すまでは `default_enabled` を `false` にして、既定の実行（CI の `syn checker` の段）には入れない。CI は別の段 `syn checker warnings (lock-callback)` で `--rules lock-callback` を流し、違反をジョブの要約に出す。この段は `continue-on-error` で、ジョブを落とさない。`scripts/check_pr.sh` も最後に同じ一覧を出すが、失敗にはしない。
+main（dde045c25）で 25 件の違反が出る。直すまでは `default_enabled` を `false` にして、既定の実行（CI の `syn checker` の段）には入れない。CI は別の段 `syn checker warnings (lock-callback)` で `--rules lock-callback` を流し、違反をジョブの要約に出す。この段は `continue-on-error` で、ジョブを落とさない。`scripts/check_pr.sh` も最後に同じ一覧を出すが、失敗にはしない。
 
 | issue | 箇所 | 件数 |
 |---|---|---|
@@ -14,11 +14,8 @@ main（dde045c25）で 27 件の違反が出る。直すまでは `default_enabl
 | #1283 | `fraktor-actor-kernel` の `index/index_value.rs`（比較関数、K・V の `Clone`・`PartialEq`） | 8 |
 | #1284 | `fraktor-testkit` の `test_actor.rs`（無視のフィルタ）と `hdr_histogram.rs`（`with_inner`） | 2 |
 | #1285 | `fraktor-actor-kernel` の `actor/test_support/`（`FsmHandle`。`ActorHandle` の 1 か所は規則が見ない形で、issue に手で書いた） | 6 |
-| 判断待ち | `RawLock` の実装 2 件（`fraktor-actor-adaptor-std/src/sync.rs`、`fraktor-actor-kernel/src/kernel/sync/spin_lock_factory.rs`） | 2 |
 
-`RawLock::lock` の実装は閉区間ロックそのもので、ガードの下で `section` を呼ぶ。`section` は `LockCell::with` の閉包で、利用者のコードを呼ばない約束（I16）がある。規則の側で除外するかどうかは、例外を足すことに当たるのでオーナーの判断を待っている。除外は入れておらず、違反として一覧に残している。
-
-**既定で有効にする段取り（#1287）。** 上の issue がすべて閉じ、`RawLock` の 2 件の扱いが決まって main の違反が 0 件になったら、次を 1 つの PR で行う。
+**既定で有効にする段取り（#1287）。** 上の issue がすべて閉じて main の違反が 0 件になったら、次を 1 つの PR で行う。
 
 1. `src/rules/lock_callback.rs` の `default_enabled` を消す（既定の `true` に戻す）。
 2. `tests/lock_callback.rs` の `the_rule_is_off_by_default` を消す。
@@ -59,6 +56,14 @@ main（dde045c25）で 27 件の違反が出る。直すまでは `default_enabl
   - `PartialOrd`：`<`、`<=`、`>`、`>=`、`partial_cmp`、`lt`、`le`、`gt`、`ge` で、同じく
   - `Ord`：`cmp`、`binary_search` で、同じく
   - `Clone`：`clone`、`cloned`、`clone_from`、`to_vec`、`to_owned` で、受け手に至る道（メソッドの鎖、添字、`?`、`&`、`*`）でファイルの構造体が宣言したフィールドを読むなら、その宣言の型で決める。どれかが `Clone` で縛った型引数を値で持てば違反（PR #1258 の `messages: VecDeque<T>` の `front().cloned()`）、どれも持たなければ違反にしない（main に入った直しの `VecDeque<Arc<T>>`、`Option<Behavior<T>>`）。そのフィールドを読まないときは、受け手がその型引数を値で持つ型の関数の引数であるか、関数の戻り値の型がその型引数を値で持つ（`fn head(&self) -> Option<T>`）なら違反
+
+### 対象外にする本体：`RawLock` の `lock`
+
+`RawLock`（`fraktor_actor_port::sync::RawLock`）を実装する `impl` の、`lock` メソッドの本体だけは見ない。対象外はこの 1 か所だけで、同じ `impl` のほかのメソッド、ほかの trait の `lock`、固有の `impl` の `lock` は対象のままである（フィクスチャ `raw_lock.rs`）。
+
+規則の目的は、呼んだ側が持たないコードをガードの下で走らせないことである。`RawLock::lock` の本体は閉区間ロックそのもので、ガードを取って `section` を呼ぶ。`section` は `LockCell::with` が渡す閉包で、不変条件 I16（`kernel/sync/lock_cell.rs` の `LockCell` の文書）により、セルの値を出し入れするだけの kernel の閉包である。アクター、参照、ハンドラには届かず、利用者のコードを呼ばない。だから規則の目的がこの本体には当たらない。`section` が利用者のコードを呼ばないことは、`LockCell::with` の閉包を書く側で守る（下の「既知の限界」のとおり、この規則はその閉包の中を見ない）。
+
+この除外は、オーナーが元帥を通して #1266 で許可した（2026-12-06）。条件は、範囲を `lock` メソッドの本体に限ること、I16 を根拠としてこの箇所と規則のコードに書くこと。範囲を広げるには、改めて許可が要る。main ではこの除外で 2 件（`fraktor-actor-adaptor-std/src/sync.rs`、`fraktor-actor-kernel/src/kernel/sync/spin_lock_factory.rs`）が対象外になる。
 
 ### 対象のファイル
 

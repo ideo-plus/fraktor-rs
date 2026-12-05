@@ -42,7 +42,7 @@ impl Rule for LockCallback {
     };
     let mut facts = FileFacts::default();
     facts.visit_file(ast);
-    let mut items = Items { facts: &facts, outer: Vec::new(), sink };
+    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, sink };
     items.visit_file(ast);
   }
 }
@@ -94,11 +94,27 @@ fn names_lock_guard(ty: &Type) -> bool {
   finder.0
 }
 
+/// The one place the rule does not look: the body of `lock` in an `impl` of
+/// `RawLock` (`fraktor_actor_port::sync::RawLock`).
+///
+/// That body is the closed lock section itself: it takes the guard and runs
+/// `section`, the closure that `LockCell::with` passes. The rule exists to keep
+/// code the caller does not own out from under a guard, and `section` is not
+/// such code: by invariant I16 (`kernel/sync/lock_cell.rs`) it is a kernel
+/// closure that only moves values in and out of the cell and never reaches an
+/// actor, a reference or a handler. Every other method of the same `impl`, and
+/// a `lock` method of any other trait or of an inherent `impl`, is checked as
+/// usual. The owner allowed this exclusion, and only this one, for #1266.
+const RAW_LOCK_TRAIT: &str = "RawLock";
+const RAW_LOCK_METHOD: &str = "lock";
+
 /// Walks the items of a file and scans every function body, with the generics
 /// of the enclosing `impl` or `trait` in scope.
 struct Items<'a, 's> {
   facts: &'a FileFacts,
   outer: Vec<&'a Generics>,
+  /// Whether the innermost `impl` implements `RawLock`.
+  in_raw_lock_impl: bool,
   sink: &'s mut Sink,
 }
 
@@ -113,9 +129,16 @@ impl<'a> Items<'a, '_> {
 
 impl<'a> Visit<'a> for Items<'a, '_> {
   fn visit_item_impl(&mut self, item: &'a ItemImpl) {
+    let implements_raw_lock = item
+      .trait_
+      .as_ref()
+      .and_then(|(_, path, _)| path.segments.last())
+      .is_some_and(|segment| segment.ident == RAW_LOCK_TRAIT);
+    let enclosing = core::mem::replace(&mut self.in_raw_lock_impl, implements_raw_lock);
     self.outer.push(&item.generics);
     visit::visit_item_impl(self, item);
     self.outer.pop();
+    self.in_raw_lock_impl = enclosing;
   }
 
   fn visit_item_trait(&mut self, item: &'a ItemTrait) {
@@ -132,7 +155,9 @@ impl<'a> Visit<'a> for Items<'a, '_> {
   }
 
   fn visit_impl_item_fn(&mut self, item: &'a ImplItemFn) {
-    self.scan(&item.sig, &item.block);
+    if !(self.in_raw_lock_impl && item.sig.ident == RAW_LOCK_METHOD) {
+      self.scan(&item.sig, &item.block);
+    }
     let outer = core::mem::take(&mut self.outer);
     visit::visit_impl_item_fn(self, item);
     self.outer = outer;
