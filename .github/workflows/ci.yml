@@ -39,6 +39,70 @@ env:
   MBT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
 
 jobs:
+  escalation-controls:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-typed-fixed-v1-9b2db70d9'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Read the typed restart reason and the original child failure
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1162-kernel-escalation-typed-fixed-v1-9b2db70d9'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 5c5fa3b5973298ab28fd10f3092e107f06faf20e 9b2db70d926a21864db3adbabc91008119ee3ebe <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor-kernel/src/kernel/actor_system/pre_restart_exception_tests.rs')
+          cond="message.downcast_ref::<&'static str>()"
+          guard_old='    if '+cond+' == Some(&"boom") {\n      panic!("Expected");\n    }'
+          guard_new='    assert!('+cond+' != Some(&"boom"), "Expected");'
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old));return s.replace(old,new)
+          def names(s):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',s,re.M)
+          def equal(old,new):
+              assert old[:old.index(guard_old)].count('\n')+1==123
+              assert 'impl Actor for Failing {\n  fn receive' in old
+              assert subst(old,guard_old,guard_new)==new
+              assert names(old)==names(new) and len(names(old))==3
+
+          import sys,os
+          base,head=sys.argv[1:3]
+          before,after=[git('show',r+':'+str(f)) for r in (base,head)]
+          equal(before,after)
+          observation=r'''
+              let hook = _reason.downcast_ref::<crate::kernel::actor::logging::Error>().expect("hook reason is a logging::Error");
+              let reason = hook.with_cause_ref::<&'static str,_>(|v| *v).expect("available hook cause");
+              let child = message.and_then(|m|m.downcast_ref::<Failure>()).expect("hook has a Failure envelope");
+              let payload = child.cause_payload.as_ref().expect("Failure carries the child's panic");
+              let borrowed = payload.with_ref::<&'static str,_>(|v| *v).expect("available borrowed cause");
+              let owned = payload.with_ref::<String,_>(Clone::clone).expect("available owned cause");
+              std::eprintln!("T1698|Error|{}|{:?}|{}|{:?}|Failure|{}|{}|{:?}|{}|{:?}|{:?}",hook.cause_name().unwrap(),reason,hook.message(),context.sender().path().name(),child.child.path().name(),child.cause_type,child.kind,child.message,borrowed,owned);
+          '''
+          def measure(label,source):
+              f.write_text(subst(source,'    *self.seen_sender.lock().unwrap() = Some(context.sender());',observation+'\n    *self.seen_sender.lock().unwrap() = Some(context.sender());'))
+              v=sp.run(['cargo','test','-j2','--locked','--manifest-path','tools/kernel-source-tests/Cargo.toml','--lib','--no-default-features','--features','test-support','::pre_restart_exception_tests::','--','--test-threads=1','--show-output'],capture_output=True,text=True,env=dict(os.environ,CARGO_TERM_COLOR='never',RUST_BACKTRACE='0',CARGO_INCREMENTAL='1'))
+              out=v.stdout+'\n'+v.stderr
+              rows=[l for l in out.splitlines() if l.startswith('T1698|')]
+              assert v.returncode==0 and len(rows)==1 and '3 passed; 0 failed' in out,(label,v.returncode,rows,out[-6000:])
+              print('TYPED_HOOK',label,'exit=0',rows[0],flush=True)
+              return rows[0]
+          try:
+              a=measure('parent',before);b=measure('fixed',after);assert a==b
+              correct='T1698|Error|&str|Some("Parent won'+chr(39)+'t")|Parent won'+chr(39)+'t|"c"|Failure|c|&str|MessageHandling|Expected|Some("Expected")|None'
+              assert a==correct,(a,correct)
+              wrong=measure('changed-text',subst(after,guard_new,guard_new.replace('Expected','Altered')))
+              assert wrong!=correct and wrong.endswith('|Altered|Some("Altered")|None')
+              typewrong=measure('changed-type',subst(after,guard_new,'    if '+cond+' == Some(&"boom") { std::panic::panic_any(String::from("Expected")); }'))
+              assert typewrong!=correct and typewrong.endswith('|Expected|None|Some("Expected")')
+              print('TYPED_MATCH exact hook Error and Failed envelope; both single-site controls distinguished',flush=True)
+          finally:
+              f.write_text(after);sp.run(['git','diff','--exit-code','--',str(f)],check=True)
+          PROOF
+
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
     runs-on: ubuntu-latest
