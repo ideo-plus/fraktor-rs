@@ -202,13 +202,14 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
 
   /// Returns the inbox of `child`, a child the behavior spawned.
   ///
-  /// Mirrors `BehaviorTestKit.childInbox(ref)`.
+  /// Mirrors `BehaviorTestKit.childInbox(ref)`, which reads the child by the
+  /// name in its path.
   ///
   /// # Panics
   ///
-  /// Panics as [`StubbedActorContext::child_inbox`] does.
+  /// Panics as [`Self::child_inbox_named`] does.
   pub fn child_inbox<U: Send + 'static>(&mut self, child: &ActorRef<U>) -> &TestInbox<U> {
-    self.context.child_inbox(child)
+    self.child_inbox_named(child.path().name())
   }
 
   /// Returns the inbox of the child named `name`.
@@ -220,9 +221,12 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Panics when the behavior spawned no child named `name`, as Pekko does,
   /// and as [`StubbedActorContext::child_inbox_named`] does.
   pub fn child_inbox_named<U: Send + 'static>(&mut self, name: &str) -> &TestInbox<U> {
+    if !self.context.has_child(name) {
+      panic!("Child not created: {name}. Children created: [{}]", self.context.children_names().join(","));
+    }
     match self.context.child_inbox_named(name) {
       | Some(inbox) => inbox,
-      | None => panic!("Child not created: {name}"),
+      | None => unreachable!("the child {name} was just found"),
     }
   }
 

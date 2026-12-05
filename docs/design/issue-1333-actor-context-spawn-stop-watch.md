@@ -35,7 +35,7 @@ trait には、子の型を消した口を足す。
 - 返す reference は、メッセージを `Box<dyn Any + Send>` で受ける。`spawn` は、それを crate の中の `AnyActorRef<U>`（`tell` で箱に入れて渡す）で包んで `ActorRef<U>` にする。path と uid は同じなので、`ActorRef` の等しさは変わらない。
 - 名前の重複（原典は `InvalidActorNameException`）と、子でない相手の `stop`（原典は `IllegalArgumentException`）は panic にする。原典では behavior の中で例外が飛び、behavior が失敗する。fraktor の behavior の失敗も panic で、`BehaviorTestKit::run` は panic を `PostStop` の後に投げ直す。
 
-kernel の adapter（「やらないこと」）は、同じ `spawn_child` を実装する。`ChildBehavior` から型を取り出す口（`downcast`）があるので、adapter は型付きの actor を作れる。#734 の `with_guardian` が `Props` を取るのと同じく、adapter の中で `Props` に直す。
+kernel の adapter（「やらないこと」）も、同じ `spawn_child` を実装する。ただし adapter も `spawn_child` の中では `U` を知らず、`downcast::<U>` を呼べない（stub と同じ壁）。kernel は子の start を遅らせられないので、adapter の issue では、`ChildBehavior::new::<U>` のときに `U` で単相化した「`Props` を作る関数」を `ChildBehavior` に持たせ、adapter はそれを呼んで子を作る形にする（#734 の `with_guardian` が `Props` を取るのと同じ形）。その関数の要る境界（kernel のメッセージは `Send + Sync` を求める）で `new` と `spawn` の `U` の境界が変わりうる。trait の口の形は変わらない。
 
 ## 2. Behavior の等しさ
 
@@ -83,21 +83,23 @@ fraktor の `Behavior<T>` は、同一性を比べる crate の中の口 `is_ins
 
 ## 5. BehaviorTestKitSpec の数え方
 
+この節の表は、#1274 の表のうち T1 を待つ行の行き先を決め直したものである。220・302・318 は T6（#1337）、288 は #1363（中将の判断、2026-12-06）を待つ。#1274 の表と食い違うときは、この表に従う。
+
 fixture は、原典の `Parent.init`（`BehaviorTestKitSpec.scala:70-188`）から `Behaviors.withTimers` を外し、命令を T1 のもの（`SpawnChild`・`SpawnChildren`・`SpawnAnonymous`・`StopChild`・`SpawnAndWatchUnwatch`・`SpawnAndWatchWith`・`SpawnSession`・`KillSession`）に絞った。命令の本体は原典どおり。
 
 `withTimers` は、包むだけでは効果を記録しない。タイマーの効果は `startTimer` などを呼んだときにだけ記録される（`EffectfulActorContext.mkTimer`）。T1 の命令はタイマーを使わない。だから、spawn・stop・watch の効果が記録されることを確かめるケースは、縮めた fixture でも観測が変わらない。これらを数える（中将の判断、2026-12-06）。効果が無いことを確かめるケースは、包んだときに何も記録されないことを確かめていないので、#1350 の3件と同じく数えない。
 
 | 原典の行 | ケース | この PR | 子の start |
 |--:|:--|:--|:--|
-| 220 | allow assertions on effect type | 待つ（T6）。`props should === Props.empty` を確かめる | |
+| 220 | allow assertions on effect type | 待つ（T6、#1337）。`props should === Props.empty` を確かめる | |
 | 237 | return if effects have taken place | 書いた（数えない、#1335）。前半が効果の無いことを確かめる | `Child.initial`（`receive`）。何もしない |
 | 244 | allow assertions using partial functions - no match | 書いた（数える） | `Child.initial`（`receive`）。何もしない。子を読まない |
 | 255 | allow assertions using partial functions - match | 書いた（数える） | 同上 |
-| 288 | return default address | 待つ。typed の `ActorContext.system` が要る（T1 の系の口） | |
+| 288 | return default address | 待つ（#1363）。typed の `ActorContext.system` が要る | |
 | 295 | spawn: create children when no props specified | 書いた（数える） | `Child.initial` を2つ。何もしない。子を読まない |
-| 302 | spawn: create children when props specified and record effects | 待つ（T6） | |
+| 302 | spawn: create children when props specified and record effects | 待つ（T6、#1337） | |
 | 311 | spawnAnonymous: create children when no props specified and record effects | 書いた（数える） | `Child.initial` を2つ。何もしない。子を読まない |
-| 318 | spawnAnonymous: create children when props specified and record effects | 待つ（T6） | |
+| 318 | spawnAnonymous: create children when props specified and record effects | 待つ（T6、#1337） | |
 | 388 | watch: record effects for watching and unwatching | 書いた（数える） | `Child.initial`。`childInbox` で読んだときに start するが、何もしない |
 | 396 | watch: record effects for watchWith | 書いた（数える） | 同上 |
 | 407 | child actor support: allow retrieving and killing | 書いた（数える） | session は `receiveMessage`。`childTestKit` で読んだときに start するが、何もしない |
@@ -130,5 +132,5 @@ fixture は、原典の `Parent.init`（`BehaviorTestKitSpec.scala:70-188`）か
 ## やらないこと
 
 - kernel の系での spawn（T1 の adapter の issue）。
-- typed の `Props`（T6、#1337）、`ActorContext.system`、message adapter・ask（T2）、timers（T3）。
+- typed の `Props`（T6、#1337）、`ActorContext.system`（#1363）、message adapter・ask（T2）、timers（T3）。
 - 子の start を spawn のときに行う形（§3、#1361）。

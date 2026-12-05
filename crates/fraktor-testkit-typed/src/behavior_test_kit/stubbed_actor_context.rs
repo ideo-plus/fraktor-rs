@@ -174,6 +174,18 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     }
   }
 
+  /// Returns whether this context has a child named `name`.
+  pub(crate) fn has_child(&self, name: &str) -> bool {
+    self.children.contains_key(name)
+  }
+
+  /// Returns the names of the children, in order.
+  ///
+  /// Mirrors `StubbedActorContext.childrenNames`.
+  pub(crate) fn children_names(&self) -> Vec<&str> {
+    self.children.keys().map(String::as_str).collect()
+  }
+
   fn next_anonymous_name(&mut self) -> String {
     let name = base64(self.anonymous_children);
     self.anonymous_children += 1;
