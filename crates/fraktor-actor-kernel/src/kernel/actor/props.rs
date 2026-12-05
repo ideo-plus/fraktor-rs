@@ -245,6 +245,7 @@ impl Props {
   pub(crate) fn without_router(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      actor_log_class: self.actor_log_class,
       mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
