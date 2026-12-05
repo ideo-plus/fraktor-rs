@@ -11,10 +11,10 @@
   },
   "crates/fraktor-actor/specs/bounded_stash.qnt": {
     "bounded-stash": {
-      "source": "crates/fraktor-actor/src/kernel/executor/bounded_stash_mbt_test.rs",
-      "package": "fraktor-actor",
-      "target": "fraktor_actor",
-      "test": "kernel::executor::executor_value::tests::bounded_stash_mbt_test::bounded_stash_matches_quint_spec",
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/bounded_stash_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::bounded_stash_mbt_test::bounded_stash_matches_quint_spec",
       "job": "quint",
       "step": "quint-connect MBT"
     }
@@ -151,12 +151,12 @@
   },
   "crates/fraktor-actor/specs/system_replay_tail.qnt": {
     "system-replay-tail": {
-      "source": "crates/fraktor-actor/src/kernel/executor/closed_mailbox_system_messages/system_replay_tail_mbt_test.rs",
-      "package": "fraktor-actor",
-      "target": "fraktor_actor",
-      "test": "kernel::executor::executor_value::tests::closed_mailbox_system_messages::system_replay_tail_mbt_test::replay_tail_matches_quint",
-      "job": "check",
-      "step": "cargo test",
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/closed_mailbox_system_messages/system_replay_tail_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::closed_mailbox_system_messages::system_replay_tail_mbt_test::replay_tail_matches_quint",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
       "fixture": "crates/fraktor-actor/tests/system_replay_tail_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checks the directions of the dependencies between the fraktor crates (#931, design §9.4).
 
-The port depends on no other fraktor crate, in the workspace or outside it. Each adaptor depends on the port
+The port depends on no other fraktor crate, in the workspace or outside it. The kernel depends on the port
+alone among them, and knows nothing of the adaptors nor of the bundle. Each adaptor depends on the port
 alone among them: it knows nothing of the kernel, nor of the crate that
 assembles the actor system. Every kind of dependency counts, normal, dev and
 build, so a test cannot reach the kernel either.
@@ -25,11 +26,13 @@ from pathlib import Path
 
 PORT = "fraktor-actor-port"
 ADAPTOR_STD = "fraktor-actor-adaptor-std"
+KERNEL = "fraktor-actor-kernel"
 
 # The fraktor crates each crate may depend on.
 ALLOWED = {
     PORT: set(),
     ADAPTOR_STD: {PORT},
+    KERNEL: {PORT},
 }
 
 

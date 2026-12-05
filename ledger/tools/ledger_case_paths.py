@@ -30,3 +30,10 @@ def _crate_dir(repo_root, test_file):
         if current.resolve() == root or current.parent == current:
             return None
         current = current.parent
+
+
+def _own_crate_dir(repo_root, resolved_file):
+    """Return the directory of the crate that contains a resolved file, or None."""
+    root = Path(repo_root).resolve()
+    crate_dir = _crate_dir(root, resolved_file.relative_to(root))
+    return crate_dir.resolve() if crate_dir is not None else None

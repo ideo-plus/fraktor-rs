@@ -44,7 +44,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPLAYS = "mbt-replays.json"
 TARGETS = "ledger/mbt-targets.json"
-COLLECTING_JOBS = ("check", "quint", "no-std-reentry")
+COLLECTING_JOBS = ("check", "quint", "no-std-reentry", "kernel-no-std")
 ISSUES = "https://github.com/ideo-plus/fraktor-rs/issues"
 MODE_FLAGS = {"--ignored": "ignored", "--include-ignored": "include-ignored"}
 LIST_ONLY_DROPPED = {"--quiet", "-q"}

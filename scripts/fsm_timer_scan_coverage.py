@@ -19,8 +19,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parent.parent / "crates/fraktor-actor/src/kernel/executor/executor_value.rs"
-TEST_MODULE = "kernel::executor::executor_value::tests::"
+SOURCE = Path(__file__).resolve().parent.parent / "crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs"
+TEST_MODULE = "kernel_crate::kernel::executor::executor_value::tests::"
 TESTS = {
     "cancelling_an_absent_state_timer_needs_no_scan": 0,
     "cancelling_the_ordinary_state_slot_needs_no_scan": 0,

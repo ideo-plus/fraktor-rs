@@ -2,7 +2,7 @@
 
 組み込みのバイナリで、`library_extension!` の登録が置くべき場所に置かれることを確かめる（#1013）。
 
-`crates/fraktor-actor/build.rs` は、リンカのスクリプト `fraktor-ext.x` を `OUT_DIR` に書き、その場所をリンクの探す場所に加える（#852）。ボードの最終のバイナリは、cortex-m-rt の `-Tlink.x` の隣に `-Tfraktor-ext.x` を足す。スクリプトは、linkme の節 `linkme_LIBRARY_EXTENSIONS` を FLASH の `.rodata` の後に置く。無いと、節は起動のときに初期化されない RAM に置かれ、系の開始が印の検査で失敗する。
+`crates/fraktor-actor-kernel/build.rs`（#950 の分割の前はバンドルの `crates/fraktor-actor/build.rs`）は、リンカのスクリプト `fraktor-ext.x` を `OUT_DIR` に書き、その場所をリンクの探す場所に加える（#852）。ボードの最終のバイナリは、cortex-m-rt の `-Tlink.x` の隣に `-Tfraktor-ext.x` を足す。スクリプトは、linkme の節 `linkme_LIBRARY_EXTENSIONS` を FLASH の `.rodata` の後に置く。無いと、節は起動のときに初期化されない RAM に置かれ、系の開始が印の検査で失敗する。
 
 PR #1012 で build.rs を空の build script で上書きしたとき、ローカルの確かめも branch CI も通ってしまった。CI に、組み込みのバイナリを `-Tfraktor-ext.x` でリンクする検査が無かったからである。この検査がそれを埋める。
 
@@ -30,7 +30,7 @@ python3 tools/embedded-link-check/check_test.py
 python3 tools/embedded-link-check/check.py
 ```
 
-`check.py` は、debug と release（LTO）のそれぞれで、次の2つをリンクする。各 profile の初めに `cargo clean -p fraktor-actor` で、前の実行の `OUT_DIR` を消す。前の実行で書かれた `fraktor-ext.x` が残っていても、検査が通ってしまわないようにするためである。
+`check.py` は、debug と release（LTO）のそれぞれで、次の2つをリンクする。各 profile の初めに `cargo clean -p fraktor-actor-kernel` で、前の実行の `OUT_DIR` を消す。前の実行で書かれた `fraktor-ext.x` が残っていても、検査が通ってしまわないようにするためである。
 
 | リンク | 期待 |
 |:--|:--|
@@ -39,10 +39,10 @@ python3 tools/embedded-link-check/check.py
 
 どちらのリンクでも、次を確かめる。
 
-- `cargo` の `build-script-executed` が示す fraktor-actor の `OUT_DIR` に、`fraktor-ext.x` があること。
+- `cargo` の `build-script-executed` が示す fraktor-actor-kernel の `OUT_DIR` に、`fraktor-ext.x` があること。
 - ELF の節 `linkme_<スライスの名前>` の置き場所。FLASH の範囲の中にあり、ファイルに中身を持ち（`PROGBITS`）、`.rodata` の終わりより後にあり、中身が fraktor の番兵の印と `library_extension!` の印を1つずつ持つ（2件で16バイト）ことを、`in FLASH after .rodata` とする。
 
-スライスの名前と2つの印は、build.rs と同じく `crates/fraktor-actor/src/kernel/extension/library_extension.rs` から読む。名前を変えても、検査が追いつく。
+スライスの名前と2つの印は、build.rs と同じく `crates/fraktor-actor-kernel/src/kernel/extension/library_extension.rs` から読む。名前を変えても、検査が追いつく。
 
 対照は、置き場所の検査が落ちうることを毎回示す。build.rs が `fraktor-ext.x` を書かないと、`-Tfraktor-ext.x` のリンクが失敗し、2つのリンクとも `OUT_DIR` の行が `no` になって、検査が落ちる。
 

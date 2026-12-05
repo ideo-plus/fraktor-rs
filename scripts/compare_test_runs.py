@@ -12,11 +12,13 @@ Two lists are compared (docs/design/issue-931-crate-split.md §9.7):
 A test on the before side that is missing on the after side fails the
 comparison, and so does a test that ran and passed before but did not pass
 after. Tests that moved are listed in a map file, so their old name counts as
-their new one.
+their new one; a test that moved to another job or step is listed with both
+places.
 
 Usage:
     python3 scripts/compare_test_runs.py runs --before-run <id> --after-run <id> [--map <file>]
     python3 scripts/compare_test_runs.py sources --before-ref origin/main --after-ref HEAD [--map <file>]
+    python3 scripts/compare_test_runs.py list (--run <id> | --log <file>) [--select <name prefix>]
 
 See docs/design/ci-branch-run.md for the map format and the whole procedure.
 """
@@ -24,147 +26,15 @@ See docs/design/ci-branch-run.md for the map format and the whole procedure.
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
+from compare_test_runs_log import BETWEEN, FN_NAME, TEST_ATTRIBUTE, Ran, RunLog, parse_log
+
 REPO = "ideo-plus/fraktor-rs"
-
-# libtest prints the status right after the name, but a test's captured
-# output can land between them: "test a ... [WARN] ..." and then "ok" on a
-# later line, or "ok[ERROR] ..." with the output glued on.
-STATUS = r"(ok|FAILED|ignored(?:, [^\[]*)?)(?:\[.*)?"
-TEST_LINE = re.compile(r"^test (.+?) \.\.\. ?(.*)$")
-STATUS_ONLY = re.compile(rf"^{STATUS}$")
-RUNNING = re.compile(r"^\s*Running (\S+(?: \S+)?) \((.+)\)$")
-DOC_TESTS = re.compile(r"^\s*Doc-tests (\S+)$")
-RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;")
-TIMESTAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
-DOC_LINE = re.compile(r" \(line \d+\)$")
-TEST_ATTRIBUTE = re.compile(r"^\s*#\[test\]\s*$")
-QUIET = "(--quiet: names not printed)"
-FN_NAME = re.compile(r"^\s*(?:pub(?:\([^)]*\))? )?(?:const )?(?:async )?(?:unsafe )?fn (\$?\w+)")
-BETWEEN = re.compile(r"^\s*(?:#\[.*|//.*)?$")
-
-
-@dataclass(frozen=True, order=True)
-class Ran:
-    job: str
-    step: str
-    binary: str
-    test: str
-    status: str
-
-
-@dataclass
-class RunLog:
-    tests: list[Ran] = field(default_factory=list)
-    # (job, step, binary, parsed, summary): blocks whose parsed counts of
-    # passed, failed and ignored tests differ from libtest's own "test result:"
-    # line. Comparing each status, not only the total, catches a line of
-    # captured output that took the place of a test's real status.
-    mismatches: list[tuple[str, str, str, str, str]] = field(default_factory=list)
-
-
-def binary_label(kind_and_source: str, executable: str) -> str:
-    """Names a test binary the same way on Linux and Windows, without its hash."""
-    source = kind_and_source.replace("\\", "/")
-    stem = re.split(r"[\\/]", executable)[-1]
-    stem = re.sub(r"\.exe$", "", stem)
-    stem = re.sub(r"-[0-9a-f]{16}$", "", stem)
-    return f"{source} [{stem}]"
-
-
-def counts(summary: tuple[int, ...] | None) -> str:
-    if summary is None:
-        return "no test result line"
-    return "{} passed, {} failed, {} ignored".format(*summary)
-
-
-def normalize_status(status: str) -> str:
-    return "ignored" if status.startswith("ignored") else status
-
-
-@dataclass
-class Block:
-    """The stdout of one test binary, from "running N tests" to "test result:"."""
-
-    tests: list[tuple[str, str]] = field(default_factory=list)
-    pending: list[str] = field(default_factory=list)
-    # passed, failed, ignored from "test result:"; None until that line comes.
-    summary: tuple[int, int, int] | None = None
-
-
-def parse_log(text: str) -> RunLog:
-    """Reads `gh run view --log` output: one "job<TAB>step<TAB>timestamp line" per line.
-
-    Cargo writes "Running <binary>" to stderr and libtest writes the tests to
-    stdout, and the log does not keep their order, so a "Running" line can
-    come after the tests of its binary. The n-th "Running" (or "Doc-tests")
-    line of a step names the n-th block of test lines of that step.
-    """
-    labels: dict[tuple[str, str], list[str]] = {}
-    blocks: dict[tuple[str, str], list[Block]] = {}
-    open_block: dict[tuple[str, str], Block] = {}
-
-    for raw in text.splitlines():
-        parts = raw.split("\t", 2)
-        if len(parts) != 3:
-            continue
-        job, step, rest = parts
-        context = (job, step)
-        line = TIMESTAMP.sub("", rest).rstrip()
-        if match := RUNNING.match(line):
-            labels.setdefault(context, []).append(binary_label(match.group(1), match.group(2)))
-            continue
-        if match := DOC_TESTS.match(line):
-            labels.setdefault(context, []).append(f"doc [{match.group(1)}]")
-            continue
-        if re.match(r"^running \d+ tests?$", line):
-            open_block[context] = Block()
-            blocks.setdefault(context, []).append(open_block[context])
-            continue
-        block = open_block.get(context)
-        if block is None:
-            continue
-        if match := RESULT.match(line):
-            passed, failed, ignored = (int(group) for group in match.groups())
-            block.summary = (passed, failed, ignored)
-            del open_block[context]
-            continue
-        if match := TEST_LINE.match(line):
-            name = DOC_LINE.sub("", match.group(1))
-            if status := re.match(rf"^{STATUS}$", match.group(2)):
-                block.tests.append((name, status.group(1)))
-            else:
-                block.pending.append(name)
-            continue
-        if (match := STATUS_ONLY.match(line)) and block.pending:
-            block.tests.append((block.pending.pop(0), match.group(1)))
-
-    log = RunLog()
-    for context in sorted(set(labels) | set(blocks)):
-        job, step = context
-        names, found = labels.get(context, []), blocks.get(context, [])
-        if not names and all(block.summary and not block.tests for block in found):
-            # `cargo test --quiet` prints no names: compare the step's counts.
-            for block in found:
-                for status, count in zip(("ok", "FAILED", "ignored"), block.summary or ()):
-                    log.tests.extend(Ran(job, step, QUIET, QUIET, status) for _ in range(count))
-            continue
-        if len(names) != len(found):
-            log.mismatches.append((job, step, "the binaries", f"{len(found)} blocks", f"{len(names)} binaries"))
-        for label, block in zip(names, found):
-            for name, status in block.tests:
-                log.tests.append(Ran(job, step, label, name, normalize_status(status)))
-            read = Counter(normalize_status(status) for _, status in block.tests)
-            parsed = tuple(read[status] for status in ("ok", "FAILED", "ignored"))
-            if parsed != block.summary:
-                log.mismatches.append((job, step, label, counts(parsed), counts(block.summary)))
-    return log
 
 
 @dataclass(frozen=True)
@@ -179,26 +49,56 @@ class Mapping:
         return self.new if name == self.old else None
 
 
-def read_map(path: Path | None) -> dict[str, list[Mapping]]:
+@dataclass(frozen=True)
+class Place:
+    """A test that ran in one job and step before and in another after."""
+
+    job: str
+    step: str
+    new_job: str
+    new_step: str
+    mapping: Mapping
+
+    def apply(self, job: str, step: str, name: str) -> tuple[str, str, str] | None:
+        if (job, step) != (self.job, self.step):
+            return None
+        moved = self.mapping.apply(name)
+        return None if moved is None else (self.new_job, self.new_step, moved)
+
+
+def read_map(path: Path | None) -> dict[str, list]:
     """Reads "kind<TAB>old<TAB>new" lines; kind is `ran` or `source`; `#` starts a comment.
 
     A `ran` name is "binary::test" and a `source` name is "file::function". An
     old name ending in `*` maps every name with that prefix, and its new name
     ends in `*` too.
+
+    A `place` line moves ran tests to another job and step as well:
+    "place<TAB>job<TAB>step<TAB>old<TAB>new job<TAB>new step<TAB>new".
     """
-    maps: dict[str, list[Mapping]] = {"ran": [], "source": []}
+    maps: dict[str, list] = {"ran": [], "source": [], "place": []}
     if path is None:
         return maps
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 3 or fields[0] not in maps:
-            raise ValueError(f"{path}:{number}: expected kind<TAB>old<TAB>new, kind ran or source")
-        kind, old, new = fields
+        if fields[0] == "place" and len(fields) == 7:
+            _, job, step, old, new_job, new_step, new = fields
+        elif len(fields) == 3 and fields[0] in ("ran", "source"):
+            job = step = new_job = new_step = ""
+            _, old, new = fields
+        else:
+            raise ValueError(
+                f"{path}:{number}: expected kind<TAB>old<TAB>new (kind ran or source), "
+                "or place<TAB>job<TAB>step<TAB>old<TAB>new job<TAB>new step<TAB>new"
+            )
         if old.endswith("*") != new.endswith("*"):
             raise ValueError(f"{path}:{number}: both names or neither must end in *")
-        maps[kind].append(Mapping(old, new))
+        if fields[0] == "place":
+            maps["place"].append(Place(job, step, new_job, new_step, Mapping(old, new)))
+        else:
+            maps[fields[0]].append(Mapping(old, new))
     return maps
 
 
@@ -221,12 +121,26 @@ class RunDiff:
         return bool(self.missing) or any(before == "ok" for *_, before, _ in self.changed)
 
 
-def compare_runs(before: list[Ran], after: list[Ran], mappings: list[Mapping]) -> RunDiff:
+def relocate(test: Ran, mappings: list[Mapping], places: list[Place]) -> tuple[str, str, str]:
+    """The job, step and name `test` has after the change, by the map."""
+    name = f"{test.binary}::{test.test}"
+    for place in places:
+        if (moved := place.apply(test.job, test.step, name)) is not None:
+            return moved
+    return test.job, test.step, remap(name, mappings)
+
+
+def compare_runs(
+    before: list[Ran], after: list[Ran], mappings: list[Mapping], places: list[Place] | None = None
+) -> RunDiff:
     def keyed(tests: list[Ran], rename: bool) -> Counter[tuple[str, str, str, str]]:
         keys: Counter[tuple[str, str, str, str]] = Counter()
         for test in tests:
-            name = f"{test.binary}::{test.test}"
-            keys[(test.job, test.step, remap(name, mappings) if rename else name, test.status)] += 1
+            if rename:
+                job, step, name = relocate(test, mappings, places or [])
+            else:
+                job, step, name = test.job, test.step, f"{test.binary}::{test.test}"
+            keys[(job, step, name, test.status)] += 1
         return keys
 
     old, new = keyed(before, True), keyed(after, False)
@@ -331,15 +245,27 @@ def report_mismatches(side: str, log: RunLog) -> None:
         print(f"PARSE {side}: {job} / {step} / {label}: read {parsed}, libtest reported {summary}", file=sys.stderr)
 
 
+def run_list(args: argparse.Namespace) -> int:
+    """Prints every test a run ran, one "job<TAB>step<TAB>binary::test<TAB>status" line each."""
+    log = parse_log(args.log.read_text(encoding="utf-8") if args.log else fetch_log(args.run, args.repo))
+    report_mismatches("run", log)
+    for test in sorted(log.tests):
+        name = f"{test.binary}::{test.test}"
+        if any(name.startswith(prefix) for prefix in args.select or [""]):
+            print(f"{test.job}\t{test.step}\t{name}\t{test.status}")
+    return 1 if log.mismatches else 0
+
+
 def run_runs(args: argparse.Namespace) -> int:
-    mappings = read_map(args.map)["ran"]
+    maps = read_map(args.map)
+    mappings, places = maps["ran"], maps["place"]
     logs = {}
     for side, run, path in (("before", args.before_run, args.before_log), ("after", args.after_run, args.after_log)):
         text = path.read_text(encoding="utf-8") if path else fetch_log(run, args.repo)
         logs[side] = parse_log(text)
         report_mismatches(side, logs[side])
     before, after = logs["before"].tests, logs["after"].tests
-    diff = compare_runs(before, after, mappings)
+    diff = compare_runs(before, after, mappings, places)
     if args.before_run and args.after_run and not (args.before_log or args.after_log):
         print(f"before: run {args.before_run} ({head_sha(args.before_run, args.repo)})")
         print(f"after: run {args.after_run} ({head_sha(args.after_run, args.repo)})")
@@ -389,7 +315,15 @@ def main(argv: list[str] | None = None) -> int:
     sources.add_argument("--before-ref", required=True)
     sources.add_argument("--after-ref", required=True)
     sources.add_argument("--map", type=Path)
+    listing = commands.add_parser("list", help="list the tests one CI run ran")
+    source = listing.add_mutually_exclusive_group(required=True)
+    source.add_argument("--run")
+    source.add_argument("--log", type=Path, help="read a saved `gh run view --log` instead of fetching")
+    listing.add_argument("--repo", default=REPO)
+    listing.add_argument("--select", action="append", help="only names (binary::test) with this prefix; repeatable")
     args = parser.parse_args(argv)
+    if args.command == "list":
+        return run_list(args)
     if args.command == "runs":
         for side in ("before", "after"):
             if not (getattr(args, f"{side}_run") or getattr(args, f"{side}_log")):

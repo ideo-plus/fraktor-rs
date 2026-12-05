@@ -32,7 +32,7 @@ from fractions import Fraction
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-KERNEL = REPO / "crates/fraktor-actor/src/kernel"
+KERNEL = REPO / "crates/fraktor-actor-kernel/src/kernel"
 LOW, HIGH = 1000, 2000
 
 
@@ -65,7 +65,7 @@ CLONES = ["paths", "mailbox_endpoints", "boundary_endpoints", "routed_endpoints"
 # The clones and walks back per message, from the table of section 11.11.7:
 # `arc_clones` counts the clones of every kind and `atomic_ops` adds the walks
 # back. Locks are reported only, as the design says.
-PREFIX = "kernel::tests::ownership::"
+PREFIX = "kernel_crate::kernel::tests::ownership::"
 EXPECTED = {
     PREFIX + "s1_queued_messages_hold_only_their_sender": {
         "paths": 1,

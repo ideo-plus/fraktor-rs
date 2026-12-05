@@ -11,7 +11,7 @@ with two Rust programs on the other, and prints the counts it compared:
     uv run python3 tools/jdk-utf8-replacement/check_counts.py
 
 The Rust side needs no build of the crate: `counts_decode.rs` carries
-`decode_string` as `crates/fraktor-actor/src/kernel/byte_string/byte_string_value.rs`
+`decode_string` as `crates/fraktor-actor-kernel/src/kernel/byte_string/byte_string_value.rs`
 has it (copied unchanged but for the indentation, so that the check does not
 depend on the rest of the kernel), and `counts_lossy.rs` calls
 `String::from_utf8_lossy`. The counts show where the two agree with the JDK and

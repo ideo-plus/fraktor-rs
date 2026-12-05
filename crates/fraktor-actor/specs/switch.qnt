@@ -1,4 +1,4 @@
-// Switch (crates/fraktor-actor/src/kernel/switch/switch_value.rs).
+// Switch (crates/fraktor-actor-kernel/src/kernel/switch/switch_value.rs).
 //
 // One atomic state and one lock. Every state change happens while the
 // changer holds the lock: the locking operations acquire it first, and the

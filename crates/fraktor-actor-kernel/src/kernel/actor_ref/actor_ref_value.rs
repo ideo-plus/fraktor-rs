@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2014-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! A handle that addresses one actor.
+
+use core::any::Any;
+use core::fmt;
+use core::hash::{Hash, Hasher};
+
+#[cfg(target_has_atomic = "64")]
+use portable_atomic::AtomicU64;
+use portable_atomic::{AtomicI32, Ordering};
+
+use crate::kernel::actor::ActorContext;
+use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
+#[cfg(feature = "blocking-api")]
+use crate::kernel::actor_system::WaitDrivers;
+use crate::kernel::dispatch::{Mailbox, SystemMessage};
+use crate::kernel::executor::BoundaryGate;
+use crate::kernel::executor::ExecutorId;
+use crate::kernel::executor::ShardBoundary;
+use crate::kernel::executor::{ActorCell, SharedTables, WatchKey};
+use crate::kernel::message::Envelope;
+use crate::kernel::message::Message;
+use crate::kernel::routing::{RoutedEndpoint, ScatterGatherRoutees};
+use crate::kernel::sync::{Arc, Weak};
+#[cfg(not(target_has_atomic = "64"))]
+use crate::kernel::IdAllocator;
+
+#[cfg(test)]
+#[path = "actor_ref_value_test.rs"]
+mod tests;
+
+/// The kind of actor a handle was created for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ActorRefKind {
+  DeadLetters,
+  TopLevel,
+  Child,
+  RootGuardian,
+  RouterHead,
+  TemporaryReply,
+  #[cfg(feature = "test-support")]
+  TestActor,
+  Unclassified,
+}
+
+impl ActorRefKind {
+  /// Returns the log class the unhandled-message forwarder publishes
+  /// for a recipient of this kind.
+  pub(crate) fn log_class(self) -> i32 {
+    match self {
+      | Self::DeadLetters => -1,
+      | Self::TopLevel => -2,
+      | Self::Child => -3,
+      | Self::RootGuardian => -4,
+      | Self::RouterHead => -5,
+      #[cfg(feature = "test-support")]
+      | Self::TestActor => -6,
+      | Self::TemporaryReply | Self::Unclassified => 0,
+    }
+  }
+}
+
+/// The `uid` of a reference that names no incarnation of an actor.
+///
+/// Mirrors `ActorCell.undefinedUid` in Pekko: zero means "no incarnation"
+/// and is left out of the `Actor[path#uid]` text, so guardians, dead
+/// letters, temporary repliers and unresolved references name their path
+/// alone.
+pub(crate) const UNDEFINED_UID: i32 = 0;
+
+/// A handle that lets a caller address one actor.
+///
+/// Mirrors `org.apache.pekko.actor.ActorRef`. It carries an identifier, a
+/// generation number, the path of the actor, and where its messages go: the
+/// actor's mailbox, or a shard boundary for a handle without a cell behind
+/// it. A handle to a re-created actor carries a new identifier, so it does
+/// not compare equal to the handle of the actor it replaced. Equality and
+/// hashing use only the identifier and the generation; the path and the
+/// endpoint are carried along and never take part in comparing two handles.
+pub struct ActorRef {
+  id: u64,
+  generation: u32,
+  uid: i32,
+  path: Arc<ActorPath>,
+  endpoint: Endpoint,
+  owner_executor: Option<ExecutorId>,
+  detached: bool,
+  kind: ActorRefKind,
+}
+
+impl ActorRef {
+  pub(crate) fn new(id: u64, generation: u32, path: Arc<ActorPath>, boundary: Arc<dyn ShardBoundary>) -> Self {
+    Self::at_endpoint(id, generation, path, Endpoint::Boundary(boundary))
+  }
+
+  fn at_endpoint(id: u64, generation: u32, path: Arc<ActorPath>, endpoint: Endpoint) -> Self {
+    Self {
+      id,
+      generation,
+      uid: UNDEFINED_UID,
+      path,
+      endpoint,
+      owner_executor: None,
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  pub(crate) fn for_dead_letters(id: u64, path: Arc<ActorPath>, endpoint: Arc<DeadLettersEndpoint>) -> Self {
+    Self::at_endpoint(id, 0, path, Endpoint::DeadLetters(endpoint)).with_kind(ActorRefKind::DeadLetters)
+  }
+
+  pub(crate) fn for_scatter_gather(path: ActorPath, routees: ScatterGatherRoutees) -> Self {
+    Self::at_endpoint(next_actor_id(), 0, Arc::new(path), Endpoint::ScatterGather(Arc::new(routees)))
+  }
+
+  /// Creates an ask reply address that handles its own stop and DeathWatch messages.
+  pub(crate) fn for_temporary_reply(
+    id: u64,
+    path: Arc<ActorPath>,
+    boundary: Arc<dyn ShardBoundary>,
+    route: SystemRoute,
+  ) -> Self {
+    Self::new(id, 0, path, boundary).with_system_route(route).with_kind(ActorRefKind::TemporaryReply)
+  }
+
+  /// Returns whether this handle is an ask reply address with its own stop route.
+  pub(crate) fn is_temporary_reply(&self) -> bool {
+    self.kind == ActorRefKind::TemporaryReply
+  }
+
+  pub(crate) fn dead_letters_owner(&self) -> Option<&Weak<SharedTables>> {
+    match &self.endpoint {
+      | Endpoint::DeadLetters(dead_letters) => dead_letters.owner.get(),
+      | _ => None,
+    }
+  }
+
+  /// Attaches a system-message route to a boundary-backed handle.
+  pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
+    if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
+      let gate = self.endpoint.gate().cloned();
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate }));
+    }
+    self
+  }
+
+  /// Creates the handle of an actor whose messages go to `mailbox`.
+  pub(crate) fn for_mailbox(id: u64, path: Arc<ActorPath>, mailbox: Arc<Mailbox<ActorCell>>) -> Self {
+    Self {
+      id,
+      generation: 0,
+      uid: next_actor_uid(),
+      path,
+      endpoint: Endpoint::Mailbox(mailbox),
+      owner_executor: None,
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  /// Creates the handle of a pool router head whose messages route through `routed`.
+  pub(crate) fn for_routed(id: u64, path: Arc<ActorPath>, routed: Arc<RoutedEndpoint>) -> Self {
+    Self {
+      id,
+      generation: 0,
+      uid: next_actor_uid(),
+      path,
+      endpoint: Endpoint::Routed(routed),
+      owner_executor: None,
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  /// Returns this handle with its kind recorded as `kind`.
+  pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
+    self.kind = kind;
+    self
+  }
+
+  /// Returns this handle with its posts to its system's shard boundary
+  /// checked by `gate`, so a send made after the system has terminated is
+  /// dropped instead of being handed to the boundary.
+  ///
+  /// It applies to a handle that posts to a boundary without a system
+  /// route; a system route attached afterwards keeps the gate.
+  pub(crate) fn with_boundary_gate(mut self, gate: BoundaryGate) -> Self {
+    if let Endpoint::Boundary(boundary) = &self.endpoint {
+      let boundary = Arc::clone(boundary);
+      self.endpoint = Endpoint::GatedBoundary(Arc::new(GatedBoundary { boundary, gate }));
+    }
+    self
+  }
+
+  /// Returns this handle with `owner` recorded as the executor that created
+  /// it as a function reference.
+  pub(crate) fn with_owner_executor(mut self, owner: ExecutorId) -> Self {
+    self.owner_executor = Some(owner);
+    self
+  }
+
+  /// Returns the identifier of the executor that created this function
+  /// reference, when recorded at creation.
+  pub(crate) fn owner_executor(&self) -> Option<ExecutorId> {
+    self.owner_executor
+  }
+
+  /// Returns this handle with `uid` recorded as the incarnation it names.
+  ///
+  /// Mirrors the `uid` Pekko's `ActorCell.newUid` assigns to a local actor.
+  /// A reference created through [`ActorRef::new`] starts at
+  /// [`UNDEFINED_UID`]; the executor sets a fresh one for each function
+  /// reference, and [`ActorRef::for_mailbox`] already carries one.
+  pub(crate) fn with_uid(mut self, uid: i32) -> Self {
+    self.uid = uid;
+    self
+  }
+
+  /// Returns the incarnation identifier displayed with this actor's path.
+  pub(crate) const fn uid(&self) -> i32 {
+    self.uid
+  }
+
+  /// Returns whether this handle names a dead letter reference.
+  ///
+  /// Mirrors `isInstanceOf[DeadLetterActorRef]` in Pekko's
+  /// `DeadLetterListener.isReal`: a dead letter reference of any system is
+  /// not a real sender or recipient, not just the listener's own.
+  pub(crate) fn is_dead_letters(&self) -> bool {
+    self.kind == ActorRefKind::DeadLetters
+  }
+
+  /// Returns the log class the unhandled-message forwarder publishes
+  /// for a message addressed to this handle.
+  pub(crate) fn unhandled_log_class(&self) -> i32 {
+    self.kind.log_class()
+  }
+
+  /// Returns the path of the actor.
+  pub fn path(&self) -> ActorPath {
+    (*self.path).clone()
+  }
+
+  /// Returns whether this handle's mailbox is already closed, as a stopped
+  /// actor's is. A handle that posts to a boundary has no mailbox to close.
+  pub(crate) fn mailbox_is_closed(&self) -> bool {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
+      | Endpoint::Boundary(_)
+      | Endpoint::GatedBoundary(_)
+      | Endpoint::RoutedBoundary(_)
+      | Endpoint::DeadLetters(_)
+      | Endpoint::ScatterGather(_) => false,
+      | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
+    }
+  }
+
+  /// Returns whether the actor behind this handle has stopped, read from
+  /// its mailbox without taking any lock, as Pekko's `isTerminated`
+  /// reads `mailbox.isClosed`. A handle that posts to a boundary
+  /// answers false.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn is_mailbox_closed(&self) -> bool {
+    self.mailbox_is_closed()
+  }
+
+  /// Returns whether this handle's mailbox is currently suspended.
+  pub(crate) fn is_mailbox_suspended(&self) -> bool {
+    self.mailbox_endpoint().is_some_and(|mailbox| mailbox.is_suspended())
+  }
+
+  /// Returns whether the actor behind this handle is currently processing a
+  /// normal message.
+  pub(crate) fn is_processing_message(&self) -> bool {
+    self.mailbox_endpoint().is_some_and(|mailbox| mailbox.is_processing_message())
+  }
+
+  /// Returns whether this handle's mailbox currently holds any pending normal
+  /// messages.
+  pub(crate) fn has_mailbox_messages(&self) -> bool {
+    self.mailbox_endpoint().is_some_and(|mailbox| mailbox.has_messages())
+  }
+
+  /// Returns how many pending normal messages this handle's mailbox holds.
+  pub(crate) fn mailbox_message_count(&self) -> usize {
+    self.mailbox_endpoint().map_or(0, |mailbox| mailbox.number_of_messages())
+  }
+
+  /// Sends a message to the actor, naming `sender` as the sender.
+  ///
+  /// If the actor has stopped, the message goes to dead letters, and a
+  /// dead letter subscriber whose handler runs where it is told (a
+  /// function reference) runs on this (the sender's) thread. Such a
+  /// handler may tell another actor, including a stopped one: a dead
+  /// letter that telling raises is delivered without nesting inside the
+  /// delivery already under way. Which thread a queued delivery runs on
+  /// depends on the system's trampoline: with the kernel's own, which
+  /// [`ActorSystem::new`] installs, a delivery queued by one thread may
+  /// run on another thread that is already running the queue, while the
+  /// standard-library sender-thread trampoline delivers what was queued
+  /// on the thread that raised the outermost delivery, once that
+  /// delivery returns. A handler must not call back into the same
+  /// system's driving calls (spawning, stopping, or running the system,
+  /// or waiting for an `ask` to answer): the executor is lent for the
+  /// duration of a run and those calls would wait for it. On a system
+  /// whose dead letters run through the sender-thread trampoline, a
+  /// handler must not drive another system either, waiting for its
+  /// `ask` included: that system's dead letters are delivered only once
+  /// the handler returns.
+  ///
+  /// [`ActorSystem::new`]: crate::kernel::actor_system::ActorSystem::new
+  pub fn tell<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
+    self.send_message(Message::new(message), sender);
+  }
+
+  /// Sends a message to the actor while keeping the sender being handled.
+  ///
+  /// Mirrors `org.apache.pekko.actor.ActorRef.forward`, which is
+  /// `tell(message, context.sender())`.
+  pub fn forward(&self, message: Message, context: &mut ActorContext<'_>) {
+    context.forward(self, message);
+  }
+
+  /// Sends `message` from `sender` to where this handle's messages go.
+  ///
+  /// A message for a mailbox goes onto its queue without the handle: the
+  /// mailbox is the recipient, as Pekko's `Envelope` holds only the message
+  /// and the sender. Only when the mailbox turns it away (closed, or a full
+  /// bounded queue) does the handle go with it: the mailbox's refused
+  /// route, installed when the mailbox was created, hands it to dead
+  /// letters on this (the sender's) thread, as Pekko's dead letter mailbox
+  /// does.
+  pub(crate) fn send_message(&self, message: Message, sender: ActorRef) {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => {
+        if let Err(refused) = Mailbox::send(mailbox, Envelope::without_recipient(message, sender)) {
+          mailbox.route_refused(refused.with_recipient(self.clone()));
+        }
+      },
+      | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::GatedBoundary(gated) => {
+        gated.gate.post(&*gated.boundary, Envelope::new(self.clone(), message, sender))
+      },
+      | Endpoint::RoutedBoundary(routed) => routed.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::DeadLetters(dead_letters) => dead_letters.boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
+      | Endpoint::ScatterGather(routees) => {
+        let no_sender = if sender.is_dead_letters() { sender.clone() } else { sender.detached_noop() };
+        routees.send(message, sender, &no_sender);
+      },
+    }
+  }
+
+  /// Delivers a selected routee using the routing system's dead letters.
+  pub(crate) fn send_to_routee(&self, message: Message, sender: ActorRef, dead_letters: &Self) {
+    match &self.endpoint {
+      | Endpoint::ScatterGather(routees) => routees.send(message, sender, dead_letters),
+      | _ => self.send_message(message, sender),
+    }
+  }
+
+  /// Sends a system message to this actor's mailbox or boundary system route
+  /// (Pekko's `InternalActorRef.sendSystemMessage`).
+  ///
+  /// Returns `Ok(true)` when the message was enqueued into an open mailbox,
+  /// `Ok(false)` when handled immediately (closed mailbox refused route,
+  /// boundary system route, or DeathWatch reply on an unrouted boundary), and
+  /// `Err(message)` when an unrouted boundary leaves a non-DeathWatch system
+  /// message to the caller's dead-letter route.
+  pub(crate) fn send_system_message(&self, message: SystemMessage) -> Result<bool, SystemMessage> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => match Mailbox::system_send(mailbox, message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          mailbox.route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::Routed(routed) => match Mailbox::system_send(routed.head_mailbox(), message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          routed.head_mailbox().route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::RoutedBoundary(routed) => {
+        (routed.system_route)(message, self.clone());
+        Ok(false)
+      },
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        if self.detached {
+          return Ok(false);
+        }
+        match message {
+          | SystemMessage::Watch { watchee, watcher } => {
+            if !self.is_dead_letters() && !watchee.is_dead_letters() && !watcher.is_dead_letters() {
+              drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+                actor: watchee,
+                existence_confirmed: false,
+                address_terminated: false,
+              }));
+            }
+            Ok(false)
+          },
+          | SystemMessage::Unwatch { .. } | SystemMessage::DeathWatchNotification { .. } => Ok(false),
+          | other => Err(other),
+        }
+      },
+    }
+  }
+
+  /// Reports that this temporary reply address has completed.
+  pub(crate) fn notify_temporary_reply_termination(&self, watcher: &Self) {
+    if !watcher.is_dead_letters() {
+      drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+        actor: self.clone(),
+        existence_confirmed: true,
+        address_terminated: false,
+      }));
+    }
+  }
+
+  /// Returns the shard boundary this handle posts to, when it has no
+  /// mailbox.
+  pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
+    self.endpoint.boundary_ref()
+  }
+
+  /// Returns whether the actor's path is `path`, without copying it.
+  pub(crate) fn has_path(&self, path: &ActorPath) -> bool {
+    *self.path == *path
+  }
+
+  /// Returns the key of the identity of the actor: its identifier and
+  /// generation.
+  pub(crate) fn key(&self) -> (u64, u32) {
+    (self.id, self.generation)
+  }
+
+  /// Returns the key of this actor as a watch target: its identity and the
+  /// address of the place its messages go.
+  ///
+  /// The identity keeps the same watched actor recognisable across clones,
+  /// and the endpoint address keeps a detached no-op reference with the same
+  /// identifier and generation distinct from the actor it collides with.
+  pub(crate) fn watch_key(&self) -> WatchKey {
+    let endpoint = match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
+      | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::GatedBoundary(gated) => Arc::as_ptr(&gated.boundary) as *const () as usize,
+      | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
+      | Endpoint::DeadLetters(dead_letters) => Arc::as_ptr(&dead_letters.boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
+      | Endpoint::ScatterGather(routees) => Arc::as_ptr(routees) as usize,
+    };
+    WatchKey::new(self.id, self.generation, endpoint)
+  }
+
+  /// Returns the mailbox this handle posts to, when it has a cell.
+  pub(crate) fn mailbox_endpoint(&self) -> Option<&Arc<Mailbox<ActorCell>>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Some(mailbox),
+      | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
+      | Endpoint::Boundary(_)
+      | Endpoint::GatedBoundary(_)
+      | Endpoint::RoutedBoundary(_)
+      | Endpoint::DeadLetters(_)
+      | Endpoint::ScatterGather(_) => None,
+    }
+  }
+
+  /// Clears the routee table when this handle wraps a routed endpoint,
+  /// breaking any `RoutedEndpoint -> routees -> ActorSelection -> anchor`
+  /// strong reference cycle upon termination.
+  pub(crate) fn clear_routed_routees(&self) {
+    if let Endpoint::Routed(routed) = &self.endpoint {
+      routed.set_routees(alloc::vec::Vec::new());
+    }
+  }
+
+  pub(crate) fn is_detached(&self) -> bool {
+    self.detached
+  }
+
+  /// Returns a handle with this actor's identity that posts into a delivery
+  /// entity that swallows everything.
+  ///
+  /// The port cannot build Pekko's `EvilCollidingActorRef` on its own from a
+  /// test, because the fields are private and equality already ignores the
+  /// path and the endpoint. This is the limited operation that produces one:
+  /// it keeps the identifier, generation, and path of the actor it is called
+  /// on and swaps in a no-op shard, so the handle collides with that actor
+  /// while being a distinct reference. It is only meaningful on an actor that
+  /// has stopped, which [`crate::kernel::actor::ActorContext::stopped_noop_ref`]
+  /// checks for.
+  pub(crate) fn detached_noop(&self) -> Self {
+    Self {
+      id: self.id,
+      generation: self.generation,
+      uid: self.uid,
+      path: Arc::clone(&self.path),
+      endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
+      owner_executor: None,
+      detached: true,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  /// Returns whether this handle and `other` send to the same place.
+  pub(crate) fn shares_endpoint_with(&self, other: &ActorRef) -> bool {
+    self.endpoint.same_as(&other.endpoint)
+  }
+
+  /// Returns the contexts whose blocking waits may drive the system this
+  /// handle sends into, so that a wait for a reply from it can drive that
+  /// system. A handle reaches them through its mailbox, the dead letters of
+  /// its system, or the gate of the boundary its system was created with. A
+  /// handle to its own boundary, such as a function reference or a temporary
+  /// replier, answers on the sender's stack and has none, as has a handle to
+  /// a mailbox whose system is gone.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn wait_drivers(&self) -> Option<Arc<WaitDrivers>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.wait_drivers()),
+      | Endpoint::GatedBoundary(gated) => gated.gate.wait_drivers(),
+      | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::wait_drivers),
+      | Endpoint::DeadLetters(dead_letters) => {
+        dead_letters.owner.get().and_then(Weak::upgrade).map(|tables| tables.wait_drivers())
+      },
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.wait_drivers()),
+      | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
+    }
+  }
+
+  /// Returns the shard key of the system this handle sends into: the
+  /// address of its shard boundary. A handle to a mailbox whose system is
+  /// gone has no key, and no system answers to zero.
+  pub(crate) fn system_key(&self) -> usize {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
+      | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::GatedBoundary(gated) => Arc::as_ptr(&gated.boundary) as *const () as usize,
+      | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
+      | Endpoint::DeadLetters(dead_letters) => Arc::as_ptr(&dead_letters.boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),
+      | Endpoint::ScatterGather(_) => 0,
+    }
+  }
+}
+
+/// The counter the fresh handles take their identifiers from.
+///
+/// The counter sits with the handle it numbers: the executor and the `ask`
+/// adaptor both create handles through [`next_actor_ref`] and
+/// [`next_actor_id`], so the factory lives here instead of behind the
+/// executor's module, whose re-export nothing in the kernel used (the
+/// no_std check warned on it while only the adaptor took that path).
+#[cfg(target_has_atomic = "64")]
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(not(target_has_atomic = "64"))]
+static NEXT_ID: IdAllocator = IdAllocator::new(0);
+
+/// Returns the identifier the next fresh handle carries.
+pub(crate) fn next_actor_id() -> u64 {
+  #[cfg(target_has_atomic = "64")]
+  {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+  }
+  #[cfg(not(target_has_atomic = "64"))]
+  {
+    NEXT_ID.next()
+  }
+}
+
+/// The counter the fresh incarnations take their `uid` from.
+///
+/// Mirrors `ActorCell.newUid`: a signed 32-bit number that starts away from
+/// zero and wraps through the whole range. [`UNDEFINED_UID`] is skipped, so
+/// a returned `uid` always names an incarnation. `portable-atomic` serves
+/// both the 32-bit atomic and its critical-section fallback on `no_std`
+/// targets such as `thumbv7em-none-eabihf`.
+static NEXT_UID: AtomicI32 = AtomicI32::new(1);
+
+/// Returns the `uid` the next fresh incarnation carries.
+///
+/// The add wraps in two's complement, as Pekko's `Int` arithmetic does, and
+/// a wrapped `0` is skipped and numbered again.
+pub(crate) fn next_actor_uid() -> i32 {
+  loop {
+    let uid = NEXT_UID.fetch_add(1, Ordering::Relaxed);
+    if uid != UNDEFINED_UID {
+      return uid;
+    }
+  }
+}
+
+/// Creates one handle with a fresh identifier and generation zero.
+pub(crate) fn next_actor_ref(path: ActorPath, boundary: Arc<dyn ShardBoundary>) -> ActorRef {
+  ActorRef::new(next_actor_id(), 0, Arc::new(path), boundary)
+}
+
+impl Clone for ActorRef {
+  fn clone(&self) -> Self {
+    Self {
+      id: self.id,
+      generation: self.generation,
+      uid: self.uid,
+      path: Arc::clone(&self.path),
+      endpoint: self.endpoint.clone(),
+      owner_executor: self.owner_executor,
+      detached: self.detached,
+      kind: self.kind,
+    }
+  }
+}
+
+impl PartialEq for ActorRef {
+  fn eq(&self, other: &Self) -> bool {
+    self.id == other.id && self.generation == other.generation
+  }
+}
+
+impl Eq for ActorRef {}
+
+impl Hash for ActorRef {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.id.hash(state);
+    self.generation.hash(state);
+  }
+}
+
+impl fmt::Debug for ActorRef {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(formatter, "ActorRef({}, generation {})", self.id, self.generation)
+  }
+}
+
+/// Mirrors `org.apache.pekko.actor.ActorRef.toString`, which writes the path
+/// and adds `#<uid>` only when the reference names an incarnation. A `uid`
+/// of [`UNDEFINED_UID`] names none, so guardians, dead letters, temporary
+/// repliers and unresolved references render as `Actor[<path>]`.
+impl fmt::Display for ActorRef {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.uid == UNDEFINED_UID {
+      write!(formatter, "Actor[{}]", self.path)
+    } else {
+      write!(formatter, "Actor[{}#{}]", self.path, self.uid)
+    }
+  }
+}

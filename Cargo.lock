@@ -209,15 +209,12 @@ version = "0.0.0"
 dependencies = [
  "critical-section",
  "fraktor-actor-adaptor-std",
+ "fraktor-actor-kernel",
  "fraktor-actor-port",
  "fraktor-testkit",
  "itf",
- "linkme",
- "portable-atomic",
- "portable-atomic-util",
  "quint-connect",
  "serde",
- "spin",
 ]
 
 [[package]]
@@ -230,8 +227,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "fraktor-actor-port"
+name = "fraktor-actor-kernel"
 version = "0.0.0"
+dependencies = [
+ "critical-section",
+ "fraktor-actor-port",
+ "itf",
+ "linkme",
+ "portable-atomic",
+ "portable-atomic-util",
+ "quint-connect",
+ "serde",
+ "spin",
+]
+
+[[package]]
+name = "fraktor-actor-port"
+version = "0.1.0"
 
 [[package]]
 name = "fraktor-testkit"

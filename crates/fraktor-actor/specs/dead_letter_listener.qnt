@@ -76,7 +76,7 @@ module listener_lifecycle {
   val replacementSurvives = lifecycle.starts == 2 and lifecycle.replacementRunning and lifecycle.limitLogs == 1
 }
 
-// DeadLetterListener (crates/fraktor-actor/src/kernel/event/dead_letter_listener.rs).
+// DeadLetterListener (crates/fraktor-actor-kernel/src/kernel/event/dead_letter_listener.rs).
 //
 // The counting state machine that logs dead letters up to a limit, then
 // suspends logging for a duration, then resumes on the first event after

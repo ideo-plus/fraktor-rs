@@ -1,7 +1,6 @@
 //! The re-exports through which the crates of #931 keep the old paths of the
 //! types that moved: to `fraktor-actor-port` in stages S1 (#940), S4 (#943)
-//! and S6b (#942), to `fraktor-actor-adaptor-std` in S6b (#946), from the
-//! adaptor of `fraktor-actor` to its own kernel in S7 (#947), and to the
+//! and S6b (#942), to `fraktor-actor-adaptor-std` in S6b (#946), and to the
 //! crate `fraktor-actor-kernel` in S10-3 (#950).
 //!
 //! The rule forbids re-exporting from another crate, and through `crate`.
@@ -48,8 +47,6 @@ struct Source {
 
 /// Where a source sits relative to the crate that re-exports from it.
 enum Origin {
-  /// The re-exporting crate itself, through `crate`. No manifest is read.
-  SameCrate,
   /// A crate of the same workspace, in the sibling directory named after its
   /// package.
   Sibling(Dependency),
@@ -68,11 +65,10 @@ struct Dependency {
 
 /// The re-exports from the port: S1 (#940), S4 (#943) and S6b (#942). The
 /// files move to `fraktor-actor-kernel` in S10-3 (#950), and that crate
-/// re-exports them from then on. `fraktor-actor` is a re-exporter only while
-/// the files have not moved yet: the crates PR of S10-3 (#950) removes it.
+/// re-exports them from then on.
 const PORT: Source = Source {
   krate: "fraktor_actor_port",
-  reexporters: &["fraktor-actor-kernel", "fraktor-actor"],
+  reexporters: &["fraktor-actor-kernel"],
   origin: Origin::Sibling(Dependency {
     package: "fraktor-actor-port",
     value: r#"{path="../fraktor-actor-port"}"#,
@@ -157,22 +153,7 @@ const KERNEL_CRATE: Source = Source {
   ],
 };
 
-/// The re-export of `fraktor-actor` from its own kernel: S7 (#947). The type
-/// moved from the adaptor to the kernel, and the adaptor keeps its old path.
-/// The owner approved this one in the answer `e37300` to the marshal's item
-/// 1955. The adaptor module is only built with the `std` feature, so the
-/// re-export is too; this checker does not read cfgs, and
-/// `tools/no-test-support-verify` checks that a build without `std` does not
-/// offer the path. Only while the kernel is part of `fraktor-actor`: the
-/// crates PR of S10-3 (#950) removes it, and `KERNEL_CRATE` takes its place.
-const KERNEL: Source = Source {
-  krate: "crate",
-  reexporters: &["fraktor-actor"],
-  origin: Origin::SameCrate,
-  allowed: &[("src/adaptor.rs", &["kernel", "actor_system"], "TerminationWaitError")],
-};
-
-const SOURCES: [&Source; 4] = [&PORT, &ADAPTOR_STD, &KERNEL_CRATE, &KERNEL];
+const SOURCES: [&Source; 3] = [&PORT, &ADAPTOR_STD, &KERNEL_CRATE];
 
 /// Whether `file` may re-export the one name `binding` through `segments`,
 /// from a `use` at the top level of the file when `top_level` holds.
@@ -210,7 +191,6 @@ impl Origin {
   /// requires.
   fn is_reached_from(&self, crate_dir: &Path) -> bool {
     match self {
-      | Origin::SameCrate => true,
       | Origin::Sibling(dependency) => dependency.is_declared_by(crate_dir),
     }
   }

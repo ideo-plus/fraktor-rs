@@ -81,4 +81,6 @@ ran	unittests src/lib.rs [fraktor_actor]::adaptor::*	unittests src/lib.rs [frakt
 
 - `ran` は実際に流れた試験（`バイナリ::名前`）、`source` はソースの試験（`ファイル::関数`）の読み替えである。
 - `*` で終わる名前は、その前の部分で始まる名前をまとめて読み替える。後の名前も `*` で終える。
+- 別の job や step に移った試験は、`place` の行で、前と後の場所も書く：`place	前の job	前の step	前の名前	後の job	後の step	後の名前`（7つの欄）。`place` の行は `ran` の行より先に照らす。#950 で、kernel の単体試験が `check / cargo test` から `kernel-no-std` の job に移ったときに足した。
+- 1つの run が流した試験の一覧は、`python3 scripts/compare_test_runs.py list --run <id>`（保存したログは `--log`）で出る。`--select` で名前の頭を絞れる。
 - 対応表は、段の PR に置く（例：`docs/design/issue-931-s6a-test-moves.tsv`）。

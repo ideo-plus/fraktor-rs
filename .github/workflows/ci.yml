@@ -125,6 +125,15 @@ jobs:
         run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test" -- cargo test --workspace
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The kernel crate is one a user can depend on alone (#950), so each
+      # combination of its features that a user can select passes clippy on
+      # its own, not only the one the workspace unifies. A warning fails it:
+      # an item only one feature reads is built under that feature (#1041).
+      - name: cargo clippy (kernel crate alone, #950)
+        run: |
+          cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings
+          cargo clippy -p fraktor-actor-kernel --all-targets --features test-support -- -D warnings
+          cargo clippy -p fraktor-actor-kernel --all-targets --features test-support,blocking-api -- -D warnings
       - name: cargo fmt
         run: cargo fmt --check
       # The kernel builds without std (#234 stage 0). thumbv7em has 32-bit CAS;
@@ -139,18 +148,14 @@ jobs:
         run: |
           rustup target add thumbv7em-none-eabihf
           cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf
+          cargo check -p fraktor-actor-kernel --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
       # The kernel's blocking waits (#931 stage S7, #947) build only under the
-      # cfg fraktor_blocking_api, which the bundle's build script sets when std
-      # is on. Setting it by hand without std checks that the waits use only
-      # the execution host's port, not the standard library. It is an internal
-      # check, not a configuration users can select. The separate target
-      # directory keeps the changed RUSTFLAGS from rebuilding the one above.
+      # kernel crate's feature blocking-api, which the bundle's std turns on
+      # (#950). Turning it on without std checks that the waits use only the
+      # execution host's port, not the standard library.
       - name: cargo check (no_std, thumbv7em, blocking waits)
-        env:
-          RUSTFLAGS: --cfg fraktor_blocking_api
-          CARGO_TARGET_DIR: target/blocking-api-check
-        run: cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
+        run: cargo check -p fraktor-actor-kernel --features blocking-api --target thumbv7em-none-eabihf
       # The actor-core API must not depend on test-support (#440). The verify
       # crate sits outside the workspace so fraktor-testkit's dev-dependency
       # does not unify the feature; it checks the public system API under
@@ -353,7 +358,7 @@ jobs:
       - name: quint-connect MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
-          PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
+          PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
           PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
 
       - name: ActorSelection ask and resolve_one MBT
@@ -436,6 +441,17 @@ jobs:
           workspaces: tools/kernel-source-tests
       - name: kernel unit tests without std (#964)
         run: cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support
+      # The tests the bundle's own unit tests ran before the split (#950): with
+      # the blocking waits, which the bundle's std turns on.
+      # The wrapper lists the tests the command selects before it runs it, for
+      # the check of the replays at the end of the job (#922).
+      - name: kernel unit tests with the blocking waits (#950)
+        run: python3 scripts/mbt_test_selection.py --job kernel-no-std run --step "kernel unit tests with the blocking waits (#950)" -- cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api
+      # Every replay of mbt-replays.json that names this job must be selected
+      # by its step, from the lists the wrapped cargo test commands left (#922).
+      - name: MBT replays are selected
+        if: ${{ !cancelled() }}
+        run: python3 scripts/mbt_test_selection.py --job kernel-no-std check
 
   # The identifier counter of targets without 64-bit atomics (#525, #986).
   # The kernel builds it only on such targets, so the model crate compiles
@@ -476,7 +492,9 @@ jobs:
   # The execution host symbol of #931 (design §2.8, #946) across the crates
   # of the split: each scenario links and runs with the expected host, or
   # fails to link naming the symbol. Linkers differ, so both systems run it.
-  # single-definer/ is the prototype of #999.
+  # single-definer/ is the prototype of #999. deadline/ holds the link
+  # controls of the deadline timer symbol (#931 S10, A2), and real-kernel/
+  # the control of the real kernel crate with blocking-api (#950).
   execution-host-link-check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check' }}
     strategy:
@@ -497,6 +515,8 @@ jobs:
           workspaces: |
             tools/execution-host-link-check
             tools/execution-host-link-check/single-definer
+            tools/execution-host-link-check/deadline
+            tools/execution-host-link-check/real-kernel
       - name: execution host link check (#946)
         run: |
           rustup target add thumbv7em-none-eabihf
@@ -548,8 +568,8 @@ jobs:
       - name: Build and check FSM timer cancellation with coverage
         run: |
           set -o pipefail
-          binary=$(cargo test --locked -p fraktor-actor --lib --features test-support --no-run --message-format=json \
-            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "fraktor_actor") | .executable')
+          binary=$(cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable')
           test -x "$binary"
           python3 scripts/fsm_timer_scan_coverage.py --binary "$binary" --out "$CARGO_TARGET_DIR/profiles"
 
@@ -577,8 +597,8 @@ jobs:
       - name: Build and count the clones per message with coverage
         run: |
           set -o pipefail
-          binary=$(cargo test --locked -p fraktor-actor --lib --no-run --message-format=json \
-            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "fraktor_actor") | .executable')
+          binary=$(cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable')
           test -x "$binary"
           python3 scripts/condition_one_coverage.py --binary "$binary" --out "$CARGO_TARGET_DIR/profiles"
 
@@ -645,12 +665,12 @@ jobs:
           status=0
           /usr/bin/time -p cargo mutants --in-place --caught --unviable --colors never \
             --timeout 75 --build-timeout 480 --cargo-arg=--locked --cargo-arg=--lib \
-            -p fraktor-actor --test-package fraktor-actor --features std \
-            -f crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs \
+            --dir tools/kernel-source-tests --no-default-features --features test-support,blocking-api \
+            -f counter_matrix.rs \
             --output "$output" -- kernel::frequency_sketch:: \
             2>&1 | tee "$output/console.txt" || status=$?
           echo "$status" > "$output/exit-code.txt"
-          git diff --exit-code -- crates Cargo.lock
+          git diff --exit-code -- crates Cargo.lock tools/kernel-source-tests
           exit "$status"
       - uses: actions/upload-artifact@v7
         if: ${{ always() }}

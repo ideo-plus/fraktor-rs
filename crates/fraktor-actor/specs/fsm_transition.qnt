@@ -1,4 +1,4 @@
-// FSM transition listeners (crates/fraktor-actor/src/kernel/actor/fsm.rs).
+// FSM transition listeners (crates/fraktor-actor-kernel/src/kernel/actor/fsm.rs).
 //
 // The model of the listener contract that issue #194 ports from Pekko's
 // FSMTransitionSpec (design docs/design/issue-194-specs.md sections 3
