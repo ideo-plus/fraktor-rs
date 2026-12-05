@@ -131,7 +131,7 @@ pub trait Actor: Send {
   /// `message` is the message whose handling failed, or `None` when no
   /// message is at fault, as in Pekko's `preRestart(reason, message: Option[Any])`.
   fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
-    for child in context.children_snapshot() {
+    for child in context.children() {
       context.unwatch(&child);
       context.stop(&child);
     }

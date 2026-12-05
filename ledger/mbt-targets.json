@@ -581,6 +581,24 @@
         }
       }
     },
+    "bug-1283": {
+      "issue": 1283,
+      "behavior": "Index の比較関数と、キーと値の Ord・PartialEq・Clone から同じ Index を読んでも戻る。比較関数の中で同じ Index に書くと、その書き込みは残り、外側の書き込みは新しい表でやり直す",
+      "spec": "crates/fraktor-actor/specs/index_reentry.qnt",
+      "module": "index_reentry",
+      "run": "nestedReadFromTheComparatorReturnsTest",
+      "replay": "index-reentry",
+      "evidence": {
+        "operation": "worker のスレッドが Index<u8, u8> に put・remove をし、比較関数の中から同じ Index を読み（value_iterator）、書く（put・remove）",
+        "observation": "比較関数が走る間、呼び手は Index のロックを持たない。入れ子の読み出しは戻り、入れ子の書き込みが公開されると外側の書き込みは写し直してやり直し、どちらの書き込みも残る",
+        "pending": {
+          "reach": "index_mbt の CI の run の記録はまだない。手元では index_mbt と index_mbt_rejects_each_mutant が通った",
+          "quint": "変異 user-code-under-the-lock は noUserCodeUnderTheLock を破る。手元の確認だけで CI の記録はない",
+          "rust": "index_mbt_rejects_each_mutant が 2 つの変異を退けることを手元で確かめた。CI の記録はまだない",
+          "before_fix": "修正前の index_value.rs は内部の形が違い、再生の driver が組めない。修正前の失敗は index_value_test.rs の回帰試験 5 本（30 秒の見張りで落ちる）で手元で確かめた"
+        }
+      }
+    },
     "bug-1181": {
       "issue": 1181,
       "behavior": "debug.lifecycle が有効なとき、親は子の Supervise を処理する番に now supervising を出す。pre_start で作った子なら親の started のあとに出し、親が止まりかけていれば出さない",
