@@ -35,7 +35,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::supervision::{
-  Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
+  Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 
 const SPEC_SYSTEM_NAME: &str = "RestartLimitZeroNoClock";
@@ -80,7 +80,7 @@ impl ShardBoundary for ClocklessBoundary {
   }
 }
 
-fn restart_on_throwable(_child: &ActorRef, _failure: FailureKind) -> Directive {
+fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
   Directive::Restart
 }
 

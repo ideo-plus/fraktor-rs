@@ -260,8 +260,8 @@ fn r1_normal_parent_escalate_restarts_parent_with_child_cause() {
   let log = new_log();
   let decisions: Arc<Mutex<Vec<(ActorRef, FailureKind)>>> = Arc::new(Mutex::new(Vec::new()));
   let observed = Arc::clone(&decisions);
-  let grandparent_strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
-    observed.lock().expect("decisions lock").push((child.clone(), kind));
+  let grandparent_strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, cause| {
+    observed.lock().expect("decisions lock").push((child.clone(), cause.kind()));
     Directive::Restart
   });
   let parent_strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Escalate);
@@ -497,8 +497,8 @@ fn r5_escalate_preserves_initialization_killed_and_post_restart_failure_kinds() 
   {
     let (mut system, sink) = system_with_sink(ActorSystemSetup::empty());
     let log = new_log();
-    let parent_strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, kind| {
-      if kind == FailureKind::PostRestart {
+    let parent_strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, cause| {
+      if cause.kind() == FailureKind::PostRestart {
         Directive::Escalate
       } else {
         Directive::Restart
@@ -601,8 +601,8 @@ fn user_guardian_escalation_keeps_the_initialization_failure_origin() {
 #[test]
 fn r6_user_guardian_escalate_preserves_post_restart_cause_wrapper() {
   let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(|| {
-    SupervisorStrategy::one_for_one(3).with_decider(|_, kind| {
-      if kind == FailureKind::PostRestart {
+    SupervisorStrategy::one_for_one(3).with_decider(|_, cause| {
+      if cause.kind() == FailureKind::PostRestart {
         Directive::Escalate
       } else {
         Directive::Restart
