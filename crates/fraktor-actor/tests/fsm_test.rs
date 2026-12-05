@@ -2519,7 +2519,7 @@ fn machine_with_child(reason: fn() -> FsmStopReason) -> Fsm<u8, ()> {
 }
 
 /// Stops a machine that has a child and returns the Error and Debug events
-/// the event sink received from the machine itself, in order.
+/// the event sink received from the machine itself during the stop, in order.
 fn stop_machine_with_child(lifecycle: bool, reason: fn() -> FsmStopReason) -> Vec<(LogLevel, String)> {
   let setup = ActorSystemSetup::empty().and(DebugSettings::defaults().with_lifecycle(lifecycle));
   let mut system = ActorSystem::with_setup("FsmFailureStoppingDebug", Arc::new(ChannelBoundary::new()), setup);
@@ -2532,6 +2532,7 @@ fn stop_machine_with_child(lifecycle: bool, reason: fn() -> FsmStopReason) -> Ve
   let dead_letters = system.dead_letters();
   fsm.tell("spawn", dead_letters.clone());
   system.run_until_idle();
+  records.lock().unwrap().clear();
   fsm.tell("stop", dead_letters);
   system.run_until_idle();
 
@@ -2544,12 +2545,19 @@ fn stop_machine_with_child(lifecycle: bool, reason: fn() -> FsmStopReason) -> Ve
 #[test]
 fn explicit_failure_stop_with_child_publishes_error_then_stopping_debug() {
   let failure_with_lifecycle = stop_machine_with_child(true, || FsmStopReason::failure("boom"));
-  let expected = vec![(LogLevel::Error, "boom".to_string()), (LogLevel::Debug, "stopping".to_string())];
-  assert_eq!(failure_with_lifecycle, expected, "Error from terminate first, then the stopping Debug");
+  let expected = vec![
+    (LogLevel::Error, "boom".to_string()),
+    (LogLevel::Debug, "stopping".to_string()),
+    (LogLevel::Debug, "stopped".to_string()),
+  ];
+  assert_eq!(failure_with_lifecycle, expected, "Error from terminate first, then the stopping and stopped Debug");
 
   let failure_without_lifecycle = stop_machine_with_child(false, || FsmStopReason::failure("boom"));
   assert_eq!(failure_without_lifecycle, vec![(LogLevel::Error, "boom".to_string())]);
 
   let normal_with_lifecycle = stop_machine_with_child(true, || FsmStopReason::Normal);
-  assert_eq!(normal_with_lifecycle, vec![(LogLevel::Debug, "stopping".to_string())]);
+  assert_eq!(
+    normal_with_lifecycle,
+    vec![(LogLevel::Debug, "stopping".to_string()), (LogLevel::Debug, "stopped".to_string())]
+  );
 }
