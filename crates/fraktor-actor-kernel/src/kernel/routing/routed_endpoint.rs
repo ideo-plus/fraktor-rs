@@ -138,6 +138,12 @@ impl RoutedEndpoint {
     drop(replaced);
   }
 
+  /// Routes directly from now on when the head holds nothing it buffered
+  /// before it was pointed.
+  pub(crate) fn open_routing_if_empty(&self) {
+    self.head_mailbox.open_routing_if_empty(&self.buffer_until_idle);
+  }
+
   /// Queues traffic at the head while the router starts or after it stops.
   /// A running router sends management messages to the head and routes normal
   /// messages directly after releasing the router lock.

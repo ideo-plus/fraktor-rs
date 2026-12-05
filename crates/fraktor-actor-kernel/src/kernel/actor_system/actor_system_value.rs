@@ -509,7 +509,7 @@ impl ActorSystem {
     props: Props,
     name: Option<&str>,
   ) -> Result<ActorRef, crate::kernel::actor::ActorCreationError> {
-    Executor::lend(&self.executor, |executor| executor.try_spawn_user(props, name))
+    Executor::lend(&self.executor, |executor| executor.try_attach_user(props, name))
   }
 
   /// Resolves `path` to a handle, as `ActorRefProvider.resolveActorRef`
