@@ -6896,3 +6896,29 @@ permit を持ったままになる。5c（#1224）で permit をなくして直�
 
 blocking の待ち（`WaitDrivers`）は、プールのある系では系を回さず、待つだけにする（中将の確認、2026-12-05。原典の
 `Await.result` も呼び手のスレッドで系を回さない）。
+
+#### 11.14.7 5a-2a で 11.14.4 から変えたこと（2026-12-06）
+
+5a-2 を 2 つの PR に分けた（中将、2026-12-06）。5a-2a は permit を待つ gate と、その Quint・MBT である。
+5a-2b は Run を `DispatcherExecutor` へ渡すこと、I15、`Dispatchers` の登録、Pinned、スレッドの名前、
+`BootstrapSetup` である。`mailbox_scheduling.qnt` の `reject` と I15 は、Rust の再生と 1:1 にするため 5a-2b へ回した。
+
+11.14.4 は、「実行の場所を与えた系」で permit を待つとした。実行の場所の口（`BootstrapSetup`）は 5a-2b で入るので、
+5a-2a では待つかどうかを別の setup の値で決める。
+
+| 11.14.4 | 5a-2a | 変えた理由 |
+|:---|:---|:---|
+| 実行の場所（`BootstrapSetup.default_execution_context`）を与えた系が待つ | `DispatcherPrerequisites` を setup に入れた系が待つ | 待つために kernel が要るのは、待つスレッドを眠らせる signal を作る口である。実行の場所の口には、その役が無い。原典の `DispatcherPrerequisites`（`AbstractDispatcher.scala`）は、dispatcher に platform の `ThreadFactory` などを渡す値で、役が近い。5a-2b で、実行器もこの値から渡すかを決める |
+| port の `WakeSignal` で待つ | port に `WakeSignalFactory`（待つスレッドごとに `WakeSignal` を作る）を足し、adaptor-std に `CondvarSignalFactory` を足す | 待つスレッドは 1 つの系に何本もありうる。1 つの signal を共有すると、渡された 1 本を起こせない。待つ順は先着で、許可を返す呼び手が先頭の 1 本に渡して、その signal だけを起こす |
+| `await_envelope` が permit を返してから眠る | `GatedExecutor::sleep_released`。permit を取った呼び出しの中（使い回しの中ではない）で、ほかの待つ系の permit を持たないときだけ返して眠り、起きたら先着の後ろに並んで取り直す | 使い回しの中で返すと、外の呼び出しが持っているつもりの permit を手放す。ほかの permit を持ったまま取り直しを待つと W1 が破れる |
+
+変わる公開の口：
+
+- `fraktor-actor-port`：trait `WakeSignalFactory`
+- `fraktor-actor-adaptor-std`：`CondvarSignalFactory`
+- `fraktor-actor-kernel`：`kernel::dispatch::DispatcherPrerequisites`（`Setup`）
+
+`execution_permit.qnt` の新しい手（`wait` の結果の `WAITING`、渡しの `HANDED`、`sleep` と `wake`）は、
+`execution_permit_mbt_test.rs` が本物の `GatedExecutor` で再生する。負の対照は、許可を持ったまま待つ版
+（`waits-while-holding`）、返した許可を空けて後から来た呼び手に取らせる版（`leave-barges`）、許可を持ったまま眠る版
+（`sleeps-holding`）の 3 つで、どれも再生が最初に食い違う手で退ける。

@@ -244,6 +244,12 @@ impl GatedExecutor {
     sleep()
   }
 
+  /// Returns how many callers wait for the permit.
+  #[cfg(test)]
+  pub(crate) fn waiter_count(&self) -> usize {
+    self.waiting.as_ref().map_or(0, |waiting| waiting.state.lock().waiters.len())
+  }
+
   /// Returns the execution context of the caller: the one the execution
   /// host names (on `std`, the thread), or else the one the boundary names,
   /// or `None` when neither can tell.
@@ -286,16 +292,15 @@ impl WaitingPermit {
   /// Joins the end of the line and sleeps until the permit is handed over.
   /// A permit freed between the failed take and the join is taken at once.
   fn wait_for_hand_over(&self) {
-    let waiter = {
+    let waiter = Arc::new(Waiter { handed: AtomicBool::new(false), signal: self.signals.new_signal() });
+    {
       let mut state = self.state.lock();
       if !state.held {
         state.held = true;
         return;
       }
-      let waiter = Arc::new(Waiter { handed: AtomicBool::new(false), signal: self.signals.new_signal() });
       state.waiters.push_back(Arc::clone(&waiter));
-      waiter
-    };
+    }
     while !waiter.handed.load(Ordering::Acquire) {
       waiter.signal.wait(LONGEST_SLEEP);
     }

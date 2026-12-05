@@ -32,10 +32,13 @@ use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_adaptor_std::CondvarSignalFactory;
 use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
+use fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use fraktor_actor_port::supervision::FailureCatcher;
 
@@ -168,6 +171,39 @@ fn another_thread_is_refused_while_a_receive_drives_the_system() {
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
   assert_eq!(entries(&log), [ALREADY_BORROWED]);
+}
+
+/// A system whose setup holds `DispatcherPrerequisites` lets a call from
+/// another thread wait for the thread that drives it instead of refusing it
+/// (#256). The receive keeps the permit while the other thread calls in, so
+/// the call can only have waited.
+#[test]
+fn another_thread_waits_while_a_receive_drives_a_system_with_prerequisites() {
+  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)));
+  let mut system = ActorSystem::with_setup("ReentryOtherThreadWaits", Arc::new(ChannelBoundary::new()), setup);
+  let log: Log = Log::default();
+  let caller: Arc<Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Arc::default();
+  let outer_log = log.clone();
+  let outer_caller = Arc::clone(&caller);
+  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
+    let system = context.system();
+    let caller_log = outer_log.clone();
+    *outer_caller.lock().unwrap() = Some(std::thread::spawn(move || {
+      record(&caller_log, "other thread calls");
+      catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)
+    }));
+    while entries(&outer_log).is_empty() {
+      std::thread::yield_now();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    record(&outer_log, "receive returns");
+  }));
+  system.run_until_idle();
+  outer.tell("go", system.dead_letters());
+  system.run_until_idle();
+  let refused = caller.lock().unwrap().take().expect("the receive ran").join().unwrap();
+  assert_eq!(refused, None, "the call from the other thread waited instead of being refused");
+  assert_eq!(entries(&log), ["other thread calls", "receive returns"]);
 }
 
 /// A thread that is not driving the system asks the guardian to stop a
