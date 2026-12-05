@@ -39,6 +39,350 @@ env:
   MBT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
 
 jobs:
+  recreate-controls:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1151-stage4b-recreate-prepublish-v5-f536f01af'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Measure six Clippy lints and reject three manual assertions
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1151-stage4b-recreate-prepublish-v5-f536f01af'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 063f6959acff4b51524afefb951e21ab19e688b5 f536f01af50e5dcc8724059bb06460fc59bafd6c <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor-kernel/src/kernel/actor_system/stage4b_tests/recreate_test.rs')
+          sites={
+           'WaitsInItsRestart':(175,'waiting','a_child_created_while_the_restart_waits_is_restarted_with_the_survivors'),
+           'StartsChildAfterRestart':(259,'restarting','a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_suspend'),
+           'StartsChildFromTheHook':(352,'hooking','a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors')}
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def text_for(actor):return 'simulated failure of the '+sites[actor][1]+' parent'
+          cond='message.downcast_ref::<&\'static str>()'
+          def guards(actor):
+              text=text_for(actor)
+              return ('    if '+cond+' == Some(&"boom") {\n      panic!("'+text+'");\n    }',
+                      '    assert!('+cond+' != Some(&"boom"), "'+text+'");')
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old))
+              return s.replace(old,new)
+          def inside(s,actor,fn):
+              lo=s.index('impl Actor for '+actor+' {');hi=s.index('\n}',lo)
+              return s[:lo]+fn(s[lo:hi])+s[hi:]
+          def edited(s):
+              for a in sites:s=inside(s,a,lambda body:subst(body,*guards(a)))
+              return s
+          def names(src):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',src,re.M)
+          def equal(before,after):
+              for a,(n,*_) in sites.items():
+                  assert before[:before.index(guards(a)[0])].count('\n')+1==n
+              assert edited(before)==after
+              assert names(before)==names(after) and len(names(after))==7
+
+          from collections import Counter
+          from pathlib import Path
+          import json
+          import subprocess as sp
+          import sys
+
+          base, head = sys.argv[1:3]
+          target = Path('crates/fraktor-actor-kernel/src/kernel/actor_system/stage4b_tests/recreate_test.rs')
+          def source(ref):
+              return sp.check_output(['git', 'show', ref + ':' + str(target)], text=True)
+          old, new = map(source, (base, head))
+          assert target.read_text() == new
+          equal(old,new)
+
+          names = ('needless_pass_by_value','unreachable','manual_assert','missing_const_for_fn','must_use_candidate')
+          def clippy(targets, extra=()):
+              cmd = ['cargo','clippy','--workspace',targets,'--message-format=json','--','-D','warnings',*extra]
+              p = sp.run(cmd, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+              ds = []
+              for line in p.stdout.splitlines():
+                  msg = json.loads(line)
+                  if msg.get('reason') == 'compiler-message':
+                      ds.append(msg['message'])
+              return p.returncode, ds, p.stderr
+
+          def diagnostic_sites(ds):
+              return {(m['code']['code'],s['file_name'],s['line_start'],s['column_start'])
+                      for m in ds if (m.get('code') or {}).get('code','').startswith('clippy::')
+                      for s in m['spans'] if s['is_primary']}
+
+          def strict(label,s,want):
+              anchor='\n\nuse super::*;'
+              assert s.count(anchor)==1
+              target.write_text(s.replace(anchor,'\n#![deny(clippy::manual_assert)]\nuse super::*;'))
+              code, ds, err=clippy('--all-targets')
+              errors=[m for m in ds if m['level']=='error']
+              found=diagnostic_sites(errors)
+              assert code==(101 if want else 0) and len(found)==len(errors)==want,(label,code,found,err[-2500:])
+              for lint,path,row,col in found:
+                  assert (lint,path)==('clippy::manual_assert',str(target)) and s.splitlines()[row-1].strip().startswith('if ')
+              print('DENY',label,'exit='+str(code),sorted(found),flush=True)
+              return found
+
+          def inventory(label, s):
+              target.write_text(s)
+              result=set()
+              for scope, lint_names in [('--all-targets', names),('--lib',('expect_used',))]:
+                  flags=[flag for name in lint_names for flag in ('--force-warn','clippy::'+name)]
+                  code, ds, err = clippy(scope,flags)
+                  assert code==0,(scope,code,err[-2500:])
+                  vals = {r for r in diagnostic_sites(ds) if r[0][8:] in lint_names}
+                  result.update(vals)
+              counts=Counter(r[0] for r in result)
+              print('INVENTORY',label,json.dumps(dict(sorted(counts.items()))),'expect_build='+str(sum(n=='clippy::expect_used' and f.endswith('/build.rs') for n,f,_,_ in result)),flush=True)
+              return result
+
+          try:
+              original=strict('parent',old,3)
+              strict('fixed',new,0)
+              before, after = inventory('parent',old), inventory('fixed',new)
+              removed=before-after
+              assert removed==original and not after-before,(removed,original,after-before)
+              assert not [r for r in after if r[0]=='clippy::manual_assert' and r[1]==str(target)]
+              print('REMOVED',sorted(removed),'ADDED',sorted(after-before),flush=True)
+              for name,path,line,col in sorted(after):
+                  print('CLIPPY_SITE',name,path,line,col,sep='\t')
+          finally:
+              target.write_text(new)
+          sp.run(['git','diff','--exit-code','--',str(target)],check=True)
+          PROOF
+      - name: Compare recreate paths, boundaries and panic payloads
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1151-stage4b-recreate-prepublish-v5-f536f01af'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          python3 - 063f6959acff4b51524afefb951e21ab19e688b5 f536f01af50e5dcc8724059bb06460fc59bafd6c <<'PROOF'
+          from pathlib import Path
+          import re,subprocess as sp
+          f=Path('crates/fraktor-actor-kernel/src/kernel/actor_system/stage4b_tests/recreate_test.rs')
+          sites={
+           'WaitsInItsRestart':(175,'waiting','a_child_created_while_the_restart_waits_is_restarted_with_the_survivors'),
+           'StartsChildAfterRestart':(259,'restarting','a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_suspend'),
+           'StartsChildFromTheHook':(352,'hooking','a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors')}
+          def git(*args):return sp.check_output(['git',*args],text=True)
+          def text_for(actor):return 'simulated failure of the '+sites[actor][1]+' parent'
+          cond='message.downcast_ref::<&\'static str>()'
+          def guards(actor):
+              text=text_for(actor)
+              return ('    if '+cond+' == Some(&"boom") {\n      panic!("'+text+'");\n    }',
+                      '    assert!('+cond+' != Some(&"boom"), "'+text+'");')
+          def subst(s,old,new):
+              assert s.count(old)==1,(old,s.count(old))
+              return s.replace(old,new)
+          def inside(s,actor,fn):
+              lo=s.index('impl Actor for '+actor+' {');hi=s.index('\n}',lo)
+              return s[:lo]+fn(s[lo:hi])+s[hi:]
+          def edited(s):
+              for a in sites:s=inside(s,a,lambda body:subst(body,*guards(a)))
+              return s
+          def names(src):return re.findall(r'^#\[test\]\nfn (\w+)\(\)',src,re.M)
+          def equal(before,after):
+              for a,(n,*_) in sites.items():
+                  assert before[:before.index(guards(a)[0])].count('\n')+1==n
+              assert edited(before)==after
+              assert names(before)==names(after) and len(names(after))==7
+          import sys,hashlib,os
+          from collections import Counter
+          base,head=sys.argv[1:3]
+          before,after=[git('show',rev+':'+str(f)) for rev in (base,head)]
+          equal(before,after)
+          assert f.read_text()==after
+          parent=f.parent.parent/'stage4b_tests.rs'
+          logmod=re.search(r'(Logging|logging)::\{EventSink, LogEvent\}',parent.read_text()).group(1)
+          helper=r'''
+          fn proof_input(m: &Message) -> String {
+            if let Some(s) = m.downcast_ref::<&'static str>() { return std::format!("str({s})"); }
+            if let Some(s) = m.downcast_ref::<String>() { return std::format!("String({s})"); }
+            if let Some(n) = m.downcast_ref::<u8>() { return std::format!("u8({n})"); }
+            String::from("other")
+          }
+          fn proof_guard(site: &str, m: &Message, action: impl FnOnce()) {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
+              Ok(()) => std::eprintln!("R1698|{site}|guard|{}|return", proof_input(m)),
+              Err(err) => {
+                if let Some(v)=err.downcast_ref::<&'static str>() { std::eprintln!("R1698|{site}|guard|{}|panic|static-str|{v}",proof_input(m)); }
+                else if let Some(v)=err.downcast_ref::<String>() { std::eprintln!("R1698|{site}|guard|{}|panic|String|{v}",proof_input(m)); }
+                else { std::eprintln!("R1698|{site}|guard|{}|panic|other",proof_input(m)); }
+                std::panic::resume_unwind(err)
+              }
+            }
+          }
+          struct ProofSink {
+            site: &'static str,
+            records: Arc<Mutex<Vec<String>>>,
+          }
+          impl EventSink for ProofSink {
+            fn publish(&self,e:&dyn LogEvent) {
+              if e.level()!=crate::kernel::actor::PROOF_LOG::LogLevel::Error { return; }
+              let ty=e.cause_type_id()==Some(core::any::TypeId::of::<&'static str>());
+              let row=std::format!("{}|{ty}|{}|{}",e.log_source().ends_with("/parent"),e.cause_name().unwrap_or("-"),e.message());
+              std::eprintln!("R1698|{}|error|{row}",self.site);
+              self.records.lock().unwrap().push(row);
+            }
+            fn into_any(self:Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> { self }
+          }
+          fn proof_events(system:&ActorSystem,site:&'static str) -> Arc<Mutex<Vec<String>>> {
+            let records=Arc::new(Mutex::new(Vec::new()));
+            system.set_event_sink(Arc::new(ProofSink{site,records:Arc::clone(&records)}));
+            records
+          }
+          fn proof_neighbors(system: &mut ActorSystem, parent:&ActorRef, sender:&ActorRef, log:&Log, site:&str, phase:&str) {
+            let old=entries(log);
+            for i in 0..5 {
+              match i {
+                0=>parent.tell("", sender.clone()),
+                1=>parent.tell("Boom", sender.clone()),
+                2=>parent.tell("boom!", sender.clone()),
+                3=>parent.tell(String::from("boom"), sender.clone()),
+                _=>parent.tell(7u8, sender.clone()),
+              }
+              system.run_until_idle();
+              assert_eq!(entries(log),old,"neighbor unexpectedly changed recreation");
+              assert_eq!(counts_of(system,&[parent]),[Some(0)],"neighbor suspended the parent");
+              assert!(!system.is_actor_terminated(parent),"neighbor terminated the parent");
+              std::eprintln!("R1698|{site}|input|{phase}|{i}|alive|0|log-unchanged");
+            }
+          }
+          '''.replace('PROOF_LOG',logmod)
+          def test_body(src,name,fn):
+              lo=src.index('fn '+name+'() {');hi=src.index('\n}',lo)
+              return src[:lo]+fn(src[lo:hi])+src[hi:]
+          def instrument(src,neighbors=False):
+              for a,(row,tag,n) in sites.items():
+                  old,new=guards(a);g=old if old in src else new
+                  src=inside(src,a,lambda b:subst(b,g,'    proof_guard("'+a+'", &message, || {\n'+g+'\n    });'))
+                  def one(body):
+                      start='  failing.tell("boom", guardian.clone());'
+                      init=f'  let observed=proof_events(&mut system,"{a}");\n'
+                      def control(phase):
+                          return f'  proof_neighbors(&mut system,&failing,&guardian,&log,"{a}","{phase}");\n' if neighbors else ''
+                      body=subst(body,start,init+control('before')+start)
+                      # Add read-only snapshots immediately after the original reads. Keep the actor run and test assertions whole.
+                      body=body.replace('  let seen = entries(&log);',f'  let seen = entries(&log);\n  std::eprintln!("R1698|{a}|log|{{:?}}",seen);')
+                      if a=='WaitsInItsRestart':
+                          anchor='  let y = spawn_inheriting('
+                          body=subst(body,anchor,f'  std::eprintln!("R1698|{a}|waiting|{{:?}}|{{:?}}",entries(&log),counts_of(&mut system,&[&failing]));\n'+anchor)
+                      if a=='StartsChildFromTheHook':
+                          k='  for child in &stopped {'
+                          body=subst(body,k,'  let mut observed_names: Vec<_>=noticed.iter().map(|c|String::from(c.path().name())).collect();\n  observed_names.sort();\n'+f'  std::eprintln!("R1698|{a}|notices|{{:?}}|{{}}|{{:?}}",observed_names,hook_runs.load(Ordering::SeqCst),*created_on.lock().unwrap());\n'+k)
+                      child='born' if a=='StartsChildAfterRestart' else 'y'
+                      body+=f'\n  std::eprintln!("R1698|{a}|suspends|{{:?}}",counts_of(&mut system,&[&failing,&{child}]));\n'
+                      body+=control('after')
+                      body+=f'  let expected=std::format!("true|true|&str|{{0}}","{text_for(a)}");\n'
+                      return body+'  assert_eq!(observed.lock().unwrap().as_slice(),&[expected],"published parent cause");\n'
+                  src=test_body(src,n,one)
+              for n in names(src):
+                  if n in [x[2] for x in sites.values()]:continue
+                  if n.startswith('a_second_failure'):
+                      extra='entries(&log),counts_of(&mut system,&[&guardian,&failing,&c])';fmt='{:?}|{:?}'
+                  elif n.startswith('issue482_recreate_on'):
+                      extra='message';fmt='{}'
+                  else:
+                      extra='counts_of(&mut system,&[&c1,&c3])';fmt='{:?}'
+                  src=test_body(src,n,lambda s:s+f'\n  std::eprintln!("R1698|{n}|other|{fmt}",{extra});\n')
+              return src+'\n'+(helper if neighbors else helper.split('fn proof_neighbors(')[0])
+          def run_case(source,kind):
+              f.write_text(source)
+              feature='test-support,blocking-api' if kind.endswith(' blocking') else 'test-support'
+              cmd=['cargo','test','-j2','--locked','--manifest-path','tools/kernel-source-tests/Cargo.toml','--lib','--no-default-features','--features',feature,'::stage4b_tests::recreate_test::','--','--test-threads=1','--show-output']
+              proc=sp.run(cmd,capture_output=True,text=True,env=dict(os.environ,CARGO_TERM_COLOR='never',RUST_BACKTRACE='0',RUST_TEST_THREADS='1',CARGO_INCREMENTAL='1'))
+              output=proc.stdout+'\n'+proc.stderr
+              cases={n.split('::')[-1]:res for n,res in re.findall(r'^test ([\w:]+) \.\.\. (ok|FAILED)$',output,re.M)}
+              if set(cases)!=set(names(before)):
+                  print(output[-14000:],flush=True);raise AssertionError((kind,proc.returncode,cases))
+              return proc.returncode,cases,output
+          def succeeded(source,kind):
+              code,tests,out=run_case(source,kind)
+              if code!=0 or set(tests.values())!={'ok'}:print(out[-16000:],flush=True);raise AssertionError((kind,code,tests))
+              return tests,[l[len('R1698|'):] for l in out.splitlines() if l.startswith('R1698|')]
+          def anchors(rows,neighbors):
+              for a in sites:
+                  text=text_for(a)
+                  seq=[r[len(a)+1:] for r in rows if r.startswith(a+'|')]
+                  assert seq.count('guard|str(boom)|panic|static-str|'+text)==1,(a,seq)
+                  assert seq.count('error|true|true|&str|'+text)==1,(a,seq)
+                  assert seq.count('suspends|[Some(0), Some(0)]')==1,(a,seq)
+                  if a=='WaitsInItsRestart':
+                      assert 'waiting|["parent:pre_restart", "marker:tick"]|[Some(1)]' in seq,seq
+                      assert any('y:post_restart' in v and 'y:ping' in v for v in seq)
+                  elif a=='StartsChildAfterRestart':
+                      assert any('born:pre_start' in v and 'born:ping' in v and 'born:post_restart' not in v for v in seq)
+                  else:
+                      assert 'notices|["x1", "x2"]|2|Some(1)' in seq,seq
+                      assert any('y:post_restart' in v and 'y:ping' in v for v in seq)
+                  if neighbors:
+                      for phase in ('before','after'):
+                          for idx in range(5):assert 'input|'+phase+'|'+str(idx)+'|alive|0|log-unchanged' in seq,seq
+                      for token in ('str()','str(Boom)','str(boom!)','String(boom)','u8(7)'):
+                          assert seq.count('guard|'+token+'|return')==2,(a,token,seq)
+              other=[x for x in rows if '|other|' in x];assert len(other)==4,other
+          def negatives(label,source,want,reason):
+              code,tests,log=run_case(source,label)
+              bad={n for n,v in tests.items() if v=='FAILED'}
+              assert code==101 and bad==set(want),(label,code,tests,log[-3500:])
+              for name,needle in zip(want,reason):
+                  mark='---- '+next(k for k in re.findall(r'^---- ([\w:]+) stdout ----$',log,re.M) if k.endswith('::'+name))+' stdout ----'
+                  block=log.split(mark,1)[1].split('\n---- ',1)[0]
+                  assert needle in block,(label,name,needle,block[-2000:])
+                  print('NEGATIVE',label,name,'exit=101',repr(needle),flush=True)
+          def mutation(kind):
+              s=after
+              for a in sites:
+                  g=guards(a)[1];t=text_for(a)
+                  if kind=='miss':mut=g.replace('&"boom"','&"not-boom"')
+                  elif kind=='owned':mut=g.replace(' != Some(&"boom")',' != Some(&"boom") && message.downcast_ref::<String>().map(String::as_str) != Some("boom")')
+                  elif kind=='type':mut='    if '+cond+' == Some(&"boom") { std::panic::panic_any(String::from("'+t+'")); }'
+                  else:mut=g.replace(t,t+'!')
+                  s=subst(s,g,mut)
+              return s
+          try:
+              records={};bounds={}
+              for pair,s in [('parent',before),('fixed',after)]:
+                  tests,_=succeeded(s,pair)
+                  print('SUITE',pair,'exit=0',sorted(tests),flush=True)
+                  tests,_=succeeded(s,pair+' blocking')
+                  print('SUITE_BLOCKING',pair,'exit=0',sorted(tests),flush=True)
+                  _,rows=succeeded(instrument(s),pair+' observations');anchors(rows,False)
+                  _,extra=succeeded(instrument(s,True),pair+' boundaries');anchors(extra,True)
+                  records[pair]=rows;bounds[pair]=extra
+              for word,rec in [('TRACE',records),('BOUNDARY',bounds)]:
+                  assert rec['parent']==rec['fixed'],(word,rec)
+                  rows=rec['fixed'];sha=hashlib.sha256(('\n'.join(rows)+'\n').encode()).hexdigest()
+                  print(word+'_MATCH',len(rows),'records',sha,flush=True)
+                  for row in rows:print(word+'_ROW',row,flush=True)
+              affected=[v[2] for v in sites.values()]
+              negatives('trigger',mutation('miss'),affected,['`marker` did not take `tick`','the parent did not restart','the child-terminated hook did not run twice'])
+              for mode in ('type','text','owned'):
+                  s=instrument(after,mode=='owned')
+                  # Change only the guard inside each diagnostic wrapper.
+                  mutated=mutation(mode)
+                  for a in sites:
+                      old=guards(a)[1];lo=mutated.index('impl Actor for '+a+' {');block=mutated[lo:mutated.index('\n}',lo)]
+                      body=block.split('fn receive(',1)[1].split('message: Message) {\n',1)[1].split('\n  }',1)[0]
+                      s=subst(s,old,body)
+                  negatives(mode,s,affected,[('neighbor unexpectedly changed recreation' if mode=='owned' else 'published parent cause')]*3)
+              late=subst(after,'  let y = spawn_inheriting(', '  system.run_until_idle();\n  let y = spawn_inheriting(')
+              late=subst(late,'    child.tell("ping", context.self_ref());','    // Diagnostic variant omits the ping.')
+              late=subst(late,'      if run == 1 {','      if run == 2 {')
+              negatives('lifecycle',late,affected,['the second half did not restart `y`','the child of `post_restart` did not take its `ping`','the hook did not create `y` on the first notice alone'])
+          finally:
+              f.write_text(after)
+              sp.run(['git','diff','--exit-code','--',str(f)],check=True)
+          PROOF
+      - name: Compare public APIs on the actual two revisions
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'probe/1151-stage4b-recreate-prepublish-v5-f536f01af'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=4 origin "$GITHUB_SHA"
+          uv run python3 scripts/pub_api_diff.py --base 063f6959acff4b51524afefb951e21ab19e688b5 --head f536f01af50e5dcc8724059bb06460fc59bafd6c --summary "$GITHUB_STEP_SUMMARY"
+
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
     runs-on: ubuntu-latest
