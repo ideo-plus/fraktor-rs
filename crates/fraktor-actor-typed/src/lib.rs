@@ -27,3 +27,4 @@ extern crate alloc;
 pub mod actor_ref;
 pub mod behavior;
 pub mod context;
+pub mod stash;

@@ -556,6 +556,16 @@ fn dropping_the_executor_releases_the_dead_letters_boundary() {
   assert!(boundary.upgrade().is_none(), "the dead letters handle must not keep its own boundary alive");
 }
 
+/// The scheduler's log of the close tasks names the executor that owns the
+/// scheduler, so it must hold the executor weakly (#1211).
+#[test]
+fn dropping_the_executor_releases_its_tables_despite_the_scheduler_log() {
+  let executor = death_watch_executor();
+  let shared = executor.self_shared();
+  drop(executor);
+  assert!(shared.upgrade().is_none(), "the scheduler's log must not keep the executor alive");
+}
+
 fn death_watch_executor() -> Executor {
   let address = crate::kernel::address::Address::new("pekko", "DeathWatch");
   let root = crate::kernel::actor_path::RootActorPath::new(address);

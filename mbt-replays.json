@@ -485,6 +485,38 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor-typed/specs/stash_buffer.qnt": {
+    "stash-buffer": {
+      "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_mbt_test.rs",
+      "package": "fraktor-testkit-typed",
+      "target": "stash_buffer_mbt_test",
+      "test": "stash_buffer_replays_the_selected_runs",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "stash-buffer-takes-what-it-stashed": {
+      "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_mbt_test.rs",
+      "package": "fraktor-testkit-typed",
+      "target": "stash_buffer_mbt_test",
+      "test": "stash_buffer_rejects_a_call_that_takes_what_it_stashed",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_takes_what_it_stashed_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "stash-buffer-clear-misses-the-call": {
+      "source": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_mbt_test.rs",
+      "package": "fraktor-testkit-typed",
+      "target": "stash_buffer_mbt_test",
+      "test": "stash_buffer_rejects_a_clear_that_misses_the_call",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit-typed/tests/typed/stash_buffer_clear_misses_the_call_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-testkit/specs/test_probe_poison_pill.qnt": {
     "test-probe-poison-pill": {
       "source": "crates/fraktor-testkit/tests/test_probe_poison_pill_mbt_test.rs",
@@ -556,6 +588,26 @@
       "job": "check",
       "step": "cargo test",
       "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_queue_is_kept_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-sender-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_sender_entering_the_system",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_sender_enters_the_system_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "test-actor-auto-receive-in-hand-mutant": {
+      "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+      "package": "fraktor-testkit",
+      "target": "test_actor_auto_receive_mbt_test",
+      "test": "test_actor_auto_receive_rejects_the_kept_message_in_hand",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_in_hand_is_kept_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
   }

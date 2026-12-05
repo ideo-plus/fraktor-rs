@@ -5390,6 +5390,9 @@ nodes:
     - test: clock_switch_during_tick_control_without_a_switch
       kind: auxiliary
       reason: "#639 手動 tick の時計読み取り中の並行操作で、時計を交換しない場合の単発予約の発火時刻を検証する。"
+    - test: terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_rest
+      kind: auxiliary
+      reason: "#1211 系の終了で close のタスクが失敗したとき、原典の close（LightArrayRevolverScheduler.scala:188-205）どおり系の log に出し、後のタスクも走ることを検証する回帰テスト。"
   goal: G0issue204
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala
   name: actor-tests:SegmentedRecencyListSpec
@@ -9121,7 +9124,7 @@ nodes:
     module: actor-typed-tests
     class: StashBufferSpec
     test_cases_approx: 13
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -9132,14 +9135,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 13
+    passing: 13
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/stash_buffer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/StashBufferTest.java
   name: actor-typed-tests:StashBufferTest
   kind: test

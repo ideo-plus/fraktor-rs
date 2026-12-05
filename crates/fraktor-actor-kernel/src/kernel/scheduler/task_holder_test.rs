@@ -125,7 +125,7 @@ fn run_on_close_directly_runs_only_pending_run_on_close_tasks() {
     Arc::clone(&executor),
   );
   assert!(!normal.runs_on_close());
-  assert!(!normal.run_on_close_with_catcher(None));
+  assert!(normal.run_on_close_with_catcher(None).is_none());
   assert_eq!(normal_runs.load(Ordering::SeqCst), 0);
 
   let close_runs = Arc::new(AtomicUsize::new(0));
@@ -138,8 +138,8 @@ fn run_on_close_directly_runs_only_pending_run_on_close_tasks() {
     Arc::clone(&executor),
   );
   assert!(on_close.runs_on_close());
-  assert!(on_close.run_on_close_with_catcher(None));
-  assert!(!on_close.run_on_close_with_catcher(None));
+  assert!(matches!(on_close.run_on_close_with_catcher(None), Some(RunOutcome::Completed)));
+  assert!(on_close.run_on_close_with_catcher(None).is_none());
   assert!(!on_close.execute_task());
   assert!(!on_close.cancel());
   assert_eq!(close_runs.load(Ordering::SeqCst), 1);
@@ -154,7 +154,7 @@ fn run_on_close_directly_runs_only_pending_run_on_close_tasks() {
     executor,
   );
   assert!(cancelled_on_close.cancel());
-  assert!(!cancelled_on_close.run_on_close_with_catcher(None));
+  assert!(cancelled_on_close.run_on_close_with_catcher(None).is_none());
   assert_eq!(cancelled_runs.load(Ordering::SeqCst), 0);
 }
 
@@ -197,17 +197,19 @@ impl TaskExecutor for CauseRecordingExecutor {
 }
 
 #[test]
-fn a_failing_run_on_close_task_reports_its_cause() {
+fn a_failing_run_on_close_task_returns_its_cause_instead_of_reporting_it_to_its_executor() {
   let executor = Arc::new(CauseRecordingExecutor::default());
   let holder =
     TaskHolder::new(Arc::new(FnSchedulerTask::run_on_close(|| {})), 1, Arc::clone(&executor) as Arc<dyn TaskExecutor>);
   let catcher: Arc<dyn FailureCatcher> = Arc::new(FailingCatcher);
 
-  assert!(holder.run_on_close_with_catcher(Some(&catcher)));
+  let Some(RunOutcome::Failed { message, cause_type, payload }) = holder.run_on_close_with_catcher(Some(&catcher))
+  else {
+    panic!("the failing close task must return its failure");
+  };
 
-  let reported = executor.reported.lock();
-  assert_eq!(reported.len(), 1);
-  assert_eq!(reported[0].0, "close failed");
-  assert_eq!(reported[0].1, core::any::type_name::<&'static str>());
-  assert!(reported[0].2);
+  assert_eq!(message, "close failed");
+  assert_eq!(cause_type, core::any::type_name::<&'static str>());
+  assert!(payload.is_some_and(|cause| cause.downcast_ref::<&'static str>().is_some()));
+  assert!(executor.reported.lock().is_empty());
 }
