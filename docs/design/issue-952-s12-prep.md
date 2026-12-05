@@ -221,5 +221,7 @@ S12 の実装で、刻みごとの step の数を測って、費用の推定を�
 | 1 ms | 1.470–1.473 | 1881–1894 | 3.28%（3.23–3.58%） |
 | driver を起動しない runtime | — | — | 0.039%（0.038–0.041%） |
 
-10 ms では、1回の `Advanced` と1回の `Sleep` が各刻みに入った。1 ms では、実時間で区切った1 ms の区間あたりの step は中央値0、p95 は3、最大4だった。wheel が複数の刻みをまとめて進めるため、`Advanced` は約4000回でも callback は約1900回だった。CPU 比には runtime、wheel、callback と観測の費用が含まれる。§6 の1刻み1 step という仮定と受け渡しだけの推定は、この負荷での実測に置き換える。
+10 ms では、1回の `Advanced` と1回の `Sleep` が各刻みに入った。1 ms では、実時間で区切った1 ms の区間あたりの step は中央値0、p95 は3、最大4だった。`Advanced` は約4000回、callback は約1900回だった。CPU 比には runtime、wheel、callback と観測の費用が含まれる。§6 の1刻み1 step という仮定と受け渡しだけの推定は、この負荷での実測に置き換える。
+
+1 ms では同じ wheel と timer に、S11 のように step を worker で実行する対照も加えた。2方式を交互に各5回測ると、4秒間の callback は `spawn_blocking` が1880–1886回、worker が1936–1937回だった。両方式とも `Sleep` が1秒間に約470–484回あり、callback 回数はその回数に近かった。この入力で1 ms ごとに callback が走ることは、どちらの方式でも確認できなかった。 [対照の実行ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47463944949/job/145495956934)
 
