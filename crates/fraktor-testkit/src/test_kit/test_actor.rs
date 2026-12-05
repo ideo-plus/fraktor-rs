@@ -64,7 +64,7 @@ impl TestActor {
   pub(crate) fn new() -> Self {
     Self {
       mailbox: Mailbox::new(),
-      queue: Mutex::new(Queue { messages: VecDeque::new(), stopped: None }),
+      queue: Mutex::new(Queue { messages: VecDeque::new(), stopped: None, taken_before_stop: false }),
       ignore: Mutex::new(None),
     }
   }
@@ -126,13 +126,21 @@ impl TestActor {
   }
 
   /// Takes the oldest queued message.
+  ///
+  /// Remembers whether it was taken before the actor stopped, so `put_back`
+  /// knows whether dead letters have already seen it.
   pub(crate) fn take_next(&self) -> Option<ReceivedMessage> {
-    self.lock_queue().messages.pop_front()
+    let mut queue = self.lock_queue();
+    let taken = queue.messages.pop_front();
+    queue.taken_before_stop = taken.is_some() && queue.stopped.is_none();
+    taken
   }
 
   /// Puts `received` back at the head of the queue, so the next wait takes it
-  /// first. Sends it to dead letters too when the actor has stopped, as
-  /// `post_stop` does with the messages it finds queued.
+  /// first. When the actor stopped while the message was out of the queue,
+  /// sends it to dead letters too, as `post_stop` would have done had it found
+  /// the message queued. A message taken after the stop has already reached
+  /// dead letters, through `post_stop` or `enqueue`, and is not sent again.
   ///
   /// Mirrors the `queue.offerFirst(lastMessage)` with which Pekko's
   /// `receiveWhile` returns the message that ended it.
@@ -140,7 +148,8 @@ impl TestActor {
     let stopped = {
       let mut queue = self.lock_queue();
       queue.messages.push_front(received.clone());
-      queue.stopped.clone()
+      let taken_before_stop = core::mem::take(&mut queue.taken_before_stop);
+      queue.stopped.clone().filter(|_| taken_before_stop)
     };
     if let Some(stopped) = stopped {
       stopped.send(received.message().clone(), received.sender().clone());
@@ -196,9 +205,12 @@ impl TestActor {
 /// `messages` and `stopped` share one lock, so a message is either in the
 /// snapshot `post_stop` takes or is seen as stopped by `enqueue`: whichever
 /// side reaches the lock first, the message reaches dead letters exactly once.
+/// `taken_before_stop` extends that to the one message the test thread holds
+/// between `take_next` and `put_back`.
 struct Queue {
   messages: VecDeque<ReceivedMessage>,
   stopped: Option<Stopped>,
+  taken_before_stop: bool,
 }
 
 /// Where the messages of a stopped test actor go.
