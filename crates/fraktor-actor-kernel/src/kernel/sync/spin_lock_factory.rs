@@ -21,6 +21,10 @@ use alloc::boxed::Box;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::sync::RawLock;
 
+#[cfg(test)]
+#[path = "spin_lock_factory_test.rs"]
+mod tests;
+
 /// Makes spin locks.
 ///
 /// This is the kernel's default for a system that one thread drives, where
@@ -41,11 +45,19 @@ struct SpinRawLock(spin::Mutex<()>);
 
 // SAFETY: `spin::Mutex` lets one guard live at a time and runs `section` once
 // under it. Taking it is an acquire and dropping the guard a release. Taking it again
-// on the same thread spins forever and never enters. The guard is dropped when `section` unwinds, which unlocks, and a
+// on the same thread spins forever and never enters, and trying it there fails. The guard is dropped when `section` unwinds, which unlocks, and a
 // spin lock has no poisoning.
 unsafe impl RawLock for SpinRawLock {
   fn lock(&self, section: &mut dyn FnMut()) {
     let _guard = self.0.lock();
     section();
+  }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    let Some(_guard) = self.0.try_lock() else {
+      return false;
+    };
+    section();
+    true
   }
 }

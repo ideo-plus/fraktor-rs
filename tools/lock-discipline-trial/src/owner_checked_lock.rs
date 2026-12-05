@@ -59,4 +59,12 @@ unsafe impl RawLock for OwnerCheckedLock {
       section();
     });
   }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    let context = (self.context)();
+    self.inner.try_lock(&mut || {
+      let _mark = self.owner.mark(context);
+      section();
+    })
+  }
 }
