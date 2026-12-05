@@ -9,8 +9,9 @@ scoped check_pr.sh has something to check. node_modules/ and pekko/ are linked
 from this checkout and kept out of the change. Prints one JSON object: every run's
 end time and exit status, the time until the last run ended, and the
 1-minute load average sampled every 10 seconds. The worktrees are removed at the
-end, after any run still going (when the measurement is interrupted) has been
-stopped; the logs stay.
+end, after every process of a run still going (when the measurement is
+interrupted) has ended; the logs stay. The JSON names the --env keys, not their
+values.
 
 Usage:
     python3 scripts/measure_check_pr_concurrency.py --runs 10 --ref origin/main \\
@@ -43,6 +44,26 @@ def sample_load(samples: list[tuple[float, float]], started: float, stop: thread
     while not stop.is_set():
         samples.append((round(time.monotonic() - started, 1), os.getloadavg()[0]))
         stop.wait(10)
+
+
+def signal_group(process: subprocess.Popen, signum: int) -> bool:
+    """Send signum to the run's process group; False once the group is gone."""
+    process.poll()
+    try:
+        os.killpg(process.pid, signum)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def stop_group(process: subprocess.Popen) -> None:
+    """End a run's whole process group: SIGTERM, then SIGKILL after 60 seconds."""
+    deadline = time.monotonic() + 60
+    alive = signal_group(process, signal.SIGTERM)
+    while alive:
+        time.sleep(0.5)
+        alive = signal_group(process, signal.SIGKILL if time.monotonic() > deadline else 0)
+    process.wait()
 
 
 def main() -> int:
@@ -103,16 +124,14 @@ def main() -> int:
         stop.set()
         sampler.join()
         print(json.dumps({
-            "ref": args.ref, "commit": commit, "runs": args.runs, "env": args.env, "touch": args.touch,
+            "ref": args.ref, "commit": commit, "runs": args.runs, "env": [item.split("=", 1)[0] for item in args.env], "touch": args.touch,
             "total_s": max(run["ended_s"] for run in runs), "per_run": runs,
             "load_1m": samples, "logs": str(logs),
         }, ensure_ascii=False, indent=1))
         return 0 if all(run["exit"] == 0 for run in runs) else 1
     finally:
         for process, output in processes:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-            process.wait()
+            stop_group(process)
             output.close()
         for worktree in worktrees:
             if worktree.exists():

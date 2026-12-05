@@ -101,19 +101,26 @@ def live_tickets(directory: Path) -> list[Ticket]:
     return live
 
 
+def ticket_numbers(directory: Path) -> list[int]:
+    numbers = (path.name.split("-", 1)[0] for path in directory.glob("*.ticket"))
+    return [int(number) for number in numbers if number.isdigit()]
+
+
 def enqueue(directory: Path, worktree: str) -> tuple[Path, object]:
     """Create a locked ticket.
 
-    The ticket is locked before it becomes visible. Its name is the next number
-    of the queue-wide counter, taken and made visible under the counter's lock,
-    so a ticket never appears behind a later one that already counted itself
-    among the running, whatever the wall clock does.
+    The ticket is locked before it becomes visible. Its name is a number above
+    both the queue-wide counter and every ticket present, taken and made
+    visible under the counter's lock, so a ticket never appears ahead of or
+    behind one that already counted itself among the running, whatever the
+    wall clock does and even if the counter was lost or left empty.
     """
     directory.mkdir(parents=True, exist_ok=True)
     pid = os.getpid()
     with os.fdopen(os.open(directory / ".sequence", os.O_RDWR | os.O_CREAT, 0o644), "r+") as sequence:
         fcntl.flock(sequence, fcntl.LOCK_EX)
-        number = int(sequence.read().strip() or 0) + 1
+        counted = sequence.read().strip()
+        number = max([int(counted) if counted.isdigit() else 0, *ticket_numbers(directory)]) + 1
         sequence.seek(0)
         sequence.truncate()
         sequence.write(str(number))

@@ -123,6 +123,16 @@ class CheckPrQueueTest(unittest.TestCase):
         wait_until(lambda: self.started() == ["a"])
         self.assertFalse(dead.exists())
 
+    def test_lost_counter_does_not_put_a_ticket_ahead_of_a_running_one(self) -> None:
+        self.queue.mkdir()
+        (self.queue / ".sequence").write_text("40", encoding="utf-8")
+        self.start("a", slots=1)
+        wait_until(lambda: self.started() == ["a"])
+        (self.queue / ".sequence").write_text("", encoding="utf-8")
+        self.start("b", slots=1)
+        wait_until(lambda: "順番待ち 1 番目" in self.reported("b"))
+        self.assertEqual(self.started(), ["a"])
+
     def test_status_lists_running_and_waiting_runs(self) -> None:
         a = self.start("a", slots=1)
         b = self.start("b", slots=1)
