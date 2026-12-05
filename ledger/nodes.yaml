@@ -5316,7 +5316,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "partial 47/52（+4 excluded = 51/52）: SchedulerSpec / LightArrayRevolverSchedulerSpec の Rust で表現可能な 47 件を #601 で移植済み（全 47 件 pass）。負の Duration 4 件（L714-721, L734-741, L776-783 x2）は元帥項目 1328（e25500）でオーナー承認済みの除外。残る LightArrayRevolverSchedulerAdjustConfigSpec 1 件（L870）は未移植のまま partial 維持。"
+    reason: "原典52件のうち48件を移植し、48件が通る（#204）。負の Duration 4 件（L714-721, L734-741, L776-783 x2）は元帥項目 1328（e25500）でオーナー承認済みの除外。L870（LightArrayRevolverSchedulerAdjustConfigSpec）は #1174 の補正の口で移植した。#1174 で入った起動中の tick の補正の警告の出し先のずれ（docs/pekko-differences.md、#1187）が閉じるまで、一時的なずれのあるノードとして red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'within', 'await-assert', 'await-cond']
     premise_flags: ['thread-sleep', 'nano-time']
@@ -5325,8 +5325,8 @@ nodes:
     coverage: approx
   cases:
     total: 52
-    ported: 47
-    passing: 47
+    ported: 48
+    passing: 48
     excluded:
     - name: "fixed rate reject periodic tasks scheduled with negative interval"
       reason: "v2.0.0 の SchedulerSpec.scala L714-721。Rust の core::time::Duration は非負であり負の interval を型の上で表現できない。承認：オーナー本人（j5ik2o）が元帥項目 1328（e25500）で除外を承認した。"
@@ -5393,7 +5393,7 @@ nodes:
     - test: terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_rest
       kind: auxiliary
       reason: "#1211 系の終了で close のタスクが失敗したとき、原典の close（LightArrayRevolverScheduler.scala:188-205）どおり系の log に出し、後のタスクも走ることを検証する回帰テスト。"
-  goal: null
+  goal: G0issue204
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala
   name: actor-tests:SegmentedRecencyListSpec
   kind: test

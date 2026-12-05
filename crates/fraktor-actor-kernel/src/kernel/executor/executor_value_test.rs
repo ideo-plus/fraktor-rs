@@ -8835,7 +8835,6 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
-      false,
     );
     assert!(matches!(dup_result, Err(ActorCreationError::InvalidName(_))));
     assert_eq!(
@@ -8861,7 +8860,6 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
-      false,
     );
     assert!(matches!(rejected, Err(ActorCreationError::IllegalState(_))));
     assert_eq!(
@@ -8890,7 +8888,6 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
-      false,
     );
     assert!(matches!(result, Err(ActorCreationError::IllegalState(_))));
     assert!(!executor.has_parent_entry(&parent), "rejected commit must not recreate a deleted ParentEntry");

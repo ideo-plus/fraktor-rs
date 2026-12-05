@@ -18,6 +18,7 @@ SPECS = (
     )),
     ("router_mailbox_selection", "0x837", (
         "withoutHeadMailbox", "withoutHeadCheck", "withoutRouteeDispatcherCheck", "withoutRouteeActorCheck",
+        "withRefusedRouteeDropped", "withGrowthRefusalIgnored", "withRefusedRouteeQueueUnwound",
     )),
 )
 
@@ -40,7 +41,8 @@ def trace(spec: Path, seed: str, step: str, output: Path, *, succeeds: bool) -> 
         raise SystemExit(f"{spec.stem}/{step}: no creation was attempted")
     if not succeeds:
         print(f"{spec.stem}/{step}: {message} at {states[-1]['input']['name']}")
-    return [{"input": state["input"], "observed": state["observed"]} for state in states]
+    observed = ("observed", "growth")
+    return [{key: state[key] for key in ("input", *observed) if key in state} for state in states]
 
 
 def render(spec: Path, seed: str, mutants: tuple[str, ...]) -> str:
