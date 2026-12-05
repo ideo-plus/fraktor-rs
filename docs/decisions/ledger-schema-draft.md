@@ -158,7 +158,7 @@
 - `ported` は主ファイルのテスト数から `tests_not_counted` を引き、外のケースと別ファイルから引き継いだケースを足す。同じファイルで引き継いだケースは主ファイルで一度だけ数える。
 - `passing` は今回の対象テストの成功件数とする。完全名で照合し、計上対象の ignored は成功に含めない。already_green の証拠を使うときは対象 id、基準タグ・コミット、原典件数、成功件数も突き合わせる。
 
-完了には `passing = ported`、`total = ported + 承認済み excluded の件数 + 承認済み not_built の件数`、`ported ≥ carried の件数` のすべてを満たす必要がある。原典ケース名は前後の空白を除いて照合し、3区分の各区分内と区分間で重複を拒む。原典の件数不明、無効な承認、登録や件数の矛盾は `ledger_rejected=true` で返す。対象テストの失敗や成功証拠の不足は通常の検査失敗として返す。完了条件と既存の検査を通った後、等価性レビューを経て台帳に記録する。原典ケース名の別表記の正規化と所属照合は [#463](https://github.com/j5ik2o/fraktor-ng-rs/issues/463) で扱う。
+完了には `passing = ported`、`total = ported + 承認済み excluded の件数 + 承認済み not_built の件数`、`ported ≥ carried の件数` のすべてを満たす必要がある。原典ケース名は前後の空白を除いて照合し、3区分の各区分内と区分間で重複を拒む。原典の件数不明、無効な承認、登録や件数の矛盾は `ledger_rejected=true` で返す。対象テストの失敗や成功証拠の不足は通常の検査失敗として返す。完了条件と既存の検査を通った後、等価性レビューを経て台帳に記録する。原典ケース名の別表記の正規化と所属照合は [#463](https://github.com/ideo-plus/fraktor-rs/issues/463) で扱う。
 
 ## baseline から変換できるもの／できないもの
 
@@ -306,7 +306,7 @@ ported = 主ファイルの #[test] 関数の数 − rust.tests_not_counted の�
 - **verify_green** は応答のノードまたは一意な red から選んだ対象行を検査する。クレートだけを指定した場合は、そのクレートの現役登録行をすべて検査する。台帳の読取失敗、対象の不整合、静的違反では `all_pass=false`、`ledger_rejected=true` を返し、workflow を ABORT する。別ファイルの各ケースは、`cargo test -p <crate> --lib -- --list` にモジュール経路と `test` をつないだ完全修飾名が1件だけあることを確かめる。登録の不一致は ABORT する。各ケースを `--lib <完全修飾名> -- --exact` で実行し、終了コード0、成功1件、失敗・無視0件を確かめる。通常のテスト失敗は develop に戻し、クレート全体の既存の検査もすべて通れば equivalence-review に進む。
 - **record_already_green** は記録直前に対象行と例外欄を読み直す。実行後に例外が加わった場合や記録が壊れた場合は `recorded=false`、`ledger_rejected=true` を返し、workflow は `source_ok` の分岐より先に ABORT する。
 
-実装の検査がこの設計より緩い箇所は [#463](https://github.com/j5ik2o/fraktor-ng-rs/issues/463) で対応する。
+実装の検査がこの設計より緩い箇所は [#463](https://github.com/ideo-plus/fraktor-rs/issues/463) で対応する。
 
 ## 退役と引き継ぎ（`retired`、`cases.carried`、2026-11-25 追加）
 

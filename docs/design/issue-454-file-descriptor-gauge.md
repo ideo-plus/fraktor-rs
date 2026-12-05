@@ -1,6 +1,6 @@
 # #454　ファイル記述子の公開値と手動報告のエラー
 
-既存の `FileDescriptorGauge::value()` で、開数と上限を正確な整数として受け取り、取得失敗を `Result` で判別できるようにする。既存の `MetricsKit::report_metrics()` も、報告中にファイル記述子の取得失敗に達したら呼び手に返す。前者で #353 と #338 の公開ゲージ部分、後者で #338 の報告部分を満たす。両方を独立に検査する。[#454](https://github.com/j5ik2o/fraktor-ng-rs/issues/454)・[#353](https://github.com/j5ik2o/fraktor-ng-rs/issues/353)・[#338 の決定](https://github.com/j5ik2o/fraktor-ng-rs/issues/338#issuecomment-7234004713)
+既存の `FileDescriptorGauge::value()` で、開数と上限を正確な整数として受け取り、取得失敗を `Result` で判別できるようにする。既存の `MetricsKit::report_metrics()` も、報告中にファイル記述子の取得失敗に達したら呼び手に返す。前者で #353 と #338 の公開ゲージ部分、後者で #338 の報告部分を満たす。両方を独立に検査する。[#454](https://github.com/ideo-plus/fraktor-rs/issues/454)・[#353](https://github.com/ideo-plus/fraktor-rs/issues/353)・[#338 の決定](https://github.com/ideo-plus/fraktor-rs/issues/338#issuecomment-7234004713)
 
 **手動報告の範囲は確定している。** 2026-11-30 の元帥回答（Orca `msg_4e4b8a1af987` への回答、伝達 `msg_3a7ec4d89f0f`）に従い、手動報告が返すエラーはゲージ取得失敗に限る。writer の write・flush の失敗は従来どおり呼び手に通知しない。直接の `ConsoleReporter::report` は引き続き writer の失敗を返す。これは Pekko の手動報告がゲージの例外を通し、出力先の Java PrintStream は通常の IOException を内部に記録することにも対応する。[MetricsKit.scala](https://github.com/apache/pekko/blob/v2.0.0/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111)・[PrintStream](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/PrintStream.html)
 

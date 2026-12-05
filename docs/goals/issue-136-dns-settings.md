@@ -1,6 +1,6 @@
 # ゴール G0issue136：classic の DNS 設定パーサー2スイート
 
-[Issue #136](https://github.com/j5ik2o/fraktor-ng-rs/issues/136) と [Issue #137](https://github.com/j5ik2o/fraktor-ng-rs/issues/137)（Orca 項目204）の対象は、Pekko v1.7.1 の次の2つのテストである。どちらも DNS の設定値を文字列から読む。2つのノードを1つのゴールにまとめた。
+[Issue #136](https://github.com/ideo-plus/fraktor-rs/issues/136) と [Issue #137](https://github.com/ideo-plus/fraktor-rs/issues/137)（Orca 項目204）の対象は、Pekko v1.7.1 の次の2つのテストである。どちらも DNS の設定値を文字列から読む。2つのノードを1つのゴールにまとめた。
 
 - `NameserverAddressParserSpec`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/io/dns/NameserverAddressParserSpec.scala)。IPv4 と角括弧付き IPv6 の、明示ポートと既定ポート 53 の4ケース
 - `ResolvConfParserSpec`: [原典のテスト](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala)。resolv.conf 形式の行から search と ndots を読む9ケース
@@ -103,13 +103,13 @@ kernel の `io::dns` モジュールに足した。どれも `core` と `alloc` 
 - 原典は失敗を例外で伝える（`parseNameserverAddress` の `IllegalArgumentException`、`parseLines` の `NumberFormatException`）。移植は `Result` で返す。原典の正規表現の `.` は行終端文字（`\n`、`\r`、`U+0085`、`U+2028`、`U+2029`）に一致しないため、それを含む文字列は全体が一致せず `IllegalArgumentException` になる。移植は、それを `Unparseable` として最初に返す（独立レビューの指摘で追加）。
 - `parseFile`（ファイルの読み込みと `Try`）は移植していない。OS の設定の取得は対象外である。
 - 原典の `ResolvConf.ndots` は `Int` で、移植は `i32`。`Integer.parseInt` と `i32::from_str` は、どちらも `+5`・`-1` を読み、範囲外を失敗にする。
-- `Integer.parseInt` は ASCII 以外の Unicode の10進数字（全角の `５` など）も読む。移植の `i32::from_str` は ASCII の数字だけを読むため、`options ndots:５` は `InvalidNdots` になる。no_std の kernel に Unicode の数字の表を持ち込まないための差で、rustdoc にも書いた。原典テストはこの入力を使わない。（この差は [#159](https://github.com/j5ik2o/fraktor-ng-rs/issues/159) で解消した。末尾の「後続：#159」を参照）
+- `Integer.parseInt` は ASCII 以外の Unicode の10進数字（全角の `５` など）も読む。移植の `i32::from_str` は ASCII の数字だけを読むため、`options ndots:５` は `InvalidNdots` になる。no_std の kernel に Unicode の数字の表を持ち込まないための差で、rustdoc にも書いた。原典テストはこの入力を使わない。（この差は [#159](https://github.com/ideo-plus/fraktor-rs/issues/159) で解消した。末尾の「後続：#159」を参照）
 - ndots は専用型にせず `i32` のままにした。`fraktor-coding-rules.md` の domain-primitive の狭い例外（特別な扱いも範囲・書式の確認も要らず、ほかの属性と関係しない属性）に当たる。原典は整数であること以外に条件を置かず（負の値も残る）、このゴールには ndots を使って計算する処理がない。しきい値を解釈する処理を移植するときに専用型を作る。理由は `resolv_conf.rs` のフィールドにも書いた。
 
 ### 独立レビュー（別系統のモデル）
 
 - 実施者: 実装者とは別系統の、読み取り専用のレビュー担当。モデルは Codex（OpenAI GPT-6.2 Sol、`gpt-6.2-sol`、medium）で、調整担当が手配した。実装の2工程は DGX（`dgx/deepseek-v4.1-flash`）、自己レビューとレビュー対応は Claude Opus 5.5 なので、`docs/decisions/takt-workflow-design.md` §2.6 に従って別系統のレビューを足した。
-- 対象: PR #138 の固定 HEAD `7d7f0399c0f3c919199c04e17ae1f7c731370549`。比較元は `28273d04425ae44c288d7fc2674785acff99e075`。原典は Pekko 固定 SHA `9a54d1294c3ac7821bbed3c940769c3d5027d1ff`。記録は [PR のコメント](https://github.com/j5ik2o/fraktor-ng-rs/pull/138#issuecomment-7135422069)にある。
+- 対象: PR #138 の固定 HEAD `7d7f0399c0f3c919199c04e17ae1f7c731370549`。比較元は `28273d04425ae44c288d7fc2674785acff99e075`。原典は Pekko 固定 SHA `9a54d1294c3ac7821bbed3c940769c3d5027d1ff`。記録は [PR のコメント](https://github.com/ideo-plus/fraktor-rs/pull/138#issuecomment-7135422069)にある。
 - 判定: REJECT。原典13件の入力・期待値・件数と台帳は等価で、テストの弱体化はない。既出のボット指摘4件の対応は妥当とされた。新しい指摘は4件（中1、低3）。
 
 | 指摘 | 分類 | 対応 |
@@ -175,7 +175,7 @@ uv run --with pyyaml python3 ledger/tools/rollup.py --ledger ledger/nodes.yaml -
 
 ## 後続：#159 ndots の Unicode 十進数字
 
-[Issue #159](https://github.com/j5ik2o/fraktor-ng-rs/issues/159)（Orca 項目239）は、上の「原典との差異」に書いた ndots の差を解消する。PR #158 の独立レビューで、ホスト設定の adaptor を通すと search と ndots がどちらも既定値に戻ることが分かった。原典のテストは増えず、台帳のノード・件数（原典9件・移植9件・成功9件・除外0件）と統合テスト `resolv_conf_parser_spec.rs` は変えていない。記録は、このパーサーのゴールである本書に置く。
+[Issue #159](https://github.com/ideo-plus/fraktor-rs/issues/159)（Orca 項目239）は、上の「原典との差異」に書いた ndots の差を解消する。PR #158 の独立レビューで、ホスト設定の adaptor を通すと search と ndots がどちらも既定値に戻ることが分かった。原典のテストは増えず、台帳のノード・件数（原典9件・移植9件・成功9件・除外0件）と統合テスト `resolv_conf_parser_spec.rs` は変えていない。記録は、このパーサーのゴールである本書に置く。
 
 - 実行経路: 調整担当の指示で TAKT には登録せず、Claude Opus 5.5 が隔離 worktree（ブランチ `j5ik2o/issue-159-ndots-unicode`、起点 `316d8f5`）で直接実装した
 - 原典: [ResolvConfParser.scala](https://github.com/apache/pekko/blob/9a54d1294c3ac7821bbed3c940769c3d5027d1ff/actor/src/main/scala/org/apache/pekko/io/dns/internal/ResolvConfParser.scala) の `ndots = option.drop(NdotsOption.length).toInt`

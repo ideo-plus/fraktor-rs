@@ -1,6 +1,6 @@
 {extends:testing-review}
 
-**このプロジェクトでの追加（fraktor-ng-rs）:**
+**このプロジェクトでの追加（fraktor-rs）:**
 
 標準の testing-review への差分。このレポートは、移植したテストと実装を
 Pekko 原典と突き合わせた等価性レビューの結果である。
