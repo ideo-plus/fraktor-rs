@@ -7192,7 +7192,7 @@ impl SharedTables {
       self.fire_due_timers();
       return None;
     };
-    if unwrapped.is::<PoisonPill>() || unwrapped.is::<Kill>() || unwrapped.is::<Identify>() {
+    if unwrapped.is::<PoisonPill>() || unwrapped.is::<Kill>() {
       sender = cell.self_ref();
     }
     Some((unwrapped, sender))

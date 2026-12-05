@@ -24,6 +24,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/FunctionRefSpec.scala	no-repor
 actor-tests/src/test/scala/org/apache/pekko/actor/HotSwapSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/PropsCreationSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ProviderSelectionSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/RelativeActorPathSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala	no-report
