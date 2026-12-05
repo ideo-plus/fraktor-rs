@@ -229,7 +229,8 @@ def module_files(source: Path, root: bool, declaration: ModuleDeclaration) -> li
 
 def crate_roots(directory: Path, data: dict) -> list[tuple[Path, bool]]:
     """Each crate root of the package, and whether only a test compiles it."""
-    roots = [(directory / data.get("lib", {}).get("path", "src/lib.rs"), False)]
+    library = data["lib"]["path"] if "path" in data.get("lib", ()) else "src/lib.rs"
+    roots = [(directory / library, False)]
     roots.append((directory / "src/main.rs", False))
     roots += [(path, False) for path in sorted((directory / "src/bin").glob("*.rs"))]
     roots += [(path, False) for path in sorted((directory / "src/bin").glob("*/main.rs"))]
