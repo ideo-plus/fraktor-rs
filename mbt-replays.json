@@ -349,6 +349,24 @@
       "test": "kernel_crate::kernel::executor::executor_value::tests::router_mailbox_selection_mbt_test::router_mailboxes_reject_the_quint_counterexamples"
     }
   },
+  "crates/fraktor-actor/specs/switch.qnt": {
+    "switch": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/switch/switch_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::switch::switch_value::tests::switch_mbt_test::switch_mbt"
+    },
+    "switch-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/switch/switch_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "quint",
+      "step": "quint-connect MBT",
+      "test": "kernel_crate::kernel::switch::switch_value::tests::switch_mbt_test::switch_mbt_rejects_each_mutant"
+    }
+  },
   "crates/fraktor-actor/specs/system_replay_tail.qnt": {
     "system-replay-tail": {
       "source": "crates/fraktor-actor-kernel/src/kernel/executor/closed_mailbox_system_messages/system_replay_tail_mbt_test.rs",
