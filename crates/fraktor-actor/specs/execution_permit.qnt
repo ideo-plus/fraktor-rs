@@ -50,6 +50,9 @@ module execution_permit {
   // waiter that came first when it gives the permit back.
   pure val WAITING = 7
   pure val HANDED = 8
+  // A caller that waits for work without holding the permit
+  // (`await_envelope`, #256), and its waking.
+  pure val SLEPT = 9
 
   var depth: int -> int
   var frameSys: (int, int) -> int
@@ -70,19 +73,25 @@ module execution_permit {
   var waiting: int -> int
   // The threads that wait for each system's permit, first come first.
   var waiters: int -> List[int]
+  // The system each thread sleeps in while it waits for work, or 0
+  // (`await_envelope`). A sleeping thread does nothing until it wakes.
+  var sleeping: int -> int
 
   pure val NOT_HELD = maxDepth
 
   def held(t: int, s: int): bool = takenAt.get((t, s)) != NOT_HELD
 
-  def holdsAny(t: int): bool = systems.exists(s => held(t, s))
+  // W1 looks at the permits of systems with waiters only: a system without
+  // them makes no one wait, so its permit closes no circle of waits.
+  def holdsAWaitedPermit(t: int): bool = systems.exists(s => pooled.contains(s) and held(t, s))
 
-  def idle(t: int): bool = waiting.get(t) == 0
+  def idle(t: int): bool = waiting.get(t) == 0 and sleeping.get(t) == 0
 
   action initWith(pool: Set[int]): bool = all {
     pooled' = pool,
     waiting' = threads.mapBy(_ => 0),
     waiters' = systems.mapBy(_ => List()),
+    sleeping' = threads.mapBy(_ => 0),
     depth' = threads.mapBy(_ => 0),
     frameSys' = tuples(threads, slots).mapBy(_ => 1),
     frameTake' = tuples(threads, slots).mapBy(_ => false),
@@ -99,7 +108,7 @@ module execution_permit {
 
   action init = initAny
 
-  action keepWaits = all { pooled' = pooled, waiting' = waiting, waiters' = waiters }
+  action keepWaits = all { pooled' = pooled, waiting' = waiting, waiters' = waiters, sleeping' = sleeping }
 
   // Any systems may run on a pool, for the random runs.
   action initAny = {
@@ -121,6 +130,7 @@ module execution_permit {
     lastThread' = t,
     lastSystem' = s,
     pooled' = pooled,
+    sleeping' = sleeping,
     if (held(t, s)) all {
       push(t, s, false),
       takenAt' = takenAt,
@@ -135,7 +145,7 @@ module execution_permit {
       last' = TAKEN,
       waiting' = waiting,
       waiters' = waiters,
-    } else if (pooled.contains(s) and (mayWaitHolding or not(holdsAny(t)))) all {
+    } else if (pooled.contains(s) and (mayWaitHolding or not(holdsAWaitedPermit(t)))) all {
       // W1: only a thread that holds no permit waits.
       depth' = depth,
       frameSys' = frameSys,
@@ -161,13 +171,86 @@ module execution_permit {
 
   action bugCallWaitingWhileHolding(t: int, s: int): bool = callWith(t, s, true)
 
+  // A thread whose only call took the permit of a system with waiters waits
+  // for work there (`await_envelope`): it gives the permit back as a leave
+  // does, so that a waiter takes it, and sleeps. `wake` takes it back.
+  def canSleep(t: int): bool =
+    idle(t) and depth.get(t) == 1 and frameTake.get((t, 0)) and pooled.contains(frameSys.get((t, 0)))
+
+  action sleep(t: int): bool = all { canSleep(t), giveBack(t, false, true) }
+
+  // The broken version sleeps holding the permit.
+  action bugSleepHolding(t: int): bool = all {
+    canSleep(t),
+    val s = frameSys.get((t, 0))
+    all {
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      waiting' = waiting,
+      waiters' = waiters,
+      pooled' = pooled,
+      sleeping' = sleeping.set(t, s),
+      last' = SLEPT,
+      lastThread' = t,
+      lastSystem' = s,
+    },
+  }
+
+  // A sleeping thread wakes and takes the permit back, or waits for it
+  // behind the callers that came first. A thread that slept holding it
+  // (the broken version) still holds it.
+  action wake(t: int): bool = all {
+    waiting.get(t) == 0,
+    sleeping.get(t) != 0,
+    val s = sleeping.get(t)
+    if (held(t, s)) all {
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      waiting' = waiting,
+      waiters' = waiters,
+      pooled' = pooled,
+      sleeping' = sleeping.set(t, 0),
+      last' = REUSED,
+      lastThread' = t,
+      lastSystem' = s,
+    } else all {
+      sleeping' = sleeping.set(t, 0),
+      pooled' = pooled,
+      lastThread' = t,
+      lastSystem' = s,
+      if (owner.get(s) == 0) all {
+        push(t, s, true),
+        takenAt' = takenAt.set((t, s), depth.get(t)),
+        owner' = owner.set(s, t),
+        last' = TAKEN,
+        waiting' = waiting,
+        waiters' = waiters,
+      } else all {
+        depth' = depth,
+        frameSys' = frameSys,
+        frameTake' = frameTake,
+        takenAt' = takenAt,
+        owner' = owner,
+        last' = WAITING,
+        waiting' = waiting.set(t, s),
+        waiters' = waiters.set(s, waiters.get(s).append(t)),
+      },
+    },
+  }
+
   // Who holds `s` after its holder gives it back: the first waiter, or no one.
   def nextOwner(s: int): int = if (waiters.get(s).length() > 0) waiters.get(s)[0] else 0
 
   // The innermost call of `t` returns or unwinds. A permit it gives back
   // goes to the first thread that waits for it, whose call then takes it;
   // with `barges`, the broken version, it is left free for anyone.
-  action leaveWith(t: int, barges: bool): bool = all {
+  action giveBack(t: int, barges: bool, sleeps: bool): bool = all {
     idle(t),
     depth.get(t) > 0,
     pooled' = pooled,
@@ -184,11 +267,14 @@ module execution_permit {
       frameTake' = if (w != 0) frameTake.set((w, depth.get(w)), true) else frameTake,
       waiting' = if (w != 0) waiting.set(w, 0) else waiting,
       waiters' = if (w != 0) waiters.set(s, waiters.get(s).tail()) else waiters,
-      last' = if (w != 0) HANDED else RETURNED,
+      sleeping' = if (sleeps) sleeping.set(t, s) else sleeping,
+      last' = if (sleeps) SLEPT else if (w != 0) HANDED else RETURNED,
       lastThread' = t,
       lastSystem' = s,
     },
   }
+
+  action leaveWith(t: int, barges: bool): bool = giveBack(t, barges, false)
 
   action leave(t: int): bool = leaveWith(t, false)
 
@@ -209,6 +295,7 @@ module execution_permit {
     idle(t),
     depth.get(t) > 0,
     pooled' = pooled,
+    sleeping' = sleeping,
     depth' = threads.mapBy(u => if (u == t) 0 else if (handedTo(t, u).size() > 0) depth.get(u) + 1 else depth.get(u)),
     frameSys' = tuples(threads, slots).mapBy(p =>
       if (handedTo(t, p._1).size() > 0 and p._2 == depth.get(p._1)) handedSystem(t, p._1) else frameSys.get(p)),
@@ -284,7 +371,7 @@ module execution_permit {
   action step = {
     nondet t = threads.oneOf()
     nondet s = systems.oneOf()
-    any { call(t, s), leave(t), unwindAll(t) }
+    any { call(t, s), leave(t), unwindAll(t), sleep(t), wake(t) }
   }
 
   // At most one thread drives a system.
@@ -308,8 +395,9 @@ module execution_permit {
   // A read of the dead letters is never refused (#430).
   val deadLettersAnswer = last != READ_REFUSED
 
-  // W1 (#256): a thread waits only while it holds no permit at all.
-  val waiterHoldsNothing = threads.forall(t => waiting.get(t) != 0 implies not(holdsAny(t)))
+  // W1 (#256): a thread waits only while it holds no permit of a system
+  // with waiters.
+  val waiterHoldsNothing = threads.forall(t => waiting.get(t) != 0 implies not(holdsAWaitedPermit(t)))
 
   // No two threads wait for each other's permits.
   val noWaitCycle = tuples(threads, threads).forall(p =>
@@ -327,8 +415,13 @@ module execution_permit {
     and systems.forall(s => waiters.get(s).length() <= 1 or waiters.get(s)[0] != waiters.get(s)[1])
     and systems.forall(s => waiters.get(s).length() > 0 implies pooled.contains(s))
 
+  // Nobody waits for a permit whose holder sleeps: the holder would wake only
+  // for work the waiter may be the one to bring (#256).
+  val noWaitOnASleeper = threads.forall(t =>
+    waiting.get(t) != 0 implies sleeping.get(owner.get(waiting.get(t))) == 0)
+
   val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord and deadLettersAnswer
-    and waiterHoldsNothing and noWaitCycle and noFreePermitWithWaiters and waitersMatchWaiting
+    and waiterHoldsNothing and noWaitCycle and noFreePermitWithWaiters and waitersMatchWaiting and noWaitOnASleeper
 
   // The runs of `call`, `leave` and `unwindAll` below have a Rust
   // counterpart in crates/fraktor-actor/tests/system_reentry_test.rs that
@@ -450,4 +543,23 @@ module execution_permit {
   run bugLeaveBargingTest =
     initWith(Set(1)).then(call(1, 1)).then(call(2, 1))
       .then(bugLeaveBarging(1)).expect(not(noFreePermitWithWaiters))
+
+  // A caller that waits for work gives the permit to a waiter while it
+  // sleeps, and waits behind it to take it back.
+  run aSleeperGivesThePermitToAWaiterTest =
+    initWith(Set(1)).then(call(1, 1)).then(call(2, 1)).expect(last == WAITING)
+      .then(sleep(1)).expect(last == SLEPT and owner.get(1) == 2 and depth.get(1) == 0 and invariant)
+      .then(wake(1)).expect(last == WAITING and waiting.get(1) == 1)
+      .then(leave(2)).expect(last == HANDED and owner.get(1) == 1 and depth.get(1) == 1 and invariant)
+
+  // A sleeper wakes and takes the permit back when no one holds it.
+  run aSleeperTakesTheFreePermitBackTest =
+    initWith(Set(1)).then(call(1, 1)).then(sleep(1)).expect(owner.get(1) == 0)
+      .then(wake(1)).expect(last == TAKEN and owner.get(1) == 1 and invariant)
+
+  // The broken version sleeps holding the permit, and the waiter waits for
+  // a sleeper.
+  run bugSleepHoldingStallsTheWaiterTest =
+    initWith(Set(1)).then(call(1, 1)).then(bugSleepHolding(1))
+      .then(call(2, 1)).expect(last == WAITING and not(noWaitOnASleeper))
 }
