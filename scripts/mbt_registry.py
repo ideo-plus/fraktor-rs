@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -174,24 +176,47 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def split(root):
-    """Move every entry of the single files into its own file and delete the single files."""
-    tree = WorkTree(root)
-    before = dump(tree)
+def planned_files(tree):
+    """The entry file each entry of the single files moves to. Two entries for one file are an error."""
+    planned = {}
+
+    def plan(path, value):
+        if path in planned or tree.read(path) is not None:
+            raise ValueError(f"`{path}` へ移す登録が2件ある")
+        planned[path] = value
+
     targets = require_object(legacy(tree, TARGETS_FILE, {}), TARGETS_FILE)
     for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
         for key, value in targets.get(section, {}).items():
-            write_json(root / directory / f"{key}.json", value)
+            plan(f"{directory}/{key}.json", value)
     for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}), REPLAYS_FILE).items():
         for key, row in rows.items():
-            write_json(root / REPLAYS_DIR / f"{key}.json", {"spec": spec, **row})
+            plan(f"{REPLAYS_DIR}/{key}.json", {"spec": spec, **row})
     for entry in require_object(legacy(tree, QUINT_FILE, {"specs": []}), QUINT_FILE).get("specs", []):
-        write_json(root / QUINT_DIR / f"{PurePosixPath(entry['spec']).stem}.json", entry)
+        plan(f"{QUINT_DIR}/{PurePosixPath(entry['spec']).stem}.json", entry)
+    return planned
+
+
+def split(root):
+    """Move every entry of the single files into its own file and delete the single files.
+
+    The result is built and compared in a scratch copy first, so a failed split changes nothing.
+    """
+    before = dump(WorkTree(root))
+    planned = planned_files(WorkTree(root))
+    with tempfile.TemporaryDirectory() as scratch:
+        staged = Path(scratch)
+        for directory in (TARGETS_DIR, REPLAYS_DIR, QUINT_DIR):
+            if (root / directory).is_dir():
+                shutil.copytree(root / directory, staged / directory)
+        for path, value in planned.items():
+            write_json(staged / path, value)
+        if dump(WorkTree(staged)) != before:
+            raise ValueError("分けた後の登録が分ける前と一致しない")
+    for path, value in planned.items():
+        write_json(root / path, value)
     for path in (TARGETS_FILE, REPLAYS_FILE, QUINT_FILE):
         (root / path).unlink(missing_ok=True)
-    after = dump(WorkTree(root))
-    if after != before:
-        raise ValueError("分けた後の登録が分ける前と一致しない")
 
 
 def main(argv=None):

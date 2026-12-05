@@ -197,6 +197,14 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(output)]), 1)
         self.assertFalse(output.exists())
 
+    def test_a_split_that_would_merge_two_entries_changes_nothing(self):
+        specs = [quint_entry("crates/a/specs/switch.qnt"), quint_entry("crates/b/specs/switch.qnt")]
+        write(self.root, mbt_registry.QUINT_FILE, {"specs": specs})
+        with self.assertRaisesRegex(ValueError, "2件ある"):
+            mbt_registry.split(self.root)
+        self.assertEqual(json.loads((self.root / mbt_registry.QUINT_FILE).read_text())["specs"], specs)
+        self.assertFalse((self.root / mbt_registry.QUINT_DIR).exists())
+
     def test_a_retired_target_is_read_from_its_own_file(self):
         write(self.root, f"{mbt_registry.RETIRED_DIR}/bug-9.json", "#9 の対象を別の run へ移管")
         self.assertEqual(mbt_registry.load_targets(self.tree)["retired"], {"bug-9": "#9 の対象を別の run へ移管"})
