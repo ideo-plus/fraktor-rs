@@ -25,6 +25,7 @@ from header_core import (
     SPDX_APACHE,
     HeaderError,
     apply_header,
+    header_notice_hash,
     mentions_mit,
     notice_hash,
     parse_header,
@@ -144,6 +145,19 @@ def _split_semicolon(value):
     return [item for item in value.split(";") if item]
 
 
+def _has_header(text, spdx, expected_hash, allowed):
+    """ファイルが、その SPDX の式と表示のハッシュのヘッダーを既に持つか。
+
+    一覧が今のヘッダーの表示を引き継いだ行（`原典ファイル` が空でハッシュだけある行）は、
+    表示を原典から描き直せない。既に同じヘッダーがあれば、描き直さずにそのまま残す。
+    """
+    try:
+        parsed = parse_header(text, allowed_external=allowed)
+    except HeaderError:
+        return False
+    return parsed.spdx == spdx and header_notice_hash(text) == expected_hash
+
+
 def _plan_manifest_row(ctx, rel, cells):
     spdx = cells.get("付けるSPDX", "")
     old_text = read_utf8(ctx["root"] / rel)
@@ -152,7 +166,11 @@ def _plan_manifest_row(ctx, rel, cells):
     if not valid_expression(spdx):
         raise HeaderError("spdx-grammar", f"actual={spdx!r}")
     notice_lines = None
+    allowed = ctx["ext_map"].get(rel, ())
     if spdx == SPDX_APACHE or spdx in EXTERNAL_EXPRESSIONS:
+        expected_hash = cells.get("表示のハッシュ", "")
+        if expected_hash and _has_header(old_text, spdx, expected_hash, allowed):
+            return (rel, old_text, old_text, classify_state(old_text, allowed))
         sources = _split_semicolon(cells.get("原典ファイル", ""))
         third = _split_semicolon(cells.get("第三者の表示", ""))
         if (sources or any(lbl.endswith((".scala）", ".java）")) for lbl in third)) and ctx["reader"] is None:
@@ -164,14 +182,12 @@ def _plan_manifest_row(ctx, rel, cells):
             reader.read_source if reader else None,
             reader.third_party_blocks if reader else None,
         )
-        expected_hash = cells.get("表示のハッシュ", "")
         if expected_hash and notice_hash(notice_lines) != expected_hash:
             raise HeaderError("notice-hash-mismatch", f"expected={expected_hash} actual={notice_hash(notice_lines)}")
         kind = "pekko" if spdx == SPDX_APACHE else "external"
     else:
         kind = "original"
 
-    allowed = ctx["ext_map"].get(rel, ())
     new_text = apply_header(
         old_text, kind, spdx=spdx, notice_lines=notice_lines, year=ctx["year"], allowed_external=allowed
     )

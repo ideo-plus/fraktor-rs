@@ -13,6 +13,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
+# Lines that can add a file outside crates/ to the manifest when the classifier
+# regenerates it (tools/license-headers/origin_evidence.py).
+ORIGIN_EVIDENCE = "[Pp]ekko|PEKKO|[Oo]riginal|[Uu]pstream|[Pp]orted|Mirrors"
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
@@ -32,7 +35,10 @@ GATE_INPUTS = {
         "tools/pekko-source/*", "scripts/check_pekko_differences.py",
         ".takt/*", ".github/workflows/*", ".gitignore",
     ),
-    "license": ("crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*"),
+    "license": (
+        "crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*",
+        "ledger/nodes.yaml", "docs/baseline/v2.0.0-port-targets.tsv",
+    ),
     "hygiene": ("crates/*", "scripts/check_src_hygiene.py", "scripts/src-hygiene-allow-baseline.json"),
     "aislop": (
         "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.go", "*.rs",
@@ -69,7 +75,7 @@ def license_inputs_changed(paths: set[str], base: str) -> bool:
         rows = csv.DictReader(manifest, delimiter="\t", quoting=csv.QUOTE_NONE)
         if any(row.get("path") in paths for row in rows):
             return True
-    return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:"))
+    return any(tracked_paths(base, "-G", pattern) for pattern in ("SPDX-License-Identifier:", ORIGIN_EVIDENCE))
 
 
 def gates_for_changes() -> set[str]:

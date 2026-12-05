@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import classify_file_origin as c  # noqa: E402
 import origin_decisions as d  # noqa: E402
 import origin_evidence as e  # noqa: E402
+import origin_inherit as i  # noqa: E402
 import origin_pekko as p  # noqa: E402
 
 TYPES = {
@@ -170,6 +171,65 @@ class NewFiles(unittest.TestCase):
         marked = c.mark_new_files(rows, {})
         self.assertEqual(marked[0][5], "")
         self.assertEqual(marked[1][6], "")
+
+
+def cells(rel, verdict="Pekko 由来", kind="Mirrors", sources="", third=""):
+    return {
+        "path": rel, "判定": verdict, "根拠の種類": kind, "根拠の中身": "m", "要確認": "", "要確認の理由": "",
+        "原典ファイル": sources, "第三者の表示": third,
+    }
+
+
+class KeepAttribution(unittest.TestCase):
+    """作り直しで原典の帰属を消さない・替えない（#1220、#1232 の元帥の裁定 B）。"""
+
+    HEADED = "crates/a/src/headed.rs"
+    BARE = "crates/a/src/bare.rs"
+
+    def test_a_previous_pekko_verdict_is_kept(self):
+        rows = [row("crates/a/src/x.rs"), row("crates/a/src/y.rs")]
+        kept = i.keep_pekko_verdicts(rows, {"crates/a/src/x.rs": cells("crates/a/src/x.rs")})
+        self.assertEqual(kept[0][2:5], ("Pekko 由来", "Mirrors", "m"))
+        self.assertEqual(kept[1], rows[1])
+
+    def test_a_machine_pekko_verdict_is_not_turned_back(self):
+        rows = [row("crates/a/src/x.rs", verdict="Pekko 由来", kind="原典同名")]
+        previous = {"crates/a/src/x.rs": cells("crates/a/src/x.rs", verdict="自分で書いた", kind="なし")}
+        self.assertEqual(i.keep_pekko_verdicts(rows, previous), rows)
+
+    def keep(self, previous, machine_sources):
+        import tempfile
+
+        from header_core import DEFAULT_PEKKO_NOTICE_LINES, apply_header, header_notice_hash
+
+        def render(sources, third):
+            return "h:" + ";".join(sources + third)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for rel, text in ((self.HEADED, apply_header("fn f() {}\n", "pekko")), (self.BARE, "fn g() {}\n")):
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(text, encoding="utf-8")
+            header = header_notice_hash((repo / self.HEADED).read_text(encoding="utf-8"))
+            self.assertEqual(header, c.notice_hash(DEFAULT_PEKKO_NOTICE_LINES))
+            rows = [row(self.HEADED, verdict="Pekko 由来"), row(self.BARE, verdict="Pekko 由来")]
+            origins = {rel: (list(machine_sources), []) for rel in (self.HEADED, self.BARE)}
+            hashes = {rel: render(*origins[rel]) for rel in origins}
+            origins, hashes = i.keep_header_notices(repo, rows, origins, hashes, previous, render)
+        return header, origins, hashes
+
+    def test_the_header_and_the_previous_cells_win_over_the_machine(self):
+        previous = {self.HEADED: cells(self.HEADED, sources="actor/A.scala", third="T（A.scala）")}
+        header, origins, hashes = self.keep(previous, ["actor/B.scala"])
+        self.assertEqual(origins[self.HEADED], (["actor/A.scala"], ["T（A.scala）"]))
+        self.assertEqual(hashes[self.HEADED], header)
+        self.assertEqual(origins[self.BARE], (["actor/B.scala"], []))
+        self.assertEqual(hashes[self.BARE], "h:actor/B.scala")
+
+    def test_a_new_row_does_not_get_a_source_the_header_does_not_show(self):
+        header, origins, hashes = self.keep({}, ["actor/B.scala"])
+        self.assertEqual(origins[self.HEADED], ([], []))
+        self.assertEqual(hashes[self.HEADED], header)
 
 
 class DecisionFile(unittest.TestCase):

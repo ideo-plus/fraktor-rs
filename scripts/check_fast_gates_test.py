@@ -88,7 +88,7 @@ class FastGatesTest(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         actual = {gate for gate, command in GATE_COMMANDS.items() if command in calls}
         self.assertEqual(actual, set(expected), "\n".join(calls))
-        needs_pekko = "ledger" in expected and not (self.repo / "pekko/.git").exists()
+        needs_pekko = bool({"ledger", "license"} & set(expected)) and not (self.repo / "pekko/.git").exists()
         self.assertEqual("prepare_pekko_source.sh " in calls, needs_pekko)
         self.assertFalse(any(call.startswith("cargo ") for call in calls), calls)
 
@@ -99,8 +99,8 @@ class FastGatesTest(unittest.TestCase):
             "crates/a/specs/model.qnt": ("hygiene",),
             "tools/license-headers/header_check.py": ("python", "license", "aislop"),
             "docs/design/issue-206-known-exceptions.md": ("license",),
-            "ledger/nodes.yaml": ("ledger",),
-            "docs/baseline/v2.0.0-port-targets.tsv": ("ledger",),
+            "ledger/nodes.yaml": ("ledger", "license"),
+            "docs/baseline/v2.0.0-port-targets.tsv": ("ledger", "license"),
             "tools/pekko-source/pekko-baseline.env": ("python", "ledger"),
             "tools/merge-gate/merge_queue_gate.py": ("python", "aislop"),
             "scripts/check_src_hygiene_test.py": ("python", "aislop"),
@@ -158,7 +158,23 @@ class FastGatesTest(unittest.TestCase):
     def test_existing_pekko_checkout_is_reused(self) -> None:
         self.write("ledger/nodes.yaml")
         self.write("pekko/.git")
-        self.assert_gates("ledger")
+        self.assert_gates("ledger", "license")
+
+    def test_origin_evidence_selects_license_gate(self) -> None:
+        for line in ("Mirrors Pekko's `Foo`.", "Ported from the original.", "Same as upstream."):
+            with self.subTest(line=line):
+                self.write("docs/notes.md", f"{line}\n")
+                self.git("add", "docs/notes.md")
+                self.assert_gates("license")
+                self.git("rm", "-qf", "docs/notes.md")
+
+    def test_license_gate_regenerates_the_origin_manifest(self) -> None:
+        self.write("docs/design/issue-206-known-exceptions.md")
+        self.assert_gates("license")
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn(
+            "uv run --with pyyaml python3 tools/license-headers/classify_file_origin.py --check", calls,
+        )
 
     def test_unselected_aislop_needs_no_node_modules(self) -> None:
         (self.repo / "node_modules").rmdir()

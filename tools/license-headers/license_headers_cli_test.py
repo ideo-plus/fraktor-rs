@@ -181,6 +181,31 @@ class CliWorkflowTest(unittest.TestCase):
         self.assertIn("removed: 3  without header: 1", out4)
         self.assertIn("missing crates/demo/src/dns.rs", out4)
 
+    def test_apply_manifest_keeps_a_header_the_manifest_inherited(self):
+        """原典ファイルが空でハッシュだけある行（今のヘッダーを引き継いだ行、#1220）は、描き直さずに残す。"""
+        self.setup_standard_repo()
+        manifest = "docs/design/issue-206-file-origin.tsv"
+        rc, _, err = run_cli("--root", str(self.repo), "--pekko", str(self.pekko), "--apply", "--manifest", manifest)
+        self.assertEqual(rc, 0, err)
+        dns = self.repo / "crates/demo/src/dns.rs"
+        headed = dns.read_text(encoding="utf-8")
+        tsv = self.repo / manifest
+        original = tsv.read_text(encoding="utf-8")
+        inherited = original.replace(f"\t{DNS_SCALA}\tCopyright 2017 The Netty Project（DnsSettings.scala）\t", "\t\t\t")
+        self.assertNotEqual(inherited, original)
+        tsv.write_text(inherited, encoding="utf-8")
+        rc, out, err = run_cli("--root", str(self.repo), "--pekko", str(self.pekko), "--apply", "--manifest", manifest)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("added: 0", out)
+        self.assertEqual(dns.read_text(encoding="utf-8"), headed)
+
+        h_dns = core.header_notice_hash(headed)
+        tsv.write_text(inherited.replace(h_dns, "0" * 64), encoding="utf-8")
+        rc, out, err = run_cli("--root", str(self.repo), "--pekko", str(self.pekko), "--apply", "--manifest", manifest)
+        self.assertEqual(rc, 1)
+        self.assertIn("notice-hash-mismatch crates/demo/src/dns.rs", out + err)
+        self.assertEqual(dns.read_text(encoding="utf-8"), headed)
+
     def test_apply_kind_l3_rejections_and_external_header_m3(self):
         self.setup_standard_repo()
         # L3: 決定行なしで --kind original は拒否。
