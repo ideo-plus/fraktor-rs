@@ -71,8 +71,13 @@ def run_span(source: str, run: str) -> tuple[int, int]:
     match = re.search(rf"\brun\s+{re.escape(run)}\s*=", source)
     if match is None:
         raise SystemExit(f"run {run} not found")
-    end = re.search(r"\n\s*(run|val|def|pure|action|var|type|temporal)\b|\n}", source[match.end():])
-    return match.end(), match.end() + end.start() if end else len(source)
+    return match.end(), match.end() + declaration_end(source[match.end():])
+
+
+def declaration_end(rest: str) -> int:
+    """The length of a declaration's body: `rest` up to the next declaration."""
+    end = re.search(r"\n\s*(run|val|def|pure|action|var|type|temporal)\b|\n}|\n\s*//", rest)
+    return end.start() if end else len(rest)
 
 
 def without_expects(source: str) -> str:
