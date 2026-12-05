@@ -7935,7 +7935,6 @@ impl SharedTables {
     candidates.into_iter().find(|(_, mailbox, running)| *running || mailbox.has_cell()).map(|(self_ref, _, _)| self_ref)
   }
 
-  /// Returns whether `target` is one of the system's guardians.
   /// Returns the name for the next unnamed child of `parent` (Pekko's
   /// `randomName`).
   fn next_child_name(&self, parent: &ActorRef) -> String {
@@ -7948,8 +7947,8 @@ impl SharedTables {
     self.draw_child_name(parent, ChildNames::next_function_ref)
   }
 
-  /// Draws a name from the numbers of `parent`. A parent that has ended has
-  /// no numbers left, and what it is asked to create is refused.
+  /// Draws a name from the numbers of `parent`. A parent without a record
+  /// has ended and keeps no numbers, so its name is drawn from fresh ones.
   fn draw_child_name(&self, parent: &ActorRef, draw: fn(&mut ChildNames) -> String) -> String {
     let keeps_names = self.is_guardian(parent);
     self.inner.with(|s| match s.actors.get_mut(&parent.key()) {
@@ -7961,6 +7960,7 @@ impl SharedTables {
     })
   }
 
+  /// Returns whether `target` is one of the system's guardians.
   fn is_guardian(&self, target: &ActorRef) -> bool {
     target == &self.root_guardian || self.builtin_user_guardian() == Some(target) || target == &self.system_guardian
   }
