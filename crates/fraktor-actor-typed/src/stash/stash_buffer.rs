@@ -25,12 +25,14 @@ use crate::{behavior::Behavior, context::ActorContext, stash::StashOverflowExcep
 
 /// The messages of a buffer and the unstash it is in.
 ///
-/// Each message sits behind its own lock, so that the buffer is only locked
-/// to copy the handles: `Clone` and `PartialEq` of a message run after the
-/// buffer's lock is released, so they may use the buffer, and a message only
-/// has to be `Send` for the buffer to be `Send` and `Sync`.
+/// A message is read by lending it out: the buffer is locked only to take the
+/// message out of its entry and to put it back, and `Clone`, `PartialEq` and
+/// the caller's functions run in between, without any lock, so they may use
+/// the buffer. A message only has to be `Send` for the buffer to be `Send` and
+/// `Sync`, because no two contexts share a reference to it.
 struct StashState<T: 'static> {
-  messages: VecDeque<Arc<Mutex<T>>>,
+  messages: VecDeque<StashEntry<T>>,
+  next_key: u64,
   capacity: usize,
   /// The behavior of the unstash in progress, which a nested unstash that
   /// starts with `same` continues with.
@@ -53,7 +55,7 @@ impl<T: 'static> StashBuffer<T> {
   ///
   /// Mirrors `StashBuffer(ctx, capacity)`.
   pub fn new(capacity: usize) -> Self {
-    let state = StashState { messages: VecDeque::new(), capacity, unstashing: None };
+    let state = StashState { messages: VecDeque::new(), next_key: 0, capacity, unstashing: None };
     Self { state: Arc::new(Mutex::new(state)) }
   }
 
@@ -108,7 +110,9 @@ impl<T: 'static> StashBuffer<T> {
     if state.messages.len() == state.capacity {
       return Err(StashOverflowException::new::<T>(state.capacity));
     }
-    state.messages.push_back(Arc::new(Mutex::new(message)));
+    let key = state.next_key;
+    state.next_key += 1;
+    state.messages.push_back(StashEntry { key, message: Some(message) });
     Ok(())
   }
 
@@ -119,44 +123,63 @@ impl<T: 'static> StashBuffer<T> {
   }
 
   /// Returns whether the buffer holds `message`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::exists`] does.
   pub fn contains(&self, message: &T) -> bool
   where
     T: PartialEq,
   {
-    self.snapshot().iter().any(|stashed| *stashed.lock() == *message)
+    self.exists(|stashed| stashed == message)
   }
 
   /// Returns the oldest message, or `None` when the buffer is empty.
   ///
   /// Pekko's `head` throws `NoSuchElementException` on an empty buffer.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::exists`] does.
   pub fn head(&self) -> Option<T>
   where
     T: Clone,
   {
-    let head = self.lock().messages.front().cloned();
-    head.map(|message| message.lock().clone())
+    let key = self.lock().messages.front().map(|entry| entry.key)?;
+    self.lend(key, 0).map(|lent| lent.message().clone())
   }
 
   /// Calls `f` with each message, oldest first.
   ///
-  /// `f` sees the messages the buffer held when this was called, and may use
-  /// the buffer itself.
-  pub fn for_each(&self, mut f: impl FnMut(&T))
-  where
-    T: Clone,
-  {
-    for message in self.copies() {
-      f(&message);
-    }
+  /// `f` sees each message of the buffer when this was called that the
+  /// buffer still holds when `f` reaches it, and may use the buffer itself.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::exists`] does.
+  pub fn for_each(&self, mut f: impl FnMut(&T)) {
+    self.exists(|message| {
+      f(message);
+      false
+    });
   }
 
   /// Returns whether `predicate` holds for a message, testing the oldest
   /// first.
-  pub fn exists(&self, predicate: impl FnMut(&T) -> bool) -> bool
-  where
-    T: Clone,
-  {
-    self.copies().iter().any(predicate)
+  ///
+  /// # Panics
+  ///
+  /// Each message is lent out of the buffer while `predicate`, `Clone` or
+  /// `PartialEq` reads it. Reading the same message again before it is back,
+  /// from those functions or from another thread, panics with the message's
+  /// position. In Pekko a single thread may read it again; here a message is
+  /// only `Send`, so it cannot be shared while it is read.
+  pub fn exists(&self, mut predicate: impl FnMut(&T) -> bool) -> bool {
+    let keys: Vec<u64> = self.lock().messages.iter().map(|entry| entry.key).collect();
+    keys
+      .into_iter()
+      .enumerate()
+      .any(|(position, key)| self.lend(key, position).is_some_and(|lent| predicate(lent.message())))
   }
 
   /// Lets `behavior` handle every message the buffer holds now, oldest first,
@@ -186,8 +209,12 @@ impl<T: 'static> StashBuffer<T> {
   /// next call. The buffer is checked before each message, so a clear stops
   /// the call; but when the behavior clears the buffer and then stashes, the
   /// call goes on with what it stashed, until it has taken its number. When
-  /// the behavior stops, the messages this call would still have taken go to
-  /// the dead letters.
+  /// the behavior that handled a message returns a
+  /// stopped behavior, or the call starts with one, the messages this call
+  /// would still have taken go to the dead letters. When it returns a
+  /// deferred behavior, such as `setup`, that starts as stopped, the call
+  /// returns it and leaves the rest in the buffer, as Pekko's
+  /// `interpretOne` does.
   ///
   /// # Panics
   ///
@@ -279,29 +306,44 @@ impl<T: 'static> StashBuffer<T> {
     }
   }
 
-  /// Removes the oldest message; it is cloned only while a snapshot still
-  /// shares it.
-  fn take_head(&self) -> Option<T>
-  where
-    T: Clone,
-  {
-    let head = self.lock().messages.pop_front();
-    head.map(|message| match Arc::try_unwrap(message) {
-      | Ok(owned) => owned.into_inner(),
-      | Err(shared) => shared.lock().clone(),
-    })
+  /// Removes the oldest message.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the message is lent out, as [`Self::exists`] says.
+  fn take_head(&self) -> Option<T> {
+    let entry = self.lock().messages.pop_front()?;
+    match entry.message {
+      | Some(message) => Some(message),
+      | None => panic_lent_out(0),
+    }
   }
 
-  fn snapshot(&self) -> Vec<Arc<Mutex<T>>> {
-    self.lock().messages.iter().cloned().collect()
+  /// Takes the message of the entry `key` out of the buffer until the
+  /// returned loan is dropped, or answers `None` when the buffer no longer
+  /// holds the entry.
+  fn lend(&self, key: u64, position: usize) -> Option<StashLoan<'_, T>> {
+    let taken = {
+      let mut state = self.lock();
+      let entry = state.messages.iter_mut().find(|entry| entry.key == key)?;
+      entry.message.take()
+    };
+    match taken {
+      | Some(message) => Some(StashLoan { buffer: self, key, message: Some(message) }),
+      | None => panic_lent_out(position),
+    }
   }
 
-  /// Clones each message the buffer holds now, after its lock is released.
-  fn copies(&self) -> Vec<T>
-  where
-    T: Clone,
-  {
-    self.snapshot().iter().map(|message| message.lock().clone()).collect()
+  /// Puts a lent message back, or hands it back when its entry is gone.
+  fn give_back(&self, key: u64, message: T) -> Option<T> {
+    let mut state = self.lock();
+    match state.messages.iter_mut().find(|entry| entry.key == key) {
+      | Some(entry) => {
+        entry.message = Some(message);
+        None
+      },
+      | None => Some(message),
+    }
   }
 
   fn lock(&self) -> MutexGuard<'_, StashState<T>> {
@@ -343,4 +385,43 @@ impl<T: 'static> Drop for UnstashProgress<'_, T> {
       drop(forgotten);
     }
   }
+}
+
+/// A message of the buffer and the key it is found by while it is lent out.
+struct StashEntry<T> {
+  key: u64,
+  message: Option<T>,
+}
+
+/// A message lent out of its buffer; dropping the loan puts it back, also
+/// when the reader panics.
+struct StashLoan<'a, T: 'static> {
+  buffer: &'a StashBuffer<T>,
+  key: u64,
+  message: Option<T>,
+}
+
+impl<T: 'static> StashLoan<'_, T> {
+  fn message(&self) -> &T {
+    match &self.message {
+      | Some(message) => message,
+      | None => unreachable!("a loan holds its message until it is dropped"),
+    }
+  }
+}
+
+impl<T: 'static> Drop for StashLoan<'_, T> {
+  fn drop(&mut self) {
+    if let Some(message) = self.message.take() {
+      let removed = self.buffer.give_back(self.key, message);
+      drop(removed);
+    }
+  }
+}
+
+fn panic_lent_out(position: usize) -> ! {
+  panic!(
+    "StashBuffer: the message at position {position} is lent out of the buffer's lock to a Clone, PartialEq or \
+     function that reads it; reading the same message again before it is back is not supported"
+  )
 }
