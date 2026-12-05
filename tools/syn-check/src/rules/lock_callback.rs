@@ -1,0 +1,174 @@
+mod fn_context;
+mod scan;
+mod user_call;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use syn::{
+  Block, Generics, ImplItemFn, ItemFn, ItemImpl, ItemStruct, ItemTrait, ReturnType, Signature, TraitItemFn, Type,
+  visit::{self, Visit},
+};
+
+use crate::{check_context::CheckContext, paths, rule::Rule, sink::Sink, source_file::SourceFile};
+use fn_context::FnContext;
+use scan::Scan;
+
+/// Forbids calling code the caller does not own while a lock guard is alive:
+/// a method of a generic `T` reached through a trait bound in scope (`Clone`,
+/// `PartialEq`, ...), a closure or function value, and `Waker::wake`.
+///
+/// The locks are not re-entrant, so such code that takes the same lock again
+/// never returns. The guard and its live range are found from syntax alone;
+/// `notes/lock-callback.md` lists what the rule sees and what it misses.
+pub(crate) struct LockCallback;
+
+impl Rule for LockCallback {
+  fn id(&self) -> &'static str {
+    "lock-callback"
+  }
+
+  /// Off until the violations on main are fixed (#1266). CI runs it as a
+  /// warning with `--rules lock-callback`.
+  fn default_enabled(&self) -> bool {
+    false
+  }
+
+  fn check(&self, file: &SourceFile, _cx: &CheckContext<'_>, sink: &mut Sink) {
+    if paths::is_test_or_build_output(file.path()) || paths::is_bench_or_example(file.path()) {
+      return;
+    }
+    let Some(ast) = file.ast() else {
+      return;
+    };
+    let mut facts = FileFacts::default();
+    facts.visit_file(ast);
+    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, sink };
+    items.visit_file(ast);
+  }
+}
+
+/// What the file declares that the scan of a body needs.
+#[derive(Default)]
+struct FileFacts {
+  /// The functions that return a lock guard, such as
+  /// `fn lock(&self) -> MutexGuard<'_, State>`.
+  guard_fns: BTreeSet<String>,
+  /// The declared types of the named fields of every struct, by field name.
+  fields: BTreeMap<String, Vec<Type>>,
+}
+
+impl<'ast> Visit<'ast> for FileFacts {
+  fn visit_signature(&mut self, signature: &'ast Signature) {
+    if let ReturnType::Type(_, output) = &signature.output
+      && names_lock_guard(output)
+    {
+      self.guard_fns.insert(signature.ident.to_string());
+    }
+  }
+
+  fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+    for field in &item.fields {
+      if let Some(name) = &field.ident {
+        self.fields.entry(name.to_string()).or_default().push(field.ty.clone());
+      }
+    }
+    visit::visit_item_struct(self, item);
+  }
+}
+
+/// Whether `ty` names a guard of a mutex or a read-write lock anywhere in it,
+/// so that `Option<MutexGuard<..>>` counts too.
+fn names_lock_guard(ty: &Type) -> bool {
+  struct Finder(bool);
+  impl<'ast> Visit<'ast> for Finder {
+    fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+      let name = segment.ident.to_string();
+      if name.ends_with("Guard") && (name.contains("Mutex") || name.contains("RwLock")) {
+        self.0 = true;
+      }
+      visit::visit_path_segment(self, segment);
+    }
+  }
+  let mut finder = Finder(false);
+  finder.visit_type(ty);
+  finder.0
+}
+
+/// The one place the rule does not look: the body of `lock` in an `impl` of
+/// `RawLock` (`fraktor_actor_port::sync::RawLock`).
+///
+/// That body is the closed lock section itself: it takes the guard and runs
+/// `section`, the closure that `LockCell::with` passes. The rule exists to keep
+/// code the caller does not own out from under a guard, and `section` is not
+/// such code: by invariant I16 (`kernel/sync/lock_cell.rs`) it is a kernel
+/// closure that only moves values in and out of the cell and never reaches an
+/// actor, a reference or a handler. Every other method of the same `impl`, and
+/// a `lock` method of any other trait or of an inherent `impl`, is checked as
+/// usual. The owner allowed this exclusion, and only this one, for #1266.
+const RAW_LOCK_TRAIT: &str = "RawLock";
+const RAW_LOCK_METHOD: &str = "lock";
+
+/// Walks the items of a file and scans every function body, with the generics
+/// of the enclosing `impl` or `trait` in scope.
+struct Items<'a, 's> {
+  facts: &'a FileFacts,
+  outer: Vec<&'a Generics>,
+  /// Whether the innermost `impl` implements `RawLock`.
+  in_raw_lock_impl: bool,
+  sink: &'s mut Sink,
+}
+
+impl<'a> Items<'a, '_> {
+  fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
+    let mut generics = self.outer.clone();
+    generics.push(&signature.generics);
+    let cx = FnContext::new(&generics, signature, body, self.facts);
+    Scan::new(&cx, self.sink).block(body, false);
+  }
+}
+
+impl<'a> Visit<'a> for Items<'a, '_> {
+  fn visit_item_impl(&mut self, item: &'a ItemImpl) {
+    let implements_raw_lock = item
+      .trait_
+      .as_ref()
+      .and_then(|(_, path, _)| path.segments.last())
+      .is_some_and(|segment| segment.ident == RAW_LOCK_TRAIT);
+    let enclosing = core::mem::replace(&mut self.in_raw_lock_impl, implements_raw_lock);
+    self.outer.push(&item.generics);
+    visit::visit_item_impl(self, item);
+    self.outer.pop();
+    self.in_raw_lock_impl = enclosing;
+  }
+
+  fn visit_item_trait(&mut self, item: &'a ItemTrait) {
+    self.outer.push(&item.generics);
+    visit::visit_item_trait(self, item);
+    self.outer.pop();
+  }
+
+  fn visit_item_fn(&mut self, item: &'a ItemFn) {
+    let outer = core::mem::take(&mut self.outer);
+    self.scan(&item.sig, &item.block);
+    visit::visit_item_fn(self, item);
+    self.outer = outer;
+  }
+
+  fn visit_impl_item_fn(&mut self, item: &'a ImplItemFn) {
+    if !(self.in_raw_lock_impl && item.sig.ident == RAW_LOCK_METHOD) {
+      self.scan(&item.sig, &item.block);
+    }
+    let outer = core::mem::take(&mut self.outer);
+    visit::visit_impl_item_fn(self, item);
+    self.outer = outer;
+  }
+
+  fn visit_trait_item_fn(&mut self, item: &'a TraitItemFn) {
+    if let Some(body) = &item.default {
+      self.scan(&item.sig, body);
+    }
+    let outer = core::mem::take(&mut self.outer);
+    visit::visit_trait_item_fn(self, item);
+    self.outer = outer;
+  }
+}
