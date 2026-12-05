@@ -14,7 +14,7 @@
   default there, does not stop at a failing line, so only the last line
   decides the step (#1034).
 
-See docs/design/bug-shift-left.md (type 3).
+These are the CI design bugs (type 3) of the shift-left classification of item 2226.
 """
 
 from __future__ import annotations
