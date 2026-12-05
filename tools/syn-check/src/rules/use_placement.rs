@@ -36,12 +36,7 @@ impl Rule for UsePlacement {
 /// `#[cfg(test)]` code inside any other file is still checked: the old lint
 /// re-read every file it visited with syn, which does not evaluate `cfg`.
 fn is_outside_lib_target(path: &Path) -> bool {
-  paths::is_under_tests_dir(path)
-    || paths::is_test_file_name(path)
-    || path.components().any(|component| {
-      let name = component.as_os_str();
-      name == "benches" || name == "examples"
-    })
+  paths::is_under_tests_dir(path) || paths::is_test_file_name(path) || paths::is_bench_or_example(path)
 }
 
 fn enforce_module_items(items: &[Item], sink: &mut Sink) {
