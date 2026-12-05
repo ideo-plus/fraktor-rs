@@ -1,4 +1,4 @@
-"""The shutdown scenarios of the Tokio scheduler driver."""
+"""Tokio scheduler shutdown and actor system driver cancellation."""
 
 from quint_fixtures import actor_fixture
 
@@ -15,6 +15,8 @@ FIXTURE = actor_fixture(
         "shutdownBeforeStepTest",
         "returnsBeforeJoinTest",
         "losesWakeTest",
+        "abortIdleDriveTest",
+        "inlineDropBlocksReplyTest",
     ),
     fields=("s",),
     project=observed_state,

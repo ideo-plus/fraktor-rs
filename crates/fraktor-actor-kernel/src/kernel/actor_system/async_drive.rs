@@ -17,6 +17,7 @@
 use core::future::{poll_fn, Future};
 use core::pin::{pin, Pin};
 use core::task::Poll;
+use core::time::Duration;
 
 use fraktor_actor_port::{AsyncWakeSignal, TaskSpawner};
 use portable_atomic::{AtomicBool, Ordering};
@@ -55,54 +56,83 @@ impl ActorSystem {
   /// signal through `control`. A shutdown request starts termination and the
   /// driver continues until the system is done.
   ///
+  /// Dropping the future hands off the system for destruction outside the
+  /// async executor. A cancelled driver's join can finish before termination.
+  ///
   /// # Errors
   ///
   /// Returns a spawner error if a turn could not be joined. A completed driver
   /// returns the system's outcome, like [`Self::when_terminated`].
-  pub async fn drive_async<S: AsyncWakeSignal, P: TaskSpawner>(
+  pub fn drive_async<S: AsyncWakeSignal, P: TaskSpawner>(
     self,
     control: Arc<DriveControl<S>>,
     tasks: P,
-  ) -> Result<Result<Terminated, TerminationFailure>, P::Error> {
-    let mut system = self;
-    let mut terminated = system.when_terminated();
-    let mut stopping = false;
-    loop {
-      let start_shutdown = !stopping && control.shutdown_requested.load(Ordering::Acquire);
-      stopping |= start_shutdown;
-      match tasks.spawn_blocking(move || drive_turn(system, start_shutdown)).await? {
-        | DriveTurn::Finished(outcome) => return Ok(outcome),
-        | DriveTurn::Ready(next) => system = next,
-        | DriveTurn::Idle(idle) => {
-          system = idle;
-          let mut wait = pin!(control.work.wait_async(system.next_async_wait()));
-          poll_fn(|context| match Pin::new(&mut terminated).poll(context) {
-            | Poll::Ready(_) => Poll::Ready(()),
-            | Poll::Pending => wait.as_mut().poll(context),
-          })
-          .await;
-        },
+  ) -> impl Future<Output = Result<Result<Terminated, TerminationFailure>, P::Error>> {
+    let mut terminated = self.when_terminated();
+    let mut system = DrivenSystem::new(self, tasks.detached_dropper());
+    async move {
+      let mut stopping = false;
+      loop {
+        let start_shutdown = !stopping && control.shutdown_requested.load(Ordering::Acquire);
+        stopping |= start_shutdown;
+        match tasks.spawn_blocking(move || system.drive_turn(start_shutdown)).await? {
+          | DriveTurn::Finished(outcome) => return Ok(outcome),
+          | DriveTurn::Ready(next) => system = next,
+          | DriveTurn::Idle(idle) => {
+            system = idle;
+            let mut wait = pin!(control.work.wait_async(system.next_async_wait()));
+            poll_fn(|context| match Pin::new(&mut terminated).poll(context) {
+              | Poll::Ready(_) => Poll::Ready(()),
+              | Poll::Pending => wait.as_mut().poll(context),
+            })
+            .await;
+          },
+        }
       }
     }
   }
 }
 
-enum DriveTurn {
+enum DriveTurn<D: FnOnce(ActorSystem)> {
   Finished(TerminationOutcome),
-  Ready(ActorSystem),
-  Idle(ActorSystem),
+  Ready(DrivenSystem<D>),
+  Idle(DrivenSystem<D>),
 }
 
-fn drive_turn(mut system: ActorSystem, start_shutdown: bool) -> DriveTurn {
-  if start_shutdown {
-    system.terminate();
+struct DrivenSystem<D: FnOnce(ActorSystem)> {
+  owned: Option<(ActorSystem, D)>,
+}
+
+impl<D: FnOnce(ActorSystem)> DrivenSystem<D> {
+  fn new(system: ActorSystem, detached_drop: D) -> Self {
+    Self { owned: Some((system, detached_drop)) }
   }
-  let terminated = system.when_terminated();
-  if !terminated.is_completed() && system.run_one() {
-    return DriveTurn::Ready(system);
+
+  fn next_async_wait(&self) -> Option<Duration> {
+    let (system, _) = self.owned.as_ref().expect("the idle driver owns its system");
+    system.next_async_wait()
   }
-  if let Some(outcome) = terminated.result() {
-    return DriveTurn::Finished(outcome);
+
+  fn drive_turn(mut self, start_shutdown: bool) -> DriveTurn<D> {
+    let (mut system, detached_drop) = self.owned.take().expect("a drive turn owns its system");
+    if start_shutdown {
+      system.terminate();
+    }
+    let terminated = system.when_terminated();
+    if !terminated.is_completed() && system.run_one() {
+      return DriveTurn::Ready(Self::new(system, detached_drop));
+    }
+    if let Some(outcome) = terminated.result() {
+      return DriveTurn::Finished(outcome);
+    }
+    DriveTurn::Idle(Self::new(system, detached_drop))
   }
-  DriveTurn::Idle(system)
+}
+
+impl<D: FnOnce(ActorSystem)> Drop for DrivenSystem<D> {
+  fn drop(&mut self) {
+    if let Some((system, detached_drop)) = self.owned.take() {
+      detached_drop(system);
+    }
+  }
 }
