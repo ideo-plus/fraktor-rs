@@ -22,8 +22,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, Error, LogEvent};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings, Kill};
+use fraktor_actor_kernel::kernel::actor::logging::{
+  ActorLogClass, Debug, Error, Info, LogEvent, LogLevel, LogPublisher, LoggingReceive, Mdc, MdcValue,
+};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DebugSettings, DiagnosticActorLogging, Kill, PoisonPill, Props, Receive, UnhandledMessage,
+};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -48,13 +52,18 @@ impl Actor for TestLogActor {
 }
 
 fn lifecycle_system() -> ActorSystem {
-  let settings = DebugSettings::defaults().with_lifecycle(true);
+  debug_system("lifecycle", DebugSettings::defaults().with_lifecycle(true))
+}
+
+fn debug_system(name: &str, settings: DebugSettings) -> ActorSystem {
   let dispatchers = Dispatchers::new(vec![DispatcherConfig {
     id: CALLING_THREAD_DISPATCHER_ID.to_owned(),
     kind: DispatcherKind::CallingThread,
   }]);
   let setup = ActorSystemSetup::empty().and(settings).and(dispatchers);
-  ActorSystem::with_setup("lifecycle", Arc::new(ChannelBoundary::new()), setup)
+  let system = ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup);
+  system.event_stream().set_log_level(LogLevel::Debug);
+  system
 }
 
 #[test]
@@ -182,4 +191,201 @@ fn an_actor_must_log_life_cycle_events_if_requested() {
       | _ => None,
     }
   });
+}
+
+fn receive_logging_system() -> ActorSystem {
+  debug_system("logging", DebugSettings::defaults().with_receive(true))
+}
+
+fn debug_probe(system: &mut ActorSystem) -> TestProbe {
+  let probe = TestProbe::new(system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  probe
+}
+
+struct LoggedActor(Box<dyn Receive>);
+
+impl Actor for LoggedActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.0.receive(context, message);
+  }
+}
+
+struct ReceiveUnit;
+
+impl Receive for ReceiveUnit {
+  fn is_defined_at(&self, _: &ActorContext<'_>, message: &Message) -> bool {
+    message.is::<()>()
+  }
+
+  fn apply(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+}
+
+struct Reply;
+
+impl Receive for Reply {
+  fn is_defined_at(&self, _: &ActorContext<'_>, _: &Message) -> bool {
+    true
+  }
+
+  fn apply(&mut self, context: &mut ActorContext<'_>, _: Message) {
+    context.tell(&context.sender(), "x");
+  }
+}
+
+#[test]
+fn logging_receive_must_decorate_a_receive() {
+  let mut system = receive_logging_system();
+  let mut probe = debug_probe(&mut system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()).unwrap());
+  let actor = system.actor_of(Props::new(|| {
+    LoggedActor(Box::new(LoggingReceive::new(Some("funky".to_owned()), Box::new(ReceiveUnit))))
+  }));
+  let sender = system.dead_letters();
+  let expected = format!("received unhandled message hallo from {sender}");
+  actor.tell("hallo", sender);
+  let event = probe.expect_msg_type::<Debug>();
+  assert_eq!(
+    (event.log_source(), event.log_class(), event.actor_log_class(), event.message()),
+    ("funky", 0, None, expected.as_str())
+  );
+  probe.expect_msg_type::<UnhandledMessage>();
+}
+
+struct SwitchingActor(Box<dyn Receive>);
+
+impl Actor for SwitchingActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&str>() == Some(&"becomenull") {
+      let mut switched = ReceiveUnit;
+      context.push_behavior(move |context, message| switched.receive(context, message));
+    } else {
+      self.0.receive(context, message);
+    }
+  }
+}
+
+fn expect_handled_reply(probe: &mut TestProbe, actor: &TestActorRef, class: ActorLogClass) {
+  let event = probe.expect_msg_type::<Debug>();
+  let expected = format!("received handled message buh from {}", probe.ref_handle());
+  assert_eq!(event.log_source(), actor.actor_ref().path().to_string());
+  assert_eq!(event.actor_log_class(), Some(class));
+  assert_eq!(event.message(), expected);
+  probe.expect_msg(&"x");
+}
+
+#[test]
+fn logging_receive_must_be_added_on_actor_if_requested() {
+  let mut system = receive_logging_system();
+  let mut probe = debug_probe(&mut system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()).unwrap());
+  let actor = TestActorRef::from_props(
+    &mut system,
+    Props::with_context(|context| SwitchingActor(LoggingReceive::apply(context, Box::new(Reply)))),
+  );
+  actor.tell("buh", probe.ref_handle());
+  expect_handled_reply(&mut probe, &actor, ActorLogClass::of::<SwitchingActor>());
+
+  actor.tell("becomenull", probe.ref_handle());
+  actor.tell("bah", probe.ref_handle());
+  let unhandled = probe.expect_msg_type::<UnhandledMessage>();
+  assert_eq!(unhandled.message().downcast_ref::<&str>(), Some(&"bah"));
+  assert_eq!(unhandled.recipient(), &actor.actor_ref());
+}
+
+#[test]
+fn logging_receive_must_not_duplicate_logging() {
+  let mut system = receive_logging_system();
+  let mut probe = debug_probe(&mut system);
+  let actor = TestActorRef::from_props(
+    &mut system,
+    Props::with_context(|context| {
+      let logged = LoggingReceive::apply(context, Box::new(Reply));
+      LoggedActor(LoggingReceive::apply(context, logged))
+    }),
+  );
+  actor.tell("buh", probe.ref_handle());
+  expect_handled_reply(&mut probe, &actor, ActorLogClass::of::<LoggedActor>());
+}
+
+struct Hello;
+
+impl Receive for Hello {
+  fn is_defined_at(&self, _: &ActorContext<'_>, message: &Message) -> bool {
+    message.downcast_ref::<&str>() == Some(&"hello")
+  }
+
+  fn apply(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+}
+
+struct DiagnosticReceive {
+  log: LogPublisher,
+  receive: Option<Box<dyn Receive>>,
+}
+
+impl Actor for DiagnosticReceive {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.receive = Some(LoggingReceive::apply(context, Box::new(Hello)));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.receive.as_mut().unwrap().receive(context, message);
+  }
+}
+
+impl DiagnosticActorLogging for DiagnosticReceive {
+  fn log(&mut self) -> &mut LogPublisher {
+    &mut self.log
+  }
+
+  fn mdc(&mut self, _: &Message) -> Mdc {
+    Mdc::from([("hello".to_owned(), MdcValue::from("mdc"))])
+  }
+}
+
+#[test]
+fn logging_receive_must_log_with_mdc() {
+  let mut system = receive_logging_system();
+  let mut probe = debug_probe(&mut system);
+  let actor = system.actor_of(Props::diagnostic(|log| DiagnosticReceive { log, receive: None }));
+  actor.tell("hello", system.dead_letters());
+  let expected = Mdc::from([("hello".to_owned(), MdcValue::from("mdc"))]);
+  probe
+    .fish_for_message(TIMEOUT, |message| message.downcast_ref::<Debug>().is_some_and(|event| event.mdc() == &expected));
+}
+
+#[test]
+fn logging_receive_must_support_various_log_level() {
+  let mut system = receive_logging_system();
+  let mut probe = TestProbe::new(&mut system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).unwrap());
+  let actor = TestActorRef::from_props(
+    &mut system,
+    Props::with_context(|context| {
+      LoggedActor(LoggingReceive::apply_with_level(context, LogLevel::Info, Box::new(Reply)))
+    }),
+  );
+  actor.tell("buh", probe.ref_handle());
+  let expected = format!("received handled message buh from {}", probe.ref_handle());
+  let source = actor.actor_ref().path().to_string();
+  probe.fish_for_message(TIMEOUT, |message| {
+    message.downcast_ref::<Info>().is_some_and(|event| event.log_source() == source && event.message() == expected)
+  });
+  probe.expect_msg(&"x");
+}
+
+#[test]
+fn an_actor_must_log_auto_receive_messages_if_requested() {
+  let mut system = debug_system("autoreceive", DebugSettings::defaults().with_autoreceive(true));
+  let mut probe = debug_probe(&mut system);
+  let actor = TestActorRef::new(&mut system, || TestLogActor);
+  let path = actor.actor_ref().path().to_string();
+  actor.tell(PoisonPill, system.dead_letters());
+  probe.fish_for_message(TIMEOUT, |message| {
+    message.downcast_ref::<Debug>().is_some_and(|event| {
+      event.log_source() == path && event.message().starts_with("received AutoReceiveMessage Envelope(PoisonPill")
+    })
+  });
+  system.run_until_idle();
+  assert!(actor.is_terminated());
 }

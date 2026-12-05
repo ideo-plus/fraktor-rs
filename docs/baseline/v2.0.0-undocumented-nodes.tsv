@@ -32,6 +32,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/MarkerLoggingSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/UnsynchronizedByteArrayInputStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/dns/DnsSettingsSpec.scala	no-report

@@ -67,7 +67,7 @@ use crate::kernel::{
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
-    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill, NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout,
     ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
@@ -1010,7 +1010,7 @@ struct ExecutorState {
   clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
   scheduler_tick_duration: Duration,
-  debug_lifecycle: bool,
+  debug: DebugSettings,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
   termination_cause: Option<TerminationFailure>,
@@ -1454,7 +1454,7 @@ impl Executor {
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
-      debug_lifecycle: false,
+      debug: DebugSettings::defaults(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -2908,7 +2908,8 @@ impl SharedTables {
     }
   }
 
-  fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
+  /// Returns the class of the actor `source` names, while it has an entry.
+  pub(crate) fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
     self.inner.with(|s| s.actors.get(&source.key()).map(|entry| entry.log_class))
   }
 
@@ -3207,14 +3208,19 @@ impl SharedTables {
     Arc::downgrade(&self.default_task_executor)
   }
 
-  /// Installs whether actor lifecycle debug events are published.
-  pub(crate) fn set_debug_lifecycle(&self, enabled: bool) {
-    self.inner.with(|s| s.debug_lifecycle = enabled);
+  /// Installs the `pekko.actor.debug` settings of the system.
+  pub(crate) fn set_debug_settings(&self, debug: DebugSettings) {
+    self.inner.with(|s| s.debug = debug);
+  }
+
+  /// Returns the `pekko.actor.debug` settings of the system.
+  pub(crate) fn debug_settings(&self) -> DebugSettings {
+    self.inner.with(|s| s.debug)
   }
 
   /// Returns whether actor lifecycle debug events are published.
   fn is_debug_lifecycle(&self) -> bool {
-    self.inner.with(|s| s.debug_lifecycle)
+    self.debug_settings().lifecycle()
   }
 
   /// Publishes the `now supervising` debug event of the parent at
@@ -6651,6 +6657,12 @@ impl SharedTables {
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       return self.invoke_actor_control(cell, &message, control);
     }
+    if let Some(text) = Self::auto_receive_text(&message) {
+      if self.debug_settings().autoreceive() {
+        let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
+        self.publish_debug(&cell.self_ref(), &envelope);
+      }
+    }
     if message.is::<Kill>() {
       return self.invoke_kill(cell, mailbox, message, sender);
     }
@@ -6809,6 +6821,20 @@ impl SharedTables {
     }
     self.fire_due_timers();
     Next::Continue
+  }
+
+  /// Returns the text of `message` when the cell receives it itself rather
+  /// than the behaviour (Pekko's `ActorCell.autoReceiveMessage`).
+  fn auto_receive_text(message: &Message) -> Option<String> {
+    if message.is::<PoisonPill>() {
+      Some(String::from("PoisonPill"))
+    } else if message.is::<Kill>() {
+      Some(String::from("Kill"))
+    } else if message.is::<Identify>() || message.is::<Terminated>() || message.is::<ActorSelectionMessage>() {
+      Some(message.display_text())
+    } else {
+      None
+    }
   }
 
   fn invoke_poison_pill(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) -> Next {

@@ -19,13 +19,16 @@
 /// The values under `pekko.actor.debug` that an actor system reads.
 ///
 /// Mirrors the actor debug flags of Pekko's `ActorSystem.Settings`
-/// (`pekko.actor.debug.lifecycle` in `reference.conf`). The port has no
+/// (`pekko.actor.debug.receive`, `autoreceive` and `lifecycle` in
+/// `reference.conf`). The port has no
 /// configuration layer for them, so the values are handed in as a typed
 /// setup value and placed in the system's setup, where
 /// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
 /// reads them before any actor starts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DebugSettings {
+  receive: bool,
+  autoreceive: bool,
   lifecycle: bool,
 }
 
@@ -33,9 +36,41 @@ impl crate::kernel::setup::Setup for DebugSettings {}
 
 impl DebugSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
-  /// `pekko.actor.debug.lifecycle = off`.
+  /// `pekko.actor.debug.receive`, `autoreceive` and `lifecycle` are `off`.
   pub const fn defaults() -> Self {
-    Self { lifecycle: false }
+    Self { receive: false, autoreceive: false, lifecycle: false }
+  }
+
+  /// Returns a copy of these settings with `pekko.actor.debug.receive` set to
+  /// `enabled`.
+  ///
+  /// Mirrors `Settings.AddLoggingReceive`, which decides whether
+  /// `LoggingReceive` decorates a receive.
+  #[must_use]
+  pub const fn with_receive(mut self, enabled: bool) -> Self {
+    self.receive = enabled;
+    self
+  }
+
+  /// Returns whether `pekko.actor.debug.receive` is enabled.
+  pub const fn receive(&self) -> bool {
+    self.receive
+  }
+
+  /// Returns a copy of these settings with `pekko.actor.debug.autoreceive`
+  /// set to `enabled`.
+  ///
+  /// Mirrors `Settings.DebugAutoReceive`, which logs each auto-received
+  /// message such as `PoisonPill` and `Kill`.
+  #[must_use]
+  pub const fn with_autoreceive(mut self, enabled: bool) -> Self {
+    self.autoreceive = enabled;
+    self
+  }
+
+  /// Returns whether `pekko.actor.debug.autoreceive` is enabled.
+  pub const fn autoreceive(&self) -> bool {
+    self.autoreceive
   }
 
   /// Returns a copy of these settings with `pekko.actor.debug.lifecycle`

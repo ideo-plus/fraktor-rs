@@ -241,7 +241,7 @@ impl ActorSystem {
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
-    Executor::lend(&executor, |executor| executor.set_debug_lifecycle(debug.lifecycle()));
+    Executor::lend(&executor, |executor| executor.set_debug_settings(debug));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
     // channel, as the trait links declare in Pekko.

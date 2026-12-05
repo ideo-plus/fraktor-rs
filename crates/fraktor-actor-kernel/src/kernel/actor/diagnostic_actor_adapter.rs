@@ -92,6 +92,7 @@ impl<A: DiagnosticActorLogging + 'static> Actor for DiagnosticActorAdapter<A> {
     self.actor.enter_delivery(context, message, token);
     let mdc = self.actor.mdc(message);
     self.actor.log().set_mdc(Some(&mdc));
+    context.set_delivery_mdc(mdc);
   }
 
   #[allow(private_interfaces)]
