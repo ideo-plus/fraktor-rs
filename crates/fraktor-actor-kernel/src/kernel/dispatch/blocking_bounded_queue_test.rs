@@ -174,3 +174,13 @@ fn a_sender_that_finds_room_is_not_put_among_the_waiters() {
   let signal: RoomSignal = Arc::new(Box::new(Recorded(Arc::new(AtomicBool::new(false)))));
   assert!(!queue.wait_on(&signal));
 }
+
+#[test]
+fn a_queue_of_capacity_zero_never_waits() {
+  let queue = BlockingBoundedQueue::new(0, LONG, &SpinLockFactory);
+  assert!(queue.enqueue(envelope(1)).is_err());
+  let mut spent = Duration::ZERO;
+  let started = Instant::now();
+  assert!(!queue.wait_for_room(&mut spent), "a queue of capacity 0 never has room");
+  assert!(started.elapsed() < LONG / 2);
+}

@@ -243,9 +243,10 @@ impl PushWaitDriver {
         envelope(SENDERS.iter().copied().find(|w| *w == who).ok_or_else(|| mismatch(format!("unknown sender {who}")))?)
       },
     };
+    let offered = name(&envelope);
     let (next, kept) = match self.mailbox.offer(envelope) {
       | Offer::Accepted => {
-        self.queued.push_back(who.to_string());
+        self.queued.push_back(offered);
         (Phase::Done, None)
       },
       | Offer::Closed(refused) => {

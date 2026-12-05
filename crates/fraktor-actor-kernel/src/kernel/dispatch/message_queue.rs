@@ -77,8 +77,12 @@ pub trait MessageQueue: Send + Sync {
   /// at the room.
   ///
   /// `spent` is how long this send has already waited; the queue adds the
-  /// time it waits now. A queue that returns `false` has used up its push
-  /// time-out, and the mailbox sends the envelope to dead letters. A queue
+  /// time it waits now. `false` means the sender waits no more: the push
+  /// time-out is used up, or the queue cannot wait at all (a host without a
+  /// wait clock or signal, or a queue that can never have room), and the
+  /// mailbox sends the envelope to dead letters. `true` does not promise
+  /// room: it means the sender offers again inside the gate, where it may
+  /// find the queue full again and wait once more. A queue
   /// that waits returns after a `dequeue` made room, and after
   /// [`wake_waiting_senders`](Self::wake_waiting_senders).
   ///

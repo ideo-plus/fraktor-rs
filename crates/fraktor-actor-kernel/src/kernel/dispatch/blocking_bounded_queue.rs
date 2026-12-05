@@ -133,6 +133,10 @@ impl MessageQueue for BlockingBoundedQueue {
   fn wait_for_room(&self, spent: &mut Duration) -> bool {
     // As `LinkedBlockingQueue.offer`, room comes before the time-out: a
     // sender whose time is up still takes room it finds.
+    // A queue of capacity 0 never has room, so nothing would wake the wait.
+    if self.capacity == 0 {
+      return false;
+    }
     if self.has_room() {
       return true;
     }
