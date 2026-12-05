@@ -426,14 +426,14 @@
         "observation": "Identify には target を名乗る ActorIdentity が返り、Kill と PoisonPill と ActorSystem::stop で target が止まる。止まる前に受信キューに入ったふつうのメッセージの数だけ、target 宛ての DeadLetter が届き、watcher に Terminated が一度届く",
         "reach": {
           "detail": "identifyIsAnsweredByTheTargetTest・killStopsTheWatchedTargetTest・stopLeavesTheQueueToDeadLettersTest を本物の 2 つの probe で再生し、各段の状態が一致した",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47494583975"
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47494583975/job/145594701941"
         },
         "rust": {
           "target": "bug-1192",
           "replay": "test-actor-auto-receive-kill-mutant",
           "fixture_key": "killStopsTheWatchedTargetTest",
           "detail": "sendKill の段で、変異 kill_is_a_message は running=true を期待する。実装は止まって running=false になるため再生を退けた。identify_is_a_message は sendIdentify の段で、queue_is_kept は止める段で、同じく退けた",
-          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47494583975"
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47494583975/job/145594701941"
         },
         "before_fix": {
           "target": "bug-1192",
