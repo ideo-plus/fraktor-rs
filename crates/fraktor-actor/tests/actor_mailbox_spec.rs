@@ -1006,12 +1006,11 @@ fn get_an_unbounded_message_queue_when_its_configured_as_mailbox_overriding_boun
 
 #[test]
 fn get_an_unbounded_message_queue_overriding_configuration_on_the_props() {
-  check_mailbox_queue(
-    QUEUE_REPORTING_ACTOR,
-    &|props| props.with_mailbox(UNBOUNDED_DEQUE),
-    "bounded-unbounded-override-props",
-    UNBOUNDED_MAILBOX_TYPES,
-  );
+  let configure = |props: Props| props.with_mailbox(UNBOUNDED_DEQUE);
+  let name = "bounded-unbounded-override-props";
+  check_mailbox_queue(QUEUE_REPORTING_ACTOR, &configure, name, UNBOUNDED_MAILBOX_TYPES);
+  // The deque of the props is unbounded too; only its absence shows that the deployment overrode it.
+  assert!(!shows(QUEUE_REPORTING_ACTOR, &configure, name, QueueType::Deque));
 }
 
 #[test]
