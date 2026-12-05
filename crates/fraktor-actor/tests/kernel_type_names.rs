@@ -14,22 +14,19 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The names a user sees for types the kernel defines, through the paths a
-//! user imports them from (#950, #931 S10-3).
+//! The names a user sees for types the kernel defines (#950, #931 S10-3).
 //!
 //! A name is the path of the type's definition, so it starts with the crate
-//! that defines the kernel. Splitting the kernel into its own crate changes
-//! that prefix and nothing else: the import paths stay. The prefix is one
-//! constant, so the split shows the old and the new name side by side.
+//! that defines the kernel.
 
-use core::any::{type_name, TypeId};
+use core::any::type_name;
 use core::num::NonZeroU32;
 use core::time::Duration;
 
-use fraktor_actor::adaptor::TerminationWaitError;
-use fraktor_actor::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, Identify, PoisonPill, Terminated};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, Identify, PoisonPill, Terminated};
+use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
@@ -40,27 +37,6 @@ const KERNEL_PREFIX: &str = "fraktor_actor_kernel::kernel::";
 /// The name of the type defined at `path` under the kernel.
 fn kernel_name(path: &str) -> String {
   format!("{KERNEL_PREFIX}{path}")
-}
-
-/// Asserts that the old path names the type the kernel crate defines: the
-/// function coerces one into the other only when they are the same type,
-/// and their `TypeId`s agree.
-macro_rules! assert_same_type {
-  ($old:ty, $definition:ty) => {{
-    let _: fn($old) -> $definition = |value| value;
-    assert_eq!(TypeId::of::<$old>(), TypeId::of::<$definition>());
-  }};
-}
-
-#[test]
-fn the_old_paths_name_the_types_the_kernel_crate_defines() {
-  assert_same_type!(TerminationWaitError, fraktor_actor_kernel::kernel::actor_system::TerminationWaitError);
-  assert_same_type!(Identify, fraktor_actor_kernel::kernel::actor::Identify);
-  assert_same_type!(Timeout, fraktor_actor_kernel::kernel::timeout::Timeout);
-  assert_same_type!(
-    fraktor_actor::kernel::byte_string::ByteString,
-    fraktor_actor_kernel::kernel::byte_string::ByteString
-  );
 }
 
 #[test]
@@ -82,8 +58,11 @@ fn kernel_messages_are_named_after_their_definitions() {
   assert_eq!(Message::new(Timeout::new(Duration::from_millis(1))).payload_type_name(), timeout);
 
   let byte_string = kernel_name("byte_string::byte_string_value::ByteString");
-  assert_eq!(type_name::<fraktor_actor::kernel::byte_string::ByteString>(), byte_string);
-  assert_eq!(Message::new(fraktor_actor::kernel::byte_string::ByteString::empty()).payload_type_name(), byte_string);
+  assert_eq!(type_name::<fraktor_actor_kernel::kernel::byte_string::ByteString>(), byte_string);
+  assert_eq!(
+    Message::new(fraktor_actor_kernel::kernel::byte_string::ByteString::empty()).payload_type_name(),
+    byte_string
+  );
 }
 
 #[test]

@@ -1,7 +1,6 @@
 mod import;
 mod module_dir;
 mod module_items;
-mod port_reexport;
 mod source_text;
 
 use std::collections::BTreeSet;
@@ -41,7 +40,7 @@ impl Rule for ModuleWiring {
       file,
       workspace: cx.workspace,
       sink,
-      scopes: vec![Scope { name: root.name, dir: root.dir, items: &ast.items }],
+      scopes: vec![Scope { dir: root.dir, items: &ast.items }],
       reported_includes: BTreeSet::new(),
     };
     walker.visit_file(ast);
@@ -55,8 +54,6 @@ const WIRING: &str = "原則ルール: モジュールはファイル配置と `
 
 /// The module that encloses the items being visited.
 struct Scope<'ast> {
-  /// `None` for a crate root.
-  name: Option<String>,
   dir: ModuleDir,
   items: &'ast [Item],
 }
@@ -74,7 +71,7 @@ impl<'ast> Visit<'ast> for Walker<'_, 'ast> {
     self.evaluate_mod(node);
     if let Some((_, items)) = &node.content {
       let dir = self.scope().dir.inline_child(node);
-      self.scopes.push(Scope { name: Some(node.ident.unraw().to_string()), dir, items });
+      self.scopes.push(Scope { dir, items });
       visit::visit_item_mod(self, node);
       self.scopes.pop();
     }
@@ -132,9 +129,6 @@ impl Walker<'_, '_> {
       return;
     }
 
-    if name == "prelude" {
-      return;
-    }
     if self.leafness(module) != Leafness::Leaf {
       return;
     }
@@ -157,24 +151,14 @@ impl Walker<'_, '_> {
     if matches!(item.vis, Visibility::Inherited) {
       return;
     }
-    if self.scope().name.as_deref() == Some("prelude") {
-      return;
-    }
-    let top_level = self.scopes.len() == 1
-      && self.scopes[0].items.iter().any(|top| matches!(top, Item::Use(used) if std::ptr::eq(used, item)));
     for import in import::lower(item) {
-      if let Some(message) = self.import_violation(&import, top_level) {
+      if let Some(message) = self.import_violation(&import) {
         self.sink.report(import.at, message);
       }
     }
   }
 
-  fn import_violation(&self, import: &Import, top_level: bool) -> Option<String> {
-    if let ImportKind::Single { binding } = &import.kind
-      && port_reexport::is_allowed(self.file.path(), top_level, &import.segments, binding)
-    {
-      return None;
-    }
+  fn import_violation(&self, import: &Import) -> Option<String> {
     let reexport =
       |label: &str, detail: &str, help: &str| Some(format!("{REEXPORT}（{label}）。詳細: {detail}。{help}"));
     if matches!(import.kind, ImportKind::Single { .. }) && import.segments.len() < 2 {

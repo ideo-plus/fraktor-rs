@@ -12,7 +12,7 @@ tests-location の UI テストは同梱されていなかったので、ここ�
 | [`use-placement`](use-placement/RESULTS.md) | `use-placement` | 7 | 0 | 0 | 0 |
 | [`ambiguous-suffix`](ambiguous-suffix/RESULTS.md) | `ambiguous-suffix` | 6 | 1 | 0 | 0 |
 | [`rustdoc`](rustdoc/RESULTS.md) | `rustdoc` | 2 | 0 | 0 | 0 |
-| [`module-wiring`](module-wiring/RESULTS.md) | `module-wiring` | 27 | 1 | 0 | 0 |
+| [`module-wiring`](module-wiring/RESULTS.md) | `module-wiring` | 25 | 3 | 0 | 0 |
 | [`port-adaptor-boundary`](port-adaptor-boundary/RESULTS.md) | `port-adaptor-boundary` | 3 | 0 | 0 | 0 |
 | [`cfg-std-forbid`](cfg-std-forbid/RESULTS.md) | `cfg-std-forbid` | 7 | 1 | 0 | 0 |
-| 合計 | | 60 | 5 | 0 | 0 |
+| 合計 | | 58 | 7 | 0 | 0 |

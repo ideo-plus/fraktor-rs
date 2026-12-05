@@ -15,8 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 //! The ten modules that #919 had moved under `kernel::util` are back at the
-//! kernel's root (owner's approval e37933, #931 S9). A user imports each of
-//! their types from `fraktor_actor::kernel::<module>`. The name `type_name`
+//! kernel's root (owner's approval e37933, #931 S9). Each of their types is
+//! imported from `fraktor_actor_kernel::kernel::<module>`. The name `type_name`
 //! gives, and so the name a log or a dead letter prints, is the path of the
 //! definition: since the kernel became its own crate (#950, #931 S10-3) it
 //! starts with `fraktor_actor_kernel::kernel::<module>`, and it has no
@@ -41,7 +41,7 @@ macro_rules! check_module {
   ($module:ident, $($item:ident $(<$($arg:ty),+>)?),+ $(,)?) => {
     #[test]
     fn $module() {
-      use fraktor_actor::kernel::$module as imported;
+      use fraktor_actor_kernel::kernel::$module as imported;
       $(
         assert_named_under(type_name::<imported::$item $(<$($arg),+>)?>(), stringify!($module));
       )+
@@ -79,7 +79,7 @@ check_module!(segmented_recency_list, SegmentedRecencyList<u8>);
 
 #[test]
 fn frequency_sketch_hasher() {
-  use fraktor_actor::kernel::frequency_sketch::FrequencySketchHasher;
+  use fraktor_actor_kernel::kernel::frequency_sketch::FrequencySketchHasher;
 
   let name = type_name::<dyn FrequencySketchHasher<str>>();
   assert!(name.starts_with("dyn "), "{name} names a trait object");
@@ -88,8 +88,8 @@ fn frequency_sketch_hasher() {
 
 #[test]
 fn a_payload_is_reported_under_the_path_it_was_imported_from() {
-  use fraktor_actor::kernel::byte_string::ByteString;
-  use fraktor_actor::kernel::message::Message;
+  use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  use fraktor_actor_kernel::kernel::message::Message;
 
   let reported = Message::new(ByteString::empty()).payload_type_name();
 
@@ -101,8 +101,8 @@ fn a_payload_is_reported_under_the_path_it_was_imported_from() {
 fn a_dead_letter_names_the_payload_under_the_kernel_path() {
   use core::num::NonZeroU32;
 
-  use fraktor_actor::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Terminated};
-  use fraktor_actor::kernel::byte_string::ByteString;
+  use fraktor_actor_kernel::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Terminated};
+  use fraktor_actor_kernel::kernel::byte_string::ByteString;
   use fraktor_testkit::event_filter::EventFilter;
   use fraktor_testkit::fraktorspec::FraktorSpec;
   use fraktor_testkit::test_actors::echo_actor_props;

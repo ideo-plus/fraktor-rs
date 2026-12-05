@@ -33,10 +33,6 @@ mod task_executor;
 mod task_holder;
 mod wheel_state;
 
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub use fraktor_actor_port::scheduler::TickOutcome;
-
 pub use already_cancelled::AlreadyCancelled;
 pub use atomic_cancellable::AtomicCancellable;
 pub use cancellable::Cancellable;
