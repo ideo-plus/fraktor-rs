@@ -21,7 +21,7 @@
 - **Behavior の核と、同期のテストキットからなら、今すぐ着手できる。** Pekko の `BehaviorTestKit`・`TestInbox`・`StubbedActorContext` は classic の系を使わない（`ActorSystemStub` は classic を持たない作りで、`classicSystem` は例外を投げる）。fraktor でも、この束は kernel の動いている面に触れずに写せる（§4.2）。
 - **系の上で動く試験の大半は、kernel の3つの面を待つ。** 利用者の guardian を与えて系を作る口（#267、#734）、`systemActorOf` に当たる口（無い）、子の失敗の原因を親が受け取る口（#714）である。どれもまだ着手されていない。
 - **crate は、新しい `fraktor-actor-typed`（no_std、kernel と port だけに依存）を推奨する**（§3、案 B）。typed には外と話す出力が無いので、port と adaptor に分ける理由が無い。
-- 監督の Restart・Resume・Stop は、typed の中で port の `execution_host().catch` を使って子の中で捕まえられる。この部分は kernel の動いている面に依存しない（§2 の 5 行目）。
+- 監督の Restart・Resume・Stop は、typed の中で port の `execution_host().catch` を使って子の中で捕まえられる。この部分は kernel の動いている面に依存しない（§2 の 5 行目）。ただし panic を捕まえるのは std の host だけである。no_std のバンドルの `NoopExecutionHost::catch` は panic を捕まえずに `body()` を呼ぶ（`crates/fraktor-actor/src/lib.rs`）。no_std では panic が target の決める unwind か abort で外へ出るので、`Behaviors::supervise` は働かない（§5.2 の判断 3）。
 
 ## 1. typed が classic に頼る面（Pekko v2.0.0）
 
@@ -162,20 +162,20 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 | 束 | 中身 | ノード | ケース概数 | 待つもの（§2 の番号） |
 |:--|:--|--:|--:|:--|
 | T0 | Behavior の核と同期のテストキット（`BehaviorTestKit`、`TestInbox`、stub の context） | 9 | 110 | なし |
-| T1 | 系、`ActorTestKit`・`TestProbe`、watch、停止、interceptor、stash | 46 | 226 | 2（guardian）、4（#715）、7 の一部、15（`terminate`） |
+| T1 | 系、`ActorTestKit`・`TestProbe`、watch、停止、interceptor、stash | 45 | 225 | 2（guardian）、4（#715）、7 の一部、15（`terminate`） |
 | T2 | message adapter、ask、pipeToSelf | 14 | 61 | T1 |
 | T3 | timers、receive timeout、scheduler、`ManualTime` | 7 | 12 | T1、9・17・24（#257） |
-| T4 | 監督 | 4 | 81 | T1、5・6（#714、#1150） |
+| T4 | 監督 | 4 | 81 | T1、5・6（#714、#1150）。backoff は T3（#257） |
 | T5 | ログ（`LoggingTestKit`） | 9 | 57 | T1 |
 | T6 | dispatcher・mailbox の選び方 | 9 | 19 | T1、18・19（#256〜#258、#1167） |
 | T7 | event stream、拡張、receptionist、ルーター、pubsub | 19 | 72 | T1、14（#209）、20（系の actor） |
 | T8 | reliable delivery | 8 | 57 | T3、T7 |
-| T9 | classic との共存、直列化 | 10 | 48 | T4、23（直列化は無い） |
+| T9 | classic との共存、直列化（`ActorRefResolverSpec` を含む） | 11 | 49 | T4、23（直列化は無い） |
 | H | JUnit・ScalaTest の結合、Scala の版ごとの試験、Java の API の compile 試験、JVM のクラスファイルを読む試験 | 11 | 35 | 人の判断（§5 の判断 2） |
 
 検算：146 ノード（actor-typed-tests 120、actor-testkit-typed 26）。束ごとの内訳は付録の表の見出しに書いた。
 
-並べ方：T0 → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9。T2 から T6 は互いに独立で、T1 の後ならどの順でもよい。上の順は、kernel の待つ面が早く落ち着くものを先にした。
+並べ方：T0 → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9。T2、T3、T5、T6 は互いに独立で、T1 の後ならどの順でもよい。T4 の backoff は、再起動と再起動の回数の戻しを `scheduleOnce` で予約するので（`Supervision.scala:386`・`403`）、T3 の後に置く。上の順は、kernel の待つ面が早く落ち着くものを先にした。
 
 ### 4.2 最初の束
 
@@ -202,7 +202,7 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 
 1. **typed の crate の単体試験の host。** `fraktor-actor-typed` は kernel にリンクするので、lib の単体試験のバイナリにも実行の host の記号が要る。kernel は `tools/kernel-source-tests`（別の workspace、#1021 の T1'）でこれを解いた。担当の案は、typed の lib の中には host を要らない純粋な試験だけを置き、系を使う試験はすべて `fraktor-testkit-typed` の `tests/` に置くことである。純粋な試験で足りなくなったら、kernel と同じ別の workspace を作る。
 2. **Java の DSL、docs の例、JUnit・ScalaTest の結合の試験の移し方。** 146 ノードのうち Java の試験は 51、docs の例は 45 ある（重なりあり）。束 H の 11 ノードは JUnit・ScalaTest・Scala の版・JVM のクラスファイルに固有である（`StashBufferInstrumentationPointsSpec` はコンパイルしたクラスファイルを読んで hook の呼び出しを確かめる）。Rust の DSL は1つなので、Scala と Java の両方を写すと同じ振る舞いを2回確かめることになる。移すか、移し方を変えるか、外すかは人の判断であり、この計画では決めない。
-3. **typed の Behavior の失敗の表し方。** 原典は例外で表す。kernel の classic の `Actor::receive` も、失敗を panic で表して `FailureCatcher` が捕まえる。担当の案は、typed も panic で表し、`Behaviors::supervise` は port の `execution_host().catch` で捕まえることである。`Result` で返す形も考えられるが、原典と kernel のどちらとも形が違ってしまう。
+3. **typed の Behavior の失敗の表し方。** 原典は例外で表す。kernel の classic の `Actor::receive` も、失敗を panic で表して `FailureCatcher` が捕まえる。担当の案は、typed も panic で表し、`Behaviors::supervise` は port の `execution_host().catch` で捕まえることである。`Result` で返す形も考えられるが、原典と kernel のどちらとも形が違ってしまう。panic で表すと、監督が働くのは panic を捕まえる host（std）の範囲に限られる。no_std の `NoopExecutionHost` では捕まえられないので、no_std での失敗の表し方（監督を std に限ると書くか、no_std でも働く形を別に持つか）もあわせて決める。
 4. **kernel に足す口の issue。** `systemActorOf` に当たる口（面 2・20）には issue が無い。#267 の範囲に含めるか、別の issue にするかを決める。
 
 ### 5.3 着手の前に待つべき動いている面
@@ -214,7 +214,7 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 | #714（decider・post_restart が原因を受け取る） | T4 の一部、T9 | `ChildFailed` の原因。`post_restart` の signature が変わる |
 | #1150・PR #1173（`FailureKind::NonException`） | T4 | typed の adapter の decider は `FailureKind` を網羅して match するので、追加の後に書く |
 | #715（`children` の公開） | T1 | `ActorContext.children` |
-| #257（scheduler の port、dispatcher の寿命） | T3、T8 | timers と `ManualTime` |
+| #257（scheduler の port、dispatcher の寿命） | T3、T4 の backoff、T8 | timers と `ManualTime` |
 | #256、#258、#1167 | T6 | dispatcher と mailbox の選び方 |
 | #719・PR #1169、#727（CoordinatedShutdown） | T1 の `ActorSystemSpec` の一部 | typed の `terminate` は CoordinatedShutdown を流す |
 | #209（DeadLetter の発行） | T7 | dead letters を確かめる試験 |
@@ -238,7 +238,7 @@ T0 はどれも待たない。
 | typed | `actor/typed/javadsl/StashBufferTest` | 2 | java・javadsl |
 | typed | `actor/typed/TerminatedSpec` | 1 | scala |
 
-### T1（46 ノード、ケース概数 226）
+### T1（45 ノード、ケース概数 225）
 
 | module | ノード | ケース概数 | 種類 |
 |:--|:--|--:|:--|
@@ -251,7 +251,6 @@ T0 はどれも待たない。
 | testkit-typed | `actor/testkit/typed/javadsl/TestProbeTest` | 8 | java・javadsl |
 | typed | `actor/typed/ActorContextSpec` | 22 | scala |
 | typed | `actor/typed/ActorRefIgnoreSpec` | 6 | scala |
-| typed | `actor/typed/ActorRefResolverSpec` | 1 | scala |
 | typed | `actor/typed/ActorSystemSpec` | 1 | scala |
 | typed | `actor/typed/internal/ActorSystemSpec` | 12 | scala |
 | typed | `actor/typed/ActorSystemTest` | 3 | java |
@@ -394,10 +393,11 @@ T0 はどれも待たない。
 | typed | `actor/typed/delivery/ReliableDeliverySpec` | 7 | scala |
 | typed | `actor/typed/delivery/WorkPullingSpec` | 5 | scala |
 
-### T9（10 ノード、ケース概数 48）
+### T9（11 ノード、ケース概数 49）
 
 | module | ノード | ケース概数 | 種類 |
 |:--|:--|--:|:--|
+| typed | `actor/typed/ActorRefResolverSpec` | 1 | scala |
 | typed | `actor/typed/internal/ActorRefSerializationSpec` | 2 | scala |
 | typed | `actor/typed/scaladsl/adapter/AdapterSpec` | 18 | scala |
 | typed | `actor/typed/javadsl/AdapterTest` | 12 | java・javadsl |
