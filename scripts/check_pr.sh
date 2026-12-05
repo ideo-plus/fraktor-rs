@@ -38,6 +38,8 @@ cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_con
 python3 scripts/check_crate_dependencies_test.py
 python3 scripts/check_crate_dependencies.py
 cargo test -j "$jobs" --locked --manifest-path tools/actor-architecture/Cargo.toml
+cargo test -j "$jobs" --locked --manifest-path tools/lock-discipline-trial/Cargo.toml
+cargo check -j "$jobs" --locked --manifest-path tools/lock-discipline-trial/Cargo.toml --lib --target thumbv7em-none-eabihf
 
 echo "==> [rust 4/7] cargo check (no_std, thumbv7em)"
 cargo check -j "$jobs" -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf

@@ -1,0 +1,238 @@
+# 設計：ロックの再入で止まるのを構造で防ぐ（#1286・#1293・#1294）
+
+対象は [#1286](https://github.com/ideo-plus/fraktor-rs/issues/1286)（直の `spin::Mutex` を port に寄せる）、[#1293](https://github.com/ideo-plus/fraktor-rs/issues/1293)（鍵の型でコンパイルエラーにする）、[#1294](https://github.com/ideo-plus/fraktor-rs/issues/1294)（実行時に検知して理由つきで落とす）です。3つの順番と段の分け方を決める材料をまとめます。実装の全面展開はしません。試作は `tools/lock-discipline-trial/` にあり、製品のコードは変えていません。数えと計測は main `26e8f7b94` で行いました。
+
+## 1. 結論
+
+- **これまでの再入のバグは、#1191 を除いて、どれも「同じ実行文脈が同じロックを取り直す」形でした（§2）。** #1191 は別の文脈との競合で、再入ではありません。 スレッドをまたぐロックの順序の逆転（A が L1 を持って L2 を待ち、B が L2 を持って L1 を待つ）はありません。
+- **#1294（実行時の検知）は、その形をまとめて捕まえます。** 止まる代わりに、ロックの名前を添えて panic します。費用は、単一スレッドで1回の取得あたり 3〜5 ns です（§6）。公開 API は変わりません。`LockCell` に入れれば、port を通るロックすべてに一度に効きます。
+- **#1293（鍵の型）は、kernel の中の取り直しと順序違反をコンパイルエラーにできます（§5）。** ただし、効かせるには公開 API に鍵を通す必要があり、Pekko の API の形から外れます。鍵を直接通す関数だけで 398 以上あります。過去のバグのうち、鍵が実行時の検知より先に捕まえるものはありません。広げることは勧めません。
+- **#1286（port への集約）は、#1294 が届く範囲を決めます。** port を通らないロックには検知が届きません。
+- 勧める順番は **#1286 段 1 → #1294 → #1286 段 2〜4（移した所から順に検知が効く）** です。#1293 は試作のまま残し、順序の逆転が実際に起きたときに、その部分系だけに入れるかを判断します。
+
+| 案 | 費用 | 効き目 | 勧め |
+|:---|:---|:---|:---|
+| #1286 段 1（`RawLock::try_lock`、#1191・#1229 の箇所） | port の trait に必須のメソッドが1つ増える。実装は製品で2つ、kernel の試験で3つ。移すのは3か所 | loom と adaptor のロックが、その3か所に届く | 先にやる |
+| #1294 検知（`LockCell` の中に持ち主の記録） | kernel の `sync` に 100 行ほど（試作からの見積もり）。`LockCell::new` に名前の引数が1つ増える（今は14か所）。1回の取得あたり単一スレッドで +3〜5 ns | port を通るロックでの同じ文脈の取り直しが、止まらずに名前つきの panic になる。release でも有効 | 2番目 |
+| #1286 段 2〜4（残りの直の `spin::Mutex` を移す） | 35 か所の生成、183 か所の取得を閉区間の形に直す。障害の区分ごとに段を分ける（§3.3） | 移した所から順に検知と adaptor のロックが届く | 3番目、段ごとに |
+| #1293 鍵 | ロックを取る関数 398 以上と、その呼び手に鍵の引数が増える。公開の関数 41 の形が変わる | kernel の中の取り直しと順序違反がコンパイルエラーになる。利用者の閉包は、鍵を受け取る API でないと見えない | 広げない。順序の逆転が出たら、その部分系にだけ |
+
+## 2. 過去のバグとそれぞれの効き目
+
+| バグ | 形 | ロックの持ち主 | #1266 の構文規則 | #1294 検知 | #1293 鍵 |
+|:---|:---|:---|:---|:---|:---|
+| #1282 `Switch` | 利用者の action が同じ `Switch` を操作する | kernel（直の `spin::Mutex`） | 捕まえた | 捕まえる（試験 `the_switch_shape_of_1282_panics_with_the_name`）。ただし原典は再入できるので、直し方は #1282 の再入可能なモニタ | 公開 API が鍵を取るなら捕まえる（`Key` の compile_fail） |
+| #1283 `Index` | 比較関数や `Clone` の中から同じ `Index` を読む | kernel（直の `spin::Mutex`） | 捕まえた | `Index` を `LockCell` に移した後なら捕まえる | 公開 API が鍵を取るなら |
+| #1285 `FsmHandle`・`ActorHandle` | 状態の `Clone` などの中から同じ handle を触る | kernel の `test_support`（直の `spin::Mutex`） | 捕まえた | 移した後なら | 公開 API が鍵を取るなら |
+| #1284 testkit | フィルタと `with_inner` の閉包をロックの中で呼ぶ | testkit（`std::sync::Mutex`） | 捕まえた | 届かない（port を通らない） | 届かない |
+| #1229 `CoordinatedShutdown` | 通知元が、future の読む mutex を持ったまま `wake` を呼び、`wake` がその場で poll する | 利用者の mutex | 構文では見えない | ロックが利用者のものなら届かない。kernel のロックを持ったまま `wake` を呼ぶ形なら捕まえる | `wake` は鍵を受け取れない。根の鍵を取り直そうとすると実行時に panic（試験 `a_waker_that_locks_on_the_waking_context_panics`）。利用者の mutex には届かない |
+| #1191 permit | 別のスレッドの送信が permit を取りに行き、`already borrowed` で panic | kernel の permit | 対象外 | 対象外。再入ではなく、別の文脈との競合（設計 D5） | 対象外 |
+
+利用者の閉包をロックの中で呼ばないことは、#1266 の構文規則と、閉包を外に出す修正が受け持ちます。検知と鍵は、そこを漏れた分を受け止める網です。#1229 の本当の直しは「`wake` は積むだけにする」です。鍵の試作でも、`wake` から鍵つきのロックを取る形は、鍵が無いのでそのままでは書けません。この型の力で、積むだけの形に寄せることになります（`a_waker_that_only_marks_returns`）。
+
+## 3. #1286：port への集約
+
+### 3.1 今の数え
+
+数え方：`cargo run --manifest-path tools/lock-discipline-trial/Cargo.toml --example lock_inventory` で数えます。`crates/fraktor-actor-kernel/src` の非試験のファイル（`*_test.rs` と `kernel/tests/` を除く）から `//` のコメントを除いて数えます。`test_support/` は `test-support` の機能で製品に入るので、別の行にします。全ファイルの表は付録 A にあります。
+
+| 区分 | ファイル | `spin::Mutex` の記述 | spin の Mutex の生成 | `spin::Once` の生成 | `LockCell`（factory を受け取る） | `LockCell`（`SpinLockFactory` を直に使う） | spin の取得 | `LockCell` の取得 |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 製品 | 27 | 70 | 35 | 4 | 10 | 4 | 183 | 314 |
+| `test_support` | 3 | 3 | 4 | 0 | 0 | 0 | 39 | 0 |
+
+#1264 の担当の「30 ファイル 73 か所」は、コメントを除いた `spin::Mutex` の記述の数（製品 70 と `test_support` 3、27 と 3 ファイル）と一致します。記述の数には型の名前や引数の型も入るので、移す手間は生成の数（35 と 4）と取得の数（183 と 39）で見ます。`use spin::Mutex;` と書いて `Mutex::new` で作る12ファイルは記述の数では1回にしか数えられないので、生成の数のほうが正確です。
+
+`LockCell` のうち4つ（`executor_value.rs` の `ExecutorState`、`error_cause.rs`、`scatter_gather_reply.rs`、`scatter_gather_request.rs`）は、型は port を通りますが、`SpinLockFactory.new_lock()` を直に呼びます。adaptor のロックは届きません。
+
+### 3.2 `RawLock::try_lock`
+
+`RawLock` は閉区間の形（`lock(&self, section: &mut dyn FnMut())`）で、ガードを返しません。`dyn` で呼ぶので、ガードの型を外に出せないからです。試しの取得も同じ形にします。
+
+```rust
+pub unsafe trait RawLock: Send + Sync {
+  fn lock(&self, section: &mut dyn FnMut());
+  /// Runs `section` and returns true if the lock is free now; returns false
+  /// at once, without running it, if any context holds it.
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool;
+}
+```
+
+既定の実装は置けません（`lock` で代わりをすると、待ってしまう）。必須のメソッドなので、実装する型がすべて変わります。製品は `SpinRawLock`（kernel）と `StdRawLock`（adaptor-std）、kernel の試験は `StdLockFactory`、`HookedRawLock`、`CheckedLock` です。PR #1289 の loom のロックも足します。`scripts/pub_api_diff.py` で公開 API の差分を見ます。
+
+`GatedExecutor` の permit は、ガードを関数の間で渡します（`take_permit` が `spin::MutexGuard` を返し、`executor_value.rs` の `with_permit` が受け取る）。閉区間の形に直すと、`with_permit` が `take_permit` の閉包の中で動く形になります。#688・#689 の「再入か、別の文脈か」の判定と、`already borrowed` の panic（D5）は、`try_lock` が偽を返したときに今と同じ判定をすれば変わりません。
+
+### 3.3 段の分け方
+
+障害の種類で段を分けます。各段は、移した箇所の試験と loom の筋書きで閉じます。
+
+| 段 | 対象 | 障害 | 直し方 |
+|:---|:---|:---|:---|
+| 1 | `GatedExecutor` の permit（#1191）、`CoordinatedShutdown` の `driver`・`reason`（#1229） | permit はガードを関数の間で渡す。`GatedExecutor::new` が `const fn` | §3.2 の閉区間の形にする。factory は `Executor` の生成時に受け取る |
+| 2 | 系の中で作られ、factory が届く所（`dead_letters_shared`、`shared_trampoline`、`dispatcher_task_executor`、`routed_endpoint`、`task_holder`、`ask_protocol`、`coordinated_shutdown` の残り、`termination_future`、`executor_value` の5つ） | 障害なし | 生成元から `&dyn LockFactory` を渡す |
+| 3 | `SpinLockFactory` を直に使う `LockCell` の4つ | factory が生成の場所まで来ていない | 段 2 と同じ |
+| 4 | 公開型で、利用者が factory 無しに作るもの（`Switch`、`Index`、`EventStream`、`EventStreamBus`、`ActorEventBus`、`AtomicCancellable`、`Fsm`、`LightArrayRevolverScheduler`）と `test_support` の3つ | `pub fn new` に factory を渡す場所が無い | `SpinLockFactory` を既定にして `LockCell` に乗せる。検知は `LockCell` に入るので（§4.2）、factory が spin のままでも効く。`Switch` は #1282 で再入可能なモニタになるので対象から外れる |
+| 移さない | `spin::Once` の4つ、`wait_drivers`・`reservation_tracker`・`GatedExecutor` の `const fn` の生成 | 1回だけの初期化。`const fn` | `Once` は初期化の中で同じ `Once` を読まない限り再入しない。`const fn` は段 1 で外すか、移さない理由を一覧に残す |
+
+段 2 と段 4 の境は、型を作るのが系か利用者かで決まります。上の割り振りは付録 A の「pub fn ctor」の列と型の公開範囲から付けた見込みで、各段の着手時に生成の経路を確かめます。
+
+段 0 として、付録 A の数えを試験にし、直の `spin::Mutex` が増えたら落とすこともできます。これは他の PR を止める規則なので、入れるかはオーナーの判断です。
+
+## 4. #1294：実行時の検知
+
+### 4.1 持ち主の覚え方
+
+`OwnerRecord`（`tools/lock-discipline-trial/src/owner_record.rs`）が、ロックを持つ文脈の番号を1つの atomic に持ちます。番号を書くのは、その文脈自身だけです。手放す前に消すので、自分の番号を読んだ文脈は、呼び出しのもっと外でロックを持っています。別の文脈は、古い番号か「誰もいない」を読むことはあっても、自分の番号は読みません。これは `GatedExecutor::is_held_by`（#688）と同じ論法です。
+
+`OwnerCheckedLock`（`owner_checked_lock.rs`）は、取る前に記録と自分の番号を比べます。一致すれば、内側のロックに頼まず、名前を添えて panic します。`RawLock` の約束は、入れ子の `lock` に「panic してもよい、止まってもよい、入ってはいけない」と書いているので、約束は変わりません。区間が unwind しても、記録は消えます（`an_unwound_section_frees_the_owner_record`）。
+
+文脈の番号は、製品と同じく `ExecutionHost::context_id` から読みます（`context.rs`）。試作の試験と計測は `tools/kernel-test-host` の host をリンクするので、`std` の adaptor と同じ thread local を通ります。
+
+### 4.2 置き場
+
+試作は、`RawLock` を包む形（`OwnerCheckedLockFactory`）です。adaptor が factory を包めば、場所を変えずに全部に効くことを示すためです。製品では `LockCell` の中に置くことを勧めます。
+
+- `LockCell::with` は `dyn` を通らない総称の関数なので、`#[track_caller]` で呼んだ場所を取れます。取り直した場所を panic に添えられます。持った場所も添えるなら、取るたびに `&'static Location` を1回 store します。
+- adaptor がどの factory を渡しても効きます。段 4 の `SpinLockFactory` 既定の所にも効きます。
+- 名前は `LockCell::new(lock, name)` で渡します。`LockFactory::new_lock` は変えません。factory で名前を付けるなら、port の trait を変えることになります。
+
+### 4.3 文脈の番号が無い host
+
+`context_id` が `None` を返す host（`no_std` の既定）では、記録と比べるものがありません。そのときは内側のロックのまま振る舞います。spin なら回り続け、止まります（`a_host_without_context_names_keeps_the_inner_behaviour`）。`GatedExecutor` は境界の番号（`ShardBoundary::reentry_context_id`）に頼れますが、ロックの所からは境界が見えません。
+
+一つの文脈しか動かない host（割り込みを止めて取る critical section のロックなど）では、「持たれているなら再入」と決められます。`RawLock` の doc が critical section の実装に求めている「ロックごとの旗を見て panic する」がこれにあたります。そうした host の adaptor が、自分のロックに旗を持てば足ります。kernel の検知とは別の物です。
+
+### 4.4 #1282 との方向合わせ
+
+#1282 の担当は、`Switch` を `ReentrantMonitor`（kernel の `sync`、持ち主の番号と入れ子の深さを atomic に持つ）にする方向で進めています（作業ツリー arowana、未コミット）。持ち主の番号の記録は、検知（一致したら panic）と再入（一致したら深さを足す）で同じ物です。#1282 が先にマージされる見込みなので、#1294 の段では `ReentrantMonitor` の持ち主の記録を `OwnerRecord` として取り出し、両方がそれを使う形にします。番号が無い host で待つ、という振る舞いもそろっています。
+
+### 4.5 release でも有効にするか
+
+勧めは「有効にする」です。費用は §6 のとおり1回の取得あたり数 ns で、止まって原因が分からない失敗を、その場で名前つきの panic に変えます。`#[cfg(test)]` だけで入れることは、製品に試験専用の処理を置かない決まりに反するので、しません。
+
+## 5. #1293：鍵の型
+
+### 5.1 形
+
+- `Level` はロックの段、`LockAfter<A>` は「段 A を持ったまま取ってよい」です。`lock_order!(Driver, Task, Switch)` が鎖と推移の impl を作ります。自分の後に自分は来ないので、同じロックの二度取りと同じ段の2つは、型が合いません。
+- `Key<L>` は「段 L より後のロックしか持っていない」ことの証拠です。外から作れず、`Send` でも `Sync` でもありません。
+- `KeyedCell::with(&self, key: &mut Key<A>, f: impl FnOnce(&mut T, &mut Key<L>) -> R)` は `LockCell::with` に鍵を足した物です。渡された鍵を可変で借りたまま、区間の中では段 L の鍵だけを渡します。
+- 鍵の始まりは `with_root_key` です。ここだけは型で守れないので、同じ文脈が根の鍵を二度取ると実行時に panic します（`root_key.rs`）。`Waker::wake` や `Drop` のように形の決まった呼び出しは、鍵を受け取れないので、ここに来ます。
+
+鍵は大きさ 0 の型で、`no_std`（`thumbv7em-none-eabihf`）でもそのまま組めます。根の検査は `context_id` を使うので、番号の無い host では検査されません。
+
+### 5.2 compile_fail の結果
+
+試作の doc の試験（`cargo test --doc`）で示します。どれも、違反だけを除いた対の例がコンパイルされることも示します。stable の rustdoc は誤りの番号を確かめないので、番号は手で確かめました。
+
+| 形 | 結果 | 対の例 |
+|:---|:---|:---|
+| 区間で渡された鍵で同じセルを取る | エラー（E0308。前の段が1つしかないと、rustc は段の不一致を型の不一致として出す） | 段が後のセルなら通る |
+| 外の鍵で同じセルを取る | エラー（E0500・E0501、鍵の二重の可変借用） | 区間が終わってからなら通る |
+| 順序に反して取る | エラー（E0308） | 順序どおりなら通る |
+| 同じ段の別のセル（mailbox を2つ） | エラー。段では個体を見分けられない。デッドロックではない物も退ける、この方式の限界 | 一つずつなら通る |
+| #1282 の `Switch`（action から同じ `Switch` を操作） | エラー | action が後の段を取るなら通る |
+| 鍵を渡されない所（`Waker`）で鍵を作る | エラー（E0624、`Key::new` は非公開） | 根の鍵を取る。実行時に検査 |
+
+### 5.3 費用
+
+- 付録 A の数えでは、製品で直接ロックを取る関数が 398 あります（spin の取得 183 と `LockCell` の取得 314 を含む関数）。そのすべてと、呼び手を推移的にたどった関数に、鍵の引数が増えます。推移の分は数えていないので、398 は下限です。
+- そのうち 41 は公開の関数です。`Switch`、`Index`、`EventStream` などの公開 API に鍵が出ます。Pekko の API の形から外れるので、`docs/pekko-differences.md` に差分の行が増えます。
+- 利用者の閉包をロックの中で呼ぶ所（#1282 から #1285 の形）は、公開 API が鍵を取らない限り、閉包の中が見えません。鍵を内部で作ると、穴が開きます。
+- 同じ段の2つを同時に持てません。mailbox から mailbox へ移す処理などは、段を分けるか、鍵の外で書く必要があります。
+- `'static` の閉包（登録する callback）には鍵を入れられません。鍵を要る処理は、根の鍵を取り直すことになり、実行時の検査に頼ります。
+
+### 5.4 `LockCell::with` との関係
+
+`KeyedCell` は `LockCell` に鍵の引数を足しただけで、区間の中身は同じです。入れるなら、`LockCell::with` を残し、鍵を取る `with_key` を足して、部分系ごとに移します。実行時の費用は、§6 の計測では `LockCell` と同じ形の閉区間とほぼ同じです（推定。鍵は大きさ 0 なので、差は閉区間の扱いの差）。
+
+## 6. 計測
+
+`cargo run --release --manifest-path tools/lock-discipline-trial/Cargo.toml --example lock_bench`。Apple M4 Pro（14 コア）、他の作業と共用の機械で、1分の load average は 14〜18 でした。単一スレッドは1回 200 万回の取得を 15 回、4 スレッドは1スレッド 20 万回を 9 回行い、中央値を3回の実行で並べます。値は1回の取得あたりの ns です。
+
+単一スレッド：
+
+| 場合 | 1回目 | 2回目 | 3回目 |
+|:---|---:|---:|---:|
+| `spin::Mutex` を直に | 1.60 | 1.72 | 1.78 |
+| `dyn RawLock`（spin、`LockCell` と同じ閉区間） | 2.38 | 2.16 | 2.20 |
+| `OwnerCheckedLock`（spin） | 7.06 | 5.31 | 5.74 |
+| `dyn RawLock`（std） | 6.08 | 5.74 | 5.60 |
+| `OwnerCheckedLock`（std） | 8.96 | 8.77 | 8.70 |
+| `KeyedCell`（spin） | 3.33 | 3.33 | 3.20 |
+| `host_context()` だけ | 2.60 | 3.49 | 2.60 |
+
+検知が足す分は、spin で +3.2〜4.7 ns、std で +2.9〜3.1 ns です。そのうち約 2.6 ns は文脈の番号を読む分（`execution_host()` の `dyn` の呼び出しと thread local）で、残りは記録の store 2回と load 1回です。番号を読む回数を減らす工夫（`try_lock` が成功したら番号を読まない、など）は、持ち主を記録できなくなるので、この試作では取っていません。
+
+4 スレッドで1つのロックを取り合う場合（壁時計の時間を全取得の数で割った値）：
+
+| 場合 | 1回目 | 2回目 | 3回目 |
+|:---|---:|---:|---:|
+| `dyn RawLock`（spin） | 139.41 | 124.89 | 148.95 |
+| `OwnerCheckedLock`（spin） | 75.48 | 53.61 | 80.51 |
+| `dyn RawLock`（std） | 16.87 | 13.13 | 16.19 |
+| `OwnerCheckedLock`（std） | 20.08 | 12.98 | 21.06 |
+
+spin の取り合いは、回数ごとのばらつき（最小 2〜80、最大 170〜195）が大きく、共用の機械の負荷と取り合いそのものが支配しています。検知つきのほうが速く見えるのは、取る前の番号の読みが取り合いを和らげたためと推定しますが、確かめていません。std では、検知の差はばらつきの中に収まっています。多スレッドで言えるのは「桁の違う悪化は無い」までです。
+
+## 7. 試作の中身と再現
+
+- `tools/lock-discipline-trial/` は独立した workspace の crate です。製品の crate からは使いません。
+- `cargo test --locked --manifest-path tools/lock-discipline-trial/Cargo.toml` が、検知の試験（8件）、根の鍵の試験（4件）、doc の試験（compile_fail 6件と通る例 3件）を流します。
+- 負の対照：同じ取り直しを検知なしの std のロックで行うと、止まったままになることを、別スレッドと時間の限りで確かめます（`the_same_reentry_without_the_detector_hangs`、`the_switch_shape_of_1282_hangs_without_the_detector`）。spin で止まると CPU を使い続けるので、負の対照は std のロックで行います。
+- `cargo check --locked --lib --target thumbv7em-none-eabihf` で、鍵と検知が `no_std` で組めることを確かめます。
+- `scripts/check_pr.sh` と CI の `check` のジョブがこれらを流します。
+
+## 付録 A：kernel のロックの一覧（main `26e8f7b94`）
+
+`cargo run --manifest-path tools/lock-discipline-trial/Cargo.toml --example lock_inventory` の出力です。「fns that lock」は、ロックを取る行を含む関数の数で、括弧の中は `pub fn` の数です。「const fn ctor」「pub fn ctor」は、spin の Mutex を作る行を含む関数がそれにあたるかです。「guard returned」は、ガードの型が関数の境を越えるかです。数えは文字の照合なので、近似です。
+
+| file | `spin::Mutex` in code | spin Mutex made | spin Once made | LockCell (factory passed) | LockCell (SpinLockFactory) | spin acquisitions | LockCell acquisitions | fns that lock (pub) | const fn ctor | pub fn ctor | guard returned |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| kernel/actor/dead_letters_shared.rs | 1 | 3 | 1 | 0 | 0 | 7 | 0 | 6 (0) |  |  |  |
+| kernel/actor/fsm.rs | 2 | 1 | 0 | 0 | 0 | 14 | 0 | 4 (1) |  | yes |  |
+| kernel/actor/fsm_view.rs | 5 | 0 | 0 | 0 | 0 | 6 | 0 | 6 (5) |  |  |  |
+| kernel/actor/shared_trampoline.rs | 1 | 1 | 0 | 0 | 0 | 3 | 0 | 2 (0) |  |  |  |
+| kernel/actor/test_support/actor_handle.rs | 1 | 1 | 0 | 0 | 0 | 16 | 0 | 16 (8) |  | yes |  |
+| kernel/actor/test_support/fsm_control.rs | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 (0) |  |  |  |
+| kernel/actor/test_support/fsm_handle.rs | 1 | 3 | 0 | 0 | 0 | 23 | 0 | 23 (23) |  | yes |  |
+| kernel/actor_system/coordinated_shutdown/coordinated_shutdown_future.rs | 2 | 1 | 0 | 0 | 0 | 4 | 0 | 4 (2) |  |  |  |
+| kernel/actor_system/coordinated_shutdown/coordinated_shutdown_value.rs | 5 | 2 | 0 | 0 | 0 | 18 | 0 | 10 (2) |  |  |  |
+| kernel/actor_system/coordinated_shutdown/shutdown_task.rs | 2 | 1 | 0 | 0 | 0 | 3 | 0 | 3 (0) |  |  |  |
+| kernel/actor_system/coordinated_shutdown/task_registry.rs | 4 | 2 | 0 | 0 | 0 | 7 | 0 | 5 (0) |  |  |  |
+| kernel/actor_system/termination_future.rs | 2 | 1 | 0 | 0 | 0 | 4 | 0 | 4 (2) |  |  |  |
+| kernel/actor_system/wait_drivers.rs | 2 | 1 | 1 | 0 | 0 | 2 | 0 | 2 (0) | yes |  |  |
+| kernel/actor_system/weak_actor_system.rs | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 (0) |  |  |  |
+| kernel/dispatch/blocking_bounded_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 9 | 9 (0) |  |  |  |
+| kernel/dispatch/bounded_control_aware_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 4 | 4 (0) |  |  |  |
+| kernel/dispatch/bounded_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 4 | 4 (0) |  |  |  |
+| kernel/dispatch/control_aware_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 5 | 5 (0) |  |  |  |
+| kernel/dispatch/logger_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 3 | 3 (0) |  |  |  |
+| kernel/dispatch/mailbox.rs | 0 | 0 | 0 | 1 | 0 | 0 | 17 | 17 (0) |  |  |  |
+| kernel/dispatch/manual_executor.rs | 0 | 0 | 0 | 1 | 0 | 0 | 8 | 8 (0) |  |  |  |
+| kernel/dispatch/priority_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 5 | 5 (0) |  |  |  |
+| kernel/dispatch/reservation_tracker.rs | 2 | 1 | 0 | 0 | 0 | 2 | 0 | 2 (0) | yes |  |  |
+| kernel/dispatch/unbounded_queue.rs | 0 | 0 | 0 | 1 | 0 | 0 | 4 | 4 (0) |  |  |  |
+| kernel/event/actor_event_bus.rs | 2 | 1 | 0 | 0 | 0 | 5 | 0 | 4 (3) |  | yes |  |
+| kernel/event/event_stream.rs | 2 | 1 | 0 | 0 | 0 | 12 | 0 | 9 (4) |  | yes |  |
+| kernel/event/event_stream_bus.rs | 1 | 1 | 0 | 0 | 0 | 10 | 0 | 10 (1) |  | yes |  |
+| kernel/executor/dispatcher_task_executor.rs | 4 | 1 | 0 | 0 | 0 | 3 | 0 | 2 (0) |  |  |  |
+| kernel/executor/executor_value.rs | 15 | 5 | 2 | 0 | 1 | 20 | 237 | 192 (0) |  |  | yes |
+| kernel/executor/gated_executor.rs | 4 | 1 | 0 | 0 | 0 | 2 | 0 | 2 (0) | yes |  | yes |
+| kernel/executor/live_actors.rs | 0 | 0 | 0 | 1 | 0 | 0 | 13 | 13 (0) |  |  |  |
+| kernel/index/index_value.rs | 1 | 1 | 0 | 0 | 0 | 10 | 0 | 10 (10) |  | yes |  |
+| kernel/pattern/ask_protocol.rs | 2 | 1 | 0 | 0 | 0 | 8 | 0 | 6 (0) |  |  |  |
+| kernel/routing/routed_endpoint.rs | 1 | 1 | 0 | 0 | 0 | 6 | 0 | 6 (0) |  |  |  |
+| kernel/routing/scatter_gather_reply.rs | 0 | 0 | 0 | 0 | 1 | 0 | 2 | 2 (0) |  |  |  |
+| kernel/routing/scatter_gather_request.rs | 0 | 0 | 0 | 0 | 1 | 0 | 2 | 2 (0) |  |  |  |
+| kernel/scheduler/atomic_cancellable.rs | 1 | 1 | 0 | 0 | 0 | 3 | 0 | 3 (1) |  | yes |  |
+| kernel/scheduler/light_array_revolver_scheduler.rs | 1 | 4 | 0 | 0 | 0 | 17 | 0 | 13 (0) |  |  |  |
+| kernel/scheduler/task_holder.rs | 1 | 1 | 0 | 0 | 0 | 4 | 0 | 4 (0) |  |  |  |
+| kernel/supervision/error_cause.rs | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 1 (0) |  |  |  |
+| kernel/switch/switch_value.rs | 1 | 1 | 0 | 0 | 0 | 10 | 0 | 10 (10) |  | yes |  |
+| kernel/sync/spin_lock_factory.rs | 2 | 1 | 0 | 0 | 0 | 2 | 0 | 1 (0) |  |  |  |
+| kernel/sync.rs | 2 | 0 | 0 | 0 | 0 | 1 | 0 | 1 (0) |  |  | yes |
+
+product: 27 files with a spin Mutex, `spin::Mutex` in code 70, spin Mutex made 35, spin Once made 4, LockCell factory passed 10, LockCell SpinLockFactory 4, spin acquisitions 183, LockCell acquisitions 314, fns that lock 398 (pub 41)
+
+test_support: 3 files with a spin Mutex, `spin::Mutex` in code 3, spin Mutex made 4, spin Once made 0, LockCell factory passed 0, LockCell SpinLockFactory 0, spin acquisitions 39, LockCell acquisitions 0, fns that lock 39 (pub 31)
