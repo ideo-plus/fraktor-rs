@@ -43,6 +43,10 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
 
+// The wait of a sender on a full bounded queue, and the replay of
+// specs/bounded_push_wait.qnt (#1223).
+mod bounded_push_wait_mbt_test;
+
 // A cell that keeps the numbers of the messages it handled.
 #[derive(Default)]
 struct Keeper {
