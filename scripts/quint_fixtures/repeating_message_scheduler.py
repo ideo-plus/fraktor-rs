@@ -7,7 +7,7 @@ DROPPED_HANDLE_RUNS = ("fixedDelayDroppedHandleTest", "fixedRateDroppedHandleTes
 
 FIXTURE = actor_fixture(
     "repeating_message_scheduler",
-    runs=(*DROPPED_HANDLE_RUNS, "explicitCancellationTest"),
+    runs=(*DROPPED_HANDLE_RUNS, "retainedHandleTest", "explicitCancellationTest"),
     fields=("s",),
     # The replay compares only when the round is over; the round's inner phases are the model's.
     project=lambda _, state: {

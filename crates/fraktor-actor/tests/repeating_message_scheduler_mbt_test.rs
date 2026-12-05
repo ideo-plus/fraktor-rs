@@ -83,6 +83,7 @@ struct Step {
 struct Runs {
   fixed_delay_dropped_handle_test: Vec<Step>,
   fixed_rate_dropped_handle_test: Vec<Step>,
+  retained_handle_test: Option<Vec<Step>>,
   explicit_cancellation_test: Option<Vec<Step>>,
 }
 
@@ -160,6 +161,10 @@ struct Mismatch<'a> {
   observed: Deliveries,
 }
 
+/// Compares the deliveries at the end of each round. A reschedule after the
+/// detected stop shows up as the second dead letter of the next round, which
+/// each run that detects the stop takes; the release of the message is checked
+/// by `stopped_receiver_releases_message_with_reentrant_drop`.
 fn replay(steps: &[Step]) -> Result<(), Mismatch<'_>> {
   let mut world = World::new(steps[0].s.rate);
   for (index, step) in steps.iter().enumerate().skip(1) {
@@ -181,6 +186,7 @@ fn repeating_message_scheduler_matches_quint() {
     .filter_map(|(name, steps)| replay(steps).err().map(|failure| (name, failure)))
     .collect();
   assert!(failures.is_empty(), "{failures:?}");
+  assert_eq!(replay(&runs.retained_handle_test.expect("the retained handle")), Ok(()));
   assert_eq!(replay(&runs.explicit_cancellation_test.expect("the cancellation control")), Ok(()));
 }
 

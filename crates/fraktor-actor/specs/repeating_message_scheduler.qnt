@@ -139,6 +139,14 @@ module repeating_message_scheduler {
     .then(advancePeriod).then(checkTermination).then(endRound)
     .expect(invariant and s.deliveries == { live: 1, dead: 0 })
 
+  run retainedHandleTest = initMode(false)
+    .then(schedule)
+    .then(advancePeriod).then(checkTermination).then(endRound)
+    .then(terminate)
+    .then(advancePeriod).then(checkTermination).then(endRound)
+    .then(advancePeriod).then(checkTermination).then(endRound)
+    .expect(invariant and s.retained and not(s.pending) and s.deliveries == { live: 1, dead: 1 })
+
   run retainedHandleBugStillStopsTest = initMode(false)
     .then(schedule)
     .then(advancePeriod).then(checkTermination).then(endRound)
