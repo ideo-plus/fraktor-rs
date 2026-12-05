@@ -19,6 +19,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::num::NonZeroUsize;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -42,8 +43,10 @@ type Task = Box<dyn FnOnce() + Send>;
 /// dispatcher passes `<system name>-<dispatcher id>` as `name`.
 ///
 /// A task that panics ends its thread, and the pool starts a new one in its
-/// place, with the next number, while there is work for it, as `java.util.concurrent.ThreadPoolExecutor`
-/// replaces a worker that a task's exception ends. After
+/// place, with the next number, while there is work for it, as
+/// `java.util.concurrent.ThreadPoolExecutor` replaces a worker that a task's
+/// exception ends. When the operating system refuses the new thread, the old
+/// one goes on, so that no task the pool took is left without a thread. After
 /// [`shutdown`](DispatcherExecutor::shutdown), the pool refuses new tasks;
 /// its threads finish the tasks already queued and then end. Dropping the
 /// pool shuts it down.
@@ -63,31 +66,31 @@ struct State {
   shutdown: bool,
 }
 
-/// Starts a thread in place of the one it lives on when a task panics,
-/// unless the pool is shut down with no task left (`processWorkerExit`). A
-/// thread the operating system refuses is not started: panicking again
-/// while unwinding would abort the process.
-struct Replacement(Arc<Shared>);
-
 impl ThreadPoolExecutor {
   /// Starts `threads` threads named `<name>-1` to `<name>-<threads>`.
   ///
   /// # Panics
   ///
-  /// Panics when the operating system refuses to start a thread.
+  /// Panics when the operating system refuses to start a thread, after the
+  /// threads already started have been told to end, and when `name`
+  /// contains a NUL byte, which a thread's name cannot hold.
   pub fn new(name: &str, threads: NonZeroUsize) -> Self {
-    let shared = Arc::new(Shared {
-      name: name.to_owned(),
-      state: Mutex::new(State { tasks: VecDeque::new(), shutdown: false }),
-      available: Condvar::new(),
-      started: AtomicU64::new(0),
-    });
+    assert!(!name.contains('\0'), "the name of a thread pool cannot contain a NUL byte: {name:?}");
+    let pool = Self {
+      shared: Arc::new(Shared {
+        name: name.to_owned(),
+        state: Mutex::new(State { tasks: VecDeque::new(), shutdown: false }),
+        available: Condvar::new(),
+        started: AtomicU64::new(0),
+      }),
+    };
     for _ in 0..threads.get() {
-      if let Err(error) = Shared::start_thread(&shared) {
+      // A panic here drops `pool`, which shuts down the threads started so far.
+      if let Err(error) = Shared::start_thread(&pool.shared) {
         panic!("failed to start a thread of {name}: {error}");
       }
     }
-    Self { shared }
+    pool
   }
 }
 
@@ -126,11 +129,31 @@ impl Shared {
     thread::Builder::new().name(format!("{}-{number}", shared.name)).spawn(move || worker.work()).map(drop)
   }
 
+  /// Runs tasks until the pool is shut down and no task is left. After a
+  /// task panics, the thread ends and a new one takes its place while there
+  /// is work for it (`processWorkerExit` of Java's `ThreadPoolExecutor`).
+  /// When the operating system refuses the new thread, this one goes on, so
+  /// that the tasks the pool took still run.
   fn work(self: Arc<Self>) {
-    let _replacement = Replacement(Arc::clone(&self));
     while let Some(task) = self.take() {
-      task();
+      let Err(payload) = panic::catch_unwind(AssertUnwindSafe(task)) else {
+        continue;
+      };
+      // The panic hook has already reported the panic; its payload's drop
+      // must not end this thread before it hands over.
+      if panic::catch_unwind(AssertUnwindSafe(|| drop(payload))).is_err() {
+        continue;
+      }
+      if self.needs_a_thread() && Self::start_thread(&self).is_ok() {
+        return;
+      }
     }
+  }
+
+  /// Whether a thread is still needed: the pool takes tasks, or tasks wait.
+  fn needs_a_thread(&self) -> bool {
+    let state = self.lock();
+    !state.shutdown || !state.tasks.is_empty()
   }
 
   /// Waits for the next task. Returns `None` once the pool is shut down and
@@ -145,18 +168,6 @@ impl Shared {
         return None;
       }
       state = self.available.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
-    }
-  }
-}
-
-impl Drop for Replacement {
-  fn drop(&mut self) {
-    let needed = {
-      let state = self.0.lock();
-      !state.shutdown || !state.tasks.is_empty()
-    };
-    if thread::panicking() && needed {
-      let _refused = Shared::start_thread(&self.0);
     }
   }
 }

@@ -16,6 +16,7 @@
 
 //! Unit tests for the fixed thread pool.
 
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::thread;
@@ -95,27 +96,49 @@ fn a_pool_that_was_shut_down_refuses_a_task_and_hands_it_back() {
   received.try_recv().expect("the refused task is the one handed in");
 }
 
+/// Sends on `ended` when the thread that runs this ends.
+struct ExitNotice(mpsc::Sender<()>);
+
+impl Drop for ExitNotice {
+  fn drop(&mut self) {
+    let _ = self.0.send(());
+  }
+}
+
+thread_local! {
+  static EXIT_NOTICE: RefCell<Option<ExitNotice>> = const { RefCell::new(None) };
+}
+
+/// A task that blocks until `gate` opens and then arranges for `ended` to
+/// hear when its thread ends.
+fn gated_task_that_reports_its_thread_ending(
+  gate: mpsc::Receiver<()>,
+  ended: mpsc::Sender<()>,
+) -> Box<dyn FnOnce() + Send> {
+  Box::new(move || {
+    EXIT_NOTICE.with(|notice| *notice.borrow_mut() = Some(ExitNotice(ended)));
+    gate.recv_timeout(WAIT).unwrap();
+  })
+}
+
 #[test]
 fn a_shutdown_lets_the_queued_tasks_run_and_then_ends_the_threads() {
   let pool = ThreadPoolExecutor::new("pool", threads(1));
   let (gate, gate_open) = mpsc::channel::<()>();
+  let (ended, thread_ended) = mpsc::channel();
   let (sent, received) = mpsc::channel();
-  pool.execute(Box::new(move || gate_open.recv_timeout(WAIT).unwrap())).unwrap();
+  pool.execute(gated_task_that_reports_its_thread_ending(gate_open, ended)).unwrap();
   for i in 0..3 {
     let sent = sent.clone();
     pool.execute(Box::new(move || sent.send(i).unwrap())).unwrap();
   }
-  drop(sent);
 
   pool.shutdown();
   gate.send(()).unwrap();
 
   let ran: Vec<_> = (0..3).map(|_| received.recv_timeout(WAIT).unwrap()).collect();
   assert_eq!(ran, vec![0, 1, 2]);
-  assert!(
-    received.recv_timeout(WAIT).is_err(),
-    "every task and with it every sender is gone once the thread has ended"
-  );
+  thread_ended.recv_timeout(WAIT).expect("the thread ends once the queue is empty");
 }
 
 #[test]
@@ -132,10 +155,15 @@ fn a_task_that_panics_ends_its_thread_and_the_pool_starts_the_next_one() {
 #[test]
 fn dropping_the_pool_shuts_it_down_after_its_queued_tasks() {
   let pool = ThreadPoolExecutor::new("pool", threads(1));
+  let (gate, gate_open) = mpsc::channel::<()>();
+  let (ended, thread_ended) = mpsc::channel();
   let (sent, received) = mpsc::channel();
+  pool.execute(gated_task_that_reports_its_thread_ending(gate_open, ended)).unwrap();
   pool.execute(Box::new(move || sent.send(()).unwrap())).unwrap();
 
   drop(pool);
+  gate.send(()).unwrap();
 
   received.recv_timeout(WAIT).expect("a task queued before the drop still runs");
+  thread_ended.recv_timeout(WAIT).expect("the drop asked the thread to end");
 }

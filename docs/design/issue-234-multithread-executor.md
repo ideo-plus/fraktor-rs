@@ -6796,7 +6796,7 @@ D1・D4、反論型の 2・5）に合わせて、閉じる文を実装済みの�
 
 | 段 | issue | 中身 |
 |:---|:---|:---|
-| 5a | #256 | permit を『待つ』にできるようにする。port の `ExecutorService`、adaptor-std の `ThreadPoolExecutor`・Pinned・スレッドの名前・`scaled_pool_size`、`Dispatchers` の登録表と dispatcher ごとの実行、断られたときの扱い（I15）、`BootstrapSetup` に当たる実行の場所の口。mailbox の実行は、プールのスレッドが permit を取って 1 本ずつ回す |
+| 5a | #256 | permit を『待つ』にできるようにする。port の `DispatcherExecutor`、adaptor-std の `ThreadPoolExecutor`・Pinned・スレッドの名前・`scaled_pool_size`、`Dispatchers` の登録表と dispatcher ごとの実行、断られたときの扱い（I15）、`BootstrapSetup` に当たる実行の場所の口。mailbox の実行は、プールのスレッドが permit を取って 1 本ずつ回す |
 | 5b | #1223 | `BlockingBoundedQueue`（`pushTimeOut > 0`）、§11.8 の L2、bounded が満杯のときのアクターのレベルの試験 |
 | 5c | #1224 | permit をなくし、mailbox の実行を並べる。`ExecutorState` の洗い出しと、`execution_permit.qnt` を置き換える仕様 |
 | 別 | #1225 | EventStream の設定の操作の原子性 |
@@ -6806,7 +6806,7 @@ D1・D4、反論型の 2・5）に合わせて、閉じる文を実装済みの�
 
 元帥が 5a に付けた条件（2026-12-05）：
 
-1. permit を『待つ』にしても、即 panic がデッドロックに変わらない。permit を持ったまま待つことが起きないことを、MBT（不変条件、Rust の再生、負の対照）で確かめる（11.14.5）
+1. permit を『待つ』にしても、即 panic がデッドロックに変わらない。permit を持ったまま待つことが起きないことを、MBT（不変条件、Rust の再生、負の対照）で確かめる（11.14.5）。MBT で確かめるのは、系のライブラリが入る待ち（permit どうしの待ちと、`await_envelope` などライブラリ自身の眠り）である。利用者のコードが `receive` の中で入る待ち（ラッチ、blocking の ask）は、ライブラリからは見えず、下の「残る差」に置く
 2. 5a の直列の実行は、原典の並列度との一時的なずれとして `docs/pekko-differences.md` に載せ、#1224 を参照する。台帳では移植済みに数えない
 3. 原典の DispatcherActorsSpec と ConsistencySpec を 5a で実際に移して、直列でも通ることを確かめる。通らなければ、観測できる意味論の差があるので、止めて中将へ上げる
 「同時に実行中の mailbox の最大数」は足さない（11.14.2）。§7.5 の S1〜S7 と P1〜P3 は、ローカルの Rust のビルドが止まっている間は未測と書く。
@@ -6822,12 +6822,12 @@ D1・D4、反論型の 2・5）に合わせて、閉じる文を実装済みの�
 
 **dispatcher の実行器**：原典の dispatcher は `ExecutorService` を持ち、`execute` は `RejectedExecutionException` で断りうる
 （`Dispatcher.scala:146-172`）。公開の `TaskExecutor::execute` は断りを返せない。シグネチャは変えず
-（変えるなら中将へ question）、port に `ExecutorService`（`execute(task) -> Result<(), RejectedExecution>`、`shutdown`）を
-足す。`TaskExecutor` を包む実装は断らない（原典の `ec.execute(command)` と同じ）。
+（変えるなら中将へ question）、port に `DispatcherExecutor`（`execute(task) -> Result<(), RejectedExecution>`、`shutdown`）を
+足す。名前の `…Service` は syn-check の `ambiguous-suffix` に当たるので、Java の `ExecutorService` の名前は使わない。`TaskExecutor` を包む実装は断らない（原典の `ec.execute(command)` と同じ）。
 
 | 置き場所 | 型 | 中身 |
 |:---|:---|:---|
-| port `dispatch` | trait `ExecutorService` | `execute`、`shutdown`。Java の `ExecutorService` の役 |
+| port（crate の根） | trait `DispatcherExecutor` と `RejectedExecution` | `execute`、`shutdown`。Java の `ExecutorService` と `RejectedExecutionException` の役 |
 | kernel `dispatch` | `MessageDispatcher` の `register_for_execution` | `canBeScheduledForExecution` と `setAsScheduled` のあと `execute`。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）、呼び手にエラー。§3.5 と I15 |
 | kernel `dispatch` | `Dispatchers` | 今の引くだけの表に、id から dispatcher（実行器と throughput と期限）への登録を足す。§3.2 の表の行 |
 | adaptor-std | `ThreadPoolExecutor` | 固定の N 本。`Mutex<VecDeque<Task>>` と `Condvar`。スレッドの名前は `<システム名>-<dispatcher id>-<番号>` |
@@ -6852,10 +6852,14 @@ D1・D4、反論型の 2・5）に合わせて、閉じる文を実装済みの�
 
 W1 により、待っているスレッドは何も持たないので、待ちの向きの環はできない。
 
-**残る差（`docs/pekko-differences.md` に一時的として載せる）**：permit を持った `receive` が、別のスレッドが系を呼んで
-初めて解ける待ち（利用者のラッチなど）に入ると、今は相手が panic するが、5a では止まったままになる。原典は
-別々のアクターを並べて走らせるので止まらない。5c（#1224）で permit をなくして直す。blocking の ask の待ちは、
-今の `WaitDrivers` が待つスレッドで系を回すので止まらない。
+**残る差（`docs/pekko-differences.md` に一時的として載せる）**：利用者のコードが `receive` の中で入る待ちは、5a では
+permit を持ったままになる。5c（#1224）で permit をなくして直す。原典は別々のアクターを並べて走らせるので、どれも止まらない。
+
+- 別のスレッドが系を呼んで初めて解ける待ち（利用者のラッチなど）：今は相手が panic するが、5a では止まったままになる
+- 同じ系のアクターへの blocking の ask：`WaitDrivers` が待つスレッドで系を回すのは、そのスレッドが `attach_wait_driver`
+  で登録されているときだけである。プールのスレッドは登録しない（中将の確認、2026-12-05：プールのある系では blocking の
+  待ちは系を回さない。5a-2 で入れる）。そのため、プールのスレッドの `receive` の中の ask は、応答側の mailbox が permit を取れず、期限まで
+  応答を受け取れない。原典では、応答側は別のスレッドで動く
 
 #### 11.14.5 5a の Quint と MBT
 
