@@ -69,7 +69,7 @@ KNOWN_MISSES = (
      "use dispatcher in deployment config"),
     ("#1186", "Pool の routee に deployment の節を当てない",
      "actor-tests/src/test/scala/org/apache/pekko/routing/ConfiguredLocalRoutingSpec.scala",
-     "be overridable in config"),
+     "not get confused when trying to wildcard-configure children"),
     ("#1181", "debug.lifecycle が監督・起動・再起動・停止完了を記録しない",
      "actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala",
      "log LifeCycle events if requested"),
@@ -77,11 +77,11 @@ KNOWN_MISSES = (
 # Spec の件数の突き合わせでは見つからない既知の漏れと、その理由。
 UNCATCHABLE = (
     ("#1230", "親の停止と開始の再試行で子に Terminate を送る順（原典は名前の順）",
-     "原典の Spec に子の順を観測するケースが無い"),
+     "原典の Spec に子の順を観測するケースが無い（SupervisorHierarchySpec の未移植の 2 件も順を見ない）"),
     ("#1222", "既定の pre_restart・Suspend・Resume・生き残りの Recreate の子の順",
      "原典の Spec に子の順を観測するケースが無い"),
     ("#1211", "scheduler の close で TaskRunOnClose が失敗したときの log",
-     "SchedulerSpec の該当ケースは移植済みで件数は揃っている。移植した試験が log を観測していない"),
+     "原典の SchedulerSpec の「run TaskRunOnClose when Scheduler is closed」は失敗する task を流さず、log を観測しない"),
 )
 
 _TYPE_DEF = re.compile(r"\b(?:struct|enum|trait|type)\s+([A-Z]\w*)")
@@ -225,14 +225,26 @@ def build_rows(nodes: list[dict], impl: Implementation) -> list[Row]:
 
 
 def gaps(rows: list[Row]) -> list[Row]:
-    found = [r for r in rows if r.evidence is not None and r.gap > 0]
+    """実装の根拠があり、移植が足りないノード。unported は件数の概数が 0 でも載せる。"""
+    found = [r for r in rows if r.evidence is not None and (r.gap > 0 or r.status == "unported")]
     return sorted(found, key=lambda r: (PRIORITY_ORDER.index(r.priority), -r.gap, r.node_id))
 
 
-def known_miss_errors(found: list[Row]) -> list[str]:
-    ids = {r.node_id for r in found}
-    return [f"{bug}: {node_id} が一覧に無い（既知の漏れを拾えていない）"
-            for bug, _, node_id, _ in KNOWN_MISSES if node_id not in ids]
+def known_miss_errors(rows: list[Row]) -> list[str]:
+    """既知の漏れのノードが、移植の不足を残したまま一覧から落ちていれば誤りにする。
+
+    移植が済んで不足が 0 になったノードが一覧から消えるのは正しいので、誤りにしない。
+    """
+    by_id = {r.node_id: r for r in rows}
+    listed = {r.node_id for r in gaps(rows)}
+    errors = []
+    for bug, _, node_id, _ in KNOWN_MISSES:
+        row = by_id.get(node_id)
+        if row is None:
+            errors.append(f"{bug}: {node_id} が台帳の対象に無い")
+        elif row.node_id not in listed and (row.gap > 0 or row.status == "unported"):
+            errors.append(f"{bug}: {node_id} が一覧に無い（既知の漏れを拾えていない）")
+    return errors
 
 
 def _short(row: Row) -> str:
@@ -262,7 +274,8 @@ def render_header(tag: str) -> list[str]:
         "- red と green のノードは、原典の件数から移植・承認済みの除外・作らないを引いた残りを不足とする",
         "- unported のノードは、Spec の主題（クラス名から Spec・Test を外した名前）が fraktor の本番コードに"
         "あるときだけ載せる。根拠は、原典の定義ファイル（`.scala`）を挙げたコメント、名前がその語で始まる型、"
-        "その語のファイル名の順に探す。件数は台帳の `test_cases_approx`（概数）",
+        "その語のファイル名の順に探す。根拠は名前の一致による候補で、実装の確認ではない（型やファイルの"
+        "名前が主題の語で始まるだけのものを含む）。件数は台帳の `test_cases_approx`（概数）",
         "- 優先度は原典のパッケージで決める: "
         + "。".join(f"{p} は{PRIORITY_REASON[p]}" for p in PRIORITY_ORDER),
         "",
@@ -281,15 +294,21 @@ def render_summary(found: list[Row]) -> list[str]:
     return lines
 
 
-def render_known(found: list[Row]) -> list[str]:
-    by_id = {r.node_id: r for r in found}
+def render_known(rows: list[Row]) -> list[str]:
+    listed = {r.node_id for r in gaps(rows)}
+    by_id = {r.node_id: r for r in rows}
     lines = ["## 既知の漏れの検出（負の対照）", "",
              "原典の試験を先に移していれば見つかった漏れが、一覧に載ることを確かめる。"
-             "載らなければ `check` が失敗する。", "",
+             "移植の不足が残ったまま載らなければ `check` が失敗する（移植が済んで消えるのは正しい）。", "",
              "| bug | 漏れ | ノード | 拾えたはずの原典のケース | 一覧での扱い |", "|---|---|---|---|---|"]
     for bug, what, node_id, case in KNOWN_MISSES:
         row = by_id.get(node_id)
-        where = f"{row.priority}・{row.status}・不足 {row.gap}" if row else "載っていない"
+        if row is None:
+            where = "台帳の対象に無い"
+        elif row.node_id in listed:
+            where = f"{row.priority}・{row.status}・不足 {row.gap}"
+        else:
+            where = "移植済み（不足 0）" if row.gap == 0 and row.status != "unported" else "載っていない"
         lines.append(f"| {bug} | {what} | `{node_id.rsplit('/', 1)[-1]}` | \"{case}\" | {where} |")
     lines += ["", "件数の突き合わせでは見つからない漏れもある。"
               "これらは原典の実装との読み合わせで見つかった。", "",
@@ -320,7 +339,7 @@ def render_unmatched(rows: list[Row]) -> list[str]:
 
 def render(rows: list[Row], tag: str) -> str:
     found = gaps(rows)
-    parts = (render_header(tag), render_summary(found), render_known(found),
+    parts = (render_header(tag), render_summary(found), render_known(rows),
              render_gaps(found), render_unmatched(rows))
     return "\n".join(line for part in parts for line in part).rstrip("\n") + "\n"
 
@@ -330,7 +349,7 @@ def generate(ledger: Path, crates: Path, pekko: Path) -> tuple[str, list[str]]:
     pekko_baseline.source_tag(baseline, pekko)
     impl = index_implementation(crates, pekko)
     rows = build_rows(rollup.load_nodes(str(ledger)), impl)
-    return render(rows, baseline.tag), known_miss_errors(gaps(rows))
+    return render(rows, baseline.tag), known_miss_errors(rows)
 
 
 def main(argv: list[str] | None = None) -> int:

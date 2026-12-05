@@ -4,6 +4,7 @@
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -109,13 +110,26 @@ class SpecPortGapsTest(unittest.TestCase):
         self.assertNotIn("stream-tests", {r.module for r in rows})
 
     def test_known_misses_are_listed(self):
-        _, found = self.found()
-        self.assertEqual(gaps.known_miss_errors(list(found.values())), [])
+        rows, _ = self.found()
+        self.assertEqual(gaps.known_miss_errors(rows), [])
+
+    def test_a_known_miss_that_is_fully_ported_is_not_an_error(self):
+        rows, _ = self.found()
+        ported = [replace(r, status="green", approx=False, total=9, ported=9)
+                  if r.node_id == LOGGING else r for r in rows]
+        self.assertNotIn(LOGGING, {r.node_id for r in gaps.gaps(ported)})
+        self.assertEqual(gaps.known_miss_errors(ported), [])
+        self.assertIn("移植済み（不足 0）", gaps.render(ported, "v2.0.0"))
+
+    def test_unported_node_with_evidence_is_listed_even_with_zero_approx_cases(self):
+        rows, _ = self.found()
+        zero = [replace(r, total=0) if r.node_id == DISPATCHERS else r for r in rows]
+        self.assertIn(DISPATCHERS, {r.node_id for r in gaps.gaps(zero)})
 
     def test_negative_control_missing_implementation_drops_the_known_miss(self):
         rows, found = self.found(with_dispatchers=False)
         self.assertNotIn(DISPATCHERS, found)
-        errors = gaps.known_miss_errors(list(found.values()))
+        errors = gaps.known_miss_errors(rows)
         self.assertEqual(len(errors), 1)
         self.assertTrue(errors[0].startswith("#1167"))
         self.assertIn("DispatchersSpec.scala", gaps.render(rows, "v2.0.0").split("## 実装の根拠が見つからない")[1])
