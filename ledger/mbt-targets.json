@@ -381,6 +381,18 @@
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47473134095/job/145526225372"
         }
       }
+    },
+    "bug-1166": {
+      "issue": 1166,
+      "behavior": "TestProbe に PoisonPill を送ると probe が止まり、watch している側に Terminated が一度だけ届く。PoisonPill は受信キューに入らない",
+      "spec": "crates/fraktor-testkit/specs/test_probe_poison_pill.qnt",
+      "module": "test_probe_poison_pill",
+      "run": "poisonPillStopsTheWatchedProbeTest",
+      "replay": "test-probe-poison-pill",
+      "evidence": {
+        "operation": "watcher の probe が target の probe を watch し、ふつうのメッセージ、PoisonPill、ふつうのメッセージ、PoisonPill の順に送る",
+        "observation": "最初の PoisonPill で target が止まり、watcher に Terminated が一度届く。止まる前のメッセージだけが target の受信キューに入り、PoisonPill は入らない"
+      }
     }
   },
   "retired": {}
