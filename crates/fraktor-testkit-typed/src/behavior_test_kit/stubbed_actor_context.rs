@@ -57,7 +57,13 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Creates the context of the actor at `path` with `uid`.
   pub(crate) fn at(path: ActorPath, uid: i32) -> Self {
     let dead_letters = TestInbox::at(Self::system_root().with_child("deadLetters"), next_uid());
-    Self { self_inbox: TestInbox::at(path, uid), dead_letters, current: None, unhandled: Vec::new(), effects: VecDeque::new() }
+    Self {
+      self_inbox: TestInbox::at(path, uid),
+      dead_letters,
+      current: None,
+      unhandled: Vec::new(),
+      effects: VecDeque::new(),
+    }
   }
 
   /// Returns the path of the user guardian of the stubbed system.
