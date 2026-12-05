@@ -1355,6 +1355,39 @@ fn weak_handle_child_whose_mailbox_throws_is_refused_with_the_thrown_value_as_ca
   assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
 
+// A weak handle can name a router head as the parent of an ordinary child.
+// Only a routee a head starts lets the thrown value unwind, so this child is
+// refused with the value as its cause like any other (ActorRefProvider.scala
+// L711-725).
+#[test]
+fn weak_handle_child_of_a_router_head_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
+  let mut system = error_mailbox_system("ThrowingWeakChildOfRouterHeadMailbox");
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let head =
+    system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()).with_router(router), "router").unwrap();
+  system.run_until_idle();
+  let starts = Arc::new(AtomicUsize::new(0));
+  let refused = system.downgrade().try_spawn_child(
+    &head,
+    counting_props(&starts).with_mailbox(ERROR_MAILBOX),
+    None,
+    SupervisorStrategy::default_strategy(),
+  );
+
+  let error = match refused {
+    | Err(ActorCreationError::Configuration(error)) => error,
+    | other => panic!("expected ConfigurationException for a throwing mailbox, got {other:?}"),
+  };
+  assert!(
+    error
+      .to_string()
+      .starts_with("configuration problem while creating [pekko://ThrowingWeakChildOfRouterHeadMailbox/user/router/$"),
+    "unexpected message: {error}"
+  );
+  assert_eq!(error.with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
 /// A queue factory that makes `queues` queues and throws on the next one.
 struct ThrowsAfter(AtomicUsize);
 
