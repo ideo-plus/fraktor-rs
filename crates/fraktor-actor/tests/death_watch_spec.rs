@@ -296,13 +296,16 @@ fn start_watching(spec: &FraktorSpec, supervisor: &ActorRef, target: &ActorRef) 
 }
 
 // Original: `def expectTerminationOf(actorRef: ActorRef)`.
-fn expect_termination_of(spec: &mut FraktorSpec, actor: &ActorRef) {
+// Returns the sender of the notice: a `Watcher` forwards it with the
+// terminated actor as the sender, and an actor that tells it names itself.
+fn expect_termination_of(spec: &mut FraktorSpec, actor: &ActorRef) -> ActorRef {
   let max = spec.test_kit_settings().dilated(seconds(5));
   let received = spec.test_kit_mut().receive_n(1, max);
   let wrapped = received[0]
     .downcast_ref::<WrappedTerminated>()
     .unwrap_or_else(|| panic!("{actor}: Stopped or Already terminated when linking"));
   assert_eq!(wrapped.0.target(), actor, "{actor}: Stopped or Already terminated when linking");
+  received[0].sender().clone()
 }
 
 // --- "The Death Watch must" ---
@@ -349,8 +352,12 @@ fn notify_with_all_monitors_with_one_terminated_message_when_an_actor_is_stopped
   terminal.tell(PoisonPill, spec.test_actor());
 
   expect_termination_of(&mut spec, &terminal);
-  expect_termination_of(&mut spec, &terminal);
-  expect_termination_of(&mut spec, &terminal);
+  // The original checks only the two notices. The port also checks that they
+  // come from the watching `monitor1` and `monitor3`, not from `monitor2`.
+  assert_ne!(expect_termination_of(&mut spec, &terminal), monitor2);
+  assert_ne!(expect_termination_of(&mut spec, &terminal), monitor2);
+  let no_message = spec.test_kit_settings().expect_no_message_default_timeout();
+  spec.test_kit_mut().expect_no_message(no_message);
 
   spec.system_mut().stop(&monitor1);
   spec.system_mut().stop(&monitor2);
@@ -401,8 +408,12 @@ fn notify_with_current_monitors_with_one_terminated_message_when_an_actor_is_sto
 
   terminal.tell(PoisonPill, spec.test_actor());
 
-  expect_termination_of(&mut spec, &terminal);
-  expect_termination_of(&mut spec, &terminal);
+  // The original checks only the two notices. The port also checks that they
+  // come from the watching `monitor1` and `monitor3`, not from `monitor2`.
+  assert_ne!(expect_termination_of(&mut spec, &terminal), monitor2);
+  assert_ne!(expect_termination_of(&mut spec, &terminal), monitor2);
+  let no_message = spec.test_kit_settings().expect_no_message_default_timeout();
+  spec.test_kit_mut().expect_no_message(no_message);
 
   spec.system_mut().stop(&monitor1);
   spec.system_mut().stop(&monitor2);

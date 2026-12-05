@@ -51,7 +51,7 @@
 | notify with one Terminated message when an Actor is stopped | `notify_with_one_terminated_message_when_an_actor_is_stopped` |
 | notify with one Terminated message when an Actor is already dead | `notify_with_one_terminated_message_when_an_actor_is_already_dead` |
 | notify with all monitors with one Terminated message when an Actor is stopped | `notify_with_all_monitors_with_one_terminated_message_when_an_actor_is_stopped` |
-| notify with _current_ monitors with one Terminated message when an Actor is stopped | `notify_with_current_monitors_with_one_terminated_message_when_an_actor_is_stopped` |
+| notify with _current_ monitors with one Terminated message when an Actor is stopped | `notify_with_current_monitors_with_one_terminated_message_when_an_actor_is_stopped`。原典は2件の通知だけを確かめる。Rust はさらに、どちらの通知も監視をやめた `monitor2` から来ていないことと、3件目が来ないことを確かめる |
 | notify with a Terminated message once when an Actor is stopped but not when restarted | `notify_with_a_terminated_message_once_when_an_actor_is_stopped_but_not_when_restarted`。原典の `List(classOf[Exception])` の decider は、どの失敗も再起動する |
 | fail a monitor which does not handle Terminated() | `fail_a_monitor_which_does_not_handle_terminated`。原典の `handleFailure` の上書きの代わりに、decider が `FF` を子を送り手にして送る |
 | be able to watch a child with the same name after the old died | `be_able_to_watch_a_child_with_the_same_name_after_the_old_died` |
