@@ -31,13 +31,16 @@
 #![no_std]
 
 extern crate alloc;
+// The bundle defines the execution host the binary links, and nothing else
+// here names it.
+extern crate fraktor_actor as _;
 
 pub mod compat;
 
 use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::time::Duration;
 
-use fraktor_actor::kernel::{
+use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
   actor_system::ActorSystem,
@@ -250,7 +253,7 @@ pub fn resolve_from_receive(log: &Log, probe: fn() -> usize) {
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod cortex_m_single_core {
   use cortex_m::peripheral::{scb::VectActive, SCB};
-  use fraktor_actor::kernel::actor_system::ActorSystem;
+  use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
   /// The active vector: 0 in thread mode, the exception or interrupt
   /// number in a handler.

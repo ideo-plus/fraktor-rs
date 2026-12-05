@@ -226,4 +226,23 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 
 並行と actor の寿命には広げない。
 
+## 本番の CI（#1198）
+
+試行の結果を受けて、Lean の検証を main に置き、`.github/workflows/lean-verify.yml`（Lean Verify）で流す。必須の検査（Fraktor CI Gate）には入れない。
+
+- 起動：`bits.rs`、`round_up.rs`、`tools/lean-verification/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
+- 中身：Charon と Aeneas で Lean を生成し、証明を再生成した Lean に対して `lake build` で確かめる。ブランチに置いた生成物との差分は警告だけにする。続けて、`round_up` の手書きのモデルと Rust の対応の試験を流す。
+
+置く前に決めることの3つは、次のように決めた。
+
+| 決めること | 決めたこと | 理由 |
+|---|---|---|
+| Lean の置き場所 | `tools/lean-verification/`（Lean の project と、対応の試験の小さな bin `correspondence/`） | `tools/` には、workspace に入らない検証の道具（`license-headers`、`kernel-source-tests`、`syn-check` など）がすでに並ぶ。新しい最上位のディレクトリを作らずに済む。syn-check とライセンスヘッダーの検査は `crates/` を見るので、Lean の置き場所はその外に置く |
+| Aeneas の tarball の写し先 | 当面は、上流の release の URL から取る。sha256 を workflow に固定して検め、`actions/cache` に載せる。この repo の release に写す案は、タグを作るのでオーナーの判断を待つ。写しができたら、取る先をそこへ切り替える | sha256 の固定で、上流の中身が差し替わっても気づける。cache は 7 日読まれないと消えるが、週1回の定時（main の run）が読み続ける。上流の release が消え、しかも cache も消えたときだけ取れなくなる。そのときは写しへ切り替える |
+| `.lake` の cache | `tools/lean-verification/.lake`（Mathlib を含む）と、Aeneas のライブラリの `.lake` を、`actions/cache` に載せる。鍵は Aeneas のタグと、`lean-toolchain`・`lake-manifest.json` の hash | 試行の CI では、`lake build` の 166〜254 秒の大半が Aeneas のライブラリの再 build で、Mathlib の取得にも 67〜91 秒かかった。main の定時の run が作った cache は、どの PR からも読める（PR が作った cache は、その PR からしか読めない） |
+
+Aeneas の版を上げるときは、`AENEAS_TAG` と2つの sha256 を一緒に変える。cache の鍵が変わるので、古い cache は使われない。
+
+作業ブランチ `probe/1148-lean-pilot` は、この workflow が main に入ったら消す。
+
 Refs #1148

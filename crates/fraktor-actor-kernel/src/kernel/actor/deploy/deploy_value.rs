@@ -21,6 +21,7 @@ use alloc::string::String;
 use super::deployed_router::DeployedRouter;
 use super::deployment_section::DeploymentSection;
 use super::scope::Scope;
+use crate::kernel::actor::Props;
 
 /// A deployment: the section that was read for a path, the router it
 /// was interpreted into, and the scope, dispatcher and mailbox it
@@ -43,4 +44,24 @@ pub struct Deploy {
   pub dispatcher: String,
   /// The mailbox name; empty is `NoMailboxGiven`.
   pub mailbox: String,
+}
+
+impl Deploy {
+  /// Returns `props` with the dispatcher and mailbox this deployment
+  /// names, each kept from `props` when the deployment names none.
+  ///
+  /// Mirrors the table `LocalActorRefProvider.actorOf` applies to a
+  /// deployment found for a creation that is not a router: a
+  /// deployment's dispatcher and mailbox override the ones in `props`.
+  /// `DispatcherSameAsParent` (`..`) is passed through as a name, so the
+  /// creation is refused as an unknown dispatcher until the parent's
+  /// dispatcher can be inherited.
+  pub(crate) fn override_props(&self, props: Props) -> Props {
+    let props = if self.dispatcher.is_empty() { props } else { props.with_dispatcher(&self.dispatcher) };
+    if self.mailbox.is_empty() {
+      props
+    } else {
+      props.with_mailbox(&self.mailbox)
+    }
+  }
 }
