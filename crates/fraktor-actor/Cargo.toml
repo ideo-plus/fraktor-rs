@@ -18,10 +18,12 @@ workspace = true
 [features]
 default = ["std"]
 std = ["dep:fraktor-actor-adaptor-std", "fraktor-actor-kernel/blocking-api", "critical-section/std"]
+tokio = ["std", "dep:fraktor-actor-adaptor-tokio"]
 test-support = ["fraktor-actor-kernel/test-support"]
 
 [dependencies]
 fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }
+fraktor-actor-adaptor-tokio = { path = "../fraktor-actor-adaptor-tokio", optional = true }
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 
@@ -37,3 +39,9 @@ fraktor-testkit = { path = "../fraktor-testkit" }
 itf = "0.4.0"
 quint-connect = "0.1.2"
 serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
+
+[[test]]
+name = "port_contract"
+path = "tests/port_contract/main.rs"
+required-features = ["std"]

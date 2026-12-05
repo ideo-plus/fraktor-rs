@@ -30,9 +30,11 @@ cargo fmt --all -- --check
 
 echo "==> [rust 2/7] cargo clippy"
 cargo clippy -j "$jobs" --workspace --all-targets -- -D warnings
+cargo clippy -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract -- -D warnings
 
 echo "==> [rust 3/7] cargo test"
-cargo test -j "$jobs" --workspace
+cargo test -j "$jobs" --locked --workspace
+cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract
 
 echo "==> [rust 4/7] cargo check (no_std, thumbv7em)"
 cargo check -j "$jobs" -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
