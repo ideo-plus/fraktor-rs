@@ -562,7 +562,7 @@ R5 の panic の無さ、G1〜G7 は main でも通った。
 |:---|:---|
 | D1 | `start_dead_letter_listener` は動いているリスナーを置き換える |
 | D2 | `impl Setup for DeadLetterSettings`。`with_setup` が読む。FraktorSpec に setup を受ける constructor は足さない |
-| D4 | 系の stream の debug の旗の口は足さない。`EventStreamSpec` の 13・14・16・17 番は別の stream のまま |
+| D4 | 系の stream の debug の旗の口は足さない。`EventStreamSpec` の 13・14・16・17 番は別の stream のまま（#1360 で取り消した。`DebugSettings::with_event_stream` を足し、4件は系の stream で確かめる） |
 | D5 | 既定のリスナーは開始の時点の時計を使う |
 | D6 | #240 はこの設計に入れない（§2.7 の 1 回の道は #240 に足す） |
 

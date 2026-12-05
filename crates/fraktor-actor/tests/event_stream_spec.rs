@@ -27,22 +27,19 @@
 // explicitly on the stream before it subscribes: Pekko reads the relation from
 // `Class.isAssignableFrom`, the port from the declared subclasses.
 //
-// Five differences need a note:
-//   * The original names loggers, the log level, and the unhandled-message
-//     switch in configuration text. The goal does not read configuration text,
-//     so the port passes the same choices programmatically: the loggers and the
-//     level go to `start_default_loggers`, the unhandled forwarder is started by
-//     `start_unhandled_message_forwarder`, and the debug flag is the second
-//     argument of `EventStream::new`.
+// Four differences need a note:
+//   * The original names loggers, the log level, the unhandled-message
+//     switch, and the event stream debug flag in configuration text. The goal
+//     does not read configuration text, so the port passes the same choices
+//     programmatically: the loggers and the level go to
+//     `start_default_loggers`, the unhandled forwarder is started by
+//     `start_unhandled_message_forwarder`, the debug flag of a stream the case
+//     builds itself is the second argument of `EventStream::new`, and the
+//     debug flag of a system's stream (`configUnhandledWithDebug`) is
+//     `DebugSettings::with_event_stream` in the system's setup.
 //   * The two null cases (subscribe and unsubscribe) pass `None`, which is the
 //     owner decision that maps Scala's `null` to `Option`; the rejection is the
 //     `NullSubscriber` whose message is "subscriber is null".
-//   * Cases 13 to 17 reach the stream as `sys.eventStream` of a freshly started
-//     system, whose start-up already ran the unsubscriber with the configured
-//     debug flag. The port has no way to turn on the debug flag of a system's
-//     stream (decision D4 of the #431 and #441 design), so cases 13, 14, 16 and
-//     17 build `EventStream::new(<system>, true)` and call `start_unsubscriber`
-//     themselves; the state those cases observe is the same.
 //   * Case 14 uses an actor of the same system as the stream, and cases 16 and
 //     17 use probes of that system. The original takes them from another
 //     system; the cross-system variants of cases 14 and 16-17 are
@@ -67,11 +64,12 @@ use fraktor_actor_kernel::kernel::actor::logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Props, UnhandledMessage,
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DebugSettings, PoisonPill, Props, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 use fraktor_testkit::test_kit::TestProbe;
@@ -207,6 +205,19 @@ struct Cc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CcAtBt;
+
+// Original: `configUnhandledWithDebug`, which turns on
+// `pekko.actor.debug.event-stream` and `pekko.actor.debug.unhandled` and turns
+// off `pekko.log-dead-letters`. The cases that use it read only the debug
+// events of the subscriptions and of the unsubscriber, so the port passes the
+// two settings those depend on: the event stream debug flag and no dead letter
+// listener.
+fn spec_with_event_stream_debug(system_name: &str) -> FraktorSpec {
+  let setup = ActorSystemSetup::empty()
+    .and(DebugSettings::defaults().with_event_stream(true))
+    .and(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
+  FraktorSpec::with_setup(system_name, setup)
+}
 
 // Original: the class and trait hierarchy that `classOf` answers in Pekko.
 // `CcAtBt` extends `CC`, `ATT`, and `BTT`; the declarations repeat the original
@@ -647,9 +658,8 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_subscribe_a
 // Original: `"unsubscribe an actor on its termination" in { ... }`
 #[test]
 fn an_event_stream_must_unsubscribe_an_actor_on_its_termination() {
-  let mut spec = FraktorSpec::new("EventStreamSpecUnsubscribeOnTerminated");
-  let stream = EventStream::new(spec.system().downgrade(), true);
-  stream.start_unsubscriber();
+  let mut spec = spec_with_event_stream_debug("EventStreamSpecUnsubscribeOnTerminated");
+  let stream = spec.system().event_stream();
   let mut a1 = TestProbe::new(spec.system_mut());
   let mut a2 = TestProbe::new(spec.system_mut());
   let a1_ref = a1.ref_handle();
@@ -675,9 +685,8 @@ fn an_event_stream_must_unsubscribe_an_actor_on_its_termination() {
 // Original: `"unsubscribe the actor, when it subscribes already in terminated state" in { ... }`
 #[test]
 fn an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_terminated_state() {
-  let mut spec = FraktorSpec::new("EventStreamSpecUnsubscribeTerminated");
-  let stream = EventStream::new(spec.system().downgrade(), true);
-  stream.start_unsubscriber();
+  let mut spec = spec_with_event_stream_debug("EventStreamSpecUnsubscribeTerminated");
+  let stream = spec.system().event_stream();
   let mut probe = TestProbe::new(spec.system_mut());
 
   let terminated = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
@@ -715,9 +724,8 @@ fn an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice()
 // Original: `"unwatch an actor from unsubscriber when that actor unsubscribes from the stream" in { ... }`
 #[test]
 fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsubscribes_from_the_stream() {
-  let mut spec = FraktorSpec::new("MustUnregisterDuringUnsubscribe");
-  let stream = EventStream::new(spec.system().downgrade(), true);
-  stream.start_unsubscriber();
+  let mut spec = spec_with_event_stream_debug("MustUnregisterDuringUnsubscribe");
+  let stream = spec.system().event_stream();
   let mut a1 = TestProbe::new(spec.system_mut());
   let a2 = TestProbe::new(spec.system_mut());
   let a2_ref = a2.ref_handle();
@@ -734,9 +742,8 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
 // Original: `"unwatch an actor from unsubscriber when that actor unsubscribes from channels it subscribed" in { ... }`
 #[test]
 fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsubscribes_from_channels_it_subscribed() {
-  let mut spec = FraktorSpec::new("MustUnregisterWhenNoMoreChannelSubscriptions");
-  let stream = EventStream::new(spec.system().downgrade(), true);
-  stream.start_unsubscriber();
+  let mut spec = spec_with_event_stream_debug("MustUnregisterWhenNoMoreChannelSubscriptions");
+  let stream = spec.system().event_stream();
   declare_event_stream_hierarchy(&stream);
   let mut a1 = TestProbe::new(spec.system_mut());
   let a2 = TestProbe::new(spec.system_mut());

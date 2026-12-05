@@ -19,7 +19,8 @@
 /// The values under `pekko.actor.debug` that an actor system reads.
 ///
 /// Mirrors the actor debug flags of Pekko's `ActorSystem.Settings`
-/// (`pekko.actor.debug.lifecycle` in `reference.conf`). The port has no
+/// (`pekko.actor.debug.lifecycle` and `pekko.actor.debug.event-stream` in
+/// `reference.conf`). The port has no
 /// configuration layer for them, so the values are handed in as a typed
 /// setup value and placed in the system's setup, where
 /// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
@@ -27,15 +28,17 @@
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DebugSettings {
   lifecycle: bool,
+  event_stream: bool,
 }
 
 impl crate::kernel::setup::Setup for DebugSettings {}
 
 impl DebugSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
-  /// `pekko.actor.debug.lifecycle = off`.
+  /// `pekko.actor.debug.lifecycle = off` and
+  /// `pekko.actor.debug.event-stream = off`.
   pub const fn defaults() -> Self {
-    Self { lifecycle: false }
+    Self { lifecycle: false, event_stream: false }
   }
 
   /// Returns a copy of these settings with `pekko.actor.debug.lifecycle`
@@ -49,5 +52,23 @@ impl DebugSettings {
   /// Returns whether `pekko.actor.debug.lifecycle` is enabled.
   pub const fn lifecycle(&self) -> bool {
     self.lifecycle
+  }
+
+  /// Returns a copy of these settings with `pekko.actor.debug.event-stream`
+  /// set to `enabled`.
+  ///
+  /// The system reads it when it builds its event stream, as Pekko's
+  /// `new EventStream(this, DebugEventStream)` does: with the flag on, the
+  /// stream publishes a debug event for each subscription, each removal, and
+  /// each watch and unwatch of its unsubscriber.
+  #[must_use]
+  pub const fn with_event_stream(mut self, enabled: bool) -> Self {
+    self.event_stream = enabled;
+    self
+  }
+
+  /// Returns whether `pekko.actor.debug.event-stream` is enabled.
+  pub const fn event_stream(&self) -> bool {
+    self.event_stream
   }
 }

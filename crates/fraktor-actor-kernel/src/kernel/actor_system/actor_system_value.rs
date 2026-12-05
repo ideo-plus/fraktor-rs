@@ -231,7 +231,13 @@ impl ActorSystem {
     );
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
-    let event_stream = EventStream::new(system, false);
+    let debug = setup
+      .get::<crate::kernel::actor::DebugSettings>()
+      .copied()
+      .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
+    // Pekko ActorSystemImpl (ActorSystem.scala:984):
+    // `new EventStream(this, DebugEventStream)`.
+    let event_stream = EventStream::new(system, debug.event_stream());
     Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
@@ -249,10 +255,6 @@ impl ActorSystem {
     if let Some(guardian) = guardian {
       Executor::lend(&executor, |executor| executor.install_user_guardian(guardian));
     }
-    let debug = setup
-      .get::<crate::kernel::actor::DebugSettings>()
-      .copied()
-      .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
     Executor::lend(&executor, |executor| executor.set_debug_lifecycle(debug.lifecycle()));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
