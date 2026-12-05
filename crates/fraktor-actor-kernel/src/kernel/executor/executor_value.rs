@@ -165,10 +165,10 @@ pub(crate) fn next_spawn_name() -> u64 {
 
 /// Returns the path of a child of `parent` named `name`, or under a
 /// generated name when none is given.
-fn child_path(parent: &ActorRef, name: Option<&str>) -> ActorPath {
+fn child_path(parent: &ActorPath, name: Option<&str>) -> ActorPath {
   match name {
-    | Some(name) => parent.path().with_child(name),
-    | None => parent.path().with_child(&alloc::format!("${}", next_spawn_name())),
+    | Some(name) => parent.with_child(name),
+    | None => parent.with_child(&alloc::format!("${}", next_spawn_name())),
   }
 }
 
@@ -681,8 +681,7 @@ enum RouterHeadMode {
 
 struct PoolRoutees {
   endpoint: Arc<RoutedEndpoint>,
-  props: Props,
-  count: usize,
+  routees: Vec<(ActorPath, Props)>,
 }
 
 /// Sends [`PoisonPill`] to `routee` only when it is a direct child of the
@@ -3821,12 +3820,15 @@ impl SharedTables {
     }
   }
 
-  /// Starts a routee that the pool `head` adds, with the props the head
-  /// verified: the deployment for the routee's path is not consulted, as
-  /// for the pool's first routees (#1186).
+  /// Starts a routee that the pool `head` adds while it runs.
+  ///
+  /// As the original's `context.actorOf` in the head, the deployment for
+  /// the routee's path overrides `props`, and a refused configuration fails
+  /// the head.
   pub(crate) fn spawn_pool_routee(&self, head: &ActorRef, props: Props) -> ActorRef {
     self.assert_can_spawn_under(head);
-    let path = child_path(head, None);
+    let path = child_path(&head.path(), None);
+    let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     self
       .spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit)
@@ -3850,7 +3852,7 @@ impl SharedTables {
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
-    let path = child_path(parent, name);
+    let path = child_path(&parent.path(), name);
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
     self.spawn_child_at(parent, props, path, strategy, origin)
@@ -3964,6 +3966,8 @@ impl SharedTables {
         require_unique_name,
       );
     };
+    let routees =
+      self.deployed_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?;
     let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred);
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
@@ -3988,7 +3992,7 @@ impl SharedTables {
       require_unique_name,
       capacities,
     )?;
-    let pool = PoolRoutees { endpoint: routed, props: routee_props, count: router_config.nr_of_instances };
+    let pool = PoolRoutees { endpoint: routed, routees };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
         | Some(entry) => entry.deferred_pool.replace(pool),
@@ -4001,18 +4005,48 @@ impl SharedTables {
     Ok(head_ref)
   }
 
+  /// Names the first routees of a pool at `head_path`, lets the deployment
+  /// for each routee's path override `routee_props`, and verifies the
+  /// result, before the head is registered.
+  ///
+  /// The original creates the routees with the head's `context.actorOf`
+  /// and fails the router's creation with a `ConfigurationException` that
+  /// names both the router's and the routees' configuration. The port
+  /// refuses the pool before anything is registered.
+  fn deployed_pool_routees(
+    &self,
+    head_path: &ActorPath,
+    props: &Props,
+    head_dispatcher: &str,
+    routee_props: &Props,
+    count: usize,
+  ) -> Result<Vec<(ActorPath, Props)>, ConfigurationException> {
+    (0..count)
+      .map(|_| {
+        let path = child_path(head_path, None);
+        let deployed = self.deployed_props(routee_props.clone(), &path);
+        self.verify_configuration(&deployed, &path).map_err(|routee| {
+          ConfigurationException::with_source(
+            alloc::format!(
+              "configuration problem while creating [{head_path}] with router dispatcher [{head_dispatcher}] and \
+               mailbox [{}] and routee dispatcher [{}] and mailbox [{}]",
+              Self::effective_mailbox(props.mailbox()),
+              Self::effective_dispatcher(routee_props.dispatcher()),
+              Self::effective_mailbox(routee_props.mailbox()),
+            ),
+            routee,
+          )
+        })?;
+        Ok((path, deployed))
+      })
+      .collect()
+  }
+
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
-    let mut initial_routees = Vec::with_capacity(pool.count);
-    for _ in 0..pool.count {
-      // A routee keeps the props the head verified: the deployment for its
-      // path is not consulted until a refused routee can fail the pool (#1186).
-      let result = self.spawn_child_at(
-        head,
-        pool.props.clone(),
-        child_path(head, None),
-        SupervisorStrategy::default_strategy(),
-        SpawnOrigin::Inherited,
-      );
+    let mut initial_routees = Vec::with_capacity(pool.routees.len());
+    for (path, props) in pool.routees {
+      let result =
+        self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Inherited);
       let Ok(routee_ref) = result else {
         break;
       };
