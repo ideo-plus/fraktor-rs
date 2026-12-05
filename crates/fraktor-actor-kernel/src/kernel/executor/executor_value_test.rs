@@ -1740,7 +1740,7 @@ impl ActorContext<'_> {
   /// Asks every child to stop, without unwatching any of them, as
   /// `ActorContext.stop` on each child does.
   pub(crate) fn stop_children(&mut self) {
-    for child in self.children_snapshot() {
+    for child in self.children() {
       self.stop(&child);
     }
   }
