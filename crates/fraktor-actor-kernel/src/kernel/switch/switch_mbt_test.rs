@@ -30,10 +30,9 @@
 use alloc::{format, vec::Vec};
 use std::sync::mpsc::{Receiver, Sender};
 
-use quint_connect::{
-  runner::{run_test, Config, TestConfig},
-  Driver, Result, State, Step,
-};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::Switch;
@@ -184,16 +183,31 @@ impl Drop for WorkerHandle {
   }
 }
 
+// How often a replay took a step that enters the switch again: a section
+// opened inside another, and a switch_on or switch_off inside an action.
+#[derive(Default)]
+struct Reached {
+  nested_entries: AtomicUsize,
+  flips_in_action: AtomicUsize,
+}
+
 struct SwitchDriver {
   switch: Arc<Switch>,
   worker: Option<WorkerHandle>,
   frames: Vec<FrameState>,
   on_at_lock: bool,
+  reached: Arc<Reached>,
 }
 
 impl Default for SwitchDriver {
   fn default() -> Self {
-    Self { switch: Arc::new(Switch::new(false)), worker: None, frames: Vec::new(), on_at_lock: false }
+    Self {
+      switch: Arc::new(Switch::new(false)),
+      worker: None,
+      frames: Vec::new(),
+      on_at_lock: false,
+      reached: Arc::new(Reached::default()),
+    }
   }
 }
 
@@ -205,6 +219,8 @@ impl SwitchDriver {
   fn enter(&mut self, frame: FrameState) {
     if self.frames.is_empty() {
       self.on_at_lock = frame.from;
+    } else {
+      self.reached.nested_entries.fetch_add(1, Ordering::Relaxed);
     }
     self.frames.push(frame);
   }
@@ -258,7 +274,12 @@ impl Driver for SwitchDriver {
         | _ => Err(std::io::Error::other("expected Ack::Acting").into()),
       },
       | "flip" => match self.call(Cmd::Flip, "flip")? {
-        | Ack::Flipped { changed: true } => Ok(()),
+        | Ack::Flipped { changed: true } => {
+          if self.frames.last().is_some_and(|frame| frame.acting) {
+            self.reached.flips_in_action.fetch_add(1, Ordering::Relaxed);
+          }
+          Ok(())
+        },
         | _ => Err(std::io::Error::other("expected Ack::Flipped(true)").into()),
       },
       | "actionSucceeds" => match self.call(Cmd::FinishAction(Ok(())), "actionSucceeds")? {
@@ -281,31 +302,14 @@ impl Driver for SwitchDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn switch_mbt() {
-  run_mbt("switch_mbt", "../../crates/fraktor-actor/specs/switch.qnt", None, "0x2a03", 50, 25, SwitchDriver::default());
-}
-
-// The runs whose trace takes a nested operation of the holder: random
-// traces may or may not reach them, so each is replayed on its own.
-const REENTRY_RUNS: [&str; 2] = ["actionSwitchesTheSameSwitchOffTest", "failingActionAfterANestedChangeTest"];
-
-#[test]
-#[ignore = "requires quint CLI on PATH; run via quint job"]
-fn switch_mbt_replays_the_reentry_runs() {
-  for run in REENTRY_RUNS {
-    let config = Config {
-      test_name: run.into(),
-      gen_config: TestConfig {
-        spec: "../../crates/fraktor-actor/specs/switch.qnt".into(),
-        main: None,
-        test: run.into(),
-        max_samples: Some(1),
-        seed: "0x2a03".into(),
-      },
-    };
-    if let Err(error) = run_test(SwitchDriver::default(), config) {
-      panic!("{run}: {error}");
-    }
-  }
+  let driver = SwitchDriver::default();
+  let reached = Arc::clone(&driver.reached);
+  run_mbt("switch_mbt", "../../crates/fraktor-actor/specs/switch.qnt", None, "0x2a03", 50, 25, driver);
+  // The traces are random; the replay counts only when it took the steps
+  // that enter the switch again (#1282), which a monitor that is not
+  // reentrant never acknowledges.
+  assert!(reached.nested_entries.load(Ordering::Relaxed) > 0, "no trace opened a section inside another");
+  assert!(reached.flips_in_action.load(Ordering::Relaxed) > 0, "no trace switched the switch inside an action");
 }
 
 type Mutant = TraceMutant<'static, SwitchState>;

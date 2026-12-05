@@ -605,9 +605,9 @@
       "spec": "crates/fraktor-actor/specs/switch.qnt",
       "module": "switch",
       "run": "actionSwitchesTheSameSwitchOffTest",
-      "replay": "switch-reentry-runs",
+      "replay": "switch",
       "evidence": {
-        "operation": "run actionSwitchesTheSameSwitchOffTest と failingActionAfterANestedChangeTest の固定トレースを再生する。1 つの作業スレッドが switch_on_with・switch_off_with を Switch 自身に対して呼び、その action の中で同じ Switch に switch_on・switch_off を呼ぶ。乱択のトレース（switch_mbt）は入れ子の locked・switch_*_with も含めて照合する",
+        "operation": "switch_mbt が switch.qnt の乱択のトレース（seed 0x2a03、50 本、25 段）を再生する。1 つの作業スレッドが switch_on_with・switch_off_with・locked を Switch 自身に対して呼び、その action や locked の閉包の中で、次の段の操作（入れ子の locked、switch_*_with、switch_on・switch_off）を同じ Switch に対して呼ぶ。再生は、入れ子の区間を開いた段と action の中で切り替えた段の数を数え、どちらかが 0 なら落ちる（手元の quint run で同じ seed のトレースはそれぞれ 247 段と 108 段を含む）",
         "observation": "入れ子の操作が戻って応答を返し、on・hasOwner（モニタの保持）・frames・onAtLock がモデルと一致する。action の失敗は入れ子の変更があっても状態を from に戻す",
         "pending": {
           "quint": "仕様の変異は Rust の再生の側（switch_mbt_rejects_each_mutant）で持ち、仕様の run にはしていない。CI の記録はまだない",
