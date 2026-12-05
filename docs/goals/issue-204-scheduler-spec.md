@@ -57,7 +57,7 @@ Pekko v2.0.0 の `SchedulerSpec.scala` にある39個のテスト宣言を、固
 | 180 | wheel 周期の整数倍の期限でも単発を実行する | `schedule_once_handles_timeouts_equal_to_multiple_of_wheel_period` |
 | 480 | 単発では `tick × Int.MaxValue` を受理し、1 tick 長い予約を `DelayTooLong` で拒否する | `lars_schedule_once_rejects_tasks_scheduled_too_far_into_the_future` |
 | 489 | 100万件を予約して500 ms 後に全件を取り消し、実行数と取消数の和が予約数に等しく、その後1秒は何も実行しない | `lars_schedule_once_survives_being_stressed_with_cancellation` |
-| 524 | 別スレッドがゼロ遅延の投入を続ける間に、2バケットの wheel に終了時実行タスクを100万件登録する。閉じたあとに全件が実行され、別スレッドの投入が合計で10回を超える。原典と同じく、登録の最中に何回進んだかは数えない。閉じるのは、別スレッドが10回を超えて進んだのを待ってから | `lars_schedule_once_survives_vicious_enqueueing` |
+| 524 | 別スレッドがゼロ遅延の投入を続ける間に、2バケットの wheel に終了時実行タスクを100万件登録する。閉じたあとに、実行された件数の合計が100万件であることを確かめる（時計が進むので、一部は閉じる前に実行される）。別スレッドの投入は合計で10回を超える。原典と同じく、登録の最中に何回進んだかは数えない。閉じるのは、別スレッドが10回を超えて進んだのを待ってから | `lars_schedule_once_survives_vicious_enqueueing` |
 | 554 | 時計が一度に進んでも、期限を過ぎた複数のバケットから4件を配送し、次の待機は1 tick、そのあと半 tick になる | `lars_executes_multiple_jobs_at_once_when_expiring_multiple_buckets` |
 | 569 | 駆動が5 tick 遅れても、取り込んだ予約を残り3 tick の期限まで発火させない | `lars_properly_defers_jobs_even_when_timer_thread_oversleeps` |
 | 584 | 2バケットの wheel が周回しても4件を期限順に配送する | `lars_correctly_wraps_around_wheel_rounds` |
