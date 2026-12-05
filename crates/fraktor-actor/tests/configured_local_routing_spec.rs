@@ -130,6 +130,39 @@ fn fail_with_an_exception_if_not_correct() {
   assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
 }
 
+// Original: `class SendRefAtStartup`, which sends its own handle to the test
+// actor when it starts.
+struct SendRefAtStartup(Arc<Mutex<Vec<ActorRef>>>);
+
+impl Actor for SendRefAtStartup {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.0.lock().unwrap().push(context.self_ref());
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+// The original's `expectNoMessage` after the three startups: the routees
+// match `/weird/*`, yet do not become routers of their own.
+#[test]
+fn not_get_confused_when_trying_to_wildcard_configure_children() {
+  let mut system = system();
+  let started = Arc::new(Mutex::new(Vec::new()));
+  let routee = Props::new({
+    let started = Arc::clone(&started);
+    move || SendRefAtStartup(Arc::clone(&started))
+  });
+  system.actor_of_named(routee.with_from_config(FromConfig::default()), "weird").unwrap();
+  system.run_until_idle();
+
+  let started = started.lock().unwrap();
+  let received: BTreeSet<String> =
+    started.iter().map(|routee| format!("/{}", routee.path().elements().join("/"))).collect();
+  let expected: BTreeSet<String> = ['a', 'b', 'c'].iter().map(|i| format!("/user/weird/${i}")).collect();
+  assert_eq!(received, expected);
+  assert_eq!(started.len(), 3, "{started:?}");
+}
+
 // Original: `class Parent`, which answers `(props, name)` with a child.
 struct Parent;
 
