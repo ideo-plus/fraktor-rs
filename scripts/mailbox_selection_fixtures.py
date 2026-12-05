@@ -18,7 +18,7 @@ SPECS = (
     )),
     ("router_mailbox_selection", "0x837", (
         "withoutHeadMailbox", "withoutHeadCheck", "withoutRouteeDispatcherCheck", "withoutRouteeActorCheck",
-        "withRefusedRouteeDropped", "withGrowthRefusalIgnored",
+        "withRefusedRouteeDropped", "withGrowthRefusalIgnored", "withRefusedRouteeQueueUnwound",
     )),
 )
 

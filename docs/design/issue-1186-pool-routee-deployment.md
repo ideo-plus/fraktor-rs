@@ -16,9 +16,10 @@ Pool の routee の生成で `pekko.actor.deployment` の節を引き、上書�
 
 ## 作り
 
-- `Executor::try_spawn_router` は、head を登録する前に `deployed_pool_routees` で初めの routee の path（`<head>/$N`）を決め、節で上書きした `Props` を `verify_configuration` で検証する。1 つでも合わなければ、原典の外側の文面（`configuration problem while creating [<head>] with router dispatcher [...] and mailbox [...] and routee dispatcher [...] and mailbox [...]`）で routee の `ConfigurationException` を包んで返す。head も routee も登録しない。
-- `PoolRoutees` は routee の数と `Props` の代わりに、決めた `(path, Props)` の列を持つ。`start_pool_routees`（同期の生成のその場と、外からの生成の `point_child`）はその列のとおりに作る。検証は済んでいるため、残る失敗は系の終了（`is_terminated()`）だけである。
-- `spawn_pool_routee`（`AdjustPoolSize`）は節を引いて検証し、拒まれれば panic する。
+- `Executor::try_spawn_router` は、head の mailbox を作ったあと、head を登録する前に `prepare_pool_routees` で初めの routee を 1 つずつ用意する。routee の path（`<head>/$N`）を決め、節で上書きした `Props` を `verify_configuration` で検証し、routee の mailbox を作る。原典の順（head の mailbox、routee ごとに検証と mailbox）に合わせた。
+- routee の検証が合わないとき、または routee の mailbox の queue factory が投げたとき（`ActorRefProvider.scala:720-725` の `ConfigurationException`、投げた値を原因に持つ）は、原典の外側の文面（`configuration problem while creating [<head>] with router dispatcher [...] and mailbox [...] and routee dispatcher [...] and mailbox [...]`）で routee の `ConfigurationException` を包んで返す。head も routee も登録しない。#722 で routee の queue factory の失敗だけ値をそのまま巻き戻していた（head が登録されたまま残る）扱いは、これで消した。
+- `PoolRoutees` は、用意した routee（path・`Props`・作った mailbox）の列を持つ。`start_pool_routees`（同期の生成のその場と、外からの生成の `point_child`）はその mailbox で routee を登録する。検証も mailbox の生成も済んでいるため、残る失敗は系の終了（`is_terminated()`）だけである。
+- `spawn_pool_routee`（`AdjustPoolSize`）は節を引いて検証し、拒まれれば、queue factory が投げたときも含めて `ConfigurationException` で panic する（head の失敗）。
 
 ## 試験
 
@@ -29,4 +30,8 @@ Pool の routee の生成で `pekko.actor.deployment` の節を引き、上書�
 - 親の `context.actor_of` で作る Pool も同じく拒まれる。
 - `AdjustPoolSize` で足した routee にも節の mailbox が効く。
 
-MBT は対象外とする。生成の前の設定の解決と検証であり、状態の遷移・順序・ロック・再入に関わらないため。
+`crates/fraktor-actor/tests/actor_creation_configuration_test.rs`：
+
+- routee の mailbox の queue factory が投げると、`system.try_actor_of` と親の `context.actor_of` が、router の文面の `ConfigurationException` で拒む。原因は routee の `ConfigurationException` で、その原因は投げた値。名前 `pool` は空いたまま。
+
+MBT：`crates/fraktor-actor/specs/router_mailbox_selection.qnt` の `refusedRouteeLeavesNoPoolTest`。入力 `routeeDeployment`（routee の節が未登録の dispatcher を指す）と `routeeQueueThrows`（routee の節が、queue factory が投げる mailbox を指す）を持つ。負の対照は `withRefusedRouteeDropped`・`withGrowthRefusalIgnored`・`withRefusedRouteeQueueUnwound`（queue factory の失敗で head が登録されたまま残る、直す前の版）で、Rust の再生 `router_mailbox_selection_mbt_test` が退ける。

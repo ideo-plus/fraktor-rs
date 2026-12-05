@@ -22,6 +22,7 @@ use alloc::{
 };
 use core::any::TypeId;
 
+use fraktor_actor_port::sync::LockFactory;
 use serde::Deserialize;
 use spin::Mutex;
 
@@ -34,6 +35,7 @@ use crate::kernel::{
     },
     ActorCreationError, ActorIdentity, BehaviorStack, GroupRouterConfig, Identify, PoolKind, RouterConfig,
   },
+  dispatch::{MessageQueue, MessageQueueFactory},
   executor::CellLocalState,
   routing::{AdjustPoolSize, GetRoutees, Routees},
   setup::ActorSystemSetup,
@@ -44,6 +46,16 @@ use crate::kernel::{
 const TRACES: &str = include_str!("../../../../fraktor-actor/tests/fixtures/router_mailbox_selection.json");
 const HEAD: &str = "head-dispatcher";
 const ROUTEE: &str = "routee-dispatcher";
+const THROWING: &str = "throwing-mailbox";
+
+/// A queue factory that throws, as a `MailboxType.create` may.
+struct ThrowingQueues;
+
+impl MessageQueueFactory for ThrowingQueues {
+  fn create_queue(&self, _locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    panic!("the routee's queue factory throws")
+  }
+}
 
 struct MailboxProbe<const NEEDS_CONTROL: bool>;
 
@@ -83,6 +95,7 @@ struct Input {
   routee_actor_needs_control: bool,
   instances: usize,
   routee_deployment: bool,
+  routee_queue_throws: bool,
   grow: bool,
 }
 
@@ -110,7 +123,8 @@ impl Input {
       .define_mailbox("control-fallback", MailboxDefinition::new(shared_capacity.mailbox_capacity, None))
       .set_mailbox_kind("control-fallback", MailboxKind::BoundedControlAware)
       .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(2, 29))
-      .set_mailbox_kind(DEFAULT_MAILBOX_ID, MailboxKind::BoundedControlAware);
+      .set_mailbox_kind(DEFAULT_MAILBOX_ID, MailboxKind::BoundedControlAware)
+      .set_mailbox_kind(THROWING, MailboxKind::Custom(Arc::new(ThrowingQueues), MailboxSemantics::Unbounded));
     if self.head_needs_control {
       settings
         .set_dispatcher_mailbox_kind(HEAD, MailboxKind::BoundedControlAware)
@@ -125,9 +139,14 @@ impl Input {
   /// The routees of `router` are `/router/$N` at the top level and
   /// `/$parent/router/$N` under the replay's parent.
   fn deployer(&self) -> Deployer {
-    let absent = DeploymentSection { dispatcher: "absent".to_string(), ..DeploymentSection::default() };
-    let sections = ["/router/*", "/*/router/*"].map(|path| (path.to_string(), absent.clone()));
-    Deployer::from_sections(if self.routee_deployment { sections.to_vec() } else { Vec::new() })
+    let section = DeploymentSection {
+      dispatcher: if self.routee_deployment { "absent" } else { "" }.to_string(),
+      mailbox: if self.routee_queue_throws { THROWING } else { "" }.to_string(),
+      ..DeploymentSection::default()
+    };
+    let deployed = self.routee_deployment || self.routee_queue_throws;
+    let sections = ["/router/*", "/*/router/*"].map(|path| (path.to_string(), section.clone()));
+    Deployer::from_sections(if deployed { sections.to_vec() } else { Vec::new() })
       .expect("the routee deployments are valid")
   }
 
@@ -264,6 +283,7 @@ struct Traces {
   without_routee_actor_check: Step,
   with_refused_routee_dropped: Step,
   with_growth_refusal_ignored: Step,
+  with_refused_routee_queue_unwound: Step,
 }
 
 fn traces() -> Traces {
@@ -295,6 +315,7 @@ fn router_mailboxes_reject_the_quint_counterexamples() {
     trace.without_routee_actor_check,
     trace.with_refused_routee_dropped,
     trace.with_growth_refusal_ignored,
+    trace.with_refused_routee_queue_unwound,
   ] {
     for parent_context in [false, true] {
       let (observed, growth) = step.input.replay(parent_context);
