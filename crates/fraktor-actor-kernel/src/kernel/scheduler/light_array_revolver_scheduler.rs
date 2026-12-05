@@ -182,8 +182,8 @@ impl SchedulerInner {
       let outcome = catcher.run(&mut || control = task.run_repeating());
       match outcome {
         | RunOutcome::Completed => control,
-        | RunOutcome::Failed { message, .. } => {
-          executor.report_failure(&message);
+        | RunOutcome::Failed { message, cause_type, payload } => {
+          executor.report_failure_with_cause(&message, cause_type, payload);
           RepeatControl::Stop
         },
       }

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use alloc::boxed::Box;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::any::Any;
+
+use spin::Mutex;
+
+use super::DispatcherTaskExecutor;
+use crate::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
+use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use crate::kernel::scheduler::TaskExecutor;
+use crate::kernel::sync::Arc;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Recorded {
+  level: LogLevel,
+  source: String,
+  message: String,
+  cause_name: Option<String>,
+  cause_is_str: bool,
+}
+
+#[derive(Default)]
+struct RecordingSink {
+  events: Mutex<Vec<Recorded>>,
+}
+
+impl EventSink for RecordingSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    self.events.lock().push(Recorded {
+      level: event.level(),
+      source: event.log_source().to_string(),
+      message: event.message().to_string(),
+      cause_name: event.cause_name().map(ToString::to_string),
+      cause_is_str: event.cause_type_id() == Some(core::any::TypeId::of::<&'static str>()),
+    });
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+fn executor_with_sink() -> (DispatcherTaskExecutor, Arc<RecordingSink>) {
+  let sink = Arc::new(RecordingSink::default());
+  let slot: Arc<Mutex<Option<Arc<dyn EventSink>>>> = Arc::new(Mutex::new(Some(sink.clone() as Arc<dyn EventSink>)));
+  (DispatcherTaskExecutor::new(slot), sink)
+}
+
+#[test]
+fn reports_a_failure_with_its_cause_as_one_error_from_the_default_dispatcher() {
+  let (executor, sink) = executor_with_sink();
+
+  let cause: Box<dyn Any + Send> = Box::new("TEST");
+  executor.report_failure_with_cause("TEST", core::any::type_name::<&'static str>(), Some(cause));
+
+  let events = sink.events.lock();
+  assert_eq!(events.len(), 1);
+  assert_eq!(events[0].level, LogLevel::Error);
+  assert_eq!(events[0].source, DEFAULT_DISPATCHER_ID);
+  assert_eq!(events[0].message, "TEST");
+  assert_eq!(events[0].cause_name.as_deref(), Some(core::any::type_name::<&'static str>()));
+  assert!(events[0].cause_is_str);
+}
+
+#[test]
+fn reports_a_failure_without_a_cause_as_an_error_without_a_cause() {
+  let (executor, sink) = executor_with_sink();
+
+  executor.report_failure("TEST");
+
+  let events = sink.events.lock();
+  assert_eq!(events.len(), 1);
+  assert_eq!(events[0].level, LogLevel::Error);
+  assert_eq!(events[0].source, DEFAULT_DISPATCHER_ID);
+  assert_eq!(events[0].message, "TEST");
+  assert_eq!(events[0].cause_name, None);
+}
+
+#[test]
+fn runs_submitted_work_inline() {
+  let (executor, _sink) = executor_with_sink();
+  let ran = Arc::new(Mutex::new(false));
+  let flag = Arc::clone(&ran);
+
+  executor.execute(Box::new(move || *flag.lock() = true));
+
+  assert!(*ran.lock());
+}
