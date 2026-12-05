@@ -256,6 +256,13 @@ name = "fraktor-actor-port"
 version = "0.1.0"
 
 [[package]]
+name = "fraktor-actor-typed"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor-kernel",
+]
+
+[[package]]
 name = "fraktor-testkit"
 version = "0.0.0"
 dependencies = [
@@ -269,6 +276,14 @@ dependencies = [
  "serde",
  "serde_json",
  "spin",
+]
+
+[[package]]
+name = "fraktor-testkit-typed"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor-kernel",
+ "fraktor-actor-typed",
 ]
 
 [[package]]

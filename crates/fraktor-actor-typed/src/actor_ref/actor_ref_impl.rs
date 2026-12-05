@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2016-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The delivering side of a typed actor reference.
+
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+
+/// The side of a typed actor reference that delivers its messages.
+///
+/// Mirrors `org.apache.pekko.actor.typed.internal.ActorRefImpl`. An
+/// [`ActorRef`](crate::actor_ref::ActorRef) holds one implementation and
+/// takes its identity from it: two references are equal when their actors
+/// have the same path and uid. A reference that wraps the kernel's actor
+/// reference and the synchronous references of the test kit are the
+/// implementations.
+pub trait ActorRefImpl<T>: Send + Sync {
+  /// Delivers `message` to the actor.
+  fn tell(&self, message: T);
+
+  /// Returns the path of the actor.
+  fn path(&self) -> &ActorPath;
+
+  /// Returns the uid of the actor incarnation this reference names.
+  fn uid(&self) -> i32;
+}
