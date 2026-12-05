@@ -5651,20 +5651,6 @@ impl SharedTables {
     (Vec::new(), envelopes.collect())
   }
 
-  /// Sends a returning stash's overflow to dead letters and returns the
-  /// envelopes that fit.
-  fn discard_stash_overflow(
-    &self,
-    owner: &ActorRef,
-    capacities: (CapacityLimit, CapacityLimit),
-    stash: Vec<(u64, Envelope)>,
-  ) -> Vec<Envelope> {
-    let backlog = self.mailbox_of(owner).map_or(0, |mailbox| mailbox.number_of_messages());
-    let (victims, remaining) = Self::split_stash_overflow(capacities, stash, backlog);
-    self.publish_envelopes_to_dead_letters(victims, owner);
-    remaining
-  }
-
   /// Sends the envelopes still queued locally for the stopped `cell` to dead
   /// letters, in queue order.
   fn queued_to_dead_letters(&self, cell: &mut ActorCell) {
@@ -5708,25 +5694,29 @@ impl SharedTables {
     if stash.is_empty() {
       return;
     }
-    let remaining = self.discard_stash_overflow(owner, capacities, stash);
-    let mut envelopes = Vec::with_capacity(remaining.len());
-    let mut terminated_keys = Vec::with_capacity(remaining.len());
-    for envelope in remaining {
-      let (message, sender) = envelope.into_message();
-      terminated_keys.push(message.downcast_ref::<Terminated>().map(|notice| notice.target().watch_key()));
-      envelopes.push(Envelope::without_recipient(message, sender));
-    }
-    let refused = match self.mailbox_of(owner) {
-      | Some(mailbox) => Mailbox::send_first(&mailbox, envelopes).err().unwrap_or_default(),
-      | None => envelopes,
+    let mailbox = self.mailbox_of(owner);
+    let backlog = mailbox.as_ref().map_or(0, |mailbox| mailbox.number_of_messages());
+    let terminated_keys: Vec<_> = stash
+      .iter()
+      .filter_map(|(_, envelope)| envelope.message().downcast_ref::<Terminated>())
+      .map(|notice| notice.target().watch_key())
+      .collect();
+    let (overflow, remaining) = Self::split_stash_overflow(capacities, stash, backlog);
+    self.publish_envelopes_to_dead_letters(overflow, owner);
+    let refused = match &mailbox {
+      | Some(mailbox) => Mailbox::send_first(mailbox, remaining).err().unwrap_or_default(),
+      | None => remaining,
     };
-    let accepted_start = refused.len().min(terminated_keys.len());
-    for key in terminated_keys.into_iter().skip(accepted_start).flatten() {
-      if death_watch.queue_terminated(key, &mut None) {
-        self.queued_notices.fetch_add(1, Ordering::Relaxed);
+    self.publish_envelopes_to_dead_letters(refused, owner);
+
+    // Pekko's StashSupport.enqueueFirst calls terminatedQueuedFor even after an overflow.
+    if mailbox.is_some_and(|mailbox| !mailbox.is_closed()) {
+      for key in terminated_keys {
+        if death_watch.queue_terminated(key, &mut None) {
+          self.queued_notices.fetch_add(1, Ordering::Relaxed);
+        }
       }
     }
-    self.publish_envelopes_to_dead_letters(refused, owner);
   }
 
   /// Returns `cell`'s stash to the front of its mailbox queue.
