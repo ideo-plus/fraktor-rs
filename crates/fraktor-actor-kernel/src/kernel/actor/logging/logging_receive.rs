@@ -122,6 +122,7 @@ impl LoggingReceive {
       ),
     };
     match self.log_level {
+      | LogLevel::Off => panic!("Unsupported log level [{:?}]", self.log_level),
       | LogLevel::Error => stream.publish(Error::new(source, log_class, &text).with_diagnostics(mdc, actor_log_class)),
       | LogLevel::Warning => {
         stream.publish(Warning::new(source, log_class, &text).with_diagnostics(mdc, actor_log_class));

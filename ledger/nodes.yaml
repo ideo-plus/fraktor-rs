@@ -4039,7 +4039,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典11件のうち、今の EventStream と Logging で主張に届く3件を移植し、3件とも成功している（#304）。Ticket 3671（log message with given MDC values）は、DiagnosticActorLogging（#700）と型付きの MDC の値（#701）で原典どおりに整数として照合する。残り8件は対応する公開面が無いため未移植である。StdOutLogger の標準出力が2件（log messages to standard output、not log messages to standard output。後者は LogLevel に OFF も要る）、StdOutLogger の timestamp と cause の文面が2件、Helpers.currentTimeMillisToUTCString が3件、LogEvent の直列化（Ticket 3165）が1件である。除外とも作らないとも記録しない
+    reason: 原典11件のうち7件を移植し、7件とも成功している（#304）。残り4件は未移植で、除外とも作らないとも記録しない。StdOutLogger の3件（log messages to standard output、format timestamp to with system default TimeZone、include the cause message）は、出力の各行が事象の時刻とスレッド名を使うため、壁時計の裁定（項目2132）を待つ。Ticket 3165（LogEvent の直列化）は serialization の移植（#1185）を待つ
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe', 'fish-for-message']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -4048,8 +4048,8 @@ nodes:
     coverage: approx
   cases:
     total: 11
-    ported: 3
-    passing: 3
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
