@@ -112,11 +112,18 @@ jobs:
           cancelled=0
           while read -r id; do
             [[ -n "$id" ]] || continue
-            status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '.status' 2>/dev/null || true)"
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" 2>/dev/null || true)"
+            status="$(jq -r '.status // ""' <<< "$run" 2>/dev/null || true)"
             case "$status" in
               pending|waiting|requested|queued) ;;
               *) continue ;;
             esac
+            # A push after the listing may have made this run's head the PR head.
+            current_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha' 2>/dev/null || true)"
+            run_head="$(jq -r '.head_sha // ""' <<< "$run")"
+            if [[ -z "$current_head" || -z "$run_head" || "$run_head" == "$current_head" ]]; then
+              continue
+            fi
             if gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null; then
               printf 'Cancelled run %s (%s) for an older head of PR #%s.\n' "$id" "$status" "$PR_NUMBER"
               cancelled=$((cancelled + 1))
