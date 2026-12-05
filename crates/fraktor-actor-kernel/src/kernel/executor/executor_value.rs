@@ -749,7 +749,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let add_count = change as usize;
             let mut added = Vec::with_capacity(add_count);
             for _ in 0..add_count {
-              let child = context.actor_of_with_strategy(routee_props.clone(), SupervisorStrategy::default_strategy());
+              let child = context.spawn_pool_routee(routee_props.clone());
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
@@ -3809,14 +3809,30 @@ impl SharedTables {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> ActorRef {
-    assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
-    assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
-    self.assert_running();
+    self.assert_can_spawn_under(parent);
     match self.try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit) {
       | Ok(child) => child,
       | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
       | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
     }
+  }
+
+  /// Starts a routee that the pool `head` adds, with the props the head
+  /// verified: the deployment for the routee's path is not consulted, as
+  /// for the pool's first routees (#1186).
+  pub(crate) fn spawn_pool_routee(&self, head: &ActorRef, props: Props) -> ActorRef {
+    self.assert_can_spawn_under(head);
+    let path = child_path(head, None);
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
+    self
+      .spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit)
+      .unwrap_or_else(|error| panic!("spawn cannot conflict on child name: {error:?}"))
+  }
+
+  fn assert_can_spawn_under(&self, parent: &ActorRef) {
+    assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
+    assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
+    self.assert_running();
   }
 
   /// Creates a child under `parent`, using the start and strategy rules of

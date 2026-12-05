@@ -48,6 +48,7 @@ Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorO
 | `try_spawn_child_from_weak`（名前あり） | `<親>/<名前>` | 入口の検証の前に上書きする |
 | `try_spawn_child_with_origin`（名前なし） | `<親>/<生成した名前>` | 名前を先に生成し、その path で上書きしてから検証する。これまで呼び出し元が仮の `$generated` で検証していたのをここへ移す。仮の名前では、`/parent/*d` のような接尾辞の節で、実際の名前と引き当てがずれるため |
 | `start_pool_routees`（Pool の routee） | | 上書きしない（#1186）。head が検証した `Props` のまま `spawn_child_at` で作る |
+| `spawn_pool_routee`（`AdjustPoolSize` で足す routee） | | 上書きしない（#1186）。head が検証した `Props` を検証し直して作る。head は `actor_of_with_strategy` ではなくこの入口を使う |
 | `try_spawn_test_actor` | | 上書きしない。原典の `TestActorRef` は `LocalActorRef` を直接作り、`deployer` を引かない（`TestActorRef.scala:33-34`） |
 
 ## 試験
@@ -59,7 +60,7 @@ Pool の routee は、原典では `Pool.newRoutee` が head の `context.actorO
 - 節の dispatcher で dispatcher の要件が効き、要件に合わない `Props` の生成を `ConfigurationException` で拒否する（原典 696 の後の 711-726）。
 - 子の生成（名前あり、名前なしで `*` の節）でも上書きする。
 - ルーターの `Props` には節を当てない。
-- routee の path に合う節（`/pool/*`）が未登録の dispatcher を指しても、Pool は routee を作って配送する（#1186 までの扱い）。
+- routee の path に合う節（`/pool/*`）が未登録の dispatcher を指しても、Pool は routee を作って配送し、`AdjustPoolSize` で routee を足せる（#1186 までの扱い）。
 - `..` の節は、未登録の dispatcher として拒否する。
 
 MBT は対象外とする。設定の解決であり、状態の順序や並行性に関わらないため。

@@ -18,6 +18,7 @@
 //! actor created at its path, as `LocalActorRefProvider.actorOf` does
 //! (Pekko v2.0.0 `ActorRefProvider.scala:691-708`).
 
+use core::time::Duration;
 use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -30,6 +31,7 @@ use fraktor_actor_kernel::kernel::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
+  routing::{AdjustPoolSize, GetRoutees, Routees},
   setup::ActorSystemSetup,
   supervision::SupervisorStrategy,
 };
@@ -180,4 +182,17 @@ fn a_pool_routee_keeps_the_props_its_head_verified() {
   let head = system.actor_of_named(props.with_router(router), "pool").unwrap();
   system.run_until_idle();
   assert_eq!(burst(&mut system, &head, &received), BURST);
+}
+
+#[test]
+fn a_pool_grows_with_the_props_its_head_verified() {
+  let mut system = system(&[("/pool/*", section("absent", ""))]);
+  let (props, _) = recorder();
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let head = system.actor_of_named(props.with_router(router), "pool").unwrap();
+  head.tell(AdjustPoolSize::new(2), system.dead_letters());
+  let ask = head.ask(GetRoutees);
+  system.run_until_idle();
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the pool answers");
+  assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 3);
 }
