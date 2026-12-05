@@ -1,9 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
 
 use std::{
   sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+    Arc, Mutex, Weak,
   },
   time::Duration,
 };
@@ -15,7 +29,7 @@ use fraktor_actor_kernel::kernel::{
   actor_system::ActorSystem,
   event::EventClass,
   message::Message,
-  scheduler::Cancellable,
+  scheduler::{Cancellable, FnSchedulerTask, InlineTaskExecutor, Scheduler},
 };
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
@@ -53,23 +67,23 @@ impl Actor for ObserveDeliveries {
 
 #[derive(Deserialize)]
 struct Snapshot {
-  rate:       bool,
+  rate: bool,
   deliveries: Deliveries,
 }
 
 #[derive(Deserialize)]
 struct Step {
   action: String,
-  s:      Snapshot,
+  s: Snapshot,
 }
 
 struct World {
-  system:     ActorSystem,
-  receiver:   ActorRef,
-  clock:      Arc<PeriodClock>,
+  system: ActorSystem,
+  receiver: ActorRef,
+  clock: Arc<PeriodClock>,
   deliveries: Arc<Mutex<Deliveries>>,
-  handle:     Option<Arc<dyn Cancellable>>,
-  rate:       bool,
+  handle: Option<Arc<dyn Cancellable>>,
+  rate: bool,
 }
 
 impl World {
@@ -87,10 +101,9 @@ impl World {
     Self { system, receiver, clock, deliveries, handle: None, rate }
   }
 
-  fn schedule(&self) -> Arc<dyn Cancellable> {
+  fn schedule(&self, message: Message) -> Arc<dyn Cancellable> {
     let scheduler = self.system.scheduler();
     let receiver = self.receiver.clone();
-    let message = Message::new(Scheduled);
     let sender = self.system.dead_letters();
     let executor = self.system.default_task_executor();
     if self.rate {
@@ -103,7 +116,7 @@ impl World {
 
   fn apply(&mut self, action: &str) -> Deliveries {
     match action {
-      | "schedule" => self.handle = Some(self.schedule()),
+      | "schedule" => self.handle = Some(self.schedule(Message::new(Scheduled))),
       | "dropHandle" => drop(self.handle.take().expect("the caller holds the handle")),
       | "cancel" => assert!(self.handle.as_ref().expect("the caller holds the handle").cancel()),
       | "terminate" => self.system.stop(&self.receiver),
@@ -122,8 +135,8 @@ impl World {
 
 #[derive(Debug, Eq, PartialEq)]
 struct Mismatch<'a> {
-  index:    usize,
-  action:   &'a str,
+  index: usize,
+  action: &'a str,
   expected: Deliveries,
   observed: Deliveries,
 }
@@ -157,12 +170,48 @@ fn repeating_message_scheduler_rejects_a_second_dead_letter() {
     assert_eq!(
       replay(&steps),
       Err(Mismatch {
-        index:    7,
-        action:   "advancePeriod",
+        index: 7,
+        action: "advancePeriod",
         expected: Deliveries { live: 2, dead: 2 },
         observed: Deliveries { live: 2, dead: 1 },
       }),
       "{name}",
     );
+  }
+}
+
+struct ScheduleOnDrop {
+  scheduler: Weak<dyn Scheduler>,
+  fired: Arc<AtomicUsize>,
+}
+
+impl Drop for ScheduleOnDrop {
+  fn drop(&mut self) {
+    if let Some(scheduler) = self.scheduler.upgrade() {
+      let fired = Arc::clone(&self.fired);
+      let task = FnSchedulerTask::new(move || {
+        fired.fetch_add(1, Ordering::Relaxed);
+      });
+      drop(scheduler.schedule_once(PERIOD, Arc::new(task), Arc::new(InlineTaskExecutor::new())));
+    }
+  }
+}
+
+#[test]
+fn stopped_receiver_releases_message_with_reentrant_drop() {
+  for rate in [false, true] {
+    let mut world = World::new(rate);
+    let fired = Arc::new(AtomicUsize::new(0));
+    let payload =
+      Arc::new(ScheduleOnDrop { scheduler: Arc::downgrade(&world.system.scheduler()), fired: Arc::clone(&fired) });
+    let weak = Arc::downgrade(&payload);
+    drop(world.schedule(Message::new(payload)));
+
+    world.apply("terminate");
+    world.apply("advancePeriod");
+    world.apply("advancePeriod");
+    world.apply("advancePeriod");
+    assert!(weak.upgrade().is_none());
+    assert_eq!(fired.load(Ordering::Relaxed), 1);
   }
 }

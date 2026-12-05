@@ -201,6 +201,28 @@
       "generator": "scripts/quint_run_fixtures.py"
     }
   },
+  "crates/fraktor-actor/specs/repeating_message_scheduler.qnt": {
+    "repeating-message-scheduler": {
+      "source": "crates/fraktor-actor/tests/repeating_message_scheduler_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "repeating_message_scheduler_mbt_test",
+      "test": "repeating_message_scheduler_matches_quint",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/repeating_message_scheduler_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "repeating-message-scheduler-retained-handle-mutant": {
+      "source": "crates/fraktor-actor/tests/repeating_message_scheduler_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "repeating_message_scheduler_mbt_test",
+      "test": "repeating_message_scheduler_rejects_a_second_dead_letter",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/repeating_message_scheduler_requires_retained_handle_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-actor/specs/retry.qnt": {
     "retry-runs": {
       "source": "crates/fraktor-actor-kernel/src/kernel/pattern/retry_mbt_test.rs",
