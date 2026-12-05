@@ -196,7 +196,7 @@ impl Gate {
   }
 
   fn update(&self, change: impl FnOnce(&mut GateState)) {
-    change(&mut *lock(&self.state));
+    change(&mut lock(&self.state));
     self.changed.notify_all();
   }
 
