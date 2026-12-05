@@ -19,13 +19,17 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::task::Poll;
+use std::thread;
 use std::time::Duration;
 
-use fraktor_actor_adaptor_tokio::TokioTickDriver;
+use fraktor_actor_adaptor_tokio::{TokioSpawner, TokioTickDriver};
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, DriveControl};
 use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
 use serde::Deserialize;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
+
+use super::drive_cancellation::{CallbackProbe, ObservedBoundary, DRIVER_TIMEOUT};
 
 const LONG_SLEEP: Duration = Duration::from_secs(3600);
 
@@ -78,6 +82,8 @@ struct Traces {
   shutdown_before_step_test: Vec<Row>,
   returns_before_join_test: Vec<Row>,
   loses_wake_test: Vec<Row>,
+  abort_idle_drive_test: Vec<Row>,
+  inline_drop_blocks_reply_test: Vec<Row>,
 }
 
 fn trace(name: &str) -> Vec<Row> {
@@ -89,6 +95,8 @@ fn trace(name: &str) -> Vec<Row> {
     | "shutdownBeforeStepTest" => traces.shutdown_before_step_test,
     | "returnsBeforeJoinTest" => traces.returns_before_join_test,
     | "losesWakeTest" => traces.loses_wake_test,
+    | "abortIdleDriveTest" => traces.abort_idle_drive_test,
+    | "inlineDropBlocksReplyTest" => traces.inline_drop_blocks_reply_test,
     | _ => panic!("unknown Quint run {name}"),
   }
 }
@@ -161,15 +169,64 @@ fn replay(name: &str) -> Option<&'static str> {
   })
 }
 
+fn replay_idle_abort(name: &str) -> Option<(String, String, &'static str)> {
+  let runtime = Builder::new_current_thread().enable_time().build().unwrap();
+  let worker = thread::current().id();
+  let boundary = Arc::new(ObservedBoundary::new());
+  let system = ActorSystem::new("AbortReplay", boundary.clone());
+  let CallbackProbe { mut started, reply, mut outcome } = CallbackProbe::register(&system);
+  let tasks = TokioSpawner::new(runtime.handle());
+  let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
+  let mut reply = Some(reply);
+
+  runtime.block_on(async {
+    tokio::time::timeout(DRIVER_TIMEOUT, async {
+      let mut disagreement = None;
+      for row in trace(name) {
+        match row.action.as_str() {
+          | "init" | "initInlineDrop" => {},
+          | "actorDriveIdles" => boundary.wait_until_idle().await,
+          | "cancelIdleDrive" => {
+            driver.abort();
+            let callback = (&mut started).await.unwrap();
+            let observed = if callback == worker { "WorkerCallback" } else { "DetachedCallback" };
+            if row.s.phase != observed {
+              drop(reply.take());
+              assert!((&mut outcome).await.unwrap().is_err());
+              disagreement = Some((row.action, row.s.phase, observed));
+              break;
+            }
+          },
+          | "replyToCallback" => {
+            let reply = reply.take().unwrap();
+            tokio::spawn(async move { reply.send(()).unwrap() }).await.unwrap();
+          },
+          | "finishCallback" => assert_eq!((&mut outcome).await.unwrap(), Ok(())),
+          | action => panic!("unmapped Quint action {action}"),
+        }
+      }
+      assert!(matches!(driver.await, Err(error) if error.is_cancelled()));
+      disagreement
+    })
+    .await
+    .expect("the cancellation trace finishes")
+  })
+}
+
 #[test]
 fn shutdown_quint_runs_replay_on_the_tokio_driver() {
   for name in ["shutdownDuringStepTest", "shutdownDuringSleepTest", "shutdownBeforeStepTest"] {
     assert_eq!(replay(name), None, "{name}");
   }
+  assert_eq!(replay_idle_abort("abortIdleDriveTest"), None);
 }
 
 #[test]
 fn shutdown_quint_controls_fail_at_the_expected_actions() {
   assert_eq!(replay("returnsBeforeJoinTest"), Some("returnShutdown"));
   assert_eq!(replay("losesWakeTest"), Some("requestShutdown"));
+  assert_eq!(
+    replay_idle_abort("inlineDropBlocksReplyTest"),
+    Some(("cancelIdleDrive".to_owned(), "WorkerCallback".to_owned(), "DetachedCallback")),
+  );
 }

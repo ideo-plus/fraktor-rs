@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// A single scheduler driver and its caller. The runtime stays alive and
-// each step can return. A successful shutdown joins the driver, including
-// the step it was waiting for. A close requested during sleep wakes it.
+// The runtime stays alive and each step can return. A scheduler shutdown
+// wakes the driver and joins its last step. Cancelling an idle actor driver
+// lets another task on the runtime reply to a termination callback.
 module tokio_tick_shutdown {
-  type Phase = Ready | InStep | Sleeping | Finished
-  type Mode = JoinAndWake | ReturnEarly | LoseWake
+  type Phase = Ready | InStep | Sleeping | Finished | ActorIdle | DetachedCallback | WorkerCallback | CallbackReplied
+  type Mode = JoinAndWake | ReturnEarly | LoseWake | InlineDrop
   type State = {
     phase: Phase,
     mode: Mode,
@@ -24,6 +24,7 @@ module tokio_tick_shutdown {
   action init = initWith(JoinAndWake)
   action initReturnEarly = initWith(ReturnEarly)
   action initLoseWake = initWith(LoseWake)
+  action initInlineDrop = initWith(InlineDrop)
 
   action beginStep = all {
     s.phase == Ready, not(s.requested),
@@ -42,6 +43,7 @@ module tokio_tick_shutdown {
 
   action requestShutdown = all {
     not(s.requested),
+    Set(Ready, InStep, Sleeping).contains(s.phase),
     s' = { ...s, requested: true, notified: s.mode != LoseWake, log: s.log.append("requestShutdown") },
   }
 
@@ -60,14 +62,36 @@ module tokio_tick_shutdown {
     s' = { ...s, returned: true, log: s.log.append("returnShutdown") },
   }
 
+  action actorDriveIdles = all {
+    s.phase == Ready, not(s.requested),
+    s' = { ...s, phase: ActorIdle },
+  }
+
+  action cancelIdleDrive = all {
+    s.phase == ActorIdle,
+    s' = { ...s, phase: if (s.mode == InlineDrop) WorkerCallback else DetachedCallback },
+  }
+
+  action replyToCallback = all {
+    s.phase == DetachedCallback,
+    s' = { ...s, phase: CallbackReplied },
+  }
+
+  action finishCallback = all {
+    s.phase == CallbackReplied,
+    s' = { ...s, phase: Finished },
+  }
+
   action step = any {
     beginStep, stepSleeps, sleepElapsed, requestShutdown, stopReady,
-    wakeSleeper, returnShutdown, all { s.phase == Finished, s.returned, s' = s },
+    wakeSleeper, returnShutdown, actorDriveIdles, cancelIdleDrive, replyToCallback, finishCallback,
+    all { s.phase == Finished, s.returned or not(s.requested), s' = s },
   }
 
   val joined = s.returned implies s.phase == Finished
   val closeWakesSleep = (s.phase == Sleeping and s.requested) implies s.notified
-  val invariant = joined and closeWakesSleep
+  val cancellationKeepsWorkerFree = s.phase != WorkerCallback
+  val invariant = joined and closeWakesSleep and cancellationKeepsWorkerFree
 
   def has(event: str): bool = s.log.indices().exists(i => s.log[i] == event)
   val readyClose = has("stopReady")
@@ -92,4 +116,12 @@ module tokio_tick_shutdown {
   run losesWakeTest =
     initLoseWake.then(beginStep).then(stepSleeps).then(requestShutdown)
       .expect(not(closeWakesSleep) and s.phase == Sleeping)
+
+  run abortIdleDriveTest =
+    init.then(actorDriveIdles).then(cancelIdleDrive).then(replyToCallback).then(finishCallback)
+      .expect(invariant and s.phase == Finished)
+
+  run inlineDropBlocksReplyTest =
+    initInlineDrop.then(actorDriveIdles).then(cancelIdleDrive)
+      .expect(not(cancellationKeepsWorkerFree))
 }
