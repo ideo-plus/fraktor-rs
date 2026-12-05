@@ -239,6 +239,28 @@
       "test": "kernel_crate::kernel::executor::executor_value::tests::stage4a::failure_cause_mbt_test::failure_cause_replay_rejects_each_broken_mode"
     }
   },
+  "crates/fraktor-actor/specs/fatal_stop_unwind.qnt": {
+    "fatal-stop-unwind-runs": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/fatal_stop_unwind_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "generator": "scripts/quint_run_fixtures.py",
+      "fixture": "crates/fraktor-actor/tests/fatal_stop_unwind_traces.json",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::fatal_stop_unwind_mbt_test::fatal_stop_replays_every_run_of_the_spec"
+    },
+    "fatal-stop-unwind-mutants": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/fatal_stop_unwind_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "job": "kernel-no-std",
+      "step": "kernel unit tests with the blocking waits (#950)",
+      "generator": "scripts/quint_run_fixtures.py",
+      "fixture": "crates/fraktor-actor/tests/fatal_stop_unwind_unwind_leaves_fatal_clear_traces.json",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::fatal_stop_unwind_mbt_test::fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear"
+    }
+  },
   "crates/fraktor-actor/specs/fsm_timing.qnt": {
     "fsm-timing-boundaries": {
       "source": "crates/fraktor-actor/tests/fsm_timing_mbt_test.rs",
