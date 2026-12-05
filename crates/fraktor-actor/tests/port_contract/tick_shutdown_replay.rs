@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -57,10 +56,27 @@ struct Row {
   s: State,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Traces {
+  shutdown_during_step_test: Vec<Row>,
+  shutdown_during_sleep_test: Vec<Row>,
+  shutdown_before_step_test: Vec<Row>,
+  returns_before_join_test: Vec<Row>,
+  loses_wake_test: Vec<Row>,
+}
+
 fn trace(name: &str) -> Vec<Row> {
-  let mut traces: BTreeMap<String, Vec<Row>> =
+  let traces: Traces =
     itf::from_str(include_str!("../tokio_tick_shutdown_traces.json")).expect("the Quint fixture decodes");
-  traces.remove(name).expect("the named Quint run exists")
+  match name {
+    | "shutdownDuringStepTest" => traces.shutdown_during_step_test,
+    | "shutdownDuringSleepTest" => traces.shutdown_during_sleep_test,
+    | "shutdownBeforeStepTest" => traces.shutdown_before_step_test,
+    | "returnsBeforeJoinTest" => traces.returns_before_join_test,
+    | "losesWakeTest" => traces.loses_wake_test,
+    | _ => panic!("unknown Quint run {name}"),
+  }
 }
 
 fn replay(name: &str) -> Option<&'static str> {
