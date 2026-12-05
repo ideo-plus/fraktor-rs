@@ -506,6 +506,21 @@ impl<C: MailboxCell> Mailbox<C> {
     })
   }
 
+  /// Lets a router head that was pointed with nothing buffered route
+  /// directly from now on, as Pekko's `RepointableActorRef` swaps in the
+  /// routed cell once `replaceWith` finds the unstarted queue empty
+  /// (`RepointableActorRef.scala:224-250`). A head that holds messages keeps
+  /// buffering until it has routed them.
+  pub(crate) fn open_routing_if_empty(&self, buffering: &AtomicBool) {
+    self.gate.with(|gate| {
+      if self.is_closed() || self.has_messages() {
+        return;
+      }
+      gate.startup_enqueues = None;
+      buffering.store(false, Ordering::Release);
+    });
+  }
+
   /// Points a deferred mailbox and puts `Create` ahead of its buffered system messages.
   pub(crate) fn point_and_enqueue_create(mailbox: &Arc<Self>) {
     if mailbox.point() {

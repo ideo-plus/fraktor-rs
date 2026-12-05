@@ -40,6 +40,9 @@ pub(crate) enum ManualTask<C> {
   Envelope(Envelope),
   /// A top-level child's Failed message, eligible after its run returns the cell.
   UserGuardianFailure { failure: Box<Failure>, table_parent: Option<ActorRef>, after_run: Arc<AtomicBool> },
+  /// A top-level child's `Supervise`, which the user guardian handles in its
+  /// turn by starting the child (Pekko's `handleSupervise`).
+  UserGuardianSupervise(ActorRef),
   /// The completion of an unsubscriber debug publication whose driver
   /// could not finish it under a fresh borrow: the next driver applies
   /// the publication's watch change and releases the subscription
@@ -54,10 +57,14 @@ pub(crate) enum ManualTask<C> {
 impl<C> ManualTask<C> {
   pub(super) fn is_user_turn(&self, guardian: Option<(u64, u32)>) -> bool {
     match self {
-      | Self::UserGuardianFailure { .. } => true,
+      | Self::UserGuardianFailure { .. } | Self::UserGuardianSupervise(_) => true,
       | Self::Envelope(envelope) => envelope.recipient().is_some_and(|recipient| Some(recipient.key()) == guardian),
       | _ => false,
     }
+  }
+
+  pub(super) fn is_user_envelope(&self, guardian: Option<(u64, u32)>) -> bool {
+    matches!(self, Self::Envelope(_)) && self.is_user_turn(guardian)
   }
 
   pub(super) fn is_ready(&self) -> bool {

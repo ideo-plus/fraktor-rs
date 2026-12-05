@@ -71,20 +71,26 @@ impl World {
     Self { system, clock, probe, replies, letters }
   }
 
+  // The guardian starts an attached router in its turn, so each helper runs
+  // the system once without moving the clock before the test sends to it.
   fn pool(&mut self, props: Props, size: usize, within: Duration) -> ActorRef {
-    self.system.actor_of(props.with_router(RouterConfig {
+    let pool = self.system.actor_of(props.with_router(RouterConfig {
       pool: PoolKind::ScatterGatherFirstCompleted { within },
       nr_of_instances: size,
       router_dispatcher: None,
-    }))
+    }));
+    self.system.run_until_idle();
+    pool
   }
 
   fn group(&mut self, workers: &[ActorRef], within: Duration) -> ActorRef {
-    self.system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
+    let group = self.system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
       kind: GroupKind::ScatterGatherFirstCompleted { within },
       paths: workers.iter().map(|actor| actor.path().to_string()).collect(),
       router_dispatcher: None,
-    }))
+    }));
+    self.system.run_until_idle();
+    group
   }
 
   fn advance_to(&mut self, elapsed: Duration) {

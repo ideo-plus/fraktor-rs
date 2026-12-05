@@ -62,7 +62,13 @@ guardian の番で `UserGuardianSupervise` を処理する：
 - 案 A（採る）：呼び出し元でキューを作る。`create_queue` が panic したら、その値を受け、Unbounded のキューで mailbox を作る（原典の `initWithFailure` が `UnboundedMailbox` を使うのと同じ）。セルに「作成の失敗」（投げた値）を持たせる。`Create` を処理するとき、それがあれば `ActorInitializationException`「failure while creating ActorCell」（原因は投げた値）の初期化の失敗として監督へ渡す。ref は返り、log は1回、ref は終わる。ためたメッセージは停止で dead letters へ行く。
 - 案 B：`MessageQueue` を包む「未開始のキュー」を置き、point でキューを作って中身を移す。原典と同じく factory が guardian の番に走る。`MessageQueue` の全メソッド（`classify`・`wait_for_room`・`enqueue_first` など）を、ためる間と差し替えたあとの両方で正しく委ねる必要があり、境界付きのキューへ移すときのあふれの扱いも決める必要がある。
 
-案 A と原典の違いは、`create_queue` を呼ぶスレッドと時点だけ（呼び出し元で、ref を返す前）。SupervisorSpec のケース 19・21 の観測（ref が返る、log が1回、ref が終わる）は同じになる。違いは差異表の行に残す（§6）。
+案 A と原典の違いは2つある。`create_queue` を呼ぶスレッドと時点（呼び出し元で、ref を返す前）と、初期化の失敗の包みの文面（原典の「failure while creating ActorCell」でなく、構築子の失敗と同じ「exception during creation, root cause message: [...]」。`Failure` と `RestartCause` が包みの文面を持たないため）。SupervisorSpec のケース 19・21 の観測（ref が返る、`ActorInitializationException` の log が1回、ref が終わる）は同じになる。2つの違いは差異表に「一時的」の行として残し、#1292 で案 B に戻す（中将の判断）。
+
+`create_queue` の投げた値は、セルに持たせ（`ActorCell::fail_creation`）、`Create` のときに catcher の中で投げ直す。構築子が投げたときと同じ初期化の失敗として監督へ届く。
+
+### 4.3.1 router の head の開始
+
+開始前の head は、届いた通常のメッセージを head の mailbox にためる（`RoutedEndpoint` の `buffer_until_idle`、原典の `UnstartedCell`）。今までは「head が暇なときの次の送信」でためるのをやめていた。原典は `replaceWith` がためたものを流し終えると、そのあとは直接ルーティングする（`RepointableActorRef.scala:224-250`）。top-level の router は guardian の番で開始するようになったので、point の時点でためたものが無ければ、その場で直接のルーティングに切り替える（`Mailbox::open_routing_if_empty`）。ためたものがあれば、今までどおり head が流し終えてから切り替える。
 
 ### 4.4 Pool の routee の拒否を guardian の失敗にする（段2）
 
@@ -70,7 +76,7 @@ top-level の Pool では、`prepare_pool_routees`（routee の path の deploym
 
 ### 4.5 範囲の外
 
-`WeakActorSystem::try_spawn_child` で guardian を親にした生成と、`system_actor_of`（原典の `systemActorOf` も `attachChild` で `async = true`）は、guardian に mailbox が無いのでその場で point し、キューの失敗を `Err` で返す。同じずれなので別の issue に切り出す。
+`WeakActorSystem::try_spawn_child` で guardian を親にした生成と、`system_actor_of`（原典の `systemActorOf` も `attachChild` で `async = true`）は、guardian に mailbox が無いのでその場で point し、キューの失敗を `Err` で返す。同じずれなので #1291 に切り出した。
 
 ## 5. 段と検証
 
@@ -86,4 +92,5 @@ top-level の Pool では、`prepare_pool_routees`（routee の path の deploym
 
 - #1186（PR #1245）は Pool の routee の拒否を、top-level でも生成の拒否として返した。top-level を同期に作る今の形に合わせた判断で、段2で原典の見え方（guardian の失敗）に戻す。子の入口の見え方は原典どおりなので変えない。
 - #722 の PR-A（PR #1244）は子の入口のキューの失敗を原因つきの `ConfigurationException` にした。PR-B（トップレベルのキューの失敗を初期化の失敗にする）は、非同期の生成が前提で、段1そのものになる。段1の PR は #722 の top-level の完了の条件を満たす。
-- 案 A を採るので、差異表には「`create_queue` を呼び出し元で ref を返す前に呼ぶ」違いが残る。区分は中将に確かめる。
+- 案 A を採るので、差異表には「`create_queue` を呼び出し元で ref を返す前に呼ぶ」違いが残る。区分は「一時的」で、戻す issue は #1292（中将の判断）。
+- `try_attach_user` は、guardian が止まり始めたあと（`user_guardian_stopping`）の生成を拒む。原典の guardian は `Terminate` を処理すると `isTerminating` になり、`makeChild` が投げる。fraktor の `stop_user_guardian` はその場で止める処理なので、その時点で拒む。止まり始める前に付けた子は、止める指示（`Terminate`）をためたまま guardian の番で開始し、そのまま止まる（原典の system message の順と同じ）。

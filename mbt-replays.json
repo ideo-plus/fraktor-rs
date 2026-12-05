@@ -558,5 +558,27 @@
       "fixture": "crates/fraktor-testkit/tests/test_actor_auto_receive_queue_is_kept_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
+  },
+  "crates/fraktor-actor/specs/top_level_attach.qnt": {
+    "top-level-attach": {
+      "source": "crates/fraktor-actor/tests/top_level_attach_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "top_level_attach_mbt_test",
+      "job": "check",
+      "step": "cargo test",
+      "generator": "scripts/quint_run_fixtures.py",
+      "test": "top_level_attach_replays_the_guardian_turn_and_the_queue_failure",
+      "fixture": "crates/fraktor-actor/tests/top_level_attach_traces.json"
+    },
+    "top-level-attach-refuse-queue": {
+      "source": "crates/fraktor-actor/tests/top_level_attach_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "top_level_attach_mbt_test",
+      "job": "check",
+      "step": "cargo test",
+      "generator": "scripts/quint_run_fixtures.py",
+      "test": "top_level_attach_rejects_a_refused_queue_failure",
+      "fixture": "crates/fraktor-actor/tests/top_level_attach_refuse_queue_traces.json"
+    }
   }
 }

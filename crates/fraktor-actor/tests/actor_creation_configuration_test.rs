@@ -25,9 +25,11 @@ use std::{
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
+use fraktor_actor_kernel::kernel::actor::logging::{Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException,
   Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
@@ -1318,21 +1320,68 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
   assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
 
-// fraktor creates a top-level actor synchronously and returns a refusal of its
-// configuration as a creation error (#1205), so a throwing mailbox is refused
-// there the way it is for a child.
-#[test]
-fn top_level_actor_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
-  let mut system = error_mailbox_system("ThrowingTopLevelMailbox");
-  let starts = Arc::new(AtomicUsize::new(0));
-  let refused = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX), Some("top"));
+// A top-level actor is attached (`attachChild`, `async = true`): the handle
+// returns, and the queue that throws when the user guardian starts the actor
+// fails its initialization, so the guardian logs one ActorInitializationException
+// and stops it (RepointableActorRef.scala L112-121, Dispatch.scala L117-125).
+fn assert_failed_initialization(system: &mut ActorSystem, attached: &ActorRef, starts: &AtomicUsize) {
+  let errors = Arc::new(std::sync::Mutex::new(Vec::<ErrorEvent>::new()));
+  let collector = system.function_ref("initFailures", {
+    let errors = Arc::clone(&errors);
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<ErrorEvent>() {
+        errors.lock().unwrap().push(event.clone());
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<ErrorEvent>()).unwrap());
+  assert!(!system.is_actor_terminated(attached), "the attached actor waits for the guardian's turn");
 
-  assert_thrown_queue(
-    refused,
-    "configuration problem while creating [pekko://ThrowingTopLevelMailbox/user/top] with dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]",
-  );
-  assert!(system.try_actor_of(Props::empty(), Some("top")).is_ok(), "the name stays free after the refusal");
+  system.run_until_idle();
+
+  let errors = errors.lock().unwrap();
+  assert_eq!(errors.len(), 1, "one failure is logged");
+  assert_eq!(errors[0].cause_name(), Some("ActorInitializationException"));
+  assert_eq!(errors[0].log_source(), attached.path().to_string());
+  assert_eq!(errors[0].with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
+  assert!(system.is_actor_terminated(attached), "the guardian stops the actor that failed to start");
   assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+fn catching_error_mailbox_system(name: &str) -> ActorSystem {
+  let mut settings = DispatchSettings::new();
+  settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
+  ActorSystem::with_setup_and_failure_catcher(
+    name,
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+    Arc::new(UnwindCatcher),
+  )
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a top-level
+// actor" (L512-516).
+#[test]
+fn top_level_actor_whose_mailbox_throws_fails_its_initialization() {
+  let mut system = catching_error_mailbox_system("ThrowingTopLevelMailbox");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let attached = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX), Some("top"));
+  let attached = attached.expect("the handle returns before the guardian starts the actor");
+
+  assert_failed_initialization(&mut system, &attached, &starts);
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a top-level
+// router" (L529-533): the head's queue throws, so no routee is created.
+#[test]
+fn top_level_router_whose_mailbox_throws_fails_its_initialization() {
+  let mut system = catching_error_mailbox_system("ThrowingTopLevelRouterMailbox");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let attached = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), None);
+  let attached = attached.expect("the handle returns before the guardian starts the router");
+
+  assert_failed_initialization(&mut system, &attached, &starts);
 }
 
 #[test]
