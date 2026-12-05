@@ -13,6 +13,7 @@ Rust replay.
 import json
 import re
 from dataclasses import dataclass
+from unicodedata import normalize
 
 REPLAYS = "mbt-replays.json"
 TARGETS = "ledger/mbt-targets.json"
@@ -25,7 +26,7 @@ RUST_TOKENS = re.compile(
     r'|b?"(?:\\.|[^"\\])*"'
     r"|b?'(?:\\.|[^\\'])'"
     r"|'[A-Za-z_][A-Za-z_0-9]*"
-    r"|(?:r#)?[A-Za-z_][A-Za-z_0-9]*|\S"
+    r"|r#|[A-Za-z_][A-Za-z_0-9]*|\S"
 )
 RUST_BLOCK_COMMENT_MARKERS = re.compile(r"/\*|\*/")
 OPENERS = {"(": ")", "[": "]", "{": "}"}
@@ -92,6 +93,12 @@ def rust_block_comment_end(source, start):
     return len(source)
 
 
+def rust_identifier_end(source, position):
+    while position < len(source) and ("_" + source[position]).isidentifier():
+        position += 1
+    return position
+
+
 def rust_tokens(source):
     position = 0
     while match := RUST_TOKENS.search(source, position):
@@ -100,6 +107,9 @@ def rust_tokens(source):
         if token == "/*":
             position = rust_block_comment_end(source, position)
         elif not token.startswith("//"):
+            if token == "r#" or token.isidentifier():
+                position = rust_identifier_end(source, position)
+                token = source[match.start() : position]
             yield token
 
 
@@ -116,6 +126,11 @@ def rust_test_functions(tokens):
             yield tuple(scopes), tokens[index + 1], index + 2
 
 
+def rust_test_path(test):
+    """Return the test's path components with Rust identifier spelling normalized."""
+    return tuple(normalize("NFC", part.removeprefix("r#")) for part in test.split("::"))
+
+
 def rust_test_body(source, test):
     """Return the comment-free tokens of the body of the test `test`, a full libtest name, or None.
 
@@ -123,10 +138,10 @@ def rust_test_body(source, test):
     must be the whole of `test` or end it at a `::` boundary.
     """
     tokens = list(rust_tokens(source))
-    test_path = tuple(part.removeprefix("r#") for part in test.split("::"))
+    test_path = rust_test_path(test)
     matches = []
     for mods, name, after in rust_test_functions(tokens):
-        path = tuple(part.removeprefix("r#") for part in (*mods, name))
+        path = rust_test_path("::".join((*mods, name)))
         if test_path[-len(path):] != path:
             continue
         start = next((position for position in range(after, len(tokens)) if tokens[position] in ("{", ";")), None)

@@ -24,13 +24,14 @@ import re
 import subprocess
 import sys
 import traceback
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
-from bug_pr_mbt_routes import catalog_routes, route_evidence  # noqa: E402
+from bug_pr_mbt_routes import catalog_routes, route_evidence, rust_test_path  # noqa: E402
 
 LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
 EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
@@ -136,15 +137,18 @@ def base_route_of(route, base_row, renames, base):
 def judge_claim(issue, names, base, head, routes, base_routes):
     details, failed = [], False
     renames = renamed_paths(base, head)
-    shared_tests = {}
-    for route in routes.values():
-        if route.source and route.test:
-            shared_tests.setdefault((route.source, route.test), set()).add(route.target)
+    test_paths = {route.target: rust_test_path(route.test) for route in routes.values() if route.test}
+    shared_tests = Counter(
+        (route.source, test_paths[route.target])
+        for route in routes.values()
+        if route.source and route.test
+    )
     for name in names:
+        test_name = rust_test_path(name)
         candidates = [
             route
             for route in routes.values()
-            if name in (route.target, route.run, route.test) or (route.test is not None and route.test.endswith(f"::{name}"))
+            if name in (route.target, route.run) or test_paths.get(route.target, ())[-len(test_name):] == test_name
         ]
         own = [route for route in candidates if route.issue == issue]
         if not own:
@@ -154,7 +158,7 @@ def judge_claim(issue, names, base, head, routes, base_routes):
             failed = True
             continue
         for route in own:
-            shared = len(shared_tests.get((route.source, route.test), ())) > 1
+            shared = shared_tests[route.source, test_paths.get(route.target)] > 1
             base_route = base_route_of(route, base_routes.get(route.target), renames, base)
             evidence, problem = route_evidence(base, head, route, base_route, shared)
             if problem or not evidence:
