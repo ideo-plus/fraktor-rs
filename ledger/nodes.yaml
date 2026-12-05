@@ -4191,7 +4191,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と Supervision のログを照合する1件（#1181）を移植した。LifeCycle の1件（#1181）は書いたが、`now supervising` の全文が TestActorRef の参照の表示の差（#1332）に依存するので、#1332 が閉じるまで tests_not_counted に置く。
+    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と、Supervision と LifeCycle のログを照合する2件（#1181、LifeCycle の `now supervising TestActor[<パス>]` の全文は #1332）を移植した。
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4200,16 +4200,12 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 2
-    passing: 2
+    ported: 3
+    passing: 3
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
-    tests_not_counted:
-    - test: an_actor_must_log_life_cycle_events_if_requested
-      kind: deferred
-      reason: "原典は now supervising TestActor[<パス>] の全文を照合するが、kernel が文面に入れる TestActorRef の参照は Actor[<パス>#<uid>] と出るので、この差（#1332、docs/pekko-differences.md の open の行）が閉じるまで数えない。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest
