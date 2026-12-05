@@ -15,11 +15,17 @@
 // This file has been modified from the Apache Pekko original.
 
 // A message's `Clone` and `PartialEq` may use the buffer that holds it, so the
-// buffer runs them without holding its lock (#1200).
+// buffer runs them without holding its lock; a message that is only `Send`
+// still makes a buffer a behavior can capture; and reading a message again
+// while it is lent out fails with a reason instead of hanging (#1200, #1312).
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc, Mutex,
+use std::{
+  cell::Cell,
+  panic::{self, AssertUnwindSafe},
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+  },
 };
 
 use fraktor_actor_typed::{
@@ -101,4 +107,93 @@ fn an_unstashed_message_may_read_its_buffer() {
   assert_eq!(handled.load(Ordering::SeqCst), 2);
   assert!(buffer.is_empty());
   home.lock().expect("home").take();
+}
+
+fn send_and_sync<T: Send + Sync>(_: &T) {}
+
+#[test]
+fn a_buffer_of_messages_that_are_only_send_is_send_and_sync() {
+  let buffer = StashBuffer::<Cell<u32>>::new(2);
+  buffer.stash(Cell::new(1));
+  send_and_sync(&buffer);
+  let behavior: Behavior<Cell<u32>> =
+    Behaviors::receive(move |_: &mut dyn ActorContext<Cell<u32>>, message: Cell<u32>| {
+      buffer.stash(message);
+      Behaviors::same()
+    });
+  drop(behavior);
+}
+
+// A message whose `Clone` asks its buffer whether it holds another message,
+// and whose `PartialEq` compares ids only.
+struct Seeker {
+  id: u32,
+  home: Arc<Mutex<Option<StashBuffer<Seeker>>>>,
+}
+
+impl Clone for Seeker {
+  fn clone(&self) -> Self {
+    let buffer = self.home.lock().expect("home").clone();
+    if let Some(buffer) = buffer {
+      buffer.contains(&Seeker { id: 99, home: self.home.clone() });
+    }
+    Self { id: self.id, home: self.home.clone() }
+  }
+}
+
+impl PartialEq for Seeker {
+  fn eq(&self, other: &Self) -> bool {
+    self.id == other.id
+  }
+}
+
+#[test]
+fn reading_a_lent_message_again_fails_with_its_position_and_keeps_the_buffer() {
+  let home = Arc::new(Mutex::new(None));
+  let buffer = StashBuffer::new(4);
+  *home.lock().expect("home") = Some(buffer.clone());
+  buffer.stash(Seeker { id: 1, home: home.clone() });
+  buffer.stash(Seeker { id: 2, home: home.clone() });
+
+  let failure = panic::catch_unwind(AssertUnwindSafe(|| buffer.head().map(|seeker| seeker.id)))
+    .expect_err("the head is read again while lent");
+  let reason = failure.downcast_ref::<String>().expect("the panic carries a formatted reason");
+  assert!(reason.starts_with("StashBuffer: the message at position 0 is lent out"), "{reason}");
+
+  let mut ids = Vec::new();
+  buffer.for_each(|seeker| ids.push(seeker.id));
+  assert_eq!(ids, [1, 2]);
+  home.lock().expect("home").take();
+}
+
+// A message that is neither `Clone` nor `PartialEq`.
+struct Opaque(u32);
+
+#[test]
+fn for_each_and_exists_need_no_clone() {
+  let buffer = StashBuffer::new(4);
+  buffer.stash(Opaque(1));
+  buffer.stash(Opaque(2));
+
+  let mut ids = Vec::new();
+  buffer.for_each(|opaque| ids.push(opaque.0));
+  assert_eq!(ids, [1, 2]);
+  assert!(buffer.exists(|opaque| opaque.0 == 2));
+  assert!(!buffer.exists(|opaque| opaque.0 == 3));
+}
+
+#[test]
+fn for_each_skips_the_messages_a_clear_removed() {
+  let buffer = StashBuffer::new(4);
+  buffer.stash(Opaque(1));
+  buffer.stash(Opaque(2));
+  buffer.stash(Opaque(3));
+
+  let mut ids = Vec::new();
+  buffer.for_each(|opaque| {
+    ids.push(opaque.0);
+    buffer.clear();
+  });
+  assert_eq!(ids, [1]);
+  assert!(buffer.is_empty());
 }
