@@ -59,8 +59,6 @@ impl ModuleDir {
 
 /// What the checked file is in its module tree.
 pub(super) struct FileModule {
-  /// The module name, or `None` for a crate root.
-  pub(super) name: Option<String>,
   pub(super) dir: ModuleDir,
 }
 
@@ -72,20 +70,17 @@ impl FileModule {
     let dir = file.path().parent().unwrap_or(Path::new("")).to_path_buf();
     let stem = file.path().file_stem().and_then(|stem| stem.to_str());
     match (file.file_name(), stem) {
-      | ("mod.rs", _) => Self {
-        name: dir.file_name().map(|name| name.to_string_lossy().into_owned()),
-        dir: ModuleDir { dir, relative: None },
-      },
+      | ("mod.rs", _) => Self { dir: ModuleDir { dir, relative: None } },
       | ("lib.rs" | "main.rs", _) | (_, None) => Self::crate_root(dir),
       | (_, Some(stem)) if is_declared(&dir, stem, workspace) => {
-        Self { name: Some(stem.to_string()), dir: ModuleDir { dir, relative: Some(stem.to_string()) } }
+        Self { dir: ModuleDir { dir, relative: Some(stem.to_string()) } }
       },
       | _ => Self::crate_root(dir),
     }
   }
 
   fn crate_root(dir: PathBuf) -> Self {
-    Self { name: None, dir: ModuleDir { dir, relative: None } }
+    Self { dir: ModuleDir { dir, relative: None } }
   }
 }
 

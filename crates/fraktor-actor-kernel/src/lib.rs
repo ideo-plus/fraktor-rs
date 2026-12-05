@@ -3,10 +3,9 @@
 //! `fraktor-actor-port` alone (#931 S10-3, #950).
 //!
 //! The root holds the `kernel` module (design D5), so a type's path is
-//! `fraktor_actor_kernel::kernel::<module>::<type>`; the bundle `fraktor-actor`
-//! keeps `fraktor_actor::kernel::...` by re-exporting the module. The kernel
-//! defines no execution host: the final binary links exactly one, which the
-//! bundle defines (design §2.8).
+//! `fraktor_actor_kernel::kernel::<module>::<type>`. The kernel defines no
+//! execution host: the final binary links exactly one, which the bundle
+//! `fraktor-actor` defines (design §2.8).
 
 #![no_std]
 #![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]

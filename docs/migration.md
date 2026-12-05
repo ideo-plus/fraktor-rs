@@ -1,5 +1,30 @@
 # 移行注記
 
+## crate をまたぐ再エクスポートを消した（#1045）
+
+crate をまたいで型を出していた再エクスポートを、すべて消しました。型は、定義の元の crate のパスで import してください。利用者向けの再エクスポートは、リリース前に改めて定義します。
+
+| 消したパス | 定義の元のパス |
+|---|---|
+| `fraktor_actor::kernel::...` | `fraktor_actor_kernel::kernel::...` |
+| `fraktor_actor::library_extension!` | `fraktor_actor_kernel::library_extension!` |
+| `fraktor_actor::adaptor::{AskFuture, AskError, StatusAskFuture, StatusAskError, StatusReply, StatusReplyAck, ErrorMessage}` | `fraktor_actor_kernel::kernel::pattern::...` |
+| `fraktor_actor::adaptor::{ResolveOneFuture, ActorNotFound}` | `fraktor_actor_kernel::kernel::actor::...` |
+| `fraktor_actor::adaptor::TerminationWaitError` | `fraktor_actor_kernel::kernel::actor_system::TerminationWaitError` |
+| `fraktor_actor::adaptor::{CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher}` | `fraktor_actor_adaptor_std::...` |
+| `fraktor_actor::adaptor::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError}` | `fraktor_actor_adaptor_std::id::...` |
+| `fraktor_actor::adaptor::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError}` | `fraktor_actor_adaptor_std::dns::...` |
+| `fraktor_actor_kernel::kernel::Clock`、`kernel::actor::{DeadLetterJob, DeadLetterTrampoline}`、`kernel::dispatch::WakeSignal` | `fraktor_actor_port::...` |
+| `fraktor_actor_kernel::kernel::io::dns::{HostDnsConfiguration, NameserverAddressError, ResolvConf, ResolvConfParseError, ResolvConfParser}` | `fraktor_actor_port::dns::...` |
+| `fraktor_actor_kernel::kernel::io::dns::{IdGenerationError, IdGenerator, IdGeneratorPolicy}` | `fraktor_actor_port::id::...` |
+| `fraktor_actor_kernel::kernel::scheduler::TickOutcome`（`test-support` のとき） | `fraktor_actor_port::scheduler::TickOutcome` |
+| `fraktor_actor_kernel::kernel::supervision::{FailureCatcher, RunOutcome}` | `fraktor_actor_port::supervision::...` |
+| `fraktor_actor_kernel::kernel::sync::{LockFactory, RawLock}` | `fraktor_actor_port::sync::...` |
+
+`fraktor_actor::adaptor` の `ChannelBoundary`、`attach_wait_driver`、`SpawnedActorSystem` などは、`fraktor-actor` が定義する型なので、パスは変わりません。
+
+最終のバイナリの execution host は `fraktor-actor` が定めます。kernel の型だけを使い、`fraktor_actor` の項目を何も名指ししないバイナリは、`extern crate fraktor_actor as _;` を書いて `fraktor-actor` をリンクの対象に入れてください。型の表示（`core::any::type_name` など）は変わりません。
+
 ## kernel を crate fraktor-actor-kernel に分けた（#931 S10-3、#950。A2 はオーナーの承認 e38910、公開の仕様 e38904）
 
 `fraktor_actor::kernel` は、新しい crate `fraktor-actor-kernel` の `kernel` モジュールを再公開するようになりました。ask の一族の型と固有メソッドも kernel の crate に移りました。
