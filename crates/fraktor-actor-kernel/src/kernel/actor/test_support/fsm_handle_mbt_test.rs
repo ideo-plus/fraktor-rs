@@ -112,6 +112,7 @@ struct HandleState {
   last_found: bool,
 }
 
+#[derive(Default)]
 struct HandleDriver {
   handle: Handle,
   /// The hooks of the state and the data the snapshot holds.
@@ -120,19 +121,6 @@ struct HandleDriver {
   last_name: i64,
   last_data: i64,
   last_found: bool,
-}
-
-impl Default for HandleDriver {
-  fn default() -> Self {
-    Self {
-      handle: Handle::new(),
-      published: None,
-      nested: Nested::default(),
-      last_name: 0,
-      last_data: 0,
-      last_found: false,
-    }
-  }
 }
 
 fn cloner() -> FsmDataCloner<Value> {
