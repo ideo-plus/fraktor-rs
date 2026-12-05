@@ -511,7 +511,7 @@
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47491829322/job/145586102840"
         },
         "pending": {
-          "quint": "変異 sender_enters_the_system は fixture の変異として持ち、仕様の run にはしていない。手元の quint run（--max-steps 8、--max-samples 2000）で invariant の違反を確かめたが、CI の記録はない"
+          "quint": "修正前を表す sendPoisonPillFromAnotherThreadBugSenderFails を仕様に持ち、run bugSenderEntersTheSystemTest で senderNeverFails と stoppedByTheFirstPill が破れて invariant が成り立たないことを quint test で示す。手元の quint test で通したが、CI の run の記録はまだない"
         }
       }
     }
