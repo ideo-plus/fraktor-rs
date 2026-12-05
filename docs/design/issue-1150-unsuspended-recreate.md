@@ -35,3 +35,5 @@
 - `recreateReachesASuspendedActor`：停止していない actor に `Recreate` が届くのは、古い `Failed` の封筒で `Suspend` を飛ばされたとき（#482）だけである。
 
 壊れたモード `RecreateUnsuspended`（直す前の release の振る舞い）を足す。Rust の再生と負の対照は、#881 の再生の run を状態14 より先へ伸ばす形で足す。
+
+#1278 で、`RecreateUnsuspended` のモードは `step` に入れない bug の action（`assertBugGoesOnRestarting`）に替え、assert の失敗を巻き戻しの action（`unwind`）に分けた（`docs/design/issue-1278-actor-termination-assert-unwind.md`）。

@@ -23,7 +23,8 @@
 //! and the inputs of the model are driven here: `spawn`, `send`, `stop`, `killGuardian`, and
 //! `rootIsAFunctionRef` (the root becomes a function reference parent). The
 //! model's run steps (`sysStep`, `runSys`, `runSysWith`, `receive`,
-//! `tellRest`) are the system's own work. Their arguments script what the
+//! `tellRest`, and `unwind`, the catch of a run that threw) are the system's
+//! own work. Their arguments script what the
 //! actors and the deciders do: each step on the head of an actor's system
 //! queue says whether a start succeeds, which directive a parent's decider
 //! answers (a failing decider for `DEscalate`), whether a `pre_restart`
@@ -53,9 +54,11 @@
 //! reserve the runs of those children's mailboxes (#1222, #1230).
 //!
 //! Negative controls: the same runs with `init` in twelve of the model's
-//! broken modes, and a run of its own for each of eight more, must not
-//! replay. Each must part from the system at the state, after the action,
-//! and in the actors, or the order of the sends, the mode changes.
+//! broken modes, a run of its own for each of seven more, and a run for each
+//! of the model's two bug actions after a run that threw (fraktor before
+//! #1150, #1278), must not replay. Each must part from the system at the
+//! state, after the action, and in the actors, or the order of the sends,
+//! the mode or the bug action changes.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet, VecDeque},
@@ -313,6 +316,13 @@ impl Script {
               }
             },
             | _ => {},
+          }
+        },
+        // The catch of a run that threw tells the parent, or, for a top-level
+        // actor, asks the guardian's decider.
+        | "unwind" => {
+          if parent_of(name) == ROOT {
+            Self::push(&mut script.decisions, ROOT, Answer::parse(&args[0]));
           }
         },
         | "receive" => {
@@ -705,6 +715,9 @@ impl World {
       },
       // The system tells the parent and the watchers in one run.
       | "tellRest" => return false,
+      // The run that threw unwinds in the same run (the model's unwind, or
+      // the bug actions of fraktor before #1150).
+      | "unwind" | "assertBugGoesOnRestarting" | "unwindBugEndsTheProcess" => return false,
       | _ if kind.starts_with("initWith") => return false,
       | other => panic!("unknown actor termination action {other}"),
     }
@@ -914,7 +927,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 20] = [
+const REJECTIONS: [Rejection; 21] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -1040,15 +1053,28 @@ const REJECTIONS: [Rejection; 20] = [
     include_str!("../../../../../fraktor-actor/tests/actor_termination_no_set_failed_on_terminate_traces.json"),
     &[("noSetFailedOnTerminateLeavesFailedUnsetTest", 6, "sysStep(\"p\", true)", &["p"])],
   ),
-  // The restart that reaches the unsuspended c1 goes on to postRestart
-  // (fraktor's release build before #1150), so c1 neither fails nor tells p.
+  // After c1's run throws at the assert of faultRecreate, the restart goes
+  // on to postRestart (fraktor's release build before #1150), so c1 neither
+  // fails nor tells p.
   (
-    "RecreateUnsuspended",
-    include_str!("../../../../../fraktor-actor/tests/actor_termination_recreate_unsuspended_traces.json"),
+    "assertBugGoesOnRestarting",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_assert_bug_goes_on_restarting_traces.json"),
     &[(
-      "recreateUnsuspendedRestartsTheSkippedChildTest",
-      18,
-      "sysStep(\"c1\", true)",
+      "assertBugGoesOnRestartingTest",
+      19,
+      "assertBugGoesOnRestarting(\"c1\")",
+      &["c1", "p", "rootChildren", "guardianDown", "notices"],
+    )],
+  ),
+  // After c1's run throws, the panic ends the process (fraktor's debug
+  // build before #1150), so c1 is left unsuspended and p never learns.
+  (
+    "unwindBugEndsTheProcess",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_unwind_bug_ends_the_process_traces.json"),
+    &[(
+      "unwindBugEndsTheProcessTest",
+      19,
+      "unwindBugEndsTheProcess(\"c1\")",
       &["c1", "p", "rootChildren", "guardianDown", "notices"],
     )],
   ),
@@ -1057,7 +1083,7 @@ const REJECTIONS: [Rejection; 20] = [
   (
     "ResumeSiblings",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_resume_siblings_traces.json"),
-    &[("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest", 15, "sysStep(\"c2\", true)", &["c2"])],
+    &[("resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest", 16, "unwind(\"c2\", DRestart)", &["c2"])],
   ),
   // p's sends reach c2, spawned first, before c1 (fraktor before #1222).
   (

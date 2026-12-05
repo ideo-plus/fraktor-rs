@@ -26,7 +26,7 @@ Rust の再生は、仕様が分けた手を1回の呼び出しの中で走ら�
 | `crates/fraktor-actor/specs/fatal_stop_unwind.qnt`（新規） | — | stop を、ロックの中で取る手、解放、セルの drop（panic の分かれ）、巻き戻し、boundary の close、完了に分けた | #983（#971 の兄弟） | この PR |
 | `coordinated_shutdown_tasks.qnt` | 登録・取り消し・phase の開閉 | 通知（`wake`）と poll を分け、通知元が future の読む lock を持つ手を足す | #1229 | #1229（系と結線する子 C で直すときに、同じ PR で足す） |
 | `execution_permit.qnt` | 同じスレッドの再入、`unwindAll` | permit を持たない別のスレッドからの `lend` | #1191・#1257 | #1277 |
-| `actor_termination.qnt` | system message の処理の成否（`ok`） | `faultRecreate` の assert の失敗と、その巻き戻し | #1142 | #1278 |
+| `actor_termination.qnt` | system message の処理の成否（`ok`） | `faultRecreate` の assert の失敗と、その巻き戻し | #1150（issue と当初の表は #1142 と書いた） | #1278（`docs/design/issue-1278-actor-termination-assert-unwind.md`） |
 | `tokio_tick_shutdown.qnt` | 駆動の中止、callback の応答 | 中止した Future の drop がその場で走らせる終了と、同じ worker の待ち | #1150 | #1279 |
 | `repeating_message_scheduler.qnt` | 反復の予約と取り消し | ハンドルの手放しと `Weak` の昇格 | #1175 | #1280 |
 | `mailbox_scheduling.qnt` | 送り手と worker の手順 | mailbox の lock の区間、その中の外部の呼び出しと再入 | （AGENTS.md の Arc・ロックの行） | #1281 |

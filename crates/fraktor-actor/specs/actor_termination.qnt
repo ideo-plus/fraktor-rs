@@ -203,13 +203,6 @@
 //                            children (fraktor before #482).
 //   NoSetFailedOnTerminate : entering WTermination does not call setFailed(self)
 //                            (fraktor before #486; Pekko FaultHandling.scala:205).
-//   RecreateUnsuspended    : a restart that reaches an actor that is not
-//                            suspended goes on to finishRecreate (fraktor's
-//                            release build before #1150). Pekko asserts the
-//                            suspend after preRestart and clearActorFields
-//                            (dungeon/FaultHandling.scala:113), and the
-//                            AssertionError is the actor's own failure
-//                            (ActorCell.scala:542-543).
 //   ResumeSiblings         : the decider's Resume resumes, with the cause,
 //                            every child of the deciding actor, not only the
 //                            one that failed. Pekko's handleFailure answers
@@ -232,6 +225,18 @@
 //                            (fraktor before #1230). Pekko's
 //                            children.foreach(stop) walks them by name
 //                            (dungeon/FaultHandling.scala:166, 188).
+//
+// A run of a system message that throws (#1278, the design of #1265:
+// docs/design/issue-1265-qnt-lock-reentry-panic.md) is split at the throw.
+// faultRecreate's assert (dungeon/FaultHandling.scala:113) fails after
+// preRestart and clearActorFields: runSysWith leaves the actor's run
+// unwinding (`w.unwinding`), and `unwind` is systemInvoke's catch
+// (ActorCell.scala:542-543), which runs handleInvokeFailure, so the parent
+// learns of the actor's own failure. fraktor before #1150 is two bug actions
+// that `step` does not take: assertBugGoesOnRestarting (the release build,
+// without the check, goes on to finishRecreate) and unwindBugEndsTheProcess
+// (the debug build's debug_assert! panic reached FatalOnUnwind, which ended
+// the process, so no parent learnt of the failure).
 //
 // CI runs 20 steps (scripts/quint-check-specs.sh), which do not reach every
 // deep state (a Recreate kept aside while an actor waits for its restart's
@@ -264,7 +269,7 @@ module actor_termination {
     | PreRestartPanicAborts | PreRestartPanicFatal
     | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian | MarkAnyStop | UnmarkedStopDecision
     | StashWhileTerminating | RestartWhileTerminating | NoRestopWhileTerminating
-    | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | RecreateUnsuspended | ResumeSiblings | CreationOrderChildren
+    | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | ResumeSiblings | CreationOrderChildren
     | CreationOrderTerminate
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
@@ -368,6 +373,10 @@ module actor_termination {
     // A Recreate reached an actor that was not suspended.
     recreateReachedUnsuspended: bool,
     recreateReachedUnsuspendedUnexpected: bool,
+    // The incarnations whose run of a system message threw (#1278), until
+    // the parent's answer (a Recreate, a Resume with the cause, a Terminate
+    // or the stop of a decision) reaches them.
+    thrown: Set[Ref],
     // The second half of a restart (finishRecreate, or the wait for the
     // children before it) or a retried start (faultCreate) ran on an actor
     // that was not suspended, past Pekko's asserts
@@ -420,6 +429,8 @@ module actor_termination {
   type World = {
     actors: str -> Actor, rootChildren: Set[str], notices: Ref -> int, parentNotices: Ref -> int, afo: bool,
     fnRoot: bool, guardianDown: bool,
+    // The actor whose run of a system message threw and unwinds, or "" (#1278).
+    unwinding: str,
     g: Ghost, b: Budget,
   }
 
@@ -757,18 +768,12 @@ module actor_termination {
     val unsuspended = a.suspend == 0
     if (not(a.fatal) and not(preOk) and md == PreRestartPanicAborts) x2
     // Pekko's assert after preRestart and clearActorFields
-    // (dungeon/FaultHandling.scala:113): the AssertionError is the actor's
-    // own failure (ActorCell.scala:542-543, handleInvokeFailure). The
-    // instance stays (clearActorFields leaves `actor` set, ActorCell.scala:
-    // 737-740), so the next Recreate runs preRestart again.
-    else if (unsuspended and md != RecreateUnsuspended)
-      failActorWith(md, updA(x2, n, y => { ...y, restarting: less(y.restarting) }), n, NonExceptionFailure, rd, true,
-        false)
-    else if (unsuspended) {
-      val x3 = { ...x2, g: { ...x2.g, recreatedUnsuspended: true } }
-      if (dying.size() > 0 and md != NoRecreationWait) updA(x3, n, y => { ...y, wait: WRecreation })
-      else finishRecreate(md, x3, n, ok, rd)
-    }
+    // (dungeon/FaultHandling.scala:113) throws, and the run unwinds (see
+    // unwind). The instance stays (clearActorFields leaves `actor` set,
+    // ActorCell.scala:737-740), so the next Recreate runs preRestart again.
+    else if (unsuspended)
+      updA({ ...x2, unwinding: n, g: { ...x2.g, thrown: x2.g.thrown.union(Set(refOf(x2, n))) } }, n,
+        y => { ...y, restarting: less(y.restarting) })
     else if (dying.size() > 0 and md != NoRecreationWait) {
       val unasked = dying.exists(c => not(x2.g.asked.contains(refOf(x2, c))))
       val x3 = { ...x2, g: { ...x2.g, restartWaitedForAnUnaskedChild: x2.g.restartWaitedForAnUnaskedChild or unasked } }
@@ -958,7 +963,16 @@ module actor_termination {
     else x3
   }
 
-  pure def handleSys(md: Mode, x: World, n: str, m: Sys, ok: bool, d: Directive, rd: Directive, stopKids: bool, preOk: bool): World = {
+  pure def answersAFailure(m: Sys): bool = match m {
+    | Recreate => true
+    | Resume(byFailure) => byFailure
+    | Terminate => true
+    | SupervisorStop(_) => true
+    | _ => false
+  }
+
+  pure def handleSys(md: Mode, xin: World, n: str, m: Sys, ok: bool, d: Directive, rd: Directive, stopKids: bool, preOk: bool): World = {
+    val x = if (answersAFailure(m)) { ...xin, g: { ...xin.g, thrown: xin.g.thrown.exclude(Set(refOf(xin, n))) } } else xin
     match m {
       | Create => handleCreate(md, x, n, ok, rd)
       | Terminate => handleTerminate(md, x, n)
@@ -1067,6 +1081,7 @@ module actor_termination {
     all {
       isOpen(w, n),
       a.sys.length() > 0,
+      w.unwinding == "",
       d != DEscalate or w.b.fails > 0,
       val m = a.sys.head()
       val st = stateOf(mode, a)
@@ -1099,6 +1114,7 @@ module actor_termination {
       a.suspend == 0,
       a.sys.length() == 0,
       a.queue.length() > 0,
+      w.unwinding == "",
       val early = match a.queue.head() {
         | TermOf(r) => a.children.contains(r.name) and act(w, r.name).inc == r.inc
         | Plain => false
@@ -1121,6 +1137,37 @@ module actor_termination {
       })
       setWorld(if (failNow) failActor(mode, x, n, false, rd, true, false) else x),
     }
+  }
+
+  // systemInvoke's catch of the failure that a run of a system message threw
+  // (ActorCell.scala:542-543): handleInvokeFailure (dungeon/FaultHandling.scala
+  // :215-234) suspends the actor and its children and tells the parent of the
+  // actor's own failure. The AssertionError of faultRecreate is NonFatal and
+  // not an Exception (actor/FaultHandling.scala:218-223). `rd` is the
+  // guardian's decision for a top-level actor.
+  action unwind(n: str, rd: Directive): bool = all {
+    w.unwinding == n,
+    setWorld(failActorWith(mode, { ...w, unwinding: "" }, n, NonExceptionFailure, rd, true, false)),
+  }
+
+  // fraktor's release build before #1150: no check, so the restart goes on
+  // past the assert to the second half (the wait for the dying children, or
+  // finishRecreate), whose resume answers no suspend. Not in `step`.
+  action assertBugGoesOnRestarting(n: str): bool = all {
+    w.unwinding == n,
+    val x = updA({ ...w, unwinding: "", g: { ...w.g, recreatedUnsuspended: true } }, n,
+      y => { ...y, restarting: y.restarting + 1 })
+    setWorld(if (act(x, n).toDie.size() > 0) updA(x, n, y => { ...y, wait: WRecreation })
+      else finishRecreate(mode, x, n, true, DRestart)),
+  }
+
+  // fraktor's debug build before #1150: the debug_assert! panicked, the
+  // panic reached FatalOnUnwind and the process ended. Nothing caught the
+  // failure, so the actor is not suspended and no parent learns of it. Not
+  // in `step`.
+  action unwindBugEndsTheProcess(n: str): bool = all {
+    w.unwinding == n,
+    setWorld({ ...w, unwinding: "" }),
   }
 
   // The second notice of finishTerminate.
@@ -1214,6 +1261,13 @@ module actor_termination {
   // envelope in handleChildTerminated (Pekko FH220-225, #490). There the
   // assert of faultRecreate fails the actor (FH113, #1150).
   val recreateReachesASuspendedActor = not(w.g.recreateReachedUnsuspendedUnexpected)
+  // #1278: a run of a system message that threw is the actor's own failure,
+  // which reaches its supervisor: once the run has unwound, until the
+  // parent's answer reaches the actor, the actor holds the failure (Pekko's
+  // _failed, or FailedFatally) and stays suspended for it.
+  val sysFailureReachesTheSupervisor = w.g.thrown.forall(r =>
+    (isOpen(w, r.name) and act(w, r.name).inc == r.inc and w.unwinding != r.name)
+      implies (act(w, r.name).failed != "" or act(w, r.name).fatal))
   // Stage 4b: a run keeps system messages aside only while the actor is
   // suspended or waits for children.
   val postRestartStopIsByParent = not(w.g.invalidPostRestartStop)
@@ -1240,7 +1294,7 @@ module actor_termination {
   val noRestartWhileTerminating = not(w.g.restartedWhileTerminating)
   val stashOnlyWhileSuspended = ACTORS.forall(n => isOpen(w, n) and act(w, n).stash.length() > 0 implies stateOf(mode, act(w, n)) > 0)
   // When nothing is in progress, nobody waits for a child: every wait ends.
-  val settled = ACTORS.forall(n => act(w, n).sys.length() == 0 and act(w, n).pending == NNone)
+  val settled = w.unwinding == "" and ACTORS.forall(n => act(w, n).sys.length() == 0 and act(w, n).pending == NNone)
   // Left out (#348): the actors around one whose stop a retried start undid
   // (inAnUndoneLine): that actor, the actors below it, the actors above it,
   // and the other children of its parent with theirs. It is created again
@@ -1341,7 +1395,7 @@ module actor_termination {
     and noTerminatedToAStoppingWatcher and createBeforeTerminate and noReceiveWithoutInstance and noReceiveWhileWaiting
     and failedStartStaysSuspended and retryWithoutTheAttemptsChildren and restartAfterStoppedChildren
     and recoveryNotNested and noReceiveUnderAFailedParent and decideWithInstance and recreateWhileSuspended
-    and recreateReachesASuspendedActor
+    and recreateReachesASuspendedActor and sysFailureReachesTheSupervisor
     and stashOnlyWhileSuspended and postRestartStopIsByParent and postRestartStopFollowsReplay
     and postRestartStopReachesSiblings and preRestartPanicIsNotFatal and waitsEnd and settledMeansResumed
     and aDownGuardianLeavesNoActor and guardianGoesDownOnce and noDecisionUnderADownGuardian
@@ -1368,12 +1422,13 @@ module actor_termination {
       afo: afo,
       fnRoot: fnRoot,
       guardianDown: false,
+      unwinding: "",
       g: {
         receivedWithoutInstance: false, receivedWhileWaiting: false, termBeforeChildTerm: false,
         terminatedToAStoppingWatcher: false, createdWithStaleChildren: false, restartedWhileDying: false,
         receivedUnderAFailedParent: false, receivedUnderAFailedParentUnexpected: false,
         decidedWithoutInstance: false, recreateReachedUnsuspended: false, recreateReachedUnsuspendedUnexpected: false, recreatedUnsuspended: false,
-        staleFailedSkipped: Set(),
+        thrown: Set(), staleFailedSkipped: Set(),
         invalidPostRestartStop: false, interruptedReplay: false, incompletePostRestartStop: false,
         preRestartPanicSetFatal: false, postRestartDecisions: 0,
         deepestRestart: 0, asked: Set(), restartWaitedForAnUnaskedChild: false,
@@ -1405,7 +1460,9 @@ module actor_termination {
     // closed, so it waits until the budgets for messages, stops and failures
     // are spent (otherwise 38% of the traces took it and the restarts were
     // reached about half as often; design 11.13.21 (d)).
-    any {
+    // A run that threw unwinds before anything else happens.
+    if (w.unwinding != "") unwind(w.unwinding, rd)
+    else any {
       spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), receive(n, fails, rd), tellRest(n),
       all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
     }
@@ -2384,6 +2441,9 @@ module actor_termination {
       .expect(act(w, "c1").sys == [Recreate] and act(w, "c1").suspend == 0 and act(w, "p").staleFailed == ""
         and invariant)
       .then(sysStep("c1", true))
+      .expect(w.unwinding == "c1" and act(w, "c1").preRestarts == 2 and act(w, "c1").suspend == 0
+        and act(w, "p").sys == [] and invariant)
+      .then(unwind("c1", DRestart))
       .expect(w.g.recreateReachedUnsuspended and not(w.g.recreatedUnsuspended) and act(w, "c1").inst
         and act(w, "c1").preRestarts == 2 and act(w, "c1").restarts == 1 and act(w, "c1").suspend == 1
         and act(w, "c1").failed == "c1"
@@ -2407,25 +2467,40 @@ module actor_termination {
       .then(stop("c2")).then(sysStep("c2", true)).then(tellRest("c2"))
       .then(runSysWith("p", true, DRestart, DRestart, false, false))
       .then(send("c1")).then(receive("c1", false, DRestart))
-      .then(sysStep("p", true)).then(sysStep("c1", true))
+      .then(sysStep("p", true)).then(sysStep("c1", true)).then(unwind("c1", DRestart))
       .then(runSys("p", true, DDefault, DDefault, false))
       .expect(w.guardianDown and act(w, "p").failed == "c1" and act(w, "c1").restarts == 1 and invariant)
 
-  // RecreateUnsuspended (fraktor's release build before #1150): the restart
-  // that reaches the unsuspended c1 goes on to finishRecreate, so c1 restarts
-  // once with no failure told to p, and the resume of finishRecreate
-  // answers no suspend.
-  run recreateUnsuspendedRestartsTheSkippedChildTest =
-    initWith(RecreateUnsuspended, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+  // The run above up to c1's throw, in fraktor's release build before #1150
+  // (assertBugGoesOnRestarting): the restart that reaches the unsuspended c1
+  // goes on to finishRecreate, so c1 restarts once with no failure told to
+  // p, and the resume of finishRecreate answers no suspend.
+  run assertBugGoesOnRestartingTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
       .then(spawn("c2")).then(sysStep("c2", true))
       .then(send("c1")).then(receive("c1", true, DRestart))
       .then(sysStep("p", true)).then(sysStep("c1", true))
       .then(stop("c2")).then(sysStep("c2", true)).then(tellRest("c2"))
       .then(runSysWith("p", true, DRestart, DRestart, false, false))
       .then(send("c1")).then(receive("c1", false, DRestart))
-      .then(sysStep("p", true)).then(sysStep("c1", true))
+      .then(sysStep("p", true)).then(sysStep("c1", true)).then(assertBugGoesOnRestarting("c1"))
       .expect(act(w, "c1").preRestarts == 2 and act(w, "c1").restarts == 2 and act(w, "p").sys == []
-        and not(recreateWhileSuspended))
+        and not(recreateWhileSuspended) and not(sysFailureReachesTheSupervisor) and not(invariant))
+
+  // The same run in fraktor's debug build before #1150
+  // (unwindBugEndsTheProcess): the debug_assert! panic ends the process, so
+  // c1 is left unsuspended and p never learns of its failure.
+  run unwindBugEndsTheProcessTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(sysStep("p", true)).then(sysStep("c1", true))
+      .then(stop("c2")).then(sysStep("c2", true)).then(tellRest("c2"))
+      .then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .then(send("c1")).then(receive("c1", false, DRestart))
+      .then(sysStep("p", true)).then(sysStep("c1", true)).then(unwindBugEndsTheProcess("c1"))
+      .expect(act(w, "c1").suspend == 0 and act(w, "c1").failed == "" and act(w, "p").sys == []
+        and not(sysFailureReachesTheSupervisor) and not(invariant))
 
   // ResumeSiblings: aResumeAnswersOnlyTheFailedChildTest, where p's Resume
   // for c1 also wakes c2, whose own failure still waits for p. The Recreate
@@ -2441,7 +2516,7 @@ module actor_termination {
       .expect(act(w, "c2").sys == [Resume(true)])
       .then(runSys("p", true, DRestart, DRestart, false)).then(sysStep("c1", true)).then(sysStep("c2", true))
       .expect(act(w, "c2").suspend == 0 and act(w, "c2").failed == "")
-      .then(sysStep("c2", true))
+      .then(sysStep("c2", true)).then(unwind("c2", DRestart))
       .expect(act(w, "c2").restarts == 0 and act(w, "c2").failed == "c2"
         and act(w, "p").sys.select(isFailed).length() == 1 and not(recreateReachesASuspendedActor))
 
