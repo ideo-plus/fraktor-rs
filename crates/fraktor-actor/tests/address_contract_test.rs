@@ -162,7 +162,7 @@ fn address_from_uri_string_apply_panics_on_malformed_uri() {
 
 // Pekko v2.0.0 Address.scala:186-203 (java.net.URI accepts IPv6 literal hosts)
 #[test]
-#[ignore = "pending bug issue (tmp/bug-address-ipv6-uri.md): AddressFromUriString rejects IPv6 literal host [::1]"]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1509"]
 fn address_from_uri_string_parses_ipv6_literal_host() {
   let ipv6 = AddressFromUriString::try_apply("pekko://sys@[::1]:2552");
   assert_eq!(ipv6, Some(Address::with_host_port("pekko", "sys", "[::1]", 2552)));
