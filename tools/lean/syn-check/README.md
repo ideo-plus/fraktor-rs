@@ -57,3 +57,24 @@ lake build                                        # 証明を確かめる
 lake env lean Axioms.lean                         # 使う公理
 python3 mutants.py                                # 壊したエンジンが落ちること
 ```
+
+## 結果を変えないこと
+
+エンジンへ置き換えた後の syn-check と main（b5cb43c87）の syn-check で、`--rules lock-callback` を `crates/` の全 crate と `tests/ui/synthetic/lock-callback` に流し、出力を比べた。違反の行は 79 行で一致し、違いは所要時間の行だけ。`cargo test`（tools/syn-check）は全件通る。
+
+## 証明の途中で見つかった規則の穴
+
+`Spec.lean` に「危ない形」を書くとき、今の規則が見る範囲に合わせて言葉を選ぶ必要があった所が穴になる。見本は `holes/lib.rs.txt` で、置き換えた後の syn-check で確かめた。
+
+| 穴 | 見本の行 | 今の判定 |
+|---|---|---|
+| 構造体の型引数の境界を見ず、関数と `impl` の型引数の名前で探す。`struct Renamed<F: Fn()>` を `impl<G: Fn()>` で書くと、欄の型 `F` は閉包と分からない | 24 | 見逃す |
+| 名前の無い欄（`self.0`）は名前を持たないので、欄の型を引けない | 33 | 見逃す |
+| 型の別名（`type SharedSink = Arc<dyn EventSink>`）の先を見ない | 46 | 見逃す |
+| 閉包の trait を親に持つ trait（`trait Callback: Fn()`）で縛った型引数を閉包と見ない | 59 | 見逃す |
+| 束ねたガードへメソッド呼び出しを経て書く（`*slot.as_mut().unwrap() = s`）と、ガードが通った欄を見ない | 70 | 見逃す |
+| 欄を名前だけで引くので、別の構造体の同じ名前の欄（`sink: Mutex<u32>`）でも報告する | 82 | 誤検知 |
+
+`Spec.lean` は今の規則の範囲（関数の型引数、名前のある欄、`PlaceStep` の5つの段）で書いたので、上の穴は定理の外にある。どれも syn の AST から小さな構文へ落とす所か、小さな構文が持つ情報の不足で、エンジンの論理の誤りではない。
+
+ガードが生きているか（`live`）は、エンジンの外の `scan.rs` が決めて渡す。そこは証明していない。
