@@ -256,6 +256,12 @@ impl GatedExecutor {
     sleep()
   }
 
+  /// Returns whether another caller waits for the permit instead of being
+  /// refused at once.
+  pub(crate) fn waits(&self) -> bool {
+    self.waiting.is_some()
+  }
+
   /// Returns the execution context of the caller: the one the execution
   /// host names (on `std`, the thread), or else the one the boundary names,
   /// or `None` when neither can tell.

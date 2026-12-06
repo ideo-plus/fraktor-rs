@@ -336,6 +336,10 @@ impl WorkerHandle {
 }
 
 impl WorkerHandle {
+  fn has_finished(&self) -> bool {
+    self.join.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
+  }
+
   // Closing the channel makes every nested `serve` return, so each `lend`
   // on the worker's stack returns and gives its permit back. A worker that
   // waits for a permit returns once its holder gave it back, so every
@@ -347,16 +351,20 @@ impl WorkerHandle {
 
 impl PermitDriver {
   // Closes every worker's channel before any is joined, so that each holder
-  // gives its permit back, and takes the answer of each waiter it was handed
-  // to. A waiter that is never handed the permit is reported and left
+  // gives its permit back and each waiter or sleeper it hands the permit to
+  // finishes too. A worker that does not finish in time is reported and left
   // behind instead of joined.
   fn stop(&mut self) -> Result {
     self.pause.set(false);
     self.workers.iter_mut().for_each(WorkerHandle::close);
-    let waiters: Vec<i64> = self.queues.values().flatten().copied().collect();
+    let deadline = std::time::Instant::now() + ACK_TIMEOUT;
     let mut stranded = Vec::new();
-    for thread in waiters {
-      if self.worker(thread)?.answer("stop").is_err() {
+    for (thread, worker) in THREADS.into_iter().zip(self.workers.iter_mut()) {
+      while !worker.has_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(WAIT_POLL);
+      }
+      if !worker.has_finished() {
+        worker.timed_out = true;
         stranded.push(thread);
       }
     }
@@ -365,14 +373,20 @@ impl PermitDriver {
     if stranded.is_empty() {
       Ok(())
     } else {
-      Err(std::io::Error::other(format!("threads {stranded:?} were never handed the permit they waited for")).into())
+      Err(std::io::Error::other(format!("threads {stranded:?} did not finish once their channels closed")).into())
     }
   }
 }
 
 impl Drop for PermitDriver {
+  // The last trace has no `init` after it to report a worker that never
+  // finished, so the drop reports it, unless the test is already failing.
   fn drop(&mut self) {
-    drop(self.stop());
+    if let Err(error) = self.stop() {
+      if !std::thread::panicking() {
+        panic!("{error}");
+      }
+    }
   }
 }
 

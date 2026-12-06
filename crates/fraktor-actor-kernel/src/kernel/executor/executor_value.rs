@@ -191,6 +191,9 @@ const MANUAL_THROUGHPUT: u32 = 5;
 /// How long a wait on a boundary without a wake signal polls the boundary
 /// before it looks at the mailboxes again.
 const POLL_SLICE: Duration = Duration::from_millis(1);
+/// The longest one sleep for an arrival lasts in a system whose callers wait
+/// for the permit (#256).
+const SHARED_ARRIVAL_SLICE: Duration = Duration::from_millis(10);
 
 /// The key the executor finds an actor's entry by: the identifier and the
 /// generation of its handle.
@@ -7107,6 +7110,20 @@ impl SharedTables {
     }
   }
 
+  /// Returns how long one sleep for an arrival may last. In a system whose
+  /// callers wait for the permit, several callers may sleep on the one
+  /// arrival signal at once, and one that wakes takes the signal from the
+  /// others; each sleep is kept short so that the others look again for
+  /// work (#256).
+  fn arrival_sleep(&self, wait: Duration) -> Duration {
+    let shared = self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)).is_some_and(|gate| gate.waits());
+    if shared {
+      wait.min(SHARED_ARRIVAL_SLICE)
+    } else {
+      wait
+    }
+  }
+
   /// Does what a run left, now that the actor is back in its mailbox.
   fn finish_run(&self) {
     self.fire_due_timers();
@@ -7360,13 +7377,21 @@ impl SharedTables {
     }
     let wait_cap = self.time_until_next_timer().map_or(max, |wait| max.min(wait));
     let Some(arrivals) = self.arrivals.clone() else {
+      // The boundary is polled holding the permit, so that an envelope taken
+      // from it is queued before another caller can take a later one; the
+      // permit is handed to the callers that wait between the polls (#256).
+      let started = self.now_opt();
       let mut waited = Duration::ZERO;
       while waited < wait_cap {
         let slice = (wait_cap - waited).min(POLL_SLICE);
-        if let Some(envelope) = self.sleep_released(|| self.boundary.poll_within(slice)) {
+        if let Some(envelope) = self.boundary.poll_within(slice) {
           self.manual.submit(ManualTask::Envelope(envelope));
         }
-        waited += slice;
+        self.sleep_released(|| ());
+        waited = match (started, self.now_opt()) {
+          | (Some(started), Some(now)) => now.saturating_sub(started).max(waited + slice),
+          | _ => waited + slice,
+        };
         self.fire_due_timers();
         if has_work(self) {
           return true;
@@ -7389,7 +7414,7 @@ impl SharedTables {
     let first_timer = self.earliest_timer_deadline();
     let timers_moved = |shared: &Self| shared.earliest_timer_deadline() != first_timer;
     let Some(start) = wait_clock(self) else {
-      while self.sleep_released(|| arrivals.wait(wait_cap)) {
+      while self.sleep_released(|| arrivals.wait(self.arrival_sleep(wait_cap))) {
         if has_work(self) || timers_moved(self) {
           return has_work(self);
         }
@@ -7412,7 +7437,7 @@ impl SharedTables {
         self.fire_due_timers();
         return has_work(self);
       }
-      let signaled = self.sleep_released(|| arrivals.wait(deadline - now));
+      let signaled = self.sleep_released(|| arrivals.wait(self.arrival_sleep(deadline - now)));
       self.fire_due_timers();
       if has_work(self) {
         return true;
