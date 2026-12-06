@@ -4991,7 +4991,7 @@ mod a_byte_string_builder {
       #[test]
       fn round_trips_with_byte_buffer_big_endian() {
         check(concat!("putDouble", " round-trips with ByteBuffer big-endian"), |input| {
-          let value = <f64>::from_bits(input.random.next_u64() as u64);
+          let value = <f64>::from_bits(input.random.next_u64());
           check_put(
             |b| {
               b.put_double(value, BE);
@@ -5004,7 +5004,7 @@ mod a_byte_string_builder {
       #[test]
       fn round_trips_with_byte_buffer_little_endian() {
         check(concat!("putDouble", " round-trips with ByteBuffer little-endian"), |input| {
-          let value = <f64>::from_bits(input.random.next_u64() as u64);
+          let value = <f64>::from_bits(input.random.next_u64());
           check_put(
             |b| {
               b.put_double(value, LE);
