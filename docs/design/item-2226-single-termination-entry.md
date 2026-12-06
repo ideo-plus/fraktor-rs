@@ -1,6 +1,6 @@
 # 系の終了の入口を1つにする（項目2226 の型 3、構造の案）
 
-> **状態：未承認の案。** オーナーは構造の案をまだ承認していない（元帥 msg_07c85cc6688a）。判断待ちだった D1〜D4 は、元帥が決めた（msg_93f62a917add、§9）。S0 は承認済みの一括移植の範囲として着手する。この文書は設計だけで、製品のコードは変えない。行番号はすべて main `1c05eca02` のもの。
+> **状態：承認済み（オーナー、元帥 msg_bb655af43985、項目2241）。** 作り直しを S0〜S7 の順に、1段1本の PR で進める。S4 のマージで止めて報告し、S5 へは元帥がオーナーに報告してから進む。D1〜D4 は元帥の決め（msg_93f62a917add、§9）による。最初の構造の案は未承認だった（元帥 msg_07c85cc6688a）。行番号はすべて main `1c05eca02` のもの。
 
 ## 1. 目的と範囲
 
@@ -217,7 +217,7 @@ impl SharedTables {
 |---|---|
 | `ActorSystem::terminate` | `lend(begin_termination(Requested))` だけ。原典どおり始めるだけで、回しきらない（D1）。区切りは `finish_termination` が要るときだけ走り、仕事を回すのは呼んだ側の駆動（`run_one`・`run_until_idle`・`close`・`drive_async`）である |
 | `close` | `terminate()` と同じ始め方をして、今と同じく `WaitDeadline` で `run_one` を回す |
-| `Drop` | `begin_termination(Requested)` のあと、今と同じく `try_lend` で区切りを1回作る |
+| `Drop` | `begin_termination(Requested)` のあと、終わるまで駆動する（`close` と同じく wait の上限つき）。D1 で `terminate()` が始めるだけになるので、区切りを1回作るだけでは何も止まらない。testkit の `shutdown`・`terminate` も同じく終わるまで駆動する。上限は S4 の前に決める |
 | 起動の失敗・testkit | `terminate()` のまま（中身が変わる） |
 | `drive_async` | `begin_termination(Requested)` を呼び、駆動は今の turn のまま |
 | guardian の停止・失敗 | `stop_guardian` を `begin_termination(Guardian(..))` に替える。`reserve_termination` と `termination_reserved` は消す |
@@ -242,8 +242,8 @@ impl SharedTables {
 
 | 段 | 中身 | 安全網（既存のもの） | 消える bug の action |
 |---|---|---|---|
-| S0 | 原典 `ActorSystemSpec` の終了のケースを先に移す。ledger の `actor-tests:ActorSystemSpec` は 20 件のうち移植済み 1 件（`ledger/nodes.yaml:1195`）。対象は 215・237・253・266・275・331・339・376 行のケース。`tests_not_counted` の deferred の 4 件を数えるようにする | 新しい RED。CI で確かめる | ― |
-| S1 | 3.5 の欄を `SystemLifecycle` に置き換える。振る舞いは変えない | `system_termination.qnt`、`terminate_from_receive.qnt`、`termination_callback_end.qnt`、`fatal_delivery.qnt`、`fatal_delivery_contexts.qnt`、`fatal_stop_unwind.qnt`、`actor_system_close.qnt`、`boundary_close.qnt` の MBT 再生と、S0 の試験 | ― |
+| S0 | 原典 `ActorSystemSpec` の終了のケースを、原典どおり終わりを待つ形にする。終了のケース（6〜10・14・15・18）はもう `crates/fraktor-actor/tests/actor_system_spec.rs` にあり、台帳では部分引き継ぎの規則で deferred として数えていない（`ledger/nodes.yaml` の `tests_not_counted`）。ケース 6・8 は `terminate()` の直後に終わりを読み、7・10 は wait driver を付けずに待っていたので、待つ形に直す（#1440、PR #1442）。ケース 13 は #732 で #256 待ち | CI | ― |
+| S1 | 3.5 の欄のうち、状態表のロックの下にある終了の欄（`terminating_system`・`termination_reserved`・`fatal_delivery`・guardian の `*_stopping`・`*_told`・`*_down`・`system_guardian_phase`・`termination_order`・`pending_termination_completion`・`boundary_close_attempted`）を、自分のファイルの `SystemLifecycle` 構造体に移す。欄は私有にし、移す前の閉包の中身をそのままメソッドにする。1つの列挙型にはまだしない（`terminating_system` は「押し切りがスタックにいる」ことを表し、終わりかけかどうかとは別なので、今は1つの列挙型で同じ振る舞いを示せない）。`in_run_depth`・`driving_termination_callbacks`（S2・S4 で消す実行の文脈）と、ロックの外で読む atomic の `fatal`・`routes_closed` は動かさない。振る舞いは変えない | `system_termination.qnt`、`terminate_from_receive.qnt`、`termination_callback_end.qnt`、`fatal_delivery.qnt`、`fatal_delivery_contexts.qnt`、`fatal_stop_unwind.qnt`、`actor_system_close.qnt`、`boundary_close.qnt` の MBT 再生と、S0 の試験。`pub_api_diff.py` の差が無いこと | ― |
 | S2 | `finish_termination` と `SettlePoint` を入れ、`stop_all` の呼び元を1つにする。区切りを `with_permit` の後半の1か所に寄せる。`stop_all_marking_fatal_on_unwind` と `FatalOnUnwind` の受けを1つにまとめる | `fatal_stop_unwind.qnt`（#983 の bug の action を、そのまま負の対照に使う）、`termination_callback_end.qnt` | 致命の経路だけ guard が無い形 |
 | S3 | `begin_termination` を入れる。guardian の停止と予約（`reserve_termination`、`termination_reserved`）をそこへ移す。§5.4 の新しい仕事（止める側と見張る側の分離、3つの枝の `branch_complete` の判定、フックの後の `/system` の段と root の段）を作る | `system_termination.qnt`、`child_terminated_siblings.qnt` | ― |
 | S4 | `terminate_system` の同期の押し切り（`drive_branch`、`deliver_pending_notices`、`drive_termination_hooks`）を消し、`ActorSystem::terminate` を `begin_termination` に替える。`in_run_depth > 0 \|\| driving_termination_callbacks` の例外も消す | `terminate_from_receive.qnt`（#708 の `reenterTerminateBugAtOnce`）、`termination_callback_end.qnt`（#836 の `terminateBugEnds`）、`actor_system_close.qnt`、`tokio_tick_shutdown.qnt` | 受信と callback の中で「その場で終える」action（区切りの外の finish は、書けば §8.3 の検査で落ちる） |
@@ -289,6 +289,7 @@ impl SharedTables {
 - 試験：`.terminate()` を呼ぶ試験は 149 ファイル・736 か所ある（`grep`、main `1c05eca02`）。そのうち直後の3行で `is_terminated()` か `is_completed()` を確かめるものは 38 か所ある。D1 で `terminate()` を始めるだけにするので、この 38 か所は `when_terminated()` の完了を待つ形（駆動しながら待つ）に直す。S4 の PR に入れる。
 - Quint：S7 の新しい仕様1つと、S1〜S5 の既存の再生の手直し。
 - PR：S0〜S7 の 8 本。S1・S3・S4 が大きい。
+- 38 か所は下限である。`terminate()` の後で `post_stop` や `Terminated` の副作用を見る試験は、この grep に入っていない。S3 の後に、手元で `terminate()` を始めるだけにした版を流して、実際に直す数を測る。
 
 ### 8.2 リスク
 
