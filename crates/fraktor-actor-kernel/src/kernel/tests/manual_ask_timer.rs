@@ -27,14 +27,16 @@ use core::time::Duration;
 use std::boxed::Box;
 use std::vec::Vec;
 
-use crate::kernel::pattern::{AskDeadline, AskTimer, TimerCancel, TimerDecision};
+use fraktor_actor_port::DeadlineDecision;
+
+use crate::kernel::pattern::{AskDeadline, AskTimer};
 use crate::kernel::routing::AskTimeoutException;
 
 /// A decision the timer keeps, the time it is due at, and whether it was
 /// stopped.
 struct Held {
   due: Duration,
-  decide: Option<TimerDecision>,
+  decide: Option<DeadlineDecision>,
   stopped: bool,
 }
 
@@ -50,7 +52,7 @@ fn read() -> Duration {
   NOW.with(Cell::get)
 }
 
-fn hold(delay: Duration, decide: TimerDecision) -> TimerCancel {
+fn hold(delay: Duration, decide: DeadlineDecision) -> Box<dyn FnOnce() + Send> {
   let due = read().saturating_add(delay);
   let index = HELD.with(|held| {
     let mut held = held.borrow_mut();
