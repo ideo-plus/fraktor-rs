@@ -14,12 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Unit tests for when `graceful_stop` stops watching its target: at the
-//! deadline, without anyone reading the result, unless the target stopped.
+//! Unit tests for when `graceful_stop` stops watching its target: when the
+//! stop settles, and at the deadline when nobody reads the result.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::time::Duration;
 use std::sync::Mutex;
 use std::thread;
@@ -34,20 +34,23 @@ use crate::kernel::tests::ChannelBoundary;
 
 std::thread_local! {
   static DECISIONS: RefCell<Vec<TimerDecision>> = const { RefCell::new(Vec::new()) };
+  static CANCELLED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A deadline timer the test runs by hand.
+/// A deadline timer the test runs by hand; it counts the cancels.
 const CAPTURED: AskTimer = AskTimer { schedule_after: capture };
 
 fn capture(_delay: Duration, decide: TimerDecision) -> TimerCancel {
   DECISIONS.with(|decisions| decisions.borrow_mut().push(decide));
-  Box::new(|| {})
+  Box::new(|| CANCELLED.with(|cancelled| cancelled.set(cancelled.get() + 1)))
 }
 
-/// Lets the deadline pass on the wait clock, then runs the captured decisions
-/// and their deliveries, as the timer would.
-fn pass_the_deadline(timeout: Duration) {
-  thread::sleep(timeout * 5);
+fn cancelled() -> usize {
+  CANCELLED.with(Cell::get)
+}
+
+/// Runs the captured decisions and their deliveries, as the timer would.
+fn run_the_timer() {
   let decisions = DECISIONS.with(|decisions| core::mem::take(&mut *decisions.borrow_mut()));
   assert!(!decisions.is_empty(), "the stop armed its deadline");
   for decide in decisions {
@@ -83,6 +86,8 @@ fn watcher_of(seen: &Mutex<Vec<Seen>>) -> ActorRef {
   }
 }
 
+const LONG: Duration = Duration::from_secs(60);
+
 #[test]
 fn a_stop_that_times_out_unwatches_the_target_at_the_deadline_unread() {
   let (target, seen) = recording_target();
@@ -90,25 +95,41 @@ fn a_stop_that_times_out_unwatches_the_target_at_the_deadline_unread() {
   let _unread = graceful_stop_on(&target, timeout, Message::new(PoisonPill), CAPTURED);
   let watcher = watcher_of(&seen);
 
-  pass_the_deadline(timeout);
+  thread::sleep(timeout * 5);
+  run_the_timer();
 
   assert_eq!(*seen.lock().unwrap(), [Seen::Watch(watcher.clone()), Seen::Unwatch(watcher)]);
 }
 
 #[test]
-fn a_stop_whose_target_terminated_keeps_no_unwatch_for_the_deadline() {
+fn a_stop_whose_target_terminated_keeps_the_watch_and_cancels_its_deadline() {
   let (target, seen) = recording_target();
-  let timeout = Duration::from_millis(1);
-  let stop = graceful_stop_on(&target, timeout, Message::new(PoisonPill), CAPTURED);
+  let stop = graceful_stop_on(&target, LONG, Message::new(PoisonPill), CAPTURED);
   let watcher = watcher_of(&seen);
+  let before = cancelled();
+
   drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
     actor: target.clone(),
     existence_confirmed: true,
     address_terminated: false,
   }));
 
-  pass_the_deadline(timeout);
-
   assert_eq!(*seen.lock().unwrap(), [Seen::Watch(watcher)]);
+  assert_eq!(cancelled(), before + 1, "the settled stop cancels its deadline");
   assert!(matches!(stop.try_await_result(Duration::ZERO), Ok(true)));
+}
+
+#[test]
+fn a_stop_answered_by_another_message_unwatches_the_target_at_once() {
+  let (target, seen) = recording_target();
+  let stop = graceful_stop_on(&target, LONG, Message::new(PoisonPill), CAPTURED);
+  let watcher = watcher_of(&seen);
+  let before = cancelled();
+  let sender = target.replier("other", |_sender: &ActorRef, _message: Message| {});
+
+  watcher.tell("not a Terminated", sender);
+
+  assert_eq!(*seen.lock().unwrap(), [Seen::Watch(watcher.clone()), Seen::Unwatch(watcher)]);
+  assert_eq!(cancelled(), before + 1, "the settled stop cancels its deadline");
+  assert!(matches!(stop.try_await_result(Duration::ZERO), Ok(false)));
 }

@@ -27,7 +27,7 @@ use crate::kernel::routing::TimeoutException;
 /// Returns the output of `value`, or a [`TimeoutException`] if it has not
 /// completed within `duration`.
 ///
-/// Mirrors `timeout(duration, using)(value)` (`FutureTimeoutSupport.scala:107-131`):
+/// Mirrors `timeout(duration, using)(value)` (`FutureTimeoutSupport.scala:97-122`):
 /// `value` starts at once, a `value` that is ready on its first poll is
 /// returned without starting the wait, and otherwise the first of the two to
 /// complete decides. On a timeout the unfinished `value` is dropped, as

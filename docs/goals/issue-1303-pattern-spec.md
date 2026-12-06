@@ -13,8 +13,8 @@ Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の `actor/src/main/
 `fraktor_actor_kernel::kernel::pattern` に置く。
 
 - `graceful_stop(&target, timeout)` と `graceful_stop_with(&target, timeout, stop_message)`（`blocking-api`）は `GracefulStopFuture` を返す。ask と同じ一時の参照が target を watch し、停止のメッセージ（既定は `PoisonPill`）を送る。target の `Terminated` で `true`、ほかのメッセージで `false`、期限までに止まらなければ `AskError::AskTimedOut`（原典の `AskTimeoutException`）。既に止まった target は watch に `Terminated` で答えるので、すぐに `true` になる。
-- 原典の `transform`（`GracefulStopSupport.scala:58-61`）は、結果が `true` 以外で決まると `Unwatch` を送る。fraktor の ask の期限は読まれたときに切れるので、結果を読む人がいなくても外れるよう、期限のタイマ（`AskTimer::LINKED`）が期限に結果を見て `Unwatch` を送る。読んだときにも同じく送る（`Unwatch` は重ねてもよい）。`true` 以外のメッセージが期限より前に届いた場合も、外すのは期限の時点になる。
-- 原典は停止のメッセージを `noSender` から送る。fraktor は `AskFuture::pipe_to` と同じく何もしない一時の参照から送る。
+- 原典の `transform`（`GracefulStopSupport.scala:65-68`）は、結果が決まった時点で、`true` 以外なら `Unwatch` を送る。fraktor では ask の枠に結果が決まったときに走る処理（`AskHandle::on_settle`）を足し、そこで同じことをする。返事か失敗が届いたときはその場で、だれも結果を読まないまま期限が来たときは期限のタイマ（`AskTimer::LINKED`）が ask を期限切れにした時点で走る。結果が先に決まれば、そのタイマは取り消す。原典の `PromiseActorRef.apply`（`AskSupport.scala:728-744`）が結果の確定で予定した期限を cancel するのに当たる。
+- 原典は停止のメッセージを `noSender` から送る。fraktor は `AskFuture::pipe_to` と同じく何もしない一時の参照から送る。宛先から系の `deadLetters` を引く口が無いためで、`docs/pekko-differences.md` に一時的な差として載せ、#1478 で戻す。PatternSpec のケースは送り手を観測しないので、移植済みの数は変えない。
 - `after(duration, wait_for, value)` と `timeout(duration, wait_for, value)` は async fn。`retry_with`（docs/goals/issue-303-pattern-specs.md）と同じく、待ちは呼び出し元が `wait_for`（`Duration` を受けて、その時間が過ぎると完了する `Future<Output = ()>` を返す関数）で渡す。スケジューラや時計に縛らない。
 - `after` は待ちが終わってから `value` を始める。`duration` が0なら待たずに始める（原典の `duration.length < 1`）。
 - `timeout` は `value` をすぐ始め、最初の poll で完了していれば待ちを始めずに返す（原典の `future.value match { case Some(_) => future }`）。そうでなければ先に完了した方で決まり、期限が先なら `TimeoutException`（`Timeout of <ミリ秒> milliseconds expired`）。期限で終わると `value` を drop する（原典は `CompletableFuture` を cancel する）。`value` が先なら待ちを drop する（原典は予定した期限を cancel する）。出力は `Result<F::Output, TimeoutException>` で、`value` の失敗は `Ok` の中に残る。
@@ -39,9 +39,15 @@ Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）の `actor/src/main/
 - 原典の `TargetActor` は `receive` の中で `Await.ready(testLatch, duration)` する。この系は1本のスレッドが運転するので、3件目の待ちは止まった `receive` をその場で動かす。ラッチは系を運転しない標準ライブラリのラッチにし、停止が期限切れになったら別のスレッドが開ける。原典の `intercept` の後の `latch.open()` と同じ順になり、ラッチの期限切れで target が失敗することはない。
 - `after`・`timeout` の4件は、`retry_spec.rs` と同じ手で進める時計で、原典の時間だけ進める。`Future.firstCompletedOf(Seq(Promise[Int]().future, f))` は、完了しない future と `f` の先に完了した方を返す試験の中の関数にした。
 
-## 期限での Unwatch の試験
+## Unwatch の試験
 
-`crates/fraktor-actor-kernel/src/kernel/pattern/graceful_stop_test.rs` が、system メッセージを記録する target と、決定を手で走らせる期限のタイマで確かめる。期限切れでは、結果を読まなくても `Watch` の後に同じ一時の参照の `Unwatch` が届く。target の `Terminated` が先なら `Unwatch` は届かず、結果は `true`。負の対照として、期限の処理で `Unwatch` を送らない版では1件目が落ちる（`Watch` だけが残る）。
+`crates/fraktor-actor-kernel/src/kernel/pattern/graceful_stop_test.rs` が、system メッセージを記録する target と、決定を手で走らせて取り消しを数える期限のタイマで確かめる。
+
+- 期限切れ：結果を読まなくても、期限の後に `Watch` に続いて同じ一時の参照の `Unwatch` が届く
+- target の `Terminated` が先：`Unwatch` は届かず、期限のタイマはその場で取り消され、結果は `true`。実時間を待たない
+- ほかのメッセージが先：その場で `Unwatch` が届き、期限のタイマは取り消され、結果は `false`
+
+負の対照：`Unwatch` を送らない版では1件目と3件目が落ち、結果の確定で期限のタイマを取り消さない版では2件目と3件目が落ちる。
 
 ## Quint と MBT
 

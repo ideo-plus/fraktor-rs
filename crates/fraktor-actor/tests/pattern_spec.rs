@@ -103,7 +103,9 @@ fn graceful_stop_completes_when_actor_already_terminated() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = spec.system_mut().actor_of(Props::new(|| TargetActor));
   let first = graceful_stop(&target, Duration::from_secs(5)).try_await_result(Duration::from_secs(6));
-  assert!(!matches!(first, Err(AskError::WaitTimedOut)), "the first stop completes within the wait");
+  assert!(matches!(first, Ok(true)), "the first stop stops the target, so the second meets a terminated one");
+  // `Await.ready` only: with a 1 ms timeout the stop may also time out before
+  // the terminated target's answer to the watch is read, as in the original.
   let second = graceful_stop(&target, Duration::from_millis(1)).try_await_result(Duration::from_secs(1));
   assert!(!matches!(second, Err(AskError::WaitTimedOut)), "the stop of a terminated actor completes");
   spec.terminate();

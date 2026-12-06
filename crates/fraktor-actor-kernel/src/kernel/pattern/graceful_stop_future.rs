@@ -21,7 +21,6 @@ use core::time::Duration;
 
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, AskFailure, AskHandle};
 
@@ -36,12 +35,11 @@ use crate::kernel::pattern::{AskError, AskFailure, AskHandle};
 pub struct GracefulStopFuture {
   handle: AskHandle,
   target: ActorRef,
-  watcher: ActorRef,
 }
 
 impl GracefulStopFuture {
-  pub(crate) const fn new(handle: AskHandle, target: ActorRef, watcher: ActorRef) -> Self {
-    Self { handle, target, watcher }
+  pub(crate) const fn new(handle: AskHandle, target: ActorRef) -> Self {
+    Self { handle, target }
   }
 
   /// Returns whether the stop has completed with a result, a failure, or a
@@ -79,27 +77,19 @@ impl GracefulStopFuture {
   pub fn try_await_result(&self, max: Duration) -> Result<bool, AskError> {
     match self.handle.try_await_result(max) {
       | Err(AskFailure::WaitTimedOut) => Err(AskError::WaitTimedOut),
-      | settled => settle(&self.target, &self.watcher, settled),
+      | settled => stopped(&self.target, settled),
     }
   }
 }
 
 /// Maps the watcher's final outcome to the stop's result, as the `transform`
-/// of `GracefulStopSupport.scala:58-61` does: the target's own `Terminated`
-/// is `true`; anything else unwatches the target first.
-pub(crate) fn settle(
-  target: &ActorRef,
-  watcher: &ActorRef,
-  outcome: Result<Message, AskFailure>,
-) -> Result<bool, AskError> {
-  if let Ok(message) = &outcome {
-    if message.downcast_ref::<Terminated>().is_some_and(|terminated| terminated.target().path() == target.path()) {
-      return Ok(true);
-    }
-  }
-  drop(target.send_system_message(SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() }));
+/// of `GracefulStopSupport.scala:65-68` does: the target's own `Terminated`
+/// is `true`, any other message is `false`, and a failure stays a failure.
+pub(crate) fn stopped(target: &ActorRef, outcome: Result<Message, AskFailure>) -> Result<bool, AskError> {
   match outcome {
-    | Ok(_) => Ok(false),
+    | Ok(message) => {
+      Ok(message.downcast_ref::<Terminated>().is_some_and(|terminated| terminated.target().path() == target.path()))
+    },
     | Err(AskFailure::AskTimedOut(cause)) => Err(AskError::AskTimedOut(cause)),
     | Err(AskFailure::WaitTimedOut) => Err(AskError::WaitTimedOut),
     | Err(AskFailure::Failed(cause)) => Err(AskError::Failed(cause)),

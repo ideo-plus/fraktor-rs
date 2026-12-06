@@ -23,7 +23,7 @@ use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
-use crate::kernel::pattern::graceful_stop_future::settle;
+use crate::kernel::pattern::graceful_stop_future::stopped;
 use crate::kernel::pattern::{AskDeadline, AskTimer, GracefulStopFuture};
 use crate::kernel::timeout::Timeout;
 
@@ -44,20 +44,21 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// Stops `target` with `stop_message` instead of a `PoisonPill`.
 ///
 /// Mirrors `gracefulStop(target, timeout, stopMessage)`
-/// (`GracefulStopSupport.scala:52-62`): a temporary reference watches
+/// (`GracefulStopSupport.scala:59-69`): a temporary reference watches
 /// `target`, `stop_message` is sent without a sender, and the target's
 /// `Terminated` completes the future. A target that has already stopped
 /// answers the watch with its `Terminated` at once. When the future settles
-/// in any other way, the temporary reference stops watching `target` by the
-/// timeout at the latest, without waiting for a caller to read the result.
+/// in any other way, the temporary reference stops watching `target` then,
+/// and at the timeout at the latest, without waiting for a caller to read
+/// the result.
 /// Pekko sends the stop message from `noSender`; the port sends it from a
 /// no-op reference, as `AskFuture::pipe_to` does.
 pub fn graceful_stop_with(target: &ActorRef, timeout: Duration, stop_message: Message) -> GracefulStopFuture {
   graceful_stop_on(target, timeout, stop_message, AskTimer::LINKED)
 }
 
-/// `graceful_stop_with` on `timer`, the deadline timer that unwatches the
-/// target once the stop has settled.
+/// `graceful_stop_with` on `timer`, the deadline timer that settles a stop
+/// nobody reads.
 pub(crate) fn graceful_stop_on(
   target: &ActorRef,
   timeout: Duration,
@@ -74,7 +75,11 @@ pub(crate) fn graceful_stop_on(
     watcher = Some(replier);
   });
   let watcher = watcher.unwrap_or_else(|| unreachable!("start_ask_with hands the temporary reference to the send"));
-  let (unwatched, by) = (target.clone(), watcher.clone());
-  handle.settle_after_deadline(Box::new(move |outcome| drop(settle(&unwatched, &by, outcome))));
-  GracefulStopFuture::new(handle, target.clone(), watcher)
+  let unwatched = target.clone();
+  handle.on_settle(Box::new(move |outcome| {
+    if !matches!(stopped(&unwatched, outcome), Ok(true)) {
+      drop(unwatched.send_system_message(SystemMessage::Unwatch { watchee: unwatched.clone(), watcher }));
+    }
+  }));
+  GracefulStopFuture::new(handle, target.clone())
 }

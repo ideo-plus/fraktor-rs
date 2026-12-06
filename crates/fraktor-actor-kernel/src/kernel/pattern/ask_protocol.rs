@@ -135,6 +135,8 @@ struct AskWatchers {
   watchers: Vec<ActorRef>,
   discarded: Vec<PipedRecipient>,
   timeout: Option<TimerCancel>,
+  settle: Option<(AskSettle, Result<Message, AskFailure>)>,
+  settle_timeout: Option<TimerCancel>,
 }
 
 /// The piped recipients and forwarded payload produced by the first reply.
@@ -154,6 +156,10 @@ struct AskState {
   watch_timeout: Option<TimerCancel>,
   timer: AskTimer,
   wakers: Vec<Waker>,
+  /// What runs with the final outcome once the ask settles.
+  on_settle: Option<AskSettle>,
+  /// The deadline timer that settles an ask nobody reads.
+  settle_timeout: Option<TimerCancel>,
 }
 
 /// When an ask expires, and the failure it expires with.
@@ -208,6 +214,8 @@ impl AskState {
       watch_timeout: None,
       timer,
       wakers: Vec::new(),
+      on_settle: None,
+      settle_timeout: None,
     }
   }
 
@@ -235,7 +243,24 @@ impl AskState {
     }
     let watchers = self.watchers.take().unwrap_or_default();
     let replier = if watchers.is_empty() { None } else { self.replier.as_ref().and_then(AskReplier::upgrade) };
-    AskWatchers { replier, watchers, timeout: self.watch_timeout.take(), ..AskWatchers::default() }
+    let settle = self.on_settle.take().zip(self.final_result());
+    AskWatchers {
+      replier,
+      watchers,
+      timeout: self.watch_timeout.take(),
+      settle,
+      settle_timeout: self.settle_timeout.take(),
+      ..AskWatchers::default()
+    }
+  }
+
+  /// The settled outcome as the waits read it, regardless of any wait limit.
+  fn final_result(&self) -> Option<Result<Message, AskFailure>> {
+    Some(match self.outcome.as_ref()? {
+      | AskOutcome::Reply { message, .. } => Ok(message.clone()),
+      | AskOutcome::Failed { cause, .. } => Err(AskFailure::Failed(Arc::clone(cause))),
+      | AskOutcome::TimedOut(cause) => Err(AskFailure::AskTimedOut(cause.clone())),
+    })
   }
 
   fn expire_if_due(&mut self, now: Duration) -> AskWatchers {
@@ -364,12 +389,18 @@ fn notify_ask_watchers(closed: AskWatchers) {
   if let Some(cancel) = closed.timeout {
     cancel();
   }
+  if let Some(cancel) = closed.settle_timeout {
+    cancel();
+  }
   if let Some(watchee) = closed.replier {
     for watcher in closed.watchers {
       notify_ask_watcher(&watchee, &watcher);
     }
   }
   drop(closed.discarded);
+  if let Some((settle, result)) = closed.settle {
+    settle(result);
+  }
 }
 
 fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
@@ -396,7 +427,7 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTim
     };
     wake_all(wakers);
     drop(previous_timeout);
-    if expired.timeout.is_some() {
+    if expired.timeout.is_some() || expired.settle.is_some() {
       let delivery: TimerJob = Box::new(move || notify_ask_watchers(expired));
       Some(delivery)
     } else {
@@ -406,28 +437,30 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTim
   (timer.schedule_after)(delay, decide)
 }
 
-/// What runs with an ask's final outcome once its deadline has passed.
+/// What runs with an ask's final outcome once it settles.
 pub(crate) type AskSettle = Box<dyn FnOnce(Result<Message, AskFailure>) + Send>;
 
-/// Arms `timer` to hand `settle` the ask's final outcome at `deadline`. A
-/// timer that fires before the wait clock reaches the deadline arms again,
-/// as `schedule_watch_timeout` does.
-fn schedule_settle(slot: Weak<AskSlot>, deadline: Duration, timer: AskTimer, settle: AskSettle) {
+/// Arms `timer` to expire the ask at `deadline` when nobody reads it, so that
+/// its `on_settle` runs then. A timer that fires before the wait clock reaches
+/// the deadline arms again, as `schedule_watch_timeout` does.
+fn schedule_settle(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -> TimerCancel {
   let delay = deadline.saturating_sub(now());
+  let weak = Arc::downgrade(slot);
   let decide: TimerDecision = Box::new(move || {
-    let strong = slot.upgrade()?;
-    let (result, expired) = strong.lock().result_for_wait(Duration::MAX);
-    let Some(result) = result else {
-      schedule_settle(slot, deadline, timer, settle);
-      return None;
+    let slot = weak.upgrade()?;
+    let (expired, wakers) = {
+      let mut state = slot.lock();
+      let expired = state.expire_if_due(now());
+      if state.outcome.is_none() {
+        state.settle_timeout = Some(schedule_settle(&slot, deadline, timer));
+      }
+      (expired, state.take_wakers())
     };
-    let delivery: TimerJob = Box::new(move || {
-      notify_ask_watchers(expired);
-      settle(result);
-    });
+    wake_all(wakers);
+    let delivery: TimerJob = Box::new(move || notify_ask_watchers(expired));
     Some(delivery)
   });
-  drop((timer.schedule_after)(delay, decide));
+  (timer.schedule_after)(delay, decide)
 }
 
 /// The protocol's handle on one ask, which the bundle's `AskFuture` wraps.
@@ -504,16 +537,29 @@ impl AskHandle {
     result
   }
 
-  /// Hands `settle` the ask's final outcome once its deadline has passed,
-  /// whether a reply came first or the deadline expired it. An ask without a
-  /// deadline on the wait clock never settles this way.
-  pub(crate) fn settle_after_deadline(&self, settle: AskSettle) {
-    let (deadline, timer) = {
-      let state = self.slot.lock();
-      (state.deadline.instant(), state.timer)
+  /// Hands `settle` the ask's final outcome as soon as it settles: with the
+  /// reply or failure when one arrives, or with the timeout at the deadline,
+  /// which a timer enforces even when nobody reads the ask. A settled ask
+  /// cancels that timer. Mirrors a callback on the future of Pekko's
+  /// `PromiseActorRef`, whose scheduled timeout is cancelled on completion
+  /// (`AskSupport.scala:728-744`, `PromiseActorRef.apply`).
+  pub(crate) fn on_settle(&self, settle: AskSettle) {
+    let settled = {
+      let mut state = self.slot.lock();
+      match state.final_result() {
+        | Some(result) => Some((settle, result)),
+        | None => {
+          state.on_settle = Some(settle);
+          if let Some(deadline) = state.deadline.instant() {
+            let timer = state.timer;
+            state.settle_timeout = Some(schedule_settle(&self.slot, deadline, timer));
+          }
+          None
+        },
+      }
     };
-    if let Some(deadline) = deadline {
-      schedule_settle(Arc::downgrade(&self.slot), deadline, timer, settle);
+    if let Some((settle, result)) = settled {
+      settle(result);
     }
   }
 

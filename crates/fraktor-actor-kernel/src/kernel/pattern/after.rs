@@ -21,7 +21,7 @@ use core::time::Duration;
 
 /// Waits `duration`, then starts `value` and returns its output.
 ///
-/// Mirrors `after(duration, using)(value)` (`FutureTimeoutSupport.scala:66-78`):
+/// Mirrors `after(duration, using)(value)` (`FutureTimeoutSupport.scala:48-62`):
 /// `value` is not started before the wait ends, and a zero `duration`
 /// starts it at once without waiting. As `retry_with` does, the caller
 /// supplies the wait: `wait_for` returns a future that completes once the
