@@ -109,7 +109,11 @@ fn the_default_time_factor_is_the_one_of_the_default_settings() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let factor = TestKitSettings::from_system(spec.system()).test_time_factor();
   assert_eq!(spec.test_kit_settings().test_time_factor(), factor, "the spec must take the default factor");
-  assert_eq!(spec.test_kit_settings().dilated(one_second()), one_second().mul_f64(factor), "the spec must dilate by it");
+  assert_eq!(
+    spec.test_kit_settings().dilated(one_second()),
+    one_second().mul_f64(factor),
+    "the spec must dilate by it"
+  );
   spec.terminate();
 }
 

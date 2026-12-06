@@ -146,7 +146,9 @@ fn expecting_the_termination_of_a_running_actor_times_out() {
   let max = TestKitSettings::new().dilated(SHORT);
   assert_eq!(
     message,
-    format!("timeout ({max:?}) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop")
+    format!(
+      "timeout ({max:?}) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop"
+    )
   );
 }
 
