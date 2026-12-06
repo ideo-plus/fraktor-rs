@@ -1,0 +1,61 @@
+"""Break the engine or the rule's data one way at a time and check that the proofs no longer build.
+
+usage: python3 mutants.py [name ...]   (run from tools/lean/syn-check)
+Each mutant is copied to a scratch directory, translated with extract.sh and built with lake.
+A mutant that still builds is printed as SURVIVED.
+"""
+import os, shutil, subprocess, sys, tempfile
+
+LEAN = os.path.dirname(os.path.abspath(__file__))
+SYN_CHECK = os.path.join(os.path.dirname(os.path.dirname(LEAN)), "syn-check")
+SRC = "judge/src/replaced_drop.rs"
+
+MUTANTS = {
+    # The control: nothing changes, so it must survive.
+    "control": ("pub const LOCK_CALLBACK: Rule", "pub const LOCK_CALLBACK: Rule"),
+    "live-inverted": ("if rule.only_while_live && !assign.live {", "if rule.only_while_live && assign.live {"),
+    "data-not-only-live": ("  only_while_live: true,\n  trait_objects", "  only_while_live: false,\n  trait_objects"),
+    "data-no-trait-objects": ("  trait_objects: true,", "  trait_objects: false,"),
+    "data-no-fnonce": ("closure_traits: [Trait::Fn, Trait::FnMut, Trait::FnOnce]", "closure_traits: [Trait::Fn, Trait::FnMut, Trait::FnMut]"),
+    "data-no-guard-fields": ("  through_bound_guards: true,", "  through_bound_guards: false,"),
+    "data-value-as-guard": ("guard_kinds: [BindingKind::Guard, BindingKind::BorrowedGuard, BindingKind::SectionPlace]",
+                            "guard_kinds: [BindingKind::Guard, BindingKind::BorrowedGuard, BindingKind::Value]"),
+    "rebind-reported": ("    Root::Ident(_) | Root::Path => true,\n    Root::Other => false,",
+                        "    Root::Ident(_) => false,\n    Root::Path => true,\n    Root::Other => false,"),
+    "through-method-call": ("      Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {}",
+                            "      Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren | Step::MethodCall => {}"),
+    "first-field-only": ("        if field_holds_foreign(rule, cx, name) {\n          return Some(name);\n        }",
+                         "        if field_holds_foreign(rule, cx, name) {\n          return Some(name);\n        }\n        return None;"),
+    "generic-name-ignored": ("if generics[i].name == name && bounds_have_closure", "if bounds_have_closure"),
+}
+
+def run(name, old, new):
+    work = tempfile.mkdtemp(prefix=f"mutant-{name}-")
+    shutil.copytree(os.path.join(SYN_CHECK, "judge"), os.path.join(work, "syn-check", "judge"))
+    shutil.copytree(LEAN, os.path.join(work, "lean", "syn-check"), ignore=shutil.ignore_patterns(".lake", ".extract"))
+    path = os.path.join(work, "syn-check", SRC)
+    text = open(path).read()
+    assert text.count(old) == 1, f"{name}: pattern not found once"
+    open(path, "w").write(text.replace(old, new))
+    lean = os.path.join(work, "lean", "syn-check")
+    judge = os.path.join(work, "syn-check", "judge")
+    shutil.rmtree(os.path.join(judge, "target"), ignore_errors=True)
+    # The copied judge has no workspace above it.
+    with open(os.path.join(judge, "Cargo.toml"), "a") as f:
+        f.write("\n[workspace]\n")
+    ex = subprocess.run(["bash", "extract.sh"], cwd=lean, capture_output=True, text=True)
+    if ex.returncode != 0:
+        return f"EXTRACT-FAILED\n{ex.stdout[-2000:]}"
+    shutil.copy(os.path.join(lean, ".extract", "Judge.lean"), os.path.join(lean, "SynCheck", "Judge.lean"))
+    b = subprocess.run(["lake", "build"], cwd=lean, capture_output=True, text=True)
+    out = b.stdout + b.stderr
+    errors = [l for l in out.splitlines() if l.startswith("error: SynCheck/")]
+    shutil.rmtree(work, ignore_errors=True)
+    if b.returncode == 0:
+        return "SURVIVED"
+    return "KILLED " + (errors[0] if errors else out[-500:])
+
+names = sys.argv[1:] or list(MUTANTS)
+for name in names:
+    old, new = MUTANTS[name]
+    print(f"{name}: {run(name, old, new)}", flush=True)

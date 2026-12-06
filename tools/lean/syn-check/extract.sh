@@ -3,7 +3,7 @@
 # The tools come from the Aeneas pilot: AENEAS_DIR defaults to ~/lean-pilot-20261206/tools/aeneas.
 set -eu
 LEAN=$(cd "$(dirname "$0")" && pwd)
-JUDGE=$LEAN/../judge
+JUDGE=$LEAN/../../syn-check/judge
 export PATH=${AENEAS_DIR:-$HOME/lean-pilot-20261206/tools/aeneas}:$PATH
 unset CARGO_TARGET_DIR
 OUT=${OUT:-$LEAN/.extract}
