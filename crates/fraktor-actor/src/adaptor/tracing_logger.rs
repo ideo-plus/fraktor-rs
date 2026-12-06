@@ -59,8 +59,10 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   context entry named `message`, `marker` or `cause` is a second field of
 ///   that name, since SLF4J keeps the MDC apart from the message. Pekko
 ///   writes each MDC value with `String.valueOf`; a string value (`String`,
-///   `&'static str`, or one in `Some`) is its text here, `None` in place of
-///   Pekko's `null` is `null`, and any other value its `Debug` text.
+///   `&'static str`, or one of them in `Some`) is its text here, the `None`
+///   of `Option<String>` or `Option<&'static str>` in place of Pekko's `null`
+///   is `null`, and any other value, another `Option` included, its `Debug`
+///   text.
 /// - `pekkoUid` is left out: the system has no uid yet (#1238).
 ///
 /// `tracing` takes the target and the field names only as `&'static str`, so
