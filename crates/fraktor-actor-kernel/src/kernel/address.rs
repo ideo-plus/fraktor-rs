@@ -16,11 +16,13 @@
 
 //! Address value types.
 
+mod actor_path_extractor;
 mod address_from_uri_string;
 mod address_value;
 mod relative_actor_path;
 mod uri_parts;
 
+pub(crate) use actor_path_extractor::ActorPathExtractor;
 pub use address_from_uri_string::AddressFromUriString;
 pub use address_value::Address;
 pub use relative_actor_path::RelativeActorPath;

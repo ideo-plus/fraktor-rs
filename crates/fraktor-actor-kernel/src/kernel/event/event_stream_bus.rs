@@ -78,6 +78,23 @@ impl EventStreamBus {
     self.state.lock().debug
   }
 
+  /// Counts a notice the owning stream posted to its unsubscriber.
+  pub(crate) fn notice_posted(&self) {
+    self.state.lock().notices_in_flight += 1;
+  }
+
+  /// Counts off a notice the executor has handled for the unsubscriber.
+  pub(crate) fn notice_taken(&self) {
+    let mut state = self.state.lock();
+    state.notices_in_flight = state.notices_in_flight.saturating_sub(1);
+  }
+
+  /// Returns the notices posted to the unsubscriber that the executor has
+  /// not handled yet.
+  pub(crate) fn notices_in_flight(&self) -> usize {
+    self.state.lock().notices_in_flight
+  }
+
   /// Records that `child` is a subclass of `parent`.
   ///
   /// Rust has no run-time class hierarchy, so a test declares the links that
@@ -239,11 +256,12 @@ struct BusState {
   channels: Vec<(EventClass, Vec<ActorRef>)>,
   subclass_links: Vec<(EventClass, EventClass)>,
   debug: bool,
+  notices_in_flight: usize,
 }
 
 impl BusState {
   fn new() -> Self {
-    Self { channels: Vec::new(), subclass_links: Vec::new(), debug: false }
+    Self { channels: Vec::new(), subclass_links: Vec::new(), debug: false, notices_in_flight: 0 }
   }
 
   fn declare_subclass(&mut self, child: EventClass, parent: EventClass) {

@@ -247,6 +247,7 @@ def main(argv=None):
     dump_parser.add_argument("--commit")
     manifest_parser = commands.add_parser("quint-manifest")
     manifest_parser.add_argument("output", type=Path)
+    manifest_parser.add_argument("--spec", help="keep only this spec, for one job of a per-spec matrix")
     commands.add_parser("split")
     args = parser.parse_args(argv)
     try:
@@ -259,6 +260,10 @@ def main(argv=None):
             manifest = load_quint(tree)
             if not manifest["specs"]:
                 raise ValueError("Quint の検査の登録が1件も無い")
+            if args.spec is not None:
+                manifest["specs"] = [entry for entry in manifest["specs"] if entry["spec"] == args.spec]
+                if not manifest["specs"]:
+                    raise ValueError(f"`{args.spec}` は Quint の検査に登録されていない")
             write_json(args.output, manifest)
         else:
             split(args.root)

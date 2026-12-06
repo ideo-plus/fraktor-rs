@@ -326,6 +326,26 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.function_ref(name, handler))
   }
 
+  /// Starts the unsubscriber of the event stream whose table is `bus`, a
+  /// handle like [`function_ref`](Self::function_ref), and records the
+  /// table in the same borrow, so the executor knows which notices the
+  /// unsubscriber waits for before it watches any subscriber.
+  pub(crate) fn unsubscriber_ref<H>(
+    &self,
+    name: &str,
+    bus: &crate::kernel::event::EventStreamBusWeak,
+    handler: H,
+  ) -> ActorRef
+  where
+    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+  {
+    Executor::lend(&self.upgrade(), |executor| {
+      let unsubscriber = executor.function_ref(name, handler);
+      executor.record_unsubscriber(&unsubscriber, bus);
+      unsubscriber
+    })
+  }
+
   /// Registers `callback` to run with the handle of every actor that stops.
   ///
   /// Mirrors the notification that Pekko's `ActorClassificationUnsubscriber`
