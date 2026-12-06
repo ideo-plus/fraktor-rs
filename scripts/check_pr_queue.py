@@ -105,11 +105,19 @@ class Ticket:
     legacy: bool
     started: bool
     repo: str | None = None
+    began: float | None = None
 
     def describe(self) -> str:
-        started = time.strftime("%H:%M:%S", time.localtime(self.enqueued))
+        enqueued = clock(self.enqueued)
         mark = " [独占]" if self.exclusive else ""
-        return f"pid {self.pid} {self.worktree}{mark}（{started} から）"
+        if not self.started:
+            return f"pid {self.pid} {self.worktree}{mark}（{enqueued} から）"
+        began = f"{clock(self.began)} から実行" if self.began is not None else "実行の開始時刻は不明"
+        return f"pid {self.pid} {self.worktree}{mark}（{enqueued} に並び、{began}）"
+
+
+def clock(seconds: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(seconds))
 
 
 def first_set(env: Mapping[str, str], names: Sequence[str]) -> str:
@@ -175,8 +183,16 @@ def read_ticket(path: Path) -> Ticket | None:
             bool(data.get("exclusive", False)), requested if isinstance(requested, int) else None,
             "requested" not in data and "slots" not in data, started_marker(path).exists(),
             data.get("repo") if isinstance(data.get("repo"), str) else None,
+            marker_time(path),
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def marker_time(ticket: Path) -> float | None:
+    try:
+        return started_marker(ticket).stat().st_mtime
+    except OSError:
         return None
 
 
@@ -293,9 +309,16 @@ def enqueue(
     return directory / name, handle
 
 
-def command_parents(table: Mapping[int, tuple[int, str]]) -> set[int]:
-    """Return the processes that run a child other than the queue's own helpers."""
-    return {parent for parent, name in table.values() if name not in HELPER_NAMES}
+def command_starts(table: Mapping[int, Process]) -> dict[int, float | None]:
+    """Map each process that runs a child other than the queue's helpers to when its oldest such child began."""
+    now, starts = time.time(), {}
+    for parent, name, elapsed in table.values():
+        if name in HELPER_NAMES:
+            continue
+        began = None if elapsed is None else now - elapsed
+        known = starts.get(parent, began)
+        starts[parent] = None if began is None or known is None else min(began, known)
+    return starts
 
 
 def mark_positional(directory: Path) -> None:
@@ -328,20 +351,27 @@ def mark_positional(directory: Path) -> None:
             os.close(descriptor)
 
 
-def with_running_owners(tickets: list[Ticket], parents: set[int]) -> list[Ticket]:
-    """Mark as started the tickets whose queue process runs a child, as older copies write no marker."""
-    return [replace(ticket, started=True) if ticket.pid in parents else ticket for ticket in tickets]
+def with_running_owners(tickets: list[Ticket], starts: Mapping[int, float | None]) -> list[Ticket]:
+    """Mark as started the tickets whose queue process runs a child, as older copies write no marker.
+
+    A ticket without a marker takes its start time from its owner's oldest child.
+    """
+    return [
+        replace(ticket, started=True, began=ticket.began if ticket.began is not None else starts[ticket.pid])
+        if ticket.pid in starts else ticket
+        for ticket in tickets
+    ]
 
 
 def wait_for_slot(directory: Path, own: str, requested: int | None, env: Mapping[str, str]) -> None:
     waited_since = time.monotonic()
     reported = None
     last_report = 0.0
-    parents: set[int] = set()
+    parents: dict[int, float | None] = {}
     parents_read = -PROCESS_SECONDS
     while True:
         if time.monotonic() - parents_read >= PROCESS_SECONDS:
-            parents = command_parents(process_table())
+            parents = command_starts(process_table())
             parents_read = time.monotonic()
         mark_positional(directory)
         tickets = with_running_owners(live_tickets(directory), parents)
@@ -419,27 +449,44 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
         handle.close()
 
 
-def process_table() -> dict[int, tuple[int, str]]:
-    """Map each pid to its parent pid and executable name, or return {} when ps fails."""
+# A process's parent pid, executable name and seconds since it began (None when ps gives no such time).
+Process = tuple[int, str, "float | None"]
+
+
+def elapsed_seconds(raw: str) -> float | None:
+    """Parse ps etime, [[dd-]hh:]mm:ss, the same on macOS and Linux."""
+    days, _, clock_part = raw.rpartition("-")
+    parts = [count(part) for part in clock_part.split(":")]
+    whole_days = count(days) if days else 0
+    if whole_days is None or not 2 <= len(parts) <= 3 or None in parts:
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + part
+    return float(whole_days * 86400 + seconds)
+
+
+def process_table() -> dict[int, Process]:
+    """Map each pid to its parent pid, executable name and elapsed time, or return {} when ps fails."""
     try:
         listing = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, check=True,
+            ["ps", "-A", "-o", "pid=,ppid=,etime=,comm="], capture_output=True, text=True, check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return {}
     table = {}
     for line in listing.splitlines():
-        fields = line.split(None, 2)
-        pid, parent = (count(field) for field in fields[:2]) if len(fields) == 3 else (None, None)
+        fields = line.split(None, 3)
+        pid, parent = (count(field) for field in fields[:2]) if len(fields) == 4 else (None, None)
         if pid is not None and parent is not None:
-            table[pid] = (parent, os.path.basename(fields[2].strip()))
+            table[pid] = (parent, os.path.basename(fields[3].strip()), elapsed_seconds(fields[2]))
     return table
 
 
-def unqueued(table: Mapping[int, tuple[int, str]], owners: set[int]) -> list[int]:
+def unqueued(table: Mapping[int, Process], owners: set[int]) -> list[int]:
     """Return the outermost cargo/rustc pids that no ticket owner started."""
     def heavy(pid: int) -> bool:
-        return table.get(pid, (0, ""))[1] in UNQUEUED_NAMES
+        return table.get(pid, (0, "", None))[1] in UNQUEUED_NAMES
 
     found = []
     for pid in sorted(table):
@@ -448,7 +495,7 @@ def unqueued(table: Mapping[int, tuple[int, str]], owners: set[int]) -> list[int
         ancestor, seen = table[pid][0], set()
         while ancestor > 1 and ancestor not in owners and ancestor not in seen:
             seen.add(ancestor)
-            ancestor = table.get(ancestor, (0, ""))[0]
+            ancestor = table.get(ancestor, (0, "", None))[0]
         if ancestor not in owners:
             found.append(pid)
     return found
@@ -477,7 +524,7 @@ def status(env: Mapping[str, str]) -> int:
     table = process_table()
     # A queue process has a child only while its command runs, so a ticket with
     # a child is running even when an older copy wrote no started marker.
-    tickets = with_running_owners(tickets, command_parents(table))
+    tickets = with_running_owners(tickets, command_starts(table))
     waiting = 0
     for index, ticket in enumerate(tickets):
         if ticket.started:

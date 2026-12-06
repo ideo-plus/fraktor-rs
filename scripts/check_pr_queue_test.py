@@ -319,6 +319,50 @@ class CheckPrQueueTest(unittest.TestCase):
             listing = self.status_listing()
         self.assertIn(f"実行中: pid {os.getpid()} /older", listing)
 
+    def test_status_shows_when_a_running_ticket_began_apart_from_when_it_queued(self) -> None:
+        queue = load_queue_module()
+        self.queue.mkdir()
+        ticket = self.queue / f"{1:020d}-{os.getpid()}.ticket"
+        ticket.write_text(
+            f'{{"pid": {os.getpid()}, "worktree": "/marked", "enqueued": 0, "requested": null, "repo": "r"}}',
+            encoding="utf-8",
+        )
+        began = 3 * 3600 + 25 * 60 + 7
+        marker = queue.started_marker(ticket)
+        marker.touch()
+        os.utime(marker, (began, began))
+        with ticket.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = self.status_listing()
+        self.assertIn(
+            f"実行中: pid {os.getpid()} /marked（{queue.clock(0)} に並び、{queue.clock(began)} から実行）", listing,
+        )
+
+    def test_status_takes_the_start_of_a_ticket_without_a_marker_from_its_owners_child(self) -> None:
+        queue = load_queue_module()
+        self.queue.mkdir()
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        older = self.queue / f"{1:020d}-{os.getpid()}.ticket"
+        older.write_text(f'{{"pid": {os.getpid()}, "worktree": "/older", "enqueued": 0}}', encoding="utf-8")
+        with older.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = self.status_listing()
+        now = time.time()
+        recent = {queue.clock(now - delta) for delta in range(0, 10)}
+        line = next(line for line in listing.splitlines() if line.startswith(f"実行中: pid {os.getpid()} /older"))
+        self.assertIn(f"（{queue.clock(0)} に並び、", line)
+        self.assertTrue(any(f"{moment} から実行）" in line for moment in recent), line)
+
+    def test_elapsed_seconds_reads_ps_etime(self) -> None:
+        queue = load_queue_module()
+        self.assertEqual(queue.elapsed_seconds("05:07"), 307.0)
+        self.assertEqual(queue.elapsed_seconds("1:02:03"), 3723.0)
+        self.assertEqual(queue.elapsed_seconds("2-01:00:00"), 2 * 86400 + 3600.0)
+        self.assertIsNone(queue.elapsed_seconds("-"))
+        self.assertIsNone(queue.elapsed_seconds("07"))
+
     def test_status_shows_a_ticket_of_an_older_copy_as_waiting_while_its_owner_has_no_child(self) -> None:
         self.queue.mkdir()
         owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
