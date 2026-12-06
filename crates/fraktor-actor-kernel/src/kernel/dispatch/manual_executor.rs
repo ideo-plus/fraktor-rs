@@ -159,6 +159,34 @@ impl<C: MailboxCell> ManualExecutor<C> {
     })
   }
 
+  /// Puts a top-level child's `Supervise` ahead of the normal messages the
+  /// user guardian has yet to take, behind the work that precedes the first
+  /// of them, as Pekko's system queue goes ahead of the normal one.
+  ///
+  /// A failure that arrived behind a normal message stays there, so the
+  /// `Supervise` goes ahead of it too: the start of the new child keeps its
+  /// place before the guardian's normal messages, which a `PoisonPill` among
+  /// them would otherwise overtake.
+  pub(crate) fn enqueue_user_supervise(&self, task: ManualTask<C>) {
+    let refused = self.tasks.with(|tasks| match tasks {
+      | Some(queue) => {
+        let was_ready = queue.runnable_index(self.user_guardian).is_some();
+        let guardian = self.user_guardian;
+        let first_normal = queue.tasks.iter().position(|waiting| waiting.is_user_envelope(guardian));
+        let index = first_normal.unwrap_or(queue.tasks.len());
+        queue.count_in(&task);
+        queue.tasks.insert(index, task);
+        Ok(!was_ready && queue.runnable_index(self.user_guardian).is_some())
+      },
+      | None => Err(task),
+    });
+    match refused {
+      | Ok(true) => self.notify(),
+      | Ok(false) => {},
+      | Err(task) => drop(task),
+    }
+  }
+
   /// Takes the first runnable task and reserves the guardian's turn, if needed.
   pub(crate) fn pop(self: &Arc<Self>) -> Option<ReadyTask<C>> {
     let (task, is_user_turn) = self.tasks.with(|tasks| {

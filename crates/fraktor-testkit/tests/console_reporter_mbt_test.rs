@@ -58,9 +58,10 @@
 // mutant without a final report is rejected either way, because a ticket the
 // model does not release keeps the stop from returning.
 //
-// The negative control replays runs of three mutants of the spec (a thread
+// The negative control replays runs of four mutants of the spec (a thread
 // at a zero interval, a stop without the final report, a stop after the join
-// that joins again), which the kit must reject in the calls.
+// that joins again, a concurrent stop that returns while another joins, as
+// before #346), which the kit must reject in the calls.
 
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -689,6 +690,7 @@ fn console_reporter_rejects_each_mutant() {
     ("thread_at_zero_interval", include_str!("console_reporter_thread_at_zero_interval_traces.json")),
     ("no_final_report", include_str!("console_reporter_no_final_report_traces.json")),
     ("second_stop_joins", include_str!("console_reporter_second_stop_joins_traces.json")),
+    ("concurrent_stop_returns_early", include_str!("console_reporter_concurrent_stop_returns_early_traces.json")),
   ];
   for (mutant, json) in mutants {
     for (run, rows) in runs(json) {
