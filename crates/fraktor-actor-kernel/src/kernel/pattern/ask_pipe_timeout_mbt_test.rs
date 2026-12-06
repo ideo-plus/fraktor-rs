@@ -129,13 +129,6 @@ impl Fixture {
     self.future.pipe_to(target);
   }
 
-  /// Moves the clock past the deadline and runs the timer's decision, as the
-  /// deadline timer does at the deadline.
-  fn expire(&mut self) {
-    advance_manual_clock(TIMEOUT);
-    run_due_decisions();
-  }
-
   fn step(&mut self, action: &str) -> Result {
     match action {
       | "PipeFirst" => self.pipe(false),
@@ -145,7 +138,12 @@ impl Fixture {
         let replier = replier.ok_or_else(|| IllegalStateException::new("the question has no sender".into()))?;
         replier.tell("reply", self.responder.clone());
       },
-      | "Expire" => self.expire(),
+      // Moves the clock past the deadline and runs the timer's decision, as
+      // the deadline timer does at the deadline.
+      | "Expire" => {
+        advance_manual_clock(TIMEOUT);
+        run_due_decisions();
+      },
       | other => return Err(IllegalStateException::new(format!("unexpected ask action {other}")).into()),
     }
     self.system.run_until_idle();

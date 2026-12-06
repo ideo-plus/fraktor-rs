@@ -13,6 +13,7 @@
 mod channel_boundary;
 mod condvar_signal;
 mod deadline;
+#[cfg(feature = "blocking-api")]
 mod manual_ask_timer;
 mod mbt_support_test;
 mod ownership;
@@ -23,6 +24,7 @@ mod unwind_catcher;
 pub(crate) use channel_boundary::ChannelBoundary;
 pub(crate) use condvar_signal::CondvarSignal;
 pub(crate) use deadline::finishes_within;
+#[cfg(feature = "blocking-api")]
 pub(crate) use manual_ask_timer::{
   advance_manual_clock, armed_decisions, manual_deadline, run_due_decisions, MANUAL_ASK_TIMER,
 };
