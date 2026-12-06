@@ -96,6 +96,26 @@ fn a_change_of_the_stream_level_changes_what_the_publisher_publishes() {
   spec.terminate();
 }
 
+/// Pekko's `LoggingAdapter.isEnabled` answers `false` for `OffLevel`, and a
+/// stream set to `OffLevel` turns every level down.
+#[test]
+fn a_stream_set_to_off_publishes_no_level() {
+  let mut spec = FraktorSpec::new("LoggingFilterOff");
+  let seen = record_info_and_warning(&mut spec);
+  let stream = spec.system().event_stream();
+  let log = publisher(&stream);
+  assert!(!log.is_enabled(LogLevel::Off));
+
+  stream.set_log_level(LogLevel::Off);
+  assert!(!log.is_error_enabled());
+  log.log::<&str>(LogLevel::Warning, "while off", &[]);
+  stream.set_log_level(LogLevel::Warning);
+  log.log::<&str>(LogLevel::Warning, "after off", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "warning:after off"), ["warning:after off"]);
+  spec.terminate();
+}
+
 #[test]
 fn the_system_stream_starts_at_the_configured_level() {
   let mut spec = FraktorSpec::new("LoggingFilterSystemLevel");
