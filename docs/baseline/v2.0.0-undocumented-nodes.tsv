@@ -17,6 +17,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scal
 actor-tests/src/test/scala/org/apache/pekko/actor/AddressSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/DeadLetterSupressionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/DeadLetterSuspensionSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/DeployerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/FSMTransitionSpec.scala	no-report
