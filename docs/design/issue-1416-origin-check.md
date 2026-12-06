@@ -83,5 +83,5 @@
 - 並行の 2 本（台帳と生成物）：同じ base から 2 本の枝を作り、それぞれ台帳の別のノード（`scaladsl/adapter/AdapterSpec.scala` と `GuardianStartupSpec.scala`。未記載の一覧で同じ位置に入る 2 つ）を `green`・`verified_against: v2.0.0` にし、試験のファイルを 1 つずつ足した。
   - main（d5fe88250）の上で、今までどおり `list-undocumented` と `spec_port_gaps.py render` で一覧を作り直した 2 本：`git merge-tree` は `v2.0.0-spec-port-gaps.md` と `v2.0.0-undocumented-nodes.tsv` で競合する。
   - このブランチの上で、一覧に触らない 2 本：`git merge-tree` は競合なし。合わせた版で `report_ledger_1to1.py check` は規則 1〜4 が OK、`spec_port_gaps_guard.py` は 0。
-- 負の対照（`spec_port_gaps_guard.py`）：このブランチの上で一覧を作り直し、題が `feat: x を移す` のコミットにすると 1。同じ差を、題が `REFRESH_TITLE` のコミットにすると 0。`pull_request` の CI の形（`GITHUB_HEAD_REF=chore/spec-port-gaps-refresh`）でも 0。試験は、作り直しと普通の書き換えが同じ merge group にある形、まだコミットしていない書き換えも落とすことを見る。検査の題の比べを外した版では、試験が 3 件落ちる。
+- 負の対照（`spec_port_gaps_guard.py`）：このブランチの上で一覧を作り直し、題が `feat: x を移す` のコミットにすると 1。同じ差を、題が `REFRESH_TITLE` のコミットにすると 0。`pull_request` の CI の形（event の head が `ideo-plus/fraktor-rs` の `chore/spec-port-gaps-refresh-1`）でも 0、head が fork（`someone/fraktor-rs`）の同じ名前のブランチなら 1。試験は、作り直しと普通の書き換えが同じ merge group にある形、まだコミットしていない書き換え（index だけに残したものも）も落とすことを見る。検査の題の比べを外した版では、試験が 3 件落ちる。
 - 負の対照（`manifest-row-added`）：一覧に行を足すと 1、消すと 0。並行の 2 本が行を足すと `git merge-tree` が一覧で競合し、行を足さない 2 本は競合しない。行の比べを外した版では、試験が 1 件落ちる。
