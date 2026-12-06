@@ -7,6 +7,7 @@ use crate::kernel::tests::ChannelBoundary;
 
 use super::ActorEventBus;
 
+mod actor_event_bus_order_mbt_test;
 mod event_bus_cleanup_mbt_test;
 
 #[test]

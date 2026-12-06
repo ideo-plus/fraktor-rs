@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Model-based tests that replay `specs/actor_event_bus_order.qnt` traces
+//! against [`ActorEventBus`], via `quint-connect`.
+//!
+//! Each trace gets a system with two classifier actors and four subscribers,
+//! all function references. Subscriber `n` of the spec is the one whose name
+//! is the `n`-th letter, so the ranks follow [`ActorRef::compare_to`]; the
+//! subscribers are created from the last rank to the first, so their
+//! identifiers run against it. An event is the number of its classifier.
+//!
+//! - `subscribe(s, c)` and `bugSubscribe(s, c)`: `subscribe` of subscriber `s`
+//!   to classifier `c`.
+//! - `unsubscribe(s, c)`: `unsubscribe` of subscriber `s` from classifier `c`.
+//!
+//! The compared `walks` is, for each classifier, the order in which the
+//! subscribers receive one event published to it. The negative control
+//! replays the spec's broken `bugSubscribe`, which appends in subscription
+//! order; the bus keeps the order, so the replay stops on `walks`.
+
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use core::cmp::Ordering;
+
+use quint_connect::{
+  runner::{run_test, Config, RunConfig},
+  Driver, Result, State, Step,
+};
+use serde::Deserialize;
+use spin::Mutex;
+
+use super::super::ActorEventBus;
+use crate::kernel::{
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  message::Message,
+  sync::Arc,
+  tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
+};
+
+const SPEC: &str = "../../crates/fraktor-actor/specs/actor_event_bus_order.qnt";
+const SEED: &str = "0x1554";
+const SAMPLES: usize = 60;
+const STEPS: usize = 10;
+const CLASSIFIERS: [i64; 2] = [1, 2];
+const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct ActorEventBusOrderState {
+  walks: BTreeMap<i64, Vec<i64>>,
+}
+
+struct World {
+  system: ActorSystem,
+  bus: ActorEventBus<i64>,
+  classifiers: Vec<ActorRef>,
+  subscribers: Vec<ActorRef>,
+  received: Arc<Mutex<Vec<i64>>>,
+}
+
+impl World {
+  fn new() -> Self {
+    let mut system = ActorSystem::new("ActorEventBusOrderMbt", Arc::new(ChannelBoundary::new()));
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut subscribers: Vec<ActorRef> = NAMES
+      .iter()
+      .enumerate()
+      .rev()
+      .map(|(rank, name)| {
+        let received = Arc::clone(&received);
+        system.function_ref(name, move |_: &ActorRef, message: Message| {
+          if message.is::<i64>() {
+            received.lock().push(rank as i64);
+          }
+        })
+      })
+      .collect();
+    subscribers.reverse();
+    let classifiers: Vec<ActorRef> =
+      CLASSIFIERS.iter().map(|c| system.function_ref(&format!("classifier{c}"), |_, _| {})).collect();
+    let bus = ActorEventBus::new(system.downgrade(), system.event_stream(), "ActorEventBusOrderMbt.Bus", false, {
+      let classifiers = classifiers.clone();
+      move |event: &i64| classifiers[(*event - 1) as usize].clone()
+    });
+    Self { system, bus, classifiers, subscribers, received }
+  }
+
+  fn pair(&self, s: i64, c: i64) -> Result<(ActorRef, ActorRef)> {
+    let subscriber = usize::try_from(s).ok().and_then(|index| self.subscribers.get(index).cloned());
+    let classifier = usize::try_from(c - 1).ok().and_then(|index| self.classifiers.get(index).cloned());
+    match (subscriber, classifier) {
+      | (Some(subscriber), Some(classifier)) => Ok((subscriber, classifier)),
+      | _ => Err(std::io::Error::other(format!("pair `({s}, {c})` out of range")).into()),
+    }
+  }
+
+  fn walks(&mut self) -> BTreeMap<i64, Vec<i64>> {
+    CLASSIFIERS
+      .iter()
+      .map(|c| {
+        self.received.lock().clear();
+        self.bus.publish(c);
+        self.system.run_until_idle();
+        (*c, self.received.lock().clone())
+      })
+      .collect()
+  }
+}
+
+#[derive(Default)]
+struct ActorEventBusOrderDriver {
+  world: Option<World>,
+  walks: BTreeMap<i64, Vec<i64>>,
+}
+
+impl ActorEventBusOrderDriver {
+  fn world(&mut self) -> Result<&mut World> {
+    self.world.as_mut().ok_or_else(|| std::io::Error::other("no bus before init").into())
+  }
+}
+
+impl State<ActorEventBusOrderDriver> for ActorEventBusOrderState {
+  fn from_driver(driver: &ActorEventBusOrderDriver) -> Result<Self> {
+    Ok(Self { walks: driver.walks.clone() })
+  }
+}
+
+impl Driver for ActorEventBusOrderDriver {
+  type State = ActorEventBusOrderState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    match step.action_taken.as_str() {
+      | "init" => {
+        if let Some(mut old) = self.world.replace(World::new()) {
+          old.system.terminate();
+        }
+      },
+      | "subscribe" | "bugSubscribe" => {
+        let world = self.world()?;
+        let (subscriber, classifier) = world.pair(pick_i64(step, "s")?, pick_i64(step, "c")?)?;
+        world.bus.subscribe(subscriber, classifier);
+      },
+      | "unsubscribe" => {
+        let world = self.world()?;
+        let (subscriber, classifier) = world.pair(pick_i64(step, "s")?, pick_i64(step, "c")?)?;
+        world.bus.unsubscribe(&subscriber, &classifier);
+      },
+      | other => {
+        return Err(std::io::Error::other(format!("unexpected actor event bus order action `{other}`")).into())
+      },
+    }
+    self.walks = self.world()?.walks();
+    Ok(())
+  }
+}
+
+#[test]
+fn the_subscribers_are_created_against_their_order() {
+  let mut world = World::new();
+  for pair in world.subscribers.windows(2) {
+    assert_eq!(pair[0].compare_to(&pair[1]), Ordering::Less, "{} orders before {}", pair[0], pair[1]);
+  }
+  let names: Vec<String> = world.subscribers.iter().map(|subscriber| subscriber.path().name().into()).collect();
+  assert_eq!(names, NAMES);
+  world.system.terminate();
+}
+
+#[test]
+fn publish_delivers_in_the_order_of_compare_to_not_of_subscription() {
+  let mut world = World::new();
+  let classifier = world.classifiers[0].clone();
+  for rank in [3, 0, 2, 1] {
+    assert!(world.bus.subscribe(world.subscribers[rank].clone(), classifier.clone()));
+  }
+  assert!(!world.bus.subscribe(world.subscribers[0].clone(), classifier.clone()), "a held pair is not added twice");
+  let walks = world.walks();
+  assert_eq!(walks[&1], vec![0, 1, 2, 3]);
+  assert_eq!(walks[&2], Vec::<i64>::new());
+  world.system.terminate();
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn actor_event_bus_order_matches_quint_spec() {
+  run_mbt(
+    "actor_event_bus_order_matches_quint_spec",
+    SPEC,
+    None,
+    SEED,
+    SAMPLES,
+    STEPS,
+    ActorEventBusOrderDriver::default(),
+  );
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_traces_that_publish_in_subscription_order() {
+  let config = Config {
+    test_name: String::from("actor_event_bus_order_stepBugSubscriptionOrder"),
+    gen_config: RunConfig {
+      spec: String::from(SPEC),
+      main: None,
+      init: None,
+      step: Some(String::from("stepBugSubscriptionOrder")),
+      max_samples: Some(SAMPLES),
+      max_steps: Some(STEPS),
+      seed: String::from(SEED),
+    },
+  };
+  assert_all_rejected([rejected_as_named(
+    "stepBugSubscriptionOrder",
+    ActorEventBusOrderDriver::default(),
+    Some("bugSubscribe"),
+    |model, rust| model.walks != rust.walks,
+    |observed| run_test(observed, config),
+  )]);
+}

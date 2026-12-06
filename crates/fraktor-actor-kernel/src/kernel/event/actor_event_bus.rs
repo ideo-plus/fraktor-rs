@@ -177,6 +177,11 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   }
 
   /// Publishes `event` to every subscriber of its classifier actor.
+  ///
+  /// Mirrors `ManagedActorClassification.publish`, which walks the
+  /// `TreeSet[ActorRef]` of the classifier: the subscribers receive the event
+  /// in the order of [`ActorRef::compare_to`], not in the order they
+  /// subscribed.
   pub fn publish(&mut self, event: &E) {
     self.apply_pending_removals();
     let classifier = (self.classify)(event);
@@ -230,8 +235,14 @@ fn publish_detach_debug(publish_debug: impl Fn(Debug), name: &str, target: &Acto
 }
 
 /// The classifier-to-subscriber table the bus owns without a lock.
+///
+/// Mirrors the `Map[ActorRef, immutable.TreeSet[ActorRef]]` of
+/// `ManagedActorClassification`: each classifier holds its subscribers in the
+/// order of [`ActorRef::compare_to`] (Pekko's `ActorRef.compareTo`), so
+/// `publish` delivers in that order whatever the order of the subscriptions,
+/// and two subscribers that compare equal are one subscriber.
 struct Subscriptions {
-  entries: Vec<(ActorRef, ActorRef)>,
+  entries: Vec<(ActorRef, Vec<ActorRef>)>,
 }
 
 impl Subscriptions {
@@ -243,37 +254,61 @@ impl Subscriptions {
   ///
   /// Returns whether the pair is new.
   fn add(&mut self, classifier: &ActorRef, subscriber: &ActorRef) -> bool {
-    if self.entries.iter().any(|(to, existing)| to == classifier && existing == subscriber) {
-      return false;
+    let index = match self.entries.iter().position(|(to, _)| to == classifier) {
+      | Some(index) => index,
+      | None => {
+        self.entries.push((classifier.clone(), Vec::new()));
+        self.entries.len() - 1
+      },
+    };
+    let subscribers = &mut self.entries[index].1;
+    match subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) {
+      | Ok(_) => false,
+      | Err(at) => {
+        subscribers.insert(at, subscriber.clone());
+        true
+      },
     }
-    self.entries.push((classifier.clone(), subscriber.clone()));
-    true
   }
 
   /// Removes the subscription of `subscriber` to `classifier`.
   fn remove(&mut self, classifier: &ActorRef, subscriber: &ActorRef) -> bool {
-    match self.entries.iter().position(|(to, existing)| to == classifier && existing == subscriber) {
-      | Some(index) => {
-        self.entries.remove(index);
-        true
-      },
-      | None => false,
+    let Some(index) = self.entries.iter().position(|(to, _)| to == classifier) else {
+      return false;
+    };
+    let subscribers = &mut self.entries[index].1;
+    let Ok(at) = subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) else {
+      return false;
+    };
+    subscribers.remove(at);
+    if subscribers.is_empty() {
+      self.entries.remove(index);
     }
+    true
   }
 
   /// Returns whether `subscriber` still holds a subscription.
   fn holds_subscription_of(&self, subscriber: &ActorRef) -> bool {
-    self.entries.iter().any(|(_, existing)| existing == subscriber)
+    self
+      .entries
+      .iter()
+      .any(|(_, subscribers)| subscribers.binary_search_by(|existing| existing.compare_to(subscriber)).is_ok())
   }
 
   /// Removes every subscription of `subscriber`.
   fn remove_all(&mut self, subscriber: &ActorRef) {
-    self.entries.retain(|(_, existing)| existing != subscriber);
+    for (_, subscribers) in &mut self.entries {
+      if let Ok(at) = subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) {
+        subscribers.remove(at);
+      }
+    }
+    self.entries.retain(|(_, subscribers)| !subscribers.is_empty());
   }
 
-  /// Returns the subscribers that `classifier` holds.
+  /// Returns the subscribers that `classifier` holds, in the order of
+  /// [`ActorRef::compare_to`].
   fn subscribers_of(&self, classifier: &ActorRef) -> Vec<ActorRef> {
-    self.entries.iter().filter(|(to, _)| to == classifier).map(|(_, subscriber)| subscriber.clone()).collect()
+    self.entries.iter().find(|(to, _)| to == classifier).map(|(_, subscribers)| subscribers.clone()).unwrap_or_default()
   }
 }
 
