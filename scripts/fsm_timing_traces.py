@@ -57,6 +57,9 @@ from the spec's trace of the same seed in the compared state.
 The stop reason and timer boundary cases use named runs. Boundary cases
 carry the system tick and clock readings from the model. Each mutant
 contributes the trace up to its first disagreement with the passing run.
+
+The named runs of the fixes #356, #424, #361 and #369 are in
+scripts/fsm_timing_fix_runs.py.
 """
 
 from __future__ import annotations
@@ -136,7 +139,7 @@ def picks(state):
 
 def fixed_picks(state: dict) -> dict:
     match state["lastAction"]:
-        case "ordinary" | "acceptNamed" | "setStateTimed":
+        case "ordinary" | "acceptNamed" | "acceptState" | "setStateTimed":
             return {**UNUSED, "kind": "Goto", "target": big(state["lastTarget"]), "ov": tag(state["lastOverride"])}
         case "start:new":
             [(name, row)] = state["timers"]["#map"]
@@ -338,6 +341,10 @@ def main() -> int:
     parts = ['"traces":[\n' + ",\n".join(lines) + "\n]"]
     parts += [f'"{ident.lower()}":{compact(chosen)}' for ident, chosen in mutants.items()]
     parts += [f'"{label}":{compact(trace)}' for label, trace in stop_reason_traces().items()]
+    # Imported here: that module builds on this one.
+    from fsm_timing_fix_runs import fix_traces
+
+    parts += [f'"{label}":{compact(trace)}' for label, trace in fix_traces().items()]
     parts += ['"timer_boundaries":[\n' + ",\n".join(compact(trace) for trace in timed_traces()) + "\n]"]
     fixture = "{" + ",\n".join(parts) + "}\n"
     if sys.argv[1:] == ["--write"]:
