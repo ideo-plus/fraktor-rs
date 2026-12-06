@@ -49,13 +49,13 @@ class CheckPrEntryTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
 
-    def run_entry(self) -> list[str]:
+    def run_entry(self, *args: str, **extra: str) -> list[str]:
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root),
-            "CHECK_PR_ENTRY_LOG": str(self.log),
+            "CHECK_PR_ENTRY_LOG": str(self.log), **extra,
         }
         result = subprocess.run(
-            ["bash", str(self.repo / "scripts" / "check_pr.sh")], cwd=self.root, env=env,
+            ["bash", str(self.repo / "scripts" / "check_pr.sh"), *args], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -72,6 +72,21 @@ class CheckPrEntryTest(unittest.TestCase):
         calls = self.run_entry()
         self.assertEqual(calls[-1], f"check_pr_queue.py run -- bash {self.repo.resolve()}/scripts/check_pr.sh")
         self.assertIn("heavy-queue is not on PATH", self.stderr)
+
+    def test_the_remote_check_takes_the_run_when_it_is_on_path(self) -> None:
+        self.write(self.bin / "heavy-queue", RECORD)
+        self.write(self.bin / "heavy-queue-remote-check", RECORD)
+        calls = self.run_entry("--all")
+        self.assertEqual(calls[-1], f"heavy-queue-remote-check --repo {self.repo.resolve()} --all")
+        self.assertNotIn("heavy-queue run", "\n".join(calls))
+        self.assertNotIn("cargo", "\n".join(calls))
+
+    def test_the_remote_check_falls_back_to_the_machine_queue_with_local_set(self) -> None:
+        self.write(self.bin / "heavy-queue", RECORD)
+        self.write(self.bin / "heavy-queue-remote-check", RECORD)
+        calls = self.run_entry(FRAKTOR_CHECK_PR_LOCAL="1")
+        self.assertEqual(calls[-1], f"heavy-queue run -- bash {self.repo.resolve()}/scripts/check_pr.sh")
+        self.assertNotIn("heavy-queue-remote-check", "\n".join(calls))
 
 
 if __name__ == "__main__":

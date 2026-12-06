@@ -32,6 +32,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
@@ -191,7 +192,7 @@ fn restart_a_failing_child_if_the_given_supervisor_says_so() {
       panic!("simulated failure");
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.restarts.fetch_add(1, Ordering::SeqCst);
     }
   }

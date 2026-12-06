@@ -66,7 +66,7 @@ impl Actor for SpawningSupervisor {
   // Keep the existing children so the runtime can restart them with this actor.
   fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if let Some(latch) = &self.restart_latch {
       latch.count_down();
     }
@@ -242,7 +242,7 @@ impl Actor for FailChild {
     self.counts.successful_starts.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.counts.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 

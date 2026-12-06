@@ -1,0 +1,89 @@
+# syn-check の判定を Lean で証明する試作（#1591）
+
+lock-callback の (a)「ガードが生きている間の代入で、行き先が `dyn` か閉包を持つ欄なら違反」だけを、規則のデータと小さな判定エンジンに分け、エンジンが危ない形を見逃さず、直した形を落とさないことを Lean 4 で証明した。CI の必須には入れていない。
+
+## 分け方
+
+| 場所 | 中身 |
+|---|---|
+| `tools/syn-check/judge/src/replaced_drop.rs` | 規則のデータ `LOCK_CALLBACK`（`Rule` の値）と、それを読む判定エンジン `judge`。小さな構文（`Assign`・`Place`・`Step`・`TyNode`・`Binding`・`Context`）もここ。依存なし。`while` と添字と `match` だけで書く |
+| `tools/syn-check/src/rules/lock_callback/lowering.rs` | syn の AST から小さな構文への変換。エンジンの外で、証明しない（既存の試験とフィクスチャで確かめる） |
+| `SynCheck/Judge.lean` | Aeneas の出力（手を入れていない）。`extract.sh` で作り直す |
+| `SynCheck/Model.lean` | エンジンの各関数が計算するものを、リストの関数で書いたもの |
+| `SynCheck/Refine.lean` | 訳したエンジンが、どの規則のデータでも `Model` のとおりに計算すること（`judge_spec`）。ループは `-loops-to-rec` で再帰関数に訳し、残りの長さで再帰して証明する。Aeneas の tips-and-tricks に従い、`omega`・`simp_all`・`Aeneas.Std` の定義の unfold を使わない（`Vec.deref` だけは補題が無いので `deref_val` の中で開く） |
+| `SynCheck/Spec.lean` | 規則の意味。危ない形 `Dangerous` と直した形 `Fixed`。規則のデータにもエンジンのループにも触れずに書く |
+| `SynCheck/Properties.lean` | `LOCK_CALLBACK` で、報告は危ない形だけ・危ない形はすべて報告・直した形は報告しない |
+| `Axioms.lean` | 定理の使う公理を出す |
+| `mutants.py` | エンジンか規則のデータを1か所ずつ壊し、証明が通らないことを確かめる |
+
+## 定理
+
+`Spec.lean` の言葉で述べる。`Dangerous cx a f` は、代入 `a` がガードの生きている間（`live`）にあり、欄 `f` の宣言のどれかが `dyn`・閉包の trait で縛った型引数・閉包の境界を持ち、`f` が代入の行き先に至る欄の名前か、行き先が書き込むガードの束縛（同じ名前の最も内側の `let` で、ガード・ガードを借りた値・`with` の区間の引数のどれか）が通った欄であること。
+
+- `engine_reports_only_dangerous`：エンジンが欄 `f` を返すなら `Dangerous cx a f`（誤検知がない）。
+- `engine_misses_nothing`：`Dangerous cx a f` なら、エンジンはどれかの欄を返す（見逃しがない）。
+- `engine_passes_fixed`：直した形ならエンジンは何も返さない。直した形は、ガードの外へ出した代入（`live = false`）、ガードの束縛そのものの付け替え（`slot = other.lock()`）、行き先の欄がどれも外のコードを持たない、行き先の根がガードを持たない束縛、の4つ。notes が勧める `replace`・`take`・`get_or_insert` はメソッド呼び出しで代入ではないので、エンジンに届かない。これは変換の側の話で、フィクスチャ `dropped_under_guard.rs`（51・105・111 行）が見ている。
+- 3つとも `⦃ ⦄` の形で、エンジンが必ず値を返す（範囲外の添字・あふれ・止まらないループが無い）ことも含む。
+
+使う公理は `propext`・`Classical.choice`・`Quot.sound` だけ。`sorry` と `native_decide` は無い。
+
+## 壊したエンジン
+
+`python3 mutants.py` が、下の 10 通りをそれぞれ訳し直して `lake build` する。10 通りとも証明が通らない。何も変えない対照は通る。
+
+| 名前 | 壊し方 | 落ちる所 |
+|---|---|---|
+| `live-inverted` | ガードの生死の条件を逆にする | `Refine` |
+| `data-not-only-live` | データ：ガードの外の代入も報告する | `Properties` |
+| `data-no-trait-objects` | データ：`dyn` を外のコードとみなさない | `Properties` |
+| `data-no-fnonce` | データ：`FnOnce` を閉包の trait から外す | `Properties` |
+| `data-no-guard-fields` | データ：束ねたガードが通った欄を見ない | `Properties` |
+| `data-value-as-guard` | データ：`with` の引数の代わりにただの値をガードとみなす | `Properties` |
+| `rebind-reported` | 束縛そのものへの代入を、書き込みとみなす | `Refine` |
+| `through-method-call` | メソッド呼び出しを経た場所も束縛への書き込みとみなす | `Refine` |
+| `first-field-only` | 行き先の最初の欄だけを見る | `Refine` |
+| `generic-name-ignored` | 型引数の名前を比べない | `Refine` |
+
+コードを壊すと `Refine`（エンジンが `Model` を計算する）で、データを壊すと `Properties`（データが意味に合う）で落ちる。
+
+## 流し方
+
+証明は `tools/lean` の lake の project の `SynCheck` ライブラリ（`tools/lean/lakefile.lean`、`srcDir := "syn-check"`）で、ほかの証明と Aeneas の release・Mathlib を共有する。CI は `.github/workflows/lean-verify.yml` で、judge を訳し直して `SynCheck/Judge.lean` と比べ、訳し直した物に対して証明を通す。手元では、Aeneas の release とビルド済みの Mathlib へ `tools/lean` から symlink を張れば、Mathlib をビルドし直さずに済む（Aeneas は CI と同じ `nightly-2026.12.04-bdd300b` を使う）。
+
+```sh
+cd tools/lean
+ln -s <Aeneas の release を展開した場所> .aeneas
+mkdir -p .lake && ln -s <ビルド済みの Mathlib を持つ packages> .lake/packages
+```
+
+重い処理はすべて heavy-queue で包む。
+
+```sh
+export LEAN_NUM_THREADS=4
+heavy-queue run -- bash syn-check/extract.sh                          # judge を Lean に訳す（syn-check/.extract/Judge.lean）
+cp syn-check/.extract/Judge.lean syn-check/SynCheck/Judge.lean        # 訳し直したときだけ
+heavy-queue run -- lake build SynCheck                                # 証明を確かめる
+heavy-queue run -- lake env lean syn-check/Axioms.lean                # 使う公理
+cd syn-check && heavy-queue run -- python3 mutants.py                 # 壊したエンジンが落ちること
+```
+
+## 結果を変えないこと
+
+エンジンへ置き換えた後の syn-check と main（b5cb43c87）の syn-check で、`--rules lock-callback` を `crates/` の全 crate と `tests/ui/synthetic/lock-callback` に流し、出力を比べた。lock-callback の違反は置き換えの前も後も 46 件（フィクスチャ 44 件、crates 2 件）で、所要時間の行を除くと差は無い。そのうち (a) の違反は 9 件（フィクスチャ 7 件、`coordinated_shutdown_value.rs:291` と `termination_watcher.rs:80`）。`cargo test`（tools/syn-check）は全件通る。
+
+## 証明の途中で見つかった規則の穴
+
+「見逃しがない」は `Spec.lean` の `Dangerous` に対してである。`Dangerous` は、今のコードが見る範囲を4か所でそのまま採っている。関数と `impl` の型引数で境界を引く、名前のある欄だけを見る、ガードへの書き込みとみなす段は `PlaceStep` の5つ、欄は名前だけで引く。下の穴は、この4か所を `Spec.lean` に書くときに見つけた（証明が落ちて見つけたのではない）。見本は `holes/lib.rs.txt` で、main（b5cb43c87）の syn-check と置き換えた後の syn-check のどちらでも、報告は 12 行と 82 行の2件だけだった。
+
+| 穴 | 見本の行 | 今の判定 |
+|---|---|---|
+| 構造体の型引数の境界を見ず、関数と `impl` の型引数の名前で探す。`struct Renamed<F: Fn()>` を `impl<G: Fn()>` で書くと、欄の型 `F` は閉包と分からない | 24 | 見逃す |
+| 名前の無い欄（`self.0`）は名前を持たないので、欄の型を引けない | 33 | 見逃す |
+| 型の別名（`type SharedSink = Arc<dyn EventSink>`）の先を見ない | 46 | 見逃す |
+| 閉包の trait を親に持つ trait（`trait Callback: Fn()`）で縛った型引数を閉包と見ない | 59 | 見逃す |
+| 束ねたガードへメソッド呼び出しを経て書く（`*slot.as_mut().unwrap() = s`）と、ガードが通った欄を見ない | 70 | 見逃す |
+| 欄を名前だけで引くので、別の構造体の同じ名前の欄（`sink: Mutex<u32>`）でも報告する | 82 | 誤検知 |
+
+1〜4 行目と 6 行目は、小さな構文が持つ情報（構造体の型引数、名前の無い欄、別名の先、trait の親、欄の持ち主）の不足による。5 行目はエンジンの `written_binding` と `Spec.lean` の `PlaceStep` の選び方そのもので、`PlaceStep` に `MethodCall` を足すと `Properties.lean` の `placeStep_iff` が落ちる（試して戻した）。直すなら、規則の意味を広げてからエンジンを直し、証明を通し直す。
+
+ガードが生きているか（`live`）は、エンジンの外の `scan.rs` が決めて渡す。そこは証明していない。

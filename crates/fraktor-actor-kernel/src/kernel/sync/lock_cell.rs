@@ -99,6 +99,27 @@ impl<T> LockCell<T> {
     result.expect("RawLock::lock runs the section")
   }
 
+  /// Runs `f` on the value and returns what it returns when the lock is
+  /// free now, and returns `None` at once, without running `f`, when any
+  /// context holds it, the caller's own included.
+  #[track_caller]
+  pub(crate) fn try_with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    let caller = Location::caller();
+    let context = OwnerRecord::caller();
+    let mut f = Some(f);
+    let mut result = None;
+    let value = self.value.get();
+    self.lock.try_lock(&mut || {
+      let _mark = self.owner.mark(context);
+      self.held_at.store(ptr::from_ref(caller).cast_mut(), Ordering::Relaxed);
+      let f = f.take().expect("RawLock::try_lock runs the section at most once");
+      // SAFETY: the lock is held, so no other section of this cell runs and
+      // no other reference to the value exists until the section ends.
+      result = Some(f(unsafe { &mut *value }));
+    });
+    result
+  }
+
   #[cold]
   #[inline(never)]
   fn reentered(&self, caller: &Location<'_>) -> ! {

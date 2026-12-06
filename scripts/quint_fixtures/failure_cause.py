@@ -21,6 +21,7 @@ FIXTURE = actor_fixture("failure_cause",
         for name, mode, runs in (
             ("kind_only", "KindOnly", ("restartHandsTheThrownValueToTheHooksTest",)),
             ("drops_original", "DropsOriginal", ("aFailedPostRestartWrapsTheRestartCauseTest",)),
+            ("post_restart_without_cause", "PostRestartWithoutCause", ("restartHandsTheThrownValueToTheHooksTest",)),
         )
     ),
     project=lambda field, value: {"seen": value["seen"]},

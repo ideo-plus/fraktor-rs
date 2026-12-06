@@ -3,6 +3,7 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 use spin::Mutex;
 
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::{
   actor::{Actor, ActorContext, ActorCreationError, Props},
   actor_ref::ActorRef,
@@ -108,7 +109,7 @@ impl Actor for Parent {
     self.history.lock().lifecycle.push(Event::PreStarted(self.attempt));
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.history.lock().lifecycle.push(Event::PostRestarted(self.attempt));
     self.pre_start(context);
   }

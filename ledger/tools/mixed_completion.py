@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import ledger_case_check
+from ledger_ignored_cases import ignored_counted_tests
 from ledger_rust_cases import parse_rust_tests, parse_scala_cases
 
 
@@ -101,7 +102,7 @@ def computed_ported(node, repo_root):
         return None
     outside = rust.get(ledger_case_check.OUTSIDE)
     return len(main_tests) - len(deducted) + (len(outside) if isinstance(outside, list) else 0) \
-        + carried_external
+        + carried_external - len(ignored_counted_tests(node, repo_root))
 
 
 

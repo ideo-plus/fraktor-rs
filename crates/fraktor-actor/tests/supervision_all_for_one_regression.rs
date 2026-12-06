@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };
@@ -750,7 +751,7 @@ impl Actor for Hooked {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if self.script.records_post_restart {
       record_hook(&self.records, context, "post_restart");
     } else {
@@ -1119,7 +1120,7 @@ impl Actor for HookedParent {
     record_hook(&self.records, context, "post_stop");
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     record_hook(&self.records, context, "post_restart");
   }
 }
