@@ -192,11 +192,11 @@ impl TerminationWatcher {
     }
     poll_fn(move |context| {
       let waker = context.waker().clone();
-      let (outcome, replaced) = waiter.with(|waiting| match waiting.outcome.take() {
-        | Some(outcome) => (Some(outcome), None),
+      let (outcome, unused) = waiter.with(|waiting| match waiting.outcome.take() {
+        | Some(outcome) => (Some(outcome), Some(waker)),
         | None => (None, waiting.waker.replace(waker)),
       });
-      drop(replaced);
+      drop(unused);
       match outcome {
         | Some(outcome) => Poll::Ready(outcome.map_err(|timeout| Box::new(timeout) as Box<dyn Error + Send + Sync>)),
         | None => Poll::Pending,
