@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2018-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The typed actor test kit.
+
+use std::{
+  fmt::Debug,
+  panic::{self, AssertUnwindSafe},
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, PoisonError,
+  },
+  time::Duration,
+};
+
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::{Behavior, Behaviors},
+  context::ActorContext,
+  system::ActorSystem,
+};
+
+use crate::{
+  actor_test_kit::TestKitCommand, system_driver::SystemDriver, test_kit_settings::TestKitSettings,
+  test_probe::TestProbe,
+};
+
+/// A test kit that runs typed actors in an actor system of its own.
+///
+/// Mirrors `org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit`. The
+/// system's guardian is the test kit's guardian, which spawns and stops the
+/// actors under test as the test asks. The test kit waits for the guardian
+/// by delivering the system's messages on the test thread.
+pub struct ActorTestKit {
+  system: ActorSystem<TestKitCommand>,
+  driver: SystemDriver,
+  settings: TestKitSettings,
+}
+
+impl ActorTestKit {
+  /// Creates a test kit whose system is named `name`.
+  ///
+  /// Mirrors `ActorTestKit(name)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not a valid system name.
+  pub fn new(name: &str) -> Self {
+    Self::with_settings(name, TestKitSettings::new())
+  }
+
+  /// Creates a test kit as [`Self::new`] does, waiting with `settings`.
+  ///
+  /// Mirrors `ActorTestKit(name, config, settings)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::new`] does.
+  pub fn with_settings(name: &str, settings: TestKitSettings) -> Self {
+    let system = ActorSystem::new(TestKitCommand::guardian(), name, Arc::new(ChannelBoundary::new()));
+    attach_wait_driver(system.classic());
+    let driver = SystemDriver::new(system.classic().downgrade());
+    Self { system, driver, settings }
+  }
+
+  /// Returns the system of the test kit.
+  ///
+  /// Mirrors `ActorTestKit.system`.
+  pub fn system(&self) -> &ActorSystem<TestKitCommand> {
+    &self.system
+  }
+
+  /// Returns the settings the test kit waits with.
+  ///
+  /// Mirrors `ActorTestKit.testKitSettings`.
+  pub fn test_kit_settings(&self) -> TestKitSettings {
+    self.settings
+  }
+
+  /// Spawns an actor that runs `behavior`, under a name the guardian
+  /// generates, and returns its reference.
+  ///
+  /// Mirrors `ActorTestKit.spawn(behavior)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the guardian does not answer within the default timeout.
+  pub fn spawn<T: Send + 'static>(&self, behavior: Behavior<T>) -> ActorRef<T> {
+    self.spawn_with(move |context| context.spawn_anonymous(behavior))
+  }
+
+  /// Spawns an actor named `name` that runs `behavior`, and returns its
+  /// reference.
+  ///
+  /// Mirrors `ActorTestKit.spawn(behavior, name)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the guardian does not answer within the default timeout.
+  pub fn spawn_named<T: Send + 'static>(&self, behavior: Behavior<T>, name: &str) -> ActorRef<T> {
+    let name = name.to_owned();
+    self.spawn_with(move |context| context.spawn(behavior, &name))
+  }
+
+  /// Stops `actor`, a child of the guardian, and waits for the default
+  /// timeout for it to stop.
+  ///
+  /// Mirrors `ActorTestKit.stop(ref)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the actor has not stopped in time.
+  pub fn stop<T: 'static>(&self, actor: &ActorRef<T>) {
+    self.stop_within(actor, self.settings.default_timeout());
+  }
+
+  /// Stops `actor`, a child of the guardian, and waits for at most `max` for
+  /// it to stop.
+  ///
+  /// Mirrors `ActorTestKit.stop(ref, max)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the actor has not stopped in time.
+  pub fn stop_within<T: 'static>(&self, actor: &ActorRef<T>, max: Duration) {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let answer = Arc::clone(&stopped);
+    let target = actor.to_nothing();
+    self.system.tell(TestKitCommand::new(move |context: &mut dyn ActorContext<TestKitCommand>| {
+      let stopped = TestKitCommand::new(move |_| answer.store(true, Ordering::Release));
+      context.watch_with(&target, stopped);
+      context.stop(&target);
+    }));
+    if !self.driver.run_until(max, || stopped.load(Ordering::Acquire)) {
+      panic!("timeout ({max:?}) during stop() waiting for actor [{}] to stop", actor.path());
+    }
+  }
+
+  /// Creates a probe in the test kit's system.
+  ///
+  /// Mirrors `ActorTestKit.createTestProbe()`.
+  pub fn create_test_probe<M: Send + Debug + 'static>(&self) -> TestProbe<M> {
+    TestProbe::with_settings(&self.system, "testProbe", self.settings)
+  }
+
+  /// Creates a probe in the test kit's system whose actor is named after
+  /// `name`.
+  ///
+  /// Mirrors `ActorTestKit.createTestProbe(name)`.
+  pub fn create_test_probe_named<M: Send + Debug + 'static>(&self, name: &str) -> TestProbe<M> {
+    TestProbe::with_settings(&self.system, name, self.settings)
+  }
+
+  /// Terminates the system and waits for it to end.
+  ///
+  /// Mirrors `ActorTestKit.shutdownTestKit()`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system has not ended within the shutdown timeout, as
+  /// `throw-on-shutdown-timeout` is on.
+  pub fn shutdown_test_kit(&mut self) {
+    let max = self.settings.default_actor_system_shutdown_timeout();
+    self.system.terminate();
+    let classic = self.system.classic();
+    if !self.driver.run_until(max, || classic.is_terminated()) && self.settings.throw_on_shutdown_timeout() {
+      panic!("Failed to stop [{}] within [{max:?}]", self.system.name());
+    }
+  }
+
+  /// Asks the guardian to spawn with `spawn`, and waits for the reference.
+  ///
+  /// Mirrors the spawn commands of `ActorTestKitGuardian`: a spawn that
+  /// fails answers with a stopped anonymous actor.
+  fn spawn_with<T: Send + 'static>(
+    &self,
+    spawn: impl FnOnce(&mut dyn ActorContext<TestKitCommand>) -> ActorRef<T> + Send + 'static,
+  ) -> ActorRef<T> {
+    let spawned: Arc<Mutex<Option<ActorRef<T>>>> = Arc::default();
+    let answer = Arc::clone(&spawned);
+    self.system.tell(TestKitCommand::new(move |context: &mut dyn ActorContext<TestKitCommand>| {
+      let actor = match panic::catch_unwind(AssertUnwindSafe(|| spawn(&mut *context))) {
+        | Ok(actor) => actor,
+        | Err(_) => context.spawn_anonymous(Behaviors::stopped()),
+      };
+      *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(actor);
+    }));
+    let max = self.settings.default_timeout();
+    let taken = || spawned.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+    if !self.driver.run_until(max, taken) {
+      panic!("timeout ({max:?}) during spawn waiting for the test kit's guardian");
+    }
+    let actor = spawned.lock().unwrap_or_else(PoisonError::into_inner).take();
+    actor.expect("the guardian answered")
+  }
+}

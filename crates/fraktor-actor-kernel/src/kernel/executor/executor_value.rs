@@ -41,7 +41,7 @@ use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::executor_id::ExecutorId;
-use super::gated_executor::GatedExecutor;
+use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
@@ -192,6 +192,9 @@ const MANUAL_THROUGHPUT: u32 = 5;
 /// How long a wait on a boundary without a wake signal polls the boundary
 /// before it looks at the mailboxes again.
 const POLL_SLICE: Duration = Duration::from_millis(1);
+/// The longest one sleep for an arrival lasts in a system whose callers wait
+/// for the permit (#256).
+const SHARED_ARRIVAL_SLICE: Duration = Duration::from_millis(10);
 
 /// The key the executor finds an actor's entry by: the identifier and the
 /// generation of its handle.
@@ -1610,7 +1613,7 @@ impl Executor {
       system_guardian,
       termination,
       reservations: Arc::new(ReservationTracker::new()),
-      inner: LockCell::new(SpinLockFactory.new_lock(), state),
+      inner: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::inner", state),
     });
     let weak_shared = Arc::downgrade(&shared);
     owner.call_once(|| weak_shared.clone());
@@ -1677,18 +1680,6 @@ impl SharedTables {
   /// not stopped, and neither a run nor the executor has the cell out.
   fn has_cell(&self, target: &ActorRef) -> bool {
     self.mailbox_of(target).is_some_and(|mailbox| mailbox.has_cell())
-  }
-
-  /// Reads the cell of `target` while it is in its mailbox.
-  #[cfg(feature = "test-support")]
-  fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
-    self.mailbox_of(target)?.with_cell(read)
-  }
-
-  /// Changes the cell of `target` while it is in its mailbox.
-  #[cfg(feature = "test-support")]
-  fn with_cell_mut<R>(&self, target: &ActorRef, change: impl FnOnce(&mut ActorCell) -> R) -> Option<R> {
-    self.mailbox_of(target)?.with_cell_mut(change)
   }
 
   /// Returns every child in the table of `parent`, by name, from its
@@ -3157,6 +3148,13 @@ impl SharedTables {
   }
 
   /// Installs the dispatcher registry that creation verifies against.
+  /// Takes the dispatchers of `setup`, if it holds them.
+  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
+    if let Some(dispatchers) = setup.get::<Dispatchers>() {
+      self.set_dispatchers(dispatchers.clone());
+    }
+  }
+
   pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
@@ -3312,7 +3310,8 @@ impl SharedTables {
         .router()
         .map(|router| router.router_dispatcher.as_deref())
         .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
-        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()));
+        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()))
+        .or_else(|| props.custom_router().map(|_| None));
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
@@ -4179,9 +4178,25 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let deferred = origin == SpawnOrigin::External;
-    if let Some(group_config) = props.group_router().cloned() {
-      let head_dispatcher = group_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-      let Some(logic) = routing_logic_for_group(&group_config.kind) else {
+    let head = if let Some(group_config) = props.group_router() {
+      let head_dispatcher =
+        group_config.router_dispatcher.clone().unwrap_or_else(|| String::from(DEFAULT_DISPATCHER_ID));
+      let router = routing_logic_for_group(&group_config.kind).map(|logic| Router::new(logic, Vec::new()));
+      Some((head_dispatcher, router, group_config.paths.clone()))
+    } else if let Some(custom) = props.custom_router() {
+      // The original creates the router in `RoutedActorCell.start`, inside the
+      // `try` of `ActorRefProvider.scala:745-762`, so a throw refuses the creation.
+      let router = match crate::kernel::execution_host::catch_unwind(|| custom.create_router()) {
+        | Ok(router) => router,
+        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
+      };
+      Some((String::from(DEFAULT_DISPATCHER_ID), Some(router), Vec::new()))
+    } else {
+      None
+    };
+    if let Some((head_dispatcher, router, paths)) = head {
+      let head_dispatcher = head_dispatcher.as_str();
+      let Some(router) = router else {
         let problem = Self::router_queue_problem(&path, &props);
         let head_props =
           props.for_router_head(head_dispatcher, || RouterHeadActor { routed: None, mode: RouterHeadMode::Group });
@@ -4201,8 +4216,7 @@ impl SharedTables {
         | Ok(built) => built,
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
-      let routed =
-        Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+      let routed = Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), router, self.dead_letters()));
       let head_props = props.for_router_head(head_dispatcher, {
         let routed = Arc::clone(&routed);
         move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
@@ -4220,12 +4234,11 @@ impl SharedTables {
         require_unique_name,
         capacities,
       )?;
-      let initial_routees = group_config
-        .paths
+      let group_routees = paths
         .iter()
         .map(|path_str| Routee::ActorSelection(self.actor_selection_for_group(&head_ref, path_str)))
         .collect();
-      routed.set_routees(initial_routees);
+      routed.add_routees(group_routees);
       return Ok(head_ref);
     }
 
@@ -4957,7 +4970,7 @@ impl SharedTables {
       // `LocalActorRef` is, so only an unstarted top-level actor is refused
       // (`TestActorRef.scala:37-41` refuses only a `RepointableActorRef`).
       let provided_guardian = self.has_provided_user_guardian() && &parent == self.user_guardian();
-      if let Some(created) = self.with_cell(&parent, ActorCell::is_created) {
+      if let Some(created) = self.mailbox_of(&parent).and_then(|mailbox| mailbox.cell_is_created()) {
         if !created && !self.is_running(&parent) && !provided_guardian {
           panic!(
             "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
@@ -4966,9 +4979,10 @@ impl SharedTables {
       }
       let strategy = match existing_strategy {
         | Some(strategy) => strategy,
-        | None => {
-          self.with_cell(&parent, |cell| cell.strategy().clone()).unwrap_or_else(SupervisorStrategy::default_strategy)
-        },
+        | None => self
+          .mailbox_of(&parent)
+          .and_then(|mailbox| mailbox.cell_strategy())
+          .unwrap_or_else(SupervisorStrategy::default_strategy),
       };
       (strategy, SpawnOrigin::Inherited)
     };
@@ -4994,7 +5008,11 @@ impl SharedTables {
   /// just put into its mailbox.
   #[cfg(feature = "test-support")]
   fn attach_test_handle(&self, child: &ActorRef, handle: ActorHandle) {
-    self.with_cell_mut(child, |cell| cell.set_handle(handle));
+    let refused = match self.mailbox_of(child) {
+      | Some(mailbox) => mailbox.attach_handle(handle),
+      | None => Some(handle),
+    };
+    drop(refused);
   }
 
   /// Runs `target`'s behaviour once with `message`, outside its mailbox.
@@ -5031,7 +5049,7 @@ impl SharedTables {
   #[cfg(feature = "test-support")]
   fn take_suspended_cell(&self, target: &ActorRef) -> Option<(Arc<Mailbox<ActorCell>>, Box<ActorCell>)> {
     let mailbox = self.mailbox_of(target)?;
-    if !mailbox.is_suspended() || mailbox.with_cell(ActorCell::is_created) != Some(true) {
+    if !mailbox.is_suspended() || mailbox.cell_is_created() != Some(true) {
       return None;
     }
     let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
@@ -5123,8 +5141,7 @@ impl SharedTables {
     let Some(mailbox) = self.mailbox_of(target) else {
       return false;
     };
-    let awaits_decision = |cell: &ActorCell| Self::awaits_failure_decision(cell, &mailbox);
-    let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
+    let Some((own, parent)) = mailbox.cell_failure_decision() else {
       return false;
     };
     // A failure suspends the whole subtree below the failed actor and keeps
@@ -5139,7 +5156,7 @@ impl SharedTables {
     let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
       return false;
     };
-    let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
+    let held = mailbox.awaits_failure_decision(&cell) || (cell.is_created() && parent_held());
     let Some(handle) = cell.handle().filter(|_| held) else {
       drop(mailbox.release_cell(cell));
       return false;
@@ -5150,18 +5167,6 @@ impl SharedTables {
     drop(mailbox.release_cell(cell));
     fatal.disarm();
     true
-  }
-
-  /// Returns whether `cell`, whose mailbox is `mailbox`, has failed and
-  /// holds its instance for its parent's decision. A failure records its
-  /// perpetrator, except on a cell marked failed fatally: a restart whose
-  /// `post_restart` failed sets that mark, no later restart clears it, and
-  /// every later failure keeps it in place of a perpetrator, as Pekko's
-  /// `setFailed` keeps `FailedFatally` (dungeon/FaultHandling.scala:79-82,
-  /// 215-225). On such a cell only the suspended mailbox tells the failure.
-  #[cfg(feature = "test-support")]
-  fn awaits_failure_decision(cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> bool {
-    cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
   }
 
   /// Returns whether the nearest ancestor from `parent` upwards that has
@@ -5175,9 +5180,7 @@ impl SharedTables {
       let Some(mailbox) = self.mailbox_of(&actor) else {
         return false;
       };
-      let Some((failed, parent)) =
-        mailbox.with_cell(|cell| (Self::awaits_failure_decision(cell, &mailbox), cell.parent()))
-      else {
+      let Some((failed, parent)) = mailbox.cell_failure_decision() else {
         return false;
       };
       if failed {
@@ -5679,7 +5682,7 @@ impl SharedTables {
       let Some(mailbox) = self.inner.with(|s| s.actors.get(&child_key).map(|entry| Arc::clone(&entry.mailbox))) else {
         continue;
       };
-      let kind = mailbox.with_cell(|cell| cell.handle().and_then(ActorHandle::dispatcher_kind)).flatten();
+      let kind = mailbox.cell_dispatcher_kind();
       if kind != Some(DispatcherKind::CallingThread) {
         continue;
       }
@@ -6722,7 +6725,8 @@ impl SharedTables {
     if self.is_local(watcher) {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
-        let existing = mailbox.with_cell(|cell| cell.death_watch().watching_entry(&target.watch_key()).cloned());
+        let key = target.watch_key();
+        let existing = mailbox.watching_entry(&key);
         let Some(existing) = existing else {
           self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
           return;
@@ -6735,9 +6739,7 @@ impl SharedTables {
           );
           return;
         }
-        mailbox.with_cell_mut(|cell| {
-          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), None);
-        });
+        mailbox.insert_watching(key, target);
         if !self.register_target_side_now(target, watcher) {
           self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
         }
@@ -6773,8 +6775,7 @@ impl SharedTables {
           return false;
         }
         let mailbox = Arc::clone(mailbox);
-        let previous =
-          mailbox.with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()));
+        let previous = mailbox.insert_watched_by(watcher.watch_key(), watcher);
         if let Some(previous) = previous {
           if previous.is_none() && self.is_debug_lifecycle() {
             self.publish_debug(target, &alloc::format!("now watched by {watcher}"));
@@ -6850,10 +6851,7 @@ impl SharedTables {
   /// Returns whether `watcher` watches `target`, reading the watcher's own
   /// `watching` table.
   pub(crate) fn is_watching(&self, watcher: &ActorRef, target: &ActorRef) -> bool {
-    if let Some(watching) = watcher
-      .mailbox_endpoint()
-      .and_then(|mailbox| mailbox.with_cell(|cell| cell.death_watch().is_watching(&target.watch_key())))
-    {
+    if let Some(watching) = watcher.mailbox_endpoint().and_then(|mailbox| mailbox.is_watching(&target.watch_key())) {
       return watching;
     }
     self.inner.with(|s| {
@@ -6877,11 +6875,7 @@ impl SharedTables {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
         let key = target.watch_key();
-        let removed = mailbox.with_cell_mut(|cell| {
-          let watching = cell.death_watch_mut().remove_watching(&key);
-          let notice = cell.death_watch_mut().take_terminated(&key);
-          (watching, notice)
-        });
+        let removed = mailbox.remove_watching(&key);
         if let Some((watching, notice)) = removed {
           self.account_for_removed_notice(notice.as_ref());
           self.remove_target_side_now(target, watcher);
@@ -6920,7 +6914,7 @@ impl SharedTables {
       if let Some(mailbox) = target.mailbox_endpoint() {
         if !mailbox.is_closed() {
           let mailbox = Arc::clone(mailbox);
-          let removed = mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key()));
+          let removed = mailbox.remove_watched_by(&watcher.watch_key());
           if let Some(removed) = removed {
             if removed.is_some() && self.is_debug_lifecycle() {
               self.publish_debug(target, &alloc::format!("no longer watched by {watcher}"));
@@ -7124,6 +7118,31 @@ impl SharedTables {
     }
     self.finish_run();
     report.delivered > 0
+  }
+
+  /// Runs `sleep`, giving the permit of the system back for its length when
+  /// other callers wait for it and this call took the permit itself, not
+  /// reused one further out on its stack (#256). A caller that sleeps while
+  /// it holds the permit would keep every waiter asleep with it.
+  fn sleep_released<R>(&self, sleep: impl FnOnce() -> R) -> R {
+    match self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)) {
+      | Some(gate) => gate.sleep_released(sleep),
+      | None => sleep(),
+    }
+  }
+
+  /// Returns how long one sleep for an arrival may last. In a system whose
+  /// callers wait for the permit, several callers may sleep on the one
+  /// arrival signal at once, and one that wakes takes the signal from the
+  /// others; each sleep is kept short so that the others look again for
+  /// work (#256).
+  fn arrival_sleep(&self, wait: Duration) -> Duration {
+    let shared = self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)).is_some_and(|gate| gate.waits());
+    if shared {
+      wait.min(SHARED_ARRIVAL_SLICE)
+    } else {
+      wait
+    }
   }
 
   /// Does what a run left, now that the actor is back in its mailbox.
@@ -7379,13 +7398,21 @@ impl SharedTables {
     }
     let wait_cap = self.time_until_next_timer().map_or(max, |wait| max.min(wait));
     let Some(arrivals) = self.arrivals.clone() else {
+      // The boundary is polled holding the permit, so that an envelope taken
+      // from it is queued before another caller can take a later one; the
+      // permit is handed to the callers that wait between the polls (#256).
+      let started = self.now_opt();
       let mut waited = Duration::ZERO;
       while waited < wait_cap {
         let slice = (wait_cap - waited).min(POLL_SLICE);
         if let Some(envelope) = self.boundary.poll_within(slice) {
           self.manual.submit(ManualTask::Envelope(envelope));
         }
-        waited += slice;
+        self.sleep_released(|| ());
+        waited = match (started, self.now_opt()) {
+          | (Some(started), Some(now)) => now.saturating_sub(started).max(waited + slice),
+          | _ => waited + slice,
+        };
         self.fire_due_timers();
         if has_work(self) {
           return true;
@@ -7402,10 +7429,15 @@ impl SharedTables {
         shared.now_opt()
       }
     };
+    // A caller that sleeps without the permit (#256) may find on waking
+    // that another thread set a timer it must not sleep past; it returns, and
+    // its caller waits again against the new deadline.
+    let first_timer = self.earliest_timer_deadline();
+    let timers_moved = |shared: &Self| shared.earliest_timer_deadline() != first_timer;
     let Some(start) = wait_clock(self) else {
-      while arrivals.wait(wait_cap) {
-        if has_work(self) {
-          return true;
+      while self.sleep_released(|| arrivals.wait(self.arrival_sleep(wait_cap))) {
+        if has_work(self) || timers_moved(self) {
+          return has_work(self);
         }
       }
       return has_work(self);
@@ -7426,10 +7458,13 @@ impl SharedTables {
         self.fire_due_timers();
         return has_work(self);
       }
-      let signaled = arrivals.wait(deadline - now);
+      let signaled = self.sleep_released(|| arrivals.wait(self.arrival_sleep(deadline - now)));
       self.fire_due_timers();
       if has_work(self) {
         return true;
+      }
+      if timers_moved(self) {
+        return false;
       }
       if signaled {
         if wait_clock(self).is_some_and(|reading| reading > now) {
@@ -9363,8 +9398,10 @@ impl Executor {
   /// as an actor's `receive` does when it calls back into its system, reuses
   /// it and runs `work` on the same shared executor, as Pekko lets `receive` reach the
   /// system (`ActorCell.scala:568-585`). Another thread is refused at once
-  /// with "already borrowed: re-entrant or concurrent use" until stage 5
-  /// (#256). A call reuses the permit when the gate records the caller's
+  /// with "already borrowed: re-entrant or concurrent use", unless the
+  /// system's setup holds `DispatcherPrerequisites`: then it waits for the
+  /// permit (#256, `GatedExecutor::take_permit`). A call reuses the permit
+  /// when the gate records the caller's
   /// execution context as its holder. The execution host names the context:
   /// a `std` build names each thread, whatever the boundary names (#688). A
   /// host that cannot tell contexts apart, as in a `no_std` build, leaves it
@@ -9373,7 +9410,7 @@ impl Executor {
   pub(crate) fn lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Self::with_reused_permit(gate.executor(), work);
+      return Self::with_reused_permit(gate, work);
     }
     Self::with_permit(gate, gate.take_permit(), declared, work)
   }
@@ -9402,14 +9439,16 @@ impl Executor {
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Some(Self::with_reused_permit(gate.executor(), work));
+      return Some(Self::with_reused_permit(gate, work));
     }
     let permit = gate.try_take_permit()?;
     Some(Self::with_permit(gate, permit, declared, work))
   }
 
   /// Escalates the delivery before it reaches the outer actor's catcher.
-  fn with_reused_permit<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
+  fn with_reused_permit<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
+    let executor = gate.executor();
+    let _reuse = gate.enter_reuse();
     crate::kernel::execution_host::settle_unwind(
       || work(executor),
       || {
@@ -9430,7 +9469,7 @@ impl Executor {
   /// callbacks run after the permit is given back.
   fn with_permit<R>(
     gate: &GatedExecutor,
-    permit: spin::MutexGuard<'_, ()>,
+    permit: Permit<'_>,
     declared: Option<usize>,
     work: impl FnOnce(&Executor) -> R,
   ) -> R {

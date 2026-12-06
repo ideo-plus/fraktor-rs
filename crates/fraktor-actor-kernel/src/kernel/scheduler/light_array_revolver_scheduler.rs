@@ -153,7 +153,10 @@ impl SchedulerInner {
   }
 
   fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
-    *self.failure_catcher.lock() = catcher;
+    // The replaced catcher is dropped after the lock is released, so a
+    // catcher whose drop reads this scheduler does not spin on this lock.
+    let replaced = core::mem::replace(&mut *self.failure_catcher.lock(), catcher);
+    drop(replaced);
   }
 
   fn clock_nanos(&self) -> i64 {

@@ -205,10 +205,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitTest
     test_cases_approx: 17
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: '原典18件（うち1件は本体の無い @Disabled）。javadsl の DSL で BehaviorTestKitSpec と同じ振る舞いを確かめる。Scala の版に畳むか、@Disabled の allowAssertionsUsingPartialFunctions と compile だけの canUseTimerScheduledInJavaApi を外すかは、計画の判断2としてオーナーの判断を待つ（#1274）。決まるまで未移植として数える。どのケースも BehaviorTestKitSpec と同じく #1333〜#1338 の口を使う（docs/design/issue-1274-behavior-test-kit-specs.md）。'
+    reason: "区分：16件は設計で畳む（BehaviorTestKitSpec へ）、allowAssertionsUsingPartialFunctions は原典に中身が無い、canUseTimerScheduledInJavaApi は対象が Rust に無い。オーナー承認 2026-12-06（元帥経由、msg_6ca015af441c、#1274）。状態は畳み先と同じ red に置き、BehaviorTestKitSpec が green になったら green にする"
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -217,10 +217,82 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 18
+    ported: 0
+    passing: 0
+    excluded:
+    - name: allowAssertionsOnEffectType
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「allow assertions on effect type」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: allowExpectingNoEffects
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「allow expecting NoEffects」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: allowsExpectingNoEffectByType
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「allow expecting NoEffects by type」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: allowRetrieveAllLogs
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「allow retrieving log messages issued by behavior」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: allowClearLogs
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「allow clearing log messages issued by behavior」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: returnEffectsThatHaveTakenPlace
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「return if effects have taken place」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: allowAssertionsUsingPartialFunctions
+      reason: "区分：原典に中身が無い。原典は @Disabled(\"Not supported for Java API\") で本体が空。部分関数での検査は BehaviorTestKitSpec の allow assertions using partial functions の3件が見る"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: spawnChildrenWithNoProps
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「BehaviorTestKit's spawn must create children when no props specified」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: spawnChildrenWithProps
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「BehaviorTestKit's spawn must create children when props specified and record effects」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: spawnAnonChildrenWithNoProps
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「BehaviorTestkit's spawnAnonymous must create children when no props specified and record effects」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: spawnAnonChildrenWithProps
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「BehaviorTestkit's spawnAnonymous must create children when props specified and record effects」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: createMessageAdapters
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「create message adapters and record effects」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: recordWatching
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「record effects for watching and unwatching」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: recordWatchWith
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「record effects for watchWith」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: allowRetrievingAndKilling
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「allow retrieving and killing」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: reifyAskAsEffect
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「reify the ask for inspection」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: canUseTimerScheduledInJavaApi
+      reason: "区分：対象が Rust に無い。Java の API から Effects.timerScheduled を呼べることのコンパイル試験で、Java の API が fraktor に無い"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: scheduleOnceReturnsNonCancelledCancellable
+      reason: "区分：設計で畳む。BehaviorTestKitSpec の「return a Cancellable that follows the Cancellable contract」と同じ振る舞いを Java の DSL で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
   rust:
     crate: null
     test_file: null
@@ -2302,7 +2374,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。load settings from config for local child router of system actor を移植した（#1267）。原典の collectRouteePaths の lastSender は、返信の送り手で見る。not get confused when trying to wildcard-configure children を移植した（#1356）。原典の testActor への送信は、起動時に記録する routee で見る。未移植：be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無く #1358 待ち（even with explicit deployment は #1217 も）。support custom router は節の名前で利用者のルーターを作る登録表が無く #1359 待ち（除外しない、中将の判断）"
+    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。load settings from config for local child router of system actor を移植した（#1267）。原典の collectRouteePaths の lastSender は、返信の送り手で見る。not get confused when trying to wildcard-configure children を移植した（#1356）。原典の testActor への送信は、起動時に記録する routee で見る。support custom router は、節の router に書いた名前で CustomRouterRegistry に登録した利用者のルーターを作る形で移した（#1359）。未移植：be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無く #1358 待ち（even with explicit deployment は #1217 も）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond']
     premise_flags: []
@@ -2311,12 +2383,16 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 5
-    passing: 5
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/configured_local_routing_spec.rs
+    tests_not_counted:
+    - test: a_router_name_nothing_is_registered_under_is_refused
+      kind: auxiliary
+      reason: "#1359 で追加した、登録の無いルーター名を原典の Cannot instantiate router（DeployError::UnsupportedRouter）として退けることを確かめる補助試験。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ConsistencySpec.scala
   name: actor-tests:ConsistencySpec
@@ -3170,10 +3246,10 @@ nodes:
     module: actor-tests
     class: FSMActorSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典9件のうち #302 で onTermination の3件（run onTermination upon ActorRef.stop()、run onTermination with updated state upon stop(reason, stateData)、cancel all timers when terminated）を移植し、3件すべて成功した。残る6件は未移植で総数に含める。unlock the lock は状態関数からアクター自身の log.warning を出す口、log termination は Error の logger 名の照合、log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM、allow transforming of state results は transform を要する。allow cancelling stateTimeout by issuing forMax(Duration.Inf) は時間の試験として別に移す。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'test-actor-ref', 'test-fsm-ref']
     premise_flags: []
@@ -3181,13 +3257,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/fsm_actor_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FSMTimingSpec.scala
   name: actor-tests:FSMTimingSpec
@@ -4103,10 +4179,10 @@ nodes:
     module: actor-tests
     class: LogSourceSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: "原典3件（resolve an implicit LogSource for the result of getClass・for a class literal・for a wildcard class）は未移植（#1270）。3件は Scala の型クラス LogSource の implicit 解決が Class[? <: T] と Class[?] で働くこと（原典の注では Scala 3 でコンパイルできなかった回帰）を、(名前の文字列, Class) の組と Logging(system, getClass) が BusLogging になることで見る。fraktor には LogSource に当たる型も実行時のクラスも無く、LogPublisher::new が源の文字列と LogClass を呼び手から直接受けるので、主張に届く公開面が無い。除外にするかはオーナーの判断待ち（中将から元帥経由で伺い中）。除外とも作らないとも記録しない"
+    reason: "区分：対象が Rust に無い（原典3件、LogSource の implicit 解決）。全件を承認済みの除外にしたので green にした。オーナー承認 2026-12-06（元帥経由、msg_6ca015af441c、#1270）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -4117,11 +4193,24 @@ nodes:
     total: 3
     ported: 0
     passing: 0
-    excluded: []
+    excluded:
+    - name: "resolve an implicit LogSource for the result of getClass"
+      reason: "区分：対象が Rust に無い。Scala の型クラス LogSource の implicit 解決（Class[? <: T]）を見る。fraktor には LogSource に当たる型も実行時のクラスも無く、LogPublisher::new が源の文字列と LogClass を呼び手から直接受ける"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: "resolve an implicit LogSource for a class literal"
+      reason: "区分：対象が Rust に無い。Scala の型クラス LogSource の implicit 解決（クラスリテラル）を見る。fraktor には LogSource に当たる型も実行時のクラスも無く、LogPublisher::new が源の文字列と LogClass を呼び手から直接受ける"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: "resolve an implicit LogSource for a wildcard class"
+      reason: "区分：対象が Rust に無い。Scala の型クラス LogSource の implicit 解決（Class[?]）を見る。fraktor には LogSource に当たる型も実行時のクラスも無く、LogPublisher::new が源の文字列と LogClass を呼び手から直接受ける"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/event/LoggerSpec.scala
   name: actor-tests:LoggerSpec
   kind: test
@@ -9317,10 +9406,10 @@ nodes:
     module: actor-typed-tests
     class: StashBufferTest
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: '原典2件（testProcessElementsInTheRightOrder、testAnyMatchAndContains）は、移植済みの StashBufferSpec の process elements in the right order と answer exists and contains correctly と同じ振る舞いを Java の API で確かめる。Scala の StashBufferSpec に畳むかは、#1274 の BehaviorTestKitTest と一緒にオーナーの判断を待つ（#1295、docs/design/issue-1295-stash-specs.md）。決まるまで未移植に数える。'
+    reason: "区分：設計で畳む。原典2件を移植済みの StashBufferSpec の同じ振る舞いのケースへ畳み、畳み先が green なので green にした。オーナー承認 2026-12-06（元帥経由、msg_6ca015af441c、#1295）"
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9329,14 +9418,23 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 2
+    ported: 0
+    passing: 0
+    excluded:
+    - name: testProcessElementsInTheRightOrder
+      reason: "区分：設計で畳む。StashBufferSpec の process elements in the right order と同じ操作（stash した順の forEach と unstash 1件の後の残り）を Java の API で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
+    - name: testAnyMatchAndContains
+      reason: "区分：設計で畳む。StashBufferSpec の answer 'exists' and 'contains' correctly と同じ操作（anyMatch と contains）を Java の API で確かめる。fraktor の DSL は1つなので畳み先で数える"
+      approved_by: j5ik2o（オーナー。msg_6ca015af441c、元帥経由）
+      approved_at: 2026-12-06
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/StashDocSpec.scala
   name: actor-typed-tests:StashDocSpec
   kind: test
@@ -9396,10 +9494,10 @@ nodes:
     module: actor-typed-tests
     class: StashSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: '原典19件はどれも系に actor を spawn して TestProbe で確かめるので、#1295 では移さない（stub の context に書き換えない、#1273 の ActorContextSpec と同じ扱い）。待つ束は T1 が8件、T1・T5 が1件、T1・T7 が2件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件（ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
+    reason: '原典19件のうち、T1（#1394）だけを待つ8件を stash_spec.rs に移した（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）。残る11件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件、unhandled と dead letters の probe（#1396）が2件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9408,12 +9506,12 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 0
-    passing: 0
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/stash_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StopSpec.scala
   name: actor-typed-tests:StopSpec

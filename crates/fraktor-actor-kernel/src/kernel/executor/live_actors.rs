@@ -192,7 +192,7 @@ pub(crate) struct ActorTree {
 
 impl ActorTree {
   pub(crate) fn new(locks: &dyn LockFactory) -> Self {
-    Self { state: LockCell::new(locks.new_lock(), ActorTreeState::default()) }
+    Self { state: LockCell::new(locks.new_lock(), "ActorTree::state", ActorTreeState::default()) }
   }
 
   /// Records a guardian handle in exact path lookup and, when `parent_path`

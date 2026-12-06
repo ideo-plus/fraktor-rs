@@ -301,8 +301,10 @@ class BugPrMbtTriage(unittest.TestCase):
 
     def test_a_triage_fault_is_judged(self):
         self.assertTrue(self.judged("pull_request", None))
-        triage = next(step for step in self.job["steps"] if step.get("id") == "triage")
-        self.assertTrue(triage.get("continue-on-error"))
+        triage_steps = [step for step in self.job["steps"] if "github.event_name == 'pull_request'" in str(step.get("if", ""))]
+        self.assertEqual(len(triage_steps), 2)
+        for step in triage_steps:
+            self.assertTrue(step.get("continue-on-error"), step)
 
     def test_a_merge_group_is_judged_without_the_triage(self):
         ran = steps_run(self.job, "merge_group", None)

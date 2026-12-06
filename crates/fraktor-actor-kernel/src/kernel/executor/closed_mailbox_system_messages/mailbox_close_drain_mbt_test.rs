@@ -282,7 +282,7 @@ fn replay(setup: &Setup) -> Outcome {
       // letter, so only what the owner's mailbox routes is recorded: a dead
       // letter addressed to it, or a suppressed one it sent.
       let ours = if matches!(event, AnyDeadLetter::Suppressed(_)) {
-        event.sender() == &target
+        event.sender() == Some(&target)
       } else {
         event.recipient() == &target
       };

@@ -997,6 +997,10 @@ mod close_cell_race {
     }
 
     fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+      let hook = self.hook.lock().unwrap_or_else(|e| e.into_inner()).take();
+      if let Some(hook) = hook {
+        hook();
+      }
       let _guard = match self.inner.try_lock() {
         | Ok(guard) => guard,
         | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),

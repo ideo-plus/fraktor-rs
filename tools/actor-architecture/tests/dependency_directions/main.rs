@@ -122,7 +122,7 @@ fn allowed_crates(from: &str) -> &'static [&'static str] {
   match from {
     | BUNDLE => &[PORT, KERNEL, STD, TOKIO],
     | TYPED => &[PORT, KERNEL],
-    | TESTKIT_TYPED => &[PORT, KERNEL, TYPED],
+    | TESTKIT_TYPED => &[PORT, KERNEL, TYPED, BUNDLE],
     | _ => &[PORT],
   }
 }

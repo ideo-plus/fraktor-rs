@@ -26,22 +26,21 @@ use crate::kernel::message::Message;
 ///
 /// Mirrors `org.apache.pekko.actor.Dropped`: it carries the message, the
 /// reason the actor gives for dropping it, the sender, and the actor that
-/// dropped it. Pekko's three-argument form names no sender, and the log
-/// line the dead letter listener writes for a dropped message does not name
-/// one either; the port's convention is that a senderless report carries
-/// the dead letters handle as its sender, which is how the listener tells
-/// a real sender from none.
+/// dropped it. A report without a sender has no sender, as Pekko's
+/// `ActorRef.noSender` (`null`) is, and the log line the dead letter listener
+/// writes for it names none.
 #[derive(Clone)]
 pub struct Dropped {
   message: Message,
   reason: String,
-  sender: ActorRef,
+  sender: Option<ActorRef>,
   recipient: ActorRef,
 }
 
 impl Dropped {
-  /// Creates the report of `message`, dropped by `recipient` for `reason`.
-  pub fn new<M: Any + Send + Sync>(message: M, reason: &str, sender: ActorRef, recipient: ActorRef) -> Self {
+  /// Creates the report of `message`, sent by `sender` (`None` when it was
+  /// sent without one) and dropped by `recipient` for `reason`.
+  pub fn new<M: Any + Send + Sync>(message: M, reason: &str, sender: Option<ActorRef>, recipient: ActorRef) -> Self {
     Self { message: Message::new(message), reason: String::from(reason), sender, recipient }
   }
 
@@ -55,9 +54,10 @@ impl Dropped {
     &self.reason
   }
 
-  /// Returns the actor that sent the message.
-  pub fn sender(&self) -> &ActorRef {
-    &self.sender
+  /// Returns the actor that sent the message, or `None` when it was sent
+  /// without a sender.
+  pub fn sender(&self) -> Option<&ActorRef> {
+    self.sender.as_ref()
   }
 
   /// Returns the actor that dropped the message.

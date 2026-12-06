@@ -27,17 +27,21 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::CondvarSignal;
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
+use fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 
 const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);
@@ -168,6 +172,65 @@ fn another_thread_is_refused_while_a_receive_drives_the_system() {
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
   assert_eq!(entries(&log), [ALREADY_BORROWED]);
+}
+
+/// Makes signals that report on `waits` each time a caller starts waiting
+/// for the permit.
+struct ReportingSignals {
+  waits: Mutex<mpsc::Sender<()>>,
+}
+
+/// A signal that reports when a caller waits on it.
+struct ReportingSignal {
+  signal: CondvarSignal,
+  waits: mpsc::Sender<()>,
+}
+
+impl WakeSignal for ReportingSignal {
+  fn notify(&self) {
+    self.signal.notify();
+  }
+
+  fn wait(&self, max: Duration) -> bool {
+    self.waits.send(()).ok();
+    self.signal.wait(max)
+  }
+}
+
+impl WakeSignalFactory for ReportingSignals {
+  fn new_signal(&self) -> Box<dyn WakeSignal> {
+    Box::new(ReportingSignal { signal: CondvarSignal::new(), waits: self.waits.lock().unwrap().clone() })
+  }
+}
+
+/// A system whose setup holds `DispatcherPrerequisites` lets a call from
+/// another thread wait for the thread that drives it instead of refusing it
+/// (#256). The receive keeps the permit until the other thread is seen
+/// waiting on a signal of the system.
+#[test]
+fn another_thread_waits_while_a_receive_drives_a_system_with_prerequisites() {
+  let (waits, waited) = mpsc::channel();
+  let signals = Arc::new(ReportingSignals { waits: Mutex::new(waits) });
+  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(signals));
+  let mut system = ActorSystem::with_setup("ReentryOtherThreadWaits", Arc::new(ChannelBoundary::new()), setup);
+  let log: Log = Log::default();
+  let caller: Arc<Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Arc::default();
+  let waited = Arc::new(Mutex::new(waited));
+  let outer_log = log.clone();
+  let outer_caller = Arc::clone(&caller);
+  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
+    let system = context.system();
+    *outer_caller.lock().unwrap() =
+      Some(std::thread::spawn(move || catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)));
+    let seen = waited.lock().unwrap().recv_timeout(HANG_LIMIT).is_ok();
+    record(&outer_log, if seen { "the other thread waits" } else { "the other thread never waited" });
+  }));
+  system.run_until_idle();
+  outer.tell("go", system.dead_letters());
+  system.run_until_idle();
+  let refused = caller.lock().unwrap().take().expect("the receive ran").join().unwrap();
+  assert_eq!(entries(&log), ["the other thread waits"]);
+  assert_eq!(refused, None, "the call from the other thread waited instead of being refused");
 }
 
 /// A thread that is not driving the system asks the guardian to stop a

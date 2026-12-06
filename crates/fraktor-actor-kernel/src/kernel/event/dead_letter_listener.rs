@@ -156,7 +156,10 @@ impl DeadLetterListener {
 
   fn log_line(&self, event: &AnyDeadLetter<'_>, done: &str) -> String {
     let (type_name, wrapped_in) = unwrapped(event.message());
-    let origin = if self.is_real(event.sender()) { format!(" from {}", event.sender()) } else { String::new() };
+    let origin = match event.sender() {
+      | Some(sender) if self.is_real(sender) => format!(" from {sender}"),
+      | _ => String::new(),
+    };
     let body = match event {
       | AnyDeadLetter::Dropped(dropped) => {
         let destination =

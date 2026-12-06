@@ -35,7 +35,7 @@ pub struct UnboundedQueue {
 impl UnboundedQueue {
   /// Creates an empty queue guarded by a lock from `locks`.
   pub fn new(locks: &dyn LockFactory) -> Self {
-    Self { envelopes: LockCell::new(locks.new_lock(), VecDeque::new()) }
+    Self { envelopes: LockCell::new(locks.new_lock(), "UnboundedQueue::envelopes", VecDeque::new()) }
   }
 }
 
