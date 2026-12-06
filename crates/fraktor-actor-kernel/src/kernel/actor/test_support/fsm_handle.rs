@@ -210,7 +210,7 @@ impl<S, D> FsmHandle<S, D> {
     if actor
       .as_ref()
       .and_then(ActorRef::mailbox_endpoint)
-      .is_some_and(|mailbox| mailbox.is_suspended() && mailbox.with_cell(|cell| cell.is_created()) == Some(true))
+      .is_some_and(|mailbox| mailbox.is_suspended() && mailbox.cell_is_created() == Some(true))
     {
       return self.processed_sequence();
     }

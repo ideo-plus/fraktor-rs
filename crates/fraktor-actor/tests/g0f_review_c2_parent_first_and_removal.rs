@@ -68,7 +68,7 @@ fn g0f_review_c2_late_hierarchy_reaches_deep_descendant_in_parent_first_order() 
   probe.expect_no_message(wait());
 
   let subscriber = probe.ref_handle();
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()));
 
   // The new link adds the subscribers to Child and directly to Middle and
   // Leaf as well, even though Leaf's channel was created before Middle's.
@@ -78,7 +78,7 @@ fn g0f_review_c2_late_hierarchy_reaches_deep_descendant_in_parent_first_order() 
   let received: Leaf = probe.fish_for_specific_message(wait(), |message| message.downcast_ref::<Leaf>().copied());
   assert_eq!(received, Leaf);
 
-  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()));
   spec.terminate();
 }
 
@@ -90,13 +90,13 @@ fn g0f_review_c2_unrelated_parent_link_does_not_revive_removal() {
   let mut probe = TestProbe::new(spec.system_mut());
 
   let subscriber = probe.ref_handle();
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()));
 
   // The probe reaches Child through Parent, then is removed from Child.
   bus.publish(Child);
   let received: Child = probe.fish_for_specific_message(wait(), |message| message.downcast_ref::<Child>().copied());
   assert_eq!(received, Child);
-  assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<Child>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<Child>()));
   bus.publish(Child);
   probe.expect_no_message(wait());
 
@@ -107,6 +107,6 @@ fn g0f_review_c2_unrelated_parent_link_does_not_revive_removal() {
   bus.publish(Child);
   probe.expect_no_message(wait());
 
-  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()));
   spec.terminate();
 }

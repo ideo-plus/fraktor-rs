@@ -33,11 +33,10 @@ use alloc::{string::ToString, vec::Vec};
 mod frequency_sketch_mbt_test;
 
 use super::FrequencySketch;
-use crate::kernel::frequency_sketch::{bits::Bits, FrequencySketchError, FrequencySketchSettings};
+use crate::kernel::frequency_sketch::{bits::Bits, FrequencySketchSettings};
 
 fn sketch(reset_multiplier: f64, counter_bits: i32) -> FrequencySketch<str> {
   FrequencySketch::new(100, FrequencySketchSettings { reset_multiplier, counter_bits, ..Default::default() })
-    .expect("the settings are valid")
 }
 
 // The size after every thousandth of 5000 increments of `((i * 7919) % 613).toString`.
@@ -64,7 +63,6 @@ fn the_size_follows_the_original_through_resets() {
 
 fn narrow_sketch(capacity: i32, reset_multiplier: f64, counter_bits: i32) -> FrequencySketch<str> {
   FrequencySketch::new(capacity, FrequencySketchSettings { reset_multiplier, counter_bits, ..Default::default() })
-    .expect("the settings are valid")
 }
 
 // The frequencies of `"0"` to `"39"`, each incremented `i % 3` times, and the size.
@@ -132,49 +130,70 @@ fn a_negative_reset_product_truncated_to_one_resets_every_update() {
 
 #[test]
 fn rejects_a_counter_size_that_is_not_supported() {
-  let result = FrequencySketch::<str>::new(100, FrequencySketchSettings { counter_bits: 3, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::UnsupportedCounterBits { counter_bits: 3 })));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(100, FrequencySketchSettings { counter_bits: 3, ..Default::default() })),
+    "requirement failed: counterBits must be 2, 4, 8, 16, 32, or 64 bits"
+  );
 }
 
 #[test]
 fn rejects_a_width_that_is_not_a_power_of_two() {
-  let result = FrequencySketch::<str>::new(100, FrequencySketchSettings { width_multiplier: 3, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPowerOfTwo { width: 384 })));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(
+      100,
+      FrequencySketchSettings { width_multiplier: 3, ..Default::default() }
+    )),
+    "requirement failed: width must be a power of two"
+  );
 }
 
 #[test]
 fn reports_the_computed_width_when_it_overflows() {
-  let result = FrequencySketch::<str>::new(536_870_913, FrequencySketchSettings::default());
-  assert_eq!(result.err(), Some(FrequencySketchError::WidthOverflow { width: 4_294_967_296 }));
-  let result =
-    FrequencySketch::<str>::new(100, FrequencySketchSettings { width_multiplier: i32::MAX, ..Default::default() });
-  assert_eq!(result.err(), Some(FrequencySketchError::WidthOverflow { width: 274_877_906_816 }));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(536_870_913, FrequencySketchSettings::default())),
+    "requirement failed: computed width (4294967296) exceeds Int.MaxValue; reduce capacity or widthMultiplier"
+  );
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(
+      100,
+      FrequencySketchSettings { width_multiplier: i32::MAX, ..Default::default() }
+    )),
+    "requirement failed: computed width (274877906816) exceeds Int.MaxValue; reduce capacity or widthMultiplier"
+  );
 }
 
 #[test]
 fn rejects_a_width_of_zero() {
-  let result = FrequencySketch::<str>::new(100, FrequencySketchSettings { width_multiplier: 0, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPositive { width: 0 })));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(
+      100,
+      FrequencySketchSettings { width_multiplier: 0, ..Default::default() }
+    )),
+    "width must be positive, got 0"
+  );
 }
 
 // A capacity above 2^30 rounds up to `i32::MIN`; the 64-bit width is negative
 // and passes the original's overflow check, and its low 32 bits are zero.
 #[test]
 fn a_capacity_above_two_to_the_thirty_gives_a_width_of_zero() {
-  let result = FrequencySketch::<str>::new(1_073_741_825, FrequencySketchSettings::default());
-  assert_eq!(result.err(), Some(FrequencySketchError::WidthNotPositive { width: 0 }));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(1_073_741_825, FrequencySketchSettings::default())),
+    "width must be positive, got 0"
+  );
 }
 
 #[test]
 fn rejects_a_negative_depth() {
-  let result = FrequencySketch::<str>::new(100, FrequencySketchSettings { depth: -1, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::NegativeDepth { depth: -1 })));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(100, FrequencySketchSettings { depth: -1, ..Default::default() })),
+    "depth must not be negative, got -1"
+  );
 }
 
 #[test]
 fn a_sketch_without_rows_counts_nothing() {
-  let mut sketch =
-    FrequencySketch::<str>::new(100, FrequencySketchSettings { depth: 0, ..Default::default() }).expect("valid");
+  let mut sketch = FrequencySketch::<str>::new(100, FrequencySketchSettings { depth: 0, ..Default::default() });
   sketch.increment("foo");
   assert_eq!(sketch.frequency("foo"), i32::MAX);
   assert_eq!(sketch.size(), 0);
@@ -185,7 +204,7 @@ fn a_sketch_without_rows_counts_nothing() {
 // `i32::MIN` alone gives `WidthNotPositive`.
 #[test]
 fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
-  let mut zero = FrequencySketch::<str>::new(0, FrequencySketchSettings::default()).expect("the original accepts 0");
+  let mut zero = FrequencySketch::<str>::new(0, FrequencySketchSettings::default());
   for _ in 0..5 {
     zero.increment("foo");
   }
@@ -193,7 +212,7 @@ fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
   assert_eq!(zero.size(), 5);
 
   let settings = FrequencySketchSettings { reset_multiplier: -2.0, ..Default::default() };
-  let mut negative = FrequencySketch::<str>::new(-1, settings).expect("the original accepts -1");
+  let mut negative = FrequencySketch::<str>::new(-1, settings);
   negative.increment("foo");
   negative.increment("foo");
   assert_eq!(negative.frequency("foo"), 1);
@@ -201,17 +220,23 @@ fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
   // -1 * 4294967295.0 is negative, but its low 32 bits are 1: the reset runs
   // on every update.
   let settings = FrequencySketchSettings { reset_multiplier: 4_294_967_295.0, ..Default::default() };
-  let mut truncated = FrequencySketch::<str>::new(-1, settings).expect("the original accepts -1");
+  let mut truncated = FrequencySketch::<str>::new(-1, settings);
   for _ in 0..4 {
     truncated.increment("foo");
     assert_eq!((truncated.frequency("foo"), truncated.size()), (0, 0));
   }
 
-  let result = FrequencySketch::<str>::new(i32::MIN, FrequencySketchSettings::default());
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPositive { width: 0 })));
-  let result =
-    FrequencySketch::<str>::new(i32::MIN, FrequencySketchSettings { width_multiplier: 1, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPositive { width: i32::MIN })));
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(i32::MIN, FrequencySketchSettings::default())),
+    "width must be positive, got 0"
+  );
+  assert_eq!(
+    panic_text(|| FrequencySketch::<str>::new(
+      i32::MIN,
+      FrequencySketchSettings { width_multiplier: 1, ..Default::default() }
+    )),
+    alloc::format!("width must be positive, got {}", i32::MIN)
+  );
 }
 
 // A case of Pekko v2.0.0's `FrequencySketchSpec` (SHA
@@ -233,4 +258,15 @@ fn frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_ari
                            // the new Long multiplication correctly identifies the overflow
   let width_long = i64::from(width_multiplier) * i64::from(Bits::ceiling_power_of_two(capacity));
   assert!(width_long > i64::from(i32::MAX));
+}
+
+/// Returns the text of the panic `body` raises, as `an[IllegalArgumentException]
+/// should be thrownBy` reads the exception the original throws.
+fn panic_text<R>(body: impl FnOnce() -> R) -> alloc::string::String {
+  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
+  payload
+    .downcast_ref::<alloc::string::String>()
+    .cloned()
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| alloc::string::String::from(*text)))
+    .expect("the panic carries text")
 }

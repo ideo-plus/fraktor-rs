@@ -120,7 +120,7 @@ impl World {
       }
     });
     let debug_channel = EventClass::of::<Debug>();
-    stream.subscribe(Some(recorder), debug_channel).expect("the recorder is not null");
+    stream.subscribe(Some(recorder), debug_channel);
     if failing {
       let removal = format!("unsubscribing {} from", subscriber.path());
       let failing_recipient = system.function_ref("failingRecipient", move |_: &ActorRef, message: Message| {
@@ -128,11 +128,11 @@ impl World {
           panic!("the Debug recipient fails");
         }
       });
-      stream.subscribe(Some(failing_recipient), debug_channel).expect("the recipient is not null");
+      stream.subscribe(Some(failing_recipient), debug_channel);
     }
     for ch in [1, 2] {
       let channel = channel_of(ch).expect("the channel is in range");
-      stream.subscribe(Some(subscriber.clone()), channel).expect("the subscriber is not null");
+      stream.subscribe(Some(subscriber.clone()), channel);
     }
     system.run_until_idle();
     Self { system, stream, subscriber, received, records, failing }
@@ -185,7 +185,7 @@ impl EventStreamUnsubscribeOrderDriver {
   fn subscribe(&mut self, ch: i64) -> Result {
     let channel = channel_of(ch)?;
     self.world()?.call(|stream, subscriber| {
-      stream.subscribe(Some(subscriber), channel).expect("the subscriber is not null");
+      stream.subscribe(Some(subscriber), channel);
     });
     Ok(())
   }
@@ -193,14 +193,14 @@ impl EventStreamUnsubscribeOrderDriver {
   fn unsubscribe_one(&mut self, ch: i64) -> Result {
     let channel = channel_of(ch)?;
     self.world()?.call(|stream, subscriber| {
-      stream.unsubscribe(Some(subscriber), channel).expect("the subscriber is not null");
+      stream.unsubscribe(Some(subscriber), channel);
     });
     Ok(())
   }
 
   fn unsubscribe_all(&mut self) -> Result {
     self.world()?.call(|stream, subscriber| {
-      stream.unsubscribe_all(Some(subscriber)).expect("the subscriber is not null");
+      stream.unsubscribe_all(Some(subscriber));
     });
     Ok(())
   }

@@ -26,14 +26,20 @@ pub trait TaskExecutor: Send + Sync {
   /// Runs `task` on this executor.
   fn execute(&self, task: Box<dyn FnOnce() + Send>);
 
-  /// Reports an execution failure message.
-  fn report_failure(&self, _message: &str) {}
+  /// Reports an execution failure message, or `None` when the failure
+  /// carries no text (Pekko's `getMessage` is `null`).
+  fn report_failure(&self, _message: Option<&str>) {}
 
   /// Reports an execution failure with the type name and value of its cause,
   /// as Pekko's `ExecutionContext.reportFailure(t)` receives the thrown value.
   ///
   /// The default forwards `message` to [`report_failure`](Self::report_failure).
-  fn report_failure_with_cause(&self, message: &str, _cause_type: &'static str, _cause: Option<Box<dyn Any + Send>>) {
+  fn report_failure_with_cause(
+    &self,
+    message: Option<&str>,
+    _cause_type: &'static str,
+    _cause: Option<Box<dyn Any + Send>>,
+  ) {
     self.report_failure(message);
   }
 }

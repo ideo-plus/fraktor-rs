@@ -258,11 +258,7 @@ fn an_actor_selection_resolves_non_existing_with_failure() {
 fn an_actor_selection_sends_selection_targeted_to_missing_actor_to_dead_letters() {
   let mut f = Fixture::new();
   let mut p = TestProbe::new(f.spec.system_mut());
-  f.spec
-    .system()
-    .event_stream()
-    .subscribe(Some(p.ref_handle()), EventClass::of::<DeadLetter>())
-    .expect("the probe subscribes");
+  f.spec.system().event_stream().subscribe(Some(p.ref_handle()), EventClass::of::<DeadLetter>());
   let test_actor = f.spec.test_actor();
   // Original: `system.actorSelection("/user/missing")`.
   f.selection(&f.user_path().with_child("missing")).tell("boom", test_actor.clone());

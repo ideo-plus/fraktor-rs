@@ -7,7 +7,7 @@
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
 #420・#421・#422・#423・#424・#425・#426・#428・#430・#431・#432・#437・#438・#440・#441・#444・#445・#446・
 #448・#449・#456・#457・#458・#459・#460・#461・#462・#465・#467・#470・
-#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#499・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703・#731・#836・#863・#864・#865・#866・#867・#1118・#1168・#1186・#1187・#1205・#1217・#1218・#1219・#1238・#1254・#1282・#1354・#1360 と、設計
+#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#499・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703・#731・#836・#863・#864・#865・#866・#867・#1118・#1168・#1186・#1187・#1205・#1217・#1218・#1219・#1238・#1254・#1282・#1354・#1360・#1426 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -189,3 +189,4 @@
 | 一時的（原典どおりに戻す） | tracing の logger の `sourceThread`・`pekkoTimestamp` | `slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:146-147`（`withMdc`） | 原典の `Slf4jLogger` は、事象のスレッド名と時刻を MDC の `sourceThread`・`pekkoTimestamp` に入れる。fraktor の `LogEvent` はまだスレッド名と時刻を持たない（#304 の壁時計とスレッド名の口の前）ので、`TracingLogger` はこの2つのフィールドを出さない。`Slf4jLoggerSpec` の3件はこの照合を待つ | #1219 | #1219 の最後の PR（#304 の後） | open |
 | 一時的（原典どおりに戻す） | tracing の logger の `pekkoUid` | `actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:807-810・862-873`（`uid`）、`slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:79-90・150-152` | 原典の系は起動時に乱数の uid（`provider.systemUid`）を持ち、remote が無い系でも `Slf4jLogger` は MDC の `pekkoUid` に入れる。fraktor の系は uid を持たないので、`TracingLogger` は `pekkoUid` を出さない | #1238 | #1238 | open |
 | 一時的（原典どおりに戻す） | tracing の logger が marker の属性を出さない | `slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:137-143`、`actor/src/main/scala/org/apache/pekko/event/Logging.scala`（`LogMarker`） | 原典の `LogMarker` は名前と属性を持ち、`Slf4jLogger` は属性を MDC に入れる。fraktor の `LogMarker` は `Security` だけで属性を持たず、`LogEvent` は属性を列挙できないので、`TracingLogger` は marker の名前だけを出す | #1354 | #1354 | open |
+| 一時的（原典どおりに戻す） | `initialize()` より後に登録した `onTermination` と、初期状態の欠落 | `FSM.scala:679-680・690-701・886-888・933-946` | 原典は `initialize()` をコンストラクタの中で走らせるので、初期状態に状態関数が無いときの `terminate` は、その時点で登録済みのハンドラだけを呼ぶ。`initialize()` より後に登録したハンドラは呼ばれず、理由が残るので後の `postStop` でも呼ばれない。fraktor の `Fsm::initialize` は印を立てるだけで、初期の遷移は `pre_start` で走るので、登録の順によらず `on_termination` のハンドラが1回呼ばれる（#302 で `on_termination` を入れたときに見つけた） | #1426 | `initialize()` を `pre_start` で走らせる仕組み（名前付きタイマの行と同じ根）と一緒に | open |

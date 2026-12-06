@@ -661,12 +661,12 @@ class BugPullRequestTests(unittest.TestCase):
 class TriageTests(unittest.TestCase):
     """The triage before the full checkout: only a PR with no bug label, no bug issue and no MBT line skips the judgement (#1453)."""
 
-    def triage(self, body="Closes #1", issues=(), labels=(), **pull):
+    def triage(self, body="Closes #1", issues=(), labels=(), expect_head="h", **pull):
         github = FakeGitHub({10: {**pull_request(10, body, list(issues)), "labels": list(labels), **pull}})
         with tempfile.TemporaryDirectory() as directory:
             output_file = Path(directory) / "output"
             with contextlib.redirect_stdout(io.StringIO()) as printed:
-                code = bug_pr_mbt.main(["--repo", REPO, "triage", "--number", "10", "--github-output", str(output_file)], graphql=github)
+                code = bug_pr_mbt.main(["--repo", REPO, "triage", "--number", "10", "--expect-head", expect_head, "--github-output", str(output_file)], graphql=github)
             return code, output_file.read_text(encoding="utf-8"), printed.getvalue()
 
     def test_a_pr_with_no_bug_and_no_mbt_line_skips(self):
@@ -685,6 +685,9 @@ class TriageTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.triage(body=body, issues=[issue(1, labels=())])[1], "judge=true\n")
 
+    def test_a_superseded_head_is_judged(self):
+        self.assertEqual(self.triage(expect_head="old")[1], "judge=true\n")
+
     def test_a_bug_issue_of_another_repository_skips(self):
         self.assertEqual(self.triage(issues=[issue(1, repository="other/repo")])[1], "judge=false\n")
 
@@ -701,7 +704,7 @@ class TriageTests(unittest.TestCase):
             self.assertEqual(output_file.read_text(encoding="utf-8"), "judge=true\n")
 
     def test_looking_at_the_pr_label_alone_misses_a_bug_issue(self):
-        def label_only(graphql, repository, number):
+        def label_only(graphql, repository, number, expected_head=None):
             return "label" if "bug" in bug_pr_mbt_github.fetch_pull_request_labels(graphql, repository, number) else None
 
         with mock.patch.object(bug_pr_mbt, "triage_reason", label_only):

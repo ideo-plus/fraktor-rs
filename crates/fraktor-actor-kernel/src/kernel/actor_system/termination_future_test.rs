@@ -42,7 +42,7 @@ impl Wake for CountingWaker {
 }
 
 fn killed() -> TerminationFailure {
-  TerminationFailure::new("ActorKilledException", "Kill")
+  TerminationFailure::new("ActorKilledException", Some("Kill"))
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn failure_reports_its_cause_and_message() {
   let failure = killed();
 
   assert_eq!(failure.cause_name(), "ActorKilledException");
-  assert_eq!(failure.message(), "Kill");
+  assert_eq!(failure.message(), Some("Kill"));
   assert_eq!(failure.to_string(), "actor system root guardian failed: ActorKilledException (Kill)");
   assert_eq!(failure, killed());
 }
@@ -67,7 +67,7 @@ fn future_starts_incomplete_and_reads_the_recorded_failure() {
   assert_eq!(future.result(), Some(Err(killed())));
 
   // A later completion keeps the first outcome, as a Pekko promise does.
-  assert!(future.complete(Err(TerminationFailure::new("Other", "later"))).is_empty());
+  assert!(future.complete(Err(TerminationFailure::new("Other", Some("later")))).is_empty());
   assert_eq!(future.result(), Some(Err(killed())));
 }
 

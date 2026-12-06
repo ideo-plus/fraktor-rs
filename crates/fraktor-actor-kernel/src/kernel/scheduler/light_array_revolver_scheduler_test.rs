@@ -38,6 +38,8 @@ use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::Clock;
 
+mod failure_catcher_replacement_mbt_test;
+
 #[test]
 fn clock_correction_preserves_wrapped_time_across_replacements() {
   let last_positive = Duration::from_nanos(i64::MAX as u64);
@@ -91,8 +93,8 @@ impl TaskExecutor for RecordingExecutor {
     task();
   }
 
-  fn report_failure(&self, message: &str) {
-    self.failures.lock().push(String::from(message));
+  fn report_failure(&self, message: Option<&str>) {
+    self.failures.lock().push(String::from(message.unwrap_or_default()));
   }
 }
 
@@ -112,7 +114,7 @@ impl FailureCatcher for ScriptedFailureCatcher {
     let call_index = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
     body();
     if call_index == self.fail_on_call {
-      RunOutcome::Failed { message: String::from("boom"), cause_type: "test::Boom", payload: None }
+      RunOutcome::Failed { message: Some(String::from("boom")), cause_type: "test::Boom", payload: None }
     } else {
       RunOutcome::Completed
     }
@@ -693,8 +695,8 @@ fn close_logs_a_failing_task_run_on_close_to_its_log_and_runs_the_next_close_tas
   scheduler.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(1))));
   let logged = Arc::new(Mutex::new(Vec::new()));
   let log_target = Arc::clone(&logged);
-  scheduler.set_timer_task_log(Arc::new(move |message: String, cause_type: &'static str, _payload| {
-    log_target.lock().push((message, cause_type));
+  scheduler.set_timer_task_log(Arc::new(move |message: Option<String>, cause_type: &'static str, _payload| {
+    log_target.lock().push((message.unwrap_or_default(), cause_type));
   }));
   let executor = Arc::new(RecordingExecutor::new());
   let ran = Arc::new(AtomicUsize::new(0));
@@ -834,7 +836,7 @@ fn repeating_message_stops_when_receiver_mailbox_is_closed() {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()));
   let received = Arc::new(AtomicUsize::new(0));
   let target = system.actor_of(Props::new({
     let r = Arc::clone(&received);
@@ -1102,4 +1104,44 @@ fn fire_due_tasks_skips_an_idle_gap_without_replaying_each_tick() {
   clock.inner.advance(step * 2);
   scheduler.fire_due_tasks();
   assert_eq!(ran.load(Ordering::SeqCst), 1, "the task fires once its 3 ticks have passed");
+}
+
+/// A catcher whose drop reads the scheduler's catcher back, as a catcher that
+/// holds a handle to its system would.
+struct CatcherReadingSchedulerOnDrop {
+  scheduler: Mutex<Option<Arc<super::SchedulerInner>>>,
+}
+
+impl FailureCatcher for CatcherReadingSchedulerOnDrop {
+  fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+    body();
+    RunOutcome::Completed
+  }
+}
+
+impl Drop for CatcherReadingSchedulerOnDrop {
+  fn drop(&mut self) {
+    if let Some(inner) = self.scheduler.lock().take() {
+      drop(inner.failure_catcher());
+    }
+  }
+}
+
+#[test]
+fn replacing_the_failure_catcher_drops_the_old_one_outside_the_lock() {
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler =
+    LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(10)), clock as Arc<dyn Clock>);
+  let catcher = CatcherReadingSchedulerOnDrop { scheduler: Mutex::new(Some(Arc::clone(&scheduler.inner))) };
+  scheduler.set_failure_catcher(Some(Arc::new(catcher)));
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let inner = Arc::clone(&scheduler.inner);
+  std::thread::spawn(move || {
+    inner.set_failure_catcher(None);
+    done_tx.send(()).ok();
+  });
+  assert!(
+    done_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+    "set_failure_catcher dropped the replaced catcher under its lock, and the catcher's drop spun on that lock"
+  );
 }

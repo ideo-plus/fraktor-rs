@@ -67,7 +67,6 @@ check_module!(
   FastFrequencySketch<str>,
   FrequencySketchSettings,
   FastFrequencySketchSettings,
-  FrequencySketchError,
   StringHashCode,
   StringHasher,
 );

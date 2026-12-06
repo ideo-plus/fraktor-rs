@@ -70,7 +70,7 @@ impl DiagnosticActorLogging for Recorder {
 
 fn observe_warnings(spec: &mut FraktorSpec) {
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Warning>()).unwrap());
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Warning>()));
 }
 
 fn expect_warning(spec: &mut FraktorSpec, text: &str, delivery: Option<u32>) -> Warning {

@@ -57,7 +57,9 @@ fn named(
       let name = children.iter().find(|(_, child)| **child == target).map(|(name, _)| *name).expect("a known child");
       match message {
         | SystemMessage::Suspend => (name, "Suspend", None),
-        | SystemMessage::Resume { cause } => (name, "Resume", cause.map(|cause| cause.message.as_str().to_string())),
+        | SystemMessage::Resume { cause } => {
+          (name, "Resume", cause.map(|cause| cause.message.text().unwrap_or_default().to_string()))
+        },
         | other => panic!("a supervision decision sent {other:?}"),
       }
     })

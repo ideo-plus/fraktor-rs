@@ -974,7 +974,7 @@ fn subscribe_pre_restart_exceptions(system: &mut ActorSystem) -> PreRestartTexts
       }
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the recorder subscribes");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   seen
 }
 
