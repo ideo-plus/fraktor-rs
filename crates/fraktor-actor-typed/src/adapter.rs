@@ -25,9 +25,11 @@ mod actor_context_adapter;
 mod carried_message;
 mod classic_ref;
 mod erased_classic_ref;
+mod lent_message;
 
 pub(crate) use actor_adapter::ActorAdapter;
 pub(crate) use actor_context_adapter::ActorContextAdapter;
 pub(crate) use carried_message::CarriedMessage;
 pub(crate) use classic_ref::ClassicRef;
 pub(crate) use erased_classic_ref::ErasedClassicRef;
+pub(crate) use lent_message::LentMessage;

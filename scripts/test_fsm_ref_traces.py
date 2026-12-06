@@ -47,8 +47,14 @@ otherwise), and the state the replay compares (`snapState`, `snapData`,
 `set_state` panicked).
 
 For the negative control the fixture also holds, under each name of MUTANTS,
-the traces of that one-place mutant of the spec that the replay can take and
-that depart from the spec's trace of the same seed in the compared state.
+the traces of that mutant of the spec that the replay can take and that depart
+from the spec's trace of the same seed in the compared state.
+
+Under `runs` it holds the named runs of NAMED_RUNS, with their steps read from
+the run's chain (`step` is the call the replay makes: a bug action of the spec
+stands for the real call the caller made). A run that `follows` must replay; a
+run that `rejects` (a bug action's run, or a run of a mutant of the spec) must
+depart from the machine, which has the fix.
 """
 
 from __future__ import annotations
@@ -56,11 +62,13 @@ from __future__ import annotations
 import collections
 import json
 from pathlib import Path
-from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 
 from fsm_timing_traces import ROOT, big, generate_spec, plain
+from quint_run_fixtures import chain, run_body
 
 SPEC = "crates/fraktor-actor/specs/test_fsm_ref.qnt"
 FIXTURE = ROOT / "crates/fraktor-testkit/tests/test_fsm_ref_traces.json"
@@ -232,23 +240,71 @@ def compared(state: dict) -> dict:
     }
 
 
-# Mutants for the negative control: one-place changes of the spec whose defect
-# shows in the state the replay compares.
+# Mutants for the negative control: changes of the spec, each a list of
+# (before, after) edits, whose defect shows in the state the replay compares.
 MUTANTS = {
-    "cancel_keeps": ("timers' = without(timers, name),", "timers' = timers,"),
-    "named_any_generation": (
+    "cancel_keeps": (("timers' = without(timers, name),", "timers' = timers,"),),
+    "named_any_generation": ((
         "if (timers.keys().contains(m.name) and timers.get(m.name).gen == m.gen) acceptNamed(m, target, nextData)",
         "if (timers.keys().contains(m.name)) acceptNamed(m, target, nextData)",
-    ),
-    "state_any_generation": (
+    ),),
+    "state_any_generation": ((
         "if (m.gen == generation) acceptState(m, target, nextData) else dropState(m)",
         "if (true) acceptState(m, target, nextData) else dropState(m)",
+    ),),
+    "restart_keeps_timers": (
+        ("    timers' = Map(),\n    timerGen' = timerGen,", "    timers' = timers,\n    timerGen' = timerGen,"),
     ),
-    "restart_keeps_timers": ("    timers' = Map(),\n    timerGen' = timerGen,", "    timers' = timers,\n    timerGen' = timerGen,"),
-    "default_ignored": (
+    "default_ignored": ((
         "if (target == 2) Finite else if (target == 3) OverLimit else Omitted",
         "if (target == 3) OverLimit else Omitted",
+    ),),
+    # The code before #370 (fixed in #505): a synchronous `set_state` first
+    # cancels the state timer and advances the generation, as the queued
+    # route does, so the old reservation does not outlive the call.
+    "set_state_cancels_first": (
+        ("val retained = if (route == Sync) eligible else Set()", "val retained = Set()"),
+        ("stActive' = (arms or (route == Sync and stActive)),", "stActive' = arms,"),
+        ("generation' = if (route == Sync) generation else generation + 1,", "generation' = generation + 1,"),
+        ("firstLiveSid' = if (route == Sync) firstLiveSid else nextSid,", "firstLiveSid' = nextSid,"),
     ),
+}
+
+# The code before #380 (fixed in #474): the timer the transition handler of a
+# `set_state` starts waits in the machine's pending timer operations until the
+# next message, so the table does not hold it when the call returns.
+TRANSITION_TIMER_DEFERRED = ((
+    "    timers' = if (started == NoName) timers\n"
+    "      else timers.put(started, { gen: timerGen + 1, repeat: false, eid: nextEid }),",
+    "    timers' = timers,",
+),)
+
+# label: (run, mutant edits or (), what the machine does with it).
+NAMED_RUNS = {
+    # #380.
+    "transition_timer": ("setStateReservesTransitionTimerTest", (), "follows"),
+    "transition_timer_deferred": ("setStateReservesTransitionTimerTest", TRANSITION_TIMER_DEFERRED, "rejects"),
+    "same_state_transition_timer": ("setStateIntoTheSameStateReservesTransitionTimerTest", (), "follows"),
+    # #390: the fixed call moves at once and panics after the move; the
+    # shape before the fix decides from the snapshot while the move waits.
+    "set_state_from_missing_state": ("setStateFromAStateWithoutFunctionTest", (), "follows"),
+    "bug_queued_set_state": ("bugQueuedSetStateTest", (), "rejects"),
+    # #448: an event in a state without a state function fails (the
+    # supervisor restarts the machine); before the fix it moved.
+    "bug_unhandled_in_missing_state": ("bugUnhandledInMissingStateTest", (), "rejects"),
+}
+
+# How the replay makes each call of a named run: the step it takes, and the
+# names of the call's arguments.
+CALLS = {
+    "initAt": ("init", ("target",)),
+    "sendEvent": ("sendEvent", ("target", "nextData")),
+    "bugUnhandledInMissingState": ("sendEvent", ("target", "nextData")),
+    "setState": ("setState", ("useName", "target", "useData", "nextData", "withTimeout")),
+    "setStateWith": ("setState", ("useName", "target", "useData", "nextData", "withTimeout", "over")),
+    "bugQueueSetState": ("setState", ("useName", "target", "useData", "nextData", "withTimeout", "over")),
+    "bugProcessSetState": ("settle", ()),
+    "setStateStartingTimer": ("setStateStartingTimer", ("name", "target")),
 }
 MUTANT_TRACES = 3
 
@@ -277,18 +333,24 @@ def departs(spec: list[dict], mutant: list[dict]) -> bool:
     return False
 
 
+def mutated(source: str, name: str, edits: tuple[tuple[str, str], ...]) -> str:
+    for before, after in edits:
+        if source.count(before) != 1:
+            raise SystemExit(f"mutant {name}: `{before}` is not one place in the spec")
+        source = source.replace(before, after)
+    return source
+
+
 def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
     """For each mutant, the first MUTANT_TRACES traces that the replay can take
     and that depart from the spec's trace of the same seed."""
     source = (ROOT / SPEC).read_text()
     sets = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for name, (before, after) in MUTANTS.items():
-            if source.count(before) != 1:
-                raise SystemExit(f"mutant {name}: `{before}` is not one place in the spec")
+        for name, edits in MUTANTS.items():
             path = Path(tmp, name, "test_fsm_ref.qnt")
             path.parent.mkdir()
-            path.write_text(source.replace(before, after))
+            path.write_text(mutated(source, name, edits))
             out = Path(tmp, name, "out")
             out.mkdir()
             chosen = []
@@ -297,6 +359,79 @@ def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
                     chosen.append(fixture_steps(states, planned))
             sets[name] = chosen[:MUTANT_TRACES]
     return sets
+
+
+def call_picks(call: str) -> tuple[str, dict]:
+    """The replay's step and picks for one call of a named run's chain."""
+    match = re.fullmatch(r"(\w+)(?:\((.*)\))?", call)
+    if match is None or match.group(1) not in CALLS:
+        raise SystemExit(f"a named run calls `{call}`, which the replay does not make")
+    step, names = CALLS[match.group(1)]
+    values = [value.strip() for value in (match.group(2) or "").split(",") if value.strip()]
+    if len(values) != len(names):
+        raise SystemExit(f"`{call}` does not take {names}")
+    args = {name: json.loads(value) for name, value in zip(names, values)}
+    chosen = {**UNUSED, **{key: args[key] for key in UNUSED if key in args}}
+    if step == "setState":
+        if args["withTimeout"] and not args.get("over", False):
+            raise SystemExit(f"`{call}`: a named run plans no finite timeout")
+        chosen["route"] = "Sync"
+        chosen["arg"] = "OverLimit" if args["withTimeout"] else "Omitted"
+    elif step == "setStateStartingTimer":
+        chosen["useName"] = True
+    return step, chosen
+
+
+def named_compare(call: str, state: dict) -> dict:
+    """The compared state after one call; `panicked` is the caller's panic:
+    for a queued call (#390 before the fix), the one it decided at once."""
+    compare = compared(state)
+    if call.startswith("bugQueueSetState"):
+        compare["panicked"] = state["pending"][-1]["decided"]
+    elif call.startswith("bugProcessSetState"):
+        compare["panicked"] = False
+    return compare
+
+
+def named_run(label: str, run: str, edits: tuple[tuple[str, str], ...]) -> list[dict]:
+    source = mutated((ROOT / SPEC).read_text(), label, edits)
+    calls = chain(run_body(source, run), run)
+    with tempfile.TemporaryDirectory() as out:
+        spec = Path(out, Path(SPEC).name)
+        spec.write_text(source)
+        trace = Path(out, "trace.itf.json")
+        result = subprocess.run(
+            [str(ROOT / "node_modules/.bin/quint"), "test", str(spec), "--seed", SEED,
+             "--match", f"^{run}$", "--out-itf", str(trace)],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        # A mutant's run fails at its expectation, after the steps.
+        if result.returncode != (1 if edits else 0) or not trace.exists():
+            raise SystemExit(f"{label}: {run} gave exit {result.returncode}\n{result.stdout}{result.stderr}")
+        states = json.loads(trace.read_text())["states"]
+    if len(states) != len(calls):
+        raise SystemExit(f"{label}: {len(calls)} calls but {len(states)} states")
+    steps = []
+    for call, state in zip(calls, states):
+        step, chosen = call_picks(call)
+        delay = FAR_MS if step == "setStateStartingTimer" else 0
+        steps.append({"step": step, "picks": chosen, "time": 0, "delay": delay, "compare": named_compare(call, state)})
+    return steps
+
+
+def named_runs() -> list[dict]:
+    runs = []
+    for label, (run, edits, outcome) in NAMED_RUNS.items():
+        runs.append({"label": label, "run": run, "outcome": outcome, "steps": named_run(label, run, edits)})
+    # A mutant of a run must take the run's steps and differ in a compared state.
+    for entry in runs:
+        if not NAMED_RUNS[entry["label"]][1]:
+            continue
+        positive = next(other for other in runs if other["run"] == entry["run"] and other["outcome"] == "follows")
+        if ([step["step"] for step in positive["steps"]] != [step["step"] for step in entry["steps"]]
+                or positive["steps"] == entry["steps"]):
+            raise SystemExit(f"{entry['label']}: must take the steps of {positive['label']} and differ")
+    return runs
 
 
 def main() -> int:
@@ -323,6 +458,7 @@ def main() -> int:
         print(f"mutant {name}: {len(chosen)} traces for the negative control")
     compact = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"))
     parts = ['"traces":[\n' + ",\n".join(lines) + "\n]"] + [f'"{name}":{compact(chosen)}' for name, chosen in mutants.items()]
+    parts.append('"runs":[\n' + ",\n".join(compact(entry) for entry in named_runs()) + "\n]")
     fixture = "{" + ",\n".join(parts) + "}\n"
     if sys.argv[1:] == ["--write"]:
         FIXTURE.write_text(fixture)

@@ -16,7 +16,7 @@
 
 //! The context of a typed actor.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
 use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
@@ -58,6 +58,17 @@ pub trait ActorContext<T: 'static> {
   /// with the rest of its messages when the behavior stops while unstashing.
   fn send_to_dead_letters(&mut self, message: T);
 
+  /// Returns the children of the actor, ordered by name.
+  ///
+  /// Mirrors `ActorContext.children`. A child that has been asked to stop
+  /// stays among them until the actor has learned that it stopped.
+  fn children(&self) -> Vec<ActorRef<Infallible>>;
+
+  /// Returns the child named `name`, if the actor has one.
+  ///
+  /// Mirrors `ActorContext.child`.
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>>;
+
   /// Spawns a child actor that runs `behavior`, named `name` or, without a
   /// name, under a name the context generates, and returns its reference.
   ///
@@ -94,7 +105,9 @@ pub trait ActorContext<T: 'static> {
   /// Watches `other`, to be sent `message` when it stops.
   ///
   /// Behaviors call [`watch_with`](#method.watch_with).
-  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T);
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq;
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {
@@ -144,8 +157,14 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
 
   /// Watches `other`, to be sent `message` when it stops.
   ///
-  /// Mirrors `ActorContext.watchWith`.
-  pub fn watch_with<U: 'static>(&mut self, other: &ActorRef<U>, message: T) {
+  /// Mirrors `ActorContext.watchWith`. Watching `other` again with a
+  /// message that is not equal to the registered one fails the actor, as
+  /// Pekko's `checkWatchingSame` compares the two with `!=`; an equal one
+  /// changes nothing.
+  pub fn watch_with<U: 'static>(&mut self, other: &ActorRef<U>, message: T)
+  where
+    T: PartialEq,
+  {
     self.watch_ref_with(&other.to_nothing(), message);
   }
 }

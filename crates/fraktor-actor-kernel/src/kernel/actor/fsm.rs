@@ -106,7 +106,7 @@ pub(super) enum TransitionHandler<S, D> {
 /// stops, through `watch_with`. It is not part of the public protocol:
 /// a listener's stop is the machine's own bookkeeping, kept apart from
 /// the `Terminated` a user's own watch would receive.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ListenerTerminated(ActorRef);
 
 /// An actor whose behaviour is a state name `S`, the data `D` it carries, and a

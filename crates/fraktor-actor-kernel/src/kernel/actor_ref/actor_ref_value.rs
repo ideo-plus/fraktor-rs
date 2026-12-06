@@ -474,6 +474,24 @@ impl ActorRef {
     }
   }
 
+  /// Sends this actor a `DeathWatchNotification` saying that `actor` has
+  /// stopped, through the same route the system uses.
+  ///
+  /// Mirrors Pekko's internal `InternalActorRef.sendSystemMessage` for a
+  /// `DeathWatchNotification(actor, existenceConfirmed, addressTerminated)`.
+  /// The receiver decides what the notification means, as it does for one
+  /// the system sends: an actor that does not watch `actor` drops it, and a
+  /// function reference turns it into `Terminated`. Like its Pekko
+  /// counterpart, this is an internal API and not a user-facing promise.
+  #[doc(hidden)]
+  pub fn send_death_watch_notification(&self, actor: &Self, existence_confirmed: bool, address_terminated: bool) {
+    drop(self.send_system_message(SystemMessage::DeathWatchNotification {
+      actor: actor.clone(),
+      existence_confirmed,
+      address_terminated,
+    }));
+  }
+
   /// Reports that this temporary reply address has completed.
   pub(crate) fn notify_temporary_reply_termination(&self, watcher: &Self) {
     if !watcher.is_dead_letters() {
@@ -531,6 +549,13 @@ impl ActorRef {
       | Endpoint::RoutedBoundary(_)
       | Endpoint::DeadLetters(_)
       | Endpoint::ScatterGather(_) => None,
+    }
+  }
+
+  /// Lets a pointed router head route directly when it buffered nothing.
+  pub(crate) fn open_routing_if_empty(&self) {
+    if let Endpoint::Routed(routed) = &self.endpoint {
+      routed.open_routing_if_empty();
     }
   }
 

@@ -16,7 +16,7 @@
 
 //! The context of a typed actor that runs in a kernel system.
 
-use alloc::{boxed::Box, sync::Arc};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{
@@ -86,6 +86,14 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     self.classic.dead_letters().tell(letter, own);
   }
 
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    self.classic.children().into_iter().map(|child| self.typed_ref(child)).collect()
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    self.classic.child(name).map(|child| self.typed_ref(child))
+  }
+
   /// Spawns the child under `name`, or under the name the kernel generates
   /// for an anonymous child.
   ///
@@ -131,7 +139,10 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     self.classic.unwatch(&Self::to_classic(other));
   }
 
-  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T) {
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq,
+  {
     self.classic.watch_with(&Self::to_classic(other), CarriedMessage::new(message));
   }
 }

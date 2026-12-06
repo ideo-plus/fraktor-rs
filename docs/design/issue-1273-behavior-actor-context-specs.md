@@ -94,6 +94,8 @@
 | reset behavior upon restart | T4、T5 |
 | not reset behavior upon resume | T4、T5 |
 
+（追記、#1394）T1 の束（#1394）で、上の表の T1 のうち8件を `actor_context_spec.rs` に移した。typed の `ActorContext` に `children`・`child` を足した（原典の `ActorContext.children`・`child`）。表を読み直して2件の待ち先を直した。canonicalize behaviors は `createUnhandledMessageProbe` を使うので、T1 でなく #1396 を待つ。return the right context info は `context.system` を使うので、#1363 を待つ。
+
 原典はこれらを5つのデコレーション（Normal、TransformMessages、Deferred、NestedDeferred、Intercept）で回す。移す時は `BehaviorSpec` と同じく、ケースごとの試験でデコレーションを回す。
 
 ## 確かめたこと
