@@ -1664,6 +1664,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/ask_spec.rs
+    tests_not_counted:
+    - test: work_when_reply_uses_actor_selection
+      kind: deferred
+      reason: "AskSpec.scala L138（work when reply uses actor selection）。/temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）で落ちるので #[ignore] を付け、移植済みに数えない。#1648 を直す PR で #[ignore] を外し、数に入れる。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
