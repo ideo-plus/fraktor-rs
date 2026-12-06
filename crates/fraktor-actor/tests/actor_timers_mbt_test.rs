@@ -389,7 +389,7 @@ impl Drop for World {
 
 /// The first step at which the system differs from the run, with the action,
 /// what the run expects, and what the system shows.
-type Departure = (usize, String, Observed, Observed);
+type Departure = Box<(usize, String, Observed, Observed)>;
 
 fn replay(rows: Vec<Row>) -> Result<(), Departure> {
   let stashes = rows.iter().any(|row| row.action == "enterStashing");
@@ -405,7 +405,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Departure> {
       post_stop: row.w.post_stop,
     };
     if observed != expected {
-      return Err((index, row.action, expected, observed));
+      return Err(Box::new((index, row.action, expected, observed)));
     }
   }
   Ok(())
@@ -438,7 +438,7 @@ fn actor_timers_rejects_each_mutant() {
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
     for (run, rows) in runs {
       match replay(rows) {
-        | Err((_, action, _, _)) if action == step => {},
+        | Err(departure) if departure.1 == step => {},
         | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure:?}"),
         | Ok(()) => panic!("{mutant} {run}: the system follows the mutant"),
       }
