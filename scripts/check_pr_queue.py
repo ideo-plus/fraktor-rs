@@ -3,7 +3,7 @@
 """heavy-queue: run a heavy command only when the machine-wide queue gives it a slot.
 
 Usage:
-    heavy-queue run [--exclusive] -- <command> [args...]
+    heavy-queue run [--exclusive | --priority <kind>:#<issue>] -- <command> [args...]
     heavy-queue status
 
 This file depends only on the Python 3 standard library. It is the source of
@@ -16,7 +16,11 @@ exits with its status. While waiting it prints its position and the runs ahead
 of it to stderr. When fewer runs than its limit are running and no exclusive
 ticket is ahead of it, the waiting ticket whose repository runs the fewest
 tickets starts, the earlier ticket first among equals (#1504), so one
-repository cannot hold every slot while another waits. A ticket's repository
+repository cannot hold every slot while another waits. A `--priority` ticket
+(for example the local checks of a bug fix, `--priority bug:#1510`) starts
+before every normal ticket, priority tickets in queue order; its reason is
+written in the ticket and shown by `status`, so each use can be traced. A
+ticket's repository
 is the owner/repo of its remote.origin.url, else its git common directory,
 else its working directory. `--exclusive` (for
 measurements and benchmarks) starts only when no ticket at all is ahead of it,
@@ -68,6 +72,7 @@ each process (ps -o comm), never the arguments or the environment.
 from __future__ import annotations
 
 import argparse
+import re
 import fcntl
 import json
 import os
@@ -91,7 +96,8 @@ PROCESS_SECONDS = 5.0
 UNQUEUED_NAMES = frozenset({"cargo", "rustc"})
 # What a queue process starts by itself while it waits; such a child is not its command.
 HELPER_NAMES = frozenset({"ps", "git", "lsof"})
-USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独）に並べて実行する"
+PRIORITY_REASON = re.compile(r"[^\s:]+:#[0-9]+")
+USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独、--priority は理由つきで先頭へ）に並べて実行する"
 
 
 @dataclass(frozen=True)
@@ -106,10 +112,11 @@ class Ticket:
     started: bool
     repo: str | None = None
     began: float | None = None
+    priority: str | None = None
 
     def describe(self) -> str:
         enqueued = clock(self.enqueued)
-        mark = " [独占]" if self.exclusive else ""
+        mark = " [独占]" if self.exclusive else f" [優先 {self.priority}]" if self.priority else ""
         if not self.started:
             return f"pid {self.pid} {self.worktree}{mark}（{enqueued} から）"
         began = f"{clock(self.began)} から実行" if self.began is not None else "実行の開始時刻は不明"
@@ -184,6 +191,7 @@ def read_ticket(path: Path) -> Ticket | None:
             "requested" not in data and "slots" not in data, started_marker(path).exists(),
             data.get("repo") if isinstance(data.get("repo"), str) else None,
             marker_time(path),
+            data.get("priority") if isinstance(data.get("priority"), str) else None,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -222,8 +230,9 @@ def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
 
     An exclusive ticket starts only when no ticket at all is ahead of it, and no
     ticket behind it starts before it, so it is never pushed back. Otherwise,
-    while fewer than `limit` run, the waiting ticket whose repository runs the
-    fewest tickets starts, the earlier one first among equals. A ticket of an
+    while fewer than `limit` run, the earliest waiting priority ticket starts,
+    and without one the waiting ticket whose repository runs the fewest tickets
+    starts, the earlier one first among equals. A ticket of an
     older copy (no repository written) decides by its own position, so it is
     judged that way here, counts as running while it is among the first
     `limit` tickets, and is never the one the fair order waits for.
@@ -245,7 +254,8 @@ def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
         if ticket.exclusive:
             break
         if not ticket.started and ticket.repo is not None:
-            candidates.append((per_repo[ticket.repo], position))
+            rank = 0 if ticket.priority else 1 + per_repo[ticket.repo]
+            candidates.append((rank, position))
     return bool(candidates) and min(candidates)[1] == index
 
 
@@ -274,6 +284,7 @@ def repository(worktree: str) -> str:
 
 def enqueue(
     directory: Path, worktree: str, exclusive: bool, requested: int | None, repo: str,
+    priority: str | None = None,
 ) -> tuple[Path, object]:
     """Create a locked ticket.
 
@@ -301,7 +312,7 @@ def enqueue(
         fcntl.flock(handle, fcntl.LOCK_EX)
         record = {
             "pid": pid, "worktree": worktree, "enqueued": enqueued,
-            "exclusive": exclusive, "requested": requested, "repo": repo,
+            "exclusive": exclusive, "requested": requested, "repo": repo, "priority": priority,
         }
         json.dump(record, handle)
         handle.flush()
@@ -416,7 +427,7 @@ def held_ticket(held: str, directory: Path) -> Ticket | None:
     return None
 
 
-def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
+def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: str | None = None) -> int:
     requested = requested_slots(env)
     directory = queue_dir(env).resolve()
     parent = held_ticket(env.get(HELD_ENV, ""), directory)
@@ -427,7 +438,7 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
                 "外側の heavy-queue run に --exclusive を付けてください",
             )
         os.execvp(command[0], command)
-    path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()))
+    path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority)
     try:
         wait_for_slot(directory, path.name, requested, env)
         started_marker(path).touch()
@@ -547,6 +558,10 @@ def main() -> int:
     subcommands = parser.add_subparsers(dest="action", required=True)
     run_parser = subcommands.add_parser("run", help="順番が来たらコマンドを実行する")
     run_parser.add_argument("--exclusive", action="store_true", help="ほかに何も走っていないときに単独で実行する（計測・ベンチ用）")
+    run_parser.add_argument(
+        "--priority", metavar="<種類>:#<番号>",
+        help="普通の札より先に始める。理由を書く（例：bug:#1510）。status に出る",
+    )
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     subcommands.add_parser("status", help="実行中と順番待ちの札を表示する")
     args = parser.parse_args()
@@ -555,7 +570,11 @@ def main() -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("run にはコマンドが要ります")
-    return run(command, args.exclusive, os.environ)
+    if args.priority is not None and not PRIORITY_REASON.fullmatch(args.priority):
+        parser.error("--priority には理由を <種類>:#<番号> の形で書きます（例：bug:#1510）")
+    if args.priority is not None and args.exclusive:
+        parser.error("--priority と --exclusive は併用できません")
+    return run(command, args.exclusive, os.environ, args.priority)
 
 
 if __name__ == "__main__":

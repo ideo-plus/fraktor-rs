@@ -74,8 +74,9 @@ def start_order(queue, tickets: list, limit: int) -> list[str]:
     return order
 
 
-def ticket(queue, name: str, repo: str, exclusive: bool = False):
-    return queue.Ticket(name, 1, "/w", 0.0, exclusive, None, False, False, repo)
+def ticket(queue, name: str, repo: str, exclusive: bool = False, priority: str | None = None):
+    ticket = queue.Ticket(name, 1, "/w", 0.0, exclusive, None, False, False, repo)
+    return dataclasses.replace(ticket, priority=priority) if priority else ticket
 
 
 def fair_rule_before_55a8b371b(tickets: list, index: int, limit: int) -> bool:
@@ -128,9 +129,11 @@ class CheckPrQueueTest(unittest.TestCase):
 
     def start(
         self, name: str, slots: int | None, exclusive: bool = False, env: dict[str, str] | None = None,
+        priority: str | None = None,
     ) -> subprocess.Popen:
         expected = self.tickets() + 1
         flags = ["--exclusive"] if exclusive else []
+        flags += ["--priority", priority] if priority else []
         with self.stderr(name).open("w", encoding="utf-8") as stderr:
             process = subprocess.Popen(
                 [sys.executable, str(QUEUE), "run", *flags, "--", sys.executable, "-c", WORK, str(self.log), name],
@@ -218,6 +221,37 @@ class CheckPrQueueTest(unittest.TestCase):
         ).stdout
         self.assertIn(f"実行中: pid {a.pid}", listing)
         self.assertIn(f"順番待ち 1 番目: pid {b.pid}", listing)
+
+    def test_a_priority_ticket_starts_before_the_normal_tickets_ahead_of_it(self) -> None:
+        a = self.start("a", slots=1)
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b", slots=1)
+        self.start("c", slots=1)
+        d = self.start("d", slots=1, priority="bug:#1510")
+        wait_until(lambda: "順番待ち" in self.reported("d"))
+        listing = self.status_listing()
+        self.assertIn(f"pid {d.pid}", listing)
+        self.assertIn("[優先 bug:#1510]", listing)
+        self.release("a")
+        wait_until(lambda: self.started() == ["a", "d"])
+        self.release("d")
+        wait_until(lambda: self.started() == ["a", "d", "b"])
+        self.finish(a)
+
+    def test_priority_needs_a_reason_with_an_issue_number(self) -> None:
+        for reason in ("bug", "", "bug:1510", "bug fix:#1510"):
+            result = subprocess.run(
+                [sys.executable, str(QUEUE), "run", "--priority", reason, "--", sys.executable, "-c", "pass"],
+                env=self.env(1), capture_output=True, text=True, timeout=TIMEOUT,
+            )
+            self.assertEqual(result.returncode, 2, reason)
+            self.assertIn("--priority", result.stderr)
+        self.assertEqual(self.tickets(), 0)
+        combined = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--exclusive", "--priority", "bug:#1", "--", "true"],
+            env=self.env(1), capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertEqual(combined.returncode, 2)
 
     def test_exit_status_of_the_command_is_returned(self) -> None:
         result = subprocess.run(
@@ -512,6 +546,27 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertEqual(takt[0], 2)
         self.assertLessEqual(takt[-1], 8)
         self.assertEqual(sorted(order), sorted(t.name for t in tickets))
+
+    def test_priority_tickets_go_first_in_queue_order_whatever_their_repository(self) -> None:
+        queue = load_queue_module()
+        tickets = [
+            ticket(queue, "00-fraktor", "o/fraktor"), ticket(queue, "01-takt", "o/takt"),
+            ticket(queue, "02-fraktor", "o/fraktor"),
+            ticket(queue, "03-fraktor-bug", "o/fraktor", priority="bug:#1"),
+            ticket(queue, "04-takt", "o/takt"),
+            ticket(queue, "05-fraktor-bug", "o/fraktor", priority="bug:#2"),
+        ]
+        order = start_order(queue, tickets, limit=1)
+        self.assertEqual(order[:2], ["03-fraktor-bug", "05-fraktor-bug"])
+        self.assertEqual(order[2:], ["00-fraktor", "01-takt", "02-fraktor", "04-takt"])
+
+    def test_a_priority_ticket_does_not_pass_an_exclusive_ticket(self) -> None:
+        queue = load_queue_module()
+        tickets = [
+            ticket(queue, "00", "o/a"), ticket(queue, "01x", "o/bench", exclusive=True),
+            ticket(queue, "02-bug", "o/a", priority="bug:#1"),
+        ]
+        self.assertEqual(start_order(queue, tickets, limit=2), ["00", "01x", "02-bug"])
 
     def test_one_repository_alone_uses_every_slot_in_order(self) -> None:
         queue = load_queue_module()
