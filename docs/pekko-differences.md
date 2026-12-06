@@ -16,11 +16,11 @@
 この一覧の決まりは4つである。
 
 - 一覧に無いずれは入れない。
-- 一時的なずれのある台帳のノードは移植済みに数えない。
+- 一時的なずれは2段で数える。ケースの数はケース単位で、差を観測するケースと `#[ignore]` の残るケースだけを移植済みのケースに数えない。ノードの green はノード単位で、差を観測するケースか `#[ignore]` の残るケースが1件でもあるノードと、試す機能そのものに一時的なずれのあるノードは green にしない（元帥の決定、2026-12-06。#1243 の裁定「別ノードのずれはそのノードのずれに当たらない」と合う）。
 - 一時的なずれはほかの移植より先に戻す。
 - PR で新しいずれを入れるときは、issue を立ててこの一覧に足してから。
 
-（前の3つは元帥の決定、2026-11-28。）
+（前の3つは元帥の決定、2026-11-28。2つ目は 2026-12-06 に2段の形に直した。）
 
 ## 一覧
 
@@ -191,4 +191,5 @@
 | 一時的（原典どおりに戻す） | tracing の logger の `pekkoUid` | `actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:807-810・862-873`（`uid`）、`slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:79-90・150-152` | 原典の系は起動時に乱数の uid（`provider.systemUid`）を持ち、remote が無い系でも `Slf4jLogger` は MDC の `pekkoUid` に入れる。fraktor の系は uid を持たないので、`TracingLogger` は `pekkoUid` を出さない | #1238 | #1238 | open |
 | 一時的（原典どおりに戻す） | tracing の logger が marker の属性を出さない | `slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:137-143`、`actor/src/main/scala/org/apache/pekko/event/Logging.scala`（`LogMarker`） | 原典の `LogMarker` は名前と属性を持ち、`Slf4jLogger` は属性を MDC に入れる。fraktor の `LogMarker` は `Security` だけで属性を持たず、`LogEvent` は属性を列挙できないので、`TracingLogger` は marker の名前だけを出す | #1354 | #1354 | open |
 | 一時的（原典どおりに戻す） | `initialize()` より後に登録した `onTermination` と、初期状態の欠落 | `FSM.scala:679-680・690-701・886-888・933-946` | 原典は `initialize()` をコンストラクタの中で走らせるので、初期状態に状態関数が無いときの `terminate` は、その時点で登録済みのハンドラだけを呼ぶ。`initialize()` より後に登録したハンドラは呼ばれず、理由が残るので後の `postStop` でも呼ばれない。fraktor の `Fsm::initialize` は印を立てるだけで、初期の遷移は `pre_start` で走るので、登録の順によらず `on_termination` のハンドラが1回呼ばれる（#302 で `on_termination` を入れたときに見つけた） | #1426 | `initialize()` を `pre_start` で走らせる仕組み（名前付きタイマの行と同じ根）と一緒に | open |
+| 一時的（原典どおりに戻す） | `graceful_stop` と `AskFuture::pipe_to` の送り手 | `actor/src/main/scala/org/apache/pekko/pattern/GracefulStopSupport.scala:64`、`actor/src/main/scala/org/apache/pekko/pattern/PipeToSupport.scala`、`actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:615-619` | 原典の `gracefulStop` は停止のメッセージを `Actor.noSender` から送る。`pipeTo` は送り手を明示でき、明示しないときの既定が `Actor.noSender` である。`noSender` から送ると受け手の `sender()` は `deadLetters` になる。fraktor の `graceful_stop_with` と、送り手を取らない `AskFuture::pipe_to` は受け取ったものを捨てる一時の参照（`ActorRef::replier`）を送り手にするので、受け手がそこへ答えても `DeadLetter` は出ず、送り手は `dead_letters()` と等しくない。宛先の `ActorRef` から系の `deadLetters` を引く口が kernel に無いため。`pipe_to_spec.rs` の6件は送り手を照合するが、送り手を明示する `pipe_to`・`pipe_to_selection` 関数の試験で、`AskFuture::pipe_to` の送り手は確かめていない。PatternSpec の8件と PipeToSpec の10件は送り手を観測しないので移植済みのケースに数えるが、試す機能そのものにずれがあるので、この一覧の決まりどおり #1478 が閉じるまで両ノードを green にしない（直す PR で green に戻す） | #1478 | #1478 | open |
 | 一時的（原典どおりに戻す） | 系の終了のときの一時的な返信アドレス（ask・ScatterGather）の終わり方 | `pattern/AskSupport.scala:654-678・727-745`、`LightArrayRevolverScheduler.scala:188-210`、`Scheduler.scala:486-491`、`ActorRefProvider.scala:608` | 原典は系の終了で scheduler を close し、`TaskRunOnClose` でない ask の期限のタスクを捨てる。返信アドレスの親の `tempContainer` も子を止めない。そのため終了させた系の ask は期限を過ぎても完了せず、返信アドレスの watcher に `Terminated` は届かない（PR #1446 のコメントの実測）。fraktor は `stop_all` が ScatterGather の返信アドレスを `ScatterGatherTimeoutEnd::Closed` で閉じ、asker に `ActorKilledException("Stopped")` を返して watcher に `Terminated` を送る（#705・#772 で足した）。ask の期限は系の外の `deadline_timer` と待つ側の `expire_if_due` で決まるので、終了の後も期限で `AskTimeoutException` になる。終了しない系の対照は `crates/fraktor-actor/tests/reply_address_at_termination_test.rs` が見る | #1452 | 項目2226 の型 4 の R3（型 3 の S2 の後） | open |
