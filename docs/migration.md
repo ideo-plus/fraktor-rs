@@ -216,6 +216,8 @@ fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCaus
 
 既定の実装は、これまでどおり `pre_start` を呼びます。`pre_restart` の `reason` の型は変えていません。
 
+`reason` を受け取るのは、失敗したアクターだけではありません。`AllForOne` の戦略で一緒に再起動される兄弟や、親の再起動で再起動される子も、同じ原因（失敗したアクターが投げた値とその文言、包んだ原因の鎖）を受け取ります。原典の `finishRecreate` が生き残りの子を同じ `cause` で再起動するのと同じです（`dungeon/FaultHandling.scala:278-302`）。再起動の組の中で共有したくない情報は、失敗の値に入れないでください。
+
 ## fraktor-actor の dead letter listener の登録パス（#460）
 
 dead letter listener の登録名を Pekko v2.0.0 と同じ `deadLetterListener` に変えました。既定の起動でも `start_dead_letter_listener` による明示の置き換えでも、パスは `/system/deadLetterListener` です。型名の `DeadLetterListener` と設定の `DeadLetterSettings` は変わりません。
