@@ -15,7 +15,7 @@ fn an_empty_builder_results_in_the_empty_byte_string() {
 
 #[test]
 fn add_all_and_append_keep_the_order_they_are_called_in() {
-  let builder = ByteString::new_builder()
+  let mut builder = ByteString::new_builder()
     .add_all(vec![b'a', b'b'])
     .append(&ByteString::from_string("cd"))
     .add_all(vec![b'e'])
@@ -40,9 +40,9 @@ fn a_result_can_be_followed_by_more_bytes() {
 
 #[test]
 fn appending_an_empty_byte_string_changes_nothing() {
-  let builder = ByteString::new_builder().add_all(vec![b'a']).append(&ByteString::empty()).clone();
+  let mut builder = ByteString::new_builder().add_all(vec![b'a']).append(&ByteString::empty()).clone();
   assert_eq!(bytes(&builder.result()), b"a");
 
-  let empty = ByteString::new_builder().append(&ByteString::empty()).clone();
+  let mut empty = ByteString::new_builder().append(&ByteString::empty()).clone();
   assert_eq!(empty.result(), ByteString::empty());
 }

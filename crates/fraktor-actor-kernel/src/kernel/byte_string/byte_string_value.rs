@@ -40,23 +40,49 @@ mod tests;
 /// `bytes`.
 #[derive(Clone, Debug)]
 pub(crate) struct ByteChunk {
-  bytes: Arc<[u8]>,
+  bytes: Backing,
   start: usize,
   len: usize,
 }
 
+// The array under a chunk: a shared array, or the buffer a builder handed over
+// without copying, whose capacity can pass the bytes it holds.
+#[derive(Clone, Debug)]
+enum Backing {
+  Array(Arc<[u8]>),
+  Buffer(Arc<Vec<u8>>),
+}
+
+impl Backing {
+  fn as_slice(&self) -> &[u8] {
+    match self {
+      | Self::Array(array) => array,
+      | Self::Buffer(buffer) => buffer.as_slice(),
+    }
+  }
+
+  // How many bytes the array has room for: its length, or the capacity of a
+  // handed over buffer.
+  fn capacity(&self) -> usize {
+    match self {
+      | Self::Array(array) => array.len(),
+      | Self::Buffer(buffer) => buffer.capacity(),
+    }
+  }
+
+  fn ptr_eq(&self, other: &Self) -> bool {
+    match (self, other) {
+      | (Self::Array(left), Self::Array(right)) => Arc::ptr_eq(left, right),
+      | (Self::Buffer(left), Self::Buffer(right)) => Arc::ptr_eq(left, right),
+      | _ => false,
+    }
+  }
+}
+
 impl ByteChunk {
-  // Creates a chunk over `bytes[start..start + len]`, checking the invariant
-  // here so that no caller has to: the range is never empty and never passes
-  // the end of the array.
+  // Creates a chunk over `bytes[start..start + len]`.
   pub(crate) fn new(bytes: Arc<[u8]>, start: usize, len: usize) -> Self {
-    assert!(len > 0, "ByteChunk length must be positive: len={len}");
-    assert!(
-      matches!(start.checked_add(len), Some(end) if end <= bytes.len()),
-      "ByteChunk range must lie inside its array: start={start} len={len} array_len={}",
-      bytes.len()
-    );
-    Self { bytes, start, len }
+    Self::over(Backing::Array(bytes), start, len)
   }
 
   pub(crate) fn full(bytes: Arc<[u8]>) -> Self {
@@ -64,9 +90,29 @@ impl ByteChunk {
     Self::new(bytes, 0, len)
   }
 
+  // Takes over `buffer` without copying it. The chunk is full only when the
+  // bytes fill the buffer's capacity, as Pekko's builder hands over its
+  // temporary array as `ByteString1(temp, 0, length)`.
+  pub(crate) fn from_buffer(buffer: Vec<u8>) -> Self {
+    let len = buffer.len();
+    Self::over(Backing::Buffer(Arc::new(buffer)), 0, len)
+  }
+
+  // Checks the invariant here so that no caller has to: the range is never
+  // empty and never passes the end of the array.
+  fn over(bytes: Backing, start: usize, len: usize) -> Self {
+    assert!(len > 0, "ByteChunk length must be positive: len={len}");
+    let array_len = bytes.as_slice().len();
+    assert!(
+      matches!(start.checked_add(len), Some(end) if end <= array_len),
+      "ByteChunk range must lie inside its array: start={start} len={len} array_len={array_len}"
+    );
+    Self { bytes, start, len }
+  }
+
   // The part `start..start + len` of this chunk, sharing its array.
   pub(crate) fn range(&self, start: usize, len: usize) -> Self {
-    Self::new(self.bytes.clone(), self.start + start, len)
+    Self::over(self.bytes.clone(), self.start + start, len)
   }
 
   pub(crate) fn len(&self) -> usize {
@@ -74,11 +120,11 @@ impl ByteChunk {
   }
 
   pub(crate) fn as_slice(&self) -> &[u8] {
-    &self.bytes[self.start..self.start + self.len]
+    &self.bytes.as_slice()[self.start..self.start + self.len]
   }
 
   pub(crate) fn is_full(&self) -> bool {
-    self.start == 0 && self.len == self.bytes.len()
+    self.start == 0 && self.len == self.bytes.capacity()
   }
 }
 
@@ -169,7 +215,7 @@ impl ByteString {
         .expect("ByteString position overflow: the chunks together hold more bytes than a usize can count");
       let (start, stop) = (from.max(low), end.min(high));
       if start < stop {
-        chunks.push(ByteChunk::new(chunk.bytes.clone(), chunk.start + (start - low), stop - start));
+        chunks.push(chunk.range(start - low, stop - start));
       }
       offset = high;
       if offset >= end {
@@ -222,8 +268,8 @@ impl ByteString {
       return other.clone();
     }
     if let ([left], [right]) = (self.chunks.as_slice(), other.chunks.as_slice()) {
-      if Arc::ptr_eq(&left.bytes, &right.bytes) && left.start + left.len == right.start {
-        let merged = ByteChunk::new(left.bytes.clone(), left.start, left.len + right.len);
+      if left.bytes.ptr_eq(&right.bytes) && left.start + left.len == right.start {
+        let merged = ByteChunk::over(left.bytes.clone(), left.start, left.len + right.len);
         return Self { chunks: alloc::vec![merged] };
       }
     }
@@ -664,7 +710,7 @@ impl ByteString {
   #[must_use]
   pub fn to_array_unsafe(&self) -> Arc<[u8]> {
     match self.chunks.as_slice() {
-      | [chunk] if chunk.is_full() => chunk.bytes.clone(),
+      | [chunk @ ByteChunk { bytes: Backing::Array(array), .. }] if chunk.is_full() => array.clone(),
       | _ => Arc::from(self.to_vec()),
     }
   }

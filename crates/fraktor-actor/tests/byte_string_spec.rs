@@ -4208,6 +4208,829 @@ mod a_byte_string_builder {
     }
   }
 
+  // The cases of the builder that write numbers and bytes, and those of "A
+  // ByteString" must (L2140) about the builder's temporary buffer.
+  mod writing {
+    use fraktor_actor_kernel::kernel::{byte_iterator::ByteOrder, byte_string::ByteStringBuilder};
+
+    use super::*;
+
+    fn order_bytes<const N: usize>(be: [u8; N], le: [u8; N], order: ByteOrder) -> [u8; N] {
+      match order {
+        | ByteOrder::BigEndian => be,
+        | ByteOrder::LittleEndian => le,
+      }
+    }
+
+    // `arbSlice` (L84-L90): an array of the current size, and `from` and `to` in it.
+    fn array_slice<T>(input: &mut Gen, mut element: impl FnMut(&mut Gen) -> T) -> (Vec<T>, usize, usize) {
+      let size = input.size;
+      let data: Vec<T> = (0..size).map(|_| element(input)).collect();
+      let from = input.choose(0, data.len());
+      let to = input.choose(from, data.len());
+      (data, from, to)
+    }
+
+    // "correctly handle sizeHint with value smaller than already committed bytes" (L2737)
+    #[test]
+    fn handles_size_hint_with_value_smaller_than_already_committed_bytes() {
+      let mut builder = ByteString::new_builder();
+      builder.put_bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      builder.size_hint(3);
+      builder.size_hint(0);
+      assert_eq!(builder.result().len(), 10);
+    }
+
+    // "ByteStringBuilder.result hands over a mostly used temp buffer without copying" (L2835)
+    #[test]
+    fn result_hands_over_a_mostly_used_temp_buffer_without_copying() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      let data: Vec<u8> = (0..40).collect();
+      builder.put_bytes(&data);
+      let result = builder.result();
+      assert_eq!(result.to_vec(), data);
+      assert!(!result.is_compact());
+    }
+
+    // "ByteStringBuilder.result hands over an exactly filled temp buffer without copying" (L2846)
+    #[test]
+    fn result_hands_over_an_exactly_filled_temp_buffer_without_copying() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      let data: Vec<u8> = (0..64).collect();
+      builder.put_bytes(&data);
+      let result = builder.result();
+      assert_eq!(result.to_vec(), data);
+      assert!(result.is_compact());
+    }
+
+    // "ByteStringBuilder.result copies when only a small part of the temp buffer is used" (L2856)
+    #[test]
+    fn result_copies_when_only_a_small_part_of_the_temp_buffer_is_used() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      let data: Vec<u8> = (0..10).collect();
+      builder.put_bytes(&data);
+      let result = builder.result();
+      assert_eq!(result.to_vec(), data);
+      assert!(result.is_compact());
+      assert_eq!(result.to_array_unsafe().len(), 10);
+    }
+
+    // "ByteStringBuilder.result is not affected by later writes to the builder" (L2868)
+    #[test]
+    fn result_is_not_affected_by_later_writes_to_the_builder() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      builder.put_bytes(&[1; 40]);
+      let first = builder.result();
+      builder.clear();
+      builder.put_bytes(&[2; 40]);
+      let second = builder.result();
+      assert_eq!(first.to_vec(), [1; 40]);
+      assert_eq!(second.to_vec(), [2; 40]);
+    }
+
+    // "ByteStringBuilder.result returns the written bytes for any fill level of the temp buffer" (L2881)
+    #[test]
+    fn result_returns_the_written_bytes_for_any_fill_level_of_the_temp_buffer() {
+      for n in 0..=200usize {
+        let mut builder = ByteString::new_builder();
+        builder.size_hint(128);
+        let data: Vec<u8> = (0..n).map(|i| (i % 128) as u8).collect();
+        builder.put_bytes(&data);
+        assert_eq!(builder.result().to_vec(), data, "n={n}");
+      }
+    }
+
+    // "ByteStringBuilder.sizeHint does not shrink existing capacity" (L2891)
+    #[test]
+    fn size_hint_does_not_shrink_existing_capacity() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(100);
+      builder.put_byte(42);
+      builder.size_hint(10);
+      builder.size_hint(0);
+      assert_eq!(builder.result().to_vec(), [42]);
+    }
+
+    // "putting Bytes, using putByte and putBytes" (L3439)
+    #[test]
+    fn putting_bytes_using_put_byte_and_put_bytes() {
+      check("ByteStringBuilder function as expected when putting Bytes, using putByte and putBytes", |input| {
+        let (data, from, to) = array_slice(input, Gen::byte);
+        let mut builder = ByteString::new_builder();
+        for &b in &data[..from] {
+          builder.put_byte(b);
+        }
+        builder.put_bytes(&data[from..to]);
+        for &b in &data[to..] {
+          builder.put_byte(b);
+        }
+        assert_eq!(builder.result().to_vec(), data);
+      });
+    }
+
+    // "putting Bytes, using the OutputStream wrapper" (L3451)
+    #[test]
+    fn putting_bytes_using_the_output_stream_wrapper() {
+      check("ByteStringBuilder function as expected when putting Bytes, using the OutputStream wrapper", |input| {
+        let (data, from, to) = array_slice(input, Gen::byte);
+        let mut builder = ByteString::new_builder();
+        for &b in &data[..from] {
+          builder.as_output_stream().write(i32::from(b as i8));
+        }
+        builder.as_output_stream().write_range(&data, from, to - from);
+        for &b in &data[to..] {
+          builder.as_output_stream().write(i32::from(b as i8));
+        }
+        assert_eq!(builder.result().to_vec(), data);
+      });
+    }
+
+    // `testShortEncoding` (L290-L301) and the others. The reference comes from
+    // `to_be_bytes` and `to_le_bytes` where the original uses `ByteBuffer`.
+    macro_rules! encoding_test {
+      ($name:ident, $case:literal, $ty:ty, $element:expr, $put:ident, $puts:ident, $order:expr) => {
+        #[test]
+        fn $name() {
+          check(concat!("ByteStringBuilder encode data correctly when ", $case), |input| {
+            let order = $order;
+            let (data, from, to) = array_slice(input, $element);
+            let reference: Vec<u8> =
+              data.iter().flat_map(|v: &$ty| order_bytes(v.to_be_bytes(), v.to_le_bytes(), order)).collect();
+            let mut builder = ByteString::new_builder();
+            for &v in &data[..from] {
+              builder.$put(v, order);
+            }
+            builder.$puts(&data[from..to], order);
+            for &v in &data[to..] {
+              builder.$put(v, order);
+            }
+            assert_eq!(builder.result().to_vec(), reference);
+          });
+        }
+      };
+    }
+
+    // "encoding Short in big-endian" (L3465)
+    encoding_test!(
+      encoding_short_in_big_endian,
+      "encoding Short in big-endian",
+      i16,
+      |g: &mut Gen| g.random.next_u64() as i16,
+      put_short,
+      put_shorts,
+      ByteOrder::BigEndian
+    );
+    // "encoding Short in little-endian" (L3470)
+    encoding_test!(
+      encoding_short_in_little_endian,
+      "encoding Short in little-endian",
+      i16,
+      |g: &mut Gen| g.random.next_u64() as i16,
+      put_short,
+      put_shorts,
+      ByteOrder::LittleEndian
+    );
+    // "encoding Int in big-endian" (L3475)
+    encoding_test!(
+      encoding_int_in_big_endian,
+      "encoding Int in big-endian",
+      i32,
+      |g: &mut Gen| g.random.next_u64() as i32,
+      put_int,
+      put_ints,
+      ByteOrder::BigEndian
+    );
+    // "encoding Int in little-endian" (L3480)
+    encoding_test!(
+      encoding_int_in_little_endian,
+      "encoding Int in little-endian",
+      i32,
+      |g: &mut Gen| g.random.next_u64() as i32,
+      put_int,
+      put_ints,
+      ByteOrder::LittleEndian
+    );
+    // "encoding Long in big-endian" (L3485)
+    encoding_test!(
+      encoding_long_in_big_endian,
+      "encoding Long in big-endian",
+      i64,
+      |g: &mut Gen| g.random.next_u64() as i64,
+      put_long,
+      put_longs,
+      ByteOrder::BigEndian
+    );
+    // "encoding Long in little-endian" (L3490)
+    encoding_test!(
+      encoding_long_in_little_endian,
+      "encoding Long in little-endian",
+      i64,
+      |g: &mut Gen| g.random.next_u64() as i64,
+      put_long,
+      put_longs,
+      ByteOrder::LittleEndian
+    );
+    // "encoding Float in big-endian" (L3505)
+    encoding_test!(
+      encoding_float_in_big_endian,
+      "encoding Float in big-endian",
+      f32,
+      |g: &mut Gen| f32::from_bits(g.random.next_u64() as u32),
+      put_float,
+      put_floats,
+      ByteOrder::BigEndian
+    );
+    // "encoding Float in little-endian" (L3510)
+    encoding_test!(
+      encoding_float_in_little_endian,
+      "encoding Float in little-endian",
+      f32,
+      |g: &mut Gen| f32::from_bits(g.random.next_u64() as u32),
+      put_float,
+      put_floats,
+      ByteOrder::LittleEndian
+    );
+    // "encoding Double in big-endian" (L3515)
+    encoding_test!(
+      encoding_double_in_big_endian,
+      "encoding Double in big-endian",
+      f64,
+      |g: &mut Gen| f64::from_bits(g.random.next_u64()),
+      put_double,
+      put_doubles,
+      ByteOrder::BigEndian
+    );
+    // "encoding Double in little-endian" (L3520)
+    encoding_test!(
+      encoding_double_in_little_endian,
+      "encoding Double in little-endian",
+      f64,
+      |g: &mut Gen| f64::from_bits(g.random.next_u64()),
+      put_double,
+      put_doubles,
+      ByteOrder::LittleEndian
+    );
+
+    // `testLongPartEncoding` (L329-L344) on `arbitraryLongArrayNumBytes` (L173-L181).
+    fn check_long_part_encoding(input: &mut Gen, order: ByteOrder) {
+      let (data, from, until) = array_slice(input, |g: &mut Gen| g.random.next_u64() as i64);
+      let data = &data[from..until];
+      let n_bytes = input.choose(0, 8);
+      let reference: Vec<u8> = data
+        .iter()
+        .flat_map(|v| {
+          let bytes = order_bytes(v.to_be_bytes(), v.to_le_bytes(), order);
+          match order {
+            | ByteOrder::LittleEndian => bytes[..n_bytes].to_vec(),
+            | ByteOrder::BigEndian => bytes[8 - n_bytes..].to_vec(),
+          }
+        })
+        .collect();
+      let mut builder = ByteString::new_builder();
+      for &v in data {
+        builder.put_long_part(v, n_bytes, order);
+      }
+      assert_eq!(builder.result().to_vec(), reference);
+    }
+
+    // "encoding LongPart in big-endian" (L3495)
+    #[test]
+    fn encoding_long_part_in_big_endian() {
+      check("ByteStringBuilder encode data correctly when encoding LongPart in big-endian", |input| {
+        check_long_part_encoding(input, ByteOrder::BigEndian);
+      });
+    }
+
+    // "encoding LongPart in little-endian" (L3500)
+    #[test]
+    fn encoding_long_part_in_little_endian() {
+      check("ByteStringBuilder encode data correctly when encoding LongPart in little-endian", |input| {
+        check_long_part_encoding(input, ByteOrder::LittleEndian);
+      });
+    }
+
+    // "have correct empty info" when (L3527), "is nonEmpty" (L3533)
+    #[test]
+    fn is_non_empty() {
+      check("ByteStringBuilder have correct empty info when is nonEmpty", |_| {
+        let mut builder = ByteString::new_builder();
+        builder.put_byte(1);
+        assert!(!builder.is_empty());
+      });
+    }
+
+    // The fixed cases of `putInt`, `putLong`, `putFloat`, `putDouble` and `putShort`.
+    // `expected` is the original's `Seq[Byte]`.
+    fn check_put(put: impl FnOnce(&mut ByteStringBuilder), expected: &[u8]) {
+      let mut builder = ByteString::new_builder();
+      put(&mut builder);
+      assert_eq!(builder.result().to_vec(), expected);
+    }
+
+    fn check_put_length(put: impl FnOnce(&mut ByteStringBuilder), len: usize) {
+      let mut builder = ByteString::new_builder();
+      put(&mut builder);
+      assert_eq!(builder.len(), len);
+      assert_eq!(builder.result().len(), len);
+    }
+
+    use ByteOrder::{BigEndian as BE, LittleEndian as LE};
+
+    // "putInt" when (L3541)
+    mod put_int {
+      use super::*;
+
+      // "big-endian" (L3542)
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_int(0x01020304, BE);
+          },
+          &[1, 2, 3, 4],
+        );
+      }
+      // "little-endian" (L3547)
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_int(0x01020304, LE);
+          },
+          &[4, 3, 2, 1],
+        );
+      }
+      // "max value big-endian" (L3552)
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MAX, BE);
+          },
+          &[0x7f, 0xff, 0xff, 0xff],
+        );
+      }
+      // "min value big-endian" (L3557)
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MIN, BE);
+          },
+          &[0x80, 0, 0, 0],
+        );
+      }
+      // "max value little-endian" (L3562)
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MAX, LE);
+          },
+          &[0xff, 0xff, 0xff, 0x7f],
+        );
+      }
+      // "min value little-endian" (L3567)
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MIN, LE);
+          },
+          &[0, 0, 0, 0x80],
+        );
+      }
+      // "result has length 4" (L3572)
+      #[test]
+      fn result_has_length_4() {
+        check_put_length(
+          |b| {
+            b.put_int(42, BE);
+          },
+          4,
+        );
+      }
+      // "multiple puts accumulate correctly" (L3578)
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        check_put(
+          |b| {
+            b.put_int(0x01020304, BE);
+            b.put_int(0x05060708, BE);
+          },
+          &[1, 2, 3, 4, 5, 6, 7, 8],
+        );
+      }
+      // "round-trips with ByteBuffer big-endian" (L3584)
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check("putInt round-trips with ByteBuffer big-endian", |input| {
+          let value = input.random.next_u64() as i32;
+          check_put(
+            |b| {
+              b.put_int(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian" (L3593)
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check("putInt round-trips with ByteBuffer little-endian", |input| {
+          let value = input.random.next_u64() as i32;
+          check_put(
+            |b| {
+              b.put_int(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+
+    // "putLong" when (L3604)
+    mod put_long {
+      use super::*;
+
+      // "big-endian" (L3605)
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_long(0x0102030405060708, BE);
+          },
+          &[1, 2, 3, 4, 5, 6, 7, 8],
+        );
+      }
+      // "little-endian" (L3611)
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_long(0x0102030405060708, LE);
+          },
+          &[8, 7, 6, 5, 4, 3, 2, 1],
+        );
+      }
+      // "max value big-endian" (L3617)
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MAX, BE);
+          },
+          &[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        );
+      }
+      // "min value big-endian" (L3623)
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MIN, BE);
+          },
+          &[0x80, 0, 0, 0, 0, 0, 0, 0],
+        );
+      }
+      // "max value little-endian" (L3629)
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MAX, LE);
+          },
+          &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+        );
+      }
+      // "min value little-endian" (L3635)
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MIN, LE);
+          },
+          &[0, 0, 0, 0, 0, 0, 0, 0x80],
+        );
+      }
+      // "result has length 8" (L3641)
+      #[test]
+      fn result_has_length_8() {
+        check_put_length(
+          |b| {
+            b.put_long(42, BE);
+          },
+          8,
+        );
+      }
+      // "multiple puts accumulate correctly" (L3647)
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        check_put(
+          |b| {
+            b.put_long(0x0102030405060708, BE);
+            b.put_long(0x090A0B0C0D0E0F10, BE);
+          },
+          &(1..=16).collect::<Vec<u8>>(),
+        );
+      }
+      // "round-trips with ByteBuffer big-endian" (L3655)
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check("putLong round-trips with ByteBuffer big-endian", |input| {
+          let value = input.random.next_u64() as i64;
+          check_put(
+            |b| {
+              b.put_long(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian" (L3664)
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check("putLong round-trips with ByteBuffer little-endian", |input| {
+          let value = input.random.next_u64() as i64;
+          check_put(
+            |b| {
+              b.put_long(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+
+    // `putFloat` and `putDouble`: the original builds the reference with `ByteBuffer`,
+    // here with `to_be_bytes` and `to_le_bytes`. Each `mod` holds the 11 cases of
+    // its `when` block in the original's order.
+    macro_rules! put_float_cases {
+      ($module:ident, $heading:literal, $ty:ty, $put:ident, $len:literal, $one:expr, $two:expr, $bits:ty) => {
+        mod $module {
+          use super::*;
+
+          // "big-endian"
+          #[test]
+          fn big_endian() {
+            check_put(
+              |b| {
+                b.$put($one, BE);
+              },
+              &<$ty>::to_be_bytes($one),
+            );
+          }
+          // "little-endian"
+          #[test]
+          fn little_endian() {
+            check_put(
+              |b| {
+                b.$put($one, LE);
+              },
+              &<$ty>::to_le_bytes($one),
+            );
+          }
+          // "max value big-endian"
+          #[test]
+          fn max_value_big_endian() {
+            check_put(
+              |b| {
+                b.$put(<$ty>::MAX, BE);
+              },
+              &<$ty>::MAX.to_be_bytes(),
+            );
+          }
+          // "min value big-endian"
+          #[test]
+          fn min_value_big_endian() {
+            check_put(
+              |b| {
+                b.$put(<$ty>::MIN, BE);
+              },
+              &<$ty>::MIN.to_be_bytes(),
+            );
+          }
+          // "max value little-endian"
+          #[test]
+          fn max_value_little_endian() {
+            check_put(
+              |b| {
+                b.$put(<$ty>::MAX, LE);
+              },
+              &<$ty>::MAX.to_le_bytes(),
+            );
+          }
+          // "min value little-endian"
+          #[test]
+          fn min_value_little_endian() {
+            check_put(
+              |b| {
+                b.$put(<$ty>::MIN, LE);
+              },
+              &<$ty>::MIN.to_le_bytes(),
+            );
+          }
+          // "NaN big-endian": the raw bits of NaN, most significant first
+          #[test]
+          fn nan_big_endian() {
+            check_put(
+              |b| {
+                b.$put(<$ty>::NAN, BE);
+              },
+              &<$ty>::NAN.to_bits().to_be_bytes(),
+            );
+          }
+          // "result has length N"
+          #[test]
+          fn result_has_length() {
+            check_put_length(
+              |b| {
+                b.$put(42.0, BE);
+              },
+              $len,
+            );
+          }
+          // "multiple puts accumulate correctly"
+          #[test]
+          fn multiple_puts_accumulate_correctly() {
+            let mut builder = ByteString::new_builder();
+            builder.$put($one, BE);
+            builder.$put($two, BE);
+            assert_eq!(builder.len(), 2 * $len);
+            assert_eq!(builder.result().to_vec(), [<$ty>::to_be_bytes($one), <$ty>::to_be_bytes($two)].concat());
+          }
+          // "round-trips with ByteBuffer big-endian"
+          #[test]
+          fn round_trips_with_byte_buffer_big_endian() {
+            check(concat!($heading, " round-trips with ByteBuffer big-endian"), |input| {
+              let value = <$ty>::from_bits(input.random.next_u64() as $bits);
+              check_put(
+                |b| {
+                  b.$put(value, BE);
+                },
+                &value.to_be_bytes(),
+              );
+            });
+          }
+          // "round-trips with ByteBuffer little-endian"
+          #[test]
+          fn round_trips_with_byte_buffer_little_endian() {
+            check(concat!($heading, " round-trips with ByteBuffer little-endian"), |input| {
+              let value = <$ty>::from_bits(input.random.next_u64() as $bits);
+              check_put(
+                |b| {
+                  b.$put(value, LE);
+                },
+                &value.to_le_bytes(),
+              );
+            });
+          }
+        }
+      };
+    }
+
+    // "putFloat" when (L3675): L3676, L3683, L3690, L3697, L3704, L3711, L3718,
+    // L3725, L3731, L3742, L3751
+    put_float_cases!(put_float, "putFloat", f32, put_float, 4, 1.0f32, 2.0f32, u32);
+    // "putDouble" when (L3762): L3763, L3770, L3777, L3784, L3791, L3798, L3805,
+    // L3814, L3820, L3831, L3840
+    put_float_cases!(put_double, "putDouble", f64, put_double, 8, 1.0f64, 2.0f64, u64);
+
+    // "putShort" when (L3851)
+    mod put_short {
+      use super::*;
+
+      // "big-endian" (L3852)
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_short(0x0102, BE);
+          },
+          &[1, 2],
+        );
+      }
+      // "little-endian" (L3857)
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_short(0x0102, LE);
+          },
+          &[2, 1],
+        );
+      }
+      // "max value big-endian" (L3862)
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MAX, BE);
+          },
+          &[0x7f, 0xff],
+        );
+      }
+      // "min value big-endian" (L3867)
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MIN, BE);
+          },
+          &[0x80, 0],
+        );
+      }
+      // "max value little-endian" (L3872)
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MAX, LE);
+          },
+          &[0xff, 0x7f],
+        );
+      }
+      // "min value little-endian" (L3877)
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MIN, LE);
+          },
+          &[0, 0x80],
+        );
+      }
+      // "result has length 2" (L3882)
+      #[test]
+      fn result_has_length_2() {
+        check_put_length(
+          |b| {
+            b.put_short(42, BE);
+          },
+          2,
+        );
+      }
+      // "multiple puts accumulate correctly" (L3888)
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        check_put(
+          |b| {
+            b.put_short(0x0102, BE);
+            b.put_short(0x0304, BE);
+          },
+          &[1, 2, 3, 4],
+        );
+      }
+      // "round-trips with ByteBuffer big-endian" (L3894)
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check("putShort round-trips with ByteBuffer big-endian", |input| {
+          let value = input.random.next_u64() as i16;
+          check_put(
+            |b| {
+              b.put_short(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian" (L3903)
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check("putShort round-trips with ByteBuffer little-endian", |input| {
+          let value = input.random.next_u64() as i16;
+          check_put(
+            |b| {
+              b.put_short(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+  }
+
+  // Not a case of the original: without `sizeHint` the temporary buffer grows
+  // as Pekko's `ensureTempSize` does, from 16 bytes doubling, and `result`
+  // hands it over, as a part of a larger buffer, only when the bytes fill more
+  // than half of it (`clearTempForResult`).
+  #[test]
+  fn result_hands_over_the_buffer_only_when_more_than_half_of_it_is_used() {
+    for (written, compact) in [(1, true), (5, true), (8, true), (9, false), (16, true), (17, false), (31, false), (32, true), (33, false)] {
+      let mut builder = ByteString::new_builder();
+      for byte in 0..written {
+        builder.put_byte(byte as u8);
+      }
+      let result = builder.result();
+      assert_eq!(result.len(), written);
+      assert_eq!(result.is_compact(), compact, "written={written}");
+    }
+  }
+
   // "have correct empty info" when (L3527)
   mod have_correct_empty_info {
     use super::*;
