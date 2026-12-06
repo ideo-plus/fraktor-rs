@@ -83,10 +83,7 @@ where
   pub(super) fn flush_timer_ops_result(&mut self, context: &mut ActorContext<'_>) -> Result<(), String> {
     let mut failure: Option<String> = None;
     let mut failed_names: Vec<String> = Vec::new();
-    let ops: Vec<FsmTimerOp> = {
-      let mut state = self.timer_state.lock();
-      core::mem::take(&mut state.pending_ops)
-    };
+    let ops: Vec<FsmTimerOp> = self.timer_state.with(|state| core::mem::take(&mut state.pending_ops));
     for op in ops {
       match op {
         | FsmTimerOp::Start { name, generation, mode, message, delay, started_at } => {
@@ -129,20 +126,20 @@ where
     // through the handle, on the normal path or on the unwind path
     // that runs this flush from the guard's drop.
     if !failed_names.is_empty() {
-      let mut state = self.timer_state.lock();
-      state.timers.retain(|(used, _)| !failed_names.contains(used));
+      self.timer_state.with(|state| state.timers.retain(|(used, _)| !failed_names.contains(used)));
     }
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
-      let state = self.timer_state.lock();
-      for (name, entry) in &state.timers {
-        let kind = match entry.mode {
-          | crate::kernel::actor::FsmTimerMode::Single => FsmTimerKind::Single,
-          | crate::kernel::actor::FsmTimerMode::FixedDelay => FsmTimerKind::FixedDelay,
-          | crate::kernel::actor::FsmTimerMode::FixedRate => FsmTimerKind::FixedRate,
-        };
-        handle.set_timer_record(name, FsmTimerRecord::new(entry.generation, kind, Duration::ZERO));
-      }
+      self.timer_state.with(|state| {
+        for (name, entry) in &state.timers {
+          let kind = match entry.mode {
+            | crate::kernel::actor::FsmTimerMode::Single => FsmTimerKind::Single,
+            | crate::kernel::actor::FsmTimerMode::FixedDelay => FsmTimerKind::FixedDelay,
+            | crate::kernel::actor::FsmTimerMode::FixedRate => FsmTimerKind::FixedRate,
+          };
+          handle.set_timer_record(name, FsmTimerRecord::new(entry.generation, kind, Duration::ZERO));
+        }
+      });
     }
     match failure {
       | Some(message) => Err(message),

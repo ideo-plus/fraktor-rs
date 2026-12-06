@@ -18,11 +18,11 @@
 
 use alloc::boxed::Box;
 use portable_atomic::{AtomicI32, AtomicU8, Ordering};
-use spin::Mutex;
 
 use super::{Cancellable, SchedulerTask, TaskExecutor};
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "task_holder_test.rs"]
@@ -41,7 +41,7 @@ const STATE_CANCELLED: u8 = 2;
 pub(crate) struct TaskHolder {
   state: AtomicU8,
   ticks: AtomicI32,
-  task: Mutex<Option<Arc<dyn SchedulerTask>>>,
+  task: LockCell<Option<Arc<dyn SchedulerTask>>>,
   executor: Arc<dyn TaskExecutor>,
   runs_on_close: bool,
 }
@@ -53,7 +53,7 @@ impl TaskHolder {
     Self {
       state: AtomicU8::new(STATE_PENDING),
       ticks: AtomicI32::new(ticks),
-      task: Mutex::new(Some(task)),
+      task: LockCell::new(SpinLockFactory.new_lock(), "TaskHolder::task", Some(task)),
       executor,
       runs_on_close,
     }
@@ -80,7 +80,7 @@ impl TaskHolder {
     if self.state.compare_exchange(STATE_PENDING, STATE_EXECUTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
       return false;
     }
-    let task = self.task.lock().take();
+    let task = self.task.with(Option::take);
     if let Some(task) = task {
       self.executor.execute(Box::new(move || {
         task.run();
@@ -104,7 +104,7 @@ impl TaskHolder {
     if self.state.compare_exchange(STATE_PENDING, STATE_EXECUTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
       return None;
     }
-    let task = self.task.lock().take()?;
+    let task = self.task.with(Option::take)?;
     match catcher {
       | Some(catcher) => Some(catcher.run(&mut || task.run())),
       | None => {
@@ -117,7 +117,7 @@ impl TaskHolder {
   /// Drops any pending task reference during shutdown or drop without running
   /// the task or its cancellation callback, breaking reference cycles.
   pub(crate) fn discard(&self) {
-    let dropped = self.task.lock().take();
+    let dropped = self.task.with(Option::take);
     drop(dropped);
   }
 }
@@ -127,7 +127,7 @@ impl Cancellable for TaskHolder {
     if self.state.compare_exchange(STATE_PENDING, STATE_CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_err() {
       return false;
     }
-    let task = self.task.lock().take();
+    let task = self.task.with(Option::take);
     if let Some(task) = task {
       self.executor.execute(Box::new(move || {
         task.cancelled();
