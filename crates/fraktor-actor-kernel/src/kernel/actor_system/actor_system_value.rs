@@ -236,10 +236,10 @@ impl ActorSystem {
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
-    // Pekko ActorSystemImpl (ActorSystem.scala:984):
-    // `new EventStream(this, DebugEventStream)`.
+    // Pekko ActorSystemImpl (ActorSystem.scala:984): `new EventStream(this, DebugEventStream)`.
     let event_stream = EventStream::new(system, debug.event_stream());
     Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
+    event_stream.apply_logging_filter_setup(&setup);
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
     }

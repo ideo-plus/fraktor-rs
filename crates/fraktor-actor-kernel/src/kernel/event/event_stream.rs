@@ -20,6 +20,7 @@
 
 //! The stream that delivers events to their subscribers.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -29,11 +30,14 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
 use crate::kernel::actor::logging::Debug;
+use crate::kernel::actor::logging::DefaultLoggingFilter;
 use crate::kernel::actor::logging::Error;
 use crate::kernel::actor::logging::Info;
 use crate::kernel::actor::logging::InitializeLogger;
 use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor::logging::LoggingFilter;
+use crate::kernel::actor::logging::LoggingFilterSetup;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -47,6 +51,7 @@ use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -163,6 +168,35 @@ impl EventStream {
   /// name `E` and recover it.
   pub fn publish<E: Any + Send + Sync>(&self, event: E) {
     self.bus.publish(event);
+  }
+
+  /// Returns a function that reads the level the default loggers listen to,
+  /// without keeping the stream alive.
+  ///
+  /// Mirrors the `() => eventStream.logLevel` that `DefaultLoggingFilter`
+  /// keeps. A stream that is gone has no level.
+  pub(crate) fn log_level_source(&self) -> impl Fn() -> Option<LogLevel> + Send + Sync + 'static {
+    let setup = Arc::downgrade(&self.setup);
+    move || setup.upgrade().and_then(|setup| setup.lock().log_level)
+  }
+
+  /// Builds the filter the system's actor logs ask from the
+  /// [`LoggingFilterSetup`] in `setup`, if there is one.
+  ///
+  /// Mirrors how `ActorSystemImpl` builds `logFilter` from
+  /// `pekko.logging-filter` with the settings and the event stream.
+  pub(crate) fn apply_logging_filter_setup(&self, setup: &ActorSystemSetup) {
+    if let Some(filter_setup) = setup.get::<LoggingFilterSetup>() {
+      let filter = filter_setup.create(self);
+      self.setup.lock().logging_filter = Some(filter);
+    }
+  }
+
+  /// Returns the filter the system's actor logs ask: the one the system set,
+  /// or a [`DefaultLoggingFilter`] that follows this stream's level.
+  pub(crate) fn logging_filter(&self) -> Arc<dyn LoggingFilter> {
+    let configured = self.setup.lock().logging_filter.clone();
+    configured.unwrap_or_else(|| Arc::from(Box::new(DefaultLoggingFilter::new(self)) as Box<dyn LoggingFilter>))
   }
 
   /// Keeps callbacks from extending the lifetime of this stream's subscribers.
@@ -403,9 +437,18 @@ impl EventStream {
   ///
   /// The port has no `StandardOutLogger`, so no stdout logger is set up first.
   /// Returns the loggers for the caller to stop, since stopping one needs the
-  /// executor that the caller already holds.
+  /// executor that the caller already holds. The system stops its loggers only
+  /// when it terminates, so this also lets go of the system's logging filter;
+  /// an actor log bound later asks a [`DefaultLoggingFilter`].
   pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
-    let loggers = core::mem::take(&mut self.setup.lock().loggers);
+    let (loggers, filter) = {
+      let mut setup = self.setup.lock();
+      (core::mem::take(&mut setup.loggers), setup.logging_filter.take())
+    };
+    // A filter the system's setup built may keep this stream, whose setup
+    // keeps the filter; letting it go here breaks that cycle. It drops outside
+    // the lock, since its `Drop` may reach the stream.
+    drop(filter);
     for logger in &loggers {
       self.unsubscribe_all(Some(logger.clone())).ok();
     }
@@ -597,11 +640,12 @@ struct StreamSetup {
   loggers: Vec<ActorRef>,
   log_level: Option<LogLevel>,
   forwarder_started: bool,
+  logging_filter: Option<Arc<dyn LoggingFilter>>,
 }
 
 impl StreamSetup {
   fn new() -> Self {
-    Self { unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false }
+    Self { unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false, logging_filter: None }
   }
 }
 
