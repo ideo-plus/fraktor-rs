@@ -122,11 +122,9 @@ class ReportTests(unittest.TestCase):
         self.assertIn("## 期待する run の欠落 (1)\n\n- `bug-634`", self.report())
 
     def test_seeded_replay_needs_reach_evidence_and_bounds(self):
-        replay = "execution-permit-lend"
-        self.edit_json(REPLAYS, lambda rows: rows.update({PERMIT_SPEC: {replay: {
-            "source": "crates/fraktor-actor/src/kernel/executor/execution_permit_mbt_test.rs",
-            "test": "execution_permit_mbt",
-        }}}))
+        replay = "execution-permit-publication-second-lend"
+        row = mbt_registry.load_replays(mbt_registry.GitTree(ROOT, "HEAD"))[PERMIT_SPEC][replay]
+        self.edit_json(REPLAYS, lambda rows: rows.update({PERMIT_SPEC: {replay: row}}))
         target = {
             "issue": 688, "behavior": "同じスレッドからの再入", "spec": PERMIT_SPEC,
             "module": "execution_permit", "replay": replay,

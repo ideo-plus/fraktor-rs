@@ -167,6 +167,17 @@ class SingleFileGateTests(unittest.TestCase):
         shutil.rmtree(self.root / mbt_registry.QUINT_DIR)
         self.assertEqual(self.check(), 1)
 
+    def test_quint_manifest_for_one_spec_has_only_that_spec(self):
+        add_registration(self.root, "other")
+        expected = quint_entry("crates/c/specs/other.qnt")
+        output = self.root / "out/manifest.json"
+        command = ["--root", str(self.root), "quint-manifest", str(output), "--spec"]
+        self.assertEqual(mbt_registry.main([*command, expected["spec"]]), 0)
+        self.assertEqual(json.loads(output.read_text())["specs"], [expected])
+        output.unlink()
+        self.assertEqual(mbt_registry.main([*command, "crates/none/specs/none.qnt"]), 1)
+        self.assertFalse(output.exists())
+
 
 class ParallelBranchTests(unittest.TestCase):
     """Two PRs that each register a different entry merge without a conflict."""
