@@ -32,6 +32,7 @@ def read_ticket(path: Path) -> Ticket | None:
             data.get("repo") if isinstance(data.get("repo"), str) else None,
             marker_time(path),
             data.get("priority") if isinstance(data.get("priority"), str) else None,
+            data.get("ages") is True,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -100,7 +101,7 @@ def enqueue(
         fcntl.flock(handle, fcntl.LOCK_EX)
         record = {
             "pid": pid, "worktree": worktree, "enqueued": enqueued,
-            "exclusive": exclusive, "requested": requested, "repo": repo, "priority": priority,
+            "exclusive": exclusive, "requested": requested, "repo": repo, "priority": priority, "ages": True,
         }
         json.dump(record, handle)
         handle.flush()

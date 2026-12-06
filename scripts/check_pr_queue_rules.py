@@ -34,6 +34,7 @@ class Ticket:
     repo: str | None = None
     began: float | None = None
     priority: str | None = None
+    ages: bool = False
 
     def describe(self) -> str:
         enqueued = clock(self.enqueued)
@@ -64,8 +65,10 @@ def may_start(tickets: Sequence[Ticket], index: int, machine: int, now: float | 
     exclusive ticket starts only when no ticket at all is ahead of it, and no
     ticket behind it starts before it, so it is never pushed back. Otherwise,
     while fewer than its limit run, the earliest waiting priority ticket starts
-    (a ticket queued AGED_SECONDS before `now` counts as one; no ticket ages
-    when `now` is None), and without one the waiting ticket whose repository
+    (a ticket queued AGED_SECONDS before `now` counts as one when its owner
+    applies the same rule, which it writes as "ages"; an owner that does not
+    would wait for another ticket while the others wait for it, as on
+    2026-12-06; no ticket ages when `now` is None), and without one the waiting ticket whose repository
     runs the fewest tickets, the earlier one first among equals. Only tickets
     whose own limit leaves room are chosen, so a ticket that asked for fewer
     slots never holds up the others. A ticket of an older copy (no repository
@@ -93,7 +96,7 @@ def may_start(tickets: Sequence[Ticket], index: int, machine: int, now: float | 
         if ticket.exclusive:
             break
         if not ticket.started and ticket.repo is not None and len(running) < limit(ticket):
-            aged = now is not None and now - ticket.enqueued >= AGED_SECONDS
+            aged = ticket.ages and now is not None and now - ticket.enqueued >= AGED_SECONDS
             rank = 0 if ticket.priority or aged else 1 + per_repo[ticket.repo]
             candidates.append((rank, position))
     return bool(candidates) and min(candidates)[1] == index

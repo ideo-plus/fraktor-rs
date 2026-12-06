@@ -638,7 +638,7 @@ class CheckPrQueueTest(unittest.TestCase):
     def test_a_ticket_that_waited_an_hour_goes_ahead_like_a_priority_ticket(self) -> None:
         queue = load_queue_module()
         now = 100_000.0
-        old = dataclasses.replace(ticket(queue, "00-old", "o/fraktor"), enqueued=now - queue.AGED_SECONDS - 1)
+        old = dataclasses.replace(ticket(queue, "00-old", "o/fraktor"), enqueued=now - queue.AGED_SECONDS - 1, ages=True)
         busy = dataclasses.replace(ticket(queue, "01-busy", "o/fraktor"), started=True, enqueued=now - 60)
         later = [
             dataclasses.replace(ticket(queue, f"0{i}-bug", "o/takt", priority=f"bug:#{i}"), enqueued=now - 10)
@@ -650,6 +650,23 @@ class CheckPrQueueTest(unittest.TestCase):
         fresh = dataclasses.replace(old, enqueued=now - queue.AGED_SECONDS + 60)
         self.assertFalse(queue.may_start([fresh, busy, *later], 0, 2, now))
         self.assertTrue(queue.may_start([fresh, busy, *later], 2, 2, now))
+
+    def test_a_long_waiting_ticket_of_an_owner_that_does_not_age_is_not_waited_for(self) -> None:
+        queue = load_queue_module()
+        now = 100_000.0
+        tickets = [
+            dataclasses.replace(ticket(queue, "00-older", "o/fraktor"), enqueued=now - 2 * queue.AGED_SECONDS),
+            dataclasses.replace(ticket(queue, "01-running", None), started=True),
+            dataclasses.replace(ticket(queue, "02-bug", "o/fraktor", priority="bug:#1"), enqueued=now - 60, ages=True),
+        ]
+        self.assertTrue(queue.may_start(tickets, 2, 5, now))
+        self.assertFalse(queue.may_start(tickets, 0, 5, now))
+
+    def test_a_new_ticket_says_that_it_ages(self) -> None:
+        queue = load_queue_module()
+        self.start("a", slots=1)
+        wait_until(lambda: self.started() == ["a"])
+        self.assertTrue(all(t.ages for t in queue.live_tickets(self.queue)))
 
     def test_a_priority_ticket_does_not_pass_an_exclusive_ticket(self) -> None:
         queue = load_queue_module()
