@@ -6876,3 +6876,65 @@ permit を持ったままになる。5c（#1224）で permit をなくして直�
 - Rust の再生は既存の `execution_permit_mbt_test.rs`（と `tools/no-std-reentry-verify`）を延ばし、壊した版を退ける
 - `mailbox_scheduling.qnt` に `reject` と I15（断られて試し直しも断られたら、scheduled の bit が下りている）を足す。
   負の対照は bit を下ろさない版。Rust の再生は `mailbox_scheduling_mbt_test.rs` を延ばす
+
+#### 11.14.6 5a-2 の配線の形（原典との対応）
+
+| 原典 | 5a-2 の形 |
+|:---|:---|
+| `Dispatcher.registerForExecution`（`Dispatcher.scala:146-172`） | `Mailbox::hand_over` が `ManualTask::Run` を受けたとき、mailbox の dispatcher に実行器があれば、`ManualExecutor` の列に積まずに `DispatcherExecutor::execute` へ渡す。task は系の gate を `Weak` で持ち、permit を待って取り、今の `run_task` で 1 回の実行をする。断られたら 1 回だけ試し直し、それも断られたら `set_as_idle`、event stream に `Error`（`"registerForExecution was rejected twice!"`）を出し、run を捨てる（予約の数も返る） |
+| `MailboxRun` の `Again` | 今と同じく `ManualExecutor::submit` を通り、上の分岐で同じ実行器へ戻る |
+| `Dispatchers.registerConfigurator`（`Dispatchers.scala`） | `Dispatchers` のメソッドで、id ごとの実行器の作り方（固定の本数、`scaled_pool_size` の 3 つの値、Pinned）と throughput と期限を登録する。`DispatcherConfig` にフィールドは足さない（11.14.4） |
+| `BootstrapSetup.defaultExecutionContext` | 既定の dispatcher の実行器にする |
+| `MonitorableThreadFactory` の名前 | `<系の名前>-<dispatcher の id>` を `ThreadPoolExecutor::new` に渡す |
+
+`ManualExecutor` の列は、プールのある系でも、Run 以外の仕事（境界から来た封筒、`/user` の番、debug の公開の続き）に使う。
+その列が空でなくなったら、既定の dispatcher の実行器に、permit を取って列を空になるまで回す task を 1 つ渡す
+（重ねて渡さない印を持つ）。
+
+プールのある系で、今の `manual.is_empty()` で待つ「予約された終了」は、プールに渡した run も数える。数えるのは今の
+`ReservationTracker`（run が生きている間の予約の数）で、`MailboxRun` が drop されるまで数に入っている。
+
+blocking の待ち（`WaitDrivers`）は、プールのある系では系を回さず、待つだけにする（中将の確認、2026-12-05。原典の
+`Await.result` も呼び手のスレッドで系を回さない）。
+
+#### 11.14.7 5a-2a で 11.14.4 から変えたこと（2026-12-06）
+
+5a-2 を 2 つの PR に分けた（中将、2026-12-06）。5a-2a は permit を待つ gate と、その Quint・MBT である。
+5a-2b は Run を `DispatcherExecutor` へ渡すこと、I15、`Dispatchers` の登録、Pinned、スレッドの名前、
+`BootstrapSetup` である。`mailbox_scheduling.qnt` の `reject` と I15 は、Rust の再生と 1:1 にするため 5a-2b へ回した。
+
+11.14.4 は、「実行の場所を与えた系」で permit を待つとした。実行の場所の口（`BootstrapSetup`）は 5a-2b で入るので、
+5a-2a では待つかどうかを別の setup の値で決める。
+
+| 11.14.4 | 5a-2a | 変えた理由 |
+|:---|:---|:---|
+| 実行の場所（`BootstrapSetup.default_execution_context`）を与えた系が待つ | `DispatcherPrerequisites` を setup に入れた系が待つ | 待つために kernel が要るのは、待つスレッドを眠らせる signal を作る口である。実行の場所の口には、その役が無い。原典の `DispatcherPrerequisites`（`AbstractDispatcher.scala`）は、dispatcher に platform の `ThreadFactory` などを渡す値で、役が近い。5a-2b で、実行器もこの値から渡すかを決める |
+| port の `WakeSignal` で待つ | port に `WakeSignalFactory`（待つスレッドごとに `WakeSignal` を作る）を足し、adaptor-std に `CondvarSignalFactory` を足す | 待つスレッドは 1 つの系に何本もありうる。1 つの signal を共有すると、渡された 1 本を起こせない。待つ順は先着で、許可を返す呼び手が先頭の 1 本に渡して、その signal だけを起こす |
+| `await_envelope` が permit を返してから眠る | `GatedExecutor::sleep_released`。permit を取った呼び出しの中（使い回しの中ではない）で、ほかの待つ系の permit を持たないときだけ返して眠り、起きたら先着の後ろに並んで取り直す | 使い回しの中で返すと、外の呼び出しが持っているつもりの permit を手放す。ほかの permit を持ったまま取り直しを待つと W1 が破れる |
+
+変わる公開の口：
+
+- `fraktor-actor-port`：trait `WakeSignalFactory`
+- `fraktor-actor-adaptor-std`：`CondvarSignalFactory`
+- `fraktor-actor-kernel`：`kernel::dispatch::DispatcherPrerequisites`（`Setup`）
+
+`execution_permit.qnt` の新しい手（`wait` の結果の `WAITING`、渡しの `HANDED`、`sleep` と `wake`）は、
+`execution_permit_mbt_test.rs` が本物の `GatedExecutor` で再生する。負の対照は、許可を持ったまま待つ版
+（`waits-while-holding`）、返した許可を空けて後から来た呼び手に取らせる版（`leave-barges`）、許可を持ったまま眠る版
+（`sleeps-holding`）の 3 つで、どれも再生が最初に食い違う手で退ける。
+
+`execution_permit.qnt` の Apalache の検査（`quint-verify.json`）は、待つ手と眠る手を足して状態空間が大きくなり、
+PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足す前は 20 秒）。2 スレッドでは 1 つの系を待つスレッドは高々 1 本
+（持ち主は自分の系を待たない）なので、待ちの列を 1 枠（`waiters: int -> int`）で表し、`unwindAll` の渡し先を集合の畳み込みから
+`waiting` の直接の参照に変えた（意味は同じ）。それでも 5 手は約 190 秒かかるので、PR の検査を 4 手・90 秒、full を 5 手・
+300 秒にした（4 手で約 36 秒）。W1 の破れ（2 スレッド 2 系で許可を持ったまま待つ）は 4 手で起き、眠りの破れは 3 手で起きる
+ので、負の対照の深さは 4 手に収まる。それより深い道は、`quint run` の 100 本 × 30 手のランダムな再生（MBT）が受け持つ。
+
+`await_envelope` の眠りの 2 つの直し（PR #1376 のレビュー）：
+
+- 到着の通知（`ArrivalNotice`）を持たない境界では、境界を permit を持ったまま 1 回 `POLL_SLICE`（1 ms）だけ見て、見るたびに
+  長さ 0 の `sleep_released` で待っている呼び手に permit を渡す。permit を返したまま境界から取り出すと、取り出した封筒を列に
+  積む前に別の呼び手が同じ境界から後の封筒を取り出して先に届けられ、同じ送り手から同じ宛先への順序（I9）が崩れる。待った時間は
+  時計があれば時計で数え、permit を取り直すのに掛かった時間も待ちに含める
+- permit を待つ系では、到着の通知の 1 回の眠りを 10 ms（`SHARED_ARRIVAL_SLICE`）までにする。通知の旗は 1 つなので、同時に眠る
+  呼び手のうち 1 人が旗を取ると、ほかは通知を受けずに眠り続ける。短く眠って仕事があるかを見直す

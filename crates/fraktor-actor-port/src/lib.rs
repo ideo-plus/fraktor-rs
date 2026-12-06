@@ -25,6 +25,7 @@ pub mod supervision;
 pub mod sync;
 mod task_spawner;
 mod time;
+mod wake_signal_factory;
 
 pub use async_wake_signal::AsyncWakeSignal;
 pub use boundary::Transport;
@@ -36,3 +37,4 @@ pub use host::{execution_host, ExecutionHost, PanicPayload};
 pub use rejected_execution::RejectedExecution;
 pub use task_spawner::TaskSpawner;
 pub use time::Clock;
+pub use wake_signal_factory::WakeSignalFactory;

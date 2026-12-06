@@ -41,7 +41,7 @@ use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::executor_id::ExecutorId;
-use super::gated_executor::GatedExecutor;
+use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
@@ -192,6 +192,9 @@ const MANUAL_THROUGHPUT: u32 = 5;
 /// How long a wait on a boundary without a wake signal polls the boundary
 /// before it looks at the mailboxes again.
 const POLL_SLICE: Duration = Duration::from_millis(1);
+/// The longest one sleep for an arrival lasts in a system whose callers wait
+/// for the permit (#256).
+const SHARED_ARRIVAL_SLICE: Duration = Duration::from_millis(10);
 
 /// The key the executor finds an actor's entry by: the identifier and the
 /// generation of its handle.
@@ -3157,6 +3160,13 @@ impl SharedTables {
   }
 
   /// Installs the dispatcher registry that creation verifies against.
+  /// Takes the dispatchers of `setup`, if it holds them.
+  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
+    if let Some(dispatchers) = setup.get::<Dispatchers>() {
+      self.set_dispatchers(dispatchers.clone());
+    }
+  }
+
   pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
@@ -7126,6 +7136,31 @@ impl SharedTables {
     report.delivered > 0
   }
 
+  /// Runs `sleep`, giving the permit of the system back for its length when
+  /// other callers wait for it and this call took the permit itself, not
+  /// reused one further out on its stack (#256). A caller that sleeps while
+  /// it holds the permit would keep every waiter asleep with it.
+  fn sleep_released<R>(&self, sleep: impl FnOnce() -> R) -> R {
+    match self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)) {
+      | Some(gate) => gate.sleep_released(sleep),
+      | None => sleep(),
+    }
+  }
+
+  /// Returns how long one sleep for an arrival may last. In a system whose
+  /// callers wait for the permit, several callers may sleep on the one
+  /// arrival signal at once, and one that wakes takes the signal from the
+  /// others; each sleep is kept short so that the others look again for
+  /// work (#256).
+  fn arrival_sleep(&self, wait: Duration) -> Duration {
+    let shared = self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)).is_some_and(|gate| gate.waits());
+    if shared {
+      wait.min(SHARED_ARRIVAL_SLICE)
+    } else {
+      wait
+    }
+  }
+
   /// Does what a run left, now that the actor is back in its mailbox.
   fn finish_run(&self) {
     self.fire_due_timers();
@@ -7379,13 +7414,21 @@ impl SharedTables {
     }
     let wait_cap = self.time_until_next_timer().map_or(max, |wait| max.min(wait));
     let Some(arrivals) = self.arrivals.clone() else {
+      // The boundary is polled holding the permit, so that an envelope taken
+      // from it is queued before another caller can take a later one; the
+      // permit is handed to the callers that wait between the polls (#256).
+      let started = self.now_opt();
       let mut waited = Duration::ZERO;
       while waited < wait_cap {
         let slice = (wait_cap - waited).min(POLL_SLICE);
         if let Some(envelope) = self.boundary.poll_within(slice) {
           self.manual.submit(ManualTask::Envelope(envelope));
         }
-        waited += slice;
+        self.sleep_released(|| ());
+        waited = match (started, self.now_opt()) {
+          | (Some(started), Some(now)) => now.saturating_sub(started).max(waited + slice),
+          | _ => waited + slice,
+        };
         self.fire_due_timers();
         if has_work(self) {
           return true;
@@ -7402,10 +7445,15 @@ impl SharedTables {
         shared.now_opt()
       }
     };
+    // A caller that sleeps without the permit (#256) may find on waking
+    // that another thread set a timer it must not sleep past; it returns, and
+    // its caller waits again against the new deadline.
+    let first_timer = self.earliest_timer_deadline();
+    let timers_moved = |shared: &Self| shared.earliest_timer_deadline() != first_timer;
     let Some(start) = wait_clock(self) else {
-      while arrivals.wait(wait_cap) {
-        if has_work(self) {
-          return true;
+      while self.sleep_released(|| arrivals.wait(self.arrival_sleep(wait_cap))) {
+        if has_work(self) || timers_moved(self) {
+          return has_work(self);
         }
       }
       return has_work(self);
@@ -7426,10 +7474,13 @@ impl SharedTables {
         self.fire_due_timers();
         return has_work(self);
       }
-      let signaled = arrivals.wait(deadline - now);
+      let signaled = self.sleep_released(|| arrivals.wait(self.arrival_sleep(deadline - now)));
       self.fire_due_timers();
       if has_work(self) {
         return true;
+      }
+      if timers_moved(self) {
+        return false;
       }
       if signaled {
         if wait_clock(self).is_some_and(|reading| reading > now) {
@@ -9363,8 +9414,10 @@ impl Executor {
   /// as an actor's `receive` does when it calls back into its system, reuses
   /// it and runs `work` on the same shared executor, as Pekko lets `receive` reach the
   /// system (`ActorCell.scala:568-585`). Another thread is refused at once
-  /// with "already borrowed: re-entrant or concurrent use" until stage 5
-  /// (#256). A call reuses the permit when the gate records the caller's
+  /// with "already borrowed: re-entrant or concurrent use", unless the
+  /// system's setup holds `DispatcherPrerequisites`: then it waits for the
+  /// permit (#256, `GatedExecutor::take_permit`). A call reuses the permit
+  /// when the gate records the caller's
   /// execution context as its holder. The execution host names the context:
   /// a `std` build names each thread, whatever the boundary names (#688). A
   /// host that cannot tell contexts apart, as in a `no_std` build, leaves it
@@ -9373,7 +9426,7 @@ impl Executor {
   pub(crate) fn lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Self::with_reused_permit(gate.executor(), work);
+      return Self::with_reused_permit(gate, work);
     }
     Self::with_permit(gate, gate.take_permit(), declared, work)
   }
@@ -9402,14 +9455,16 @@ impl Executor {
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Some(Self::with_reused_permit(gate.executor(), work));
+      return Some(Self::with_reused_permit(gate, work));
     }
     let permit = gate.try_take_permit()?;
     Some(Self::with_permit(gate, permit, declared, work))
   }
 
   /// Escalates the delivery before it reaches the outer actor's catcher.
-  fn with_reused_permit<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
+  fn with_reused_permit<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
+    let executor = gate.executor();
+    let _reuse = gate.enter_reuse();
     crate::kernel::execution_host::settle_unwind(
       || work(executor),
       || {
@@ -9430,7 +9485,7 @@ impl Executor {
   /// callbacks run after the permit is given back.
   fn with_permit<R>(
     gate: &GatedExecutor,
-    permit: spin::MutexGuard<'_, ()>,
+    permit: Permit<'_>,
     declared: Option<usize>,
     work: impl FnOnce(&Executor) -> R,
   ) -> R {
