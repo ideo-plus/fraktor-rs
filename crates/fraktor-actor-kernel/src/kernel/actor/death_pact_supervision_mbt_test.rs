@@ -258,7 +258,7 @@ impl World {
       }
     });
     for class in [EventClass::of::<UnhandledMessage>(), EventClass::of::<Error>()] {
-      assert!(system.event_stream().subscribe(Some(events.clone()), class).expect("subscribe the recorder"));
+      assert!(system.event_stream().subscribe(Some(events.clone()), class));
     }
 
     let monitor_recorded = recorded.clone();

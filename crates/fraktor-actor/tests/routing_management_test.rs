@@ -223,7 +223,7 @@ fn group_router_ignores_adjust_pool_size_as_unhandled() {
     let unhandled = Arc::clone(&unhandled);
     move || UnhandledCollector { recipients: Arc::clone(&unhandled) }
   }));
-  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<UnhandledMessage>()));
 
   let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
     kind: GroupKind::RoundRobin,
@@ -351,7 +351,7 @@ fn stopped_router_forwards_subsequent_messages_to_dead_letters() {
     let dl_count = Arc::clone(&dl_count);
     move || DeadLetterCollector { count: Arc::clone(&dl_count) }
   }));
-  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
 
   let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
     kind: GroupKind::RoundRobin,

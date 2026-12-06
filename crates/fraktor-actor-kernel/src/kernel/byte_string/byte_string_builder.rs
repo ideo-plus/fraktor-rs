@@ -64,6 +64,14 @@ impl ByteStringBuilder {
     self
   }
 
+  /// Returns whether no byte has been added.
+  ///
+  /// Corresponds to Pekko's `isEmpty`.
+  #[must_use]
+  pub fn is_empty(&self) -> bool {
+    self.chunks.is_empty() && self.pending.is_empty()
+  }
+
   /// Returns a byte string of every byte added so far, in the order they were
   /// added. The builder can still be used after this, and a returned byte
   /// string never changes when more bytes are added.

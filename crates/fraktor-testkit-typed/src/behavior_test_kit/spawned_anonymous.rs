@@ -35,7 +35,7 @@ impl SpawnedAnonymous {
   /// Expects a child that runs `behavior`.
   ///
   /// Mirrors `Effect.SpawnedAnonymous(behavior)`, which has no reference.
-  pub fn new<U: 'static>(behavior: Behavior<U>) -> Self {
+  pub fn new<U: Send + 'static>(behavior: Behavior<U>) -> Self {
     Self { behavior: ChildBehavior::new(behavior), child: None }
   }
 

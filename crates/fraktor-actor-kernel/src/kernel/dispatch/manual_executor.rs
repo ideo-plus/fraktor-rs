@@ -58,7 +58,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// empty.
   pub(crate) fn new(key: usize, signal: Option<Arc<dyn WakeSignal>>, locks: &dyn LockFactory) -> Self {
     Self {
-      tasks: LockCell::new(locks.new_lock(), Some(ManualQueue::new())),
+      tasks: LockCell::new(locks.new_lock(), "ManualExecutor::tasks", Some(ManualQueue::new())),
       user_guardian: None,
       signal,
       key,
@@ -177,18 +177,19 @@ impl<C: MailboxCell> ManualExecutor<C> {
   }
 
   pub(crate) fn return_run(&self, returned: &AtomicBool) -> bool {
-    self.update_readiness(|_| returned.store(true, Ordering::Relaxed))
-  }
-
-  fn finish_user_turn(&self) -> bool {
-    self.update_readiness(|queue| queue.user_busy = false)
-  }
-
-  fn update_readiness(&self, update: impl FnOnce(&mut ManualQueue<C>)) -> bool {
     self.tasks.with(|tasks| {
       let Some(queue) = tasks else { return false };
       let was_ready = queue.runnable_index(self.user_guardian).is_some();
-      update(queue);
+      returned.store(true, Ordering::Relaxed);
+      !was_ready && queue.runnable_index(self.user_guardian).is_some()
+    })
+  }
+
+  fn finish_user_turn(&self) -> bool {
+    self.tasks.with(|tasks| {
+      let Some(queue) = tasks else { return false };
+      let was_ready = queue.runnable_index(self.user_guardian).is_some();
+      queue.user_busy = false;
       !was_ready && queue.runnable_index(self.user_guardian).is_some()
     })
   }

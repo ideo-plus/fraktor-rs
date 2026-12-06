@@ -126,7 +126,7 @@ fn add_markers_to_logging() {
   let mut spec = FraktorSpec::new("MarkerLoggingSpec");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()));
   let logging = marker_logging(spec.system(), i32::MIN);
 
   // `markerLogging.info(LogMarker.Security, "This is a security problem")`
@@ -153,7 +153,7 @@ fn allow_cause_exceptions_in_error_messages() {
   let mut spec = FraktorSpec::new("MarkerLoggingSpec");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Error>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Error>()));
   let logging = marker_logging(spec.system(), i32::MAX);
 
   // `markerLogging.error(LogMarker.Security, new MyException("Security Exception"), "this is a security crash")`
@@ -199,7 +199,7 @@ fn expand_a_non_primitive_array_argument_into_separate_template_placeholders() {
   let mut spec = FraktorSpec::new("MarkerLoggingSpec");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()));
   let logging = marker_logging(spec.system(), 0);
 
   // `system.eventStream.publish(TestEvent.Mute(EventFilter.info()))` is
@@ -223,7 +223,7 @@ fn expand_a_primitive_array_argument_into_separate_template_placeholders() {
   let mut spec = FraktorSpec::new("MarkerLoggingSpec");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()));
   let logging = marker_logging(spec.system(), 0);
 
   // `markerLogging.info(LogMarker.Security, "{} {} {}", Array(1, 2, 3))`

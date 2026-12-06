@@ -19,7 +19,7 @@
 use alloc::sync::Arc;
 use core::convert::Infallible;
 
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
 use crate::actor_ref::ActorRefImpl;
 
@@ -45,5 +45,9 @@ impl<T> ActorRefImpl<Infallible> for NothingRef<T> {
 
   fn uid(&self) -> i32 {
     self.target.uid()
+  }
+
+  fn classic_ref(&self) -> Option<ClassicActorRef> {
+    self.target.classic_ref()
   }
 }

@@ -1006,8 +1006,9 @@ def test_issue_556_unlisted_28_specs_registered_in_ledger() -> None:
     for node_id, (expected_cases, expected_testkit, expected_flags) in expected.items():
         node = by_id[node_id]
         assert node.get("kind") == "test", (node_id, node.get("kind"))
-        assert node.get("status") == "unported", (node_id, node.get("status"))
-        assert "verified_against" not in node, (node_id, node.get("verified_against"))
+        assert node.get("status") in ("unported", "red", "green"), (node_id, node.get("status"))
+        if node.get("status") == "unported":
+            assert "verified_against" not in node, (node_id, node.get("verified_against"))
         assert node.get("pekko", {}).get("test_cases_approx") == expected_cases, (
             node_id, node.get("pekko", {}).get("test_cases_approx"),
         )

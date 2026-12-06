@@ -63,6 +63,14 @@
 // - The original waits for `whenTerminated` (cases 7, 10, 14 and 18); the port
 //   waits for `when_terminated()` with the same limit, or with
 //   `TERMINATION_WAIT` where the original waits without one.
+// - Cases 6, 7, 8 and 10 wait for the end the way the original does (its
+//   latch, `whenTerminated` or the future `terminate()` returns) instead of
+//   reading it right after `terminate()`, so they hold whether `terminate()`
+//   ends the system before it returns or only starts the end, as the
+//   original's does (`ActorSystem.scala:1120-1135`). Each system attaches the
+//   wait driver, so the wait drives it on the test's thread. Case 6 waits for
+//   `when_terminated()` in place of the original's latch: the callbacks have
+//   all run once it completes (case 7).
 // - Case 7: the original's scheduler calls `terminate()` on another thread
 //   200 ms later. A system is driven from one thread until stage 5 of #234
 //   (#256), so the test calls `terminate()` itself and checks the order the
@@ -308,19 +316,26 @@ fn logs_dead_letters_sent_without_sender_reference() {
 // Original: "run termination callbacks in order" (ActorSystemSpec.scala:215-235, R1/P1)
 #[test]
 fn runs_termination_callbacks_in_order() {
-  let mut system = ActorSystem::new("TerminationCallbacksOrder", Arc::new(ChannelBoundary::new()));
+  let mut system = ActorSystem::new("TerminationCallbacks", Arc::new(ChannelBoundary::new()));
+  fraktor_actor::adaptor::attach_wait_driver(&system);
   let order = Arc::new(Mutex::new(Vec::new()));
 
-  for index in 1..=10 {
+  for index in 1..=10_u64 {
     let order = Arc::clone(&order);
     system
       .register_on_termination(move || {
+        std::thread::sleep(Duration::from_millis(index % 3));
         order.lock().expect("order lock").push(index);
       })
       .expect("live system accepts termination callback");
   }
 
   system.terminate();
+  // Original: `Await.ready(latch, 5.seconds)`.
+  assert!(
+    system.when_terminated().try_await_result(Duration::from_secs(5)).is_ok(),
+    "the termination callbacks did not run in time"
+  );
 
   assert_eq!(*order.lock().expect("order lock"), vec![10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
 }
@@ -328,7 +343,8 @@ fn runs_termination_callbacks_in_order() {
 // Original: "awaitTermination after termination callbacks" (ActorSystemSpec.scala:237-251, R2/P2)
 #[test]
 fn completes_termination_after_termination_callbacks() {
-  let mut system = ActorSystem::new("TerminationCallbacksAwait", Arc::new(ChannelBoundary::new()));
+  let mut system = ActorSystem::new("AwaitTermination", Arc::new(ChannelBoundary::new()));
+  fraktor_actor::adaptor::attach_wait_driver(&system);
   let when_terminated = system.when_terminated();
   let callback_was_run = Arc::new(AtomicBool::new(false));
   let completed_during_callback = Arc::new(AtomicBool::new(true));
@@ -338,6 +354,7 @@ fn completes_termination_after_termination_callbacks() {
 
   system
     .register_on_termination(move || {
+      std::thread::sleep(Duration::from_millis(50));
       seen.store(future.is_completed(), Ordering::SeqCst);
       flag.store(true, Ordering::SeqCst);
     })
@@ -381,6 +398,7 @@ fn rejects_termination_callback_when_already_terminated() {
 #[test]
 fn runs_or_rejects_termination_callback_when_shutting_down() {
   let mut system = ActorSystem::new("RejectedExecution-2", Arc::new(ChannelBoundary::new()));
+  fraktor_actor::adaptor::attach_wait_driver(&system);
   let count = Arc::new(AtomicUsize::new(0));
 
   system.terminate();
@@ -408,17 +426,22 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
 #[test]
 fn returns_is_terminated_status_correctly() {
   let mut system = ActorSystem::new("IsTerminatedStatus", Arc::new(ChannelBoundary::new()));
+  fraktor_actor::adaptor::attach_wait_driver(&system);
   let root = ActorPath::from_string("pekko://IsTerminatedStatus").expect("the root path parses");
   let wt = system.when_terminated();
   assert!(!wt.is_completed(), "the end must not be complete while the system runs");
 
   let f = system.terminate();
-  let terminated = wt.result().expect("the system has terminated").expect("a normal end");
+  // Original: `Await.result(wt, 10.seconds)`.
+  let terminated =
+    wt.try_await_result(Duration::from_secs(10)).expect("the system did not end in time").expect("a normal end");
   assert!(system.when_terminated().is_completed());
   assert_eq!(terminated.target().path(), root);
   assert!(terminated.address_terminated());
   assert!(terminated.existence_confirmed());
-  let from_terminate = f.result().expect("terminate answers the same end").expect("a normal end");
+  // Original: `Await.result(f, 10.seconds)`.
+  let from_terminate =
+    f.try_await_result(Duration::from_secs(10)).expect("terminate answers the same end").expect("a normal end");
   assert_eq!(terminated, from_terminate);
 }
 

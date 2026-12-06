@@ -56,7 +56,9 @@ pub const CONSISTENT_HASHING_GROUP_FQCN: &str = "org.apache.pekko.routing.Consis
 /// values (precedents: #154 D1, G0b decision E, #192 E1). The original
 /// maps a short name to a class name and instantiates it by reflection;
 /// the port names the kind directly and keeps any other string as
-/// [`Custom`](Self::Custom) for the interpretation step to refuse.
+/// [`Custom`](Self::Custom) for the interpretation step to look up in
+/// a [`CustomRouterRegistry`](super::CustomRouterRegistry), refusing a
+/// name nothing is registered under.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RouterSelection {
   /// `from-code`: the code supplies the router.
@@ -90,7 +92,8 @@ pub enum RouterSelection {
   /// `consistent-hashing-group`.
   ConsistentHashingGroup,
   /// Any other string, kept unchecked; in the original it is passed
-  /// to reflection as a class name.
+  /// to reflection as a class name, in the port it names a user's
+  /// router.
   Custom(String),
 }
 
@@ -104,7 +107,8 @@ impl RouterSelection {
   /// of `NoRouter` is the exception: the original returns `NoRouter`
   /// only for the string `"from-code"` and fails to instantiate the
   /// class name at startup, so [`NO_ROUTER_FQCN`] is `Custom` here and
-  /// the interpretation step refuses it, as the original does.
+  /// the interpretation step refuses it unless a user's router is
+  /// registered under it.
   pub fn from_setting(value: &str) -> Self {
     match value {
       | "from-code" => Self::FromCode,

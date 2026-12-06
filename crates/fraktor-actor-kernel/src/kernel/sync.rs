@@ -29,10 +29,12 @@
 //! default for a system that one thread drives.
 
 mod lock_cell;
+mod owner_record;
 mod reentrant_monitor;
 mod spin_lock_factory;
 
 pub(crate) use lock_cell::LockCell;
+pub(crate) use owner_record::OwnerRecord;
 pub(crate) use reentrant_monitor::ReentrantMonitor;
 pub use spin_lock_factory::SpinLockFactory;
 

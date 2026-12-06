@@ -35,10 +35,7 @@ mod test_actor_ignore_mbt_test;
 
 fn dead_letter_listener(system: &mut ActorSystem) -> TestProbe {
   let listener = TestProbe::with_name(system, "listener");
-  system
-    .event_stream()
-    .subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>())
-    .expect("subscribe to DeadLetter");
+  system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
   listener
 }
 

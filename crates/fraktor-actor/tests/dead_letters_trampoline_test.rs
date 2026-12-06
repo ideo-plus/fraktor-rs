@@ -9,7 +9,7 @@
 //
 // Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
 //
-// Licensed under the Apache License, version 2.0. See LICENSE-APACHE and NOTICE
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
@@ -113,7 +113,7 @@ fn subscribe_resender(system: &mut ActorSystem, target: ActorRef, final_number: 
     }
   });
   let stream = system.event_stream();
-  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("a subscriber");
+  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>());
   log
 }
 

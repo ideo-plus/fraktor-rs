@@ -262,7 +262,12 @@ impl ActorRef {
   }
 
   /// Returns the incarnation identifier displayed with this actor's path.
-  pub(crate) const fn uid(&self) -> i32 {
+  ///
+  /// Mirrors `ActorPath.uid`. It is zero for a handle that names no
+  /// incarnation, such as a guardian or the dead letters. The typed layer
+  /// tells two incarnations at one path apart by it, as Pekko's typed
+  /// `ActorRef` equality does through the classic reference it wraps.
+  pub const fn uid(&self) -> i32 {
     self.uid
   }
 
@@ -699,9 +704,15 @@ impl fmt::Debug for ActorRef {
 /// Mirrors `org.apache.pekko.actor.ActorRef.toString`, which writes the path
 /// and adds `#<uid>` only when the reference names an incarnation. A `uid`
 /// of [`UNDEFINED_UID`] names none, so guardians, dead letters, temporary
-/// repliers and unresolved references render as `Actor[<path>]`.
+/// repliers and unresolved references render as `Actor[<path>]`. A handle
+/// of a test actor renders as `TestActor[<path>]`, as
+/// `org.apache.pekko.testkit.TestActorRef.toString` overrides it.
 impl fmt::Display for ActorRef {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    #[cfg(feature = "test-support")]
+    if self.kind == ActorRefKind::TestActor {
+      return write!(formatter, "TestActor[{}]", self.path);
+    }
     if self.uid == UNDEFINED_UID {
       write!(formatter, "Actor[{}]", self.path)
     } else {

@@ -410,7 +410,7 @@ impl Default for ReceiveTimeoutDriver {
         });
       }
     });
-    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
+    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let delivered = Arc::new(AtomicI64::new(0));
     let restarts = Arc::new(AtomicI64::new(0));

@@ -438,7 +438,7 @@ impl World {
         self.system.dead_letters(),
       );
       match outcome {
-        | RunOutcome::Failed { message, .. } => timer_failure(&message),
+        | RunOutcome::Failed { message, .. } => timer_failure(message.as_deref().unwrap_or_default()),
         | _ => "",
       }
     };

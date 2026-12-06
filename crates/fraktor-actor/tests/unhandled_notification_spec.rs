@@ -143,11 +143,7 @@ fn senders(spec: &mut FraktorSpec) -> [ActorRef; 3] {
 
 fn subscribe_to_unhandled(spec: &mut FraktorSpec) -> TestProbe {
   let subscriber = TestProbe::new(spec.system_mut());
-  spec
-    .system()
-    .event_stream()
-    .subscribe(Some(subscriber.ref_handle()), EventClass::of::<UnhandledMessage>())
-    .expect("the probe is not null");
+  spec.system().event_stream().subscribe(Some(subscriber.ref_handle()), EventClass::of::<UnhandledMessage>());
   subscriber
 }
 
@@ -232,10 +228,7 @@ fn unhandled_is_reported_as_a_warning_to_the_event_sink() {
   for input in Input::all() {
     for sender in &senders {
       input.tell(&empty, sender);
-      expected.push((
-        empty.path().to_string(),
-        format!("unhandled message from Actor[{}]: {}", sender.path(), input.warning_form()),
-      ));
+      expected.push((empty.path().to_string(), format!("unhandled message from {sender}: {}", input.warning_form())));
     }
   }
   spec.system_mut().run_until_idle();

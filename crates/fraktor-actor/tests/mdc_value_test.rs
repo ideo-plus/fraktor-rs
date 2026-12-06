@@ -38,7 +38,7 @@ struct Opaque;
 fn the_integer_one_the_string_one_and_a_user_type_reach_a_subscriber() {
   let mut spec = FraktorSpec::new("MdcValueDelivery");
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Warning>()).unwrap());
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Warning>()));
   let mut log = LogPublisher::new(&stream, "MdcValueDelivery", LogClass::new(0));
   let mut mdc = Mdc::new();
   mdc.insert(String::from("number"), MdcValue::from(1_i32));

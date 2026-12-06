@@ -31,7 +31,7 @@ fn g0f_review_d_republished_message_reaches_the_payload_type_subscriber() {
   let bus = EventStream::new(spec.system().downgrade(), false);
   let mut probe = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(probe.ref_handle()), EventClass::of::<Event>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(probe.ref_handle()), EventClass::of::<Event>()));
 
   // An already-received message whose payload is an `Event`.
   let received = Message::new(Event(7));

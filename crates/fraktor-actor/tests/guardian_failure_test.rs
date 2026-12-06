@@ -402,11 +402,7 @@ fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
       dead_recorded.lock().unwrap().push(event.clone());
     }
   });
-  world
-    .system
-    .event_stream()
-    .subscribe(Some(dead_listener), EventClass::of::<DeadLetter>())
-    .expect("the listener is not null");
+  world.system.event_stream().subscribe(Some(dead_listener), EventClass::of::<DeadLetter>());
 
   let suppressed: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let suppressed_recorded = Arc::clone(&suppressed);
@@ -415,11 +411,7 @@ fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
       suppressed_recorded.lock().unwrap().push(event.clone());
     }
   });
-  world
-    .system
-    .event_stream()
-    .subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>())
-    .expect("the listener is not null");
+  world.system.event_stream().subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>());
 
   world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the first Kill was not delivered");
@@ -468,11 +460,7 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
       recorded.lock().unwrap().push(event.clone());
     }
   });
-  world
-    .system
-    .event_stream()
-    .subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>())
-    .expect("the listener is not null");
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>());
 
   world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the Kill was not delivered");
@@ -884,11 +872,7 @@ fn stop_user_guardian_twice_and_after_termination_is_idempotent() {
       recorded.lock().unwrap().push(event.clone());
     }
   });
-  world
-    .system
-    .event_stream()
-    .subscribe(Some(listener), EventClass::of::<DeadLetter>())
-    .expect("the listener is not null");
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
 
   let user = world.user_guardian();
   world.system.stop(&user);

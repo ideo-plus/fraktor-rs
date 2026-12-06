@@ -51,9 +51,48 @@ fn clones_bound_generic(receiver: &Expr, cx: &FnContext<'_>) -> bool {
   param_with(receiver, "Clone", cx) || cx.returns_bound("Clone")
 }
 
+/// The drop of the old value that an assignment under a live guard replaces,
+/// when the place is reached through a field that holds a trait object or a
+/// closure (#868: `*self.event_sink.lock() = Some(sink)`).
+pub(super) fn replaced_value(left: &Expr, cx: &FnContext<'_>) -> Option<String> {
+  let field = fields_on_the_way(left).into_iter().find(|field| cx.field_holds_foreign(field))?;
+  Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
+}
+
+/// The same drop when the place is written through a bound guard, judged by
+/// the fields the guard was taken through
+/// (`let mut slot = self.event_sink.lock(); *slot = Some(sink);`).
+pub(super) fn replaced_through_guard(fields: &[String], cx: &FnContext<'_>) -> Option<String> {
+  let field = fields.iter().find(|field| cx.field_holds_foreign(field))?;
+  Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
+}
+
+/// The name of the parameter closure that `call` runs (`read(cell)`).
+pub(super) fn called_param(call: &ExprCall, cx: &FnContext<'_>) -> Option<String> {
+  let Expr::Path(path) = strip_parens(&call.func) else {
+    return None;
+  };
+  let name = path.path.get_ident()?.to_string();
+  cx.is_closure_param(&name).then_some(name)
+}
+
+/// The name of the parameter closure that `argument` hands over, by value or
+/// by reference (`map(read)`, `for_each(&mut f)`).
+pub(super) fn passed_param(argument: &Expr, cx: &FnContext<'_>) -> Option<String> {
+  let inner = match strip_parens(argument) {
+    | Expr::Reference(reference) => strip_parens(&reference.expr),
+    | other => other,
+  };
+  let Expr::Path(path) = inner else {
+    return None;
+  };
+  let name = path.path.get_ident()?.to_string();
+  cx.is_closure_param(&name).then_some(name)
+}
+
 /// The names of the fields read on the way to `expr`, through method calls,
 /// indexing, `?`, `&`, `*` and parentheses.
-fn fields_on_the_way(expr: &Expr) -> Vec<String> {
+pub(super) fn fields_on_the_way(expr: &Expr) -> Vec<String> {
   let mut fields = Vec::new();
   let mut current = expr;
   loop {
@@ -94,15 +133,7 @@ pub(super) fn call(call: &ExprCall, cx: &FnContext<'_>) -> Option<String> {
 /// A closure parameter handed to a method, such as `iter.for_each(f)`, which
 /// calls it there.
 pub(super) fn closure_argument(argument: &Expr, cx: &FnContext<'_>) -> Option<String> {
-  let inner = match strip_parens(argument) {
-    | Expr::Reference(reference) => strip_parens(&reference.expr),
-    | other => other,
-  };
-  let Expr::Path(path) = inner else {
-    return None;
-  };
-  let ident = path.path.get_ident()?.to_string();
-  cx.is_closure_param(&ident).then(|| format!("クロージャ `{ident}`（引数に渡した先で呼ばれる）"))
+  passed_param(argument, cx).map(|name| format!("クロージャ `{name}`（引数に渡した先で呼ばれる）"))
 }
 
 /// A comparison operator with an operand that is a parameter typed with a
@@ -132,7 +163,7 @@ fn param_with(operand: &Expr, trait_name: &str, cx: &FnContext<'_>) -> bool {
   }
 }
 
-fn strip_parens(expr: &Expr) -> &Expr {
+pub(super) fn strip_parens(expr: &Expr) -> &Expr {
   match expr {
     | Expr::Paren(paren) => strip_parens(&paren.expr),
     | Expr::Group(group) => strip_parens(&group.expr),

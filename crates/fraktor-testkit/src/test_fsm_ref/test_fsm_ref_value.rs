@@ -300,8 +300,12 @@ where
     }
     self.check_not_terminated();
     let outcome = self.system.receive_directly(&self.actor_ref, Message::new(control), self.dead_letters.clone());
-    if let RunOutcome::Failed { message, .. } = outcome {
-      panic!("{message}");
+    if let RunOutcome::Failed { message, payload, .. } = outcome {
+      match (message, payload) {
+        | (Some(message), _) => panic!("{message}"),
+        | (None, Some(payload)) => std::panic::resume_unwind(payload),
+        | (None, None) => panic!("the actor failed without a message"),
+      }
     }
   }
 

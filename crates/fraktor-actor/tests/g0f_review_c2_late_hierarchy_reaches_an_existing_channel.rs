@@ -58,7 +58,7 @@ fn g0f_review_c2_late_hierarchy_reaches_an_existing_channel() {
 
   // The parent's channel exists with the subscriber on it.
   let subscriber = probe.ref_handle();
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()));
 
   // Declare the hierarchy after both channels already exist.
   bus.declare_subclass::<Child, Parent>();
@@ -69,6 +69,6 @@ fn g0f_review_c2_late_hierarchy_reaches_an_existing_channel() {
   let received: Child = probe.fish_for_specific_message(wait(), |message| message.downcast_ref::<Child>().copied());
   assert_eq!(received, Child);
 
-  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()));
   spec.terminate();
 }

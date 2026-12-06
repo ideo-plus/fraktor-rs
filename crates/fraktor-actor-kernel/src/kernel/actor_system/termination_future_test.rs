@@ -1,3 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
 //! Unit tests for the termination future and its failure.
 
 use alloc::string::ToString;
@@ -26,7 +42,7 @@ impl Wake for CountingWaker {
 }
 
 fn killed() -> TerminationFailure {
-  TerminationFailure::new("ActorKilledException", "Kill")
+  TerminationFailure::new("ActorKilledException", Some("Kill"))
 }
 
 #[test]
@@ -34,7 +50,7 @@ fn failure_reports_its_cause_and_message() {
   let failure = killed();
 
   assert_eq!(failure.cause_name(), "ActorKilledException");
-  assert_eq!(failure.message(), "Kill");
+  assert_eq!(failure.message(), Some("Kill"));
   assert_eq!(failure.to_string(), "actor system root guardian failed: ActorKilledException (Kill)");
   assert_eq!(failure, killed());
 }
@@ -51,7 +67,7 @@ fn future_starts_incomplete_and_reads_the_recorded_failure() {
   assert_eq!(future.result(), Some(Err(killed())));
 
   // A later completion keeps the first outcome, as a Pekko promise does.
-  assert!(future.complete(Err(TerminationFailure::new("Other", "later"))).is_empty());
+  assert!(future.complete(Err(TerminationFailure::new("Other", Some("later")))).is_empty());
   assert_eq!(future.result(), Some(Err(killed())));
 }
 

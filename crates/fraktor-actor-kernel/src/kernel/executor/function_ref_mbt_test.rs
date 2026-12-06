@@ -274,7 +274,7 @@ impl FunctionRefDriver {
         dead_counter.fetch_add(1, Ordering::SeqCst);
       }
     });
-    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
+    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let ref_ids = Arc::new(spin::Mutex::new(RefIds::new()));
     let ended_refs = Arc::new(spin::Mutex::new(Vec::new()));

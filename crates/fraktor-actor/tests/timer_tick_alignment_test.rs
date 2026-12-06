@@ -590,7 +590,7 @@ fn observe_short_fixed_rate(bounded: bool, stop_on_first: bool) -> ([u64; 5], us
       }
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
   let count = Arc::new(AtomicU64::new(0));
   let props = Props::new({
     let count = Arc::clone(&count);

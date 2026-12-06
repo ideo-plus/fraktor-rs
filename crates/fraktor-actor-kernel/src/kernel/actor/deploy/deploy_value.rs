@@ -24,6 +24,7 @@ use super::scope::Scope;
 use crate::kernel::actor::GroupRouterConfig;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::RouterConfig;
+use crate::kernel::sync::Arc;
 
 /// A deployment: the section that was read for a path, the router it
 /// was interpreted into, and the scope, dispatcher and mailbox it
@@ -73,7 +74,7 @@ impl Deploy {
   /// Mirrors `deployment.routerConfig.withFallback(props.routerConfig)`
   /// in the router branch of `LocalActorRefProvider.actorOf`. A
   /// `from-code` section is `NoRouter`, whose `withFallback` keeps the
-  /// router of `props`. A pool or group section wins whole: its router
+  /// router of `props`. A pool, group or user's router wins whole: its router
   /// head takes the default dispatcher, since the original's
   /// section-built routers read none, and the router of `props` is
   /// replaced even when it is of the other family. A pool size below
@@ -89,6 +90,7 @@ impl Deploy {
       | DeployedRouter::Group { kind, paths } => {
         props.with_group_router(GroupRouterConfig { kind: *kind, paths: paths.clone(), router_dispatcher: None })
       },
+      | DeployedRouter::Custom(config) => props.with_custom_router(Arc::clone(config)),
     }
   }
 }
