@@ -263,8 +263,8 @@ class CheckPrQueueTest(unittest.TestCase):
         installer = Path(__file__).resolve().parent / "install_heavy_queue.sh"
         lib, bin_dir = self.workspace / "lib", self.workspace / "bin"
         subprocess.run(
-            ["bash", str(installer)], env={**os.environ, "HEAVY_QUEUE_LIB": str(lib), "HEAVY_QUEUE_BIN": str(bin_dir)},
-            check=True, capture_output=True, timeout=TIMEOUT,
+            ["bash", str(installer)], env={**os.environ, "HEAVY_QUEUE_LIB": "lib", "HEAVY_QUEUE_BIN": "bin"},
+            check=True, capture_output=True, timeout=TIMEOUT, cwd=self.workspace,
         )
         link = bin_dir / "heavy-queue"
         self.assertEqual(link.resolve(), (lib / "check_pr_queue.py").resolve())
@@ -425,11 +425,36 @@ class CheckPrQueueTest(unittest.TestCase):
         table = queue.parse_processes(
             " 100 1 10:00 /usr/bin/python3\n"
             " 101 100 00:00 (ps)\n"
-            " 102 100 00:00 /usr/bin/python3\n"
             " 200 1 10:00 /usr/bin/python3\n"
-            " 201 200 05:00 /bin/bash\n",
+            " 201 200 05:00 /bin/bash\n"
+            " 300 1 10:00 /usr/bin/python3\n"
+            " 301 300 03:00 /usr/bin/python3\n",
         )
-        self.assertEqual(set(queue.command_starts(table)), {200, 1})
+        self.assertEqual(set(queue.command_starts(table)), {200, 300, 1})
+
+    def test_a_ticket_that_asked_for_fewer_slots_does_not_hold_up_the_others(self) -> None:
+        queue = load_queue_module()
+        tickets = [
+            dataclasses.replace(ticket(queue, "00-a", "o/a"), started=True),
+            dataclasses.replace(ticket(queue, "01-b", "o/b"), requested=1),
+            ticket(queue, "02-a", "o/a"),
+        ]
+        self.assertFalse(queue.may_start(tickets, 1, 2))
+        self.assertTrue(queue.may_start(tickets, 2, 2))
+        older = [ticket(queue, "00-older", None), dataclasses.replace(ticket(queue, "01-older", None), requested=1)]
+        self.assertTrue(queue.may_start([*older, ticket(queue, "02-a", "o/a")], 2, 3))
+
+    def test_a_waiter_decides_and_marks_its_start_under_the_queue_lock(self) -> None:
+        self.queue.mkdir()
+        with (self.queue / ".start.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            a = self.start("a", slots=2)
+            time.sleep(1.5)
+            self.assertEqual(self.started(), [])
+            self.assertEqual(list(self.queue.glob("*.started")), [])
+        wait_until(lambda: self.started() == ["a"])
+        self.release("a")
+        self.finish(a)
 
     def test_a_ticket_that_writes_a_repository_is_started_only_by_its_marker(self) -> None:
         queue = load_queue_module()
@@ -665,11 +690,19 @@ class CheckPrQueueTest(unittest.TestCase):
         return json.loads(record.read_text(encoding="utf-8"))
 
     def test_the_repository_is_the_owner_and_name_of_origin(self) -> None:
-        for url in ("git@github.com:Ideo-Plus/Fraktor-RS.git", "https://github.com/ideo-plus/fraktor-rs"):
+        for url in (
+            "git@github.com:Ideo-Plus/Fraktor-RS.git", "https://github.com/ideo-plus/fraktor-rs",
+            "https://alice:secret@github.com/ideo-plus/fraktor-rs.git",
+        ):
             with self.subTest(url=url):
                 shutil.rmtree(self.workspace / "repo", ignore_errors=True)
                 record = self.run_in_git([["git", "init", "-q"], ["git", "remote", "add", "origin", url]])
                 self.assertEqual(record["repo"], "ideo-plus/fraktor-rs")
+
+    def test_credentials_in_origin_never_reach_the_ticket(self) -> None:
+        record = self.run_in_git([["git", "init", "-q"], ["git", "remote", "add", "origin", "https://alice:secret@git.example/repo.git"]])
+        self.assertNotIn("secret", json.dumps(record))
+        self.assertNotIn("alice", json.dumps(record))
 
     def test_without_origin_the_repository_is_the_git_common_directory(self) -> None:
         record = self.run_in_git([["git", "init", "-q"]])

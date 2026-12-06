@@ -9,6 +9,8 @@ src="$(cd "$(dirname "$0")" && pwd)"
 lib="${HEAVY_QUEUE_LIB:-$HOME/.local/lib/heavy-queue}"
 bin="${HEAVY_QUEUE_BIN:-$HOME/.local/bin}"
 mkdir -p "$lib" "$bin"
+# The link is resolved from $bin, so it must name the absolute directory.
+lib="$(cd "$lib" && pwd)"
 # Each file is replaced by a rename, so a run that starts meanwhile reads whole files.
 for module in check_pr_queue_rules.py check_pr_queue_tickets.py check_pr_queue.py; do
   cp "$src/$module" "$lib/.$module.tmp"

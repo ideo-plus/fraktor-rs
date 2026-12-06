@@ -57,36 +57,42 @@ def effective_slots(machine: int, requested: int | None) -> int:
     return machine if requested is None else min(machine, requested)
 
 
-def may_start(tickets: Sequence[Ticket], index: int, limit: int, now: float | None = None) -> bool:
-    """Whether tickets[index] may start now.
+def may_start(tickets: Sequence[Ticket], index: int, machine: int, now: float | None = None) -> bool:
+    """Whether tickets[index] may start now under the machine-wide limit `machine`.
 
-    An exclusive ticket starts only when no ticket at all is ahead of it, and no
+    Each ticket's limit is the machine-wide one, lowered by its own request. An
+    exclusive ticket starts only when no ticket at all is ahead of it, and no
     ticket behind it starts before it, so it is never pushed back. Otherwise,
-    while fewer than `limit` run, the earliest waiting priority ticket starts
+    while fewer than its limit run, the earliest waiting priority ticket starts
     (a ticket queued AGED_SECONDS before `now` counts as one; no ticket ages
-    when `now` is None), and without one the waiting ticket whose repository runs the fewest tickets
-    starts, the earlier one first among equals. A ticket of an
-    older copy (no repository written) decides by its own position, so it is
-    judged that way here, counts as running while it is among the first
-    `limit` tickets, and is never the one the fair order waits for.
+    when `now` is None), and without one the waiting ticket whose repository
+    runs the fewest tickets, the earlier one first among equals. Only tickets
+    whose own limit leaves room are chosen, so a ticket that asked for fewer
+    slots never holds up the others. A ticket of an older copy (no repository
+    written) decides by its own position, so it is judged that way here, counts
+    as running while it is within its own limit, and is never the one chosen.
     """
-    if tickets[index].exclusive:
+    def limit(ticket: Ticket) -> int:
+        return effective_slots(machine, ticket.requested)
+
+    own = tickets[index]
+    if own.exclusive:
         return index == 0
-    if tickets[index].repo is None:
+    if own.repo is None:
         ahead = tickets[:index]
-        return len(ahead) < limit and not any(ticket.exclusive for ticket in ahead)
+        return len(ahead) < limit(own) and not any(ticket.exclusive for ticket in ahead)
     running = [
         ticket for position, ticket in enumerate(tickets)
-        if ticket.started or (ticket.repo is None and position < limit)
+        if ticket.started or (ticket.repo is None and position < limit(ticket))
     ]
-    if len(running) >= limit:
+    if len(running) >= limit(own):
         return False
     per_repo = Counter(ticket.repo for ticket in running)
     candidates = []
     for position, ticket in enumerate(tickets):
         if ticket.exclusive:
             break
-        if not ticket.started and ticket.repo is not None:
+        if not ticket.started and ticket.repo is not None and len(running) < limit(ticket):
             aged = now is not None and now - ticket.enqueued >= AGED_SECONDS
             rank = 0 if ticket.priority or aged else 1 + per_repo[ticket.repo]
             candidates.append((rank, position))
@@ -127,8 +133,7 @@ def command_starts(table: Mapping[int, Process]) -> dict[int, float | None]:
     """Map each process that runs a child other than the queue's helpers to when its oldest such child began."""
     now, starts = time.time(), {}
     for parent, name, elapsed in table.values():
-        # A child named as its parent is forked but not yet running its own program.
-        if name in HELPER_NAMES or name == table.get(parent, (0, "", None))[1]:
+        if name in HELPER_NAMES:
             continue
         began = None if elapsed is None else now - elapsed
         known = starts.get(parent, began)

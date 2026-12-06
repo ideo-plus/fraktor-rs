@@ -17,6 +17,7 @@ limits are described in docs/design/heavy-queue.md.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import signal
 import subprocess
@@ -35,6 +36,7 @@ SLOTS_ENV = ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS")
 CONFIG_ENV = "HEAVY_QUEUE_CONFIG"
 QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
 HELD_ENV = "HEAVY_QUEUE_HELD"
+START_LOCK = ".start.lock"
 DEFAULT_SLOTS = 3
 POLL_SECONDS = 0.5
 REPORT_SECONDS = 60.0
@@ -92,47 +94,60 @@ def repository(worktree: str) -> str:
 
     url = git("config", "--get", "remote.origin.url")
     if url:
-        name = url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")
+        # Only what follows the last "@" of a part, so credentials in the URL never reach the ticket.
+        name = [part.rsplit("@", 1)[-1] for part in url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")]
         if len(name) >= 2 and name[-1] and name[-2]:
             return f"{name[-2]}/{name[-1]}".lower()
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     return common or str(Path(worktree).resolve())
 
 
-def wait_for_slot(directory: Path, own: str, requested: int | None, env: Mapping[str, str]) -> None:
+def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mapping[str, str]) -> None:
+    """Wait until the ticket at `path` may start, then mark it started.
+
+    The decision and the marker are made under one queue-wide lock, so two
+    waiters never both start on the same free slot before either marker exists.
+    """
     waited_since = time.monotonic()
     reported = None
     last_report = 0.0
     parents: dict[int, float | None] = {}
     parents_read = -PROCESS_SECONDS
-    while True:
-        if time.monotonic() - parents_read >= PROCESS_SECONDS:
-            parents = command_starts(process_table())
-            parents_read = time.monotonic()
-        mark_positional(directory)
-        tickets = with_running_owners(live_tickets(directory), parents)
-        names = [ticket.name for ticket in tickets]
-        if own not in names:
-            raise SystemExit("error: heavy-queue の順番待ちの札が消えました")
-        position = names.index(own)
-        limit = effective_slots(machine_slots(env), requested)
-        if may_start(tickets, position, limit, time.time()):
-            if reported is not None:
-                waited = int(time.monotonic() - waited_since)
-                print(f"heavy-queue: 順番が来ました（待ち {waited // 60} 分 {waited % 60} 秒）", file=sys.stderr)
-            return
-        now = time.monotonic()
-        state = (position, limit, tuple(names[:position]))
-        if state != reported or now - last_report >= REPORT_SECONDS:
-            ahead = "、".join(ticket.describe() for ticket in tickets[:position])
-            print(
-                f"heavy-queue: 順番待ち（前に {position} 本、同時実行の上限 {limit}、"
-                f"{config_path(env)} で変更可）。前の札: {ahead}",
-                file=sys.stderr,
-            )
-            reported = state
-            last_report = now
-        time.sleep(POLL_SECONDS)
+    with (directory / START_LOCK).open("a") as start_lock:
+        while True:
+            if time.monotonic() - parents_read >= PROCESS_SECONDS:
+                parents = command_starts(process_table())
+                parents_read = time.monotonic()
+            fcntl.flock(start_lock, fcntl.LOCK_EX)
+            try:
+                mark_positional(directory)
+                tickets = with_running_owners(live_tickets(directory), parents)
+                names = [ticket.name for ticket in tickets]
+                if path.name not in names:
+                    raise SystemExit("error: heavy-queue の順番待ちの札が消えました")
+                position = names.index(path.name)
+                machine = machine_slots(env)
+                if may_start(tickets, position, machine, time.time()):
+                    started_marker(path).touch()
+                    break
+            finally:
+                fcntl.flock(start_lock, fcntl.LOCK_UN)
+            limit = effective_slots(machine, requested)
+            now = time.monotonic()
+            state = (position, limit, tuple(names[:position]))
+            if state != reported or now - last_report >= REPORT_SECONDS:
+                ahead = "、".join(ticket.describe() for ticket in tickets[:position])
+                print(
+                    f"heavy-queue: 順番待ち（前に {position} 本、同時実行の上限 {limit}、"
+                    f"{config_path(env)} で変更可）。前の札: {ahead}",
+                    file=sys.stderr,
+                )
+                reported = state
+                last_report = now
+            time.sleep(POLL_SECONDS)
+    if reported is not None:
+        waited = int(time.monotonic() - waited_since)
+        print(f"heavy-queue: 順番が来ました（待ち {waited // 60} 分 {waited % 60} 秒）", file=sys.stderr)
 
 
 def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: str | None = None) -> int:
@@ -148,8 +163,7 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: s
         os.execvp(command[0], command)
     path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority)
     try:
-        wait_for_slot(directory, path.name, requested, env)
-        started_marker(path).touch()
+        wait_for_slot(directory, path, requested, env)
         child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
         forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
         signal.signal(signal.SIGTERM, forward)
@@ -210,7 +224,7 @@ def status(env: Mapping[str, str]) -> int:
             label = "実行中"
         elif ticket.legacy and not table:
             label = "旧版の札（実行中か順番待ちかは分からない）"
-        elif not ticket.legacy and may_start(tickets, index, effective_slots(machine, ticket.requested), now):
+        elif not ticket.legacy and may_start(tickets, index, machine, now):
             label = "開始するところ"
         else:
             waiting += 1
