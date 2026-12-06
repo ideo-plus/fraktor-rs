@@ -31,7 +31,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_testkit::test_kit::TestProbe;
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -271,4 +271,43 @@ fn post_restart_error_log_subscriber_panic_does_not_abort_supervision() {
   child.tell("boom", probe.ref_handle());
   let terminated = probe.expect_msg_terminated_within(TIMEOUT);
   assert_eq!(terminated.target(), &child);
+}
+
+/// Pekko's root guardian strategy logs `guardian failed, shutting down system`
+/// through its `LoggingAdapter` and then the `Stop` through `logFailure`, which
+/// publishes through `SupervisorStrategy.publish` and swallows subscriber
+/// exceptions (`actor/ActorRefProvider.scala:525-529`,
+/// `actor/FaultHandling.scala:404-427`). A user guardian whose
+/// `handleChildTerminated` hook fails therefore still shuts the system down
+/// when a synchronous subscriber fails on the guardian's `Error`.
+#[test]
+fn user_guardian_failure_log_subscriber_panic_does_not_abort_shutdown() {
+  let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(|| {
+    SupervisorStrategy::default_strategy().with_child_terminated(|_, _, _| panic!("user_hook_boom"))
+  }));
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
+    "userGuardianErrorSubscriberPanic",
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(UnwindCatcher),
+  );
+  system.event_stream().set_log_level(LogLevel::Debug);
+  let user = system.dead_letters().path().parent().with_child("user").to_string();
+  let subscriber = system.function_ref("panickingGuardianError", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<LogError>().is_some_and(|event| event.log_source() == user) {
+      panic!("synchronous Error subscriber fails on the user guardian");
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<LogError>()));
+  let child = system.actor_of(Props::new(|| FailingChild {
+    count: 0,
+    fail_pre_restart: false,
+    fail_post_restart: false,
+    fail_post_stop: false,
+  }));
+
+  system.stop(&child);
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "the system did not end after /user failed");
 }

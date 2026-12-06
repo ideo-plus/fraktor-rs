@@ -3814,9 +3814,12 @@ impl SharedTables {
       first = first.with_captured_cause(cause);
     }
     self.publish_failure_event(first);
+    // The root guardian's strategy logs `guardian failed` through its
+    // LoggingAdapter and then the `Stop` through `logFailure`
+    // (ActorRefProvider.scala:525-529, FaultHandling.scala:404-427).
     match failure {
       | Some(failure) => self.publish_supervision_failure(guardian, failure),
-      | None => self.publish_child_failure(guardian, cause_name, message, cause_payload),
+      | None => self.publish_cell_failure(guardian, cause_name, message, cause_payload),
     }
   }
 
@@ -9587,10 +9590,11 @@ impl SharedTables {
     self.publish_failure_event(event);
   }
 
-  /// Publishes the failure of a hook of `target` the way its cell logs it,
-  /// through `ActorCell.publish`: a failing `postStop`
-  /// (dungeon/FaultHandling.scala:254-257) or `handleChildTerminated`
-  /// (dungeon/FaultHandling.scala:335-339).
+  /// Publishes the failure of `target` the way its cell or its supervisor
+  /// logs it: a failing `postStop` (dungeon/FaultHandling.scala:254-257) or
+  /// `handleChildTerminated` (dungeon/FaultHandling.scala:335-339) through
+  /// `ActorCell.publish`, or a guardian's failure through the `logFailure`
+  /// of the strategy above it (FaultHandling.scala:404-427).
   fn publish_cell_failure(
     &self,
     target: &ActorRef,
