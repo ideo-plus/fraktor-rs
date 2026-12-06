@@ -272,7 +272,7 @@ impl EventStream {
     let bus = self.bus.clone();
     let debug = self.debug;
     let name = format!("{UNSUBSCRIBER_NAME}-{}", UNSUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed));
-    self.system.function_ref(&name, move |_sender: &ActorRef, message: Message| {
+    self.system.unsubscriber_ref(&name, &self.bus.downgrade(), move |_sender: &ActorRef, message: Message| {
       let Some(terminated) = message.downcast_ref::<Terminated>() else {
         return;
       };

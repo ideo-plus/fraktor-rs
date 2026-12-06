@@ -3158,3 +3158,47 @@ fn the_event_stream_debug_setting_makes_the_system_stream_publish_subscriptions(
 fn the_system_stream_publishes_no_subscription_without_the_event_stream_debug_setting() {
   assert!(subscription_debug_texts(ActorSystemSetup::empty()).is_empty());
 }
+
+/// A subscriber the unsubscriber watched at its start, which then subscribes
+/// again and stops before the executor takes that Register, gets the
+/// `watching` record of the Register before the records of its termination
+/// (#1429): the executor knows the unsubscriber's notices from its creation,
+/// not from the first notice it takes.
+#[test]
+fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(crate::kernel::actor::DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("UnsubscriberStartWatch", Arc::new(ChannelBoundary::new()), setup);
+  let stream = crate::kernel::event::EventStream::new(system.downgrade(), true);
+  let records = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&records);
+  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      recorded.lock().unwrap().push(debug.message().to_string());
+    }
+  });
+  let subscriber = system.function_ref("subscriber", |_sender: &ActorRef, _message: Message| {});
+  let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
+  stream.subscribe(Some(recorder), debug_channel).expect("the recorder is not null");
+  stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u8>()).expect("not null");
+  // The watches of a system start: made at once, with no notice.
+  let (unsubscriber, subscribers) = stream.start_unsubscriber_at_system_start();
+  crate::kernel::executor::Executor::lend(&system.executor, |executor| {
+    for watched in &subscribers {
+      executor.watch(&unsubscriber, watched);
+    }
+  });
+  stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u16>()).expect("not null");
+
+  system.stop(&subscriber);
+  system.run_until_idle();
+
+  let path = subscriber.path().to_string();
+  let watching = alloc::format!("watching {path} ");
+  let unsubscribe = alloc::format!("unsubscribe {path} ");
+  let records = records.lock().unwrap();
+  let position = |prefix: &str| records.iter().position(|record| record.starts_with(prefix));
+  let (watching_at, unsubscribe_at) = (position(&watching), position(&unsubscribe));
+  assert!(watching_at.is_some() && unsubscribe_at.is_some(), "records: {records:?}");
+  assert!(watching_at < unsubscribe_at, "the Terminated overtook the posted Register: {records:?}");
+}

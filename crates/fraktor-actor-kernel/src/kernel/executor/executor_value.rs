@@ -6981,9 +6981,12 @@ impl SharedTables {
     self.release_deaths_when_idle(&unsubscriber);
   }
 
-  /// Records the subscription table whose notices `unsubscriber` takes,
-  /// the first time the executor takes one of them.
-  fn record_unsubscriber(&self, unsubscriber: &ActorRef, bus: &EventStreamBusWeak) {
+  /// Records the subscription table whose notices `unsubscriber` takes.
+  ///
+  /// The stream records its own unsubscriber when it creates it, before any
+  /// watch exists; an unsubscriber handed to `init_unsubscriber` is recorded
+  /// when the executor takes its first notice.
+  pub(crate) fn record_unsubscriber(&self, unsubscriber: &ActorRef, bus: &EventStreamBusWeak) {
     self.inner.with(|s| {
       if !s.unsubscriber_deaths.iter().any(|deaths| &deaths.unsubscriber == unsubscriber) {
         s.unsubscriber_deaths.push(UnsubscriberDeaths {
@@ -7038,9 +7041,16 @@ impl SharedTables {
           },
           | None => Some(death),
         });
-      if let Some(death) = unheld {
-        let (watcher, message, sender) = death.into_parts();
-        watcher.expect("a held Terminated names its unsubscriber").send_message(message, sender);
+      match unheld {
+        // A death from another system's executor holds no permit of this
+        // one, so the last earlier notice may have been handled between the
+        // check and the push: check again, or the death waits for the next
+        // notice.
+        | None => self.release_deaths_when_idle(watcher),
+        | Some(death) => {
+          let (watcher, message, sender) = death.into_parts();
+          watcher.expect("a held Terminated names its unsubscriber").send_message(message, sender);
+        },
       }
       return;
     }
