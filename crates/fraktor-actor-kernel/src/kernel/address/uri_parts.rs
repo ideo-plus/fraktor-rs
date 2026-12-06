@@ -27,7 +27,7 @@ impl<'a> UriParts<'a> {
     if !is_scheme(scheme) {
       return None;
     }
-    let rest = strip_query_and_fragment(rest);
+    let rest = strip_valid_query_and_fragment(rest)?;
     let (authority, raw_path) = match rest.find('/') {
       | Some(index) => (&rest[..index], &rest[index..]),
       | None => (rest, ""),
@@ -77,9 +77,22 @@ impl<'a> UriParts<'a> {
   }
 }
 
-fn strip_query_and_fragment(rest: &str) -> &str {
-  let end = rest.find(['?', '#']).unwrap_or(rest.len());
-  &rest[..end]
+/// Returns `rest` without its query and fragment, or `None` when either of
+/// them holds a character `java.net.URI` refuses there (it checks both
+/// against `uric`).
+fn strip_valid_query_and_fragment(rest: &str) -> Option<&str> {
+  let (before_fragment, fragment) = match rest.find('#') {
+    | Some(index) => (&rest[..index], Some(&rest[index + 1..])),
+    | None => (rest, None),
+  };
+  let (hierarchical, query) = match before_fragment.find('?') {
+    | Some(index) => (&before_fragment[..index], Some(&before_fragment[index + 1..])),
+    | None => (before_fragment, None),
+  };
+  if query.is_some_and(|query| !is_uric(query)) || fragment.is_some_and(|fragment| !is_uric(fragment)) {
+    return None;
+  }
+  Some(hierarchical)
 }
 
 /// The raw path and fragment of a relative URI reference.

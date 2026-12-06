@@ -87,3 +87,13 @@ fn relative_parse_accepts_other_characters_and_rejects_space_separators() {
   assert!(RelativeUriParts::parse("/user/c1?x=\u{3000}").is_none());
   assert!(RelativeUriParts::parse("/user/c1?x=\u{85}").is_none());
 }
+
+#[test]
+fn absolute_parse_checks_the_query_and_the_fragment() {
+  // `java.net.URI` refuses a query or a fragment that is not `uric`, and keeps
+  // a valid one apart from the path.
+  assert!(UriParts::parse("pekko://S/user/a?bad query").is_none());
+  assert!(UriParts::parse("pekko://S/user/a#bad fragment").is_none());
+  let parts = UriParts::parse("pekko://S/user/a?x=[1]#7").expect("a valid query and fragment");
+  assert_eq!(parts.raw_path(), "/user/a");
+}
