@@ -37,6 +37,16 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 }
 """
 
+LABELS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      labels(first: 100) { totalCount nodes { name } }
+    }
+  }
+}
+"""
+
 QUEUE_QUERY = """
 query($owner: String!, $name: String!, $branch: String!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -124,6 +134,18 @@ def fetch_pull_request(graphql, repository, number):
         targets_default_branch=default_branch is not None and pull_request["baseRefName"] == default_branch,
         bug_issues=tuple(sorted(set(bug_issues))),
     )
+
+
+def fetch_pull_request_labels(graphql, repository, number):
+    """Return the label names of PR `number` as they are now, not as the event that started the run saw them."""
+    owner, name = repository.split("/", 1)
+    pull_request = graphql(LABELS_QUERY, {"owner": owner, "name": name, "number": number})["repository"]["pullRequest"]
+    if pull_request is None:
+        raise Indeterminate(f"PR #{number} を取得できない")
+    labels = connection_nodes(pull_request["labels"], f"PR #{number} のラベル")
+    if len(labels) != pull_request["labels"]["totalCount"]:
+        raise Indeterminate(f"PR #{number} のラベルを全件取れない")
+    return frozenset(label["name"] for label in labels)
 
 
 def fetch_queue_entries(graphql, repository, branch):
