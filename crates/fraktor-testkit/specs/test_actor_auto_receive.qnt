@@ -100,6 +100,15 @@ module test_actor_auto_receive {
 
   action sendKillFromAnotherThread = stop
 
+  // Every send is spent. Nothing changes from here: the stopped target only
+  // leaves later messages to dead letters, which the bound on `sent` cuts off.
+  action idle = all {
+    sent >= 4,
+    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
+    terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed,
+  }
+
   // A message reaches the running target, which stops while it handles it,
   // after a second message has been sent to it. The message in hand enters
   // the queue once the handling returns; both reach dead letters.
@@ -112,15 +121,6 @@ module test_actor_auto_receive {
     deadLetters' = deadLetters + queued + 2,
     terminated' = if (watched) terminated + 1 else terminated,
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-  }
-
-  // Every send is spent. Nothing changes from here: the stopped target only
-  // leaves later messages to dead letters, which the bound on `sent` cuts off.
-  action idle = all {
-    sent >= 4,
-    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
-    terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed,
   }
 
   action step = any {
