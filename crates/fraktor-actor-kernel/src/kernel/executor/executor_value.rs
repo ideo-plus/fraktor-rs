@@ -3120,6 +3120,13 @@ impl SharedTables {
   }
 
   /// Installs the dispatcher registry that creation verifies against.
+  /// Takes the dispatchers of `setup`, if it holds them.
+  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
+    if let Some(dispatchers) = setup.get::<Dispatchers>() {
+      self.set_dispatchers(dispatchers.clone());
+    }
+  }
+
   pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);

@@ -247,9 +247,7 @@ impl ActorSystem {
       let created = guardian_strategy.create();
       Executor::lend(&executor, |executor| executor.set_guardian_strategy(created));
     }
-    if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
-      Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
-    }
+    Executor::lend(&executor, |executor| executor.apply_dispatch_setup(&setup));
     if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
       Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
     }
