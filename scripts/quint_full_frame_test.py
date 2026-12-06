@@ -81,6 +81,18 @@ class SelectTests(unittest.TestCase):
         self.files[self.OTHER] = 'module other {\n  import queue(C = false).* from "./queue"\n}\n'
         self.assertIn(self.OTHER, self.picked([self.QUEUE]))
 
+    def test_an_import_with_a_string_argument_counts(self):
+        self.files[self.OTHER] = 'module other {\n  import queue(Bug = "none").* from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_the_imports_of_the_repository_specs_resolve_to_files(self):
+        for spec in ("docs/design/specs/frequency_sketch_test.qnt", "docs/design/specs/double_linked_list_test.qnt"):
+            text = (ROOT / spec).read_text(encoding="utf-8")
+            with self.subTest(spec=spec):
+                found = quint_full_frame.imported(spec, text)
+                self.assertTrue(found)
+                self.assertTrue(all((ROOT / path).is_file() for path in found), found)
+
     def test_an_unregistered_file_in_between_is_followed(self):
         self.files[self.OTHER] = 'module other {\n  import helper.* from "./helper"\n}\n'
         self.files["specs/helper.qnt"] = 'module helper {\n  import queue.* from "./queue"\n}\n'

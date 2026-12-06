@@ -31,7 +31,7 @@ import mbt_registry  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 MINUTES_PER_SPEC = 4
 SETUP_MINUTES = 5
-IMPORT_FROM = re.compile(r'\b(?:import|export)\s[^"]*?\bfrom\s+"([^"]+)"')
+IMPORT_FROM = re.compile(r'\b(?:import|export)\s(?:[^"]|"[^"]*")*?\bfrom\s+"([^"]+)"')
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 
 
