@@ -17,7 +17,9 @@
 使い方（リポジトリのルートで）:
     python3 ledger/tools/spec_port_gaps_guard.py [--base <commit>]
 
-base は、--base、環境変数 MBT_BASE_SHA（CI の PR と merge group の base）、origin/main との merge-base の順で決める。
+base は、--base、pull_request の CI ではテストのマージコミット（HEAD）の第1親、環境変数 MBT_BASE_SHA（merge
+group の base）、origin/main との merge-base の順で決める。pull_request の event の base.sha は第1親より古いことが
+あり、その間に main へ入った作り直しを、この PR の変更と取り違えるため。
 """
 from __future__ import annotations
 
@@ -39,8 +41,16 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True)
 
 
-def resolve_base(repo: Path, explicit: str | None) -> str:
-    for sha in (explicit, os.environ.get("MBT_BASE_SHA")):
+def first_parent(repo: Path) -> str | None:
+    """HEAD のコミットの第1親。浅い checkout でもコミットの見出しから読める。"""
+    header = git(repo, "cat-file", "commit", "HEAD", check=False).stdout
+    parents = [line.split()[1] for line in header.split("\n\n", 1)[0].splitlines() if line.startswith("parent ")]
+    return parents[0] if parents else None
+
+
+def resolve_base(repo: Path, explicit: str | None, event: str | None) -> str:
+    candidates = [explicit, first_parent(repo) if event == "pull_request" else None, os.environ.get("MBT_BASE_SHA")]
+    for sha in candidates:
         if sha and sha != ZERO_SHA:
             return sha
     for ref in ("refs/remotes/origin/main", "refs/heads/main"):
@@ -94,9 +104,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", default=None)
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
-    base = resolve_base(repo, args.base)
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    base = resolve_base(repo, args.base, event)
     head_ref, same_repo = pull_request_head(os.environ.get("GITHUB_EVENT_PATH"))
-    found = errors(repo, base, os.environ.get("GITHUB_EVENT_NAME"), head_ref, same_repo)
+    found = errors(repo, base, event, head_ref, same_repo)
     if found:
         print("\n".join(found), file=sys.stderr)
         return 1

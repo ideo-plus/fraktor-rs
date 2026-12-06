@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # 実装のある機能で原典の Spec の移植が足りない一覧（docs/baseline/v2.0.0-spec-port-gaps.md）を
 # main から作り直す（#1263）。一覧を変えてよいのは、この作り直しだけ（#1416。ほかの PR が変えると
-# fast gates の ledger/tools/spec_port_gaps_guard.py が落とす）。差があれば、題が
-# spec_port_gaps_guard.REFRESH_TITLE で始まる 1 コミットにして、run ごとに新しいブランチ
-# chore/spec-port-gaps-refresh-<run id> へ push する。既にあるブランチは更新しない（GITHUB_TOKEN の push は
-# workflow を起こさないので、PR を開いたブランチを更新すると、新しい head に必須の検査が付かない）。PR は
-# 作らない（GITHUB_TOKEN では PR を作れず、作れても CI が起きない）。PR は担当（中将）の定時の作業が、
-# いちばん新しいブランチから作る。PR とマージキューには付かない（必須のチェックにしない）。
+# fast gates の ledger/tools/spec_port_gaps_guard.py が落とす）。
+#
+# - render（読むだけ）：原典を準備して一覧を作り直し、差があれば一覧を artifact に出す。
+# - publish（書き込む）：main をもう一度 checkout し（原典の準備も npm ci もしない）、artifact の一覧だけを置いて、
+#   題が spec_port_gaps_guard.REFRESH_TITLE の 1 コミットにし、run ごとに新しいブランチ
+#   chore/spec-port-gaps-refresh-<run id> へ push する。前の run のブランチは消す（開いた作り直しの PR も閉じる）。
+#   既にあるブランチは更新しない（GITHUB_TOKEN の push は workflow を起こさないので、PR を開いたブランチを
+#   更新すると、新しい head に必須の検査が付かない）。差が無い run も、前の run のブランチは消す。
+# PR は作らない（GITHUB_TOKEN では PR を作れず、作れても CI が起きない）。PR は担当（中将）の定時の作業が、
+# この run が push したブランチから作る。PR とマージキューには付かない（必須のチェックにしない）。
 name: Spec port gaps
 
 on:
@@ -23,17 +27,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  refresh:
-    name: Spec port gaps refresh
+  render:
+    name: Spec port gaps render
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: write
+    outputs:
+      changed: ${{ steps.render.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
-          # 原典の準備（npm ci を含む）の間、書き込める資格を checkout に残さない。push の step だけが使う。
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - name: Pekko source
@@ -62,19 +65,53 @@ jobs:
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Push the refresh branch
+      - uses: actions/upload-artifact@v4
         if: steps.render.outputs.changed == 'true'
+        with:
+          name: spec-port-gaps
+          path: docs/baseline/v2.0.0-spec-port-gaps.md
+          retention-days: 7
+
+  publish:
+    name: Spec port gaps refresh branch
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.render.outputs.changed == 'true'
+        with:
+          name: spec-port-gaps
+          path: ${{ runner.temp }}/spec-port-gaps
+      - name: Push the refresh branch and drop the earlier ones
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANGED: ${{ needs.render.outputs.changed }}
         run: |
           set -euo pipefail
-          branch="chore/spec-port-gaps-refresh-${GITHUB_RUN_ID}"
-          title=$(python3 -c 'import sys; sys.path.insert(0, "ledger/tools"); import spec_port_gaps_guard as g; print(g.REFRESH_TITLE)')
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add -- docs/baseline/v2.0.0-spec-port-gaps.md
-          git commit -q -m "$title" -m "定時の作り直し（.github/workflows/spec-port-gaps.yml、run ${GITHUB_RUN_ID}、main $(git rev-parse --short HEAD~1)）。"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}"
-          echo "差を ${branch} に push した。PR の題は「${title}」で始める。" >> "$GITHUB_STEP_SUMMARY"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          prefix=chore/spec-port-gaps-refresh-
+          branch="${prefix}${GITHUB_RUN_ID}"
+          earlier=$(git ls-remote --heads "$remote" "refs/heads/${prefix}*" | awk '{print $2}')
+          if [ "$CHANGED" = true ]; then
+            title=$(python3 -c 'import sys; sys.path.insert(0, "ledger/tools"); import spec_port_gaps_guard as g; print(g.REFRESH_TITLE)')
+            cp "$RUNNER_TEMP/spec-port-gaps/v2.0.0-spec-port-gaps.md" docs/baseline/v2.0.0-spec-port-gaps.md
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git switch -c "$branch"
+            git add -- docs/baseline/v2.0.0-spec-port-gaps.md
+            git commit -q -m "$title" -m "定時の作り直し（.github/workflows/spec-port-gaps.yml、run ${GITHUB_RUN_ID}、main $(git rev-parse --short HEAD~1)）。"
+            git push "$remote" "HEAD:refs/heads/${branch}"
+            echo "差を ${branch} に push した。PR の題は「${title}」で始める。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for ref in $earlier; do
+            git push "$remote" --delete "${ref#refs/heads/}"
+            echo "前の run のブランチ ${ref#refs/heads/} を消した。" >> "$GITHUB_STEP_SUMMARY"
+          done

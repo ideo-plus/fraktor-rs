@@ -128,6 +128,19 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(merged.returncode, 1, merged.stdout)
         self.assertIn(guard.GAPS, merged.stdout)
 
+    def test_a_pull_request_is_compared_with_the_first_parent_of_the_test_merge(self):
+        git(self.repo, "checkout", "-q", "-b", "feature", self.base)
+        self.write("crates/x.rs", "fn x() {}\n")
+        feature = self.commit("feat: x を移す")
+        git(self.repo, "checkout", "-q", "main")
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        main = self.commit(f"{guard.REFRESH_TITLE} (#9)")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "Merge feature into main", feature)
+        self.assertEqual(guard.first_parent(self.repo), main)
+        self.assertEqual(guard.resolve_base(self.repo, None, "pull_request"), main)
+        self.assertEqual(guard.errors(self.repo, main, "pull_request", "feature", True), [])
+        self.assertTrue(guard.errors(self.repo, self.base, "pull_request", "feature", True))
+
     def test_the_command_exits_non_zero_on_a_rewrite(self):
         self.write(guard.GAPS, SUMMARY.replace("41", "42"))
         self.commit("feat: e を移す")
