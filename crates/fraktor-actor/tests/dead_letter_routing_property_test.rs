@@ -259,7 +259,7 @@ fn listener_core_matches_the_model_for_random_sequences() {
           let dropped = fraktor_actor_kernel::kernel::actor::Dropped::new(
             NormalMsg(1),
             "reason",
-            sender.clone(),
+            Some(sender.clone()),
             recipient.clone(),
           );
           let unhandled =

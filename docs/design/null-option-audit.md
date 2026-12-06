@@ -35,9 +35,9 @@ DS41F の下調べ（`null-option-survey.tsv`、105 行）は内部の番兵が�
 | N9 | `TestActorRef::tell`・`receive_with_sender`、`TestFsmRef::tell`（`crates/fraktor-testkit/src/test_actor_ref/test_actor_ref_value.rs:367`、413、`crates/fraktor-testkit/src/test_fsm_ref/test_fsm_ref_value.rs:316`） | はい。`receive(o, sender)` は `sender eq null` なら dead letters に置き換える（`testkit/src/main/scala/org/apache/pekko/testkit/TestActorRef.scala:112-115`）。 | 無い（送り手無し） | `ActorRef` 必須。 | 原則外 | G2 |
 | N10 | `Dropped::new(message, reason, sender: ActorRef, recipient)`・`Dropped::sender() -> &ActorRef`（`crates/fraktor-actor-kernel/src/kernel/actor/dropped.rs:44`、59） | はい。「送り手無しで送られたときは `sender` は `ActorRef.noSender`、つまり `null`」（`actor/ActorRef.scala:592`）。送り手無しで作る `apply` もある（同 597-602）。 | 無い（送り手無し） | `ActorRef` 必須。送り手無しで作る形が無い。 | 原則外 | G1：`sender: Option<ActorRef>`。 |
 | N11 | `AnyDeadLetter::sender() -> &ActorRef`（`crates/fraktor-actor-kernel/src/kernel/actor/any_dead_letter.rs:73`） | はい。`AllDeadLetters.sender` は `Dropped` で null になる（N10）。`DeadLetterListener.isReal` は `noSender` を本物の送り手と見ない（`event/DeadLetterListener.scala:167-168`）。 | 無い（送り手無し） | `&ActorRef` 必須。 | 原則外 | G1：`Option<&ActorRef>` に。listener の `is_real` は `None` を本物と見ない。 |
-| N12 | `LogEvent::message() -> &str`（`crates/fraktor-actor-kernel/src/kernel/actor/logging/log_event.rs:46`）と、actor の失敗を記録する `Error` | はい。「メッセージは任意の値か null」（`event/Logging.scala:765`）。失敗の記録は `cause.getMessage` をそのまま渡すので、メッセージの無い例外では null（`actor/FaultHandling.scala:404-420`）。 | 無い（メッセージ無し） | `&str`。メッセージの無い失敗は `""`。 | 原則外 | G3 |
+| N12 | `LogEvent::message() -> &str`（`crates/fraktor-actor-kernel/src/kernel/actor/logging/log_event.rs:46`）と、actor の失敗を記録する `Error` | はい。「メッセージは任意の値か null」（`event/Logging.scala:765`）。失敗の記録は `cause.getMessage` をそのまま渡すので、メッセージの無い例外では null（`actor/FaultHandling.scala:404-420`）。 | 無い（メッセージ無し） | `&str`。メッセージの無い失敗は `""`。 | 原則外 | G3 は失敗の原因まで（#1405）。ログの事象のメッセージは #1408。 |
 | N13 | `RunOutcome::Failed { message: String, .. }`（`crates/fraktor-actor-port/src/supervision/run_outcome.rs:35-37`） | はい。原典で失敗を運ぶ `Throwable.getMessage` は null になり得る（N12 と同じ根）。 | 無い（メッセージ無し） | `String`。文字列でない panic の値は `""`（`crates/fraktor-actor-adaptor-std/src/supervision.rs:27`、79 の `UNKNOWN_FAILURE_MESSAGE`）。 | 原則外 | G3：`message: Option<String>`。再起動の原因の表示（`RestartCause`、kernel 内部）も `None` で `名前` だけを出すように追従させる。 |
-| N14 | `StatusReply::from_result(result)`（`crates/fraktor-actor-kernel/src/kernel/pattern/status_reply.rs:86`） | はい。`Option(t.getMessage).getOrElse(t.getClass.getName)`（`pattern/StatusReply.scala:121-123`、156）。 | 無い（メッセージ無し） | `E: Error` の `Display` が空なら型名に置き換える。`Display` は null を返せないので、空の文字列を null の代わりに読んでいる。原典では `""` のメッセージは `""` のまま。 | 原則外 | G3：空の判定を消し、`Display` の文字列をそのまま使う。Rust の `Error` には null の場面が無いので、型名に置き換える枝は来ない。 |
+| N14 | `StatusReply::from_result(result)`（`crates/fraktor-actor-kernel/src/kernel/pattern/status_reply.rs:86`） | はい。`Option(t.getMessage).getOrElse(t.getClass.getName)`（`pattern/StatusReply.scala:121-123`、156）。 | 無い（メッセージ無し） | `E: Error` の `Display` が空なら型名に置き換える。 | 原則内 | Rust の `Error` にはメッセージの無しを表す口が無く、`Display` の空の文字列が null の唯一の写し先。原典の「メッセージが null の失敗から作る」ケース（`actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala:111`、143）はこの写しで移してある。原典の `""` のメッセージ（`new RuntimeException("")`）は Rust で null と区別できない。 |
 | N15 | `ActorPath::validate_path_element_in_path(element, full_path: &str)`（`crates/fraktor-actor-kernel/src/kernel/actor_path/actor_path_value.rs:95`） | はい。`fullPath` は「与えないときは null」（`actor/ActorPath.scala:52`、116）。 | 無い（全体のパスを与えない） | null の場面は 1 引数の `validate_path_element` が受け持つ。 | 原則内 | 原典自身が 1 引数の形を `fullPath = null` への委譲で定めている（`actor/ActorPath.scala:109`）。2 つの関数がその 2 つの形にそのまま当たる。 |
 | N16 | `Fsm::when_with_state_timeout(state, timeout: Option<Duration>, f)`（`crates/fraktor-actor-kernel/src/kernel/actor/fsm.rs:264`） | はい。`stateTimeout: FiniteDuration = null`（`actor/FSM.scala:475`）。 | 無い（期限無し） | `Option<Duration>` | 原則内 | なし |
 | N17 | `EventStream::subscribe`・`unsubscribe`・`unsubscribe_all`、`EventStreamBus::subscribe` の `subscriber: Option<ActorRef>`（`crates/fraktor-actor-kernel/src/kernel/event/event_stream.rs:186`、208、229、`event_stream_bus.rs:101`） | はい。null を `IllegalArgumentException("subscriber is null")` で拒む（`event/EventStream.scala:61`、72、85）。 | 拒む | `Option` で受け、`None` を `Err(NullSubscriber)` で返す。 | null の側は J1 の決定で残す。拒み方は原則外（R1）。 | R1 を見る。 |
@@ -48,6 +48,9 @@ DS41F の下調べ（`null-option-survey.tsv`、105 行）は内部の番兵が�
 | N22 | testkit-typed の `Spawned::child_ref`・`SpawnedAnonymous::child_ref -> Option<&ActorRef<_>>`（`crates/fraktor-testkit-typed/src/behavior_test_kit/spawned.rs:62`、`spawned_anonymous.rs:55`） | はい。比べるための `Spawned` は `ref` を null で作る（`actor-testkit-typed/src/main/scala/org/apache/pekko/actor/testkit/typed/Effect.scala:121`、148）。 | 無い（参照を比べない） | `Option` | 原則内 | なし |
 | N23 | `ActorSystem::actor_of_named` などの名前（`ActorNameArg::into_option`、`crates/fraktor-actor-kernel/src/kernel/actor_system/actor_name_arg.rs`） | はい。null の名前を `InvalidActorNameException` で拒む（`actor/dungeon/Children.scala:271`）。 | 拒む | `Option<&str>` で受け、`None` を `ActorCreationError` で返す。 | null の側は J1 の決定で残す。拒み方は J2 の決定で `Result` のまま。 | なし |
 | N24 | `ActorRef::ask(message)`・`ActorSelection::ask(message)` | はい。`sender` の既定は `Actor.noSender`（`pattern/AskSupport.scala:345`、365）。 | 無い（送り手無し） | 送り手の引数が無い（いつも `noSender` と同じ）。 | 対象外 | 引数を持たないので null の代用は無い。原典で `sender` が出るのは失敗の文面だけ（同 371-374）。 |
+| N25 | `FailureCause::message() -> &str`（`crates/fraktor-actor-kernel/src/kernel/supervision/failure_cause.rs:89`、decider が読む原因） | はい。`Throwable.getMessage` は null になり得る（N13 と同じ根）。 | 無い（メッセージ無し） | `&str`。メッセージの無い失敗は `""`。 | 原則外 | G3（#1405）：`Option<&str>`。 |
+| N26 | `TerminationFailure::message() -> &str`（`crates/fraktor-actor-kernel/src/kernel/actor_system/termination_failure.rs:49`） | はい。根の guardian を止めた `Throwable` の `getMessage`（`actor/ActorRefProvider.scala:483-488`）。 | 無い（メッセージ無し） | `&str` | 原則外 | G3（#1405）：`Option<&str>`。 |
+| N27 | `TaskExecutor::report_failure(message: &str)`・`report_failure_with_cause(message: &str, …)`（`crates/fraktor-actor-kernel/src/kernel/scheduler/task_executor.rs:30`、36） | はい。原典の `ExecutionContext.reportFailure(t: Throwable)` の `t.getMessage` は null になり得る。 | 無い（メッセージ無し） | `&str` | 原則外 | G3（#1405）：`Option<&str>`。 |
 
 ## 2. 失敗の返し方（Result と panic）の表
 
@@ -56,7 +59,7 @@ DS41F の下調べ（`null-option-survey.tsv`、105 行）は内部の番兵が�
 | R1 | `EventStream::subscribe` など（N17）の `Err(NullSubscriber)` | `IllegalArgumentException("subscriber is null")`（`event/EventStream.scala:61`） | `Result` | 原則外 | G4：`None` で panic。`Result<bool, NullSubscriber>` を `bool` に。 |
 | R2 | `TokenBucket::new`・`offer`（`crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs:61`、100）の `TokenBucketError` | `require(capacity >= 0)`・`require(nanosBetweenTokens > 0)` など（`util/TokenBucket.scala:20-21`） | `Result` | 原則外 | G4：panic |
 | R3 | `FrequencySketch::new`・`with_hasher`、`FastFrequencySketch::new`・`with_hasher` の `FrequencySketchError`（`crates/fraktor-actor-kernel/src/kernel/frequency_sketch/`） | `require` の失敗（誤りの型の文書が名指す） | `Result` | 原則外 | G4：panic |
-| R4 | `WildcardIndex::insert` の `WildcardIndexError`（`crates/fraktor-actor-kernel/src/kernel/wildcard_index/wildcard_index_value.rs:122`） | `IllegalArgumentException`（誤りの型の文書が名指す） | `Result` | 原則外 | G4：panic |
+| R4 | `WildcardIndex::insert` の `WildcardIndexError`（`crates/fraktor-actor-kernel/src/kernel/wildcard_index/wildcard_index_value.rs:122`） | `IllegalArgumentException`（`util/WildcardIndex.scala:67`）。原典で呼ぶのは `Deployer` だけで、設定に書かれた配置のパスを入れる（`actor/Deployer.scala:258-264`）。 | `Result`（`Deployer` は `DeployError::Index` で返す） | 原則内 | J2 の決定で `Result` のまま。入るのは設定から来たパスで、外から来た入力の検証に当たる。 |
 | R5 | `CoordinatedShutdown::add_task`・`add_cancellable_task` の `CoordinatedShutdownError`（`crates/fraktor-actor-kernel/src/kernel/actor_system/coordinated_shutdown/coordinated_shutdown_value.rs:141`、111） | `require` の `IllegalArgumentException`（誤りの型の文書が名指す） | `Result` | 原則外 | G4：panic |
 | R6 | `CoordinatedShutdown::timeout(phase)` の `CoordinatedShutdownError`（同 210） | 未知の段の名前で `IllegalArgumentException` | `Result` | 原則外 | G4：panic |
 | R7 | `ByteStringInputStream::read_range`・`read_n_bytes_into` の `IndexOutOfBoundsError`（`crates/fraktor-actor-kernel/src/kernel/byte_string/byte_string_input_stream.rs:99`、119） | `Objects.checkFromIndexSize` の `IndexOutOfBoundsException`（引数の範囲外） | `Result` | 原則外 | G4：panic |
@@ -118,11 +121,11 @@ DS41F の下調べ（`null-option-survey.tsv`、105 行）は内部の番兵が�
 
 境界のまとまりごとに小さい PR で出す。各 PR に `None` の場面の試験と、直す前の振る舞いを退ける負の対照を入れる。
 
-1. G1 デッドレターの送り手（N10、N11）。kernel の `Dropped` と `AnyDeadLetter` と listener。呼び元は 7 か所（試験を含む）。
-2. G3 失敗のメッセージ（N12、N13、N14）。port の `RunOutcome`、std と kernel の試験用の catcher、kernel の再起動の原因と記録、`StatusReply::from_result`。
-3. G4 前提条件の違反を panic に（R1〜R10、R16）。
-4. G5 回復可能な失敗を panic にする本番の便利の形を消す（R12、R18、R19）。R18 は呼び元が多いので issue に切り出す。
-5. G2 送り手の引数（N1〜N9）。呼び元が最も多い（`.tell(` だけで 2193 か所）。kernel、testkit、typed の順に分ける。
+1. G1 デッドレターの送り手（N10、N11）。#1403。kernel の `Dropped` と `AnyDeadLetter` と listener。呼び元は 7 か所（試験を含む）。
+2. G3 失敗のメッセージ（N12、N13）。port の `RunOutcome`、std と kernel の試験用の catcher、kernel の再起動の原因、`FailureCause::message`、`TerminationFailure::message`、`TaskExecutor::report_failure`。#1405。ログの事象のメッセージ（N12 の残り）は #1408。
+3. G4 前提条件の違反を panic に（R1〜R3、R5〜R10、R16）。#1406。
+4. G5 回復可能な失敗を panic にする本番の便利の形を消す（R12、R18、R19）。#1407。
+5. G2 送り手の引数（N1〜N9）。#1404。呼び元が最も多い（`.tell(` だけで 2193 か所）。kernel、testkit、typed の順に分ける。
 
 ## 6. 内部の番兵（後段）
 

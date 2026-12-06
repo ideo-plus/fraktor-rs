@@ -65,7 +65,7 @@ fn default_listener_uses_the_leaf_type_and_outer_recipient_of_nested_notificatio
   let missing = spec.system().resolve_actor_ref(&top_level.path().with_child("missing"));
 
   for (recipient, class) in [(top_level.clone(), -2), (missing, 0)] {
-    let dropped = Dropped::new(42_i32, "sample", sender.clone(), inner_recipient.clone());
+    let dropped = Dropped::new(42_i32, "sample", Some(sender.clone()), inner_recipient.clone());
     let inner = DeadLetter::new(dropped, sender.clone(), inner_recipient.clone());
     stream.publish(DeadLetter::new(inner, sender.clone(), recipient.clone()));
     let info: Info = spec.expect_msg_type();
