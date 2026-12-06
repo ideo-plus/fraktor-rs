@@ -355,14 +355,12 @@ jobs:
     name: quint (${{ matrix.part }})
     needs: quint-parts
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
-    # The merge queue's specs and fixtures parts run on the ephemeral
-    # self-hosted runners (#1469, #1505; their setup lives in
-    # ideo-plus/actions-runner), which takes them out of GitHub's runner limit;
-    # everything else stays on GitHub. The mbt part waits for #1473, which
-    # fails only on Linux arm64. A job with the self-hosted labels never falls
-    # back, so if those runners are down, replace this expression with
-    # ubuntu-latest.
-    runs-on: ${{ (github.event_name == 'merge_group' && (matrix.part == 'specs' || matrix.part == 'fixtures')) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # The merge queue's quint parts run on the ephemeral self-hosted runners
+    # (#1469, #1505, #1571; their setup lives in ideo-plus/actions-runner),
+    # which takes them out of GitHub's runner limit; everything else stays on
+    # GitHub. A job with the self-hosted labels never falls back, so if those
+    # runners are down, replace this expression with ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
