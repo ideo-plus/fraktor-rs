@@ -44,14 +44,27 @@ env:
 jobs:
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
-    runs-on: ubuntu-latest
-    # About 3x the slowest recent successful run. This bounds the job's run time
-    # instead of the 6-hour default; a test that runs out of memory before then
-    # is still killed with exit code 137 (#221).
-    timeout-minutes: 18
+    # The merge queue's check runs on the ephemeral self-hosted runners, like
+    # quint (specs) and (fixtures) (#1469, #1505; their setup lives in
+    # ideo-plus/actions-runner), which takes it out of GitHub's runner limit.
+    # Pull requests and the rest stay on GitHub. A job with the self-hosted
+    # labels never falls back, so if those runners are down, replace this
+    # expression with ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # About 3x the slowest recent successful run (18.0 minutes in the 25 runs
+    # on 2026-12-06; #1543). This bounds the job's run time instead of the
+    # 6-hour default; a test that runs out of memory before then is still
+    # killed with exit code 137 (#221). The last step warns when a run takes
+    # more than half of it, before the job outgrows it again. Keep
+    # CHECK_TIMEOUT_MINUTES equal to timeout-minutes.
+    timeout-minutes: 54
+    env:
+      CHECK_TIMEOUT_MINUTES: 54
     outputs:
       last-step-result: ${{ steps.syn_checker.outcome }}
     steps:
+      - name: Record the job's start
+        run: echo "CHECK_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
       - name: Verify PR test merge parents
         if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
@@ -286,6 +299,18 @@ jobs:
         continue-on-error: true
         shell: bash
         run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job check | tee -a "$GITHUB_STEP_SUMMARY"
+      # The run time against the limit (#1543): past half of it, the margin
+      # #221 chose is gone and the limit is due for a new look.
+      - name: Run time against the limit
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          elapsed=$(( $(date +%s) - CHECK_STARTED_AT ))
+          limit=$(( CHECK_TIMEOUT_MINUTES * 60 ))
+          echo "check took $(( elapsed / 60 )) of ${CHECK_TIMEOUT_MINUTES} minutes"
+          if (( elapsed * 2 > limit )); then
+            echo "::warning::check took $(( elapsed / 60 )) minutes, more than half of its ${CHECK_TIMEOUT_MINUTES}-minute limit; see #1543"
+          fi
 
   # Every crates/*/specs/*.qnt is typechecked, its runs are executed and its
   # `invariant` is simulated (scripts/quint-check-specs.sh). This checks the
@@ -330,14 +355,12 @@ jobs:
     name: quint (${{ matrix.part }})
     needs: quint-parts
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
-    # The merge queue's specs and fixtures parts run on the ephemeral
-    # self-hosted runners (#1469, #1505; their setup lives in
-    # ideo-plus/actions-runner), which takes them out of GitHub's runner limit;
-    # everything else stays on GitHub. The mbt part waits for #1473, which
-    # fails only on Linux arm64. A job with the self-hosted labels never falls
-    # back, so if those runners are down, replace this expression with
-    # ubuntu-latest.
-    runs-on: ${{ (github.event_name == 'merge_group' && (matrix.part == 'specs' || matrix.part == 'fixtures')) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # The merge queue's quint parts run on the ephemeral self-hosted runners
+    # (#1469, #1505, #1571; their setup lives in ideo-plus/actions-runner),
+    # which takes them out of GitHub's runner limit; everything else stays on
+    # GitHub. A job with the self-hosted labels never falls back, so if those
+    # runners are down, replace this expression with ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

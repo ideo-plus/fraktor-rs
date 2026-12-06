@@ -90,11 +90,14 @@ impl AskFuture {
     })
   }
 
-  /// Sends the reply to `recipient` once it arrives.
+  /// Sends the result to `recipient` once the ask has one.
   ///
   /// Mirrors `org.apache.pekko.pattern.PipeToSupport.pipeTo`: the reply is
-  /// forwarded from `recipient`'s perspective as a message, and a reply that
-  /// already arrived is sent at once. Pekko defaults the sender to
+  /// forwarded from `recipient`'s perspective as a message, and a failure,
+  /// the ask's expiry included, as a [`Status::failure`](crate::kernel::actor::Status::failure)
+  /// of its cause. A result the ask already has is sent at once; the expiry
+  /// of an ask with a deadline is sent at the deadline, whether or not anyone
+  /// waits on the ask. Pekko defaults the sender to
   /// `ActorRef.noSender`, so a recipient that replies reaches dead letters; the
   /// port uses a no-op reference for the same effect.
   pub fn pipe_to(&self, recipient: ActorRef) {

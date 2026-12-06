@@ -93,8 +93,11 @@ fn classic_ask_exposes_the_two_distinct_concrete_causes() {
       router_dispatcher: None,
     })
   };
-  let empty = system.actor_of(props(0)).ask("empty");
-  let nonempty = system.actor_of(props(1)).ask("nonempty");
+  let empty_router = system.actor_of(props(0));
+  let nonempty_router = system.actor_of(props(1));
+  system.run_until_idle();
+  let empty = empty_router.ask("empty");
+  let nonempty = nonempty_router.ask("nonempty");
   assert!(
     matches!(empty.try_await_result(Duration::ZERO), Err(AskError::Failed(cause)) if cause.is::<TimeoutException>())
   );
@@ -130,6 +133,7 @@ fn timeout_releases_the_original_sender_and_permits_drop_to_reenter_routing() {
     nr_of_instances: 1,
     router_dispatcher: None,
   }));
+  routing.run_until_idle();
   let entered = Arc::new(AtomicBool::new(false));
   let captured = ReenterOnDrop { router: pool.clone(), dead_letters: routing.dead_letters(), entered: entered.clone() };
   let marker = Arc::new(());

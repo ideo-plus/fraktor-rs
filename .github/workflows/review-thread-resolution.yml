@@ -36,6 +36,10 @@ on:
         required: false
         default: true
         type: boolean
+      fix_commit_head:
+        description: With pr_number, also check that the fixes cited by resolved threads were pushed before this head (default the PR head).
+        required: false
+        type: string
 
 # The events of one PR form one group: one run in progress and at most one
 # pending. A newer event replaces the pending run before any of its jobs
@@ -193,9 +197,50 @@ jobs:
       extra_ignored_auto_report_author_patterns: *ignored_report_authors
       ci_ref: v1
 
+  # A resolved thread whose reply claims a fix must cite the fixing commit,
+  # and that commit must have been pushed before the head the queue squashes
+  # (#1340, #1289). The head is the PR head, not the merge group head: a
+  # squash queue's head does not have the PR commits as ancestors. The words
+  # and the cutoff live here and are passed to the script as arguments; the
+  # agents' common text uses the same words. A reply without a SHA fails only
+  # when written at or after the cutoff, so PRs open before it are not ejected.
+  fix-commits:
+    name: Check resolved threads' fix commits
+    needs: merge-group-pr
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'merge_group' && needs.merge-group-pr.result == 'success'
+        || github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && inputs.pr_number != 'null') }}
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: true
+      - name: Check that the cited fixes were pushed before the PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.merge-group-pr.outputs.number || inputs.pr_number }}
+          HEAD_OVERRIDE: ${{ inputs.fix_commit_head }}
+          FIX_WORDS: 対応済み|対応しました|対処しました|修正済み|修正しました|直しました
+          EXPLAIN_WORD: 確認しました
+          REQUIRE_SHA_SINCE: "2026-12-07T00:00:00Z"
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            printf '::error::PR number is not a number: %s\n' "$PR_NUMBER"
+            exit 1
+          fi
+          head="${HEAD_OVERRIDE:-$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)}"
+          python3 scripts/check_thread_fix_commits.py --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --head "$head" \
+            --fix-words "$FIX_WORDS" --explain-word "$EXPLAIN_WORD" --require-sha-since "$REQUIRE_SHA_SINCE"
+
   merge-group-status:
     name: Publish merge group status
-    needs: [merge-group-pr, merge-group-review]
+    needs: [merge-group-pr, merge-group-review, fix-commits]
     if: ${{ always() && github.event_name == 'merge_group' }}
     permissions:
       statuses: write
@@ -206,16 +251,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_RESULT: ${{ needs.merge-group-review.result }}
+          FIX_COMMITS_RESULT: ${{ needs.fix-commits.result }}
           PR_NUMBER: ${{ needs.merge-group-pr.outputs.number }}
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [[ "$REVIEW_RESULT" == success ]]; then
+          if [[ "$REVIEW_RESULT" == success && "$FIX_COMMITS_RESULT" == success ]]; then
             state=success
             description="PR #${PR_NUMBER} has no unresolved review state."
-          else
+          elif [[ "$REVIEW_RESULT" != success ]]; then
             state=failure
             description="PR #${PR_NUMBER:-?} review-state check returned ${REVIEW_RESULT:-<missing>}."
+          else
+            state=failure
+            description="PR #${PR_NUMBER} resolved threads cite fixes not pushed before the head: ${FIX_COMMITS_RESULT:-<missing>}."
           fi
           gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
             -f state="$state" \

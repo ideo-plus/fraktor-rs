@@ -22,6 +22,9 @@ A PR to main that changes no Quint input leaves out quint's spec and fixture
 parts (#1457). Every other event runs them, and Fraktor CI Gate fails a merge
 group run that did not run and pass them. The gate before #1457 is replayed as
 the negative control.
+
+The check job warns when it takes more than half of its limit (#1543), from
+an env value that must equal its timeout-minutes.
 """
 
 from __future__ import annotations
@@ -660,6 +663,27 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
         self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false"))
         self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", ""))
+
+
+def check_limit_agrees(job: dict) -> bool:
+    """The warning's limit is the job's own limit."""
+    return str(job["env"]["CHECK_TIMEOUT_MINUTES"]) == str(job["timeout-minutes"])
+
+
+class CheckTimeLimit(unittest.TestCase):
+    def test_the_warning_uses_the_jobs_limit(self):
+        self.assertTrue(check_limit_agrees(load("ci.yml")["jobs"]["check"]))
+
+    def test_a_limit_changed_on_one_side_is_caught(self):
+        job = dict(load("ci.yml")["jobs"]["check"])
+        job["timeout-minutes"] = int(job["timeout-minutes"]) + 1
+        self.assertFalse(check_limit_agrees(job))
+
+    def test_the_last_step_warns_past_half_of_the_limit(self):
+        steps = load("ci.yml")["jobs"]["check"]["steps"]
+        self.assertEqual(steps[0]["name"], "Record the job's start")
+        self.assertEqual(steps[-1]["name"], "Run time against the limit")
+        self.assertIn("elapsed * 2 > limit", steps[-1]["run"])
 
 
 if __name__ == "__main__":

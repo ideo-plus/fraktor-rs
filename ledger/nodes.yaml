@@ -1142,7 +1142,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典28件のうち9件を移植し、9件が通る（#1269）。残る19件は、移植に要る選択の API が無いので未移植のまま数える。文字列のパスでの選択と ActorContext.actorSelection（#1305）が「An ActorSystem must」の5件、「An ActorContext must」の6件、send messages to string path、forward to selection に要る。任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が send messages directly、send messages with correct sender、drop messages which cannot be delivered と、compare equally、print nicely、have a stringly serializable path に要る。Hash・原典の形の toString・toSerializationFormat（#1307）が compare equally、print nicely、have a stringly serializable path に要る。ActorSelection.forward（#1308）が forward to selection に要る。各 issue が閉じて残りのケースを移すまで red のままにする。"
+    reason: "原典28件のうち22件を移植し、22件が通る（#1269）。文字列のパスでの選択と ActorContext.actorSelection は #1305 で入れ、それが要る13件を移した。残る6件は、任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が要るので未移植のまま数える。send messages directly、send messages with correct sender、drop messages which cannot be delivered、compare equally、print nicely、have a stringly serializable path の6件。#1306 が閉じて残りのケースを移すまで red のままにする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond', 'receive-while', 'receive-n']
     premise_flags: ['nano-time']
@@ -1151,8 +1151,8 @@ nodes:
     coverage: approx
   cases:
     total: 28
-    ported: 9
-    passing: 9
+    ported: 22
+    passing: 22
     excluded: []
   rust:
     crate: fraktor-actor
@@ -2540,7 +2540,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21、#719）と、タスクの登録と phase の実行の11件（ケース4〜14、#727）を移植した。残り13件は ActorSystem との結線、終了の監視、OS のフックで、#203 の後続の子で移す
+    reason: 原典31件のうち、phase のグラフと型付き設定の7件（ケース1〜3・15〜17・21、#719）と、タスクの登録と phase の実行の11件（ケース4〜14、#727）と、系との結線の3件と actor の終了を待つタスクの5件（ケース18〜20・27〜31、#1261）を移植した。残り5件は OS の終了のフック（JVM hook の4件と access extension after system termination）で、フックの port が無いので #1439 で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'receive-n']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -2549,8 +2549,8 @@ nodes:
     coverage: approx
   cases:
     total: 31
-    ported: 18
-    passing: 18
+    ported: 26
+    passing: 26
     excluded: []
   rust:
     crate: fraktor-actor
@@ -4281,10 +4281,10 @@ nodes:
     module: actor-tests
     class: LoggingReceiveSpec
     test_cases_approx: 9
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と、Supervision と LifeCycle のログを照合する2件（#1181、LifeCycle の `now supervising TestActor[<パス>]` の全文は #1332）を移植した。
+    reason: null
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4293,13 +4293,14 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 9
+    passing: 9
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest
   # v2.0.0 追加（#556）。
@@ -6724,7 +6725,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典22件のうち、compile だけを確かめる be usable from Behavior.interpretMessage の1件を #1273 で移した。not allow null messages は除外した。残る20件は系に actor を spawn して TestProbe で確かめるので、系とテストキットが入る T1 以降に移す（束ごとの内訳は docs/design/issue-1273-behavior-actor-context-specs.md）。'
+    reason: '原典22件のうち、compile だけを確かめる be usable from Behavior.interpretMessage の1件を #1273 で移した。not allow null messages は除外した。T1（#1394）で、系とテストキットだけで書ける8件を actor_context_spec.rs に書いた。not have problems stopping already stopped child はデコレーションを使わないので数える。残る7件は Normal・Deferred・NestedDeferred・Intercept の4つのデコレーションで回して成功したが、TransformMessages のデコレーションでも回るので、揃うまで tests_not_counted に置く（#1311）。残る12件は、canonicalize behaviors が unhandled の probe（#1396）、return the right context info が typed の context.system（#1363）、監督のケースとそのログが #1397・#1395、stop upon stop と terminate upon not handling Terminated が LoggingTestKit（#1395）、receive timeout と scheduleOnce の3件が T3（#1335）、create a named adapter が T2（#1334）を待つ（docs/design/issue-1273-behavior-actor-context-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6733,8 +6734,8 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 1
-    passing: 1
+    ported: 2
+    passing: 2
     excluded:
     - name: "not allow null messages"
       reason: "原典（ActorContextSpec.scala:662-669）は JVM の null を送ると InvalidMessageException になることを確かめる。Rust の参照と値に null は無く、null を送るコードが書けないので、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
@@ -6743,6 +6744,28 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_spec.rs
+    tests_not_counted:
+    - test: an_actor_context_must_signal_post_stop_after_voluntary_termination
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_stop_a_child_actor
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_not_stop_non_child_actor
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_watch_a_child_actor_before_its_termination
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_watch_a_child_actor_after_its_termination
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_unwatch_a_child_actor_before_its_termination
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_return_right_info_about_children
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorLoggingSpec.scala
   name: actor-typed-tests:ActorLoggingSpec

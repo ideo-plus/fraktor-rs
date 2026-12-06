@@ -38,15 +38,27 @@
 //   timer whose mark the model accepts; a run fires it and the machine handles
 //   the mark. `timerDue`, `stateTimerDue`, `dropNamed`, `dropState`: nothing.
 // - `restart`: a message whose handling panics; the guardian restarts it.
+// - `setStateStartingTimer` (named runs only): `set_state` into the step's
+//   target, whose transition handler starts the single timer the step names.
+// - `settle` (named runs only): a run of the system.
 //
 // After each step the test compares the handle's snapshot of the state and
 // the data, whether the state timer is active, the names of the active named
 // timers, and whether a synchronous `set_state` panicked.
 //
-// The negative control replays traces of five one-place mutants of the spec
-// (a cancelled timer stays in the table, a named or a state mark is accepted
-// whatever its generation, a restart keeps the named timers, an omitted
-// timeout does not take state 2's default), which the machine must reject.
+// The negative control replays traces of six mutants of the spec (a cancelled
+// timer stays in the table, a named or a state mark is accepted whatever its
+// generation, a restart keeps the named timers, an omitted timeout does not
+// take state 2's default, a `set_state` first cancels the state timer as
+// before #370), which the machine must reject.
+//
+// The named runs replay the spec's runs for three more fixes. The machine
+// follows the fixed shape and must reject the shape before the fix: the
+// timer a transition handler starts is in the table when `set_state` returns
+// (#380), a `set_state` moves before it decides its panic (#390), and an
+// event in a state without a state function fails before `when_unhandled`
+// (#448), which the machine registers so that the shape before the fix
+// could have moved it.
 
 use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -84,6 +96,17 @@ struct Fixture {
   state_any_generation: Vec<Vec<Step>>,
   restart_keeps_timers: Vec<Vec<Step>>,
   default_ignored: Vec<Vec<Step>>,
+  set_state_cancels_first: Vec<Vec<Step>>,
+  runs: Vec<NamedRun>,
+}
+
+/// A named run of the spec; `outcome` says whether the machine follows it
+/// (`follows`) or departs from it (`rejects`).
+#[derive(Deserialize)]
+struct NamedRun {
+  label: String,
+  outcome: String,
+  steps: Vec<Step>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +167,8 @@ impl Clock for ControlledClock {
 
 /// The target and the data of the event of the current step.
 type Cell = Arc<Mutex<Option<(u8, u32)>>>;
+/// The single timer the next transition handler starts, with its delay.
+type TransitionTimer = Arc<Mutex<Option<(String, Duration)>>>;
 
 #[derive(Clone, Copy)]
 struct Ordinary;
@@ -170,7 +195,7 @@ fn over_limit() -> Duration {
   FSM_TIMER_MAX_DELAY.checked_add(Duration::from_nanos(1)).expect("the limit is finite")
 }
 
-fn machine(start: u8, cell: Cell) -> Fsm<u8, u32> {
+fn machine(start: u8, cell: Cell, transition_timer: TransitionTimer) -> Fsm<u8, u32> {
   let mut fsm = Fsm::new();
   fsm.start_with(start, 0);
   for (state, timeout) in [(1_u8, None), (2, Some(Duration::from_millis(DEFAULT_MS))), (3, Some(over_limit()))] {
@@ -181,6 +206,17 @@ fn machine(start: u8, cell: Cell) -> Fsm<u8, u32> {
       move |_: &mut ActorContext<'_>, _: &FsmView<u8>, message: &Message, _: &u32| transition(&cell, message),
     );
   }
+  // Reached only when a state function answers `None`, which these never do
+  // for an event: the code before #448 also sent an event in state 9 here.
+  fsm.when_unhandled(move |_: &mut ActorContext<'_>, _: &FsmView<u8>, message: &Message, _: &u32| {
+    transition(&cell, message)
+  });
+  fsm.on_transition_with_view(move |_, view, _, _| {
+    let started = transition_timer.lock().unwrap().take();
+    if let Some((name, delay)) = started {
+      view.start_single_timer(&name, Message::new(NamedTimerMessage), delay);
+    }
+  });
   fsm.initialize();
   fsm
 }
@@ -189,6 +225,7 @@ struct World {
   system: ActorSystem,
   clock: ControlledClock,
   cell: Cell,
+  transition_timer: TransitionTimer,
   fsm: TestFsmRef<u8, u32>,
 }
 
@@ -211,9 +248,12 @@ impl World {
     system.set_clock(Arc::new(clock.clone()));
     let cell: Cell = Arc::new(Mutex::new(None));
     let for_machine = Arc::clone(&cell);
-    let fsm = TestFsmRef::new(&mut system, move || machine(start, Arc::clone(&for_machine)));
+    let transition_timer = TransitionTimer::default();
+    let timer_for_machine = Arc::clone(&transition_timer);
+    let fsm =
+      TestFsmRef::new(&mut system, move || machine(start, Arc::clone(&for_machine), Arc::clone(&timer_for_machine)));
     system.run_until_idle();
-    Self { system, clock, cell, fsm }
+    Self { system, clock, cell, transition_timer, fsm }
   }
 
   fn event(&self, step: &Step) {
@@ -277,6 +317,13 @@ impl World {
           self.system.run_until_idle();
         }
       },
+      | "setStateStartingTimer" => {
+        let name = Self::name(step)?.to_string();
+        *self.transition_timer.lock().unwrap() = Some((name, Duration::from_millis(step.delay)));
+        let fsm = &self.fsm;
+        return Ok(catch_unwind(AssertUnwindSafe(|| fsm.set_state(state, data, None))).is_err());
+      },
+      | "settle" => self.system.run_until_idle(),
       | "startTimer" => {
         let name = Self::name(step)?;
         let delay = Duration::from_millis(step.delay);
@@ -369,11 +416,40 @@ fn test_fsm_ref_rejects_each_mutant() {
     ("state_any_generation", fixture.state_any_generation),
     ("restart_keeps_timers", fixture.restart_keeps_timers),
     ("default_ignored", fixture.default_ignored),
+    ("set_state_cancels_first", fixture.set_state_cancels_first),
   ] {
     assert!(!traces.is_empty(), "{name}: the fixture holds traces of the mutant");
     for (index, trace) in traces.into_iter().enumerate() {
       let label = format!("{name} trace {index}");
       assert!(replay_within_limit(&label, trace).is_err(), "{label}: the machine follows the mutant");
+    }
+  }
+}
+
+fn named_runs(outcome: &str) -> Vec<NamedRun> {
+  let runs: Vec<NamedRun> = fixture().runs.into_iter().filter(|run| run.outcome == outcome).collect();
+  assert!(!runs.is_empty(), "the fixture holds named runs the machine {outcome}");
+  runs
+}
+
+#[test]
+fn test_fsm_ref_replays_the_named_runs() {
+  for run in named_runs("follows") {
+    if let Err(departure) = replay_within_limit(&run.label, run.steps) {
+      panic!("{}: {departure}", run.label);
+    }
+  }
+}
+
+#[test]
+fn test_fsm_ref_rejects_the_shapes_before_the_fixes() {
+  for run in named_runs("rejects") {
+    // Each shape departs at its first call after the start, in what the
+    // machine observes, not by a step the replay cannot make.
+    match replay_within_limit(&run.label, run.steps) {
+      | Err(departure) if departure.starts_with("step 1 ") && departure.contains(": observed ") => {},
+      | Err(departure) => panic!("{}: departs elsewhere: {departure}", run.label),
+      | Ok(()) => panic!("{}: the machine follows the shape before the fix", run.label),
     }
   }
 }
