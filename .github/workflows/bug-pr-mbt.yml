@@ -12,6 +12,10 @@ run-name: >-
 # the body on top of the current main. After a body edit or a label change
 # on the issue, re-run this workflow's latest run on the PR; it reads the body
 # and the labels again. ci.yml's `jobs=bug-pr-mbt` judges any PR on a branch.
+# On a PR, a triage that reads no git history runs first: a PR with no `bug`
+# label, no closed `bug` issue and no MBT line in its body ends there, before
+# the full checkout (#1453). The job still runs, because a job's `if` cannot
+# read the labels of the issues the PR closes. A merge group is always judged.
 # The job reports and succeeds; scripts/bug_pr_mbt.py --enforce is the form
 # for requiring it.
 on:
@@ -48,10 +52,29 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request'
+        with:
+          path: triage
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Triage by labels and the body
+        id: triage
+        if: github.event_name == 'pull_request'
+        # A fault leaves `judge` unset, and the full judgement runs.
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 triage/scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" triage --number "$PR_NUMBER" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v6
+        if: steps.triage.outputs.judge != 'false'
         with:
           fetch-depth: 0
           filter: blob:none
       - name: Judge the MBT evidence of each closed bug issue
+        if: steps.triage.outputs.judge != 'false'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

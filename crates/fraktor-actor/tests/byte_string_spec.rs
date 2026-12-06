@@ -1764,6 +1764,8 @@ mod group1_properties {
 }
 
 mod fixed_cases {
+  use std::hash::{DefaultHasher, Hash, Hasher};
+
   use super::{copy_of, shared, ByteString};
 
   fn sliced(bytes: &[u8]) -> ByteString {
@@ -2077,7 +2079,9 @@ mod fixed_cases {
 
   // "ByteString equality" must (L1926)
   mod equality {
-    use super::{copy_of, join, sliced, whole, ByteString};
+    use std::collections::HashSet;
+
+    use super::{copy_of, hash_of, join, sliced, whole, ByteString};
 
     const SIZES: [usize; 17] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, 128, 1000];
 
@@ -2158,6 +2162,738 @@ mod fixed_cases {
         longer.push(1);
         check_equality(&representations(&bytes), &[("whole", whole(&longer))], false);
       }
+    }
+
+    // "not consider a ByteString equal to a non-Seq value" (L2030). Equality
+    // only takes another `ByteString`, so the original's `String` and `Int`
+    // have no counterpart; its `null` is `None`.
+    #[test]
+    fn does_not_consider_a_byte_string_equal_to_a_non_seq_value() {
+      let bs = copy_of(&sample(8));
+      assert_ne!(Some(bs.clone()), None);
+      assert_ne!(None, Some(bs));
+    }
+
+    // "agree with hashCode for all internal representations" (L1966)
+    #[test]
+    fn agrees_with_hash_code_for_all_internal_representations() {
+      for size in SIZES {
+        let bytes = sample(size);
+        for (left_name, left) in representations(&bytes) {
+          for (right_name, right) in representations(&bytes) {
+            assert_eq!(hash_of(&left), hash_of(&right), "size {size}, {left_name} vs {right_name}");
+          }
+        }
+      }
+    }
+
+    // "let equal ByteStrings of different representations share a Set entry" (L2037)
+    #[test]
+    fn lets_equal_byte_strings_of_different_representations_share_a_set_entry() {
+      for size in SIZES.into_iter().filter(|&size| size > 0) {
+        let set: HashSet<ByteString> = representations(&sample(size)).into_iter().map(|(_, value)| value).collect();
+        assert_eq!(set.len(), 1, "size {size}");
+      }
+    }
+  }
+
+  // Original: `hashCode`, here the value of `Hash` under `DefaultHasher`.
+  fn hash_of(value: &ByteString) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+  }
+
+  // ByteString1(array): the range over the whole array.
+  fn ranged(bytes: &[u8]) -> ByteString {
+    ByteString::from_shared_range(shared(bytes), 0, bytes.len())
+  }
+
+  // Original: `makeMultiByteStringsSample()` (L3915).
+  fn multi_byte_strings_sample() -> ByteString {
+    join([&[0xff][..], &[0, 1, 2, 3], &[4, 5], &[6, 7, 8, 9], &[10], &[11, 12, 13, 14, 15, 16], &[0xff]].map(ranged))
+  }
+
+  // Original: `makeMultiByteStringsWithEmptyComponents()` (L3928).
+  fn multi_byte_strings_with_empty_components() -> ByteString {
+    join([ranged(&[]), multi_byte_strings_sample(), ranged(&[])])
+  }
+
+  // Each `(elem, from, expected)` is `index_of_from(elem, from)`. The
+  // original's `from` of `-1` is `0`: a negative start searches from the
+  // beginning.
+  fn check_index_of_from(input: &ByteString, cases: &[(u8, usize, Option<usize>)]) {
+    for &(elem, from, expected) in cases {
+      assert_eq!(input.index_of_from(elem, from), expected, "input={input}, elem={elem}, from={from}");
+    }
+  }
+
+  fn check_index_of(input: &ByteString, cases: &[(u8, Option<usize>)]) {
+    for &(elem, expected) in cases {
+      assert_eq!(input.index_of(elem), expected, "input={input}, elem={elem}");
+    }
+  }
+
+  // "ByteStrings" must (L545), the searches of the public API.
+  mod byte_strings_search {
+    use super::{
+      check_index_of, check_index_of_from, hash_of, join, multi_byte_strings_sample,
+      multi_byte_strings_with_empty_components, shared, sliced, ByteString,
+    };
+
+    fn abc_efg() -> ByteString {
+      join([sliced(b"abc"), sliced(b"efg")])
+    }
+
+    fn check_abc_efg_index_of(input: &ByteString) {
+      check_index_of(
+        input,
+        &[(b'a', Some(0)), (b'c', Some(2)), (b'd', None), (b'e', Some(3)), (b'f', Some(4)), (b'g', Some(5))],
+      );
+    }
+
+    // "indexOf" (L697)
+    #[test]
+    fn index_of() {
+      check_index_of(&ByteString::empty(), &[(5, None)]);
+      check_index_of(&sliced(b"abc"), &[(b'a', Some(0)), (b'b', Some(1)), (b'c', Some(2)), (b'd', None)]);
+      let byte_strings = abc_efg();
+      check_abc_efg_index_of(&byte_strings);
+      check_abc_efg_index_of(&byte_strings.compact());
+      check_index_of(&sliced(b"abcdefghijklmnopqrstuvwxyz"), &[(b'm', Some(12)), (b'z', Some(25)), (b'a', Some(0))]);
+    }
+
+    fn check_index_of_from_common(byte_string2: &ByteString) {
+      check_index_of_from(&ByteString::empty(), &[(5, 0, None), (5, 0, None), (5, 1, None)]);
+      check_index_of_from(
+        &sliced(b"abc"),
+        &[
+          (b'd', 0, None),
+          (b'd', 0, None),
+          (b'd', 1, None),
+          (b'd', 4, None),
+          (b'a', 0, Some(0)),
+          (b'a', 0, Some(0)),
+          (b'a', 1, None),
+        ],
+      );
+      check_index_of_from(
+        byte_string2,
+        &[
+          (b'x', 0, None),
+          (b'x', 0, None),
+          (b'x', 1, None),
+          (b'x', 4, None),
+          (b'a', 0, Some(0)),
+          (b'a', 0, Some(0)),
+          (b'a', 1, None),
+        ],
+      );
+      let byte_strings = abc_efg();
+      let expected = [
+        (b'c', 0, Some(2)),
+        (b'c', 0, Some(2)),
+        (b'c', 2, Some(2)),
+        (b'c', 3, None),
+        (b'e', 0, Some(3)),
+        (b'e', 0, Some(3)),
+        (b'e', 1, Some(3)),
+        (b'e', 4, None),
+        (b'e', 6, None),
+        (b'g', 0, Some(5)),
+        (b'g', 0, Some(5)),
+        (b'g', 1, Some(5)),
+        (b'g', 4, Some(5)),
+        (b'g', 5, Some(5)),
+        (b'g', 6, None),
+      ];
+      check_index_of_from(&byte_strings, &expected);
+      check_index_of_from(&byte_strings.compact(), &expected);
+      check_index_of_from(
+        &sliced(b"abcdefghijklmnopqrstuvwxyz"),
+        &[(b'm', 2, Some(12)), (b'z', 2, Some(25)), (b'a', 2, None)],
+      );
+    }
+
+    // "indexOf from offset" (L754)
+    #[test]
+    fn index_of_from_offset() {
+      check_index_of_from_common(&ByteString::from_shared_range(shared(b"xyzabc"), 3, 3));
+    }
+
+    // "indexOf (specialized)" (L1002)
+    #[test]
+    fn index_of_specialized() {
+      check_index_of(&ByteString::empty(), &[(5, None)]);
+      check_index_of(&sliced(b"abc"), &[(b'a', Some(0)), (b'b', Some(1)), (b'c', Some(2)), (b'd', None)]);
+      let byte_string2 = ByteString::from_shared_range(shared(b"xyzabc"), 3, 2);
+      check_index_of(&byte_string2, &[(b'x', None), (b'a', Some(0)), (b'b', Some(1)), (b'c', None), (b'd', None)]);
+      let byte_strings = abc_efg();
+      check_abc_efg_index_of(&byte_strings);
+      check_abc_efg_index_of(&byte_strings.compact());
+      let concat_expected = [(0xff, Some(0)), (16, Some(17)), (0xfe, None)];
+      check_index_of(&multi_byte_strings_sample(), &concat_expected);
+      check_index_of(&multi_byte_strings_with_empty_components(), &concat_expected);
+    }
+
+    // "indexOf (specialized) from offset" (L1044)
+    #[test]
+    fn index_of_specialized_from_offset() {
+      check_index_of_from_common(&ByteString::from_shared_range(shared(b"xyzabc"), 3, 2));
+      check_index_of_from(&multi_byte_strings_sample(), &[(0xff, 0, Some(0)), (0xff, 17, Some(18)), (0xfe, 17, None)]);
+    }
+
+    fn check_contains() {
+      assert!(!ByteString::empty().contains(5));
+      let byte_string1 = sliced(b"abc");
+      assert!(byte_string1.contains(b'a'));
+      assert!(byte_string1.contains(b'c'));
+      assert!(!byte_string1.contains(b'd'));
+      let byte_string2 = byte_string1.concat(&sliced(b"def"));
+      for elem in *b"acdf" {
+        assert!(byte_string2.contains(elem), "{elem}");
+      }
+      assert!(!byte_string1.contains(b'z'));
+    }
+
+    // "contains" (L1115)
+    #[test]
+    fn contains() {
+      check_contains();
+    }
+
+    // "contains (specialized)" (L1128)
+    #[test]
+    fn contains_specialized() {
+      check_contains();
+    }
+
+    // "return same hashCode" (L1727). `hashCode` is the `Hash` value.
+    #[test]
+    fn returns_same_hash_code() {
+      let slice0 = sliced(b"xyz");
+      let slice1 = sliced(b"xyzabc");
+      let slice2 = sliced(b"12345");
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let long2 = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      let byte_strings2 = join([long.clone(), long.clone()]);
+      for value in [&slice0, &slice1, &slice2, &long, &byte_strings] {
+        assert_eq!(hash_of(value), hash_of(value), "{value}");
+      }
+      assert_eq!(hash_of(&long), hash_of(&long2));
+      assert_eq!(long2, long);
+      assert_eq!(hash_of(&byte_strings), hash_of(&byte_strings2));
+      assert_eq!(byte_strings2, byte_strings);
+    }
+  }
+
+  // "ByteStrings.byteAtUnchecked" must (L2045). The original reads with
+  // `rope(i)`, which is `apply` and here `get(i)`.
+  mod byte_strings_byte_at_unchecked {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{copy_of, join, ByteString};
+    use crate::SplitMix64;
+
+    const FRAGMENT_LENGTHS: [usize; 7] = [1, 5, 2, 8, 1, 16, 3];
+
+    fn expected() -> Vec<u8> {
+      (0..FRAGMENT_LENGTHS.iter().sum::<usize>()).map(|index| index as u8).collect()
+    }
+
+    fn rope() -> ByteString {
+      let bytes = expected();
+      let mut offset = 0;
+      join(FRAGMENT_LENGTHS.map(|len| {
+        let part = copy_of(&bytes[offset..offset + len]);
+        offset += len;
+        part
+      }))
+    }
+
+    fn check_read(rope: &ByteString, expected: &[u8], index: usize) {
+      assert_eq!(rope.get(index), Some(expected[index]), "index {index}");
+    }
+
+    // "return the right byte when read forwards" (L2063)
+    #[test]
+    fn returns_the_right_byte_when_read_forwards() {
+      let (rope, expected) = (rope(), expected());
+      for index in 0..expected.len() {
+        check_read(&rope, &expected, index);
+      }
+    }
+
+    // "return the right byte when read backwards" (L2067)
+    #[test]
+    fn returns_the_right_byte_when_read_backwards() {
+      let (rope, expected) = (rope(), expected());
+      for index in (0..expected.len()).rev() {
+        check_read(&rope, &expected, index);
+      }
+    }
+
+    // "return the right byte for repeated reads of the same index" (L2071)
+    #[test]
+    fn returns_the_right_byte_for_repeated_reads_of_the_same_index() {
+      let (rope, expected) = (rope(), expected());
+      for index in 0..expected.len() {
+        check_read(&rope, &expected, index);
+        check_read(&rope, &expected, index);
+      }
+    }
+
+    // "return the right byte when alternating between the ends" (L2078)
+    #[test]
+    fn returns_the_right_byte_when_alternating_between_the_ends() {
+      let (rope, expected) = (rope(), expected());
+      let last = expected.len() - 1;
+      for index in 0..=last / 2 {
+        check_read(&rope, &expected, index);
+        check_read(&rope, &expected, last - index);
+      }
+    }
+
+    // "produce the same bytes as toArray and the iterator" (L2086)
+    #[test]
+    fn produces_the_same_bytes_as_to_array_and_the_iterator() {
+      let (rope, expected) = (rope(), expected());
+      assert_eq!(rope.to_vec(), expected);
+      assert_eq!(rope.iterator().collect::<Vec<u8>>(), expected);
+    }
+
+    // "return the right byte when stepping backward onto fragment boundaries" (L2091)
+    #[test]
+    fn returns_the_right_byte_when_stepping_backward_onto_fragment_boundaries() {
+      let (fresh_rope, expected) = (rope(), expected());
+      let mut starts = Vec::new();
+      let mut lasts = Vec::new();
+      let mut offset = 0;
+      for len in FRAGMENT_LENGTHS {
+        starts.push(offset);
+        offset += len;
+        lasts.push(offset - 1);
+      }
+      check_read(&fresh_rope, &expected, expected.len() - 1);
+      for &start in starts.iter().rev() {
+        check_read(&fresh_rope, &expected, start);
+      }
+      check_read(&fresh_rope, &expected, expected.len() - 1);
+      for &last in lasts.iter().rev() {
+        check_read(&fresh_rope, &expected, last);
+      }
+    }
+
+    // "still reject out of range indices" (L2107). The original's index `-1`
+    // has no `usize`; `usize::MAX` has the same bits.
+    #[test]
+    fn still_rejects_out_of_range_indices() {
+      let (rope, expected) = (rope(), expected());
+      assert_eq!(rope.get(usize::MAX), None);
+      assert_eq!(rope.get(expected.len()), None);
+    }
+
+    // "return the right byte when read concurrently from several threads" (L2112)
+    #[test]
+    fn returns_the_right_byte_when_read_concurrently_from_several_threads() {
+      const THREADS: usize = 8;
+      const READS_PER_THREAD: usize = 20_000;
+      let (rope, expected) = (rope(), expected());
+      let mismatches = AtomicUsize::new(0);
+      std::thread::scope(|scope| {
+        for thread in 0..THREADS {
+          let (rope, expected, mismatches) = (&rope, &expected, &mismatches);
+          scope.spawn(move || {
+            let mut random = SplitMix64::new(thread as u64);
+            for read in 0..READS_PER_THREAD {
+              let index = match thread % 3 {
+                | 0 => (random.next_u64() % expected.len() as u64) as usize,
+                | 1 => read % expected.len(),
+                | _ => expected.len() - 1 - (read % expected.len()),
+              };
+              if rope.get(index) != Some(expected[index]) {
+                mismatches.fetch_add(1, Ordering::Relaxed);
+              }
+            }
+          });
+        }
+      });
+      assert_eq!(mismatches.load(Ordering::Relaxed), 0);
+    }
+  }
+
+  // "A ByteString" must (L2140), the fixed cases after the properties.
+  mod a_byte_string_boundaries {
+    use super::{join, ranged, shared, sliced, whole, ByteString};
+    use crate::{assert_same_instance, non_empty_slices};
+
+    fn ab_cd() -> ByteString {
+      join([sliced(b"ab"), sliced(b"cd")])
+    }
+
+    // "have correct takeRight behaviour for boundary values" (L2683). The
+    // original's count `-1` is `0`.
+    #[test]
+    fn has_correct_take_right_behaviour_for_boundary_values() {
+      let empty = ByteString::empty();
+      for n in [0, 0, 1] {
+        assert_eq!(empty.take_right(n), empty, "empty, n={n}");
+      }
+      let bss_tr = ab_cd();
+      for input in [sliced(b"abc"), whole(b"abc"), bss_tr.clone()] {
+        assert_eq!(input.take_right(0), empty, "{input}");
+      }
+      for input in [sliced(b"abc"), whole(b"abc")] {
+        assert_eq!(input.take_right(3), ByteString::from_string("abc"), "{input}");
+        assert_eq!(input.take_right(100), ByteString::from_string("abc"), "{input}");
+      }
+      assert_eq!(bss_tr.take_right(4), ByteString::from_string("abcd"));
+      assert_eq!(bss_tr.take_right(100), ByteString::from_string("abcd"));
+      assert_eq!(sliced(b"abcde").take_right(2), ByteString::from_string("de"));
+      assert_eq!(whole(b"abcde").take_right(2), ByteString::from_string("de"));
+      assert_eq!(bss_tr.take_right(3), ByteString::from_string("bcd"));
+    }
+
+    // "throw IndexOutOfBoundsException when apply is called with an out-of-bounds index" (L2709).
+    // `get` answers `None` where `apply` throws; the index `-1` is `usize::MAX`.
+    #[test]
+    fn rejects_apply_with_an_out_of_bounds_index() {
+      let bs1c = whole(&[1, 2, 3]);
+      let bs1 = ByteString::from_shared_range(shared(&[0, 1, 2, 3, 4]), 1, 3);
+      let bss = ab_cd();
+      for (input, len) in [(&bs1c, 3), (&bs1, 3), (&bss, 4)] {
+        assert_eq!(input.get(usize::MAX), None, "{input}");
+        assert_eq!(input.get(len), None, "{input}");
+      }
+      assert_eq!(ByteString::empty().get(0), None);
+    }
+
+    // "return 0 from copyToArray when start >= destination length" (L2722)
+    #[test]
+    fn returns_0_from_copy_to_array_when_start_reaches_the_destination_length() {
+      let bs1c = whole(&[1, 2, 3]);
+      let bs1 = ByteString::from_shared_range(shared(&[0, 1, 2, 3, 4]), 1, 3);
+      let bss = ab_cd();
+      for (input, dest_len) in [(&bs1c, 3), (&bs1, 3), (&bss, 4)] {
+        let mut dest = vec![0; dest_len];
+        assert_eq!(input.copy_to_array(&mut dest, dest_len, 2), 0, "{input}");
+        assert_eq!(input.copy_to_array(&mut dest, dest_len + 2, 2), 0, "{input}");
+        assert_eq!(dest, vec![0; dest_len], "{input}");
+      }
+    }
+
+    // "correctly handle grouped with size larger than length" (L2747)
+    #[test]
+    fn handles_grouped_with_size_larger_than_length() {
+      let bs = sliced(b"abc");
+      assert_eq!(bs.grouped(10).collect::<Vec<_>>(), vec![ByteString::from_string("abc")]);
+      assert_eq!(bs.grouped(3).collect::<Vec<_>>(), vec![ByteString::from_string("abc")]);
+      assert_eq!(ByteString::empty().grouped(5).collect::<Vec<_>>(), Vec::<ByteString>::new());
+      assert_eq!(ab_cd().grouped(100).collect::<Vec<_>>(), vec![ByteString::from_string("abcd")]);
+    }
+
+    // "foreach visits each byte in order on each concrete type" (L2773).
+    // `foreach` is the `for_each` of `iterator()`.
+    #[test]
+    fn foreach_visits_each_byte_in_order_on_each_concrete_type() {
+      fn collect(bs: &ByteString) -> Vec<u8> {
+        let mut buf = Vec::new();
+        bs.iterator().for_each(|byte| buf.push(byte));
+        buf
+      }
+      assert_eq!(collect(&whole(&[10, 20, 30])), [10, 20, 30]);
+      assert_eq!(collect(&ByteString::from_shared_range(shared(&[0, 10, 20, 30, 40]), 1, 3)), [10, 20, 30]);
+      assert_eq!(collect(&ab_cd()), b"abcd");
+      let bss3 = join([ranged(&[0xff, 0x80]), ranged(&[0]), ranged(&[0x7f])]);
+      assert_eq!(collect(&bss3), [0xff, 0x80, 0, 0x7f]);
+      assert_eq!(collect(&ByteString::empty()), Vec::<u8>::new());
+    }
+
+    // "map bytes correctly on each concrete type" (L2756)
+    #[test]
+    fn maps_bytes_correctly_on_each_concrete_type() {
+      let inc = |b: u8| b.wrapping_add(1);
+      assert_eq!(whole(&[1, 2, 3]).map(inc).to_vec(), [2, 3, 4]);
+      assert_eq!(ByteString::from_shared_range(shared(&[0, 1, 2, 3, 4]), 1, 3).map(inc).to_vec(), [2, 3, 4]);
+      assert_eq!(ab_cd().map(inc), ByteString::from_string("bcde"));
+      let bss3 = join([ranged(&[0xff, 0xfe]), ranged(&[0, 1]), ranged(&[126, 127])]);
+      assert_eq!(bss3.map(inc).to_vec(), [0, 0xff, 1, 2, 127, 0x80]);
+      assert_eq!(ByteString::empty().map(inc), ByteString::empty());
+    }
+
+    // "slice returns correct result on ByteString1 with all boundary combinations" (L2793).
+    // Negative bounds are `0`; `eq` compares the shared slices.
+    #[test]
+    fn slice_returns_correct_result_on_byte_string1_with_all_boundary_combinations() {
+      let bs = sliced(b"abcde");
+      assert_eq!(bs.slice(0, 5), ByteString::from_string("abcde"));
+      assert_same_instance(&bs.slice(0, 5), &bs, "slice(0, 5)");
+      assert_eq!(bs.slice(1, 4), ByteString::from_string("bcd"));
+      assert_eq!(bs.slice(0, 0), ByteString::empty());
+      assert_eq!(bs.slice(0, 3), ByteString::from_string("abc"));
+      assert_eq!(bs.slice(3, 100), ByteString::from_string("de"));
+      assert_eq!(bs.slice(0, 0), ByteString::empty());
+      assert_eq!(bs.slice(4, 2), ByteString::empty());
+      let bs2 = ByteString::from_shared_range(shared(&[0, 1, 2, 3, 4, 5, 6]), 2, 4);
+      assert_eq!(bs2.slice(1, 3).to_vec(), [3, 4]);
+      assert_eq!(bs2.slice(0, 4).to_vec(), [2, 3, 4, 5]);
+      assert_same_instance(&bs2.slice(0, 4), &bs2, "slice(0, 4)");
+      assert_eq!(bs2.slice(0, 2).to_vec(), [2, 3]);
+    }
+
+    // "ByteString1.apply factory returns canonical empty for non-positive length" (L2829).
+    // A length of `-1` or `Int.MinValue` is `0`. `theSameInstanceAs(ByteString1.empty)`
+    // is equality with the empty value, the same compactness, and no non-empty slice.
+    #[test]
+    fn byte_string1_apply_factory_returns_canonical_empty_for_non_positive_length() {
+      let empty = ByteString::empty();
+      let value = ByteString::from_shared_range(shared(&[1, 2, 3]), 0, 0);
+      assert_eq!(value, empty);
+      assert_eq!(value.is_compact(), empty.is_compact());
+      assert_eq!(non_empty_slices(&value), Vec::new());
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// "A ByteStringIterator" must (original L3028)
+//
+// `likeVecIt` (L210-L216) runs the same body on `bs.iterator` and on an
+// iterator over the bytes of a `Vector`, and with `strict` also compares what
+// both iterators have left. The port's `Vector` is the model's bytes. Scala's
+// iterator methods map to `Iterator`'s: `toSeq` and `toArray` are `collect`,
+// `length` is `count`, `duplicate` is `clone`, `indexWhere` is `position`,
+// `takeWhile` and `dropWhile` are `take_while` and `skip_while`, and
+// `slice(from, until)` and `drop(from).take(until - from)` are
+// `skip(from).take(until - from)`.
+
+mod a_byte_string_iterator {
+  use std::fmt::Debug;
+
+  use super::*;
+
+  fn like_vec_it<R: PartialEq + Debug>(
+    sample: &Sample,
+    strict: bool,
+    body: impl Fn(&mut dyn Iterator<Item = u8>) -> R,
+  ) {
+    let mut bs_iterator = sample.value.iterator();
+    let mut vec_iterator = sample.bytes().to_vec().into_iter();
+    assert_eq!(body(&mut bs_iterator), body(&mut vec_iterator), "bytes={:?}", sample.bytes());
+    if strict {
+      assert_eq!(
+        bs_iterator.collect::<Vec<u8>>(),
+        vec_iterator.collect::<Vec<u8>>(),
+        "rest, bytes={:?}",
+        sample.bytes()
+      );
+    }
+  }
+
+  // "behave like a buffered Vector Iterator" when (L3029)
+  mod behave_like_a_buffered_vector_iterator {
+    use super::*;
+
+    // "concatenating" (L3030). `likeVecIts` (L218-L226).
+    #[test]
+    fn concatenating() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when concatenating", |input| {
+        let (a, b) = (input.byte_string(), input.byte_string());
+        let (mut bs_a, mut bs_b) = (a.value.iterator(), b.value.iterator());
+        let (mut vec_a, mut vec_b) = (a.bytes().to_vec().into_iter(), b.bytes().to_vec().into_iter());
+        let bs: Vec<u8> = bs_a.by_ref().chain(bs_b.by_ref()).collect();
+        let vec: Vec<u8> = vec_a.by_ref().chain(vec_b.by_ref()).collect();
+        assert_eq!(bs, vec);
+        assert_eq!((bs_a.count(), bs_b.count()), (vec_a.count(), vec_b.count()));
+      });
+    }
+
+    // "calling next" (L3043)
+    #[test]
+    fn calling_next() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling next", |input| {
+        let a = input.byte_string();
+        if !a.bytes().is_empty() {
+          like_vec_it(&a, true, |it| it.next());
+        }
+      });
+    }
+
+    // "calling length" (L3053)
+    #[test]
+    fn calling_length() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling length", |input| {
+        let a = input.byte_string();
+        like_vec_it(&a, false, |it| it.count());
+      });
+    }
+
+    // "calling duplicate" (L3058)
+    #[test]
+    fn calling_duplicate() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling duplicate", |input| {
+        let a = input.byte_string();
+        let bs_iterator = a.value.iterator();
+        let bs_duplicate = bs_iterator.clone();
+        let vec_iterator = a.bytes().to_vec().into_iter();
+        let vec_duplicate = vec_iterator.clone();
+        assert_eq!(
+          (bs_iterator.collect::<Vec<u8>>(), bs_duplicate.collect::<Vec<u8>>()),
+          (vec_iterator.collect::<Vec<u8>>(), vec_duplicate.collect::<Vec<u8>>())
+        );
+      });
+    }
+
+    // "calling takeWhile" (L3073)
+    #[test]
+    fn calling_take_while() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling takeWhile", |input| {
+        let (a, b) = (input.byte_string(), input.byte());
+        like_vec_it(&a, false, |it| it.take_while(|&x| x != b).collect::<Vec<u8>>());
+      });
+    }
+
+    // "calling dropWhile" (L3078)
+    #[test]
+    fn calling_drop_while() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling dropWhile", |input| {
+        let (a, b) = (input.byte_string(), input.byte());
+        like_vec_it(&a, true, |it| it.skip_while(|&x| x != b).collect::<Vec<u8>>());
+      });
+    }
+
+    // "calling indexWhere" (L3083)
+    #[test]
+    fn calling_index_where() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling indexWhere", |input| {
+        let (a, b) = (input.byte_string(), input.byte());
+        like_vec_it(&a, true, |mut it| Iterator::position(&mut it, |x| x == b));
+      });
+    }
+
+    // "calling indexOf" (L3088). `ByteIterator::index_of` against the
+    // `Vector` iterator's `indexOf`, which is `position`.
+    #[test]
+    fn calling_index_of() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling indexOf", |input| {
+        let (a, b) = (input.byte_string(), input.byte());
+        let mut bs_iterator = a.value.iterator();
+        let mut vec_iterator = a.bytes().to_vec().into_iter();
+        assert_eq!(bs_iterator.index_of(b), vec_iterator.position(|x| x == b), "bytes={:?}, b={b}", a.bytes());
+        assert_eq!(bs_iterator.collect::<Vec<u8>>(), vec_iterator.collect::<Vec<u8>>(), "rest, bytes={:?}", a.bytes());
+      });
+    }
+
+    // "calling toSeq" (L3093)
+    #[test]
+    fn calling_to_seq() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling toSeq", |input| {
+        let a = input.byte_string();
+        like_vec_it(&a, true, |it| it.collect::<Vec<u8>>());
+      });
+    }
+
+    // "calling foreach" (L3098). The sum adds the bytes as signed `Byte`s.
+    #[test]
+    fn calling_foreach() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling foreach", |input| {
+        let a = input.byte_string();
+        like_vec_it(&a, true, |it| {
+          let mut acc = 0i32;
+          it.for_each(|x| acc += i32::from(x as i8));
+          acc
+        });
+      });
+    }
+
+    // "calling foldLeft" (L3105)
+    #[test]
+    fn calling_fold_left() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling foldLeft", |input| {
+        let a = input.byte_string();
+        like_vec_it(&a, true, |it| it.fold(0i32, |acc, x| acc + i32::from(x as i8)));
+      });
+    }
+
+    // "calling toArray" (L3110)
+    #[test]
+    fn calling_to_array() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling toArray", |input| {
+        let a = input.byte_string();
+        like_vec_it(&a, true, |it| it.collect::<Vec<u8>>());
+      });
+    }
+
+    // "calling slice" (L3116)
+    #[test]
+    fn calling_slice() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling slice", |input| {
+        let (xs, from, until) = input.byte_string_slice();
+        like_vec_it(&xs, false, |it| it.skip(from).take(until - from).collect::<Vec<u8>>());
+      });
+    }
+
+    // "calling take and drop" (L3127)
+    #[test]
+    fn calling_take_and_drop() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling take and drop", |input| {
+        let (xs, from, until) = input.byte_string_slice();
+        like_vec_it(&xs, false, |it| it.skip(from).take(until - from).collect::<Vec<u8>>());
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// "A ByteStringBuilder" must (original L3420)
+
+mod a_byte_string_builder {
+  use super::*;
+
+  // "function like a VectorBuilder" when (L3421)
+  mod function_like_a_vector_builder {
+    use super::*;
+
+    // "adding various contents using ++= and +=" (L3422). `likeVecBld`
+    // (L228-L236) runs the same additions on a `Vec`. `++=` of bytes is
+    // `add_all`, `++=` of a byte string is `append`, and `+=` of one byte is
+    // `add_all` of that byte.
+    #[test]
+    fn adding_various_contents_using_add_all_and_add_one() {
+      check("ByteStringBuilder function like a VectorBuilder when adding various contents", |input| {
+        // `arbitraryByteArray` (L130-L134): an array of the current size.
+        let size = input.size;
+        let array1 = input.bytes(size);
+        let array2 = input.bytes(size);
+        let (bs1, bs2, bs3) = (input.byte_string(), input.byte_string(), input.byte_string());
+        let mut builder = ByteString::new_builder();
+        builder.add_all(array1.iter().copied());
+        bs1.value.iterator().for_each(|b| {
+          builder.add_all([b]);
+        });
+        builder.append(&bs2.value);
+        bs3.value.iterator().for_each(|b| {
+          builder.add_all([b]);
+        });
+        builder.add_all(array2.iter().copied());
+        let expected = [&array1[..], bs1.bytes(), bs2.bytes(), bs3.bytes(), &array2[..]].concat();
+        assert_eq!(builder.result().to_vec(), expected);
+      });
+    }
+  }
+
+  // "have correct empty info" when (L3527)
+  mod have_correct_empty_info {
+    use super::*;
+
+    // "is empty" (L3528). `arbitraryByteStringBuilder` (L183) is a new
+    // builder each time.
+    #[test]
+    fn is_empty() {
+      check("ByteStringBuilder have correct empty info when is empty", |_| {
+        assert!(ByteString::new_builder().is_empty());
+      });
     }
   }
 }

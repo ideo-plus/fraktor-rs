@@ -997,7 +997,7 @@ impl ActorSystem {
   where
     F: FnOnce() + Send + 'static,
   {
-    Executor::lend(&self.executor, |executor| executor.register_system_termination(callback))
+    Executor::register_on_termination(&self.executor, callback)
   }
 
   /// Returns whether the system has been terminated.

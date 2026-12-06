@@ -140,6 +140,9 @@ class FakeGitHub:
         pull = self.pulls.get(variables["number"])
         if pull is None:
             return {"repository": {"nameWithOwner": REPO, "defaultBranchRef": {"name": "main"}, "pullRequest": None}}
+        if "closingIssuesReferences" not in query:
+            labels = pull.get("labels", [])
+            return {"repository": {"pullRequest": {"labels": {"totalCount": pull.get("labelCount", len(labels)), "nodes": [{"name": label} for label in labels]}}}}
         start = int(variables.get("after") or 0)
         issues = pull["issues"]
         page = issues[start : start + self.page_size]
@@ -149,7 +152,7 @@ class FakeGitHub:
             "pageInfo": {"hasNextPage": has_next, "endCursor": str(start + self.page_size) if has_next else None},
             "nodes": page,
         }
-        fields = {key: value for key, value in pull.items() if key not in ("issues", "totalCount")}
+        fields = {key: value for key, value in pull.items() if key not in ("issues", "totalCount", "labels", "labelCount")}
         return {"repository": {"nameWithOwner": REPO, "defaultBranchRef": {"name": "main"}, "pullRequest": {**fields, "closingIssuesReferences": closing}}}
 
 
@@ -649,6 +652,57 @@ class BugPullRequestTests(unittest.TestCase):
         self.bodies = {21: ("", ())}
         verdicts = self.merge_group([(21, lambda: None)], self.chained, head_ref_number=99)
         self.assertIn("ref の PR #99", verdicts[0].indeterminate)
+
+
+class TriageTests(unittest.TestCase):
+    """The triage before the full checkout: only a PR with no bug label, no bug issue and no MBT line skips the judgement (#1453)."""
+
+    def triage(self, body="Closes #1", issues=(), labels=(), **pull):
+        github = FakeGitHub({10: {**pull_request(10, body, list(issues)), "labels": list(labels), **pull}})
+        with tempfile.TemporaryDirectory() as directory:
+            output_file = Path(directory) / "output"
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                code = bug_pr_mbt.main(["--repo", REPO, "triage", "--number", "10", "--github-output", str(output_file)], graphql=github)
+            return code, output_file.read_text(encoding="utf-8"), printed.getvalue()
+
+    def test_a_pr_with_no_bug_and_no_mbt_line_skips(self):
+        code, output, printed = self.triage(issues=[issue(1, labels=("enhancement",))])
+        self.assertEqual((code, output), (0, "judge=false\n"))
+        self.assertIn("対象外（bug issue を閉じない）", printed)
+
+    def test_a_closed_bug_issue_without_the_pr_label_is_judged(self):
+        self.assertEqual(self.triage(issues=[issue(1)])[1], "judge=true\n")
+
+    def test_the_pr_label_without_a_bug_issue_is_judged(self):
+        self.assertEqual(self.triage(labels=("bug",))[1], "judge=true\n")
+
+    def test_an_mbt_line_for_an_issue_without_the_label_is_judged(self):
+        for body in ("MBT #1: aTest", "MBT 対象外 #1: 文面だけ", "MBT 対象外: 番号なし"):
+            with self.subTest(body=body):
+                self.assertEqual(self.triage(body=body, issues=[issue(1, labels=())])[1], "judge=true\n")
+
+    def test_a_bug_issue_of_another_repository_skips(self):
+        self.assertEqual(self.triage(issues=[issue(1, repository="other/repo")])[1], "judge=false\n")
+
+    def test_an_incomplete_read_is_judged(self):
+        self.assertEqual(self.triage(labelCount=101)[1], "judge=true\n")
+        self.assertEqual(self.triage(issues=[issue(1, labels=())], totalCount=2)[1], "judge=true\n")
+
+    def test_a_fault_is_judged(self):
+        def broken(query, variables):
+            raise RuntimeError("boom")
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            output_file = Path(directory) / "output"
+            bug_pr_mbt.main(["--repo", REPO, "triage", "--number", "10", "--github-output", str(output_file)], graphql=broken)
+            self.assertEqual(output_file.read_text(encoding="utf-8"), "judge=true\n")
+
+    def test_looking_at_the_pr_label_alone_misses_a_bug_issue(self):
+        def label_only(graphql, repository, number):
+            return "label" if "bug" in bug_pr_mbt_github.fetch_pull_request_labels(graphql, repository, number) else None
+
+        with mock.patch.object(bug_pr_mbt, "triage_reason", label_only):
+            self.assertEqual(self.triage(issues=[issue(1)])[1], "judge=false\n")
+        self.assertEqual(self.triage(issues=[issue(1)])[1], "judge=true\n")
 
 
 class RouteContentTests(unittest.TestCase):

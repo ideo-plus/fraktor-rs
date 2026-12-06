@@ -172,13 +172,13 @@ class ReviewTamperingAndC6Test(unittest.TestCase):
         self.assertIn("held-has-spdx crates/a/src/own.rs", out_gh)
         self.assertIn("mit-without-decision docs/note.md", out_gh)
 
-        # M-i & M-j: git mv して MIT（行あり -> manifest-missing-file、行消し -> new-file-not-apache）。
+        # M-i & M-j: git mv して MIT。移す前の行が残っていても消しても、移した先は新しいファイルとして退ける（#1416）。
         self._build_stage_a_repo()
         cli.git(self.repo, "mv", "crates/a/src/ask_driver.rs", "crates/a/src/moved_ask.rs")
         self._replace_with_dual("crates/a/src/moved_ask.rs")
         rc_i, out_i, _ = self._check()
         self.assertEqual(rc_i, 1)
-        self.assertIn("manifest-missing-file crates/a/src/ask_driver.rs", out_i)
+        self.assertIn("new-file-not-apache crates/a/src/moved_ask.rs", out_i)
         cli.write_tsv(self.repo / "docs/design/issue-206-file-origin.tsv", cli.TSV_COLS, self.rows[1:])
         rc_j, out_j, _ = self._check()
         self.assertEqual(rc_j, 1)
