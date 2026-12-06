@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -257,6 +258,50 @@ class CheckPrQueueTest(unittest.TestCase):
             ).stdout
         self.assertIn("旧版の札（実行中か順番待ちかは分からない）: pid", listing)
         self.assertNotIn("実行中: pid", listing)
+
+    def fake_cargo(self, name: str) -> tuple[list[str], dict[str, str], Path]:
+        """Return a command named cargo that creates `started` and sleeps, its env and its directory.
+
+        It is the Python interpreter under the name cargo: macOS kills copies of
+        system binaries such as /bin/sleep, and a hard link keeps the signature.
+        """
+        directory = (self.workspace / name).resolve()
+        directory.mkdir()
+        cargo = directory / "cargo"
+        interpreter = os.path.realpath(sys.executable)
+        try:
+            os.link(interpreter, cargo)
+        except OSError:
+            shutil.copy2(interpreter, cargo)
+        env = {**self.env(1), "PYTHONHOME": sys.base_prefix}
+        sleep = "open('started', 'w').close(); import time; time.sleep(30)"
+        return [str(cargo), "-c", sleep], env, directory
+
+    def status_listing(self) -> str:
+        return subprocess.run(
+            [sys.executable, str(QUEUE), "status"], env=self.env(1),
+            capture_output=True, text=True, check=True,
+        ).stdout
+
+    def test_status_lists_cargo_running_outside_the_queue(self) -> None:
+        command, env, directory = self.fake_cargo("outside")
+        cargo = subprocess.Popen(command, env=env, cwd=directory)
+        self.addCleanup(cargo.wait)
+        self.addCleanup(cargo.kill)
+        wait_until(lambda: f"列の外: pid {cargo.pid} cargo {directory}" in self.status_listing())
+
+    def test_status_does_not_list_cargo_started_under_a_ticket(self) -> None:
+        command, env, directory = self.fake_cargo("inside")
+        outside_command, outside_env, outside = self.fake_cargo("outside")
+        queued = subprocess.Popen([sys.executable, str(QUEUE), "run", "--", *command], env=env, cwd=directory)
+        self.addCleanup(queued.wait)
+        self.addCleanup(queued.terminate)
+        control = subprocess.Popen(outside_command, env=outside_env, cwd=outside)
+        self.addCleanup(control.wait)
+        self.addCleanup(control.kill)
+        wait_until(lambda: (directory / "started").exists() and (outside / "started").exists())
+        wait_until(lambda: f"cargo {outside}" in self.status_listing())
+        self.assertNotIn(f"cargo {directory}", self.status_listing())
 
 if __name__ == "__main__":
     unittest.main()

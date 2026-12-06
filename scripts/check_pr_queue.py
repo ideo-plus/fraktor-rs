@@ -39,6 +39,11 @@ start while the orphaned command still runs. Older copies of
 check_pr_queue.py write tickets without a limit and start by position alone,
 so they may run beside an exclusive ticket, and `status` shows their tickets
 as of unknown state.
+
+`status` also lists the cargo and rustc processes that run outside the queue:
+those with no ticket owner among their ancestors, with their working
+directory. It reads only the pid, the parent pid and the executable name of
+each process (ps -o comm), never the arguments or the environment.
 """
 
 from __future__ import annotations
@@ -61,6 +66,7 @@ HELD_ENV = "HEAVY_QUEUE_HELD"
 DEFAULT_SLOTS = 2
 POLL_SECONDS = 0.5
 REPORT_SECONDS = 60.0
+UNQUEUED_NAMES = frozenset({"cargo", "rustc"})
 USAGE = "重い処理をマシン全体の順番待ち（既定で同時2本、--exclusive は単独）に並べて実行する"
 
 
@@ -229,6 +235,53 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
         handle.close()
 
 
+def process_table() -> dict[int, tuple[int, str]]:
+    """Map each pid to its parent pid and executable name, or return {} when ps fails."""
+    try:
+        listing = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    table = {}
+    for line in listing.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
+            table[int(fields[0])] = (int(fields[1]), os.path.basename(fields[2].strip()))
+    return table
+
+
+def unqueued(table: Mapping[int, tuple[int, str]], owners: set[int]) -> list[int]:
+    """Return the outermost cargo/rustc pids that no ticket owner started."""
+    def heavy(pid: int) -> bool:
+        return table.get(pid, (0, ""))[1] in UNQUEUED_NAMES
+
+    found = []
+    for pid in sorted(table):
+        if not heavy(pid) or heavy(table[pid][0]):
+            continue
+        ancestor, seen = table[pid][0], set()
+        while ancestor > 1 and ancestor not in owners and ancestor not in seen:
+            seen.add(ancestor)
+            ancestor = table.get(ancestor, (0, ""))[0]
+        if ancestor not in owners:
+            found.append(pid)
+    return found
+
+
+def working_directory(pid: int) -> str:
+    proc = Path(f"/proc/{pid}/cwd")
+    try:
+        if proc.exists():
+            return os.readlink(proc)
+        listing = subprocess.run(
+            ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True,
+        ).stdout
+    except OSError:
+        return "?"
+    return next((line[1:] for line in listing.splitlines() if line.startswith("n")), "?")
+
+
 def status(env: Mapping[str, str]) -> int:
     limit = slots(env)
     directory = queue_dir(env)
@@ -246,6 +299,9 @@ def status(env: Mapping[str, str]) -> int:
             waiting += 1
             label = f"順番待ち {waiting} 番目"
         print(f"{label}: {ticket.describe()}")
+    table = process_table()
+    for pid in unqueued(table, {ticket.pid for ticket in tickets}):
+        print(f"列の外: pid {pid} {table[pid][1]} {working_directory(pid)}")
     return 0
 
 
