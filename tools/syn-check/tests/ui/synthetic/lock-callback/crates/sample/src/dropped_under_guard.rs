@@ -155,4 +155,9 @@ impl System {
     drop(held);
     counted
   }
+
+  pub fn set_through_chosen_guard(&self, sink: Arc<dyn EventSink>, first: bool) {
+    let mut slot = (if first { self.event_sink.try_lock() } else { self.aliased_sink.try_lock() }).unwrap();
+    *slot = Some(sink);
+  }
 }

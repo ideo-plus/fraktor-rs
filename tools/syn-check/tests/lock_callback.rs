@@ -112,7 +112,7 @@ fn guard_bindings_of_every_form_are_followed() {
 }
 
 /// #868：差し替えた古い sink を、代入でガードの中で落とす（45、束ねたガード経由の 58、
-/// 別のロックを取り直した束縛の 133、ブロックが返すガードの 138）。引数の閉包を `with` の
+/// 別のロックを取り直した束縛の 133、ブロックが返すガードの 138、`if` が返して `unwrap` したガードの 161）。引数の閉包を `with` の
 /// 区間の中で呼ぶ（84）。`with` の区間の中の代入で、区間の引数が `dyn` の欄の場所なら古い値を
 /// 区間の中で落とす（93、`is_none` の後の代入の 99 も）。区間の中で引数の閉包を、呼ぶメソッドに
 /// 渡す（120）。ガードの下で `with` を呼ぶと、区間の中の呼び出しはガードの規則で1回だけ報告する
@@ -127,8 +127,8 @@ fn guard_bindings_of_every_form_are_followed() {
 #[test]
 fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   let found = violations("dropped_under_guard.rs");
-  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![45, 58, 84, 93, 99, 120, 133, 138, 154]);
-  for index in [0, 1, 6, 7] {
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![45, 58, 84, 93, 99, 120, 133, 138, 154, 161]);
+  for index in [0, 1, 6, 7, 9] {
     assert!(found[index].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[index].1);
   }
   assert!(found[2].1.contains("引数のクロージャ `count`"), "{}", found[2].1);

@@ -492,7 +492,8 @@ impl<'c, 's> Scan<'c, 's> {
 
 /// The tail expression of `block`, when it ends in one.
 /// The fields read on the way to the lock a guard expression takes, through
-/// the blocks, `if` branches and `match` arms that yield the guard
+/// the blocks, `if` branches and `match` arms that yield the guard and the
+/// unwrapping around them
 /// (`let slot = if a { self.x.lock() } else { self.y.lock() };`).
 fn guard_source_fields(expr: &Expr) -> Vec<String> {
   match expr {
@@ -507,6 +508,11 @@ fn guard_source_fields(expr: &Expr) -> Vec<String> {
       fields
     },
     | Expr::Match(expr_match) => expr_match.arms.iter().flat_map(|arm| guard_source_fields(&arm.body)).collect(),
+    | Expr::MethodCall(call) if UNWRAPPERS.contains(&call.method.to_string().as_str()) => {
+      guard_source_fields(&call.receiver)
+    },
+    | Expr::Try(expr_try) => guard_source_fields(&expr_try.expr),
+    | Expr::Await(expr_await) => guard_source_fields(&expr_await.base),
     | _ => user_call::fields_on_the_way(expr),
   }
 }
