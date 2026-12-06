@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-actor/specs/execution_permit.qnt",
+  "source": "crates/fraktor-actor-kernel/src/kernel/executor/execution_permit_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "test": "kernel_crate::kernel::executor::executor_value::tests::execution_permit_mbt_test::publication_second_lend_matches_quint",
+  "job": "quint",
+  "step": "quint-connect MBT"
+}

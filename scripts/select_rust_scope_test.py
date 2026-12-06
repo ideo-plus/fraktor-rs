@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from select_rust_scope import scope_for_paths  # noqa: E402
+from select_rust_scope import SYN_CHECK, scope_for_paths  # noqa: E402
 
 GRAPH = {
     "fraktor-actor-port": ("crates/fraktor-actor-port", set()),
@@ -47,7 +47,8 @@ class SelectRustScopeTest(unittest.TestCase):
             scope_for_paths([
                 "docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_pr.sh",
                 "docs/design/issue-206-file-origin.tsv", "docs/baseline/v2.0.0-undocumented-nodes.tsv",
-                "quint-verify.json", "tools/kernel-loom-tests/src/lib.rs", "NOTICE",
+                "quint-verify/switch.json", "mbt-replays/stash-overflow.json", "ledger/mbt-targets/bug-708.json",
+                "tools/kernel-loom-tests/src/lib.rs", "NOTICE",
             ], GRAPH),
             set(),
         )
@@ -63,6 +64,27 @@ class SelectRustScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIsNone(scope_for_paths(["crates/fraktor-actor-port/src/lib.rs", path], GRAPH))
 
+
+    def test_syn_check_alone_selects_only_the_syn_check_runs(self) -> None:
+        self.assertEqual(
+            scope_for_paths(["tools/syn-check/src/main.rs", "tools/syn-check/notes/x.md", "docs/a.md"], GRAPH),
+            SYN_CHECK,
+        )
+
+    def test_syn_check_with_anything_rust_selects_the_whole_workspace(self) -> None:
+        for path in (
+            "crates/fraktor-actor-port/src/lib.rs", "Cargo.lock", "tools/actor-architecture/src/lib.rs",
+            "scripts/check_crate_dependencies.py", "crates/stray.txt",
+        ):
+            for order in ((path, "tools/syn-check/src/main.rs"), ("tools/syn-check/src/main.rs", path)):
+                with self.subTest(order=order):
+                    self.assertIsNone(scope_for_paths(list(order), GRAPH))
+
+    def test_a_qnt_spec_is_a_rust_input_of_its_crate(self) -> None:
+        self.assertEqual(
+            scope_for_paths(["crates/fraktor-actor-typed/specs/x.qnt"], GRAPH),
+            {"fraktor-actor-typed", "fraktor-testkit-typed"},
+        )
 
 if __name__ == "__main__":
     unittest.main()

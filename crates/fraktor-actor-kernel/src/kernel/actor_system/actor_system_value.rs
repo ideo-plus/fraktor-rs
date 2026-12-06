@@ -106,7 +106,7 @@ pub struct ActorSystem {
   name: String,
   pub(super) executor: Arc<GatedExecutor>,
   when_terminated: TerminationFuture,
-  boundary: Weak<dyn ShardBoundary>,
+  pub(super) boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
@@ -238,6 +238,13 @@ impl ActorSystem {
     // `new EventStream(this, DebugEventStream)`.
     let event_stream = EventStream::new(system, debug.event_stream());
     Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
+    // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` on the
+    // system's event stream when the system starts (`event/Logging.scala`).
+    let logging = setup
+      .get::<crate::kernel::actor::LoggingSettings>()
+      .copied()
+      .unwrap_or_else(crate::kernel::actor::LoggingSettings::defaults);
+    event_stream.set_log_level(logging.log_level());
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
     }

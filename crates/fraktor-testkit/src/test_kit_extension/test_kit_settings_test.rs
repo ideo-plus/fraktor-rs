@@ -25,6 +25,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 
 use super::TestKitSettings;
+use crate::test_kit_extension::TestTimeFactor;
 
 fn settings() -> TestKitSettings {
   TestKitSettings::from_system(&ActorSystem::new("TestKitSettingsSpec", Arc::new(ChannelBoundary::new())))
@@ -51,8 +52,32 @@ fn test_event_filter_leeway_is_three_seconds() {
 }
 
 #[test]
-fn test_time_factor_is_one() {
-  assert_eq!(settings().test_time_factor(), 1.0);
+fn the_reference_time_factor_is_one() {
+  assert_eq!(TestKitSettings::with_time_factor(TestTimeFactor::default()).test_time_factor(), 1.0);
+}
+
+#[test]
+fn from_system_takes_the_time_factor_from_the_environment() {
+  assert_eq!(settings().test_time_factor(), TestTimeFactor::from_env().value());
+}
+
+#[test]
+fn an_unset_time_factor_variable_gives_one() {
+  assert_eq!(TestTimeFactor::from_env_value(None), TestTimeFactor::new(1.0));
+}
+
+#[test]
+fn a_time_factor_variable_that_is_not_a_finite_positive_number_gives_one() {
+  for text in ["", "three", "0", "-2", "NaN", "inf", "1.5x"] {
+    assert_eq!(TestTimeFactor::from_env_value(Some(text)), TestTimeFactor::new(1.0), "{text:?}");
+  }
+}
+
+#[test]
+fn a_positive_time_factor_variable_is_the_factor() {
+  assert_eq!(TestTimeFactor::from_env_value(Some("3")), TestTimeFactor::new(3.0));
+  assert_eq!(TestTimeFactor::from_env_value(Some(" 2.5 ")), TestTimeFactor::new(2.5));
+  assert_eq!(TestTimeFactor::from_env_value(Some("0.5")), TestTimeFactor::new(0.5));
 }
 
 #[test]
@@ -66,7 +91,7 @@ fn default_timeout_differs_from_the_other_timeouts() {
 
 #[test]
 fn dilated_scales_a_duration_by_the_time_factor() {
-  let settings = settings();
+  let settings = TestKitSettings::with_time_factor(TestTimeFactor::new(3.0));
 
-  assert_eq!(settings.dilated(Duration::from_secs(3)), Duration::from_secs(3));
+  assert_eq!(settings.dilated(Duration::from_secs(3)), Duration::from_secs(9));
 }

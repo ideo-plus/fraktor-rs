@@ -101,7 +101,9 @@ module router_mailbox_selection {
     else if (not(r.pool)) [headObservation]
     else if (routeeQueue == "missing") []
     else if (r.instances == 0) [headObservation]
-    // A refused routee refuses the whole pool before the head is registered.
+    // A refused routee leaves no pool: a child pool is refused before the
+    // head is registered, and a top-level one fails the user guardian when it
+    // starts the head (#1205).
     else if (r.routeeDeployment) (if (mode == DropRefusedRoutee) [headObservation] else [])
     // A routee whose queue factory throws is refused the same way; before #1186
     // the thrown value unwound out of the creation and left the head registered.

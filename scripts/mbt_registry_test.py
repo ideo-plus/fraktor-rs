@@ -50,13 +50,6 @@ def add_registration(root, name):
     write(root, f"{mbt_registry.QUINT_DIR}/{name}.json", quint_entry(spec))
 
 
-def append_legacy_registration(root, name):
-    spec = f"crates/c/specs/{name}.qnt"
-    replays = json.loads((root / mbt_registry.REPLAYS_FILE).read_text())
-    replays[spec] = {f"{name}-replay": {k: v for k, v in replay_row(spec, f"{name}_test").items() if k != "spec"}}
-    write(root, mbt_registry.REPLAYS_FILE, replays)
-
-
 class Repo:
     def __init__(self, root):
         self.root = root
@@ -76,46 +69,114 @@ class Repo:
         return git(self.root, "merge-tree", "--write-tree", left, right, check=False)
 
 
-class SplitTests(unittest.TestCase):
-    """Moving the real single files into the directories leaves every reader's result unchanged."""
+def legacy_documents(name):
+    spec = f"crates/c/specs/{name}.qnt"
+    replay = {k: v for k, v in replay_row(spec, f"{name}_test").items() if k != "spec"}
+    return {
+        mbt_registry.TARGETS_FILE: {"targets": {f"bug-{name}": target_row(spec, f"{name}-replay")}, "retired": {"bug-0": "#0 を外した"}},
+        mbt_registry.REPLAYS_FILE: {spec: {f"{name}-replay": replay}},
+        mbt_registry.QUINT_FILE: {"specs": [quint_entry(spec)]},
+    }
+
+
+class PreSplitCommitTests(unittest.TestCase):
+    """A commit made before the split reads as the same registries as its entry files."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
+        self.repo = Repo(self.root)
+
+    def test_a_pre_split_commit_reads_like_its_entry_files(self):
+        for path, value in legacy_documents("old").items():
+            write(self.root, path, value)
+        old = self.repo.commit("single files")
         for path in LEGACY:
-            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / path, self.root / path)
+            (self.root / path).unlink()
+        add_registration(self.root, "old")
+        write(self.root, f"{mbt_registry.RETIRED_DIR}/bug-0.json", "#0 を外した")
+        new = self.repo.commit("one file per entry")
+        self.assertEqual(mbt_registry.dump(mbt_registry.GitTree(self.root, old)),
+                         mbt_registry.dump(mbt_registry.GitTree(self.root, new)))
+        self.assertEqual(mbt_registry.dump(mbt_registry.WorkTree(self.root)),
+                         mbt_registry.dump(mbt_registry.GitTree(self.root, new)))
+        self.assertEqual(bug_pr_mbt_routes.catalog_routes(mbt_registry.GitTree(self.root, old)),
+                         bug_pr_mbt_routes.catalog_routes(mbt_registry.GitTree(self.root, new)))
 
-    def readers(self):
-        tree = mbt_registry.WorkTree(self.root)
-        snapshot = mbt_registry.GitTree(self.root, "HEAD")
-        return {
-            "dump": mbt_registry.dump(tree),
-            "replays": mbt_test_selection.load_replays(self.root),
-            "targets": mbt_test_selection.targets_by_replay(self.root),
-            "routes": bug_pr_mbt_routes.catalog_routes(snapshot),
-        }
+    def test_a_commit_reads_its_single_files_and_entry_files_together(self):
+        for path, value in legacy_documents("old").items():
+            write(self.root, path, value)
+        add_registration(self.root, "new")
+        tree = mbt_registry.GitTree(self.root, self.repo.commit("both, as main had them after #1341"))
+        dumped = mbt_registry.dump(tree)
+        self.assertEqual(set(dumped["targets"]["targets"]), {"bug-old", "bug-new"})
+        self.assertEqual({entry["spec"] for entry in dumped["quint"]}, {"crates/c/specs/old.qnt", "crates/c/specs/new.qnt"})
 
-    def test_split_keeps_every_reader_result(self):
-        repo = Repo(self.root)
-        repo.commit("single files")
-        before = self.readers()
-        self.assertTrue(before["dump"]["targets"]["targets"])
-        self.assertTrue(before["routes"])
-        self.assertEqual(mbt_registry.main(["--root", str(self.root), "split"]), 0)
+    def test_an_id_in_both_the_single_file_and_a_file_of_a_commit_is_rejected(self):
+        spec = "crates/c/specs/s.qnt"
+        write(self.root, mbt_registry.REPLAYS_FILE, {spec: {"r": replay_row(spec, "t")}})
+        write(self.root, f"{mbt_registry.REPLAYS_DIR}/r.json", replay_row(spec, "t"))
+        write(self.root, mbt_registry.TARGETS_FILE, {"targets": {"bug-1": target_row(spec, "r")}, "retired": {}})
+        write(self.root, f"{mbt_registry.TARGETS_DIR}/bug-1.json", target_row(spec, "r"))
+        write(self.root, mbt_registry.QUINT_FILE, {"specs": [quint_entry(spec)]})
+        write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", quint_entry(spec))
+        tree = mbt_registry.GitTree(self.root, self.repo.commit("duplicates"))
+        with self.assertRaisesRegex(ValueError, "`r` が"):
+            mbt_registry.load_replays(tree)
+        with self.assertRaisesRegex(ValueError, "`bug-1` が"):
+            mbt_registry.load_targets(tree)
+        with self.assertRaisesRegex(ValueError, f"`{spec}` が"):
+            mbt_registry.load_quint(tree)
+
+
+class SingleFileGateTests(unittest.TestCase):
+    """`check`, run by the fast gates, fails when the working tree has a single file."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        add_registration(self.root, "base")
+
+    def check(self):
+        return mbt_registry.main(["--root", str(self.root), "check"])
+
+    def test_the_entry_files_pass(self):
+        self.assertEqual(self.check(), 0)
+
+    def test_the_real_registries_pass(self):
+        self.assertEqual(mbt_registry.main(["--root", str(ROOT), "check"]), 0)
         for path in LEGACY:
-            self.assertFalse((self.root / path).exists(), path)
-        repo.commit("one file per entry")
-        self.assertEqual(self.readers(), before)
+            self.assertFalse((ROOT / path).exists(), path)
 
-    def test_quint_manifest_has_every_spec_once(self):
-        expected = json.loads((ROOT / mbt_registry.QUINT_FILE).read_text())["specs"]
-        mbt_registry.split(self.root)
+    def test_each_single_file_fails(self):
+        for path, value in legacy_documents("appended").items():
+            with self.subTest(path=path):
+                write(self.root, path, value)
+                self.assertEqual(self.check(), 1)
+                (self.root / path).unlink()
+                self.assertEqual(self.check(), 0)
+
+    def test_a_working_tree_of_single_files_only_fails(self):
+        for directory in (mbt_registry.TARGETS_DIR, mbt_registry.REPLAYS_DIR, mbt_registry.QUINT_DIR):
+            shutil.rmtree(self.root / directory)
+        for path, value in legacy_documents("old").items():
+            write(self.root, path, value)
+        self.assertEqual(self.check(), 1)
+
+    def test_a_missing_registry_fails(self):
+        shutil.rmtree(self.root / mbt_registry.QUINT_DIR)
+        self.assertEqual(self.check(), 1)
+
+    def test_quint_manifest_for_one_spec_has_only_that_spec(self):
+        add_registration(self.root, "other")
+        expected = quint_entry("crates/c/specs/other.qnt")
         output = self.root / "out/manifest.json"
-        self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(output)]), 0)
-        specs = json.loads(output.read_text())["specs"]
-        key = lambda entry: entry["spec"]  # noqa: E731
-        self.assertEqual(sorted(specs, key=key), sorted(expected, key=key))
+        command = ["--root", str(self.root), "quint-manifest", str(output), "--spec"]
+        self.assertEqual(mbt_registry.main([*command, expected["spec"]]), 0)
+        self.assertEqual(json.loads(output.read_text())["specs"], [expected])
+        output.unlink()
+        self.assertEqual(mbt_registry.main([*command, "crates/none/specs/none.qnt"]), 1)
+        self.assertFalse(output.exists())
 
 
 class ParallelBranchTests(unittest.TestCase):
@@ -126,7 +187,6 @@ class ParallelBranchTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         self.repo = Repo(self.root)
         add_registration(self.root, "base")
-        write(self.root, mbt_registry.REPLAYS_FILE, {})
         self.base = self.repo.commit("base")
 
     def test_entries_added_as_files_do_not_conflict(self):
@@ -139,13 +199,6 @@ class ParallelBranchTests(unittest.TestCase):
         self.assertEqual({rid for rows in mbt_registry.load_replays(tree).values() for rid in rows},
                          {"base-replay", "left-replay", "right-replay"})
         self.assertEqual(len(mbt_registry.load_quint(tree)["specs"]), 3)
-
-    def test_entries_appended_to_the_single_file_conflict(self):
-        left = self.repo.branch("left", self.base, lambda root: append_legacy_registration(root, "left"))
-        right = self.repo.branch("right", self.base, lambda root: append_legacy_registration(root, "right"))
-        merged = self.repo.merge_tree(left, right)
-        self.assertEqual(merged.returncode, 1, merged.stdout)
-        self.assertIn(mbt_registry.REPLAYS_FILE, merged.stdout)
 
     def test_the_same_id_on_two_branches_conflicts(self):
         def register(test):
@@ -161,21 +214,6 @@ class ValidationTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         self.tree = mbt_registry.WorkTree(self.root)
 
-    def test_an_id_in_both_the_single_file_and_a_file_is_rejected(self):
-        spec = "crates/c/specs/s.qnt"
-        write(self.root, mbt_registry.REPLAYS_FILE, {spec: {"r": replay_row(spec, "t")}})
-        write(self.root, f"{mbt_registry.REPLAYS_DIR}/r.json", replay_row(spec, "t"))
-        with self.assertRaisesRegex(ValueError, "`r` が"):
-            mbt_registry.load_replays(self.tree)
-        write(self.root, mbt_registry.TARGETS_FILE, {"targets": {"bug-1": target_row(spec, "r")}, "retired": {}})
-        write(self.root, f"{mbt_registry.TARGETS_DIR}/bug-1.json", target_row(spec, "r"))
-        with self.assertRaisesRegex(ValueError, "`bug-1` が"):
-            mbt_registry.load_targets(self.tree)
-        write(self.root, mbt_registry.QUINT_FILE, {"specs": [quint_entry(spec)]})
-        write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", quint_entry(spec))
-        with self.assertRaisesRegex(ValueError, f"`{spec}` が"):
-            mbt_registry.load_quint(self.tree)
-
     def test_a_quint_file_must_be_named_after_its_spec(self):
         write(self.root, f"{mbt_registry.QUINT_DIR}/other.json", quint_entry("crates/c/specs/s.qnt"))
         with self.assertRaisesRegex(ValueError, "ファイル名"):
@@ -187,39 +225,25 @@ class ValidationTests(unittest.TestCase):
             mbt_registry.load_replays(self.tree)
 
     def test_no_replay_registry_fails_the_selection_check(self):
-        with self.assertRaisesRegex(ValueError, "登録も無い"):
+        with self.assertRaisesRegex(ValueError, "登録が無い"):
             mbt_test_selection.load_replays(self.root)
 
     def test_no_quint_registry_fails_the_manifest(self):
         output = self.root / "manifest.json"
         self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(output)]), 1)
-        write(self.root, mbt_registry.QUINT_FILE, {"specs": []})
+        write(self.root, mbt_registry.QUINT_FILE, {"specs": [quint_entry("crates/c/specs/s.qnt")]})
         self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(output)]), 1)
         self.assertFalse(output.exists())
 
-    def test_a_split_that_would_merge_two_entries_changes_nothing(self):
-        specs = [quint_entry("crates/a/specs/switch.qnt"), quint_entry("crates/b/specs/switch.qnt")]
-        write(self.root, mbt_registry.QUINT_FILE, {"specs": specs})
-        with self.assertRaisesRegex(ValueError, "2件ある"):
-            mbt_registry.split(self.root)
-        self.assertEqual(json.loads((self.root / mbt_registry.QUINT_FILE).read_text())["specs"], specs)
-        self.assertFalse((self.root / mbt_registry.QUINT_DIR).exists())
-
-    def test_a_split_keeps_a_registry_that_has_no_entries(self):
-        write(self.root, mbt_registry.REPLAYS_FILE, {})
-        write(self.root, mbt_registry.TARGETS_FILE, {"targets": {}, "retired": {"bug-9": "#9 を外した"}})
-        mbt_registry.split(self.root)
-        self.assertEqual(mbt_test_selection.load_replays(self.root), [])
-        self.assertTrue(mbt_registry.exists(self.tree, mbt_registry.TARGETS_FILE, mbt_registry.TARGETS_DIR, mbt_registry.RETIRED_DIR))
-        self.assertFalse((self.root / mbt_registry.TARGETS_FILE).exists())
-
-    def test_a_single_file_without_its_list_is_rejected(self):
+    def test_a_pre_split_file_without_its_list_is_rejected(self):
+        repo = Repo(self.root)
         write(self.root, mbt_registry.TARGETS_FILE, {"target": {}})
-        with self.assertRaisesRegex(ValueError, "`targets` がない"):
-            mbt_registry.load_targets(self.tree)
         write(self.root, mbt_registry.QUINT_FILE, {"spec": []})
+        tree = mbt_registry.GitTree(self.root, repo.commit("malformed"))
+        with self.assertRaisesRegex(ValueError, "`targets` がない"):
+            mbt_registry.load_targets(tree)
         with self.assertRaisesRegex(ValueError, "`specs` がない"):
-            mbt_registry.load_quint(self.tree)
+            mbt_registry.load_quint(tree)
 
     def test_a_retired_target_is_read_from_its_own_file(self):
         write(self.root, f"{mbt_registry.RETIRED_DIR}/bug-9.json", "#9 の対象を別の run へ移管")

@@ -75,6 +75,16 @@ pub trait ExecutionHost: Send + Sync {
   fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {
     None
   }
+
+  /// Writes `line` and a line break to the standard output of the process,
+  /// as one write that other writers cannot split.
+  ///
+  /// Mirrors the `println` of Pekko's `StandardOutLogger`, the logger that
+  /// has no mailbox: the kernel writes here what it must not hand to an
+  /// actor, such as a dispatch failure reported while another report is
+  /// still being published. The default writes nothing, for a host without
+  /// a standard output.
+  fn write_standard_out(&self, _line: &str) {}
 }
 
 extern "Rust" {

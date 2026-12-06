@@ -29,7 +29,8 @@
 //
 // - `static class JavaSetup extends Setup` with a public `name` field is a
 //   struct with a `name` field and an `impl Setup`. The Java class does not
-//   override `equals`, so it derives nothing.
+//   override `equals`, so it derives only `Debug`, which every `Setup` has
+//   for the text of the system's settings.
 // - `ActorSystemSetup.create()` is `ActorSystemSetup::empty()`.
 // - `withSetup(s)` is `with_setup(s)`.
 // - `get(JavaSetup.class)`, which returns `Optional<JavaSetup>`, is
@@ -48,6 +49,7 @@
 
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
 
+#[derive(Debug)]
 struct JavaSetup {
   name: String,
 }

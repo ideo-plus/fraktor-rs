@@ -97,6 +97,113 @@ impl Props {
   /// cloned, which a shared `Arc` gives for free. A recipe inherits the
   /// `Send + Sync` bound of `Message`, so the factory must satisfy it: a
   /// recipe that crosses a shard boundary is created on the receiving thread.
+  ///
+  /// The factory cannot borrow the actor that makes the recipe, as Pekko
+  /// refuses a creator that closes over its enclosing instance
+  /// (`Props.create` with a non-static anonymous `Creator`). A child's recipe
+  /// moves what it needs instead:
+  ///
+  /// ```
+  /// # use fraktor_actor_port::ExecutionHost;
+  /// # struct Host;
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
+  /// #   }
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+  /// use fraktor_actor_kernel::kernel::message::Message;
+  ///
+  /// struct Child(usize);
+  /// impl Actor for Child {
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  /// }
+  ///
+  /// struct Parent {
+  ///   greeting: String,
+  /// }
+  /// impl Parent {
+  ///   fn child_props(&self) -> Props {
+  ///     let length = self.greeting.len();
+  ///     Props::new(move || Child(length))
+  ///   }
+  /// }
+  /// # Parent { greeting: String::from("hello") }.child_props();
+  /// ```
+  ///
+  /// A factory that borrows the parent does not compile:
+  ///
+  /// ```compile_fail
+  /// # use fraktor_actor_port::ExecutionHost;
+  /// # struct Host;
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
+  /// #   }
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+  /// use fraktor_actor_kernel::kernel::message::Message;
+  ///
+  /// struct Child(usize);
+  /// impl Actor for Child {
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  /// }
+  ///
+  /// struct Parent {
+  ///   greeting: String,
+  /// }
+  /// impl Parent {
+  ///   fn child_props(&self) -> Props {
+  ///     Props::new(|| Child(self.greeting.len()))
+  ///   }
+  /// }
+  /// ```
+  ///
+  /// The factory makes one concrete actor type, as Pekko refuses an abstract
+  /// actor class. A factory of an unsized actor does not compile:
+  ///
+  /// ```compile_fail
+  /// # use fraktor_actor_port::ExecutionHost;
+  /// # struct Host;
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
+  /// #   }
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+  /// use fraktor_actor_kernel::kernel::message::Message;
+  ///
+  /// struct Child;
+  /// impl Actor for Child {
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  /// }
+  ///
+  /// Props::new(|| -> Box<dyn Actor> { Box::new(Child) });
+  /// ```
   pub fn new<F, A>(factory: F) -> Self
   where
     F: Fn() -> A + Send + Sync + 'static,

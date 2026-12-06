@@ -31,6 +31,9 @@ class ActorInternalHookTests(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.root = Path(directory.name)
         crates = Path(__file__).resolve().parent.parent / "crates"
+        # The probe checks offline, so the workspace's locked dependencies must be in
+        # the Cargo cache; on a cache miss (a fresh CI runner) this downloads them.
+        subprocess.run(["cargo", "fetch", "--locked", "--quiet"], cwd=crates.parent, check=True)
         (cls.root / "src").mkdir()
         (cls.root / "Cargo.toml").write_text(
             '[package]\nname = "external-actor-probe"\nversion = "0.0.0"\n'
