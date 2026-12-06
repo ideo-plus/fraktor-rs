@@ -87,6 +87,21 @@ impl Subscribers {
     }
   }
 
+  /// Delivers `message` to every current subscriber using an explicit `sender`.
+  ///
+  /// Mirrors `Listeners.gossip(msg)(implicit sender)` when the caller supplies
+  /// a sender other than the broadcaster itself (including `dead_letters` for
+  /// Pekko's `Actor.noSender`).
+  pub fn broadcast_with_sender<M>(&self, message: M, sender: ActorRef)
+  where
+    M: core::any::Any + Send + Sync,
+  {
+    let delivery = Message::new(message);
+    for actor in &self.actors {
+      actor.tell(delivery.clone(), sender.clone());
+    }
+  }
+
   fn add(&mut self, actor: ActorRef) {
     if !self.actors.iter().any(|existing| existing == &actor) {
       self.actors.push(actor);
