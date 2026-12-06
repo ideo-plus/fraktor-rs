@@ -103,7 +103,7 @@ def pekko_index(paths):
 def pekko_types(tree):
     """原典の型名から原典パスへの索引（同じ名前の宣言が多いものは使わない）。"""
     index = defaultdict(list)
-    for path in tree.rglob("*"):
+    for path in sorted(tree.rglob("*")):
         if path.suffix not in {".scala", ".java"} or not path.is_file():
             continue
         rel = str(path.relative_to(tree))

@@ -82,7 +82,7 @@ impl World {
         count.fetch_add(1, Ordering::SeqCst);
       }
     });
-    system.event_stream().subscribe(Some(sink), EventClass::of::<DeadLetter>()).unwrap();
+    system.event_stream().subscribe(Some(sink), EventClass::of::<DeadLetter>());
     system.run_until_idle();
     Self { system, actor, clock, trace, dead }
   }

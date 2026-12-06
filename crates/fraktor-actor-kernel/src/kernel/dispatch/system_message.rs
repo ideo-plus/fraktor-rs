@@ -42,8 +42,9 @@ pub(crate) struct Failure {
   pub(crate) kind: FailureKind,
   /// The name of the cause the failure is reported under.
   pub(crate) cause_name: &'static str,
-  /// The message of the failure.
-  pub(crate) message: String,
+  /// The message of the failure, or `None` when the failure carries no
+  /// text (Pekko's `getMessage` is `null`).
+  pub(crate) message: Option<String>,
   /// The name of the type of the value that caused the failure, as
   /// `core::any::type_name` names it: where Pekko keeps the class of the
   /// original cause.
@@ -96,7 +97,7 @@ impl RestartCause {
     if let Some((_, original)) = failure.restart_cause.as_deref() {
       caused_by.push(Self {
         cause_name: original.cause_name,
-        message: CauseMessage::new(original.message.as_str().into()),
+        message: CauseMessage::new(original.message.text().map(String::from)),
         cause_type: original.cause_type,
         cause_payload: original.cause_payload.clone(),
         actor_path: original.actor_path.clone(),
@@ -128,21 +129,21 @@ impl RestartCause {
 /// message alone, as a plain message prints.
 #[derive(Clone)]
 pub(crate) struct CauseMessage {
-  /// The failure's own message.
-  text: String,
+  /// The failure's own message, or `None` when it has none.
+  text: Option<String>,
   /// The causes the reported failure wraps, nearest first.
   caused_by: alloc::vec::Vec<RestartCause>,
 }
 
 impl CauseMessage {
   /// Returns a message with no chain.
-  pub(crate) fn new(text: String) -> Self {
+  pub(crate) fn new(text: Option<String>) -> Self {
     Self { text, caused_by: alloc::vec::Vec::new() }
   }
 
-  /// Returns the failure's own message.
-  pub(crate) fn as_str(&self) -> &str {
-    &self.text
+  /// Returns the failure's own message, or `None` when it has none.
+  pub(crate) fn text(&self) -> Option<&str> {
+    self.text.as_deref()
   }
 
   /// Returns the causes the reported failure wraps, nearest first.
@@ -153,25 +154,28 @@ impl CauseMessage {
 
 impl From<&str> for CauseMessage {
   fn from(text: &str) -> Self {
-    Self::new(text.into())
+    Self::new(Some(text.into()))
   }
 }
 
 impl From<String> for CauseMessage {
   fn from(text: String) -> Self {
-    Self::new(text)
+    Self::new(Some(text))
   }
 }
 
 impl PartialEq<&str> for CauseMessage {
   fn eq(&self, other: &&str) -> bool {
-    self.text == *other
+    self.text.as_deref() == Some(*other)
   }
 }
 
 impl core::fmt::Debug for CauseMessage {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "{:?}", self.text)?;
+    match &self.text {
+      | Some(text) => write!(f, "{text:?}")?,
+      | None => f.write_str("null")?,
+    }
     if !self.caused_by.is_empty() {
       write!(f, " (caused by {:?})", self.caused_by)?;
     }
@@ -298,7 +302,7 @@ impl fmt::Display for SystemMessage {
       | Self::Recreate { cause } => write!(formatter, "Recreate({cause})"),
       | Self::Failed(failure) => {
         write!(formatter, "Failed({},", failure.child)?;
-        fmt_cause(formatter, failure.cause_name, &failure.message)?;
+        fmt_cause(formatter, failure.cause_name, failure.message.as_deref())?;
         write!(formatter, ",{})", failure.child.uid())
       },
       | Self::Terminate => formatter.write_str("Terminate()"),
@@ -314,14 +318,15 @@ impl fmt::Display for SystemMessage {
 
 impl fmt::Display for RestartCause {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    fmt_cause(formatter, self.cause_name, self.message.as_str())
+    fmt_cause(formatter, self.cause_name, self.message.text())
   }
 }
 
-fn fmt_cause(formatter: &mut fmt::Formatter<'_>, name: &str, message: &str) -> fmt::Result {
-  if message.is_empty() {
-    formatter.write_str(name)
-  } else {
-    write!(formatter, "{name}: {message}")
+/// Writes a cause as Java's `Throwable.toString` does: the name alone when
+/// the message is `null`, and `name: message` otherwise.
+fn fmt_cause(formatter: &mut fmt::Formatter<'_>, name: &str, message: Option<&str>) -> fmt::Result {
+  match message {
+    | Some(message) => write!(formatter, "{name}: {message}"),
+    | None => formatter.write_str(name),
   }
 }

@@ -40,7 +40,7 @@ struct PendingReply {
 
 impl PendingReply {
   fn new(request: Arc<ScatterGatherRequest>) -> Self {
-    Self { request, watchers: LockCell::new(SpinLockFactory.new_lock(), Some(Vec::new())) }
+    Self { request, watchers: LockCell::new(SpinLockFactory.new_lock(), "PendingReply::watchers", Some(Vec::new())) }
   }
 
   fn take_watchers(&self) -> Option<ReplyWatchers> {

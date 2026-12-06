@@ -82,6 +82,18 @@ fn display_keeps_the_sign_of_a_negative_uid() {
   );
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn display_names_a_test_actor_by_its_path_alone() {
+  let original = reference(3, 0, "child").with_uid(42).with_kind(ActorRefKind::TestActor);
+  assert_eq!(
+    original.to_string(),
+    format!("TestActor[{}]", original.path()),
+    "TestActorRef.toString is TestActor[<path>], without the uid"
+  );
+  assert_eq!(original.clone().to_string(), original.to_string(), "a clone is still a test actor");
+}
+
 #[test]
 fn a_clone_and_a_detached_noop_keep_the_uid() {
   let original = reference(9, 3, "child").with_uid(77);

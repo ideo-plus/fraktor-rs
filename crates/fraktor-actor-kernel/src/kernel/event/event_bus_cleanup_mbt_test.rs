@@ -97,7 +97,7 @@ impl World {
         sender.send(()).expect("the replay is recording debug events");
       }
     });
-    assert!(events.subscribe(Some(subscriber), EventClass::of::<Debug>()).unwrap());
+    assert!(events.subscribe(Some(subscriber), EventClass::of::<Debug>()));
     Self {
       actor: ActorBusFixture::new(),
       stream: Some(StreamFixture { events, system }),

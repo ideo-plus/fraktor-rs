@@ -74,7 +74,7 @@ struct ParentTerminatedReport {
 }
 
 fn subscribe(spec: &FraktorSpec, probe: &TestProbe, class: EventClass) {
-  spec.system().event_stream().subscribe(Some(probe.ref_handle()), class).expect("probe subscription");
+  spec.system().event_stream().subscribe(Some(probe.ref_handle()), class);
 }
 
 fn stop_and_await(spec: &mut FraktorSpec, target: &ActorRef) {

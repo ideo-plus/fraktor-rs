@@ -164,7 +164,7 @@ fn subscribe(system: &mut ActorSystem, sender: &ActorRef, target: &ActorRef) -> 
     assert_eq!(letter.recipient(), &target);
     sink.lock().unwrap().push(Publication { id: sent.id, on_sender: thread::current().id() == sent.thread });
   });
-  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe to dead letters");
+  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
   log
 }
 

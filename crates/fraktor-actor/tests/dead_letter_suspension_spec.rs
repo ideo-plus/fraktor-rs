@@ -71,7 +71,7 @@ struct Dropping;
 impl Actor for Dropping {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(number) = message.downcast_ref::<i32>() {
-      let dropped = Dropped::new(*number, "Don't like numbers", context.dead_letters(), context.self_ref());
+      let dropped = Dropped::new(*number, "Don't like numbers", None, context.self_ref());
       context.publish_event(dropped);
     }
   }

@@ -16,7 +16,7 @@
 
 //! The delivering side of a typed actor reference.
 
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
 /// The side of a typed actor reference that delivers its messages.
 ///
@@ -35,4 +35,14 @@ pub trait ActorRefImpl<T>: Send + Sync {
 
   /// Returns the uid of the actor incarnation this reference names.
   fn uid(&self) -> i32;
+
+  /// Returns the kernel's reference to the actor, when a kernel actor is
+  /// behind this reference.
+  ///
+  /// Mirrors `ActorRefAdapter.toClassic`, which answers for a reference that
+  /// wraps a classic one. The references of the synchronous test kit have
+  /// no kernel actor behind them and keep the default `None`.
+  fn classic_ref(&self) -> Option<ClassicActorRef> {
+    None
+  }
 }

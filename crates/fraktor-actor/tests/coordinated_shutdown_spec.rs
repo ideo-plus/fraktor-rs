@@ -382,8 +382,8 @@ impl Shutdown {
       }
     });
     let stream = system.event_stream();
-    stream.subscribe(Some(collector.clone()), EventClass::of::<Warning>()).expect("the collector is non-null");
-    stream.subscribe(Some(collector), EventClass::of::<Info>()).expect("the collector is non-null");
+    stream.subscribe(Some(collector.clone()), EventClass::of::<Warning>());
+    stream.subscribe(Some(collector), EventClass::of::<Info>());
     system.run_until_idle();
     let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
     Self { system, clock, co, logs }

@@ -160,7 +160,7 @@ impl FraktorSpec {
         registry.receive_dead_letter(letter, &local_dead_letters);
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).expect("the listener is non-null");
+    system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
     system.set_event_sink(registry);
     system.run_until_idle();
   }

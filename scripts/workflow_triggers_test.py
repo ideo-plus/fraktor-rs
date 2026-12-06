@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411).
+"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411, #1453, #1457).
 
 Review Thread Resolution must start runs only from PR events, evaluate every
 push and every human review event, and skip the bot events that do not change
@@ -12,18 +12,33 @@ No workflow starts a run on a PR title, body or base edit (#1411). A base
 change is caught by the merge group run instead: every required check is
 produced on `merge_group`, and ci.yml verifies that the group's base is on the
 first-parent chain of the head it tests.
+
+Security runs one job per run, and a push cancels only the run of an older
+head of the same PR; a re-run or a reopen never cancels the current head's
+run (#1453). Bug PR MBT skips the judgement only when its triage says the PR
+closes no bug (#1453).
+
+A PR to main that changes no Quint input leaves out quint's spec and fixture
+parts (#1457). Every other event runs them, and Fraktor CI Gate fails a merge
+group run that did not run and pass them. The gate before #1457 is replayed as
+the negative control.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_quint_parts import SPEC_PARTS, choose  # noqa: E402
 from gha_expr import evaluate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -250,6 +265,119 @@ class BugPrMbtTriggers(unittest.TestCase):
         self.assertNotIn("if", self.workflow["jobs"]["evidence"])
 
 
+STEP_STATUS = (("!cancelled()", "true"), ("cancelled()", "false"), ("always()", "true"), ("success()", "true"))
+
+
+def steps_run(job: dict, event_name: str, judge: str | None) -> list[str]:
+    """The steps of a job that run, the triage step's `judge` output given."""
+    github = {"event_name": event_name, "event": {"pull_request": {"number": PR}}}
+    ctx = {"github": github, "inputs": {}, "steps": {"triage": {"outputs": {} if judge is None else {"judge": judge}}}}
+    ran = []
+    for index, step in enumerate(job["steps"]):
+        condition = str(step.get("if", "true"))
+        for call, value in STEP_STATUS:
+            condition = condition.replace(call, value)
+        if evaluate(condition, ctx):
+            ran.append(step.get("id") or step.get("name") or f"checkout{index}")
+    return ran
+
+
+class BugPrMbtTriage(unittest.TestCase):
+    """A PR whose triage finds no bug ends before the full checkout; anything else is judged (#1453)."""
+
+    def setUp(self):
+        self.job = load("bug-pr-mbt.yml")["jobs"]["evidence"]
+        self.judge = self.job["steps"][-1]["name"]
+
+    def judged(self, event_name: str, judge: str | None) -> bool:
+        ran = steps_run(self.job, event_name, judge)
+        full_checkout = any(step.get("with", {}).get("fetch-depth") == 0 for step in self.job["steps"])
+        self.assertTrue(full_checkout)
+        return self.judge in ran
+
+    def test_only_a_pr_triaged_as_no_bug_skips_the_judgement(self):
+        self.assertFalse(self.judged("pull_request", "false"))
+        self.assertTrue(self.judged("pull_request", "true"))
+
+    def test_a_triage_fault_is_judged(self):
+        self.assertTrue(self.judged("pull_request", None))
+        triage_steps = [step for step in self.job["steps"] if "github.event_name == 'pull_request'" in str(step.get("if", ""))]
+        self.assertEqual(len(triage_steps), 2)
+        for step in triage_steps:
+            self.assertTrue(step.get("continue-on-error"), step)
+
+    def test_a_merge_group_is_judged_without_the_triage(self):
+        ran = steps_run(self.job, "merge_group", None)
+        self.assertNotIn("triage", ran)
+        self.assertIn(self.judge, ran)
+
+    def test_skipping_unless_the_triage_says_judge_loses_a_fault_and_the_merge_group(self):
+        for step in self.job["steps"]:
+            if "steps.triage.outputs.judge" in str(step.get("if", "")):
+                step["if"] = "steps.triage.outputs.judge == 'true'"
+        self.assertFalse(self.judged("pull_request", None))
+        self.assertFalse(self.judged("merge_group", None))
+
+
+# The Security workflow on main before #1453, kept as the negative control:
+# `${{ github.workflow }}-${{ github.ref }}`, in the one expression the evaluator reads.
+BEFORE_SECURITY_GROUP = "${{ format('{0}-{1}', github.workflow, github.ref) }}"
+BEFORE_SECURITY_MATRIX = {"include": [{"scan": "vulnerabilities"}, {"scan": "secrets"}]}
+
+
+def security_run(action: str, attempt: str = "1", number: int = PR, run_id: int = 4000) -> dict:
+    payload = {"action": action, "pull_request": {"number": number}}
+    github = {"event_name": "pull_request", "event": payload, "ref": f"refs/pull/{number}/merge",
+              "workflow": "Security", "run_id": str(run_id), "run_attempt": attempt}
+    return {"github": github, "inputs": {}}
+
+
+def cancels(group: str, cancel, older: dict, newer: dict) -> bool:
+    """Whether `newer` cancels `older` when it arrives while `older` is in progress."""
+    return evaluate(group, older) == evaluate(group, newer) and bool(evaluate(str(cancel), newer))
+
+
+def runner_jobs(workflow: dict) -> int:
+    count = 0
+    for job in workflow["jobs"].values():
+        include = ((job.get("strategy") or {}).get("matrix") or {}).get("include")
+        count += len(include) if include else 1
+    return count
+
+
+class SecurityRuns(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load("security.yml")
+        self.group = self.workflow["concurrency"]["group"]
+        self.cancel = self.workflow["concurrency"]["cancel-in-progress"]
+
+    def test_the_scans_stay_on_the_pr(self):
+        self.assertIn("synchronize", self.workflow["on"]["pull_request"]["types"])
+        self.assertIn("push", self.workflow["on"])
+
+    def test_a_push_cancels_the_run_of_the_older_head_of_the_same_pr_only(self):
+        older = security_run("synchronize", run_id=4000)
+        self.assertTrue(cancels(self.group, self.cancel, older, security_run("synchronize", run_id=4001)))
+        self.assertFalse(cancels(self.group, self.cancel, older, security_run("synchronize", number=PR + 1, run_id=4001)))
+
+    def test_a_rerun_or_a_reopen_never_cancels_the_run_of_the_current_head(self):
+        current = security_run("synchronize", run_id=4001)
+        self.assertFalse(cancels(self.group, self.cancel, current, security_run("synchronize", attempt="2", run_id=4000)))
+        self.assertFalse(cancels(self.group, self.cancel, current, security_run("reopened", run_id=4002)))
+
+    def test_before_a_rerun_cancelled_the_run_of_the_current_head(self):
+        current = security_run("synchronize", run_id=4001)
+        self.assertTrue(cancels(BEFORE_SECURITY_GROUP, "true", current, security_run("synchronize", attempt="2", run_id=4000)))
+
+    def test_one_runner_job_per_run_and_the_secrets_scan_runs_after_a_failed_scan(self):
+        self.assertEqual(runner_jobs(self.workflow), 1)
+        steps = {step.get("id"): step for step in self.workflow["jobs"]["trivy"]["steps"]}
+        self.assertIn("!cancelled()", steps["secrets"]["if"])
+        before = load("security.yml")
+        before["jobs"]["trivy"]["strategy"] = {"matrix": BEFORE_SECURITY_MATRIX}
+        self.assertEqual(runner_jobs(before), 2)
+
+
 DEFAULT_PR_TYPES = ["opened", "synchronize", "reopened"]
 PR_TRIGGERS = ("pull_request", "pull_request_target")
 # The workflow on main before #1411, kept as the negative control.
@@ -363,6 +491,175 @@ class BaseChangeIsCheckedInTheMergeGroup(unittest.TestCase):
             step["run"] = step.get("run", "").replace("context='Check unresolved comments'", "context='x'")
         self.assertEqual(merge_group_gaps(self.workflows),
                          ["Check unresolved comments: job merge-group-status does not produce it"])
+
+
+# One path of each kind of Quint input, and paths that are not one.
+SPEC_INPUT_PATHS = [
+    "crates/fraktor-actor/specs/fsm_timing.qnt",
+    "docs/design/specs/bounded_mailbox.qnt",
+    "crates/fraktor-actor/tests/fsm_timing_traces.json",
+    "crates/fraktor-actor/tests/fixtures/test_actor_ref/handle_traces.json",
+    "tools/no-std-reentry-verify/tests/execution_permit_traces.json",
+    "scripts/quint-check-specs.sh",
+    "scripts/quint_fixtures/death_watch.py",
+    "scripts/fsm_timing_clock_plan.py",
+    "scripts/boundary_close_traces.py",
+    "scripts/mailbox_selection_fixtures.py",
+    "scripts/condition_one_clones_sections.py",
+    "scripts/mbt_registry.py",
+    "mbt-replays.json",
+    "mbt-replays/ask-start.json",
+    "quint-verify.json",
+    "quint-verify/actor_selection_ask.json",
+    "ledger/mbt-targets.json",
+    "ledger/mbt-targets/BUG-1.json",
+    "package.json",
+    "package-lock.json",
+    "patches/@informalsystems+quint+0.35.0.patch",
+]
+OTHER_PATHS = [
+    "crates/fraktor-actor/src/lib.rs",
+    "crates/fraktor-actor/tests/ask_test.rs",
+    "docs/design/merge-queue-heavy-jobs.md",
+    "scripts/check_pr.sh",
+    ".github/workflows/security.yml",
+]
+ALL_PARTS = ["specs", "mbt", "fixtures"]
+# Fraktor CI Gate's step on main before #1457, kept as the negative control.
+BEFORE_GATE = """if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
+  exit 1
+fi
+"""
+
+
+def parts(event: str, base_ref: str, paths: list[str]) -> list[str]:
+    return [entry["part"] for entry in choose(event, base_ref, paths)]
+
+
+def gate_script(workflow: dict) -> str:
+    return workflow["jobs"]["gate"]["steps"][0]["run"]
+
+
+def gate_passes(script: str, event: str, specs: str, ci: str = "success") -> bool:
+    env = {**os.environ, "CI_RESULT": ci, "CHECK_RESULT": "success", "EVENT": event, "QUINT_SPECS": specs}
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode == 0
+
+
+def steps_of_part(job: dict, part: str) -> list[str]:
+    """The named steps of the quint job that run in one part of its matrix."""
+    ctx = {"github": {"event_name": "merge_group"}, "inputs": {}, "matrix": {"part": part},
+           "env": {"MBT_BASE_SHA": "abc"}}
+    ran = []
+    for step in job["steps"]:
+        condition = str(step.get("if", "true"))
+        for call, value in STATUS_FUNCTIONS + (("!false", "true"),):
+            condition = condition.replace(call, value)
+        if "name" in step and evaluate(condition, ctx):
+            ran.append(step["name"])
+    return ran
+
+
+class QuintSpecPartsOnPullRequests(unittest.TestCase):
+    def test_a_pr_to_main_without_quint_inputs_runs_only_the_mbt_part(self):
+        self.assertEqual(parts("pull_request", "main", OTHER_PATHS), ["mbt"])
+
+    def test_every_kind_of_quint_input_runs_every_part(self):
+        missed = [path for path in SPEC_INPUT_PATHS if parts("pull_request", "main", [path]) != ALL_PARTS]
+        self.assertEqual(missed, [])
+
+    def test_other_events_run_every_part_whatever_changed(self):
+        for event, base_ref in (("merge_group", ""), ("push", ""), ("workflow_dispatch", ""),
+                                ("pull_request", "j5ik2o/stack")):
+            with self.subTest(event=event, base_ref=base_ref):
+                self.assertEqual(parts(event, base_ref, []), ALL_PARTS)
+
+    def test_the_mbt_part_keeps_the_job_id_the_replays_name(self):
+        jobs = load("ci.yml")["jobs"]
+        named = {json.loads(path.read_text(encoding="utf-8"))["job"] for path in (ROOT / "mbt-replays").glob("*.json")}
+        self.assertEqual(sorted(named - set(jobs)), [])
+        self.assertNotIn("mbt", SPEC_PARTS)
+
+    def test_the_quint_matrix_comes_from_the_chosen_parts(self):
+        workflow = load("ci.yml")
+        quint = workflow["jobs"]["quint"]
+        self.assertEqual(quint["needs"], "quint-parts")
+        self.assertEqual(quint["strategy"]["matrix"]["include"], "${{ fromJSON(needs.quint-parts.outputs.matrix) }}")
+        self.assertEqual(quint["if"], workflow["jobs"]["quint-parts"]["if"])
+        outputs = workflow["on"]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["quint-specs"]["value"], "${{ jobs.quint-parts.outputs.specs }}")
+        env = load("main-pr-ci.yml")["jobs"]["gate"]["steps"][0]["env"]
+        self.assertEqual(env["QUINT_SPECS"], "${{ needs.ci.outputs.quint-specs }}")
+        self.assertEqual(env["CI_RESULT"], "${{ needs.ci.result }}")
+
+    def test_each_spec_part_runs_its_checks(self):
+        job = load("ci.yml")["jobs"]["quint"]
+        self.assertTrue({"quint typecheck, test, and a short run", "quint mutants of condition_one_clones.qnt"}
+                        <= set(steps_of_part(job, "specs")))
+        self.assertTrue({"execution permit traces are current", "condition_one_clones sections are current",
+                         "quint run fixtures match the specs"} <= set(steps_of_part(job, "fixtures")))
+
+    def test_a_spec_check_that_never_runs_is_caught(self):
+        job = load("ci.yml")["jobs"]["quint"]
+        for step in job["steps"]:
+            if step.get("name") == "quint run fixtures match the specs":
+                step["if"] = "${{ matrix.part == 'fixture' }}"
+        self.assertNotIn("quint run fixtures match the specs", steps_of_part(job, "fixtures"))
+
+    def test_the_script_reads_the_files_of_the_test_merge_commit(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                               cwd=repo, check=True, capture_output=True)
+            git("init", "-q", "-b", "main")
+            Path(repo, "README.md").write_text("base\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            git("checkout", "-q", "-b", "topic")
+            Path(repo, "crates/a/specs").mkdir(parents=True)
+            Path(repo, "crates/a/specs/x.qnt").write_text("module x {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "spec")
+            git("checkout", "-q", "main")
+            Path(repo, "other.txt").write_text("main moved\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            script = str(Path(__file__).resolve().parent / "ci_quint_parts.py")
+
+            def run(*args: str) -> str:
+                env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
+                return subprocess.run([sys.executable, script, *args], cwd=repo, env=env,
+                                      check=True, capture_output=True, text=True).stdout
+            self.assertIn("specs=true", run("--event", "pull_request", "--base-ref", "main"))
+            git("checkout", "-q", "-b", "plain", "main~1")
+            Path(repo, "lib.rs").write_text("fn f() {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "rust")
+            self.assertIn("specs=false", run("--event", "pull_request", "--base-ref", "main"))
+            self.assertIn("specs=true", run("--event", "merge_group"))
+
+
+class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
+    def setUp(self):
+        self.script = gate_script(load("main-pr-ci.yml"))
+
+    def test_a_pr_passes_without_the_spec_parts(self):
+        self.assertTrue(gate_passes(self.script, "pull_request", "false"))
+
+    def test_a_merge_group_run_passes_with_the_spec_parts(self):
+        self.assertTrue(gate_passes(self.script, "merge_group", "true"))
+
+    def test_a_merge_group_run_without_the_spec_parts_fails(self):
+        for specs in ("false", ""):
+            with self.subTest(specs=specs):
+                self.assertFalse(gate_passes(self.script, "merge_group", specs))
+
+    def test_a_failed_spec_part_fails_the_gate(self):
+        self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure"))
+
+    def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false"))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", ""))
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ fn assert_root_terminated(terminated: &Terminated) {
 
 fn assert_killed_root_failure(failure: &TerminationFailure) {
   assert_eq!(failure.cause_name(), "ActorKilledException");
-  assert_eq!(failure.message(), "Kill");
+  assert_eq!(failure.message(), Some("Kill"));
 }
 
 #[test]

@@ -123,7 +123,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()));
   for step in steps {
     match step.action.as_str() {
       | "initEnabled" | "initDisabled" | "initMissingLogs" => {},
@@ -215,7 +215,7 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()));
   let spawned = Arc::new(Mutex::new(0));
   let mut parent = None;
   for step in steps {
@@ -291,6 +291,6 @@ fn death_watch_debug_rejects_missing_watch_logs() {
   assert_eq!(difference.action, "addWatch");
   assert!(difference.model.is_empty());
   assert_eq!(difference.actual.len(), 1);
-  assert!(difference.actual[0].message.starts_with("now watched by Actor["));
+  assert!(difference.actual[0].message.starts_with("now watched by TestActor["));
   assert_eq!(difference.actual[0].class, Some(ActorLogClass::of::<Watchee>()));
 }

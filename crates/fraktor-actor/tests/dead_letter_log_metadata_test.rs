@@ -27,7 +27,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 const MESSAGE_CLASS: &str = "pekkoMessageClass";
 
 fn subscribe_to_info(spec: &FraktorSpec) {
-  assert!(spec.system().event_stream().subscribe(Some(spec.test_actor()), EventClass::of::<Info>()).unwrap());
+  assert!(spec.system().event_stream().subscribe(Some(spec.test_actor()), EventClass::of::<Info>()));
 }
 
 #[track_caller]
@@ -65,7 +65,7 @@ fn default_listener_uses_the_leaf_type_and_outer_recipient_of_nested_notificatio
   let missing = spec.system().resolve_actor_ref(&top_level.path().with_child("missing"));
 
   for (recipient, class) in [(top_level.clone(), -2), (missing, 0)] {
-    let dropped = Dropped::new(42_i32, "sample", sender.clone(), inner_recipient.clone());
+    let dropped = Dropped::new(42_i32, "sample", Some(sender.clone()), inner_recipient.clone());
     let inner = DeadLetter::new(dropped, sender.clone(), inner_recipient.clone());
     stream.publish(DeadLetter::new(inner, sender.clone(), recipient.clone()));
     let info: Info = spec.expect_msg_type();
@@ -189,8 +189,8 @@ fn event_sink_observes_dead_letter_marker_and_log_class_through_log_event() {
 fn dyn_log_event_reports_marker_consistently_for_ordinary_security_and_error_events() {
   let mut spec = FraktorSpec::new("DeadLetterDynLogEventControls");
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Info>()).unwrap());
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()).unwrap());
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Info>()));
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()));
 
   let ordinary_info = Info::new("ordinary".to_string(), 17, "sample");
   let ordinary_dyn: &dyn LogEvent = &ordinary_info;

@@ -9,7 +9,7 @@
 //
 // Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
 //
-// Licensed under the Apache License, version 2.0. See LICENSE-APACHE and NOTICE
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
@@ -141,7 +141,7 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
   });
   let stream = system.event_stream();
-  assert!(stream.subscribe(Some(probe), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(probe), EventClass::of::<Info>()));
 
   let sender = system.dead_letters();
   let root = sender.path().parent();
@@ -159,7 +159,7 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     let path = root.with_child(&format!("recipient-{index}"));
     let recipient =
       ActorRef::new(100 + index as u64, 0, Arc::new(path.clone()), Arc::new(NoOpBoundary)).with_kind(kind);
-    let inner = Dropped::new(SystemMessage::Create, "sample", sender.clone(), sender.clone());
+    let inner = Dropped::new(SystemMessage::Create, "sample", Some(sender.clone()), sender.clone());
     stream.publish(DeadLetter::new(inner, sender.clone(), recipient));
     // The listener is a mailbox actor, so its publication runs when the
     // system is driven, not on the publishing stack.
@@ -269,7 +269,7 @@ fn dropped_and_unhandled_format_real_actors_with_uid_and_omit_foreign_dead_lette
   let mut listener =
     DeadLetterListener::new(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None), system.dead_letters());
 
-  let dropped = Dropped::new(1_i32, "queue full", sender.clone(), recipient.clone());
+  let dropped = Dropped::new(1_i32, "queue full", Some(sender.clone()), recipient.clone());
   let line = listener
     .on_event(&AnyDeadLetter::Dropped(&dropped), Duration::ZERO, &never_suppressed)
     .expect("dropped event must be logged");
@@ -296,7 +296,8 @@ fn dropped_and_unhandled_format_real_actors_with_uid_and_omit_foreign_dead_lette
   parse_actor_uid(sender_token, &sender.path());
   parse_actor_uid(recipient_token, &recipient.path());
 
-  let foreign_dropped = Dropped::new(3_i32, "no party", foreign_dead_letters.clone(), foreign_dead_letters.clone());
+  let foreign_dropped =
+    Dropped::new(3_i32, "no party", Some(foreign_dead_letters.clone()), foreign_dead_letters.clone());
   let line = listener
     .on_event(&AnyDeadLetter::Dropped(&foreign_dropped), Duration::ZERO, &never_suppressed)
     .expect("foreign deadLetters dropped must be logged");
@@ -307,4 +308,33 @@ fn dropped_and_unhandled_format_real_actors_with_uid_and_omit_foreign_dead_lette
     .on_event(&AnyDeadLetter::Unhandled(&foreign_unhandled), Duration::ZERO, &never_suppressed)
     .expect("foreign deadLetters unhandled must be logged");
   assert_eq!(line, format!("Message [i32] was unhandled. [4] dead letters encountered. {DEAD_LETTER_FOOTER}"));
+}
+
+#[test]
+fn dropped_without_sender_has_no_sender_and_names_no_origin() {
+  let mut system = ActorSystem::new("DeadLetterDroppedNoSender", Arc::new(ChannelBoundary::new()));
+  let sender = system.actor_of(Props::empty());
+  let recipient = system.actor_of(Props::empty());
+  let mut listener =
+    DeadLetterListener::new(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None), system.dead_letters());
+
+  let senderless = Dropped::new(1_i32, "queue full", None, recipient.clone());
+  assert!(senderless.sender().is_none());
+  assert!(AnyDeadLetter::Dropped(&senderless).sender().is_none());
+  let line = listener
+    .on_event(&AnyDeadLetter::Dropped(&senderless), Duration::ZERO, &never_suppressed)
+    .expect("a dropped event without a sender must be logged");
+  let rest =
+    line.strip_prefix("Message [i32] to ").unwrap_or_else(|| panic!("a senderless drop names no origin: {line:?}"));
+  let recipient_token = rest
+    .strip_suffix(&format!(" was dropped. queue full. [1] dead letters encountered. {DEAD_LETTER_FOOTER}"))
+    .unwrap_or_else(|| panic!("unexpected dropped suffix: {line:?}"));
+  parse_actor_uid(recipient_token, &recipient.path());
+
+  let with_sender = Dropped::new(2_i32, "queue full", Some(sender.clone()), recipient);
+  assert_eq!(AnyDeadLetter::Dropped(&with_sender).sender(), Some(&sender));
+  let line = listener
+    .on_event(&AnyDeadLetter::Dropped(&with_sender), Duration::ZERO, &never_suppressed)
+    .expect("a dropped event with a sender must be logged");
+  assert!(line.starts_with("Message [i32] from "), "a real sender is named: {line:?}");
 }

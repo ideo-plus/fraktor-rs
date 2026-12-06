@@ -42,7 +42,6 @@ use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
-use crate::kernel::event::NullSubscriber;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
@@ -179,63 +178,58 @@ impl EventStream {
   /// unsubscriber watches the subscriber and the subscription ends when
   /// the subscriber terminates; a repeated subscription tells it again.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`NullSubscriber`] when `subscriber` is `None`, which is the
-  /// `IllegalArgumentException` Pekko throws for a null subscriber.
-  pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> Result<bool, NullSubscriber> {
-    let Some(subscriber) = subscriber else {
-      return Err(NullSubscriber);
-    };
+  /// Panics with `subscriber is null` when `subscriber` is `None`, as Pekko
+  /// throws `IllegalArgumentException` for a null subscriber.
+  pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
+    let subscriber = EventStreamBus::require_subscriber(subscriber);
     if self.debug {
       let subscribing = format!("subscribing {} to channel {}", subscriber.path(), event_class);
       self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &subscribing));
     }
-    let added = self.bus.subscribe(Some(subscriber.clone()), event_class)?;
+    let added = self.bus.subscribe(Some(subscriber.clone()), event_class);
     self.register_with_unsubscriber(&subscriber);
-    Ok(added)
+    added
   }
 
   /// Removes the subscription of `subscriber` from `event_class`.
   ///
   /// Mirrors `EventStream.unsubscribe`: the call answers whether the table
-  /// changed, publishes the removal as a debug event, and stops watching the
-  /// subscriber when it no longer holds any subscription.
+  /// changed, stops watching the subscriber when it no longer holds any
+  /// subscription, and then publishes the removal as a debug event. The
+  /// unregister goes out before the debug event, as in Pekko, so a debug
+  /// recipient that fails cannot keep the subscriber watched.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`NullSubscriber`] when `subscriber` is `None`.
-  pub fn unsubscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> Result<bool, NullSubscriber> {
-    let Some(subscriber) = subscriber else {
-      return Err(NullSubscriber);
-    };
+  /// Panics with `subscriber is null` when `subscriber` is `None`.
+  pub fn unsubscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
+    let subscriber = EventStreamBus::require_subscriber(subscriber);
     let changed = self.bus.unsubscribe(&subscriber, event_class);
+    self.unregister_if_no_more_subscribed_channels(&subscriber);
     if self.debug {
       let unsubscribing = format!("unsubscribing {} from channel {}", subscriber.path(), event_class);
       self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &unsubscribing));
     }
-    self.unregister_if_no_more_subscribed_channels(&subscriber);
-    Ok(changed)
+    changed
   }
 
   /// Removes every subscription of `subscriber`.
   ///
-  /// Mirrors `EventStream.unsubscribe(subscriber)`: it publishes the removal,
-  /// then stops watching the subscriber when nothing is left.
+  /// Mirrors `EventStream.unsubscribe(subscriber)`: it stops watching the
+  /// subscriber, then publishes the removal, in Pekko's order.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`NullSubscriber`] when `subscriber` is `None`.
-  pub fn unsubscribe_all(&self, subscriber: Option<ActorRef>) -> Result<(), NullSubscriber> {
-    let Some(subscriber) = subscriber else {
-      return Err(NullSubscriber);
-    };
+  /// Panics with `subscriber is null` when `subscriber` is `None`.
+  pub fn unsubscribe_all(&self, subscriber: Option<ActorRef>) {
+    let subscriber = EventStreamBus::require_subscriber(subscriber);
     self.bus.unsubscribe_all(&subscriber);
+    self.unregister_if_no_more_subscribed_channels(&subscriber);
     if self.debug {
       publish_unsubscribing_from_all_channels(&self.bus, &subscriber);
     }
-    self.unregister_if_no_more_subscribed_channels(&subscriber);
-    Ok(())
   }
 
   /// Records that `Child` is a subclass of `Parent`.
@@ -382,11 +376,11 @@ impl EventStream {
       let class = candidate.event_class();
       if candidate <= level {
         for logger in loggers {
-          self.subscribe(Some(logger.clone()), class).ok();
+          self.subscribe(Some(logger.clone()), class);
         }
       } else {
         for logger in loggers {
-          self.unsubscribe(Some(logger.clone()), class).ok();
+          self.unsubscribe(Some(logger.clone()), class);
         }
       }
     }
@@ -405,7 +399,7 @@ impl EventStream {
   pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
     let loggers = core::mem::take(&mut self.setup.lock().loggers);
     for logger in &loggers {
-      self.unsubscribe_all(Some(logger.clone())).ok();
+      self.unsubscribe_all(Some(logger.clone()));
     }
     loggers
   }
@@ -443,9 +437,9 @@ impl EventStream {
     let class = level.event_class();
     for logger in loggers {
       if subscribe {
-        self.subscribe(Some(logger.clone()), class).ok();
+        self.subscribe(Some(logger.clone()), class);
       } else {
-        self.unsubscribe(Some(logger.clone()), class).ok();
+        self.unsubscribe(Some(logger.clone()), class);
       }
     }
   }
@@ -494,10 +488,10 @@ impl EventStream {
           | None => format!("{message:?}"),
         },
       };
-      let text = format!("unhandled message from Actor[{}]: {message_text}", unhandled.sender().path());
+      let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
       bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
     });
-    self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>()).ok();
+    self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>());
   }
 
   /// Posts the registration notice for each of `subscribers` to

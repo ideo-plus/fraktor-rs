@@ -164,9 +164,7 @@ fn must_format_message() {
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   // `system.getEventStream().subscribe(getRef(), LogEvent.class)`.
-  assert!(stream
-    .subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>())
-    .expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>()));
   let log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(0));
 
   // `log.error("One arg message: {}", "the arg")`
@@ -301,9 +299,7 @@ fn must_call_mdc_for_every_log() {
   let mut spec = FraktorSpec::new("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream
-    .subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>())
-    .expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>()));
   let adapter = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(0));
   // `system.actorOf(Props.create(ActorWithMDC.class))`: the factory captures a
   // clone of the adapter, and the child started under the probe sends its
@@ -359,9 +355,7 @@ fn must_support_mdc_null() {
   let mut spec = FraktorSpec::new("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream
-    .subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>())
-    .expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>()));
   let adapter = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(0));
   let ref_handle = probe.child_actor_of(Props::new(move || ActorWithMdc::new(adapter.clone())));
 
@@ -444,12 +438,12 @@ fn log_event_subscription_routes_only_matching_concrete_events() {
   let log_event = EventClass::of::<dyn LogEvent>();
   let error = EventClass::of::<Error>();
 
-  assert!(cloned_stream.subscribe(Some(parent.ref_handle()), log_event).unwrap());
-  assert!(stream.subscribe(Some(direct_error.ref_handle()), error).unwrap());
-  assert!(cloned_stream.subscribe(Some(overlapping.ref_handle()), log_event).unwrap());
-  assert!(!stream.subscribe(Some(overlapping.ref_handle()), log_event).unwrap());
-  let added_overlapping_error = stream.subscribe(Some(overlapping.ref_handle()), error).unwrap();
-  assert!(stream.subscribe(Some(any.ref_handle()), EventClass::any()).unwrap());
+  assert!(cloned_stream.subscribe(Some(parent.ref_handle()), log_event));
+  assert!(stream.subscribe(Some(direct_error.ref_handle()), error));
+  assert!(cloned_stream.subscribe(Some(overlapping.ref_handle()), log_event));
+  assert!(!stream.subscribe(Some(overlapping.ref_handle()), log_event));
+  let added_overlapping_error = stream.subscribe(Some(overlapping.ref_handle()), error);
+  assert!(stream.subscribe(Some(any.ref_handle()), EventClass::any()));
   spec.system_mut().run_until_idle();
 
   let initial = ["initial error", "initial warning", "initial info", "initial debug"];
@@ -466,7 +460,7 @@ fn log_event_subscription_routes_only_matching_concrete_events() {
     probe.expect_no_message(Duration::ZERO);
   }
 
-  assert!(stream.unsubscribe(Some(parent.ref_handle()), error).unwrap());
+  assert!(stream.unsubscribe(Some(parent.ref_handle()), error));
   let after_child_removal =
     ["child removed error", "child removed warning", "child removed info", "child removed debug"];
   publish_log_events(&cloned_stream, after_child_removal);
@@ -480,7 +474,7 @@ fn log_event_subscription_routes_only_matching_concrete_events() {
     probe.expect_no_message(Duration::ZERO);
   }
 
-  assert!(cloned_stream.subscribe(Some(parent.ref_handle()), log_event).unwrap());
+  assert!(cloned_stream.subscribe(Some(parent.ref_handle()), log_event));
   stream.publish(Error::new(SPEC_CLASS.to_string(), 0, "restored error"));
   spec.system_mut().run_until_idle();
   for probe in [&mut parent, &mut direct_error, &mut overlapping, &mut any] {
@@ -488,10 +482,10 @@ fn log_event_subscription_routes_only_matching_concrete_events() {
     probe.expect_no_message(Duration::ZERO);
   }
 
-  assert!(stream.unsubscribe(Some(parent.ref_handle()), log_event).unwrap());
-  assert!(!cloned_stream.unsubscribe(Some(parent.ref_handle()), log_event).unwrap());
-  assert!(cloned_stream.unsubscribe(Some(overlapping.ref_handle()), log_event).unwrap());
-  stream.unsubscribe_all(Some(any.ref_handle())).unwrap();
+  assert!(stream.unsubscribe(Some(parent.ref_handle()), log_event));
+  assert!(!cloned_stream.unsubscribe(Some(parent.ref_handle()), log_event));
+  assert!(cloned_stream.unsubscribe(Some(overlapping.ref_handle()), log_event));
+  stream.unsubscribe_all(Some(any.ref_handle()));
   let after_parent_removal =
     ["parent removed error", "parent removed warning", "parent removed info", "parent removed debug"];
   publish_log_events(&stream, after_parent_removal);

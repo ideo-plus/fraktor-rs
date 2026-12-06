@@ -601,7 +601,7 @@ fn subscribe_stream_errors(system: &mut ActorSystem) -> StreamErrors {
       ));
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error on EventStream");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   recorded
 }
 
