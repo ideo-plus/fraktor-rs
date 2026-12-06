@@ -25,6 +25,14 @@ use crate::kernel::actor::logging::{Error, LogEvent, LogLevel};
 use crate::kernel::event::EventStream;
 use crate::kernel::execution_host;
 
+#[cfg(test)]
+#[path = "dispatch_failure_reporting_test.rs"]
+mod tests;
+
+/// The value that names no execution context, under the contract of
+/// `ExecutionHost::context_id` and `ShardBoundary::reentry_context_id`.
+const NO_CONTEXT: usize = usize::MAX;
+
 /// The execution contexts publishing a report right now.
 static REPORTING: spin::Mutex<Vec<usize>> = spin::Mutex::new(Vec::new());
 
@@ -41,7 +49,15 @@ static REPORTING: spin::Mutex<Vec<usize>> = spin::Mutex::new(Vec::new());
 /// The guard is per execution context and shared by every event stream, so
 /// a nested report on another stream is diverted too. A context that cannot
 /// be named (neither the execution host nor the stream's boundary names
-/// one) publishes every report, as the guard cannot tell its nesting.
+/// one, or the one named is `usize::MAX`) publishes every report, as the
+/// guard cannot tell its nesting.
+///
+/// On a host that names contexts (the standard library names each thread),
+/// every stream reads the same name for a context. On a host that does not,
+/// the name comes from each stream's boundary, and two boundaries may name
+/// one context differently: a nested report on a stream of another boundary
+/// is then published once, and the report nested in that one goes to the
+/// standard output, so the nesting still ends.
 pub struct DispatchFailureReporting;
 
 impl DispatchFailureReporting {
@@ -54,7 +70,15 @@ impl DispatchFailureReporting {
   where
     E: LogEvent + Any + Send + Sync,
   {
-    let Some(context) = event_stream.context() else {
+    Self::report_from(event_stream.context(), event_stream, event);
+  }
+
+  /// Reports `event` as a report made on `context`.
+  fn report_from<E>(context: Option<usize>, event_stream: &EventStream, event: E)
+  where
+    E: LogEvent + Any + Send + Sync,
+  {
+    let Some(context) = context.filter(|context| *context != NO_CONTEXT) else {
       event_stream.publish(event);
       return;
     };
