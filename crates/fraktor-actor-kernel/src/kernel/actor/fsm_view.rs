@@ -167,6 +167,15 @@ impl FsmTimerState {
     self.timers.retain(|(used, _)| used != name);
     self.pending_ops.push(FsmTimerOp::Cancel { name: name.into() });
   }
+  /// Returns the mode and the message of the live timer `name` when its
+  /// generation is `generation`: a mark of an older start finds nothing.
+  pub(crate) fn live(&self, name: &str, generation: u64) -> Option<(FsmTimerMode, Message)> {
+    self
+      .timers
+      .iter()
+      .find(|(used, _)| used == name)
+      .and_then(|(_, entry)| (entry.generation == generation).then(|| (entry.mode, entry.message.clone())))
+  }
 }
 
 /// A view of the machine, handed to state functions and to transition

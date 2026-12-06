@@ -801,15 +801,7 @@ where
       | FsmControl::TimerMark { name, generation } => {
         // The mark is judged against the one live table, as the
         // executor's mark is.
-        let accepted = {
-          self.timer_state.with(|state| {
-            state
-              .timers
-              .iter()
-              .find(|(used, _)| used == name)
-              .and_then(|(_, entry)| (entry.generation == *generation).then(|| (entry.mode, entry.message.clone())))
-          })
-        };
+        let accepted = self.timer_state.with(|state| state.live(name, *generation));
         if let Some((mode, message)) = accepted {
           if mode == crate::kernel::actor::FsmTimerMode::Single {
             self.timer_state.with(|state| state.timers.retain(|(used, _)| used != name));
@@ -1011,15 +1003,7 @@ where
           if instance_id != self.instance_id {
             return;
           }
-          let accepted = {
-            self.timer_state.with(|state| {
-              state
-                .timers
-                .iter()
-                .find(|(used, _)| used == &name)
-                .and_then(|(_, entry)| (entry.generation == generation).then(|| (entry.mode, entry.message.clone())))
-            })
-          };
+          let accepted = self.timer_state.with(|state| state.live(&name, generation));
           let Some((mode, timer_message)) = accepted else {
             return;
           };
