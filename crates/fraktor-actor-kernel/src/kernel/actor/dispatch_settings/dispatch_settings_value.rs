@@ -67,7 +67,7 @@ const MAX_ALIAS_DEPTH: usize = 20;
 /// [`ActorSystemSetup`](crate::kernel::setup::ActorSystemSetup), and the
 /// executor resolves the definition of each actor when it is spawned;
 /// later changes do not reach actors that already run.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DispatchSettings {
   dispatchers: BTreeMap<String, MailboxDefinition>,
   mailboxes: BTreeMap<String, MailboxDefinition>,

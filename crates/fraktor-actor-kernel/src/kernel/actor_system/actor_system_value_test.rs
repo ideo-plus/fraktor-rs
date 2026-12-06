@@ -3310,3 +3310,26 @@ fn a_death_during_a_release_of_held_deaths_waits_behind_them() {
   assert!(first_last < second_first, "the second death was handed over inside the first one's handling: {records:?}");
   assert!(second_first < third_terminated, "the later death overtook a held one: {records:?}");
 }
+
+#[test]
+fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
+  use crate::kernel::actor::logging::{Info, LogEvent, LogLevel};
+  use crate::kernel::event::EventClass;
+
+  let mut system = system("LogConfiguration");
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let logs = Arc::clone(&seen);
+  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+    logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()));
+
+  system.log_configuration();
+  system.run_until_idle();
+
+  let logs = seen.lock().unwrap();
+  assert_eq!(logs.len(), 1);
+  assert_eq!(logs[0].level(), LogLevel::Info);
+  assert_eq!(logs[0].log_source(), "org.apache.pekko.actor.ActorSystemImpl(LogConfiguration)");
+  assert_eq!(logs[0].message(), system.settings().to_string());
+}
