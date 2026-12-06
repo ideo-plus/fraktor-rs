@@ -230,11 +230,13 @@ fn a_string_path_with_a_fragment_to_a_missing_actor_reaches_dead_letters_without
   let recipients = Arc::new(spin::Mutex::new(Vec::new()));
   let recorded = Arc::clone(&recipients);
   let recorder = fixture.system.actor_of(Props::new(move || DeadLetterRecorder { recipients: Arc::clone(&recorded) }));
-  fixture
-    .system
-    .event_stream()
-    .subscribe(Some(recorder), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>())
-    .expect("the recorder subscribes");
+  assert!(
+    fixture
+      .system
+      .event_stream()
+      .subscribe(Some(recorder), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>()),
+    "the recorder subscribes"
+  );
   fixture.system.run_until_idle();
 
   fixture.system.actor_selection_from_string("/user/missing#1").tell("boom", fixture.c2.clone());
