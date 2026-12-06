@@ -94,6 +94,11 @@ def repository(worktree: str) -> str:
         return result.stdout.strip() if result.returncode == 0 else ""
 
     url = git("config", "--get", "remote.origin.url")
+    if "://" in url:
+        # Drop the userinfo of the authority first, so no part of the credentials can be taken for the owner.
+        scheme, _, rest = url.partition("://")
+        authority, slash, path = rest.partition("/")
+        url = f"{scheme}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
     if url:
         # Only what follows the last "@" of a part, so credentials in the URL never reach the ticket.
         name = [part.rsplit("@", 1)[-1] for part in url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")]
@@ -227,12 +232,14 @@ def status(env: Mapping[str, str]) -> int:
     # A queue process has a child only while its command runs, so a ticket with
     # a child is running even when an older copy wrote no started marker.
     starts = command_starts(table)
+    # A started ticket runs its command as a direct child, whatever its name (git, ps and lsof included).
+    parents = {parent for parent, _, _ in table.values()}
     tickets = with_running_owners(tickets, starts)
     now = time.time()
     waiting = 0
     for index, ticket in enumerate(tickets):
         if ticket.started:
-            label = "実行中" if not table or ticket.pid in starts else "実行中（コマンドのプロセスが無い）"
+            label = "実行中" if not table or ticket.pid in parents else "実行中（コマンドのプロセスが無い）"
         elif ticket.legacy and not table:
             label = "旧版の札（実行中か順番待ちかは分からない）"
         elif not ticket.legacy and may_start(tickets, index, machine, now):

@@ -721,7 +721,7 @@ class CheckPrQueueTest(unittest.TestCase):
         def someone_starts(tickets: list, limit: int, now: float) -> bool:
             stalled: frozenset = frozenset()
             for _ in range(len(tickets) + 1):
-                if any(owner_says_start(tickets, i, limit, now, stalled) for i in range(len(tickets))):
+                if any(owner_says_start(tickets, i, limit, now, stalled) for i, t in enumerate(tickets) if not t.started):
                     return True
                 chosen = queue.next_index(tickets, limit, now, stalled)
                 if chosen is None:
@@ -770,6 +770,25 @@ class CheckPrQueueTest(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             listing = self.status_listing()
         self.assertIn(f"実行中（コマンドのプロセスが無い）: pid {owner.pid} /idle", listing)
+
+    def test_status_shows_a_started_ticket_running_a_command_named_like_a_helper_as_running(self) -> None:
+        self.queue.mkdir()
+        # The owner's only child is git, which the queue also runs as a helper while it waits.
+        owner = subprocess.Popen([
+            sys.executable, "-c",
+            "import subprocess; subprocess.Popen(['git', 'cat-file', '--batch'], stdin=subprocess.PIPE).wait()",
+        ], start_new_session=True)
+        self.addCleanup(owner.wait)
+        self.addCleanup(lambda: os.killpg(owner.pid, signal.SIGKILL))
+        path = self.write_ticket(1, {"pid": owner.pid, "worktree": "/git", "enqueued": 0, "exclusive": False,
+                                     "requested": None, "repo": "o/r", "ages": True})
+        (self.queue / (path.name + ".started")).touch()
+        queue = load_queue_module()
+        wait_until(lambda: (owner.pid, "git") in {(parent, name) for parent, name, _ in queue.process_table().values()})
+        with path.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = self.status_listing()
+        self.assertIn(f"実行中: pid {owner.pid} /git", listing)
 
     def test_a_new_ticket_says_that_it_ages(self) -> None:
         queue = load_queue_module()
@@ -826,9 +845,12 @@ class CheckPrQueueTest(unittest.TestCase):
                 self.assertEqual(record["repo"], "ideo-plus/fraktor-rs")
 
     def test_credentials_in_origin_never_reach_the_ticket(self) -> None:
-        record = self.run_in_git([["git", "init", "-q"], ["git", "remote", "add", "origin", "https://alice:secret@git.example/repo.git"]])
-        self.assertNotIn("secret", json.dumps(record))
-        self.assertNotIn("alice", json.dumps(record))
+        for url in ("https://alice:secret@git.example/repo.git", "https://alice:se:cret@git.example"):
+            with self.subTest(url=url):
+                shutil.rmtree(self.workspace / "repo", ignore_errors=True)
+                record = self.run_in_git([["git", "init", "-q"], ["git", "remote", "add", "origin", url]])
+                for secret in ("alice", "secret", "se", "cret"):
+                    self.assertNotIn(secret, record["repo"])
 
     def test_without_origin_the_repository_is_the_git_common_directory(self) -> None:
         record = self.run_in_git([["git", "init", "-q"]])
