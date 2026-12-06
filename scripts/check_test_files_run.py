@@ -53,16 +53,31 @@ def without_comments(text: str) -> str:
     return "\n".join(lines)
 
 
-SEPARATORS = {"|", "||", "&", "&&", ";", ";;", ")", "|&"}
+PUNCTUATION = "();<>|&"
+SEPARATORS = {"|", "||", "&", "&&", ";", ";;", "(", ")", "|&"}
 REDIRECTIONS = {">", ">>", "<", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"}
+OPERATORS = sorted(SEPARATORS | REDIRECTIONS, key=len, reverse=True)
+
+
+def operators(token: str) -> list[str]:
+    """`token` split into shell operators when it is a run of punctuation (`);` is `)` and `;`)."""
+    if not token or any(char not in PUNCTUATION for char in token):
+        return [token]
+    parts = []
+    while token:
+        operator = next((candidate for candidate in OPERATORS if token.startswith(candidate)), token[0])
+        parts.append(operator)
+        token = token[len(operator):]
+    return parts
 
 
 def arguments_of(command: str) -> list[str]:
     """The words of `command` up to the end of the command, without redirections and their targets."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
-        tokens = list(lexer)
+        tokens = [part for token in lexer for part in operators(token)]
     except ValueError:
         tokens = command.split()
     kept: list[str] = []
@@ -83,7 +98,7 @@ def arguments_of(command: str) -> list[str]:
 
 def invocations(text: str, path: str) -> list[list[str]]:
     """The arguments that follow each `python3 [options] <path>` outside comments in `text`, up to the end of the command."""
-    pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])([^\n]*)")
+    pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])(?=([^\n]*))")
     return [arguments_of(match[1]) for match in pattern.finditer(without_comments(text))]
 
 

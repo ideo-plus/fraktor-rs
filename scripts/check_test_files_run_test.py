@@ -77,15 +77,23 @@ class TestFilesRunTests(unittest.TestCase):
 
     def test_a_redirection_is_not_an_argument(self):
         for tail in (" -v 2>&1 | tee log", " 2>/dev/null", " -q 1> out.txt", " > out.txt", " </dev/null", " >out.txt && echo done",
-                     " -v>/dev/null", " & wait", " &>log"):
+                     " -v>/dev/null", " & wait", " &>log", "); echo done"):
             with self.subTest(tail=tail):
                 self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", tail))
                 self.assertEqual(self.unrun(), {})
-        for tail in (" </dev/null EvidencePolicyTests", " 2>&1 -k Evidence", " > out.txt EvidencePolicyTests", " -v>/dev/null EvidencePolicyTests"):
+        for tail in (" </dev/null EvidencePolicyTests", " 2>&1 -k Evidence", " > out.txt EvidencePolicyTests", " -v>/dev/null EvidencePolicyTests",
+                     " >log#txt EvidencePolicyTests"):
             with self.subTest(tail=tail):
                 self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", tail))
                 self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
         self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", " 2"))
+        self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
+
+    def test_every_run_on_one_line_counts(self):
+        both = "python3 scripts/report_qnt_gaps_test.py EvidencePolicyTests; python3 scripts/report_qnt_gaps_test.py\n"
+        self.write(".github/workflows/ci.yml", both)
+        self.assertEqual(self.unrun(), {})
+        self.write(".github/workflows/ci.yml", both.replace("test.py\n", "test.py ReportTests\n"))
         self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
 
     def test_a_selector_after_an_option_is_a_partial_run(self):
