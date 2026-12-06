@@ -84,13 +84,13 @@ fn cloning_handles_to_the_generic_passes() {
   assert_eq!(lines("handle_clones.rs"), Vec::<usize>::new());
 }
 
-/// `RawLock` を実装する impl の `lock` の本体（18 行目の `section()`）は対象外。
-/// 閉区間ロックそのもので、`section` は I16 で利用者のコードを呼ばない kernel の閉包
-/// だから（オーナーの許可、#1266）。同じ impl の `lock_twice`（24・25）、別の trait の
-/// `lock`（32）、固有の impl の `lock`（39）は対象のまま。
+/// `RawLock` を実装する impl の `lock` と `try_lock` の本体（20・33 行目の `section()`）は
+/// 対象外。閉区間ロックそのもので、`section` は I16 で利用者のコードを呼ばない kernel の
+/// 閉包だから（オーナーの許可、`lock` は #1266、`try_lock` は #1287）。同じ impl の
+/// `lock_twice`（25・26）、別の trait の `lock`（41）、固有の impl の `lock`（48）は対象のまま。
 #[test]
-fn only_the_lock_body_of_a_raw_lock_impl_is_out_of_scope() {
-  assert_eq!(lines("raw_lock.rs"), vec![24, 25, 32, 39]);
+fn only_the_section_bodies_of_a_raw_lock_impl_are_out_of_scope() {
+  assert_eq!(lines("raw_lock.rs"), vec![25, 26, 41, 48]);
 }
 
 /// ガードを束ねる形の幅。13：ブロックが返すガード。18：if が返すガード。23：`&*` で
@@ -109,4 +109,18 @@ fn only_the_lock_body_of_a_raw_lock_impl_is_out_of_scope() {
 #[test]
 fn guard_bindings_of_every_form_are_followed() {
   assert_eq!(lines("guard_forms.rs"), vec![13, 18, 23, 28, 35, 43, 50, 59, 68, 100, 122, 128, 135, 141, 148, 162]);
+}
+
+/// #868：差し替えた古い sink を、代入でガードの中で落とす（40、束ねたガード経由の 53）。
+/// 引数の閉包を `with` の区間の中で呼ぶ（79）。古い値を取り出してガードの外で落とす形、
+/// `dyn` を持たない欄への代入、区間から取り出した値で閉包を呼ぶ形（`count_released`）は
+/// 報告しない。#1414 の形（引数の閉包を区間へ持ち込むだけの `register_held`）も報告しない。
+/// 区間がそれを落とすか返すかは呼ばれる側の型で決まり、構文では直した形と見分けられない。
+#[test]
+fn values_dropped_or_closures_called_under_the_lock_are_reported() {
+  let found = violations("dropped_under_guard.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![40, 53, 79]);
+  assert!(found[0].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[0].1);
+  assert!(found[1].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[1].1);
+  assert!(found[2].1.contains("引数のクロージャ `count`"), "{}", found[2].1);
 }

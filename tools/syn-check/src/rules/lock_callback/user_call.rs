@@ -51,9 +51,67 @@ fn clones_bound_generic(receiver: &Expr, cx: &FnContext<'_>) -> bool {
   param_with(receiver, "Clone", cx) || cx.returns_bound("Clone")
 }
 
+/// The drop of the old value that an assignment under a live guard replaces,
+/// when the place is reached through a field that holds a trait object or a
+/// closure (#868: `*self.event_sink.lock() = Some(sink)`).
+pub(super) fn replaced_value(left: &Expr, cx: &FnContext<'_>) -> Option<String> {
+  let field = fields_on_the_way(left).into_iter().find(|field| cx.field_holds_foreign(field))?;
+  Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
+}
+
+/// The same drop when the place is written through a bound guard, judged by
+/// the fields the guard was taken through
+/// (`let mut slot = self.event_sink.lock(); *slot = Some(sink);`).
+pub(super) fn replaced_through_guard(fields: &[String], cx: &FnContext<'_>) -> Option<String> {
+  let field = fields.iter().find(|field| cx.field_holds_foreign(field))?;
+  Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
+}
+
+/// The calls, inside a `LockCell::with` section, of a closure the function
+/// takes as an argument (`self.gate.with(|gate| read(&gate.cell))`). The
+/// section runs under the lock, so the caller's code runs under it too.
+///
+/// A closure that is only moved into the section
+/// (`with(|s| s.register(Box::new(callback)))`, #1414) is not reported: whether
+/// the section drops it under the lock or hands it back depends on the
+/// signature of the callee, which syntax does not show.
+pub(super) fn closures_called_in_section(
+  call: &ExprMethodCall,
+  cx: &FnContext<'_>,
+) -> Vec<(proc_macro2::Span, String)> {
+  struct Finder<'f, 'c> {
+    cx: &'f FnContext<'c>,
+    found: Vec<(proc_macro2::Span, String)>,
+  }
+  impl<'ast> syn::visit::Visit<'ast> for Finder<'_, '_> {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+      if let Expr::Path(path) = strip_parens(&call.func)
+        && let Some(ident) = path.path.get_ident()
+        && self.cx.is_closure_param(&ident.to_string())
+      {
+        self.found.push((
+          syn::spanned::Spanned::span(path),
+          format!("引数のクロージャ `{ident}`（`with` の区間の中。呼ぶのは区間の外で）"),
+        ));
+      }
+      syn::visit::visit_expr_call(self, call);
+    }
+  }
+  if call.method != "with" {
+    return Vec::new();
+  }
+  let mut finder = Finder { cx, found: Vec::new() };
+  for argument in &call.args {
+    if let Expr::Closure(closure) = strip_parens(argument) {
+      syn::visit::Visit::visit_expr(&mut finder, &closure.body);
+    }
+  }
+  finder.found
+}
+
 /// The names of the fields read on the way to `expr`, through method calls,
 /// indexing, `?`, `&`, `*` and parentheses.
-fn fields_on_the_way(expr: &Expr) -> Vec<String> {
+pub(super) fn fields_on_the_way(expr: &Expr) -> Vec<String> {
   let mut fields = Vec::new();
   let mut current = expr;
   loop {

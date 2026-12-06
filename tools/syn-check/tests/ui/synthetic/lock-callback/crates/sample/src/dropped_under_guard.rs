@@ -1,0 +1,86 @@
+// #868 の形：呼んだ側が持つ値を、ロックの区間の中で落とす。with の区間の中で引数の閉包を呼ぶ形と、
+// 区間へ持ち込むだけの #1414 の形（構文では直した形と見分けられない）。
+use alloc::sync::Arc;
+
+use spin::Mutex;
+
+pub trait EventSink {}
+
+pub struct LockCell<T>(Mutex<T>);
+
+impl<T> LockCell<T> {
+  pub fn with<R>(&self, _section: impl FnOnce(&mut T) -> R) -> R {
+    todo!()
+  }
+}
+
+pub struct Callbacks {
+  closed: bool,
+  queued: Vec<Box<dyn FnOnce() + Send>>,
+}
+
+impl Callbacks {
+  fn register(&mut self, callback: Box<dyn FnOnce() + Send>) -> Result<(), Box<dyn FnOnce() + Send>> {
+    if self.closed {
+      return Err(callback);
+    }
+    self.queued.push(callback);
+    Ok(())
+  }
+}
+
+pub struct System {
+  event_sink: Mutex<Option<Arc<dyn EventSink>>>,
+  count: Mutex<u32>,
+  inner: LockCell<Callbacks>,
+}
+
+impl System {
+  pub fn set_event_sink_held(&self, sink: Arc<dyn EventSink>) {
+    *self.event_sink.lock() = Some(sink);
+  }
+
+  pub fn set_event_sink_released(&self, sink: Arc<dyn EventSink>) {
+    let replaced = {
+      let mut slot = self.event_sink.lock();
+      slot.replace(sink)
+    };
+    drop(replaced);
+  }
+
+  pub fn set_event_sink_bound(&self, sink: Arc<dyn EventSink>) {
+    let mut slot = self.event_sink.lock();
+    *slot = Some(sink);
+  }
+
+  pub fn bump(&self) {
+    *self.count.lock() = 1;
+  }
+
+  pub fn register_held<F>(&self, callback: F) -> bool
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    self.inner.with(|s| s.register(Box::new(callback)).is_ok())
+  }
+
+  pub fn register_released<F>(&self, callback: F) -> bool
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    let boxed: Box<dyn FnOnce() + Send> = Box::new(callback);
+    let refused = self.inner.with(|s| s.register(boxed).err());
+    let accepted = refused.is_none();
+    drop(refused);
+    accepted
+  }
+
+  pub fn count_held(&self, count: impl FnOnce(&Callbacks) -> usize) -> usize {
+    self.inner.with(|s| count(s))
+  }
+
+  pub fn count_released(&self, count: impl FnOnce(usize) -> usize) -> usize {
+    let queued = self.inner.with(|s| s.queued.len());
+    count(queued)
+  }
+}

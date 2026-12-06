@@ -40,6 +40,9 @@ pub(super) struct Scan<'c, 's> {
 struct Binding {
   name: Option<String>,
   kind: BindingKind,
+  /// For a guard, the fields read on the way to the lock it took
+  /// (`event_sink` in `let slot = self.event_sink.lock();`).
+  fields: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,19 +112,24 @@ impl<'c, 's> Scan<'c, 's> {
       self.shadow(&local.pat);
     }
     self.bind(name, kind);
+    if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard)
+      && let Some(binding) = self.bindings.last_mut()
+    {
+      binding.fields = user_call::fields_on_the_way(&init.expr);
+    }
   }
 
   /// Records every name `pat` binds as a plain value, so that it shadows a
   /// guard or a closure literal of the same name until its scope ends.
   fn shadow(&mut self, pat: &Pat) {
     for name in pattern_names(pat) {
-      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value });
+      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value, fields: Vec::new() });
     }
   }
 
   fn bind(&mut self, name: Option<String>, kind: BindingKind) {
     if name.is_some() || kind != BindingKind::Value {
-      self.bindings.push(Binding { name, kind });
+      self.bindings.push(Binding { name, kind, fields: Vec::new() });
     }
   }
 
@@ -171,6 +179,21 @@ impl<'c, 's> Scan<'c, 's> {
       binding.kind = BindingKind::Guard;
     } else if binding.kind == BindingKind::Guard && holds_no_guard(&assign.right) {
       binding.kind = BindingKind::Value;
+    }
+  }
+
+  /// The fields a bound guard was taken through, when `place` writes through
+  /// it (`*slot = ..` or `slot.field = ..` after `let slot = x.lock();`).
+  fn guard_fields(&self, place: &Expr) -> &[String] {
+    let Expr::Path(path) = place_root(place) else {
+      return &[];
+    };
+    let Some(name) = path.path.get_ident().map(ToString::to_string) else {
+      return &[];
+    };
+    match self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name.as_str())) {
+      | Some(binding) if binding.holds_guard() => &binding.fields,
+      | _ => &[],
     }
   }
 
@@ -280,7 +303,13 @@ impl<'c, 's> Scan<'c, 's> {
       },
       | Expr::Assign(assign) => {
         let right = self.expr(&assign.right, locked);
-        right | self.expr(&assign.left, locked || right)
+        let left = self.expr(&assign.left, locked || right);
+        if locked || right || left {
+          let replaced = user_call::replaced_value(&assign.left, self.cx)
+            .or_else(|| user_call::replaced_through_guard(self.guard_fields(&assign.left), self.cx));
+          self.report_with(assign.eq_token.span(), replaced);
+        }
+        right | left
       },
       | Expr::Tuple(tuple) => self.sequence(tuple.elems.iter(), locked),
       | Expr::Array(array) => self.sequence(array.elems.iter(), locked),
@@ -304,6 +333,9 @@ impl<'c, 's> Scan<'c, 's> {
   }
 
   fn method_call(&mut self, call: &ExprMethodCall, locked: bool) -> bool {
+    for (span, what) in user_call::closures_called_in_section(call, self.cx) {
+      self.report_with(span, Some(what));
+    }
     let receiver = self.expr(&call.receiver, locked);
     let made = receiver | self.sequence(call.args.iter(), locked || receiver);
     if locked || made {
