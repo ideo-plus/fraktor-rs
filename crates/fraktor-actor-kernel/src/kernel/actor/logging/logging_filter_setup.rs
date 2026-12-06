@@ -17,6 +17,7 @@
 //! The setup that names the system's logging filter.
 
 use alloc::boxed::Box;
+use core::fmt;
 
 use crate::kernel::actor::logging::logging_filter::LoggingFilter;
 use crate::kernel::event::EventStream;
@@ -50,6 +51,12 @@ impl LoggingFilterSetup {
   /// Builds the filter for `event_stream`.
   pub fn create(&self, event_stream: &EventStream) -> Arc<dyn LoggingFilter> {
     (self.factory)(event_stream)
+  }
+}
+
+impl fmt::Debug for LoggingFilterSetup {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.debug_struct("LoggingFilterSetup").finish_non_exhaustive()
   }
 }
 
