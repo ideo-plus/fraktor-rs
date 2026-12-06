@@ -6988,10 +6988,10 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemSpec
     test_cases_approx: 1
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典3件のうち L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る2件は未移植のまま総数に含める：L32（typed ActorSystem の settings.toString での username 伏せ字）、L50（typed ActorSystem::close）。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -6999,13 +6999,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/typed_actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/ActorSystemSpec.scala
   name: actor-typed-tests:ActorSystemSpec

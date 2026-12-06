@@ -41,6 +41,10 @@ name = "actor_system_spec"
 path = "tests/typed/actor_system_spec.rs"
 
 [[test]]
+name = "typed_actor_system_spec"
+path = "tests/typed/typed_actor_system_spec.rs"
+
+[[test]]
 name = "stash_buffer_spec"
 path = "tests/typed/stash_buffer_spec.rs"
 
