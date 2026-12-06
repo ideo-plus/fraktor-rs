@@ -264,7 +264,10 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     self.effects.push_back(Effect::Unwatched(other.clone()));
   }
 
-  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T) {
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq,
+  {
     self.effects.push_back(Effect::WatchedWith(other.clone(), message));
   }
 }

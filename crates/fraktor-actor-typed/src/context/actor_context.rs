@@ -94,7 +94,9 @@ pub trait ActorContext<T: 'static> {
   /// Watches `other`, to be sent `message` when it stops.
   ///
   /// Behaviors call [`watch_with`](#method.watch_with).
-  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T);
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq;
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {
@@ -144,8 +146,14 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
 
   /// Watches `other`, to be sent `message` when it stops.
   ///
-  /// Mirrors `ActorContext.watchWith`.
-  pub fn watch_with<U: 'static>(&mut self, other: &ActorRef<U>, message: T) {
+  /// Mirrors `ActorContext.watchWith`. Watching `other` again with a
+  /// message that is not equal to the registered one fails the actor, as
+  /// Pekko's `checkWatchingSame` compares the two with `!=`; an equal one
+  /// changes nothing.
+  pub fn watch_with<U: 'static>(&mut self, other: &ActorRef<U>, message: T)
+  where
+    T: PartialEq,
+  {
     self.watch_ref_with(&other.to_nothing(), message);
   }
 }
