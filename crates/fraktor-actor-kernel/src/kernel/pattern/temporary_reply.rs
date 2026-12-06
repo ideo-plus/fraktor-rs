@@ -52,6 +52,7 @@ impl<S: ReplySink> TemporaryReply<S> {
   }
 
   /// Where the address hands its outcome.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn sink(&self) -> &S {
     &self.sink
   }

@@ -219,8 +219,14 @@ impl AskState {
   /// The failure the pending ask expires with, once its deadline has passed
   /// on the clock of the ask's timer.
   fn due(&self) -> Option<AskTimeoutException> {
+    self.due_at(self.now())
+  }
+
+  /// The failure the pending ask expires with, once its deadline has passed
+  /// at `now`.
+  fn due_at(&self, now: Duration) -> Option<AskTimeoutException> {
     match &self.deadline {
-      | AskDeadline::At(deadline, cause) if self.outcome.is_none() && self.now() >= *deadline => Some(cause.clone()),
+      | AskDeadline::At(deadline, cause) if self.outcome.is_none() && now >= *deadline => Some(cause.clone()),
       | _ => None,
     }
   }
@@ -256,8 +262,7 @@ impl AskState {
   /// A `Status::success` completes the ask with its inner message, and a
   /// `Status::failure` completes it with the original cause, as
   /// `AskSupport.scala:621-629` does.
-  fn complete(&mut self, message: Message) -> CompletedAsk {
-    let received_at = self.now();
+  fn complete(&mut self, message: Message, received_at: Duration) -> CompletedAsk {
     let (outcome, forwarded) = match message.downcast_ref::<Status>() {
       | Some(status) => match status.result() {
         | Ok(inner) => (AskOutcome::Reply { message: inner.clone(), received_at }, inner),
@@ -315,17 +320,27 @@ struct AskSink {
 
 impl ReplySink for AskSink {
   fn deliver(&self, outcome: ReplyOutcome, notify: &mut dyn FnMut()) {
-    let timed_out = matches!(outcome, ReplyOutcome::TimedOut(_));
-    let ((pending, forwarded), boundary, deadline_timer, wakers) = {
+    let (timed_out, (pending, forwarded), boundary, deadline_timer, wakers) = {
       let mut state = self.slot.lock();
+      // The deadline is read with the time the outcome is recorded at, under
+      // the same lock: a reply or a stop that comes after the deadline ends
+      // the ask as timed out, whatever an earlier look saw.
+      let now = state.now();
+      let outcome = match (outcome, state.due_at(now)) {
+        | (ReplyOutcome::TimedOut(cause), _) | (_, Some(cause)) => ReplyOutcome::TimedOut(cause),
+        | (outcome, None) => outcome,
+      };
+      let timed_out = matches!(outcome, ReplyOutcome::TimedOut(_));
       let completed = match outcome {
-        | ReplyOutcome::Reply(message) => state.complete(message),
+        | ReplyOutcome::Reply(message) => state.complete(message, now),
         // Pekko's PromiseActorRef.stop completes the ask with
         // ActorKilledException("Stopped") (`pattern/AskSupport.scala` L711).
-        | ReplyOutcome::Stopped => state.complete(Message::new(Status::failure(ActorKilledException::new("Stopped")))),
+        | ReplyOutcome::Stopped => {
+          state.complete(Message::new(Status::failure(ActorKilledException::new("Stopped"))), now)
+        },
         | ReplyOutcome::TimedOut(cause) => state.time_out(cause),
       };
-      (completed, state.boundary.take(), state.deadline_timer.take(), state.take_wakers())
+      (timed_out, completed, state.boundary.take(), state.deadline_timer.take(), state.take_wakers())
     };
     if let Some(boundary) = boundary.and_then(|boundary| boundary.upgrade()) {
       boundary.close();
@@ -497,7 +512,10 @@ impl AskHandle {
       }
       if limit.passed() {
         state.forget(&waker);
-        return Err(AskFailure::WaitTimedOut);
+        // Another thread may be ending the ask as timed out and not have
+        // recorded it yet; a deadline before this wait's limit still decides.
+        let due = state.due().filter(|_| state.deadline.instant().is_some_and(|deadline| deadline <= outer));
+        return Err(due.map_or(AskFailure::WaitTimedOut, AskFailure::AskTimedOut));
       }
       state.register(&waker);
       let sleep = WaitDeadline::At(state.wait_deadline(outer));
