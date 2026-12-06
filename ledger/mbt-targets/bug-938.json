@@ -1,6 +1,6 @@
 {
   "issue": 938,
-  "behavior": "ActorSystem と WeakActorSystem の run_one・run_until_idle は、はじめに期限の来た系の scheduler の仕事を撃ち、その仕事が送ったメッセージを同じ呼び出しで配る",
+  "behavior": "ActorSystem と WeakActorSystem の run_one・run_until_idle は、はじめに期限の来た系の scheduler の仕事を撃つ。run_until_idle は撃った仕事が送ったメッセージを同じ呼び出しで配り終える。run_one は1件だけを配り、先に待つメッセージがあればそれを配って、撃った仕事のメッセージは次の呼び出しまで待つ",
   "spec": "crates/fraktor-actor/specs/system_scheduler_drive.qnt",
   "module": "system_scheduler_drive",
   "run": "scheduledWorkFiresOnRunUntilIdleTest",
