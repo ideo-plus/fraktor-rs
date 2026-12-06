@@ -3121,8 +3121,11 @@ impl SharedTables {
               stream.publish(event);
             }
           });
-          // A failure is dropped here, outside every lock, with its payload.
-          drop(outcome);
+          // The failure is dropped outside every lock, its payload under the
+          // catcher, so a value whose `Drop` panics does not unwind either.
+          if let RunOutcome::Failed { payload: Some(payload), .. } = outcome {
+            Self::drop_caught(payload, catcher.as_ref());
+          }
         },
         | None => stream.publish(debug.clone()),
       }
@@ -6681,22 +6684,27 @@ impl SharedTables {
   }
 
   /// Keeps `payload` as the failure to raise when the outermost call
-  /// returns, unless an earlier failure is kept already.
-  ///
-  /// A later value is dropped under `catcher`, outside every lock, so its
-  /// own `Drop` cannot unwind through the stop. A `Drop` that panics yields
-  /// a new value, which is dropped the same way up to three times; the last
-  /// one is let go without running its `Drop`.
+  /// returns, unless an earlier failure is kept already. A later value is
+  /// dropped by [`Self::drop_caught`], outside every lock, so its own `Drop`
+  /// cannot unwind through the stop.
   fn keep_termination_callback_failure(&self, payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
-    let Some(mut later) = self.inner.with(|s| match s.termination_callback_failure {
+    let later = self.inner.with(|s| match s.termination_callback_failure {
       | Some(_) => Some(payload),
       | None => {
         s.termination_callback_failure.get_or_insert(payload);
         None
       },
-    }) else {
-      return;
-    };
+    });
+    if let Some(later) = later {
+      Self::drop_caught(later, catcher);
+    }
+  }
+
+  /// Drops a caught failure's `payload` under `catcher`. A `Drop` that
+  /// panics yields a new value, which is dropped the same way up to three
+  /// times; the last one is let go without running its `Drop`.
+  fn drop_caught(payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
+    let mut later = payload;
     for _ in 0..3 {
       let mut slot = Some(later);
       match catcher.run(&mut || drop(slot.take())) {
