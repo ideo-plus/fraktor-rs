@@ -570,10 +570,10 @@ impl AskHandle {
     }
   }
 
-  /// Sends the result to `recipient` once the ask has one, from a no-op
-  /// sender, and arms the deadline that fails a pending one.
+  /// Sends the result to `recipient` once the ask has one, from no sender,
+  /// and arms the deadline that fails a pending one.
   pub(crate) fn pipe_to(&self, recipient: ActorRef) {
-    let sender = recipient.replier("pipe", |_sender: &ActorRef, _message: Message| {});
+    let sender = recipient.no_sender();
     self.expire_if_due();
     let piped = self.slot.lock().pipe(recipient.clone(), sender.clone());
     match piped {

@@ -4683,10 +4683,10 @@ nodes:
     module: actor-tests
     class: PatternSpec
     test_cases_approx: 8
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典8件を移し8件とも成功している。どのケースも停止のメッセージの送り手を観測しないので移植済みのケースに数えるが、graceful_stop の送り手が原典の noSender と違う一時的なずれ（#1478、docs/pekko-differences.md）があるので、差の一覧の決まり（ノードの green はノード単位）どおり #1478 が閉じるまで green にしない。直す PR で green に戻す。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-latch']
     premise_flags: ['eventually']
@@ -4815,10 +4815,10 @@ nodes:
     module: actor-tests
     class: PipeToSpec
     test_cases_approx: 10
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典10件を移し10件とも成功している。どのケースも AskFuture::pipe_to の送り手を観測しないので移植済みのケースに数えるが、AskFuture::pipe_to の送り手が原典の noSender と違う一時的なずれ（#1478、docs/pekko-differences.md）があるので、差の一覧の決まり（ノードの green はノード単位）どおり #1478 が閉じるまで green にしない。直す PR で green に戻す。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'test-probe', 'last-sender']
     premise_flags: []

@@ -633,3 +633,67 @@ fn an_ask_to_a_stopped_function_reference_is_sent_and_fails_at_once_even_with_a_
     alloc::format!("Recipient [{target}] had already been terminated. Message of type [&str].")
   );
 }
+
+/// Records the sender of every message it receives.
+struct SenderRecorder(Arc<Mutex<Vec<ActorRef>>>);
+
+impl Actor for SenderRecorder {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.0.lock().unwrap().push(context.sender());
+  }
+}
+
+// `PipeToSupport.pipeTo` defaults its sender to `Actor.noSender`, and the
+// recipient of a message sent from `noSender` reads `deadLetters` as its sender
+// (`ActorCell.scala:615-619`, `Envelope.apply`).
+#[test]
+fn a_piped_result_reaches_its_recipient_from_dead_letters() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let senders = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&senders);
+  let recipient = system.actor_of(Props::new(move || SenderRecorder(Arc::clone(&recorded))));
+  system.run_until_idle();
+
+  let piped_later = responder.ask("question");
+  piped_later.pipe_to(recipient.clone());
+  ask_sender.take().tell("answer", responder.clone());
+  let piped_at_once = responder.ask("question");
+  ask_sender.take().tell("answer", responder);
+  piped_at_once.pipe_to(recipient);
+  system.run_until_idle();
+
+  assert_eq!(*senders.lock().unwrap(), alloc::vec![system.dead_letters(), system.dead_letters()]);
+}
+
+// `AskSupport.internalAsk` sends the question to a recipient that has already
+// been terminated with `actorRef ! message` from `Actor.noSender`, so the dead
+// letter carries `deadLetters` as its sender (`AskSupport.scala:372-374`,
+// `Envelope.apply`).
+#[test]
+fn an_ask_to_a_stopped_actor_sends_the_question_from_dead_letters() {
+  let mut system = system();
+  let letters = Sink::default();
+  let letter_sink = letters.clone();
+  let listener = system.function_ref("listener", move |_: &ActorRef, message: Message| letter_sink.record(message));
+  let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
+  assert!(system.event_stream().subscribe(Some(listener), letter_class));
+  let stopped = system.actor_of(Props::new(|| SilentActor));
+  system.run_until_idle();
+  system.stop(&stopped);
+  system.run_until_idle();
+
+  let _failed = stopped.ask("question");
+  system.run_until_idle();
+
+  let senders: Vec<ActorRef> = letters
+    .take()
+    .iter()
+    .filter_map(|message| message.downcast_ref::<crate::kernel::actor::DeadLetter>())
+    .filter(|letter| letter.message().downcast_ref::<&str>() == Some(&"question"))
+    .map(|letter| letter.sender().clone())
+    .collect();
+  assert_eq!(senders, alloc::vec![system.dead_letters()]);
+}

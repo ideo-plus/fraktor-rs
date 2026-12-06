@@ -98,8 +98,8 @@ impl AskFuture {
   /// of its cause. A result the ask already has is sent at once; the expiry
   /// of an ask with a deadline is sent at the deadline, whether or not anyone
   /// waits on the ask. Pekko defaults the sender to
-  /// `ActorRef.noSender`, so a recipient that replies reaches dead letters; the
-  /// port uses a no-op reference for the same effect.
+  /// `ActorRef.noSender`, so the recipient reads its system's dead letters as
+  /// the sender and a reply reaches dead letters.
   pub fn pipe_to(&self, recipient: ActorRef) {
     self.handle.pipe_to(recipient);
   }
@@ -156,11 +156,11 @@ impl ActorRef {
   }
 
   /// Sends the question to this recipient, which has already been terminated,
-  /// with a sender that drops any reply, and fails the ask at once with
+  /// from no sender, and fails the ask at once with
   /// [`AskTimeoutException`], as Pekko's `internalAsk` does.
   fn ask_terminated(&self, message: Message) -> AskFuture {
     let cause = AskTimeoutException::recipient_terminated(self, message.payload_type_name());
-    self.tell(message, self.replier("ask", |_sender: &ActorRef, _message: Message| {}));
+    self.tell(message, self.no_sender());
     AskFuture::new(AskHandle::recipient_terminated(cause))
   }
 

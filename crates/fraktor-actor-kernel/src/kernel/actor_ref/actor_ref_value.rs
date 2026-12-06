@@ -611,6 +611,28 @@ impl ActorRef {
     }
   }
 
+  /// Returns the sender a message to this handle carries when it is sent
+  /// without one.
+  ///
+  /// Mirrors Pekko's `Actor.noSender`: `Envelope.apply` replaces a missing
+  /// sender with the recipient system's `deadLetters`
+  /// (`AbstractDispatcher.scala:43-51`), so the recipient reads it as its
+  /// `sender()`, and a reply to it reaches dead letters. A handle without a
+  /// system behind it, such as a function reference, or one whose system is
+  /// gone, gets a reference that drops whatever it is sent.
+  pub(crate) fn no_sender(&self) -> ActorRef {
+    let dead_letters = match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.dead_letters(),
+      | Endpoint::Routed(routed) => routed.head_mailbox().dead_letters(),
+      | Endpoint::DeadLetters(_) => Some(self.clone()),
+      | Endpoint::Boundary(_)
+      | Endpoint::GatedBoundary(_)
+      | Endpoint::RoutedBoundary(_)
+      | Endpoint::ScatterGather(_) => None,
+    };
+    dead_letters.unwrap_or_else(|| self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}))
+  }
+
   /// Returns whether this handle and `other` send to the same place.
   pub(crate) fn shares_endpoint_with(&self, other: &ActorRef) -> bool {
     self.endpoint.same_as(&other.endpoint)

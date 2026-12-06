@@ -161,6 +161,7 @@ pub(crate) struct Mailbox<C> {
   reservations: Option<Arc<ReservationTracker>>,
   refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
   refused_system_route: Option<Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>>,
+  dead_letters: Weak<ActorRef>,
 }
 
 impl<C> Mailbox<C> {
@@ -224,6 +225,7 @@ impl<C: MailboxCell> Mailbox<C> {
       reservations: None,
       refused_route,
       refused_system_route: None,
+      dead_letters: Weak::new(),
     }
   }
 
@@ -238,6 +240,19 @@ impl<C: MailboxCell> Mailbox<C> {
   pub(crate) fn with_reservations(mut self, reservations: Arc<ReservationTracker>) -> Self {
     self.reservations = Some(reservations);
     self
+  }
+
+  /// Knows the dead letters of the system that runs this mailbox, which a
+  /// message sent to the actor without a sender names as its sender.
+  pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
+    self.dead_letters = dead_letters;
+    self
+  }
+
+  /// Returns the dead letters of the system that runs this mailbox, or `None`
+  /// once the system is gone or when none was installed.
+  pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
+    self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
   }
 
   /// Installs the route that handles a system message this mailbox turns away
