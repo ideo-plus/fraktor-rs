@@ -2,6 +2,8 @@
 
 use std::{fs, path::PathBuf};
 
+use archunit::{enumerate_source_files, locate_project_from, ProjectLocator, SourceOptions};
+
 use super::{violations, BUNDLE, KERNEL, PORT, STD, TESTKIT_TYPED, TOKIO, TYPED};
 
 #[test]
@@ -333,8 +335,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
   fn new(name: &str) -> Self {
-    let root =
-      PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("actor-architecture-{}-{name}", std::process::id()));
+    // Outside every Cargo target directory: the fixture's own `cargo metadata`
+    // inherits the caller's CARGO_TARGET_DIR, and archunit never scans it.
+    let root = std::env::temp_dir().join(format!("actor-architecture-{}-{name}", std::process::id()));
+    drop(fs::remove_dir_all(&root));
     fs::create_dir_all(&root).expect("create fixture workspace");
     let fixture = Self(root);
     fs::write(fixture.0.join("Cargo.toml"), "[workspace]\nresolver = '2'\nmembers = ['crates/*']\n")
@@ -378,7 +382,23 @@ impl Fixture {
   }
 
   fn violations(&self) -> Vec<String> {
+    self.assert_sources_are_visible();
     violations(&self.0)
+  }
+
+  /// An empty violation list only means something when the fixture sources
+  /// were read: Cargo's target directory is never scanned, so a fixture that
+  /// lands inside it would pass every control vacuously.
+  fn assert_sources_are_visible(&self) {
+    let project = locate_project_from(&ProjectLocator::from_path(&self.0)).expect("read fixture metadata");
+    let files = enumerate_source_files(&project, SourceOptions::new()).expect("enumerate fixture sources");
+    let port = format!("crates/{PORT}/src/lib.rs");
+    assert!(
+      files.iter().any(|file| file.identifier() == port),
+      "fixture sources under {} were not scanned (Cargo target directory: {})",
+      self.0.display(),
+      project.target_directory().display()
+    );
   }
 }
 
