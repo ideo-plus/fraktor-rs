@@ -8731,9 +8731,13 @@ mod stage4c2_tests {
     assert_eq!(tree.child_of(&parent.path(), "alpha"), Some(cell_a.clone()));
     assert_eq!(tree.child_of(&parent.path(), "beta"), Some(cell_b.clone()));
     assert_eq!(tree.child_of(&parent.path(), &fn_name), None);
-    assert_eq!(tree.get_single_child(&parent.path(), "alpha"), Some(cell_a.clone()));
-    assert_eq!(tree.get_single_child(&parent.path(), &fn_name), Some(fn_ref.as_actor_ref()));
+    assert_eq!(tree.get_single_child(&parent, "alpha", crate::kernel::actor_ref::UNDEFINED_UID), Some(cell_a.clone()));
+    assert_eq!(
+      tree.get_single_child(&parent, &fn_name, crate::kernel::actor_ref::UNDEFINED_UID),
+      Some(fn_ref.as_actor_ref())
+    );
 
+    let parent_ref = parent.clone();
     let parent_path = parent.path();
     let tree_for_thread = Arc::clone(&tree);
     let expected_children = vec![cell_a.clone(), cell_b.clone()];
@@ -8742,13 +8746,16 @@ mod stage4c2_tests {
       scope.spawn(move || {
         for _ in 0..64 {
           assert_eq!(tree_for_thread.children_of(&parent_path), expected_children);
-          assert_eq!(tree_for_thread.get_single_child(&parent_path, &fn_name), Some(expected_fn.clone()));
+          assert_eq!(
+            tree_for_thread.get_single_child(&parent_ref, &fn_name, crate::kernel::actor_ref::UNDEFINED_UID),
+            Some(expected_fn.clone())
+          );
         }
       });
     });
 
     executor.remove_function_ref(&parent, &fn_ref);
-    assert_eq!(tree.get_single_child(&parent.path(), fn_ref.path().name()), None);
+    assert_eq!(tree.get_single_child(&parent, fn_ref.path().name(), crate::kernel::actor_ref::UNDEFINED_UID), None);
   }
 
   #[test]
@@ -8836,13 +8843,16 @@ mod stage4c2_tests {
     let fn_ref = executor.add_function_ref(&parent, |_, _| {});
     let shared_name = fn_ref.path().name().to_string();
     let tree = executor.actor_tree();
-    assert_eq!(tree.get_single_child(&parent.path(), &shared_name), Some(fn_ref.as_actor_ref()));
+    assert_eq!(
+      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UNDEFINED_UID),
+      Some(fn_ref.as_actor_ref())
+    );
 
     // Insert a cell child with the exact same name after the function ref:
     // Pekko's getSingleChild always prefers the cell child over the function ref.
     let cell_child =
       executor.spawn_child(&parent, Props::empty(), Some(&shared_name), SupervisorStrategy::default_strategy());
-    assert_eq!(tree.get_single_child(&parent.path(), &shared_name), Some(cell_child));
+    assert_eq!(tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UNDEFINED_UID), Some(cell_child));
   }
 
   #[test]
