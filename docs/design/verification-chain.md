@@ -50,7 +50,7 @@ flowchart TB
 
   subgraph OUT["証明の外（Lean に来ない）"]
     direction LR
-    LIVE["時相性質（活性）と並行<br/>Quint と MBT が受け持つ"]
+    LIVE["時相性質（活性）と並行<br/>Quint と MBT の受け持ち<br/>活性の検査は未整備"]
     EFF["内部可変性・IO・並行<br/>実装の鎖に入れない"]
   end
   QNT -.-> LIVE
@@ -75,22 +75,22 @@ flowchart TB
 | Gherkin | 未作成（今は原典 Pekko v2.0.0 の Spec が代わり）。移植の進み具合は `ledger/nodes.yaml` | 移植の担当が、原典の Spec のケースを Rust の試験に写す | `ledger/tools/report_ledger_1to1.py` などの台帳の検査と、写した試験そのもの |
 | Quint | `crates/*/specs/*.qnt`（ほかに設計用の6本が `docs/design/specs/` と `docs/design/issue-333/` にある） | 仕様の担当が、原典の振る舞いと bug の issue から書く | Quint Verify と MBT |
 | Quint Verify | `.github/workflows/quint-verify.yml`、`scripts/quint-check-specs.sh`、`quint-verify/` | CI が `.qnt` と `quint-verify/` の登録から流す | 仕様の中の矛盾。`quint-verify/` に登録した不変条件の破れと、`.qnt` の run の失敗 |
-| MBT のトレース | `crates/*/src/**/*_mbt_test.rs`、`crates/*/tests/**/*_mbt_test.rs`、`mbt-replays/`、`ledger/mbt-targets/`、`scripts/quint_fixtures/` | Quint が生成した操作列を、MBT の試験が Rust へ再生する | 再生した Rust の状態と Quint の状態の不一致。bug の PR には `.github/workflows/bug-pr-mbt.yml` が MBT を求める |
+| MBT のトレース | `crates/*/src/**/*_mbt_test.rs`、`crates/*/tests/**/*_mbt_test.rs`、`mbt-replays/`、`ledger/mbt-targets/`、`scripts/quint_fixtures/` | Quint が生成した操作列を、MBT の試験が Rust へ再生する | 再生した Rust の状態と Quint の状態の不一致。bug の PR では `.github/workflows/bug-pr-mbt.yml` が MBT の有無を判定して報告する（`--enforce` なしなので、MBT が無いだけでは落ちない） |
 | Lean の定理の文 | `tools/lean-verification/*/Proofs.lean` の定理。Quint から訳したのは今 `tools/lean-verification/TokenBucket/Proofs.lean` だけで、ほかの2本は Rust の関数の性質から書いた | 証明の担当が、Quint の不変条件と遷移関係を命題に訳す | Lean の定理証明 |
 | Quint の不変条件と Lean の定理の対応表 | 未作成。今は `tools/lean-verification/TokenBucket/Proofs.lean` の冒頭の注釈が `crates/fraktor-actor/specs/token_bucket.qnt` を名指しするだけ | 証明の担当が、`.qnt` と MBT の 1:1 と同じ考え方で書く | 対応表の検査（別の issue） |
 | Rust の実装 | `crates/*/src/` | 実装の担当が、Quint と原典に合わせて書く | MBT、PBT、Lean の定理証明 |
 | Charon | `.github/workflows/lean-verify.yml` の Charon の段 | CI が Rust から LLBC を抽出する | 抽出の失敗（扱えない Rust の機能） |
-| Aeneas | `.github/workflows/lean-verify.yml` の Aeneas の段。生成物は `tools/lean-verification/FraktorBits/Generated.lean`、`tools/lean-verification/RoundUp/`、`tools/lean-verification/TokenBucket/` | CI が LLBC から Lean を生成する | 置いてある Lean と再生成した Lean の `diff`（警告だけ）。証明は再生成した Lean に対して流すので、実装の変化は証明の失敗で捕まる |
+| Aeneas | `.github/workflows/lean-verify.yml` の Aeneas の段。生成物は `tools/lean-verification/FraktorBits/Generated.lean`、`tools/lean-verification/RoundUp/`、`tools/lean-verification/TokenBucket/` | CI が LLBC から Lean を生成する | 置いてある Lean と再生成した Lean の `diff`（警告だけ）。証明は再生成した Lean に対して流すので、既存の定理が述べる性質に反する変更は証明の失敗で捕まる。定理の無い関数（例：`Bits::is_power_of_two`）の変化は、`diff` の警告だけになる |
 | 抽象化の関数 | 未作成。MBT の側では `State::from_driver` が Rust の状態を Quint の状態に写す（例：`crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_mbt_test.rs`）が、Lean の側には無い | 証明の担当が、Aeneas のモデルの状態から Quint の状態への写像として書く | Lean の定理証明 |
 | Lean の定理証明 | `tools/lean-verification/`（`tools/lean-verification/lakefile.lean`）、`.github/workflows/lean-verify.yml`。経過は `docs/design/lean-pilot.md` | 証明の担当が、定理の文と Aeneas のモデルから証明を書く | `lake build` の失敗と `sorry` の残り（どちらも `.github/workflows/lean-verify.yml` が落とす） |
 | ドメインプリミティブの定義 | 未作成（定義の文書は無く、Rust のコンストラクタはコードの中に散らばる） | 定義から、Rust のコンストラクタと Lean の述語を別々に起こす | 未定 |
 | PBT | Gen は未作成。`crates/` には、固定の seed の SplitMix64 で入力を作る性質の試験だけがある（例：`crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits_test.rs`、`crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value_test.rs`） | 試験の担当が、生の入力とパースの境界の性質を書く | 性質の試験の失敗 |
-| 時相性質（活性）と並行 | 今の `crates/*/specs/*.qnt` に `temporal` の性質は無い。順序と並行は、状態の不変条件と MBT の再生で見ている | 仕様の担当が Quint に書く | Quint Verify と MBT。Lean には持ち込まない |
+| 時相性質（活性）と並行 | 今の `crates/*/specs/*.qnt` に `temporal` の性質は無い。順序と並行は、状態の不変条件と MBT の再生で見ている | 仕様の担当が Quint に書く | 今は無い。不変条件は安全性しか見ず、有限長の MBT の再生では活性を示せない。Lean には持ち込まない |
 | 内部可変性・IO・並行 | 証明の外。実装の鎖の入口に入れない | （作らない） | MBT と通常の試験 |
 
 ## 分担の決まり
 
-- Lean に来るのは不変条件と遷移関係だけである。時相性質（活性）と並行は Quint と MBT が受け持つ。
+- Lean に来るのは不変条件と遷移関係だけである。時相性質（活性）と並行は Quint と MBT の受け持ちとする。ただし今、活性を捕まえる検査は無い。
 - 内部可変性・IO・並行は証明の外に置く（オーナー 2026-12-06）。実装の鎖の入口はドメインモデルと値オブジェクトにする。
 - PBT は Quint のトレース生成とは別物である。証明もモデルも覆わない性質を受け持つ。
 - `tools/lean-verification/correspondence/` は、手書きの模型 `tools/lean-verification/RoundUpModel.lean` と Rust の `crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs` を同じ入力で比べる。`round_up` は Aeneas の生成物に `Duration` などの `axiom` が残るので、合流の証明の代わりにこの比較で確かめる。
