@@ -406,6 +406,30 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTim
   (timer.schedule_after)(delay, decide)
 }
 
+/// What runs with an ask's final outcome once its deadline has passed.
+pub(crate) type AskSettle = Box<dyn FnOnce(Result<Message, AskFailure>) + Send>;
+
+/// Arms `timer` to hand `settle` the ask's final outcome at `deadline`. A
+/// timer that fires before the wait clock reaches the deadline arms again,
+/// as `schedule_watch_timeout` does.
+fn schedule_settle(slot: Weak<AskSlot>, deadline: Duration, timer: AskTimer, settle: AskSettle) {
+  let delay = deadline.saturating_sub(now());
+  let decide: TimerDecision = Box::new(move || {
+    let strong = slot.upgrade()?;
+    let (result, expired) = strong.lock().result_for_wait(Duration::MAX);
+    let Some(result) = result else {
+      schedule_settle(slot, deadline, timer, settle);
+      return None;
+    };
+    let delivery: TimerJob = Box::new(move || {
+      notify_ask_watchers(expired);
+      settle(result);
+    });
+    Some(delivery)
+  });
+  drop((timer.schedule_after)(delay, decide));
+}
+
 /// The protocol's handle on one ask, which the bundle's `AskFuture` wraps.
 pub(crate) struct AskHandle {
   slot: Arc<AskSlot>,
@@ -478,6 +502,19 @@ impl AskHandle {
     };
     notify_ask_watchers(expired);
     result
+  }
+
+  /// Hands `settle` the ask's final outcome once its deadline has passed,
+  /// whether a reply came first or the deadline expired it. An ask without a
+  /// deadline on the wait clock never settles this way.
+  pub(crate) fn settle_after_deadline(&self, settle: AskSettle) {
+    let (deadline, timer) = {
+      let state = self.slot.lock();
+      (state.deadline.instant(), state.timer)
+    };
+    if let Some(deadline) = deadline {
+      schedule_settle(Arc::downgrade(&self.slot), deadline, timer, settle);
+    }
   }
 
   /// Sends the reply to `recipient` once it arrives, from a no-op sender.
