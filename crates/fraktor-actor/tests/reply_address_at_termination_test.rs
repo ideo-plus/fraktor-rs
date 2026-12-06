@@ -44,7 +44,12 @@ use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
-const ASK_TIMEOUT: Duration = Duration::from_millis(200);
+// The ask expires at this deadline, read on the execution host's wait clock,
+// which a test cannot move by hand. However long the setup takes, the ask
+// still ends as AskTimedOut and the watcher is still told.
+const EXPIRING_ASK: Duration = Duration::from_millis(200);
+// Long enough that the answer always reaches the ask before its deadline.
+const ANSWERED_ASK: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(5);
 
 /// Never answers, and tells `probe` the reply address it was asked from.
@@ -68,19 +73,17 @@ struct AskFixture {
 
 // Asks a silent actor in the asking system, and watches the reply address
 // from a probe in the watching system.
-fn start_ask(name: &str) -> AskFixture {
+fn start_ask(name: &str, timeout: Duration) -> AskFixture {
   let mut asking = FraktorSpec::new(&format!("{name}Asking"));
   let mut watching = FraktorSpec::new(&format!("{name}Watching"));
   let mut captured = TestProbe::new(asking.system_mut());
   let reporter = captured.ref_handle();
   let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
 
-  let pending = silent.ask_with_timeout("question", Timeout::new(ASK_TIMEOUT));
+  let pending = silent.ask_with_timeout("question", Timeout::new(timeout));
   let reply_address = captured.expect_msg_type::<ActorRef>();
   let mut watcher = TestProbe::new(watching.system_mut());
   watcher.watch(&reply_address);
-  watcher.expect_no_message(Duration::from_millis(50));
-  assert!(!pending.is_completed(), "the ask is pending before its deadline");
   AskFixture { asking, watching, pending, reply_address, watcher }
 }
 
@@ -101,7 +104,7 @@ impl AskFixture {
 
 #[test]
 fn an_ask_in_a_running_system_expires_at_its_deadline_and_tells_the_watcher() {
-  let mut fixture = start_ask("AskExpires");
+  let mut fixture = start_ask("AskExpires", EXPIRING_ASK);
 
   let outcome = fixture.pending.try_await_result(WAIT);
   assert!(matches!(outcome, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {outcome:?}");
@@ -111,7 +114,9 @@ fn an_ask_in_a_running_system_expires_at_its_deadline_and_tells_the_watcher() {
 
 #[test]
 fn an_answered_ask_in_a_running_system_completes_and_tells_the_watcher() {
-  let mut fixture = start_ask("AskAnswered");
+  let mut fixture = start_ask("AskAnswered", ANSWERED_ASK);
+  fixture.watcher.expect_no_message(Duration::from_millis(50));
+  assert!(!fixture.pending.is_completed(), "the ask is pending before the answer");
 
   fixture.reply_address.tell("answer", fixture.asking.system().dead_letters());
   let answer = fixture.pending.try_await_result(WAIT).expect("the answer completes the ask");
