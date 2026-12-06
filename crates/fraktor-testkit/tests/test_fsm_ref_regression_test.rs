@@ -390,7 +390,7 @@ fn every_accessor_panics_once_the_system_has_terminated() {
   world.fsm.start_single_timer("t", Message::new("t"), Duration::from_secs(60));
   world.settle();
 
-  world.system.terminate();
+  world.system.terminate_and_run();
 
   let outcomes: Vec<(&str, Option<String>)> = vec![
     (

@@ -864,14 +864,13 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 
   assert!(mailbox.resume());
   Mailbox::schedule(&mailbox);
-  executor.deliver_pending_notices();
+  executor.run_until_idle();
   assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 0);
   assert!(retained.upgrade().is_none());
 }
 
 mod death_watch_delivery_order {
   use super::*;
-  use crate::kernel::actor::dispatch_settings::MailboxDefinition;
   use crate::kernel::actor_system::WeakActorSystem;
   use fraktor_actor_port::WakeSignal;
 
@@ -938,34 +937,6 @@ mod death_watch_delivery_order {
     fn close(&self) {
       self.channel.close();
     }
-  }
-
-  fn bounded_watcher(executor: &Executor) -> ActorRef {
-    let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
-    executor.set_dispatch_settings(settings);
-    executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded-one"), None).unwrap()
-  }
-
-  #[test]
-  fn a_refused_notice_does_not_poll_the_boundary_during_shutdown_flush() {
-    let boundary = Arc::new(ObservedBoundary::new());
-    let mut system = ActorSystem::with_failure_catcher("DeathWatchFlush", boundary.clone(), Arc::new(UnwindCatcher));
-    Executor::lend(system.executor_for_test(), |executor| {
-      let watcher = bounded_watcher(executor);
-      let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
-      executor.run_until_idle();
-      executor.watch_with(&watcher, &watchee, "notice");
-      executor.run_until_idle();
-      executor.stop(&watchee);
-      watcher.tell("filler", watcher.clone());
-      executor.run_until_idle();
-
-      let polls_before = boundary.polls.load(Ordering::Relaxed);
-      executor.deliver_pending_notices();
-      assert_eq!(boundary.polls.load(Ordering::Relaxed) - polls_before, 0, "refusal adds no shutdown work");
-    });
-    assert!(system.terminate().result().unwrap().is_ok());
   }
 
   #[cfg(feature = "test-support")]
@@ -2397,7 +2368,7 @@ mod stage3 {
     b.tell(2_u32, a.clone());
     let mailboxes = [a.mailbox_weak(), b.mailbox_weak()];
 
-    system.terminate();
+    system.terminate_and_run();
     drop(a);
     drop(b);
 
@@ -2972,7 +2943,7 @@ mod stage3 {
     let watcher = system.actor_of(Props::new(move || WatchesWith { target: to.clone() }));
     let mailboxes = [target.mailbox_weak(), watcher.mailbox_weak()];
 
-    system.terminate();
+    system.terminate_and_run();
     drop(target);
     drop(watcher);
 
@@ -9595,7 +9566,7 @@ mod stage4c2_tests {
     let mut cx = Context::from_waker(&waker);
     assert!(matches!(Pin::new(&mut future).poll(&mut cx), Poll::Pending));
 
-    executor.terminate_system();
+    end_now(&executor);
 
     assert!(executor.is_terminated());
     assert!(future.is_completed());
@@ -9631,7 +9602,7 @@ mod stage4c2_tests {
           let shared_for_a = Arc::clone(&shared_for_a);
           let term_flag = std::sync::Arc::clone(&term_flag);
           FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
-            shared_for_a.reserve_termination();
+            shared_for_a.begin_termination();
             assert!(shared_for_a.run_one());
             term_flag.store(shared_for_a.is_terminated(), Ordering::SeqCst);
           })
@@ -9652,7 +9623,8 @@ mod stage4c2_tests {
       !terminated_during_outer_receive.load(Ordering::SeqCst),
       "nested run_task must not trigger terminate_system while outer run_task is still active"
     );
-    assert!(shared.is_terminated(), "outer run_task exit must consume termination_reserved when depth reaches 0");
+    end_now(&shared);
+    assert!(shared.is_terminated(), "the end the nested run began must finish once the outer run has returned");
   }
 
   #[test]
@@ -10128,7 +10100,7 @@ mod issue_689_declared_holder {
   #[test]
   fn the_declared_holder_is_cleared_when_the_call_terminates_the_system() {
     let gate = gate();
-    Executor::with_permit(&gate, gate.take_permit(), Some(7), |executor| executor.terminate_system());
+    Executor::with_permit(&gate, gate.take_permit(), Some(7), |executor| executor.begin_termination());
     assert!(gate.executor().is_terminated());
     assert!(!gate.is_held_by(Some(7)));
     assert!(gate.try_take_permit().is_some());
@@ -10165,6 +10137,23 @@ mod issue_689_declared_holder {
     let there = std::thread::scope(|scope| scope.spawn(|| gate.declared_context()).join().unwrap());
     assert!(there.is_some());
     assert_ne!(there, here);
+  }
+}
+
+/// Starts the end of the system behind `executor` and drives it until it
+/// closes.
+fn end_now(executor: &SharedTables) {
+  executor.begin_termination();
+  settle_now(executor);
+}
+
+/// Drives the system behind `executor` until no work is left and closes it
+/// if its end is done, standing in for the settle point a holder of the
+/// permit reaches.
+fn settle_now(executor: &SharedTables) {
+  executor.run_until_idle();
+  if executor.inner.with(|s| s.lifecycle.take_finish_ready()) {
+    executor.finish_termination();
   }
 }
 

@@ -115,14 +115,14 @@ fn when_terminated_is_incomplete_while_system_is_running() {
   assert!(!future.is_completed());
   assert_eq!(future.result(), None);
 
-  system.terminate();
+  system.terminate_and_run();
 }
 
 #[test]
 fn terminate_and_when_terminated_complete_with_root_guardian_terminated() {
   let mut system = new_system(ActorSystemSetup::empty());
   let before = system.when_terminated();
-  let returned = system.terminate();
+  let returned = system.terminate_and_run();
   let after = system.when_terminated();
 
   assert!(before.is_completed());
@@ -143,8 +143,8 @@ fn terminate_and_when_terminated_complete_with_root_guardian_terminated() {
 #[test]
 fn second_terminate_call_is_idempotent_and_returns_same_terminated() {
   let mut system = new_system(ActorSystemSetup::empty());
-  let first = system.terminate();
-  let second = system.terminate();
+  let first = system.terminate_and_run();
+  let second = system.terminate_and_run();
 
   let first_result = first.result().expect("first completed").expect("first succeeds");
   let second_result = second.result().expect("second completed").expect("second succeeds");
@@ -255,7 +255,7 @@ fn terminate_after_root_failure_preserves_initial_termination_failure() {
   assert!(!system.is_terminated(), "system is still shutting down before top-level actors stop");
   assert!(!future.is_completed(), "future completes only after shutdown finishes");
 
-  let from_terminate = system.terminate();
+  let from_terminate = system.terminate_and_run();
 
   assert!(future.is_completed());
   assert!(from_terminate.is_completed());
@@ -277,7 +277,7 @@ fn future_poll_registers_waker_and_wakes_on_completion() {
   assert!(matches!(Pin::new(&mut future).poll(&mut cx), Poll::Pending));
   assert_eq!(counter.wakes.load(Ordering::SeqCst), 0);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(counter.wakes.load(Ordering::SeqCst) >= 1, "registered waker must be woken on completion");
   match Pin::new(&mut future).poll(&mut cx) {
@@ -302,7 +302,7 @@ fn blocking_wait_times_out_when_running_and_completes_across_threads() {
   });
 
   ready_rx.recv_timeout(Duration::from_secs(1)).expect("waiter thread started");
-  system.terminate();
+  system.terminate_and_run();
 
   let terminated = handle.join().expect("waiter thread joined").expect("normal termination succeeds");
   assert_root_terminated(&terminated);
@@ -343,7 +343,7 @@ fn when_terminated_completes_even_when_termination_callback_panics_without_catch
     .expect("live system accepts termination callback");
 
   let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-    system.terminate();
+    system.terminate_and_run();
   }));
 
   assert!(outcome.is_err(), "panic must propagate when no FailureCatcher is installed");
@@ -369,7 +369,7 @@ fn fatal_error_exit_setting_defaults_to_on_and_can_be_disabled() {
 
   let mut system = new_system(ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false)));
   assert!(!system.exit_on_fatal_error());
-  system.terminate();
+  system.terminate_and_run();
   assert!(!system.exit_on_fatal_error());
 }
 

@@ -729,7 +729,7 @@ fn explicit_terminate_after_root_kill_keeps_the_system_branch_before_the_user_br
   world.tell_guardian(&[], Kill);
   assert!(world.system.run_one(), "the Kill to the root guardian was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before explicit terminate");
-  world.system.terminate();
+  world.system.terminate_and_run();
 
   assert!(world.system.is_terminated(), "the system did not end after explicit terminate");
   assert_eq!(world.log(), SYSTEM_FIRST_ORDER);

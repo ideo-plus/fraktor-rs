@@ -42,7 +42,7 @@ use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
-use super::gated_executor::{GatedExecutor, Permit};
+use super::gated_executor::{GatedExecutor, Permit, SettlePoint};
 use super::supervision_sends::SupervisionSends;
 use super::system_lifecycle::{FatalDelivery, Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
@@ -3848,10 +3848,6 @@ impl SharedTables {
     self.tree.children_of(&self.user_guardian().path())
   }
 
-  fn reserve_termination(&self) {
-    self.inner.with(|s| s.lifecycle.reserve());
-  }
-
   /// Stops the user guardian: every top-level actor is asked to stop the
   /// ordinary way, and the end of the system is reserved when none is left.
   fn stop_user_guardian(&self) {
@@ -3876,14 +3872,14 @@ impl SharedTables {
   /// is empty. Nothing is decided while the ordinary termination already
   /// drives the branches itself.
   fn check_guardian_branch_progress(&self) {
-    let (terminating, system_ready, user_stopping) = self.inner.with(|s| {
+    let (ending, system_ready, user_stopping) = self.inner.with(|s| {
       (
-        s.lifecycle.is_terminating(),
+        s.lifecycle.end().is_some(),
         s.lifecycle.is_system_guardian_stopping() && !s.lifecycle.is_told(Guardian::System),
         s.lifecycle.is_user_guardian_stopping(),
       )
     });
-    if terminating {
+    if ending {
       return;
     }
     if system_ready && self.branch_complete(&self.system_guardian) {
@@ -3990,7 +3986,6 @@ impl SharedTables {
     self.publish_guardian_failure(guardian, cause_name, message, cause_payload, None);
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
-    self.maybe_finish_system_guardian();
   }
 
   /// Fails `guardian` with the cause of `failure`, keeping the wrapper a
@@ -4011,7 +4006,6 @@ impl SharedTables {
     );
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
-    self.maybe_finish_system_guardian();
   }
 
   /// Publishes the events a failing `guardian` raises: the shutdown notice
@@ -4077,7 +4071,6 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
-    self.maybe_finish_system_guardian();
   }
 
   /// Handles one message addressed to `guardian` and says how it was
@@ -4293,46 +4286,6 @@ impl SharedTables {
     let guardian = self.system_guardian.clone();
     for hook in hooks {
       hook.send_message(Message::new(TerminationHook), guardian.clone());
-    }
-  }
-
-  /// Drives the work that is already queued while hooks remain, so a hook that
-  /// flushes through another actor of the system finishes inside a synchronous
-  /// `terminate`. When nothing is left to run it returns, and the phase stays
-  /// terminating: a later `TerminationHookDone` or `Terminated` drives the rest.
-  fn drive_termination_hooks(&self) -> bool {
-    while self.inner.with(|s| !s.termination_hooks.is_empty()) {
-      self.fire_due_timers();
-      let polled = self.take_one_from_boundary();
-      let Some(task) = self.manual.pop_any() else {
-        if polled {
-          continue;
-        }
-        return false;
-      };
-      self.run_task(task, None);
-    }
-    self.inner.with(|s| s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped));
-    true
-  }
-
-  /// Takes the stopped phase once the last hook is gone, for a notice that
-  /// arrives outside a `terminate` call.
-  ///
-  /// A notice handled by a run nested in another actor's `receive` leaves
-  /// the phase to the end of the outermost run, as the reserved end does:
-  /// the system branch still holds the actor whose cell is out, and its
-  /// stop waits until that `receive` returns. A notice handled while a
-  /// termination callback runs leaves it to the callback driver.
-  fn maybe_finish_system_guardian(&self) {
-    let ready = self.inner.with(|s| {
-      s.lifecycle.system_guardian_phase() == SystemGuardianPhase::Terminating
-        && s.termination_hooks.is_empty()
-        && !s.lifecycle.is_terminating()
-        && s.can_settle_termination()
-    });
-    if ready && !self.is_terminated() {
-      self.terminate_system();
     }
   }
 
@@ -7094,12 +7047,10 @@ impl SharedTables {
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
-    let mut outside_every_run = false;
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
         s.driving_termination_callbacks = false;
-        outside_every_run = s.in_run_depth == 0;
       }
       next
     }) {
@@ -7122,13 +7073,6 @@ impl SharedTables {
       }
     }
     driver.armed = false;
-    // Pekko completes `whenTerminated` only after the termination callbacks
-    // have run (`ActorSystem.scala:1335-1363`). An end that a callback
-    // reserved while it ran, outside every actor's run, is taken here, now
-    // that the queued notices have run too (#707).
-    if outside_every_run {
-      self.settle_after_run();
-    }
   }
 
   /// Keeps `payload` as the failure to raise when the outermost call
@@ -7860,44 +7804,32 @@ impl SharedTables {
     };
     let user_ready = user_turn.is_some_and(UserTurn::finish);
     let run_ready = in_run.finish();
-    self.settle_after_run();
+    self.finish_requested_fatal_shutdown();
+    fatal.disarm();
+    // The end moves on outside the delivery's guard: a panic in a stage's
+    // own work, such as a watcher a guardian tells, is not a delivery that
+    // escaped, and the stage's guard marks it as the drive of the end does.
+    self.advance_termination();
     if (user_ready || run_ready) && !self.is_terminated() {
       self.manual.notify();
     }
-    fatal.disarm();
     delivered
   }
 
-  /// Does what the end of the outermost run owes: the reserved end of the
-  /// system, and the stopped phase of `/system` once its last hook is gone.
-  /// A run nested in another actor's `receive` leaves both to the run that
-  /// holds that actor's cell, and a run nested in a termination callback
-  /// leaves them to the callback driver, which settles once the running
-  /// callbacks have returned (#707).
+  /// Does what the end of a run owes: a requested fatal shutdown once the
+  /// actor is back in its mailbox, and the next stages of the end.
   fn settle_after_run(&self) {
-    self.run_reserved_termination();
-    self.maybe_finish_system_guardian();
+    self.finish_requested_fatal_shutdown();
+    self.advance_termination();
   }
 
-  fn run_reserved_termination(&self) {
-    // Queued work that arrived before the end was reserved still runs
-    // first: a message a sender posted to a guardian that is going down
-    // must reach the dead letter rules while the subscribers that watch
-    // them are still open, as Pekko's mailbox clean-up delivers it before
-    // the branch teardown stops those subscribers.
-    let (fatal_shutdown, should_terminate) = self.inner.with(|s| {
-      let can_settle = s.can_settle_termination();
-      let reserved = can_settle && s.lifecycle.is_reserved() && self.manual.is_empty();
-      if reserved {
-        s.lifecycle.clear_reservation();
-      }
-      let fatal_shutdown = can_settle && s.lifecycle.is_fatal_shutdown_requested();
-      (fatal_shutdown && !s.lifecycle.is_terminating(), reserved && !s.lifecycle.is_terminating())
+  /// Drives a requested fatal shutdown once no actor's cell is out.
+  fn finish_requested_fatal_shutdown(&self) {
+    let fatal_shutdown = self.inner.with(|s| {
+      s.can_settle_termination() && s.lifecycle.is_fatal_shutdown_requested() && !s.lifecycle.is_terminating()
     });
     if fatal_shutdown {
       self.finish_fatal_termination();
-    } else if should_terminate {
-      self.terminate_system();
     }
   }
 
@@ -8345,83 +8277,113 @@ impl SharedTables {
     }
   }
 
-  /// Ends the system the ordinary way, branch by branch: the user guardian
-  /// first by default, or the system guardian first after a failure or stop
-  /// of `/system` or the root, and then what is left below the root guardian.
+  /// Starts the ordinary end of the system and returns at once.
   ///
-  /// A call made inside a run, as from an actor's `receive`, only reserves
-  /// the end, which the outermost run takes once that actor is back in its
-  /// mailbox. Pekko's `terminate()` likewise only starts the end
-  /// (`ActorSystem.scala:1120-1148`), so the caller's `postStop` runs after
-  /// its `receive` returns. A call made while a termination callback runs
-  /// reserves it too, and the callback driver takes it once the running
-  /// callbacks and the notices they queued have run (#836).
-  pub(crate) fn terminate_system(&self) {
+  /// Mirrors Pekko's `terminate()`, which only starts the end and answers
+  /// `whenTerminated` (`ActorSystem.scala:1120-1148`): the end is recorded,
+  /// and the ordinary drive of the system (`run_one`, `run_until_idle`, the
+  /// waits that drive it) takes it from there, stage by stage. Wherever it
+  /// is called from - outside every run, inside an actor's `receive`, or
+  /// inside a termination callback - the call itself never stops an actor,
+  /// runs a hook or closes the system.
+  pub(crate) fn begin_termination(&self) {
     if self.is_terminated() {
       return;
     }
-    let (already, phase, order, listener, stream) = self.inner.with(|s| {
-      if s.lifecycle.is_terminating() {
-        return (true, s.lifecycle.system_guardian_phase(), s.lifecycle.termination_order(), None, None);
-      }
-      if s.in_run_depth > 0 || s.driving_termination_callbacks {
-        s.lifecycle.reserve();
-        return (true, s.lifecycle.system_guardian_phase(), s.lifecycle.termination_order(), None, None);
-      }
-      s.lifecycle.begin_terminating();
-      let phase = s.lifecycle.system_guardian_phase();
-      let order = s.lifecycle.termination_order();
-      if phase == SystemGuardianPhase::Active {
-        (false, phase, order, s.dead_letter_listener.take(), s.event_stream.clone())
-      } else {
-        (false, phase, order, None, None)
-      }
+    let now = self.inner.with(|s| {
+      s.lifecycle.reserve();
+      s.can_settle_termination()
     });
-    if already {
+    if now {
+      self.advance_end(true);
+    }
+  }
+
+  /// Reserves the end of the system once a guardian has stopped: it starts
+  /// after the work queued before it has run.
+  fn reserve_termination(&self) {
+    self.inner.with(|s| s.lifecycle.reserve());
+  }
+
+  /// Moves the ordinary end on as far as it can go without driving any work:
+  /// each stage starts once, and the next stage follows when this one is
+  /// complete. It is called wherever the drive of the system returns, so the
+  /// end moves on as the branches stop, the notices arrive and the hooks
+  /// answer. The last stage only marks the system ready to close; it closes
+  /// at the next settle point.
+  ///
+  /// A reserved end starts once the work queued before it has run: a message
+  /// a sender posted to a guardian that is going down must reach the dead
+  /// letter rules while the subscribers that watch them are still open, as
+  /// Pekko's mailbox clean-up delivers it before the branch teardown stops
+  /// those subscribers.
+  fn advance_termination(&self) {
+    self.advance_end(false);
+  }
+
+  /// Moves the end on as [`advance_termination`](Self::advance_termination)
+  /// does. A requested end starts outside every run and every termination
+  /// callback; `start_now` starts it without waiting for the queued work, as
+  /// a call made there does.
+  fn advance_end(&self, start_now: bool) {
+    if self.is_terminated() {
       return;
     }
-    let fatal = FatalOnUnwind::new(self);
-    let first = match phase {
-      | SystemGuardianPhase::Active => {
-        if let Some(listener) = listener {
-          // Unsubscribe before the branches run, so the messages the stop
-          // dead-letters below neither log nor make new dead letters, and then
-          // stop the listener itself (Pekko unsubscribes in its `postStop`).
-          if let Some(stream) = stream {
-            stream.unsubscribe_all(Some(listener.clone()));
-          }
-          self.stop(&listener);
+    let started = self.inner.with(|s| {
+      if s.lifecycle.is_terminating() {
+        return None;
+      }
+      if s.lifecycle.end().is_none() {
+        if !s.lifecycle.is_reserved() || !s.can_settle_termination() || !(start_now || self.manual.is_empty()) {
+          return None;
         }
-        EndStage::first(order)
-      },
-      | SystemGuardianPhase::Terminating => EndStage::Hooks,
-      | SystemGuardianPhase::Stopped => EndStage::SystemBranch(SystemDown::AfterHooks),
+        s.lifecycle.clear_reservation();
+        let order = s.lifecycle.termination_order();
+        let (first, listener) = match s.lifecycle.system_guardian_phase() {
+          | SystemGuardianPhase::Active => (EndStage::first(order), s.dead_letter_listener.take()),
+          | SystemGuardianPhase::Terminating => (EndStage::Hooks, None),
+          | SystemGuardianPhase::Stopped => (EndStage::SystemBranch(SystemDown::AfterHooks), None),
+        };
+        s.lifecycle.start_end(first, order);
+        s.lifecycle.begin_terminating();
+        return Some(listener.map(|listener| (listener, s.event_stream.clone())));
+      }
+      s.lifecycle.begin_terminating();
+      Some(None)
+    });
+    let Some(listener) = started else {
+      return;
     };
-    self.run_end_stages(first, order);
+    let fatal = FatalOnUnwind::new(self);
+    if let Some((listener, stream)) = listener {
+      // Unsubscribe before the branches stop, so the messages the stop
+      // dead-letters neither log nor make new dead letters, and then stop
+      // the listener itself (Pekko unsubscribes in its `postStop`).
+      if let Some(stream) = stream {
+        stream.unsubscribe_all(Some(listener.clone()));
+      }
+      self.stop(&listener);
+    }
+    while let Some(end) = self.inner.with(|s| s.lifecycle.end()) {
+      if !end.entered {
+        self.inner.with(|s| s.lifecycle.enter_stage());
+        self.enter_end_stage(end.stage);
+      }
+      if !self.end_stage_complete(end.stage) {
+        break;
+      }
+      self.leave_end_stage(end.stage, end.order);
+      match end.stage.next(end.order) {
+        | Some(next) => self.inner.with(|s| s.lifecycle.move_to(next)),
+        | None => break,
+      }
+    }
     self.inner.with(|s| s.lifecycle.end_terminating());
     fatal.disarm();
   }
 
-  /// Runs the stages of the end from `first` until the system has closed, or
-  /// until the termination hooks wait for an answer that a later
-  /// `TerminationHookDone` or `Terminated` brings.
-  fn run_end_stages(&self, first: EndStage, order: TerminationOrder) {
-    let mut stage = first;
-    loop {
-      self.enter_end_stage(stage);
-      if !self.drive_end_stage(stage) {
-        return;
-      }
-      self.leave_end_stage(stage, order);
-      match stage.next(order) {
-        | Some(next) => stage = next,
-        | None => return,
-      }
-    }
-  }
-
-  /// Starts `stage`: a branch is asked to stop, and the system closes at
-  /// the last stage.
+  /// Starts `stage`: a branch is asked to stop, and the last stage marks the
+  /// system ready to close.
   fn enter_end_stage(&self, stage: EndStage) {
     match stage {
       | EndStage::UserBranch => {
@@ -8460,25 +8422,30 @@ impl SharedTables {
         self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
         self.stop_branch(&self.root_guardian.clone());
       },
-      | EndStage::Finish => self.finish_termination(),
+      | EndStage::Finish => self.inner.with(|s| s.lifecycle.ready_to_finish()),
       | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) => {},
     }
   }
 
-  /// Drives the manual work until `stage` is complete, and returns whether
-  /// the end goes on. Only the termination hooks make it wait: with no work
-  /// left and a hook still to answer, the system guardian stays
-  /// terminating.
-  fn drive_end_stage(&self, stage: EndStage) -> bool {
+  /// Returns whether `stage` is complete: its branch has stopped, the
+  /// notices it queued have been delivered, or every hook has answered.
+  fn end_stage_complete(&self, stage: EndStage) -> bool {
     match stage {
-      | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
-      | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),
-      | EndStage::RootBranch => self.drive_branch(&self.root_guardian.clone()),
-      | EndStage::UserNotices | EndStage::SystemNotices(_) => self.deliver_pending_notices(),
-      | EndStage::Hooks => return self.drive_termination_hooks(),
-      | EndStage::Finish => {},
+      | EndStage::UserBranch => self.branch_complete(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.branch_complete(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.branch_complete(&self.root_guardian.clone()),
+      | EndStage::UserNotices | EndStage::SystemNotices(_) => {
+        self.queued_notices.load(Ordering::Relaxed) == 0 && self.manual.pending_dwms() == 0
+      },
+      | EndStage::Hooks => self.inner.with(|s| {
+        if !s.termination_hooks.is_empty() {
+          return false;
+        }
+        s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
+        true
+      }),
+      | EndStage::Finish => true,
     }
-    true
   }
 
   /// Ends `stage`: a branch that has stopped tells its guardian's watchers,
@@ -8490,6 +8457,22 @@ impl SharedTables {
       | EndStage::RootBranch => self.tell_guardian(&self.root_guardian.clone()),
       | EndStage::UserNotices if order == TerminationOrder::UserFirst => self.begin_system_guardian_terminating(),
       | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) | EndStage::Finish => {},
+    }
+  }
+
+  /// Closes the system at `_settle` once every stage of its end is done.
+  ///
+  /// Pekko completes `whenTerminated` only after the actors have stopped and
+  /// the termination callbacks have run (`ActorSystem.scala:1335-1363`).
+  /// The settle point is where the outermost holder's work has returned, so
+  /// no `receive` and no termination callback of this system is still on
+  /// the stack, and the notices the callbacks queued have run.
+  fn finish_if_ready(&self, _settle: &SettlePoint<'_>) {
+    let ready = self.inner.with(|s| {
+      s.termination_callback_queue.is_empty() && !s.driving_termination_callbacks && s.lifecycle.take_finish_ready()
+    });
+    if ready {
+      self.finish_termination();
     }
   }
 
@@ -8570,57 +8553,6 @@ impl SharedTables {
       }
       true
     })
-  }
-
-  /// Drives the manual work until the branch below `guardian` has finished,
-  /// asking it to stop again whenever the work runs out. It gives up after
-  /// four idle rounds.
-  fn drive_branch(&self, guardian: &ActorRef) {
-    let mut idle_rounds = 0;
-    while !self.branch_complete(guardian) {
-      self.fire_due_timers();
-      let polled = self.take_one_from_boundary();
-      match self.manual.pop_any() {
-        | Some(task) => {
-          idle_rounds = 0;
-          self.run_task(task, None);
-        },
-        | None if polled => idle_rounds = 0,
-        | None => {
-          idle_rounds += 1;
-          if idle_rounds >= 4 {
-            break;
-          }
-          self.stop_branch(guardian);
-        },
-      }
-      self.inner.with(|s| s.lifecycle.clear_reservation());
-    }
-  }
-
-  /// Delivers the termination notices that are already pending.
-  fn deliver_pending_notices(&self) {
-    let mut idle_rounds = 0;
-    while self.queued_notices.load(Ordering::Relaxed) > 0 || self.manual.pending_dwms() > 0 {
-      self.fire_due_timers();
-      let polled = self.take_one_from_boundary();
-      match self.manual.pop_any() {
-        | Some(task) => {
-          idle_rounds = 0;
-          self.run_task(task, None);
-        },
-        | None if polled => idle_rounds = 0,
-        | None => {
-          idle_rounds += 1;
-          if idle_rounds >= 4 {
-            break;
-          }
-        },
-      }
-      if self.is_terminated() {
-        break;
-      }
-    }
   }
 
   /// Closes the system: the only caller of `stop_all`, for the ordinary end
@@ -8890,7 +8822,10 @@ impl SharedTables {
     self.fatal.store(false, Ordering::Release);
     let close_now = if interrupted {
       true
-    } else if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.terminate_system()) {
+    } else if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| {
+      self.begin_termination();
+      self.run_until_idle();
+    }) {
       crate::kernel::execution_host::ignore_unwind(|| drop(payload));
       !self.is_terminated()
     } else {
@@ -10489,13 +10424,14 @@ impl Executor {
       if executor.fatal.load(Ordering::Acquire) {
         executor.finish_termination();
       }
-      executor.run_reserved_termination();
+      executor.settle_after_run();
       work(executor)
     }) {
       | Err(payload) if !executor.request_fatal_termination() => crate::kernel::execution_host::resume_panic(payload),
       | result => result,
     };
     executor.finish_fatal_termination();
+    executor.finish_if_ready(&holder.settle_point());
     drop(holder);
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
       let callback_failure = s.termination_callback_failure.take();

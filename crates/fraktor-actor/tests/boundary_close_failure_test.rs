@@ -239,7 +239,7 @@ impl EventSink for ErrorSink {
 // panics unwind to this caller.
 fn terminate_and_drive(system: &mut ActorSystem) {
   catch_unwind(AssertUnwindSafe(|| {
-    system.terminate();
+    system.terminate_and_run();
   }))
   .ok();
   catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).ok();
@@ -388,7 +388,7 @@ fn a_caught_close_failure_ends_the_system_within_terminate() {
   let (mut system, boundary) = system_catching_with("CaughtCloseEnds", ALWAYS);
   let runs = count_termination_callbacks(&system);
 
-  let returned = catch_unwind(AssertUnwindSafe(|| system.terminate()));
+  let returned = catch_unwind(AssertUnwindSafe(|| system.terminate_and_run()));
 
   let ended = returned.expect("a caught close failure does not reach the caller of terminate");
   assert!(ended.is_completed(), "the end completes within terminate, with no further drive");
@@ -405,7 +405,7 @@ fn a_caught_close_failure_is_logged_as_an_error() {
   system.set_event_sink(sink.clone());
 
   catch_unwind(AssertUnwindSafe(|| {
-    system.terminate();
+    system.terminate_and_run();
   }))
   .expect("a caught close failure does not reach the caller of terminate");
 
@@ -446,7 +446,7 @@ fn without_a_catcher_an_envelope_accepted_before_the_close_waits_for_the_next_dr
   handles.selection.tell(accepted, handles.sender.clone());
 
   let unwound = catch_unwind(AssertUnwindSafe(|| {
-    system.terminate();
+    system.terminate_and_run();
   }));
 
   assert!(unwound.is_err(), "without a catcher the boundary's panic reaches the caller");
@@ -468,7 +468,7 @@ fn a_poll_that_panics_after_the_close_still_ends_the_system() {
   let ended = system.when_terminated();
 
   catch_unwind(AssertUnwindSafe(|| {
-    system.terminate();
+    system.terminate_and_run();
   }))
   .ok();
 

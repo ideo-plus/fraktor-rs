@@ -277,7 +277,7 @@ fn an_ask_pending_at_its_systems_termination_keeps_no_deadline() {
   future.pipe_to(recipient);
   assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
 
-  drop(system.terminate());
+  drop(system.terminate_and_run());
   assert_eq!(armed_decisions(), 0, "the termination stops the ask's deadline");
 
   advance_manual_clock(TIMEOUT * 2);
@@ -302,7 +302,7 @@ fn an_ask_past_its_deadline_at_its_systems_termination_expires() {
   future.pipe_to(recipient);
   advance_manual_clock(TIMEOUT);
 
-  drop(system.terminate());
+  drop(system.terminate_and_run());
   observer.run_until_idle();
 
   let received = received.lock().unwrap();
@@ -387,7 +387,7 @@ fn the_time_an_expiry_takes_at_the_termination_does_not_expire_a_later_pending_a
   first.slot.lock().register(&waker);
   advance_manual_clock(TIMEOUT);
 
-  drop(system.terminate());
+  drop(system.terminate_and_run());
 
   assert!(first.is_completed(), "the ask past its deadline at the termination expires");
   assert!(!later.is_completed(), "the ask pending at the termination stays pending");

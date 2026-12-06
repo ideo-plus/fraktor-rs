@@ -992,19 +992,17 @@ impl ActorSystem {
     self.when_terminated.clone()
   }
 
-  /// Stops the system and returns its end.
+  /// Starts the end of the system and returns its end.
   ///
   /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
-  /// which starts the shutdown and answers its own `whenTerminated` future.
-  /// When `run-by-actor-system-terminate` is on, the call runs the system's
+  /// which only starts the shutdown: the end goes on as the system is driven,
+  /// where Pekko's dispatcher threads do that work. When
+  /// `run-by-actor-system-terminate` is on, the call runs the system's
   /// [`CoordinatedShutdown`](crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdown)
   /// with [`ActorSystemTerminateReason`], whose last phase terminates the
-  /// system; the system ends once the tasks of the earlier phases have ended
-  /// or timed out. Otherwise, or when the shutdown's phases leave out
-  /// `actor-system-terminate`, the call terminates the system directly.
-  /// Calling it again is a no-op that answers the same handle, as in Pekko.
-  /// The returned value is not `#[must_use]`, so an existing call that only
-  /// states the intent keeps compiling.
+  /// system. Otherwise, or when the shutdown's phases leave out
+  /// `actor-system-terminate`, the call starts the end directly. Calling it
+  /// again answers the same handle, as in Pekko.
   pub fn terminate(&mut self) -> TerminationFuture {
     if !self.is_terminated() {
       let run_by_terminate = self
@@ -1020,12 +1018,12 @@ impl ActorSystem {
     self.when_terminated.clone()
   }
 
-  /// Terminates the system without running its coordinated shutdown.
+  /// Starts the end of the system without running its coordinated shutdown.
   ///
   /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`).
   fn final_terminate(&self) {
     if !self.is_terminated() {
-      Executor::lend(&self.executor, |executor| executor.terminate_system());
+      Executor::lend(&self.executor, |executor| executor.begin_termination());
     }
   }
 
@@ -1083,6 +1081,7 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
+        Executor::lend(&self.executor, |executor| executor.run_until_idle());
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());

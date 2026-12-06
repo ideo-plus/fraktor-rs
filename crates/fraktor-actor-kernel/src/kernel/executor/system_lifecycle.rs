@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use super::end_stage::EndStage;
+
 /// One of the three built-in guardians.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Guardian {
@@ -35,6 +37,18 @@ pub(super) enum SystemGuardianPhase {
   Terminating,
   /// Every hook has finished; the system branch and the root branch may stop.
   Stopped,
+}
+
+/// How far the ordinary end has gone: the stage it is at, whether that
+/// stage has begun, and the order the branches stop in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct EndProgress {
+  /// The stage the end is at.
+  pub(super) stage: EndStage,
+  /// Whether the stage has begun.
+  pub(super) entered: bool,
+  /// The order the branches stop in.
+  pub(super) order: TerminationOrder,
 }
 
 /// Tracks the first delivery failure through its exit hook and shutdown.
@@ -79,6 +93,8 @@ pub(super) struct SystemLifecycle {
   terminating_system: bool,
   fatal_delivery: FatalDelivery,
   pending_termination_completion: bool,
+  end: Option<EndProgress>,
+  finish_ready: bool,
   // Set before the system first asks its boundary to close, so the
   // boundary's `close` is tried once and an unwind out of it is not fatal.
   boundary_close_attempted: bool,
@@ -102,6 +118,8 @@ impl SystemLifecycle {
       terminating_system: false,
       fatal_delivery: FatalDelivery::Idle,
       pending_termination_completion: false,
+      end: None,
+      finish_ready: false,
       boundary_close_attempted: false,
     }
   }
@@ -291,5 +309,40 @@ impl SystemLifecycle {
   /// Returns whether the system has tried to close its boundary.
   pub(super) const fn boundary_close_attempted(&self) -> bool {
     self.boundary_close_attempted
+  }
+
+  /// Returns how far the ordinary end has gone, or `None` before it starts.
+  pub(super) const fn end(&self) -> Option<EndProgress> {
+    self.end
+  }
+
+  /// Starts the ordinary end at `stage`.
+  pub(super) const fn start_end(&mut self, stage: EndStage, order: TerminationOrder) {
+    self.end = Some(EndProgress { stage, entered: false, order });
+  }
+
+  /// Records that the current stage has begun.
+  pub(super) const fn enter_stage(&mut self) {
+    if let Some(end) = &mut self.end {
+      end.entered = true;
+    }
+  }
+
+  /// Moves the end to `stage`, which has not begun yet.
+  pub(super) const fn move_to(&mut self, stage: EndStage) {
+    if let Some(end) = &mut self.end {
+      end.stage = stage;
+      end.entered = false;
+    }
+  }
+
+  /// Records that every stage is done and the system may close.
+  pub(super) const fn ready_to_finish(&mut self) {
+    self.finish_ready = true;
+  }
+
+  /// Takes the readiness to close, and returns whether the system was ready.
+  pub(super) const fn take_finish_ready(&mut self) -> bool {
+    core::mem::replace(&mut self.finish_ready, false)
   }
 }

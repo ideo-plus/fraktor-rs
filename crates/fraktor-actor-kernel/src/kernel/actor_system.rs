@@ -34,6 +34,7 @@ mod settings;
 #[cfg(feature = "blocking-api")]
 mod signal_waker;
 mod system_uid;
+mod terminate_and_run;
 mod termination_failure;
 mod termination_future;
 #[cfg(feature = "blocking-api")]

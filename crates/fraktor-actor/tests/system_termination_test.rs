@@ -174,12 +174,12 @@ fn terminate_runs_post_stop_once_from_children_to_parent() {
   system.run_until_idle();
   assert!(log.entries().is_empty());
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_family_stopped_children_first(&log);
   assert!(system.is_terminated());
   let after_first_call = log.entries();
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(log.entries(), after_first_call);
 }
@@ -215,7 +215,7 @@ fn individual_stop_runs_post_stop_once_from_children_to_parent() {
   let after_stop = log.entries();
   system.stop(&parent);
   system.run_until_idle();
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(log.entries(), after_stop);
 }
@@ -245,7 +245,7 @@ fn terminate_stops_the_user_branch_before_the_system_branch() {
   let mut system = new_system("Branches");
   let holder = two_branches_with_stopped_children(&mut system, &log);
 
-  system.terminate();
+  system.terminate_and_run();
 
   let expected =
     ["post_stop:gone", "post_stop:system_gone", "post_stop:kept", "post_stop:worker", "post_stop:system_kept"];
@@ -267,7 +267,7 @@ fn terminate_notifies_each_guardian_after_its_branch_hooks() {
   let _outside = watch_guardians_from_outside(&mut system, &log);
   assert_eq!(log.entries(), ["post_stop:gone", "post_stop:system_gone"], "a running guardian sends no notice yet");
 
-  system.terminate();
+  system.terminate_and_run();
 
   let expected = [
     "post_stop:gone",
@@ -304,7 +304,7 @@ fn terminate_runs_the_post_stop_of_the_child_left_by_a_stopped_function_ref() {
   system.run_until_idle();
   stop_function_ref_before_its_child_stops(&mut system, &holder, &orphan, &log);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(log.entries(), ["post_stop:orphan"]);
 }
@@ -326,7 +326,7 @@ fn system_guardian_waits_for_the_child_left_by_a_stopped_function_ref() {
   assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
   stop_function_ref_before_its_child_stops(&mut system, &holder, &orphan, &log);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(log.entries(), ["post_stop:orphan", "terminated:system"]);
 }
@@ -842,7 +842,7 @@ fn post_stop_reaches_its_own_function_ref_on_terminate() {
   let mut system = new_system("HookRefTerminate");
   let (_, reference) = start_teller(&mut system, false, &log);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_ref_closed_after_post_stop(&system, &reference, &log);
 }
@@ -856,7 +856,7 @@ fn function_ref_created_in_post_stop_ends_with_its_parent_on_terminate() {
   let mut system = new_system("HookCreatedRef");
   let (_, reference) = start_teller(&mut system, true, &log);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_ref_closed_after_post_stop(&system, &reference, &log);
 }
@@ -887,7 +887,7 @@ fn guardian_watch_before_terminate_is_answered_after_the_last_child() {
   system.watch(&observer, &child);
   assert!(log.entries().is_empty(), "neither notice is early: {:?}", log.entries());
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(log.entries(), ["post_stop:child", "terminated:child", "terminated:user"]);
 }
@@ -903,7 +903,7 @@ fn terminate_runs_direct_root_child_post_stop_once_before_root_notice() {
   let watcher = recorder(&mut outside, &log, vec![(root.clone(), "root")]);
   system.watch(&watcher, &root);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(log.entries(), ["post_stop:custom", "terminated:root"]);
 }
@@ -922,8 +922,8 @@ fn terminate_after_poison_pill_notifies_each_guardian_after_its_branch_hooks() {
   let _outside = watch_guardians_from_outside(&mut system, &log);
   assert!(log.entries().is_empty(), "no guardian notice is early: {:?}", log.entries());
 
-  system.terminate();
-  system.terminate();
+  system.terminate_and_run();
+  system.terminate_and_run();
 
   assert_eq!(
     log.entries(),
@@ -996,7 +996,7 @@ fn system_actor_handles_the_user_guardian_notice_before_it_stops() {
   system.run_until_idle();
   assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(log.entries(), ["post_stop:worker", "observed:user", "post_stop:observer"]);
 }
@@ -1027,10 +1027,10 @@ fn terminate_again_ends_the_system_after_a_guardian_notice_unwound() {
   system.watch(&watcher, &root);
   assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
   armed.store(true, Ordering::SeqCst);
-  let first = panic::catch_unwind(AssertUnwindSafe(|| system.terminate()));
+  let first = panic::catch_unwind(AssertUnwindSafe(|| system.terminate_and_run()));
   assert!(first.is_err(), "the panic of the watcher reaches the caller");
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(system.is_terminated(), "the second call ends the system");
 }
@@ -1092,7 +1092,7 @@ fn ask_reply_deferred_until_stop_survives_terminate() {
   step_until_parent_waits(&mut system, &parent, &child, &log);
   assert!(!ask.is_completed());
 
-  system.terminate();
+  system.terminate_and_run();
 
   let reply = ask.try_await_result(Duration::from_secs(1)).map(|reply| reply.downcast_ref::<&str>().copied());
   assert!(matches!(reply, Ok(Some("done"))), "the ask gets its reply: {reply:?}");
@@ -1117,7 +1117,7 @@ fn ask_reply_deferred_until_stop_follows_an_individual_stop() {
   let reply = ask.try_await_result(Duration::from_secs(1)).map(|reply| reply.downcast_ref::<&str>().copied());
   assert!(matches!(reply, Ok(Some("done"))), "the ask gets its reply: {reply:?}");
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
-  system.terminate();
+  system.terminate_and_run();
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
 }
 
@@ -1133,11 +1133,11 @@ fn deferred_reply_is_sent_once_on_terminate() {
   parent.tell("stop", sender);
   step_until_parent_waits(&mut system, &parent, &child, &log);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
   system.run_until_idle();
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
 }
@@ -1156,7 +1156,7 @@ fn deferred_reply_is_sent_once_on_individual_stop() {
   system.run_until_idle();
 
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
 }
@@ -1674,7 +1674,7 @@ fn system_and_weak_stop_leave_system_children_alive_while_waiting_for_a_hook() {
   let unhandled = subscribe_guardian_unhandled(&system, &mut outside, &guardian);
   system.run_until_idle();
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
   assert!(hook.sender_was_system_guardian.load(Ordering::SeqCst));
@@ -1728,7 +1728,7 @@ fn stop_through_guardian_stops_a_function_reference_while_waiting_for_a_hook() {
   let actor = start_below(&system, &guardian, "actor", &log);
   system.run_until_idle();
 
-  system.terminate();
+  system.terminate_and_run();
   assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
   assert!(!system.is_terminated());
 
@@ -1769,7 +1769,7 @@ fn system_guardian_async_flush_hook_completes_during_terminate() {
   let _outside = watch_guardians_from_outside(&mut system, &log);
   system.run_until_idle();
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(system.is_terminated());
   let entries = log.entries();
@@ -1839,7 +1839,7 @@ fn hook_terminated_before_user_shutdown_is_removed_and_not_awaited() {
   system.run_until_idle();
   assert!(system.is_actor_terminated(&hook.actor));
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(system.is_terminated());
   assert_eq!(hook.hook_count.load(Ordering::SeqCst), 0);
@@ -1972,7 +1972,7 @@ fn terminate_remains_terminating_while_hook_is_pending_and_completes_on_done_or_
     let _outside = watch_guardians_from_outside(&mut system, &log);
     system.run_until_idle();
 
-    system.terminate();
+    system.terminate_and_run();
 
     assert!(!system.is_terminated());
     assert!(!system.is_actor_terminated(&hook.actor));
@@ -1997,7 +1997,7 @@ fn terminate_remains_terminating_while_hook_is_pending_and_completes_on_done_or_
     let _outside = watch_guardians_from_outside(&mut system, &log);
     system.run_until_idle();
 
-    system.terminate();
+    system.terminate_and_run();
 
     assert!(!system.is_terminated());
     assert!(!system.is_actor_terminated(&hook.actor));
@@ -2020,7 +2020,7 @@ fn terminate_remains_terminating_while_hook_is_pending_and_completes_on_done_or_
     let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
     system.run_until_idle();
 
-    system.terminate();
+    system.terminate_and_run();
 
     assert!(!system.is_terminated());
     assert!(!system.is_actor_terminated(&hook.actor));
@@ -2070,7 +2070,7 @@ fn down_system_guardian_does_not_hang_termination_hook_wait() {
     let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
     system.run_until_idle();
 
-    system.terminate();
+    system.terminate_and_run();
     assert!(!system.is_terminated(), "pending hook keeps system in terminating phase before {action:?}");
 
     action.apply(&mut system);
@@ -2105,7 +2105,7 @@ fn register_termination_hook_from_terminated_sender_is_ignored_without_hanging()
 
   assert_eq!(unhandled_count.load(Ordering::SeqCst), 0, "RegisterTerminationHook from a stopped actor is handled");
 
-  system.terminate();
+  system.terminate_and_run();
   assert!(system.is_terminated(), "terminated sender must not be awaited during shutdown");
 }
 
@@ -2189,10 +2189,10 @@ fn register_on_termination_runs_once_across_repeated_terminate_and_drop() {
     })
     .expect("live system accepts registration");
 
-  system.terminate();
+  system.terminate_and_run();
   assert_eq!(count.load(Ordering::SeqCst), 1);
 
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(count.load(Ordering::SeqCst), 1);
 }
@@ -2240,7 +2240,7 @@ fn register_on_termination_runs_after_post_stop_when_user_guardian_fails() {
   assert!(system.is_terminated(), "system must terminate after /user fails");
   assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
 
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
 }
@@ -2266,7 +2266,7 @@ fn register_on_termination_reentrant_registration_is_rejected_without_deadlock()
     })
     .expect("live system accepts registration");
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(rejected_message.lock().expect("rejected slot").as_deref(), Some("ActorSystem already terminated."));
   assert!(!nested_ran.load(Ordering::SeqCst), "nested callback must not run");
@@ -2300,7 +2300,7 @@ fn register_on_termination_continues_remaining_callbacks_when_catcher_is_install
     })
     .expect("live system accepts registration");
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(system.is_terminated(), "system must still finish terminating after caught callback panic");
   assert_eq!(log.entries(), ["cb:3", "cb:2:panic", "cb:1"]);
@@ -2335,7 +2335,7 @@ fn register_on_termination_propagates_panic_without_failure_catcher() {
     .expect("live system accepts registration");
 
   let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-    system.terminate();
+    system.terminate_and_run();
   }));
 
   assert!(outcome.is_err(), "panic must propagate when no FailureCatcher is installed");
@@ -2373,7 +2373,7 @@ fn register_on_termination_runs_after_all_post_stops_and_preserves_actor_on_term
   system.run_until_idle();
   assert_eq!(log.entries(), ["post_stop:solo", "actor_on_termination:solo"]);
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(
     log.entries(),
@@ -2403,7 +2403,7 @@ fn register_on_termination_during_post_stop_is_accepted_and_runs_in_reverse_orde
   system.actor_of_named(props, "cleanup").expect("free name");
   system.run_until_idle();
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(registration_ok.load(Ordering::SeqCst), "registration during post_stop must succeed");
   assert_eq!(log.entries(), ["post_stop:cleanup", "cb:from_post_stop:cleanup", "cb:before"]);
@@ -2437,7 +2437,7 @@ fn register_after_termination(through_weak: bool) -> Option<(usize, String, Vec<
   let (sender, receiver) = mpsc::channel();
   thread::spawn(move || {
     let mut system = new_system("CallbacksRefusedCapture");
-    system.terminate();
+    system.terminate_and_run();
     let runs = Arc::new(AtomicUsize::new(0));
     let reentries = Arc::new(Mutex::new(Vec::new()));
     let capture = CallsBackOnDrop { system: system.downgrade(), reentries: Arc::clone(&reentries) };
@@ -2496,7 +2496,7 @@ fn weak_actor_system_register_on_termination_runs_and_rejects_after_termination(
       .expect("weak handle registers on live system");
   }
 
-  system.terminate();
+  system.terminate_and_run();
   assert_eq!(log.entries(), ["weak:2", "weak:1"]);
 
   let late: Result<(), RejectedExecutionException> = weak.register_on_termination(|| {});
@@ -2537,7 +2537,7 @@ fn register_on_termination_runs_callbacks_once_after_fatal_unwind() {
     "ActorSystem already terminated."
   );
 
-  system.terminate();
+  system.terminate_and_run();
   drop(system);
   assert_eq!(runs.load(Ordering::SeqCst), 1, "a later terminate or drop does not run the callback again");
 }

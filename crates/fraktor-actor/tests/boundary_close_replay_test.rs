@@ -223,7 +223,7 @@ impl World {
       | "terminate" => {
         let system = self.system();
         let unwound = catch_unwind(AssertUnwindSafe(|| {
-          system.terminate();
+          system.terminate_and_run();
         }))
         .is_err();
         self.unwound = unwound;

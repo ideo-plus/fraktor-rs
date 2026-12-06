@@ -46,7 +46,7 @@ fn user_guardian_watch_keeps_the_incoming_direction_during_shutdown() {
   assert!(executor.is_watching(&user, &target));
 
   executor.stop(&target);
-  executor.run_until_idle();
+  super::settle_now(&executor);
   assert!(executor.is_terminated());
   assert_eq!(*received.lock().unwrap(), [user]);
 }
@@ -153,10 +153,10 @@ fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
     |executor| executor.stop_user_guardian(),
     |executor| executor.mark_guardian_down(executor.user_guardian()),
     |executor| executor.mark_guardian_down(&executor.root_guardian),
-    |executor| executor.terminate_system(),
+    |executor| executor.begin_termination(),
     |executor| {
       executor.inner.with(|state| state.lifecycle.order_system_first());
-      executor.terminate_system();
+      executor.begin_termination();
     },
     |executor| {
       executor.fatal.store(true, Ordering::Release);

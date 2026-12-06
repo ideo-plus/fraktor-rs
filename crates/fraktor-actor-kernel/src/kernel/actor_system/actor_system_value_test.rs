@@ -294,7 +294,7 @@ fn a_system_created_with_a_setup_returns_it_and_runs_as_one_created_without() {
   system.run_until_idle();
   assert_eq!(*received.lock().unwrap(), alloc::vec!["hello"]);
 
-  system.terminate();
+  system.terminate_and_run();
   assert!(system.is_terminated());
   assert_eq!(system.setup().get::<NamedSetup>(), Some(&NamedSetup("second")));
 }
@@ -303,7 +303,7 @@ fn a_system_created_with_a_setup_returns_it_and_runs_as_one_created_without() {
 fn terminates_on_request() {
   let mut system = system("PekkoCustomSpec");
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert!(system.is_terminated());
 }
@@ -312,8 +312,8 @@ fn terminates_on_request() {
 fn terminating_twice_is_a_no_op() {
   let mut system = system("PekkoCustomSpec");
 
-  system.terminate();
-  system.terminate();
+  system.terminate_and_run();
+  system.terminate_and_run();
 
   assert!(system.is_terminated());
 }
@@ -602,7 +602,7 @@ fn a_function_ref_stops_running_its_handler_after_terminate() {
 #[should_panic(expected = "terminat")]
 fn function_ref_after_terminate_is_rejected() {
   let mut system = system("PekkoCustomSpec");
-  system.terminate();
+  system.terminate_and_run();
 
   system.function_ref("testActor", |_sender: &ActorRef, _message: Message| {});
 }
@@ -613,7 +613,7 @@ fn weak_spawn_child_after_terminate_is_rejected() {
   let mut system = system("PekkoCustomSpec");
   let parent = system.actor_of(Props::new(|| NoOp));
   let weak = system.downgrade();
-  system.terminate();
+  system.terminate_and_run();
 
   weak.spawn_child(
     &parent,
@@ -628,7 +628,7 @@ fn weak_spawn_child_after_terminate_is_rejected() {
 fn weak_function_ref_after_terminate_is_rejected() {
   let mut system = system("PekkoCustomSpec");
   let weak = system.downgrade();
-  system.terminate();
+  system.terminate_and_run();
 
   weak.function_ref("late", |_sender: &ActorRef, _message: Message| {});
 }

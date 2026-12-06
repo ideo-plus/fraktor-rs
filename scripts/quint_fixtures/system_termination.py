@@ -28,6 +28,7 @@ FIXTURE = actor_fixture("system_termination",
         "systemFailureTest",
         "rootFailureTest",
         "terminateFromReceiveTest",
+        "terminateStartsOnlyTest",
     ),
     fields=("requested", "log", "hooks", "dead", "sgPhase", "outcome"),
     mutants=(
@@ -136,6 +137,18 @@ FIXTURE = actor_fixture("system_termination",
              ('.then(finish("root")).then(runCallbacks).then(reenterRegister("cbC"))',
               '.then(finish("root")).then(release).then(runCallbacks).then(reenterRegister("cbC"))')),
             ("terminateFromReceiveTest",),
+        ),
+        # Before item 2226 S4: `terminate()` ends the system inside the call,
+        # so the whole end is done before the caller drives the system.
+        Mutant(
+            "terminate_ends_in_the_call",
+            ((".then(terminateStarts).expect(pending and not(complete) and invariant)\n    .then(driveEnd).then(postStop)",
+              ".then(terminateStarts)\n    .then(postStop)"),
+             ('.then(completeWhenTerminated)\n    .expect(complete and outcome == "ok" and invariant)\n'
+              '  run terminationHooksTest',
+              '.then(completeWhenTerminated).then(driveEnd)\n'
+              '  run terminationHooksTest')),
+            ("terminateStartsOnlyTest",),
         ),
         # A callback registers another, and the registration is accepted:
         # the new callback never runs.

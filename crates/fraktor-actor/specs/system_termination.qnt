@@ -27,6 +27,13 @@
 // runs once the `receive` has returned. A `registerOnTermination` from a
 // callback is refused: the callbacks start once the root has ended, and
 // `TerminationCallbacks.add` refuses from then on (ActorSystem.scala:1335-1363).
+//
+// A `terminate()` from outside every call into user code only starts the end
+// too: Pekko's `terminate()` asks the user guardian to stop and returns
+// (ActorSystem.scala:1120-1148), and the dispatcher's threads end the actors
+// afterwards. The port's caller drives the system, so `terminateStarts`
+// starts the end and returns with nothing ended, and `driveEnd` is the drive
+// that runs it (item 2226, S4).
 module system_termination {
   type Request = Idle | Individual | System | SystemFailure | RootFailure
   pure val events = Set("leaf", "sibling", "parent", "user", "systemChild", "system", "root")
@@ -239,6 +246,15 @@ module system_termination {
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd,
   }
   // The drive takes the reserved end once the `receive` has returned.
+  // `terminate()` from outside: the end starts, and nothing has ended yet.
+  action terminateStarts = request(System)
+  // The caller drives the system, and the end runs. The model takes the
+  // end's own steps after it.
+  action driveEnd = all {
+    requested != Idle, region == "none",
+    requested' = requested, log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    keepRegistrations, keepEnd, keepRegion,
+  }
   action settleReserved = all {
     region == "none", reserved, requested == Idle,
     requested' = System, reserved' = false, region' = region,
@@ -248,7 +264,7 @@ module system_termination {
     request(Individual), request(System), request(SystemFailure), request(RootFailure),
     postStop, closeRef, enterSgTerminating, stopSystemChild, completeSgHooks,
     runCallbacks, callbacksReturn, completeWhenTerminated,
-    drive, reenterTerminate, release, settleReserved,
+    drive, reenterTerminate, release, settleReserved, terminateStarts, driveEnd,
     nondet c = allCallbacks.oneOf()
     any { registerCallback(c), reenterRegister(c) },
     nondet h = allHooks.oneOf()
@@ -321,6 +337,17 @@ module system_termination {
     .then(registerCallback("cbC"))
     .expect(complete and outcome == "ok" and invariant
       and log.slice(log.length() - 5, log.length()) == ["cbB", "cbA", "whenTerminated", "disposed:cbC", "refused:cbC"])
+  // `terminate()` returns before anything has ended; the drive after it runs
+  // the end, as Pekko's dispatcher does after `terminate()` returns.
+  run terminateStartsOnlyTest = init
+    .then(registerCallback("cbA"))
+    .then(terminateStarts).expect(pending and not(complete) and invariant)
+    .then(driveEnd).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).then(runCallbacks).then(callbacksReturn).then(completeWhenTerminated)
+    .expect(complete and outcome == "ok" and invariant)
   run terminationHooksTest = init
     .then(registerHook("hookA")).then(registerHook("hookB"))
     .then(request(System)).then(postStop).then(closeRef)
