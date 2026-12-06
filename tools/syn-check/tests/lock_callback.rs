@@ -70,10 +70,10 @@ fn test_files_are_out_of_scope() {
   assert_eq!(lines("lock_test.rs"), Vec::<usize>::new());
 }
 
-/// main に残る違反が直るまで、既定では動かない（#1266）。
+/// 既定の実行で動く（#1287）。
 #[test]
-fn the_rule_is_off_by_default() {
-  assert!(syn_check::rule_ids().contains(&("lock-callback", false)));
+fn the_rule_is_on_by_default() {
+  assert!(syn_check::rule_ids().contains(&("lock-callback", true)));
 }
 
 /// main に入った StashBuffer の直しの形（`Arc<T>` と `Behavior<T>` を写すだけ）は報告しない。

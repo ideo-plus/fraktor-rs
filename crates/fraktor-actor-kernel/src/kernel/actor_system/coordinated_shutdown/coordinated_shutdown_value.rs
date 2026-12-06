@@ -285,15 +285,11 @@ impl CoordinatedShutdown {
   /// whose shutdown is dropped before it ends does not complete.
   pub fn run_from<R: Reason>(&self, reason: R, from_phase: Option<&str>) -> CoordinatedShutdownFuture {
     let reason: Arc<dyn Reason> = Arc::new(reason);
-    let first = {
+    let (first, replaced) = {
       let mut started = self.shared.reason.lock();
-      if started.is_none() {
-        *started = Some(Arc::clone(&reason));
-        true
-      } else {
-        false
-      }
+      if started.is_none() { (true, started.replace(Arc::clone(&reason))) } else { (false, None) }
     };
+    drop(replaced);
     if first {
       self.shared.log(LogLevel::Info, format!("Running CoordinatedShutdown with reason [{reason:?}]"));
       let ordered = self.shared.settings.ordered_phases();
