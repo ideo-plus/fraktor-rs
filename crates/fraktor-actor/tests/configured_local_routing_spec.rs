@@ -26,7 +26,10 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
-    deploy::{CustomRouterRegistry, DeployError, Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
+    deploy::{
+      CustomRouterRegistry, DefaultResizer, DeployError, Deployer, DeploymentSection, NumberOfInstances,
+      RouterSelection,
+    },
     Actor, ActorContext, ActorCreationError, CustomRouterConfig, FromConfig, PoolKind, Props, RouterConfig,
   },
   actor_ref::ActorRef,
@@ -34,6 +37,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
   routing::{CustomRoutee, GetRoutees, Routee, Routees, Router, RoutingLogic},
   setup::ActorSystemSetup,
+  supervision::{Directive, SupervisorStrategy},
 };
 
 type Deliveries = Arc<Mutex<BTreeMap<String, usize>>>;
@@ -285,4 +289,46 @@ fn load_settings_from_config_for_local_child_router_of_system_actor() {
   let children: BTreeSet<String> = replies.iter().map(|(_, sender)| sender.path().to_string()).collect();
   assert_eq!(children.len(), 6, "{children:?}");
   system.stop(&router);
+}
+
+// RED test for #1217 (docs/pekko-differences.md row 177):
+// Pekko v2.0.0 `RouterConfig.scala:116-133` (`PoolOverrideUnsetConfig.overrideUnsetConfig`),
+// `RouterConfig.scala:305-345` (`FromConfig.withResizer` / `withSupervisorStrategy`), and
+// `ConfiguredLocalRoutingSpec.scala:147-151` ("be overridable in config", expecting
+// `RandomPool(nrOfInstances = 4, usePoolDispatcher = true)`).
+#[test]
+fn router_config_must_preserve_pool_dispatcher_resizer_and_supervisor_strategy_from_config() {
+  let resizer = DefaultResizer::defaults();
+  let strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
+
+  // 1. `FromConfig` carries `resizer` and `supervisor_strategy` (`RouterConfig.scala:328-336`).
+  let from_config = FromConfig::default().with_resizer(resizer.clone()).with_supervisor_strategy(strategy.clone());
+  assert_eq!(from_config.resizer(), Some(&resizer));
+  assert!(from_config.supervisor_strategy().is_some());
+
+  // 2. Pool `RouterConfig` carries `resizer`, `supervisor_strategy`, and `use_pool_dispatcher`
+  // (`RouterConfig.scala:116-133`, `ConfiguredLocalRoutingSpec.scala:147-151`).
+  let props_pool = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 12, router_dispatcher: None }
+    .with_resizer(resizer.clone())
+    .with_supervisor_strategy(strategy);
+  let config_pool =
+    RouterConfig { pool: PoolKind::Random, nr_of_instances: 4, router_dispatcher: None }.with_pool_dispatcher(true);
+  let resolved = config_pool.override_unset_config(&props_pool);
+
+  assert_eq!(resolved.pool, PoolKind::Random);
+  assert_eq!(resolved.nr_of_instances, 4);
+  assert!(resolved.use_pool_dispatcher(), "pool-dispatcher from config section must be preserved");
+  assert_eq!(resolved.resizer(), Some(&resizer), "unset resizer in config falls back to Props pool");
+  assert!(
+    resolved.supervisor_strategy().is_some(),
+    "unset supervisorStrategy in config falls back to Props pool",
+  );
+
+  // 3. Deployment `/config` overrides `RoundRobinPool(12)` with `RandomPool(4, usePoolDispatcher = true)`
+  // (`ConfiguredLocalRoutingSpec.scala:147-151`).
+  let mut system = system();
+  let actor = system.actor_of_named(Props::new(|| Echo).with_router(props_pool), "config").unwrap();
+  system.run_until_idle();
+  assert_eq!(routees_of(&mut system, &actor).len(), 4);
+  system.stop(&actor);
 }
