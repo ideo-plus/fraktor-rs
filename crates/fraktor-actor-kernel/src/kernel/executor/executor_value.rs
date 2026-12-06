@@ -3101,12 +3101,31 @@ impl SharedTables {
   }
 
   /// Publishes a debug event that names `source` as its source.
+  ///
+  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750), which drops what
+  /// the event stream throws: a subscriber called on the spot that fails
+  /// fails neither `source` nor the system, and the subscribers after it miss
+  /// the event, as `EventBus.publish` stops at the one that threw. Without a
+  /// failure catcher the kernel cannot catch, and the failure unwinds as any
+  /// actor's does.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
-    let stream = self.inner.with(|s| s.event_stream.clone());
+    let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
     if let Some(stream) = stream {
-      stream.publish(debug.clone());
+      match catcher {
+        | Some(catcher) => {
+          let mut event = Some(debug.clone());
+          let outcome = catcher.run(&mut || {
+            if let Some(event) = event.take() {
+              stream.publish(event);
+            }
+          });
+          // A failure is dropped here, outside every lock, with its payload.
+          drop(outcome);
+        },
+        | None => stream.publish(debug.clone()),
+      }
     }
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {

@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorIdentity, DebugSettings, Identify, Props, Terminated,
@@ -184,4 +185,41 @@ fn a_subscriber_resolves_the_logging_actor_as_alive() {
   actor.tell(Identify::new(1_i32), probe.ref_handle());
   probe.fish_for_message(TIMEOUT, |message| message.is::<ActorIdentity>());
   assert_eq!(*resolved.lock().unwrap(), vec![true]);
+}
+
+/// Returns a function reference that panics on every `Debug` whose source is
+/// `source`, as a synchronously called subscriber that fails would.
+fn failing_debug_subscriber(system: &mut ActorSystem, source: String) -> ActorRef {
+  system.function_ref("failingDebugSubscriber", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source) {
+      panic!("the Debug subscriber fails");
+    }
+  })
+}
+
+/// Pekko's `ActorCell.publish` drops what the event stream throws
+/// (ActorCell.scala:747-750), so a synchronously called `Debug` subscriber
+/// that fails on the `received AutoReceiveMessage` record fails neither the
+/// actor nor the system: the actor answers each `Identify` (#1515).
+#[test]
+fn a_failing_debug_subscriber_fails_neither_the_auto_receiving_actor_nor_the_system() {
+  let settings = DebugSettings::defaults().with_autoreceive(true);
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
+    "autoreceiveFailingSubscriber",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().and(settings),
+    Arc::new(UnwindCatcher),
+  );
+  system.event_stream().set_log_level(LogLevel::Debug);
+  let mut probe = TestProbe::new(&mut system);
+  let actor = system.actor_of(Props::new(|| Target));
+  let failing = failing_debug_subscriber(&mut system, actor.path().to_string());
+  assert!(system.event_stream().subscribe(Some(failing), EventClass::of::<Debug>()));
+
+  for id in [1_i32, 2] {
+    actor.tell(Identify::new(id), probe.ref_handle());
+    let answer = probe.fish_for_message(TIMEOUT, |message| message.is::<ActorIdentity>());
+    let identity = answer.downcast_ref::<ActorIdentity>().expect("an ActorIdentity");
+    assert_eq!(identity.actor_ref(), Some(&actor), "Identify({id})");
+  }
 }
