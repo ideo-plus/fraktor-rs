@@ -382,6 +382,27 @@ fn replying_to_a_gather_cancels_its_timeout_after_the_clock_moves_either_way() {
   }
 }
 
+#[test]
+fn an_expired_gather_reply_address_releases_the_request() {
+  use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
+
+  let clock = Arc::new(ControlledClock(Mutex::new(Duration::from_secs(10))));
+  let executor = death_watch_executor();
+  executor.set_clock(clock.clone());
+  let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
+  let pending = Arc::downgrade(&request);
+  let replier =
+    ScatterGatherReply::start(&executor.shared_arc(), &request, Duration::from_secs(5), String::from("worker"), "work")
+      .unwrap();
+  drop(request);
+
+  *clock.0.lock().unwrap() = Duration::from_secs(15);
+  executor.fire_due_timers();
+  assert!(executor.earliest_timer_deadline().is_none(), "the deadline ran");
+  assert!(pending.upgrade().is_none(), "the expired reply address no longer holds the request");
+  drop(replier);
+}
+
 // Pekko's `PromiseActorRef.stop` completes the ask with
 // `ActorKilledException("Stopped")` (`pattern/AskSupport.scala` L654-678), and
 // ScatterGatherFirstCompleted pipes that failure to the asker (#772).
@@ -403,10 +424,12 @@ fn stopping_a_gather_reply_address_fails_the_ask_as_stopped_once() {
   let replier =
     ScatterGatherReply::start(&executor.shared_arc(), &request, within, String::from("worker"), "work").unwrap();
   request.pipe_to(asker);
+  let pending = Arc::downgrade(&request);
   drop(request);
 
   drop(replier.send_system_message(SystemMessage::Terminate));
   assert!(executor.earliest_timer_deadline().is_none(), "stopping removed the timer");
+  assert!(pending.upgrade().is_none(), "the stopped reply address no longer holds the request");
   drop(replier.send_system_message(SystemMessage::Terminate));
   replier.tell("late", executor.dead_letters());
 
