@@ -1,6 +1,6 @@
 # 返信アドレスの止め方を1つにする（項目2226 の型 4、構造の案）
 
-> **状態：未承認の案。** 元帥の決め（msg_93f62a917add）の D2 で、型 3 の設計（`docs/design/item-2226-single-termination-entry.md`）を待たずに別に出すことになった。この文書は設計だけで、製品のコードは変えない。行番号はすべて main `a7cf9ae30` のもの。
+> **状態：未承認の案。** 元帥の決め（msg_93f62a917add）の D2 で、型 3 の設計（`docs/design/item-2226-single-termination-entry.md`）を待たずに別に出すことになった。D1〜D3 は元帥が決めた（msg_485ef994c752、§7）。作り直しはオーナーの承認待ちで、R0（原典の Spec を先に移す）だけを進める。この文書は設計だけで、製品のコードは変えない。行番号はすべて main `a7cf9ae30` のもの。
 
 ## 1. 目的と範囲
 
@@ -126,7 +126,7 @@ impl<S: ReplySink> TemporaryReply<S> {
 | ScatterGather の `post` | `reply.complete(Reply)` |
 | ScatterGather の `Expired` | `reply.complete(TimedOut)` |
 | ScatterGather の boundary の `close` と `PendingReply::close` | `reply.stop()` の1つにする（2つの `close` を消す） |
-| `stop_all` の `Closed` | D1 で決める。残すなら `reply.stop()`、原典に合わせるなら消す |
+| `stop_all` の `Closed` | 消す（D1）。系の終了で asker から見える結果は、scheduler の close の振る舞いで決める（§7.3） |
 | 止まった後の `Watch` | `route_system_message` の中で、`Stopped` なら知らせる |
 
 ## 5. 移す順
@@ -138,8 +138,8 @@ impl<S: ReplySink> TemporaryReply<S> {
 | R0 | 原典の Spec を先に移す。`AskSpec`（`actor-tests/.../pattern/AskSpec.scala`）と `ScatterGatherFirstCompletedSpec` のうち、止める・watch・期限切れのケースの移植の状態を台帳で確かめ、残りを RED で移す | 新しい試験 | ― |
 | R1 | `TemporaryReply` を入れ、ScatterGather の中身（`PendingReply`）を置き換える。2つの `close` を `stop()` の1つにする | `scatter_gather_reply.qnt` の MBT 再生、#705・#772 の試験 | `scatter_gather_reply.qnt` の bug の action（知らせずに捨てる、`Stopped` を返さない） |
 | R2 | ask の中身（`AskState` の watcher と `close_watchers`）を `TemporaryReply` に置き換える | ask の仕様の MBT 再生、#775 の試験、`ask_spec` | #775 の「`stop` が届かない」形 |
-| R3 | D1 の決めに合わせて、`stop_all` の `Closed` を残すか消すかを決める | `scatter_gather_reply.qnt` | ― |
-| R4 | `scatter_gather_reply.qnt` と ask の仕様を、`temporary_reply.qnt` の1つにまとめるかを決める（.qnt と MBT は 1:1） | 新しい MBT | 入口の1つだけが watcher に知らせない変異 |
+| R3 | 型 3 の S2 が main に入ってから行う（D2）。`stop_all` で返信アドレスを直接閉じる処理（#705）を消し、系の終了で asker から見える結果を scheduler の close の振る舞いで決める。中身は §7.3 の判断しだい | `scatter_gather_reply.qnt` の run の書き直し | 直接閉じる版 |
+| R4 | `scatter_gather_reply.qnt` と ask の仕様を `temporary_reply.qnt` の1つにまとめ、MBT と 1:1 にする（D3）。2つの仕様の bug の action は負の対照として残す | 新しい MBT | 2つの仕様の bug の action と、入口の1つだけが watcher に知らせない変異 |
 
 R1 を先にする理由は、ScatterGather の方が入口が多く（`close` が2つ）、#705・#772 の直しが散っているからである。
 
@@ -153,16 +153,43 @@ R1 を先にする理由は、ScatterGather の方が入口が多く（`close` �
 
 「消える」は、直しで入口ごとに足した処理が、`stop()` の1か所に寄って要らなくなることをいう。`SharedTables::stop` が `Terminate` を送る分岐（`executor_value.rs:5677-5680`）は、原典の `InternalActorRef.stop()` に当たるので残す。
 
-## 7. 決めること（判断待ち）
+## 7. 決めたこと（元帥 msg_485ef994c752）と R0 の読み
 
-- **D1：系の終了で返信アドレスを止めるか。** 今は ScatterGather だけを止め、ask は止めない。原典はどちらも止めない（§2）。選択肢は3つある。
-  - (a) 原典どおり、どちらも止めない。#705 の `stop_all` の処理を消す。
-  - (b) どちらも止める。原典より強いので、`docs/pekko-differences.md` に行を足す。
-  - (c) 今のまま、非対称を残す。
+### 7.1 決め
 
-  案は (a) である。理由は、型 3 の D1（`terminate()` は原典どおり、原典より強い保証を採らない）と同じ考え方に立つからである。#705 の本文が原典の振る舞いとしているのは「止まると watcher に Terminated が届く」ことで、系の終了で止まることではない（§2 の `tempContainer`）。R0 で、原典の Spec に系の終了と返信アドレスにかかわるケースが無いことも確かめてから決める。
-- **D2：型 3 との順。** 型 3 の S2（`stop_all` の呼び元を1つにする）と R3 は、同じ `stop_all` を触る。どちらを先にするか。
-- **D3：仕様の数。** `scatter_gather_reply.qnt` と ask の仕様を、`temporary_reply.qnt` の1つにまとめるか（R4）。
+- **D1：原典の観察できる振る舞いに合わせる。** 系の終了のときに asker から見える結果を、原典と同じにする。返信アドレスを `stop_all` で直接閉じる処理（#705）は消し、スケジューラーの close の振る舞いで同じ結果になるようにする。元帥の見込みは「原典は系の終了で scheduler を close し、残ったタスクをその場で走らせるので、待っている ask は期限を待たずに `AskTimeoutException` で失敗する」だった。これを R0 で原典のコードを読んで確かめることになった（§7.2）。
+- **D2：型 3 の S2 を先にする。** R3 は、S2 が main に入ってから行う。
+- **D3：仕様は `temporary_reply.qnt` の1つにまとめる。** MBT とは 1:1 にする。`scatter_gather_reply.qnt` と ask の仕様にある bug の action は、負の対照として残す。
+
+### 7.2 R0 の読み：原典の scheduler の close は ask の期限のタスクを走らせない
+
+原典のコードを読んだ結果、元帥の見込みとは違った。系の終了で待っている ask は、期限を待たずに失敗するのではない。期限が来ても完了しない。
+
+- `ActorSystemImpl` は起動のときに `registerOnTermination(stopScheduler())` を登録する（`ActorSystem.scala:1093`）。`stopScheduler`（`:1193-1196`）は、scheduler が `Closeable` なら `close()` を呼ぶ。
+- `LightArrayRevolverScheduler.close()`（`LightArrayRevolverScheduler.scala:188-210`）は、`stop()` が返した残りのタスクのうち、`Scheduler.TaskRunOnClose` のものだけを走らせる。ほかは「don't run」で捨てる。
+- `TaskRunOnClose`（`Scheduler.scala:486-491`）を実装するのは、v2.0.0 の `actor/src/main/scala` では dispatcher の shutdown の処理（`dispatch/AbstractDispatcher.scala:287`）だけである。
+- ask の期限は、`PromiseActorRef.apply`（`AskSupport.scala:727-741`）が `scheduler.scheduleOnce(timeout.duration) { ... }` に渡す閉包で、`TaskRunOnClose` ではない。そのため close で捨てられ、走らない。
+- `PromiseActorRef` の親の `tempContainer` も、終了で子を止めない（§2）。
+
+したがって原典では、系の終了のときに返事を待っている ask は次のようになる。
+
+- `result` は完了しない。期限のタスクが捨てられているので、期限が来ても `AskTimeoutException` にならない。
+- `stop()` も呼ばれないので、返信アドレスの watcher には `Terminated` が届かない。
+- 返事が後から届けば、`!` が `tryComplete` して `stop()` に進む。
+
+これは読んだ結果で、原典の試験で確かめてはいない。原典の Spec（`AskSpec`・`ScatterGatherFirstCompletedSpec`・`SchedulerSpec`）に、系の終了と待っている ask の組み合わせを見るケースがあるかは、移植の作業の中で確かめる。
+
+### 7.3 D1 との関係（判断が要る）
+
+D1 は「原典の観察できる振る舞いに合わせる」と「scheduler の close で同じ結果にする」の2つを決めた。§7.2 の読みでは、この2つは「待っている ask は完了しないままになる」で一致する。今の fraktor との差は次のとおりである。
+
+| | 原典（読み） | 今の fraktor |
+|---|---|---|
+| ScatterGather の asker | 完了しない | `stop_all` が `Stopped`（`ActorKilledException`）で失敗させる（#705・#772） |
+| ScatterGather の返信アドレスの watcher | 知らせない | `Terminated` を送る（#705） |
+| ask の asker | 完了しない | 期限のタイマーは系の外（`deadline_timer`）なので、期限で `AskTimeoutException` になる（推測。確かめていない） |
+
+原典に合わせると、asker が永久に待つ形になる。これは利用者に見える振る舞いとして弱い。原典どおりにするか、`docs/pekko-differences.md` に差として残すかは、元帥の判断が要る。元帥の見込みが前提にしていた「残ったタスクをその場で走らせる」は、原典では `TaskRunOnClose` に限られる。
 
 ## 8. 型 4 のほかの bug
 
