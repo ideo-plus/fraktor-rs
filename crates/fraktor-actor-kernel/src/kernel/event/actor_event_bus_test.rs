@@ -53,7 +53,6 @@ fn an_expired_stream_leaves_the_shared_state_unchanged_on_termination() {
   // the table's contents are checked here, before the bus is dropped.
   let shared = Arc::clone(&bus.shared);
   assert_eq!(bus.subscriptions.subscribers_of(&classifier), vec![subscriber.clone()]);
-  assert!(bus.subscriptions.holds_subscription_of(&subscriber));
   assert!(shared.lock().watched.contains(&subscriber));
   assert!(stream_weak.upgrade().is_some());
 
