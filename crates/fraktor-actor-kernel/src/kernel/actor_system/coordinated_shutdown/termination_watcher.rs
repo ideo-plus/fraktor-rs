@@ -77,7 +77,9 @@ fn arm_timeout(system: &WeakActorSystem, actor: &ActorRef, timeout: Duration, wa
   if let Ok(timer) = system.scheduler().schedule_once(timeout, task, system.default_task_executor()) {
     let mut waiting = waiter.lock();
     if waiting.outcome.is_none() {
-      waiting.timer = Some(timer);
+      let replaced = waiting.timer.replace(timer);
+      drop(waiting);
+      drop(replaced);
       return;
     }
     drop(waiting);

@@ -160,13 +160,6 @@ syn_checker() {
       exit 1
     fi
   done
-
-  # lock-callback is off by default while main still has violations (#1266).
-  # Its violations are listed as warnings and do not fail the gates.
-  stage "syn checker warnings (lock-callback, not a gate)"
-  for dir in "${crate_dirs[@]}"; do
-    cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
-  done
 }
 
 if [ "$scope" = syn-check ]; then
