@@ -25,17 +25,11 @@ use core::future::{poll_fn, Future};
 use core::task::{Poll, Waker};
 use core::time::Duration;
 
-use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
-use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::scheduler::{Cancellable, FnSchedulerTask};
 use crate::kernel::sync::Arc;
-
-/// The name of the watcher under `/system`
-/// (`coordinatedShutdownTerminationWatcher`, `CoordinatedShutdown.scala:541-542`).
-const WATCHER_NAME: &str = "coordinatedShutdownTerminationWatcher";
 
 /// One task's wait for the end of an actor.
 #[derive(Default)]
@@ -89,12 +83,33 @@ fn arm_timeout(system: &WeakActorSystem, actor: &ActorRef, timeout: Duration, wa
   }
 }
 
-/// What the watcher knows: the tasks waiting for each actor it watches,
-/// and the actors it has seen end.
+/// The tasks waiting for each actor, and the waited actors that have ended
+/// (`alreadySeenTerminated` in the original).
 #[derive(Default)]
 struct Watched {
   waiting: Vec<(ActorRef, Vec<Waiter>)>,
   terminated: Vec<ActorRef>,
+}
+
+impl Watched {
+  /// Takes the tasks waiting for `actor`, which has ended, and remembers it
+  /// when it was waited for.
+  fn ended(&mut self, actor: &ActorRef) -> Vec<Waiter> {
+    let position = self.waiting.iter().position(|(waited, _)| waited == actor);
+    let waiters = position.map(|index| self.waiting.swap_remove(index).1).unwrap_or_default();
+    if !waiters.is_empty() && !self.terminated.contains(actor) {
+      self.terminated.push(actor.clone());
+    }
+    waiters
+  }
+}
+
+/// Ends the tasks waiting for `actor`, after the table's lock is released.
+fn actor_ended(watched: &spin::Mutex<Watched>, actor: &ActorRef) {
+  let waiters = watched.lock().ended(actor);
+  for waiter in &waiters {
+    settle(waiter, Ok(()));
+  }
 }
 
 /// The watcher of the actor termination tasks.
@@ -102,19 +117,19 @@ struct Watched {
 /// Mirrors `CoordinatedShutdownTerminationWatcher`
 /// (`CoordinatedShutdown.scala:902-956`): a task waits until the actor it
 /// names ends, or fails with a [`TimeoutException`] when its phase's timeout
-/// passes first. An actor the watcher has already seen end lets a task end
-/// at once. The original is an actor that receives `Watch`; here the task
-/// registers its wait directly and the watcher is a function reference under
-/// `/system` that receives the `Terminated` notices, created when the first
-/// task runs.
+/// passes first. An actor that has already ended lets a task end at once.
+/// The original is an actor under `/system` that watches the actors. Here the
+/// watcher hears of every actor that stops through the system's termination
+/// callbacks, registered when the first task runs, so it keeps hearing while
+/// the end of the system stops the actors of `/system` together.
 pub(crate) struct TerminationWatcher {
   watched: Arc<spin::Mutex<Watched>>,
-  handle: spin::Mutex<Option<ActorRef>>,
+  listening: spin::Mutex<bool>,
 }
 
 impl TerminationWatcher {
   pub(crate) fn new() -> Self {
-    Self { watched: Arc::new(spin::Mutex::new(Watched::default())), handle: spin::Mutex::new(None) }
+    Self { watched: Arc::new(spin::Mutex::new(Watched::default())), listening: spin::Mutex::new(false) }
   }
 
   /// Returns a future that ends when `actor` has ended, or fails when
@@ -125,31 +140,28 @@ impl TerminationWatcher {
     actor: &ActorRef,
     timeout: Duration,
   ) -> impl Future<Output = Result<(), Box<dyn Error + Send + Sync>>> + Send + 'static {
+    self.listen(system);
     let waiter: Waiter = Arc::new(spin::Mutex::new(Waiting::default()));
-    let first = {
+    let seen = {
       let mut watched = self.watched.lock();
-      if watched.terminated.contains(actor) {
-        waiter.lock().outcome = Some(Ok(()));
-        None
-      } else {
-        match watched.waiting.iter_mut().find(|(watched_actor, _)| watched_actor == actor) {
-          | Some((_, waiters)) => {
-            waiters.push(Arc::clone(&waiter));
-            Some(false)
-          },
-          | None => {
-            watched.waiting.push((actor.clone(), alloc::vec![Arc::clone(&waiter)]));
-            Some(true)
-          },
+      let seen = watched.terminated.contains(actor);
+      if !seen {
+        match watched.waiting.iter_mut().find(|(waited, _)| waited == actor) {
+          | Some((_, waiters)) => waiters.push(Arc::clone(&waiter)),
+          | None => watched.waiting.push((actor.clone(), alloc::vec![Arc::clone(&waiter)])),
         }
       }
+      seen
     };
-    if first.is_some() {
+    if seen {
+      settle(&waiter, Ok(()));
+    } else {
       arm_timeout(system, actor, timeout, &waiter);
-    }
-    if first == Some(true) {
-      let handle = self.handle(system);
-      system.watch(&handle, actor);
+      // An actor that ended before its wait was registered is not reported
+      // to the callbacks again.
+      if system.is_actor_terminated(actor) {
+        actor_ended(&self.watched, actor);
+      }
     }
     poll_fn(move |context| {
       let mut waiting = waiter.lock();
@@ -163,30 +175,16 @@ impl TerminationWatcher {
     })
   }
 
-  /// Returns the watcher's function reference, creating it on first use.
-  fn handle(&self, system: &WeakActorSystem) -> ActorRef {
-    if let Some(handle) = self.handle.lock().clone() {
-      return handle;
+  /// Registers the termination callback on the first use.
+  fn listen(&self, system: &WeakActorSystem) {
+    {
+      let mut listening = self.listening.lock();
+      if *listening {
+        return;
+      }
+      *listening = true;
     }
     let watched = Arc::clone(&self.watched);
-    let handle = system.function_ref(WATCHER_NAME, move |_: &ActorRef, message: Message| {
-      let Some(terminated) = message.downcast_ref::<Terminated>() else {
-        return;
-      };
-      let waiters = {
-        let mut watched = watched.lock();
-        let target = terminated.target().clone();
-        let position = watched.waiting.iter().position(|(actor, _)| *actor == target);
-        let waiters = position.map(|index| watched.waiting.swap_remove(index).1).unwrap_or_default();
-        if !watched.terminated.contains(&target) {
-          watched.terminated.push(target);
-        }
-        waiters
-      };
-      for waiter in &waiters {
-        settle(waiter, Ok(()));
-      }
-    });
-    self.handle.lock().get_or_insert(handle).clone()
+    system.on_termination(move |actor: &ActorRef| actor_ended(&watched, actor));
   }
 }
