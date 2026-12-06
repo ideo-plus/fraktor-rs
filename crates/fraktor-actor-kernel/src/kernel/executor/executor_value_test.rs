@@ -9358,8 +9358,10 @@ mod stage4c2_tests {
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     // A fatal delivery interrupted the end that had started.
     shared.inner.with(|s| {
-      s.terminating_system = true;
-      s.fatal_delivery = FatalDelivery::ShutdownRequested;
+      s.lifecycle.begin_terminating();
+      s.lifecycle.mark_delivery_escaped();
+      s.lifecycle.claim_escaped_delivery();
+      s.lifecycle.request_fatal_shutdown();
     });
 
     shared.finish_fatal_termination();
