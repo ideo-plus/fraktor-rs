@@ -54,7 +54,7 @@ class CheckPrQueueTest(unittest.TestCase):
     def env(self, slots: int | None) -> dict[str, str]:
         env = {
             name: value for name, value in os.environ.items()
-            if name not in ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR")
+            if name not in ("HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR")
         }
         env["HEAVY_QUEUE_DIR"] = str(self.queue)
         if slots is not None:
@@ -223,6 +223,26 @@ class CheckPrQueueTest(unittest.TestCase):
         ).stdout
         self.assertIn(f"実行中: pid {a.pid}", listing)
         self.assertIn("[独占]", listing)
+
+    def test_run_nested_in_a_running_command_does_not_wait_for_its_parent(self) -> None:
+        nested = [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", "raise SystemExit(3)"]
+        result = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--exclusive", "--", *nested],
+            env=self.env(1), capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(result.stderr, "")
+
+    def test_status_judges_each_ticket_by_the_limit_it_was_started_with(self) -> None:
+        a = self.start("a", slots=1)
+        b = self.start("b", slots=2)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        listing = subprocess.run(
+            [sys.executable, str(QUEUE), "status"], env=self.env(1),
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn(f"実行中: pid {b.pid}", listing)
 
 if __name__ == "__main__":
     unittest.main()

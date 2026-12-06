@@ -17,7 +17,9 @@ of it to stderr. A ticket starts when fewer than HEAVY_QUEUE_SLOTS (default 1)
 live tickets and no exclusive ticket are ahead of it. `--exclusive` (for
 measurements and benchmarks) starts only when no ticket at all is ahead of it,
 so it runs alone and the tickets behind it wait until it ends. `status` prints
-every live ticket.
+every live ticket. A `run` inside a command that already holds a slot of the
+same queue (HEAVY_QUEUE_HELD names that queue) runs its command at once, so a
+nested heavy job never waits behind its own parent.
 
 A ticket is a file in HEAVY_QUEUE_DIR (default
 $HOME/.cache/fraktor-rs/check-pr-queue, the directory older copies of
@@ -50,6 +52,7 @@ from pathlib import Path
 
 SLOTS_ENV = ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS")
 QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
+HELD_ENV = "HEAVY_QUEUE_HELD"
 DEFAULT_SLOTS = 1
 POLL_SECONDS = 0.5
 REPORT_SECONDS = 60.0
@@ -198,11 +201,13 @@ def wait_for_slot(directory: Path, own: str, limit: int) -> None:
 
 def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
     limit = slots(env)
-    directory = queue_dir(env)
+    directory = queue_dir(env).resolve()
+    if env.get(HELD_ENV) == str(directory):
+        os.execvp(command[0], command)
     path, handle = enqueue(directory, os.getcwd(), exclusive, limit)
     try:
         wait_for_slot(directory, path.name, limit)
-        child = subprocess.Popen(command)
+        child = subprocess.Popen(command, env={**env, HELD_ENV: str(directory)})
         forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
         signal.signal(signal.SIGTERM, forward)
         signal.signal(signal.SIGHUP, forward)
