@@ -1,13 +1,15 @@
 """Break the engine or the rule's data one way at a time and check that the proofs no longer build.
 
 usage: heavy-queue run -- python3 mutants.py [name ...]   (run from tools/lean/syn-check)
-Each mutant is copied to a scratch directory, translated with extract.sh and built with lake.
+Each mutant is copied to a scratch directory, translated with extract.sh, and its `SynCheck`
+library is built with lake in a copy of the tools/lean project.
 A mutant that still builds is printed as SURVIVED.
 """
 import os, shutil, subprocess, sys, tempfile
 
 LEAN = os.path.dirname(os.path.abspath(__file__))
-SYN_CHECK = os.path.join(os.path.dirname(os.path.dirname(LEAN)), "syn-check")
+ROOT = os.path.dirname(LEAN)
+SYN_CHECK = os.path.join(os.path.dirname(ROOT), "syn-check")
 SRC = "judge/src/replaced_drop.rs"
 
 MUTANTS = {
@@ -32,19 +34,24 @@ MUTANTS = {
 def run(name, old, new):
     work = tempfile.mkdtemp(prefix=f"mutant-{name}-")
     shutil.copytree(os.path.join(SYN_CHECK, "judge"), os.path.join(work, "syn-check", "judge"))
-    shutil.copytree(LEAN, os.path.join(work, "lean", "syn-check"), symlinks=True,
-                    ignore=shutil.ignore_patterns(".lake", ".extract"))
-    # Reuse the built packages; a copy without them would make lake fetch and build Mathlib.
-    packages = os.path.realpath(os.path.join(LEAN, ".lake", "packages"))
+    root = os.path.join(work, "lean")
+    os.makedirs(root)
+    for name_ in ("lakefile.lean", "lean-toolchain", "lake-manifest.json"):
+        shutil.copy(os.path.join(ROOT, name_), root)
+    shutil.copytree(LEAN, os.path.join(root, "syn-check"), ignore=shutil.ignore_patterns(".extract"))
+    # Reuse the Aeneas release and the built packages; a copy without the packages would make
+    # lake fetch and build Mathlib.
+    packages = os.path.realpath(os.path.join(ROOT, ".lake", "packages"))
     if not os.path.isdir(os.path.join(packages, "mathlib", ".lake", "build")):
         sys.exit(f"no built Mathlib under {packages}; link .lake/packages first (README)")
-    os.makedirs(os.path.join(work, "lean", "syn-check", ".lake"))
-    os.symlink(packages, os.path.join(work, "lean", "syn-check", ".lake", "packages"))
+    os.makedirs(os.path.join(root, ".lake"))
+    os.symlink(packages, os.path.join(root, ".lake", "packages"))
+    os.symlink(os.path.realpath(os.path.join(ROOT, ".aeneas")), os.path.join(root, ".aeneas"))
     path = os.path.join(work, "syn-check", SRC)
     text = open(path).read()
     assert text.count(old) == 1, f"{name}: pattern not found once"
     open(path, "w").write(text.replace(old, new))
-    lean = os.path.join(work, "lean", "syn-check")
+    lean = os.path.join(root, "syn-check")
     judge = os.path.join(work, "syn-check", "judge")
     shutil.rmtree(os.path.join(judge, "target"), ignore_errors=True)
     # The copied judge has no workspace above it.
@@ -55,9 +62,9 @@ def run(name, old, new):
         return f"EXTRACT-FAILED\n{ex.stdout[-2000:]}"
     shutil.copy(os.path.join(lean, ".extract", "Judge.lean"), os.path.join(lean, "SynCheck", "Judge.lean"))
     env = dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4"))
-    b = subprocess.run(["lake", "build"], cwd=lean, env=env, capture_output=True, text=True)
+    b = subprocess.run(["lake", "build", "SynCheck"], cwd=root, env=env, capture_output=True, text=True)
     out = b.stdout + b.stderr
-    errors = [l for l in out.splitlines() if l.startswith("error: SynCheck/")]
+    errors = [l for l in out.splitlines() if l.startswith("error: syn-check/SynCheck/")]
     shutil.rmtree(work, ignore_errors=True)
     if b.returncode == 0:
         return "SURVIVED"

@@ -48,20 +48,23 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 
 ## 流し方
 
-`lakefile.lean` と `lake-manifest.json` は `tools/lean-verification` と同じ形にした。Aeneas のリリース（charon・aeneas・Lean の backend）を `.aeneas/` に置き、Mathlib は `.lake/packages` に `lake exe cache get` で取る（`.github/workflows/lean-verify.yml` と同じ手順）。手元では、Aeneas の試作のビルド済みの物へ symlink を張れば、Mathlib をビルドし直さずに済む。
+証明は `tools/lean` の lake の project の `SynCheck` ライブラリ（`tools/lean/lakefile.lean`、`srcDir := "syn-check"`）で、ほかの証明と Aeneas の release・Mathlib を共有する。CI は `.github/workflows/lean-verify.yml` で、judge を訳し直して `SynCheck/Judge.lean` と比べ、訳し直した物に対して証明を通す。手元では、Aeneas の release とビルド済みの Mathlib へ `tools/lean` から symlink を張れば、Mathlib をビルドし直さずに済む（Aeneas は CI と同じ `nightly-2026.12.04-bdd300b` を使う）。
 
 ```sh
-ln -s ~/lean-pilot-20261206/tools/aeneas .aeneas
-mkdir -p .lake && ln -s ~/lean-pilot-20261206/lean/.lake/packages .lake/packages
+cd tools/lean
+ln -s <Aeneas の release を展開した場所> .aeneas
+mkdir -p .lake && ln -s <ビルド済みの Mathlib を持つ packages> .lake/packages
 ```
+
+重い処理はすべて heavy-queue で包む。
 
 ```sh
 export LEAN_NUM_THREADS=4
-heavy-queue run -- bash extract.sh                # judge を Lean に訳す（.extract/Judge.lean）
-cp .extract/Judge.lean SynCheck/Judge.lean        # 訳し直したときだけ
-heavy-queue run -- lake build                     # 証明を確かめる
-heavy-queue run -- lake env lean Axioms.lean      # 使う公理
-heavy-queue run -- python3 mutants.py             # 壊したエンジンが落ちること
+heavy-queue run -- bash syn-check/extract.sh                          # judge を Lean に訳す（syn-check/.extract/Judge.lean）
+cp syn-check/.extract/Judge.lean syn-check/SynCheck/Judge.lean        # 訳し直したときだけ
+heavy-queue run -- lake build SynCheck                                # 証明を確かめる
+heavy-queue run -- lake env lean syn-check/Axioms.lean                # 使う公理
+cd syn-check && heavy-queue run -- python3 mutants.py                 # 壊したエンジンが落ちること
 ```
 
 ## 結果を変えないこと

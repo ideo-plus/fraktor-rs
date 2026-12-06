@@ -1,10 +1,10 @@
 #!/bin/bash
 # Translate the judge crate (tools/syn-check/judge) to .extract/Judge.lean with Charon and Aeneas.
-# The tools come from .aeneas (the Aeneas release, as in lean-verify.yml), or from AENEAS_DIR.
+# The tools come from tools/lean/.aeneas (the Aeneas release, as in lean-verify.yml), or from AENEAS_DIR.
 set -eu
 LEAN=$(cd "$(dirname "$0")" && pwd)
 JUDGE=$LEAN/../../syn-check/judge
-AENEAS_DIR=${AENEAS_DIR:-$LEAN/.aeneas}
+AENEAS_DIR=${AENEAS_DIR:-$LEAN/../.aeneas}
 export PATH=$AENEAS_DIR:$PATH
 unset CARGO_TARGET_DIR
 OUT=${OUT:-$LEAN/.extract}
