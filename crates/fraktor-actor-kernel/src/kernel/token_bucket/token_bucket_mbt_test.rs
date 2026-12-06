@@ -76,7 +76,7 @@ struct TokenBucketDriver {
 impl Default for TokenBucketDriver {
   fn default() -> Self {
     let clock = ManualClock::new(0);
-    let bucket = TokenBucket::new(CAPACITY, PERIOD, clock.clone()).expect("valid pilot bucket parameters");
+    let bucket = TokenBucket::new(CAPACITY, PERIOD, clock.clone());
     Self { clock, bucket, now: 0, t0: 0, started: false, last_delay: 0 }
   }
 }
@@ -102,7 +102,7 @@ impl Driver for TokenBucketDriver {
       | "init" => {
         let t = pick_i64(step, "t")?;
         self.clock.set(t);
-        self.bucket = TokenBucket::new(CAPACITY, PERIOD, self.clock.clone())?;
+        self.bucket = TokenBucket::new(CAPACITY, PERIOD, self.clock.clone());
         self.bucket.init();
         self.now = t;
         self.t0 = t;
@@ -116,7 +116,7 @@ impl Driver for TokenBucketDriver {
       },
       | "offerStep" => {
         let cost = pick_i64(step, "cost")?;
-        self.last_delay = self.bucket.offer(cost)?;
+        self.last_delay = self.bucket.offer(cost);
       },
       | action => {
         return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
