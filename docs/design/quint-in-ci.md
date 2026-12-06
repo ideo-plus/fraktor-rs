@@ -114,7 +114,11 @@ quint 0.32.0 の既定の評価器（Rust、`v0.6.0`）は npm の包みに入�
   tar.gz と実行ファイルの sha256 を `ci.yml` に固定し、取得した tar.gz は展開の前に、実行ファイルは
   キャッシュから戻したときも含めて毎回、`sha256sum -c` で確かめる。quint を上げて評価器の版が
   変わると、digest が無いので落ちる。そのときは新しい版の digest を足す
-- 資産は `x86_64-unknown-linux-gnu` だけを取るので、Linux の X64 以外のランナーでは最初の段で落とす
+- 資産は Linux の X64 なら `x86_64-unknown-linux-gnu`、ARM64 なら `aarch64-unknown-linux-gnu` を取り、
+  digest も CPU ごとに固定する。それ以外のランナーでは最初の段で落とす。ARM64 は、マージキューの
+  `quint (specs)` を Mac mini のセルフホストのランナー（#1469、仕組みは ideo-plus/actions-runner）で
+  動かすため。両方の digest を置くので、ランナーが落ちたときは `runs-on` の式を `ubuntu-latest` に
+  戻すだけで動く
 
 `check` ジョブに足さず別ジョブにしたのは、Rust のビルドキャッシュを待たずに並行で終わり、
 落ちたときにどちらが原因か名前で分かるため。
