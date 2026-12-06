@@ -273,7 +273,7 @@ def process_table() -> dict[int, tuple[int, str]]:
     """Map each pid to its parent pid and executable name, or return {} when ps fails."""
     try:
         listing = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, check=True,
+            ["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return {}
