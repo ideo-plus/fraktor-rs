@@ -141,7 +141,7 @@ fn expect_dead_letter(kit: &mut TestKit, expected: &'static str, sender: &ActorR
 // Original: `testDeadLetters`.
 fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
   let test_actor = kit.test_actor();
-  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   for text in &HELLOS[..11] {
     stasher.tell(*text, test_actor.clone());
     kit.expect_msg("ok");
@@ -159,7 +159,7 @@ fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
 // Original: `testStashOverflowException`.
 fn test_stash_overflow(kit: &mut TestKit, stasher: ActorRef) {
   let test_actor = kit.test_actor();
-  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   for text in &HELLOS[..20] {
     stasher.tell(*text, test_actor.clone());
     kit.expect_msg("ok");
@@ -226,7 +226,7 @@ fn bounded_stash_resolves_stash_capacity_through_dispatcher_aliases() {
     .system_mut()
     .actor_of(Props::new(|| StashingActorWithOverflow { stashed: 0 }).with_dispatcher("my-aliased-dispatcher-2"));
   let test_actor = kit.test_actor();
-  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   for text in &HELLOS[..20] {
     stasher.tell(*text, test_actor.clone());
     kit.expect_msg("ok");
@@ -281,7 +281,7 @@ fn bounded_stash_stop_counts_the_queued_backlog_against_the_mailbox_capacity() {
   let mut kit = kit();
   let stasher = kit.system_mut().actor_of(Props::new(|| StashingActorThatStops).with_dispatcher("my-dispatcher-3"));
   let test_actor = kit.test_actor();
-  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   for text in &HELLOS[..3] {
     stasher.tell(*text, test_actor.clone());
     kit.expect_msg("ok");

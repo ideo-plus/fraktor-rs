@@ -111,11 +111,7 @@ where
       record.send(picked).expect("the recorder is live");
     }
   });
-  world
-    .system
-    .event_stream()
-    .subscribe(Some(listener), EventClass::of::<DeadLetter>())
-    .expect("subscribe dead letters");
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
   world.system.run_until_idle();
   (outside, letters)
 }

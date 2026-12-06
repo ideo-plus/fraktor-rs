@@ -7538,7 +7538,7 @@ impl SharedTables {
         // dead-letters below neither log nor make new dead letters, and then
         // stop the listener itself (Pekko unsubscribes in its `postStop`).
         if let Some(stream) = stream {
-          stream.unsubscribe_all(Some(listener.clone())).ok();
+          stream.unsubscribe_all(Some(listener.clone()));
         }
         self.stop(&listener);
       }

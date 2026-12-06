@@ -63,10 +63,8 @@ fn g0f_review_a_failure_reaches_the_stream_exactly_once() {
 
   // Subscribe the test actor to `Error` (the failure class) and to
   // `AfterFailure` (the sentinel), both on the system's own event stream.
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()).expect("the test actor is not null"));
-  assert!(stream
-    .subscribe(Some(spec.test_actor()), EventClass::of::<AfterFailure>())
-    .expect("the test actor is not null"));
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()));
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<AfterFailure>()));
 
   let victim = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   let sender = ImplicitSender::self_actor_ref(&spec);

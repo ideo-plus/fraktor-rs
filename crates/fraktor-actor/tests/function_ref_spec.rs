@@ -265,7 +265,7 @@ impl Actor for PostStopCreator {
 fn function_ref_created_in_post_stop_ends_with_its_parent() {
   let mut kit = kit();
   let test_actor = kit.test_actor();
-  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   let created = std::sync::Arc::new(std::sync::Mutex::new(None));
   let actor = kit.system_mut().actor_of(Props::new({
     let probe = test_actor.clone();
@@ -316,8 +316,8 @@ fn removed_function_ref_subscribed_to_dead_letters_does_not_loop() {
   let s = toplevel(&mut kit);
   let f = get_forwarder(&mut kit, &s);
   let test_actor = kit.test_actor();
-  kit.system().event_stream().subscribe(Some(f.as_actor_ref()), EventClass::of::<DeadLetter>()).expect("subscribe");
-  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+  kit.system().event_stream().subscribe(Some(f.as_actor_ref()), EventClass::of::<DeadLetter>());
+  kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   kit.watch(&f.as_actor_ref());
   s.tell(DropForwarder(f.clone()), test_actor.clone());
   expect_terminated(&mut kit, &f);

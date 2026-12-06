@@ -101,7 +101,7 @@ fn subscribe_errors(system: &mut ActorSystem) -> SeenErrors {
       });
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the recorder subscribes");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   seen
 }
 

@@ -57,8 +57,8 @@ fn g0f_review_c1_unsubscribed_intermediate_channel_is_not_revived() {
   let mut probe = TestProbe::new(spec.system_mut());
 
   // Subscribe to the parent, then remove the intermediate channel from it.
-  assert!(bus.subscribe(Some(probe.ref_handle()), EventClass::of::<Parent>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(probe.ref_handle()), EventClass::of::<Child>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(probe.ref_handle()), EventClass::of::<Parent>()));
+  assert!(bus.unsubscribe(Some(probe.ref_handle()), EventClass::of::<Child>()));
 
   // The grandchild's channel is created on this first publish. It must inherit
   // from `Child` (the most specific known super-class), not from `Parent`, so

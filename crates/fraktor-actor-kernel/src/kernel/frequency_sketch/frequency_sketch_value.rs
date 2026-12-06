@@ -44,8 +44,7 @@ use core::marker::PhantomData;
 
 use super::{
   counter_bits::CounterBits, counter_matrix::CounterMatrix, murmur3::Murmur3, reset_size::ResetSize,
-  sketch_depth::SketchDepth, sketch_width::SketchWidth, FrequencySketchError, FrequencySketchHasher,
-  FrequencySketchSettings, StringHasher,
+  sketch_depth::SketchDepth, sketch_width::SketchWidth, FrequencySketchHasher, FrequencySketchSettings, StringHasher,
 };
 
 #[cfg(test)]
@@ -89,15 +88,16 @@ impl<A: ?Sized, H: FrequencySketchHasher<A> + Default> FrequencySketch<A, H> {
   /// positive size: with a reset multiplier of `-2.0` the product is `2`, and
   /// with `4_294_967_295.0` the product is `-4_294_967_295`, whose low 32 bits
   /// are `1`, so the reset runs on every update. `i32::MIN` alone rounds up to
-  /// `i32::MIN`, so with a positive width multiplier it gives
-  /// [`FrequencySketchError::WidthNotPositive`].
+  /// `i32::MIN`, so with a positive width multiplier the width is not
+  /// positive and the constructor panics.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`FrequencySketchError`] when the width overflows `i32`, is not a
-  /// positive power of two, when the counter size is not 2, 4, 8, 16, 32 or 64
-  /// bits, or when the depth is negative.
-  pub fn new(capacity: i32, settings: FrequencySketchSettings) -> Result<Self, FrequencySketchError> {
+  /// Panics when the width overflows `i32` or is not a positive power of
+  /// two, when the counter size is not 2, 4, 8, 16, 32 or 64 bits, or when
+  /// the depth is negative, as the original's `require` checks throw
+  /// `IllegalArgumentException`.
+  pub fn new(capacity: i32, settings: FrequencySketchSettings) -> Self {
     Self::with_hasher(capacity, settings, H::default())
   }
 }
@@ -106,20 +106,18 @@ impl<A: ?Sized, H: FrequencySketchHasher<A>> FrequencySketch<A, H> {
   /// Creates a sketch as [`FrequencySketch::new`] does, with the given
   /// hasher.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`FrequencySketchError`] for the settings
-  /// [`FrequencySketch::new`] rejects.
-  pub fn with_hasher(
-    capacity: i32,
-    settings: FrequencySketchSettings,
-    hasher: H,
-  ) -> Result<Self, FrequencySketchError> {
-    let width = SketchWidth::of(capacity, settings.width_multiplier)?;
+  /// Panics when the width overflows `i32` or is not a positive power of
+  /// two, when the counter size is not 2, 4, 8, 16, 32 or 64 bits, or when
+  /// the depth is negative, as the original's `require` checks throw
+  /// `IllegalArgumentException`.
+  pub fn with_hasher(capacity: i32, settings: FrequencySketchSettings, hasher: H) -> Self {
+    let width = SketchWidth::of(capacity, settings.width_multiplier);
     let reset_size = ResetSize::of(capacity, settings.reset_multiplier);
-    let counter_bits = CounterBits::parse(settings.counter_bits)?;
-    let depth = SketchDepth::parse(settings.depth)?;
-    Ok(Self { counters: CounterMatrix::new(depth, width, counter_bits, reset_size), hasher, values: PhantomData })
+    let counter_bits = CounterBits::parse(settings.counter_bits);
+    let depth = SketchDepth::parse(settings.depth);
+    Self { counters: CounterMatrix::new(depth, width, counter_bits, reset_size), hasher, values: PhantomData }
   }
 
   /// Returns the number of increments that changed a counter, after the

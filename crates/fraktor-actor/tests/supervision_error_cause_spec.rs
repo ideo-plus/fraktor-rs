@@ -56,7 +56,7 @@ fn subscribe_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<Error>>> {
       sink.lock().unwrap().push(error.clone());
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the recorder subscribes");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   seen
 }
 
