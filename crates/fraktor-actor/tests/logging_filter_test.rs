@@ -181,14 +181,16 @@ fn an_actor_log_asks_the_filter_of_the_system_and_a_stream_log_does_not() {
   spec.terminate();
 }
 
-/// Keeps the event stream it was built from, and records that it was dropped.
+/// Keeps the event stream it was built from, reaches it again when it is
+/// dropped, and records that it was dropped.
 struct StreamKeepingFilter {
-  _stream: EventStream,
+  stream: EventStream,
   dropped: Arc<AtomicBool>,
 }
 
 impl Drop for StreamKeepingFilter {
   fn drop(&mut self) {
+    self.stream.set_log_level(LogLevel::Info);
     self.dropped.store(true, Ordering::SeqCst);
   }
 }
@@ -212,17 +214,20 @@ impl LoggingFilter for StreamKeepingFilter {
 }
 
 #[test]
-fn a_filter_that_keeps_the_stream_is_dropped_when_the_system_terminates() {
+fn a_filter_that_keeps_the_stream_is_dropped_when_the_system_terminates_and_may_reach_it() {
   let dropped = Arc::new(AtomicBool::new(false));
   let flag = Arc::clone(&dropped);
   let setup = ActorSystemSetup::empty().with_setup(LoggingFilterSetup::new(move |stream| {
     let filter: Arc<dyn LoggingFilter> =
-      Arc::new(StreamKeepingFilter { _stream: stream.clone(), dropped: Arc::clone(&flag) });
+      Arc::new(StreamKeepingFilter { stream: stream.clone(), dropped: Arc::clone(&flag) });
     filter
   }));
   let mut spec = FraktorSpec::with_setup("LoggingFilterRelease", setup);
   spec.terminate();
   drop(spec);
 
-  assert!(dropped.load(Ordering::SeqCst), "the filter is released, not kept alive by the stream it keeps");
+  assert!(
+    dropped.load(Ordering::SeqCst),
+    "the filter is released outside the stream's lock, so its drop can reach the stream, not kept alive by it"
+  );
 }
