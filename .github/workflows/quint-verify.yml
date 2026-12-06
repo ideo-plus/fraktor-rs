@@ -21,12 +21,15 @@ permissions:
 # suite stays on that older head (#1249). Only a push cancels, so a reopen on
 # the same head waits instead. A re-run keeps the head of its first attempt,
 # so it takes a group of its own and neither cancels nor replaces the current
-# head's run. Merge group, schedule and manual runs each get a group of their
-# own and are never cancelled.
+# head's run. Merge group runs each get a group of their own and are never
+# cancelled. Schedule and manual runs share one group, so a second Full run
+# waits instead of taking three more self-hosted runners from the merge queue
+# (#1477); only a third one waiting replaces the second.
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && github.run_attempt == '1'
       && format('quint-verify-pr-{0}', github.event.pull_request.number)
+      || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'quint-verify-full'
       || format('quint-verify-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
