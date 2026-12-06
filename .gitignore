@@ -5,3 +5,6 @@
 /node_modules/
 __pycache__/
 _apalache-out/
+
+# mdBook output (docs/book/build.sh)
+/docs/book/book/

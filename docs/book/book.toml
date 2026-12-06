@@ -1,0 +1,12 @@
+[book]
+title = "fraktor-rs Documentation"
+authors = ["fraktor-rs contributors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/ideo-plus/fraktor-rs"
