@@ -3933,7 +3933,7 @@ impl SharedTables {
     let root = self.root_guardian.clone();
     self.drive_branch(&root);
     self.tell_guardian(&root);
-    self.stop_all();
+    self.finish_termination();
   }
 
   /// Takes the stopped phase once the last hook is gone, for a notice that
@@ -7503,7 +7503,7 @@ impl SharedTables {
         let root = self.root_guardian.clone();
         self.drive_branch(&root);
         self.tell_guardian(&root);
-        self.stop_all();
+        self.finish_termination();
         self.inner.with(|s| s.lifecycle.end_terminating());
         fatal.disarm();
         return;
@@ -7654,20 +7654,22 @@ impl SharedTables {
     }
   }
 
-  /// Stops everything as `stop_all` does, and marks the system fatal if the
-  /// stop unwinds. An unwind leaves before the boundary closes, so the mark
-  /// stays and the next drive runs the stop again and ends the system, as
-  /// the guard of `terminate_system` does (#983). The mark is set after the
-  /// unwind is caught, so the drop of the callbacks it discards does not run
-  /// while the thread unwinds.
-  fn stop_all_marking_fatal_on_unwind(&self) {
+  /// Closes the system: the only caller of `stop_all`, for the ordinary end
+  /// and the fatal one alike.
+  ///
+  /// It marks the system fatal if the stop unwinds. An unwind leaves before
+  /// the boundary closes, so the mark stays and the next drive runs the stop
+  /// again and ends the system (#983). The mark is set after the unwind is
+  /// caught, so the drop of the callbacks it discards does not run while the
+  /// thread unwinds.
+  fn finish_termination(&self) {
     if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all()) {
       self.mark_fatal();
       crate::kernel::execution_host::resume_panic(payload);
     }
   }
 
-  pub(crate) fn stop_all(&self) {
+  fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
     // Each pending reply address ends before its timeout state goes: outside
@@ -7896,7 +7898,7 @@ impl SharedTables {
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::kernel::execution_host::ignore_unwind(|| self.stop_all_marking_fatal_on_unwind());
+      crate::kernel::execution_host::ignore_unwind(|| self.finish_termination());
     }
     self.inner.with(|s| s.lifecycle.reset_fatal_delivery());
   }
@@ -9435,7 +9437,7 @@ impl Executor {
     let holder = gate.record_holder(declared);
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
-        executor.stop_all_marking_fatal_on_unwind();
+        executor.finish_termination();
       }
       executor.run_reserved_termination();
       work(executor)
