@@ -134,6 +134,12 @@ class ShiftLeftTests(unittest.TestCase):
         self.assertIn("`段 #1282:` がない", self.statuses(PR_1320 + section("- 足す検査 #1282: #1287"), (1282,))[1282][1][0])
         self.assertIn("どれでもない", self.statuses(PR_1320 + section("- 段 #1282: 運", "- 足す検査 #1282: #1287"), (1282,))[1282][1][0])
 
+    def test_one_stage_per_bug(self):
+        body = PR_1320 + section("- 段 #1282: 設計", "- 段 #1282: CI・運用", "- 足す検査 #1282: #1287")
+        status, details = self.statuses(body, (1282,))[1282]
+        self.assertEqual(status, "missing")
+        self.assertIn("2 行ある", details[0])
+
     def test_every_closed_bug_is_judged_on_its_own(self):
         lines = [f"- 段 #{n}: 設計" for n in (863, 864, 866, 867)] + [f"- 足す検査 #{n}: #2000" for n in (863, 864, 866)]
         statuses = self.statuses(PR_916 + section(*lines), (863, 864, 866, 867))

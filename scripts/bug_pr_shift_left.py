@@ -92,6 +92,8 @@ class IssueVerdict:
 def judge_stage(issue, values):
     if not values:
         return f"`段 #{issue}:` がない"
+    if len(values) > 1:
+        return f"`段 #{issue}:` が {len(values)} 行ある。いちばん早い段を1つだけ書く"
     unknown = [value for value in values if value not in STAGES]
     if unknown:
         return f"段 `{'・'.join(unknown)}` は {'・'.join(STAGES)} のどれでもない"
