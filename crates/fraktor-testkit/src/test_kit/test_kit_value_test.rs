@@ -181,7 +181,7 @@ fn expect_msg_times_out_while_an_actor_keeps_sending() {
   let elapsed = started.elapsed();
   assert!(outcome.is_err(), "expect_msg returned although the expected message never arrived");
   assert!(
-    elapsed < core::time::Duration::from_secs(4),
+    elapsed < kit.test_kit_settings().dilated(core::time::Duration::from_secs(4)),
     "expect_msg checked its deadline after {elapsed:?}, only once the burst had drained"
   );
 }
@@ -304,7 +304,7 @@ fn expect_msg_all_class_of_shares_one_deadline() {
   let text = failure_text(failure);
   assert!(text.contains("while expecting 2 messages (got 1)"), "unexpected failure text: {text}");
   assert!(
-    elapsed < Duration::from_millis(400),
+    elapsed < kit.test_kit_settings().dilated(Duration::from_millis(400)),
     "expect_msg_all_class_of waited {elapsed:?}, which is longer than one deadline"
   );
 }

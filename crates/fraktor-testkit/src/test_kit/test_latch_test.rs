@@ -168,7 +168,8 @@ fn ready_fails_with_the_max_and_the_time_factor_when_the_latch_stays_closed() {
     .expect_err("ready returned although the latch stayed closed");
 
   let text = failure_text(failure);
-  assert!(text.contains("Timeout of 50ms with time factor of 1"), "failure: {text}");
+  let factor = TestKitSettings::from_system(&system).test_time_factor();
+  assert!(text.contains(&format!("Timeout of 50ms with time factor of {factor}")), "failure: {text}");
 }
 
 #[test]

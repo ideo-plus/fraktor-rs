@@ -124,7 +124,8 @@ fn expecting_a_message_that_never_arrives_times_out() {
   let message = panic_message(|| {
     probe.expect_message_within(SHORT, String::from("b"));
   });
-  assert_eq!(message, "timeout (50ms) during expectMessage while waiting for \"b\"");
+  let max = TestKitSettings::new().dilated(SHORT);
+  assert_eq!(message, format!("timeout ({max:?}) during expectMessage while waiting for \"b\""));
 }
 
 #[test]
@@ -142,9 +143,10 @@ fn expecting_the_termination_of_a_running_actor_times_out() {
   let probe = kit.create_test_probe::<String>();
   let actor = kit.spawn_named(Behaviors::ignore::<String>(), "running");
   let message = panic_message(|| probe.expect_terminated_within(&actor, SHORT));
+  let max = TestKitSettings::new().dilated(SHORT);
   assert_eq!(
     message,
-    "timeout (50ms) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop"
+    format!("timeout ({max:?}) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop")
   );
 }
 
