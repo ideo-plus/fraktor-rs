@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Controls for quint_full_frame.py.
+
+The negative control is #1275 (42e5be802): it changed
+test_actor_auto_receive.qnt, the PR Quint Verify checked it with 5 steps only,
+and the weekly full run found the deadlock at 8 steps after the merge (#1462).
+The selection must pick that spec for that commit.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import mbt_registry  # noqa: E402
+import quint_full_frame  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+PR_1275 = "42e5be802dd2178f4c1f00919064719d19a23c00"
+AUTO_RECEIVE = "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt"
+
+
+def entry(spec, **budget):
+    return {"spec": spec, "main": Path(spec).stem, "invariant": "invariant", "max_steps": 5, "timeout_sec": 60,
+            "full_max_steps": 8, "full_timeout_sec": 90, **budget}
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+class SelectTests(unittest.TestCase):
+    QUEUE = "specs/queue.qnt"
+    MAILBOX = "specs/mailbox.qnt"
+    OTHER = "specs/other.qnt"
+
+    def setUp(self):
+        self.files = {
+            self.QUEUE: "module queue { val q = 1 }\n",
+            self.MAILBOX: 'module mailbox {\n  import queue as q from "./queue"\n}\n',
+            self.OTHER: "module other {\n  // import queue as q from \"./queue\"\n}\n",
+        }
+        self.base = [entry(self.QUEUE), entry(self.MAILBOX), entry(self.OTHER)]
+
+    def picked(self, changed, head=None):
+        chosen = quint_full_frame.select(self.base, head or self.base, set(changed), self.files.get)
+        return [item["spec"] for item in chosen]
+
+    def test_no_change_picks_nothing(self):
+        self.assertEqual(self.picked([]), [])
+
+    def test_a_changed_spec_and_its_importer_are_picked(self):
+        self.assertEqual(self.picked([self.QUEUE]), [self.QUEUE, self.MAILBOX])
+
+    def test_an_import_in_a_comment_does_not_count(self):
+        self.assertNotIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_an_importer_alone_does_not_pick_what_it_imports(self):
+        self.assertEqual(self.picked([self.MAILBOX]), [self.MAILBOX])
+
+    def test_a_changed_registration_is_picked(self):
+        head = [entry(self.QUEUE), entry(self.MAILBOX), entry(self.OTHER, full_timeout_sec=240)]
+        self.assertEqual(self.picked([], head), [self.OTHER])
+
+    def test_a_new_registration_is_picked(self):
+        head = [*self.base, entry("specs/new.qnt")]
+        self.assertEqual(self.picked([], head), ["specs/new.qnt"])
+
+    def test_an_import_over_lines_counts(self):
+        self.files[self.OTHER] = 'module other {\n  import queue as q\n    from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_an_import_with_arguments_counts(self):
+        self.files[self.OTHER] = 'module other {\n  import queue(C = false).* from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_an_import_with_a_string_argument_counts(self):
+        self.files[self.OTHER] = 'module other {\n  import queue(Bug = "none").* from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_the_imports_of_the_repository_specs_resolve_to_files(self):
+        for spec in ("docs/design/specs/frequency_sketch_test.qnt", "docs/design/specs/double_linked_list_test.qnt"):
+            text = (ROOT / spec).read_text(encoding="utf-8")
+            with self.subTest(spec=spec):
+                found = quint_full_frame.imported(spec, text)
+                self.assertTrue(found)
+                self.assertTrue(all((ROOT / path).is_file() for path in found), found)
+
+    def test_an_unregistered_file_in_between_is_followed(self):
+        self.files[self.OTHER] = 'module other {\n  import helper.* from "./helper"\n}\n'
+        self.files["specs/helper.qnt"] = 'module helper {\n  import queue.* from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_an_import_cycle_ends(self):
+        self.files[self.QUEUE] = 'module queue {\n  import mailbox.* from "./mailbox"\n}\n'
+        self.assertEqual(self.picked(["specs/unrelated.qnt"]), [])
+
+    def test_the_job_limit_covers_each_full_timeout(self):
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=600)]), 15)
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt"), entry("b.qnt")]), 13)
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=None, timeout_sec=300)]), 10)
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=None, timeout_sec=None)]), 9)
+
+    def test_other_files_pick_nothing(self):
+        self.assertEqual(self.picked(["crates/a/src/lib.rs", "specs/notes.md"]), [])
+
+
+class PastBugTests(unittest.TestCase):
+    def test_pr_1275_picks_the_spec_that_deadlocks_at_full_depth(self):
+        base, head = f"{PR_1275}^", PR_1275
+        changed = set(git(ROOT, "diff", "--no-renames", "--name-only", base, head).split())
+        tree = mbt_registry.GitTree(ROOT, head)
+        chosen = quint_full_frame.select(mbt_registry.load_quint(mbt_registry.GitTree(ROOT, base))["specs"],
+                                         mbt_registry.load_quint(tree)["specs"], changed, tree.read)
+        self.assertEqual([(item["spec"], item["full_max_steps"]) for item in chosen], [(AUTO_RECEIVE, 8)])
+
+
+class CliTests(unittest.TestCase):
+    def test_outputs_count_minutes_and_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git(root, "init", "-q")
+            git(root, "config", "user.email", "test@example.invalid")
+            git(root, "config", "user.name", "test")
+            (root / mbt_registry.QUINT_FILE).write_text(json.dumps({"specs": [entry("specs/a.qnt")]}), encoding="utf-8")
+            (root / "specs").mkdir()
+            (root / "specs/a.qnt").write_text("module a {}\n", encoding="utf-8")
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "base")
+            (root / "specs/a.qnt").write_text("module a { val x = 1 }\n", encoding="utf-8")
+            git(root, "commit", "-qam", "change")
+            output = root / "out.txt"
+            with open(root / "stdout.txt", "w") as stdout:
+                saved, sys.stdout = sys.stdout, stdout
+                try:
+                    code = quint_full_frame.main(["--root", str(root), "--base", "HEAD^", "--output", str(root / "m.json"),
+                                                  "--github-output", str(output)])
+                finally:
+                    sys.stdout = saved
+            self.assertEqual(code, 0)
+            lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual((lines["count"], lines["minutes"]), ("1", "9"))  # 90 秒の full 枠は 4 分で数える
+            self.assertEqual([item["spec"] for item in json.loads(lines["manifest"])["specs"]], ["specs/a.qnt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

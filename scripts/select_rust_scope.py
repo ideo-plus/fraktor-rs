@@ -5,7 +5,8 @@
 Prints `all`, or the space-separated workspace packages whose files changed
 since the merge-base with main plus every package that depends on them
 (normal, build or dev dependency, transitively). An empty line means no Rust
-input changed. A change outside crates/ that the Cargo graph cannot attribute
+input changed. `syn-check` means only tools/syn-check changed, so only its
+tests and its checks of every crate need to run (#1502). A change outside crates/ that the Cargo graph cannot attribute
 (root manifests, toolchain, tools/, docs/design/ specs the tests read, ...)
 selects `all`, as do --all, GitHub Actions and any failure to read the inputs.
 The full workspace is always checked by the PR's CI.
@@ -30,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from select_fast_gates import git_output, merge_base, tracked_paths  # noqa: E402
 
 ALL = "all"
+SYN_CHECK = "syn-check"
+SYN_CHECK_INPUTS = ("tools/syn-check/*",)
 # Paths no cargo command of check_pr.sh reads. fnmatchcase matches '/' with '*'.
 # The other tools/ projects are built only by the PR's CI.
 NON_RUST_INPUTS = (
@@ -39,7 +42,7 @@ NON_RUST_INPUTS = (
 )
 # Checked before NON_RUST_INPUTS: check_pr.sh runs these tools and scripts in every non-empty scope.
 FULL_RUN_INPUTS = (
-    "tools/actor-architecture/*", "tools/no-std-reentry-verify/*", "tools/syn-check/*",
+    "tools/actor-architecture/*", "tools/no-std-reentry-verify/*",
     "scripts/check_crate_dependencies*.py",
 )
 
@@ -61,10 +64,14 @@ def workspace_graph() -> dict[str, tuple[str, set[str]]]:
     }
 
 
-def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]) -> set[str] | None:
-    """Return the packages to check, or None when the whole workspace must be checked."""
+def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]) -> set[str] | str | None:
+    """Return the packages to check, SYN_CHECK, or None when the whole workspace must be checked."""
     touched = set()
+    syn_check = False
     for path in paths:
+        if any(fnmatchcase(path, pattern) for pattern in SYN_CHECK_INPUTS):
+            syn_check = True
+            continue
         owner = next(
             (name for name, (directory, _) in graph.items()
              if PurePosixPath(path).is_relative_to(directory)),
@@ -77,6 +84,11 @@ def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]
         ):
             print(f"info: {path} is outside the crate graph; checking the whole workspace", file=sys.stderr)
             return None
+    if syn_check:
+        if touched:
+            print("info: tools/syn-check and crates changed together; checking the whole workspace", file=sys.stderr)
+            return None
+        return SYN_CHECK
     selected = set(touched)
     while True:
         dependents = {
@@ -101,7 +113,9 @@ def select_scope(run_all: bool) -> str:
     except (OSError, UnicodeError, ValueError, KeyError, subprocess.CalledProcessError):
         print("info: could not read the changed crates; checking the whole workspace", file=sys.stderr)
         return ALL
-    return ALL if scope is None else " ".join(sorted(scope))
+    if scope is None:
+        return ALL
+    return scope if isinstance(scope, str) else " ".join(sorted(scope))
 
 
 def main() -> None:

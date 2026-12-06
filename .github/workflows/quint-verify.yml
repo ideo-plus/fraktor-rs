@@ -39,8 +39,14 @@ jobs:
     outputs:
       should_run: ${{ steps.filter.outputs.should_run }}
       registry_changed: ${{ steps.filter.outputs.registry_changed }}
+      full_count: ${{ steps.full.outputs.count }}
+      full_minutes: ${{ steps.full.outputs.minutes }}
+      full_manifest: ${{ steps.full.outputs.manifest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # quint_full_frame_test.py replays #1275 from the history.
+          fetch-depth: 0
       - name: Check Quint-related changes
         id: filter
         shell: bash
@@ -71,6 +77,18 @@ jobs:
           done <<< "$changed_files"
           echo "should_run=$should_run" >> "$GITHUB_OUTPUT"
           echo "registry_changed=$registry_changed" >> "$GITHUB_OUTPUT"
+      - name: Test the full-budget selection
+        run: python3 scripts/quint_full_frame_test.py
+      # The specs whose .qnt (or an imported .qnt) or registration this PR
+      # changes are checked with their full budget too (#1463), on a
+      # self-hosted runner. A PR that changes none starts no such job.
+      - name: Select the specs to check with their full budget
+        id: full
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/quint_full_frame.py --base "$BASE_SHA" --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   quint-verify-pr:
     name: Quint Verify (PR)
@@ -97,9 +115,36 @@ jobs:
           base-ref: ${{ needs.changes.outputs.registry_changed != 'true' && (github.event.pull_request.base.sha || github.event.merge_group.base_sha) || '' }}
           working-directory: .
 
+  # Runs the specs the PR changes with full_max_steps and full_timeout_sec
+  # (#1463): #1462 deadlocked only past the PR depth and #1476 ran past its
+  # full limit, and both were seen only by the weekly run. One job per run;
+  # its limit covers each spec's full_timeout_sec and the setup (item 2257).
+  quint-verify-full-changed:
+    name: Quint Verify (Full, changed specs)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.full_count != '' && needs.changes.outputs.full_count != '0'
+    # Only a PR from a branch of this repository, whose author can already
+    # push here, runs on the self-hosted runners; a PR from a fork runs on
+    # GitHub's.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ fromJSON(needs.changes.outputs.full_minutes) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write the manifest of the changed specs
+        env:
+          MANIFEST: ${{ needs.changes.outputs.full_manifest }}
+        run: printf '%s\n' "$MANIFEST" > "$RUNNER_TEMP/quint-full.json"
+      - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
+        with:
+          manifest: ${{ runner.temp }}/quint-full.json
+          mode: full
+          quint-version: "0.35.0"
+          apalache-version: "0.62.4"
+          working-directory: .
+
   gate:
     name: Quint Verify Gate
-    needs: [changes, quint-verify-pr]
+    needs: [changes, quint-verify-pr, quint-verify-full-changed]
     # Runs when a needed job fails too, but not in a run a newer push
     # cancelled (#1249).
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
@@ -111,6 +156,7 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           VERIFY_RESULT: ${{ needs.quint-verify-pr.result }}
+          FULL_RESULT: ${{ needs.quint-verify-full-changed.result }}
         run: |
           if [[ "$CHANGES_RESULT" != success ]]; then
             printf 'Quint change detection returned %s\n' "${CHANGES_RESULT:-<missing>}" >&2
@@ -118,6 +164,10 @@ jobs:
           fi
           if [[ "$VERIFY_RESULT" != success && "$VERIFY_RESULT" != skipped ]]; then
             printf 'Quint Verify (PR) returned %s\n' "${VERIFY_RESULT:-<missing>}" >&2
+            exit 1
+          fi
+          if [[ "$FULL_RESULT" != success && "$FULL_RESULT" != skipped ]]; then
+            printf 'Quint Verify (Full, changed specs) returned %s\n' "${FULL_RESULT:-<missing>}" >&2
             exit 1
           fi
 

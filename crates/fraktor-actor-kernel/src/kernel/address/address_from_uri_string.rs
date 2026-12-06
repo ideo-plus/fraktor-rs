@@ -29,6 +29,11 @@ impl AddressFromUriString {
     UriParts::parse(addr).and_then(|parts| Address::from_uri_parts(&parts))
   }
 
+  /// Parses an optional address string, returning `None` for `None` (Pekko `null`).
+  pub fn try_apply_optional(addr: Option<&str>) -> Option<Address> {
+    addr.and_then(Self::try_apply)
+  }
+
   /// Parses an address.
   ///
   /// # Panics
