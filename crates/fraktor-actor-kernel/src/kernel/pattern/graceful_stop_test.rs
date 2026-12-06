@@ -38,7 +38,7 @@ std::thread_local! {
 }
 
 /// A deadline timer the test runs by hand; it counts the cancels.
-const CAPTURED: AskTimer = AskTimer { schedule_after: capture };
+const CAPTURED: AskTimer = AskTimer { schedule_after: capture, now: AskTimer::LINKED.now };
 
 fn capture(_delay: Duration, decide: TimerDecision) -> TimerCancel {
   DECISIONS.with(|decisions| decisions.borrow_mut().push(decide));
