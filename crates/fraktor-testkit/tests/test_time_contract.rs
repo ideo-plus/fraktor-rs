@@ -50,7 +50,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
-use fraktor_testkit::test_kit_extension::TestTimeFactor;
+use fraktor_testkit::test_kit_extension::{TestKitSettings, TestTimeFactor};
 
 const SPEC_SYSTEM_NAME: &str = "Issue121TimeContractSpec";
 
@@ -102,13 +102,18 @@ fn a_finite_positive_time_factor_reaches_the_settings_and_the_probe() {
   spec.terminate();
 }
 
-// C02: the default factor stays 1.0 when no factor is configured, so existing
-// callers keep the undilated waits.
+// C02: a spec built without a factor takes the default settings, whose factor
+// is FRAKTOR_TEST_TIME_FACTOR (1.0 when it is unset), and dilates by it.
 #[test]
-fn the_default_time_factor_stays_one() {
+fn the_default_time_factor_is_the_one_of_the_default_settings() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  assert_eq!(spec.test_kit_settings().test_time_factor(), 1.0, "the default factor must stay 1.0");
-  assert_eq!(spec.test_kit_settings().dilated(one_second()), one_second(), "the default factor must not dilate");
+  let factor = TestKitSettings::from_system(spec.system()).test_time_factor();
+  assert_eq!(spec.test_kit_settings().test_time_factor(), factor, "the spec must take the default factor");
+  assert_eq!(
+    spec.test_kit_settings().dilated(one_second()),
+    one_second().mul_f64(factor),
+    "the spec must dilate by it"
+  );
   spec.terminate();
 }
 
@@ -263,12 +268,13 @@ fn a_nested_within_restores_the_outer_deadline() {
 
   let outer = spec.within_range(Duration::ZERO, Duration::from_secs(2), |spec| {
     let inner = spec.within_range(Duration::ZERO, Duration::from_millis(200), |spec| spec.remaining());
-    assert!(inner <= Duration::from_millis(200), "the inner scope must expose its own deadline, got {inner:?}");
+    let inner_max = spec.test_kit_settings().dilated(Duration::from_millis(200));
+    assert!(inner <= inner_max, "the inner scope must expose its own deadline, got {inner:?}");
     spec.remaining()
   });
 
   assert!(
-    outer > Duration::from_millis(200),
+    outer > spec.test_kit_settings().dilated(Duration::from_millis(200)),
     "the outer deadline must be restored after the inner scope, got {outer:?}"
   );
 
@@ -292,7 +298,7 @@ fn a_panicking_within_restores_the_outer_deadline() {
   });
 
   assert!(
-    outer > Duration::from_millis(200),
+    outer > spec.test_kit_settings().dilated(Duration::from_millis(200)),
     "the outer deadline must be restored after a panicking inner scope, got {outer:?}"
   );
 
@@ -341,8 +347,10 @@ fn remaining_reports_the_time_left_inside_within() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
 
   let inside = spec.within_range(Duration::ZERO, Duration::from_secs(2), |spec| spec.remaining());
-  assert!(inside <= Duration::from_secs(2), "remaining must not exceed the scope, got {inside:?}");
-  assert!(inside > Duration::from_millis(500), "remaining must report most of the scope, got {inside:?}");
+  let scope = spec.test_kit_settings().dilated(Duration::from_secs(2));
+  assert!(inside <= scope, "remaining must not exceed the scope, got {inside:?}");
+  let most = spec.test_kit_settings().dilated(Duration::from_millis(500));
+  assert!(inside > most, "remaining must report most of the scope, got {inside:?}");
 
   spec.terminate();
 }

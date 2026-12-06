@@ -3126,12 +3126,34 @@ impl SharedTables {
   }
 
   /// Publishes a debug event that names `source` as its source.
+  ///
+  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750), which drops what
+  /// the event stream throws: a subscriber called on the spot that fails
+  /// fails neither `source` nor the system, and the subscribers after it miss
+  /// the event, as `EventBus.publish` stops at the one that threw. Without a
+  /// failure catcher the kernel cannot catch, and the failure unwinds as any
+  /// actor's does.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
-    let stream = self.inner.with(|s| s.event_stream.clone());
+    let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
     if let Some(stream) = stream {
-      stream.publish(debug.clone());
+      match catcher {
+        | Some(catcher) => {
+          let mut event = Some(debug.clone());
+          let outcome = catcher.run(&mut || {
+            if let Some(event) = event.take() {
+              stream.publish(event);
+            }
+          });
+          // The failure is dropped outside every lock, its payload under the
+          // catcher, so a value whose `Drop` panics does not unwind either.
+          if let RunOutcome::Failed { payload: Some(payload), .. } = outcome {
+            Self::drop_caught(payload, catcher.as_ref());
+          }
+        },
+        | None => stream.publish(debug.clone()),
+      }
     }
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {
@@ -6711,22 +6733,27 @@ impl SharedTables {
   }
 
   /// Keeps `payload` as the failure to raise when the outermost call
-  /// returns, unless an earlier failure is kept already.
-  ///
-  /// A later value is dropped under `catcher`, outside every lock, so its
-  /// own `Drop` cannot unwind through the stop. A `Drop` that panics yields
-  /// a new value, which is dropped the same way up to three times; the last
-  /// one is let go without running its `Drop`.
+  /// returns, unless an earlier failure is kept already. A later value is
+  /// dropped by [`Self::drop_caught`], outside every lock, so its own `Drop`
+  /// cannot unwind through the stop.
   fn keep_termination_callback_failure(&self, payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
-    let Some(mut later) = self.inner.with(|s| match s.termination_callback_failure {
+    let later = self.inner.with(|s| match s.termination_callback_failure {
       | Some(_) => Some(payload),
       | None => {
         s.termination_callback_failure.get_or_insert(payload);
         None
       },
-    }) else {
-      return;
-    };
+    });
+    if let Some(later) = later {
+      Self::drop_caught(later, catcher);
+    }
+  }
+
+  /// Drops a caught failure's `payload` under `catcher`. A `Drop` that
+  /// panics yields a new value, which is dropped the same way up to three
+  /// times; the last one is let go without running its `Drop`.
+  fn drop_caught(payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
+    let mut later = payload;
     for _ in 0..3 {
       let mut slot = Some(later);
       match catcher.run(&mut || drop(slot.take())) {

@@ -249,13 +249,12 @@ fn create_correct_to_string_with_address() {
 
 // "An ActorPath" must { "not allow path separators in RootActorPath's name" in { ... } }
 #[test]
+#[should_panic(expected = "is a path separator")]
 fn not_allow_path_separators_in_root_actor_path_name() {
-  let err = RootActorPath::with_name(address("pekko", "mysys"), "/user/boom/*");
-  assert!(err.is_err());
-  assert!(err.unwrap_err().contains("is a path separator"));
-
   // check that creating such path still works
   assert!(ActorPath::from_string("pekko://mysys/user/boom/*").is_some());
+
+  RootActorPath::with_name(address("pekko", "mysys"), "/user/boom/*");
 }
 
 // "An ActorPath" must { "detect valid and invalid chars in host names when not using
