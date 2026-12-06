@@ -19,6 +19,7 @@
 
 use core::cmp::Ordering;
 
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::address::{Address, AddressFromUriString};
 
 // Pekko v2.0.0 Address.scala:39-44, 65-76
@@ -162,8 +163,27 @@ fn address_from_uri_string_apply_panics_on_malformed_uri() {
 
 // Pekko v2.0.0 Address.scala:186-203 (java.net.URI accepts IPv6 literal hosts)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1509"]
 fn address_from_uri_string_parses_ipv6_literal_host() {
   let ipv6 = AddressFromUriString::try_apply("pekko://sys@[::1]:2552");
   assert_eq!(ipv6, Some(Address::with_host_port("pekko", "sys", "[::1]", 2552)));
+}
+
+// Pekko v2.0.0 Address.scala:197-198: `java.net.URI` rejects a malformed IPv6
+// reference, and a host without a port names no address.
+#[test]
+fn address_from_uri_string_rejects_malformed_or_port_less_ipv6_hosts() {
+  assert_eq!(AddressFromUriString::try_apply("pekko://sys@[::1"), None);
+  assert_eq!(AddressFromUriString::try_apply("pekko://sys@[::1]"), None);
+  assert_eq!(AddressFromUriString::try_apply("pekko://sys@[1::2::3]:2552"), None);
+}
+
+// Pekko v2.0.0 ActorPath.scala:73-76 and Address.scala:222-233
+// (`ActorPath.fromString` parses through `java.net.URI` and `AddressFromURIString`).
+#[test]
+fn actor_path_from_string_parses_a_remote_path_with_an_ipv6_host() {
+  let remote = "pekko://sys@[::1]:2552/user/a";
+  let path = ActorPath::from_string(remote).expect("an IPv6 remote path");
+  assert_eq!(path.root().address(), &Address::with_host_port("pekko", "sys", "[::1]", 2552));
+  assert_eq!(path.elements(), vec![String::from("user"), String::from("a")]);
+  assert_eq!(path.to_string(), remote);
 }

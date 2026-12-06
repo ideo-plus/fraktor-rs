@@ -218,7 +218,6 @@ fn stopped_listener_without_deafen_does_not_block_live_listeners() {
 
 // Pekko v2.0.0 Listeners.scala:40 (`protected val listeners: Set[ActorRef] = new TreeSet[ActorRef]`)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1510"]
 fn with_listeners_traverses_in_actor_ref_tree_set_order() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let fallback = Arc::new(AtomicUsize::new(0));

@@ -25,7 +25,12 @@ use crate::kernel::broadcast::Unsubscribe;
 use crate::kernel::broadcast::WithSubscribers;
 use crate::kernel::message::Message;
 
-/// The actors a broadcaster delivers to, in the order they registered.
+#[cfg(test)]
+#[path = "subscriber_registry_test.rs"]
+mod tests;
+
+/// The actors a broadcaster delivers to, in the order of
+/// [`ActorRef::compare_to`].
 ///
 /// Mirrors `org.apache.pekko.routing.Listeners`: a broadcaster mixes the set
 /// into itself and chains [`Subscribers::handle_management`] into its own
@@ -34,8 +39,10 @@ use crate::kernel::message::Message;
 /// table and does not watch the actors, so a stopped actor stays until it is
 /// removed.
 ///
-/// Order is not part of the original case's assertions; the set happens to keep
-/// registration order so that the port has a deterministic walk.
+/// Pekko keeps the listeners in a `TreeSet[ActorRef]`, so the walk of
+/// [`WithSubscribers`] and the deliveries of [`Subscribers::broadcast`] follow
+/// `ActorRef.compareTo`, and two references that compare equal are one
+/// listener. The set keeps its actors sorted by that order.
 pub struct Subscribers {
   actors: Vec<ActorRef>,
 }
@@ -103,13 +110,15 @@ impl Subscribers {
   }
 
   fn add(&mut self, actor: ActorRef) {
-    if !self.actors.iter().any(|existing| existing == &actor) {
-      self.actors.push(actor);
+    if let Err(index) = self.actors.binary_search_by(|existing| existing.compare_to(&actor)) {
+      self.actors.insert(index, actor);
     }
   }
 
   fn remove(&mut self, actor: &ActorRef) {
-    self.actors.retain(|existing| existing != actor);
+    if let Ok(index) = self.actors.binary_search_by(|existing| existing.compare_to(actor)) {
+      self.actors.remove(index);
+    }
   }
 
   fn for_each(&self, with_subscribers: &WithSubscribers) {

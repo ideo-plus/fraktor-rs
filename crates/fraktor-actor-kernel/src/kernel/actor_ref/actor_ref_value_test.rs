@@ -170,3 +170,46 @@ fn a_weak_handle_does_not_keep_the_actor_alive() {
   drop(original);
   assert!(weak.upgrade().is_none(), "no handle to the actor is left");
 }
+
+fn reference_at(id: u64, system: &str, elements: &[&str], uid: i32) -> ActorRef {
+  let root = RootActorPath::new(Address::new("pekko", system));
+  let path = elements.iter().fold(ActorPath::from_root(root), |path, element| path.with_child(element));
+  ActorRef::new(id, 0, Arc::new(path), Arc::new(SilentBoundary)).with_uid(uid)
+}
+
+// Pekko v2.0.0 ActorPath.scala:335-339 and :509-522, ActorRef.scala:127-131.
+#[test]
+fn compare_to_orders_by_the_last_name_first_as_pekko_does() {
+  let xb = reference_at(1, "S", &["user", "x", "b"], 1);
+  let ya = reference_at(2, "S", &["user", "y", "a"], 1);
+  assert_eq!(xb.compare_to(&ya), Ordering::Greater, "the leaf `b` decides before the parents `x` and `y`");
+  assert_eq!(ya.compare_to(&xb), Ordering::Less);
+}
+
+#[test]
+fn compare_to_orders_the_path_that_reaches_its_root_first_after_the_other() {
+  let a = reference_at(1, "S", &["a"], 1);
+  let aa = reference_at(2, "S", &["a", "a"], 1);
+  assert_eq!(a.compare_to(&aa), Ordering::Greater, "a root compares greater than a child path");
+  assert_eq!(aa.compare_to(&a), Ordering::Less);
+  let root = reference_at(3, "S", &[], 0);
+  assert_eq!(root.compare_to(&a), Ordering::Greater);
+}
+
+#[test]
+fn compare_to_compares_two_roots_by_their_text() {
+  let a = reference_at(1, "A", &["user"], 1);
+  let b = reference_at(2, "B", &["user"], 1);
+  assert_eq!(a.compare_to(&b), Ordering::Less, "pekko://A/ sorts before pekko://B/");
+  assert_eq!(b.compare_to(&a), Ordering::Greater);
+}
+
+#[test]
+fn compare_to_breaks_a_tie_of_paths_with_the_signed_uid() {
+  let earlier = reference_at(1, "S", &["user", "a"], -5);
+  let later = reference_at(2, "S", &["user", "a"], 3);
+  assert_eq!(earlier.compare_to(&later), Ordering::Less);
+  assert_eq!(later.compare_to(&earlier), Ordering::Greater);
+  let same = reference_at(3, "S", &["user", "a"], 3);
+  assert_eq!(later.compare_to(&same), Ordering::Equal, "the handle identity does not take part");
+}
