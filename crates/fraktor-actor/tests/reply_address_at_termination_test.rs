@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The temporary reply address of an ask, in the shape of a run against Pekko
+//! v2.0.0 (pekko-actor_3 2.0.0): an actor in one system receives a short ask
+//! and never answers, and an actor in another system watches the reply
+//! address it was asked from.
+//!
+//! In a system that keeps running, the ask expires at its deadline with an
+//! `AskTimeoutException`, and an answer completes it; either way the watcher
+//! receives `Terminated` for the reply address, as `PromiseActorRef.stop`
+//! does from the future's `onComplete` (`pattern/AskSupport.scala` L654-678,
+//! L742-745). ScatterGatherFirstCompleted asks each routee through the same
+//! reply address, so its asker is checked the same way.
+//!
+//! These cases are not ported from a single Pekko spec file and are not
+//! counted in the ledger.
+
+use core::time::Duration;
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Status, Terminated};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
+use fraktor_actor_kernel::kernel::routing::{AddRoutee, AskTimeoutException, Routee};
+use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_port::Clock;
+use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_kit::TestProbe;
+
+const ASK_TIMEOUT: Duration = Duration::from_millis(200);
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Never answers, and tells `probe` the reply address it was asked from.
+struct Silent {
+  probe: ActorRef,
+}
+
+impl Actor for Silent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.probe.tell(context.sender(), context.self_ref());
+  }
+}
+
+struct AskFixture {
+  asking: FraktorSpec,
+  watching: FraktorSpec,
+  pending: AskFuture,
+  reply_address: ActorRef,
+  watcher: TestProbe,
+}
+
+// Asks a silent actor in the asking system, and watches the reply address
+// from a probe in the watching system.
+fn start_ask(name: &str) -> AskFixture {
+  let mut asking = FraktorSpec::new(&format!("{name}Asking"));
+  let mut watching = FraktorSpec::new(&format!("{name}Watching"));
+  let mut captured = TestProbe::new(asking.system_mut());
+  let reporter = captured.ref_handle();
+  let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
+
+  let pending = silent.ask_with_timeout("question", Timeout::new(ASK_TIMEOUT));
+  let reply_address = captured.expect_msg_type::<ActorRef>();
+  let mut watcher = TestProbe::new(watching.system_mut());
+  watcher.watch(&reply_address);
+  watcher.expect_no_message(Duration::from_millis(50));
+  assert!(!pending.is_completed(), "the ask is pending before its deadline");
+  AskFixture { asking, watching, pending, reply_address, watcher }
+}
+
+impl AskFixture {
+  fn assert_watcher_told(&mut self) {
+    let terminated = self.watcher.expect_msg_terminated_within(Duration::from_secs(1));
+    assert_eq!(terminated.target(), &self.reply_address);
+    assert!(terminated.existence_confirmed());
+    assert!(!terminated.address_terminated());
+    self.watcher.expect_no_message(Duration::from_millis(100));
+  }
+
+  fn finish(mut self) {
+    self.watching.terminate();
+    self.asking.terminate();
+  }
+}
+
+#[test]
+fn an_ask_in_a_running_system_expires_at_its_deadline_and_tells_the_watcher() {
+  let mut fixture = start_ask("AskExpires");
+
+  let outcome = fixture.pending.try_await_result(WAIT);
+  assert!(matches!(outcome, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {outcome:?}");
+  fixture.assert_watcher_told();
+  fixture.finish();
+}
+
+#[test]
+fn an_answered_ask_in_a_running_system_completes_and_tells_the_watcher() {
+  let mut fixture = start_ask("AskAnswered");
+
+  fixture.reply_address.tell("answer", fixture.asking.system().dead_letters());
+  let answer = fixture.pending.try_await_result(WAIT).expect("the answer completes the ask");
+  assert_eq!(answer.downcast_ref::<&str>(), Some(&"answer"));
+  fixture.assert_watcher_told();
+  fixture.finish();
+}
+
+const WITHIN: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct ManualClock(Mutex<Duration>);
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    *self.0.lock().unwrap()
+  }
+}
+
+type Shared<T> = Arc<Mutex<Vec<T>>>;
+
+// A routee in the watching system that never answers, watches the reply
+// address it is asked from, and records the `Terminated` notices it gets.
+struct SilentWatchingRoutee {
+  reply_addresses: Shared<ActorRef>,
+  notices: Shared<Terminated>,
+}
+
+impl Actor for SilentWatchingRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(notice) = message.downcast_ref::<Terminated>() {
+      self.notices.lock().unwrap().push(notice.clone());
+    } else {
+      let reply_address = context.sender();
+      context.watch(&reply_address);
+      self.reply_addresses.lock().unwrap().push(reply_address);
+    }
+  }
+}
+
+struct ScatterGatherFixture {
+  asking: ActorSystem,
+  watching: ActorSystem,
+  clock: Arc<ManualClock>,
+  routee: ActorRef,
+  reply_address: ActorRef,
+  notices: Shared<Terminated>,
+  replies: Shared<Message>,
+}
+
+// Asks a scatter-gather pool in the asking system whose only routee lives in
+// the watching system. The asker lives in the watching system too, so it
+// outlives the asking one.
+fn start_scatter_gather(name: &str) -> ScatterGatherFixture {
+  let mut asking = ActorSystem::new(&format!("{name}Asking"), Arc::new(ChannelBoundary::new()));
+  let clock = Arc::new(ManualClock::default());
+  asking.set_clock(clock.clone());
+  let mut watching = ActorSystem::new(&format!("{name}Watching"), Arc::new(ChannelBoundary::new()));
+
+  let reply_addresses = Shared::<ActorRef>::default();
+  let notices = Shared::<Terminated>::default();
+  let routee = watching.actor_of({
+    let reply_addresses = reply_addresses.clone();
+    let notices = notices.clone();
+    Props::new(move || SilentWatchingRoutee { reply_addresses: reply_addresses.clone(), notices: notices.clone() })
+  });
+  let pool = asking.actor_of(Props::empty().with_router(RouterConfig {
+    pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
+    nr_of_instances: 0,
+    router_dispatcher: None,
+  }));
+  let replies = Shared::<Message>::default();
+  let asker = watching.function_ref("asker", {
+    let replies = replies.clone();
+    move |_, message| replies.lock().unwrap().push(message)
+  });
+  pool.tell(AddRoutee::new(Routee::ActorRef(routee.clone())), asker.clone());
+  asking.run_until_idle();
+  pool.tell("question", asker);
+  asking.run_until_idle();
+  watching.run_until_idle();
+
+  let reply_address = reply_addresses.lock().unwrap().pop().expect("the routee received the question");
+  assert!(notices.lock().unwrap().is_empty(), "the reply address is alive while the question is pending");
+  assert!(replies.lock().unwrap().is_empty(), "the asker has no answer while the question is pending");
+  ScatterGatherFixture { asking, watching, clock, routee, reply_address, notices, replies }
+}
+
+impl ScatterGatherFixture {
+  fn run(&mut self) {
+    self.asking.run_until_idle();
+    self.watching.run_until_idle();
+  }
+
+  fn take_reply(&self) -> Message {
+    let replies = core::mem::take(&mut *self.replies.lock().unwrap());
+    assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
+    replies.into_iter().next().expect("checked above")
+  }
+
+  fn assert_watcher_told(&self) {
+    let notices = core::mem::take(&mut *self.notices.lock().unwrap());
+    assert_eq!(notices.len(), 1, "the watcher gets exactly one Terminated for the reply address");
+    assert_eq!(notices[0].target(), &self.reply_address);
+    assert!(notices[0].existence_confirmed());
+    assert!(!notices[0].address_terminated());
+  }
+
+  fn finish(mut self) {
+    drop(self.asking.terminate());
+    drop(self.watching.terminate());
+  }
+}
+
+#[test]
+fn a_scatter_gather_in_a_running_system_expires_at_within_and_tells_the_watcher() {
+  let mut fixture = start_scatter_gather("ScatterGatherExpires");
+
+  *fixture.clock.0.lock().unwrap() = WITHIN - Duration::from_nanos(1);
+  fixture.run();
+  assert!(fixture.replies.lock().unwrap().is_empty(), "the asker waits until within elapses");
+
+  *fixture.clock.0.lock().unwrap() = WITHIN;
+  fixture.run();
+  let reply = fixture.take_reply();
+  let cause = reply.downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
+  assert!(cause.downcast_ref::<AskTimeoutException>().is_some(), "the ask fails with AskTimeoutException: {cause}");
+  fixture.assert_watcher_told();
+  fixture.finish();
+}
+
+#[test]
+fn an_answered_scatter_gather_in_a_running_system_completes_and_tells_the_watcher() {
+  let mut fixture = start_scatter_gather("ScatterGatherAnswered");
+
+  fixture.reply_address.tell("answer", fixture.routee.clone());
+  fixture.run();
+  let reply = fixture.take_reply();
+  assert_eq!(reply.downcast_ref::<&str>(), Some(&"answer"));
+  fixture.assert_watcher_told();
+
+  *fixture.clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
+  fixture.run();
+  assert!(fixture.replies.lock().unwrap().is_empty(), "the deadline does not answer again");
+  assert!(fixture.notices.lock().unwrap().is_empty(), "the reply address is not reported twice");
+  fixture.finish();
+}
