@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
 
-// RED tests demonstrating the user-observable differences between Apache Pekko
-// v2.0.0 `ManagedActorClassification` + `ActorClassificationUnsubscriber`
-// (`EventBus.scala:366-383,427-430`, `ActorClassificationUnsubscriber.scala:55-61`,
-// `DeathWatch.scala:36-80`) and fraktor's current `ActorEventBus::unsubscribe`
-// (`actor_event_bus.rs:166-177`). See #1641.
+//! The watch timing of `ActorEventBus` on a partial `unsubscribe` (#1641),
+//! as Apache Pekko v2.0.0 `ManagedActorClassification` and
+//! `ActorClassificationUnsubscriber` behave (`EventBus.scala:366-383`,
+//! `:427-430`, `ActorClassificationUnsubscriber.scala:55-61`), observed by
+//! running the original (`docs/design/issue-1641-actor-event-bus-unwatch-timing.md`).
 
 use core::time::Duration;
 
