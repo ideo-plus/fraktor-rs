@@ -40,6 +40,7 @@ use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::setup::Setup;
 
 use super::ActorSystem;
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::tests::ChannelBoundary;
 
 /// The stage 4b red unit tests (design of #234, section 11.13.12).
@@ -884,7 +885,7 @@ impl Actor for PanicsOnRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     panic!("simulated failure of postRestart");
   }
 }
@@ -1006,7 +1007,7 @@ impl Actor for CountsPostStopAndPanicsOnRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     panic!("simulated failure of postRestart");
   }
 
@@ -1224,7 +1225,7 @@ impl Actor for CountsLifecycleHooks {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -1632,7 +1633,7 @@ impl Actor for ReportsItsOwnLiveness {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("post_restart", context.is_terminated(&me)));
   }
@@ -1662,7 +1663,7 @@ impl Actor for StartsLiveChild {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("post_restart", context.is_terminated(&me)));
   }
@@ -1869,7 +1870,7 @@ impl Actor for CountsSupervisorRestarts {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -2111,7 +2112,7 @@ impl Actor for StartsKidUnderPanickingDecider {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -2178,7 +2179,7 @@ impl Actor for RecordsRestartOrder {
     self.order.lock().unwrap().push(self.label);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.order.lock().unwrap().push("restarted");
   }
 }
@@ -2374,7 +2375,7 @@ impl Actor for KeepsChildrenOnRestart {
   ) {
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -2630,7 +2631,7 @@ impl Actor for CountsRestarts {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 }

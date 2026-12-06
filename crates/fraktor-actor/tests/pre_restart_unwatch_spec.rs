@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Terminated};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -130,7 +131,7 @@ impl Actor for MultiChildDefaultPreRestartParent {
     self.parent_post_stop_count.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
   }
@@ -167,7 +168,7 @@ impl Actor for WatchWithDefaultPreRestartParent {
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child);
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
   }
@@ -199,7 +200,7 @@ impl Actor for SharedChildDefaultPreRestartParent {
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child);
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
   }
@@ -238,7 +239,7 @@ impl Actor for NonChildWatchParent {
     let _ = context.watch(&self.outsider);
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
   }
@@ -284,7 +285,7 @@ impl Actor for OverriddenPreRestartWithoutUnwatchParent {
     self.post_stop_with_context(context);
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
   }

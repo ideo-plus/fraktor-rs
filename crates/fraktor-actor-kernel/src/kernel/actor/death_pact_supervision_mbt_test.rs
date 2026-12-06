@@ -62,6 +62,7 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::{
   actor::{
     logging::{Error, LogEvent},
@@ -183,7 +184,7 @@ impl Actor for Monitor {
 
   fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.recorded.lock().restarts += 1;
   }
 }

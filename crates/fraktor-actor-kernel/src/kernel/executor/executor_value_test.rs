@@ -23,6 +23,7 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::AcquireCell;
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::UnwindCatcher;
 
@@ -1410,7 +1411,7 @@ impl Actor for RecoveringParent {
     });
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let mut observations = self.observations.lock().unwrap();
     let depth = observations.active_recoveries;
     observations.restarts += 1;
@@ -1761,6 +1762,7 @@ mod uid_clash_restart {
   //! `crates/fraktor-actor/tests/uid_clash_test.rs`: the ported case owns the
   //! "no bogus Terminated" contract, and these read the individual steps it
   //! rests on so a partial implementation shows up as a focused failure.
+  use crate::kernel::supervision::FailureCause;
 
   use std::sync::Mutex;
 
@@ -1852,7 +1854,7 @@ mod uid_clash_restart {
       }
     }
 
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       // Read the old grandchild from shared state, not `self`: the replacement
       // is a fresh instance whose own `grandchild` is still `None` at this
       // point, so only the shared handle reaches the instance that stopped it.
@@ -2076,7 +2078,7 @@ impl Actor for FailingRestartStasher {
     context.stash();
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     panic!("the replacement fails (expected)");
   }
 }
@@ -2122,6 +2124,7 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
 // work a run leaves, the stop of a running actor, and a panic that no
 // catcher catches.
 mod stage3 {
+  use crate::kernel::supervision::FailureCause;
   use std::panic;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
@@ -2337,7 +2340,7 @@ mod stage3 {
       }
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.log.lock().unwrap().push(String::from("restarted"));
     }
   }
@@ -2432,7 +2435,7 @@ mod stage3 {
       self.log.lock().unwrap().push(std::format!("post_stop from {}", context.sender().path().name()));
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.log.lock().unwrap().push(String::from("restarted"));
     }
   }
@@ -2959,6 +2962,7 @@ mod stage3 {
 // suspended.
 mod stage4a {
   use super::{arm_observation, observed_run_one, observed_run_task, observed_run_until_idle, take_observation};
+  use crate::kernel::supervision::FailureCause;
   use alloc::boxed::Box;
   use core::time::Duration;
   use std::string::String;
@@ -3119,7 +3123,7 @@ mod stage4a {
       }
     }
 
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
       if self.post_restart_runs_pre_start {
         self.pre_start(context);
@@ -4233,7 +4237,7 @@ mod stage4a {
     ) {
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.restarts.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -4354,7 +4358,7 @@ mod stage4a {
       self.log.lock().unwrap().push(String::from("post_stop"));
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.log.lock().unwrap().push(String::from("post_restart"));
     }
   }
@@ -4505,7 +4509,7 @@ mod stage4a {
       self.post_stop_with_context(context);
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
       if self.instance == 2 {
         panic!("inline child post_restart failed");
@@ -4782,7 +4786,7 @@ mod stage4a {
       context.sender().tell(self.number, context.self_ref());
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       match self.number {
         | 2 => panic!("instance 2 hook failure"),
         | 3 => std::panic::panic_any(String::from("instance 3 hook failure")),
@@ -5115,7 +5119,7 @@ mod stage4a {
       // Keep children alive across the restart so Terminate enters termination wait.
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       if self.number == 2 {
         panic!("fatal post_restart failure");
       }
@@ -5337,7 +5341,7 @@ mod stage4a {
         }
       }
 
-      fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
         if self.number == 2 {
           panic!("post_restart failure marks fatal");
         }
@@ -5582,7 +5586,7 @@ mod stage4a {
       }
     }
 
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
       if let Some((props, name)) = self.respawn.clone() {
         let outcome = match context.actor_of(props, name) {
@@ -5927,7 +5931,7 @@ mod stage4a {
       context.stop_children();
     }
 
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
       self.pre_start(context);
     }
@@ -6183,7 +6187,7 @@ mod stage4a {
       context.stop_children();
     }
 
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
       let mailbox = self.mailbox.lock().unwrap().upgrade().expect("x's mailbox is alive");
       if self.instance == 2 {
@@ -6396,7 +6400,7 @@ mod stage4a {
       self.post_stop_with_context(context);
     }
 
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
       self.pre_start(context);
     }
@@ -9896,7 +9900,7 @@ fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
       let frame = Mark("frame", Arc::clone(&self.log));
       context.change_behavior(move |_, _| frame.fail());
     }
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       if self.reject_timeout {
         context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(100_000_000)));
       } else {
