@@ -19,7 +19,7 @@ fraktor は HOCON の設定体系を作らない（`docs/decisions/scala-java-to
 | `system.settings` | `ActorSystem::settings()` |
 | `Settings.name`、`Settings.setup` | `Settings::name()`、`Settings::setup()` |
 | `config.root.render(...)` | 名前と、setup のそれぞれの `Debug` を並べた文字列。そのため `Setup` は `Debug` を上位の trait に持つ |
-| `Settings.toString` | `Settings` の `Display`。描いた文字列の中の利用者の名前を `<username>` に置き換える |
+| `Settings.toString` | `Settings` の `Display`。描いた文字列の中の利用者の名前を `<username>` に置き換える。`Debug` も同じ伏せた文字列を出す（導出の `Debug` だと利用者の名前と setup がそのまま出るため） |
 | `System.getProperty("user.name")` | `ShardBoundary::user_name()`。kernel は `no_std` なので、利用者の名前は境界が渡す。std の境界（`fraktor_actor::adaptor::ChannelBoundary` と tokio の境界）は `fraktor_actor_adaptor_std::user_name()` を返す。名前は環境変数 `USER`、次に `LOGNAME`（Windows は `USERNAME`）から読む。境界が名前を持たないとき、または名前が空のときは置き換えない（空の名前で置き換えると、全部の文字の間に印が入る） |
 | `logConfiguration()` | `ActorSystem::log_configuration()`。出どころ `org.apache.pekko.actor.ActorSystemImpl(<名前>)`、class 0 の `Info` を系の event stream に出す |
 | ケース 20 の `pekko.test.java.property.home` | 試験の中の setup `JavaPropertyHome`。ホームのパスを持ち、`Debug` で設定の文字列に現れる |
@@ -28,7 +28,7 @@ fraktor は HOCON の設定体系を作らない（`docs/decisions/scala-java-to
 ## 写さないもの
 
 - `pekko.log-config-on-start`（`:1105`）：対応する設定の項目が無い。`log_configuration()` は利用者が呼ぶ
-- 環境変数の値を描かないこと（`setShowEnvVariableValues(false)`）：fraktor の設定は環境変数を置き換えないので、描く値に環境変数の値が入る道が無い
+- 環境変数の値を描かないこと（`setShowEnvVariableValues(false)`）：原典が隠すのは、HOCON の `${?ENV}` の置き換えで設定に入った環境変数の値である。fraktor の設定は環境変数を自動では置き換えないので、この置き換えに当たるものは無い。利用者が環境変数から読んで setup に入れた値（ケース 20 の `JavaPropertyHome` のホームなど）は、その setup の `Debug` のとおりに描かれる。伏せるのは利用者の名前だけで、原典と同じである
 - HOCON の描き方そのもの（鍵の並び、引用の規則）：setup の並びは `TypeId` の順で、ビルドをまたいで安定しない。ケース 20 は並びを見ない
 
 ## 試験

@@ -47,6 +47,13 @@ fn replaces_the_user_name_with_a_marker() {
 }
 
 #[test]
+fn the_debug_form_is_redacted_as_well() {
+  let text = alloc::format!("{:?}", settings(Some("alice")));
+  assert!(!text.contains("alice"), "{text}");
+  assert!(text.contains("<username>"), "{text}");
+}
+
+#[test]
 fn an_empty_user_name_redacts_nothing() {
   assert_eq!(settings(Some("")).to_string(), settings(None).to_string());
 }

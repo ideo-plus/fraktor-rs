@@ -46,7 +46,7 @@ const REDACTED_USER_NAME: &str = "<username>";
 /// user running the process is replaced by `<username>`, so the text can go
 /// to a log. The user name is the one the system's shard boundary reports;
 /// a boundary that reports none leaves the text unredacted.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
   name: String,
   setup: ActorSystemSetup,
@@ -91,5 +91,13 @@ impl fmt::Display for Settings {
       | Some(user_name) => formatter.write_str(&text.replace(user_name.as_str(), REDACTED_USER_NAME)),
       | None => formatter.write_str(&text),
     }
+  }
+}
+
+/// The `Debug` form is the redacted text, so a diagnostic log does not show
+/// the user name either.
+impl fmt::Debug for Settings {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.debug_tuple("Settings").field(&format_args!("{self}")).finish()
   }
 }
