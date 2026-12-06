@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Run real check_pr_queue.py processes against a temporary queue (#1317)."""
+"""Run real heavy-queue processes against a temporary queue (#1317).
+
+HEAVY_QUEUE_UNDER_TEST points the suite at another copy, such as
+~/.local/bin/heavy-queue.
+"""
 
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,8 +18,9 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 
-QUEUE = Path(__file__).resolve().parent / "check_pr_queue.py"
-# Records its start, then holds its slot until the test creates release-<name>.
+QUEUE = Path(os.environ.get("HEAVY_QUEUE_UNDER_TEST") or Path(__file__).resolve().parent / "check_pr_queue.py")
+# Records its start, holds its slot until the test creates release-<name>, then
+# creates done-<name>.
 WORK = (
     "import os, sys, time\n"
     "log, name = sys.argv[1], sys.argv[2]\n"
@@ -22,6 +28,7 @@ WORK = (
     "release = os.path.join(os.path.dirname(log), 'release-' + name)\n"
     "while not os.path.exists(release):\n"
     "    time.sleep(0.05)\n"
+    "open(os.path.join(os.path.dirname(log), 'done-' + name), 'w').close()\n"
 )
 TIMEOUT = 30.0
 
@@ -44,22 +51,28 @@ class CheckPrQueueTest(unittest.TestCase):
         self.processes: list[subprocess.Popen] = []
         self.addCleanup(self.release_all)
 
-    def env(self, slots: int) -> dict[str, str]:
-        return {
-            **os.environ,
-            "FRAKTOR_CHECK_PR_QUEUE_DIR": str(self.queue),
-            "FRAKTOR_CHECK_PR_SLOTS": str(slots),
+    def env(self, slots: int | None) -> dict[str, str]:
+        env = {
+            name: value for name, value in os.environ.items()
+            if name not in ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR")
         }
+        env["HEAVY_QUEUE_DIR"] = str(self.queue)
+        if slots is not None:
+            env["HEAVY_QUEUE_SLOTS"] = str(slots)
+        return env
 
     def tickets(self) -> int:
         return len(list(self.queue.glob("*.ticket"))) if self.queue.is_dir() else 0
 
-    def start(self, name: str, slots: int) -> subprocess.Popen:
+    def start(
+        self, name: str, slots: int | None, exclusive: bool = False, env: dict[str, str] | None = None,
+    ) -> subprocess.Popen:
         expected = self.tickets() + 1
+        flags = ["--exclusive"] if exclusive else []
         with self.stderr(name).open("w", encoding="utf-8") as stderr:
             process = subprocess.Popen(
-                [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
-                env=self.env(slots), stderr=stderr,
+                [sys.executable, str(QUEUE), "run", *flags, "--", sys.executable, "-c", WORK, str(self.log), name],
+                env=env or self.env(slots), stderr=stderr,
             )
         self.processes.append(process)
         wait_until(lambda: self.tickets() == expected)
@@ -78,7 +91,7 @@ class CheckPrQueueTest(unittest.TestCase):
         (self.workspace / f"release-{name}").touch()
 
     def release_all(self) -> None:
-        for name in "abc":
+        for name in "abcd":
             self.release(name)
         for process in self.processes:
             process.wait(timeout=TIMEOUT)
@@ -90,8 +103,8 @@ class CheckPrQueueTest(unittest.TestCase):
     def test_limit_one_runs_one_at_a_time_in_enqueue_order(self) -> None:
         a, b, c = (self.start(name, slots=1) for name in "abc")
         wait_until(lambda: self.started() == ["a"])
-        wait_until(lambda: "順番待ち 1 番目（同時実行の上限 1" in self.reported("b"))
-        wait_until(lambda: "順番待ち 2 番目" in self.reported("c"))
+        wait_until(lambda: "順番待ち（前に 1 本、同時実行の上限 1" in self.reported("b"))
+        wait_until(lambda: "順番待ち（前に 2 本" in self.reported("c"))
         self.assertEqual(self.started(), ["a"])
         self.assertIn(f"pid {a.pid}", self.reported("c"))
         self.release("a")
@@ -109,7 +122,7 @@ class CheckPrQueueTest(unittest.TestCase):
         for name in "abc":
             self.start(name, slots=2)
         wait_until(lambda: sorted(self.started()) == ["a", "b"])
-        wait_until(lambda: "順番待ち 1 番目（同時実行の上限 2" in self.reported("c"))
+        wait_until(lambda: "順番待ち（前に 2 本、同時実行の上限 2" in self.reported("c"))
         self.assertEqual(sorted(self.started()), ["a", "b"])
 
     def test_ticket_of_a_dead_owner_is_removed_instead_of_blocking(self) -> None:
@@ -130,7 +143,7 @@ class CheckPrQueueTest(unittest.TestCase):
         wait_until(lambda: self.started() == ["a"])
         (self.queue / ".sequence").write_text("", encoding="utf-8")
         self.start("b", slots=1)
-        wait_until(lambda: "順番待ち 1 番目" in self.reported("b"))
+        wait_until(lambda: "順番待ち（前に 1 本" in self.reported("b"))
         self.assertEqual(self.started(), ["a"])
 
     def test_status_lists_running_and_waiting_runs(self) -> None:
@@ -150,6 +163,66 @@ class CheckPrQueueTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 3)
 
+
+    def test_default_limit_is_one(self) -> None:
+        self.start("a", slots=None)
+        self.start("b", slots=None)
+        wait_until(lambda: self.started() == ["a"])
+        wait_until(lambda: "同時実行の上限 1" in self.reported("b"))
+        self.assertEqual(self.started(), ["a"])
+
+    def test_fraktor_check_pr_slots_is_read_when_the_generic_name_is_unset(self) -> None:
+        env = {**self.env(None), "FRAKTOR_CHECK_PR_SLOTS": "2"}
+        self.start("a", slots=None, env=env)
+        self.start("b", slots=None, env=env)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+
+    def test_exclusive_run_waits_until_the_running_ones_end(self) -> None:
+        self.start("a", slots=2)
+        self.start("b", slots=2)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        self.start("c", slots=2, exclusive=True)
+        wait_until(lambda: "順番待ち（前に 2 本" in self.reported("c"))
+        self.release("a")
+        wait_until(lambda: "順番待ち（前に 1 本" in self.reported("c"))
+        self.assertEqual(sorted(self.started()), ["a", "b"])
+        self.release("b")
+        wait_until(lambda: self.started()[-1:] == ["c"])
+
+    def test_nothing_runs_beside_an_exclusive_run_and_nothing_overtakes_it(self) -> None:
+        self.start("a", slots=3)
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b", slots=3, exclusive=True)
+        self.start("c", slots=3)
+        wait_until(lambda: "[独占]" in self.reported("c"))
+        self.assertEqual(self.started(), ["a"])
+        self.release("a")
+        wait_until(lambda: self.started() == ["a", "b"])
+        wait_until(lambda: "前に 1 本" in self.reported("c") and self.reported("c").count("前の札") >= 2)
+        self.assertEqual(self.started(), ["a", "b"])
+        self.release("b")
+        wait_until(lambda: self.started() == ["a", "b", "c"])
+
+    def test_killed_queue_process_gives_its_slot_back(self) -> None:
+        a = self.start("a", slots=1)
+        self.start("b", slots=1, exclusive=True)
+        wait_until(lambda: self.started() == ["a"])
+        os.kill(a.pid, signal.SIGKILL)
+        a.wait(timeout=TIMEOUT)
+        wait_until(lambda: self.started() == ["a", "b"])
+        self.assertEqual(self.tickets(), 1)
+        # The command of the killed queue process is an orphan no cleanup waits for.
+        self.release("a")
+        wait_until(lambda: (self.workspace / "done-a").exists())
+
+    def test_status_marks_an_exclusive_ticket(self) -> None:
+        a = self.start("a", slots=1, exclusive=True)
+        listing = subprocess.run(
+            [sys.executable, str(QUEUE), "status"], env=self.env(1),
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn("[独占]", listing)
 
 if __name__ == "__main__":
     unittest.main()
