@@ -4621,10 +4621,10 @@ nodes:
     module: actor-tests
     class: PatternSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: "原典8件は gracefulStop・pattern.after・pattern.timeout を試すが、fraktor にどれも無く移植できない（#1271 で確認、#1303）。"
+    reason: "原典8件を移し8件とも成功している。どのケースも停止のメッセージの送り手を観測しないので移植済みのケースに数えるが、graceful_stop の送り手が原典の noSender と違う一時的なずれ（#1478、docs/pekko-differences.md）があるので、差の一覧の決まり（ノードの green はノード単位）どおり #1478 が閉じるまで green にしない。直す PR で green に戻す。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-latch']
     premise_flags: ['eventually']
@@ -4632,14 +4632,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/pattern_spec.rs
+  goal: G0issue1303
 - id: actor-tests/src/test/java/org/apache/pekko/pattern/PatternsTest.java
   name: actor-tests:PatternsTest
   kind: test
@@ -4753,10 +4753,10 @@ nodes:
     module: actor-tests
     class: PipeToSpec
     test_cases_approx: 10
-  status: green
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典10件を移し10件とも成功している。どのケースも AskFuture::pipe_to の送り手を観測しないので移植済みのケースに数えるが、AskFuture::pipe_to の送り手が原典の noSender と違う一時的なずれ（#1478、docs/pekko-differences.md）があるので、差の一覧の決まり（ノードの green はノード単位）どおり #1478 が閉じるまで green にしない。直す PR で green に戻す。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'test-probe', 'last-sender']
     premise_flags: []
@@ -4772,7 +4772,6 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/pipe_to_spec.rs
   goal: G0issue303
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/PrettyDurationSpec.scala
   name: actor-tests:PrettyDurationSpec
   kind: test
