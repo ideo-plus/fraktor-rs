@@ -1,6 +1,6 @@
 # 系の終了の入口を1つにする（項目2226 の型 3、構造の案）
 
-> **状態：未承認の案。** オーナーは構造の案をまだ承認していない（元帥 msg_07c85cc6688a）。この文書は設計だけで、製品のコードは変えない。行番号はすべて main `1c05eca02` のもの。
+> **状態：未承認の案。** オーナーは構造の案をまだ承認していない（元帥 msg_07c85cc6688a）。判断待ちだった D1〜D4 は、元帥が決めた（msg_93f62a917add、§9）。S0 は承認済みの一括移植の範囲として着手する。この文書は設計だけで、製品のコードは変えない。行番号はすべて main `1c05eca02` のもの。
 
 ## 1. 目的と範囲
 
@@ -215,7 +215,7 @@ impl SharedTables {
 
 | 今の口 | まとめた後 |
 |---|---|
-| `ActorSystem::terminate` | `lend(begin_termination(Requested))`。呼んだのが最外の permit なら、`with_permit` の後半が区切りで `run_until_idle` を回し、`finish_termination` まで進める（D1） |
+| `ActorSystem::terminate` | `lend(begin_termination(Requested))` だけ。原典どおり始めるだけで、回しきらない（D1）。区切りは `finish_termination` が要るときだけ走り、仕事を回すのは呼んだ側の駆動（`run_one`・`run_until_idle`・`close`・`drive_async`）である |
 | `close` | `terminate()` と同じ始め方をして、今と同じく `WaitDeadline` で `run_one` を回す |
 | `Drop` | `begin_termination(Requested)` のあと、今と同じく `try_lend` で区切りを1回作る |
 | 起動の失敗・testkit | `terminate()` のまま（中身が変わる） |
@@ -248,8 +248,8 @@ impl SharedTables {
 | S3 | `begin_termination` を入れる。guardian の停止と予約（`reserve_termination`、`termination_reserved`）をそこへ移す。§5.4 の新しい仕事（止める側と見張る側の分離、3つの枝の `branch_complete` の判定、フックの後の `/system` の段と root の段）を作る | `system_termination.qnt`、`child_terminated_siblings.qnt` | ― |
 | S4 | `terminate_system` の同期の押し切り（`drive_branch`、`deliver_pending_notices`、`drive_termination_hooks`）を消し、`ActorSystem::terminate` を `begin_termination` に替える。`in_run_depth > 0 \|\| driving_termination_callbacks` の例外も消す | `terminate_from_receive.qnt`（#708 の `reenterTerminateBugAtOnce`）、`termination_callback_end.qnt`（#836 の `terminateBugEnds`）、`actor_system_close.qnt`、`tokio_tick_shutdown.qnt` | 受信と callback の中で「その場で終える」action（区切りの外の finish は、書けば §8.3 の検査で落ちる） |
 | S5 | 致命の経路を `begin_termination(Fatal)` にまとめる。`finish_fatal_termination` と `FatalDelivery` の `ShutdownRequested` を消す。使い回した permit の境で panic に気づく仕組み（`with_reused_permit`）は残す | `fatal_delivery.qnt`、`fatal_delivery_contexts.qnt`（#737 の4つの場合） | 場合 3 の「終了の最中は始めない」 |
-| S6 | CoordinatedShutdown を `terminate()` につなぐ（#1261 と同じ PR か、その後） | `coordinated_shutdown_tasks.qnt`、原典 `CoordinatedShutdownSpec` | ― |
-| S7 | 新しい Quint 仕様 `system_lifecycle.qnt` を1つ書く。始める口・通知・区切り・終える口を action にし、「`Closed` の前に callback の区間が開いていない」「`finish` は区切りでだけ取れる」を不変条件にする。S4 で役目を終えた `terminate_from_receive.qnt` は、ここに吸収するか残すかを決める（D3） | 新しい MBT と、壊した版を退ける負の対照 | ― |
+| S6 | CoordinatedShutdown を `terminate()` につなぐ。#1261 がマージされた後に、別の PR で行う（D4） | `coordinated_shutdown_tasks.qnt`、原典 `CoordinatedShutdownSpec` | ― |
+| S7 | 新しい Quint 仕様 `system_lifecycle.qnt` を1つ書く。始める口・通知・区切り・終える口を action にし、「`Closed` の前に callback の区間が開いていない」「`finish` は区切りでだけ取れる」を不変条件にする。作り直しで書けなくなる bug の action（`reenterTerminateBugAtOnce`・`terminateBugEnds` など）は、負の対照としてここに移す。`terminate_from_receive.qnt`・`termination_callback_end.qnt` とその MBT は、この仕様とその MBT に入れ替える（.qnt と MBT は 1:1 のまま。D3） | 新しい MBT と、壊した版を退ける負の対照 | ― |
 
 この順にする理由は2つある。
 
@@ -286,17 +286,17 @@ impl SharedTables {
 
 - 製品のコード：`executor_value.rs`（9672 行）のうち、終了にかかわる約 600 行（`:3478-3600`、`:3901-3980`、`:6385-6450`、`:7040-7080`、`:7410-7900`、`:9340-9650`）を書き換える。新しいファイルは `system_lifecycle.rs` の1つで、`gated_executor.rs` に `SettlePoint` を足す。
 - 新しく作る仕事：§5.4 の4つ。とくに、フックの後の `/system` の段と root の段を通知で進める道は、今は無い。今ある道を付け替えるだけでは済まないので、S3 がいちばん大きくなる見込みである。
-- 試験：`.terminate()` を呼ぶ試験は 149 ファイル・736 か所ある（`grep`、main `1c05eca02`）。そのうち直後の3行で `is_terminated()` か `is_completed()` を確かめるものは 38 か所ある。D1 で「最外の `terminate()` は区切りで回しきる」を選べば、この 38 か所は変わらないはずである（推測。S4 の CI で確かめる）。
+- 試験：`.terminate()` を呼ぶ試験は 149 ファイル・736 か所ある（`grep`、main `1c05eca02`）。そのうち直後の3行で `is_terminated()` か `is_completed()` を確かめるものは 38 か所ある。D1 で `terminate()` を始めるだけにするので、この 38 か所は `when_terminated()` の完了を待つ形（駆動しながら待つ）に直す。S4 の PR に入れる。
 - Quint：S7 の新しい仕様1つと、S1〜S5 の既存の再生の手直し。
 - PR：S0〜S7 の 8 本。S1・S3・S4 が大きい。
 
 ### 8.2 リスク
 
-1. **誰が回すか（いちばん大きい）。** 原典には dispatcher のスレッドがあるので、`terminate()` が始めるだけでも終了は進む。fraktor の manual の実行器には、呼んだ側のほかに回す者がいない。そこで、回すことを入口から切り離し、区切りの `run_until_idle` と各 driver（`close`・`Drop`・`drive_async`・testkit）の受け持ちにする（D1）。no_std の利用者が `terminate()` の後に回さないと、終了は進まない。今もフックが残ると同じことが起きる（#849 の 2）ので、新しい穴ではない。それでも、文書と試験で明示する。
+1. **誰が回すか（いちばん大きい）。** 原典には dispatcher のスレッドがあるので、`terminate()` が始めるだけでも終了は進む。fraktor の manual の実行器には、呼んだ側のほかに回す者がいない。D1 で、`terminate()` は原典どおり始めるだけにし、回すのは各 driver（`close`・`Drop`・`drive_async`・testkit・利用者の `run_one`）の受け持ちとした。区切りで回しきる案は、原典より強い保証（呼び出しが戻った時点で終わっている）になるので採らない。呼んだ側が回す必要があることは、no_std の `close()`（#730、`docs/pekko-differences.md:87`）と同じ「環境の違い」として `docs/pekko-differences.md` に行を足す（S4 の PR）。
 2. **致命の終わり方は2つ目の様式として残る。** `Fatal` は、利用者のコードを再び走らせない（`docs/pekko-differences.md:141`、#480）。そのため `finish_termination` の中で、`Fatal` のときは callback を捨てる分岐が残る。分岐は1か所にまとまるが、消えるわけではない。
 3. **`SystemFirst` の順。** `/system` か root の失敗では、`/system` を先に止める。今は `terminate_system` の中に別の枝として書かれている（`:7459-7490`）。stage の進め方で表せるかを、S3 の前に `system_termination.qnt` で確かめる。
 4. **`drive_branch` の空回りの上限をやめた後の止まり。** 通知が来ないまま止まる道（セルが外に出たまま戻らない、など）があると、今は上限で抜けて `stop_all` に進んでいたのが、`Ending` のまま止まる。原典も、止まらないアクターがいれば終わらない。今の振る舞いとは差が出るので、S4 の PR で試験に書く。
-5. **CoordinatedShutdown をつなぐと順が変わる。** 原典の既定（`run-by-actor-system-terminate = on`）に合わせると、`terminate()` が phase を回してから系を止めるようになる。phase のタスクは非同期なので、区切りで回しきる前提（D1）と合うかを、#1261 で確かめる。
+5. **CoordinatedShutdown をつなぐと順が変わる。** 原典の既定（`run-by-actor-system-terminate = on`）に合わせると、`terminate()` が phase を回してから系を止めるようになる。phase のタスクは非同期なので、`terminate()` が始めるだけ（D1）であることとは合う。順の変化は S6 の PR で確かめる。
 
 ### 8.3 型 3 の検査として残すもの
 
@@ -305,9 +305,9 @@ impl SharedTables {
 - `finish_termination`（`stop_all` の唯一の呼び元）と `SettlePoint` を作る口の呼び元の数を、syn-check の規則か試験で固定する（案）。`executor_value.rs` は1つのモジュールなので、型だけでは同じファイルの中の呼び出しを止められない（§5.2）。
 - S7 の `system_lifecycle.qnt` の負の対照で、「区切りの外で終える」action を退ける。
 
-## 9. 決めること（判断待ち）
+## 9. 決めたこと（元帥 msg_93f62a917add）
 
-- **D1：最外の `terminate()` の扱い。** 区切りで `run_until_idle` を回しきるか（今の同期の完了を保つ）、始めるだけにするか（原典どおりで、呼んだ側が回す）。案は前者で、根拠は 8.1 の 38 か所と no_std の利用者の手間。原典との差として `docs/pekko-differences.md` に「環境の違い」の行を足す。
-- **D2：着手の時期。** S1（状態の置き換え）だけを先に入れるか、型 4 の案（返信アドレスの止め方を1つにする）と合わせて進めるか。#705・#772・#775 は型 4 でしか消えない。
-- **D3：既存の Quint 仕様の扱い。** `terminate_from_receive.qnt` と `termination_callback_end.qnt` を `system_lifecycle.qnt` に吸収するか、残すか（.qnt と MBT は 1:1）。
-- **D4：CoordinatedShutdown（#1261）との順。** S6 を #1261 の中で行うか、別にするか。
+- **D1：`terminate()` は原典どおり「始めるだけ」。** 区切りで回しきる案は、原典より強い保証になるので採らない。直後に完了を確かめている試験の 38 か所は、`when_terminated()` を待つ形に直す。manual の実行器で呼んだ側が回す必要があることは、no_std の `close()`（#730）と同じ「環境の違い」として `docs/pekko-differences.md` に書く。
+- **D2：S0 から始めて S1 へ進む。** 型 4（返信アドレスの止め方を1つにする）の設計は待たずに、別の文書として出す。
+- **D3：作り直しで書けなくなる bug の action は、負の対照として `system_lifecycle.qnt` に移す。** .qnt と MBT は 1:1 のまま入れ替える。
+- **D4：S6 は #1261 のマージ後に別の PR で行う。**
