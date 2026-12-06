@@ -20,6 +20,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
+use crate::kernel::dispatch::CauseOrigin;
+use crate::kernel::dispatch::InitializationWrapper;
 use crate::kernel::{
   actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
 };
@@ -53,7 +55,7 @@ pub(crate) struct Failure {
   /// keeps the `Throwable` itself.
   pub(crate) cause_payload: Option<ErrorCause>,
   /// The original actor's path when the cause is an initialization exception.
-  pub(crate) initialization_path: Option<Arc<ActorPath>>,
+  pub(crate) initialization_path: Option<Arc<CauseOrigin>>,
   /// The actor path and cause of a failed restart ([`FailureKind::PostRestart`]).
   /// The path belongs to the actor whose restart failed, even when escalation
   /// changes the child that the next supervisor decides for.
@@ -82,7 +84,19 @@ pub(crate) struct RestartCause {
   /// The actor the cause's wrapper names: the original actor of an
   /// initialization exception, or the actor whose restart failed for a
   /// failed restart ([`FailureKind::PostRestart`]).
-  pub(crate) actor_path: Option<Arc<ActorPath>>,
+  pub(crate) actor_path: Option<Arc<CauseOrigin>>,
+}
+
+impl Failure {
+  /// Returns the original actor of an initialization failure.
+  pub(crate) fn initialization_origin(&self) -> Option<&ActorPath> {
+    self.initialization_path.as_deref().map(CauseOrigin::path)
+  }
+
+  /// Returns the wrapper of an initialization failure.
+  pub(crate) fn initialization_wrapper(&self) -> InitializationWrapper {
+    self.initialization_path.as_deref().map_or(InitializationWrapper::Creation, CauseOrigin::wrapper)
+  }
 }
 
 impl RestartCause {
@@ -92,6 +106,16 @@ impl RestartCause {
   /// answered at the head of the chain its message carries, with that
   /// cause's own chain after it, so the sequence of failures that led
   /// to this restart stays traceable from the latest cause.
+  /// Returns the actor the cause's wrapper names, if it names one.
+  pub(crate) fn origin_path(&self) -> Option<&ActorPath> {
+    self.actor_path.as_deref().map(CauseOrigin::path)
+  }
+
+  /// Returns the wrapper of an initialization cause.
+  pub(crate) fn initialization_wrapper(&self) -> InitializationWrapper {
+    self.actor_path.as_deref().map_or(InitializationWrapper::Creation, CauseOrigin::wrapper)
+  }
+
   pub(crate) fn of(failure: &Failure) -> Self {
     let mut caused_by = alloc::vec::Vec::new();
     if let Some((_, original)) = failure.restart_cause.as_deref() {
@@ -110,7 +134,7 @@ impl RestartCause {
       cause_type: failure.cause_type,
       cause_payload: failure.cause_payload.clone(),
       actor_path: match failure.restart_cause.as_deref() {
-        | Some((path, _)) => Some(Arc::new(path.clone())),
+        | Some((path, _)) => Some(Arc::new(CauseOrigin::new(path.clone(), InitializationWrapper::Creation))),
         | None => failure.initialization_path.clone(),
       },
     }
