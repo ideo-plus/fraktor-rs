@@ -68,6 +68,11 @@ mod pre_restart_exception_tests;
 #[cfg(test)]
 mod unsubscriber_turn_order_mbt_test;
 
+/// A logging filter factory that starts the unsubscriber during the system's
+/// start (#1219). It reads the executor through the private `executor` field.
+#[cfg(test)]
+mod logging_filter_start_tests;
+
 struct QueueBoundary {
   queue: Mutex<VecDeque<Envelope>>,
 }
