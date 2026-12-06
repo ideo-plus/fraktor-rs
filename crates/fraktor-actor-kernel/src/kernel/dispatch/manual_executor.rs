@@ -196,12 +196,20 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// lowered so that a later message can schedule it again, and the refusal
   /// is reported (I15, `Dispatcher.registerForExecution`).
   fn dispatch(&self, slot: usize, mailbox: Option<&Arc<Mailbox<C>>>) {
+    if self.hand_over(slot, mailbox) {
+      self.hand_parked_tickets_over();
+    }
+  }
+
+  /// Hands the executor of `slot` one ticket, as [`dispatch`](Self::dispatch)
+  /// does without handing the parked tickets over, and returns whether the
+  /// executor took it.
+  fn hand_over(&self, slot: usize, mailbox: Option<&Arc<Mailbox<C>>>) -> bool {
     let Some(pool) = self.pool.get() else {
-      return;
+      return false;
     };
     if pool.dispatch(slot) {
-      self.hand_parked_tickets_over();
-      return;
+      return true;
     }
     if let Some(mailbox) = mailbox {
       let taken = self.take_runs_of(mailbox);
@@ -211,6 +219,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
       drop(taken);
     }
     pool.report_rejection();
+    false
   }
 
   /// Inserts a failed child's notice at its place among the guardian's turns.
@@ -381,8 +390,8 @@ impl<C: MailboxCell> ManualExecutor<C> {
   }
 
   /// Hands the tickets that found nothing they could run to their
-  /// executors again, one at a time and only for a slot that now has a
-  /// runnable task (#256). A ticket stays kept until it is handed over, so
+  /// executors again, one at a time in this loop and only for a slot that
+  /// now has a runnable task (#256). A ticket stays kept until it is handed over, so
   /// one whose handing unwinds loses none of the others, and a slot with
   /// nothing runnable keeps its tickets instead of running them in vain.
   pub(crate) fn hand_parked_tickets_over(&self) {
@@ -404,7 +413,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
       let Some(slot) = ready.filter(|slot| pool.unpark(*slot)) else {
         return;
       };
-      self.dispatch(slot, None);
+      self.hand_over(slot, None);
     }
   }
 
