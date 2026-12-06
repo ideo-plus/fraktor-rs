@@ -13,6 +13,8 @@
 //
 // `log` is what an observer sees, in order: each publish, each report sent
 // to the standard output, and each end of a publish (returned or unwound).
+// `before` is the guard as the last step found it and `last` is the entry
+// that step added, so the invariant judges each step on its own.
 module dispatch_failure_reporting {
   pure val CONTEXTS = Set("A", "B")
 
@@ -23,35 +25,45 @@ module dispatch_failure_reporting {
   pure val UNWIND = Map("A" -> "unwind:A", "B" -> "unwind:B")
 
   var reporting: Set[str]
+  var before: Set[str]
+  var last: str
   var log: List[str]
 
   action init = all {
     reporting' = Set(),
+    before' = Set(),
+    last' = "",
     log' = [],
+  }
+
+  action record(entry: str): bool = all {
+    before' = reporting,
+    last' = entry,
+    log' = log.append(entry),
   }
 
   action report(c: str): bool = all {
     CONTEXTS.contains(c),
     if (reporting.contains(c)) all {
       reporting' = reporting,
-      log' = log.append(STDOUT.get(c)),
+      record(STDOUT.get(c)),
     } else all {
       reporting' = reporting.union(Set(c)),
-      log' = log.append(PUBLISH.get(c)),
+      record(PUBLISH.get(c)),
     },
   }
 
   action finish(c: str): bool = all {
     reporting.contains(c),
     reporting' = reporting.exclude(Set(c)),
-    log' = log.append(END.get(c)),
+    record(END.get(c)),
   }
 
   // A subscriber panics: the publish unwinds and leaves the guard.
   action unwind(c: str): bool = all {
     reporting.contains(c),
     reporting' = reporting.filter(o => o != c),
-    log' = log.append(UNWIND.get(c)),
+    record(UNWIND.get(c)),
   }
 
   action step = {
@@ -59,20 +71,14 @@ module dispatch_failure_reporting {
     any { report(c), finish(c), unwind(c) }
   }
 
-  // How many publishes of `c` are open before position `i` of `log`.
-  def open(c: str, i: int): int =
-    0.to(i - 1).fold(0, (n, j) =>
-      if (log[j] == PUBLISH.get(c)) n + 1
-      else if (log[j] == END.get(c) or log[j] == UNWIND.get(c)) n - 1
-      else n)
-
-  val invariant = all {
-    log.indices().forall(i => CONTEXTS.forall(c => all {
-      log[i] == PUBLISH.get(c) implies open(c, i) == 0,
-      log[i] == STDOUT.get(c) implies open(c, i) == 1,
-    })),
-    CONTEXTS.forall(c => reporting.contains(c) iff open(c, log.length()) == 1),
-  }
+  // A publish starts only on a context outside the guard and enters it, a
+  // report goes to the standard output only from a context inside it, and
+  // an end, returned or unwound, leaves the guard.
+  val invariant = CONTEXTS.forall(c => all {
+    last == PUBLISH.get(c) implies not(before.contains(c)) and reporting.contains(c),
+    last == STDOUT.get(c) implies before.contains(c),
+    (last == END.get(c) or last == UNWIND.get(c)) implies not(reporting.contains(c)),
+  })
 
   run nestedReportGoesToStandardOutTest = init.then(report("A")).then(report("A")).then(finish("A"))
     .then(report("A")).then(finish("A"))
