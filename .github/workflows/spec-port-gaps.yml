@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # 実装のある機能で原典の Spec の移植が足りない一覧（docs/baseline/v2.0.0-spec-port-gaps.md）を
-# 作り直し、コミット済みの一覧との差を job summary に出す（#1263）。定時と手動だけで走り、
-# PR とマージキューには付かない（必須のチェックにしない）。差があっても失敗にせず、警告で知らせる。
+# main から作り直す（#1263）。一覧を変えてよいのは、この作り直しだけ（#1416。ほかの PR が変えると
+# fast gates の ledger/tools/spec_port_gaps_guard.py が落とす）。差があれば、題が
+# spec_port_gaps_guard.REFRESH_TITLE で始まる 1 コミットにして、ブランチ
+# chore/spec-port-gaps-refresh へ push する（main から作り直すので、毎回上書きする）。PR は作らない
+# （GITHUB_TOKEN では PR を作れず、作れても CI が起きない）。PR は担当（中将）の定時の作業が作る。
+# 差が無ければ、ブランチを消す。PR とマージキューには付かない（必須のチェックにしない）。
 name: Spec port gaps
 
 on:
@@ -14,32 +18,53 @@ permissions:
   contents: read
 
 concurrency:
-  group: spec-port-gaps-${{ github.run_id }}
+  group: spec-port-gaps
   cancel-in-progress: false
 
 jobs:
-  report:
-    name: Spec port gaps report
+  refresh:
+    name: Spec port gaps refresh
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          ref: main
       - uses: astral-sh/setup-uv@v6
       - name: Pekko source
         run: bash tools/pekko-source/prepare_pekko_source.sh
-      - name: Report the difference
+      - name: Render and push the refresh branch
         shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          branch=chore/spec-port-gaps-refresh
+          gaps=docs/baseline/v2.0.0-spec-port-gaps.md
+          title=$(python3 -c 'import sys; sys.path.insert(0, "ledger/tools"); import spec_port_gaps_guard as g; print(g.REFRESH_TITLE)')
           {
-            echo "## 原典の Spec の移植の不足（#1263）"
+            echo "## 原典の Spec の移植の不足（#1263・#1416）"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
+          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render
           status=0
           uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check > report.md 2> errors.txt || status=$?
           cat report.md errors.txt >> "$GITHUB_STEP_SUMMARY"
+          rm -f report.md errors.txt
           if [ "$status" -ne 0 ]; then
-            echo "::warning::一覧に差がある。uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render で作り直し、差分を PR にする"
+            echo "::warning::既知の漏れの負の対照が一覧に載らない。ledger/tools/spec_port_gaps.py の KNOWN_MISSES を見る"
           fi
+          if git diff --quiet -- "$gaps"; then
+            echo "main の一覧に差は無い。" >> "$GITHUB_STEP_SUMMARY"
+            if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+              git push origin --delete "$branch"
+            fi
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -- "$gaps"
+          git commit -q -m "$title" -m "定時の作り直し（.github/workflows/spec-port-gaps.yml、run ${GITHUB_RUN_ID}、main $(git rev-parse --short HEAD~1)）。"
+          git push --force origin "$branch"
+          echo "差を ${branch} に push した。PR の題は「${title}」で始める。" >> "$GITHUB_STEP_SUMMARY"

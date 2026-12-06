@@ -2,16 +2,16 @@
 """報告書と台帳の 1 対 1 を検査する道具（ledger/tools/report_ledger_1to1.py）の回帰テスト。
 
 確かめること:
-- いまの main の入力で check が 0 で終わる（報告書 3 件・台帳の v2.0.0・未記載の一覧）
+- いまの main の入力で check が 0 で終わる（報告書 3 件・台帳の v2.0.0）
 - 検査ごとに、わざと壊した入力で落ちる
   （報告書の id が台帳に無い／同じ id が 2 報告書／宣言件数と行数の不一致／
-  表の照合タグが台帳と違う／一覧に id を足す／一覧から id を消す）
+  表の照合タグが台帳と違う）
 - 表が機械で読めない報告書は飛ばさずに止まる（表が無い・セルの数が合わない・宣言件数が
   1 つに決まらない）
 - 照合タグの列を持たない報告書は存在だけを見る（台帳が unported のままでも落ちない）
 - 報告書の中の、報告書の表でない表（id の列だけの決定表、コードブロックの中の行）は読まない
-- list-undocumented は id の順に書き、2 回目は同じ内容（冪等）。category は分類器の値を使い、
-  規則外の category は拒否する
+- list-undocumented は id の順に標準出力へ書き、2 回目は同じ内容。category は分類器の値を使い、
+  規則外の category は拒否する。一覧のファイルはリポジトリに置かない（#1416）
 
 使い方:
     uv run --with pyyaml python3 ledger/tools/report_ledger_1to1_test.py
@@ -106,11 +106,8 @@ def new_docs_tests(declared="1", rows=None):
     )
 
 
-TSV = "id\tcategory\ntestkit/src/test/N1.scala\tno-report\n"
-
-
-def build(root: Path, ledger=LEDGER, tsv=TSV, **reports) -> dict:
-    """わざと壊した入力で使う、台帳・報告書 3 件・一覧を持つ作業ツリーを作る。"""
+def build(root: Path, ledger=LEDGER, **reports) -> dict:
+    """わざと壊した入力で使う、台帳・報告書 3 件を持つ作業ツリーを作る。"""
     (root / "docs" / "baseline").mkdir(parents=True, exist_ok=True)
     (root / "ledger").mkdir(parents=True, exist_ok=True)
     (root / "ledger" / "nodes.yaml").write_text(ledger, encoding="utf-8")
@@ -118,14 +115,12 @@ def build(root: Path, ledger=LEDGER, tsv=TSV, **reports) -> dict:
         "docs/baseline/v2.0.0-reverification.md": reports.get("reverification", reverification()),
         "docs/baseline/v2.0.0-missing-unported.md": reports.get("missing_unported", missing_unported()),
         "docs/baseline/v2.0.0-new-docs-tests.md": reports.get("new_docs_tests", new_docs_tests()),
-        "docs/baseline/v2.0.0-undocumented-nodes.tsv": tsv,
     }
     for name, text in contents.items():
         (root / name).write_text(text, encoding="utf-8")
     return {
         "root": root,
         "ledger": root / "ledger" / "nodes.yaml",
-        "undocumented": root / "docs" / "baseline" / "v2.0.0-undocumented-nodes.tsv",
     }
 
 
@@ -136,14 +131,14 @@ def check_exit(paths) -> int:
 
 
 def rules(paths) -> set:
-    found, _ = tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
+    found, _ = tool.violations(paths["root"], paths["ledger"])
     return {violation.rule for violation in found}
 
 
 def test_check_passes_on_the_fixture():
     with tempfile.TemporaryDirectory() as tmp:
         paths = build(Path(tmp))
-        found, summary = tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
+        found, summary = tool.violations(paths["root"], paths["ledger"])
         assert found == [], found
         assert summary["rows"] == 5, summary
         assert summary["tagged"] == 5, summary
@@ -154,11 +149,10 @@ def test_check_passes_on_the_fixture():
 
 def test_check_passes_on_this_repository():
     """いまの main の入力で 0（これが CI で回る入力）。"""
-    found, summary = tool.violations(REPO, REPO / "ledger" / "nodes.yaml",
-                                     REPO / "docs" / "baseline" / "v2.0.0-undocumented-nodes.tsv")
+    found, summary = tool.violations(REPO, REPO / "ledger" / "nodes.yaml")
     assert found == [], found
     assert summary["reports"] == len(tool.REPORTS), summary
-    assert summary["undocumented"] == summary["listed"], summary
+    assert not (REPO / "docs" / "baseline" / "v2.0.0-undocumented-nodes.tsv").exists()
     print(f"2. このリポジトリで 0（報告書 {summary['reports']} 件 / 表 {summary['rows']} 行、"
           f"台帳の v2.0.0 {summary['tagged']} 件、未記載 {summary['undocumented']} 件）")
 
@@ -219,27 +213,11 @@ def test_report_without_the_tag_column_checks_existence_only():
         print("7. 照合タグの列が無い報告書は存在だけを見る")
 
 
-def test_listed_extra_id_fails():
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = build(Path(tmp), tsv=TSV + "docs/src/test/A1.scala\tno-report\n")
-        assert rules(paths) == {5}, rules(paths)
-        assert check_exit(paths) == 1
-        print("8. 一覧に id を足すと検査5 で落ちる")
-
-
-def test_listed_missing_id_fails():
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = build(Path(tmp), tsv="id\tcategory\n")
-        assert rules(paths) == {5}, rules(paths)
-        assert check_exit(paths) == 1
-        print("9. 一覧から id を消すと検査5 で落ちる")
-
-
 def test_report_without_a_table_stops():
     with tempfile.TemporaryDirectory() as tmp:
         paths = build(Path(tmp), new_docs_tests="# docs/baseline — docs のテスト 1 件\n\n表が無い。\n")
         try:
-            tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
+            tool.violations(paths["root"], paths["ledger"])
         except tool.ReportUnreadable as error:
             assert "報告書の表が無い" in str(error), error
         else:
@@ -256,7 +234,7 @@ def test_ragged_row_stops():
                   "| 2 | A | `docs/src/test/D2.scala` |\n"],
         ))
         try:
-            tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
+            tool.violations(paths["root"], paths["ledger"])
         except tool.ReportUnreadable as error:
             assert "セルが" in str(error), error
         else:
@@ -269,7 +247,7 @@ def test_ambiguous_declared_count_stops():
         paths = build(Path(tmp), new_docs_tests=(
             new_docs_tests() + "\n# docs/baseline — 原典 v2.0.0 で新しく入った docs のテスト 2 件\n"))
         try:
-            tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
+            tool.violations(paths["root"], paths["ledger"])
         except tool.ReportUnreadable as error:
             assert "宣言件数の行が 1 つに決まらない" in str(error), error
         else:
@@ -290,6 +268,13 @@ def test_report_tables_ignore_other_tables_and_code_blocks():
         print("13. 報告書の表でない表（決定表・コードブロック）は読まない")
 
 
+def list_text(paths, classify):
+    out = io.StringIO()
+    categories = tool.list_undocumented(paths["root"], paths["ledger"], classify=classify, out=out,
+                                        log=io.StringIO())
+    return categories, out.getvalue()
+
+
 def test_list_undocumented_writes_the_set_in_order():
     with tempfile.TemporaryDirectory() as tmp:
         paths = build(Path(tmp))
@@ -299,53 +284,27 @@ def test_list_undocumented_writes_the_set_in_order():
             seen.append(node_id)
             return "other"
 
-        categories = tool.list_undocumented(
-            paths["root"], paths["ledger"], paths["undocumented"], classify=classify,
-            out=io.StringIO())
+        categories, text = list_text(paths, classify)
         assert categories == {"testkit/src/test/N1.scala": "other"}, categories
         assert seen == ["testkit/src/test/N1.scala"], seen
-        text = paths["undocumented"].read_text(encoding="utf-8")
         assert text == "id\tcategory\ntestkit/src/test/N1.scala\tother\n", text
-        assert tool.list_undocumented(
-            paths["root"], paths["ledger"], paths["undocumented"], classify=classify,
-            out=io.StringIO()) == categories
-        assert paths["undocumented"].read_text(encoding="utf-8") == text
-        print("14. list-undocumented は id の順に書き、2 回目も同じ内容（冪等）")
+        assert list_text(paths, classify) == (categories, text)
+        assert sorted(p.name for p in (paths["root"] / "docs" / "baseline").iterdir()) == [
+            "v2.0.0-missing-unported.md", "v2.0.0-new-docs-tests.md", "v2.0.0-reverification.md"]
+        print("14. list-undocumented は id の順に標準出力へ書き、2 回目も同じ内容で、ファイルを書かない")
 
 
 def test_list_undocumented_uses_the_given_categories_and_rejects_others():
     with tempfile.TemporaryDirectory() as tmp:
         paths = build(Path(tmp))
-        tool.list_undocumented(paths["root"], paths["ledger"], paths["undocumented"],
-                               classify=lambda node_id: "before-baseline", out=io.StringIO())
-        assert "before-baseline" in paths["undocumented"].read_text(encoding="utf-8")
+        assert "before-baseline" in list_text(paths, lambda node_id: "before-baseline")[1]
         try:
-            tool.list_undocumented(paths["root"], paths["ledger"], paths["undocumented"],
-                                   classify=lambda node_id: "bogus", out=io.StringIO())
+            list_text(paths, lambda node_id: "bogus")
         except tool.ListUnreadable as error:
             assert "bogus" in str(error), error
         else:
             raise AssertionError("規則外の category を書いた")
         print("15. list-undocumented は規則外の category を拒否する")
-
-
-def test_the_list_must_have_the_header_and_known_categories():
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = build(Path(tmp), tsv="category\tid\ntestkit/src/test/N1.scala\tno-report\n")
-        try:
-            tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
-        except tool.ListUnreadable as error:
-            assert "見出し" in str(error), error
-        else:
-            raise AssertionError("見出しの違う一覧を読んだ")
-        paths = build(Path(tmp), tsv="id\tcategory\ntestkit/src/test/N1.scala\tnope\n")
-        try:
-            tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
-        except tool.ListUnreadable as error:
-            assert "category" in str(error), error
-        else:
-            raise AssertionError("規則外の category を読んだ")
-        print("16. 一覧の見出しと category を検査する")
 
 
 def test_the_undocumented_set_is_the_tagged_minus_the_reports():
@@ -362,7 +321,7 @@ def test_the_ledger_rejects_a_duplicate_id():
     with tempfile.TemporaryDirectory() as tmp:
         paths = build(Path(tmp), ledger=LEDGER + "- id: docs/src/test/A1.scala\n  status: green\n")
         try:
-            tool.violations(paths["root"], paths["ledger"], paths["undocumented"])
+            tool.violations(paths["root"], paths["ledger"])
         except tool.ReportUnreadable as error:
             assert "id が重複している" in str(error), error
         else:
@@ -395,7 +354,7 @@ def test_rows_without_a_leading_pipe_are_read_and_line_numbers_are_exact():
             rows=["| 1 | A | `docs/src/test/D1.scala` | — | 0 |\n",
                   "2 | A | `docs/src/test/NotInLedger.scala` | — | 0\n"],
         ))
-        text = paths["undocumented"].parent / "v2.0.0-new-docs-tests.md"
+        text = paths["root"] / "docs" / "baseline" / "v2.0.0-new-docs-tests.md"
         rows = tool.parse_report(tool.REPORTS[2], paths["root"])
         assert [r.id for r in rows] == ["docs/src/test/D1.scala", "docs/src/test/NotInLedger.scala"], rows
         body = text.read_text(encoding="utf-8").splitlines()
@@ -405,14 +364,13 @@ def test_rows_without_a_leading_pipe_are_read_and_line_numbers_are_exact():
 
 
 def _args(paths):
-    return _Args(paths["root"], paths["ledger"], paths["undocumented"])
+    return _Args(paths["root"], paths["ledger"])
 
 
 class _Args:
-    def __init__(self, root, ledger, undocumented):
+    def __init__(self, root, ledger):
         self.root = str(root)
         self.ledger = str(ledger)
-        self.undocumented = str(undocumented)
 
 
 def main() -> int:
@@ -424,15 +382,12 @@ def main() -> int:
         test_declared_count_mismatch_fails,
         test_tag_disagreeing_with_the_ledger_fails,
         test_report_without_the_tag_column_checks_existence_only,
-        test_listed_extra_id_fails,
-        test_listed_missing_id_fails,
         test_report_without_a_table_stops,
         test_ragged_row_stops,
         test_ambiguous_declared_count_stops,
         test_report_tables_ignore_other_tables_and_code_blocks,
         test_list_undocumented_writes_the_set_in_order,
         test_list_undocumented_uses_the_given_categories_and_rejects_others,
-        test_the_list_must_have_the_header_and_known_categories,
         test_the_undocumented_set_is_the_tagged_minus_the_reports,
         test_the_ledger_rejects_a_duplicate_id,
         test_an_empty_tag_cell_is_compared_with_the_ledger,

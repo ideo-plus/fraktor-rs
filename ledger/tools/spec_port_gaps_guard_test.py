@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""spec_port_gaps_guard.py の試験（#1416）。
+
+    python3 ledger/tools/spec_port_gaps_guard_test.py
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import spec_port_gaps_guard as guard  # noqa: E402
+
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+SUMMARY = "合計 41 ノード、不足 486 ケース\n"
+
+
+def git(repo, *args, check=True):
+    command = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
+    return subprocess.run(command, capture_output=True, text=True, env=GIT_ENV, check=check)
+
+
+class GuardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        git(self.repo, "init", "-q", "-b", "main")
+        self.write(guard.GAPS, SUMMARY)
+        self.write("ledger/nodes.yaml", "nodes:\n- id: a\n")
+        self.base = self.commit("base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def commit(self, subject):
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", subject)
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def errors(self, event=None, head_ref=None):
+        return guard.errors(self.repo, self.base, event, head_ref)
+
+    def branch(self, name, node, render):
+        git(self.repo, "checkout", "-q", "-b", name, self.base)
+        self.write(f"crates/{node}_spec.rs", "#[test]\nfn ported() {}\n")
+        if render:
+            self.write(guard.GAPS, SUMMARY.replace("41", f"41 と {node}"))
+        return self.commit(f"feat: {node} を移す")
+
+    def test_a_change_elsewhere_passes(self):
+        self.write("ledger/nodes.yaml", "nodes:\n- id: b\n")
+        self.commit("feat: b を移す")
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.errors("pull_request", "feature"), [])
+
+    def test_a_normal_commit_that_rewrites_the_list_fails(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        self.commit("feat: c を移す")
+        found = self.errors()
+        self.assertEqual(len(found), 1)
+        self.assertIn("feat: c を移す", found[0])
+
+    def test_the_refresh_commit_passes(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        self.commit(f"{guard.REFRESH_TITLE} (#9)")
+        self.assertEqual(self.errors(), [])
+
+    def test_a_merge_group_with_the_refresh_and_a_normal_rewrite_fails(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        self.commit(f"{guard.REFRESH_TITLE} (#9)")
+        self.write(guard.GAPS, SUMMARY.replace("41", "43"))
+        self.commit("feat: d を移す (#10)")
+        found = self.errors()
+        self.assertEqual(len(found), 1)
+        self.assertIn("feat: d を移す (#10)", found[0])
+
+    def test_an_uncommitted_rewrite_fails(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        self.assertIn("コミットしていない変更", self.errors()[0])
+
+    def test_a_pull_request_is_told_apart_by_its_branch(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        self.commit("anything")
+        self.assertEqual(self.errors("pull_request", guard.REFRESH_BRANCH), [])
+        self.assertIn("feature", self.errors("pull_request", "feature")[0])
+
+    def test_two_pull_requests_that_leave_the_list_alone_merge_cleanly(self):
+        left = self.branch("left", "b", render=False)
+        right = self.branch("right", "c", render=False)
+        merged = git(self.repo, "merge-tree", "--write-tree", left, right, check=False)
+        self.assertEqual(merged.returncode, 0, merged.stdout)
+
+    def test_two_pull_requests_that_render_the_list_conflict_on_it(self):
+        left = self.branch("left", "b", render=True)
+        right = self.branch("right", "c", render=True)
+        merged = git(self.repo, "merge-tree", "--write-tree", left, right, check=False)
+        self.assertEqual(merged.returncode, 1, merged.stdout)
+        self.assertIn(guard.GAPS, merged.stdout)
+
+    def test_the_command_exits_non_zero_on_a_rewrite(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        self.commit("feat: e を移す")
+        env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_EVENT_NAME", "GITHUB_HEAD_REF")}
+        result = subprocess.run([sys.executable, guard.__file__, "--repo", str(self.repo), "--base", self.base],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

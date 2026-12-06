@@ -100,6 +100,7 @@ PYTHON_TESTS = (
     PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),
     PythonTest("ledger/tools/report_ledger_1to1_test.py", yaml=True),
     PythonTest("ledger/tools/spec_port_gaps_test.py", yaml=True),
+    PythonTest("ledger/tools/spec_port_gaps_guard_test.py", yaml=False),
     PythonTest("tools/license-headers/classify_file_origin_test.py", yaml=True),
     PythonTest("tools/license-headers/check_changed_origins_test.py", yaml=True),
     PythonTest("tools/license-headers/license_headers_test.py", yaml=True),

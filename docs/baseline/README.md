@@ -87,9 +87,11 @@ uv run --with pyyaml python3 ledger/tools/pekko_baseline.py check-ledger \
 v2.0.0 で原典に新しく入ったテストで、台帳にノードが無いものは `v2.0.0-new-docs-tests.md` が
 記録を持つ（`docs/src/test` の 10 ファイル。`docs` モジュールなので、すべて `do_not_port`）。
 
-- `v2.0.0-undocumented-nodes.tsv`：台帳で `verified_against: v2.0.0` なのに、上の 3 報告書の表に
-  載っていない id の一覧（1 行 1 id。報告書が入った id は消す）。報告書の行と 1 対 1 かは
-  `report_ledger_1to1.py check` が CI で見る。作り直すときは `list-undocumented`（冪等）
+- 台帳で `verified_against: v2.0.0` なのに、上の 3 報告書の表に載っていない id（未記載）は、
+  `uv run --with pyyaml python3 ledger/tools/report_ledger_1to1.py list-undocumented` が標準出力に出す。
+  一覧のファイルはリポジトリに置かない（#1416。台帳から全部導けるので、置くとノードを照合する PR が
+  毎回同じ一覧に行を足して競合する）。報告書の行と台帳が 1 対 1 かは `report_ledger_1to1.py check` が
+  CI で見る
 
 ## 基準を変えるとき
 
