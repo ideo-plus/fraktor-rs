@@ -2236,6 +2236,8 @@ mod fixed_cases {
 
   // "ByteStrings" must (L545), the searches of the public API.
   mod byte_strings_search {
+    use std::{sync::mpsc, time::Duration};
+
     use super::{
       check_index_of, check_index_of_from, copy_of, hash_of, join, multi_byte_strings_sample,
       multi_byte_strings_with_empty_components, ranged, shared, sliced, whole, ByteString,
@@ -2812,6 +2814,31 @@ mod fixed_cases {
       assert_eq!(bs.last_index_of_slice(&[97, 97]), Some(0));
       assert_eq!(bs.last_index_of_slice(&[98]), Some(3));
       assert_eq!(bs.last_index_of_slice(&[100]), None);
+    }
+
+    // Not a case of the original: a slice search over 1 MiB must not read
+    // the bytes again for each candidate. Reading from the start for every
+    // candidate takes about 5.5 * 10^11 steps here and never ends within the
+    // limit; one pass ends within milliseconds.
+    #[test]
+    fn slice_searches_do_not_reread_the_bytes_for_each_candidate() {
+      const MIB: usize = 1 << 20;
+      const LIMIT: Duration = Duration::from_secs(20);
+      let zeros = vec![0_u8; MIB];
+      let whole_value = whole(&zeros);
+      let fragmented = join(zeros.chunks(4096).map(copy_of));
+      let (sender, receiver) = mpsc::channel();
+      std::thread::spawn(move || {
+        for value in [whole_value, fragmented] {
+          assert!(!value.contains_slice(&[1]));
+          assert_eq!(value.index_of_slice(&[0, 1]), None);
+          assert_eq!(value.index_of_slice_from(&[1], 1), None);
+          assert_eq!(value.last_index_of_slice(&[1, 0]), None);
+          assert_eq!(value.last_index_of_slice_from(&[1], MIB), None);
+        }
+        sender.send(()).ok();
+      });
+      assert!(receiver.recv_timeout(LIMIT).is_ok(), "slice searches over 1 MiB did not end within {LIMIT:?}");
     }
 
     // "return same hashCode" (L1727). `hashCode` is the `Hash` value.

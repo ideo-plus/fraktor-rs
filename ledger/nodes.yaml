@@ -2127,6 +2127,9 @@ nodes:
     - test: group1_properties::decode_string_of_an_empty_value_is_empty
       kind: auxiliary
       reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: fixed_cases::byte_strings_search::slice_searches_do_not_reread_the_bytes_for_each_candidate
+      kind: auxiliary
+      reason: "#1497 のレビュー指摘（部分列の検索が候補ごとに先頭から読み直す）の回帰試験。原典のケースではない。"
   goal: G0issue190
 - id: actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java
   name: actor-tests:ByteStringTest
