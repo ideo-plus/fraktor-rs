@@ -59,3 +59,29 @@ fn suspended_routee_is_deprioritized_below_non_suspended_routees_with_queued_mes
 
   system.run_until_idle();
 }
+
+// Pekko v2.0.0 SmallestMailbox.scala:74, 79, 90, 138-145
+// When all live routees are suspended, the first suspended routee wins with Long.MaxValue - 1
+// (no NoRoutee fallback and no random fallback because none are terminated).
+#[test]
+fn all_suspended_live_routees_select_first_suspended_deterministically() {
+  let mut system = ActorSystem::new("SmallestMailboxAllSuspended", Arc::new(ChannelBoundary::new()));
+  let first = system.actor_of(Props::new(|| NoOpActor));
+  let second = system.actor_of(Props::new(|| NoOpActor));
+  system.run_until_idle();
+
+  assert!(first.mailbox_endpoint().expect("first endpoint").suspend());
+  assert!(second.mailbox_endpoint().expect("second endpoint").suspend());
+
+  let routees = [Routee::ActorRef(first.clone()), Routee::ActorRef(second.clone())];
+  let logic = SmallestMailboxRoutingLogic::new();
+  let probe = Message::new(0_u32);
+
+  for _ in 0..8 {
+    assert_eq!(logic.select(&probe, &routees), Routee::ActorRef(first.clone()));
+  }
+
+  assert!(first.mailbox_endpoint().expect("first endpoint").resume());
+  assert!(second.mailbox_endpoint().expect("second endpoint").resume());
+  system.run_until_idle();
+}
