@@ -5826,7 +5826,7 @@ impl SharedTables {
     let Some(mut entry) = entry else {
       return;
     };
-    if let Some(pool) = entry.deferred_pool.take() {
+    if let Some(DeferredPool::Prepared(pool)) = entry.deferred_pool.take() {
       for routee in pool.routees {
         drop(routee.mailbox.1.close());
       }
