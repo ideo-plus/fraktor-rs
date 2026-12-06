@@ -231,3 +231,18 @@ fn a_filter_that_keeps_the_stream_is_dropped_when_the_system_terminates_and_may_
     "the filter is released outside the stream's lock, so its drop can reach the stream, not kept alive by it"
   );
 }
+
+#[test]
+fn a_filter_factory_that_starts_the_unsubscriber_does_not_stop_the_system_start() {
+  let setup = ActorSystemSetup::empty().with_setup(LoggingFilterSetup::new(|stream| {
+    stream.start_unsubscriber();
+    let filter: Arc<dyn LoggingFilter> = Arc::new(QuietFilter);
+    filter
+  }));
+  let mut spec = FraktorSpec::with_setup("LoggingFilterStartsUnsubscriber", setup);
+  let seen = record_info_and_warning(&mut spec);
+  publisher(&spec.system().event_stream()).log::<&str>(LogLevel::Info, "the system started", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "info:the system started"), ["info:the system started"]);
+  spec.terminate();
+}
