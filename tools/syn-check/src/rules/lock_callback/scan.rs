@@ -13,7 +13,7 @@ const GUARD_FUNCTIONS: [&str; 2] = ["lock", "try_lock"];
 
 /// The methods that keep their argument instead of calling it, so that a
 /// closure handed to them does not run under the guard.
-const STORING_METHODS: [&str; 7] = ["push", "push_back", "push_front", "insert", "register", "replace", "set"];
+pub(super) const STORING_METHODS: [&str; 7] = ["push", "push_back", "push_front", "insert", "register", "replace", "set"];
 
 /// The calls that only unwrap the result of taking a lock, so that
 /// `mutex.lock().unwrap()` still yields the guard.
@@ -32,6 +32,9 @@ pub(super) struct Scan<'c, 's> {
   /// The `let` bindings of the enclosing blocks, innermost last. A later
   /// binding of the same name shadows an earlier one.
   bindings: Vec<Binding>,
+  /// How many `with` sections the scan is inside. An assignment there runs
+  /// under the lock the section holds, as under a guard.
+  sections: usize,
 }
 
 /// What a `let` bound, so that `drop(name)` and a call of `name` refer to the
@@ -55,13 +58,16 @@ enum BindingKind {
   BorrowedGuard,
   /// A closure literal written right there, which is the author's own code.
   ClosureLiteral,
+  /// The parameter of a `with` section's closure: the place the lock guards
+  /// (`started` in `self.reason.with(|started| ..)`).
+  SectionPlace,
   /// Anything else.
   Value,
 }
 
 impl<'c, 's> Scan<'c, 's> {
   pub(super) fn new(cx: &'c FnContext<'c>, sink: &'s mut Sink) -> Self {
-    Self { cx, sink, bindings: Vec::new() }
+    Self { cx, sink, bindings: Vec::new(), sections: 0 }
   }
 
   pub(super) fn block(&mut self, block: &Block, locked: bool) {
@@ -192,7 +198,7 @@ impl<'c, 's> Scan<'c, 's> {
       return &[];
     };
     match self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name.as_str())) {
-      | Some(binding) if binding.holds_guard() => &binding.fields,
+      | Some(binding) if binding.holds_guard() || binding.kind == BindingKind::SectionPlace => &binding.fields,
       | _ => &[],
     }
   }
@@ -304,7 +310,7 @@ impl<'c, 's> Scan<'c, 's> {
       | Expr::Assign(assign) => {
         let right = self.expr(&assign.right, locked);
         let left = self.expr(&assign.left, locked || right);
-        if locked || right || left {
+        if locked || right || left || self.sections > 0 {
           let replaced = user_call::replaced_value(&assign.left, self.cx)
             .or_else(|| user_call::replaced_through_guard(self.guard_fields(&assign.left), self.cx));
           self.report_with(assign.eq_token.span(), replaced);
@@ -337,7 +343,12 @@ impl<'c, 's> Scan<'c, 's> {
       self.report_with(span, Some(what));
     }
     let receiver = self.expr(&call.receiver, locked);
-    let made = receiver | self.sequence(call.args.iter(), locked || receiver);
+    let made = if call.method == "with" {
+      self.section(call, locked || receiver)
+    } else {
+      receiver | self.sequence(call.args.iter(), locked || receiver)
+    };
+    let made = receiver | made;
     if locked || made {
       self.report_with(call.method.span(), user_call::method(call, self.cx));
       if !STORING_METHODS.contains(&call.method.to_string().as_str()) {
@@ -345,6 +356,32 @@ impl<'c, 's> Scan<'c, 's> {
       }
     }
     made || self.is_guard_method(call)
+  }
+
+  /// Scans the arguments of a `with` call. The parameter of a closure
+  /// argument is the place the lock guards, reached through the fields of
+  /// the receiver, and its body runs inside the section.
+  fn section(&mut self, call: &ExprMethodCall, locked: bool) -> bool {
+    let fields = user_call::fields_on_the_way(&call.receiver);
+    let mut made = false;
+    for argument in &call.args {
+      let Expr::Closure(closure) = user_call::strip_parens(argument) else {
+        made |= self.expr(argument, locked || made);
+        continue;
+      };
+      let outside = self.bindings.clone();
+      for input in &closure.inputs {
+        self.shadow(input);
+      }
+      if let Some(place) = closure.inputs.first().and_then(bound_name) {
+        self.bindings.push(Binding { name: Some(place), kind: BindingKind::SectionPlace, fields: fields.clone() });
+      }
+      self.sections += 1;
+      self.expr(&closure.body, locked || made);
+      self.sections -= 1;
+      self.bindings = outside;
+    }
+    made
   }
 
   fn call(&mut self, call: &ExprCall, locked: bool) -> bool {

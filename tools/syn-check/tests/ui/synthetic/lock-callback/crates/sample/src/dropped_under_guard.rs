@@ -33,6 +33,8 @@ pub struct System {
   event_sink: Mutex<Option<Arc<dyn EventSink>>>,
   count: Mutex<u32>,
   inner: LockCell<Callbacks>,
+  sink_cell: LockCell<Option<Arc<dyn EventSink>>>,
+  count_cell: LockCell<u32>,
 }
 
 impl System {
@@ -82,5 +84,36 @@ impl System {
   pub fn count_released(&self, count: impl FnOnce(usize) -> usize) -> usize {
     let queued = self.inner.with(|s| s.queued.len());
     count(queued)
+  }
+
+  pub fn set_sink_in_section(&self, sink: Arc<dyn EventSink>) {
+    self.sink_cell.with(|slot| *slot = Some(sink));
+  }
+
+  pub fn set_sink_if_absent(&self, sink: Arc<dyn EventSink>) {
+    self.sink_cell.with(|slot| {
+      if slot.is_none() {
+        *slot = Some(sink);
+      }
+    });
+  }
+
+  pub fn set_sink_released(&self, sink: Arc<dyn EventSink>) {
+    let replaced = self.sink_cell.with(|slot| core::mem::replace(slot, Some(sink)));
+    drop(replaced);
+  }
+
+  pub fn keep_first_sink(&self, sink: Arc<dyn EventSink>) {
+    self.sink_cell.with(|slot| {
+      slot.get_or_insert(sink);
+    });
+  }
+
+  pub fn bump_in_section(&self) {
+    self.count_cell.with(|count| *count = 1);
+  }
+
+  pub fn count_mapped(&self, count: impl FnOnce(&Callbacks) -> usize) -> Option<usize> {
+    self.inner.with(|s| Some(&*s).map(count))
   }
 }

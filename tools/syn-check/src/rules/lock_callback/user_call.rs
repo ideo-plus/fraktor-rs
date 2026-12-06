@@ -68,8 +68,10 @@ pub(super) fn replaced_through_guard(fields: &[String], cx: &FnContext<'_>) -> O
 }
 
 /// The calls, inside a `LockCell::with` section, of a closure the function
-/// takes as an argument (`self.gate.with(|gate| read(&gate.cell))`). The
-/// section runs under the lock, so the caller's code runs under it too.
+/// takes as an argument (`self.gate.with(|gate| read(&gate.cell))`), and the
+/// hand-over of such a closure to a method that calls it
+/// (`self.gate.with(|gate| gate.cell.as_ref().map(read))`). The section runs
+/// under the lock, so the caller's code runs under it too.
 ///
 /// A closure that is only moved into the section
 /// (`with(|s| s.register(Box::new(callback)))`, #1414) is not reported: whether
@@ -95,6 +97,17 @@ pub(super) fn closures_called_in_section(
         ));
       }
       syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+      if !super::scan::STORING_METHODS.contains(&call.method.to_string().as_str()) {
+        for argument in &call.args {
+          if let Some(what) = closure_argument(argument, self.cx) {
+            self.found.push((syn::spanned::Spanned::span(argument), what));
+          }
+        }
+      }
+      syn::visit::visit_expr_method_call(self, call);
     }
   }
   if call.method != "with" {
@@ -190,7 +203,7 @@ fn param_with(operand: &Expr, trait_name: &str, cx: &FnContext<'_>) -> bool {
   }
 }
 
-fn strip_parens(expr: &Expr) -> &Expr {
+pub(super) fn strip_parens(expr: &Expr) -> &Expr {
   match expr {
     | Expr::Paren(paren) => strip_parens(&paren.expr),
     | Expr::Group(group) => strip_parens(&group.expr),
