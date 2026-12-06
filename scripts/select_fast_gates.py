@@ -30,7 +30,9 @@ GATE_INPUTS = {
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
-        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
+        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py",
+        "scripts/report_qnt_gaps*.py", "scripts/actor_internal_hook_test.py", "scripts/check_test_files_run*.py",
+        "tools/opencode-router/*", "*_test.py", "*.sh", "scripts/check_workflows*.py",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
