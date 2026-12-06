@@ -21,7 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 
-use crate::kernel::actor::logging::{Error, LogEvent, LogLevel};
+use crate::kernel::actor::logging::{LogEvent, StandardOutLogger, StdOutLogger};
 use crate::kernel::event::EventStream;
 use crate::kernel::execution_host;
 
@@ -84,7 +84,7 @@ impl DispatchFailureReporting {
     };
     match Publishing::enter(context) {
       | Some(_publishing) => event_stream.publish(event),
-      | None => execution_host::write_standard_out(&standard_out_line(&event)),
+      | None => StandardOutLogger.print(&event),
     }
   }
 }
@@ -111,25 +111,5 @@ impl Drop for Publishing {
     if let Some(at) = reporting.iter().position(|context| *context == self.context) {
       reporting.swap_remove(at);
     }
-  }
-}
-
-/// Formats `event` as Pekko's `StandardOutLogger` prints it, without the
-/// timestamp and the thread, which a log event of the port does not carry.
-/// A cause is printed as Pekko prints one without a stack trace.
-fn standard_out_line(event: &dyn LogEvent) -> String {
-  let level = match event.level() {
-    | LogLevel::Error => "ERROR",
-    | LogLevel::Warning => "WARN",
-    | LogLevel::Info => "INFO",
-    | LogLevel::Debug => "DEBUG",
-    | LogLevel::Off => "OFF",
-  };
-  let line = format!("[{level}] [{}] {}", event.log_source(), event.message());
-  let cause = event.cause_name().filter(|name| *name != Error::NO_CAUSE_NAME);
-  match (cause, event.cause_message()) {
-    | (Some(name), Some(message)) => format!("{line} ({name}: {message})"),
-    | (Some(name), None) => format!("{line} ({name})"),
-    | (None, _) => line,
   }
 }

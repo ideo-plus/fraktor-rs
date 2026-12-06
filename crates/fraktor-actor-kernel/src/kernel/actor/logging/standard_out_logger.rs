@@ -14,27 +14,26 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The logger that prints log events to the process's standard output.
+//! The logger that prints log events to the host's standard output.
 
-use std::io::Write;
-use std::sync::Arc;
+use crate::kernel::actor::logging::{EventSink, LogEvent, StdOutLogger};
+use crate::kernel::execution_host;
+use crate::kernel::sync::Arc;
 
-use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, StdOutLogger};
-
-/// Prints each log event it receives to standard output.
+/// Prints each log event it is given to the host's standard output.
 ///
 /// Mirrors `org.apache.pekko.event.Logging.StandardOutLogger`, the logger
-/// that prints before the configured loggers start and after they stop. It
-/// prints in the format of [`StdOutLogger`], and as an [`EventSink`] it can
-/// be the system's sink.
+/// without a mailbox that prints before the configured loggers start and
+/// what must not be handed to an actor. It prints in the format of
+/// [`StdOutLogger`], through the execution host's `write_standard_out`, which
+/// writes nothing on a host without a standard output. As an [`EventSink`] it
+/// can be the system's sink.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StandardOutLogger;
 
 impl StdOutLogger for StandardOutLogger {
   fn println(&self, line: &str) {
-    // A closed or full standard output drops the line, as Java's
-    // `PrintStream` does without raising.
-    writeln!(std::io::stdout().lock(), "{line}").unwrap_or(());
+    execution_host::write_standard_out(line);
   }
 }
 

@@ -39,6 +39,7 @@ mod log_publisher;
 mod logger_initialized;
 mod logging_receive;
 mod mdc_value;
+mod standard_out_logger;
 mod std_out_logger;
 mod warning;
 
@@ -57,6 +58,7 @@ pub use log_publisher::LogPublisher;
 pub use logger_initialized::LoggerInitialized;
 pub use logging_receive::LoggingReceive;
 pub use mdc_value::MdcValue;
+pub use standard_out_logger::StandardOutLogger;
 pub use std_out_logger::StdOutLogger;
 pub use warning::Warning;
 

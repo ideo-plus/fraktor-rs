@@ -19,7 +19,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
-use crate::kernel::actor::logging::{LogEvent, LogLevel, Mdc};
+use crate::kernel::actor::logging::{Error, LogEvent, LogLevel, Mdc};
 use crate::kernel::helpers;
 
 /// Prints log events as lines in Pekko's standard output format.
@@ -119,7 +119,7 @@ fn line(level: &str, timestamp: &str, event: &dyn LogEvent) -> String {
 /// not carry is written as ` (<cause name>)`, since the port's name of such a
 /// cause is its `Debug` text, which already holds what it says.
 fn stack_trace_for(event: &dyn LogEvent) -> String {
-  match (event.cause_name(), event.cause_message()) {
+  match (event.cause_name().filter(|name| *name != Error::NO_CAUSE_NAME), event.cause_message()) {
     | (None, _) => String::new(),
     | (Some(name), Some(message)) => alloc::format!(" ({name}: {message})"),
     | (Some(name), None) => alloc::format!(" ({name})"),
