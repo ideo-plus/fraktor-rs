@@ -28,7 +28,7 @@
 
 ## 範囲の外
 
-- 親が利用者の与えた guardian（`ActorSystem::with_guardian` などでセルを持つ `/user`）のときは、今までどおり `SystemMessage::Supervise` を送る。キューの失敗はこの PR では変えない（その guardian の `context.actorOf` と同じ見え方）。
+- 親が利用者の与えた guardian（`ActorSystem::with_guardian` などでセルを持つ `/user`）のときは、今までどおり `SystemMessage::Supervise` を送り、キューの失敗は生成の拒否のまま返す。原典では、`guardianProps` を与えた系の `actorOf` は `UnsupportedOperationException` を投げ（`ActorSystem.scala:943-954`）、その guardian の下の子は guardian 自身の `context.actorOf`（`makeChild(..., async = false)`、`dungeon/Children.scala:59-62`）で作る。`async = false` は `point(catchFailures = false)` をその場で呼ぶので、キューの失敗は呼び出し元へ投げられる（`RepointableActorRef.scala:95-101・112-121`）。この親での見え方は原典のその入口と同じなので、`attachChild` に当たる #1291 の対象ではない。
 - 親が root guardian のときと、guardian でない親（`External`）のときは変えない。
 - `try_spawn_test_actor` は変えない。
 - キューを呼び出し元のスレッドで ref を返す前に作ること（#1205 の案 A）は #1292 で直す。
