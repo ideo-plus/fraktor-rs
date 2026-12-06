@@ -34,6 +34,11 @@ The limit is cooperative: it holds among the runs that use the same directory
 and the same limit. The lock belongs to this process, not to the command, so a
 SIGKILL of this process frees the slot while the command may still run; handing
 the lock to the command would let any daemon it spawns hold the slot forever.
+So `--exclusive` isolates tickets, not processes: after such a kill it can
+start while the orphaned command still runs. Older copies of
+check_pr_queue.py write tickets without a limit and start by position alone,
+so they may run beside an exclusive ticket, and `status` shows their tickets
+as of unknown state.
 """
 
 from __future__ import annotations
@@ -233,7 +238,9 @@ def status(env: Mapping[str, str]) -> int:
         print("実行中も順番待ちもありません")
     waiting = 0
     for index, ticket in enumerate(tickets):
-        if may_start(tickets, index, ticket.slots or limit):
+        if ticket.slots is None:
+            label = "旧版の札（実行中か順番待ちかは分からない）"
+        elif may_start(tickets, index, ticket.slots):
             label = "実行中"
         else:
             waiting += 1

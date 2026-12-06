@@ -8,6 +8,7 @@ HEAVY_QUEUE_UNDER_TEST points the suite at another copy, such as
 
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import subprocess
@@ -243,6 +244,19 @@ class CheckPrQueueTest(unittest.TestCase):
         ).stdout
         self.assertIn(f"実行中: pid {a.pid}", listing)
         self.assertIn(f"実行中: pid {b.pid}", listing)
+
+    def test_status_does_not_judge_a_ticket_of_an_older_copy(self) -> None:
+        self.queue.mkdir()
+        legacy = self.queue / f"{1:020d}-{os.getpid()}.ticket"
+        legacy.write_text(f'{{"pid": {os.getpid()}, "worktree": "/old", "enqueued": 0}}', encoding="utf-8")
+        with legacy.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = subprocess.run(
+                [sys.executable, str(QUEUE), "status"], env=self.env(1),
+                capture_output=True, text=True, check=True,
+            ).stdout
+        self.assertIn("旧版の札（実行中か順番待ちかは分からない）: pid", listing)
+        self.assertNotIn("実行中: pid", listing)
 
 if __name__ == "__main__":
     unittest.main()
