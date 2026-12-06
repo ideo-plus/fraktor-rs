@@ -31,6 +31,7 @@ mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
 mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
+mod debug_subscriber_failure_mbt_test;
 mod execution_permit_mbt_test;
 mod failure_cause_chain_test;
 mod fatal_stop_unwind_mbt_test;

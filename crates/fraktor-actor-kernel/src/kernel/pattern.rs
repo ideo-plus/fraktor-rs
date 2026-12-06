@@ -22,6 +22,7 @@
 //! waits on the execution host and keeps its deadlines on the linked deadline
 //! timer, so it is built with `blocking-api` only (#931 S10, A2).
 
+mod after;
 #[cfg(feature = "blocking-api")]
 mod ask_error;
 #[cfg(feature = "blocking-api")]
@@ -30,6 +31,10 @@ mod ask_future;
 mod ask_protocol;
 #[cfg(feature = "blocking-api")]
 mod error_message;
+#[cfg(feature = "blocking-api")]
+mod graceful_stop;
+#[cfg(feature = "blocking-api")]
+mod graceful_stop_future;
 #[cfg(feature = "blocking-api")]
 mod non_positive_ask_timeout_error;
 mod pipe;
@@ -45,7 +50,9 @@ mod status_reply;
 #[cfg(feature = "blocking-api")]
 mod status_reply_ack;
 mod temporary_reply;
+mod timeout;
 
+pub use after::after;
 #[cfg(feature = "blocking-api")]
 pub use ask_error::AskError;
 #[cfg(feature = "blocking-api")]
@@ -54,6 +61,10 @@ pub use ask_future::AskFuture;
 pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer};
 #[cfg(feature = "blocking-api")]
 pub use error_message::ErrorMessage;
+#[cfg(feature = "blocking-api")]
+pub use graceful_stop::{graceful_stop, graceful_stop_with};
+#[cfg(feature = "blocking-api")]
+pub use graceful_stop_future::GracefulStopFuture;
 #[cfg(feature = "blocking-api")]
 pub use non_positive_ask_timeout_error::NonPositiveAskTimeoutError;
 pub use pipe::{pipe_to, pipe_to_selection};
@@ -69,3 +80,4 @@ pub use status_reply::StatusReply;
 #[cfg(feature = "blocking-api")]
 pub use status_reply_ack::StatusReplyAck;
 pub(crate) use temporary_reply::TemporaryReply;
+pub use timeout::timeout;

@@ -18,6 +18,14 @@
 
 use std::time::Duration;
 
+#[cfg(test)]
+#[path = "test_kit_settings_test.rs"]
+mod tests;
+
+// Stands in for the `pekko.actor.testkit.typed.timefactor` that a Pekko build
+// raises through a system property on a slow machine.
+const TIME_FACTOR_ENV: &str = "FRAKTOR_TEST_TIME_FACTOR";
+
 /// The timeouts the typed test kit waits with.
 ///
 /// Mirrors `org.apache.pekko.actor.testkit.typed.TestKitSettings` with the
@@ -29,9 +37,18 @@ pub struct TestKitSettings {
 }
 
 impl TestKitSettings {
-  /// Returns the settings of `reference.conf`, with a time factor of 1.
-  pub const fn new() -> Self {
-    Self { time_factor: 1.0 }
+  /// Returns the settings of `reference.conf`, with the time factor that
+  /// `FRAKTOR_TEST_TIME_FACTOR` names (1.0 when it is unset or is not a finite
+  /// positive number).
+  pub fn new() -> Self {
+    Self::with_time_factor(Self::time_factor_from_env_value(std::env::var(TIME_FACTOR_ENV).ok().as_deref()))
+  }
+
+  fn time_factor_from_env_value(value: Option<&str>) -> f64 {
+    value
+      .and_then(|text| text.trim().parse::<f64>().ok())
+      .filter(|factor| factor.is_finite() && *factor > 0.0)
+      .unwrap_or(1.0)
   }
 
   /// Returns the settings that dilate every timeout by `time_factor`.

@@ -43,6 +43,9 @@ pub(crate) enum ManualTask<C> {
   /// A top-level child's `Supervise`, which the user guardian handles in its
   /// turn by starting the child (Pekko's `handleSupervise`).
   UserGuardianSupervise(ActorRef),
+  /// A child's `Supervise` that the system guardian handles in its turn by
+  /// starting the child, as `systemActorOf` attaches it.
+  SystemGuardianSupervise(ActorRef),
   /// The completion of an unsubscriber debug publication whose driver
   /// could not finish it under a fresh borrow: the next driver applies
   /// the publication's watch change and releases the subscription
@@ -68,6 +71,11 @@ impl<C> ManualTask<C> {
 
   pub(super) fn is_user_envelope(&self, guardian: Option<(u64, u32)>) -> bool {
     matches!(self, Self::Envelope(_)) && self.is_user_turn(guardian)
+  }
+
+  /// Returns whether the task is a normal message for `guardian`.
+  pub(super) fn is_envelope_for(&self, guardian: (u64, u32)) -> bool {
+    matches!(self, Self::Envelope(envelope) if envelope.recipient().is_some_and(|recipient| recipient.key() == guardian))
   }
 
   pub(super) fn is_ready(&self) -> bool {
