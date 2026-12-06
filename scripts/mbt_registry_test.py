@@ -103,12 +103,30 @@ class PreSplitCommitTests(unittest.TestCase):
         self.assertEqual(bug_pr_mbt_routes.catalog_routes(mbt_registry.GitTree(self.root, old)),
                          bug_pr_mbt_routes.catalog_routes(mbt_registry.GitTree(self.root, new)))
 
-    def test_a_commit_with_a_single_file_and_entry_files_is_rejected(self):
+    def test_a_commit_reads_its_single_files_and_entry_files_together(self):
+        for path, value in legacy_documents("old").items():
+            write(self.root, path, value)
         add_registration(self.root, "new")
-        write(self.root, mbt_registry.REPLAYS_FILE, legacy_documents("old")[mbt_registry.REPLAYS_FILE])
-        commit = self.repo.commit("single file restored")
-        with self.assertRaisesRegex(ValueError, "`mbt-replays.json` は使わない"):
-            mbt_registry.load_replays(mbt_registry.GitTree(self.root, commit))
+        tree = mbt_registry.GitTree(self.root, self.repo.commit("both, as main had them after #1341"))
+        dumped = mbt_registry.dump(tree)
+        self.assertEqual(set(dumped["targets"]["targets"]), {"bug-old", "bug-new"})
+        self.assertEqual({entry["spec"] for entry in dumped["quint"]}, {"crates/c/specs/old.qnt", "crates/c/specs/new.qnt"})
+
+    def test_an_id_in_both_the_single_file_and_a_file_of_a_commit_is_rejected(self):
+        spec = "crates/c/specs/s.qnt"
+        write(self.root, mbt_registry.REPLAYS_FILE, {spec: {"r": replay_row(spec, "t")}})
+        write(self.root, f"{mbt_registry.REPLAYS_DIR}/r.json", replay_row(spec, "t"))
+        write(self.root, mbt_registry.TARGETS_FILE, {"targets": {"bug-1": target_row(spec, "r")}, "retired": {}})
+        write(self.root, f"{mbt_registry.TARGETS_DIR}/bug-1.json", target_row(spec, "r"))
+        write(self.root, mbt_registry.QUINT_FILE, {"specs": [quint_entry(spec)]})
+        write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", quint_entry(spec))
+        tree = mbt_registry.GitTree(self.root, self.repo.commit("duplicates"))
+        with self.assertRaisesRegex(ValueError, "`r` が"):
+            mbt_registry.load_replays(tree)
+        with self.assertRaisesRegex(ValueError, "`bug-1` が"):
+            mbt_registry.load_targets(tree)
+        with self.assertRaisesRegex(ValueError, f"`{spec}` が"):
+            mbt_registry.load_quint(tree)
 
 
 class SingleFileGateTests(unittest.TestCase):

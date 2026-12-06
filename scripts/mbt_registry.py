@@ -15,9 +15,10 @@ The single files that held every entry (``ledger/mbt-targets.json``,
 ``mbt-replays.json``, ``quint-verify.json``) were split into the directories
 (#1417). In the working tree a single file is an error, so an entry appended to
 one, or a file restored while resolving a conflict, fails the fast gates. A
-commit is still read from its single files when it has no entry directories,
-because the base of a PR branched before the split has only those. Each reader
-returns the shape the single file had, so the tools above it do not change.
+commit is still read from its single files and its directories together, with
+an ID found twice an error, because the base and head of a PR branched before
+the split have the single files. Each reader returns the shape the single file
+had, so the tools above it do not change.
 
     python3 scripts/mbt_registry.py dump [--commit REF]   # registries as JSON
     python3 scripts/mbt_registry.py quint-manifest OUT    # manifest for the quint-verify action
@@ -99,17 +100,23 @@ def entry_files(tree, directory):
         yield name.removesuffix(".json"), path, json_document(tree.read(path), path)
 
 
-def pre_split(tree, path, *directories):
-    """The single file at ``path``, which only a commit made before the split may have, or None."""
+def legacy(tree, path, empty, directory):
+    """The single file at ``path`` of a commit, or ``empty``. The working tree must not have one."""
     text = tree.read(path)
     if text is None:
-        return None
-    if isinstance(tree, WorkTree) or any(tree.names(directory) for directory in directories):
+        return empty
+    if isinstance(tree, WorkTree):
         raise ValueError(
-            f"`{path}` は使わない。登録は `{directories[0]}/<ID>.json` に1件1ファイルで書く"
+            f"`{path}` は使わない。登録は `{directory}/<ID>.json` に1件1ファイルで書く"
             "（docs/design/issue-1341-registry-split.md）"
         )
-    return require_object(json_document(text, path), path)
+    return json_document(text, path)
+
+
+def add_entry(merged, key, value, path, origin):
+    if key in merged:
+        raise ValueError(f"`{key}` が `{origin}` と `{path}` の両方にある")
+    merged[key] = value
 
 
 def require_object(value, path):
@@ -137,39 +144,42 @@ def required_key(document, key, kind, path):
 
 def load_targets(tree):
     """The targets and retired targets, as ``{"targets": ..., "retired": ...}``."""
-    document = pre_split(tree, TARGETS_FILE, TARGETS_DIR, RETIRED_DIR)
-    if document is not None:
-        return {"targets": dict(required_key(document, "targets", dict, TARGETS_FILE)), "retired": dict(document.get("retired", {}))}
-    targets = {key: require_object(value, path) for key, path, value in entry_files(tree, TARGETS_DIR)}
-    return {"targets": targets, "retired": {key: value for key, _, value in entry_files(tree, RETIRED_DIR)}}
+    document = require_object(legacy(tree, TARGETS_FILE, {"targets": {}}, TARGETS_DIR), TARGETS_FILE)
+    targets = required_key(document, "targets", dict, TARGETS_FILE)
+    merged = {"targets": dict(targets), "retired": dict(document.get("retired", {}))}
+    for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
+        for key, path, value in entry_files(tree, directory):
+            if section == "targets":
+                require_object(value, path)
+            add_entry(merged[section], key, value, path, TARGETS_FILE)
+    return merged
 
 
 def load_replays(tree):
     """The replays, as ``{spec: {replay ID: row}}``."""
-    document = pre_split(tree, REPLAYS_FILE, REPLAYS_DIR)
-    if document is not None:
-        return {spec: dict(rows) for spec, rows in document.items()}
-    replays = {}
+    replays = {spec: dict(rows) for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}, REPLAYS_DIR), REPLAYS_FILE).items()}
+    origin = {replay: REPLAYS_FILE for rows in replays.values() for replay in rows}
     for key, path, value in entry_files(tree, REPLAYS_DIR):
         row = dict(require_object(value, path))
         spec = row.pop("spec", None)
         if not isinstance(spec, str) or not spec:
             raise ValueError(f"`{path}` に `spec` がない")
+        add_entry(origin, key, path, path, origin.get(key, ""))
         replays.setdefault(spec, {})[key] = row
     return replays
 
 
 def load_quint(tree):
     """The Quint verify manifest, as ``{"specs": [...]}``. Each spec appears once."""
-    document = pre_split(tree, QUINT_FILE, QUINT_DIR)
-    if document is not None:
-        return {"specs": list(required_key(document, "specs", list, QUINT_FILE))}
-    specs = []
+    document = require_object(legacy(tree, QUINT_FILE, {"specs": []}, QUINT_DIR), QUINT_FILE)
+    specs = list(required_key(document, "specs", list, QUINT_FILE))
+    origin = {entry["spec"]: QUINT_FILE for entry in specs}
     for key, path, value in entry_files(tree, QUINT_DIR):
         entry = require_object(value, path)
         spec = entry.get("spec")
         if not isinstance(spec, str) or PurePosixPath(spec).stem != key:
             raise ValueError(f"`{path}` の名前は `spec` のファイル名（拡張子なし）と同じでなければならない")
+        add_entry(origin, spec, path, path, origin.get(spec, ""))
         specs.append(entry)
     return {"specs": specs}
 

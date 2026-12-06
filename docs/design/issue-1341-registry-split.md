@@ -33,7 +33,7 @@ git の merge driver（`union` など）で解く案は採らなかった。GitH
 - `scripts/report_qnt_gaps.py`（基線のコミットも同じ読み方をする）
 - `scripts/bug_pr_mbt.py` と `scripts/bug_pr_mbt_routes.py`（base と head のコミットを読む）
 
-作業ツリーにまとめたファイルがあれば、エラーにする（#1417）。コミットは、登録のディレクトリが無ければ、まとめたファイルから読む。split の前に分かれた PR の base はまとめたファイルしか持たないからだ。ディレクトリとまとめたファイルの両方を持つコミットは、エラーにする。`quint-verify/` のファイル名が `spec` のファイル名と違う場合も、エラーにする。
+作業ツリーにまとめたファイルがあれば、エラーにする（#1417）。コミットは、まとめたファイルとディレクトリの両方を読む。#1417 より前に分かれた PR の base と head は、まとめたファイルを持つからだ。同じ ID がコミットのまとめたファイルとディレクトリの両方にあれば、エラーにする。`quint-verify/` のファイル名が `spec` のファイル名と違う場合も、エラーにする。
 
 Quint の検査の共有 action（`j5ik2o/ci/actions/quint-verify`）は、マニフェストを1つだけ読む。そこで `quint-verify.yml` は、`python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json"` でマニフェストを組み立ててから action に渡す。
 
@@ -58,7 +58,7 @@ Quint の検査の共有 action（`j5ik2o/ci/actions/quint-verify`）は、マ�
 - split の前のコミット（まとめたファイルだけ）と、同じ登録を1件1ファイルにしたコミットで、`mbt_registry.py dump` と `bug_pr_mbt_routes` の経路が一致する。
 - 作業ツリーにまとめたファイルがあると `check` が落ちる（3つのファイルそれぞれ）。消すと通る。本物の登録は通る。
 - 別々の登録をファイルで足した2つのブランチは、`git merge-tree` で競合しない。同じ ID を足した2つのブランチは競合する。
-- まとめたファイルとディレクトリの両方を持つコミット、`spec` が無い再生、名前の合わない Quint の登録をエラーにする。
+- コミットのまとめたファイルとディレクトリに重なった ID、`spec` が無い再生、名前の合わない Quint の登録をエラーにする。
 
 `mbt_test_selection_test.py`・`bug_pr_mbt_test.py`・`report_qnt_gaps_test.py` は、まとめたファイルの形で書いた登録を `scripts/mbt_registry_fixture.py` で1件1ファイルに書き出して使う。
 
