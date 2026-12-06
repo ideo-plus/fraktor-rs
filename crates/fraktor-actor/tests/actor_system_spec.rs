@@ -140,10 +140,13 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{
   ActorSystem, InvalidActorSystemNameException, RejectedExecutionException,
 };
-use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
 use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::WakeSignal;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
@@ -724,27 +727,70 @@ struct JavaPropertyHome {
 
 impl Setup for JavaPropertyHome {}
 
-/// The first of `variables` that is set and not empty.
-fn environment(variables: &[&str]) -> String {
-  variables
-    .iter()
-    .find_map(|variable| std::env::var(variable).ok().filter(|value| !value.is_empty()))
-    .unwrap_or_else(|| panic!("none of {variables:?} is set"))
+/// The user the boundary of case 20 names as running the process.
+const USER_NAME: &str = "pekko-spec-user";
+
+/// A channel boundary that names [`USER_NAME`] as the user running the
+/// process, in place of the JVM's `user.name`, so case 20 does not depend on
+/// the environment of the machine that runs it.
+struct NamedUserBoundary {
+  transport: ChannelBoundary,
+}
+
+impl ShardBoundary for NamedUserBoundary {
+  fn monotonic_time(&self) -> Option<Duration> {
+    self.transport.monotonic_time()
+  }
+
+  fn user_name(&self) -> Option<String> {
+    Some(String::from(USER_NAME))
+  }
+
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.transport.failure_catcher()
+  }
+
+  fn exit_on_fatal_error(&self) {
+    self.transport.exit_on_fatal_error();
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn wake_signal(&self) -> Option<Arc<dyn WakeSignal>> {
+    self.transport.wake_signal()
+  }
+
+  fn close(&self) {
+    self.transport.close();
+  }
 }
 
 // Original: "not include username in toString" (ActorSystemSpec.scala:412-428)
 //
-// The original reads the JVM's `user.name` and `user.home`; the port reads
-// the environment variables that name them.
+// The original reads the JVM's `user.name` and `user.home`. The port's system
+// learns the user's name from its boundary, so the test runs on a boundary
+// that names a fixed user, whose home holds that name.
 #[test]
 fn does_not_include_username_in_to_string() {
-  let (user_name, user_home) = if cfg!(windows) {
-    (environment(&["USERNAME"]), environment(&["USERPROFILE"]))
-  } else {
-    (environment(&["USER", "LOGNAME"]), environment(&["HOME"]))
-  };
+  let user_name = String::from(USER_NAME);
+  let user_home = format!("/home/{USER_NAME}");
+  let boundary = Arc::new(NamedUserBoundary { transport: ChannelBoundary::new() });
   let setup = ActorSystemSetup::empty().with_setup(JavaPropertyHome { home: user_home.clone() });
-  let mut system = ActorSystem::with_setup("config-test-system", Arc::new(ChannelBoundary::new()), setup);
+  let mut system = ActorSystem::with_setup("config-test-system", boundary, setup);
 
   let debug_text = system.settings().to_string();
   assert!(!debug_text.contains(&user_name), "the settings name the user: {debug_text}");
