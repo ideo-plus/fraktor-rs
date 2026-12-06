@@ -60,7 +60,8 @@ use crate::kernel::actor::SubscribeTransitionCallBack;
 use crate::kernel::actor::UnsubscribeTransitionCallBack;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(all(test, feature = "test-support"))]
 #[path = "fsm_test.rs"]
@@ -143,7 +144,7 @@ pub struct Fsm<S, D> {
   watched_listeners: Vec<ActorRef>,
   initialized: bool,
   initial_transition_done: bool,
-  pub(super) timer_state: Arc<spin::Mutex<FsmTimerState>>,
+  pub(super) timer_state: Arc<LockCell<FsmTimerState>>,
   pub(super) instance_id: u64,
   pub(super) state_generation: u64,
   pub(super) stop_reason: Option<FsmStopReason>,
@@ -172,7 +173,7 @@ where
       watched_listeners: Vec::new(),
       initialized: false,
       initial_transition_done: false,
-      timer_state: Arc::new(spin::Mutex::new(FsmTimerState::new())),
+      timer_state: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "Fsm::timer_state", FsmTimerState::new())),
       instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
       state_generation: 0,
       stop_reason: None,
@@ -391,7 +392,7 @@ where
   /// `false` once `terminate` has ended the timers, once a single timer's
   /// message has been received, and after the timer is cancelled.
   pub fn is_timer_active(&self, name: &str) -> bool {
-    self.timer_state.lock().timers.iter().any(|(used, _)| used == name)
+    self.timer_state.with(|state| state.timers.iter().any(|(used, _)| used == name))
   }
 
   pub(super) fn has_state(&self, state: &S) -> bool {
@@ -762,11 +763,12 @@ where
         let invalid_period = matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) && delay.is_zero();
         if invalid_period || check_max_delay(tick_duration, *delay).is_err() {
           {
-            let mut state = self.timer_state.lock();
-            state.named_timer_gen += 1;
-            if state.timers.iter().any(|(used, _)| used == name) {
-              state.pending_ops.push(FsmTimerOp::CancelExecutorOnly { name: name.clone() });
-            }
+            self.timer_state.with(|state| {
+              state.named_timer_gen += 1;
+              if state.timers.iter().any(|(used, _)| used == name) {
+                state.pending_ops.push(FsmTimerOp::CancelExecutorOnly { name: name.clone() });
+              }
+            });
           }
           self.flush_timer_ops(context);
           self.note_processed(*sequence);
@@ -778,8 +780,7 @@ where
           | FsmTimerKind::FixedRate => crate::kernel::actor::FsmTimerMode::FixedRate,
         };
         {
-          let mut state = self.timer_state.lock();
-          state.start(name, message.clone(), *delay, mode, None);
+          self.timer_state.with(|state| state.start(name, message.clone(), *delay, mode, None));
         }
         self.flush_timer_ops(context);
         self.note_processed(*sequence);
@@ -789,8 +790,7 @@ where
         // operation as a handler's cancel, so flushing it removes the
         // executor's deadline and the handle's record together.
         {
-          let mut state = self.timer_state.lock();
-          state.cancel(name);
+          self.timer_state.with(|state| state.cancel(name));
         }
         self.flush_timer_ops(context);
         self.note_processed(*sequence);
@@ -802,16 +802,17 @@ where
         // The mark is judged against the one live table, as the
         // executor's mark is.
         let accepted = {
-          let state = self.timer_state.lock();
-          state
-            .timers
-            .iter()
-            .find(|(used, _)| used == name)
-            .and_then(|(_, entry)| (entry.generation == *generation).then(|| (entry.mode, entry.message.clone())))
+          self.timer_state.with(|state| {
+            state
+              .timers
+              .iter()
+              .find(|(used, _)| used == name)
+              .and_then(|(_, entry)| (entry.generation == *generation).then(|| (entry.mode, entry.message.clone())))
+          })
         };
         if let Some((mode, message)) = accepted {
           if mode == crate::kernel::actor::FsmTimerMode::Single {
-            self.timer_state.lock().timers.retain(|(used, _)| used != name);
+            self.timer_state.with(|state| state.timers.retain(|(used, _)| used != name));
             if let Some(handle) = &self.handle {
               handle.remove_timer_record(name);
             }
@@ -1011,18 +1012,19 @@ where
             return;
           }
           let accepted = {
-            let state = self.timer_state.lock();
-            state
-              .timers
-              .iter()
-              .find(|(used, _)| used == &name)
-              .and_then(|(_, entry)| (entry.generation == generation).then(|| (entry.mode, entry.message.clone())))
+            self.timer_state.with(|state| {
+              state
+                .timers
+                .iter()
+                .find(|(used, _)| used == &name)
+                .and_then(|(_, entry)| (entry.generation == generation).then(|| (entry.mode, entry.message.clone())))
+            })
           };
           let Some((mode, timer_message)) = accepted else {
             return;
           };
           if mode == crate::kernel::actor::FsmTimerMode::Single {
-            self.timer_state.lock().timers.retain(|(used, _)| used != &name);
+            self.timer_state.with(|state| state.timers.retain(|(used, _)| used != &name));
             #[cfg(feature = "test-support")]
             if let Some(handle) = &self.handle {
               handle.remove_timer_record(&name);
