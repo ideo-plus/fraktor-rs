@@ -40,8 +40,24 @@ use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
 /// starting another child.
 const CHILD_MARKER: &str = "FRAKTOR_SETTINGS_USER_NAME_CHILD";
 
-/// The name the bogus environment gives the user.
-const BOGUS_USER_NAME: &str = "fraktor-bogus-user";
+/// The marker the settings put in place of the user's name.
+const REDACTED: &str = "<username>";
+
+/// A name for the bogus environment that cannot hold `user_name`: it repeats
+/// a letter `user_name` lacks, one more time than `user_name` is long.
+fn bogus_user_name(user_name: &str) -> String {
+  let letter = ('a'..='z').find(|letter| !user_name.contains(*letter)).expect("a name lacks some letter");
+  letter.to_string().repeat(user_name.chars().count() + 1)
+}
+
+/// The home path of `name` in the settings, and the form a settings text
+/// that hides `user_name` gives it. Only the path is compared, since the
+/// user's name may also occur in the fixed parts of the text.
+fn home_path(name: &str, user_name: &str) -> (String, String) {
+  let path = format!("/home/{name}/");
+  let redacted = path.replace(user_name, REDACTED);
+  (path, redacted)
+}
 
 /// A setup that holds home directories, as
 /// `pekko.test.java.property.home = "${user.home}"` does in
@@ -78,9 +94,9 @@ fn run_in_child(test: &str, configure: impl FnOnce(&mut Command)) {
 }
 
 /// The settings text of a system on the std boundary, whose setup holds
-/// `/home/<name>` for each of `names`.
+/// `/home/<name>/` for each of `names`.
 fn settings_text(names: &[&str]) -> String {
-  let paths = names.iter().map(|name| format!("/home/{name}")).collect();
+  let paths = names.iter().map(|name| home_path(name, name).0).collect();
   let setup = ActorSystemSetup::empty().with_setup(UserHomes { paths });
   let mut system = ActorSystem::with_setup("settings-user-name", Arc::new(ChannelBoundary::new()), setup);
   let text = system.settings().to_string();
@@ -101,22 +117,29 @@ fn hides_the_os_user_name_without_user_variables() {
 
   let text = settings_text(&[&user_name]);
 
-  assert!(!text.contains(&user_name), "the settings name the user {user_name}: {text}");
-  assert!(text.contains("/home/<username>"), "the settings do not mark the user name: {text}");
+  let (path, redacted) = home_path(&user_name, &user_name);
+  assert!(!text.contains(&path), "the settings name the user {user_name}: {text}");
+  assert!(text.contains(&redacted), "the settings do not mark the user name: {text}");
 }
 
 #[test]
 fn hides_the_os_user_name_and_not_the_one_the_environment_names() {
   if env::var_os(CHILD_MARKER).is_none() {
     run_in_child("hides_the_os_user_name_and_not_the_one_the_environment_names", |command| {
-      command.env("USER", BOGUS_USER_NAME).env("LOGNAME", BOGUS_USER_NAME);
+      let bogus = bogus_user_name(&os_user_name());
+      command.env("USER", &bogus).env("LOGNAME", &bogus);
     });
     return;
   }
   let user_name = os_user_name();
+  let bogus = env::var("USER").expect("the child has the bogus USER");
+  assert_eq!(bogus, bogus_user_name(&user_name));
 
-  let text = settings_text(&[&user_name, BOGUS_USER_NAME]);
+  let text = settings_text(&[&user_name, &bogus]);
 
-  assert!(!text.contains(&user_name), "the settings name the user {user_name}: {text}");
-  assert!(text.contains(BOGUS_USER_NAME), "the settings hide a name the OS does not give the user: {text}");
+  let (path, redacted) = home_path(&user_name, &user_name);
+  assert!(!text.contains(&path), "the settings name the user {user_name}: {text}");
+  assert!(text.contains(&redacted), "the settings do not mark the user name: {text}");
+  let (_, bogus_path) = home_path(&bogus, &user_name);
+  assert!(text.contains(&bogus_path), "the settings hide {bogus}, a name the OS does not give the user: {text}");
 }
