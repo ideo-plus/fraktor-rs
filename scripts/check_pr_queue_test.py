@@ -489,5 +489,17 @@ class CheckPrQueueTest(unittest.TestCase):
         record = self.run_in_git([])
         self.assertEqual(record["repo"], str((self.workspace / "repo").resolve()))
 
+    def test_a_ticket_of_an_older_copy_does_not_hold_up_the_fair_order(self) -> None:
+        queue = load_queue_module()
+        tickets = [
+            dataclasses.replace(ticket(queue, "00-running", "o/fraktor"), started=True),
+            ticket(queue, "01-fair", "o/fraktor"),
+            ticket(queue, "02-fair", "o/fraktor"),
+            *[ticket(queue, f"{i:02d}-older", None) for i in range(3, 6)],
+        ]
+        self.assertTrue(queue.may_start(tickets, 1, 3))
+        self.assertFalse(queue.may_start(tickets, 3, 3))
+        self.assertEqual(start_order(queue, tickets[1:], limit=3)[:2], ["01-fair", "02-fair"])
+
 if __name__ == "__main__":
     unittest.main()

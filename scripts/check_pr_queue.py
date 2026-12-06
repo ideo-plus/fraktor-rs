@@ -208,14 +208,18 @@ def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
     ticket behind it starts before it, so it is never pushed back. Otherwise,
     while fewer than `limit` run, the waiting ticket whose repository runs the
     fewest tickets starts, the earlier one first among equals. A ticket of an
-    older copy decides by its own position, so it counts as running while it
-    is among the first `limit` tickets.
+    older copy (no repository written) decides by its own position, so it is
+    judged that way here, counts as running while it is among the first
+    `limit` tickets, and is never the one the fair order waits for.
     """
     if tickets[index].exclusive:
         return index == 0
+    if tickets[index].repo is None:
+        ahead = tickets[:index]
+        return len(ahead) < limit and not any(ticket.exclusive for ticket in ahead)
     running = [
         ticket for position, ticket in enumerate(tickets)
-        if ticket.started or (ticket.legacy and position < limit)
+        if ticket.started or (ticket.repo is None and position < limit)
     ]
     if len(running) >= limit:
         return False
@@ -224,7 +228,7 @@ def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
     for position, ticket in enumerate(tickets):
         if ticket.exclusive:
             break
-        if not (ticket.started or ticket.legacy):
+        if not ticket.started and ticket.repo is not None:
             candidates.append((per_repo[ticket.repo], position))
     return bool(candidates) and min(candidates)[1] == index
 
