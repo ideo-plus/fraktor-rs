@@ -31,7 +31,9 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::supervision::{
+  Directive, FailureCause, GuardianSupervisorStrategy, SupervisorStrategy,
+};
 use fraktor_testkit::test_kit::TestProbe;
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -113,7 +115,7 @@ impl Actor for FailingChild {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if self.fail_post_restart {
       panic!("post_restart_boom");
     }

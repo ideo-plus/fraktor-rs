@@ -69,7 +69,7 @@ use crate::kernel::{
   event::EventClass,
   message::Message,
   setup::ActorSystemSetup,
-  supervision::{Directive, SupervisorStrategy},
+  supervision::{Directive, FailureCause, SupervisorStrategy},
   sync::Arc,
   tests::{assert_all_rejected, pick_bool, rejected_as_named, run_mbt, ChannelBoundary, UnwindCatcher},
 };
@@ -93,7 +93,7 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn post_restart(&mut self, _: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 

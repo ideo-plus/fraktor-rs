@@ -670,7 +670,7 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
   ) {
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {}
 
   /// Mirrors `DeadLetterListener.postStop`, which unsubscribes itself
   /// (`DeadLetterListener.scala:69-70`).
@@ -9470,12 +9470,13 @@ impl SharedTables {
     let mut stack = BehaviorStack::new();
     let frame = self.enter_frame(&target);
     let dead_letters = self.dead_letters();
+    let reason = Self::restart_reason(&target, &cause);
     let restarted = {
       let mut context = ActorContext::new(&target, dead_letters, self, &mut stack, &mut local);
       match catcher {
-        | Some(catcher) => catcher.run(&mut || cell.restart(&mut context)),
+        | Some(catcher) => catcher.run(&mut || cell.restart(&mut context, &reason)),
         | None => {
-          cell.restart(&mut context);
+          cell.restart(&mut context, &reason);
           RunOutcome::Completed
         },
       }
@@ -9765,6 +9766,15 @@ impl SharedTables {
         | _ => return,
       }
     }
+  }
+
+  /// Returns the cause a restart of `target` answered, as the value Pekko's
+  /// `finishRecreate` hands to `postRestart(cause)`: the same value the
+  /// parent's decider saw, with the causes a failed restart wraps after it.
+  fn restart_reason(target: &ActorRef, cause: &RestartCause) -> FailureCause {
+    let mut chain = Vec::new();
+    Self::push_restart_causes(&mut chain, &target.path(), cause);
+    FailureCause::from_chain(chain)
   }
 
   /// Returns the cause of a `Kill`, whose value is the

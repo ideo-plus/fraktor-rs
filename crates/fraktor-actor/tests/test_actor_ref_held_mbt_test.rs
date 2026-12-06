@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
@@ -133,7 +134,7 @@ impl Actor for Node {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if self.next.is_none() && self.shared.b_fatal_armed.swap(false, Ordering::Relaxed) {
       panic!("post_restart of b fails once");
     }
@@ -170,7 +171,7 @@ impl Actor for Target {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if self.shared.fatal_armed.swap(false, Ordering::Relaxed) {
       self.shared.fatal_fired.store(true, Ordering::Relaxed);
       panic!("post_restart fails once");

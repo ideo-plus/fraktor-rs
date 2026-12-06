@@ -24,6 +24,7 @@ pub mod extension;
 pub mod frequency_list;
 pub mod frequency_sketch;
 pub mod glob;
+pub mod helpers;
 pub mod immutable_int_map;
 pub mod index;
 pub mod io;

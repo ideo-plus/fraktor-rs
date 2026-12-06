@@ -42,6 +42,7 @@ use fraktor_actor_kernel::kernel::scheduler::{
   SchedulerTask, TaskExecutor,
 };
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{RestartWindow, SupervisorStrategy};
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
@@ -1263,7 +1264,7 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
       }
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.restarted.fetch_add(1, Ordering::AcqRel);
     }
   }
