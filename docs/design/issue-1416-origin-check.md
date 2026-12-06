@@ -67,9 +67,10 @@
 
 項目2225 の完了の条件と #1263 がリポジトリの中のこの一覧を見るので、ファイルは消さない（中将の決定、12/7）。集計の表と合計の行は、どのノードが動いても変わるので、1 件 1 ファイルには分けられない。そこで、一覧を変える者を 1 つにした。
 
-- 作り直し：`.github/workflows/spec-port-gaps.yml` が週 1 回（月曜 00:00 UTC、09:00 JST）と手動で main から作り直す。差があれば、題が `REFRESH_TITLE`（`chore(ledger): 原典の Spec の移植の不足の一覧を作り直す`）の 1 コミットにして、ブランチ `chore/spec-port-gaps-refresh` に強制で push する（毎回 main から作るので、前の版を上書きしてよい）。差が無ければブランチを消す。
-- PR：workflow は作らない。`GITHUB_TOKEN` は PR を作れない（リポジトリの設定で `can_approve_pull_request_reviews=false`）。作れても、`GITHUB_TOKEN` で作った PR には `pull_request` の CI が起きず、必須の 3 つが付かない。担当（中将）の定時の作業が、人の token で `gh pr create --head chore/spec-port-gaps-refresh --title "<REFRESH_TITLE>"` と `gh pr merge --auto --squash` で入れる（中将の決定、12/7。設定も秘密も足さない）。
-- 検査：`ledger/tools/spec_port_gaps_guard.py`（fast gates の ledger の段）が、base から一覧が変わっていれば落とす。ただし、`pull_request` の CI では PR の head のブランチが `chore/spec-port-gaps-refresh` のとき、merge group と手元では一覧を変えたコミットの題がどれも `REFRESH_TITLE` で始まるとき（squash したコミットの題は PR の題になる）は通す。`pull_request` の CI の checkout は浅く（深さ 1）、PR のコミットを読めないので、ブランチで見分ける。必須の検査の名前は変えない。
+- 作り直し：`.github/workflows/spec-port-gaps.yml` が週 1 回（月曜 00:00 UTC、09:00 JST）と手動で main から作り直す。差があれば、題が `REFRESH_TITLE`（`chore(ledger): 原典の Spec の移植の不足の一覧を作り直す`）の 1 コミットにして、run ごとに新しいブランチ `chore/spec-port-gaps-refresh-<run id>` に push する。差が無ければ何もしない。既にあるブランチは更新しない。`GITHUB_TOKEN` の push は workflow を起こさないので、PR を開いたブランチを更新すると、新しい head に必須の検査が付かず、auto-merge が止まるためである。原典の準備（`npm ci` を含む）の間は書き込める資格を checkout に残さず（`persist-credentials: false`）、push の step だけが token を使う。
+- PR：workflow は作らない。`GITHUB_TOKEN` は PR を作れない（リポジトリの設定で `can_approve_pull_request_reviews=false`）。作れても、`GITHUB_TOKEN` で作った PR には `pull_request` の CI が起きず、必須の 3 つが付かない。担当（中将）の定時の作業が、人の token で、いちばん新しい `chore/spec-port-gaps-refresh-*` から `gh pr create --title "<REFRESH_TITLE>"` と `gh pr merge --auto --squash` で入れる（中将の決定、12/7。設定も秘密も足さない）。前の週の作り直しの PR がまだ開いていれば閉じ、使い終えたブランチを消す（リポジトリは `delete_branch_on_merge=false`）。
+- 検査：`ledger/tools/spec_port_gaps_guard.py`（fast gates の ledger の段）が、base から一覧が変わっていれば落とす（作業ツリーと index の両方を見る）。ただし、`pull_request` の CI では PR の head がこのリポジトリのブランチで名前が `chore/spec-port-gaps-refresh-` で始まるとき（公開のリポジトリなので、fork の同じ名前のブランチは通さない。event の `head.repo` と `base.repo` を比べる）、merge group と手元では一覧を変えたコミットの題がどれも `REFRESH_TITLE` で始まるとき（squash したコミットの題は PR の題になる）は通す。`pull_request` の CI の checkout は浅く（深さ 1）、PR のコミットを読めないので、ブランチで見分ける。必須の検査の名前は変えない。
+- 中身の確かめはしない：一覧が作り直しの出力と一致するかを merge group で比べると、同じ group の前の PR が台帳を動かしたとき、作り直しの PR が落ちる（#1316 の初版がキューで落ちた形と同じ）。検査が守るのは「普通の PR が一覧を書き換えない」ことで、作り直しの PR を見分けるのは、このリポジトリに push できる者が作るブランチと題である。
 
 作り直しの PR と普通の PR が同じ merge group に入っても、普通の PR が一覧に触らない限り通る。普通の PR が一覧を変えていれば、その PR の CI で先に落ちる。
 

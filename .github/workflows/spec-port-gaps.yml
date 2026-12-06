@@ -2,10 +2,11 @@
 # 実装のある機能で原典の Spec の移植が足りない一覧（docs/baseline/v2.0.0-spec-port-gaps.md）を
 # main から作り直す（#1263）。一覧を変えてよいのは、この作り直しだけ（#1416。ほかの PR が変えると
 # fast gates の ledger/tools/spec_port_gaps_guard.py が落とす）。差があれば、題が
-# spec_port_gaps_guard.REFRESH_TITLE で始まる 1 コミットにして、ブランチ
-# chore/spec-port-gaps-refresh へ push する（main から作り直すので、毎回上書きする）。PR は作らない
-# （GITHUB_TOKEN では PR を作れず、作れても CI が起きない）。PR は担当（中将）の定時の作業が作る。
-# 差が無ければ、ブランチを消す。PR とマージキューには付かない（必須のチェックにしない）。
+# spec_port_gaps_guard.REFRESH_TITLE で始まる 1 コミットにして、run ごとに新しいブランチ
+# chore/spec-port-gaps-refresh-<run id> へ push する。既にあるブランチは更新しない（GITHUB_TOKEN の push は
+# workflow を起こさないので、PR を開いたブランチを更新すると、新しい head に必須の検査が付かない）。PR は
+# 作らない（GITHUB_TOKEN では PR を作れず、作れても CI が起きない）。PR は担当（中将）の定時の作業が、
+# いちばん新しいブランチから作る。PR とマージキューには付かない（必須のチェックにしない）。
 name: Spec port gaps
 
 on:
@@ -32,39 +33,48 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          # 原典の準備（npm ci を含む）の間、書き込める資格を checkout に残さない。push の step だけが使う。
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - name: Pekko source
         run: bash tools/pekko-source/prepare_pekko_source.sh
-      - name: Render and push the refresh branch
+      - name: Render the list
+        id: render
         shell: bash
         run: |
-          set -euo pipefail
-          branch=chore/spec-port-gaps-refresh
-          gaps=docs/baseline/v2.0.0-spec-port-gaps.md
-          title=$(python3 -c 'import sys; sys.path.insert(0, "ledger/tools"); import spec_port_gaps_guard as g; print(g.REFRESH_TITLE)')
+          set -uo pipefail
           {
             echo "## 原典の Spec の移植の不足（#1263・#1416）"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render
           status=0
-          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check > report.md 2> errors.txt || status=$?
-          cat report.md errors.txt >> "$GITHUB_STEP_SUMMARY"
-          rm -f report.md errors.txt
-          if [ "$status" -ne 0 ]; then
-            echo "::warning::既知の漏れの負の対照が一覧に載らない。ledger/tools/spec_port_gaps.py の KNOWN_MISSES を見る"
-          fi
-          if git diff --quiet -- "$gaps"; then
+          uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render 2> errors.txt || status=$?
+          cat errors.txt >> "$GITHUB_STEP_SUMMARY"
+          rm -f errors.txt
+          case "$status" in
+            0) ;;
+            1) echo "::warning::既知の漏れの負の対照が一覧に載らない。ledger/tools/spec_port_gaps.py の KNOWN_MISSES を見る" ;;
+            *) echo "::error::一覧を作れない（終了コード ${status}）"; exit "$status" ;;
+          esac
+          if git diff --quiet -- docs/baseline/v2.0.0-spec-port-gaps.md; then
             echo "main の一覧に差は無い。" >> "$GITHUB_STEP_SUMMARY"
-            if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-              git push origin --delete "$branch"
-            fi
-            exit 0
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Push the refresh branch
+        if: steps.render.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="chore/spec-port-gaps-refresh-${GITHUB_RUN_ID}"
+          title=$(python3 -c 'import sys; sys.path.insert(0, "ledger/tools"); import spec_port_gaps_guard as g; print(g.REFRESH_TITLE)')
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add -- "$gaps"
+          git add -- docs/baseline/v2.0.0-spec-port-gaps.md
           git commit -q -m "$title" -m "定時の作り直し（.github/workflows/spec-port-gaps.yml、run ${GITHUB_RUN_ID}、main $(git rev-parse --short HEAD~1)）。"
-          git push --force origin "$branch"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}"
           echo "差を ${branch} に push した。PR の題は「${title}」で始める。" >> "$GITHUB_STEP_SUMMARY"

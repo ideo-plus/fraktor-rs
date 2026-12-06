@@ -4,6 +4,7 @@
 
     python3 ledger/tools/spec_port_gaps_guard_test.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -46,8 +47,8 @@ class GuardTests(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", subject)
         return git(self.repo, "rev-parse", "HEAD").stdout.strip()
 
-    def errors(self, event=None, head_ref=None):
-        return guard.errors(self.repo, self.base, event, head_ref)
+    def errors(self, event=None, head_ref=None, same_repo=True):
+        return guard.errors(self.repo, self.base, event, head_ref, same_repo)
 
     def branch(self, name, node, render):
         git(self.repo, "checkout", "-q", "-b", name, self.base)
@@ -90,8 +91,29 @@ class GuardTests(unittest.TestCase):
     def test_a_pull_request_is_told_apart_by_its_branch(self):
         self.write(guard.GAPS, SUMMARY.replace("41", "42"))
         self.commit("anything")
-        self.assertEqual(self.errors("pull_request", guard.REFRESH_BRANCH), [])
+        refresh = guard.REFRESH_BRANCH_PREFIX + "123"
+        self.assertEqual(self.errors("pull_request", refresh), [])
         self.assertIn("feature", self.errors("pull_request", "feature")[0])
+        self.assertIn("fork", self.errors("pull_request", refresh, same_repo=False)[0])
+
+    def test_a_staged_rewrite_fails_even_when_the_working_tree_is_restored(self):
+        self.write(guard.GAPS, SUMMARY.replace("41", "42"))
+        git(self.repo, "add", guard.GAPS)
+        self.write(guard.GAPS, SUMMARY)
+        self.assertIn("コミットしていない変更", self.errors()[0])
+        self.assertTrue(self.errors("pull_request", "feature"))
+
+    def test_the_head_is_read_from_the_pull_request_event(self):
+        def event(head_repo):
+            path = self.repo / f"event-{head_repo.replace('/', '-')}.json"
+            path.write_text(json.dumps({"pull_request": {
+                "head": {"ref": guard.REFRESH_BRANCH_PREFIX + "1", "repo": {"full_name": head_repo}},
+                "base": {"ref": "main", "repo": {"full_name": "ideo-plus/fraktor-rs"}}}}), encoding="utf-8")
+            return str(path)
+        self.assertEqual(guard.pull_request_head(event("ideo-plus/fraktor-rs")),
+                         (guard.REFRESH_BRANCH_PREFIX + "1", True))
+        self.assertEqual(guard.pull_request_head(event("someone/fraktor-rs"))[1], False)
+        self.assertEqual(guard.pull_request_head(None), (None, False))
 
     def test_two_pull_requests_that_leave_the_list_alone_merge_cleanly(self):
         left = self.branch("left", "b", render=False)
@@ -109,7 +131,8 @@ class GuardTests(unittest.TestCase):
     def test_the_command_exits_non_zero_on_a_rewrite(self):
         self.write(guard.GAPS, SUMMARY.replace("41", "42"))
         self.commit("feat: e を移す")
-        env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_EVENT_NAME", "GITHUB_HEAD_REF")}
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "MBT_BASE_SHA")}
         result = subprocess.run([sys.executable, guard.__file__, "--repo", str(self.repo), "--base", self.base],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
