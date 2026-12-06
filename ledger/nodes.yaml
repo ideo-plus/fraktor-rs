@@ -7017,7 +7017,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典12件のうち今の typed ActorSystem API で移せる6件（L74, L92, L103, L126, L141, L180）を actor_system_spec.rs へ移植し、6件すべて通る。残る6件は未移植のまま総数に含める：L137（原典自体が pending）、L147（uptime）、L155（threadFactory）、L165（executionContext）、L172（null メッセージ）、L187（user guardian 向け MailboxSelector）。'
+    reason: '原典12件のうち今の typed ActorSystem API で移せる6件（L74, L92, L103, L126, L141, L180）を actor_system_spec.rs へ移植し、6件すべて通る。残る6件は未移植のまま総数に含める：L137 は原典で pending、L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662、L172（null のメッセージ、Rust では None の送信の拒否）は #1663 で追う。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
