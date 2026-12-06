@@ -236,9 +236,7 @@ fn unsupported_builtin_names_are_configuration_errors() {
   for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
     assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
   }
-  for id in ["bounded"] {
-    assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
-  }
+  assert_configuration(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate"), "bounded");
 }
 
 // `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a
