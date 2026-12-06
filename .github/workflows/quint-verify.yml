@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       spec:
-        description: "Run the full verification of this spec only (a path in quint-verify.json); empty runs every spec."
+        description: "Run the full verification of this spec only (the `spec` of a file in quint-verify/); empty runs every spec."
         required: false
         default: ""
 
