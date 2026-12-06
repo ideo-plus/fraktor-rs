@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, LogPublisher, Warning};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, LoggingSettings, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 struct First;
 struct Second;
@@ -93,7 +94,10 @@ fn logs_from(system: &mut ActorSystem, actor: &ActorRef, observed: &Mutex<Vec<Ob
 
 #[test]
 fn diagnostic_logs_group_by_actor_type_across_different_paths() {
-  let mut system = ActorSystem::new("ClassProbe", Arc::new(ChannelBoundary::new()));
+  // The actors log at every level, so the system publishes `Debug` as
+  // `pekko.loglevel = DEBUG` makes Pekko's.
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Debug));
+  let mut system = ActorSystem::with_setup("ClassProbe", Arc::new(ChannelBoundary::new()), setup);
   let observed = Arc::new(Mutex::new(Vec::new()));
   let inbox = {
     let observed = Arc::clone(&observed);
