@@ -284,6 +284,7 @@ NAMED_RUNS = {
     # #380.
     "transition_timer": ("setStateReservesTransitionTimerTest", (), "follows"),
     "transition_timer_deferred": ("setStateReservesTransitionTimerTest", TRANSITION_TIMER_DEFERRED, "rejects"),
+    "same_state_transition_timer": ("setStateIntoTheSameStateReservesTransitionTimerTest", (), "follows"),
     # #390: the fixed call moves at once and panics after the move; the
     # shape before the fix decides from the snapshot while the move waits.
     "set_state_from_missing_state": ("setStateFromAStateWithoutFunctionTest", (), "follows"),

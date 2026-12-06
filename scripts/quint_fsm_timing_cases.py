@@ -8,6 +8,7 @@ INVARIANTS = [
     "armedMatchesSelection",
     "infiniteNeverArms",
     "staleStateNeverFires",
+    "matchingStateMarkIsAccepted",
     "currentGenStateMarkIsLive",
     "staleNamedNeverFires",
     "stoppedNeverArms",
@@ -56,7 +57,8 @@ MUTANTS = [
            "bugNamedMarkKeepsGenerationTest", [
         ("receiveStateMark", "if (m.gen == stateGen)",
          "if (stActive and m.gen == stateGen)")],
-        {"restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest", "restartAcceptsPriorStateMarkInUnarmedStateTest"}),
+        {"matchingStateMarkIsAccepted", "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest",
+         "restartAcceptsPriorStateMarkInUnarmedStateTest"}),
     Mutant("G1M05", "the guard #356 removes, with M05: the guard drops the stale mark, and both case 8 runs "
            "still fail through their invariant expectations", [
         ("receiveStateMark", "if (m.gen == stateGen)",
@@ -68,7 +70,8 @@ MUTANTS = [
          "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
     Mutant("M06", "a state mark of an earlier instance is dropped even when generation matches (#424 regression)", [
         ("receiveStateMark", "if (m.gen == stateGen)", "if (m.inst == curInst and m.gen == stateGen)")],
-        {"restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest", "restartAcceptsPriorStateMarkInUnarmedStateTest"}),
+        {"matchingStateMarkIsAccepted", "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest",
+         "restartAcceptsPriorStateMarkInUnarmedStateTest"}),
     Mutant("M07", "a named mark of an older generation is accepted", [
         ("namedMarkMatches", " and table.get(m.name).gen == m.gen", "")],
         {"staleNamedNeverFires", "cancelledTimerQueuedMarkDroppedTest"}),

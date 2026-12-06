@@ -227,6 +227,9 @@ module fsm_timing {
   var keptAfterMark: bool
   var staleStateAccepted: bool
   var staleNamedAccepted: bool
+  // #356, #424: whether a state mark carrying the current generation was
+  // ever dropped (Pekko accepts it whatever instance or slot it meets).
+  var matchingStateMarkDropped: bool
   var acceptedSingle: str
   // How many marks each `Single` registration (`eid`, the identifier the timer
   // got when it was started) has had accepted. Keying by `eid` rather than by
@@ -278,6 +281,7 @@ module fsm_timing {
     keptAfterMark' = false,
     staleStateAccepted' = false,
     staleNamedAccepted' = false,
+    matchingStateMarkDropped' = false,
     acceptedSingle' = NoName,
     acceptedSingles' = Map(),
     acceptedRepeat' = NoName,
@@ -328,6 +332,7 @@ module fsm_timing {
   action keepStaleFlags = all {
     staleStateAccepted' = staleStateAccepted,
     staleNamedAccepted' = staleNamedAccepted,
+    matchingStateMarkDropped' = matchingStateMarkDropped,
   }
 
   action keepFireLog = all {
@@ -578,6 +583,7 @@ module fsm_timing {
       keepLifecycle,
       keepFireLog,
       staleStateAccepted' = staleStateAccepted,
+      matchingStateMarkDropped' = matchingStateMarkDropped,
       staleNamedAccepted' = (
         staleNamedAccepted
           or deadEids.contains(m.eid)
@@ -643,6 +649,7 @@ module fsm_timing {
     keepFireLog,
     staleNamedAccepted' = staleNamedAccepted,
     staleStateAccepted' = (staleStateAccepted or (m.inst == curInst and not(liveSids.contains(m.sid)))),
+    matchingStateMarkDropped' = matchingStateMarkDropped,
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = if (clearsOnMissingState(kind, target)) NoName else acceptedRepeat,
@@ -658,7 +665,9 @@ module fsm_timing {
     keepLifecycle,
     keepStateMachine,
     keepTimers,
-    keepStaleFlags,
+    staleStateAccepted' = staleStateAccepted,
+    staleNamedAccepted' = staleNamedAccepted,
+    matchingStateMarkDropped' = (matchingStateMarkDropped or m.gen == stateGen),
     keepFireLog,
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
@@ -1056,6 +1065,10 @@ module fsm_timing {
   val infiniteNeverArms = (lastOverride == OverrideInfinite and not(keptAfterMark)) implies (liveSid == -1)
   // I1, I2 (#424): no stale state timeout mark of the current instance is ever accepted.
   val staleStateNeverFires = not(staleStateAccepted)
+  // #356, #424: a state mark is judged by its generation alone
+  // (`FSM.scala:818-821`), so one that carries the current generation is
+  // never dropped, whatever instance armed it and whether a timer is armed.
+  val matchingStateMarkIsAccepted = not(matchingStateMarkDropped)
   // I1, I2 (#341): a queued state timeout mark of the running instance that
   // carries the current generation comes from the deadline that is armed now.
   // This is what makes Pekko's generation-only check (`FSM.scala:818-819`)
@@ -1094,6 +1107,7 @@ module fsm_timing {
   val invariant = namedDispatchMatches and armedMatchesSelection
     and infiniteNeverArms
     and staleStateNeverFires
+    and matchingStateMarkIsAccepted
     and currentGenStateMarkIsLive
     and staleNamedNeverFires
     and stoppedNeverArms

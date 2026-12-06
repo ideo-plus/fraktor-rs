@@ -252,7 +252,9 @@ module test_fsm_ref {
   // Successful transition and flush are atomic here. Missing-state cleanup
   // with a live reservation, stop, and the scheduler index are Rust checks.
   // `started` names the timer the transition handler starts (`NoName` for
-  // none); the handler runs only when the state name changes.
+  // none). The handler runs for every move `set_state` makes, into the same
+  // state too: Pekko's `TestFSMRef.setState` hands `applyState` a `State`
+  // that notifies (`FSM.scala:893`).
   action applySetState(
     route: Route, useName: bool, name: int, useData: bool, nextData: int,
     arg: Timeout, decided: bool, started: str,
@@ -263,7 +265,7 @@ module test_fsm_ref {
     val timeout = selected(route, arg, target)
     val arms = registered and timeout == Finite
     val retained = if (route == Sync) eligible else Set()
-    val startedHere = if (registered and moved._1 != state) started else NoName
+    val startedHere = if (registered) started else NoName
     all {
       registered or eligible == Set(),
       state' = moved._1,
@@ -915,6 +917,12 @@ module test_fsm_ref {
   // `set_state` returns.
   run setStateReservesTransitionTimerTest =
     initAt(9)
+      .then(setStateStartingTimer("a", 1))
+      .expect(state == 1 and timers.keys().contains("a") and lastCall == "moved" and invariant)
+
+  // #380: the same for a `set_state` into the state the machine is in.
+  run setStateIntoTheSameStateReservesTransitionTimerTest =
+    initAt(1)
       .then(setStateStartingTimer("a", 1))
       .expect(state == 1 and timers.keys().contains("a") and lastCall == "moved" and invariant)
 
