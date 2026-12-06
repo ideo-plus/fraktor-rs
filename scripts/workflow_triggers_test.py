@@ -513,6 +513,7 @@ SPEC_INPUT_PATHS = [
     "ledger/mbt-targets/BUG-1.json",
     "package.json",
     "package-lock.json",
+    "patches/@informalsystems+quint+0.35.0.patch",
 ]
 OTHER_PATHS = [
     "crates/fraktor-actor/src/lib.rs",
@@ -537,10 +538,23 @@ def gate_script(workflow: dict) -> str:
     return workflow["jobs"]["gate"]["steps"][0]["run"]
 
 
-def gate_passes(script: str, event: str, specs: str, quint: str) -> bool:
-    env = {**os.environ, "CI_RESULT": "success", "CHECK_RESULT": "success",
-           "EVENT": event, "QUINT_SPECS": specs, "QUINT_RESULT": quint}
+def gate_passes(script: str, event: str, specs: str, ci: str = "success") -> bool:
+    env = {**os.environ, "CI_RESULT": ci, "CHECK_RESULT": "success", "EVENT": event, "QUINT_SPECS": specs}
     return subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode == 0
+
+
+def steps_of_part(job: dict, part: str) -> list[str]:
+    """The named steps of the quint job that run in one part of its matrix."""
+    ctx = {"github": {"event_name": "merge_group"}, "inputs": {}, "matrix": {"part": part},
+           "env": {"MBT_BASE_SHA": "abc"}}
+    ran = []
+    for step in job["steps"]:
+        condition = str(step.get("if", "true"))
+        for call, value in STATUS_FUNCTIONS + (("!false", "true"),):
+            condition = condition.replace(call, value)
+        if "name" in step and evaluate(condition, ctx):
+            ran.append(step["name"])
+    return ran
 
 
 class QuintSpecPartsOnPullRequests(unittest.TestCase):
@@ -568,12 +582,26 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
         quint = workflow["jobs"]["quint"]
         self.assertEqual(quint["needs"], "quint-parts")
         self.assertEqual(quint["strategy"]["matrix"]["include"], "${{ fromJSON(needs.quint-parts.outputs.matrix) }}")
+        self.assertEqual(quint["if"], workflow["jobs"]["quint-parts"]["if"])
         outputs = workflow["on"]["workflow_call"]["outputs"]
         self.assertEqual(outputs["quint-specs"]["value"], "${{ jobs.quint-parts.outputs.specs }}")
-        self.assertEqual(outputs["quint-result"]["value"], "${{ jobs.quint.result }}")
         env = load("main-pr-ci.yml")["jobs"]["gate"]["steps"][0]["env"]
         self.assertEqual(env["QUINT_SPECS"], "${{ needs.ci.outputs.quint-specs }}")
-        self.assertEqual(env["QUINT_RESULT"], "${{ needs.ci.outputs.quint-result }}")
+        self.assertEqual(env["CI_RESULT"], "${{ needs.ci.result }}")
+
+    def test_each_spec_part_runs_its_checks(self):
+        job = load("ci.yml")["jobs"]["quint"]
+        self.assertTrue({"quint typecheck, test, and a short run", "quint mutants of condition_one_clones.qnt"}
+                        <= set(steps_of_part(job, "specs")))
+        self.assertTrue({"execution permit traces are current", "condition_one_clones sections are current",
+                         "quint run fixtures match the specs"} <= set(steps_of_part(job, "fixtures")))
+
+    def test_a_spec_check_that_never_runs_is_caught(self):
+        job = load("ci.yml")["jobs"]["quint"]
+        for step in job["steps"]:
+            if step.get("name") == "quint run fixtures match the specs":
+                step["if"] = "${{ matrix.part == 'fixture' }}"
+        self.assertNotIn("quint run fixtures match the specs", steps_of_part(job, "fixtures"))
 
     def test_the_script_reads_the_files_of_the_test_merge_commit(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -614,19 +642,22 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
         self.script = gate_script(load("main-pr-ci.yml"))
 
     def test_a_pr_passes_without_the_spec_parts(self):
-        self.assertTrue(gate_passes(self.script, "pull_request", "false", "success"))
+        self.assertTrue(gate_passes(self.script, "pull_request", "false"))
 
     def test_a_merge_group_run_passes_with_the_spec_parts(self):
-        self.assertTrue(gate_passes(self.script, "merge_group", "true", "success"))
+        self.assertTrue(gate_passes(self.script, "merge_group", "true"))
 
     def test_a_merge_group_run_without_the_spec_parts_fails(self):
-        for specs, quint in (("false", "success"), ("", "success"), ("true", "skipped"), ("", "")):
-            with self.subTest(specs=specs, quint=quint):
-                self.assertFalse(gate_passes(self.script, "merge_group", specs, quint))
+        for specs in ("false", ""):
+            with self.subTest(specs=specs):
+                self.assertFalse(gate_passes(self.script, "merge_group", specs))
+
+    def test_a_failed_spec_part_fails_the_gate(self):
+        self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure"))
 
     def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
-        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false", "success"))
-        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "", "skipped"))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false"))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", ""))
 
 
 if __name__ == "__main__":

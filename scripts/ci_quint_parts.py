@@ -4,11 +4,11 @@
 
 A PR to main runs the spec and fixture parts only when it changes what they
 read: a Quint spec, a fixture, an MBT or Quint Verify registration, a script
-of the Quint steps, or the pinned quint. These parts read no Rust source, so
+of the Quint steps, or the pinned and patched quint. These parts read no Rust source, so
 another PR can fail them only through a seed or through its combination with
 other PRs, and the merge group run catches both. Every other event (merge
 group, push, workflow_dispatch, a PR to another branch) runs every part, and
-Fraktor CI Gate fails a merge group run whose specs part did not run.
+Fraktor CI Gate fails a merge group run that did not choose the spec parts.
 Design: docs/design/merge-queue-heavy-jobs.md.
 """
 
@@ -32,6 +32,7 @@ SPEC_INPUTS = re.compile(
     r"|^scripts/[^/]+_(traces|fixtures|sections)\.py$"
     r"|^(mbt-replays|quint-verify|ledger/mbt-targets)(\.json$|/)"
     r"|^package(-lock)?\.json$"
+    r"|^patches/@informalsystems\+quint\+"
 )
 
 

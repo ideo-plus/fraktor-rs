@@ -17,11 +17,8 @@ on:
         description: Outcome of the last required CI step
         value: ${{ jobs.check.outputs.last-step-result }}
       quint-specs:
-        description: Whether the quint job ran its spec and fixture parts (true or false)
+        description: Whether quint-parts chose the spec and fixture parts (true or false)
         value: ${{ jobs.quint-parts.outputs.specs }}
-      quint-result:
-        description: Outcome of the quint job over all of its parts
-        value: ${{ jobs.quint.result }}
   # Runs the jobs on a branch without a PR, e.g. to see a test fail before
   # its fix: `gh workflow run ci.yml --ref <branch> -f jobs=check`. Such a
   # run reports no required check. Usage: docs/design/ci-branch-run.md.
@@ -306,8 +303,10 @@ jobs:
   #
   # A PR to main that changes no Quint input runs only the MBT part (#1457):
   # scripts/ci_quint_parts.py picks the parts, and Fraktor CI Gate fails a
-  # merge group run without the spec and fixture parts. The MBT part keeps the
-  # job id `quint`, which mbt-replays.json names.
+  # merge group run in which it did not choose the spec and fixture parts.
+  # `quint` has the same `if` as quint-parts and needs it, so the chosen parts
+  # run and their result is part of the workflow's result. The MBT part keeps
+  # the job id `quint`, which the MBT replay registrations name.
   quint-parts:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
     runs-on: ubuntu-latest
