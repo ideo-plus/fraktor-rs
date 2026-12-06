@@ -3178,7 +3178,13 @@ impl SharedTables {
       let gate = ticket_gate.clone();
       Box::new(move || {
         if let Some(gate) = gate.upgrade() {
-          Executor::lend(&gate, |executor| executor.run_ticket(slot));
+          let pending = Executor::lend(&gate, |executor| {
+            executor.run_ticket(slot);
+            executor.take_unsubscriber_debug()
+          });
+          if let Some(publication) = pending {
+            publication.publish(Some(&gate));
+          }
         }
       })
     });
@@ -5541,9 +5547,14 @@ impl SharedTables {
       s.actors.get(&child).filter(|entry| !entry.mailbox.is_started())?;
       s.actors.remove(&child)
     });
-    let Some(entry) = entry else {
+    let Some(mut entry) = entry else {
       return;
     };
+    if let Some(pool) = entry.deferred_pool.take() {
+      for routee in pool.routees {
+        drop(routee.mailbox.1.close());
+      }
+    }
     let child = &entry.self_ref;
     let mut drain = entry.mailbox.close();
     let parent = drain.cell.as_ref().and_then(|cell| cell.parent());

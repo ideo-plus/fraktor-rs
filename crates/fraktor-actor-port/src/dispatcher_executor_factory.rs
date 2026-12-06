@@ -37,9 +37,7 @@ pub trait DispatcherExecutorFactory: Send + Sync {
   ///
   /// Mirrors `PinnedDispatcher`, which runs its actor on the factory's
   /// thread pool with `corePoolSize` and `maxPoolSize` set to one
-  /// (`PinnedDispatcher.scala`). The default makes what [`create`](Self::create)
-  /// makes, for a factory whose executors have one thread anyway.
-  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    self.create(name)
-  }
+  /// (`PinnedDispatcher.scala`). It has no default, so that a factory of
+  /// executors with more threads cannot run a pinned actor on all of them.
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor>;
 }

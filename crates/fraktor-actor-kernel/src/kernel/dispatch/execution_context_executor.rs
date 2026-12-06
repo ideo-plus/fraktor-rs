@@ -53,6 +53,17 @@ struct Handing {
   active: AtomicBool,
 }
 
+/// Lets the next caller hand the tasks over once this one stops, also when
+/// the context unwinds out of `execute`: the tasks left in the list then
+/// go with the next task submitted.
+struct HandingOver<'a>(&'a AtomicBool);
+
+impl Drop for HandingOver<'_> {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::Release);
+  }
+}
+
 impl ExecutionContextExecutor {
   pub(crate) fn new(context: Arc<dyn TaskExecutor>) -> Self {
     Self { context, handing: Arc::new(Handing::default()) }
@@ -63,6 +74,7 @@ impl DispatcherExecutor for ExecutionContextExecutor {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
     self.handing.tasks.lock().push_back(task);
     while !self.handing.active.swap(true, Ordering::AcqRel) {
+      let handing_over = HandingOver(&self.handing.active);
       loop {
         let next = self.handing.tasks.lock().pop_front();
         match next {
@@ -70,7 +82,7 @@ impl DispatcherExecutor for ExecutionContextExecutor {
           | None => break,
         }
       }
-      self.handing.active.store(false, Ordering::Release);
+      drop(handing_over);
       if self.handing.tasks.lock().is_empty() {
         break;
       }
@@ -84,5 +96,11 @@ impl DispatcherExecutor for ExecutionContextExecutor {
 impl DispatcherExecutorFactory for ExecutionContextExecutor {
   fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
     Box::new(self.clone())
+  }
+
+  /// The system registers this executor only for the default dispatcher,
+  /// which cannot be pinned, so no pinned actor runs on it.
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.create(name)
   }
 }

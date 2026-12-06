@@ -24,10 +24,12 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::DispatcherKind;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
+use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
@@ -226,4 +228,100 @@ fn the_kind_of_a_dispatcher_follows_its_last_registration() {
   assert_eq!(pinned.kind_of("x"), Some(DispatcherKind::Pinned));
   let pooled = pinned.with_executor("x", two_threads(), Throughput::new(5));
   assert_eq!(pooled.kind_of("x"), Some(DispatcherKind::ForkJoin));
+}
+
+/// The default dispatcher cannot be registered as pinned.
+#[test]
+#[should_panic(expected = "cannot be pinned")]
+fn the_default_dispatcher_cannot_be_pinned() {
+  drop(Dispatchers::with_defaults().with_pinned(DEFAULT_DISPATCHER_ID, two_threads()));
+}
+
+/// An execution context that panics when it is next handed a task, and runs
+/// every other task on the caller's thread.
+struct PanicsOnce {
+  armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl TaskExecutor for PanicsOnce {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+      panic!("the context refuses this task");
+    }
+    task();
+  }
+}
+
+/// A context that unwinds out of `execute` leaves the default dispatcher
+/// able to hand its next tasks over.
+#[test]
+fn the_default_dispatcher_hands_tasks_over_after_its_context_panicked() {
+  let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let context = PanicsOnce { armed: Arc::clone(&armed) };
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(context)));
+  let mut system = ActorSystem::with_setup("PoolContextPanic", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let first = system.actor_of(thread_name_echo(&names));
+  armed.store(true, std::sync::atomic::Ordering::SeqCst);
+  let sender = system.dead_letters();
+  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.tell("lost", sender.clone())));
+  assert!(unwound.is_err(), "the context panicked on the task it was handed");
+  let second = system.actor_of(thread_name_echo(&names));
+  second.tell("after the panic", sender);
+  named.recv_timeout(WAIT).expect("the dispatcher handed the next task over");
+}
+
+/// Forwards the text of each `Debug` event it gets.
+struct DebugForward {
+  texts: Arc<Mutex<mpsc::Sender<String>>>,
+}
+
+impl Actor for DebugForward {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      self.texts.lock().unwrap().send(debug.message().to_string()).unwrap();
+    }
+  }
+}
+
+/// Runs each task on a thread of its own after a short delay, so that a
+/// caller that hands it a task has returned before the task runs.
+struct LateThreads;
+
+impl TaskExecutor for LateThreads {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(100));
+      task();
+    });
+  }
+}
+
+/// The debug event of the event stream's unsubscriber is published by the
+/// thread of the default dispatcher that delivers the notice, after the
+/// caller that polled the notice from the boundary has returned.
+#[test]
+fn a_pool_thread_publishes_the_debug_event_of_the_unsubscriber() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(LateThreads)));
+  let mut system = ActorSystem::with_setup("PoolUnsubscriberDebug", Arc::new(ChannelBoundary::new()), setup);
+  let stream = EventStream::new(system.downgrade(), true);
+  stream.start_unsubscriber();
+  let (texts, received) = mpsc::channel();
+  let texts = Arc::new(Mutex::new(texts));
+  let observer = system.actor_of(Props::new(move || DebugForward { texts: Arc::clone(&texts) }));
+  assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()));
+  system.run_one();
+  let watching = format!("watching {} in order to unsubscribe from EventStream when it terminates", observer.path());
+  let deadline = std::time::Instant::now() + WAIT;
+  loop {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let text = received.recv_timeout(left).expect("the unsubscriber published its debug event");
+    if text == watching {
+      break;
+    }
+  }
 }

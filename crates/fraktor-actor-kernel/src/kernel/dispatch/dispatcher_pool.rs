@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use fraktor_actor_port::DispatcherExecutor;
 
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::kernel::sync::Arc;
 
@@ -55,6 +55,9 @@ pub(crate) struct DispatcherPool {
   /// runs). They are handed over again once the list changes, so that every
   /// task keeps a ticket.
   parked: spin::Mutex<Vec<usize>>,
+  /// The number of tickets kept in `parked`, so that a run that ends with
+  /// none kept does not walk the slots.
+  parked_total: AtomicUsize,
   /// Set while a refusal is reported, so that a refusal met while it is
   /// published is not published again.
   reporting: AtomicBool,
@@ -77,6 +80,7 @@ impl DispatcherPool {
     Self {
       executors: spin::Mutex::new(executors.into_iter().map(Some).collect()),
       parked,
+      parked_total: AtomicUsize::new(0),
       reporting: AtomicBool::new(false),
       default_slot,
       ticket,
@@ -98,12 +102,17 @@ impl DispatcherPool {
   pub(crate) fn park(&self, slot: usize) {
     if let Some(count) = self.parked.lock().get_mut(slot) {
       *count += 1;
+      self.parked_total.fetch_add(1, Ordering::AcqRel);
     }
   }
 
   /// Takes the tickets of every slot that were kept, by slot.
   pub(crate) fn take_parked(&self) -> Vec<(usize, usize)> {
+    if self.parked_total.load(Ordering::Acquire) == 0 {
+      return Vec::new();
+    }
     let mut parked = self.parked.lock();
+    self.parked_total.store(0, Ordering::Release);
     parked
       .iter_mut()
       .enumerate()

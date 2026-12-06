@@ -77,8 +77,14 @@ impl Dispatchers {
   ///
   /// Mirrors Pekko's `PinnedDispatcher`, whose throughput is
   /// `Int.MaxValue`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `id` is the default dispatcher's: the system's own actors
+  /// run on it and do not run pinned yet (#256).
   #[must_use]
   pub fn with_pinned(self, id: &str, factory: Arc<dyn DispatcherExecutorFactory>) -> Self {
+    assert!(id != self.default_id, "the default dispatcher [{id}] cannot be pinned");
     let throughput = Throughput::new(u32::MAX);
     self.with_registration(DispatcherExecutorRegistration { id: id.to_string(), factory, throughput, pinned: true })
   }
