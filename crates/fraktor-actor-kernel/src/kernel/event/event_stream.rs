@@ -187,7 +187,9 @@ impl EventStream {
   pub(crate) fn apply_logging_filter_setup(&self, setup: &ActorSystemSetup) {
     if let Some(filter_setup) = setup.get::<LoggingFilterSetup>() {
       let filter = filter_setup.create(self);
-      self.setup.lock().logging_filter = Some(filter);
+      // The replaced filter may own this stream, so it drops outside the lock.
+      let replaced = self.setup.lock().logging_filter.replace(filter);
+      drop(replaced);
     }
   }
 
