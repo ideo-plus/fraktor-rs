@@ -223,7 +223,10 @@ fn is_hostname_label(label: &str) -> bool {
 
 fn is_ipv4(host: &str) -> bool {
   let labels: Vec<&str> = host.split('.').collect();
-  labels.len() == 4 && labels.iter().all(|label| !label.is_empty() && label.parse::<u8>().is_ok())
+  labels.len() == 4
+    && labels
+      .iter()
+      .all(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit()) && label.parse::<u8>().is_ok())
 }
 
 /// Returns whether `host` is a bracketed IPv6 address with an optional scope
