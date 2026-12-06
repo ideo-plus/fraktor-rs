@@ -1650,18 +1650,6 @@ impl SharedTables {
     self.mailbox_of(target).is_some_and(|mailbox| mailbox.has_cell())
   }
 
-  /// Reads the cell of `target` while it is in its mailbox.
-  #[cfg(feature = "test-support")]
-  fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
-    self.mailbox_of(target)?.with_cell(read)
-  }
-
-  /// Changes the cell of `target` while it is in its mailbox.
-  #[cfg(feature = "test-support")]
-  fn with_cell_mut<R>(&self, target: &ActorRef, change: impl FnOnce(&mut ActorCell) -> R) -> Option<R> {
-    self.mailbox_of(target)?.with_cell_mut(change)
-  }
-
   /// Returns every child in the table of `parent`, by name, from its
   /// creation until `parent` has handled its `ChildTerminated` (Pekko's
   /// `children`, which walks a `TreeMap` keyed by name).
@@ -4920,7 +4908,7 @@ impl SharedTables {
       // `LocalActorRef` is, so only an unstarted top-level actor is refused
       // (`TestActorRef.scala:37-41` refuses only a `RepointableActorRef`).
       let provided_guardian = self.has_provided_user_guardian() && &parent == self.user_guardian();
-      if let Some(created) = self.with_cell(&parent, ActorCell::is_created) {
+      if let Some(created) = self.mailbox_of(&parent).and_then(|mailbox| mailbox.cell_is_created()) {
         if !created && !self.is_running(&parent) && !provided_guardian {
           panic!(
             "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
@@ -4929,9 +4917,10 @@ impl SharedTables {
       }
       let strategy = match existing_strategy {
         | Some(strategy) => strategy,
-        | None => {
-          self.with_cell(&parent, |cell| cell.strategy().clone()).unwrap_or_else(SupervisorStrategy::default_strategy)
-        },
+        | None => self
+          .mailbox_of(&parent)
+          .and_then(|mailbox| mailbox.cell_strategy())
+          .unwrap_or_else(SupervisorStrategy::default_strategy),
       };
       (strategy, SpawnOrigin::Inherited)
     };
@@ -4957,7 +4946,11 @@ impl SharedTables {
   /// just put into its mailbox.
   #[cfg(feature = "test-support")]
   fn attach_test_handle(&self, child: &ActorRef, handle: ActorHandle) {
-    self.with_cell_mut(child, |cell| cell.set_handle(handle));
+    let refused = match self.mailbox_of(child) {
+      | Some(mailbox) => mailbox.attach_handle(handle),
+      | None => Some(handle),
+    };
+    drop(refused);
   }
 
   /// Runs `target`'s behaviour once with `message`, outside its mailbox.
@@ -4994,7 +4987,7 @@ impl SharedTables {
   #[cfg(feature = "test-support")]
   fn take_suspended_cell(&self, target: &ActorRef) -> Option<(Arc<Mailbox<ActorCell>>, Box<ActorCell>)> {
     let mailbox = self.mailbox_of(target)?;
-    if !mailbox.is_suspended() || mailbox.with_cell(ActorCell::is_created) != Some(true) {
+    if !mailbox.is_suspended() || mailbox.cell_is_created() != Some(true) {
       return None;
     }
     let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
@@ -5086,8 +5079,7 @@ impl SharedTables {
     let Some(mailbox) = self.mailbox_of(target) else {
       return false;
     };
-    let awaits_decision = |cell: &ActorCell| Self::awaits_failure_decision(cell, &mailbox);
-    let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
+    let Some((own, parent)) = mailbox.cell_failure_decision() else {
       return false;
     };
     // A failure suspends the whole subtree below the failed actor and keeps
@@ -5102,7 +5094,7 @@ impl SharedTables {
     let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
       return false;
     };
-    let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
+    let held = mailbox.awaits_failure_decision(&cell) || (cell.is_created() && parent_held());
     let Some(handle) = cell.handle().filter(|_| held) else {
       drop(mailbox.release_cell(cell));
       return false;
@@ -5113,18 +5105,6 @@ impl SharedTables {
     drop(mailbox.release_cell(cell));
     fatal.disarm();
     true
-  }
-
-  /// Returns whether `cell`, whose mailbox is `mailbox`, has failed and
-  /// holds its instance for its parent's decision. A failure records its
-  /// perpetrator, except on a cell marked failed fatally: a restart whose
-  /// `post_restart` failed sets that mark, no later restart clears it, and
-  /// every later failure keeps it in place of a perpetrator, as Pekko's
-  /// `setFailed` keeps `FailedFatally` (dungeon/FaultHandling.scala:79-82,
-  /// 215-225). On such a cell only the suspended mailbox tells the failure.
-  #[cfg(feature = "test-support")]
-  fn awaits_failure_decision(cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> bool {
-    cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
   }
 
   /// Returns whether the nearest ancestor from `parent` upwards that has
@@ -5138,9 +5118,7 @@ impl SharedTables {
       let Some(mailbox) = self.mailbox_of(&actor) else {
         return false;
       };
-      let Some((failed, parent)) =
-        mailbox.with_cell(|cell| (Self::awaits_failure_decision(cell, &mailbox), cell.parent()))
-      else {
+      let Some((failed, parent)) = mailbox.cell_failure_decision() else {
         return false;
       };
       if failed {
@@ -5642,7 +5620,7 @@ impl SharedTables {
       let Some(mailbox) = self.inner.with(|s| s.actors.get(&child_key).map(|entry| Arc::clone(&entry.mailbox))) else {
         continue;
       };
-      let kind = mailbox.with_cell(|cell| cell.handle().and_then(ActorHandle::dispatcher_kind)).flatten();
+      let kind = mailbox.cell_dispatcher_kind();
       if kind != Some(DispatcherKind::CallingThread) {
         continue;
       }
@@ -6685,7 +6663,8 @@ impl SharedTables {
     if self.is_local(watcher) {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
-        let existing = mailbox.with_cell(|cell| cell.death_watch().watching_entry(&target.watch_key()).cloned());
+        let key = target.watch_key();
+        let existing = mailbox.watching_entry(&key);
         let Some(existing) = existing else {
           self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
           return;
@@ -6698,9 +6677,7 @@ impl SharedTables {
           );
           return;
         }
-        mailbox.with_cell_mut(|cell| {
-          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), None);
-        });
+        mailbox.insert_watching(key, target);
         if !self.register_target_side_now(target, watcher) {
           self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
         }
@@ -6736,8 +6713,7 @@ impl SharedTables {
           return false;
         }
         let mailbox = Arc::clone(mailbox);
-        let previous =
-          mailbox.with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()));
+        let previous = mailbox.insert_watched_by(watcher.watch_key(), watcher);
         if let Some(previous) = previous {
           if previous.is_none() && self.is_debug_lifecycle() {
             self.publish_debug(target, &alloc::format!("now watched by {watcher}"));
@@ -6813,10 +6789,7 @@ impl SharedTables {
   /// Returns whether `watcher` watches `target`, reading the watcher's own
   /// `watching` table.
   pub(crate) fn is_watching(&self, watcher: &ActorRef, target: &ActorRef) -> bool {
-    if let Some(watching) = watcher
-      .mailbox_endpoint()
-      .and_then(|mailbox| mailbox.with_cell(|cell| cell.death_watch().is_watching(&target.watch_key())))
-    {
+    if let Some(watching) = watcher.mailbox_endpoint().and_then(|mailbox| mailbox.is_watching(&target.watch_key())) {
       return watching;
     }
     self.inner.with(|s| {
@@ -6840,11 +6813,7 @@ impl SharedTables {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
         let key = target.watch_key();
-        let removed = mailbox.with_cell_mut(|cell| {
-          let watching = cell.death_watch_mut().remove_watching(&key);
-          let notice = cell.death_watch_mut().take_terminated(&key);
-          (watching, notice)
-        });
+        let removed = mailbox.remove_watching(&key);
         if let Some((watching, notice)) = removed {
           self.account_for_removed_notice(notice.as_ref());
           self.remove_target_side_now(target, watcher);
@@ -6883,7 +6852,7 @@ impl SharedTables {
       if let Some(mailbox) = target.mailbox_endpoint() {
         if !mailbox.is_closed() {
           let mailbox = Arc::clone(mailbox);
-          let removed = mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key()));
+          let removed = mailbox.remove_watched_by(&watcher.watch_key());
           if let Some(removed) = removed {
             if removed.is_some() && self.is_debug_lifecycle() {
               self.publish_debug(target, &alloc::format!("no longer watched by {watcher}"));
