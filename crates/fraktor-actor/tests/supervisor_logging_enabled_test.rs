@@ -167,8 +167,8 @@ fn setup_system(name: &str, guardian: Option<SupervisorStrategy>) -> (ActorSyste
     .actor_of_named(Props::new(move || StreamLogCollector { recorder: Arc::clone(&collector_recorder) }), "collector")
     .expect("collector starts");
   let stream = system.event_stream();
-  stream.subscribe(Some(collector.clone()), EventClass::of::<LogError>()).expect("subscribe collector to Error");
-  stream.subscribe(Some(collector), EventClass::of::<Warning>()).expect("subscribe collector to Warning");
+  stream.subscribe(Some(collector.clone()), EventClass::of::<LogError>());
+  stream.subscribe(Some(collector), EventClass::of::<Warning>());
   system.run_until_idle();
   (system, recorder)
 }

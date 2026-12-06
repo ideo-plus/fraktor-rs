@@ -1206,7 +1206,7 @@ fn subscribe_dead_letters(system: &mut ActorSystem, outside: &mut ActorSystem) -
       }
     })
   };
-  system.event_stream().subscribe(Some(sink), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
+  system.event_stream().subscribe(Some(sink), EventClass::of::<DeadLetter>());
   recorded
 }
 
@@ -1232,7 +1232,7 @@ fn subscribe_guardian_unhandled(
       }
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()).expect("subscribe unhandled");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
   unhandled
 }
 
@@ -1331,10 +1331,7 @@ fn system_stop_top_level_user_actor_preserves_guardian_fifo_order() {
       }
     })
   };
-  system
-    .event_stream()
-    .subscribe(Some(unhandled_sink), EventClass::of::<UnhandledMessage>())
-    .expect("subscribe unhandled");
+  system.event_stream().subscribe(Some(unhandled_sink), EventClass::of::<UnhandledMessage>());
   let actor = system.actor_of(receive_and_stop("a", &log));
   system.run_until_idle();
   assert!(log.entries().is_empty());
@@ -1837,10 +1834,7 @@ fn hook_terminated_before_user_shutdown_is_removed_and_not_awaited() {
       }
     }
   });
-  system
-    .event_stream()
-    .subscribe(Some(dead_letter_listener), EventClass::of::<DeadLetter>())
-    .expect("dead letter subscription succeeds");
+  system.event_stream().subscribe(Some(dead_letter_listener), EventClass::of::<DeadLetter>());
   system.run_until_idle();
 
   system.stop(&hook.actor);
@@ -1897,10 +1891,7 @@ fn register_from_dead_letters_and_late_register_during_terminating_are_unhandled
       }
     }
   });
-  system
-    .event_stream()
-    .subscribe(Some(unhandled_listener), EventClass::of::<UnhandledMessage>())
-    .expect("unhandled subscription succeeds");
+  system.event_stream().subscribe(Some(unhandled_listener), EventClass::of::<UnhandledMessage>());
   system.run_until_idle();
 
   sg.tell(RegisterTerminationHook, system.dead_letters());
@@ -2102,10 +2093,7 @@ fn register_termination_hook_from_terminated_sender_is_ignored_without_hanging()
       unhandled_counter.fetch_add(1, Ordering::SeqCst);
     }
   });
-  system
-    .event_stream()
-    .subscribe(Some(listener), EventClass::of::<UnhandledMessage>())
-    .expect("unhandled subscription succeeds");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
 
   let stopped = start(&mut system, "stopped-hook", &[], &log);
   system.run_until_idle();
@@ -2564,7 +2552,7 @@ fn register_on_termination_does_not_strand_callbacks_on_try_lend_termination() {
   let mut system = new_system("CallbacksTryLend");
   let stream = EventStream::new(system.downgrade(), true);
   let worker = start(&mut system, "worker", &[], &log);
-  stream.subscribe(Some(worker.clone()), EventClass::of::<i32>()).expect("subscribe worker");
+  stream.subscribe(Some(worker.clone()), EventClass::of::<i32>());
   stream.start_unsubscriber();
   system.run_until_idle();
 

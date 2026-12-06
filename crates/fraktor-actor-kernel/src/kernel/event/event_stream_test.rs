@@ -200,7 +200,7 @@ fn concurrent_set_log_level_leaves_the_loggers_on_the_saved_level() {
       accepted(saved),
       "round {round}: the loggers must listen to exactly the levels the saved level {saved:?} accepts"
     );
-    stream.unsubscribe_all(Some(logger.clone())).ok();
+    stream.unsubscribe_all(Some(logger.clone()));
   }
 }
 
@@ -224,7 +224,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
       }
     })
   };
-  stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>()).expect("the subscriber is not null");
+  stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>());
   assert!(!fired.load(Ordering::SeqCst), "nothing reached the handler before the outer call");
 
   // The call runs on its own thread, so a guard that made it wait for itself
@@ -246,7 +246,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
   assert_eq!(stream.log_level(), Some(LogLevel::Info), "the outer call saves its level last, as in Pekko");
   assert_eq!(received_levels(&stream, &inbox), accepted(LogLevel::Info));
   // The handler holds the stream, and the stream's table holds the handler.
-  stream.unsubscribe_all(Some(reentrant)).expect("the subscriber is not null");
+  stream.unsubscribe_all(Some(reentrant));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
 
   for round in 0..ROUNDS {
     let stream = EventStream::new(system.downgrade(), false);
-    stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).expect("the subscriber is not null");
+    stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
     let barrier = Barrier::new(THREADS);
     std::thread::scope(|scope| {
       for _ in 0..THREADS {
@@ -307,10 +307,10 @@ fn stream_with_failing_debug_recipient(
       panic!("the Debug recipient fails");
     }
   });
-  stream.subscribe(Some(recorder), EventClass::of::<Debug>()).expect("the recorder is not null");
-  stream.subscribe(Some(failing), EventClass::of::<Debug>()).expect("the recipient is not null");
+  stream.subscribe(Some(recorder), EventClass::of::<Debug>());
+  stream.subscribe(Some(failing), EventClass::of::<Debug>());
   let channel = EventClass::of::<u32>();
-  stream.subscribe(Some(subscriber.clone()), channel).expect("the subscriber is not null");
+  stream.subscribe(Some(subscriber.clone()), channel);
   system.run_until_idle();
   (system, stream, subscriber, channel, recorded)
 }
@@ -327,9 +327,8 @@ fn unwatched(recorded: &mpsc::Receiver<String>, subscriber: &ActorRef) -> bool {
 fn unsubscribe_unwatches_even_when_a_debug_recipient_fails() {
   let (mut system, stream, subscriber, channel, recorded) = stream_with_failing_debug_recipient("from channel");
 
-  let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    stream.unsubscribe(Some(subscriber.clone()), channel).expect("the subscriber is not null")
-  }));
+  let call =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.unsubscribe(Some(subscriber.clone()), channel)));
   system.run_until_idle();
 
   assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");
@@ -342,9 +341,8 @@ fn unsubscribe_unwatches_even_when_a_debug_recipient_fails() {
 fn unsubscribe_all_unwatches_even_when_a_debug_recipient_fails() {
   let (mut system, stream, subscriber, _, recorded) = stream_with_failing_debug_recipient("from all channels");
 
-  let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    stream.unsubscribe_all(Some(subscriber.clone())).expect("the subscriber is not null")
-  }));
+  let call =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.unsubscribe_all(Some(subscriber.clone()))));
   system.run_until_idle();
 
   assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");

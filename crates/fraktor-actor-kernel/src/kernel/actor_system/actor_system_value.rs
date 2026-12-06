@@ -209,14 +209,15 @@ impl ActorSystem {
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Arc::new(GatedExecutor::new(Executor::new_with_scheduler(
+    let executor = Executor::new_with_scheduler(
       Self::root_path(name),
       boundary,
       scheduler_settings,
       boundary_catcher,
       fatal_error_settings,
       guardian.is_some(),
-    )));
+    );
+    let executor = Arc::new(GatedExecutor::for_setup(&setup, executor));
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
     let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
@@ -246,9 +247,7 @@ impl ActorSystem {
       let created = guardian_strategy.create();
       Executor::lend(&executor, |executor| executor.set_guardian_strategy(created));
     }
-    if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
-      Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
-    }
+    Executor::lend(&executor, |executor| executor.apply_dispatch_setup(&setup));
     if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
       Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
     }
@@ -807,14 +806,14 @@ impl ActorSystem {
     let limit = settings.limit();
     let previous = Executor::lend(&self.executor, |executor| executor.take_dead_letter_listener());
     if let Some(previous) = previous {
-      self.event_stream.unsubscribe_all(Some(previous.clone())).ok();
+      self.event_stream.unsubscribe_all(Some(previous.clone()));
       Executor::lend(&self.executor, |executor| executor.stop(&previous));
     }
     let listener = Executor::lend(&self.executor, |executor| executor.start_dead_letter_listener(settings));
     if limit != DeadLetterLogLimit::Off {
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>()).ok();
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>()).ok();
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>()).ok();
+      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>());
+      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>());
+      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>());
     }
     listener
   }

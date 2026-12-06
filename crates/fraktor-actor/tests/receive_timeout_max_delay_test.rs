@@ -86,7 +86,7 @@ impl World {
         captured.lock().unwrap().push((error.cause_name().map(str::to_string), error.message().to_string()));
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>()).expect("subscribe error listener");
+    system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>());
     let events: Events = Arc::new(Mutex::new(Vec::new()));
     let replies = events.clone();
     let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {

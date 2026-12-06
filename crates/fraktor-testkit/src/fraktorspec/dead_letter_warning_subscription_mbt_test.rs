@@ -93,12 +93,8 @@ impl World {
   fn stop(&mut self) {
     self.spec.system_mut().stop(&self.listener);
     self.spec.system_mut().run_until_idle();
-    self.removed = !self
-      .spec
-      .system()
-      .event_stream()
-      .unsubscribe(Some(self.listener.clone()), EventClass::of::<DeadLetter>())
-      .expect("the stopped listener is a non-null reference");
+    self.removed =
+      !self.spec.system().event_stream().unsubscribe(Some(self.listener.clone()), EventClass::of::<DeadLetter>());
   }
 }
 

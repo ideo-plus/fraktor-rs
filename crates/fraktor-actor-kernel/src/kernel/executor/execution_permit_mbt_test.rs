@@ -21,13 +21,17 @@
 //! Each thread of the model is a worker thread whose call stack holds the
 //! nested `lend` calls of the trace: a `call` lends the executor to a closure
 //! that waits for the next command, `leave` returns from the innermost
-//! closure, and `unwindAll` panics inside it. After every step the driver
-//! reads, from the outside, which permits are taken (`try_take_permit`), and,
-//! from each worker, which permits name its thread as their holder
+//! closure, and `unwindAll` panics inside it. A system the model puts on a
+//! pool is a gate whose callers wait (#256): a `call` that waits blocks its
+//! worker until the holder hands the permit over, and `sleep` and `wake` run
+//! the worker's next commands inside `GatedExecutor::sleep_released`. After
+//! every step the driver reads, from the outside, which permits are taken
+//! (`try_take_permit`) and who waits for them (`waiter_count`), and, from each
+//! worker that is not blocked, which permits name its thread as their holder
 //! (`holds_permit`).
 
 use alloc::{
-  collections::{BTreeMap, BTreeSet},
+  collections::{BTreeMap, BTreeSet, VecDeque},
   format,
   string::{String, ToString},
   vec::Vec,
@@ -44,8 +48,12 @@ use super::death_watch_executor;
 use crate::kernel::{
   executor::{executor_value::Executor, gated_executor::GatedExecutor},
   sync::Arc,
-  tests::{assert_all_rejected, assert_rejects_mutants, pick_i64, rejected_as_named, run_mbt, TraceMutant},
+  tests::{
+    assert_all_rejected, assert_rejects_mutants, pick_i64, pick_value, rejected_as_named, run_mbt, CondvarSignal,
+    TraceMutant,
+  },
 };
+use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 
 // Threads and systems are 1 and 2 in the model; 0 is "no owner".
 const THREADS: [i64; 2] = [1, 2];
@@ -58,6 +66,9 @@ const TAKEN: i64 = 1;
 const REUSED: i64 = 2;
 const REFUSED: i64 = 3;
 const RETURNED: i64 = 4;
+const WAITING: i64 = 7;
+const HANDED: i64 = 8;
+const SLEPT: i64 = 9;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/execution_permit.qnt";
 const SEED: &str = "0x2a06";
@@ -66,6 +77,9 @@ const STEPS: usize = 30;
 
 const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+// How often the driver looks whether a worker that has not answered joined
+// the waiters of a gate.
+const WAIT_POLL: Duration = Duration::from_millis(2);
 
 /// The state the driver compares: the depth of each call stack, the owner of
 /// each permit, the (thread, system) pairs whose thread record holds the
@@ -116,6 +130,8 @@ enum Cmd {
   PublicationSecondLend(i64),
   Leave,
   UnwindAll,
+  Sleep,
+  Wake,
   Query,
 }
 
@@ -126,6 +142,8 @@ enum Ack {
   Refused,
   Left,
   Unwound,
+  Slept { system: i64 },
+  Woke,
   Held { held: [bool; 2], depth: i64 },
 }
 
@@ -152,20 +170,50 @@ impl Worker<'_> {
     let _ = self.acks.send(ack);
   }
 
-  // Serves the commands at the current depth of the call stack. A `call`
-  // nests one more `serve` inside `Executor::lend`, so the frames of the
-  // model are the frames of this thread.
-  fn serve(&self) -> Exit {
+  fn held(&self) -> Ack {
+    Ack::Held { held: [holds_permit(gate(self.gates, 1)), holds_permit(gate(self.gates, 2))], depth: self.depth.get() }
+  }
+
+  // Sleeps in the call that took the permit of `system`, as `await_envelope`
+  // does, until the driver says `wake`. The model pops the frame for the
+  // sleep and pushes it again on waking.
+  fn sleep(&self, system: i64) -> Exit {
+    let exit = gate(self.gates, system).sleep_released(|| {
+      self.depth.set(self.depth.get() - 1);
+      self.ack(Ack::Slept { system });
+      loop {
+        match self.commands.recv() {
+          | Ok(Cmd::Query) => self.ack(self.held()),
+          | Ok(Cmd::Wake) => return None,
+          | Ok(_) => panic!("a sleeping thread only wakes"),
+          | Err(_) => return Some(Exit::Stop),
+        }
+      }
+    });
+    self.depth.set(self.depth.get() + 1);
+    match exit {
+      | Some(exit) => exit,
+      | None => {
+        self.ack(Ack::Woke);
+        self.serve(Some(system))
+      },
+    }
+  }
+
+  // Serves the commands at the current depth of the call stack, inside the
+  // call into `frame`. A `call` nests one more `serve` inside
+  // `Executor::lend`, so the frames of the model are the frames of this
+  // thread.
+  fn serve(&self, frame: Option<i64>) -> Exit {
     loop {
       let Ok(cmd) = self.commands.recv() else {
         return Exit::Stop;
       };
       match cmd {
-        | Cmd::Query => self.ack(Ack::Held {
-          held: [holds_permit(gate(self.gates, 1)), holds_permit(gate(self.gates, 2))],
-          depth: self.depth.get(),
-        }),
+        | Cmd::Query => self.ack(self.held()),
         | Cmd::Leave => return Exit::Leave,
+        | Cmd::Sleep => return self.sleep(frame.expect("only a call sleeps")),
+        | Cmd::Wake => panic!("only a sleeping thread wakes"),
         | Cmd::UnwindAll => std::panic::panic_any(UnwindAll),
         | Cmd::PublicationSecondLend(system) => {
           let lent = Executor::try_lend(gate(self.gates, system), |_| ()).is_some();
@@ -179,7 +227,7 @@ impl Worker<'_> {
               entered.set(true);
               self.depth.set(self.depth.get() + 1);
               self.ack(Ack::Entered { reused });
-              let exit = self.serve();
+              let exit = self.serve(Some(system));
               self.depth.set(self.depth.get() - 1);
               exit
             })
@@ -225,7 +273,7 @@ impl WorkerHandle {
       let depth = Cell::new(0);
       let worker = Worker { gates: &gates, commands: &cmd_rx, acks: &ack_tx, depth: &depth };
       loop {
-        match std::panic::catch_unwind(AssertUnwindSafe(|| worker.serve())) {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| worker.serve(None))) {
           | Ok(Exit::Stop) => break,
           | Ok(Exit::Leave) => panic!("`leave` with no call on the stack"),
           | Err(payload) => {
@@ -246,6 +294,34 @@ impl WorkerHandle {
       .ok_or_else(|| std::io::Error::other("worker channel closed"))?
       .send(cmd)
       .map_err(std::io::Error::other)?;
+    self.answer(name)
+  }
+
+  // Sends `cmd` and returns its answer, or `None` once the worker joined the
+  // waiters of `gate` instead: it answers when the permit is handed to it.
+  fn request_or_wait(&mut self, cmd: Cmd, name: &str, gate: &GatedExecutor, waiters: usize) -> Result<Option<Ack>> {
+    self
+      .commands
+      .as_ref()
+      .ok_or_else(|| std::io::Error::other("worker channel closed"))?
+      .send(cmd)
+      .map_err(std::io::Error::other)?;
+    let started = std::time::Instant::now();
+    while started.elapsed() < ACK_TIMEOUT {
+      match self.acks.recv_timeout(WAIT_POLL) {
+        | Ok(ack) => return Ok(Some(ack)),
+        | Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gate.waiter_count() > waiters => return Ok(None),
+        | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {},
+        | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+          return Err(std::io::Error::other(format!("worker disconnected on `{name}`")).into());
+        },
+      }
+    }
+    self.timed_out = true;
+    Err(std::io::Error::other(format!("worker timed out on `{name}`")).into())
+  }
+
+  fn answer(&mut self, name: &str) -> Result<Ack> {
     match self.acks.recv_timeout(ACK_TIMEOUT) {
       | Ok(ack) => Ok(ack),
       | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -259,11 +335,71 @@ impl WorkerHandle {
   }
 }
 
+impl WorkerHandle {
+  fn has_finished(&self) -> bool {
+    self.join.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
+  }
+
+  // Closing the channel makes every nested `serve` return, so each `lend`
+  // on the worker's stack returns and gives its permit back. A worker that
+  // waits for a permit returns once its holder gave it back, so every
+  // channel closes before any worker is joined.
+  fn close(&mut self) {
+    self.commands.take();
+  }
+}
+
+impl PermitDriver {
+  // Closes every worker's channel before any is joined, so that each holder
+  // gives its permit back and each waiter or sleeper it hands the permit to
+  // finishes too. A worker that does not finish in time is reported and left
+  // behind instead of joined.
+  fn stop(&mut self) -> Result {
+    self.pause.set(false);
+    self.workers.iter_mut().for_each(WorkerHandle::close);
+    let deadline = std::time::Instant::now() + ACK_TIMEOUT;
+    let mut stranded = Vec::new();
+    let mut panicked = Vec::new();
+    for (thread, worker) in THREADS.into_iter().zip(self.workers.iter_mut()) {
+      while !worker.has_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(WAIT_POLL);
+      }
+      if !worker.has_finished() {
+        worker.timed_out = true;
+        stranded.push(thread);
+      } else if worker.join.take().is_some_and(|join| join.join().is_err()) {
+        panicked.push(thread);
+      }
+    }
+    self.queues.clear();
+    self.workers.clear();
+    if !stranded.is_empty() {
+      return Err(
+        std::io::Error::other(format!("threads {stranded:?} did not finish once their channels closed")).into(),
+      );
+    }
+    if !panicked.is_empty() {
+      return Err(std::io::Error::other(format!("threads {panicked:?} panicked once their channels closed")).into());
+    }
+    Ok(())
+  }
+}
+
+impl Drop for PermitDriver {
+  // The last trace has no `init` after it to report a worker that never
+  // finished, so the drop reports it, unless the test is already failing.
+  fn drop(&mut self) {
+    if let Err(error) = self.stop() {
+      if !std::thread::panicking() {
+        panic!("{error}");
+      }
+    }
+  }
+}
+
 impl Drop for WorkerHandle {
   fn drop(&mut self) {
-    // Closing the channel makes every nested `serve` return, so each `lend`
-    // on the worker's stack returns and gives its permit back.
-    self.commands.take();
+    self.close();
     if let Some(join) = self.join.take() {
       if !self.timed_out {
         let _ = join.join();
@@ -276,8 +412,63 @@ impl Drop for WorkerHandle {
 // it. The model has no such state, so the comparison fails on it.
 const NO_SINGLE_HOLDER: i64 = -1;
 
-fn new_gates() -> Gates {
-  Arc::new([GatedExecutor::new(death_watch_executor()), GatedExecutor::new(death_watch_executor())])
+/// Holds back every waiter that wakes while the driver checks the permit a
+/// holder just gave back, so that the check sees the permit before the
+/// waiter it was handed to takes it.
+#[derive(Default)]
+struct Pause {
+  paused: std::sync::Mutex<bool>,
+  resumed: std::sync::Condvar,
+}
+
+impl Pause {
+  fn set(&self, paused: bool) {
+    *self.paused.lock().expect("the pause") = paused;
+    self.resumed.notify_all();
+  }
+
+  fn hold(&self) {
+    let paused = self.paused.lock().expect("the pause");
+    drop(self.resumed.wait_while(paused, |paused| *paused).expect("the pause"));
+  }
+}
+
+/// A signal that, once woken, waits until the driver lets it go on.
+struct PausedSignal {
+  signal: CondvarSignal,
+  pause: Arc<Pause>,
+}
+
+impl WakeSignal for PausedSignal {
+  fn notify(&self) {
+    self.signal.notify();
+  }
+
+  fn wait(&self, max: Duration) -> bool {
+    let raised = self.signal.wait(max);
+    self.pause.hold();
+    raised
+  }
+}
+
+struct Signals(Arc<Pause>);
+
+impl WakeSignalFactory for Signals {
+  fn new_signal(&self) -> alloc::boxed::Box<dyn WakeSignal> {
+    alloc::boxed::Box::new(PausedSignal { signal: CondvarSignal::new(), pause: Arc::clone(&self.0) })
+  }
+}
+
+fn new_gate(pooled: bool, pause: &Arc<Pause>) -> GatedExecutor {
+  if pooled {
+    GatedExecutor::with_waiting(death_watch_executor(), Arc::new(Signals(Arc::clone(pause))))
+  } else {
+    GatedExecutor::new(death_watch_executor())
+  }
+}
+
+fn new_gates(pool: &BTreeSet<i64>, pause: &Arc<Pause>) -> Gates {
+  Arc::new([new_gate(pool.contains(&1), pause), new_gate(pool.contains(&2), pause)])
 }
 
 struct PermitDriver {
@@ -285,6 +476,15 @@ struct PermitDriver {
   workers: Vec<WorkerHandle>,
   last: i64,
   observed: Option<PermitState>,
+  // The threads that wait for each system's permit, first come first, as
+  // the driver saw them join.
+  queues: BTreeMap<i64, VecDeque<i64>>,
+  // The system each sleeping thread sleeps in.
+  sleeping: BTreeMap<i64, i64>,
+  // What each worker last answered to a query. A worker that waits for a
+  // permit cannot answer, and nothing it holds changes while it waits.
+  held: BTreeMap<i64, ([bool; 2], i64)>,
+  pause: Arc<Pause>,
   // How often each outcome was replayed, so the test can tell that the
   // traces reached all of them.
   outcomes: Arc<std::sync::Mutex<BTreeMap<i64, usize>>>,
@@ -293,10 +493,14 @@ struct PermitDriver {
 impl Default for PermitDriver {
   fn default() -> Self {
     Self {
-      gates: new_gates(),
+      gates: new_gates(&BTreeSet::new(), &Arc::new(Pause::default())),
       workers: Vec::new(),
       last: NONE,
       observed: None,
+      queues: BTreeMap::new(),
+      sleeping: BTreeMap::new(),
+      held: BTreeMap::new(),
+      pause: Arc::new(Pause::default()),
       outcomes: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
     }
   }
@@ -312,16 +516,73 @@ impl PermitDriver {
 
   fn outcome(ack: Ack) -> Result<i64> {
     match ack {
-      | Ack::Entered { reused: false } => Ok(TAKEN),
+      | Ack::Entered { reused: false } | Ack::Woke => Ok(TAKEN),
       | Ack::Entered { reused: true } | Ack::PublicationLend { lent: true } => Ok(REUSED),
       | Ack::Refused | Ack::PublicationLend { lent: false } => Ok(REFUSED),
       | Ack::Left | Ack::Unwound => Ok(RETURNED),
+      | Ack::Slept { .. } => Ok(SLEPT),
       | Ack::Held { .. } => Err(std::io::Error::other("a query answered a step").into()),
     }
   }
 
-  fn replayed(&mut self, ack: Ack) -> Result {
-    self.last = Self::outcome(ack)?;
+  fn waits(&self, thread: i64) -> bool {
+    self.queues.values().any(|queue| queue.contains(&thread))
+  }
+
+  // Sends `cmd` to `thread`, which may join the waiters of `system`.
+  fn request_on(&mut self, thread: i64, system: i64, cmd: Cmd, name: &str) -> Result<i64> {
+    let gates = Arc::clone(&self.gates);
+    let waiters = self.queues.get(&system).map_or(0, VecDeque::len);
+    match self.worker(thread)?.request_or_wait(cmd, name, gate(&gates, system), waiters)? {
+      | Some(ack) => Self::outcome(ack),
+      | None => {
+        self.queues.entry(system).or_default().push_back(thread);
+        Ok(WAITING)
+      },
+    }
+  }
+
+  // Takes the answer of each waiter whose permit was handed over in this
+  // step, and returns whether any was. A waiter that was handed the permit
+  // is held back until the permit is seen taken: a holder that left it free
+  // for a moment would let a later caller in ahead of the waiter.
+  fn settle_hand_overs(&mut self) -> Result<bool> {
+    let checked = self.check_nothing_barges();
+    self.pause.set(false);
+    checked?;
+    self.take_hand_overs()
+  }
+
+  fn check_nothing_barges(&self) -> Result {
+    for system in SYSTEMS {
+      let gate = gate(&self.gates, system);
+      if self.queues.get(&system).map_or(0, VecDeque::len) > gate.waiter_count() && gate.try_take_permit().is_some() {
+        return Err(
+          std::io::Error::other(format!("the permit of system {system} was free before its waiter took it")).into(),
+        );
+      }
+    }
+    Ok(())
+  }
+
+  fn take_hand_overs(&mut self) -> Result<bool> {
+    let mut handed = false;
+    for system in SYSTEMS {
+      let waiting = gate(&self.gates, system).waiter_count();
+      while self.queues.get(&system).map_or(0, VecDeque::len) > waiting {
+        let thread = self.queues.get_mut(&system).and_then(VecDeque::pop_front).expect("a waiter");
+        match self.worker(thread)?.answer("hand-over")? {
+          | Ack::Entered { reused: false } | Ack::Woke => handed = true,
+          | other => return Err(std::io::Error::other(format!("a waiter answered {other:?}")).into()),
+        }
+      }
+    }
+    Ok(handed)
+  }
+
+  fn replayed(&mut self, outcome: i64) -> Result {
+    let handed = self.settle_hand_overs()?;
+    self.last = if outcome == RETURNED && handed { HANDED } else { outcome };
     *self.outcomes.lock().expect("the outcome counts").entry(self.last).or_insert(0) += 1;
     Ok(())
   }
@@ -332,16 +593,20 @@ impl PermitDriver {
     let mut depth = BTreeMap::new();
     let mut held = BTreeSet::new();
     for thread in THREADS {
-      match self.worker(thread)?.request(Cmd::Query, "query")? {
-        | Ack::Held { held: record, depth: frames } => {
-          depth.insert(thread, frames);
-          for (system, holds) in SYSTEMS.into_iter().zip(record) {
-            if holds {
-              held.insert((thread, system));
-            }
-          }
-        },
-        | other => return Err(std::io::Error::other(format!("expected Ack::Held, got {other:?}")).into()),
+      if !self.waits(thread) {
+        match self.worker(thread)?.request(Cmd::Query, "query")? {
+          | Ack::Held { held: record, depth: frames } => {
+            self.held.insert(thread, (record, frames));
+          },
+          | other => return Err(std::io::Error::other(format!("expected Ack::Held, got {other:?}")).into()),
+        }
+      }
+      let (record, frames) = self.held.get(&thread).copied().unwrap_or(([false; 2], 0));
+      depth.insert(thread, frames);
+      for (system, holds) in SYSTEMS.into_iter().zip(record) {
+        if holds {
+          held.insert((thread, system));
+        }
       }
     }
     let mut owner = BTreeMap::new();
@@ -372,32 +637,56 @@ impl Driver for PermitDriver {
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "init" => {
-        self.workers.clear();
-        self.gates = new_gates();
+        self.stop()?;
+        let pool: BTreeSet<i64> = pick_value(step, "pool")?;
+        self.gates = new_gates(&pool, &self.pause);
         self.workers = THREADS.iter().map(|_| WorkerHandle::spawn(Arc::clone(&self.gates))).collect();
+        self.queues.clear();
+        self.sleeping.clear();
+        self.held.clear();
         self.last = NONE;
       },
       | "call" => {
         let thread = pick_i64(step, "t")?;
         let system = pick_i64(step, "s")?;
-        let ack = self.worker(thread)?.request(Cmd::Call(system), "call")?;
-        self.replayed(ack)?;
+        let outcome = self.request_on(thread, system, Cmd::Call(system), "call")?;
+        self.replayed(outcome)?;
       },
       | "publicationSecondLend" => {
         let thread = pick_i64(step, "t")?;
         let system = pick_i64(step, "s")?;
         let ack = self.worker(thread)?.request(Cmd::PublicationSecondLend(system), "publicationSecondLend")?;
-        self.replayed(ack)?;
+        self.replayed(Self::outcome(ack)?)?;
       },
       | "leave" => {
+        self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::Leave, "leave")?;
-        self.replayed(ack)?;
+        self.replayed(Self::outcome(ack)?)?;
       },
       | "unwindAll" => {
+        self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::UnwindAll, "unwindAll")?;
-        self.replayed(ack)?;
+        self.replayed(Self::outcome(ack)?)?;
+      },
+      | "sleep" => {
+        self.pause.set(true);
+        let thread = pick_i64(step, "t")?;
+        let Ack::Slept { system } = self.worker(thread)?.request(Cmd::Sleep, "sleep")? else {
+          return Err(std::io::Error::other("`sleep` answered something else").into());
+        };
+        self.sleeping.insert(thread, system);
+        self.replayed(SLEPT)?;
+      },
+      | "wake" => {
+        let thread = pick_i64(step, "t")?;
+        let system = self
+          .sleeping
+          .remove(&thread)
+          .ok_or_else(|| std::io::Error::other(format!("thread {thread} does not sleep")))?;
+        let outcome = self.request_on(thread, system, Cmd::Wake, "wake")?;
+        self.replayed(outcome)?;
       },
       | other => return Err(std::io::Error::other(format!("unexpected execution permit action `{other}`")).into()),
     }
@@ -414,7 +703,15 @@ fn execution_permit_mbt() {
   run_mbt("execution_permit_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
   if std::env::var("QUINT_SEED").is_err() {
     let outcomes = outcomes.lock().expect("the outcome counts");
-    for (outcome, name) in [(TAKEN, "TAKEN"), (REUSED, "REUSED"), (REFUSED, "REFUSED"), (RETURNED, "RETURNED")] {
+    for (outcome, name) in [
+      (TAKEN, "TAKEN"),
+      (REUSED, "REUSED"),
+      (REFUSED, "REFUSED"),
+      (RETURNED, "RETURNED"),
+      (WAITING, "WAITING"),
+      (HANDED, "HANDED"),
+      (SLEPT, "SLEPT"),
+    ] {
       assert!(outcomes.get(&outcome).copied().unwrap_or(0) > 0, "the traces never replayed {name}: {outcomes:?}");
     }
   }
@@ -481,22 +778,45 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // A same-thread call into a held system is refused, as before #688.
       Mutant {
         name: "refuses-reentry",
-        from: "if (held(t, s)) all {",
-        to: "if (false) all {",
+        from: "if (held(t, s)) all {\n      push(t, s, false),",
+        to: "if (false) all {\n      push(t, s, false),",
         differs: |model, rust| model.last != rust.last,
       },
       // An unwind gives back no permit.
       Mutant {
         name: "unwind-keeps-owner",
-        from: "owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),",
+        from: "owner' = systems.mapBy(s => if (held(t, s)) heirOn(t, s) else owner.get(s)),",
         to: "owner' = owner,",
         differs: |model, rust| model.owner != rust.owner,
       },
       // The return of a reusing call gives back the permit taken further out.
       Mutant {
         name: "reuse-releases",
-        from: "owner' = if (took) owner.set(s, 0) else owner,",
-        to: "owner' = owner.set(s, 0),",
+        from: "owner' = if (took) owner.set(s, w) else owner,",
+        to: "owner' = owner.set(s, w),",
+        differs: |model, rust| model.owner != rust.owner,
+      },
+      // A thread waits for a permit while it holds another (W1, #256).
+      Mutant {
+        name: "waits-while-holding",
+        from: "action call(t: int, s: int): bool = callWith(t, s, false)",
+        to: "action call(t: int, s: int): bool = callWith(t, s, true)",
+        differs: |model, rust| model.last == WAITING && rust.last == REFUSED,
+      },
+      // A permit given back is left free instead of handed to the first
+      // waiter (#256).
+      Mutant {
+        name: "leave-barges",
+        from: "action leave(t: int): bool = leaveWith(t, false)",
+        to: "action leave(t: int): bool = leaveWith(t, true)",
+        differs: |model, rust| model.owner != rust.owner,
+      },
+      // A caller that waits for work sleeps holding the permit, as
+      // `await_envelope` did before #256.
+      Mutant {
+        name: "sleeps-holding",
+        from: "action sleep(t: int): bool = all { canSleep(t), giveBack(t, false, true) }",
+        to: "action sleep(t: int): bool = bugSleepHolding(t)",
         differs: |model, rust| model.owner != rust.owner,
       },
     ],

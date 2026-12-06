@@ -673,11 +673,7 @@ fn p5_a_read_after_the_stop_ends_at_once() {
     let dead = Arc::new(Mutex::new(Vec::new()));
     let sink = dead.clone();
     let subscriber = spec.system_mut().actor_of(Props::new(move || DeadLetterSink { dead: sink.clone() }));
-    spec
-      .system()
-      .event_stream()
-      .subscribe(Some(subscriber), EventClass::of::<DeadLetter>())
-      .expect("the subscriber is not null");
+    spec.system().event_stream().subscribe(Some(subscriber), EventClass::of::<DeadLetter>());
     let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| P5Actor { restarted: false }));
     let target = reference.actor_ref();
     match stop {

@@ -790,4 +790,5 @@ jobs:
             fi
             git fetch --no-tags --filter=blob:none origin "+refs/pull/$number/head:refs/remotes/origin/pr/$number"
             python3 scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" pr --number "$number" --base origin/main | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 scripts/bug_pr_shift_left.py --repo "$GITHUB_REPOSITORY" --annotate pr --number "$number" --base origin/main | tee -a "$GITHUB_STEP_SUMMARY"
           done

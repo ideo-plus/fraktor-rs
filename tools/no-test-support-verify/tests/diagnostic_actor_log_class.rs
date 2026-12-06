@@ -103,7 +103,7 @@ fn diagnostic_logs_group_by_actor_type_across_different_paths() {
   for class in
     [EventClass::of::<Debug>(), EventClass::of::<Info>(), EventClass::of::<Warning>(), EventClass::of::<Error>()]
   {
-    assert!(stream.subscribe(Some(inbox.clone()), class).unwrap());
+    assert!(stream.subscribe(Some(inbox.clone()), class));
   }
   let first = spawn::<First>(&mut system, "first");
   let same_type = spawn::<First>(&mut system, "same_type");

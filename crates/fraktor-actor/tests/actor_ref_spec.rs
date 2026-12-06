@@ -634,7 +634,7 @@ fn check_initialization_case(
   // same side, so the test actor also reads the `Error` events themselves and
   // the count is taken per actor path below.
   let test_actor = spec.test_actor();
-  spec.system().event_stream().subscribe(Some(test_actor), EventClass::of::<Error>()).expect("subscribe to Error");
+  spec.system().event_stream().subscribe(Some(test_actor), EventClass::of::<Error>());
   let InitializationActors { reports: receivers, failed: created, survivors } = create(spec);
   spec.system_mut().run_until_idle();
   let matched = registry.matched(armed);
@@ -814,7 +814,7 @@ fn inserts_its_path_in_an_actor_initialization_exception() {
   // The original reads the path off the logged exception. The port reads it off
   // the `Error` event's own `cause_message()`, not off a filter that happens to
   // match: the cause text itself has to name the failed path.
-  spec.system().event_stream().subscribe(Some(test_actor), EventClass::of::<Error>()).expect("subscribe to Error");
+  spec.system().event_stream().subscribe(Some(test_actor), EventClass::of::<Error>());
   // The original wraps the case in
   // `EventFilter[ActorInitializationException](occurrences = 1, pattern = "/user/failingActor:")`
   // (design section 1.3, case 2): exactly one error on the failing path, and
@@ -866,11 +866,7 @@ fn inserts_its_path_in_an_actor_initialization_exception() {
 fn returns_an_empty_local_actor_ref_for_a_path_that_is_not_in_the_hierarchy() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let test_actor = spec.test_actor();
-  spec
-    .system()
-    .event_stream()
-    .subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>())
-    .expect("subscribe to DeadLetter");
+  spec.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   let non_existing = spec.system_mut().actor_of_named(reply_actor_props(), "non-existing").expect("the name is free");
   let mut probe = TestProbe::new(spec.system_mut());
   probe.watch(&non_existing);

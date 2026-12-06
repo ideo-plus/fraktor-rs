@@ -31,13 +31,12 @@
 use alloc::{string::ToString, vec::Vec};
 
 use super::FastFrequencySketch;
-use crate::kernel::frequency_sketch::{bits::Bits, FastFrequencySketchSettings, FrequencySketchError};
+use crate::kernel::frequency_sketch::{bits::Bits, FastFrequencySketchSettings};
 
 // The size after every thousandth of 5000 increments of `((i * 7919) % 613).toString`.
 fn trace(reset_multiplier: f64) -> Vec<i32> {
   let mut sketch =
-    FastFrequencySketch::<str>::new(100, FastFrequencySketchSettings { reset_multiplier, ..Default::default() })
-      .expect("the settings are valid");
+    FastFrequencySketch::<str>::new(100, FastFrequencySketchSettings { reset_multiplier, ..Default::default() });
   let mut sizes = Vec::new();
   for i in 0..5000 {
     sketch.increment(&((i * 7919) % 613).to_string());
@@ -59,23 +58,33 @@ fn the_size_follows_the_original_through_resets() {
 
 #[test]
 fn rejects_a_width_that_is_not_a_power_of_two() {
-  let result =
-    FastFrequencySketch::<str>::new(100, FastFrequencySketchSettings { width_multiplier: 3, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPowerOfTwo { width: 384 })));
+  assert_eq!(
+    panic_text(|| FastFrequencySketch::<str>::new(
+      100,
+      FastFrequencySketchSettings { width_multiplier: 3, ..Default::default() }
+    )),
+    "requirement failed: width must be a power of two"
+  );
 }
 
 // See the same case of the configurable sketch.
 #[test]
 fn a_capacity_above_two_to_the_thirty_gives_a_width_of_zero() {
-  let result = FastFrequencySketch::<str>::new(1_073_741_825, FastFrequencySketchSettings::default());
-  assert_eq!(result.err(), Some(FrequencySketchError::WidthNotPositive { width: 0 }));
+  assert_eq!(
+    panic_text(|| FastFrequencySketch::<str>::new(1_073_741_825, FastFrequencySketchSettings::default())),
+    "width must be positive, got 0"
+  );
 }
 
 #[test]
 fn rejects_a_width_of_zero() {
-  let result =
-    FastFrequencySketch::<str>::new(100, FastFrequencySketchSettings { width_multiplier: 0, ..Default::default() });
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPositive { width: 0 })));
+  assert_eq!(
+    panic_text(|| FastFrequencySketch::<str>::new(
+      100,
+      FastFrequencySketchSettings { width_multiplier: 0, ..Default::default() }
+    )),
+    "width must be positive, got 0"
+  );
 }
 
 // A capacity of zero or below is accepted, as the original accepts it. The
@@ -83,8 +92,7 @@ fn rejects_a_width_of_zero() {
 // `i32::MIN` alone gives `WidthNotPositive`.
 #[test]
 fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
-  let mut zero =
-    FastFrequencySketch::<str>::new(0, FastFrequencySketchSettings::default()).expect("the original accepts 0");
+  let mut zero = FastFrequencySketch::<str>::new(0, FastFrequencySketchSettings::default());
   for _ in 0..5 {
     zero.increment("foo");
   }
@@ -92,7 +100,7 @@ fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
   assert_eq!(zero.size(), 5);
 
   let settings = FastFrequencySketchSettings { reset_multiplier: -2.0, ..Default::default() };
-  let mut negative = FastFrequencySketch::<str>::new(-1, settings).expect("the original accepts -1");
+  let mut negative = FastFrequencySketch::<str>::new(-1, settings);
   negative.increment("foo");
   negative.increment("foo");
   assert_eq!(negative.frequency("foo"), 1);
@@ -100,14 +108,16 @@ fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
   // -1 * 4294967295.0 is negative, but its low 32 bits are 1: the reset runs
   // on every update.
   let settings = FastFrequencySketchSettings { reset_multiplier: 4_294_967_295.0, ..Default::default() };
-  let mut truncated = FastFrequencySketch::<str>::new(-1, settings).expect("the original accepts -1");
+  let mut truncated = FastFrequencySketch::<str>::new(-1, settings);
   for _ in 0..4 {
     truncated.increment("foo");
     assert_eq!((truncated.frequency("foo"), truncated.size()), (0, 0));
   }
 
-  let result = FastFrequencySketch::<str>::new(i32::MIN, FastFrequencySketchSettings::default());
-  assert!(matches!(result, Err(FrequencySketchError::WidthNotPositive { width: 0 })));
+  assert_eq!(
+    panic_text(|| FastFrequencySketch::<str>::new(i32::MIN, FastFrequencySketchSettings::default())),
+    "width must be positive, got 0"
+  );
 }
 
 // A case of Pekko v2.0.0's `FrequencySketchSpec` (SHA
@@ -127,4 +137,15 @@ fn fast_frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_in
   assert!(width_int <= 0); // negative or zero due to Int overflow (old broken behavior)
   let width_long = i64::from(width_multiplier) * i64::from(Bits::ceiling_power_of_two(capacity));
   assert!(width_long > i64::from(i32::MAX));
+}
+
+/// Returns the text of the panic `body` raises, as `an[IllegalArgumentException]
+/// should be thrownBy` reads the exception the original throws.
+fn panic_text<R>(body: impl FnOnce() -> R) -> alloc::string::String {
+  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
+  payload
+    .downcast_ref::<alloc::string::String>()
+    .cloned()
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| alloc::string::String::from(*text)))
+    .expect("the panic carries text")
 }

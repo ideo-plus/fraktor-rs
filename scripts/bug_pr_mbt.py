@@ -290,13 +290,15 @@ def evaluate_merge_group(root, graphql, repository, base, head, head_ref):
     return verdicts
 
 
-def triage_reason(graphql, repository, number):
+def triage_reason(graphql, repository, number, expected_head=None):
     """Return why PR `number` needs the judgement that reads the history, or None when it does not (#1453).
 
     A PR needs it when the PR carries the `bug` label, closes a `bug` issue, or
     names an MBT route or exemption in its body, so a PR whose bug label was
     forgotten on one side is still judged. Nothing here reads git, so the
-    workflow asks before the full checkout. An incomplete read needs it.
+    workflow asks before the full checkout. An incomplete read needs it, and
+    so does a PR whose head is no longer `expected_head`: the judgement
+    reports that run as indeterminate instead of skipping a superseded head.
     """
     try:
         if BUG_LABEL in fetch_pull_request_labels(graphql, repository, number):
@@ -304,6 +306,8 @@ def triage_reason(graphql, repository, number):
         facts = fetch_pull_request(graphql, repository, number)
     except Indeterminate as error:
         return f"判定に要る値を読めない: {error}"
+    if expected_head is not None and facts.head != expected_head:
+        return f"PR の head が {facts.head} に変わった"
     if facts.bug_issues:
         return "bug issue を閉じる: " + "、".join(f"#{issue}" for issue in facts.bug_issues)
     declarations = parse_body(facts.body)
@@ -312,10 +316,10 @@ def triage_reason(graphql, repository, number):
     return None
 
 
-def triage(graphql, repository, number, github_output=None):
+def triage(graphql, repository, number, expected_head=None, github_output=None):
     """Print the triage of PR `number` and record `judge=true|false` in `github_output`."""
     try:
-        reason = triage_reason(graphql, repository, number)
+        reason = triage_reason(graphql, repository, number, expected_head)
     except Exception as error:  # noqa: BLE001 - a fault in the triage falls back to the full judgement
         traceback.print_exc()
         reason = f"振り分けの途中のエラー: {error!r}"
@@ -373,6 +377,7 @@ def main(argv=None, graphql=gh_graphql):
     pr.add_argument("--expect-head", help="the head SHA this run was started for")
     sort = commands.add_parser("triage", help="decide, without git, whether a PR needs the judgement")
     sort.add_argument("--number", type=int, required=True)
+    sort.add_argument("--expect-head", help="the head SHA this run was started for")
     sort.add_argument("--github-output", help="file to append judge=true|false to")
     group = commands.add_parser("merge-group", help="judge each PR of a merge group by its own commit")
     group.add_argument("--base", required=True)
@@ -380,7 +385,7 @@ def main(argv=None, graphql=gh_graphql):
     group.add_argument("--head-ref", required=True)
     args = parser.parse_args(argv)
     if args.command == "triage":
-        return triage(graphql, args.repo, args.number, args.github_output)
+        return triage(graphql, args.repo, args.number, args.expect_head, args.github_output)
     if args.command == "pr":
         context = f"PR #{args.number}、比較の基線 `{args.base}` との merge base"
     else:

@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 
 use portable_atomic::AtomicBool;
 
-use spin::Mutex;
+use spin::{Mutex, MutexGuard};
 
 use crate::kernel::actor::ActorSelectionMessage;
 use crate::kernel::actor::Identify;
@@ -40,14 +40,22 @@ use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
 use crate::kernel::sync::Arc;
 
+#[cfg(test)]
+#[path = "routed_endpoint_test.rs"]
+mod tests;
+
 /// Endpoint of a routed actor handle that bypasses the head mailbox for normal
 /// messages while still forwarding management messages to the router head.
 ///
-/// Mirrors `org.apache.pekko.routing.RoutedActorCell.sendMessage`.
+/// Mirrors `org.apache.pekko.routing.RoutedActorCell.sendMessage`. The
+/// original swaps an immutable `Router` in a volatile field; the port
+/// swaps an `Arc` of one under a lock held only for the swap, so the
+/// routing logic and routees, which the user may write, are neither run
+/// nor dropped while it is held.
 pub(crate) struct RoutedEndpoint {
   head_mailbox: Arc<Mailbox<ActorCell>>,
   buffer_until_idle: AtomicBool,
-  router: Mutex<Router>,
+  router: Mutex<Arc<Router>>,
   dead_letters: ActorRef,
 }
 
@@ -70,7 +78,7 @@ impl RoutedEndpoint {
   /// `dead_letters`.
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
     let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
-    Self { head_mailbox, buffer_until_idle, router: Mutex::new(router), dead_letters }
+    Self { head_mailbox, buffer_until_idle, router: Mutex::new(Arc::new(router)), dead_letters }
   }
 
   /// Returns the mailbox of the router head actor.
@@ -80,38 +88,54 @@ impl RoutedEndpoint {
 
   /// Returns a snapshot of the router's current routees.
   pub(crate) fn routees(&self) -> Vec<Routee> {
-    let guard = self.router.lock();
-    guard.routees().to_vec()
+    self.current().routees().to_vec()
   }
 
   /// Replaces the router's routees with `routees`.
   pub(crate) fn set_routees(&self, routees: Vec<Routee>) {
-    let mut guard = self.router.lock();
-    *guard = guard.with_routees(routees);
+    let guard = self.router.lock();
+    let updated = guard.with_routees(routees);
+    Self::replace(guard, updated);
   }
 
   /// Appends `routee` to the router without deduplication.
   pub(crate) fn add_routee(&self, routee: Routee) {
-    let mut guard = self.router.lock();
-    *guard = guard.add_routee(routee);
+    let guard = self.router.lock();
+    let updated = guard.add_routee(routee);
+    Self::replace(guard, updated);
   }
 
   /// Appends all `routees` to the router without deduplication.
   pub(crate) fn add_routees(&self, routees: Vec<Routee>) {
-    let mut guard = self.router.lock();
+    let guard = self.router.lock();
     let mut combined = guard.routees().to_vec();
     combined.extend(routees);
-    *guard = guard.with_routees(combined);
+    let updated = guard.with_routees(combined);
+    Self::replace(guard, updated);
   }
 
   /// Removes all entries equal to `routee` from the router and returns whether
   /// no routees remain.
   pub(crate) fn remove_routee(&self, routee: &Routee) -> bool {
-    let mut guard = self.router.lock();
+    let guard = self.router.lock();
     let updated = guard.remove_routee(routee);
     let empty = updated.routees().is_empty();
-    *guard = updated;
+    Self::replace(guard, updated);
     empty
+  }
+
+  /// Returns the router as it is now.
+  fn current(&self) -> Arc<Router> {
+    Arc::clone(&self.router.lock())
+  }
+
+  /// Puts `updated` in place of the router `guard` holds. The router
+  /// replaced is dropped after the lock is released, since its logic
+  /// and routees may be the user's.
+  fn replace(mut guard: MutexGuard<'_, Arc<Router>>, updated: Router) {
+    let replaced = core::mem::replace(&mut *guard, Arc::new(updated));
+    drop(guard);
+    drop(replaced);
   }
 
   /// Queues traffic at the head while the router starts or after it stops.
@@ -136,10 +160,7 @@ impl RoutedEndpoint {
 
   /// Routes a normal message, including one buffered before the head started.
   pub(crate) fn route_message(&self, message: Message, sender: ActorRef) {
-    let (target, unwrapped, forward_empty_to_dead_letters) = {
-      let guard = self.router.lock();
-      guard.select_delivery(message)
-    };
+    let (target, unwrapped, forward_empty_to_dead_letters) = self.current().select_delivery(message);
     Router::deliver(target, unwrapped, sender, &self.dead_letters, forward_empty_to_dead_letters);
   }
 }

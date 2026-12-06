@@ -26,6 +26,7 @@ use portable_atomic::Ordering;
 
 use crate::kernel::actor::fsm_state::UnhandledChange;
 use crate::kernel::actor::fsm_transition::Termination;
+use crate::kernel::actor::fsm_transition::TerminationHandler;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
@@ -123,7 +124,8 @@ struct ListenerTerminated(ActorRef);
 /// The port covers starting, handling events, moving between states with
 /// `goto`, `stay`, and `using`, transition notices to handlers and to
 /// subscribed listeners, `when_unhandled`, and replies recorded with
-/// `replying`. `onTermination` is not part of it. Named timers and the
+/// `replying`, and the handler [`on_termination`](Self::on_termination)
+/// calls when the machine stops. Named timers and the
 /// state timeout are driven by the executor's deadline index: the
 /// machine keeps the live timer table, the generations, and the
 /// judgement of firing marks in `receive`, and the executor sends a
@@ -135,6 +137,7 @@ pub struct Fsm<S, D> {
   state_functions: Vec<(S, StateFunction<S, D>)>,
   state_timeouts: Vec<(S, Option<Duration>)>,
   pub(super) transition_handlers: Vec<TransitionHandler<S, D>>,
+  pub(super) termination_handler: Option<TerminationHandler<S, D>>,
   unhandled_function: Option<StateFunction<S, D>>,
   pub(super) listeners: Vec<ActorRef>,
   watched_listeners: Vec<ActorRef>,
@@ -163,6 +166,7 @@ where
       state_functions: Vec::new(),
       state_timeouts: Vec::new(),
       transition_handlers: Vec::new(),
+      termination_handler: None,
       unhandled_function: None,
       listeners: Vec::new(),
       watched_listeners: Vec::new(),

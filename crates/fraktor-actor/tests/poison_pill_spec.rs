@@ -44,7 +44,7 @@ fn no_message_window() -> Duration {
 }
 
 fn subscribe(spec: &FraktorSpec, probe: &TestProbe, class: EventClass) {
-  spec.system().event_stream().subscribe(Some(probe.ref_handle()), class).expect("the probe is not null");
+  spec.system().event_stream().subscribe(Some(probe.ref_handle()), class);
 }
 
 struct RecordingActor {
@@ -284,7 +284,7 @@ fn guardian_stops_on_poison_pill_and_ignores_string_literal() {
       recorded.lock().unwrap().push(event.clone());
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>());
 
   let user_path = guardian_path("GuardianStoppingSuppressed", &["user"]);
   system.actor_selection(&user_path).tell(Kill, system.dead_letters());
