@@ -166,6 +166,7 @@ impl EventSinkRegistry {
       | LogLevel::Warning => "WARN",
       | LogLevel::Info => "INFO",
       | LogLevel::Debug => "DEBUG",
+      | LogLevel::Off => "OFF",
     };
     write!(text, "[{level}] ")?;
     if let Some(marker) = event.marker_name() {
