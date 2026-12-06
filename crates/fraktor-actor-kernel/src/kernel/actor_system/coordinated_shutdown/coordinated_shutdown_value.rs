@@ -287,7 +287,11 @@ impl CoordinatedShutdown {
     let reason: Arc<dyn Reason> = Arc::new(reason);
     let (first, replaced) = {
       let mut started = self.shared.reason.lock();
-      if started.is_none() { (true, started.replace(Arc::clone(&reason))) } else { (false, None) }
+      if started.is_none() {
+        (true, started.replace(Arc::clone(&reason)))
+      } else {
+        (false, None)
+      }
     };
     drop(replaced);
     if first {
