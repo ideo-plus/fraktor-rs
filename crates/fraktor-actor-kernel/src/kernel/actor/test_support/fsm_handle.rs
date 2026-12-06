@@ -35,7 +35,8 @@ use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "fsm_handle_test.rs"]
@@ -90,7 +91,7 @@ struct FsmShared<S, D> {
 /// Mirrors the state `org.apache.pekko.testkit.TestFSMRef` reads from the
 /// actor it wraps.
 pub struct FsmHandle<S, D> {
-  shared: Arc<Mutex<FsmShared<S, D>>>,
+  shared: Arc<LockCell<FsmShared<S, D>>>,
 }
 
 impl<S, D> Clone for FsmHandle<S, D> {
@@ -121,20 +122,24 @@ impl<S, D> FsmHandle<S, D> {
   /// Creates an empty handle: no snapshot, no timers, no actor yet.
   pub fn new() -> Self {
     Self {
-      shared: Arc::new(Mutex::new(FsmShared {
-        snapshot: None,
-        snapshot_released: false,
-        data_cloner: None,
-        timers: Vec::new(),
-        state_timer: None,
-        state_timer_active: false,
-        processed_sequence: 0,
-        next_sequence: 0,
-        generation: 0,
-        actor_ref: None,
-        started: false,
-        state_names: Arc::new(Vec::new()),
-      })),
+      shared: Arc::new(LockCell::new(
+        SpinLockFactory.new_lock(),
+        "FsmHandle::shared",
+        FsmShared {
+          snapshot: None,
+          snapshot_released: false,
+          data_cloner: None,
+          timers: Vec::new(),
+          state_timer: None,
+          state_timer_active: false,
+          processed_sequence: 0,
+          next_sequence: 0,
+          generation: 0,
+          actor_ref: None,
+          started: false,
+          state_names: Arc::new(Vec::new()),
+        },
+      )),
     }
   }
 
@@ -144,7 +149,7 @@ impl<S, D> FsmHandle<S, D> {
   where
     S: Clone,
   {
-    let state = self.shared.lock().readable_snapshot().map(|(state, _)| Arc::clone(state));
+    let state = self.shared.with(|shared| shared.readable_snapshot().map(|(state, _)| Arc::clone(state)));
     state.map(|state| S::clone(&state))
   }
 
@@ -154,43 +159,44 @@ impl<S, D> FsmHandle<S, D> {
   where
     D: Clone + 'static,
   {
-    let data = self.shared.lock().readable_snapshot().map(|(_, data)| Arc::clone(data));
+    let data = self.shared.with(|shared| shared.readable_snapshot().map(|(_, data)| Arc::clone(data)));
     data.and_then(|data| data.downcast_ref::<D>().cloned())
   }
 
   /// Returns whether a timer of `name` stands in the machine's table.
   pub fn is_timer_active(&self, name: &str) -> bool {
-    self.shared.lock().timers.iter().any(|(used, _)| used == name)
+    self.shared.with(|shared| shared.timers.iter().any(|(used, _)| used == name))
   }
 
   /// Returns whether the state timer reads as active. As in Pekko, the
   /// state timer still reads as active after it has fired, until the
   /// next ordinary message the machine receives cancels it.
   pub fn is_state_timer_active(&self) -> bool {
-    self.shared.lock().state_timer_active
+    self.shared.with(|shared| shared.state_timer_active)
   }
 
   /// Returns the timer records the firing side works from.
   pub fn timer_records(&self) -> Vec<(String, FsmTimerRecord)> {
-    self.shared.lock().timers.clone()
+    self.shared.with(|shared| shared.timers.clone())
   }
 
   /// Returns the record of the armed state timer, if one is armed.
   pub fn state_timer_record(&self) -> Option<FsmStateTimerRecord> {
-    self.shared.lock().state_timer
+    self.shared.with(|shared| shared.state_timer)
   }
 
   /// Returns the highest sequence number among the control messages the
   /// machine has processed.
   pub fn processed_sequence(&self) -> u64 {
-    self.shared.lock().processed_sequence
+    self.shared.with(|shared| shared.processed_sequence)
   }
 
   /// Hands out the next sequence number for a control message.
   pub fn allocate_sequence(&self) -> u64 {
-    let mut shared = self.shared.lock();
-    shared.next_sequence += 1;
-    shared.next_sequence
+    self.shared.with(|shared| {
+      shared.next_sequence += 1;
+      shared.next_sequence
+    })
   }
 
   /// Sends the numbered control message that does nothing and returns
@@ -224,7 +230,7 @@ impl<S, D> FsmHandle<S, D> {
   /// Records that an instance of the machine has finished its
   /// `pre_start`. The mark stays across restarts.
   pub fn mark_started(&self) {
-    self.shared.lock().started = true;
+    self.shared.with(|shared| shared.started = true);
   }
 
   /// Returns whether an instance of the machine has finished its
@@ -233,18 +239,18 @@ impl<S, D> FsmHandle<S, D> {
   /// `TestFsmRef` runs the dispatcher until this holds or the machine has
   /// stopped.
   pub fn has_started(&self) -> bool {
-    self.shared.lock().started
+    self.shared.with(|shared| shared.started)
   }
 
   /// Records the reference of the machine this handle is attached to,
   /// which the sentinel is sent to.
   pub fn set_actor_ref(&self, actor_ref: ActorRef) {
-    self.shared.lock().actor_ref = Some(actor_ref);
+    self.shared.with(|shared| shared.actor_ref = Some(actor_ref));
   }
 
   /// Returns the reference of the machine this handle is attached to.
   pub fn actor_ref(&self) -> Option<ActorRef> {
-    self.shared.lock().actor_ref.clone()
+    self.shared.with(|shared| shared.actor_ref.clone())
   }
 
   /// Hands out the next generation. One counter serves the named timers
@@ -252,14 +258,15 @@ impl<S, D> FsmHandle<S, D> {
   /// a mark struck for an older timer or an older arming of the state
   /// timer can never match again, across restarts included.
   pub fn next_generation(&self) -> u64 {
-    let mut shared = self.shared.lock();
-    shared.generation += 1;
-    shared.generation
+    self.shared.with(|shared| {
+      shared.generation += 1;
+      shared.generation
+    })
   }
 
   /// Returns the current generation.
   pub fn generation(&self) -> u64 {
-    self.shared.lock().generation
+    self.shared.with(|shared| shared.generation)
   }
 
   /// Starts the handle over for a new instance of the machine: the
@@ -272,8 +279,7 @@ impl<S, D> FsmHandle<S, D> {
     S: Clone,
   {
     let snapshot = snapshot.map(|(state, data)| (Arc::new(state.clone()), data_cloner(data)));
-    let replaced = {
-      let mut shared = self.shared.lock();
+    let replaced = self.shared.with(|shared| {
       shared.snapshot_released = false;
       shared.state_timer = None;
       shared.state_timer_active = false;
@@ -282,7 +288,7 @@ impl<S, D> FsmHandle<S, D> {
         shared.data_cloner.replace(data_cloner),
         mem::take(&mut shared.timers),
       )
-    };
+    });
     drop(replaced);
   }
 
@@ -293,12 +299,12 @@ impl<S, D> FsmHandle<S, D> {
   where
     S: Clone,
   {
-    let cloner = self.shared.lock().data_cloner.clone();
+    let cloner = self.shared.with(|shared| shared.data_cloner.clone());
     let Some(cloner) = cloner else {
       return;
     };
     let snapshot = (Arc::new(state.clone()), cloner(data));
-    let replaced = self.shared.lock().snapshot.replace(snapshot);
+    let replaced = self.shared.with(|shared| shared.snapshot.replace(snapshot));
     drop(replaced);
   }
 
@@ -314,7 +320,7 @@ impl<S, D> FsmHandle<S, D> {
   /// kept and reads as empty only once the actor's mailbox has closed;
   /// the next instance's [`install`](Self::install) replaces it.
   pub fn clear_snapshot(&self) {
-    self.shared.lock().snapshot_released = true;
+    self.shared.with(|shared| shared.snapshot_released = true);
   }
 
   /// Records the names of the states that have a state function, as
@@ -322,7 +328,7 @@ impl<S, D> FsmHandle<S, D> {
   /// the machine from outside reads them to tell whether a move it
   /// asks for can take place at all.
   pub fn set_state_names(&self, names: Vec<S>) {
-    let replaced = mem::replace(&mut self.shared.lock().state_names, Arc::new(names));
+    let replaced = self.shared.with(|shared| mem::replace(&mut shared.state_names, Arc::new(names)));
     drop(replaced);
   }
 
@@ -332,29 +338,31 @@ impl<S, D> FsmHandle<S, D> {
   where
     S: PartialEq,
   {
-    let names = Arc::clone(&self.shared.lock().state_names);
+    let names = self.shared.with(|shared| Arc::clone(&shared.state_names));
     names.iter().any(|name| name == state)
   }
 
   /// Records a named timer the machine started, replacing the record of
   /// the same name.
   pub fn set_timer_record(&self, name: &str, record: FsmTimerRecord) {
-    let mut shared = self.shared.lock();
-    shared.timers.retain(|(used, _)| used != name);
-    shared.timers.push((name.into(), record));
+    self.shared.with(|shared| {
+      shared.timers.retain(|(used, _)| used != name);
+      shared.timers.push((name.into(), record));
+    })
   }
 
   /// Drops the record of a named timer.
   pub fn remove_timer_record(&self, name: &str) {
-    self.shared.lock().timers.retain(|(used, _)| used != name);
+    self.shared.with(|shared| shared.timers.retain(|(used, _)| used != name));
   }
 
   /// Records the state timer the machine armed, or clears the record,
   /// and sets whether the state timer reads as active.
   pub fn set_state_timer(&self, record: Option<FsmStateTimerRecord>, active: bool) {
-    let mut shared = self.shared.lock();
-    shared.state_timer = record;
-    shared.state_timer_active = active;
+    self.shared.with(|shared| {
+      shared.state_timer = record;
+      shared.state_timer_active = active;
+    })
   }
 
   /// Moves the machine synchronously, as `TestFSMRef.setState` does:
@@ -432,9 +440,10 @@ impl<S, D> FsmHandle<S, D> {
   /// Records that the machine processed the control message of
   /// `sequence`, keeping the highest number seen.
   pub fn note_processed(&self, sequence: u64) {
-    let mut shared = self.shared.lock();
-    if sequence > shared.processed_sequence {
-      shared.processed_sequence = sequence;
-    }
+    self.shared.with(|shared| {
+      if sequence > shared.processed_sequence {
+        shared.processed_sequence = sequence;
+      }
+    })
   }
 }

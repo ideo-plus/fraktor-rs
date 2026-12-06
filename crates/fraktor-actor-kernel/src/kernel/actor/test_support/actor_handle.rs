@@ -20,13 +20,12 @@ use alloc::boxed::Box;
 use core::any::Any;
 use core::mem;
 
-use spin::Mutex;
-
 use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::ReceiveTimeoutSetting;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::DispatcherKind;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "actor_handle_test.rs"]
@@ -55,7 +54,7 @@ struct ActorHandleState {
 /// while the snapshot is taken again by the next probe.
 #[derive(Clone)]
 pub struct ActorHandle {
-  shared: Arc<Mutex<ActorHandleState>>,
+  shared: Arc<LockCell<ActorHandleState>>,
 }
 
 impl Default for ActorHandle {
@@ -69,23 +68,27 @@ impl ActorHandle {
   /// been processed, and no snapshot has been taken.
   pub fn new() -> Self {
     Self {
-      shared: Arc::new(Mutex::new(ActorHandleState {
-        has_started: false,
-        terminated: false,
-        generation: 0,
-        next_sequence: 0,
-        processed_sequence: 0,
-        snapshot: None,
-        receive_timeout: ReceiveTimeoutSetting::Undefined,
-        dispatcher_kind: None,
-        dead_letters: None,
-      })),
+      shared: Arc::new(LockCell::new(
+        SpinLockFactory.new_lock(),
+        "ActorHandle::shared",
+        ActorHandleState {
+          has_started: false,
+          terminated: false,
+          generation: 0,
+          next_sequence: 0,
+          processed_sequence: 0,
+          snapshot: None,
+          receive_timeout: ReceiveTimeoutSetting::Undefined,
+          dispatcher_kind: None,
+          dead_letters: None,
+        },
+      )),
     }
   }
 
   /// Returns whether the first instance has run `pre_start`.
   pub fn has_started(&self) -> bool {
-    self.shared.lock().has_started
+    self.shared.with(|shared| shared.has_started)
   }
 
   /// Returns whether the actor has stopped for good. The executor sets
@@ -93,17 +96,17 @@ impl ActorHandle {
   /// answers at once instead of waiting for a probe that will never be
   /// processed.
   pub fn is_terminated(&self) -> bool {
-    self.shared.lock().terminated
+    self.shared.with(|shared| shared.terminated)
   }
 
   /// Returns the generation of the instance; it rises at every restart.
   pub fn generation(&self) -> u64 {
-    self.shared.lock().generation
+    self.shared.with(|shared| shared.generation)
   }
 
   /// Returns the highest probe number the actor has processed.
   pub fn processed_sequence(&self) -> u64 {
-    self.shared.lock().processed_sequence
+    self.shared.with(|shared| shared.processed_sequence)
   }
 
   /// Sends the next probe to `target` and returns its number. The probe
@@ -125,13 +128,12 @@ impl ActorHandle {
   }
 
   fn enqueue_probe(&self, target: &ActorRef, is_read: bool) -> u64 {
-    let (control, sender) = {
-      let mut shared = self.shared.lock();
+    let (control, sender) = self.shared.with(|shared| {
       shared.next_sequence += 1;
       let control =
         ActorControl { sequence: shared.next_sequence, check_receive_timeout: !is_read || !shared.has_started };
       (control, shared.dead_letters.clone().unwrap_or_else(|| target.clone()))
-    };
+    });
     let sequence = control.sequence;
     target.tell(control, sender);
     sequence
@@ -141,48 +143,48 @@ impl ActorHandle {
   /// its type is `T`. The snapshot stays in the handle, so a test may
   /// read it more than once.
   pub fn read_snapshot<T: Any + Clone>(&self) -> Option<T> {
-    let snapshot = self.shared.lock().snapshot.as_ref().map(Arc::clone);
+    let snapshot = self.shared.with(|shared| shared.snapshot.as_ref().map(Arc::clone));
     snapshot.and_then(|snapshot| snapshot.downcast_ref::<T>().cloned())
   }
 
   /// Returns the receive timeout the actor had when the last probe was
   /// processed; `Undefined` before the first probe.
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
-    self.shared.lock().receive_timeout
+    self.shared.with(|shared| shared.receive_timeout)
   }
 
   /// Returns the kind the executor resolved for the actor's dispatcher
   /// at creation; `None` when only a `DispatchSettings` defines the
   /// name.
   pub fn dispatcher_kind(&self) -> Option<DispatcherKind> {
-    self.shared.lock().dispatcher_kind
+    self.shared.with(|shared| shared.dispatcher_kind)
   }
 
   /// Records that an instance of the actor has finished its
   /// `pre_start`. The mark stays across restarts.
   pub(crate) fn mark_started(&self) {
-    self.shared.lock().has_started = true;
+    self.shared.with(|shared| shared.has_started = true);
   }
 
   /// Records that the actor has stopped for good.
   pub(crate) fn mark_terminated(&self) {
-    self.shared.lock().terminated = true;
+    self.shared.with(|shared| shared.terminated = true);
   }
 
   /// Records one restart of the actor: the generation rises by one.
   pub(crate) fn note_restart(&self) {
-    self.shared.lock().generation += 1;
+    self.shared.with(|shared| shared.generation += 1);
   }
 
   /// Records the kind the executor resolved for the actor's
   /// dispatcher at creation.
   pub(crate) fn set_dispatcher_kind(&self, kind: Option<DispatcherKind>) {
-    self.shared.lock().dispatcher_kind = kind;
+    self.shared.with(|shared| shared.dispatcher_kind = kind);
   }
 
   /// Records the dead letters handle the probes name as their sender.
   pub(crate) fn set_dead_letters(&self, dead_letters: ActorRef) {
-    self.shared.lock().dead_letters = Some(dead_letters);
+    self.shared.with(|shared| shared.dead_letters = Some(dead_letters));
   }
 
   /// Records that the actor processed the probe of `sequence`: the
@@ -195,14 +197,13 @@ impl ActorHandle {
     receive_timeout: ReceiveTimeoutSetting,
   ) {
     let snapshot = snapshot.map(Arc::from);
-    let replaced = {
-      let mut shared = self.shared.lock();
+    let replaced = self.shared.with(|shared| {
       if sequence > shared.processed_sequence {
         shared.processed_sequence = sequence;
       }
       shared.receive_timeout = receive_timeout;
       mem::replace(&mut shared.snapshot, snapshot)
-    };
+    });
     drop(replaced);
   }
 
@@ -211,17 +212,16 @@ impl ActorHandle {
   /// replace the ones the handle held, and the probe numbers stay.
   pub(crate) fn note_read(&self, snapshot: Option<Box<dyn Any + Send + Sync>>, receive_timeout: ReceiveTimeoutSetting) {
     let snapshot = snapshot.map(Arc::from);
-    let replaced = {
-      let mut shared = self.shared.lock();
+    let replaced = self.shared.with(|shared| {
       shared.receive_timeout = receive_timeout;
       mem::replace(&mut shared.snapshot, snapshot)
-    };
+    });
     drop(replaced);
   }
 
   /// Returns whether a snapshot stands in the handle, of whatever type
   /// the actor published.
   pub fn has_snapshot(&self) -> bool {
-    self.shared.lock().snapshot.is_some()
+    self.shared.with(|shared| shared.snapshot.is_some())
   }
 }
