@@ -3200,6 +3200,131 @@ mod fixed_cases {
     }
   }
 
+  // "A ByteString" must (L2140): reading numbers at an offset. Pekko's
+  // `IndexOutOfBoundsException` is a panic; the offset `-1` is `usize::MAX`.
+  mod read_primitive_values {
+    use std::panic::{self, AssertUnwindSafe};
+
+    use super::{join, shared, sliced, whole, ByteString};
+    use crate::expect_byte_string2;
+
+    // Original: `an[IndexOutOfBoundsException] should be thrownBy ...`. Each read
+    // runs on its own, so one case checks every call.
+    fn assert_panics<T>(read: impl FnOnce() -> T, input: &ByteString, offset: usize) {
+      let result = panic::catch_unwind(AssertUnwindSafe(read));
+      assert!(result.is_err(), "{input} at {offset}: did not panic");
+    }
+
+    fn bs1(bytes: &[u8], offset: usize, len: usize) -> ByteString {
+      ByteString::from_shared_range(shared(bytes), offset, len)
+    }
+
+    // "read short values" (L2541)
+    #[test]
+    fn reads_short_values() {
+      let byte_string1c = whole(&[1, 2, 3, 4]);
+      assert_eq!(byte_string1c.read_short_be(0), 0x0102);
+      assert_eq!(byte_string1c.read_short_le(0), 0x0201);
+      assert_eq!(byte_string1c.read_short_be(2), 0x0304);
+      assert_eq!(byte_string1c.read_short_le(2), 0x0403);
+      let byte_string1 = bs1(&[0, 1, 2, 3, 4, 5], 2, 4);
+      assert_eq!(byte_string1.read_short_be(0), 0x0203);
+      assert_eq!(byte_string1.read_short_le(0), 0x0302);
+      assert_eq!(byte_string1.read_short_be(2), 0x0405);
+      assert_eq!(byte_string1.read_short_le(2), 0x0504);
+      let byte_strings = join([sliced(b"ab"), sliced(b"cd")]);
+      assert_eq!(byte_strings.read_short_be(0), 0x6162);
+      assert_eq!(byte_strings.read_short_le(0), 0x6261);
+      assert_eq!(byte_strings.read_short_be(2), 0x6364);
+      assert_eq!(byte_strings.read_short_le(2), 0x6463);
+    }
+
+    // "read int values" (L2563)
+    #[test]
+    fn reads_int_values() {
+      let byte_string1c = whole(&[1, 2, 3, 4, 5, 6, 7, 8]);
+      let byte_string1 = bs1(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 1, 8);
+      let byte_strings = join([bs1(&[1, 2], 0, 2), bs1(&[3, 4, 5, 6, 7, 8], 0, 6)]);
+      for input in [&byte_string1c, &byte_string1, &byte_strings] {
+        assert_eq!(input.read_int_be(0), 0x01020304, "{input}");
+        assert_eq!(input.read_int_le(0), 0x04030201, "{input}");
+        assert_eq!(input.read_int_be(4), 0x05060708, "{input}");
+        assert_eq!(input.read_int_le(4), 0x08070605, "{input}");
+      }
+    }
+
+    // "read long values" (L2587)
+    #[test]
+    fn reads_long_values() {
+      let data: Vec<u8> = (1..=16).collect();
+      let arr: Vec<u8> = (0..=17).collect();
+      let byte_string1c = whole(&data);
+      let byte_string1 = bs1(&arr, 1, 16);
+      let byte_strings = join([bs1(&[1, 2, 3, 4], 0, 4), bs1(&(5..=16).collect::<Vec<u8>>(), 0, 12)]);
+      for input in [&byte_string1c, &byte_string1, &byte_strings] {
+        assert_eq!(input.read_long_be(0), 0x0102030405060708, "{input}");
+        assert_eq!(input.read_long_le(0), 0x0807060504030201, "{input}");
+        assert_eq!(input.read_long_be(8), 0x090A0B0C0D0E0F10, "{input}");
+        assert_eq!(input.read_long_le(8), 0x100F0E0D0C0B0A09, "{input}");
+      }
+    }
+
+    // "read primitive values across ByteString2 fragment boundaries" (L2611)
+    #[test]
+    fn reads_primitive_values_across_byte_string2_fragment_boundaries() {
+      let byte_string2 = whole(&[1, 2, 3]).concat(&whole(&[4, 5, 6, 7, 8]));
+      expect_byte_string2(&byte_string2);
+      assert_eq!(byte_string2.read_short_be(2), 0x0304);
+      assert_eq!(byte_string2.read_short_le(2), 0x0403);
+      assert_eq!(byte_string2.read_int_be(1), 0x02030405);
+      assert_eq!(byte_string2.read_int_le(1), 0x05040302);
+      assert_eq!(byte_string2.read_long_be(0), 0x0102030405060708);
+      assert_eq!(byte_string2.read_long_le(0), 0x0807060504030201);
+    }
+
+    // "throw IndexOutOfBoundsException for readShortBE/LE with insufficient data" (L2623)
+    #[test]
+    fn rejects_read_short_with_insufficient_data() {
+      let bs1c = whole(&[1]);
+      let bs1_ = bs1(&[0, 1, 2], 1, 1);
+      let bss = join([sliced(b"a"), sliced(b"b")]);
+      for (input, offset) in [(&bs1c, 0), (&bs1_, 0), (&bss, 1)] {
+        for offset in [offset, usize::MAX] {
+          assert_panics(|| input.read_short_be(offset), input, offset);
+          assert_panics(|| input.read_short_le(offset), input, offset);
+        }
+      }
+    }
+
+    // "throw IndexOutOfBoundsException for readIntBE/LE with insufficient data" (L2643)
+    #[test]
+    fn rejects_read_int_with_insufficient_data() {
+      let bs1c = whole(&[1, 2, 3]);
+      let bs1_ = bs1(&[0, 1, 2, 3, 4], 1, 3);
+      let bss = join([sliced(b"abc"), sliced(b"d")]);
+      for (input, offset) in [(&bs1c, 0), (&bs1_, 0), (&bss, 1)] {
+        for offset in [offset, usize::MAX] {
+          assert_panics(|| input.read_int_be(offset), input, offset);
+          assert_panics(|| input.read_int_le(offset), input, offset);
+        }
+      }
+    }
+
+    // "throw IndexOutOfBoundsException for readLongBE/LE with insufficient data" (L2663)
+    #[test]
+    fn rejects_read_long_with_insufficient_data() {
+      let bs1c = whole(&[1, 2, 3, 4, 5, 6, 7]);
+      let bs1_ = bs1(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 1, 7);
+      let bss = join([sliced(b"abcdef"), sliced(b"g")]);
+      for input in [&bs1c, &bs1_, &bss] {
+        for offset in [0, usize::MAX] {
+          assert_panics(|| input.read_long_be(offset), input, offset);
+          assert_panics(|| input.read_long_le(offset), input, offset);
+        }
+      }
+    }
+  }
+
   // "A ByteString" must (L2140), the fixed cases after the properties.
   mod a_byte_string_boundaries {
     use super::{join, ranged, shared, sliced, whole, ByteString};

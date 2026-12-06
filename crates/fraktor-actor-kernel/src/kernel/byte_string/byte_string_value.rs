@@ -686,6 +686,92 @@ impl ByteString {
     self.drop(src_offset).copy_to_array(dest, dest_offset, len)
   }
 
+  /// Reads the 2 bytes from `offset` on as a big-endian `i16`.
+  ///
+  /// Corresponds to Pekko's `readShortBE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 2 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_short_be(&self, offset: usize) -> i16 {
+    i16::from_be_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 2 bytes from `offset` on as a little-endian `i16`.
+  ///
+  /// Corresponds to Pekko's `readShortLE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 2 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_short_le(&self, offset: usize) -> i16 {
+    i16::from_le_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 4 bytes from `offset` on as a big-endian `i32`.
+  ///
+  /// Corresponds to Pekko's `readIntBE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 4 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_int_be(&self, offset: usize) -> i32 {
+    i32::from_be_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 4 bytes from `offset` on as a little-endian `i32`.
+  ///
+  /// Corresponds to Pekko's `readIntLE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 4 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_int_le(&self, offset: usize) -> i32 {
+    i32::from_le_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 8 bytes from `offset` on as a big-endian `i64`.
+  ///
+  /// Corresponds to Pekko's `readLongBE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 8 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_long_be(&self, offset: usize) -> i64 {
+    i64::from_be_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 8 bytes from `offset` on as a little-endian `i64`.
+  ///
+  /// Corresponds to Pekko's `readLongLE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 8 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_long_le(&self, offset: usize) -> i64 {
+    i64::from_le_bytes(self.read_array(offset))
+  }
+
+  // The `N` bytes from `offset` on; panics when fewer are left.
+  fn read_array<const N: usize>(&self, offset: usize) -> [u8; N] {
+    let mut bytes = [0_u8; N];
+    let copied = self.copy_to_array_from(offset, &mut bytes, 0, N);
+    assert!(copied == N, "index out of bounds: reading {N} bytes at {offset} of a byte string of length {}", self.len());
+    bytes
+  }
+
   /// Returns the bytes in groups of `size`; the last group may be shorter.
   ///
   /// Corresponds to Pekko's `grouped(size)`.
