@@ -19,6 +19,12 @@
 # instead (#1601).
 # `heavy-queue status` lists the running and waiting runs.
 #
+# Where heavy-queue-remote-check is on PATH, the run goes to a throwaway
+# container on a Spark host instead, and only committed history is sent; it
+# falls back to the Mac's queue (with FRAKTOR_CHECK_PR_LOCAL=1) for uncommitted
+# files, an unreachable or busy host, low memory, or a run cut short (#1626).
+# FRAKTOR_CHECK_PR_LOCAL=1 bash scripts/check_pr.sh runs on the Mac directly.
+#
 # Usage:
 #   bash scripts/check_pr.sh [--all]
 #   FRAKTOR_JOBS=2 bash scripts/check_pr.sh
@@ -38,6 +44,13 @@ done
 
 if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   python3 scripts/local_rust_pause_guard.py
+
+  # A machine with heavy-queue-remote-check (j5ik2o/heavy-queue, remote-check/)
+  # runs this script for HEAD in a throwaway container on a Spark host. When it
+  # cannot, it comes back here with FRAKTOR_CHECK_PR_LOCAL=1 (#1626).
+  if [ -z "${FRAKTOR_CHECK_PR_LOCAL:-}" ] && command -v heavy-queue-remote-check >/dev/null 2>&1; then
+    exec heavy-queue-remote-check --repo "$repo_root" "$@"
+  fi
 
   if ! command -v cargo >/dev/null 2>&1; then
     echo "error: 'cargo' is required for Rust gates. Install Rust (rustup) and rerun: bash scripts/check_pr.sh" >&2
