@@ -24,7 +24,7 @@
 - `/system` の番は `ManualTask::SystemGuardianSupervise(child)`。`ManualExecutor::enqueue_system_supervise` が、system guardian 宛ての通常のメッセージより前に入れる（原典の system message の列が通常の列より先なのと同じ）。`/user` は今までの `enqueue_user_supervise`。
 - 番の処理は `supervise_attached(guardian, child)` にまとめた。guardian が止まっていれば子を `abort_unstarted_child` で片付け、そうでなければ `point_child` し、`now supervising` を guardian の名で出す。
 - 遅らせた Pool の用意（`PoolPlan`）は親の guardian を持ち、routee の拒否はその guardian を `guardian_failed` で失敗させる。
-- `ActorSystemSpec` の「reliably create waves of actors」は、アクターの中から `/user` を親に 50000 の子を3回作る。子ごとに `UserGuardianSupervise` を積むので、`enqueue_user_supervise` が guardian 宛ての封筒を探して列を歩くと二乗になり、試験が時間内に終わらなかった。`ManualQueue` に宛先ごとの封筒の数を持たせ、guardian 宛ての封筒が無ければ列の末尾に入れる。`enqueue` の「新しく走れるようになったか」の判定も、列の先頭だけを見る（余分な通知は起こしうるが、通知の取りこぼしは無い）。
+- `ActorSystemSpec` の「reliably create waves of actors」は、アクターの中から `/user` を親に 50000 の子を3回作る。子ごとに `UserGuardianSupervise` を積むので、`enqueue_user_supervise` が guardian 宛ての封筒を探して列を歩くと二乗になり、試験が時間内に終わらなかった。`ManualQueue` に宛先ごとの封筒の数を持たせ、guardian 宛ての封筒が無ければ列の末尾に入れる。`/user` の番の作業の数も持たせ、「走れる作業があるか」（`has_runnable`）を列を歩かずに決める。番が埋まっている間に `finish_user_turn`・`return_run`・`enqueue` が先頭の `Supervise` の後ろを毎回歩くと、これも二乗になった（CI で 20 秒を超えた。直したあとは手元で 3 秒前後で、変更の前と同じ）。
 
 ## 範囲の外
 
