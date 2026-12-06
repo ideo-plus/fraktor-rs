@@ -43,7 +43,7 @@ mod tests;
 /// lock does.
 pub(crate) struct ReentrantMonitor {
   held: AtomicBool,
-  owner: OwnerRecord,
+  pub(super) owner: OwnerRecord,
   depth: AtomicUsize,
 }
 

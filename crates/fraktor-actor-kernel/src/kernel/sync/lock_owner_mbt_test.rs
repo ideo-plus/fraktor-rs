@@ -345,7 +345,7 @@ impl State<LockOwnerDriver> for LockOwnerState {
       waits: driver.waits.clone(),
       cell_holder: driver.holder(CELL),
       cell_record: driver.recorded(&driver.locks.cell.owner),
-      monitor_record: monitor_holder.clone(),
+      monitor_record: driver.recorded(&driver.locks.monitor.owner),
       monitor_holder,
       monitor_depth,
       reentry_panics: driver.reentry_panics,
@@ -416,6 +416,14 @@ fn lock_owner_mbt_rejects_each_mutant() {
         from: "      waits' = waits.set(t, Cell),\n      stacks' = stacks,\n      cellHolder' = cellHolder,\n      cellRecord' = cellRecord,",
         to: "      waits' = waits.set(t, Cell),\n      stacks' = stacks,\n      cellHolder' = cellHolder,\n      cellRecord' = t,",
         differs: |model, rust| model.cell_record != rust.cell_record,
+      },
+      // The holder's last exit frees the monitor but leaves its name in the
+      // record.
+      Mutant {
+        name: "monitor-exit-keeps-the-record",
+        from: "      monitorDepth' = 0,\n      monitorRecord' = NoOne,",
+        to: "      monitorDepth' = 0,\n      monitorRecord' = t,",
+        differs: |model, rust| model.monitor_record != rust.monitor_record,
       },
       // The monitor does not count the holder's depth: an inner section that
       // ends frees the monitor the outer one still holds.

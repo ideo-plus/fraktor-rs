@@ -118,7 +118,11 @@ fn the_same_reentry_on_the_bare_lock_hangs() {
     done_tx.send(()).ok();
   });
 
-  assert!(done_rx.recv_timeout(WINDOW).is_err(), "the bare lock let its holder in again");
+  assert_eq!(
+    done_rx.recv_timeout(WINDOW),
+    Err(mpsc::RecvTimeoutError::Timeout),
+    "the bare lock let its holder in again, or the holder ended without waiting"
+  );
 }
 
 // A take from another context is not a re-entry: it waits until the section
