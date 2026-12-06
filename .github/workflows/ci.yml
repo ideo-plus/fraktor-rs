@@ -132,7 +132,8 @@ jobs:
         shell: bash
         run: |
           python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 scripts/report_qnt_gaps_test.py EvidencePolicyTests
+          git fetch --no-tags --depth=2 origin $(cd scripts && python3 -c 'import report_qnt_gaps_test as t; print(t.REPORT_INTRO, t.PR_820)')
+          python3 scripts/report_qnt_gaps_test.py
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:

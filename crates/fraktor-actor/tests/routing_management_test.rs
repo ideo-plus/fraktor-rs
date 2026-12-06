@@ -635,3 +635,40 @@ fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
   system.run_until_idle();
   assert_eq!(counts.lock().unwrap().values().sum::<usize>(), 1);
 }
+
+// The first routees of a top-level pool are created in the user guardian's
+// turn, and take the head's first child names, as Pekko's
+// `RoutedActorCell.start` draws them with `context.actorOf` (`randomName`).
+// A routee the head adds later goes on after them.
+#[test]
+fn routee_added_to_a_top_level_pool_takes_a_name_after_the_first_routees() {
+  let mut system = new_system("TopLevelPoolRouteeNames");
+  let counts = Arc::new(Mutex::new(BTreeMap::new()));
+  let stopped = Arc::new(Mutex::new(Vec::new()));
+
+  let router = system.actor_of(
+    Props::new({
+      let counts = Arc::clone(&counts);
+      let stopped = Arc::clone(&stopped);
+      move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
+    })
+    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None }),
+  );
+  system.run_until_idle();
+
+  router.tell(AdjustPoolSize::new(1), system.dead_letters());
+  let ask = router.ask(GetRoutees);
+  system.run_until_idle();
+  let routees = ask.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  let mut paths: Vec<String> = routees
+    .routees()
+    .iter()
+    .map(|routee| match routee {
+      | Routee::ActorRef(actor) => actor.path().to_string(),
+      | other => panic!("a pool routee is an actor ref: {other:?}"),
+    })
+    .collect();
+  paths.sort();
+  paths.dedup();
+  assert_eq!(paths.len(), 3, "each routee has its own path: {paths:?}");
+}
