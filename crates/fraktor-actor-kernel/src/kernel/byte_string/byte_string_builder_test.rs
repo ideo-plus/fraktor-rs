@@ -46,3 +46,17 @@ fn appending_an_empty_byte_string_changes_nothing() {
   let mut empty = ByteString::new_builder().append(&ByteString::empty()).clone();
   assert_eq!(empty.result(), ByteString::empty());
 }
+
+#[test]
+fn a_clone_hands_over_its_buffer_exactly_when_the_original_does() {
+  // In a 16-byte buffer, 9 bytes fill more than half and the buffer is handed
+  // over, 5 do not and are copied; 17 bytes sit in a 32-byte buffer.
+  for written in [5_u8, 9, 17] {
+    let mut original = ByteString::new_builder();
+    for byte in 0..written {
+      original.put_byte(byte);
+    }
+    let mut clone = original.clone();
+    assert_eq!(clone.result().is_compact(), original.result().is_compact(), "written={written}");
+  }
+}

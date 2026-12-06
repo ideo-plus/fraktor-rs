@@ -33,7 +33,7 @@ mod tests;
 /// bytes added with [`add_all`](Self::add_all) as one pending block, so
 /// [`append`](Self::append) shares the arrays of a byte string instead of
 /// copying them, as Pekko's does.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ByteStringBuilder {
   // Never holds an empty chunk.
   chunks: Vec<ByteChunk>,
@@ -317,5 +317,16 @@ impl ByteStringBuilder {
       self.chunks.push(ByteChunk::full(Arc::from(self.pending.as_slice())));
       self.pending.clear();
     }
+  }
+}
+
+impl Clone for ByteStringBuilder {
+  // Keeps the spare room of the pending buffer: `result` hands the buffer over
+  // only when the bytes fill more than half of it, so a clone with a tighter
+  // buffer would answer a differently shaped byte string than the original.
+  fn clone(&self) -> Self {
+    let mut pending = Vec::with_capacity(self.pending.capacity());
+    pending.extend_from_slice(&self.pending);
+    Self { chunks: self.chunks.clone(), pending }
   }
 }
