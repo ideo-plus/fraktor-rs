@@ -133,8 +133,11 @@ impl ByteIterator {
   ///
   /// Corresponds to Pekko's `getBytes(n)`.
   pub fn get_bytes(&mut self, n: usize) -> Option<Vec<u8>> {
+    if self.remaining_up_to(n) < n {
+      return None;
+    }
     let mut bytes = vec![0_u8; n];
-    self.get_bytes_into(&mut bytes)?;
+    self.copy_into(&mut bytes);
     Some(bytes)
   }
 
@@ -146,7 +149,7 @@ impl ByteIterator {
     if self.remaining_up_to(n) < n {
       return None;
     }
-    let bytes = ByteString::from_chunks(self.clone().prefix(n).chunks);
+    let bytes = ByteString::from_chunks(self.prefix(n).chunks);
     self.skip_bytes(n);
     Some(bytes)
   }

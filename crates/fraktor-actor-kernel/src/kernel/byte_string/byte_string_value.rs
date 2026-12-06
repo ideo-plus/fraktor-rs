@@ -582,20 +582,7 @@ impl ByteString {
   ///
   /// Corresponds to Pekko's `copyToArray(dest, start, len)`.
   pub fn copy_to_array(&self, dest: &mut [u8], start: usize, len: usize) -> usize {
-    let to_copy = len.min(self.len()).min(dest.len().saturating_sub(start));
-    if to_copy == 0 {
-      return 0;
-    }
-    let mut copied = 0_usize;
-    for chunk in &self.chunks {
-      if copied >= to_copy {
-        break;
-      }
-      let count = chunk.len.min(to_copy - copied);
-      dest[start + copied..start + copied + count].copy_from_slice(&chunk.as_slice()[..count]);
-      copied += count;
-    }
-    copied
+    self.copy_to_array_from(0, dest, start, len)
   }
 
   /// Copies up to `len` bytes, from index `src_offset` of this byte string
@@ -645,10 +632,29 @@ impl ByteString {
   /// assert_eq!(ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, 4), 4);
   /// ```
   pub fn copy_to_array_from(&self, src_offset: usize, dest: &mut [u8], dest_offset: usize, len: usize) -> usize {
-    if src_offset >= self.len() {
+    let to_copy = len.min(self.len().saturating_sub(src_offset)).min(dest.len().saturating_sub(dest_offset));
+    if to_copy == 0 {
       return 0;
     }
-    self.drop(src_offset).copy_to_array(dest, dest_offset, len)
+    // Walks the shared arrays in place: no array is copied or shared to reach
+    // `src_offset`, and the walk stops once `to_copy` bytes are copied.
+    let mut skip = src_offset;
+    let mut copied = 0_usize;
+    for chunk in &self.chunks {
+      if copied == to_copy {
+        break;
+      }
+      let bytes = chunk.as_slice();
+      if skip >= bytes.len() {
+        skip -= bytes.len();
+        continue;
+      }
+      let count = (bytes.len() - skip).min(to_copy - copied);
+      dest[dest_offset + copied..dest_offset + copied + count].copy_from_slice(&bytes[skip..skip + count]);
+      skip = 0;
+      copied += count;
+    }
+    copied
   }
 
   /// Reads the 2 bytes from `offset` on as a big-endian `i16`.
