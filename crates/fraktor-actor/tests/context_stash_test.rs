@@ -52,6 +52,7 @@ use std::sync::Arc;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Terminated};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -91,7 +92,7 @@ impl Actor for Stasher {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.forwarding = true;
   }
 }

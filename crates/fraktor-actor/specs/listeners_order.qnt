@@ -10,42 +10,53 @@
 // in the set is not added twice.
 //
 // Each listener is named by its rank under `ActorRef.compareTo`: listener `a`
-// orders before listener `b` exactly when `a < b`. `walk` is the order in
-// which `WithListeners` visits the listeners.
+// orders before listener `b` exactly when `a < b`.
+//
+// The walk is kept as the set of listeners it visits (`members`) and the
+// pairs it visits in order (`before` holds `(x, y)` when the walk visits `x`
+// before `y`). A walk that visits each listener once is a strict total order
+// on its listeners, and that order is exactly the set of such pairs, so the
+// two variables say the same as the list of the walk. The invariant that
+// every pair runs up the rank says that the whole walk is in rank order,
+// which is what a check of the list in order says. The relation is kept
+// instead of the list because Apalache checks sets of pairs much faster than
+// the `select` and `concat` of lists (#1554: 8 steps in 24 seconds against
+// more than 600 for the list).
 //
 // Broken shape before #1510: `Subscribers` appended a new listener to the end
 // of a `Vec`, so the walk followed the registration order.
 module listeners_order {
   pure val LISTENERS = Set(0, 1, 2, 3, 4)
 
-  var walk: List[int]
+  var members: Set[int]
+  var before: Set[(int, int)]
   var lastAction: str
 
-  pure def holds(l: List[int], a: int): bool = l.indices().exists(i => l[i] == a)
-
-  pure def insertInOrder(l: List[int], a: int): List[int] =
-    l.select(x => x < a).append(a).concat(l.select(x => x > a))
-
   action init = all {
-    walk' = [],
+    members' = Set(),
+    before' = Set(),
     lastAction' = "init",
   }
 
   // `Listen(a)`: the TreeSet keeps `a` at its place in the order.
   action listen(a: int): bool = all {
-    walk' = if (holds(walk, a)) walk else insertInOrder(walk, a),
+    members' = members.union(Set(a)),
+    before' = if (members.contains(a)) before
+      else before.union(members.filter(x => x < a).map(x => (x, a))).union(members.filter(x => x > a).map(x => (a, x))),
     lastAction' = "listen",
   }
 
   // `Deafen(a)`: the TreeSet drops `a`, if present.
   action deafen(a: int): bool = all {
-    walk' = walk.select(x => x != a),
+    members' = members.exclude(Set(a)),
+    before' = before.filter(p => p._1 != a and p._2 != a),
     lastAction' = "deafen",
   }
 
   // The broken shape: a new listener goes to the end of the walk.
   action bugListen(a: int): bool = all {
-    walk' = if (holds(walk, a)) walk else walk.append(a),
+    members' = members.union(Set(a)),
+    before' = if (members.contains(a)) before else before.union(members.map(x => (x, a))),
     lastAction' = "bugListen",
   }
 
@@ -59,15 +70,15 @@ module listeners_order {
     any { bugListen(a), deafen(a) }
   }
 
-  // The walk follows `ActorRef.compareTo` and visits each listener once.
-  val walkFollowsTheOrder = walk.indices().forall(i => walk.indices().forall(j => i < j implies walk[i] < walk[j]))
+  // The walk follows `ActorRef.compareTo`.
+  val walkFollowsTheOrder = before.forall(p => p._1 < p._2)
 
   val invariant = walkFollowsTheOrder
 
   // Reachability witnesses.
   val sawListen = lastAction == "listen"
   val sawDeafen = lastAction == "deafen"
-  val sawThreeListeners = walk.length() >= 3
+  val sawThreeListeners = members.size() >= 3
 
   // Positive scenario: listeners that register against the order are walked
   // in the order, and a second `Listen` adds nothing.
@@ -78,23 +89,23 @@ module listeners_order {
       .then(listen(4))
       .then(listen(1))
       .then(listen(0))
-      .expect(walk == [0, 1, 3, 4] and invariant)
+      .expect(members == Set(0, 1, 3, 4) and before == Set((0, 1), (0, 3), (0, 4), (1, 3), (1, 4), (3, 4)) and invariant)
       .then(deafen(3))
-      .expect(walk == [0, 1, 4] and invariant)
+      .expect(members == Set(0, 1, 4) and before == Set((0, 1), (0, 4), (1, 4)) and invariant)
       .then(listen(2))
-      .expect(walk == [0, 1, 2, 4] and invariant)
+      .expect(members == Set(0, 1, 2, 4) and before == Set((0, 1), (0, 2), (0, 4), (1, 2), (1, 4), (2, 4)) and invariant)
 
   // Negative control: appending walks the listeners in registration order.
   run bugRegistrationOrderBreaksTheOrderTest =
     init
       .then(bugListen(3))
       .then(bugListen(0))
-      .expect(walk == [3, 0] and not(invariant))
+      .expect(before == Set((3, 0)) and not(invariant))
 
   // Registering in the order hides the broken shape.
   run bugRegistrationOrderInOrderIsUnseenTest =
     init
       .then(bugListen(0))
       .then(bugListen(1))
-      .expect(walk == [0, 1] and invariant)
+      .expect(before == Set((0, 1)) and invariant)
 }

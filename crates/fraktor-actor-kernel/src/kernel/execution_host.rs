@@ -73,3 +73,8 @@ pub(crate) fn resume_panic(payload: PanicPayload) -> ! {
 pub(crate) fn context_id() -> Option<usize> {
   execution_host().context_id()
 }
+
+/// Writes `line` to the standard output of the host, when it has one.
+pub(crate) fn write_standard_out(line: &str) {
+  execution_host().write_standard_out(line);
+}

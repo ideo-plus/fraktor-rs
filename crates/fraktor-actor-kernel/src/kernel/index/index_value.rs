@@ -19,9 +19,8 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::cmp::Ordering;
 
-use spin::Mutex;
-
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "index_value_test.rs"]
@@ -57,7 +56,7 @@ mod tests;
 /// `Arc`. The `map_size` given to [`new`](Self::new) is only a capacity hint,
 /// as in the original; it is not observable.
 pub struct Index<K, V> {
-  table: Mutex<Arc<Table<K, V>>>,
+  table: LockCell<Arc<Table<K, V>>>,
   comparator: Box<Comparator<V>>,
   map_size: usize,
 }
@@ -81,7 +80,8 @@ impl<K, V> Index<K, V> {
   where
     F: Fn(&V, &V) -> Ordering + Send + Sync + 'static,
   {
-    Self { table: Mutex::new(Arc::new(BTreeMap::new())), comparator: Box::new(comparator), map_size }
+    let table = LockCell::new(SpinLockFactory.new_lock(), "Index::table", Arc::new(BTreeMap::new()));
+    Self { table, comparator: Box::new(comparator), map_size }
   }
 
   /// Returns the capacity hint this index was created with.
@@ -95,7 +95,7 @@ impl<K, V> Index<K, V> {
   /// The removed keys and values are dropped after the lock is released.
   pub fn clear(&self) {
     let empty = Arc::new(BTreeMap::new());
-    let taken = core::mem::replace(&mut *self.table.lock(), empty);
+    let taken = self.table.with(|table| core::mem::replace(table, empty));
     drop(taken);
   }
 
@@ -107,7 +107,7 @@ impl<K, V> Index<K, V> {
 
   /// Returns the current table. Under the lock only the pointer is copied.
   fn snapshot(&self) -> Arc<Table<K, V>> {
-    Arc::clone(&self.table.lock())
+    self.table.with(|table| Arc::clone(table))
   }
 
   /// Publishes `next` in place of `seen` when `seen` is still the current
@@ -115,14 +115,16 @@ impl<K, V> Index<K, V> {
   /// another write was published since `seen`, is dropped after the lock is
   /// released.
   fn publish(&self, seen: &Arc<Table<K, V>>, next: Arc<Table<K, V>>) -> bool {
-    let outcome = {
-      let mut current = self.table.lock();
-      if Arc::ptr_eq(&current, seen) {
-        Ok(core::mem::replace(&mut *current, next))
-      } else {
-        Err(next)
-      }
-    };
+    let outcome =
+      self.table.with(
+        |current| {
+          if Arc::ptr_eq(current, seen) {
+            Ok(core::mem::replace(current, next))
+          } else {
+            Err(next)
+          }
+        },
+      );
     let published = outcome.is_ok();
     drop(outcome);
     published

@@ -1211,7 +1211,7 @@ nodes:
     module: actor-tests
     class: ActorSelectionTest
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -1222,14 +1222,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_selection_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemDispatcherSpec.scala
   name: actor-tests:ActorSystemDispatcherSpec
   kind: test
@@ -1320,7 +1321,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: "ガーディアン戦略の Stop を扱う原典353–374行に関連する残差（#630）。/user の子終了フックの sender 互換性は部分一致。原典の同ケースは sender を検査せず、終了順を固定した fraktor の自己停止回帰にも対応する原典ケースがないため、sender 互換性は完全移植済みの集計に含めない。"
+    reason: "原典のケース 12（298–301行、#733）とケース 13（303–329行、#732）が残る。どちらも別スレッドからの同時の駆動（#256）を待つ。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -1391,6 +1392,9 @@ nodes:
     - test: does_not_allow_top_level_actor_creation_with_custom_guardian
       kind: deferred
       reason: "原典394–411行（#734、#201 の子 E2）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-267-guardian-and-system-actor.md`。"
+    - test: does_not_include_username_in_to_string
+      kind: deferred
+      reason: "原典412–428行（#735、#201 の子 E3）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-735-settings-to-string.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1820,6 +1824,7 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/BalancingDispatcherSpec.scala
   name: actor-tests:BalancingDispatcherSpec
   # Balancing の dispatcher（#258）待ち。mailbox.rs は名前の一致で、仕事を分け合う実装は無い（#1268）。
+  # 2026-12-06 の確認（main 0bd2eee）：Dispatchers は DispatcherKind::Balancing を登録できるが、共有のキューと仕事の盗みは無く、原典 L63 の have fast actor stealing work from slow actor は書けない。
   kind: test
   pekko:
     module: actor-tests
@@ -2797,16 +2802,16 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
   name: actor-tests:DispatchFailureReportingSpec
   # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
-  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。DispatchFailureReporting と実行の拒否の経路が無く #256 待ち（#1268）。
+  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。report を直接呼ぶ3件は #1386 で移した。
   kind: test
   pekko:
     module: actor-tests
     class: DispatchFailureReportingSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典5件のうち、DispatchFailureReporting.report を直接呼ぶ3件（send a nested failure to stdout even when it crosses event streams・release the guard when an EventStream subscriber throws・keep concurrent reports and their nested stdout output isolated）を移植した（#1386）。原典は Console.withOut でスレッドごとの標準出力を読むが、Rust にスレッドごとの標準出力は無いので、出力を読むケースは試験のバイナリを子のプロセスで走らせてその標準出力を読む。L231 の Console.out と System.out が替わらないことの確かめは、標準出力を差し替えない Rust では比べるものが無い。未移植：実行器が断る間の送信の2件（not recurse into a StackOverflowError・still dispatch normally once the executor accepts again）は、差し替えのできる実行器が系に無く #256 待ち（#1268）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'await-assert']
     premise_flags: []
@@ -2814,16 +2819,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatch_failure_reporting_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dungeon/DispatchSpec.scala
   name: actor-tests:DispatchSpec
+  # 原典 L36 は pekko.actor.serialize-messages の検査。fraktor に直列化の仕組みが無く #1387 待ち（#1268）。除外しない（中将の判断、2026-12-06）。
   kind: test
   pekko:
     module: actor-tests
@@ -2936,7 +2942,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
+    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち（設計 docs/design/issue-234-multithread-executor.md の §8 の表で段5 が持つ）。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち（2026-12-06 の確認：ThreadPoolExecutor は fraktor-actor-adaptor-std にあるが系に配線されていない）。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -4276,7 +4282,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典11件のうち、今の EventStream と Logging で主張に届く3件を移植し、3件とも成功している（#304）。Ticket 3671（log message with given MDC values）は、DiagnosticActorLogging（#700）と型付きの MDC の値（#701）で原典どおりに整数として照合する。残り8件は対応する公開面が無いため未移植である。StdOutLogger の標準出力が2件（log messages to standard output、not log messages to standard output。後者は LogLevel に OFF も要る）、StdOutLogger の timestamp と cause の文面が2件、Helpers.currentTimeMillisToUTCString が3件、LogEvent の直列化（Ticket 3165）が1件である。除外とも作らないとも記録しない
+    reason: 原典11件のうち7件を移植し、7件とも成功している（#304）。残り4件は未移植で、除外とも作らないとも記録しない。StdOutLogger の3件（log messages to standard output、format timestamp to with system default TimeZone、include the cause message）は、出力の各行が事象の時刻とスレッド名を使うため、壁時計の裁定（項目2132）を待つ。Ticket 3165（LogEvent の直列化）は serialization の移植（#1185）を待つ
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe', 'fish-for-message']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -4285,8 +4291,8 @@ nodes:
     coverage: approx
   cases:
     total: 11
-    ported: 3
-    passing: 3
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
@@ -4677,10 +4683,10 @@ nodes:
     module: actor-tests
     class: PatternSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: "原典8件は gracefulStop・pattern.after・pattern.timeout を試すが、fraktor にどれも無く移植できない（#1271 で確認、#1303）。"
+    reason: "原典8件を移し8件とも成功している。どのケースも停止のメッセージの送り手を観測しないので移植済みのケースに数えるが、graceful_stop の送り手が原典の noSender と違う一時的なずれ（#1478、docs/pekko-differences.md）があるので、差の一覧の決まり（ノードの green はノード単位）どおり #1478 が閉じるまで green にしない。直す PR で green に戻す。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-latch']
     premise_flags: ['eventually']
@@ -4688,14 +4694,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/pattern_spec.rs
+  goal: G0issue1303
 - id: actor-tests/src/test/java/org/apache/pekko/pattern/PatternsTest.java
   name: actor-tests:PatternsTest
   kind: test
@@ -4809,10 +4815,10 @@ nodes:
     module: actor-tests
     class: PipeToSpec
     test_cases_approx: 10
-  status: green
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典10件を移し10件とも成功している。どのケースも AskFuture::pipe_to の送り手を観測しないので移植済みのケースに数えるが、AskFuture::pipe_to の送り手が原典の noSender と違う一時的なずれ（#1478、docs/pekko-differences.md）があるので、差の一覧の決まり（ノードの green はノード単位）どおり #1478 が閉じるまで green にしない。直す PR で green に戻す。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'test-probe', 'last-sender']
     premise_flags: []
@@ -4828,7 +4834,6 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/pipe_to_spec.rs
   goal: G0issue303
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/PrettyDurationSpec.scala
   name: actor-tests:PrettyDurationSpec
   kind: test
@@ -5933,7 +5938,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典 28 件のうちケース1、2、3、4、17、23 の 6 件を移した（#720、#747）。ケース2（restart properly when same instance is returned）は近似であり、オーナーが採用した（元帥の項目1816、#747）。原典の Props は再起動のたびに同じ外側の個体を返し、newActor() がすでに作られた個体を受け取る経路を通るが、Rust の Props の工場は所有した Box を返し ActorCell::restart は古い値を捨てる前に新しい値を作るため、同じ外側の個体を返すことは確かめられない。移植は再起動をまたいで同じ処理本体を共有する薄い Actor で、原典の観測（初回の開始、応答、前後のフックの続き番号、4回目の停止、例外4件、余分な通知が無いこと）をすべて確かめる（docs/design/issue-202-supervisor-spec.md §4）。ケース3、4の PingPongActor は、post_restart が原因を受け取れない（#714）ため、原典の reason.getMessage の代わりに固定の文言を送る。この 2 件は再起動が起きないことだけを expectNoMessage で確かめるので、観測は弱まらない。残りの22件は #721、#724、#725 で移す
+    reason: 原典 28 件のうちケース1〜17、23〜28 の 23 件を移した（#720、#747、#721）。ケース5〜16と24〜28の17件は、#714 で post_restart が再起動の原因（FailureCause）を受け取るようにしてから、原典の reason.getMessage を待つ形のまま移した。ケース2（restart properly when same instance is returned）は近似であり、オーナーが採用した（元帥の項目1816、#747）。原典の Props は再起動のたびに同じ外側の個体を返し、newActor() がすでに作られた個体を受け取る経路を通るが、Rust の Props の工場は所有した Box を返し ActorCell::restart は古い値を捨てる前に新しい値を作るため、同じ外側の個体を返すことは確かめられない。移植は再起動をまたいで同じ処理本体を共有する薄い Actor で、原典の観測（初回の開始、応答、前後のフックの続き番号、4回目の停止、例外4件、余分な通知が無いこと）をすべて確かめる（docs/design/issue-202-supervisor-spec.md §4）。残りの5件は、ケース18が #256 待ち（#724）、ケース19〜22が mailbox の生成の失敗（#722）待ち（#725）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch']
     premise_flags: []
@@ -5942,8 +5947,8 @@ nodes:
     coverage: approx
   cases:
     total: 28
-    ported: 6
-    passing: 6
+    ported: 23
+    passing: 23
     excluded: []
   rust:
     crate: fraktor-actor

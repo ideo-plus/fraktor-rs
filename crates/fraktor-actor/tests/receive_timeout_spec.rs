@@ -203,6 +203,10 @@ fn receive_timeout_carries_the_configured_duration() {
 }
 
 // "reschedule timeout after regular receive"
+//
+// The original is a TimingTest, which Pekko's CI leaves out when it raises the
+// time factor. The latch waits are dilated, so the port dilates the receive
+// timeout with them to keep it longer than the 500 ms the latch stays closed.
 #[test]
 fn reschedules_timeout_after_regular_receive() {
   let mut spec = new_spec();
@@ -211,9 +215,10 @@ fn reschedules_timeout_after_regular_receive() {
   let processed_latch = new_latch(&spec, message_count);
   let latch = timeout_latch.clone();
   let processed = processed_latch.clone();
+  let receive_timeout = spec.test_kit_settings().dilated(millis(1000));
 
   let timeout_actor =
-    spec.system_mut().actor_of(anonymous(set_in_start(finite(millis(1000))), move |_context, message| {
+    spec.system_mut().actor_of(anonymous(set_in_start(finite(receive_timeout)), move |_context, message| {
       if message.is::<Tick>() {
         processed.count_down();
       } else if is_receive_timeout(message) {

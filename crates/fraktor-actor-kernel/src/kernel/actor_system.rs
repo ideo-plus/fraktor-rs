@@ -24,10 +24,12 @@ mod actor_system_guardians;
 mod actor_system_selection;
 mod actor_system_value;
 mod async_drive;
+mod configuration;
 pub mod coordinated_shutdown;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
 mod rejected_execution_exception;
+mod settings;
 #[cfg(feature = "blocking-api")]
 mod signal_waker;
 mod termination_failure;
@@ -46,6 +48,7 @@ pub use async_drive::DriveControl;
 pub use fatal_error_settings::FatalErrorSettings;
 pub use invalid_actor_system_name_exception::InvalidActorSystemNameException;
 pub use rejected_execution_exception::RejectedExecutionException;
+pub use settings::Settings;
 #[cfg(feature = "blocking-api")]
 pub(crate) use signal_waker::SignalWaker;
 pub use termination_failure::TerminationFailure;

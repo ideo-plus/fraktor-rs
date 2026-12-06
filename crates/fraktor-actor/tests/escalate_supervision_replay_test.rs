@@ -222,7 +222,7 @@ impl EventSink for EventLog {
     let level = match event.level() {
       | LogLevel::Error => "error",
       | LogLevel::Warning => "warning",
-      | LogLevel::Info | LogLevel::Debug => return,
+      | LogLevel::Off | LogLevel::Info | LogLevel::Debug => return,
     };
     let recorded =
       Event { level: level.to_string(), source: self.source(event.log_source()), cause: Self::cause(event.message()) };

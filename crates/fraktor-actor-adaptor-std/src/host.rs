@@ -20,6 +20,7 @@ use alloc::boxed::Box;
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use std::io::{self, Write};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -73,5 +74,14 @@ impl ExecutionHost for StdExecutionHost {
 
   fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {
     Some(Box::new(CondvarSignal::new()))
+  }
+
+  fn write_standard_out(&self, line: &str) {
+    let mut whole = String::with_capacity(line.len() + 1);
+    whole.push_str(line);
+    whole.push('\n');
+    // A process whose standard output is closed loses the line, as Pekko's
+    // `println` to a closed `System.out` does.
+    io::stdout().lock().write_all(whole.as_bytes()).unwrap_or(());
   }
 }

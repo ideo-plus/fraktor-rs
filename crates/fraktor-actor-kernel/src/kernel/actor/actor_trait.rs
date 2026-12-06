@@ -20,7 +20,7 @@ use core::any::Any;
 
 use crate::kernel::actor::{dispatch_settings::MailboxRequirement, ActorContext};
 use crate::kernel::message::Message;
-use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::supervision::{FailureCause, SupervisorStrategy};
 
 /// The behaviour that an actor shows when a message reaches it.
 ///
@@ -140,9 +140,11 @@ pub trait Actor: Send {
 
   /// Runs on the new instance after a restart re-created the actor.
   ///
-  /// Mirrors `org.apache.pekko.actor.Actor.postRestart`, whose default runs
-  /// `preStart`. The context's `sender()` is dead letters, as in `pre_start`.
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  /// Mirrors `org.apache.pekko.actor.Actor.postRestart(reason)`, whose
+  /// default runs `preStart`. The `reason` is the cause the restart answered,
+  /// the same value the parent's decider received for the failure. The
+  /// context's `sender()` is dead letters, as in `pre_start`.
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.pre_start(context);
   }
 
