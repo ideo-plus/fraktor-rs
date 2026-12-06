@@ -20,8 +20,6 @@ use alloc::vec::Vec;
 
 use portable_atomic::AtomicBool;
 
-use spin::{Mutex, MutexGuard};
-
 use crate::kernel::actor::ActorSelectionMessage;
 use crate::kernel::actor::Identify;
 use crate::kernel::actor::Kill;
@@ -38,7 +36,8 @@ use crate::kernel::routing::GetRoutees;
 use crate::kernel::routing::RemoveRoutee;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "routed_endpoint_test.rs"]
@@ -55,7 +54,7 @@ mod tests;
 pub(crate) struct RoutedEndpoint {
   head_mailbox: Arc<Mailbox<ActorCell>>,
   buffer_until_idle: AtomicBool,
-  router: Mutex<Arc<Router>>,
+  router: LockCell<Arc<Router>>,
   dead_letters: ActorRef,
 }
 
@@ -78,7 +77,8 @@ impl RoutedEndpoint {
   /// `dead_letters`.
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
     let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
-    Self { head_mailbox, buffer_until_idle, router: Mutex::new(Arc::new(router)), dead_letters }
+    let router = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::router", Arc::new(router));
+    Self { head_mailbox, buffer_until_idle, router, dead_letters }
   }
 
   /// Returns the mailbox of the router head actor.
@@ -93,49 +93,48 @@ impl RoutedEndpoint {
 
   /// Replaces the router's routees with `routees`.
   pub(crate) fn set_routees(&self, routees: Vec<Routee>) {
-    let guard = self.router.lock();
-    let updated = guard.with_routees(routees);
-    Self::replace(guard, updated);
+    let replaced = self.router.with(|router| {
+      let updated = router.with_routees(routees);
+      core::mem::replace(router, Arc::new(updated))
+    });
+    drop(replaced);
   }
 
   /// Appends `routee` to the router without deduplication.
   pub(crate) fn add_routee(&self, routee: Routee) {
-    let guard = self.router.lock();
-    let updated = guard.add_routee(routee);
-    Self::replace(guard, updated);
+    let replaced = self.router.with(|router| {
+      let updated = router.add_routee(routee);
+      core::mem::replace(router, Arc::new(updated))
+    });
+    drop(replaced);
   }
 
   /// Appends all `routees` to the router without deduplication.
   pub(crate) fn add_routees(&self, routees: Vec<Routee>) {
-    let guard = self.router.lock();
-    let mut combined = guard.routees().to_vec();
-    combined.extend(routees);
-    let updated = guard.with_routees(combined);
-    Self::replace(guard, updated);
+    let replaced = self.router.with(|router| {
+      let mut combined = router.routees().to_vec();
+      combined.extend(routees);
+      let updated = router.with_routees(combined);
+      core::mem::replace(router, Arc::new(updated))
+    });
+    drop(replaced);
   }
 
   /// Removes all entries equal to `routee` from the router and returns whether
   /// no routees remain.
   pub(crate) fn remove_routee(&self, routee: &Routee) -> bool {
-    let guard = self.router.lock();
-    let updated = guard.remove_routee(routee);
-    let empty = updated.routees().is_empty();
-    Self::replace(guard, updated);
+    let (replaced, empty) = self.router.with(|router| {
+      let updated = router.remove_routee(routee);
+      let empty = updated.routees().is_empty();
+      (core::mem::replace(router, Arc::new(updated)), empty)
+    });
+    drop(replaced);
     empty
   }
 
   /// Returns the router as it is now.
   fn current(&self) -> Arc<Router> {
-    Arc::clone(&self.router.lock())
-  }
-
-  /// Puts `updated` in place of the router `guard` holds. The router
-  /// replaced is dropped after the lock is released, since its logic
-  /// and routees may be the user's.
-  fn replace(mut guard: MutexGuard<'_, Arc<Router>>, updated: Router) {
-    let replaced = core::mem::replace(&mut *guard, Arc::new(updated));
-    drop(guard);
-    drop(replaced);
+    self.router.with(|router| Arc::clone(router))
   }
 
   /// Routes directly from now on when the head holds nothing it buffered
