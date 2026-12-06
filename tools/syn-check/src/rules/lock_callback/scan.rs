@@ -1,6 +1,12 @@
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Local, Pat, Stmt, spanned::Spanned};
 
-use super::{fn_context::FnContext, user_call};
+use syn_check_judge::replaced_drop::BindingKind;
+
+use super::{
+  fn_context::FnContext,
+  lowering::{self, ScopeBinding},
+  user_call,
+};
 use crate::{position::Position, sink::Sink};
 
 /// The lock methods that return a guard when called without arguments:
@@ -46,23 +52,6 @@ struct Binding {
   /// For a guard, the fields read on the way to the lock it took
   /// (`event_sink` in `let slot = self.event_sink.lock();`).
   fields: Vec<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BindingKind {
-  /// A lock guard, held until the block ends or `drop` releases it.
-  Guard,
-  /// A borrow into a temporary guard that the `let` extends
-  /// (`let v = &*mutex.lock().unwrap();`). The guard is held until the block
-  /// ends: dropping or reassigning the borrow does not release it.
-  BorrowedGuard,
-  /// A closure literal written right there, which is the author's own code.
-  ClosureLiteral,
-  /// The parameter of a `with` section's closure: the place the lock guards
-  /// (`started` in `self.reason.with(|started| ..)`).
-  SectionPlace,
-  /// Anything else.
-  Value,
 }
 
 impl<'c, 's> Scan<'c, 's> {
@@ -189,24 +178,16 @@ impl<'c, 's> Scan<'c, 's> {
     }
   }
 
-  /// The fields a bound guard was taken through, when `place` writes through
-  /// it (`*slot = ..` or `slot.field = ..` after `let slot = x.lock();`).
-  /// Assigning to the name itself (`slot = other.lock()`) replaces the guard,
-  /// not the value it guards.
-  fn guard_fields(&self, place: &Expr) -> &[String] {
-    if matches!(user_call::strip_parens(place), Expr::Path(_)) {
-      return &[];
-    }
-    let Expr::Path(path) = place_root(place) else {
-      return &[];
-    };
-    let Some(name) = path.path.get_ident().map(ToString::to_string) else {
-      return &[];
-    };
-    match self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name.as_str())) {
-      | Some(binding) if binding.holds_guard() || binding.kind == BindingKind::SectionPlace => &binding.fields,
-      | _ => &[],
-    }
+  /// The field whose old value an assignment to `place` drops under the
+  /// guard, when `live`: lock-callback (a), judged by `syn_check_judge`.
+  fn replaced_drop(&self, place: &Expr, live: bool) -> Option<String> {
+    let bindings: Vec<ScopeBinding<'_>> = self
+      .bindings
+      .iter()
+      .map(|binding| ScopeBinding { name: binding.name.as_deref(), kind: binding.kind, fields: &binding.fields })
+      .collect();
+    lowering::replaced_drop(place, live, &bindings, self.cx.generics(), self.cx.fields())
+      .map(|field| format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
   }
 
   /// Whether a binding in scope hides a parameter named `name`.
@@ -347,11 +328,9 @@ impl<'c, 's> Scan<'c, 's> {
       | Expr::Assign(assign) => {
         let right = self.expr(&assign.right, locked);
         let left = self.expr(&assign.left, locked || right);
-        if locked || right || left || self.sections > 0 {
-          let replaced = user_call::replaced_value(&assign.left, self.cx)
-            .or_else(|| user_call::replaced_through_guard(self.guard_fields(&assign.left), self.cx));
-          self.report_with(assign.eq_token.span(), replaced);
-        }
+        let live = locked || right || left || self.sections > 0;
+        let replaced = self.replaced_drop(&assign.left, live);
+        self.report_with(assign.eq_token.span(), replaced);
         right | left
       },
       | Expr::Tuple(tuple) => self.sequence(tuple.elems.iter(), locked),
