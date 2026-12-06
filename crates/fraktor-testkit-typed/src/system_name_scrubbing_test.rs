@@ -50,7 +50,10 @@ fn drops_the_anonymous_functions_and_classes() {
 
 #[test]
 fn replaces_each_invalid_character_with_an_underscore() {
-  assert_scrubbed("actor~!sys-tem&Name#1%(with*invalid^ch@racter$)`", "actor__sys-tem_Name_1__with_invalid_ch_racter___");
+  assert_scrubbed(
+    "actor~!sys-tem&Name#1%(with*invalid^ch@racter$)`",
+    "actor__sys-tem_Name_1__with_invalid_ch_racter___",
+  );
   assert_scrubbed("日本.語Spec", "_Spec");
   assert_scrubbed("x\u{1F600}y", "x_y");
 }

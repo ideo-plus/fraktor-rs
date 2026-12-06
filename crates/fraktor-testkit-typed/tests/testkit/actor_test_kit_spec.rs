@@ -88,8 +88,5 @@ fn spawns_a_named_actor() {
 fn stops_the_actor_system() {
   let mut testkit2 = ActorTestKit::new("ActorTestKitSpecStop");
   testkit2.shutdown_test_kit();
-  assert!(
-    testkit2.system().when_terminated().is_completed(),
-    "shutdown_test_kit must terminate the actor system"
-  );
+  assert!(testkit2.system().when_terminated().is_completed(), "shutdown_test_kit must terminate the actor system");
 }
