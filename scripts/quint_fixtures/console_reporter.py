@@ -7,7 +7,7 @@ from quint_fixtures import Fixture, Mutant
 SPEC = "crates/fraktor-testkit/specs/console_reporter.qnt"
 
 # The runs that keep the output lock contract and end in a state a real kit
-# reaches. Left out (mbt-replays.json lists each with its reason): the runs
+# reaches. Left out (mbt-replays/ lists each with its reason): the runs
 # with the contract off that end in a deadlock, which a real kit would not
 # leave, and the runs that end in `.fail()`, which show a step the model
 # refuses and leave no state to replay. `quint test` still checks them all.
