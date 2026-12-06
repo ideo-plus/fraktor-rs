@@ -160,6 +160,24 @@ module index_reentry {
     lastRead' = lastRead,
   }
 
+  // The index before #1283: an outer write keeps the lock while it calls
+  // the comparator.
+  action beginBugUnderTheLock(kind: OpKind, key: int): bool = all {
+    phase == Idle,
+    present.contains(key),
+    holdsLock' = true,
+    phase' = InUserCode,
+    opKind' = kind,
+    opKey' = key,
+    seen' = version,
+    seenPresent' = present,
+    present' = present,
+    version' = version,
+    lastResult' = lastResult,
+    lastNested' = lastNested,
+    lastRead' = lastRead,
+  }
+
   action step = {
     nondet kind = Kinds.oneOf()
     nondet key = Keys.oneOf()
@@ -212,4 +230,10 @@ module index_reentry {
       .then(begin(Put, 2))
       .then(begin(Remove, 1))
       .expect(phase == Idle and not(lastResult) and present == Set(2))
+
+  run bugUserCodeUnderTheLockTest =
+    init
+      .then(begin(Put, 1))
+      .then(beginBugUnderTheLock(Put, 1))
+      .expect(phase == InUserCode and holdsLock and not(noUserCodeUnderTheLock) and not(invariant))
 }

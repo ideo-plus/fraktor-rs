@@ -114,6 +114,42 @@ module test_actor_auto_receive {
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
   }
 
+  // The behavior before #1192: the stopped target keeps its queue from dead
+  // letters.
+  action stopBugKeepsTheQueue = all {
+    running,
+    running' = false,
+    terminated' = if (watched) terminated + 1 else terminated,
+    deadLetters' = deadLetters,
+    queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed,
+  }
+
+  // The first form of #1192 (#1257): a sender that does not drive the system
+  // enters it while another thread drives it and fails; the target neither
+  // answers nor stops.
+  action sendFromAnotherThreadBugSenderFails = all {
+    sent < 4,
+    sent' = sent + 1,
+    senderFailed' = true,
+    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
+    terminated' = terminated, identified' = identified, unidentified' = unidentified,
+  }
+
+  // The first form of #1192 (#1257): the message in hand enters the queue
+  // after the stop took its copy, and the message behind it stays pending;
+  // neither reaches dead letters.
+  action stopWithAMessageInHandBugKeepsIt = all {
+    running,
+    sent < 4,
+    sent' = sent + 1,
+    running' = false,
+    queued' = queued + 1,
+    deadLetters' = queued + deadLetters,
+    terminated' = if (watched) terminated + 1 else terminated,
+    watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+  }
+
   action step = any {
     watchTarget, sendMessage, sendIdentify, sendKill, sendPoisonPill, stopTarget,
     sendIdentifyFromAnotherThread, sendKillFromAnotherThread, stopWithAMessageInHand,
@@ -172,4 +208,25 @@ module test_actor_auto_receive {
       .then(stopWithAMessageInHand)
       .then(sendMessage)
       .expect(not(running) and terminated == 1 and deadLetters == 4)
+
+  run bugQueueIsKeptTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(stopBugKeepsTheQueue)
+      .expect(not(running) and deadLetters == 0 and not(queueLeftToDeadLetters) and not(invariant))
+
+  run bugSenderEntersTheSystemTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(sendFromAnotherThreadBugSenderFails)
+      .expect(running and senderFailed and terminated == 0 and not(senderNeverFails) and not(invariant))
+
+  run bugMessageInHandIsKeptTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(stopWithAMessageInHandBugKeepsIt)
+      .expect(not(running) and deadLetters == 1 and not(queueLeftToDeadLetters) and not(invariant))
 }

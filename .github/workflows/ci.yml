@@ -16,6 +16,9 @@ on:
       check-result:
         description: Outcome of the last required CI step
         value: ${{ jobs.check.outputs.last-step-result }}
+      quint-specs:
+        description: Whether quint-parts chose the spec and fixture parts (true or false)
+        value: ${{ jobs.quint-parts.outputs.specs }}
   # Runs the jobs on a branch without a PR, e.g. to see a test fail before
   # its fix: `gh workflow run ci.yml --ref <branch> -f jobs=check`. Such a
   # run reports no required check. Usage: docs/design/ci-branch-run.md.
@@ -297,20 +300,47 @@ jobs:
   # to 2026-12-04 06:00 UTC (specs 6.9, mbt 4.6, fixtures 2.7 minutes), which
   # also leaves room for the runner's cleanup after the last step (up to 4.5
   # minutes on 2026-12-04).
-  quint:
-    name: quint (${{ matrix.part }})
+  #
+  # A PR to main that changes no Quint input runs only the MBT part (#1457):
+  # scripts/ci_quint_parts.py picks the parts, and Fraktor CI Gate fails a
+  # merge group run in which it did not choose the spec and fixture parts.
+  # `quint` has the same `if` as quint-parts and needs it, so the chosen parts
+  # run and their result is part of the workflow's result. The MBT part keeps
+  # the job id `quint`, which the MBT replay registrations name.
+  quint-parts:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+      specs: ${{ steps.choose.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Choose the quint parts
+        id: choose
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/ci_quint_parts.py --event "$EVENT" --base-ref "$BASE_REF"
+
+  quint:
+    name: quint (${{ matrix.part }})
+    needs: quint-parts
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    # The merge queue's specs part runs on the ephemeral self-hosted runner on
+    # the Mac mini (#1469; its setup lives in ideo-plus/actions-runner), which
+    # takes it out of GitHub's runner limit; everything else stays on GitHub.
+    # The mbt part waits for #1473, which fails only on Linux arm64. A job with
+    # the self-hosted labels never falls back, so if that runner is down,
+    # replace this expression with ubuntu-latest.
+    runs-on: ${{ (github.event_name == 'merge_group' && matrix.part == 'specs') && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: specs
-            timeout: 20
-          - part: mbt
-            timeout: 15
-          - part: fixtures
-            timeout: 10
+        include: ${{ fromJSON(needs.quint-parts.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v6
@@ -328,29 +358,36 @@ jobs:
       # first page of that listing. The evaluator is cached here, and fetched with
       # the job token on a cache miss, so quint finds it and never calls the API.
       # The release assets are mutable, so the archive and the executable are
-      # checked against sha256 digests pinned per evaluator version; a quint
-      # upgrade that brings a new evaluator version fails until its digests are
-      # added below.
+      # checked against sha256 digests pinned per evaluator version and
+      # architecture; a quint upgrade that brings a new evaluator version fails
+      # until its digests are added below.
       - name: Rust evaluator version
         id: evaluator
         run: |
-          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
-            echo "::error::the evaluator digests below are for x86_64 Linux, not $RUNNER_OS $RUNNER_ARCH"
+          if [ "$RUNNER_OS" != Linux ]; then
+            echo "::error::the evaluator digests below are for Linux, not $RUNNER_OS"
             exit 1
           fi
           version=$(node -p "require('@informalsystems/quint/dist/src/rust/binaryManager.js').QUINT_EVALUATOR_VERSION")
-          case $version in
-            v0.8.0)
+          case $version/$RUNNER_ARCH in
+            v0.8.0/X64)
+              target=x86_64-unknown-linux-gnu
               archive_sha256=774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
               executable_sha256=e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0
               ;;
+            v0.8.0/ARM64)
+              target=aarch64-unknown-linux-gnu
+              archive_sha256=bba4edec6fc51a0491cc54add445b7204819cbcb013bd32222f5e97c00f126ef
+              executable_sha256=5482f85645f6cd9dfc19cdba8e2fe2592ff7f6a246074e96d3c770ab68cc91c7
+              ;;
             *)
-              echo "::error::no pinned digests for Rust evaluator $version; add them to ci.yml"
+              echo "::error::no pinned digests for Rust evaluator $version on $RUNNER_ARCH; add them to ci.yml"
               exit 1
               ;;
           esac
           {
             echo "version=$version"
+            echo "target=$target"
             echo "dir=$HOME/.quint/rust-evaluator-$version"
             echo "archive_sha256=$archive_sha256"
             echo "executable_sha256=$executable_sha256"
@@ -366,12 +403,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.evaluator.outputs.version }}
           DIR: ${{ steps.evaluator.outputs.dir }}
+          TARGET: ${{ steps.evaluator.outputs.target }}
           ARCHIVE_SHA256: ${{ steps.evaluator.outputs.archive_sha256 }}
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/quint_evaluator.tar.gz"
           gh release download "evaluator/$VERSION" --repo informalsystems/quint \
-            --pattern quint_evaluator-x86_64-unknown-linux-gnu.tar.gz --output "$archive"
+            --pattern "quint_evaluator-$TARGET.tar.gz" --output "$archive"
           echo "$ARCHIVE_SHA256  $archive" | sha256sum -c -
           mkdir -p "$DIR"
           tar -xzf "$archive" -C "$DIR"

@@ -110,6 +110,20 @@ module switch {
     onAtLock' = onAtLock,
   }
 
+  // A monitor whose inner exit frees it while the holder is still in its
+  // outer section.
+  action releaseBugFreesTheMonitor(t: Tid): bool = all {
+    hasOwner and owner == t,
+    frames.length() > 0,
+    not(innermost.acting),
+    frames' = frames.slice(0, frames.length() - 1),
+    hasOwner' = false,
+    on' = on,
+    owner' = owner,
+    onAtLock' = onAtLock,
+    lastChanger' = lastChanger,
+  }
+
   action step = any {
     acquire(TA), acquire(TB),
     release(TA), release(TB),
@@ -196,4 +210,11 @@ module switch {
       .then(actionSucceeds(TB))
       .then(release(TB))
       .expect(not(on))
+
+  run bugInnerExitFreesTheMonitorTest =
+    initOff
+      .then(acquire(TA))
+      .then(acquire(TA))
+      .then(releaseBugFreesTheMonitor(TA))
+      .expect(not(hasOwner) and frames.length() == 1 and not(heldWhileInside) and not(invariant))
 }

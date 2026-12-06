@@ -699,9 +699,15 @@ impl fmt::Debug for ActorRef {
 /// Mirrors `org.apache.pekko.actor.ActorRef.toString`, which writes the path
 /// and adds `#<uid>` only when the reference names an incarnation. A `uid`
 /// of [`UNDEFINED_UID`] names none, so guardians, dead letters, temporary
-/// repliers and unresolved references render as `Actor[<path>]`.
+/// repliers and unresolved references render as `Actor[<path>]`. A handle
+/// of a test actor renders as `TestActor[<path>]`, as
+/// `org.apache.pekko.testkit.TestActorRef.toString` overrides it.
 impl fmt::Display for ActorRef {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    #[cfg(feature = "test-support")]
+    if self.kind == ActorRefKind::TestActor {
+      return write!(formatter, "TestActor[{}]", self.path);
+    }
     if self.uid == UNDEFINED_UID {
       write!(formatter, "Actor[{}]", self.path)
     } else {

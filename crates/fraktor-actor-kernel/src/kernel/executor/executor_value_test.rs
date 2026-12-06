@@ -9351,12 +9351,12 @@ mod stage4c2_tests {
     let for_callback = std::sync::Arc::clone(&callback_runs);
     let dropped_while_unwinding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let capture = PanicsOnDrop(std::sync::Arc::clone(&dropped_while_unwinding));
-    executor
+    assert!(executor
       .register_system_termination(move || {
         let _capture = &capture;
         for_callback.fetch_add(1, Ordering::SeqCst);
       })
-      .unwrap();
+      .is_ok());
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
