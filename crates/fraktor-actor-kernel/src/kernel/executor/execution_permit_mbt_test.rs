@@ -359,6 +359,7 @@ impl PermitDriver {
     self.workers.iter_mut().for_each(WorkerHandle::close);
     let deadline = std::time::Instant::now() + ACK_TIMEOUT;
     let mut stranded = Vec::new();
+    let mut panicked = Vec::new();
     for (thread, worker) in THREADS.into_iter().zip(self.workers.iter_mut()) {
       while !worker.has_finished() && std::time::Instant::now() < deadline {
         std::thread::sleep(WAIT_POLL);
@@ -366,15 +367,21 @@ impl PermitDriver {
       if !worker.has_finished() {
         worker.timed_out = true;
         stranded.push(thread);
+      } else if worker.join.take().is_some_and(|join| join.join().is_err()) {
+        panicked.push(thread);
       }
     }
     self.queues.clear();
     self.workers.clear();
-    if stranded.is_empty() {
-      Ok(())
-    } else {
-      Err(std::io::Error::other(format!("threads {stranded:?} did not finish once their channels closed")).into())
+    if !stranded.is_empty() {
+      return Err(
+        std::io::Error::other(format!("threads {stranded:?} did not finish once their channels closed")).into(),
+      );
     }
+    if !panicked.is_empty() {
+      return Err(std::io::Error::other(format!("threads {panicked:?} panicked once their channels closed")).into());
+    }
+    Ok(())
   }
 }
 

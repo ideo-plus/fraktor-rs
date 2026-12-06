@@ -249,10 +249,13 @@ impl GatedExecutor {
     if self.reuses.load(Ordering::Acquire) > 0 || !self.is_held_by(context) || holds_other_waiting_permit(context) {
       return sleep();
     }
+    // Made before the permit is given back, so that a signal whose `notify`
+    // panics while handing it over still takes it back on the unwind, and
+    // the call that took it gives it back only once.
+    let _retake = Retake { gate: self, waiting, context };
     self.holder.store(NO_HOLDER, Ordering::Release);
     release_hold(context);
     waiting.give_back();
-    let _retake = Retake { gate: self, waiting, context };
     sleep()
   }
 
