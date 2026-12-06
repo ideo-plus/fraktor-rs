@@ -66,7 +66,7 @@ fn autoreceive_system(name: &str) -> (ActorSystem, TestProbe) {
     ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty().and(settings));
   system.event_stream().set_log_level(LogLevel::Debug);
   let probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   (system, probe)
 }
 
@@ -86,7 +86,7 @@ fn a_terminated_replaced_by_a_watch_with_message_is_logged_as_auto_received() {
     ActorSystem::with_setup("autoreceive", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty().and(settings));
   system.event_stream().set_log_level(LogLevel::Debug);
   let mut probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let target = system.actor_of(Props::new(|| Target));
   let report = probe.ref_handle();
   let watcher = system.actor_of(Props::new({

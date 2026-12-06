@@ -228,7 +228,7 @@ fn receive_logging_system() -> ActorSystem {
 
 fn debug_probe(system: &mut ActorSystem) -> TestProbe {
   let probe = TestProbe::new(system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   probe
 }
 
@@ -266,7 +266,7 @@ impl Receive for Reply {
 fn logging_receive_must_decorate_a_receive() {
   let mut system = receive_logging_system();
   let mut probe = debug_probe(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()));
   let actor = system.actor_of(Props::new(|| {
     LoggedActor(Box::new(LoggingReceive::new(Some("funky".to_owned()), Box::new(ReceiveUnit))))
   }));
@@ -307,7 +307,7 @@ fn expect_handled_reply(probe: &mut TestProbe, actor: &TestActorRef, class: Acto
 fn logging_receive_must_be_added_on_actor_if_requested() {
   let mut system = receive_logging_system();
   let mut probe = debug_probe(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()));
   let actor = TestActorRef::from_props(
     &mut system,
     Props::with_context(|context| SwitchingActor(LoggingReceive::apply(context, Box::new(Reply)))),
@@ -387,7 +387,7 @@ fn logging_receive_must_log_with_mdc() {
 fn logging_receive_must_support_various_log_level() {
   let mut system = receive_logging_system();
   let mut probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()));
   let actor = TestActorRef::from_props(
     &mut system,
     Props::with_context(|context| {
