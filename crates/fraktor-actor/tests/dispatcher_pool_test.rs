@@ -174,6 +174,9 @@ fn each_actor_of_a_pinned_dispatcher_runs_on_its_own_thread() {
     Props::new(move || ThreadEcho { threads: Arc::clone(&threads) }).with_dispatcher("myapp.my-pinned-dispatcher");
   let first = system.actor_of(props.clone());
   let second = system.actor_of(props);
+  // The default dispatcher has no executor here, so the user guardian's
+  // turns that start the two actors are driven by hand.
+  system.run_until_idle();
   first.tell("which thread?", system.dead_letters());
   let (first_name, first_thread) = ran.recv_timeout(WAIT).expect("the first actor ran");
   second.tell("which thread?", system.dead_letters());
