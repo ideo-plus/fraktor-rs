@@ -40,7 +40,9 @@ const LOG_CLASS: i32 = 0;
 /// The extension reads the [`CoordinatedShutdownSettings`] of the system's
 /// setup, or the defaults when the setup has none, and runs the phase
 /// timeouts on the system's scheduler. It publishes its log lines to the
-/// system's event stream.
+/// system's event stream. Creating it adds the task that terminates the
+/// system in the `actor-system-terminate` phase, as `init` does
+/// (`CoordinatedShutdown.scala:216-236`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CoordinatedShutdownId;
 
@@ -54,6 +56,8 @@ impl ExtensionId for CoordinatedShutdownId {
       | LogLevel::Warning => stream.publish(Warning::new(String::from(LOG_SOURCE), LOG_CLASS, &message)),
       | _ => stream.publish(Info::new(String::from(LOG_SOURCE), LOG_CLASS, &message)),
     });
-    Ok(CoordinatedShutdown::new(settings, system.scheduler(), system.default_task_executor(), log))
+    let coordinated = CoordinatedShutdown::new(settings, system.scheduler(), system.default_task_executor(), log);
+    coordinated.init(system.downgrade(), system.when_terminated());
+    Ok(coordinated)
   }
 }
