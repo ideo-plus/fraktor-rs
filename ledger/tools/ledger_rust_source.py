@@ -12,7 +12,6 @@ from ledger_case_names import section_heading
 
 _CHAR = re.compile(r"'(?:\\.|[^\\'])'")
 _RAW_STRING = re.compile(r'r(#*)"')
-_ATTRIBUTE = re.compile(r"#\s*\[(.*?)\]")
 _MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(;|\{)")
 _FN = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(")
 _PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]')
@@ -53,20 +52,29 @@ def _is_ignore_attribute(inner):
     return any(_is_ignore_attribute(part) for part in _top_level_arguments(match.group(1))[1:])
 
 
-def _opens_attribute(text):
-    """The text starts with an attribute whose closing `]` has not come yet."""
+def _attribute_end(text):
+    """The index just past the `]` that closes the attribute `text` starts with, or None.
+
+    Brackets nest, so `[example]` inside `cfg_attr(...)` does not end it. The
+    text is blanked, so brackets inside strings are not seen.
+    """
     match = re.match(r"#\s*!?\s*\[", text)
     if not match:
-        return False
+        return None
     depth = 0
-    for char in text[match.end() - 1:]:
-        if char in "([{":
+    for index in range(match.end() - 1, len(text)):
+        if text[index] in "([{":
             depth += 1
-        elif char in ")]}":
+        elif text[index] in ")]}":
             depth -= 1
             if depth == 0:
-                return False
-    return True
+                return index + 1
+    return None
+
+
+def _opens_attribute(text):
+    """The text starts with an attribute whose closing `]` has not come yet."""
+    return re.match(r"#\s*!?\s*\[", text) is not None and _attribute_end(text) is None
 
 
 def _blank_rust_strings(text):
@@ -184,11 +192,12 @@ def _attribute_parts(rest):
     """Strip leading attributes from blanked text; return (parts, rest)."""
     parts = []
     while rest.startswith("#"):
-        match = _ATTRIBUTE.match(rest)
-        if not match:
+        end = _attribute_end(rest)
+        if end is None:
             break
-        parts.append(match.group(1).strip())
-        rest = rest[match.end():].lstrip()
+        opening = re.match(r"#\s*!?\s*\[", rest).end()
+        parts.append(rest[opening:end - 1].strip())
+        rest = rest[end:].lstrip()
     return parts, rest
 
 
@@ -214,17 +223,21 @@ def parse_rust_tests(path):
     pending_ignore = False
     section = None
     block_depth = 0
-    open_attribute = None  # the lines of an attribute that spans lines, joined
+    # The code (strings kept, comments dropped) of an attribute that spans
+    # lines. Strings are blanked over the joined text, so a string that spans
+    # lines ends where it really ends.
+    open_attribute = None
     for raw in lines:
-        _code, blanked, comment, block_depth = _strip_rust_line(raw, block_depth)
+        code, blanked, comment, block_depth = _strip_rust_line(raw, block_depth)
         stripped = blanked.strip()
         if open_attribute is not None:
-            open_attribute += " " + stripped
-            if _opens_attribute(open_attribute):
+            open_attribute.append(code)
+            joined = _blank_rust_strings(" ".join(open_attribute)).strip()
+            if _opens_attribute(joined):
                 continue
-            stripped, open_attribute = open_attribute, None
+            stripped, open_attribute = joined, None
         elif _opens_attribute(stripped):
-            open_attribute = stripped
+            open_attribute = [code]
             continue
         if not stripped:
             if comment is not None and not raw.strip().startswith("//!"):

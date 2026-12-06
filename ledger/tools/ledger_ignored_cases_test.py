@@ -55,12 +55,15 @@ def test_parse_reads_ignore_forms_and_not_strings() -> None:
             "#[test]", "#[cfg_attr(test, doc = stringify!(ignore))]", "fn stringify_only() {}",
             "#[cfg_attr(", "    test,", '    ignore = "requires service"', ")]", "#[test]", "fn multi_line() {}",
             "#[test]", "#[cfg_attr(all(", "    unix,", "    test", "), ignore)]", "fn multi_line_after_test() {}",
+            "#[test]", '#[cfg_attr(test, ignore = "u", doc = stringify!([example]))]', "fn nested_brackets() {}",
+            '#[doc = "first', 'second ] still in the string"]', "#[test]", "fn after_multi_line_string() {}",
             "#[test]", "fn plain() {}",
         ]) + "\n")
         flags = {t.name: t.ignored for t in parse_rust_tests(root / MAIN)}
         assert flags == {"bare": True, "reason": True, "cfg_attr_before": True,
                          "cfg_attr_reason": True, "mentions": False, "panics": False,
                          "stringify_only": False, "multi_line": True, "multi_line_after_test": True,
+                         "nested_brackets": True, "after_multi_line_string": False,
                          "plain": False}, flags
 
 
