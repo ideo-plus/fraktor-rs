@@ -2424,7 +2424,10 @@ fn register_on_termination_during_post_stop_is_accepted_and_runs_in_reverse_orde
 }
 
 /// A capture whose `Drop` calls its system back, as a capture that holds the
-/// system may. It records whether that call returned refused.
+/// system may: from its own thread, and from another thread it waits for.
+/// It records whether each call returned refused. The call from another
+/// thread is refused only once the system has given its permit back; while
+/// the permit is held it panics with "already borrowed", recorded as false.
 struct CallsBackOnDrop {
   system: WeakActorSystem,
   reentries: Arc<Mutex<Vec<bool>>>,
@@ -2432,14 +2435,17 @@ struct CallsBackOnDrop {
 
 impl Drop for CallsBackOnDrop {
   fn drop(&mut self) {
-    let refused = self.system.register_on_termination(|| {}).is_err();
-    self.reentries.lock().expect("the reentries").push(refused);
+    let same_thread = self.system.register_on_termination(|| {}).is_err();
+    let system = self.system.clone();
+    let other_thread = thread::spawn(move || system.register_on_termination(|| {}).is_err()).join().unwrap_or(false);
+    self.reentries.lock().expect("the reentries").extend([same_thread, other_thread]);
   }
 }
 
 /// Registers a callback whose capture calls the system back on a system that
 /// has terminated, on another thread, and returns how often the callback ran,
-/// the refusal, and what the capture's `Drop` saw. `None` means the
+/// the refusal, and what the capture's `Drop` saw from its own thread and
+/// from another. `None` means the
 /// registration did not return within ten seconds.
 fn register_after_termination(through_weak: bool) -> Option<(usize, String, Vec<bool>)> {
   let (sender, receiver) = mpsc::channel();
@@ -2467,13 +2473,14 @@ fn register_after_termination(through_weak: bool) -> Option<(usize, String, Vec<
 }
 
 // #1414: a refused callback is dropped once the system has let go of its
-// executor, so a capture whose `Drop` calls the system back returns. The
-// callback never runs and its capture drops once.
+// executor and given its permit back, so a capture whose `Drop` calls the
+// system back returns, from its own thread and from another. The callback
+// never runs and its capture drops once.
 #[test]
 fn register_on_termination_refused_drops_the_capture_after_the_system_lets_go() {
   assert_eq!(
     register_after_termination(false),
-    Some((0, "ActorSystem already terminated.".to_string(), vec![true])),
+    Some((0, "ActorSystem already terminated.".to_string(), vec![true, true])),
     "the registration must return, refused, with the capture dropped once"
   );
 }
@@ -2482,7 +2489,7 @@ fn register_on_termination_refused_drops_the_capture_after_the_system_lets_go() 
 fn weak_register_on_termination_refused_drops_the_capture_after_the_system_lets_go() {
   assert_eq!(
     register_after_termination(true),
-    Some((0, "ActorSystem already terminated.".to_string(), vec![true])),
+    Some((0, "ActorSystem already terminated.".to_string(), vec![true, true])),
     "the registration must return, refused, with the capture dropped once"
   );
 }
