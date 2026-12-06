@@ -165,6 +165,21 @@ impl WeakEndpoint {
       | Self::ScatterGather(routees) => routees.upgrade().map(Endpoint::ScatterGather),
     }
   }
+
+  /// Returns whether no strong handle keeps the endpoint any more, without
+  /// making a strong one.
+  pub(crate) fn is_gone(&self) -> bool {
+    let strong = match self {
+      | Self::Mailbox(mailbox) => mailbox.strong_count(),
+      | Self::Boundary(boundary) => boundary.strong_count(),
+      | Self::GatedBoundary(gated) => gated.strong_count(),
+      | Self::RoutedBoundary(routed) => routed.strong_count(),
+      | Self::DeadLetters(dead_letters) => dead_letters.strong_count(),
+      | Self::Routed(routed) => routed.strong_count(),
+      | Self::ScatterGather(routees) => routees.strong_count(),
+    };
+    strong == 0
+  }
 }
 
 // Written by hand, one line for each kind of endpoint, so that

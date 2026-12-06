@@ -48,4 +48,15 @@ impl WeakActorRef {
   pub fn upgrade(&self) -> Option<ActorRef> {
     self.endpoint.upgrade().map(|endpoint| self.identity.with_endpoint(endpoint))
   }
+
+  /// Returns whether no [`ActorRef`] to the actor exists any more, without
+  /// making one.
+  pub(crate) fn is_gone(&self) -> bool {
+    self.endpoint.is_gone()
+  }
+
+  /// Returns whether this handle names the same actor as `actor`.
+  pub(crate) fn names(&self, actor: &ActorRef) -> bool {
+    self.identity == *actor
+  }
 }

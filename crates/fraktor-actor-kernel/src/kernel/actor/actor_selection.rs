@@ -64,6 +64,11 @@ impl SelectionPathElement {
   }
 }
 
+/// The name under the root guardian of the container of temporary actors.
+///
+/// Mirrors `LocalActorRefProvider.tempNode` (`ActorRefProvider.scala:437`).
+const TEMP_CONTAINER: &str = "temp";
+
 fn parse_elements(path: &ActorPath) -> Vec<SelectionPathElement> {
   path
     .elements()
@@ -299,6 +304,10 @@ impl ActorSelection {
           }
           current = parent;
         },
+        | SelectionPathElement::ChildName(element) if element == TEMP_CONTAINER && current.path().is_root() => {
+          self.deliver_to_temp(actors, &current, &elements[index + 1..], message, sender, wildcard_fan_out);
+          return;
+        },
         | SelectionPathElement::ChildName(element) => {
           let (name, uid) = split_name_and_uid(element);
           let Some(child) = actors.get_single_child(&current, name, uid) else {
@@ -339,6 +348,40 @@ impl ActorSelection {
           return;
         },
       }
+    }
+  }
+
+  /// Delivers the elements below `/temp` as Pekko's `VirtualPathContainer`
+  /// does (`ActorRef.scala:746-771`): only one child name, of a registered
+  /// temporary actor, reaches it, and any other element, a missing child or
+  /// a grandchild goes to an empty reference under `/temp`. The root
+  /// guardian hands the selection to the container at the name `temp`
+  /// (`ActorRefProvider.scala:554-555`) and the walk does not come back
+  /// (`ActorSelection.scala:264-266`). A selection of `/temp` itself is
+  /// dropped, as the container's `MinimalActorRef.!` drops it.
+  fn deliver_to_temp(
+    &self,
+    actors: &ActorTree,
+    root: &ActorRef,
+    elements: &[SelectionPathElement],
+    message: Message,
+    sender: ActorRef,
+    wildcard_fan_out: bool,
+  ) {
+    let Some(head) = elements.first() else {
+      return;
+    };
+    let child = match head {
+      | SelectionPathElement::ChildName(name) => actors.temp_actor(name),
+      | SelectionPathElement::Parent | SelectionPathElement::ChildPattern { .. } => None,
+    };
+    match child {
+      | Some(child) if elements.len() == 1 => child.send_message(message, sender),
+      | _ if wildcard_fan_out => {},
+      | _ => {
+        let container = root.path().with_child(TEMP_CONTAINER);
+        self.post_unresolved(container, elements.to_vec(), message, sender, false);
+      },
     }
   }
 

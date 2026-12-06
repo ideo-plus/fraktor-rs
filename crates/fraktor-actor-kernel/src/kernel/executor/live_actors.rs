@@ -28,8 +28,12 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_ref::ParentCell;
 use crate::kernel::actor_ref::SingleChild;
 use crate::kernel::actor_ref::UidSelector;
+use crate::kernel::actor_ref::WeakActorRef;
 use crate::kernel::sync::LockCell;
 use fraktor_actor_port::sync::LockFactory;
+
+/// The smallest size of the `/temp` table at which a registration sweeps it.
+const TEMP_SWEEP_MIN: usize = 64;
 
 /// Distinguishes a cell-backed child from a function reference child in the
 /// shared actor tree.
@@ -172,6 +176,12 @@ impl ChildList {
 struct ActorTreeState {
   by_path: BTreeMap<String, ActorRef>,
   children: BTreeMap<String, ChildList>,
+  /// The temporary actors under `/temp`, by name, as the children of
+  /// Pekko's `VirtualPathContainer` (`ActorRef.scala:735-805`). Held weakly:
+  /// a reply address that no handle reaches any more can take no reply.
+  temp_children: BTreeMap<String, WeakActorRef>,
+  /// The size of `temp_children` at which a registration sweeps it next.
+  temp_sweep_at: usize,
 }
 
 impl ActorTreeState {
@@ -184,6 +194,20 @@ impl ActorTreeState {
       return true;
     }
     self.children.get(&path.parent().to_string()).is_some_and(|list| list.contains(actor))
+  }
+
+  /// Takes out the temporary actors that no handle reaches any more, once
+  /// the table has grown to twice its size after the last sweep, so that a
+  /// registration costs amortized constant time.
+  fn release_gone_temp_actors(&mut self) -> Vec<WeakActorRef> {
+    if self.temp_children.len() < self.temp_sweep_at {
+      return Vec::new();
+    }
+    let gone: Vec<String> =
+      self.temp_children.iter().filter(|(_, weak)| weak.is_gone()).map(|(name, _)| name.clone()).collect();
+    let released = gone.iter().filter_map(|name| self.temp_children.remove(name)).collect();
+    self.temp_sweep_at = (self.temp_children.len() * 2).max(TEMP_SWEEP_MIN);
+    released
   }
 
   /// Takes out the first entry of `kind` whose handle is `actor` under
@@ -269,6 +293,45 @@ impl ActorTree {
       },
       | Err(actor) => Err(actor),
     }
+  }
+
+  /// Registers `actor` as the temporary actor `name` under `/temp`, and
+  /// forgets the ones that no handle reaches any more.
+  ///
+  /// Mirrors `LocalActorRefProvider.registerTempActor`
+  /// (`ActorRefProvider.scala:610-613`), which the original calls once a
+  /// `PromiseActorRef` has its path (`AskSupport.scala:598-599`).
+  pub(crate) fn register_temp_actor(&self, name: String, actor: &ActorRef) {
+    let weak = actor.downgrade();
+    let released = self.state.with(|state| {
+      let mut released = state.release_gone_temp_actors();
+      released.extend(state.temp_children.insert(name, weak));
+      released
+    });
+    drop(released);
+  }
+
+  /// Forgets the temporary actor `name` under `/temp` while it is `actor`.
+  ///
+  /// Mirrors `LocalActorRefProvider.unregisterTempActor`
+  /// (`ActorRefProvider.scala:615-618`), which `PromiseActorRef.stop` calls
+  /// (`AskSupport.scala:673`).
+  pub(crate) fn unregister_temp_actor(&self, name: &str, actor: &ActorRef) {
+    let removed = self.state.with(|state| match state.temp_children.get(name) {
+      | Some(registered) if registered.names(actor) => state.temp_children.remove(name),
+      | _ => None,
+    });
+    drop(removed);
+  }
+
+  /// Returns the temporary actor `name` under `/temp`, if it is registered
+  /// and some handle still reaches it.
+  ///
+  /// Mirrors `VirtualPathContainer.getChild(name)` (`ActorRef.scala:805`):
+  /// the name is matched as it is, without splitting a `#uid` off.
+  pub(crate) fn temp_actor(&self, name: &str) -> Option<ActorRef> {
+    let weak = self.state.with(|state| state.temp_children.get(name).cloned())?;
+    weak.upgrade()
   }
 
   /// Removes `actor` from exact path lookup when its mailbox closes, keeping
