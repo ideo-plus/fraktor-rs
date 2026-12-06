@@ -10,7 +10,7 @@ on:
       - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
       - crates/fraktor-actor-port/src/time.rs
-      - tools/lean-verification/**
+      - tools/lean/**
       - .github/workflows/lean-verify.yml
   workflow_dispatch:
   schedule:
@@ -29,7 +29,7 @@ env:
   AENEAS_TAG: nightly-2026.12.04-bdd300b
   AENEAS_SHA256: 6cba7e7f82ac6b013419de71f91c769463ad94729e56fb0f9f784cbd5308174d
   AENEAS_LEAN_BUILD_SHA256: a606103049c98e63c1a11d2833b2dc3550315919f005fea7cb3edf54243ea01f
-  LEAN_DIR: tools/lean-verification
+  LEAN_DIR: tools/lean
   BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
 
 jobs:
@@ -127,7 +127,7 @@ jobs:
           path: |
             ${{ env.LEAN_DIR }}/.lake
             ${{ env.LEAN_DIR }}/.aeneas/backends/lean/.lake
-          key: lean-build-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean-verification/lean-toolchain', 'tools/lean-verification/lake-manifest.json') }}
+          key: lean-build-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}
 
       - name: Fetch the Mathlib cache
         working-directory: ${{ env.LEAN_DIR }}
