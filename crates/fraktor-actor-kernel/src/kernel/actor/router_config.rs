@@ -16,25 +16,195 @@
 
 //! The router configuration a recipe can carry, as verification sees it.
 
-use crate::kernel::actor::PoolKind;
+use alloc::{format, string::String};
 
-/// A router configuration, as the verification rules see it: a pool,
-/// the number of routees, and the dispatcher of the router head.
+use crate::kernel::{
+  actor::{deploy::DefaultResizer, PoolKind, Props},
+  actor_path::ActorPath,
+  dispatch::DEFAULT_DISPATCHER_ID,
+  supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
+};
+
+#[cfg(test)]
+#[path = "router_config_test.rs"]
+mod tests;
+
+/// A pool router configuration: the pool, the number of routees, the
+/// dispatcher of the router head, the resizer, the strategy that supervises
+/// the routees, and whether the routees run on the pool's own dispatcher.
 ///
-/// Mirrors `org.apache.pekko.routing.RouterConfig` narrowed to what
-/// verification reads. The dispatcher of the routees is the recipe's
-/// own dispatcher (`Props::with_dispatcher`); the head's dispatcher is
-/// `router_dispatcher`, which is what the original's pool
-/// `withDispatcher` sets in the ported cases.
+/// Mirrors the pool routers of `org.apache.pekko.routing` (`RoundRobinPool`
+/// and its siblings): `nrOfInstances`, `routerDispatcher`, `resizer`,
+/// `supervisorStrategy` and `usePoolDispatcher`. The dispatcher of the
+/// routees is the recipe's own dispatcher (`Props::with_dispatcher`); the
+/// head's dispatcher is `router_dispatcher`, which is what the original's
+/// pool `withDispatcher` sets.
 ///
 /// Broadcast, RoundRobin, Random, SmallestMailbox, and ScatterGatherFirstCompleted
-/// pools create child routees when the router starts.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// pools create child routees when the router starts. The resizer is carried
+/// as the original carries it; resizing the pool is #1357.
+#[derive(Clone, Debug)]
 pub struct RouterConfig {
   /// The routing strategy for the pool.
   pub pool: PoolKind,
   /// The initial number of routees in the pool.
   pub nr_of_instances: usize,
   /// The dispatcher of the router head, when one is named.
-  pub router_dispatcher: Option<alloc::string::String>,
+  pub router_dispatcher: Option<String>,
+  resizer: Option<DefaultResizer>,
+  supervisor_strategy: Option<SupervisorStrategy>,
+  use_pool_dispatcher: bool,
+}
+
+impl RouterConfig {
+  /// Creates a pool of `nr_of_instances` routees routed by `pool`, with the
+  /// default dispatcher for the head, no resizer, `Pool.defaultSupervisorStrategy`
+  /// and the routees on the recipe's dispatcher.
+  ///
+  /// Mirrors `RoundRobinPool(nrOfInstances)` and its siblings.
+  pub fn new(pool: PoolKind, nr_of_instances: usize) -> Self {
+    Self {
+      pool,
+      nr_of_instances,
+      router_dispatcher: None,
+      resizer: None,
+      supervisor_strategy: None,
+      use_pool_dispatcher: false,
+    }
+  }
+
+  /// Returns a copy of this configuration whose head runs on `dispatcher`.
+  ///
+  /// Mirrors the pools' `withDispatcher`.
+  #[must_use]
+  pub fn with_router_dispatcher(mut self, dispatcher: &str) -> Self {
+    self.router_dispatcher = Some(String::from(dispatcher));
+    self
+  }
+
+  /// Returns a copy of this configuration with `resizer`.
+  ///
+  /// Mirrors the pools' `withResizer`.
+  #[must_use]
+  pub fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
+    self.resizer = Some(resizer);
+    self
+  }
+
+  /// Returns a copy of this configuration whose head supervises the routees
+  /// with `strategy`.
+  ///
+  /// Mirrors the pools' `withSupervisorStrategy`.
+  #[must_use]
+  pub fn with_supervisor_strategy(mut self, strategy: SupervisorStrategy) -> Self {
+    self.supervisor_strategy = Some(strategy);
+    self
+  }
+
+  /// Returns a copy of this configuration that runs the routees on the
+  /// pool's own dispatcher when `use_pool_dispatcher` is `true`.
+  ///
+  /// Mirrors the pools' `usePoolDispatcher` parameter, which a deployment
+  /// section sets when it has a `pool-dispatcher`. A routee whose recipe
+  /// names no dispatcher then runs on the dispatcher registered as
+  /// `pekko.actor.deployment.<path of the router without /user>.pool-dispatcher`.
+  #[must_use]
+  pub fn with_pool_dispatcher(mut self, use_pool_dispatcher: bool) -> Self {
+    self.use_pool_dispatcher = use_pool_dispatcher;
+    self
+  }
+
+  /// Returns the resizer, when one is set.
+  ///
+  /// Mirrors `Pool.resizer`.
+  pub fn resizer(&self) -> Option<&DefaultResizer> {
+    self.resizer.as_ref()
+  }
+
+  /// Returns the strategy set for the routees, or `None` for
+  /// `Pool.defaultSupervisorStrategy`, which escalates every failure.
+  ///
+  /// Mirrors `Pool.supervisorStrategy`.
+  pub fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
+    self.supervisor_strategy.as_ref()
+  }
+
+  /// Returns whether the routees run on the pool's own dispatcher.
+  ///
+  /// Mirrors `Pool.usePoolDispatcher`.
+  pub fn use_pool_dispatcher(&self) -> bool {
+    self.use_pool_dispatcher
+  }
+
+  /// Returns this configuration with the supervisor strategy and the
+  /// resizer that it leaves unset taken from `other`.
+  ///
+  /// Mirrors `PoolOverrideUnsetConfig.overrideUnsetConfig`
+  /// (`RouterConfig.scala:116-133`) for another pool: the strategy is taken
+  /// when this one is the default and the other's is not, and the resizer
+  /// when this one has none. Every other value stays this configuration's.
+  #[must_use]
+  pub fn override_unset_config(&self, other: &RouterConfig) -> RouterConfig {
+    self.override_unset(other.supervisor_strategy(), other.resizer())
+  }
+
+  /// Returns the strategy the head supervises its routees with: the one
+  /// set, or `Pool.defaultSupervisorStrategy`
+  /// (`OneForOneStrategy() { case _ => Escalate }`, `RouterConfig.scala`),
+  /// which escalates every failure of a routee to the router's parent.
+  pub(crate) fn routee_supervisor_strategy(&self) -> SupervisorStrategy {
+    self.supervisor_strategy.clone().unwrap_or_else(Self::default_pool_strategy)
+  }
+
+  /// Returns `routee_props` with the pool's own dispatcher when the pool
+  /// uses one and the recipe names the default dispatcher.
+  ///
+  /// Mirrors `Pool.enrichWithPoolDispatcher` (`RouterConfig.scala`): the
+  /// dispatcher is `pekko.actor.deployment.` followed by the router's path
+  /// without its first element (`/user`) and `.pool-dispatcher`.
+  pub(crate) fn enrich_with_pool_dispatcher(&self, routee_props: Props, router_path: &ActorPath) -> Props {
+    let default = matches!(routee_props.dispatcher(), None | Some(DEFAULT_DISPATCHER_ID));
+    if !self.use_pool_dispatcher || !default {
+      return routee_props;
+    }
+    let path: String = router_path.elements().iter().skip(1).map(|element| format!("/{element}")).collect();
+    routee_props.with_dispatcher(&format!("pekko.actor.deployment.{path}.pool-dispatcher"))
+  }
+
+  /// `Pool.defaultSupervisorStrategy`.
+  pub(crate) fn default_pool_strategy() -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
+      .with_decider(|_, _| Directive::Escalate)
+  }
+
+  /// Takes the strategy and the resizer that this configuration leaves unset
+  /// from another pool's `strategy` and `resizer`.
+  pub(crate) fn override_unset(
+    &self,
+    strategy: Option<&SupervisorStrategy>,
+    resizer: Option<&DefaultResizer>,
+  ) -> RouterConfig {
+    let mut merged = self.clone();
+    if merged.supervisor_strategy.is_none() {
+      merged.supervisor_strategy = strategy.cloned();
+    }
+    if merged.resizer.is_none() {
+      merged.resizer = resizer.cloned();
+    }
+    merged
+  }
+}
+
+impl PartialEq for RouterConfig {
+  /// Compares as the original's pool case classes do. The supervisor
+  /// strategies compare as Pekko's strategies do, and an unset strategy is
+  /// `Pool.defaultSupervisorStrategy`.
+  fn eq(&self, other: &Self) -> bool {
+    self.pool == other.pool
+      && self.nr_of_instances == other.nr_of_instances
+      && self.router_dispatcher == other.router_dispatcher
+      && self.resizer == other.resizer
+      && self.use_pool_dispatcher == other.use_pool_dispatcher
+      && self.routee_supervisor_strategy().equals_as_pekko(&other.routee_supervisor_strategy())
+  }
 }

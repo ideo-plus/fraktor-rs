@@ -8103,10 +8103,10 @@ mod actor_creation_configuration {
   fn router_with_dispatcher(head: Option<&str>) -> Props {
     use crate::kernel::actor::{PoolKind, RouterConfig};
 
-    Props::empty().with_router(RouterConfig {
-      pool: PoolKind::RoundRobin,
-      nr_of_instances: 1,
-      router_dispatcher: head.map(str::to_string),
+    Props::empty().with_router({
+      let mut config = RouterConfig::new(PoolKind::RoundRobin, 1);
+      config.router_dispatcher = head.map(str::to_string);
+      config
     })
   }
 

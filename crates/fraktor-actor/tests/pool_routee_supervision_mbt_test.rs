@@ -131,7 +131,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     let restarted = Arc::clone(&restarted);
     move || Routed { restarted: Arc::clone(&restarted) }
   })
-  .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None });
+  .with_router(RouterConfig::new(PoolKind::RoundRobin, 3));
   let reply = ask(&mut system, &supervisor, routee_props);
   let router = reply.downcast_ref::<ActorRef>().expect("the supervisor answers with the router").clone();
 

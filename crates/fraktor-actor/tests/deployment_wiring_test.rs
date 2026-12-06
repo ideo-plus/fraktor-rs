@@ -174,7 +174,7 @@ fn a_router_head_keeps_the_mailbox_of_its_props() {
 }
 
 fn pool(instances: usize) -> RouterConfig {
-  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: instances, router_dispatcher: None }
+  RouterConfig::new(PoolKind::RoundRobin, instances)
 }
 
 #[test]

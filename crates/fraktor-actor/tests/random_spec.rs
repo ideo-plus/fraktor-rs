@@ -39,7 +39,7 @@ fn new_system(name: &str) -> ActorSystem {
 }
 
 fn random_pool(nr_of_instances: usize) -> RouterConfig {
-  RouterConfig { pool: PoolKind::Random, nr_of_instances, router_dispatcher: None }
+  RouterConfig::new(PoolKind::Random, nr_of_instances)
 }
 
 struct IgnoringActor;
@@ -243,11 +243,7 @@ fn empty_random_pool_routes_to_dead_letters() {
   }));
   assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
 
-  let router = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::Random,
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let router = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig::new(PoolKind::Random, 0)));
 
   router.tell("lost-random", system.dead_letters());
   system.run_until_idle();

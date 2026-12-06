@@ -104,8 +104,7 @@ use crate::kernel::{
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, RestartWindow,
-    SupervisorStrategy,
+    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
   },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
@@ -695,23 +694,21 @@ struct NonCellWatch {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Box<Props> },
+  Pool { routee_props: Box<Props>, strategy: SupervisorStrategy },
   Group,
 }
 
 impl RouterHeadMode {
   /// Returns the strategy the head applies to its children.
   ///
-  /// A pool escalates every failure of a routee to the router's parent, as
-  /// `RouterPoolActor` does with `Pool.defaultSupervisorStrategy`
-  /// (`OneForOneStrategy() { case _ => Escalate }`). A group has no child
-  /// routees and keeps the actor's default, as `RouterActor` does.
+  /// A pool supervises its routees with the pool's strategy, as
+  /// `RouterPoolActor` does with `Pool.supervisorStrategy`; unset, it is
+  /// `Pool.defaultSupervisorStrategy`, which escalates every failure of a
+  /// routee to the router's parent. A group has no child routees and keeps
+  /// the actor's default, as `RouterActor` does.
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     match self {
-      | Self::Pool { .. } => {
-        SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
-          .with_decider(|_, _| Directive::Escalate)
-      },
+      | Self::Pool { strategy, .. } => strategy.clone(),
       | Self::Group => SupervisorStrategy::default_strategy(),
     }
   }
@@ -815,7 +812,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         return;
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
-        if let RouterHeadMode::Pool { routee_props } = &self.mode {
+        if let RouterHeadMode::Pool { routee_props, .. } = &self.mode {
           let change = adjust.change();
           if change > 0 {
             let add_count = change as usize;
@@ -4381,12 +4378,13 @@ impl SharedTables {
 
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-    let routee_props = props.without_router();
+    let routee_props = router_config.enrich_with_pool_dispatcher(props.without_router(), &path);
+    let routee_strategy = router_config.routee_supervisor_strategy();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let problem = Self::router_queue_problem(&path, &props);
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
       });
       return self.try_spawn_at_reporting(
         head_props,
@@ -4421,7 +4419,10 @@ impl SharedTables {
         let routed = Arc::clone(&routed);
         move || RouterHeadActor {
           routed: Some(Arc::clone(&routed)),
-          mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
+          mode: RouterHeadMode::Pool {
+            routee_props: Box::new(routee_props.clone()),
+            strategy: routee_strategy.clone(),
+          },
         }
       })
     };

@@ -353,7 +353,7 @@ fn pool_checks_routee_requirements_before_registering_the_router() {
   let mut settings = fixture();
   settings.set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into());
   let mut system = system(settings, Dispatchers::default());
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: Some("head".into()) };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1).with_router_dispatcher("head");
   let rejected = recorder::<UnboundedControl>().0.with_dispatcher("unbounded").with_router(router.clone());
   assert!(matches!(system.actor_of_named(rejected, "pool"), Err(ActorCreationError::Configuration(_))));
 
@@ -372,11 +372,9 @@ fn pool_rejects_an_incompatible_head_mailbox() {
     .set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into())
     .set_dispatcher_mailbox_kind("head", MailboxKind::Unbounded);
   let mut system = system(settings, Dispatchers::default());
-  let props = recorder::<UnboundedControl>().0.with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 1,
-    router_dispatcher: Some("head".into()),
-  });
+  let props = recorder::<UnboundedControl>()
+    .0
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 1).with_router_dispatcher("head"));
   assert!(matches!(system.actor_of_named(props, "pool"), Err(ActorCreationError::Configuration(_))));
 }
 

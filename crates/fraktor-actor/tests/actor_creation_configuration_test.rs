@@ -351,8 +351,7 @@ fn cross_table_alias_to_balancing_dispatcher_is_rejected_for_router_head() {
   let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
   let mut system = ActorSystem::with_setup("CrossTableBalancingRouter", Arc::new(ChannelBoundary::new()), setup);
 
-  let router =
-    RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 5, router_dispatcher: Some("bal-alias".to_string()) };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 5).with_router_dispatcher("bal-alias");
   let error = match system.actor_of_named(Props::empty().with_router(router), "router") {
     | Err(ActorCreationError::Configuration(error)) => error,
     | other => panic!("expected ConfigurationException for aliased balancing router head, got {other:?}"),
@@ -823,7 +822,11 @@ fn router_system() -> ActorSystem {
 }
 
 fn router_config(pool: PoolKind, head: Option<&str>) -> RouterConfig {
-  RouterConfig { pool, nr_of_instances: 5, router_dispatcher: head.map(str::to_string) }
+  {
+    let mut config = RouterConfig::new(pool, 5);
+    config.router_dispatcher = head.map(str::to_string);
+    config
+  }
 }
 
 fn all_pool_kinds() -> [PoolKind; 5] {
@@ -1309,7 +1312,7 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
   let mut system = error_mailbox_system("ThrowingRouterMailbox");
   let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
   let starts = Arc::new(AtomicUsize::new(0));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let failing = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let refused = in_context(&mut system, &parent, move |context| context.actor_of(failing.clone(), "router"));
 
@@ -1386,7 +1389,7 @@ fn top_level_actor_whose_mailbox_throws_fails_its_initialization() {
 fn top_level_router_whose_mailbox_throws_fails_its_initialization() {
   let mut system = catching_error_mailbox_system("ThrowingTopLevelRouterMailbox");
   let starts = Arc::new(AtomicUsize::new(0));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let attached = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), None);
   let attached = attached.expect("the handle returns before the guardian starts the router");
 
@@ -1465,7 +1468,7 @@ fn system_actor_is_supervised_in_the_system_guardians_turn() {
 #[test]
 fn system_pool_whose_routee_mailbox_throws_fails_the_system_guardian() {
   let mut system = mailbox_system("ThrowingSystemRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let errors = collect_errors(&mut system);
@@ -1519,7 +1522,7 @@ fn restarting_a_top_level_router_whose_mailbox_threw_fails_its_initialization_ag
     );
     let errors = collect_errors(&mut system);
     let starts = Arc::new(AtomicUsize::new(0));
-    let router = RouterConfig { pool: pool.clone(), nr_of_instances: 1, router_dispatcher: None };
+    let router = RouterConfig::new(pool.clone(), 1);
     let head = system
       .try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), Some("router"))
       .expect("the handle returns before the guardian starts the router");
@@ -1560,7 +1563,7 @@ fn weak_handle_child_whose_mailbox_throws_is_refused_with_the_thrown_value_as_ca
 #[test]
 fn weak_handle_child_of_a_router_head_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
   let mut system = error_mailbox_system("ThrowingWeakChildOfRouterHeadMailbox");
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let head =
     system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()).with_router(router), "router").unwrap();
   system.run_until_idle();
@@ -1634,7 +1637,7 @@ fn assert_refused_routee_queue(result: Result<ActorRef, ActorCreationError>, hea
 #[test]
 fn top_level_pool_whose_routee_mailbox_throws_fails_the_user_guardian() {
   let mut system = mailbox_system("ThrowingRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let errors = collect_errors(&mut system);
@@ -1667,7 +1670,7 @@ fn top_level_pool_whose_routee_mailbox_throws_fails_the_user_guardian() {
 fn child_pool_whose_routee_mailbox_throws_is_refused_to_its_parent() {
   let mut system = mailbox_system("ThrowingChildRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
   let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let (refused, slot, retry) = in_context(&mut system, &parent, move |context| {

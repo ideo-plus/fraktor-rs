@@ -183,11 +183,9 @@ fn start_scatter_gather(name: &str) -> ScatterGatherFixture {
     let notices = notices.clone();
     Props::new(move || SilentWatchingRoutee { reply_addresses: reply_addresses.clone(), notices: notices.clone() })
   });
-  let pool = asking.actor_of(Props::empty().with_router(RouterConfig {
-    pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let pool = asking.actor_of(
+    Props::empty().with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within: WITHIN }, 0)),
+  );
   let replies = Shared::<Message>::default();
   let asker = watching.function_ref("asker", {
     let replies = replies.clone();

@@ -137,11 +137,8 @@ struct ChildRouterParent {
 impl Actor for ChildRouterParent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let seen = Arc::clone(&self.seen);
-    let router_props = Props::new(move || RecordingRoutee { seen: Arc::clone(&seen) }).with_router(RouterConfig {
-      pool: PoolKind::RoundRobin,
-      nr_of_instances: 2,
-      router_dispatcher: None,
-    });
+    let router_props = Props::new(move || RecordingRoutee { seen: Arc::clone(&seen) })
+      .with_router(RouterConfig::new(PoolKind::RoundRobin, 2));
     let child_router = context.actor_of(router_props, "child-router").expect("child router spawns");
     *self.child_out.lock().unwrap() = Some(child_router);
   }
@@ -166,7 +163,7 @@ fn broadcast_pool_delivers_to_all_routees_preserving_sender_without_unhandled() 
       let seen = Arc::clone(&seen);
       move || RecordingRoutee { seen: Arc::clone(&seen) }
     })
-    .with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::Broadcast, 3)),
   );
 
   router.tell(101_i32, sender.clone());
@@ -192,7 +189,7 @@ fn round_robin_pool_distributes_messages_in_cyclic_order() {
       let seen = Arc::clone(&seen);
       move || RecordingRoutee { seen: Arc::clone(&seen) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 3)),
   );
 
   let dead_letters = system.dead_letters();
@@ -230,16 +227,8 @@ fn empty_pool_routes_normal_messages_to_dead_letters_not_unhandled() {
   }));
   assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
-  let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
-  let bc_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::Broadcast,
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig::new(PoolKind::RoundRobin, 0)));
+  let bc_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig::new(PoolKind::Broadcast, 0)));
 
   let sender = system.dead_letters();
   rr_empty.tell("lost-rr", sender.clone());
@@ -267,7 +256,7 @@ fn poison_pill_stops_round_robin_router_head_instead_of_routing_to_one_routee() 
       let seen_strings = Arc::clone(&seen_strings);
       move || StoppableRoutee { seen_numbers: Arc::clone(&seen_numbers), seen_strings: Arc::clone(&seen_strings) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 2)),
   );
 
   let sender = system.dead_letters();
@@ -309,7 +298,7 @@ fn receive_timeout_and_not_influence_receive_timeout_are_routed_to_routees() {
       let quiet_pings = Arc::clone(&quiet_pings);
       move || TimeoutBoundaryRoutee { timeouts: Arc::clone(&timeouts), quiet_pings: Arc::clone(&quiet_pings) }
     })
-    .with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::Broadcast, 2)),
   );
 
   let sender = system.dead_letters();
@@ -347,7 +336,7 @@ fn router_removes_terminated_routee_and_stops_head_when_all_routees_stop() {
       let seen_strings = Arc::clone(&seen_strings);
       move || StoppableRoutee { seen_numbers: Arc::clone(&seen_numbers), seen_strings: Arc::clone(&seen_strings) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 2)),
   );
 
   let sender = system.dead_letters();
@@ -432,7 +421,7 @@ fn broadcast_envelope_unwraps_and_delivers_to_all_round_robin_routees() {
       let seen = Arc::clone(&seen);
       move || RecordingRoutee { seen: Arc::clone(&seen) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 3)),
   );
 
   router.tell(Broadcast::new(77_i32), sender.clone());
@@ -465,16 +454,8 @@ fn broadcast_envelope_on_empty_pool_is_silently_dropped_without_dead_letter() {
   }));
   assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
-  let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
-  let bc_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::Broadcast,
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig::new(PoolKind::RoundRobin, 0)));
+  let bc_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig::new(PoolKind::Broadcast, 0)));
 
   let sender = system.dead_letters();
   rr_empty.tell(Broadcast::new("dropped-rr"), sender.clone());
@@ -507,7 +488,7 @@ fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
       let seen_identify = Arc::clone(&seen_identify);
       move || IdentifyObservingRoutee { seen_identify: Arc::clone(&seen_identify) }
     })
-    .with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::Broadcast, 2)),
   );
 
   let replies = Arc::new(Mutex::new(Vec::new()));
@@ -556,11 +537,10 @@ fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_message
     }
   });
 
-  let router = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 2,
-    router_dispatcher: Some("bounded-head".to_owned()),
-  }));
+  let router = system.actor_of(
+    Props::new(|| IgnoringActor)
+      .with_router(RouterConfig::new(PoolKind::RoundRobin, 2).with_router_dispatcher("bounded-head")),
+  );
 
   router.tell(Identify::new(1_u32), probe.clone());
   router.tell(Identify::new(2_u32), probe.clone());

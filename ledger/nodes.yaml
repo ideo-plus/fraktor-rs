@@ -2429,7 +2429,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。load settings from config for local child router of system actor を移植した（#1267）。原典の collectRouteePaths の lastSender は、返信の送り手で見る。not get confused when trying to wildcard-configure children を移植した（#1356）。原典の testActor への送信は、起動時に記録する routee で見る。support custom router は、節の router に書いた名前で CustomRouterRegistry に登録した利用者のルーターを作る形で移した（#1359）。未移植：be overridable in config は usePoolDispatcher を移植の型が持たず #1217 待ち。explicit deployment の2件は Props.withDeploy が無く #1358 待ち（even with explicit deployment は #1217 も）"
+    reason: "原典9件のうち、Props と deployment の節からルーターを決める3件（be picked up from Props・use routees.paths from config・fail with an exception if not correct）を移植した（#1168）。原典は RoutedActorCell の routerConfig を読むが、移植は GetRoutees の routee で確かめる。load settings from config for local child router of system actor を移植した（#1267）。原典の collectRouteePaths の lastSender は、返信の送り手で見る。not get confused when trying to wildcard-configure children を移植した（#1356）。原典の testActor への送信は、起動時に記録する routee で見る。support custom router は、節の router に書いた名前で CustomRouterRegistry に登録した利用者のルーターを作る形で移した（#1359）。be overridable in config を移植した（#1217）。原典の usePoolDispatcher は、節の pool-dispatcher の id に登録した dispatcher で routee が動くことで見る。未移植：explicit deployment の2件は Props.withDeploy が無く #1358 待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond']
     premise_flags: []
@@ -2438,8 +2438,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 6
-    passing: 6
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
@@ -2448,6 +2448,15 @@ nodes:
     - test: a_router_name_nothing_is_registered_under_is_refused
       kind: auxiliary
       reason: "#1359 で追加した、登録の無いルーター名を原典の Cannot instantiate router（DeployError::UnsupportedRouter）として退けることを確かめる補助試験。"
+    - test: the_routees_of_a_section_pool_dispatcher_run_on_it
+      kind: auxiliary
+      reason: "#1217 で追加した、節の pool-dispatcher の id に dispatcher の無い系ではルーターが routee を作れずに落ちることを確かめる補助試験（Pool.enrichWithPoolDispatcher）。"
+    - test: a_section_pool_supervises_its_routees_with_the_strategy_of_the_props_pool
+      kind: auxiliary
+      reason: "#1217 で追加した、節の Pool が Props の Pool の supervisorStrategy を写して routee を監督することを確かめる補助試験（PoolOverrideUnsetConfig.overrideUnsetConfig）。"
+    - test: from_config_carries_a_resizer_and_a_supervisor_strategy
+      kind: auxiliary
+      reason: "#1217 で追加した、FromConfig が withResizer・withSupervisorStrategy の値を持つことを確かめる補助試験。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ConsistencySpec.scala
   name: actor-tests:ConsistencySpec

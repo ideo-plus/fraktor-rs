@@ -15,7 +15,7 @@ pub struct FromConfig {
 ```
 
 - `Props::with_from_config(FromConfig)` は原典の `Props.withRouter(FromConfig)`（`FromConfig.props(routeeProps)`）に当たる。`with_router`・`with_group_router` と同じく、`Props` のルーターを置き換える。
-- `resizer` と `supervisorStrategy` は持たない。この移植の Pool の `RouterConfig` がどちらも持たないためである（下の「重ね合わせで落ちる値」）。
+- `resizer` と `supervisorStrategy` を持つ（`with_resizer`・`with_supervisor_strategy`、#1217）。原典の `FromConfig` は Pool なので、節の Pool は `FromConfig` の値も `overrideUnsetConfig` の規則で写す。
 
 `Props` のルーターは、無し・Pool・Group・`FromConfig` の4通りになる。生成の分岐（`try_spawn_user`・`spawn_child_at` など）は、`Props::has_router` の1つの述語でルーターかどうかを決める。`FromConfig` をルーターと見ないと、routee の factory がそのまま普通のアクターとして作られるためである。
 
@@ -27,7 +27,7 @@ pub struct FromConfig {
 |---|---|---|
 | 節が無い | `Props` のルーターのまま | 同じ |
 | `router = from-code` | `NoRouter.withFallback(other) = other`（`RouterConfig.scala:373`）。`Props` のルーターのまま | 同じ |
-| Pool の種類 | 節の Pool が勝つ。`overrideUnsetConfig`（`RouterConfig.scala:116-133`）は、節に無い `supervisorStrategy` と `resizer` だけを `Props` の Pool から写す | 節の Pool（種類・`nr-of-instances`）にする。`router_dispatcher` は `None`（既定の dispatcher） |
+| Pool の種類 | 節の Pool が勝つ。`overrideUnsetConfig`（`RouterConfig.scala:116-133`）は、節に無い `supervisorStrategy` と `resizer` だけを `Props` の Pool から写す | 節の Pool（種類・`nr-of-instances`・`resizer`・`pool-dispatcher`）にし、節に無い `supervisorStrategy` と `resizer` を `Props` の Pool か `FromConfig` から写す（#1217）。`router_dispatcher` は `None`（既定の dispatcher） |
 | Group の種類 | 節の Group が勝つ。`Group.withFallback` は既定の `this`（`RouterConfig.scala:94`）。Pool の `Props` でも Group になる | 節の Group（種類・`routees.paths`）にする。`router_dispatcher` は `None` |
 
 - 節の Pool・Group は、原典の `Config` を取るコンストラクター（`RoundRobinPool.this(config)` など）で作られ、どれも `routerDispatcher` を読まない（既定の `Dispatchers.DefaultDispatcherId`）。`overrideUnsetConfig` も `routerDispatcher` を写さない。したがって `Props` のルーター（`FromConfig` を含む）の head の dispatcher は、節が Pool か Group なら捨てられる。移植も捨てる。
@@ -41,7 +41,7 @@ pub struct FromConfig {
 
 次の値は、この移植の型に入れる場所が無く、重ね合わせで落ちる。`docs/pekko-differences.md` に行を足し、issue で扱う。
 
-- 節の `resizer` と `pool-dispatcher`（`DeployedRouter::Pool` の `resizer`・`use_pool_dispatcher`）。`RouterConfig` がどちらも持たない。原典の `FromConfig.withResizer`・`withSupervisorStrategy` と、`overrideUnsetConfig` が写す `supervisorStrategy`・`resizer` も同じ（#1217）。
+- （#1217 で戻した）節の `resizer` と `pool-dispatcher`、`FromConfig.withResizer`・`withSupervisorStrategy`、`overrideUnsetConfig` が写す `supervisorStrategy`・`resizer`。`RouterConfig` と `FromConfig` が持ち、`Deploy::routed_props` が重ねる。routee は Pool の `supervisorStrategy` で監督され（未設定なら `Pool.defaultSupervisorStrategy`）、`pool-dispatcher` のある節では `pekko.actor.deployment.<path>.pool-dispatcher` の dispatcher で動く（`Pool.enrichWithPoolDispatcher`）。resizer が Pool の大きさを変える振る舞いは #1357。
 - 節が ConsistentHashing で `Props` のルーターが別の種類の Pool か Group のとき、原典の `ConsistentHashingPool.withFallback`・`ConsistentHashingGroup.withFallback`（`ConsistentHashing.scala:357-361・427-431`）は `IllegalArgumentException` を投げる。`ActorCreationError` にこの区分が無いので、移植は節の ConsistentHashing を使う。`hashMapping` は移植の型に無い（#1218）。
 
 節が Balancing・ConsistentHashing・TailChopping のルーターを選ぶと、移植はコードで書いた `Props` と同じく、配送の口を持たない head を作る（`routing_logic_for_pool`・`routing_logic_for_group` が `None` を返す）。原典はどの種類も配送して生成を拒まないので、移植独自の誤りで拒むことはせず、振り分けの実装を #1254 で扱う。
@@ -67,7 +67,7 @@ pub struct FromConfig {
 | 原典のケース | 移植 |
 |---|---|
 | be picked up from Props | 移す。節の無い path で `RoundRobin` の 12 routee が順に1通ずつ受ける |
-| be overridable in config | 移さない。期待値 `RandomPool(4, usePoolDispatcher = true)` の `usePoolDispatcher` を移植の型が持たない（「重ね合わせで落ちる値」、#1217） |
+| be overridable in config | 移す（#1217）。節の `RandomPool(4)` の routee が、節の `pool-dispatcher` の id に登録した dispatcher で動く |
 | use routees.paths from config | 移す。Pool の `Props` が節の `random-group` で、`routees.paths` の2つの `ActorSelection` を routee にする |
 | be overridable in explicit deployment | 移さない。`Props.withDeploy` が無い |
 | be overridable in config even with explicit deployment | 移さない。`Props.withDeploy` が無い |

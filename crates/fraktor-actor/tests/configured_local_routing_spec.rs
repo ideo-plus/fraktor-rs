@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::{
   actor::{
     deploy::{
@@ -34,6 +35,7 @@ use fraktor_actor_kernel::kernel::{
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
+  dispatch::{DispatcherConfig, DispatcherKind, Dispatchers},
   message::Message,
   routing::{CustomRoutee, GetRoutees, Routee, Routees, Router, RoutingLogic},
   setup::ActorSystemSetup,
@@ -41,6 +43,8 @@ use fraktor_actor_kernel::kernel::{
 };
 
 type Deliveries = Arc<Mutex<BTreeMap<String, usize>>>;
+
+const POOL_DISPATCHER: &str = "pekko.actor.deployment./config.pool-dispatcher";
 
 const MY_ROUTER: &str = "org.apache.pekko.routing.ConfiguredLocalRoutingSpec$MyRouter";
 
@@ -116,8 +120,15 @@ fn system() -> ActorSystem {
     &routers(),
   )
   .expect("the deployments are valid");
-  let setup = ActorSystemSetup::empty().with_setup(deployer);
-  ActorSystem::with_setup("ConfiguredLocalRoutingSpec", Arc::new(ChannelBoundary::new()), setup)
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: POOL_DISPATCHER.to_string(), kind: DispatcherKind::Default }]);
+  let setup = ActorSystemSetup::empty().with_setup(deployer).with_setup(dispatchers);
+  ActorSystem::with_setup_and_failure_catcher(
+    "ConfiguredLocalRoutingSpec",
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(UnwindCatcher),
+  )
 }
 
 fn routees_of(system: &mut ActorSystem, router: &ActorRef) -> Vec<Routee> {
@@ -135,7 +146,7 @@ fn be_picked_up_from_props() {
     let deliveries = Arc::clone(&deliveries);
     move || CountingRoutee(Arc::clone(&deliveries))
   });
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 12, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 12);
   let actor = system.actor_of_named(routee.with_router(router), "someOther").unwrap();
   system.run_until_idle();
 
@@ -154,7 +165,7 @@ fn be_picked_up_from_props() {
 #[test]
 fn use_routees_paths_from_config() {
   let mut system = system();
-  let router = RouterConfig { pool: PoolKind::Random, nr_of_instances: 12, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::Random, 12);
   let actor = system.actor_of_named(Props::empty().with_router(router), "paths").unwrap();
   system.run_until_idle();
 
@@ -244,8 +255,14 @@ impl Actor for Parent {
 // Original: `TestActors.echoActorProps`.
 struct Echo;
 
+/// Makes an [`Echo`] fail.
+struct Fail;
+
 impl Actor for Echo {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Fail>().is_some() {
+      panic!("the routee fails");
+    }
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       let sender = context.sender();
       context.tell(&sender, text);
@@ -291,44 +308,81 @@ fn load_settings_from_config_for_local_child_router_of_system_actor() {
   system.stop(&router);
 }
 
-// RED test for #1217 (docs/pekko-differences.md row 177):
-// Pekko v2.0.0 `RouterConfig.scala:116-133` (`PoolOverrideUnsetConfig.overrideUnsetConfig`),
-// `RouterConfig.scala:305-345` (`FromConfig.withResizer` / `withSupervisorStrategy`), and
-// `ConfiguredLocalRoutingSpec.scala:147-151` ("be overridable in config", expecting
-// `RandomPool(nrOfInstances = 4, usePoolDispatcher = true)`).
+// "be overridable in config" (`ConfiguredLocalRoutingSpec.scala:147-151`): the
+// section's `RandomPool(nrOfInstances = 4, usePoolDispatcher = true)` replaces
+// `RoundRobinPool(12)`. The routees run on the section's `pool-dispatcher`, which
+// the port registers under the id the original reads it from.
 #[test]
-fn router_config_must_preserve_pool_dispatcher_resizer_and_supervisor_strategy_from_config() {
-  let resizer = DefaultResizer::defaults();
-  let strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
-
-  // 1. `FromConfig` carries `resizer` and `supervisor_strategy` (`RouterConfig.scala:328-336`).
-  let from_config = FromConfig::default().with_resizer(resizer.clone()).with_supervisor_strategy(strategy.clone());
-  assert_eq!(from_config.resizer(), Some(&resizer));
-  assert!(from_config.supervisor_strategy().is_some());
-
-  // 2. Pool `RouterConfig` carries `resizer`, `supervisor_strategy`, and `use_pool_dispatcher`
-  // (`RouterConfig.scala:116-133`, `ConfiguredLocalRoutingSpec.scala:147-151`).
-  let props_pool = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 12, router_dispatcher: None }
-    .with_resizer(resizer.clone())
-    .with_supervisor_strategy(strategy);
-  let config_pool =
-    RouterConfig { pool: PoolKind::Random, nr_of_instances: 4, router_dispatcher: None }.with_pool_dispatcher(true);
-  let resolved = config_pool.override_unset_config(&props_pool);
-
-  assert_eq!(resolved.pool, PoolKind::Random);
-  assert_eq!(resolved.nr_of_instances, 4);
-  assert!(resolved.use_pool_dispatcher(), "pool-dispatcher from config section must be preserved");
-  assert_eq!(resolved.resizer(), Some(&resizer), "unset resizer in config falls back to Props pool");
-  assert!(
-    resolved.supervisor_strategy().is_some(),
-    "unset supervisorStrategy in config falls back to Props pool",
-  );
-
-  // 3. Deployment `/config` overrides `RoundRobinPool(12)` with `RandomPool(4, usePoolDispatcher = true)`
-  // (`ConfiguredLocalRoutingSpec.scala:147-151`).
+fn be_overridable_in_config() {
   let mut system = system();
+  let actor = system
+    .actor_of_named(Props::new(|| Echo).with_router(RouterConfig::new(PoolKind::RoundRobin, 12)), "config")
+    .unwrap();
+  system.run_until_idle();
+  let routees = routees_of(&mut system, &actor);
+  assert_eq!(routees.len(), 4);
+  let reply = actor.ask("hello");
+  system.run_until_idle();
+  assert_eq!(
+    reply.try_await_result(Duration::from_secs(1)).expect("a routee answers").downcast_ref::<&str>(),
+    Some(&"hello")
+  );
+  system.stop(&actor);
+}
+
+// The routees of the section's pool run on `pool-dispatcher`
+// (`Pool.enrichWithPoolDispatcher`, `RouterConfig.scala`): in a system without
+// that dispatcher the router fails creating its routees, where the system of
+// `be_overridable_in_config`, which registers it, routes.
+#[test]
+fn the_routees_of_a_section_pool_dispatcher_run_on_it() {
+  let mut config_section = pool(RouterSelection::RandomPool, 4);
+  config_section.pool_dispatcher_given = true;
+  let deployer = Deployer::from_sections([("/config".to_string(), config_section)]).expect("the deployment is valid");
+  let mut system = ActorSystem::with_setup(
+    "PoolDispatcherMissing",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  );
+  let actor = system
+    .try_actor_of(Props::new(|| Echo).with_router(RouterConfig::new(PoolKind::RoundRobin, 12)), Some("config"))
+    .expect("the head is created");
+  system.run_until_idle();
+  let ask = actor.ask(GetRoutees);
+  system.run_until_idle();
+  let error = ask.try_await_result(Duration::from_secs(1)).expect_err("the head failed creating its routees");
+  assert!(format!("{error:?}").contains("terminated"), "{error:?}");
+}
+
+// `overrideUnsetConfig` (`RouterConfig.scala:116-133`): the section pool sets no
+// supervisor strategy, so it takes the one of the `Props` pool, which stops a
+// failed routee instead of escalating to the router's parent.
+#[test]
+fn a_section_pool_supervises_its_routees_with_the_strategy_of_the_props_pool() {
+  let mut system = system();
+  let stopping = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
+  let props_pool = RouterConfig::new(PoolKind::RoundRobin, 12).with_supervisor_strategy(stopping);
   let actor = system.actor_of_named(Props::new(|| Echo).with_router(props_pool), "config").unwrap();
   system.run_until_idle();
-  assert_eq!(routees_of(&mut system, &actor).len(), 4);
-  system.stop(&actor);
+  let Routee::ActorRef(first) = routees_of(&mut system, &actor)[0].clone() else {
+    panic!("a pool's routees are actors");
+  };
+
+  first.tell(Fail, system.dead_letters());
+  system.run_until_idle();
+
+  let routees = routees_of(&mut system, &actor);
+  assert_eq!(routees.len(), 3, "the failed routee is stopped and removed: {routees:?}");
+  assert!(!routees.contains(&Routee::ActorRef(first)));
+}
+
+// `FromConfig.withResizer`・`withSupervisorStrategy` (`RouterConfig.scala:328-336`).
+#[test]
+fn from_config_carries_a_resizer_and_a_supervisor_strategy() {
+  let resizer = DefaultResizer::defaults();
+  let from_config = FromConfig::default()
+    .with_resizer(resizer.clone())
+    .with_supervisor_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop));
+  assert_eq!(from_config.resizer(), Some(&resizer));
+  assert!(from_config.supervisor_strategy().is_some());
 }
