@@ -17,7 +17,6 @@
 //! A handle that addresses one actor.
 
 use core::any::Any;
-use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 
@@ -306,7 +305,7 @@ impl ActorRef {
   ///
   /// The order is not an [`Ord`] because it disagrees with the equality of
   /// handles, which compares the handle identity rather than the path.
-  pub fn compare_to(&self, other: &ActorRef) -> Ordering {
+  pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
     self.path.compare_to(&other.path).then_with(|| self.uid.cmp(&other.uid))
   }
 
