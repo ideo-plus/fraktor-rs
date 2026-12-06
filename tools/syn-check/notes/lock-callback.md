@@ -4,33 +4,11 @@
 
 旧 fraktor-rs の lint には無い。新しく作った規則である。
 
-## 状態：警告（既定では動かない）
+## 状態：既定で有効（#1287）
 
-main（dde045c25）で 25 件の違反が出た。直すまでは `default_enabled` を `false` にして、既定の実行（CI の `syn checker` の段）には入れない。CI は別の段 `syn checker warnings (lock-callback)` で `--rules lock-callback` を流し、違反をジョブの要約に出す。この段は `continue-on-error` で、ジョブを落とさない。`scripts/check_pr.sh` も最後に同じ一覧を出すが、失敗にはしない。
+main（dde045c25）で 25 件の違反が出たので、直すまでは既定では動かさず、CI の別の段で警告として流していた。直した bug は #1282（Switch）・#1283（Index）・#1284（testkit）・#1285（test-support）・#1433（FailureCatcher の置き換え）と、項目2226 の `with_cell`・`update_readiness`・`keep_termination_callback_failure` の書き換えである。
 
-| issue | 箇所 | 件数 |
-|---|---|---|
-| #1282 | `fraktor-actor-kernel` の `switch/switch_value.rs`（action をロックの中で呼ぶ） | 9 |
-| #1283 | `fraktor-actor-kernel` の `index/index_value.rs`（比較関数、K・V の `Clone`・`PartialEq`） | 8 |
-| #1284 | `fraktor-testkit` の `test_actor.rs`（無視のフィルタ）と `hdr_histogram.rs`（`with_inner`） | 2 |
-| #1285 | `fraktor-actor-kernel` の `actor/test_support/`（`FsmHandle`。`ActorHandle` の 1 か所は規則が見ない形で、issue に手で書いた） | 6 |
-
-上の 4 件は閉じた。「ガードの中の `drop`」と「`with` の区間の中で呼ぶ引数の閉包」を足した後（項目2226）、main（a7cf9ae30）で残る違反は次の 6 件で、それぞれ担当がいる。
-
-| 追跡 | 箇所 | 形 |
-|---|---|---|
-| #1286 段2 | `actor_system/coordinated_shutdown/coordinated_shutdown_value.rs:183` | 誤検出（古い値は `None`）。段2 が `LockCell::with` へ書き換えた後も出るので、`get_or_insert_with` に書き換える |
-| 項目2226 | `dispatch/mailbox.rs:684`・`:694`（`with_cell`・`with_cell_mut`） | 引数の閉包を `with` の区間の中で呼ぶ。名前のある非汎用のメソッドへ置き換える |
-| 項目2226 | `dispatch/manual_executor.rs:191`（`update_readiness`） | 同じ。閉包をやめて 2 つのメソッドにする |
-| 項目2226 | `executor/executor_value.rs:6461`（`keep_termination_callback_failure`） | 誤検出（`None` の腕の代入で、古い値は `None`）。`get_or_insert` に書き換える |
-| #1433 | `scheduler/light_array_revolver_scheduler.rs:156` | #868 と同じ形の bug。古い `Arc<dyn FailureCatcher>` をロックの中で落とす |
-
-**既定で有効にする段取り（#1287）。** 上の違反がすべて直って main の違反が 0 件になったら、次を 1 つの PR で行う。
-
-1. `src/rules/lock_callback.rs` の `default_enabled` を消す（既定の `true` に戻す）。
-2. `tests/lock_callback.rs` の `the_rule_is_off_by_default` を消す。
-3. `.github/workflows/ci.yml` の `syn checker warnings (lock-callback)` の段と、`scripts/check_pr.sh` の警告の一覧を消す。既定の `syn checker` の段が違反で落とすようになる。
-4. この節と README の表の「警告」を直す。
+警告の段のあいだに、#1456 が `coordinated_shutdown_value.rs`（`reason` の置き換え）と `termination_watcher.rs`（`timer` の置き換え）で新しい違反を 2 件足した。どちらも古い値は `None` で今は止まらないが、#1287 で古い値を取り出してガードの外で落とす形に直し、規則を既定で有効にした。今は既定の `syn checker` の段（CI と `scripts/check_pr.sh`）が違反で落とす。
 
 ## 何を見るか
 

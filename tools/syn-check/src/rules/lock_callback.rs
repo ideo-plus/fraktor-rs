@@ -27,12 +27,6 @@ impl Rule for LockCallback {
     "lock-callback"
   }
 
-  /// Off until the violations on main are fixed (#1266). CI runs it as a
-  /// warning with `--rules lock-callback`.
-  fn default_enabled(&self) -> bool {
-    false
-  }
-
   fn check(&self, file: &SourceFile, _cx: &CheckContext<'_>, sink: &mut Sink) {
     if paths::is_test_or_build_output(file.path()) || paths::is_bench_or_example(file.path()) {
       return;
