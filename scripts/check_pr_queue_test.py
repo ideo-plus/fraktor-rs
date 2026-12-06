@@ -166,12 +166,12 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
 
 
-    def test_default_limit_is_two(self) -> None:
-        for name in "abc":
+    def test_default_limit_is_three(self) -> None:
+        for name in "abcd":
             self.start(name, slots=None)
-        wait_until(lambda: sorted(self.started()) == ["a", "b"])
-        wait_until(lambda: "同時実行の上限 2" in self.reported("c"))
-        self.assertEqual(sorted(self.started()), ["a", "b"])
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+        wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
+        self.assertEqual(sorted(self.started()), ["a", "b", "c"])
 
     def test_fraktor_check_pr_slots_is_read_when_the_generic_name_is_unset(self) -> None:
         env = {**self.env(None), "FRAKTOR_CHECK_PR_SLOTS": "2"}

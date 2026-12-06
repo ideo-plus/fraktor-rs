@@ -7,7 +7,7 @@
 # fast gates are the ones the change affects. --all checks the whole workspace,
 # as the PR's CI always does.
 #
-# At most FRAKTOR_CHECK_PR_SLOTS runs (default 2) proceed at once on the
+# At most FRAKTOR_CHECK_PR_SLOTS runs (default 3) proceed at once on the
 # machine; the rest wait in order and print their position. The queue
 # (scripts/check_pr_queue.py, installed on the machine as heavy-queue) is shared
 # with the other heavy jobs on the machine, and a run waits while a
@@ -16,7 +16,7 @@
 #
 # Usage:
 #   bash scripts/check_pr.sh [--all]
-#   FRAKTOR_JOBS=2 FRAKTOR_CHECK_PR_SLOTS=2 bash scripts/check_pr.sh
+#   FRAKTOR_JOBS=2 FRAKTOR_CHECK_PR_SLOTS=3 bash scripts/check_pr.sh
 set -euo pipefail
 unset CDPATH
 
