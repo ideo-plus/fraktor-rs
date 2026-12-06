@@ -21,6 +21,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
     pullRequest(number: $number) {
       number
       body
+      createdAt
       baseRefName
       headRefOid
       closingIssuesReferences(first: 50, after: $after, excludeUserLinked: true) {
@@ -98,6 +99,7 @@ class PullRequestFacts:
     head: str
     targets_default_branch: bool
     bug_issues: tuple
+    created_at: str | None = None
 
 
 def fetch_pull_request(graphql, repository, number):
@@ -133,6 +135,7 @@ def fetch_pull_request(graphql, repository, number):
         head=pull_request["headRefOid"],
         targets_default_branch=default_branch is not None and pull_request["baseRefName"] == default_branch,
         bug_issues=tuple(sorted(set(bug_issues))),
+        created_at=pull_request.get("createdAt"),
     )
 
 
