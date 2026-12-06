@@ -142,13 +142,13 @@ fn r1_event_stream_unsubscribes_already_terminated_actor_from_other_system() {
   let notice = watch_probe.expect_msg_terminated_within(WAIT_TIMEOUT);
   assert_eq!(notice.target(), &terminated);
 
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::any()).expect("not null"));
-  assert!(stream.subscribe(Some(terminated.clone()), EventClass::of::<EventA>()).expect("not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::any()));
+  assert!(stream.subscribe(Some(terminated.clone()), EventClass::of::<EventA>()));
   sys_a.system_mut().run_until_idle();
   fish_for_debug(&mut probe, &format!("unsubscribing {} from all channels", terminated.path()));
 
   assert!(
-    stream.subscribe(Some(terminated.clone()), EventClass::of::<EventA>()).expect("not null"),
+    stream.subscribe(Some(terminated.clone()), EventClass::of::<EventA>()),
     "terminated cross-system actor must have been unsubscribed so resubscribe returns true"
   );
   sys_a.system_mut().run_until_idle();
@@ -176,7 +176,7 @@ fn r2a_event_stream_unsubscribes_cross_system_actor_on_individual_stop() {
   }
   let subscriber_b = sys_b.actor_of(Props::new(move || Collector(Arc::clone(&sink))));
 
-  assert!(stream.subscribe(Some(subscriber_b.clone()), EventClass::of::<EventA>()).expect("not null"));
+  assert!(stream.subscribe(Some(subscriber_b.clone()), EventClass::of::<EventA>()));
   sys_a.run_until_idle();
   sys_b.run_until_idle();
 
@@ -189,7 +189,7 @@ fn r2a_event_stream_unsubscribes_cross_system_actor_on_individual_stop() {
   assert!(sys_b.is_actor_terminated(&subscriber_b));
   sys_a.run_until_idle();
   assert!(
-    stream.subscribe(Some(subscriber_b), EventClass::of::<EventA>()).expect("not null"),
+    stream.subscribe(Some(subscriber_b), EventClass::of::<EventA>()),
     "stopped cross-system actor must have been unsubscribed"
   );
 
@@ -205,7 +205,7 @@ fn r2b_event_stream_unsubscribes_cross_system_probe_on_system_termination() {
   let mut probe_b = TestProbe::new(&mut sys_b);
   let probe_b_ref = probe_b.ref_handle();
 
-  assert!(stream.subscribe(Some(probe_b_ref.clone()), EventClass::of::<EventA>()).expect("not null"));
+  assert!(stream.subscribe(Some(probe_b_ref.clone()), EventClass::of::<EventA>()));
   sys_a.run_until_idle();
   sys_b.run_until_idle();
 
@@ -217,7 +217,7 @@ fn r2b_event_stream_unsubscribes_cross_system_probe_on_system_termination() {
   assert!(sys_b.is_terminated());
   sys_a.run_until_idle();
   assert!(
-    stream.subscribe(Some(probe_b_ref), EventClass::of::<EventA>()).expect("not null"),
+    stream.subscribe(Some(probe_b_ref), EventClass::of::<EventA>()),
     "terminated cross-system TestProbe must have been unsubscribed"
   );
 
@@ -236,19 +236,19 @@ fn r3_event_stream_debug_watching_and_unwatching_for_cross_system_probe() {
   let a2 = TestProbe::new(sys_b.system_mut());
   let a2_ref = a2.ref_handle();
 
-  assert!(stream.subscribe(Some(a1.ref_handle()), EventClass::of::<Debug>()).expect("not null"));
-  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<EventA>()).expect("not null"));
-  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<EventB>()).expect("not null"));
+  assert!(stream.subscribe(Some(a1.ref_handle()), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<EventA>()));
+  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<EventB>()));
   sys_a.system_mut().run_until_idle();
   fish_for_debug(&mut a1, &format!("watching {}", a2_ref.path()));
   fish_for_debug(&mut a1, &format!("watching {}", a2_ref.path()));
 
-  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<EventA>()).expect("not null"));
+  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<EventA>()));
   sys_a.system_mut().run_until_idle();
   fish_for_debug(&mut a1, &format!("unsubscribing {} from channel", a2_ref.path()));
   a1.expect_no_message(NO_MSG_WINDOW);
 
-  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<EventB>()).expect("not null"));
+  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<EventB>()));
   sys_a.system_mut().run_until_idle();
   fish_for_debug(&mut a1, &format!("unwatching {}, since has no subscriptions", a2_ref.path()));
 
@@ -274,7 +274,7 @@ fn r4_event_stream_auto_unsubscribes_ask_replier_after_reply() {
       if message.downcast_ref::<&'static str>() == Some(&"ping") {
         let sender = context.sender();
         *self.captured.lock().unwrap() = Some(sender.clone());
-        assert!(self.stream.subscribe(Some(sender.clone()), EventClass::of::<EventA>()).expect("not null"));
+        assert!(self.stream.subscribe(Some(sender.clone()), EventClass::of::<EventA>()));
         sender.tell("pong", context.self_ref());
       }
     }
@@ -293,7 +293,7 @@ fn r4_event_stream_auto_unsubscribes_ask_replier_after_reply() {
 
   let replier = captured_sender.lock().unwrap().clone().expect("sender captured");
   assert!(
-    stream.subscribe(Some(replier), EventClass::of::<EventA>()).expect("not null"),
+    stream.subscribe(Some(replier), EventClass::of::<EventA>()),
     "completed ask temporary replier must have been unsubscribed from EventStream"
   );
 

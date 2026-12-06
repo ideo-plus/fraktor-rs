@@ -29,7 +29,7 @@ struct Thrown(u32);
 fn thrown(value: u32) -> FailureCause {
   FailureCause::thrown(
     FailureKind::MessageHandling,
-    String::from("thrown"),
+    Some(String::from("thrown")),
     Some(ErrorCause::from_payload(Box::new(Thrown(value)))),
   )
 }
@@ -39,7 +39,7 @@ fn a_decider_reads_the_value_the_actor_threw() {
   let cause = thrown(7);
 
   assert_eq!(cause.kind(), FailureKind::MessageHandling);
-  assert_eq!(cause.message(), "thrown");
+  assert_eq!(cause.message(), Some("thrown"));
   assert!(cause.is::<Thrown>());
   assert!(!cause.is::<String>());
   assert_eq!(cause.with_ref::<Thrown, _>(|value| value.0), Ok(Some(7)));
@@ -71,7 +71,7 @@ fn a_failed_restart_wraps_its_own_cause_and_the_original() {
     ),
     CauseLink::thrown(
       FailureKind::MessageHandling,
-      String::from("thrown"),
+      Some(String::from("thrown")),
       Some(ErrorCause::from_payload(Box::new(Thrown(1)))),
     ),
   ]);
@@ -93,7 +93,7 @@ fn a_deep_chain_is_walked_and_dropped_without_recursion() {
   let path = ActorPath::from_string("pekko://test/user/child").expect("the test path is valid");
   let mut chain: Vec<CauseLink> =
     (0..DEPTH).map(|_| CauseLink::wrapping(FailureKind::PostRestart, String::new(), path.clone(), thrown(0))).collect();
-  chain.push(CauseLink::thrown(FailureKind::MessageHandling, String::new(), None));
+  chain.push(CauseLink::thrown(FailureKind::MessageHandling, None, None));
   let cause = FailureCause::from_chain(chain);
 
   let mut links = 1;

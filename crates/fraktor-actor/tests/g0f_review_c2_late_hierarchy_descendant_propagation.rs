@@ -70,14 +70,14 @@ fn g0f_review_c2_late_hierarchy_reaches_an_existing_descendant() {
   // `Middle` inherits the probe from `A`, and `Child` must inherit it from
   // `Middle` when the link is declared after the child's channel exists.
   let subscriber = probe.ref_handle();
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<A>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<A>()));
   bus.declare_subclass::<Child, Middle>();
 
   bus.publish(Child);
   let received: Child = probe.fish_for_specific_message(wait(), |message| message.downcast_ref::<Child>().copied());
   assert_eq!(received, Child);
 
-  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<A>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<A>()));
   spec.terminate();
 }
 
@@ -95,14 +95,14 @@ fn g0f_review_c2_late_hierarchy_does_not_reach_through_a_removed_intermediate() 
   // `A` holds the probe and `Middle` inherits it. Remove the probe from
   // `Middle`, the intermediate channel `Child` inherits from.
   let subscriber = probe.ref_handle();
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<A>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<Middle>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<A>()));
+  assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<Middle>()));
 
   bus.declare_subclass::<Child, Middle>();
 
   bus.publish(Child);
   probe.expect_no_message(wait());
 
-  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<A>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<A>()));
   spec.terminate();
 }

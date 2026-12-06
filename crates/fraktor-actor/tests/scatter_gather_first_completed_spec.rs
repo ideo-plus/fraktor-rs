@@ -67,7 +67,7 @@ impl World {
       let letters = letters.clone();
       move |_, message| letters.lock().unwrap().push(message.downcast_ref::<DeadLetter>().unwrap().clone())
     });
-    assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap());
+    assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
     Self { system, clock, probe, replies, letters }
   }
 

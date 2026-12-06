@@ -116,11 +116,7 @@ fn spec_with_clock() -> (FraktorSpec, ControlledClock) {
 
 fn dead_letter_listener(spec: &mut FraktorSpec) -> TestProbe {
   let listener = TestProbe::new(spec.system_mut());
-  spec
-    .system()
-    .event_stream()
-    .subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>())
-    .expect("the probe is not null");
+  spec.system().event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
   listener
 }
 

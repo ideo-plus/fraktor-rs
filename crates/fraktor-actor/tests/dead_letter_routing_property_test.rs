@@ -168,10 +168,8 @@ fn routing_matches_the_model_for_random_sequences() {
       }
     });
     let stream = spec.system().event_stream();
-    stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("the collector is not null");
-    stream
-      .subscribe(Some(collector.clone()), EventClass::of::<SuppressedDeadLetter>())
-      .expect("the collector is not null");
+    stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    stream.subscribe(Some(collector.clone()), EventClass::of::<SuppressedDeadLetter>());
     // The Terminated of the stopped actor reaches the test actor only; the
     // collector is subscribed after the stop, so it sees no leftovers.
 
@@ -325,10 +323,10 @@ fn stopped_subscriber_leaves_the_suppressed_dead_letter_channel() {
   let stream = spec.system().event_stream();
   let subscriber = spec.system_mut().actor_of(echo_actor_props());
   let channel = EventClass::of::<SuppressedDeadLetter>();
-  assert!(stream.subscribe(Some(subscriber.clone()), channel).unwrap());
+  assert!(stream.subscribe(Some(subscriber.clone()), channel));
   subscriber.tell(PoisonPill, spec.test_actor());
   spec.system_mut().run_until_idle();
-  assert!(stream.subscribe(Some(subscriber), channel).unwrap());
+  assert!(stream.subscribe(Some(subscriber), channel));
 }
 
 #[test]
@@ -345,7 +343,7 @@ fn suppressed_event_for_a_stopped_subscriber_does_not_circulate() {
       sink.lock().expect("the collector lock is not poisoned").push(describe(&event));
     }
   });
-  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector is not null");
+  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
   let subscriber = spec.system_mut().actor_of(echo_actor_props());
   subscriber.tell(PoisonPill, sender.clone());
@@ -355,9 +353,7 @@ fn suppressed_event_for_a_stopped_subscriber_does_not_circulate() {
   spec.system_mut().run_until_idle();
 
   // Publish before the unsubscriber gets a turn to remove the stopped actor.
-  stream
-    .subscribe(Some(subscriber.clone()), EventClass::of::<SuppressedDeadLetter>())
-    .expect("the subscriber is not null");
+  stream.subscribe(Some(subscriber.clone()), EventClass::of::<SuppressedDeadLetter>());
   // A suppressed payload to the stopped actor publishes a
   // SuppressedDeadLetter, whose delivery to the stopped subscriber fails.
   stopped.tell(SuppressedMsg, sender.clone());
@@ -386,7 +382,7 @@ fn selection_message_is_not_overtaken_by_a_later_direct_send() {
       sink.lock().expect("the collector lock is not poisoned").push(describe(&event));
     }
   });
-  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector is not null");
+  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
   let target = spec.system_mut().actor_of(echo_actor_props());
   spec.system().actor_selection(&target.path()).tell(NormalMsg(1), sender.clone());
@@ -532,11 +528,7 @@ fn telling_the_dead_letters_handle_after_terminate_publishes_nothing() {
       }
     }
   });
-  spec
-    .system()
-    .event_stream()
-    .subscribe(Some(counter), EventClass::of::<DeadLetter>())
-    .expect("the counter subscribes");
+  spec.system().event_stream().subscribe(Some(counter), EventClass::of::<DeadLetter>());
 
   let dead_letters = spec.system().dead_letters();
   dead_letters.tell("before", sender.clone());

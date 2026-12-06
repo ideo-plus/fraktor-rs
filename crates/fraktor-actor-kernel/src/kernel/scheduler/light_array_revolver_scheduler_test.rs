@@ -93,8 +93,8 @@ impl TaskExecutor for RecordingExecutor {
     task();
   }
 
-  fn report_failure(&self, message: &str) {
-    self.failures.lock().push(String::from(message));
+  fn report_failure(&self, message: Option<&str>) {
+    self.failures.lock().push(String::from(message.unwrap_or_default()));
   }
 }
 
@@ -114,7 +114,7 @@ impl FailureCatcher for ScriptedFailureCatcher {
     let call_index = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
     body();
     if call_index == self.fail_on_call {
-      RunOutcome::Failed { message: String::from("boom"), cause_type: "test::Boom", payload: None }
+      RunOutcome::Failed { message: Some(String::from("boom")), cause_type: "test::Boom", payload: None }
     } else {
       RunOutcome::Completed
     }
@@ -695,8 +695,8 @@ fn close_logs_a_failing_task_run_on_close_to_its_log_and_runs_the_next_close_tas
   scheduler.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(1))));
   let logged = Arc::new(Mutex::new(Vec::new()));
   let log_target = Arc::clone(&logged);
-  scheduler.set_timer_task_log(Arc::new(move |message: String, cause_type: &'static str, _payload| {
-    log_target.lock().push((message, cause_type));
+  scheduler.set_timer_task_log(Arc::new(move |message: Option<String>, cause_type: &'static str, _payload| {
+    log_target.lock().push((message.unwrap_or_default(), cause_type));
   }));
   let executor = Arc::new(RecordingExecutor::new());
   let ran = Arc::new(AtomicUsize::new(0));
@@ -836,7 +836,7 @@ fn repeating_message_stops_when_receiver_mailbox_is_closed() {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()));
   let received = Arc::new(AtomicUsize::new(0));
   let target = system.actor_of(Props::new({
     let r = Arc::clone(&received);

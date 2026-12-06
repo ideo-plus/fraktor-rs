@@ -6,7 +6,6 @@ mod event_class;
 mod event_stream;
 mod event_stream_bus;
 mod lookup_event_bus;
-mod null_subscriber;
 mod reentrant_guard;
 mod scanning_event_bus;
 
@@ -19,5 +18,4 @@ pub(crate) use event_stream::UnsubscriberNotice;
 pub use event_stream_bus::EventStreamBus;
 pub(crate) use event_stream_bus::EventStreamBusWeak;
 pub use lookup_event_bus::LookupEventBus;
-pub use null_subscriber::NullSubscriber;
 pub use scanning_event_bus::ScanningEventBus;

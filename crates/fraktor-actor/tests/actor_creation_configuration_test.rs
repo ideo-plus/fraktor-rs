@@ -1072,7 +1072,7 @@ fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_me
   let mut system = router_system();
   let (send, recv) = mpsc::channel();
   let listener = system.actor_of(Props::new(move || UnhandledCollector(send.clone())));
-  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()));
   let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
 
   let routee_starts = Arc::new(AtomicUsize::new(0));

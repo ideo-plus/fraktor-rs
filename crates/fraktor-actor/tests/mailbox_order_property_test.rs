@@ -153,7 +153,7 @@ impl World {
         }
       }
     });
-    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("a collector");
+    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     for index in 0..actors {
       let node_shared = Arc::clone(&shared);
       let actor =

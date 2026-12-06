@@ -74,7 +74,7 @@ fn unhandled_message_forwarder_releases_the_subscription_table_when_the_system_i
     system.function_ref("forwarder-ownership-subscriber", move |_sender: &ActorRef, _message: Message| {
       let _ = &subscriber_flag;
     });
-  stream.subscribe(Some(subscriber.clone()), EventClass::any()).expect("the subscriber is not null");
+  stream.subscribe(Some(subscriber.clone()), EventClass::any());
 
   assert!(!dropped.load(Ordering::SeqCst), "the subscriber is alive while the stream holds it");
 
@@ -101,7 +101,7 @@ fn a_subscriber_registered_only_on_the_table_is_released_when_the_system_is_drop
   let subscriber = system.function_ref("control-subscriber", move |_sender: &ActorRef, _message: Message| {
     let _ = &subscriber_flag;
   });
-  stream.subscribe(Some(subscriber.clone()), EventClass::any()).expect("the subscriber is not null");
+  stream.subscribe(Some(subscriber.clone()), EventClass::any());
 
   drop(subscriber);
   drop(stream);
@@ -128,7 +128,7 @@ fn unhandled_message_forwarder_publishes_a_debug_naming_sender_message_and_recip
       captured.lock().expect("the message log is not poisoned").push(debug.message().to_string());
     }
   });
-  stream.subscribe(Some(observer), EventClass::any()).expect("the observer is not null");
+  stream.subscribe(Some(observer), EventClass::any());
 
   let dead_letters = system.dead_letters();
   stream.publish(UnhandledMessage::new(42, dead_letters.clone(), dead_letters.clone()));

@@ -596,9 +596,9 @@ fn the_unsubscriber_debug_events_of_a_stop_from_receive_are_published_once_befor
       record(&debug_log, debug.message().to_string());
     }
   });
-  assert!(stream.subscribe(Some(listener), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(listener), EventClass::of::<Debug>()));
   let subscriber = system.actor_of(recorder("subscriber", &log));
-  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Notice>()).unwrap());
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Notice>()));
   system.run_until_idle();
   let path = subscriber.path().to_string();
   log.lock().unwrap().clear();

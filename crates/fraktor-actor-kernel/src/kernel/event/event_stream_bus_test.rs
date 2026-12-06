@@ -60,7 +60,7 @@ fn a_weak_handle_delivers_while_the_table_is_alive_and_stays_silent_after_it_is_
   let bus = EventStreamBus::new();
   let weak = bus.downgrade();
   let target = subscriber(Arc::clone(&boundary) as Arc<dyn ShardBoundary>, "pekko://weak-handle/sys/user/probe");
-  bus.subscribe(Some(target), EventClass::any()).expect("the target is not null");
+  bus.subscribe(Some(target), EventClass::any());
 
   weak.publish(42_u32);
   assert_eq!(boundary.len(), 1, "the weak handle delivers exactly one envelope while the table is alive");
@@ -78,7 +78,7 @@ fn an_upgraded_handle_keeps_the_table_alive_only_until_it_is_dropped() {
   let bus = EventStreamBus::new();
   let weak = bus.downgrade();
   let target = subscriber(Arc::clone(&boundary) as Arc<dyn ShardBoundary>, "pekko://upgraded-handle/sys/user/probe");
-  bus.subscribe(Some(target), EventClass::any()).expect("the target is not null");
+  bus.subscribe(Some(target), EventClass::any());
   let upgraded = weak.upgrade().expect("the table is alive");
 
   drop(bus);

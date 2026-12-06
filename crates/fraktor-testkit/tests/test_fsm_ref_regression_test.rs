@@ -1708,7 +1708,7 @@ fn subscribe_dead_letters(system: &mut ActorSystem) -> Log {
       sink.lock().unwrap().push(letter.sender().path().name().to_string());
     }
   });
-  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("collector subscribes");
+  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
   dead
 }
 
@@ -1829,11 +1829,7 @@ fn stop_fsm_with_pending_state_timers() -> StoppedFsmStateTimers {
       sink.lock().unwrap().push(letter.clone());
     }
   });
-  spec
-    .system_mut()
-    .event_stream()
-    .subscribe(Some(collector), EventClass::of::<DeadLetter>())
-    .expect("subscribe to DeadLetter");
+  spec.system_mut().event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
   let fsm = TestFsmRef::new(spec.system_mut(), || {
     let mut machine = Fsm::new();

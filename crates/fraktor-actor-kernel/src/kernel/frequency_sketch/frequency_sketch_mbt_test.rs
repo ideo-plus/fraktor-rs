@@ -66,9 +66,9 @@ impl MatrixShape {
 
   fn build_matrix(self) -> CounterMatrix {
     CounterMatrix::new(
-      SketchDepth::parse(self.depth).expect("valid depth"),
-      SketchWidth::of(self.width, 1).expect("valid width"),
-      CounterBits::parse(self.counter_bits).expect("valid counter bits"),
+      SketchDepth::parse(self.depth),
+      SketchWidth::of(self.width, 1),
+      CounterBits::parse(self.counter_bits),
       ResetSize::of(self.reset_size, 1.0),
     )
   }
@@ -138,8 +138,7 @@ fn assert_frequency_sketch_returns_smallest_counter() {
   let mut sketch: FrequencySketch<str> = FrequencySketch::new(
     4,
     FrequencySketchSettings { depth: 2, width_multiplier: 1, counter_bits: 2, reset_multiplier: 10.0 },
-  )
-  .expect("valid narrow FrequencySketch settings");
+  );
   let keys = ["a", "b", "c", "d", "e", "f", "g", "h"];
   let mut observed_unequal_rows = false;
   for k in keys {
