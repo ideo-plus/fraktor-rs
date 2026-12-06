@@ -74,5 +74,12 @@ FIXTURE = Fixture(
         Mutant("second_stop_joins", (
             ("| Joined => Returned", "| Joined => Joiner"),
         ), ("secondShutdownDoesNothingTest", "dropAfterShutdownDoesNothingTest")),
+        # The code before #346: only the caller that takes the JoinHandle
+        # joins; a concurrent stop that finds the thread joining returns at
+        # once. The run ends where B returns, while the thread has not left.
+        Mutant("concurrent_stop_returns_early", (
+            ("| Joining => WaitingForTheJoin", "| Joining => Returned"),
+        ), ("concurrentShutdownWaitsForTheJoinTest",),
+            (("concurrentShutdownWaitsForTheJoinTest", ("finalReport", 'joinReturn("A")', 'waitReturn("B")')),)),
     ),
 )
