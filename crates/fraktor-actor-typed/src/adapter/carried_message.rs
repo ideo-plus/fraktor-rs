@@ -48,21 +48,37 @@ impl<T> CarriedMessage<T> {
   pub(crate) fn take(&self) -> Option<T> {
     self.message.lock().take()
   }
+
+  /// Puts a message taken out with [`take`](Self::take) back into the
+  /// envelope, which is empty since then.
+  fn put_back(&self, message: Option<T>) {
+    let mut slot = self.message.lock();
+    debug_assert!(slot.is_none(), "the envelope was refilled while its message was out");
+    *slot = message;
+  }
 }
 
 /// Two envelopes carry the same message when their messages are equal.
 ///
 /// `watch_with` hands the kernel the message in an envelope, and the kernel
 /// compares a second registration with the first one by this equality, as
-/// Pekko's `checkWatchingSame` compares the messages with `!=`. The
-/// comparison holds both envelopes' locks; the messages cannot reach their
-/// own envelopes, which the adapter keeps to itself, so `T::eq` cannot take
-/// them again.
+/// Pekko's `checkWatchingSame` compares the messages with `!=`.
+///
+/// The messages are taken out of their envelopes, compared with no lock held,
+/// and put back, so `T::eq` never runs inside a lock. The two envelopes are
+/// the watcher's registered notice and the one it is registering now; only
+/// the watching actor reaches them while it runs `watch_with`, so no one
+/// sees them empty in between.
 impl<T: PartialEq> PartialEq for CarriedMessage<T> {
   fn eq(&self, other: &Self) -> bool {
     if core::ptr::eq(self, other) {
       return true;
     }
-    *self.message.lock() == *other.message.lock()
+    let mine = self.take();
+    let theirs = other.take();
+    let same = mine == theirs;
+    self.put_back(mine);
+    other.put_back(theirs);
+    same
   }
 }

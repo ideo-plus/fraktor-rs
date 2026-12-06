@@ -1871,22 +1871,39 @@ impl SharedTables {
   /// # Panics
   ///
   /// Panics, as Pekko's `checkWatchingSame` throws, when the guardian
-  /// already watches `target` with a different notice. The notices are
-  /// compared after the lock is released, since the comparison runs the
-  /// message type's own `PartialEq`.
+  /// already watches `target` with a different notice. The comparison runs
+  /// the message type's own `PartialEq`, so it runs after the lock is
+  /// released; the decision is then taken only if the registration it read
+  /// is still the one in the table, and otherwise the registration is read
+  /// again.
   pub(crate) fn watch_as_user_guardian(&self, target: &ActorRef, mut notice: Option<WatchNotice>) {
     if self.is_user_guardian(target) {
       return;
     }
-    let registered = self.inner.with(|s| {
+    loop {
+      let Some(previous) = self.register_as_user_guardian(target, &mut notice) else {
+        break;
+      };
+      let same = WatchNotice::is_same(previous.as_ref(), notice.as_ref());
+      if !self.user_guardian_registration_is(target, previous.as_ref()) {
+        continue;
+      }
+      if !same {
+        WatchNotice::fail_watching_same(self.user_guardian(), target, previous.as_ref(), notice.as_ref());
+      }
+      break;
+    }
+    self.drain_user_guardian_watch_commands();
+  }
+
+  /// Registers the guardian's watch of `target` with `notice`, or returns
+  /// the notice of the registration it already has.
+  fn register_as_user_guardian(&self, target: &ActorRef, notice: &mut Option<WatchNotice>) -> Option<Option<Message>> {
+    self.inner.with(|s| {
       if s.lifecycle.is_down(Guardian::User) {
         return None;
       }
-      if let Some(previous) = s
-        .non_cell_watching
-        .iter()
-        .find(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target))
-      {
+      if let Some(previous) = self.user_guardian_registration(s, target) {
         return Some(previous.message.clone());
       }
       let watcher = self.user_guardian().clone();
@@ -1898,11 +1915,25 @@ impl SharedTables {
       s.user_guardian_watch_commands
         .push_back((target.clone(), SystemMessage::Watch { watchee: target.clone(), watcher }));
       None
-    });
-    if let Some(previous) = registered {
-      WatchNotice::check_watching_same(self.user_guardian(), target, previous.as_ref(), notice.as_ref());
-    }
-    self.drain_user_guardian_watch_commands();
+    })
+  }
+
+  /// Returns whether the guardian still watches `target` with the very
+  /// notice `expected`.
+  fn user_guardian_registration_is(&self, target: &ActorRef, expected: Option<&Message>) -> bool {
+    self.inner.with(|s| {
+      self.user_guardian_registration(s, target).is_some_and(|entry| match (entry.message.as_ref(), expected) {
+        | (None, None) => true,
+        | (Some(registered), Some(expected)) => registered.is_same_instance(expected),
+        | _ => false,
+      })
+    })
+  }
+
+  fn user_guardian_registration<'a>(&self, s: &'a ExecutorState, target: &ActorRef) -> Option<&'a NonCellWatch> {
+    s.non_cell_watching
+      .iter()
+      .find(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target))
   }
 
   fn unwatch_as_user_guardian(&self, target: &ActorRef) {

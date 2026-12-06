@@ -62,18 +62,38 @@ impl WatchNotice {
     previous: Option<&Message>,
     requested: Option<&Self>,
   ) {
-    let same = match (previous, requested) {
+    if !Self::is_same(previous, requested) {
+      Self::fail_watching_same(watcher, target, previous, requested);
+    }
+  }
+
+  /// Returns whether `requested` is the same termination message as the
+  /// registered `previous`, by type and value, as Pekko's `!=` compares.
+  pub(crate) fn is_same(previous: Option<&Message>, requested: Option<&Self>) -> bool {
+    match (previous, requested) {
       | (None, None) => true,
       | (Some(previous), Some(requested)) => (requested.same)(previous, &requested.message),
       | _ => false,
-    };
-    assert!(
-      same,
+    }
+  }
+
+  /// Fails as Pekko's `checkWatchingSame` throws `IllegalStateException`.
+  ///
+  /// # Panics
+  ///
+  /// Always panics, with the original's text.
+  pub(crate) fn fail_watching_same(
+    watcher: &ActorRef,
+    target: &ActorRef,
+    previous: Option<&Message>,
+    requested: Option<&Self>,
+  ) -> ! {
+    panic!(
       "Watch({watcher}, {target}) termination message was not overwritten from [{}] to [{}]. If this was intended, \
        unwatch first before using `watch` / `watchWith` with another message.",
       describe(previous),
       describe(requested.map(|notice| &notice.message)),
-    );
+    )
   }
 }
 
