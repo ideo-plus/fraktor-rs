@@ -54,7 +54,7 @@ def without_comments(text: str) -> str:
 
 def invocations(text: str, path: str) -> list[list[str]]:
     """The arguments that follow each `python3 [options] <path>` outside comments in `text`."""
-    pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])([^\n|&;>)]*)")
+    pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])([^\n|&;<>)]*?)(?:\s+\d+(?=[<>]))?(?=\s*(?:[\n|&;<>)]|$))")
     return [match[1].split() for match in pattern.finditer(without_comments(text))]
 
 

@@ -75,6 +75,14 @@ class TestFilesRunTests(unittest.TestCase):
         self.write("scripts/check_fast_gates.sh", "uv run python3 scripts/report_qnt_gaps_test.py  # all classes\n")
         self.assertEqual(self.unrun(), {})
 
+    def test_a_redirection_is_not_an_argument(self):
+        for tail in (" -v 2>&1 | tee log", " 2>/dev/null", " -q 1> out.txt", " > out.txt"):
+            with self.subTest(tail=tail):
+                self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", tail))
+                self.assertEqual(self.unrun(), {})
+        self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", " 2"))
+        self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
+
     def test_a_selector_after_an_option_is_a_partial_run(self):
         for arguments in ("-v EvidencePolicyTests", "-k Evidence", "-v -k Evidence"):
             with self.subTest(arguments=arguments):
