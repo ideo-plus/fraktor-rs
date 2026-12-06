@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mbt_registry  # noqa: E402
 import quint_full_frame  # noqa: E402
+from mbt_registry_fixture import write_registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PR_1275 = "42e5be802dd2178f4c1f00919064719d19a23c00"
@@ -122,6 +123,16 @@ class PastBugTests(unittest.TestCase):
         self.assertEqual([(item["spec"], item["full_max_steps"]) for item in chosen], [(AUTO_RECEIVE, 8)])
 
 
+class WorkflowTests(unittest.TestCase):
+    def test_the_selection_diffs_against_the_parent_of_the_merge_commit(self):
+        """A stale pull_request.base.sha selected the specs other PRs changed on main (#1590)."""
+        workflow = (ROOT / ".github/workflows/quint-verify.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("- name: Select the specs to check with their full budget"):]
+        run = step[step.index("run: "):].splitlines()[0]
+        self.assertIn("--base HEAD^1", run)
+        self.assertNotIn("pull_request.base.sha", step[:step.index("run: ")])
+
+
 class CliTests(unittest.TestCase):
     def test_outputs_count_minutes_and_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -129,7 +140,7 @@ class CliTests(unittest.TestCase):
             git(root, "init", "-q")
             git(root, "config", "user.email", "test@example.invalid")
             git(root, "config", "user.name", "test")
-            (root / mbt_registry.QUINT_FILE).write_text(json.dumps({"specs": [entry("specs/a.qnt")]}), encoding="utf-8")
+            write_registry(root, mbt_registry.QUINT_FILE, {"specs": [entry("specs/a.qnt")]})
             (root / "specs").mkdir()
             (root / "specs/a.qnt").write_text("module a {}\n", encoding="utf-8")
             git(root, "add", "-A")

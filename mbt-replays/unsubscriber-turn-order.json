@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-actor/specs/unsubscriber_turn_order.qnt",
+  "source": "crates/fraktor-actor-kernel/src/kernel/actor_system/unsubscriber_turn_order_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "test": "kernel_crate::kernel::actor_system::actor_system_value::tests::unsubscriber_turn_order_mbt_test::unsubscriber_turn_order_matches_quint_spec",
+  "job": "quint",
+  "step": "quint-connect MBT"
+}

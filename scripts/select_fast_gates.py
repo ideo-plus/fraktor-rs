@@ -121,7 +121,8 @@ PYTHON_TESTS = (
     PythonTest("scripts/compare_test_runs_test.py", yaml=False),
     PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
     PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(
-        "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py", "scripts/mbt_test_selection.py",
+        "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py", "scripts/mbt_registry_fixture.py",
+        "scripts/mbt_test_selection.py",
     )),
     PythonTest("scripts/bug_pr_shift_left_test.py", yaml=False),
     PythonTest("scripts/mbt_registry_test.py", yaml=False),

@@ -79,7 +79,7 @@ Rust のコードやテストを計画、移植、作成、実装、修正、ま
 - 試験を別のファイルや crate へ動かすときは、ソースの `#[test]` の一覧と、実際に選ばれて流れた試験の一覧の両方で、前と後で1つも減っていないことを確かめる（`scripts/compare_test_runs.py`、`docs/design/ci-branch-run.md`）。cfg で黙って消えた試験は、ソースの一覧では見つからない
 - 状態、順序、再試行、ロック、再入、並行に関わる修正や移植は、直す前に Quint（`crates/*/specs/*.qnt`）で仕様と不変条件を書く。既存の `.qnt` があれば、今回の失敗の経路に届くことを確かめて足す。`.qnt` と Rust の MBT の再生は1対1にする
 - Quint が通ったことだけを合格の根拠にしない。各不変条件が壊した版で反例を出すこと、各 action が1回以上起きること、状態と action と本番の関数の対応表、検査の大きさ（上限と除外）を示す
-- MBT・Quint の登録は1件1ファイルで足す（`ledger/mbt-targets/<対象 ID>.json`・`mbt-replays/<再生 ID>.json`・`quint-verify/<.qnt の名前>.json`）。`ledger/mbt-targets.json`・`mbt-replays.json`・`quint-verify.json` には追記しない。形と移行の手順は `docs/design/issue-1341-registry-split.md`
+- MBT・Quint の登録は1件1ファイルで足す（`ledger/mbt-targets/<対象 ID>.json`・`mbt-replays/<再生 ID>.json`・`quint-verify/<.qnt の名前>.json`）。まとめたファイル（`ledger/mbt-targets.json`・`mbt-replays.json`・`quint-verify.json`）は #1417 で消した。戻すと fast gates の `python3 scripts/mbt_registry.py check` が落ちる。形は `docs/design/issue-1341-registry-split.md`
 - 負の対照（修正前の振る舞いを表す変異）は、変異ごとに、最初に食い違う action と、その差を名指して照合する。「どこかで失敗した」だけでは退けたとみなさない（#980 の形）。修正前の実装で再生が落ちることも確かめる
 - 新しい `crates/**/*.rs` には、`Apache-2.0` の SPDX ヘッダーを付ける（`python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典のパス> <path>`）。`MIT` を含む式は書かない。迷うファイルは Pekko 由来の側に倒す。確かめは `python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv`
 - ファイルを消すコマンドは、`set -euo pipefail` の下で、`T=$(mktemp -d)` で作った場所の中の絶対パスだけに使う（`rm -rf "${T:?}/..."`）。重い検査を並べるときは、同時に4本までにする

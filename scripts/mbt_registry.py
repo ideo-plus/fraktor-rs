@@ -11,14 +11,18 @@ add different entries add different files and never conflict:
 - ``quint-verify/<spec file stem>.json``: the Quint verify entry of that spec.
 
 The file name is the ID, so two PRs that add the same ID still collide in git.
-Until the entries of the single files (``ledger/mbt-targets.json``,
-``mbt-replays.json``, ``quint-verify.json``) move into the directories, the
-readers merge both, and an ID found twice is an error. Each reader returns
-the shape the single file had, so the tools above it do not change.
+The single files that held every entry (``ledger/mbt-targets.json``,
+``mbt-replays.json``, ``quint-verify.json``) were split into the directories
+(#1417). In the working tree a single file is an error, so an entry appended to
+one, or a file restored while resolving a conflict, fails the fast gates. A
+commit is still read from its single files and its directories together, with
+an ID found twice an error, because the base and head of a PR branched before
+the split have the single files. Each reader returns the shape the single file
+had, so the tools above it do not change.
 
-    python3 scripts/mbt_registry.py dump [--commit REF]   # merged registries as JSON
+    python3 scripts/mbt_registry.py dump [--commit REF]   # registries as JSON
     python3 scripts/mbt_registry.py quint-manifest OUT    # manifest for the quint-verify action
-    python3 scripts/mbt_registry.py split                 # move the single files into the directories
+    python3 scripts/mbt_registry.py check                 # fail on a single file or an unreadable entry
 
 Design: docs/design/issue-1341-registry-split.md.
 """
@@ -27,10 +31,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -98,9 +100,17 @@ def entry_files(tree, directory):
         yield name.removesuffix(".json"), path, json_document(tree.read(path), path)
 
 
-def legacy(tree, path, empty):
+def legacy(tree, path, empty, directory):
+    """The single file at ``path`` of a commit, or ``empty``. The working tree must not have one."""
     text = tree.read(path)
-    return empty if text is None else json_document(text, path)
+    if text is None:
+        return empty
+    if isinstance(tree, WorkTree):
+        raise ValueError(
+            f"`{path}` は使わない。登録は `{directory}/<ID>.json` に1件1ファイルで書く"
+            "（docs/design/issue-1341-registry-split.md）"
+        )
+    return json_document(text, path)
 
 
 def add_entry(merged, key, value, path, origin):
@@ -121,11 +131,7 @@ def exists(tree, single_file, *directories):
 
 def require(tree, single_file, *directories):
     if not exists(tree, single_file, *directories):
-        raise ValueError(f"`{single_file}` も `{directories[0]}/` の登録も無い")
-
-
-def presence(tree):
-    return tuple(exists(tree, *registry) for registry in REGISTRIES)
+        raise ValueError(f"`{directories[0]}/` の登録が無い")
 
 
 def required_key(document, key, kind, path):
@@ -138,7 +144,7 @@ def required_key(document, key, kind, path):
 
 def load_targets(tree):
     """The targets and retired targets, as ``{"targets": ..., "retired": ...}``."""
-    document = require_object(legacy(tree, TARGETS_FILE, {"targets": {}}), TARGETS_FILE)
+    document = require_object(legacy(tree, TARGETS_FILE, {"targets": {}}, TARGETS_DIR), TARGETS_FILE)
     targets = required_key(document, "targets", dict, TARGETS_FILE)
     merged = {"targets": dict(targets), "retired": dict(document.get("retired", {}))}
     for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
@@ -151,7 +157,7 @@ def load_targets(tree):
 
 def load_replays(tree):
     """The replays, as ``{spec: {replay ID: row}}``."""
-    replays = {spec: dict(rows) for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}), REPLAYS_FILE).items()}
+    replays = {spec: dict(rows) for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}, REPLAYS_DIR), REPLAYS_FILE).items()}
     origin = {replay: REPLAYS_FILE for rows in replays.values() for replay in rows}
     for key, path, value in entry_files(tree, REPLAYS_DIR):
         row = dict(require_object(value, path))
@@ -165,7 +171,7 @@ def load_replays(tree):
 
 def load_quint(tree):
     """The Quint verify manifest, as ``{"specs": [...]}``. Each spec appears once."""
-    document = require_object(legacy(tree, QUINT_FILE, {"specs": []}), QUINT_FILE)
+    document = require_object(legacy(tree, QUINT_FILE, {"specs": []}, QUINT_DIR), QUINT_FILE)
     specs = list(required_key(document, "specs", list, QUINT_FILE))
     origin = {entry["spec"]: QUINT_FILE for entry in specs}
     for key, path, value in entry_files(tree, QUINT_DIR):
@@ -189,56 +195,6 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def planned_files(tree):
-    """The entry file each entry of the single files moves to. Two entries for one file are an error."""
-    planned = {}
-
-    def plan(path, value):
-        if path in planned or tree.read(path) is not None:
-            raise ValueError(f"`{path}` へ移す登録が2件ある")
-        planned[path] = value
-
-    targets = require_object(legacy(tree, TARGETS_FILE, {}), TARGETS_FILE)
-    for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
-        for key, value in targets.get(section, {}).items():
-            plan(f"{directory}/{key}.json", value)
-    for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}), REPLAYS_FILE).items():
-        for key, row in rows.items():
-            plan(f"{REPLAYS_DIR}/{key}.json", {"spec": spec, **row})
-    for entry in require_object(legacy(tree, QUINT_FILE, {"specs": []}), QUINT_FILE).get("specs", []):
-        plan(f"{QUINT_DIR}/{PurePosixPath(entry['spec']).stem}.json", entry)
-    return planned
-
-
-def split(root):
-    """Move every entry of the single files into its own file and delete the single files.
-
-    The result is built and compared in a scratch copy first, so a failed split changes nothing.
-    A single file with no entries stays, so a registry that existed still exists.
-    """
-    before = (dump(WorkTree(root)), presence(WorkTree(root)))
-    planned = planned_files(WorkTree(root))
-    with tempfile.TemporaryDirectory() as scratch:
-        staged = Path(scratch)
-        for registry in REGISTRIES:
-            if (root / registry[0]).is_file():
-                (staged / registry[0]).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(root / registry[0], staged / registry[0])
-            if (root / registry[1]).is_dir():
-                shutil.copytree(root / registry[1], staged / registry[1])
-        for path, value in planned.items():
-            write_json(staged / path, value)
-        moved = [registry[0] for registry in REGISTRIES if any(WorkTree(staged).names(d) for d in registry[1:])]
-        for path in moved:
-            (staged / path).unlink(missing_ok=True)
-        if (dump(WorkTree(staged)), presence(WorkTree(staged))) != before:
-            raise ValueError("分けた後の登録が分ける前と一致しない")
-    for path, value in planned.items():
-        write_json(root / path, value)
-    for path in moved:
-        (root / path).unlink(missing_ok=True)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -248,7 +204,7 @@ def main(argv=None):
     manifest_parser = commands.add_parser("quint-manifest")
     manifest_parser.add_argument("output", type=Path)
     manifest_parser.add_argument("--spec", help="keep only this spec, for one job of a per-spec matrix")
-    commands.add_parser("split")
+    commands.add_parser("check")
     args = parser.parse_args(argv)
     try:
         if args.command == "dump":
@@ -266,7 +222,10 @@ def main(argv=None):
                     raise ValueError(f"`{args.spec}` は Quint の検査に登録されていない")
             write_json(args.output, manifest)
         else:
-            split(args.root)
+            tree = WorkTree(args.root)
+            for registry in REGISTRIES:
+                require(tree, *registry)
+            dump(tree)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

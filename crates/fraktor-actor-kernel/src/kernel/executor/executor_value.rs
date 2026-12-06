@@ -40,6 +40,7 @@ use super::boundary_gate::BoundaryGate;
 use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
+use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
 use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
@@ -4035,7 +4036,7 @@ impl SharedTables {
   /// flushes through another actor of the system finishes inside a synchronous
   /// `terminate`. When nothing is left to run it returns, and the phase stays
   /// terminating: a later `TerminationHookDone` or `Terminated` drives the rest.
-  fn drive_termination_hooks(&self) {
+  fn drive_termination_hooks(&self) -> bool {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
@@ -4043,34 +4044,12 @@ impl SharedTables {
         if polled {
           continue;
         }
-        return;
+        return false;
       };
       self.run_task(task, None);
     }
     self.inner.with(|s| s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped));
-  }
-
-  /// Runs the rest after the hooks: stops the default loggers, then the system
-  /// branch, the root branch, and closes every route.
-  fn finish_system_guardian(&self) {
-    let stream = self.inner.with(|s| {
-      s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
-      s.event_stream.clone()
-    });
-    let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
-    for logger in loggers {
-      self.stop(&logger);
-    }
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
-    let system = self.system_guardian.clone();
-    self.drive_branch(&system);
-    self.tell_guardian(&system);
-    self.deliver_pending_notices();
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-    let root = self.root_guardian.clone();
-    self.drive_branch(&root);
-    self.tell_guardian(&root);
-    self.finish_termination();
+    true
   }
 
   /// Takes the stopped phase once the last hook is gone, for a notice that
@@ -7997,17 +7976,54 @@ impl SharedTables {
       return;
     }
     let fatal = FatalOnUnwind::new(self);
-    if phase == SystemGuardianPhase::Active {
-      if let Some(listener) = listener {
-        // Unsubscribe before the branches run, so the messages the stop
-        // dead-letters below neither log nor make new dead letters, and then
-        // stop the listener itself (Pekko unsubscribes in its `postStop`).
-        if let Some(stream) = stream {
-          stream.unsubscribe_all(Some(listener.clone()));
+    let first = match phase {
+      | SystemGuardianPhase::Active => {
+        if let Some(listener) = listener {
+          // Unsubscribe before the branches run, so the messages the stop
+          // dead-letters below neither log nor make new dead letters, and then
+          // stop the listener itself (Pekko unsubscribes in its `postStop`).
+          if let Some(stream) = stream {
+            stream.unsubscribe_all(Some(listener.clone()));
+          }
+          self.stop(&listener);
         }
-        self.stop(&listener);
+        EndStage::first(order)
+      },
+      | SystemGuardianPhase::Terminating => EndStage::Hooks,
+      | SystemGuardianPhase::Stopped => EndStage::SystemBranch(SystemDown::AfterHooks),
+    };
+    self.run_end_stages(first, order);
+    self.inner.with(|s| s.lifecycle.end_terminating());
+    fatal.disarm();
+  }
+
+  /// Runs the stages of the end from `first` until the system has closed, or
+  /// until the termination hooks wait for an answer that a later
+  /// `TerminationHookDone` or `Terminated` brings.
+  fn run_end_stages(&self, first: EndStage, order: TerminationOrder) {
+    let mut stage = first;
+    loop {
+      self.enter_end_stage(stage);
+      if !self.drive_end_stage(stage) {
+        return;
       }
-      if order == TerminationOrder::SystemFirst {
+      self.leave_end_stage(stage, order);
+      match stage.next(order) {
+        | Some(next) => stage = next,
+        | None => return,
+      }
+    }
+  }
+
+  /// Starts `stage`: a branch is asked to stop, and the system closes at
+  /// the last stage.
+  fn enter_end_stage(&self, stage: EndStage) {
+    match stage {
+      | EndStage::UserBranch => {
+        self.close_user_guardian_watch();
+        self.stop_branch(&self.user_guardian().clone());
+      },
+      | EndStage::SystemBranch(SystemDown::First) => {
         let loggers = self
           .inner
           .with(|s| {
@@ -8021,39 +8037,55 @@ impl SharedTables {
         for logger in loggers {
           self.stop(&logger);
         }
-        let system = self.system_guardian.clone();
-        self.drive_branch(&system);
-        self.tell_guardian(&system);
-        self.deliver_pending_notices();
-        self.close_user_guardian_watch();
-        let user = self.user_guardian().clone();
-        self.drive_branch(&user);
-        self.tell_guardian(&user);
-        self.deliver_pending_notices();
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::SystemBranch(SystemDown::AfterHooks) => {
+        let stream = self.inner.with(|s| {
+          s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
+          s.event_stream.clone()
+        });
+        let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
+        for logger in loggers {
+          self.stop(&logger);
+        }
+        self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::RootBranch => {
         self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-        let root = self.root_guardian.clone();
-        self.drive_branch(&root);
-        self.tell_guardian(&root);
-        self.finish_termination();
-        self.inner.with(|s| s.lifecycle.end_terminating());
-        fatal.disarm();
-        return;
-      }
-      self.close_user_guardian_watch();
-      let user = self.user_guardian().clone();
-      self.drive_branch(&user);
-      self.tell_guardian(&user);
-      self.deliver_pending_notices();
-      self.begin_system_guardian_terminating();
+        self.stop_branch(&self.root_guardian.clone());
+      },
+      | EndStage::Finish => self.finish_termination(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Terminating {
-      self.drive_termination_hooks();
+  }
+
+  /// Drives the manual work until `stage` is complete, and returns whether
+  /// the end goes on. Only the termination hooks make it wait: with no work
+  /// left and a hook still to answer, the system guardian stays
+  /// terminating.
+  fn drive_end_stage(&self, stage: EndStage) -> bool {
+    match stage {
+      | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.drive_branch(&self.root_guardian.clone()),
+      | EndStage::UserNotices | EndStage::SystemNotices(_) => self.deliver_pending_notices(),
+      | EndStage::Hooks => return self.drive_termination_hooks(),
+      | EndStage::Finish => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Stopped {
-      self.finish_system_guardian();
+    true
+  }
+
+  /// Ends `stage`: a branch that has stopped tells its guardian's watchers,
+  /// and the ordinary end hands `/user`'s end to the system guardian.
+  fn leave_end_stage(&self, stage: EndStage, order: TerminationOrder) {
+    match stage {
+      | EndStage::UserBranch => self.tell_guardian(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.tell_guardian(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.tell_guardian(&self.root_guardian.clone()),
+      | EndStage::UserNotices if order == TerminationOrder::UserFirst => self.begin_system_guardian_terminating(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) | EndStage::Finish => {},
     }
-    self.inner.with(|s| s.lifecycle.end_terminating());
-    fatal.disarm();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -8135,9 +8167,10 @@ impl SharedTables {
     })
   }
 
-  /// Drives the manual work until the branch below `guardian` has finished.
+  /// Drives the manual work until the branch below `guardian` has finished,
+  /// asking it to stop again whenever the work runs out. It gives up after
+  /// four idle rounds.
   fn drive_branch(&self, guardian: &ActorRef) {
-    self.stop_branch(guardian);
     let mut idle_rounds = 0;
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
