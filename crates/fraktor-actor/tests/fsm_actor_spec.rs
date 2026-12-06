@@ -129,14 +129,18 @@ fn runs_on_termination_with_updated_state_upon_stop_with_reason_and_data() {
     let test_actor = test_actor.clone();
     let mut fsm: Fsm<i32, Option<String>> = Fsm::new();
     fsm.start_with(1, None);
-    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, event: &Message, data: &Option<String>| {
-      match (event.downcast_ref::<i32>(), data) {
+    fsm.when(
+      1,
+      |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, event: &Message, data: &Option<String>| match (
+        event.downcast_ref::<i32>(),
+        data,
+      ) {
         | (Some(2), None) => {
           Some(FsmState::stop_with_reason_and_data(FsmStopReason::Normal, Some(EXPECTED.to_string())))
         },
         | _ => None,
-      }
-    });
+      },
+    );
     fsm.on_termination(move |_context, reason, state, data| {
       if matches!(reason, FsmStopReason::Normal) && *state == 1 && data.as_deref() == Some(EXPECTED) {
         test_actor.tell("green", test_actor.clone());
@@ -178,12 +182,13 @@ fn cancels_all_timers_when_terminated() {
     let handler_cell = Arc::clone(&handler_cell);
     let mut fsm: Fsm<&'static str, ()> = Fsm::new();
     fsm.start_with("not-started", ());
-    fsm.when("not-started", |_context: &mut ActorContext<'_>, _view: &FsmView<&'static str>, event: &Message, _: &()| {
-      match word(event)? {
+    fsm.when(
+      "not-started",
+      |_context: &mut ActorContext<'_>, _view: &FsmView<&'static str>, event: &Message, _: &()| match word(event)? {
         | "start" => Some(FsmState::goto("started").replying("starting")),
         | _ => None,
-      }
-    });
+      },
+    );
     fsm.when_with_state_timeout(
       "started",
       Some(Duration::from_secs(10)),

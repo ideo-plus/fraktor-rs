@@ -159,6 +159,10 @@ impl World {
   }
 }
 
+fn word(event: &Message) -> Option<&'static str> {
+  event.downcast_ref::<&'static str>().copied()
+}
+
 /// State 1 holds a counter. `bump` adds one with a `stay`, `go` moves to state
 /// 2, `miss` goes to a state with no state function, `stop`, `shutdown`,
 /// `fail`, and `fail-with-data` stop, `bye` stops with a reply, and `panic`
@@ -167,22 +171,20 @@ fn machine(log: Log) -> Fsm<u8, u32> {
   let mut fsm = Fsm::new();
   fsm.with_state_display();
   fsm.start_with(1, 0);
-  fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, data: &u32| {
-    match *event.downcast_ref::<&'static str>()? {
-      | "bump" => Some(FsmState::stay().using(data + 1)),
-      | "go" => Some(FsmState::goto(2)),
-      | "miss" => Some(FsmState::goto(NOWHERE)),
-      | "stop" => Some(FsmState::stop()),
-      | "shutdown" => Some(FsmState::stop_with_reason(FsmStopReason::Shutdown)),
-      | "fail" => Some(FsmState::stop_with_reason(FsmStopReason::failure("boom"))),
-      | "fail-with-data" => Some(FsmState::stop_with_reason_and_data(FsmStopReason::failure("boom"), 77)),
-      | "bye" => Some(FsmState::stop().replying("bye")),
-      | "panic" => panic!("the state function fails"),
-      | _ => None,
-    }
+  fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, data: &u32| match word(event)? {
+    | "bump" => Some(FsmState::stay().using(data + 1)),
+    | "go" => Some(FsmState::goto(2)),
+    | "miss" => Some(FsmState::goto(NOWHERE)),
+    | "stop" => Some(FsmState::stop()),
+    | "shutdown" => Some(FsmState::stop_with_reason(FsmStopReason::Shutdown)),
+    | "fail" => Some(FsmState::stop_with_reason(FsmStopReason::failure("boom"))),
+    | "fail-with-data" => Some(FsmState::stop_with_reason_and_data(FsmStopReason::failure("boom"), 77)),
+    | "bye" => Some(FsmState::stop().replying("bye")),
+    | "panic" => panic!("the state function fails"),
+    | _ => None,
   });
   fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
-    match *event.downcast_ref::<&'static str>()? {
+    match word(event)? {
       | "back" => Some(FsmState::goto(1)),
       | _ => None,
     }
