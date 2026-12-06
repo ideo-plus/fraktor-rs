@@ -112,7 +112,7 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}
-          SHIFT_LEFT_SINCE: "2026-12-06T06:00:00Z"
+          SHIFT_LEFT_SINCE: "2026-12-06T12:00:00Z"
         run: |
           if [[ "$EVENT" == merge_group ]]; then
             args=(merge-group --base "$GROUP_BASE" --head "$GROUP_HEAD" --head-ref "$GROUP_REF")
