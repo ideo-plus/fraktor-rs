@@ -190,6 +190,13 @@ impl Input {
     system.run_until_idle();
     match spawn(&mut system, parent.as_ref(), self.props()) {
       | Ok(head) => {
+        system.run_until_idle();
+        // A top-level pool whose routee is refused is attached and then fails
+        // the user guardian when it starts, which shuts the system down
+        // (#1205); no pool is left, as for a child pool that is refused.
+        if parent.is_none() && system.is_terminated() {
+          return (Vec::new(), String::new());
+        }
         let observed = observe_mailboxes(&mut system, &head);
         let growth = if self.grow { grow(&mut system, &head) } else { String::new() };
         (observed, growth)

@@ -326,6 +326,26 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.function_ref(name, handler))
   }
 
+  /// Starts the unsubscriber of the event stream whose table is `bus`, a
+  /// handle like [`function_ref`](Self::function_ref), and records the
+  /// table in the same borrow, so the executor knows which notices the
+  /// unsubscriber waits for before it watches any subscriber.
+  pub(crate) fn unsubscriber_ref<H>(
+    &self,
+    name: &str,
+    bus: &crate::kernel::event::EventStreamBusWeak,
+    handler: H,
+  ) -> ActorRef
+  where
+    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+  {
+    Executor::lend(&self.upgrade(), |executor| {
+      let unsubscriber = executor.function_ref(name, handler);
+      executor.record_unsubscriber(&unsubscriber, bus);
+      unsubscriber
+    })
+  }
+
   /// Registers `callback` to run with the handle of every actor that stops.
   ///
   /// Mirrors the notification that Pekko's `ActorClassificationUnsubscriber`
@@ -427,6 +447,27 @@ impl WeakActorSystem {
   /// reply address and a `/system/<name>` function reference stop immediately.
   pub fn stop(&self, target: &ActorRef) {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
+  }
+
+  /// Returns whether `target` is an actor or a function reference of this
+  /// system.
+  pub(crate) fn owns(&self, target: &ActorRef) -> bool {
+    Executor::lend(&self.upgrade(), |executor| executor.owns(target))
+  }
+
+  /// Returns whether the system's scheduler has closed, which it does when
+  /// the system ends; a system that is gone has closed it too.
+  pub(crate) fn scheduler_is_closed(&self) -> bool {
+    self.scheduler.upgrade().is_none_or(|scheduler| scheduler.is_closed())
+  }
+
+  /// Terminates the system without running its coordinated shutdown.
+  ///
+  /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`),
+  /// which the coordinated shutdown calls in its last phase. Calling it again
+  /// changes nothing.
+  pub(crate) fn final_terminate(&self) {
+    Executor::lend(&self.upgrade(), |executor| executor.terminate_system());
   }
 
   /// Asks the guardian of `target` to stop it, from any thread, when `target`

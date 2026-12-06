@@ -39,6 +39,7 @@ use crate::kernel::{
   message::{Envelope, Message},
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::PanicPayload;
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
 pub(crate) struct DeferredReply {
@@ -233,6 +234,9 @@ pub(crate) struct ActorCell {
   failed_start: bool,
   failed_fatally: bool,
   failed_message: Option<FailedMessage>,
+  /// What the mailbox queue of an attached actor threw, which its `Create`
+  /// raises (Pekko's `initWithFailure`).
+  creation_failure: Option<PanicPayload>,
   /// Per-actor mutable state lent to `ActorContext` (DeathWatch, stash,
   /// capacities, and deferred stop-and-reply messages).
   pub(crate) local: CellLocalState,
@@ -266,6 +270,7 @@ impl ActorCell {
       failed_start: false,
       failed_fatally: false,
       failed_message: None,
+      creation_failure: None,
       local: CellLocalState::new(capacities),
       system_stash: VecDeque::new(),
       perpetrator: None,
@@ -559,6 +564,17 @@ impl ActorCell {
   /// is no instance, which a retry of the start clears.
   pub(crate) fn has_failed_start(&self) -> bool {
     self.failed_start
+  }
+
+  /// Keeps what the mailbox queue threw, for the first `Create` to raise as
+  /// the failure of the actor's initialization.
+  pub(crate) fn fail_creation(&mut self, payload: PanicPayload) {
+    self.creation_failure = Some(payload);
+  }
+
+  /// Takes what the mailbox queue threw, once.
+  pub(crate) fn take_creation_failure(&mut self) -> Option<PanicPayload> {
+    self.creation_failure.take()
   }
 
   /// Records that the start failed.

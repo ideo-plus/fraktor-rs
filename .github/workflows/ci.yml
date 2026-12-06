@@ -27,7 +27,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, bug-pr-mbt]
+        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, bug-pr-mbt, ignored-tests]
         default: all
       pr_numbers:
         description: PRs that jobs=bug-pr-mbt judges, separated by spaces
@@ -44,7 +44,13 @@ env:
 jobs:
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
-    runs-on: ubuntu-latest
+    # The merge queue's check runs on the ephemeral self-hosted runners, like
+    # quint (specs) and (fixtures) (#1469, #1505; their setup lives in
+    # ideo-plus/actions-runner), which takes it out of GitHub's runner limit.
+    # Pull requests and the rest stay on GitHub. A job with the self-hosted
+    # labels never falls back, so if those runners are down, replace this
+    # expression with ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # About 3x the slowest recent successful run (18.0 minutes in the 25 runs
     # on 2026-12-06; #1543). This bounds the job's run time instead of the
     # 6-hour default; a test that runs out of memory before then is still
@@ -93,11 +99,34 @@ jobs:
             echo '::error::The merge group base is not on the first-parent chain of the merge group head.'
             exit 1
           fi
+      # A PR that closes the issue an ignored test waits for removes that
+      # #[ignore] too, so the test sees the fix (#1557). The merge group run
+      # reads the closing issues of each PR in it; the step above fetched the
+      # group's commits. An issue closed outside a PR is left to the nightly
+      # run of ignored-tests.yml, so closing one by hand never stops every PR.
+      - name: Ignored tests name no issue this PR closes (#1557)
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [[ "$EVENT" == merge_group ]]; then
+            args=(merge-group --repo "$GITHUB_REPOSITORY" --base "$GROUP_BASE" --head "$GROUP_HEAD" --head-ref "$GROUP_REF")
+          else
+            args=(pr --repo "$GITHUB_REPOSITORY" --number "$PR_NUMBER")
+          fi
+          python3 scripts/check_ignored_tests.py --annotate "${args[@]}"
       - name: Report Quint and MBT gaps
         shell: bash
         run: |
           python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 scripts/report_qnt_gaps_test.py EvidencePolicyTests
+          git fetch --no-tags --depth=2 origin $(cd scripts && python3 -c 'import report_qnt_gaps_test as t; print(t.REPORT_INTRO, t.PR_820)')
+          python3 scripts/report_qnt_gaps_test.py
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -251,24 +280,6 @@ jobs:
           for dir in crates/*/; do
             cargo run --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}"
           done
-      # lock-callback is off by default while main still has violations
-      # (#1266, tools/syn-check/notes/lock-callback.md). It runs here as a
-      # warning: the violations go to the job summary and the step never
-      # fails the job.
-      - name: syn checker warnings (lock-callback)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          {
-            echo '### syn-check lock-callback（警告、#1266）'
-            echo
-            echo '```text'
-            for dir in crates/*/; do
-              cargo run --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
-            done
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
       # Lists the `pub` items this PR adds, in the job summary, so that the
       # items of PRs merged in parallel can be checked for overlap (#279).
       # It only reports: it never fails the job. The checkout is the test
@@ -283,7 +294,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
           uv run python3 scripts/pub_api_diff.py --base "$BASE_SHA" --head HEAD --summary "$GITHUB_STEP_SUMMARY"
-      # Every replay of mbt-replays.json that names this job must be selected
+      # Every replay of mbt-replays/ that names this job must be selected
       # by its step, from the lists the wrapped cargo test commands left (#922).
       - name: MBT replays are selected
         if: ${{ !cancelled() }}
@@ -349,14 +360,12 @@ jobs:
     name: quint (${{ matrix.part }})
     needs: quint-parts
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
-    # The merge queue's specs and fixtures parts run on the ephemeral
-    # self-hosted runners (#1469, #1505; their setup lives in
-    # ideo-plus/actions-runner), which takes them out of GitHub's runner limit;
-    # everything else stays on GitHub. The mbt part waits for #1473, which
-    # fails only on Linux arm64. A job with the self-hosted labels never falls
-    # back, so if those runners are down, replace this expression with
-    # ubuntu-latest.
-    runs-on: ${{ (github.event_name == 'merge_group' && (matrix.part == 'specs' || matrix.part == 'fixtures')) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # The merge queue's quint parts run on the ephemeral self-hosted runners
+    # (#1469, #1505, #1571; their setup lives in ideo-plus/actions-runner),
+    # which takes them out of GitHub's runner limit; everything else stays on
+    # GitHub. A job with the self-hosted labels never falls back, so if those
+    # runners are down, replace this expression with ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -373,84 +382,10 @@ jobs:
           cache: npm
       - name: npm ci
         run: npm ci
-      # quint's default backend is a Rust evaluator that quint downloads on first
-      # use through the unauthenticated GitHub releases API, and only from the
-      # first page of that listing. The evaluator is cached here, and fetched with
-      # the job token on a cache miss, so quint finds it and never calls the API.
-      # The release assets are mutable, so the archive and the executable are
-      # checked against sha256 digests pinned per evaluator version and
-      # architecture; a quint upgrade that brings a new evaluator version fails
-      # until its digests are added below.
-      - name: Rust evaluator version
-        id: evaluator
-        run: |
-          if [ "$RUNNER_OS" != Linux ]; then
-            echo "::error::the evaluator digests below are for Linux, not $RUNNER_OS"
-            exit 1
-          fi
-          version=$(node -p "require('@informalsystems/quint/dist/src/rust/binaryManager.js').QUINT_EVALUATOR_VERSION")
-          case $version/$RUNNER_ARCH in
-            v0.8.0/X64)
-              target=x86_64-unknown-linux-gnu
-              archive_sha256=774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
-              executable_sha256=e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0
-              ;;
-            v0.8.0/ARM64)
-              target=aarch64-unknown-linux-gnu
-              archive_sha256=bba4edec6fc51a0491cc54add445b7204819cbcb013bd32222f5e97c00f126ef
-              executable_sha256=5482f85645f6cd9dfc19cdba8e2fe2592ff7f6a246074e96d3c770ab68cc91c7
-              ;;
-            *)
-              echo "::error::no pinned digests for Rust evaluator $version on $RUNNER_ARCH; add them to ci.yml"
-              exit 1
-              ;;
-          esac
-          {
-            echo "version=$version"
-            echo "target=$target"
-            echo "dir=$HOME/.quint/rust-evaluator-$version"
-            echo "archive_sha256=$archive_sha256"
-            echo "executable_sha256=$executable_sha256"
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v5
-        id: evaluator_cache
+      # The pinned Rust evaluator of quint (#1557 moved its steps into the action).
+      - uses: ./.github/actions/quint-evaluator
         with:
-          path: ${{ steps.evaluator.outputs.dir }}
-          key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-${{ steps.evaluator.outputs.version }}-${{ steps.evaluator.outputs.executable_sha256 }}
-      - name: fetch the Rust evaluator
-        if: steps.evaluator_cache.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.evaluator.outputs.version }}
-          DIR: ${{ steps.evaluator.outputs.dir }}
-          TARGET: ${{ steps.evaluator.outputs.target }}
-          ARCHIVE_SHA256: ${{ steps.evaluator.outputs.archive_sha256 }}
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/quint_evaluator.tar.gz"
-          # A merge group run cannot read another merge group's cache, and the
-          # runs on main that save it are X64, so the ARM64 runs download here
-          # every time; a transient error of the API (an HTTP 502 failed a
-          # merge group on 2026-12-06) is tried again.
-          for attempt in 1 2 3; do
-            if gh release download "evaluator/$VERSION" --repo informalsystems/quint \
-                 --pattern "quint_evaluator-$TARGET.tar.gz" --output "$archive" --clobber; then
-              break
-            fi
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            sleep $((attempt * 10))
-          done
-          echo "$ARCHIVE_SHA256  $archive" | sha256sum -c -
-          mkdir -p "$DIR"
-          tar -xzf "$archive" -C "$DIR"
-      - name: check the Rust evaluator
-        env:
-          DIR: ${{ steps.evaluator.outputs.dir }}
-          EXECUTABLE_SHA256: ${{ steps.evaluator.outputs.executable_sha256 }}
-        run: |
-          set -euo pipefail
-          test -x "$DIR/quint_evaluator"
-          echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c -
+          token: ${{ github.token }}
       - name: quint typecheck, test, and a short run
         if: ${{ matrix.part == 'specs' }}
         run: bash scripts/quint-check-specs.sh
@@ -559,7 +494,7 @@ jobs:
       # the check of the replays at the end of the job (#922).
       - name: kernel unit tests with the blocking waits (#950)
         run: python3 scripts/mbt_test_selection.py --job kernel-no-std run --step "kernel unit tests with the blocking waits (#950)" -- cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api
-      # Every replay of mbt-replays.json that names this job must be selected
+      # Every replay of mbt-replays/ that names this job must be selected
       # by its step, from the lists the wrapped cargo test commands left (#922).
       - name: MBT replays are selected
         if: ${{ !cancelled() }}
@@ -822,3 +757,13 @@ jobs:
             python3 scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" pr --number "$number" --base origin/main | tee -a "$GITHUB_STEP_SUMMARY"
             python3 scripts/bug_pr_shift_left.py --repo "$GITHUB_REPOSITORY" --annotate pr --number "$number" --base origin/main | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # The nightly run of ignored-tests.yml, on a branch (#1557). Like
+  # cargo-mutants, only a run that names it starts it.
+  ignored-tests:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'ignored-tests' }}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ./.github/workflows/ignored-tests.yml

@@ -335,12 +335,7 @@ struct Fixture(PathBuf);
 
 impl Fixture {
   fn new(name: &str) -> Self {
-    // Outside every Cargo target directory: the fixture's own `cargo metadata`
-    // inherits the caller's CARGO_TARGET_DIR, and archunit never scans it.
-    let root = std::env::temp_dir().join(format!("actor-architecture-{}-{name}", std::process::id()));
-    drop(fs::remove_dir_all(&root));
-    fs::create_dir_all(&root).expect("create fixture workspace");
-    let fixture = Self(root);
+    let fixture = Self(reserve_root(name));
     fs::write(fixture.0.join("Cargo.toml"), "[workspace]\nresolver = '2'\nmembers = ['crates/*']\n")
       .expect("write workspace manifest");
     fixture.manifest(PORT, &[]);
@@ -399,6 +394,24 @@ impl Fixture {
       self.0.display(),
       project.target_directory().display()
     );
+  }
+}
+
+/// Creates a directory this fixture owns, outside every Cargo target
+/// directory: the fixture's own `cargo metadata` inherits the caller's
+/// CARGO_TARGET_DIR, and archunit never scans it. `create_dir` refuses an
+/// existing path, so the fixture never writes into or removes a tree it did
+/// not create.
+fn reserve_root(name: &str) -> PathBuf {
+  let base = std::env::temp_dir();
+  let mut attempt = 0_u32;
+  loop {
+    let root = base.join(format!("actor-architecture-{}-{name}-{attempt}", std::process::id()));
+    match fs::create_dir(&root) {
+      | Ok(()) => return root,
+      | Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create fixture workspace {}: {error}", root.display()),
+    }
   }
 }
 

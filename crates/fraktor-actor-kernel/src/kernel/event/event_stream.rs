@@ -272,7 +272,7 @@ impl EventStream {
     let bus = self.bus.clone();
     let debug = self.debug;
     let name = format!("{UNSUBSCRIBER_NAME}-{}", UNSUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed));
-    self.system.function_ref(&name, move |_sender: &ActorRef, message: Message| {
+    self.system.unsubscriber_ref(&name, &self.bus.downgrade(), move |_sender: &ActorRef, message: Message| {
       let Some(terminated) = message.downcast_ref::<Terminated>() else {
         return;
       };
@@ -446,7 +446,7 @@ impl EventStream {
 
   /// Names the caller's execution context for the logging guard: the one
   /// the execution host names, or else the one the boundary names.
-  fn context(&self) -> Option<usize> {
+  pub(crate) fn context(&self) -> Option<usize> {
     crate::kernel::execution_host::context_id()
       .or_else(|| self.boundary.as_ref().and_then(|boundary| boundary.reentry_context_id()))
   }
@@ -547,6 +547,9 @@ impl EventStream {
       bus: self.bus.downgrade(),
     };
     let envelope = Envelope::new(unsubscriber.clone(), Message::new(notice), unsubscriber);
+    // The executor holds a `Terminated` for the unsubscriber while a notice
+    // posted before it is not handled yet.
+    self.bus.notice_posted();
     match &self.gate {
       | Some(gate) => gate.post(&**boundary, envelope),
       | None => boundary.post(envelope),

@@ -63,6 +63,12 @@ mod stage4b_tests;
 #[cfg(test)]
 mod pre_restart_exception_tests;
 
+/// The replay of `unsubscriber_turn_order.qnt` (#1429). It drives the executor
+/// through the private `executor` field, so that an unsubscriber debug
+/// publication stays open while its subscriber stops.
+#[cfg(test)]
+mod unsubscriber_turn_order_mbt_test;
+
 struct QueueBoundary {
   queue: Mutex<VecDeque<Envelope>>,
 }
@@ -3152,4 +3158,179 @@ fn the_event_stream_debug_setting_makes_the_system_stream_publish_subscriptions(
 #[test]
 fn the_system_stream_publishes_no_subscription_without_the_event_stream_debug_setting() {
   assert!(subscription_debug_texts(ActorSystemSetup::empty()).is_empty());
+}
+
+/// A subscriber the unsubscriber watched at its start, which then subscribes
+/// again and stops before the executor takes that Register, gets the
+/// `watching` record of the Register before the records of its termination
+/// (#1429): the executor knows the unsubscriber's notices from its creation,
+/// not from the first notice it takes.
+#[test]
+fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(crate::kernel::actor::DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("UnsubscriberStartWatch", Arc::new(ChannelBoundary::new()), setup);
+  let stream = crate::kernel::event::EventStream::new(system.downgrade(), true);
+  let records = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&records);
+  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      recorded.lock().unwrap().push(debug.message().to_string());
+    }
+  });
+  let subscriber = system.function_ref("subscriber", |_sender: &ActorRef, _message: Message| {});
+  let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
+  assert!(stream.subscribe(Some(recorder), debug_channel));
+  assert!(stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  // The watches of a system start: made at once, with no notice.
+  let (unsubscriber, subscribers) = stream.start_unsubscriber_at_system_start();
+  crate::kernel::executor::Executor::lend(&system.executor, |executor| {
+    for watched in &subscribers {
+      executor.watch(&unsubscriber, watched);
+    }
+  });
+  assert!(stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u16>()));
+
+  system.stop(&subscriber);
+  system.run_until_idle();
+
+  let path = subscriber.path().to_string();
+  let watching = alloc::format!("watching {path} ");
+  let unsubscribe = alloc::format!("unsubscribe {path} ");
+  let records = records.lock().unwrap();
+  let position = |prefix: &str| records.iter().position(|record| record.starts_with(prefix));
+  let (watching_at, unsubscribe_at) = (position(&watching), position(&unsubscribe));
+  assert!(watching_at.is_some() && unsubscribe_at.is_some(), "records: {records:?}");
+  assert!(watching_at < unsubscribe_at, "the Terminated overtook the posted Register: {records:?}");
+}
+
+/// When the unsubscriber's handling of one held `Terminated` unwinds - a
+/// `Debug` subscriber that panics on its record - the deaths held behind it
+/// stay held and the next driver hands them over (#1429): the stopped
+/// subscriber after it is still taken out of the stream.
+#[test]
+fn a_panic_on_one_held_death_leaves_the_later_held_deaths_for_the_next_driver() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(crate::kernel::actor::DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("HeldDeathPanic", Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  let records = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&records);
+  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      recorded.lock().unwrap().push(debug.message().to_string());
+    }
+  });
+  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
+  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
+  let trigger = alloc::format!("unsubscribe {} ", first.path());
+  let panicker = system.function_ref("panicker", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      if debug.message().starts_with(&trigger) {
+        panic!("debug recipient fails");
+      }
+    }
+  });
+  let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
+  assert!(stream.subscribe(Some(recorder), debug_channel));
+  assert!(stream.subscribe(Some(panicker), debug_channel));
+  system.run_until_idle();
+  // Both Registers wait at the boundary when the subscribers stop, so both
+  // deaths are held and handed over together after the last Register.
+  assert!(stream.subscribe(Some(first.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  assert!(stream.subscribe(Some(second.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  system.stop(&first);
+  system.stop(&second);
+
+  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle()));
+  assert!(unwound.is_err(), "the Debug subscriber did not panic");
+  system.run_until_idle();
+
+  let unsubscribe = alloc::format!("unsubscribe {} ", second.path());
+  let records = records.lock().unwrap();
+  assert!(
+    records.iter().any(|record| record.starts_with(&unsubscribe)),
+    "the death held behind the panic was lost: {records:?}"
+  );
+}
+
+/// A death that reaches the unsubscriber while a driver is handing its held
+/// deaths over waits behind them (#1429): a `Debug` subscriber that stops a
+/// third subscriber on the first record does not start a second release that
+/// hands the second death over inside the first one's handling.
+#[test]
+fn a_death_during_a_release_of_held_deaths_waits_behind_them() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(crate::kernel::actor::DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("HeldDeathRelease", Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  let records = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&records);
+  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      recorded.lock().unwrap().push(debug.message().to_string());
+    }
+  });
+  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
+  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
+  let third = system.function_ref("third", |_sender: &ActorRef, _message: Message| {});
+  let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
+  assert!(stream.subscribe(Some(recorder), debug_channel));
+  assert!(stream.subscribe(Some(third.clone()), crate::kernel::event::EventClass::of::<u16>()));
+  let weak = system.downgrade();
+  let trigger = alloc::format!("unsubscribe {} ", first.path());
+  let stopped = third.clone();
+  let stopper = system.function_ref("stopper", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      if debug.message().starts_with(&trigger) {
+        weak.stop(&stopped);
+      }
+    }
+  });
+  assert!(stream.subscribe(Some(stopper), debug_channel));
+  system.run_until_idle();
+  assert!(stream.subscribe(Some(first.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  assert!(stream.subscribe(Some(second.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  system.stop(&first);
+  system.stop(&second);
+  system.run_until_idle();
+
+  let records = records.lock().unwrap();
+  let naming = |actor: &ActorRef| {
+    let path = alloc::format!("{} ", actor.path());
+    records.iter().enumerate().filter(move |(_, record)| record.contains(&path)).map(|(at, _)| at)
+  };
+  let first_last = naming(&first).max();
+  let second_first = naming(&second)
+    .filter(|&at| !records[at].starts_with("subscribing"))
+    .filter(|&at| !records[at].starts_with("watching"))
+    .min();
+  let third_terminated =
+    records.iter().position(|record| record.starts_with(&alloc::format!("unsubscribe {} ", third.path())));
+  assert!(first_last.is_some() && second_first.is_some() && third_terminated.is_some(), "records: {records:?}");
+  assert!(first_last < second_first, "the second death was handed over inside the first one's handling: {records:?}");
+  assert!(second_first < third_terminated, "the later death overtook a held one: {records:?}");
+}
+
+#[test]
+fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
+  use crate::kernel::actor::logging::{Info, LogEvent, LogLevel};
+  use crate::kernel::event::EventClass;
+
+  let mut system = system("LogConfiguration");
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let logs = Arc::clone(&seen);
+  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+    logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()));
+
+  system.log_configuration();
+  system.run_until_idle();
+
+  let logs = seen.lock().unwrap();
+  assert_eq!(logs.len(), 1);
+  assert_eq!(logs[0].level(), LogLevel::Info);
+  assert_eq!(logs[0].log_source(), "org.apache.pekko.actor.ActorSystemImpl(LogConfiguration)");
+  assert_eq!(logs[0].message(), system.settings().to_string());
 }

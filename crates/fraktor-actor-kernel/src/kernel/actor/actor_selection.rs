@@ -81,8 +81,36 @@ fn parse_elements(path: &ActorPath) -> Vec<SelectionPathElement> {
     .collect()
 }
 
+/// Splits a `name#uid` element into the name and the uid, an element without
+/// `#` naming any incarnation.
+///
+/// Mirrors `ActorCell.splitNameAndUid`.
+///
+/// # Panics
+///
+/// Panics when the text after `#` is not an `i32`, where the original's
+/// `Integer.valueOf` throws a `NumberFormatException` out of the `tell`.
+fn split_name_and_uid(element: &str) -> (&str, i32) {
+  match element.split_once('#') {
+    | None => (element, UNDEFINED_UID),
+    | Some((name, uid)) => match uid.parse() {
+      | Ok(uid) => (name, uid),
+      | Err(_) => panic!("For input string: \"{uid}\""),
+    },
+  }
+}
+
+/// Builds the path of the empty reference an unresolved selection goes to.
+///
+/// Mirrors `ref.path / sel.elements.map(_.toString)` in
+/// `ActorSelection.deliverSelection`: Pekko's `ActorPath./` splits a `#uid`
+/// off each element (`ActorCell.splitNameAndUid`), so an element that a string
+/// path carried with a fragment names the actor without it.
 fn build_empty_path(anchor_path: &ActorPath, elements: &[SelectionPathElement]) -> ActorPath {
-  elements.iter().fold(anchor_path.clone(), |acc, element| acc.with_child(element.as_str()))
+  elements.iter().fold(anchor_path.clone(), |acc, element| {
+    let name = element.as_str().split('#').next().unwrap_or_default();
+    acc.with_child(name)
+  })
 }
 
 /// The envelope a selection posts to its shard when a path cannot be resolved
@@ -270,8 +298,9 @@ impl ActorSelection {
           }
           current = parent;
         },
-        | SelectionPathElement::ChildName(name) => {
-          let Some(child) = actors.get_single_child(&current.path(), name) else {
+        | SelectionPathElement::ChildName(element) => {
+          let (name, uid) = split_name_and_uid(element);
+          let Some(child) = actors.get_single_child(&current, name, uid) else {
             if !wildcard_fan_out {
               self.post_unresolved(anchor.path(), elements.to_vec(), message, sender, false);
             }
@@ -285,7 +314,7 @@ impl ActorSelection {
         },
         | SelectionPathElement::ChildPattern { pattern, .. } => {
           let matching: Vec<ActorRef> = actors
-            .children_of(&current.path())
+            .current_children_of(&current)
             .into_iter()
             .filter(|child| pattern.matches(child.path().name()))
             .collect();

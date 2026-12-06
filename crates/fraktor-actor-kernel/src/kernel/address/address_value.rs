@@ -50,6 +50,11 @@ impl Address {
     Self::from_parts(protocol, system, Some(host.to_string()), Some(port))
   }
 
+  /// Creates an address from optional host and port parts (`None` for Pekko `null`).
+  pub fn with_optional_host_port(protocol: &str, system: &str, host: Option<&str>, port: Option<u16>) -> Self {
+    Self::from_parts(protocol, system, host.map(ToString::to_string), port)
+  }
+
   pub(crate) fn from_parts(protocol: &str, system: &str, host: Option<String>, port: Option<u16>) -> Self {
     Self { protocol: protocol.to_string(), system: system.to_string(), host, port }
   }
@@ -72,6 +77,30 @@ impl Address {
   /// Returns the port, which is present only together with a host.
   pub fn port(&self) -> Option<u16> {
     self.port
+  }
+
+  /// Returns `true` when this address is locally scoped (no host).
+  pub fn has_local_scope(&self) -> bool {
+    self.host.is_none()
+  }
+
+  /// Returns `true` when this address has global scope (host is present).
+  pub fn has_global_scope(&self) -> bool {
+    self.host.is_some()
+  }
+
+  /// Returns `system` or `system@host:port` without the `protocol://` prefix.
+  pub fn host_port(&self) -> String {
+    let mut rendered = self.system.clone();
+    if let Some(host) = &self.host {
+      rendered.push('@');
+      rendered.push_str(host);
+    }
+    if let Some(port) = self.port {
+      rendered.push(':');
+      rendered.push_str(&port.to_string());
+    }
+    rendered
   }
 
   /// Reports whether the host contains characters that a URI would reject.

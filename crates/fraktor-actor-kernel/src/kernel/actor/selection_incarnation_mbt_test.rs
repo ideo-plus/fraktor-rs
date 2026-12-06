@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Model-based tests that replay `specs/selection_incarnation.qnt` traces
+//! against the selections of a system, via `quint-connect`.
+//!
+//! Each trace gets a system with a recorder of dead letters. Incarnation `k`
+//! is an actor named `anchor` under the user guardian that creates a child
+//! `child` as it starts; the child reports `k` for every message it gets.
+//!
+//! - `spawn`: creates the next incarnation of `anchor`.
+//! - `stop`: stops the live incarnation and runs until it terminated.
+//! - `makeSelection`: the live incarnation makes
+//!   `context.actor_selection_from_string("child")`, which the driver holds.
+//! - `sendHeld` and `bugSendHeld`: a message to the held selection.
+//! - `sendByUid(k)` and `bugSendByUid(k)`: a message to
+//!   `/user/anchor/child#<uid of the child of k>`.
+//!
+//! After each step the system runs until idle. `delivered` is read from what
+//! the system did with the last message: the incarnation whose child got it,
+//! 0 when a dead letter was published instead, and -1 when the step sent
+//! nothing. The other fields are the driver's own record of the trace.
+//!
+//! The negative controls replay the spec's broken sends, which reach the
+//! child of whichever incarnation holds the path; the selection reaches dead
+//! letters instead, so the replay stops on `delivered`.
+
+use alloc::{format, string::String, vec::Vec};
+use std::sync::{mpsc, Mutex};
+
+use quint_connect::{
+  runner::{run_test, Config, RunConfig},
+  Driver, Result, State, Step,
+};
+use serde::Deserialize;
+
+use crate::kernel::{
+  actor::{Actor, ActorContext, ActorSelection, DeadLetter, Props},
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  event::EventClass,
+  message::Message,
+  sync::Arc,
+  tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
+};
+
+const SPEC: &str = "../../crates/fraktor-actor/specs/selection_incarnation.qnt";
+const SEED: &str = "0x1434";
+const SAMPLES: usize = 60;
+const STEPS: usize = 10;
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct SelectionIncarnationState {
+  live: i64,
+  held: i64,
+  created: i64,
+  delivered: i64,
+  named: i64,
+}
+
+struct Child {
+  incarnation: i64,
+  received: mpsc::Sender<i64>,
+}
+
+impl Actor for Child {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.received.send(self.incarnation).ok();
+  }
+}
+
+struct Anchor {
+  incarnation: i64,
+  received: mpsc::Sender<i64>,
+  children: mpsc::Sender<ActorRef>,
+  selection: Arc<Mutex<Option<ActorSelection>>>,
+}
+
+impl Actor for Anchor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let incarnation = self.incarnation;
+    let received = self.received.clone();
+    let child = context
+      .actor_of(Props::new(move || Child { incarnation, received: received.clone() }), "child")
+      .expect("the child name is free");
+    self.children.send(child).ok();
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    *self.selection.lock().expect("the selection slot is not poisoned") =
+      Some(context.actor_selection_from_string("child"));
+  }
+}
+
+struct World {
+  system: ActorSystem,
+  received_to: mpsc::Sender<i64>,
+  received: mpsc::Receiver<i64>,
+  dead: mpsc::Receiver<()>,
+  selection: Arc<Mutex<Option<ActorSelection>>>,
+  child_uids: Vec<i32>,
+  live: Option<(i64, ActorRef)>,
+  held: Option<(i64, ActorSelection)>,
+  delivered: i64,
+  named: i64,
+}
+
+impl World {
+  fn new() -> Self {
+    let mut system = ActorSystem::new("SelectionIncarnationMbt", Arc::new(ChannelBoundary::new()));
+    let (dead_to, dead) = mpsc::channel();
+    let dead_recorder = system.function_ref("deadLetters", move |_: &ActorRef, message: Message| {
+      if message.is::<DeadLetter>() {
+        dead_to.send(()).ok();
+      }
+    });
+    assert!(
+      system.event_stream().subscribe(Some(dead_recorder), EventClass::of::<DeadLetter>()),
+      "the recorder subscribes"
+    );
+    system.run_until_idle();
+    let (received_to, received) = mpsc::channel();
+    Self {
+      system,
+      received_to,
+      received,
+      dead,
+      selection: Arc::new(Mutex::new(None)),
+      child_uids: Vec::new(),
+      live: None,
+      held: None,
+      delivered: -1,
+      named: 0,
+    }
+  }
+
+  fn spawn(&mut self) -> Result {
+    let incarnation = i64::try_from(self.child_uids.len())? + 1;
+    let (children_to, children) = mpsc::channel();
+    let received = self.received_to.clone();
+    let selection = Arc::clone(&self.selection);
+    let anchor = self
+      .system
+      .actor_of_named(
+        Props::new(move || Anchor {
+          incarnation,
+          received: received.clone(),
+          children: children_to.clone(),
+          selection: Arc::clone(&selection),
+        }),
+        "anchor",
+      )
+      .map_err(|error| std::io::Error::other(format!("the anchor does not start: {error:?}")))?;
+    self.system.run_until_idle();
+    let child = children.try_recv().map_err(|_| std::io::Error::other("the anchor created no child"))?;
+    self.child_uids.push(child.uid());
+    self.live = Some((incarnation, anchor));
+    self.quiet();
+    Ok(())
+  }
+
+  fn stop(&mut self) -> Result {
+    let (_, anchor) = self.live.take().ok_or_else(|| std::io::Error::other("no live anchor to stop"))?;
+    self.system.stop(&anchor);
+    self.system.run_until_idle();
+    self.quiet();
+    Ok(())
+  }
+
+  fn make_selection(&mut self) -> Result {
+    let (incarnation, anchor) = self.live.clone().ok_or_else(|| std::io::Error::other("no live anchor to select"))?;
+    anchor.tell("select", anchor.clone());
+    self.system.run_until_idle();
+    let selection = self
+      .selection
+      .lock()
+      .expect("the selection slot is not poisoned")
+      .take()
+      .ok_or_else(|| std::io::Error::other("the anchor made no selection"))?;
+    self.held = Some((incarnation, selection));
+    self.quiet();
+    Ok(())
+  }
+
+  fn send_held(&mut self) -> Result {
+    let (_, selection) = self.held.clone().ok_or_else(|| std::io::Error::other("no held selection"))?;
+    self.send(&selection, 0);
+    Ok(())
+  }
+
+  fn send_by_uid(&mut self, incarnation: i64) -> Result {
+    let index = usize::try_from(incarnation - 1)?;
+    let uid = self.child_uids.get(index).ok_or_else(|| std::io::Error::other("no such incarnation"))?;
+    let selection = self.system.actor_selection_from_string(&format!("/user/anchor/child#{uid}"));
+    self.send(&selection, incarnation);
+    Ok(())
+  }
+
+  fn send(&mut self, selection: &ActorSelection, named: i64) {
+    let sender = self.system.dead_letters();
+    selection.tell("ping", sender);
+    self.system.run_until_idle();
+    let reached: Vec<i64> = self.received.try_iter().collect();
+    let dead = self.dead.try_iter().count();
+    self.delivered = match (reached.as_slice(), dead) {
+      | ([incarnation], 0) => *incarnation,
+      | ([], 1) => 0,
+      | _ => -2,
+    };
+    self.named = named;
+  }
+
+  /// Forgets what earlier steps left on the channels and marks this step as
+  /// one that sent nothing.
+  fn quiet(&mut self) {
+    while self.received.try_recv().is_ok() {}
+    while self.dead.try_recv().is_ok() {}
+    self.delivered = -1;
+    self.named = 0;
+  }
+}
+
+#[derive(Default)]
+struct SelectionIncarnationDriver {
+  world: Option<World>,
+}
+
+impl SelectionIncarnationDriver {
+  fn world(&mut self) -> Result<&mut World> {
+    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+  }
+}
+
+impl State<SelectionIncarnationDriver> for SelectionIncarnationState {
+  fn from_driver(driver: &SelectionIncarnationDriver) -> Result<Self> {
+    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
+    Ok(Self {
+      live: world.live.as_ref().map_or(0, |(incarnation, _)| *incarnation),
+      held: world.held.as_ref().map_or(0, |(incarnation, _)| *incarnation),
+      created: i64::try_from(world.child_uids.len())?,
+      delivered: world.delivered,
+      named: world.named,
+    })
+  }
+}
+
+impl Driver for SelectionIncarnationDriver {
+  type State = SelectionIncarnationState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    match step.action_taken.as_str() {
+      | "init" => {
+        self.world = Some(World::new());
+        Ok(())
+      },
+      | "spawn" => self.world()?.spawn(),
+      | "stop" => self.world()?.stop(),
+      | "makeSelection" => self.world()?.make_selection(),
+      | "sendHeld" | "bugSendHeld" => self.world()?.send_held(),
+      | "sendByUid" | "bugSendByUid" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.send_by_uid(incarnation)
+      },
+      | other => Err(std::io::Error::other(format!("unexpected selection incarnation action `{other}`")).into()),
+    }
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn selection_incarnation_matches_quint_spec() {
+  run_mbt(
+    "selection_incarnation_matches_quint_spec",
+    SPEC,
+    None,
+    SEED,
+    SAMPLES,
+    STEPS,
+    SelectionIncarnationDriver::default(),
+  );
+}
+
+fn bug_config(step: &str) -> Config<RunConfig> {
+  Config {
+    test_name: format!("selection_incarnation_{step}"),
+    gen_config: RunConfig {
+      spec: String::from(SPEC),
+      main: None,
+      init: None,
+      step: Some(String::from(step)),
+      max_samples: Some(SAMPLES),
+      max_steps: Some(STEPS),
+      seed: String::from(SEED),
+    },
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_traces_that_deliver_to_a_later_incarnation() {
+  assert_all_rejected(["stepBugHeld", "stepBugUid"].map(|step| {
+    rejected_as_named(
+      step,
+      SelectionIncarnationDriver::default(),
+      None,
+      |model, rust| model.delivered != rust.delivered,
+      |observed| run_test(observed, bug_config(step)),
+    )
+  }));
+}

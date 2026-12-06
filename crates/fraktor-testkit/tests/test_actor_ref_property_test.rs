@@ -321,6 +321,7 @@ fn p1_in_context_builds_below_the_supervisor_it_is_given() {
     let guardian = resolve(spec.system(), &user_guardian_path());
     let supervisor = if give_supervisor {
       let started = spec.system_mut().actor_of(Props::new(|| Idle));
+      spec.system_mut().run_until_idle();
       Some(resolve(spec.system(), &started.path().clone()))
     } else {
       None

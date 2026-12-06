@@ -139,7 +139,10 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     self.classic.unwatch(&Self::to_classic(other));
   }
 
-  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T) {
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq,
+  {
     self.classic.watch_with(&Self::to_classic(other), CarriedMessage::new(message));
   }
 }
