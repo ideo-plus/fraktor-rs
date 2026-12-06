@@ -344,7 +344,7 @@ class CheckPrQueueTest(unittest.TestCase):
 
     def test_status_shows_a_ticket_without_a_marker_as_running_while_its_owner_has_a_child(self) -> None:
         self.queue.mkdir()
-        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        sleeper = subprocess.Popen(["sleep", "30"])
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
         older = self.queue / f"{1:020d}-{os.getpid()}.ticket"
@@ -381,7 +381,7 @@ class CheckPrQueueTest(unittest.TestCase):
         # An owner of its own, so no child left over from another test sets the start.
         owner = subprocess.Popen([
             sys.executable, "-c",
-            "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']);"
+            "import subprocess, time; subprocess.Popen(['sleep', '30']);"
             " time.sleep(30)",
         ], start_new_session=True)
         self.addCleanup(owner.wait)
@@ -397,6 +397,28 @@ class CheckPrQueueTest(unittest.TestCase):
         line = next(line for line in listing.splitlines() if line.startswith(f"実行中: pid {owner.pid} /older"))
         self.assertIn(f"（{queue.clock(0)} に並び、", line)
         self.assertTrue(any(f"{moment} から実行）" in line for moment in recent), line)
+
+    def test_a_waiting_owners_own_helpers_are_not_its_command(self) -> None:
+        queue = load_queue_module()
+        table = queue.parse_processes(
+            " 100 1 10:00 /usr/bin/python3\n"
+            " 101 100 00:00 (ps)\n"
+            " 102 100 00:00 /usr/bin/python3\n"
+            " 200 1 10:00 /usr/bin/python3\n"
+            " 201 200 05:00 /bin/bash\n",
+        )
+        self.assertEqual(set(queue.command_starts(table)), {200, 1})
+
+    def test_a_ticket_that_writes_a_repository_is_started_only_by_its_marker(self) -> None:
+        queue = load_queue_module()
+        tickets = [
+            dataclasses.replace(ticket(queue, "00", "o/a"), pid=100),
+            dataclasses.replace(ticket(queue, "01", None), pid=200),
+        ]
+        marked = queue.with_running_owners(tickets, {100: 5.0, 200: 7.0})
+        self.assertEqual([(t.started, t.began) for t in marked], [(False, None), (True, 7.0)])
+        # With the owner of "00" taken for running, "01" and "00" would both start under a limit of 1.
+        self.assertTrue(queue.may_start(marked, 0, 2))
 
     def test_elapsed_seconds_reads_ps_etime(self) -> None:
         queue = load_queue_module()

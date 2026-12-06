@@ -59,9 +59,9 @@ so they may run beside an exclusive ticket, and `status` shows their tickets
 as of unknown state.
 
 A ticket's owner creates <ticket>.started when its command starts, so
-`status` shows a run as running even after the limit drops below it. A ticket
-whose queue process has a child is shown as running too, which covers the
-tickets of older copies that write no marker.
+`status` shows a run as running even after the limit drops below it. Older
+copies write no marker, so a ticket without a repository counts as running
+while its queue process has a child other than the queue's own helpers.
 
 `status` also lists the cargo and rustc processes that run outside the queue:
 those with no ticket owner among their ancestors, with their working
@@ -324,7 +324,8 @@ def command_starts(table: Mapping[int, Process]) -> dict[int, float | None]:
     """Map each process that runs a child other than the queue's helpers to when its oldest such child began."""
     now, starts = time.time(), {}
     for parent, name, elapsed in table.values():
-        if name in HELPER_NAMES:
+        # A child named as its parent is forked but not yet running its own program.
+        if name in HELPER_NAMES or name == table.get(parent, (0, "", None))[1]:
             continue
         began = None if elapsed is None else now - elapsed
         known = starts.get(parent, began)
@@ -363,13 +364,18 @@ def mark_positional(directory: Path) -> None:
 
 
 def with_running_owners(tickets: list[Ticket], starts: Mapping[int, float | None]) -> list[Ticket]:
-    """Mark as started the tickets whose queue process runs a child, as older copies write no marker.
+    """Mark as started the tickets of older copies whose queue process runs a child.
 
-    A ticket without a marker takes its start time from its owner's oldest child.
+    Copies that write a repository also write the started marker, so only the
+    marker counts for their tickets: a waiting owner's own helpers would
+    otherwise make it look started, and then it and the ticket behind it both
+    start, past the limit (2026-12-06). An older copy writes no marker, so its
+    ticket counts as started while its owner runs a child, and takes its start
+    time from the oldest one.
     """
     return [
-        replace(ticket, started=True, began=ticket.began if ticket.began is not None else starts[ticket.pid])
-        if ticket.pid in starts else ticket
+        replace(ticket, started=True, began=starts[ticket.pid])
+        if ticket.repo is None and not ticket.started and ticket.pid in starts else ticket
         for ticket in tickets
     ]
 
@@ -485,12 +491,19 @@ def process_table() -> dict[int, Process]:
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return {}
+    return parse_processes(listing)
+
+
+def parse_processes(listing: str) -> dict[int, Process]:
+    """Read the lines of ps -o pid=,ppid=,etime=,comm=."""
     table = {}
     for line in listing.splitlines():
         fields = line.split(None, 3)
         pid, parent = (count(field) for field in fields[:2]) if len(fields) == 4 else (None, None)
         if pid is not None and parent is not None:
-            table[pid] = (parent, os.path.basename(fields[3].strip()), elapsed_seconds(fields[2]))
+            # ps shows an exited child that is not yet reaped as "(name)".
+            name = os.path.basename(fields[3].strip().removeprefix("(").removesuffix(")"))
+            table[pid] = (parent, name, elapsed_seconds(fields[2]))
     return table
 
 
