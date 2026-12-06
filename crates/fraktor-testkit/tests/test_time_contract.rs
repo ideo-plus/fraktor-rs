@@ -298,7 +298,7 @@ fn a_panicking_within_restores_the_outer_deadline() {
   });
 
   assert!(
-    outer > Duration::from_millis(200),
+    outer > spec.test_kit_settings().dilated(Duration::from_millis(200)),
     "the outer deadline must be restored after a panicking inner scope, got {outer:?}"
   );
 
@@ -349,7 +349,8 @@ fn remaining_reports_the_time_left_inside_within() {
   let inside = spec.within_range(Duration::ZERO, Duration::from_secs(2), |spec| spec.remaining());
   let scope = spec.test_kit_settings().dilated(Duration::from_secs(2));
   assert!(inside <= scope, "remaining must not exceed the scope, got {inside:?}");
-  assert!(inside > Duration::from_millis(500), "remaining must report most of the scope, got {inside:?}");
+  let most = spec.test_kit_settings().dilated(Duration::from_millis(500));
+  assert!(inside > most, "remaining must report most of the scope, got {inside:?}");
 
   spec.terminate();
 }
