@@ -208,13 +208,18 @@ impl<C: MailboxCell> ManualExecutor<C> {
 
   /// Inserts a failed child's notice at its place among the guardian's turns.
   pub(crate) fn enqueue_user_failure(&self, task: ManualTask<C>) -> Option<ManualTask<C>> {
-    self.tasks.with(|tasks| match tasks {
+    let slot = self.slot_of(&task);
+    let refused = self.tasks.with(|tasks| match tasks {
       | Some(queue) => {
         queue.insert_user_task(task, self.user_guardian);
         None
       },
       | None => Some(task),
-    })
+    });
+    if let (None, Some(slot)) = (&refused, slot) {
+      self.dispatch(slot, None);
+    }
+    refused
   }
 
   /// Takes the first runnable task and reserves the guardian's turn, if
@@ -253,40 +258,68 @@ impl<C: MailboxCell> ManualExecutor<C> {
   }
 
   pub(crate) fn return_run(&self, returned: &AtomicBool) -> bool {
-    self.tasks.with(|tasks| {
+    let ready = self.tasks.with(|tasks| {
       let Some(queue) = tasks else { return false };
       let was_ready = queue.runnable_index(self.user_guardian).is_some();
       returned.store(true, Ordering::Relaxed);
       !was_ready && queue.runnable_index(self.user_guardian).is_some()
-    })
+    });
+    self.hand_parked_tickets_over();
+    ready
   }
 
   fn finish_user_turn(&self) -> bool {
-    self.tasks.with(|tasks| {
+    let ready = self.tasks.with(|tasks| {
       let Some(queue) = tasks else { return false };
       let was_ready = queue.runnable_index(self.user_guardian).is_some();
       queue.user_busy = false;
       !was_ready && queue.runnable_index(self.user_guardian).is_some()
-    })
+    });
+    self.hand_parked_tickets_over();
+    ready
   }
 
   pub(crate) fn notify(&self) {
     if let Some(signal) = &self.signal {
       signal.notify();
     }
-    if self.pool.get().is_some() {
-      let slots = self.tasks.with(|tasks| {
-        let mut slots = Vec::new();
-        for task in tasks.iter().flat_map(|queue| queue.tasks.iter()) {
-          if let Some(slot) = self.slot_of(task).filter(|slot| !slots.contains(slot)) {
-            slots.push(slot);
-          }
-        }
-        slots
-      });
-      for slot in slots {
+    self.hand_parked_tickets_over();
+  }
+
+  /// Hands every ticket that found nothing it could run to its executor
+  /// again, now that the list changed (#256).
+  pub(crate) fn hand_parked_tickets_over(&self) {
+    let Some(pool) = self.pool.get() else {
+      return;
+    };
+    for (slot, count) in pool.take_parked() {
+      for _ in 0..count {
         self.dispatch(slot, None);
       }
+    }
+  }
+
+  /// Keeps the ticket of `slot` that found nothing it could run while the
+  /// list holds tasks of the slot, and hands it over again at once if one of
+  /// them became runnable meanwhile.
+  pub(crate) fn park_ticket(self: &Arc<Self>, slot: usize) {
+    let Some(pool) = self.pool.get() else {
+      return;
+    };
+    let queued = self.tasks.with(|tasks| {
+      tasks.as_ref().is_some_and(|queue| queue.tasks.iter().any(|task| self.slot_of(task) == Some(slot)))
+    });
+    if !queued {
+      return;
+    }
+    pool.park(slot);
+    let runnable = self.tasks.with(|tasks| {
+      tasks.as_ref().is_some_and(|queue| {
+        queue.runnable_index_where(self.user_guardian, &|task| self.slot_of(task) == Some(slot)).is_some()
+      })
+    });
+    if runnable {
+      self.hand_parked_tickets_over();
     }
   }
 

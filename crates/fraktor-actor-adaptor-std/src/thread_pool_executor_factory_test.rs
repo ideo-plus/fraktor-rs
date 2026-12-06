@@ -32,3 +32,19 @@ fn each_executor_names_its_threads_after_the_name_it_was_made_with() {
     .unwrap_or_else(|_| panic!("a new pool takes tasks"));
   assert_eq!(named.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("Factory-my.dispatcher-1"));
 }
+
+#[test]
+fn a_pinned_executor_has_one_thread_whatever_the_factory_has() {
+  let factory = ThreadPoolExecutorFactory::new(NonZeroUsize::new(4).unwrap());
+  let executor = factory.create_pinned("Factory-pinned");
+  let (names, named) = mpsc::channel();
+  for _ in 0..8 {
+    let names = names.clone();
+    executor
+      .execute(Box::new(move || names.send(std::thread::current().name().map(str::to_owned)).unwrap()))
+      .unwrap_or_else(|_| panic!("a new pool takes tasks"));
+  }
+  for _ in 0..8 {
+    assert_eq!(named.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("Factory-pinned-1"));
+  }
+}

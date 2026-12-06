@@ -6973,3 +6973,17 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 **原典の Spec での確かめ（11.14.3 の条件 3）**：ConsistencySpec（`consistency-dispatcher`、throughput 1、`scaled_pool_size(1, 1.5, 2000)`
 本）と DispatcherActorsSpec（既定の dispatcher、throughput 5）を、直列の実行のまま移して通した。観測できる意味論の差は
 見つからなかった。
+
+5a-2b のレビュー（PR #1508）で足した決まり：
+
+- 切符は仕事 1 つに 1 枚で、原典の `registerForExecution` が仕事ごとに `execute` するのと同じに数える。走れる仕事が無い切符
+  （`/user` の番が走っている間の次の番など）は、その dispatcher の預かりにして、列が変わったとき（番の終わり、run の返却、
+  仕事の追加）に渡し直す。`enqueue_user_failure` で積む仕事にも切符を渡す
+- 境界から届いた宛先のある封筒は、宛先の mailbox が実行器を持つなら、その run を実行器へ渡し、呼び手のスレッドで回さない
+- 容量を指定して作る内部のアクター（既定の dead letter listener）も、既定の dispatcher の実行器で回す
+- `BootstrapSetup` の実行の場所が呼び手のスレッドで仕事を走らせるとき、run が次の run を中から渡すと呼び出しが深くなるので、
+  渡しを 1 つの輪で順に行う（原典の `ExecutionContexts.parasitic` の batching に当たる）
+- 断りの報告の中で同じ断りが起きても、報告は 1 回にする（`DispatcherPool::report_rejection` の再入の印）
+- Pinned の実行器は、作るときに 1 本のスレッドにする（`DispatcherExecutorFactory::create_pinned`。原典の `PinnedDispatcher` が
+  `corePoolSize` と `maxPoolSize` を 1 にするのに当たる）。mailbox ができる前の失敗と、表に載らずに捨てる routee の mailbox でも、
+  その実行器を止める

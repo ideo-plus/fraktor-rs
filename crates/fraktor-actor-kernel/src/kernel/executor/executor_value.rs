@@ -3194,8 +3194,11 @@ impl SharedTables {
   /// thread of that executor (#256).
   fn run_ticket(&self, slot: usize) {
     self.fire_due_timers();
-    if let Some(task) = self.manual.pop_for(slot) {
-      self.run_task(task, None);
+    match self.manual.pop_for(slot) {
+      | Some(task) => {
+        self.run_task(task, None);
+      },
+      | None => self.manual.park_ticket(slot),
     }
   }
 
@@ -4326,7 +4329,13 @@ impl SharedTables {
       | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
     };
     let routees =
-      self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?;
+      match self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances) {
+        | Ok(routees) => routees,
+        | Err(error) => {
+          drop(mailbox.close());
+          return Err(error.into());
+        },
+      };
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = props.for_router_head(head_dispatcher, {
@@ -4391,33 +4400,45 @@ impl SharedTables {
     routee_props: &Props,
     count: usize,
   ) -> Result<Vec<PreparedRoutee>, ConfigurationException> {
-    (0_u64..)
-      .take(count)
-      .map(|number| {
-        let path = head_path.with_child(&ChildNames::child_name(number));
-        let deployed = self.deployed_props(routee_props.clone(), &path);
-        self
-          .verify_configuration(&deployed, &path)
-          .and_then(|()| {
-            self
-              .build_actor_mailbox(deployed.dispatcher(), deployed.mailbox(), deployed.mailbox_requirement(), false)
-              .map_err(|payload| Self::refuse_queue(Self::queue_problem(&path, &deployed), payload))
-          })
-          .map(|mailbox| PreparedRoutee { path, props: deployed, mailbox })
-          .map_err(|routee| {
-            ConfigurationException::with_source(
-              alloc::format!(
-                "configuration problem while creating [{head_path}] with router dispatcher [{head_dispatcher}] and \
+    let routees = (0_u64..).take(count).map(|number| {
+      let path = head_path.with_child(&ChildNames::child_name(number));
+      let deployed = self.deployed_props(routee_props.clone(), &path);
+      self
+        .verify_configuration(&deployed, &path)
+        .and_then(|()| {
+          self
+            .build_actor_mailbox(deployed.dispatcher(), deployed.mailbox(), deployed.mailbox_requirement(), false)
+            .map_err(|payload| Self::refuse_queue(Self::queue_problem(&path, &deployed), payload))
+        })
+        .map(|mailbox| PreparedRoutee { path, props: deployed, mailbox })
+        .map_err(|routee| {
+          ConfigurationException::with_source(
+            alloc::format!(
+              "configuration problem while creating [{head_path}] with router dispatcher [{head_dispatcher}] and \
                  mailbox [{}] and routee dispatcher [{}] and mailbox [{}]",
-                Self::effective_mailbox(props.mailbox()),
-                Self::effective_dispatcher(routee_props.dispatcher()),
-                Self::effective_mailbox(routee_props.mailbox()),
-              ),
-              routee,
-            )
-          })
-      })
-      .collect()
+              Self::effective_mailbox(props.mailbox()),
+              Self::effective_dispatcher(routee_props.dispatcher()),
+              Self::effective_mailbox(routee_props.mailbox()),
+            ),
+            routee,
+          )
+        })
+    });
+    let mut prepared = Vec::with_capacity(count);
+    for routee in routees {
+      match routee {
+        | Ok(routee) => prepared.push(routee),
+        | Err(error) => {
+          // A mailbox that never reached the table lets its own executor go
+          // here, as a pinned routee's does when it closes (#256).
+          for routee in prepared {
+            drop(routee.mailbox.1.close());
+          }
+          return Err(error);
+        },
+      }
+    }
+    Ok(prepared)
   }
 
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
@@ -4503,10 +4524,14 @@ impl SharedTables {
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
-    let (capacities, mailbox) = match self.build_mailbox_with_capacities(capacities, MailboxKind::Unbounded, false) {
-      | Ok(built) => built,
-      | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
-    };
+    let default_place = self
+      .inner
+      .with(|s| s.pool_slots.get(DEFAULT_DISPATCHER_ID).map(|(slot, throughput)| (*slot, *throughput, false)));
+    let (capacities, mailbox) =
+      match self.build_pooled_mailbox(capacities, MailboxKind::Unbounded, false, default_place) {
+        | Ok(built) => built,
+        | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
+      };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
@@ -4539,18 +4564,14 @@ impl SharedTables {
       );
     };
     let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
-    let slot = self.manual.pool().map(|pool| pool.add(executor)).expect("a system with a pinned dispatcher has pools");
-    self.build_pooled_mailbox(capacities, kind, deferred, Some((slot, Throughput::new(u32::MAX), true)))
-  }
-
-  fn build_mailbox_with_capacities(
-    &self,
-    capacities: (CapacityLimit, CapacityLimit),
-    kind: MailboxKind,
-    deferred: bool,
-  ) -> Result<BuiltMailbox, PanicPayload> {
-    self.build_pooled_mailbox(capacities, kind, deferred, None)
+    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
+    let pool = self.manual.pool().expect("a system with a pinned dispatcher has pools");
+    let slot = pool.add(executor);
+    let built = self.build_pooled_mailbox(capacities, kind, deferred, Some((slot, Throughput::new(u32::MAX), true)));
+    if built.is_err() {
+      pool.remove(slot);
+    }
+    built
   }
 
   /// Builds a mailbox that runs on the executor `pool` names, with its
@@ -8275,7 +8296,12 @@ impl SharedTables {
       match mailbox.enqueue(Envelope::without_recipient(message, sender)) {
         | Ok(()) => {
           if let Some(run) = Mailbox::try_schedule(&mailbox) {
-            self.run_mailbox(run, budget);
+            if mailbox.pool_slot().is_some() {
+              // Its dispatcher runs it on a thread of its own (#256).
+              mailbox.hand_over(ManualTask::Run(run));
+            } else {
+              self.run_mailbox(run, budget);
+            }
           }
         },
         | Err(refused) => {

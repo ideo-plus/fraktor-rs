@@ -31,4 +31,15 @@ use crate::dispatcher_executor::DispatcherExecutor;
 pub trait DispatcherExecutorFactory: Send + Sync {
   /// Returns a new executor whose threads are named after `name`.
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor>;
+
+  /// Returns a new executor of one thread named after `name`, for one actor
+  /// of a pinned dispatcher.
+  ///
+  /// Mirrors `PinnedDispatcher`, which runs its actor on the factory's
+  /// thread pool with `corePoolSize` and `maxPoolSize` set to one
+  /// (`PinnedDispatcher.scala`). The default makes what [`create`](Self::create)
+  /// makes, for a factory whose executors have one thread anyway.
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.create(name)
+  }
 }

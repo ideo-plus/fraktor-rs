@@ -26,9 +26,10 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::DispatcherKind;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::scheduler::TaskExecutor;
+use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -180,4 +181,49 @@ fn each_actor_of_a_pinned_dispatcher_runs_on_its_own_thread() {
   assert_ne!(first_thread, second_thread, "each pinned actor has a thread of its own");
   first.tell("again", system.dead_letters());
   assert_eq!(ran.recv_timeout(WAIT).expect("the first actor ran again").1, first_thread);
+}
+
+/// Sends itself `left` more messages, then reports on `done`.
+struct SelfSender {
+  left: usize,
+  done: Arc<Mutex<mpsc::Sender<()>>>,
+}
+
+impl Actor for SelfSender {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    if self.left == 0 {
+      self.done.lock().unwrap().send(()).unwrap();
+      return;
+    }
+    self.left -= 1;
+    let me = context.self_ref();
+    me.tell(1_u32, me.clone());
+  }
+}
+
+/// An execution context that runs each task on the caller's thread hands
+/// the next run of a mailbox over from inside the run before. The runs are
+/// handed over one after another, so a long backlog does not nest them.
+#[test]
+fn an_execution_context_that_runs_tasks_inline_does_not_nest_the_runs() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor)));
+  let mut system = ActorSystem::with_setup("PoolInline", Arc::new(ChannelBoundary::new()), setup);
+  let (done, finished) = mpsc::channel();
+  let done = Arc::new(Mutex::new(done));
+  let actor = system.actor_of(Props::new(move || SelfSender { left: 200_000, done: Arc::clone(&done) }));
+  actor.tell(1_u32, system.dead_letters());
+  finished.recv_timeout(WAIT).expect("the actor took all its messages");
+}
+
+/// Registering a dispatcher again as pinned or as a pool makes its kind
+/// follow the registration.
+#[test]
+fn the_kind_of_a_dispatcher_follows_its_last_registration() {
+  let pinned =
+    Dispatchers::with_defaults().with_executor("x", two_threads(), Throughput::new(5)).with_pinned("x", two_threads());
+  assert_eq!(pinned.kind_of("x"), Some(DispatcherKind::Pinned));
+  let pooled = pinned.with_executor("x", two_threads(), Throughput::new(5));
+  assert_eq!(pooled.kind_of("x"), Some(DispatcherKind::ForkJoin));
 }

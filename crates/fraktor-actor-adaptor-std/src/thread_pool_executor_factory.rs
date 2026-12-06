@@ -50,4 +50,8 @@ impl DispatcherExecutorFactory for ThreadPoolExecutorFactory {
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
     Box::new(ThreadPoolExecutor::new(name, self.threads))
   }
+
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    Box::new(ThreadPoolExecutor::new(name, NonZeroUsize::MIN))
+  }
 }

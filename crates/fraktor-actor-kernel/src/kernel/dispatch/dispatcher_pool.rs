@@ -21,7 +21,19 @@ use alloc::vec::Vec;
 
 use fraktor_actor_port::DispatcherExecutor;
 
+use portable_atomic::{AtomicBool, Ordering};
+
 use crate::kernel::sync::Arc;
+
+/// Lets the next refusal be reported once the one being reported is, also
+/// when its report unwinds.
+struct ReportDone<'a>(&'a AtomicBool);
+
+impl Drop for ReportDone<'_> {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::Release);
+  }
+}
 
 /// A piece of work a pool runs: it takes the permit of the system and runs
 /// one task of the dispatcher it was handed for.
@@ -38,6 +50,14 @@ pub(crate) type Ticket = Box<dyn FnOnce() + Send>;
 /// the queue still decides which task runs next.
 pub(crate) struct DispatcherPool {
   executors: spin::Mutex<Vec<Option<Arc<dyn DispatcherExecutor>>>>,
+  /// The tickets of each slot that found no runnable task, though the list
+  /// held tasks of the slot (a turn of the guardian waiting for the one that
+  /// runs). They are handed over again once the list changes, so that every
+  /// task keeps a ticket.
+  parked: spin::Mutex<Vec<usize>>,
+  /// Set while a refusal is reported, so that a refusal met while it is
+  /// published is not published again.
+  reporting: AtomicBool,
   default_slot: Option<usize>,
   ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
   rejected: Box<dyn Fn() + Send + Sync>,
@@ -53,13 +73,43 @@ impl DispatcherPool {
     ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
     rejected: Box<dyn Fn() + Send + Sync>,
   ) -> Self {
-    Self { executors: spin::Mutex::new(executors.into_iter().map(Some).collect()), default_slot, ticket, rejected }
+    let parked = spin::Mutex::new(alloc::vec![0; executors.len()]);
+    Self {
+      executors: spin::Mutex::new(executors.into_iter().map(Some).collect()),
+      parked,
+      reporting: AtomicBool::new(false),
+      default_slot,
+      ticket,
+      rejected,
+    }
   }
 
   /// Reports a task an executor refused twice, as Pekko publishes
   /// `"registerForExecution was rejected twice!"` (I15).
   pub(crate) fn report_rejection(&self) {
+    if self.reporting.swap(true, Ordering::AcqRel) {
+      return;
+    }
+    let _done = ReportDone(&self.reporting);
     (self.rejected)();
+  }
+
+  /// Keeps a ticket of `slot` that found nothing it could run.
+  pub(crate) fn park(&self, slot: usize) {
+    if let Some(count) = self.parked.lock().get_mut(slot) {
+      *count += 1;
+    }
+  }
+
+  /// Takes the tickets of every slot that were kept, by slot.
+  pub(crate) fn take_parked(&self) -> Vec<(usize, usize)> {
+    let mut parked = self.parked.lock();
+    parked
+      .iter_mut()
+      .enumerate()
+      .filter(|(_, count)| **count > 0)
+      .map(|(slot, count)| (slot, core::mem::take(count)))
+      .collect()
   }
 
   /// Returns the slot of the executor that runs the work of no mailbox.
@@ -71,6 +121,7 @@ impl DispatcherPool {
   pub(crate) fn add(&self, executor: Arc<dyn DispatcherExecutor>) -> usize {
     let mut executors = self.executors.lock();
     executors.push(Some(executor));
+    self.parked.lock().push(0);
     executors.len() - 1
   }
 

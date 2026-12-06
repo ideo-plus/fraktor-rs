@@ -84,9 +84,19 @@ impl Dispatchers {
   }
 
   fn with_registration(mut self, registration: DispatcherExecutorRegistration) -> Self {
-    if registration.id != self.default_id && !self.configs.iter().any(|config| config.id == registration.id) {
-      let kind = if registration.pinned { DispatcherKind::Pinned } else { DispatcherKind::ForkJoin };
-      self.configs.push(DispatcherConfig { id: registration.id.clone(), kind });
+    if registration.id != self.default_id {
+      match self.configs.iter_mut().find(|config| config.id == registration.id) {
+        // The kind follows the registration: a pinned one makes the
+        // dispatcher pinned, and a shared one turns a pinned dispatcher into
+        // a pool. Any other kind it had stays, as a balancing one.
+        | Some(config) if registration.pinned => config.kind = DispatcherKind::Pinned,
+        | Some(config) if config.kind == DispatcherKind::Pinned => config.kind = DispatcherKind::ForkJoin,
+        | Some(_) => {},
+        | None => {
+          let kind = if registration.pinned { DispatcherKind::Pinned } else { DispatcherKind::ForkJoin };
+          self.configs.push(DispatcherConfig { id: registration.id.clone(), kind });
+        },
+      }
     }
     self.executors.retain(|existing| existing.id != registration.id);
     self.executors.push(registration);
