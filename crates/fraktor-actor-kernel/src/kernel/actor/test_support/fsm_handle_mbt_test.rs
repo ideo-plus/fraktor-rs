@@ -65,7 +65,7 @@ impl Hook {
     let Some(handle) = handle else {
       return;
     };
-    let holds_lock = handle.shared.try_lock().is_none();
+    let holds_lock = handle.shared.try_with(|_| ()).is_none();
     let nested = if holds_lock {
       Nested { holds_lock, ..Nested::default() }
     } else {
@@ -185,12 +185,12 @@ impl HandleDriver {
 
 impl State<HandleDriver> for HandleState {
   fn from_driver(driver: &HandleDriver) -> Result<Self> {
-    let Some(shared) = driver.handle.shared.try_lock() else {
-      return Err(std::io::Error::other("the handle's lock is held between steps").into());
-    };
-    let (snap_name, snap_data) = match &shared.snapshot {
+    let snapshot = driver.handle.shared.try_with(|shared| match &shared.snapshot {
       | Some((state, data)) => (state.value, data.downcast_ref::<Value>().map_or(-1, |data| data.value)),
       | None => (0, 0),
+    });
+    let Some((snap_name, snap_data)) = snapshot else {
+      return Err(std::io::Error::other("the handle's lock is held between steps").into());
     };
     Ok(Self {
       snap_name,
