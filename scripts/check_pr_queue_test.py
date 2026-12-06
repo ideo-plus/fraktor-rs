@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -49,14 +50,19 @@ def wait_until(condition: Callable[[], bool]) -> None:
 
 
 def load_queue_module():
-    # The installed copy has no .py suffix, so the loader is named rather than inferred.
+    """Load the entry and its two sibling modules as one namespace, from the directory QUEUE resolves to."""
+    directory = str(QUEUE.resolve().parent)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    # The installed link has no .py suffix, so the loader is named rather than inferred.
     loader = importlib.machinery.SourceFileLoader("heavy_queue_under_test", str(QUEUE))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     # dataclass resolves string annotations through sys.modules[cls.__module__].
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module
+    parts = (sys.modules["check_pr_queue_rules"], sys.modules["check_pr_queue_tickets"], module)
+    return types.SimpleNamespace(**{name: value for part in parts for name, value in vars(part).items()})
 
 
 def start_order(queue, tickets: list, limit: int) -> list[str]:
@@ -252,6 +258,22 @@ class CheckPrQueueTest(unittest.TestCase):
             env=self.env(1), capture_output=True, text=True, timeout=TIMEOUT,
         )
         self.assertEqual(combined.returncode, 2)
+
+    def test_the_installed_link_runs_the_modules_from_the_lib_directory(self) -> None:
+        installer = Path(__file__).resolve().parent / "install_heavy_queue.sh"
+        lib, bin_dir = self.workspace / "lib", self.workspace / "bin"
+        subprocess.run(
+            ["bash", str(installer)], env={**os.environ, "HEAVY_QUEUE_LIB": str(lib), "HEAVY_QUEUE_BIN": str(bin_dir)},
+            check=True, capture_output=True, timeout=TIMEOUT,
+        )
+        link = bin_dir / "heavy-queue"
+        self.assertEqual(link.resolve(), (lib / "check_pr_queue.py").resolve())
+        result = subprocess.run(
+            [str(link), "run", "--", sys.executable, "-c", "raise SystemExit(4)"],
+            env=self.env(1), capture_output=True, text=True, timeout=TIMEOUT, cwd=self.workspace,
+        )
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(self.tickets(), 0)
 
     def test_exit_status_of_the_command_is_returned(self) -> None:
         result = subprocess.run(
