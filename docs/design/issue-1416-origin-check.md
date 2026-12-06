@@ -1,4 +1,4 @@
-# 原典の帰属の検査を、変えたファイルごとにする（#1220・#1416）
+# 生成物の一覧を PR で書き換えない（#1220・#1416）
 
 ## 背景
 
@@ -47,6 +47,40 @@
   - `frequency_sketch/` の下に新しいファイルを足し、Ben Manes の表示を付けない → `notice-missing` で 1。
   - 同じファイルのヘッダーに表示を 1 つ足す → 0（足すのは許す）。
 
-## 範囲外
+## 残りの生成物（#1416 の続き）
 
-#1416 のほかの生成物（`docs/baseline/v2.0.0-spec-port-gaps.md`、`docs/baseline/v2.0.0-undocumented-nodes.tsv`）は、この変更に入れない。#1416 はそのために開けたままにする。
+#1316 は帰属の検査を変えたが、一覧を書き換える PR は止まらなかった。#1316 のマージ（12/6 09:37Z）から 12/7 までに main に入った PR のうち、`issue-206-file-origin.tsv` に行を足したものが 8 本、`v2.0.0-undocumented-nodes.tsv` を変えたものが 5 本、`v2.0.0-spec-port-gaps.md` を変えたものが 1 本あった。12/7 には #1412 と #1465 が `v2.0.0-spec-port-gaps.md` の競合でマージキューで UNMERGEABLE になった。3 つとも、PR が変えなくてよいのに変えていて、変えさせる検査が無いか（spec-port-gaps.md、file-origin.tsv）、変えさせる検査がある（undocumented-nodes.tsv）。
+
+| 一覧 | 何から作るか | 変えていた理由 | 形 |
+|---|---|---|---|
+| `v2.0.0-undocumented-nodes.tsv` | 台帳と 3 つの報告書から全部導ける（98 行すべて `no-report`。読むのは `report_ledger_1to1.py` だけ） | `report_ledger_1to1.py check` の規則 5（一覧と計算した集合の一致）が、v2.0.0 に照合したノードを足す PR に行を足させる | (a) 置かない。ファイルを消し、規則 5 を外し、`list-undocumented` は標準出力に出す |
+| `v2.0.0-spec-port-gaps.md` | 台帳と原典から作る。集計の表と合計の行が、ノードが動くたびに変わる | 検査は無い。PR が手で作り直していた | 置いたまま、作り直しを 1 か所にする（下） |
+| `issue-206-file-origin.tsv` | 保留と人の決定のほかは、ファイルから導ける（#1316） | 検査は無い。PR が新しい `.rs` の行を足していた | 行を足す差分を落とす |
+
+### 未記載の一覧（undocumented-nodes.tsv）
+
+規則 5 が守っていたのは「一覧が台帳と食い違わないこと」だけである。一覧は台帳と報告書から全部導けるので、置かなければ食い違いようがなく、検査の範囲は狭まらない（中将の確認、12/7）。規則 1〜4（報告書と台帳の 1 対 1）はそのまま残す。`list-undocumented` の出力は、消す前の一覧と 1 字も違わない（12/7 の main で `diff` が空）。
+
+1 件 1 ファイル（(b)）も考えたが、id が原典の試験のパスで、置き場所のディレクトリを作るだけで中身は 1 列しかない。導けるものを置く理由が無いので、置かない形にした。
+
+### 原典の Spec の移植の不足の一覧（spec-port-gaps.md）
+
+項目2225 の完了の条件と #1263 がリポジトリの中のこの一覧を見るので、ファイルは消さない（中将の決定、12/7）。集計の表と合計の行は、どのノードが動いても変わるので、1 件 1 ファイルには分けられない。そこで、一覧を変える者を 1 つにした。
+
+- 作り直し：`.github/workflows/spec-port-gaps.yml` が週 1 回（月曜 00:00 UTC、09:00 JST）と手動で main から作り直す。差があれば、題が `REFRESH_TITLE`（`chore(ledger): 原典の Spec の移植の不足の一覧を作り直す`）の 1 コミットにして、ブランチ `chore/spec-port-gaps-refresh` に強制で push する（毎回 main から作るので、前の版を上書きしてよい）。差が無ければブランチを消す。
+- PR：workflow は作らない。`GITHUB_TOKEN` は PR を作れない（リポジトリの設定で `can_approve_pull_request_reviews=false`）。作れても、`GITHUB_TOKEN` で作った PR には `pull_request` の CI が起きず、必須の 3 つが付かない。担当（中将）の定時の作業が、人の token で `gh pr create --head chore/spec-port-gaps-refresh --title "<REFRESH_TITLE>"` と `gh pr merge --auto --squash` で入れる（中将の決定、12/7。設定も秘密も足さない）。
+- 検査：`ledger/tools/spec_port_gaps_guard.py`（fast gates の ledger の段）が、base から一覧が変わっていれば落とす。ただし、`pull_request` の CI では PR の head のブランチが `chore/spec-port-gaps-refresh` のとき、merge group と手元では一覧を変えたコミットの題がどれも `REFRESH_TITLE` で始まるとき（squash したコミットの題は PR の題になる）は通す。`pull_request` の CI の checkout は浅く（深さ 1）、PR のコミットを読めないので、ブランチで見分ける。必須の検査の名前は変えない。
+
+作り直しの PR と普通の PR が同じ merge group に入っても、普通の PR が一覧に触らない限り通る。普通の PR が一覧を変えていれば、その PR の CI で先に落ちる。
+
+### 帰属の一覧（file-origin.tsv）
+
+`check_changed_origins.py` に、base の一覧に無い path の行を足した差分を落とす検査（`manifest-row-added`）を足した。新しい `.rs` は #1316 のヘッダーの確かめで足りるので、一覧に行は要らない。行を消すのは止めない。
+
+## 実測（12/7、作業ブランチ）
+
+- 並行の 2 本（台帳と生成物）：同じ base から 2 本の枝を作り、それぞれ台帳の別のノード（`scaladsl/adapter/AdapterSpec.scala` と `GuardianStartupSpec.scala`。未記載の一覧で同じ位置に入る 2 つ）を `green`・`verified_against: v2.0.0` にし、試験のファイルを 1 つずつ足した。
+  - main（d5fe88250）の上で、今までどおり `list-undocumented` と `spec_port_gaps.py render` で一覧を作り直した 2 本：`git merge-tree` は `v2.0.0-spec-port-gaps.md` と `v2.0.0-undocumented-nodes.tsv` で競合する。
+  - このブランチの上で、一覧に触らない 2 本：`git merge-tree` は競合なし。合わせた版で `report_ledger_1to1.py check` は規則 1〜4 が OK、`spec_port_gaps_guard.py` は 0。
+- 負の対照（`spec_port_gaps_guard.py`）：このブランチの上で一覧を作り直し、題が `feat: x を移す` のコミットにすると 1。同じ差を、題が `REFRESH_TITLE` のコミットにすると 0。`pull_request` の CI の形（`GITHUB_HEAD_REF=chore/spec-port-gaps-refresh`）でも 0。試験は、作り直しと普通の書き換えが同じ merge group にある形、まだコミットしていない書き換えも落とすことを見る。検査の題の比べを外した版では、試験が 3 件落ちる。
+- 負の対照（`manifest-row-added`）：一覧に行を足すと 1、消すと 0。並行の 2 本が行を足すと `git merge-tree` が一覧で競合し、行を足さない 2 本は競合しない。行の比べを外した版では、試験が 1 件落ちる。
