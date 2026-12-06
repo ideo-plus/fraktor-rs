@@ -66,7 +66,7 @@ fn lifecycle_system() -> (ActorSystem, TestProbe) {
   let setup = ActorSystemSetup::empty().and(DebugSettings::defaults().with_lifecycle(true));
   let mut system = ActorSystem::with_setup("ActorCreationTest", Arc::new(ChannelBoundary::new()), setup);
   let probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   (system, probe)
 }
 
