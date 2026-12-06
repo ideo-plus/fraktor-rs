@@ -56,8 +56,13 @@ const STEPS: usize = 10;
 /// The listeners in the order of `ActorRef.compareTo`, with identifiers that
 /// run against it.
 fn listeners() -> Vec<ActorRef> {
-  let shapes: [(&[&str], i32); 5] =
-    [(&["user", "p", "a"], 1), (&["user", "a", "b"], 1), (&["user", "b", "c"], 1), (&["user", "c"], 1), (&["user", "c"], 2)];
+  let shapes: [(&[&str], i32); 5] = [
+    (&["user", "p", "a"], 1),
+    (&["user", "a", "b"], 1),
+    (&["user", "b", "c"], 1),
+    (&["user", "c"], 1),
+    (&["user", "c"], 2),
+  ];
   shapes
     .iter()
     .enumerate()
