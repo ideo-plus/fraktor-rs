@@ -122,6 +122,11 @@ module test_fsm_ref {
   // #448: whether an event was ever handled in a state without a state
   // function (only the bug action sets it).
   var missingStateHandled: bool
+  // #370: whether a synchronous `set_state` ever dropped a reservation it
+  // found. #380: the timer the transition handler of the last step started
+  // (`NoName` after any other step).
+  var syncReservationLost: bool
+  var lastStarted: str
   // The most recent action, observed only by coverage witnesses.
   var lastAction: str
   var lastCall: str
@@ -162,6 +167,8 @@ module test_fsm_ref {
     pending' = List(),
     panicMismatch' = false,
     missingStateHandled' = false,
+    syncReservationLost' = false,
+    lastStarted' = NoName,
     lastCall' = "-",
   }
 
@@ -206,6 +213,8 @@ module test_fsm_ref {
     pending' = pending,
     panicMismatch' = panicMismatch,
     missingStateHandled' = missingStateHandled,
+    syncReservationLost' = syncReservationLost,
+    lastStarted' = NoName,
     lastCall' = "-",
   }
 
@@ -254,6 +263,7 @@ module test_fsm_ref {
     val timeout = selected(route, arg, target)
     val arms = registered and timeout == Finite
     val retained = if (route == Sync) eligible else Set()
+    val startedHere = if (registered and moved._1 != state) started else NoName
     all {
       registered or eligible == Set(),
       state' = moved._1,
@@ -265,7 +275,7 @@ module test_fsm_ref {
       eligible' = if (arms) retained.union(Set(nextSid)) else retained,
       firstLiveSid' = if (route == Sync) firstLiveSid else nextSid,
       nextSid' = if (arms) nextSid + 1 else nextSid,
-      transitionTimers(if (registered and moved._1 != state) started else NoName),
+      transitionTimers(startedHere),
       keepMarks,
       instanceStartSid' = instanceStartSid,
       staleNamedAccepted' = staleNamedAccepted,
@@ -275,6 +285,8 @@ module test_fsm_ref {
       startState' = startState,
       panicMismatch' = (panicMismatch or (decided != (route == Sync and registered and timeout == OverLimit))),
       missingStateHandled' = missingStateHandled,
+      syncReservationLost' = (syncReservationLost or (route == Sync and not(eligible.subseteq(retained)))),
+      lastStarted' = startedHere,
       lastCall' = if (not(registered)) "stayed" else if (decided) "moved-panicked" else "moved",
     }
   }
@@ -562,6 +574,8 @@ module test_fsm_ref {
     startState' = startState,
     panicMismatch' = panicMismatch,
     missingStateHandled' = missingStateHandled,
+    syncReservationLost' = syncReservationLost,
+    lastStarted' = NoName,
     lastCall' = "-",
   }
 
@@ -594,6 +608,8 @@ module test_fsm_ref {
     pending' = pending,
     panicMismatch' = panicMismatch,
     missingStateHandled' = true,
+    syncReservationLost' = syncReservationLost,
+    lastStarted' = NoName,
     lastCall' = "-",
     lastAction' = "bugUnhandledInMissingState",
     acceptedSingle' = NoName,
@@ -661,6 +677,12 @@ module test_fsm_ref {
   val callerPanicMatchesMove = not(panicMismatch)
   // I12 (#448): no event is handled in a state without a state function.
   val eventsNeedAStateFunction = not(missingStateHandled)
+  // I13 (#370): a synchronous `set_state` keeps every reservation it found,
+  // as Pekko's `TestFSMRef.setState` cancels no state timer.
+  val syncSetStateKeepsReservations = not(syncReservationLost)
+  // I14 (#380): the timer a transition handler starts is in the table when
+  // the `set_state` that ran the handler returns.
+  val transitionTimerIsReserved = lastStarted != NoName implies timers.keys().contains(lastStarted)
 
   // Witnesses for the review's (b): each #390 branch happens.
   val witStartedWithoutFunction = startState == 9
@@ -699,6 +721,8 @@ module test_fsm_ref {
     and singleLeavesTable
     and callerPanicMatchesMove
     and eventsNeedAStateFunction
+    and syncSetStateKeepsReservations
+    and transitionTimerIsReserved
 
   // ---- Runs. ----
 
