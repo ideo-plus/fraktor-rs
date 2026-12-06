@@ -226,6 +226,14 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     self.dead_letters.actor_ref().tell(message);
   }
 
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    self.children.values().map(|child| child.actor_ref().to_nothing()).collect()
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    self.children.get(name).map(|child| child.actor_ref().to_nothing())
+  }
+
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     let child_name = match name {
       | Some(name) if self.children.contains_key(name) => panic!("actor name {name} is already taken"),

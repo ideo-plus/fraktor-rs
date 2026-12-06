@@ -9967,3 +9967,12 @@ mod issue_689_declared_holder {
     assert_ne!(there, here);
   }
 }
+
+// The system closes in one place, under one guard for an unwind (#983):
+// a second caller of `stop_all` would be a second way to end the system,
+// with a guard of its own or none.
+#[test]
+fn stop_all_has_a_single_caller() {
+  let source = include_str!("executor_value.rs");
+  assert_eq!(source.matches("self.stop_all()").count(), 1, "only finish_termination may call stop_all");
+}

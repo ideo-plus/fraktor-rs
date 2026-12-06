@@ -17,6 +17,7 @@
 //! The coordinated shutdown of an actor system: its settings, its reasons,
 //! and the tasks it runs phase by phase.
 
+mod actor_system_terminate_reason;
 mod cluster_downing_reason;
 mod cluster_join_unsuccessful_reason;
 mod coordinated_shutdown_config;
@@ -32,8 +33,10 @@ mod shutdown_phase_config;
 mod shutdown_reason_override;
 mod shutdown_task;
 mod task_registry;
+mod termination_watcher;
 mod unknown_reason;
 
+pub use actor_system_terminate_reason::ActorSystemTerminateReason;
 pub use cluster_downing_reason::ClusterDowningReason;
 pub use cluster_join_unsuccessful_reason::ClusterJoinUnsuccessfulReason;
 pub use coordinated_shutdown_config::CoordinatedShutdownConfig;

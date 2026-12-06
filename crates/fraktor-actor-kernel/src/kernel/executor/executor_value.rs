@@ -81,6 +81,7 @@ use crate::kernel::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
   actor_system::RejectedExecutionException,
+  address::RelativeActorPath,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
@@ -1567,6 +1568,11 @@ impl Executor {
 }
 
 impl SharedTables {
+  /// Returns the root guardian's handle.
+  pub(crate) fn root_guardian(&self) -> &ActorRef {
+    &self.root_guardian
+  }
+
   /// Returns the `/user` handle.
   ///
   /// # Panics
@@ -3968,7 +3974,7 @@ impl SharedTables {
     let root = self.root_guardian.clone();
     self.drive_branch(&root);
     self.tell_guardian(&root);
-    self.stop_all();
+    self.finish_termination();
   }
 
   /// Takes the stopped phase once the last hook is gone, for a notice that
@@ -4130,24 +4136,42 @@ impl SharedTables {
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
   }
 
-  fn actor_selection_for_group(&self, head_ref: &ActorRef, path_str: &str) -> ActorSelection {
-    if let Some(parsed) = ActorPath::from_string(path_str) {
-      return self.actor_selection(parsed);
+  /// Creates a selection for the string `path`, resolving a relative path
+  /// from `lookup_root`.
+  ///
+  /// Mirrors `ActorRefFactory.actorSelection(path: String)`
+  /// (`ActorRefProvider.scala:262-271`): a relative path with no elements
+  /// selects dead letters, one starting with `/` (and the empty string,
+  /// whose only element is empty) is anchored at the root guardian, any other
+  /// relative path at `lookup_root`, and an absolute path at the root
+  /// guardian of its address. A string that is neither selects dead letters.
+  pub(crate) fn actor_selection_from_string(&self, lookup_root: &ActorRef, path: &str) -> ActorSelection {
+    if let Some(elements) = RelativeActorPath::try_apply(path) {
+      return match elements.split_first() {
+        | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
+        | Some((head, tail)) if head.is_empty() => self.anchored_selection(self.root_guardian.clone(), tail.to_vec()),
+        | Some(_) => self.anchored_selection(lookup_root.clone(), elements),
+      };
     }
-    let elements: Vec<String> = path_str.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
-    let actor_path = ActorPath::new(self.root.root().clone(), elements);
-    if path_str.starts_with('/') {
-      self.actor_selection(actor_path)
-    } else {
-      ActorSelection::new(
-        self.boundary.clone(),
-        self.boundary_gate(),
-        self.dead_letters.as_ref().clone(),
-        head_ref.clone(),
-        actor_path,
-        Arc::downgrade(&self.tree),
-      )
+    match ActorPath::from_string(path) {
+      | Some(parsed) => self.actor_selection(parsed),
+      | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
     }
+  }
+
+  /// Creates a selection of `elements` below `anchor`, dropping the empty
+  /// elements as `ActorSelection.apply(anchorRef, elements)` does, so a
+  /// trailing `/` selects and compares as the path without it.
+  fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
+    elements.retain(|element| !element.is_empty());
+    ActorSelection::new(
+      self.boundary.clone(),
+      self.boundary_gate(),
+      self.dead_letters.as_ref().clone(),
+      anchor,
+      ActorPath::new(self.root.root().clone(), elements),
+      Arc::downgrade(&self.tree),
+    )
   }
 
   fn try_spawn_router(
@@ -4218,7 +4242,7 @@ impl SharedTables {
       )?;
       let group_routees = paths
         .iter()
-        .map(|path_str| Routee::ActorSelection(self.actor_selection_for_group(&head_ref, path_str)))
+        .map(|path_str| Routee::ActorSelection(self.actor_selection_from_string(&head_ref, path_str)))
         .collect();
       routed.add_routees(group_routees);
       return Ok(head_ref);
@@ -7533,7 +7557,7 @@ impl SharedTables {
         let root = self.root_guardian.clone();
         self.drive_branch(&root);
         self.tell_guardian(&root);
-        self.stop_all();
+        self.finish_termination();
         self.inner.with(|s| s.lifecycle.end_terminating());
         fatal.disarm();
         return;
@@ -7684,20 +7708,22 @@ impl SharedTables {
     }
   }
 
-  /// Stops everything as `stop_all` does, and marks the system fatal if the
-  /// stop unwinds. An unwind leaves before the boundary closes, so the mark
-  /// stays and the next drive runs the stop again and ends the system, as
-  /// the guard of `terminate_system` does (#983). The mark is set after the
-  /// unwind is caught, so the drop of the callbacks it discards does not run
-  /// while the thread unwinds.
-  fn stop_all_marking_fatal_on_unwind(&self) {
+  /// Closes the system: the only caller of `stop_all`, for the ordinary end
+  /// and the fatal one alike.
+  ///
+  /// It marks the system fatal if the stop unwinds. An unwind leaves before
+  /// the boundary closes, so the mark stays and the next drive runs the stop
+  /// again and ends the system (#983). The mark is set after the unwind is
+  /// caught, so the drop of the callbacks it discards does not run while the
+  /// thread unwinds.
+  fn finish_termination(&self) {
     if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all()) {
       self.mark_fatal();
       crate::kernel::execution_host::resume_panic(payload);
     }
   }
 
-  pub(crate) fn stop_all(&self) {
+  fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
     // Each pending reply address ends before its timeout state goes: outside
@@ -7926,7 +7952,7 @@ impl SharedTables {
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::kernel::execution_host::ignore_unwind(|| self.stop_all_marking_fatal_on_unwind());
+      crate::kernel::execution_host::ignore_unwind(|| self.finish_termination());
     }
     self.inner.with(|s| s.lifecycle.reset_fatal_delivery());
   }
@@ -9465,7 +9491,7 @@ impl Executor {
     let holder = gate.record_holder(declared);
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
-        executor.stop_all_marking_fatal_on_unwind();
+        executor.finish_termination();
       }
       executor.run_reserved_termination();
       work(executor)

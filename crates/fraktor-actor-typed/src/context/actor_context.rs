@@ -16,7 +16,7 @@
 
 //! The context of a typed actor.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
 use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
@@ -57,6 +57,17 @@ pub trait ActorContext<T: 'static> {
   /// Mirrors sending a `DeadLetter` to `system.deadLetters`, as a stash does
   /// with the rest of its messages when the behavior stops while unstashing.
   fn send_to_dead_letters(&mut self, message: T);
+
+  /// Returns the children of the actor, ordered by name.
+  ///
+  /// Mirrors `ActorContext.children`. A child that has been asked to stop
+  /// stays among them until the actor has learned that it stopped.
+  fn children(&self) -> Vec<ActorRef<Infallible>>;
+
+  /// Returns the child named `name`, if the actor has one.
+  ///
+  /// Mirrors `ActorContext.child`.
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>>;
 
   /// Spawns a child actor that runs `behavior`, named `name` or, without a
   /// name, under a name the context generates, and returns its reference.

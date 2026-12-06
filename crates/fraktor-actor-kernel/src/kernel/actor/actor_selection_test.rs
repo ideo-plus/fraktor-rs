@@ -201,3 +201,46 @@ fn forward_to_selection_keeps_the_original_sender() {
 
   assert_eq!(*senders.lock(), alloc::vec![fixture.c2.clone()]);
 }
+
+struct DeadLetterRecorder {
+  recipients: Arc<spin::Mutex<Vec<String>>>,
+}
+
+impl Actor for DeadLetterRecorder {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(letter) = message.downcast_ref::<crate::kernel::actor::DeadLetter>() {
+      self.recipients.lock().push(letter.recipient().path().to_string_without_address());
+    }
+  }
+}
+
+#[test]
+fn a_string_path_with_a_trailing_slash_equals_the_selection_of_the_same_path() {
+  let fixture = Fixture::new();
+
+  assert_eq!(
+    fixture.system.actor_selection_from_string("/user/c2/"),
+    fixture.system.actor_selection(&fixture.c2.path())
+  );
+}
+
+#[test]
+fn a_string_path_with_a_fragment_to_a_missing_actor_reaches_dead_letters_without_the_fragment() {
+  let mut fixture = Fixture::new();
+  let recipients = Arc::new(spin::Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&recipients);
+  let recorder = fixture.system.actor_of(Props::new(move || DeadLetterRecorder { recipients: Arc::clone(&recorded) }));
+  assert!(
+    fixture
+      .system
+      .event_stream()
+      .subscribe(Some(recorder), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>()),
+    "the recorder subscribes"
+  );
+  fixture.system.run_until_idle();
+
+  fixture.system.actor_selection_from_string("/user/missing#1").tell("boom", fixture.c2.clone());
+  fixture.system.run_until_idle();
+
+  assert_eq!(*recipients.lock(), ["/user/missing"]);
+}

@@ -27,7 +27,7 @@ impl<'a> UriParts<'a> {
     if !is_scheme(scheme) {
       return None;
     }
-    let rest = strip_query_and_fragment(rest);
+    let rest = strip_valid_query_and_fragment(rest)?;
     let (authority, raw_path) = match rest.find('/') {
       | Some(index) => (&rest[..index], &rest[index..]),
       | None => (rest, ""),
@@ -77,9 +77,22 @@ impl<'a> UriParts<'a> {
   }
 }
 
-fn strip_query_and_fragment(rest: &str) -> &str {
-  let end = rest.find(['?', '#']).unwrap_or(rest.len());
-  &rest[..end]
+/// Returns `rest` without its query and fragment, or `None` when either of
+/// them holds a character `java.net.URI` refuses there (it checks both
+/// against `uric`).
+fn strip_valid_query_and_fragment(rest: &str) -> Option<&str> {
+  let (before_fragment, fragment) = match rest.find('#') {
+    | Some(index) => (&rest[..index], Some(&rest[index + 1..])),
+    | None => (rest, None),
+  };
+  let (hierarchical, query) = match before_fragment.find('?') {
+    | Some(index) => (&before_fragment[..index], Some(&before_fragment[index + 1..])),
+    | None => (before_fragment, None),
+  };
+  if query.is_some_and(|query| !is_uric(query)) || fragment.is_some_and(|fragment| !is_uric(fragment)) {
+    return None;
+  }
+  Some(hierarchical)
 }
 
 /// The raw path and fragment of a relative URI reference.
@@ -108,7 +121,12 @@ impl<'a> RelativeUriParts<'a> {
       | None => (input, None),
     };
     let raw_path = match before_fragment.find('?') {
-      | Some(index) => &before_fragment[..index],
+      | Some(index) => {
+        if !is_uric(&before_fragment[index + 1..]) {
+          return None;
+        }
+        &before_fragment[..index]
+      },
       | None => before_fragment,
     };
     if !is_raw_path(raw_path) {
@@ -216,6 +234,9 @@ fn is_path_char(byte: u8) -> bool {
 
 /// Returns whether `text` consists only of RFC 2396 `uric` characters or of
 /// `%` followed by two hexadecimal digits.
+///
+/// As `java.net.URI` does for a query and a fragment (`L_URIC`), the reserved
+/// characters include `[` and `]`, which RFC 2732 added.
 fn is_uric(text: &str) -> bool {
   all_chars_or_escaped(text, is_uric_char)
 }
@@ -232,6 +253,8 @@ fn is_uric_char(byte: u8) -> bool {
     || byte == b'+'
     || byte == b'$'
     || byte == b','
+    || byte == b'['
+    || byte == b']'
 }
 
 fn is_unreserved(byte: u8) -> bool {
@@ -247,8 +270,13 @@ fn is_unreserved(byte: u8) -> bool {
     || byte == b')'
 }
 
-/// Returns whether `s` consists only of bytes accepted by `allowed` or of
-/// `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`.
+/// Returns whether `s` consists only of ASCII bytes accepted by `allowed`,
+/// of `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`,
+/// or of the characters `java.net.URI` calls "other".
+///
+/// `java.net.URI` accepts, in a path, a query and a fragment, the Unicode
+/// characters outside US-ASCII that are neither controls
+/// (`Character.isISOControl`) nor space separators (`Character.isSpaceChar`).
 fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
   let bytes = s.as_bytes();
   let mut position = 0;
@@ -264,10 +292,29 @@ fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
       }
       return false;
     }
-    if !allowed(byte) {
+    if byte.is_ascii() {
+      if !allowed(byte) {
+        return false;
+      }
+      position += 1;
+      continue;
+    }
+    let Some(other) = s[position..].chars().next() else {
+      return false;
+    };
+    if other.is_control() || is_space_separator(other) {
       return false;
     }
-    position += 1;
+    position += other.len_utf8();
   }
   true
+}
+
+/// Returns whether `c` is in the Unicode categories `Zs`, `Zl` or `Zp`, which
+/// `Character.isSpaceChar` tests. Only the non-ASCII ones reach this check.
+fn is_space_separator(c: char) -> bool {
+  matches!(
+    c,
+    '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+  )
 }

@@ -117,7 +117,7 @@ quint 0.32.0 の既定の評価器（Rust、`v0.6.0`）は npm の包みに入�
   変わると、digest が無いので落ちる。そのときは新しい版の digest を足す
 - 資産は Linux の X64 なら `x86_64-unknown-linux-gnu`、ARM64 なら `aarch64-unknown-linux-gnu` を取り、
   digest も CPU ごとに固定する。それ以外のランナーでは最初の段で落とす。ARM64 は、マージキューの
-  `quint (specs)`・`quint (fixtures)` を Mac mini のセルフホストのランナー（#1469、仕組みは ideo-plus/actions-runner）で
+  `quint (specs)`・`quint (fixtures)`（と `Run CI / check`）を Mac mini のセルフホストのランナー（#1469、仕組みは ideo-plus/actions-runner）で
   動かすため。両方の digest を置くので、ランナーが落ちたときは `runs-on` の式を `ubuntu-latest` に
   戻すだけで動く
 

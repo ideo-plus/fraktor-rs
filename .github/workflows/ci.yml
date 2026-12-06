@@ -44,7 +44,13 @@ env:
 jobs:
   check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
-    runs-on: ubuntu-latest
+    # The merge queue's check runs on the ephemeral self-hosted runners, like
+    # quint (specs) and (fixtures) (#1469, #1505; their setup lives in
+    # ideo-plus/actions-runner), which takes it out of GitHub's runner limit.
+    # Pull requests and the rest stay on GitHub. A job with the self-hosted
+    # labels never falls back, so if those runners are down, replace this
+    # expression with ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # About 3x the slowest recent successful run (18.0 minutes in the 25 runs
     # on 2026-12-06; #1543). This bounds the job's run time instead of the
     # 6-hour default; a test that runs out of memory before then is still

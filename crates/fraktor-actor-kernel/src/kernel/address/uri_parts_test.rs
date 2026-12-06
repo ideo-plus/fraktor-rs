@@ -62,3 +62,38 @@ fn relative_parts_keep_leading_empty_elements() {
   let parts = RelativeUriParts::parse("/user/a").unwrap();
   assert_eq!(parts.raw_path(), "/user/a");
 }
+
+#[test]
+fn relative_parse_rejects_a_query_with_illegal_characters() {
+  // `java.net.URI` throws for a query that is not RFC 2396 `uric`.
+  assert!(RelativeUriParts::parse("/user/c1?bad query").is_none());
+}
+
+#[test]
+fn relative_parse_accepts_brackets_in_the_query_and_the_fragment() {
+  // `java.net.URI` checks a query and a fragment against `L_URIC`, whose
+  // reserved characters include `[` and `]` (RFC 2732).
+  let parts = RelativeUriParts::parse("/user/c1?x=[a]#[b]").expect("brackets are legal in a query and a fragment");
+  assert_eq!(parts.raw_path(), "/user/c1");
+  assert_eq!(parts.raw_fragment(), Some("[b]"));
+}
+
+#[test]
+fn relative_parse_accepts_other_characters_and_rejects_space_separators() {
+  // `java.net.URI` accepts non-ASCII characters that are neither controls nor
+  // space separators in a path, a query and a fragment.
+  let parts = RelativeUriParts::parse("/user/caf\u{e9}?x=\u{e9}#\u{e9}").expect("other characters are legal");
+  assert_eq!(parts.raw_path(), "/user/caf\u{e9}");
+  assert!(RelativeUriParts::parse("/user/c1?x=\u{3000}").is_none());
+  assert!(RelativeUriParts::parse("/user/c1?x=\u{85}").is_none());
+}
+
+#[test]
+fn absolute_parse_checks_the_query_and_the_fragment() {
+  // `java.net.URI` refuses a query or a fragment that is not `uric`, and keeps
+  // a valid one apart from the path.
+  assert!(UriParts::parse("pekko://S/user/a?bad query").is_none());
+  assert!(UriParts::parse("pekko://S/user/a#bad fragment").is_none());
+  let parts = UriParts::parse("pekko://S/user/a?x=[1]#7").expect("a valid query and fragment");
+  assert_eq!(parts.raw_path(), "/user/a");
+}
