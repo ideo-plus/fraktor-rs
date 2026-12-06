@@ -40,6 +40,10 @@ const SYSTEM_NAME: &str = "BoundedQueueSpec";
 const LONG: Duration = Duration::from_secs(30);
 // How long a sender is given to start waiting before the test looks at it.
 const SETTLE: Duration = Duration::from_millis(50);
+// A sender that a dequeue wakes returns well within this. A sender that
+// nobody wakes sleeps out one slice of its wait, which is 1 second
+// (`LONGEST_SLEEP` of `BlockingBoundedQueue`), and comes back after it.
+const WOKEN: Duration = Duration::from_millis(900);
 
 // Sending to an unresolved path creates an envelope on the boundary. Posting
 // it back lets the dead-letter subscriber read its message.
@@ -257,7 +261,7 @@ fn put_blocks_until_the_queue_has_room() {
   assert_eq!(probe.payload(queue.dequeue().expect("the queued message")), "a");
   let (offered, took) = sender.join().expect("the sender returns");
   assert!(offered.is_ok(), "the sender found room");
-  assert!(took < LONG / 2, "the dequeue woke the sender, it took {took:?}");
+  assert!(took < WOKEN, "the dequeue woke the sender, it took {took:?}");
   assert_eq!(probe.payload(queue.dequeue().expect("the waiting message")), "b");
 }
 
@@ -297,14 +301,14 @@ fn take_wakes_a_sender_waiting_for_room() {
   assert!(queue.dequeue().is_some());
   let (offered, took) = sender.join().expect("the sender returns");
   assert!(offered.is_ok());
-  assert!(took < LONG / 2, "the dequeue woke the sender, it took {took:?}");
+  assert!(took < WOKEN, "the dequeue woke the sender, it took {took:?}");
 }
 
 // offer with timeout must: not block if the queue is not full
 #[test]
 fn offer_with_timeout_does_not_wait_when_not_full() {
   let mut probe = EnvelopeProbe::new();
-  let queue = blocking_queue(&probe, 1, Duration::from_millis(100), &[]);
+  let queue = blocking_queue(&probe, 1, LONG, &[]);
   let started = Instant::now();
   assert!(offer_waiting(&queue, probe.envelope("Hello")).is_ok());
   assert!(started.elapsed() < LONG / 2, "a queue with room does not wait");
@@ -347,7 +351,7 @@ fn offer_with_timeout_returns_early_when_the_queue_gets_room() {
   assert!(queue.dequeue().is_some());
   let (offered, took) = sender.join().expect("the sender returns");
   assert!(offered.is_ok(), "the sender found room before its time-out");
-  assert!(took < LONG / 2, "the dequeue woke the sender, it took {took:?}");
+  assert!(took < WOKEN, "the dequeue woke the sender, it took {took:?}");
   assert_eq!(probe.payload(queue.dequeue().expect("the waiting message")), "World");
 }
 
