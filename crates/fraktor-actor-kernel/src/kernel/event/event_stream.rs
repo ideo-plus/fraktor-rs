@@ -20,6 +20,7 @@
 
 //! The stream that delivers events to their subscribers.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -29,11 +30,13 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
 use crate::kernel::actor::logging::Debug;
+use crate::kernel::actor::logging::DefaultLoggingFilter;
 use crate::kernel::actor::logging::Error;
 use crate::kernel::actor::logging::Info;
 use crate::kernel::actor::logging::InitializeLogger;
 use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor::logging::LoggingFilter;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -163,6 +166,29 @@ impl EventStream {
   /// name `E` and recover it.
   pub fn publish<E: Any + Send + Sync>(&self, event: E) {
     self.bus.publish(event);
+  }
+
+  /// Returns a function that reads the level the default loggers listen to,
+  /// without keeping the stream alive.
+  ///
+  /// Mirrors the `() => eventStream.logLevel` that `DefaultLoggingFilter`
+  /// keeps. A stream that is gone has no level.
+  pub(crate) fn log_level_source(&self) -> impl Fn() -> Option<LogLevel> + Send + Sync + 'static {
+    let setup = Arc::downgrade(&self.setup);
+    move || setup.upgrade().and_then(|setup| setup.lock().log_level)
+  }
+
+  /// Keeps `filter` as the filter the system's actor logs ask, the
+  /// `ActorSystem.logFilter` Pekko builds from `pekko.logging-filter`.
+  pub(crate) fn set_logging_filter(&self, filter: Arc<dyn LoggingFilter>) {
+    self.setup.lock().logging_filter = Some(filter);
+  }
+
+  /// Returns the filter the system's actor logs ask: the one the system set,
+  /// or a [`DefaultLoggingFilter`] that follows this stream's level.
+  pub(crate) fn logging_filter(&self) -> Arc<dyn LoggingFilter> {
+    let configured = self.setup.lock().logging_filter.clone();
+    configured.unwrap_or_else(|| Arc::from(Box::new(DefaultLoggingFilter::new(self)) as Box<dyn LoggingFilter>))
   }
 
   /// Keeps callbacks from extending the lifetime of this stream's subscribers.
@@ -597,11 +623,12 @@ struct StreamSetup {
   loggers: Vec<ActorRef>,
   log_level: Option<LogLevel>,
   forwarder_started: bool,
+  logging_filter: Option<Arc<dyn LoggingFilter>>,
 }
 
 impl StreamSetup {
   fn new() -> Self {
-    Self { unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false }
+    Self { unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false, logging_filter: None }
   }
 }
 
