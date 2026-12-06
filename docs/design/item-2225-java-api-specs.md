@@ -2,14 +2,14 @@
 
 固定の版：Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）。
 
-`docs/baseline/v2.0.0-spec-port-gaps.md` の一覧（実装の根拠がある 37 ノード）のうち、Java API（`javadsl`・Java から使う口）の 5 ノードを調べ、`actor-tests` の 3 ノード・11 ケースを移した記録である。残る 2 ノード（`actor-typed-tests` の `javadsl/StashBufferTest.java`、`actor-testkit-typed` の `javadsl/BehaviorTestKitTest.java`）は、オーナー承認（msg_6ca015af441c、#1274・#1295）により Scala の `StashBufferSpec`・`BehaviorTestKitSpec` へ畳み、#1379 で台帳に記録済みなので、ここでは移さない。
+`docs/baseline/v2.0.0-spec-port-gaps.md` の一覧（実装の根拠がある 37 ノード）のうち、Java API（`javadsl`・Java から使う口）の 5 ノードを調べ、`actor-tests` の 3 ノード・11 ケースを扱った記録である。`ActorSystemTest.java` の 3 件は先に #1435 で main に入ったので、この PR では移さず、#1435 の試験（`crates/fraktor-actor/tests/actor_system_test.rs`）をそのまま使う。残る 2 ノード（`actor-typed-tests` の `javadsl/StashBufferTest.java`、`actor-testkit-typed` の `javadsl/BehaviorTestKitTest.java`）は、オーナー承認（msg_6ca015af441c、#1274・#1295）により Scala の `StashBufferSpec`・`BehaviorTestKitSpec` へ畳み、#1379 で台帳に記録済みなので、ここでは移さない。
 
 ## 対象ノード集計
 
 | モジュール | 原典（v2.0.0） | 原典件数 | 今回移植 | 除外（代わりの試験あり） | 移植先 |
 |---|---|---:|---:|---:|---|
 | `actor-tests` | `actor/ActorSelectionTest.java` | 1 | 1 | 0 | `crates/fraktor-actor/tests/actor_selection_test.rs` |
-| `actor-tests` | `actor/ActorSystemTest.java` | 3 | 3 | 0 | `crates/fraktor-actor/tests/actor_system_test.rs` |
+| `actor-tests` | `actor/ActorSystemTest.java` | 3 | 3（#1435 で移植済み） | 0 | `crates/fraktor-actor/tests/actor_system_test.rs` |
 | `actor-tests` | `actor/ActorCreationTest.java` | 7 | 5 | 2（`compile_fail` doctest、オーナー判断・項目2273） | `crates/fraktor-actor/tests/actor_creation_test.rs`・`crates/fraktor-actor-kernel/src/kernel/actor/props.rs` |
 | **合計** | **3 ノード** | **11** | **9** | **2** | |
 
@@ -27,9 +27,9 @@
 
 | ケース名 | 原典の行 | 移せるか | 扱い |
 |---|---:|---|---|
-| `testGetWhenTerminated` | 39–44 | 可 | 移植済み（`actor_system_test.rs::test_get_when_terminated`） |
-| `testGetWhenTerminatedWithoutTermination` | 46–49 | 可 | 移植済み（`actor_system_test.rs::test_get_when_terminated_without_termination`） |
-| `testTryWithResources` | 51–59 | 可 | 移植済み（`actor_system_test.rs::test_try_with_resources`）。Java の `try-with-resources` を Rust のスコープ離脱（`Drop`）に対応させた |
+| `testGetWhenTerminated` | 39–44 | 可 | 移植済み（#1435、`actor_system_test.rs::test_get_when_terminated`） |
+| `testGetWhenTerminatedWithoutTermination` | 46–49 | 可 | 移植済み（#1435、`actor_system_test.rs::test_get_when_terminated_without_termination`） |
+| `testTryWithResources` | 51–59 | 可 | 移植済み（#1435、`actor_system_test.rs::test_try_with_resources`）。Java の `try-with-resources` を Rust のスコープ離脱（`Drop`）に対応させた |
 
 ### 3. `actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java`（7 件）
 

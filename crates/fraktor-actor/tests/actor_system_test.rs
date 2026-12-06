@@ -15,42 +15,52 @@
 // This file has been modified from the Apache Pekko original.
 
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
-//   actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
+// actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
+//
+// The original's `getWhenTerminated` is the port's `when_terminated`, and its
+// `CompletionStage.get(2, SECONDS)` is `try_await_result` with the same limit.
+// The wait drives the system (`attach_wait_driver`), so the 2 seconds cover the
+// whole termination from `terminate`, as the original's wait does.
+// The original's try-with-resources closes the system at the end of the
+// block; the port's system is ended by `Drop` at the end of its scope.
 
 use core::time::Duration;
 use std::sync::Arc;
+use std::time::Instant;
 
-use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
-fn new_system(name: &str) -> ActorSystem {
-  ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
+fn system() -> ActorSystem {
+  ActorSystem::new("ActorSystemTest", Arc::new(ChannelBoundary::new()))
 }
 
-// "testGetWhenTerminated" (lines 39-44)
 #[test]
 fn test_get_when_terminated() {
-  let mut system = new_system("ActorSystemTest");
+  const LIMIT: Duration = Duration::from_secs(2);
+  let mut system = system();
+  attach_wait_driver(&system);
+  let terminated = system.when_terminated();
+  let started = Instant::now();
   system.terminate();
-  let terminated =
-    system.when_terminated().await_result(Duration::from_secs(2)).expect("whenTerminated completes after terminate");
-  assert!(terminated.existence_confirmed());
+  let outcome = terminated
+    .try_await_result(LIMIT.saturating_sub(started.elapsed()))
+    .expect("the system ends within 2 seconds of terminate");
+  assert!(outcome.is_ok(), "{outcome:?}");
+  assert!(started.elapsed() <= LIMIT, "the termination took {:?}", started.elapsed());
 }
 
-// "testGetWhenTerminatedWithoutTermination" (lines 46-49)
 #[test]
 fn test_get_when_terminated_without_termination() {
-  let mut system = new_system("ActorSystemTest");
+  let system = system();
   assert!(!system.when_terminated().is_completed());
-  system.terminate();
 }
 
-// "testTryWithResources" (lines 51-59)
 #[test]
 fn test_try_with_resources() {
-  let when_terminated = {
-    let system = new_system("default");
+  let terminated = {
+    let system = ActorSystem::new("default", Arc::new(ChannelBoundary::new()));
     system.when_terminated()
   };
-  assert!(when_terminated.is_completed());
+  assert!(terminated.is_completed());
 }
