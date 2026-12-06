@@ -547,12 +547,13 @@ impl Actor for Waves {
 // Original: "reliably create waves of actors" (ActorSystemSpec.scala:291-296)
 //
 // Three waves of 50000 top-level actors each, as in the original. The asks
-// expire after 20 seconds and the test waits 25 seconds in all, as the
-// original's `timeout.duration + 5.seconds` does.
+// expire after 20 seconds scaled by the test time factor, as the original's
+// `Timeout(20.seconds.dilated)`, and the test waits 5 seconds more, as its
+// `timeout.duration + 5.seconds` does (#1621).
 #[test]
 fn reliably_creates_waves_of_actors() {
   let mut kit = kit(ActorSystemSetup::empty());
-  let timeout = Timeout::new(Duration::from_secs(20));
+  let timeout = Timeout::new(kit.test_kit_settings().dilated(Duration::from_secs(20)));
   let counts = WaveCounts::default();
   let started = Instant::now();
   let waves: Vec<_> = (0..3)

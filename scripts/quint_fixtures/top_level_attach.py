@@ -11,6 +11,10 @@ FIXTURE = actor_fixture(
         "poolStartsInTheGuardianTurnTest",
         "routeeRefusalReturnsTheHandleTest",
         "routeeRefusalFailsTheGuardianTest",
+        "systemStartsInTheGuardianTurnTest",
+        "systemQueueFailureReturnsTheHandleTest",
+        "systemQueueFailureFailsInitializationTest",
+        "systemRouteeRefusalFailsTheGuardianTest",
     ),
     fields=("obs",),
     mutants=(
@@ -23,6 +27,11 @@ FIXTURE = actor_fixture(
             "refuse_pool",
             (("attachPoolUsing(refused, Fixed)", "attachPoolUsing(refused, RefusePool)"),),
             ("routeeRefusalReturnsTheHandleTest",),
+        ),
+        Mutant(
+            "refuse_system_queue",
+            (("attachSystemUsing(fails, Fixed)", "attachSystemUsing(fails, RefuseQueue)"),),
+            ("systemQueueFailureReturnsTheHandleTest",),
         ),
     ),
 )

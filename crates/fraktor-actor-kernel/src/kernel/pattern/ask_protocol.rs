@@ -137,6 +137,8 @@ struct AskState {
   deadline_timer: Option<ArmedDeadline>,
   timer: AskTimer,
   wakers: Vec<Waker>,
+  /// What runs with the final outcome once the ask settles.
+  on_settle: Option<AskSettle>,
 }
 
 /// When an ask expires, and the failure it expires with.
@@ -190,7 +192,17 @@ impl AskState {
       deadline_timer: None,
       timer,
       wakers: Vec::new(),
+      on_settle: None,
     }
+  }
+
+  /// The settled outcome as the waits read it, regardless of any wait limit.
+  fn final_result(&self) -> Option<Result<Message, AskFailure>> {
+    Some(match self.outcome.as_ref()? {
+      | AskOutcome::Reply { message, .. } => Ok(message.clone()),
+      | AskOutcome::Failed { cause, .. } => Err(AskFailure::Failed(Arc::clone(cause))),
+      | AskOutcome::TimedOut(cause) => Err(AskFailure::AskTimedOut(cause.clone())),
+    })
   }
 
   /// Reads the clock of the ask's timer.
@@ -320,7 +332,7 @@ struct AskSink {
 
 impl ReplySink for AskSink {
   fn deliver(&self, outcome: ReplyOutcome, notify: &mut dyn FnMut()) {
-    let (timed_out, (pending, forwarded), boundary, deadline_timer, wakers) = {
+    let (timed_out, (pending, forwarded), boundary, deadline_timer, wakers, settle) = {
       let mut state = self.slot.lock();
       // The deadline is read with the time the outcome is recorded at, under
       // the same lock: a reply or a stop that comes after the deadline ends
@@ -340,7 +352,8 @@ impl ReplySink for AskSink {
         },
         | ReplyOutcome::TimedOut(cause) => state.time_out(cause),
       };
-      (timed_out, completed, state.boundary.take(), state.deadline_timer.take(), state.take_wakers())
+      let settle = state.on_settle.take().zip(state.final_result());
+      (timed_out, completed, state.boundary.take(), state.deadline_timer.take(), state.take_wakers(), settle)
     };
     if let Some(boundary) = boundary.and_then(|boundary| boundary.upgrade()) {
       boundary.close();
@@ -357,6 +370,9 @@ impl ReplySink for AskSink {
       } else {
         recipient.tell(forwarded.clone(), sender);
       }
+    }
+    if let Some((settle, result)) = settle {
+      settle(result);
     }
   }
 
@@ -447,6 +463,9 @@ fn schedule_deadline(reply: &Arc<AskReply>, deadline: Duration, timer: AskTimer)
   ArmedDeadline { cancel: (timer.schedule_after)(delay, decide), hold }
 }
 
+/// What runs with an ask's final outcome once it settles.
+pub(crate) type AskSettle = Box<dyn FnOnce(Result<Message, AskFailure>) + Send>;
+
 /// The protocol's handle on one ask, which the bundle's `AskFuture` wraps.
 pub(crate) struct AskHandle {
   slot: Arc<AskSlot>,
@@ -521,6 +540,33 @@ impl AskHandle {
       let sleep = WaitDeadline::At(state.wait_deadline(outer));
       drop(state);
       sleep.pause(sleeper.as_ref().map(|sleeper| sleeper.signal()), Duration::MAX);
+    }
+  }
+
+  /// Hands `settle` the ask's final outcome as soon as it settles: with the
+  /// reply or failure when one arrives, or with the timeout at the deadline,
+  /// which the deadline timer enforces even when nobody reads the ask. A
+  /// settled ask stops that timer. Mirrors a callback on the future of Pekko's
+  /// `PromiseActorRef`, whose scheduled timeout is cancelled on completion
+  /// (`AskSupport.scala:728-744`, `PromiseActorRef.apply`).
+  pub(crate) fn on_settle(&self, settle: AskSettle) {
+    let settled = {
+      let mut state = self.slot.lock();
+      match state.final_result() {
+        | Some(result) => Some((settle, result)),
+        | None => {
+          state.on_settle = Some(settle);
+          None
+        },
+      }
+    };
+    match settled {
+      | Some((settle, result)) => settle(result),
+      | None => {
+        if let Some(reply) = &self.reply {
+          arm_deadline(reply);
+        }
+      },
     }
   }
 
