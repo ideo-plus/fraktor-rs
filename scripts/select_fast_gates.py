@@ -28,7 +28,7 @@ GATE_INPUTS = {
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
-        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py",
+        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (

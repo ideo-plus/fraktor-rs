@@ -103,7 +103,7 @@ fn non_user_guardian_failure_system_then_root_sets_only_the_root_cause() {
   let future = executor.termination_future();
 
   executor.guardian_failed_with_failure(&executor.system_guardian, &failure(&system_child, "system first", None));
-  assert!(executor.inner.with(|s| s.system_guardian_stopping && s.termination_cause.is_none()));
+  assert!(executor.inner.with(|s| s.lifecycle.is_system_guardian_stopping() && s.termination_cause.is_none()));
   assert!(!executor.guardian_is_down(&executor.root_guardian));
   assert!(!executor.is_actor_terminated(&system_child));
   assert!(future.result().is_none());

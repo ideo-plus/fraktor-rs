@@ -330,13 +330,14 @@ jobs:
     name: quint (${{ matrix.part }})
     needs: quint-parts
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
-    # The merge queue's specs part runs on the ephemeral self-hosted runner on
-    # the Mac mini (#1469; its setup lives in ideo-plus/actions-runner), which
-    # takes it out of GitHub's runner limit; everything else stays on GitHub.
-    # The mbt part waits for #1473, which fails only on Linux arm64. A job with
-    # the self-hosted labels never falls back, so if that runner is down,
-    # replace this expression with ubuntu-latest.
-    runs-on: ${{ (github.event_name == 'merge_group' && matrix.part == 'specs') && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # The merge queue's specs and fixtures parts run on the ephemeral
+    # self-hosted runners (#1469, #1505; their setup lives in
+    # ideo-plus/actions-runner), which takes them out of GitHub's runner limit;
+    # everything else stays on GitHub. The mbt part waits for #1473, which
+    # fails only on Linux arm64. A job with the self-hosted labels never falls
+    # back, so if those runners are down, replace this expression with
+    # ubuntu-latest.
+    runs-on: ${{ (github.event_name == 'merge_group' && (matrix.part == 'specs' || matrix.part == 'fixtures')) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -408,8 +409,18 @@ jobs:
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/quint_evaluator.tar.gz"
-          gh release download "evaluator/$VERSION" --repo informalsystems/quint \
-            --pattern "quint_evaluator-$TARGET.tar.gz" --output "$archive"
+          # A merge group run cannot read another merge group's cache, and the
+          # runs on main that save it are X64, so the ARM64 runs download here
+          # every time; a transient error of the API (an HTTP 502 failed a
+          # merge group on 2026-12-06) is tried again.
+          for attempt in 1 2 3; do
+            if gh release download "evaluator/$VERSION" --repo informalsystems/quint \
+                 --pattern "quint_evaluator-$TARGET.tar.gz" --output "$archive" --clobber; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
           echo "$ARCHIVE_SHA256  $archive" | sha256sum -c -
           mkdir -p "$DIR"
           tar -xzf "$archive" -C "$DIR"
