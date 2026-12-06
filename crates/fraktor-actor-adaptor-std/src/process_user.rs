@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#[cfg(any(unix, windows))]
 use alloc::vec;
 #[cfg(unix)]
 use alloc::vec::Vec;
@@ -52,9 +53,15 @@ const PASSWD_BUFFER_SIZE: usize = 1024;
 ///   `LOGNAME` are not read.
 /// - On Windows, `USERNAME` when it is set and not empty, then `GetUserNameW`, or `unknown` when
 ///   that fails (OpenJDK `src/java.base/windows/native/libjava/java_props_md.c:533-549`).
+/// - Elsewhere the OS names no user of the process, and this returns `None`, so the settings are
+///   not redacted.
 #[must_use]
-pub fn user_name() -> String {
-  platform_user_name()
+pub fn user_name() -> Option<String> {
+  #[cfg(any(unix, windows))]
+  let name = Some(platform_user_name());
+  #[cfg(not(any(unix, windows)))]
+  let name = None;
+  name
 }
 
 #[cfg(unix)]

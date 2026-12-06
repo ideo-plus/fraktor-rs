@@ -47,7 +47,7 @@ impl ShardBoundary for ChannelBoundary {
   }
 
   fn user_name(&self) -> Option<String> {
-    Some(fraktor_actor_adaptor_std::user_name())
+    fraktor_actor_adaptor_std::user_name()
   }
 
   fn monotonic_time(&self) -> Option<Duration> {
