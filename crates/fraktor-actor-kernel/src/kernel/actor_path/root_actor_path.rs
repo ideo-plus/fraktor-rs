@@ -51,10 +51,13 @@ impl RootActorPath {
   pub fn with_name(address: Address, name: &str) -> Self {
     assert!(
       !name.chars().skip(1).any(|c| c == '/'),
-      "/ may only exist at the beginning of the root actors name, it is a path separator and is not legal in \
-       ActorPath names: [{name}]"
+      "requirement failed: / may only exist at the beginning of the root actors name, it is a path separator and is \
+       not legal in ActorPath names: [{name}]"
     );
-    assert!(!name.contains('#'), "# is a fragment separator and is not legal in ActorPath names: [{name}]");
+    assert!(
+      !name.contains('#'),
+      "requirement failed: # is a fragment separator and is not legal in ActorPath names: [{name}]"
+    );
     Self { address, name: name.to_string() }
   }
 

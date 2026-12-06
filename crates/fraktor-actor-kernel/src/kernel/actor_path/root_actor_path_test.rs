@@ -31,13 +31,13 @@ fn accepts_a_multi_byte_first_character() {
 }
 
 #[test]
-#[should_panic(expected = "is a path separator and is not legal in ActorPath names: [あ/b]")]
+#[should_panic(expected = "it is a path separator and is not legal in ActorPath names: [あ/b]")]
 fn rejects_a_path_separator_after_a_multi_byte_first_character() {
   RootActorPath::with_name(address(), "あ/b");
 }
 
 #[test]
-#[should_panic(expected = "# is a fragment separator and is not legal in ActorPath names: [あ#]")]
+#[should_panic(expected = "requirement failed: # is a fragment separator and is not legal in ActorPath names: [あ#]")]
 fn rejects_a_fragment_separator() {
   RootActorPath::with_name(address(), "あ#");
 }
