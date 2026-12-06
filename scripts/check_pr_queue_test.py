@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 from collections import Counter
 import fcntl
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -48,7 +49,9 @@ def wait_until(condition: Callable[[], bool]) -> None:
 
 
 def load_queue_module():
-    spec = importlib.util.spec_from_file_location("heavy_queue_under_test", QUEUE)
+    # The installed copy has no .py suffix, so the loader is named rather than inferred.
+    loader = importlib.machinery.SourceFileLoader("heavy_queue_under_test", str(QUEUE))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     # dataclass resolves string annotations through sys.modules[cls.__module__].
     sys.modules[spec.name] = module
