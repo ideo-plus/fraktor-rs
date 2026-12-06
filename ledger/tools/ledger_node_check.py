@@ -7,6 +7,7 @@ Verifies, for every node that registers a main test file, the equation
            - rust.tests_not_counted entries
            + rust.cases_outside_test_file entries
            + cases.carried entries whose rust_test is a different file
+    - those counted tests that carry #[ignore] (#1609)
 
 together with the recorded counts and the approval record shapes.
 """
@@ -14,32 +15,21 @@ from pathlib import Path
 
 from ledger_case_fields import (NOT_COUNTED, OUTSIDE, _approved_count, _approved_names,
                                 _check_not_counted, _is_int)
-from ledger_case_names import case_from_comments, parse_case_string
 from ledger_case_paths import _resolve_repo_path
+from ledger_ignored_cases import carried_test, ignored_counted_tests
 from ledger_outside_check import _check_outside, _check_overlaps
 from ledger_rust_cases import parse_rust_tests
 
 
 def _track_carried_test(resolved, entry, seen, index, prefix, errors):
     """Reject two carried entries that resolve to the same Rust test."""
-    tests = parse_rust_tests(resolved)
-    if not tests:
+    test = carried_test(parse_rust_tests(resolved) or [], entry)
+    if test is None:
         return
-    name = entry.get("name")
-    if not (isinstance(name, str) and name.strip()):
-        return
-    wanted = parse_case_string(name.strip())
-    matches = [test for test in tests
-               if case_from_comments(test.comments, section_heading=test.section_heading,
-                                    allow_bare_quoted=True) == wanted]
-    if len(matches) != 1:
-        matches = [test for test in tests if test.name.split("::")[-1] == wanted[1]]
-    if len(matches) != 1:
-        return
-    key = (str(resolved), matches[0].name)
+    key = (str(resolved), test.name)
     if key in seen:
         errors.append(prefix + f"cases.carried[{index}] resolves to the same Rust test "
-                               f"{matches[0].name} as another carried case")
+                               f"{test.name} as another carried case")
     seen.add(key)
 
 
@@ -166,8 +156,12 @@ def check_node(node, repo_root, pekko_root, source_verified, completion=False):
         errors.extend(mixed_completion.category_overlap_errors(cases, prefix))
     test_file = rust.get("test_file")
     candidate = completion and status != "green"
+    ignored = ignored_counted_tests(node, repo_root)
+    if ignored and status == "green":
+        errors.append(prefix + "a green node has counted tests under #[ignore], which are not "
+                               f"ported cases (#1609): {', '.join(ignored)}")
     error_state = {"node": node, "cases": cases, "repo_root": repo_root, "prefix": prefix,
-                   "errors": errors, "candidate": candidate}
+                   "errors": errors, "candidate": candidate, "ignored": len(ignored)}
     if not isinstance(test_file, str) or not test_file:
         error_state.update({"outside": outside, "not_counted": not_counted})
         return _check_without_main_file(error_state)
@@ -197,7 +191,7 @@ def _check_without_main_file(state):
     carried_external, carried_names = _check_carried(cases, None, repo_root, prefix, errors)
     unstarted = (node.get("status") != "green" and not outside and not not_counted
                  and not carried_names)
-    _check_counts(node, cases, carried_external, None, prefix, errors,
+    _check_counts(node, cases, carried_external - state["ignored"], None, prefix, errors,
                   carried_count=len(carried_names), candidate=state["candidate"],
                   unstarted=unstarted)
     return errors
@@ -232,7 +226,8 @@ def _check_main_file(state, main_tests, test_file):
             _names, valid = _approved_names(cases.get(kind), kind)
             if not valid:
                 errors.append(prefix + f"cases.{kind} has an unapproved or duplicate record")
-    computed = len(main_tests) - len(deducted) + (len(outside) if outside else 0) + carried_external
+    computed = (len(main_tests) - len(deducted) + (len(outside) if outside else 0) + carried_external
+                - state["ignored"])
     unstarted = (status in ("unported", "red") and cases.get("total") is None
                  and cases.get("passing") is None and not outside and not not_counted
                  and not carried_names)

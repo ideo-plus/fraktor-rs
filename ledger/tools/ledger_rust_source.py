@@ -17,6 +17,9 @@ _MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(;|\{)")
 _FN = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(")
 _PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]')
 _NON_TEST_CFG = re.compile(r"cfg\b.*not\s*\(\s*test\s*\)")
+# `#[ignore]`, `#[ignore = "..."]` and `ignore` inside `#[cfg_attr(..., ignore)]`.
+# Attributes are read from blanked text, so a reason string never matches.
+_IGNORE = re.compile(r"ignore\b|cfg_attr\s*\(.*[(,]\s*ignore\b")
 
 
 def _blank_rust_strings(text):
@@ -123,10 +126,11 @@ def _strip_rust_line(line, block_depth=0):
 
 
 class RustTest:
-    def __init__(self, name, comments, section_heading=None):
+    def __init__(self, name, comments, section_heading=None, ignored=False):
         self.name = name
         self.comments = comments
         self.section_heading = section_heading
+        self.ignored = ignored
 
 
 def _attribute_parts(rest):
@@ -160,6 +164,7 @@ def parse_rust_tests(path):
     pending_comments = []
     pending_test = False
     pending_skip = False
+    pending_ignore = False
     section = None
     block_depth = 0
     for raw in lines:
@@ -187,6 +192,8 @@ def parse_rust_tests(path):
                 pending_test = True
             elif _NON_TEST_CFG.search(inner):
                 pending_skip = True
+            if _IGNORE.match(inner):
+                pending_ignore = True
         if not rest:
             continue
         mod_match = _MOD.match(rest)
@@ -194,15 +201,12 @@ def parse_rust_tests(path):
         active = not pending_skip and all(entry[2] for entry in mods)
         if fn_match and pending_test and active:
             qualified = "::".join([entry[0] for entry in mods] + [fn_match.group(1)])
-            tests.append(RustTest(qualified, list(pending_comments), section))
-        if fn_match or mod_match:
+            tests.append(RustTest(qualified, list(pending_comments), section, pending_ignore))
+        if fn_match or mod_match or not parts:
             pending_comments = []
             pending_test = False
             pending_skip = False
-        elif not parts:
-            pending_comments = []
-            pending_test = False
-            pending_skip = False
+            pending_ignore = False
         if mod_match:
             mods.append((mod_match.group(1), depth, active and not pending_skip))
         depth += rest.count("{") - rest.count("}")
