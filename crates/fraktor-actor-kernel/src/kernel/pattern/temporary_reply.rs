@@ -51,6 +51,11 @@ impl<S: ReplySink> TemporaryReply<S> {
     Self { watchers: LockCell::new(SpinLockFactory.new_lock(), "TemporaryReply::watchers", Some(Vec::new())), sink }
   }
 
+  /// Where the address hands its outcome.
+  pub(crate) fn sink(&self) -> &S {
+    &self.sink
+  }
+
   /// Ends the address with `outcome`, unless it has ended already. Returns
   /// whether this call ended it.
   pub(crate) fn finish(&self, outcome: ReplyOutcome) -> bool {
