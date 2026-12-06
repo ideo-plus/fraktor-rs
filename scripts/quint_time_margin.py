@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 API = "https://api.github.com"
 JOB_PREFIX = "Quint Verify ("
@@ -72,13 +73,18 @@ def report(job: str, found: list[Timing]) -> list[str]:
     ]
 
 
-def summary(rows: list[tuple[str, Timing]]) -> str:
-    if not rows:
-        return "Quint の各本の時間は、どれも上限の半分以内（#1593）。\n"
-    lines = ["### Quint の時間が上限の半分を超えた本（#1593）", "", "| ジョブ | 仕様 | 段 | 秒 | 上限（秒） | 割合 | 結果 |",
-             "|---|---|---|---|---|---|---|"]
-    lines += [f"| {job} | `{t.spec}` | {t.steps} | {t.elapsed_sec:.2f} | {t.timeout_sec} | {t.share:.0%} | {t.status} |"
-              for job, t in rows]
+def summary(rows: list[tuple[str, Timing]], unread: list[str]) -> str:
+    """The run summary; a job whose log was not read or parsed is listed, not counted as within half."""
+    lines = []
+    if unread:
+        lines += ["### Quint の時間を判定できなかったジョブ（#1593）", "", *[f"- {name}" for name in unread], ""]
+    if rows:
+        lines += ["### Quint の時間が上限の半分を超えた本（#1593）", "", "| ジョブ | 仕様 | 段 | 秒 | 上限（秒） | 割合 | 結果 |",
+                  "|---|---|---|---|---|---|---|"]
+        lines += [f"| {job} | `{t.spec}` | {t.steps} | {t.elapsed_sec:.2f} | {t.timeout_sec} | {t.share:.0%} | {t.status} |"
+                  for job, t in rows]
+    elif not unread:
+        lines.append("Quint の各本の時間は、どれも上限の半分以内（#1593）。")
     return "\n".join(lines) + "\n"
 
 
@@ -124,37 +130,56 @@ def job_log(repository: str, job_id: int, token: str) -> str:
     raise RuntimeError(f"log of job {job_id}: HTTP {status}")
 
 
+def unreadable(name: str, reason: object) -> None:
+    print(f"::warning title=Quint の時間を読めなかった::{name}：{reason}（#1593）")
+
+
+def sources(args: argparse.Namespace) -> list[tuple[str, Callable[[], str]]]:
+    """Each job log to read, by name, with a loader; reading one job's log fails for that job only."""
+    if args.log:
+        return [(path.name, lambda path=path: path.read_text(encoding="utf-8", errors="replace")) for path in args.log]
+    env = os.environ
+    token, repository = env["GITHUB_TOKEN"], env["GITHUB_REPOSITORY"]
+    finished = [job for job in jobs(repository, env["GITHUB_RUN_ID"], env.get("GITHUB_RUN_ATTEMPT", "1"), token)
+                if job["name"].startswith(JOB_PREFIX) and job["name"] != GATE
+                and job.get("conclusion") in ("success", "failure")]
+    return [(job["name"], lambda job_id=job["id"]: job_log(repository, job_id, token)) for job in finished]
+
+
+def check(name: str, load: Callable[[], str], rows: list[tuple[str, Timing]], unread: list[str]) -> None:
+    try:
+        log = load()
+    except Exception as error:  # noqa: BLE001 - a warning must never fail the run
+        unreadable(name, error)
+        unread.append(name)
+        return
+    found = timings(log)
+    if not found and VERIFYING.search(log):
+        unreadable(name, "要約の表の行が上限と対にならない。quint-verify の action の出力の形が変わった")
+        unread.append(name)
+    for line in report(name, found):
+        print(line)
+    rows += [(name, t) for t in found if t.past_half()]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--log", type=Path, action="append", default=[], help="a job log to read instead of the run's")
     parser.add_argument("--summary", type=Path, default=os.environ.get("GITHUB_STEP_SUMMARY") or None)
     args = parser.parse_args(argv)
     rows: list[tuple[str, Timing]] = []
+    unread: list[str] = []
     try:
-        if args.log:
-            logs = [(path.name, path.read_text(encoding="utf-8", errors="replace")) for path in args.log]
-        else:
-            env = os.environ
-            token, repository = env["GITHUB_TOKEN"], env["GITHUB_REPOSITORY"]
-            finished = [job for job in jobs(repository, env["GITHUB_RUN_ID"], env.get("GITHUB_RUN_ATTEMPT", "1"), token)
-                        if job["name"].startswith(JOB_PREFIX) and job["name"] != GATE
-                        and job.get("conclusion") in ("success", "failure")]
-            logs = [(job["name"], job_log(repository, job["id"], token)) for job in finished]
-        for name, log in logs:
-            found = timings(log)
-            if not found and VERIFYING.search(log):
-                print(f"::warning title=Quint の時間を読めなかった::{name}：要約の表の行が上限と対にならない。"
-                      "quint-verify の action の出力の形が変わった（#1593）")
-            for line in report(name, found):
-                print(line)
-            rows += [(name, t) for t in found if t.past_half()]
+        listed = sources(args)
     except Exception as error:  # noqa: BLE001 - a warning must never fail the run
-        print(f"::warning title=Quint の時間を読めなかった::{error}（#1593）")
-        return 0
-    print(f"上限の半分を超えた本: {len(rows)}")
+        unreadable("ジョブの一覧", error)
+        listed, unread = [], ["ジョブの一覧"]
+    for name, load in listed:
+        check(name, load, rows, unread)
+    print(f"上限の半分を超えた本: {len(rows)}、判定できなかったジョブ: {len(unread)}")
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as output:
-            output.write(summary(rows))
+            output.write(summary(rows, unread))
     return 0
 
 

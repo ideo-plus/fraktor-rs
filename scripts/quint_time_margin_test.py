@@ -108,12 +108,22 @@ class CliTests(unittest.TestCase):
             self.assertIn("| `crates/fraktor-actor/specs/execution_permit.qnt` | 4 | 60.56 | 90 | 67% | PASS |",
                           summary.read_text(encoding="utf-8"))
 
-    def test_an_unreadable_log_only_warns(self):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            code = quint_time_margin.main(["--log", "/nonexistent/quint.log", "--summary", ""])
-        self.assertEqual(code, 0)
-        self.assertIn("::warning title=Quint の時間を読めなかった", out.getvalue())
+    def test_an_unreadable_log_only_warns_and_keeps_the_other_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "Quint Verify (PR).log"
+            log.write_text(EXECUTION_PERMIT_59, encoding="utf-8")
+            summary = Path(directory) / "summary.md"
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = quint_time_margin.main(["--log", str(Path(directory) / "missing.log"), "--log", str(log),
+                                               "--summary", str(summary)])
+            self.assertEqual(code, 0)
+            self.assertIn("::warning title=Quint の時間を読めなかった::missing.log", out.getvalue())
+            self.assertIn("::warning title=Quint の時間が上限の半分を超えた::Quint Verify (PR).log", out.getvalue())
+            written = summary.read_text(encoding="utf-8")
+            self.assertIn("- missing.log", written)
+            self.assertIn("execution_permit.qnt", written)
+            self.assertNotIn("どれも上限の半分以内", written)
 
 
 class FormatTests(unittest.TestCase):
@@ -126,6 +136,9 @@ class FormatTests(unittest.TestCase):
                 code = quint_time_margin.main(["--log", str(log), "--summary", str(Path(directory) / "s.md")])
             self.assertEqual(code, 0)
             self.assertIn("::warning title=Quint の時間を読めなかった::Quint Verify (PR).log", out.getvalue())
+            written = (Path(directory) / "s.md").read_text(encoding="utf-8")
+            self.assertIn("判定できなかったジョブ", written)
+            self.assertNotIn("どれも上限の半分以内", written)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -137,6 +150,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python3 scripts/quint_time_margin.py", job)
         self.assertIn("continue-on-error: true", job)
         self.assertIn("actions: read", job)
+        self.assertIn("contains(fromJSON('[\"success\", \"failure\"]'), needs.quint-verify-pr.result)", job)
+        self.assertIn("fromJSON('[\"self-hosted\", \"linux\", \"ARM64\", \"fraktor\"]')", job)
 
 
 if __name__ == "__main__":
