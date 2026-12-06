@@ -323,3 +323,27 @@ fn direct_receive_from_own_receive_handler_panics() {
   assert_eq!(panic.as_deref(), Some("cannot receive directly while the actor cell is outside its mailbox"));
   spec.terminate();
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct Untold(u32);
+
+struct UntoldPanicActor;
+
+impl Actor for UntoldPanicActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    std::panic::panic_any(Untold(7));
+  }
+}
+
+// TestActorRef.receive rethrows the actor's own exception; a failure that
+// carries no text keeps its value, so a catcher outside sees no message.
+#[test]
+fn direct_receive_rethrows_a_panic_without_text_with_its_own_value() {
+  let mut spec = FraktorSpec::new("TestActorRefRethrowsUntold");
+  let target = TestActorRef::new(spec.system_mut(), || UntoldPanicActor);
+
+  let payload = catch_unwind(AssertUnwindSafe(|| target.receive("boom"))).expect_err("the failure is rethrown");
+
+  assert_eq!(payload.downcast_ref::<Untold>(), Some(&Untold(7)));
+  spec.terminate();
+}

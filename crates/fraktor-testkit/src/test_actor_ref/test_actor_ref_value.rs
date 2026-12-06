@@ -416,8 +416,12 @@ impl TestActorRef {
 
   fn receive_with<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
     let outcome = self.system.receive_directly(&self.actor_ref, Message::new(message), sender);
-    if let RunOutcome::Failed { message, .. } = outcome {
-      panic!("{}", message.unwrap_or_default());
+    if let RunOutcome::Failed { message, payload, .. } = outcome {
+      match (message, payload) {
+        | (Some(message), _) => panic!("{message}"),
+        | (None, Some(payload)) => std::panic::resume_unwind(payload),
+        | (None, None) => panic!("the actor failed without a message"),
+      }
     }
   }
 
