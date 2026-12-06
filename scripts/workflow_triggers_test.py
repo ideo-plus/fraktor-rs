@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411, #1453).
+"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411, #1453, #1457).
 
 Review Thread Resolution must start runs only from PR events, evaluate every
 push and every human review event, and skip the bot events that do not change
@@ -17,18 +17,28 @@ Security runs one job per run, and a push cancels only the run of an older
 head of the same PR; a re-run or a reopen never cancels the current head's
 run (#1453). Bug PR MBT skips the judgement only when its triage says the PR
 closes no bug (#1453).
+
+A PR to main that changes no Quint input leaves out quint's spec and fixture
+parts (#1457). Every other event runs them, and Fraktor CI Gate fails a merge
+group run that did not run and pass them. The gate before #1457 is replayed as
+the negative control.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_quint_parts import SPEC_PARTS, choose  # noqa: E402
 from gha_expr import evaluate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -479,6 +489,144 @@ class BaseChangeIsCheckedInTheMergeGroup(unittest.TestCase):
             step["run"] = step.get("run", "").replace("context='Check unresolved comments'", "context='x'")
         self.assertEqual(merge_group_gaps(self.workflows),
                          ["Check unresolved comments: job merge-group-status does not produce it"])
+
+
+# One path of each kind of Quint input, and paths that are not one.
+SPEC_INPUT_PATHS = [
+    "crates/fraktor-actor/specs/fsm_timing.qnt",
+    "docs/design/specs/bounded_mailbox.qnt",
+    "crates/fraktor-actor/tests/fsm_timing_traces.json",
+    "crates/fraktor-actor/tests/fixtures/test_actor_ref/handle_traces.json",
+    "tools/no-std-reentry-verify/tests/execution_permit_traces.json",
+    "scripts/quint-check-specs.sh",
+    "scripts/quint_fixtures/death_watch.py",
+    "scripts/fsm_timing_clock_plan.py",
+    "scripts/boundary_close_traces.py",
+    "scripts/mailbox_selection_fixtures.py",
+    "scripts/condition_one_clones_sections.py",
+    "scripts/mbt_registry.py",
+    "mbt-replays.json",
+    "mbt-replays/ask-start.json",
+    "quint-verify.json",
+    "quint-verify/actor_selection_ask.json",
+    "ledger/mbt-targets.json",
+    "ledger/mbt-targets/BUG-1.json",
+    "package.json",
+    "package-lock.json",
+]
+OTHER_PATHS = [
+    "crates/fraktor-actor/src/lib.rs",
+    "crates/fraktor-actor/tests/ask_test.rs",
+    "docs/design/merge-queue-heavy-jobs.md",
+    "scripts/check_pr.sh",
+    ".github/workflows/security.yml",
+]
+ALL_PARTS = ["specs", "mbt", "fixtures"]
+# Fraktor CI Gate's step on main before #1457, kept as the negative control.
+BEFORE_GATE = """if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
+  exit 1
+fi
+"""
+
+
+def parts(event: str, base_ref: str, paths: list[str]) -> list[str]:
+    return [entry["part"] for entry in choose(event, base_ref, paths)]
+
+
+def gate_script(workflow: dict) -> str:
+    return workflow["jobs"]["gate"]["steps"][0]["run"]
+
+
+def gate_passes(script: str, event: str, specs: str, quint: str) -> bool:
+    env = {**os.environ, "CI_RESULT": "success", "CHECK_RESULT": "success",
+           "EVENT": event, "QUINT_SPECS": specs, "QUINT_RESULT": quint}
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode == 0
+
+
+class QuintSpecPartsOnPullRequests(unittest.TestCase):
+    def test_a_pr_to_main_without_quint_inputs_runs_only_the_mbt_part(self):
+        self.assertEqual(parts("pull_request", "main", OTHER_PATHS), ["mbt"])
+
+    def test_every_kind_of_quint_input_runs_every_part(self):
+        missed = [path for path in SPEC_INPUT_PATHS if parts("pull_request", "main", [path]) != ALL_PARTS]
+        self.assertEqual(missed, [])
+
+    def test_other_events_run_every_part_whatever_changed(self):
+        for event, base_ref in (("merge_group", ""), ("push", ""), ("workflow_dispatch", ""),
+                                ("pull_request", "j5ik2o/stack")):
+            with self.subTest(event=event, base_ref=base_ref):
+                self.assertEqual(parts(event, base_ref, []), ALL_PARTS)
+
+    def test_the_mbt_part_keeps_the_job_id_the_replays_name(self):
+        jobs = load("ci.yml")["jobs"]
+        named = {json.loads(path.read_text(encoding="utf-8"))["job"] for path in (ROOT / "mbt-replays").glob("*.json")}
+        self.assertEqual(sorted(named - set(jobs)), [])
+        self.assertNotIn("mbt", SPEC_PARTS)
+
+    def test_the_quint_matrix_comes_from_the_chosen_parts(self):
+        workflow = load("ci.yml")
+        quint = workflow["jobs"]["quint"]
+        self.assertEqual(quint["needs"], "quint-parts")
+        self.assertEqual(quint["strategy"]["matrix"]["include"], "${{ fromJSON(needs.quint-parts.outputs.matrix) }}")
+        outputs = workflow["on"]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["quint-specs"]["value"], "${{ jobs.quint-parts.outputs.specs }}")
+        self.assertEqual(outputs["quint-result"]["value"], "${{ jobs.quint.result }}")
+        env = load("main-pr-ci.yml")["jobs"]["gate"]["steps"][0]["env"]
+        self.assertEqual(env["QUINT_SPECS"], "${{ needs.ci.outputs.quint-specs }}")
+        self.assertEqual(env["QUINT_RESULT"], "${{ needs.ci.outputs.quint-result }}")
+
+    def test_the_script_reads_the_files_of_the_test_merge_commit(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                               cwd=repo, check=True, capture_output=True)
+            git("init", "-q", "-b", "main")
+            Path(repo, "README.md").write_text("base\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            git("checkout", "-q", "-b", "topic")
+            Path(repo, "crates/a/specs").mkdir(parents=True)
+            Path(repo, "crates/a/specs/x.qnt").write_text("module x {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "spec")
+            git("checkout", "-q", "main")
+            Path(repo, "other.txt").write_text("main moved\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            script = str(Path(__file__).resolve().parent / "ci_quint_parts.py")
+
+            def run(*args: str) -> str:
+                env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
+                return subprocess.run([sys.executable, script, *args], cwd=repo, env=env,
+                                      check=True, capture_output=True, text=True).stdout
+            self.assertIn("specs=true", run("--event", "pull_request", "--base-ref", "main"))
+            git("checkout", "-q", "-b", "plain", "main~1")
+            Path(repo, "lib.rs").write_text("fn f() {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "rust")
+            self.assertIn("specs=false", run("--event", "pull_request", "--base-ref", "main"))
+            self.assertIn("specs=true", run("--event", "merge_group"))
+
+
+class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
+    def setUp(self):
+        self.script = gate_script(load("main-pr-ci.yml"))
+
+    def test_a_pr_passes_without_the_spec_parts(self):
+        self.assertTrue(gate_passes(self.script, "pull_request", "false", "success"))
+
+    def test_a_merge_group_run_passes_with_the_spec_parts(self):
+        self.assertTrue(gate_passes(self.script, "merge_group", "true", "success"))
+
+    def test_a_merge_group_run_without_the_spec_parts_fails(self):
+        for specs, quint in (("false", "success"), ("", "success"), ("true", "skipped"), ("", "")):
+            with self.subTest(specs=specs, quint=quint):
+                self.assertFalse(gate_passes(self.script, "merge_group", specs, quint))
+
+    def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false", "success"))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "", "skipped"))
 
 
 if __name__ == "__main__":

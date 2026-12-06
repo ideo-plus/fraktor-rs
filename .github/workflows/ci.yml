@@ -16,6 +16,12 @@ on:
       check-result:
         description: Outcome of the last required CI step
         value: ${{ jobs.check.outputs.last-step-result }}
+      quint-specs:
+        description: Whether the quint job ran its spec and fixture parts (true or false)
+        value: ${{ jobs.quint-parts.outputs.specs }}
+      quint-result:
+        description: Outcome of the quint job over all of its parts
+        value: ${{ jobs.quint.result }}
   # Runs the jobs on a branch without a PR, e.g. to see a test fail before
   # its fix: `gh workflow run ci.yml --ref <branch> -f jobs=check`. Such a
   # run reports no required check. Usage: docs/design/ci-branch-run.md.
@@ -297,20 +303,39 @@ jobs:
   # to 2026-12-04 06:00 UTC (specs 6.9, mbt 4.6, fixtures 2.7 minutes), which
   # also leaves room for the runner's cleanup after the last step (up to 4.5
   # minutes on 2026-12-04).
+  #
+  # A PR to main that changes no Quint input runs only the MBT part (#1457):
+  # scripts/ci_quint_parts.py picks the parts, and Fraktor CI Gate fails a
+  # merge group run without the spec and fixture parts. The MBT part keeps the
+  # job id `quint`, which mbt-replays.json names.
+  quint-parts:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+      specs: ${{ steps.choose.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Choose the quint parts
+        id: choose
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/ci_quint_parts.py --event "$EVENT" --base-ref "$BASE_REF"
+
   quint:
     name: quint (${{ matrix.part }})
+    needs: quint-parts
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: specs
-            timeout: 20
-          - part: mbt
-            timeout: 15
-          - part: fixtures
-            timeout: 10
+        include: ${{ fromJSON(needs.quint-parts.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v6
