@@ -119,6 +119,9 @@ module test_fsm_ref {
   // move, and what the last `set_state` did ("-" after any other action).
   var pending: List[Pending]
   var panicMismatch: bool
+  // #448: whether an event was ever handled in a state without a state
+  // function (only the bug action sets it).
+  var missingStateHandled: bool
   // The most recent action, observed only by coverage witnesses.
   var lastAction: str
   var lastCall: str
@@ -158,6 +161,7 @@ module test_fsm_ref {
     startState' = start,
     pending' = List(),
     panicMismatch' = false,
+    missingStateHandled' = false,
     lastCall' = "-",
   }
 
@@ -201,6 +205,7 @@ module test_fsm_ref {
     startState' = startState,
     pending' = pending,
     panicMismatch' = panicMismatch,
+    missingStateHandled' = missingStateHandled,
     lastCall' = "-",
   }
 
@@ -222,11 +227,26 @@ module test_fsm_ref {
     acceptedSingle' = NoName,
   }
 
+  // The timers a transition handler (`on_transition_with_view`) starts:
+  // none (`NoName`), or the single timer `started`. Pekko's `startTimer`
+  // reserves it at once (`FSM.scala:596-605`), so it is in the table when
+  // the transition returns (#380).
+  action transitionTimers(started: str): bool = all {
+    timers' = if (started == NoName) timers
+      else timers.put(started, { gen: timerGen + 1, repeat: false, eid: nextEid }),
+    timerGen' = if (started == NoName) timerGen else timerGen + 1,
+    nextEid' = if (started == NoName) nextEid else nextEid + 1,
+    deadEids' = if (started != NoName and timers.keys().contains(started)) deadEids.union(Set(timers.get(started).eid))
+      else deadEids,
+  }
+
   // Successful transition and flush are atomic here. Missing-state cleanup
   // with a live reservation, stop, and the scheduler index are Rust checks.
+  // `started` names the timer the transition handler starts (`NoName` for
+  // none); the handler runs only when the state name changes.
   action applySetState(
     route: Route, useName: bool, name: int, useData: bool, nextData: int,
-    arg: Timeout, decided: bool,
+    arg: Timeout, decided: bool, started: str,
   ): bool = {
     val target = if (useName) name else state
     val registered = States.contains(target)
@@ -245,7 +265,7 @@ module test_fsm_ref {
       eligible' = if (arms) retained.union(Set(nextSid)) else retained,
       firstLiveSid' = if (route == Sync) firstLiveSid else nextSid,
       nextSid' = if (arms) nextSid + 1 else nextSid,
-      keepTimers,
+      transitionTimers(if (registered and moved._1 != state) started else NoName),
       keepMarks,
       instanceStartSid' = instanceStartSid,
       staleNamedAccepted' = staleNamedAccepted,
@@ -254,6 +274,7 @@ module test_fsm_ref {
       acceptedSingle' = NoName,
       startState' = startState,
       panicMismatch' = (panicMismatch or (decided != (route == Sync and registered and timeout == OverLimit))),
+      missingStateHandled' = missingStateHandled,
       lastCall' = if (not(registered)) "stayed" else if (decided) "moved-panicked" else "moved",
     }
   }
@@ -263,9 +284,17 @@ module test_fsm_ref {
     val reports = route == Sync and States.contains(target)
       and (arg == OverLimit or (arg == Omitted and target == 3))
     all {
-      applySetState(route, useName, name, useData, nextData, arg, reports),
+      applySetState(route, useName, name, useData, nextData, arg, reports, NoName),
       pending' = pending,
     }
+  }
+
+  // #380: a synchronous `set_state` into `target` whose transition handler
+  // starts the single timer `name`. Not in `step`: the replay's machine
+  // starts that timer only for the step that asks for it.
+  action setStateStartingTimer(name: str, target: int): bool = all {
+    applySetState(Sync, true, target, false, 0, Omitted, target == 3, name),
+    pending' = pending,
   }
 
   action setStateWith(
@@ -532,6 +561,7 @@ module test_fsm_ref {
     acceptedSingle' = NoName,
     startState' = startState,
     panicMismatch' = panicMismatch,
+    missingStateHandled' = missingStateHandled,
     lastCall' = "-",
   }
 
@@ -540,9 +570,33 @@ module test_fsm_ref {
     pending.length() > 0,
     val p = pending.head()
     all {
-      applySetState(Sync, p.useName, p.name, p.useData, p.nextData, argument(p.withTimeout, p.over), p.decided),
+      applySetState(
+        Sync, p.useName, p.name, p.useData, p.nextData, argument(p.withTimeout, p.over), p.decided, NoName,
+      ),
       pending' = pending.tail(),
     },
+  }
+
+  // #448 before the fix: an event in a state without a state function goes
+  // to `when_unhandled`, whose answer moves the machine. Pekko fails with
+  // `key not found` first (`FSM.scala:864`), which `sendEvent` keeps by
+  // being disabled there.
+  action bugUnhandledInMissingState(target: int, nextData: int): bool = all {
+    not(States.contains(state)),
+    receiveOrdinary(generation + 1, target, nextData),
+    keepTimers,
+    keepMarks,
+    nextSid' = nextSid,
+    instanceStartSid' = instanceStartSid,
+    staleNamedAccepted' = staleNamedAccepted,
+    staleStateAccepted' = staleStateAccepted,
+    startState' = startState,
+    pending' = pending,
+    panicMismatch' = panicMismatch,
+    missingStateHandled' = true,
+    lastCall' = "-",
+    lastAction' = "bugUnhandledInMissingState",
+    acceptedSingle' = NoName,
   }
 
   // The step with the shape before #390 added, for the negative control
@@ -605,6 +659,8 @@ module test_fsm_ref {
   // the move the call made, as Pekko's `setState` throws after its own
   // `makeTransition`.
   val callerPanicMatchesMove = not(panicMismatch)
+  // I12 (#448): no event is handled in a state without a state function.
+  val eventsNeedAStateFunction = not(missingStateHandled)
 
   // Witnesses for the review's (b): each #390 branch happens.
   val witStartedWithoutFunction = startState == 9
@@ -642,6 +698,7 @@ module test_fsm_ref {
     and staleMarksAreDropped
     and singleLeavesTable
     and callerPanicMatchesMove
+    and eventsNeedAStateFunction
 
   // ---- Runs. ----
 
@@ -823,6 +880,19 @@ module test_fsm_ref {
       .then(bugProcessSetState)
       .then(bugProcessSetState)
       .expect(state == 1 and not(callerPanicMatchesMove))
+
+  // I12, negative control: the shape before #448 moves on an event in 9.
+  run bugUnhandledInMissingStateTest =
+    initAt(9)
+      .then(bugUnhandledInMissingState(1, 1))
+      .expect(state == 1 and data == 1 and not(eventsNeedAStateFunction))
+
+  // #380: the timer the transition handler starts is in the table when
+  // `set_state` returns.
+  run setStateReservesTransitionTimerTest =
+    initAt(9)
+      .then(setStateStartingTimer("a", 1))
+      .expect(state == 1 and timers.keys().contains("a") and lastCall == "moved" and invariant)
 
   run omittedDeadlineUsesMovedStateTest =
     initAt(1)
