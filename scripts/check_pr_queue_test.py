@@ -50,18 +50,26 @@ class CheckPrQueueTest(unittest.TestCase):
         self.workspace = Path(temporary.name)
         self.queue = self.workspace / "queue"
         self.log = self.workspace / "started.log"
+        self.config = self.workspace / "slots"
         self.processes: list[subprocess.Popen] = []
         self.addCleanup(self.release_all)
 
     def env(self, slots: int | None) -> dict[str, str]:
         env = {
             name: value for name, value in os.environ.items()
-            if name not in ("HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR")
+            if name not in (
+                "HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "HEAVY_QUEUE_CONFIG",
+                "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR",
+            )
         }
         env["HEAVY_QUEUE_DIR"] = str(self.queue)
+        env["HEAVY_QUEUE_CONFIG"] = str(self.config)
         if slots is not None:
             env["HEAVY_QUEUE_SLOTS"] = str(slots)
         return env
+
+    def set_machine_limit(self, slots: int) -> None:
+        self.config.write_text(f"{slots}\n", encoding="utf-8")
 
     def tickets(self) -> int:
         return len(list(self.queue.glob("*.ticket"))) if self.queue.is_dir() else 0
@@ -235,7 +243,7 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         self.assertEqual(result.stderr, "")
 
-    def test_status_judges_each_ticket_by_the_limit_it_was_started_with(self) -> None:
+    def test_status_judges_each_ticket_by_its_own_request(self) -> None:
         a = self.start("a", slots=1)
         b = self.start("b", slots=2)
         wait_until(lambda: sorted(self.started()) == ["a", "b"])
@@ -302,6 +310,43 @@ class CheckPrQueueTest(unittest.TestCase):
         wait_until(lambda: (directory / "started").exists() and (outside / "started").exists())
         wait_until(lambda: f"cargo {outside}" in self.status_listing())
         self.assertNotIn(f"cargo {directory}", self.status_listing())
+
+    def test_raising_the_machine_limit_starts_a_ticket_already_waiting(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a", slots=None)
+        self.start("b", slots=None)
+        wait_until(lambda: self.started() == ["a"])
+        wait_until(lambda: "同時実行の上限 1" in self.reported("b"))
+        self.set_machine_limit(2)
+        wait_until(lambda: self.started() == ["a", "b"])
+
+    def test_lowering_the_machine_limit_starts_nothing_new(self) -> None:
+        self.set_machine_limit(2)
+        for name in "abc":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        self.set_machine_limit(1)
+        wait_until(lambda: "同時実行の上限 1" in self.reported("c"))
+        self.release("a")
+        wait_until(lambda: "前に 1 本、同時実行の上限 1" in self.reported("c"))
+        self.assertEqual(sorted(self.started()), ["a", "b"])
+        self.release("b")
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+
+    def test_a_request_above_the_machine_limit_does_not_raise_it(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a", slots=3)
+        self.start("b", slots=3)
+        wait_until(lambda: self.started() == ["a"])
+        wait_until(lambda: "同時実行の上限 1" in self.reported("b"))
+        self.assertEqual(self.started(), ["a"])
+
+    def test_a_broken_limit_file_means_the_default(self) -> None:
+        self.config.write_text("many\n", encoding="utf-8")
+        for name in "abcd":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+        wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
 
 if __name__ == "__main__":
     unittest.main()

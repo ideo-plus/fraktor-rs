@@ -13,8 +13,8 @@ machine wait in one queue.
 
 `run` takes a ticket, waits until the ticket may start, runs the command and
 exits with its status. While waiting it prints its position and the runs ahead
-of it to stderr. A ticket starts when fewer than HEAVY_QUEUE_SLOTS (default 3)
-live tickets and no exclusive ticket are ahead of it. `--exclusive` (for
+of it to stderr. A ticket starts when fewer live tickets than its limit and no
+exclusive ticket are ahead of it. `--exclusive` (for
 measurements and benchmarks) starts only when no ticket at all is ahead of it,
 so it runs alone and the tickets behind it wait until it ends. `status` prints
 every live ticket. A `run` inside a command that already holds a slot of the
@@ -27,13 +27,20 @@ check_pr.sh already use) named by its place in the queue. Its owner holds an
 flock on it for as long as it lives, so a ticket whose lock can be taken
 belongs to a dead process and is removed by whoever finds it. Tickets are
 ordered by name, so the queue is first in, first out and nobody is ever killed.
-FRAKTOR_CHECK_PR_SLOTS and FRAKTOR_CHECK_PR_QUEUE_DIR are read when the
-HEAVY_QUEUE_ names are unset.
+FRAKTOR_CHECK_PR_QUEUE_DIR is read when HEAVY_QUEUE_DIR is unset.
 
-The limit is cooperative: it holds among the runs that use the same directory
-and the same limit. The lock belongs to this process, not to the command, so a
-SIGKILL of this process frees the slot while the command may still run; handing
-the lock to the command would let any daemon it spawns hold the slot forever.
+The machine-wide limit is the integer in HEAVY_QUEUE_CONFIG (default
+~/.config/heavy-queue/slots), or 3 when the file is missing or not a positive
+integer. Every waiting ticket reads the file again on each check, so changing
+the file changes the limit for the tickets already in the queue. A ticket may
+ask for less with HEAVY_QUEUE_SLOTS (or FRAKTOR_CHECK_PR_SLOTS when that is
+unset); the request is written in the ticket and counts only while it is below
+the machine-wide limit.
+
+The limit is cooperative: it holds among the runs that use the same directory.
+The lock belongs to this process, not to the command, so a SIGKILL of this
+process frees the slot while the command may still run; handing the lock to
+the command would let any daemon it spawns hold the slot forever.
 So `--exclusive` isolates tickets, not processes: after such a kill it can
 start while the orphaned command still runs. Older copies of
 check_pr_queue.py write tickets without a limit and start by position alone,
@@ -61,13 +68,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SLOTS_ENV = ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS")
+CONFIG_ENV = "HEAVY_QUEUE_CONFIG"
 QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
 HELD_ENV = "HEAVY_QUEUE_HELD"
 DEFAULT_SLOTS = 3
 POLL_SECONDS = 0.5
 REPORT_SECONDS = 60.0
 UNQUEUED_NAMES = frozenset({"cargo", "rustc"})
-USAGE = "重い処理をマシン全体の順番待ち（既定で同時3本、--exclusive は単独）に並べて実行する"
+USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独）に並べて実行する"
 
 
 @dataclass(frozen=True)
@@ -77,7 +85,8 @@ class Ticket:
     worktree: str
     enqueued: float
     exclusive: bool
-    slots: int | None
+    requested: int | None
+    legacy: bool
 
     def describe(self) -> str:
         started = time.strftime("%H:%M:%S", time.localtime(self.enqueued))
@@ -89,13 +98,34 @@ def first_set(env: Mapping[str, str], names: Sequence[str]) -> str:
     return next((env[name] for name in names if env.get(name)), "")
 
 
-def slots(env: Mapping[str, str]) -> int:
+def requested_slots(env: Mapping[str, str]) -> int | None:
+    """Return the limit this run asks for, or None when it takes the machine-wide one."""
     raw = first_set(env, SLOTS_ENV)
     if not raw:
-        return DEFAULT_SLOTS
+        return None
     if not raw.isdigit() or int(raw) < 1:
         raise SystemExit(f"error: {SLOTS_ENV[0]} は 1 以上の整数にしてください（{raw!r}）")
     return int(raw)
+
+
+def config_path(env: Mapping[str, str]) -> Path:
+    explicit = env.get(CONFIG_ENV)
+    if explicit:
+        return Path(explicit)
+    return Path(env.get("HOME", "~")).expanduser() / ".config/heavy-queue/slots"
+
+
+def machine_slots(env: Mapping[str, str]) -> int:
+    """Read the machine-wide limit again; a missing or broken file means the default."""
+    try:
+        raw = config_path(env).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return DEFAULT_SLOTS
+    return int(raw) if raw.isdigit() and int(raw) >= 1 else DEFAULT_SLOTS
+
+
+def effective_slots(machine: int, requested: int | None) -> int:
+    return machine if requested is None else min(machine, requested)
 
 
 def queue_dir(env: Mapping[str, str]) -> Path:
@@ -108,9 +138,12 @@ def queue_dir(env: Mapping[str, str]) -> Path:
 def read_ticket(path: Path) -> Ticket | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        # Copies between #1317 and this one wrote their limit as "slots".
+        requested = data.get("requested", data.get("slots"))
         return Ticket(
             path.name, int(data["pid"]), str(data["worktree"]), float(data["enqueued"]),
-            bool(data.get("exclusive", False)), data.get("slots") if isinstance(data.get("slots"), int) else None,
+            bool(data.get("exclusive", False)), requested if isinstance(requested, int) else None,
+            "requested" not in data and "slots" not in data,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -149,7 +182,7 @@ def ticket_numbers(directory: Path) -> list[int]:
     return [int(number) for number in numbers if number.isdigit()]
 
 
-def enqueue(directory: Path, worktree: str, exclusive: bool, limit: int) -> tuple[Path, object]:
+def enqueue(directory: Path, worktree: str, exclusive: bool, requested: int | None) -> tuple[Path, object]:
     """Create a locked ticket.
 
     The ticket is locked before it becomes visible. Its name is a number above
@@ -174,14 +207,14 @@ def enqueue(directory: Path, worktree: str, exclusive: bool, limit: int) -> tupl
         staging = directory / f".{name}.tmp"
         handle = staging.open("w", encoding="utf-8")
         fcntl.flock(handle, fcntl.LOCK_EX)
-        record = {"pid": pid, "worktree": worktree, "enqueued": enqueued, "exclusive": exclusive, "slots": limit}
+        record = {"pid": pid, "worktree": worktree, "enqueued": enqueued, "exclusive": exclusive, "requested": requested}
         json.dump(record, handle)
         handle.flush()
         staging.rename(directory / name)
     return directory / name, handle
 
 
-def wait_for_slot(directory: Path, own: str, limit: int) -> None:
+def wait_for_slot(directory: Path, own: str, requested: int | None, env: Mapping[str, str]) -> None:
     waited_since = time.monotonic()
     reported = None
     last_report = 0.0
@@ -191,18 +224,19 @@ def wait_for_slot(directory: Path, own: str, limit: int) -> None:
         if own not in names:
             raise SystemExit("error: heavy-queue の順番待ちの札が消えました")
         position = names.index(own)
+        limit = effective_slots(machine_slots(env), requested)
         if may_start(tickets, position, limit):
             if reported is not None:
                 waited = int(time.monotonic() - waited_since)
                 print(f"heavy-queue: 順番が来ました（待ち {waited // 60} 分 {waited % 60} 秒）", file=sys.stderr)
             return
         now = time.monotonic()
-        state = (position, tuple(names[:position]))
+        state = (position, limit, tuple(names[:position]))
         if state != reported or now - last_report >= REPORT_SECONDS:
             ahead = "、".join(ticket.describe() for ticket in tickets[:position])
             print(
                 f"heavy-queue: 順番待ち（前に {position} 本、同時実行の上限 {limit}、"
-                f"{SLOTS_ENV[0]} で変更可）。前の札: {ahead}",
+                f"{config_path(env)} で変更可）。前の札: {ahead}",
                 file=sys.stderr,
             )
             reported = state
@@ -211,13 +245,13 @@ def wait_for_slot(directory: Path, own: str, limit: int) -> None:
 
 
 def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
-    limit = slots(env)
+    requested = requested_slots(env)
     directory = queue_dir(env).resolve()
     if env.get(HELD_ENV) == str(directory):
         os.execvp(command[0], command)
-    path, handle = enqueue(directory, os.getcwd(), exclusive, limit)
+    path, handle = enqueue(directory, os.getcwd(), exclusive, requested)
     try:
-        wait_for_slot(directory, path.name, limit)
+        wait_for_slot(directory, path.name, requested, env)
         child = subprocess.Popen(command, env={**env, HELD_ENV: str(directory)})
         forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
         signal.signal(signal.SIGTERM, forward)
@@ -283,17 +317,17 @@ def working_directory(pid: int) -> str:
 
 
 def status(env: Mapping[str, str]) -> int:
-    limit = slots(env)
+    machine = machine_slots(env)
     directory = queue_dir(env)
     tickets = live_tickets(directory) if directory.is_dir() else []
-    print(f"heavy-queue の同時実行の上限: {limit}（{directory}、札ごとに起動時の上限で判定）")
+    print(f"heavy-queue の同時実行の上限: {machine}（{config_path(env)}、列 {directory}）")
     if not tickets:
         print("実行中も順番待ちもありません")
     waiting = 0
     for index, ticket in enumerate(tickets):
-        if ticket.slots is None:
+        if ticket.legacy:
             label = "旧版の札（実行中か順番待ちかは分からない）"
-        elif may_start(tickets, index, ticket.slots):
+        elif may_start(tickets, index, effective_slots(machine, ticket.requested)):
             label = "実行中"
         else:
             waiting += 1
