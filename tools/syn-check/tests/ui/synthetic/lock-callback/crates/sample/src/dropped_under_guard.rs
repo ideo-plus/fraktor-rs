@@ -29,8 +29,11 @@ impl Callbacks {
   }
 }
 
+type SinkSlot = Option<Arc<dyn EventSink>>;
+
 pub struct System {
   event_sink: Mutex<Option<Arc<dyn EventSink>>>,
+  aliased_sink: Mutex<SinkSlot>,
   count: Mutex<u32>,
   inner: LockCell<Callbacks>,
   sink_cell: LockCell<Option<Arc<dyn EventSink>>>,
@@ -115,5 +118,41 @@ impl System {
 
   pub fn count_mapped(&self, count: impl FnOnce(&Callbacks) -> usize) -> Option<usize> {
     self.inner.with(|s| Some(&*s).map(count))
+  }
+
+  pub fn swap_guards(&self, other: &System) {
+    let mut slot = self.event_sink.lock();
+    slot = other.event_sink.lock();
+    drop(slot);
+  }
+
+  pub fn relock_then_set(&self, sink: Arc<dyn EventSink>) {
+    let mut slot = self.aliased_sink.lock();
+    drop(slot);
+    slot = self.event_sink.lock();
+    *slot = Some(sink);
+  }
+
+  pub fn set_through_block_guard(&self, sink: Arc<dyn EventSink>) {
+    let mut slot = { self.event_sink.lock() };
+    *slot = Some(sink);
+  }
+
+  pub fn call_shadowed(&self, read: impl FnOnce() -> usize) -> usize {
+    self.count_cell.with(|_| {
+      let read = || 1;
+      read()
+    })
+  }
+
+  pub fn call_later(&self, callback: impl FnOnce() + Send) -> impl core::future::Future<Output = ()> {
+    self.inner.with(|_| async move { callback() })
+  }
+
+  pub fn count_under_guard(&self, count: impl FnOnce(&Callbacks) -> usize) -> usize {
+    let held = self.count.lock();
+    let counted = self.inner.with(|s| count(s));
+    drop(held);
+    counted
   }
 }

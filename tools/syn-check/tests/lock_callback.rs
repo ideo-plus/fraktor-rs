@@ -111,22 +111,29 @@ fn guard_bindings_of_every_form_are_followed() {
   assert_eq!(lines("guard_forms.rs"), vec![13, 18, 23, 28, 35, 43, 50, 59, 68, 100, 122, 128, 135, 141, 148, 162]);
 }
 
-/// #868：差し替えた古い sink を、代入でガードの中で落とす（42、束ねたガード経由の 55）。
-/// 引数の閉包を `with` の区間の中で呼ぶ（81）。`with` の区間の中の代入で、区間の引数が
-/// `dyn` の欄の場所なら古い値を区間の中で落とす（90、`is_none` の後の代入の 96 も）。区間の
-/// 中で引数の閉包を、呼ぶメソッドに渡す（117）。古い値を取り出してガードや区間の外で落とす形
-/// （`set_sink_released`）、`get_or_insert`、`dyn` を持たない欄への代入、区間から取り出した
-/// 値で閉包を呼ぶ形（`count_released`）は報告しない。#1414 の形（引数の閉包を区間へ持ち込む
-/// だけの `register_held`）も報告しない。区間がそれを落とすか返すかは呼ばれる側の型で決まり、
-/// 構文では直した形と見分けられない。
+/// #868：差し替えた古い sink を、代入でガードの中で落とす（45、束ねたガード経由の 58、
+/// 別のロックを取り直した束縛の 133、ブロックが返すガードの 138）。引数の閉包を `with` の
+/// 区間の中で呼ぶ（84）。`with` の区間の中の代入で、区間の引数が `dyn` の欄の場所なら古い値を
+/// 区間の中で落とす（93、`is_none` の後の代入の 99 も）。区間の中で引数の閉包を、呼ぶメソッドに
+/// 渡す（120）。ガードの下で `with` を呼ぶと、区間の中の呼び出しはガードの規則で1回だけ報告する
+/// （154）。
+///
+/// 報告しないもの：古い値を取り出してガードや区間の外で落とす形（`set_sink_released`）、
+/// `get_or_insert`、`dyn` を持たない欄への代入、束縛したガードそのものの付け替え
+/// （`swap_guards`）、区間から取り出した値で閉包を呼ぶ形（`count_released`）、同じ名前の局所の
+/// 閉包が引数を隠す呼び出し（`call_shadowed`）、`async` の本体の呼び出し（`call_later`）。
+/// #1414 の形（引数の閉包を区間へ持ち込むだけの `register_held`）も報告しない。区間がそれを
+/// 落とすか返すかは呼ばれる側の型で決まり、構文では直した形と見分けられない。
 #[test]
 fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   let found = violations("dropped_under_guard.rs");
-  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![42, 55, 81, 90, 96, 117]);
-  assert!(found[0].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[0].1);
-  assert!(found[1].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[1].1);
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![45, 58, 84, 93, 99, 120, 133, 138, 154]);
+  for index in [0, 1, 6, 7] {
+    assert!(found[index].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[index].1);
+  }
   assert!(found[2].1.contains("引数のクロージャ `count`"), "{}", found[2].1);
   assert!(found[3].1.contains("`sink_cell` の古い値の `Drop`"), "{}", found[3].1);
   assert!(found[4].1.contains("`sink_cell` の古い値の `Drop`"), "{}", found[4].1);
-  assert!(found[5].1.contains("クロージャ `count`"), "{}", found[5].1);
+  assert!(found[5].1.contains("クロージャ `count`（引数に渡した先で呼ばれる）"), "{}", found[5].1);
+  assert!(found[8].1.contains("クロージャ `count` を呼んでいます"), "{}", found[8].1);
 }

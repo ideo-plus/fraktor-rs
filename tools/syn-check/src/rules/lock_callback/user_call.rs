@@ -67,59 +67,27 @@ pub(super) fn replaced_through_guard(fields: &[String], cx: &FnContext<'_>) -> O
   Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
 }
 
-/// The calls, inside a `LockCell::with` section, of a closure the function
-/// takes as an argument (`self.gate.with(|gate| read(&gate.cell))`), and the
-/// hand-over of such a closure to a method that calls it
-/// (`self.gate.with(|gate| gate.cell.as_ref().map(read))`). The section runs
-/// under the lock, so the caller's code runs under it too.
-///
-/// A closure that is only moved into the section
-/// (`with(|s| s.register(Box::new(callback)))`, #1414) is not reported: whether
-/// the section drops it under the lock or hands it back depends on the
-/// signature of the callee, which syntax does not show.
-pub(super) fn closures_called_in_section(
-  call: &ExprMethodCall,
-  cx: &FnContext<'_>,
-) -> Vec<(proc_macro2::Span, String)> {
-  struct Finder<'f, 'c> {
-    cx: &'f FnContext<'c>,
-    found: Vec<(proc_macro2::Span, String)>,
-  }
-  impl<'ast> syn::visit::Visit<'ast> for Finder<'_, '_> {
-    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-      if let Expr::Path(path) = strip_parens(&call.func)
-        && let Some(ident) = path.path.get_ident()
-        && self.cx.is_closure_param(&ident.to_string())
-      {
-        self.found.push((
-          syn::spanned::Spanned::span(path),
-          format!("引数のクロージャ `{ident}`（`with` の区間の中。呼ぶのは区間の外で）"),
-        ));
-      }
-      syn::visit::visit_expr_call(self, call);
-    }
+/// The name of the parameter closure that `call` runs (`read(cell)`).
+pub(super) fn called_param(call: &ExprCall, cx: &FnContext<'_>) -> Option<String> {
+  let Expr::Path(path) = strip_parens(&call.func) else {
+    return None;
+  };
+  let name = path.path.get_ident()?.to_string();
+  cx.is_closure_param(&name).then_some(name)
+}
 
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-      if !super::scan::STORING_METHODS.contains(&call.method.to_string().as_str()) {
-        for argument in &call.args {
-          if let Some(what) = closure_argument(argument, self.cx) {
-            self.found.push((syn::spanned::Spanned::span(argument), what));
-          }
-        }
-      }
-      syn::visit::visit_expr_method_call(self, call);
-    }
-  }
-  if call.method != "with" {
-    return Vec::new();
-  }
-  let mut finder = Finder { cx, found: Vec::new() };
-  for argument in &call.args {
-    if let Expr::Closure(closure) = strip_parens(argument) {
-      syn::visit::Visit::visit_expr(&mut finder, &closure.body);
-    }
-  }
-  finder.found
+/// The name of the parameter closure that `argument` hands over, by value or
+/// by reference (`map(read)`, `for_each(&mut f)`).
+pub(super) fn passed_param(argument: &Expr, cx: &FnContext<'_>) -> Option<String> {
+  let inner = match strip_parens(argument) {
+    | Expr::Reference(reference) => strip_parens(&reference.expr),
+    | other => other,
+  };
+  let Expr::Path(path) = inner else {
+    return None;
+  };
+  let name = path.path.get_ident()?.to_string();
+  cx.is_closure_param(&name).then_some(name)
 }
 
 /// The names of the fields read on the way to `expr`, through method calls,
@@ -165,15 +133,7 @@ pub(super) fn call(call: &ExprCall, cx: &FnContext<'_>) -> Option<String> {
 /// A closure parameter handed to a method, such as `iter.for_each(f)`, which
 /// calls it there.
 pub(super) fn closure_argument(argument: &Expr, cx: &FnContext<'_>) -> Option<String> {
-  let inner = match strip_parens(argument) {
-    | Expr::Reference(reference) => strip_parens(&reference.expr),
-    | other => other,
-  };
-  let Expr::Path(path) = inner else {
-    return None;
-  };
-  let ident = path.path.get_ident()?.to_string();
-  cx.is_closure_param(&ident).then(|| format!("クロージャ `{ident}`（引数に渡した先で呼ばれる）"))
+  passed_param(argument, cx).map(|name| format!("クロージャ `{name}`（引数に渡した先で呼ばれる）"))
 }
 
 /// A comparison operator with an operand that is a parameter typed with a

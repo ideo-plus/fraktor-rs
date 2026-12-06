@@ -121,7 +121,7 @@ impl<'c, 's> Scan<'c, 's> {
     if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard)
       && let Some(binding) = self.bindings.last_mut()
     {
-      binding.fields = user_call::fields_on_the_way(&init.expr);
+      binding.fields = guard_source_fields(&init.expr);
     }
   }
 
@@ -183,6 +183,7 @@ impl<'c, 's> Scan<'c, 's> {
     }
     if holds_guard {
       binding.kind = BindingKind::Guard;
+      binding.fields = guard_source_fields(&assign.right);
     } else if binding.kind == BindingKind::Guard && holds_no_guard(&assign.right) {
       binding.kind = BindingKind::Value;
     }
@@ -190,7 +191,12 @@ impl<'c, 's> Scan<'c, 's> {
 
   /// The fields a bound guard was taken through, when `place` writes through
   /// it (`*slot = ..` or `slot.field = ..` after `let slot = x.lock();`).
+  /// Assigning to the name itself (`slot = other.lock()`) replaces the guard,
+  /// not the value it guards.
   fn guard_fields(&self, place: &Expr) -> &[String] {
+    if matches!(user_call::strip_parens(place), Expr::Path(_)) {
+      return &[];
+    }
     let Expr::Path(path) = place_root(place) else {
       return &[];
     };
@@ -200,6 +206,37 @@ impl<'c, 's> Scan<'c, 's> {
     match self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name.as_str())) {
       | Some(binding) if binding.holds_guard() || binding.kind == BindingKind::SectionPlace => &binding.fields,
       | _ => &[],
+    }
+  }
+
+  /// Whether a binding in scope hides a parameter named `name`.
+  fn shadows(&self, name: &str) -> bool {
+    self.bindings.iter().any(|binding| binding.name.as_deref() == Some(name))
+  }
+
+  /// Reports, inside a `with` section with no guard of its own, a parameter
+  /// closure that `call` runs (`read(cell)`). Under a guard, the ordinary
+  /// checks report the same call.
+  fn report_call_in_section(&mut self, call: &ExprCall) {
+    if self.sections == 0 {
+      return;
+    }
+    if let Some(name) = user_call::called_param(call, self.cx).filter(|name| !self.shadows(name)) {
+      let what = format!("引数のクロージャ `{name}`（`with` の区間の中。呼ぶのは区間の外で）");
+      self.report_with(call.func.span(), Some(what));
+    }
+  }
+
+  /// Reports, inside a `with` section with no guard of its own, a parameter
+  /// closure that `call` hands to a method that runs it (`cell.map(read)`).
+  fn report_method_in_section(&mut self, call: &ExprMethodCall) {
+    if self.sections == 0 || STORING_METHODS.contains(&call.method.to_string().as_str()) {
+      return;
+    }
+    for argument in &call.args {
+      if user_call::passed_param(argument, self.cx).is_some_and(|name| !self.shadows(&name)) {
+        self.report_with(argument.span(), user_call::closure_argument(argument, self.cx));
+      }
     }
   }
 
@@ -339,9 +376,6 @@ impl<'c, 's> Scan<'c, 's> {
   }
 
   fn method_call(&mut self, call: &ExprMethodCall, locked: bool) -> bool {
-    for (span, what) in user_call::closures_called_in_section(call, self.cx) {
-      self.report_with(span, Some(what));
-    }
     let receiver = self.expr(&call.receiver, locked);
     let made = if call.method == "with" {
       self.section(call, locked || receiver)
@@ -354,6 +388,8 @@ impl<'c, 's> Scan<'c, 's> {
       if !STORING_METHODS.contains(&call.method.to_string().as_str()) {
         self.report_closure_arguments(call.args.iter());
       }
+    } else {
+      self.report_method_in_section(call);
     }
     made || self.is_guard_method(call)
   }
@@ -389,6 +425,8 @@ impl<'c, 's> Scan<'c, 's> {
     let made = made | self.sequence(call.args.iter(), locked || made);
     if (locked || made) && !callee_name(call).is_some_and(|name| self.is_closure_literal(&name)) {
       self.report_with(call.func.span(), user_call::call(call, self.cx));
+    } else if !(locked || made) {
+      self.report_call_in_section(call);
     }
     made || self.is_guard_call(call)
   }
@@ -453,6 +491,26 @@ impl<'c, 's> Scan<'c, 's> {
 }
 
 /// The tail expression of `block`, when it ends in one.
+/// The fields read on the way to the lock a guard expression takes, through
+/// the blocks, `if` branches and `match` arms that yield the guard
+/// (`let slot = if a { self.x.lock() } else { self.y.lock() };`).
+fn guard_source_fields(expr: &Expr) -> Vec<String> {
+  match expr {
+    | Expr::Block(block) => tail(&block.block).map(guard_source_fields).unwrap_or_default(),
+    | Expr::Unsafe(block) => tail(&block.block).map(guard_source_fields).unwrap_or_default(),
+    | Expr::Paren(paren) => guard_source_fields(&paren.expr),
+    | Expr::If(expr_if) => {
+      let mut fields = tail(&expr_if.then_branch).map(guard_source_fields).unwrap_or_default();
+      if let Some((_, other)) = &expr_if.else_branch {
+        fields.extend(guard_source_fields(other));
+      }
+      fields
+    },
+    | Expr::Match(expr_match) => expr_match.arms.iter().flat_map(|arm| guard_source_fields(&arm.body)).collect(),
+    | _ => user_call::fields_on_the_way(expr),
+  }
+}
+
 fn tail(block: &Block) -> Option<&Expr> {
   match block.stmts.last()? {
     | Stmt::Expr(expr, None) => Some(expr),
