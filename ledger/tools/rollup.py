@@ -52,8 +52,14 @@ from lineage import (  # noqa: F401  (check_needs と pekko_baseline が rollup 
 # TAKT の triage（fraktor-triage.md、fraktor-port-node.yaml）も同じ status を処理済みとする。
 DONE_STATUSES = ("green", "do_not_port", "not_built")
 
-# 台帳の rust の欄のパスを解く根。`--ledger <根>/ledger/nodes.yaml` のときは main がその根に替える。
+# 台帳の rust の欄のパスを解く既定の根（この rollup.py の作業ツリー）。
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def ledger_repo_root(ledger: str) -> Path:
+    """台帳の rust の欄のパスを解く根。`<根>/ledger/nodes.yaml` ならその根、そうでなければ既定の根。"""
+    path = Path(ledger).resolve()
+    return path.parent.parent if path.parent.name == "ledger" else REPO_ROOT
 
 # 作らないケースの要素のうち、空白以外の文字列であるべき欄。承認の2欄は is_approved_by_human が検査する。
 NOT_BUILT_TEXT_KEYS = ("name", "reason", "alternative")
@@ -191,19 +197,19 @@ def not_built_problems(node: dict) -> list[str]:
     return problems
 
 
-def ignore_problems(node: dict) -> list[str]:
+def ignore_problems(node: dict, repo_root: Path = REPO_ROOT) -> list[str]:
     """green のノードの数える試験のうち、#[ignore] の付いたもの（#1609、2段の数え方）。
 
     ignore の残るケースは移植済みに数えず、そのケースを持つノードは green にしない。
     """
     if node.get("status") != "green":
         return []
-    return [f"#[ignore] の残る数える試験: {test.label}" for test in ignored_counted_tests(node, REPO_ROOT)]
+    return [f"#[ignore] の残る数える試験: {test.label}" for test in ignored_counted_tests(node, repo_root)]
 
 
-def is_done(node: dict) -> bool:
+def is_done(node: dict, repo_root: Path = REPO_ROOT) -> bool:
     return (node.get("status") in DONE_STATUSES and not not_built_problems(node)
-            and not ignore_problems(node))
+            and not ignore_problems(node, repo_root))
 
 
 def case_counts(test_nodes: list[dict]) -> dict:
@@ -274,10 +280,7 @@ def main() -> int:
     ap.add_argument("--goal", default=None, help="ゴール ID を指定すると完了判定も行う")
     args = ap.parse_args()
 
-    global REPO_ROOT
-    ledger_path = Path(args.ledger).resolve()
-    if ledger_path.parent.name == "ledger":
-        REPO_ROOT = ledger_path.parent.parent
+    repo_root = ledger_repo_root(args.ledger)
     nodes = load_nodes(args.ledger)
 
     overall = summarize(nodes)
@@ -336,7 +339,7 @@ def main() -> int:
             # retired の構造そのものが不正なら、どのゴールの承継も確かめられないので完了にしない。
             print(f"ゴール {args.goal}: 台帳の retired が配列でないので、完了と判定しない")
             return 1
-        pending = [n for n in members if not is_done(n) or n.get("id") in lineage]
+        pending = [n for n in members if not is_done(n, repo_root) or n.get("id") in lineage]
         print(
             f"ゴール {args.goal}: ノード {len(members)} 件、"
             f"status 内訳 {dict(collections.Counter(n.get('status') for n in members))}"
@@ -346,7 +349,7 @@ def main() -> int:
             for n in pending:
                 problems = not_built_problems(n)
                 detail = f"、作らない区分の記録が不足: {'; '.join(problems)}" if problems else ""
-                ignored = ignore_problems(n)
+                ignored = ignore_problems(n, repo_root)
                 detail += f"、{'; '.join(ignored)}" if ignored else ""
                 print(f"    - {n['id']} ({n.get('status')}{detail})")
             return 1

@@ -17,9 +17,56 @@ _MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(;|\{)")
 _FN = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(")
 _PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]')
 _NON_TEST_CFG = re.compile(r"cfg\b.*not\s*\(\s*test\s*\)")
-# `#[ignore]`, `#[ignore = "..."]` and `ignore` inside `#[cfg_attr(..., ignore)]`.
-# Attributes are read from blanked text, so a reason string never matches.
-_IGNORE = re.compile(r"ignore\b|cfg_attr\s*\(.*[(,]\s*ignore\b")
+_IGNORE = re.compile(r"ignore\s*(?:=|$)")
+_CFG_ATTR = re.compile(r"cfg_attr\s*\((.*)\)\s*$", re.S)
+
+
+def _top_level_arguments(text):
+    """Split an attribute argument list at the commas outside any brackets."""
+    parts, depth, current = [], 0, []
+    for char in text:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current).strip())
+    return parts
+
+
+def _is_ignore_attribute(inner):
+    """`ignore`, `ignore = "..."`, or one of the attributes `cfg_attr(<predicate>, ...)` applies.
+
+    Attributes are read from blanked text, so a reason string never matches, and
+    the cfg predicate and the arguments of other attributes are not read.
+    """
+    inner = inner.strip()
+    if _IGNORE.match(inner):
+        return True
+    match = _CFG_ATTR.match(inner)
+    if not match:
+        return False
+    return any(_is_ignore_attribute(part) for part in _top_level_arguments(match.group(1))[1:])
+
+
+def _opens_attribute(text):
+    """The text starts with an attribute whose closing `]` has not come yet."""
+    match = re.match(r"#\s*!?\s*\[", text)
+    if not match:
+        return False
+    depth = 0
+    for char in text[match.end() - 1:]:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                return False
+    return True
 
 
 def _blank_rust_strings(text):
@@ -167,9 +214,18 @@ def parse_rust_tests(path):
     pending_ignore = False
     section = None
     block_depth = 0
+    open_attribute = None  # the lines of an attribute that spans lines, joined
     for raw in lines:
         _code, blanked, comment, block_depth = _strip_rust_line(raw, block_depth)
         stripped = blanked.strip()
+        if open_attribute is not None:
+            open_attribute += " " + stripped
+            if _opens_attribute(open_attribute):
+                continue
+            stripped, open_attribute = open_attribute, None
+        elif _opens_attribute(stripped):
+            open_attribute = stripped
+            continue
         if not stripped:
             if comment is not None and not raw.strip().startswith("//!"):
                 heading = section_heading(comment)
@@ -192,7 +248,7 @@ def parse_rust_tests(path):
                 pending_test = True
             elif _NON_TEST_CFG.search(inner):
                 pending_skip = True
-            if _IGNORE.match(inner):
+            if _is_ignore_attribute(inner):
                 pending_ignore = True
         if not rest:
             continue

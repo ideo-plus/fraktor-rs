@@ -95,4 +95,8 @@ def ignored_counted_tests(node, repo_root):
         test = carried_test(tests, entry)
         if test is not None and test.ignored:
             found.append(IgnoredTest("carried", f"{file}::{test.name}"))
+        elif test is None and any(other.ignored for other in tests):
+            # The entry names no single test, so it may be the ignored one: count it as ignored.
+            found.append(IgnoredTest("carried", f"{file} ({entry.get('name')!r} names no single test, "
+                                                "and the file has #[ignore] tests)"))
     return found

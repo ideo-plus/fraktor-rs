@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import check_needs  # noqa: E402
 import mixed_completion  # noqa: E402
 import rollup  # noqa: E402
 from ledger_case_check import check_node  # noqa: E402
@@ -51,11 +52,15 @@ def test_parse_reads_ignore_forms_and_not_strings() -> None:
             "#[test]", "#[cfg_attr(not(feature = \"x\"), ignore = \"why\")]", "fn cfg_attr_reason() {}",
             "#[test]", 'fn mentions() { let _s = "#[ignore]"; }',
             "#[test]", '#[should_panic(expected = "ignore")]', "fn panics() {}",
+            "#[test]", "#[cfg_attr(test, doc = stringify!(ignore))]", "fn stringify_only() {}",
+            "#[cfg_attr(", "    test,", '    ignore = "requires service"', ")]", "#[test]", "fn multi_line() {}",
+            "#[test]", "#[cfg_attr(all(", "    unix,", "    test", "), ignore)]", "fn multi_line_after_test() {}",
             "#[test]", "fn plain() {}",
         ]) + "\n")
         flags = {t.name: t.ignored for t in parse_rust_tests(root / MAIN)}
         assert flags == {"bare": True, "reason": True, "cfg_attr_before": True,
                          "cfg_attr_reason": True, "mentions": False, "panics": False,
+                         "stringify_only": False, "multi_line": True, "multi_line_after_test": True,
                          "plain": False}, flags
 
 
@@ -120,6 +125,18 @@ def test_outside_and_carried_ignored_tests_are_counted_out() -> None:
                                                              ("outside", f"{OTHER}::outside_case")]
 
 
+def test_a_carried_entry_that_names_no_single_test_in_a_file_with_ignores_counts_as_ignored() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _write(root, MAIN, _main_file(ignored=False))
+        _write(root, OTHER, '#[test]\n#[ignore = "u"]\nfn skipped() {}\n#[test]\nfn fine() {}\n')
+        node = _green_node()
+        node["cases"]["carried"] = [{"name": "no such case", "rust_test": OTHER}]
+        assert [t.source for t in ignored_counted_tests(node, root)] == ["carried"]
+        _write(root, OTHER, "#[test]\nfn skipped() {}\n#[test]\nfn fine() {}\n")
+        assert ignored_counted_tests(node, root) == [], "control: no ignore in the file"
+
+
 def test_the_ledger_equation_of_completion_drops_ignored_tests() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -130,18 +147,25 @@ def test_the_ledger_equation_of_completion_drops_ignored_tests() -> None:
 
 
 def test_rollup_does_not_count_a_node_with_an_ignored_test_as_done() -> None:
-    saved = rollup.REPO_ROOT
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        rollup.REPO_ROOT = root
-        try:
-            _write(root, MAIN, _main_file(ignored=False))
-            assert rollup.is_done(_green_node()), "control: no ignore, done"
-            _write(root, MAIN, _main_file(ignored=True))
-            assert not rollup.is_done(_green_node())
-            assert rollup.ignore_problems(_green_node()) == [f"#[ignore] の残る数える試験: {MAIN}::two"]
-        finally:
-            rollup.REPO_ROOT = saved
+        _write(root, MAIN, _main_file(ignored=False))
+        assert rollup.is_done(_green_node(), root), "control: no ignore, done"
+        _write(root, MAIN, _main_file(ignored=True))
+        assert not rollup.is_done(_green_node(), root)
+        assert rollup.ignore_problems(_green_node(), root) == [f"#[ignore] の残る数える試験: {MAIN}::two"]
+
+
+def test_check_needs_reads_the_rust_files_of_the_ledger_it_is_given() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _write(root, MAIN, _main_file(ignored=True))
+        ledger = root / "ledger" / "nodes.yaml"
+        ledger.parent.mkdir(parents=True)
+        assert rollup.ledger_repo_root(str(ledger)) == root.resolve()
+        assert check_needs.green_goals([_green_node()], {}, rollup.ledger_repo_root(str(ledger))) == set()
+        _write(root, MAIN, _main_file(ignored=False))
+        assert check_needs.green_goals([_green_node()], {}, root) == {"G"}, "control"
 
 
 def main() -> int:
@@ -152,8 +176,10 @@ def main() -> int:
         test_an_invalid_not_counted_entry_does_not_hide_an_ignored_test,
         test_without_a_main_file_only_carried_ignores_are_subtracted,
         test_outside_and_carried_ignored_tests_are_counted_out,
+        test_a_carried_entry_that_names_no_single_test_in_a_file_with_ignores_counts_as_ignored,
         test_the_ledger_equation_of_completion_drops_ignored_tests,
         test_rollup_does_not_count_a_node_with_an_ignored_test_as_done,
+        test_check_needs_reads_the_rust_files_of_the_ledger_it_is_given,
     ]
     failures = 0
     for test in tests:
