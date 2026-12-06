@@ -123,7 +123,7 @@ impl LoggingReceive {
         context.self_ref().path().to_string(),
         ACTOR_LOG_CLASS,
         context.actor_log_class(),
-        context.delivery_mdc().cloned().unwrap_or_else(empty_mdc),
+        context.delivery_mdc().unwrap_or_else(empty_mdc),
       ),
     };
     match self.log_level {
