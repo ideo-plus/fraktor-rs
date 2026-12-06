@@ -28,7 +28,7 @@ use crate::kernel::event::EventStream;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::executor::ACTOR_LOG_CLASS;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{lock, Arc};
 
 /// Publishes a formatted log event on an event stream.
 ///
@@ -57,13 +57,34 @@ use crate::kernel::sync::Arc;
 /// allowing a `Props` factory to capture it. Publishing stops when the last
 /// strong reference to the table is dropped. An unsubscriber can keep the
 /// table alive after the last [`EventStream`] handle is dropped.
-#[derive(Clone)]
 pub struct LogPublisher {
   bus: EventStreamBusWeak,
   log_source: String,
   log_class: LogClass,
   actor_log_class: Option<ActorLogClass>,
   mdc: Mdc,
+  /// The context of an actor's publisher, which the actor's `LoggingReceive`
+  /// reads when it logs; `None` until the publisher is bound to an actor. Only
+  /// the bound publisher itself writes it: a clone does not share it.
+  actor_mdc: Option<Arc<spin::Mutex<Mdc>>>,
+}
+
+impl Clone for LogPublisher {
+  /// Copies the publisher with its own context.
+  ///
+  /// A copy publishes to the same stream with the same source and the same
+  /// context, but changing the copy's context does not change the original's,
+  /// and the copy is not the logger the actor's `LoggingReceive` reads.
+  fn clone(&self) -> Self {
+    Self {
+      bus: self.bus.clone(),
+      log_source: self.log_source.clone(),
+      log_class: self.log_class,
+      actor_log_class: self.actor_log_class,
+      mdc: self.mdc.clone(),
+      actor_mdc: None,
+    }
+  }
 }
 
 impl LogPublisher {
@@ -83,6 +104,7 @@ impl LogPublisher {
       log_class,
       actor_log_class: None,
       mdc: empty_mdc(),
+      actor_mdc: None,
     }
   }
 
@@ -97,6 +119,7 @@ impl LogPublisher {
       log_class: LogClass::new(ACTOR_LOG_CLASS),
       actor_log_class: None,
       mdc: empty_mdc(),
+      actor_mdc: None,
     }
   }
 
@@ -116,6 +139,15 @@ impl LogPublisher {
     self.log_source = log_source.to_string();
     self.log_class = LogClass::new(ACTOR_LOG_CLASS);
     self.actor_log_class = Some(actor_log_class);
+    if self.actor_mdc.is_none() {
+      self.actor_mdc = Some(Arc::new(spin::Mutex::new(self.mdc.clone())));
+    }
+  }
+
+  /// Returns the context this publisher shares with its actor's
+  /// `LoggingReceive`, once it is bound to the actor.
+  pub(crate) fn actor_mdc(&self) -> Option<Arc<spin::Mutex<Mdc>>> {
+    self.actor_mdc.clone()
   }
 
   /// Replaces the diagnostic context that later events carry.
@@ -129,6 +161,7 @@ impl LogPublisher {
   /// does not reach an event that was already published.
   pub fn set_mdc(&mut self, mdc: Option<&Mdc>) {
     self.mdc = mdc.cloned().unwrap_or_default();
+    self.share_mdc();
   }
 
   /// Clears the diagnostic context so the next event carries none.
@@ -138,6 +171,14 @@ impl LogPublisher {
   /// context an absent one publishes.
   pub fn clear_mdc(&mut self) {
     self.mdc = empty_mdc();
+    self.share_mdc();
+  }
+
+  fn share_mdc(&self) {
+    if let Some(actor_mdc) = &self.actor_mdc {
+      let current = self.mdc.clone();
+      *lock(actor_mdc) = current;
+    }
   }
 
   /// Publishes an event at `level` whose message formats `template` with `args`.
