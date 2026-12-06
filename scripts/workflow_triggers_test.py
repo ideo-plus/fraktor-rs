@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251).
+"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411).
 
 Review Thread Resolution must start runs only from PR events, evaluate every
 push and every human review event, and skip the bot events that do not change
 the verdict. A skipped run must take a group of its own, so that it never
 replaces a pending run that would evaluate. The definition on main before
 #1251 was reopened is replayed as the negative control.
+
+No workflow starts a run on a PR title, body or base edit (#1411). A base
+change is caught by the merge group run instead: every required check is
+produced on `merge_group`, and ci.yml verifies that the group's base is on the
+first-parent chain of the head it tests.
 """
 
 from __future__ import annotations
@@ -48,10 +53,14 @@ BEFORE_IF = """${{ github.event_name != 'merge_group' && github.event_name != 's
 BEFORE_TRIGGERS = {"pull_request", "pull_request_review", "issue_comment"}
 
 
-def load(name: str) -> dict:
-    workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+def parse(text: str) -> dict:
+    workflow = yaml.safe_load(text)
     workflow["on"] = workflow.pop(True, workflow.get("on"))
     return workflow
+
+
+def load(name: str) -> dict:
+    return parse((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
 def sender(login: str) -> dict:
@@ -239,6 +248,121 @@ class BugPrMbtTriggers(unittest.TestCase):
 
     def test_every_run_starts_the_job(self):
         self.assertNotIn("if", self.workflow["jobs"]["evidence"])
+
+
+DEFAULT_PR_TYPES = ["opened", "synchronize", "reopened"]
+PR_TRIGGERS = ("pull_request", "pull_request_target")
+# The workflow on main before #1411, kept as the negative control.
+BEFORE_BASE_CHANGE = """
+on:
+  pull_request:
+    branches: [main]
+    types: [edited]
+jobs:
+  require-new-head:
+    if: ${{ github.event.changes.base }}
+    runs-on: ubuntu-latest
+    steps: []
+"""
+# Required checks of main (branch protection) and where each is produced.
+REQUIRED_CHECKS = {
+    "Fraktor CI Gate": ("main-pr-ci.yml", "gate"),
+    "Quint Verify Gate": ("quint-verify.yml", "gate"),
+    "Check unresolved comments": ("review-thread-resolution.yml", "merge-group-status"),
+}
+MERGE_GROUP = {"github": {"event_name": "merge_group", "event": {"merge_group": {"head_sha": "abc"}}}, "inputs": {}}
+STATUS_FUNCTIONS = (("cancelled()", "false"), ("always()", "true"), ("success()", "true"))
+
+
+def edit_triggers(workflow: dict) -> list[str]:
+    """The PR triggers of a workflow that start a run when a PR's title, body or base is edited."""
+    found = []
+    for trigger in PR_TRIGGERS:
+        if trigger not in workflow["on"]:
+            continue
+        types = (workflow["on"][trigger] or {}).get("types", DEFAULT_PR_TYPES)
+        if "edited" in types:
+            found.append(trigger)
+    return found
+
+
+def runs_in_merge_group(condition) -> bool:
+    if condition is None:
+        return True
+    text = str(condition)
+    for call, value in STATUS_FUNCTIONS:
+        text = text.replace(call, value)
+    return bool(evaluate(text, MERGE_GROUP))
+
+
+def merge_group_gaps(workflows: dict[str, dict]) -> list[str]:
+    """Required checks that a merge group run would not produce on the group head."""
+    gaps = []
+    for check, (name, job_id) in REQUIRED_CHECKS.items():
+        workflow = workflows[name]
+        types = (workflow["on"].get("merge_group") or {}).get("types", ["checks_requested"])
+        if "merge_group" not in workflow["on"] or "checks_requested" not in types:
+            gaps.append(f"{check}: {name} does not run on merge_group")
+            continue
+        job = workflow["jobs"][job_id]
+        if not runs_in_merge_group(job.get("if")):
+            gaps.append(f"{check}: job {job_id} is skipped on merge_group")
+        produced = job.get("name") == check or any(
+            f"context='{check}'" in step.get("run", "") for step in job.get("steps", [])
+        )
+        if not produced:
+            gaps.append(f"{check}: job {job_id} does not produce it")
+    ci = workflows["ci.yml"]["jobs"]["check"]
+    parents = [step for step in ci["steps"] if step.get("name") == "Verify merge group parents"]
+    if not runs_in_merge_group(ci.get("if")) or not parents or not runs_in_merge_group(parents[0].get("if")):
+        gaps.append("ci.yml: merge group parents are not verified")
+    return gaps
+
+
+def all_workflows() -> dict[str, dict]:
+    return {path.name: load(path.name) for path in sorted(WORKFLOWS.glob("*.yml"))}
+
+
+class PrEditTriggers(unittest.TestCase):
+    def test_no_workflow_starts_a_run_on_a_title_body_or_base_edit(self):
+        found = {name: edit_triggers(workflow) for name, workflow in all_workflows().items()}
+        self.assertEqual({name: t for name, t in found.items() if t}, {})
+
+    def test_the_base_change_workflow_before_started_a_run_on_every_edit(self):
+        self.assertEqual(edit_triggers(parse(BEFORE_BASE_CHANGE)), ["pull_request"])
+
+    def test_a_pr_trigger_without_types_takes_the_default_types(self):
+        self.assertEqual(edit_triggers(parse("on:\n  pull_request:\njobs: {}\n")), [])
+
+
+class BaseChangeIsCheckedInTheMergeGroup(unittest.TestCase):
+    def setUp(self):
+        self.workflows = all_workflows()
+
+    def test_every_required_check_is_produced_on_the_merge_group_head(self):
+        self.assertEqual(merge_group_gaps(self.workflows), [])
+
+    def test_dropping_merge_group_from_main_pr_ci_is_caught(self):
+        del self.workflows["main-pr-ci.yml"]["on"]["merge_group"]
+        self.assertEqual(merge_group_gaps(self.workflows), ["Fraktor CI Gate: main-pr-ci.yml does not run on merge_group"])
+
+    def test_skipping_the_gate_on_merge_group_is_caught(self):
+        self.workflows["quint-verify.yml"]["jobs"]["gate"]["if"] = "${{ github.event_name == 'pull_request' }}"
+        self.assertEqual(merge_group_gaps(self.workflows), ["Quint Verify Gate: job gate is skipped on merge_group"])
+
+    def test_dropping_the_merge_group_parents_check_is_caught(self):
+        steps = self.workflows["ci.yml"]["jobs"]["check"]["steps"]
+        self.workflows["ci.yml"]["jobs"]["check"]["steps"] = [
+            step for step in steps if step.get("name") != "Verify merge group parents"
+        ]
+        self.assertEqual(merge_group_gaps(self.workflows), ["ci.yml: merge group parents are not verified"])
+
+    def test_a_status_under_another_name_is_caught(self):
+        job = self.workflows["review-thread-resolution.yml"]["jobs"]["merge-group-status"]
+        for step in job["steps"]:
+            step["run"] = step.get("run", "").replace("context='Check unresolved comments'", "context='x'")
+        self.assertEqual(merge_group_gaps(self.workflows),
+                         ["Check unresolved comments: job merge-group-status does not produce it"])
 
 
 if __name__ == "__main__":
