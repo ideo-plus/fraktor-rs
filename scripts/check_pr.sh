@@ -116,10 +116,13 @@ fi
 stage "fast gates"
 if [ "$scope" = all ]; then
   bash scripts/check_fast_gates.sh --all
-elif [ -z "$scope" ]; then
-  # aislop runs cargo clippy on the whole workspace; no Rust input changed.
+elif [ -z "$scope" ] || [ "$scope" = syn-check ]; then
+  # aislop runs cargo clippy on the whole workspace, which neither a change
+  # without Rust nor one to tools/syn-check alone needs.
   if [[ " $(python3 scripts/select_fast_gates.py) " == *" aislop "* ]]; then
-    skip "check:aislop" "no Rust input changed, and aislop runs cargo clippy"
+    reason="no Rust input changed"
+    [ "$scope" = syn-check ] && reason="only tools/syn-check changed"
+    skip "check:aislop" "$reason, and aislop runs cargo clippy on the whole workspace"
   fi
   FAST_GATES_SKIPPED_REPORT="$skipped_report" bash scripts/check_fast_gates.sh --skip-aislop
 else

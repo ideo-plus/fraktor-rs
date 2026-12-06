@@ -196,8 +196,25 @@ def select_python_tests(run_all: bool) -> tuple[list[PythonTest], list[PythonTes
         return list(PYTHON_TESTS), []
     if "scripts/check_fast_gates.sh" in paths:
         return list(PYTHON_TESTS), []
+    if unclaimed_python_code(paths):
+        return list(PYTHON_TESTS), []
     chosen = [test for test in PYTHON_TESTS if test.selected_by(paths)]
     return chosen, [test for test in PYTHON_TESTS if test not in chosen]
+
+
+def unclaimed_python_code(paths: set[str]) -> list[str]:
+    """Python code of the python gate that no slow test declares as an input.
+
+    The inputs were audited, but a slow test may come to read code they miss,
+    so such a change runs every test. Data files keep the narrowed selection.
+    """
+    declared = [test for test in PYTHON_TESTS if test.inputs is not None]
+    return [
+        path for path in sorted(paths)
+        if path.endswith(".py")
+        and any(fnmatchcase(path, pattern) for pattern in GATE_INPUTS["python"])
+        and not any(test.selected_by({path}) for test in declared)
+    ]
 
 
 def print_python_tests(run_all: bool) -> None:
