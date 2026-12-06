@@ -133,3 +133,30 @@ fn a_task_of_the_last_phase_sees_a_system_actor_end_with_the_system() {
   let result = co.run_from(fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::UnknownReason, None);
   assert!(matches!(result.result(), Some(Ok(()))), "the run ends when the actor has ended: {result:?}");
 }
+
+// A task may wait for an actor of another system; the run waits until that
+// actor has ended, as the original's watcher watches it, and does not take an
+// actor this system does not know for one that has ended.
+#[test]
+fn a_task_waits_for_an_actor_of_another_system_until_it_ends() {
+  let mut system = new_system(CoordinatedShutdownConfig::default());
+  let mut other = new_system(CoordinatedShutdownConfig::default());
+  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  let actor = other.actor_of(Props::new(|| Idle));
+  other.run_until_idle();
+  co.add_actor_termination_task("before-actor-system-terminate", "other-actor", &actor, None).unwrap();
+
+  let result = co.run(fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::UnknownReason);
+  system.run_until_idle();
+  other.run_until_idle();
+  system.run_until_idle();
+  assert!(!result.is_completed(), "the run waits for the live actor of the other system");
+
+  other.stop(&actor);
+  for _ in 0..4 {
+    other.run_until_idle();
+    system.run_until_idle();
+  }
+  assert!(matches!(result.result(), Some(Ok(()))), "the run ends when the actor has ended: {result:?}");
+  assert!(system.when_terminated().is_completed());
+}

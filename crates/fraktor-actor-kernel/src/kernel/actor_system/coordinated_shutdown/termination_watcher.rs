@@ -25,8 +25,10 @@ use core::future::{poll_fn, Future};
 use core::task::{Poll, Waker};
 use core::time::Duration;
 
+use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
+use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::scheduler::{Cancellable, FnSchedulerTask};
 use crate::kernel::sync::Arc;
@@ -104,6 +106,10 @@ impl Watched {
   }
 }
 
+/// The name of the watcher of other systems' actors under `/system`
+/// (`coordinatedShutdownTerminationWatcher`, `CoordinatedShutdown.scala:541-542`).
+const REMOTE_WATCHER_NAME: &str = "coordinatedShutdownTerminationWatcher";
+
 /// Ends the tasks waiting for `actor`, after the table's lock is released.
 fn actor_ended(watched: &spin::Mutex<Watched>, actor: &ActorRef) {
   let waiters = watched.lock().ended(actor);
@@ -119,17 +125,25 @@ fn actor_ended(watched: &spin::Mutex<Watched>, actor: &ActorRef) {
 /// names ends, or fails with a [`TimeoutException`] when its phase's timeout
 /// passes first. An actor that has already ended lets a task end at once.
 /// The original is an actor under `/system` that watches the actors. Here the
-/// watcher hears of every actor that stops through the system's termination
-/// callbacks, registered when the first task runs, so it keeps hearing while
-/// the end of the system stops the actors of `/system` together.
+/// watcher hears of every actor of its system that stops through the system's
+/// termination callbacks, registered when the first task runs, so it keeps
+/// hearing while the end of the system stops the actors of `/system`
+/// together. An actor of another system is watched as the original watches
+/// it, by a function reference under `/system` that receives its
+/// `Terminated`.
 pub(crate) struct TerminationWatcher {
   watched: Arc<spin::Mutex<Watched>>,
   listening: spin::Mutex<bool>,
+  remote_watcher: spin::Mutex<Option<ActorRef>>,
 }
 
 impl TerminationWatcher {
   pub(crate) fn new() -> Self {
-    Self { watched: Arc::new(spin::Mutex::new(Watched::default())), listening: spin::Mutex::new(false) }
+    Self {
+      watched: Arc::new(spin::Mutex::new(Watched::default())),
+      listening: spin::Mutex::new(false),
+      remote_watcher: spin::Mutex::new(None),
+    }
   }
 
   /// Returns a future that ends when `actor` has ended, or fails when
@@ -157,10 +171,17 @@ impl TerminationWatcher {
       settle(&waiter, Ok(()));
     } else {
       arm_timeout(system, actor, timeout, &waiter);
-      // An actor that ended before its wait was registered is not reported
-      // to the callbacks again.
-      if system.is_actor_terminated(actor) {
-        actor_ended(&self.watched, actor);
+      if system.owns(actor) {
+        // An actor that ended before its wait was registered is not
+        // reported to the callbacks again.
+        if system.is_actor_terminated(actor) {
+          actor_ended(&self.watched, actor);
+        }
+      } else {
+        // The system knows only its own actors: whether another system's
+        // actor has ended is told by that system, through a watch.
+        let watcher = self.remote_watcher(system);
+        system.watch(&watcher, actor);
       }
     }
     poll_fn(move |context| {
@@ -173,6 +194,21 @@ impl TerminationWatcher {
         },
       }
     })
+  }
+
+  /// Returns the function reference that watches the actors of other
+  /// systems, creating it on the first use.
+  fn remote_watcher(&self, system: &WeakActorSystem) -> ActorRef {
+    if let Some(watcher) = self.remote_watcher.lock().clone() {
+      return watcher;
+    }
+    let watched = Arc::clone(&self.watched);
+    let watcher = system.function_ref(REMOTE_WATCHER_NAME, move |_: &ActorRef, message: Message| {
+      if let Some(terminated) = message.downcast_ref::<Terminated>() {
+        actor_ended(&watched, terminated.target());
+      }
+    });
+    self.remote_watcher.lock().get_or_insert(watcher).clone()
   }
 
   /// Registers the termination callback on the first use.

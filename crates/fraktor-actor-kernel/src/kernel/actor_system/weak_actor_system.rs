@@ -429,6 +429,12 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
   }
 
+  /// Returns whether `target` is an actor or a function reference of this
+  /// system.
+  pub(crate) fn owns(&self, target: &ActorRef) -> bool {
+    Executor::lend(&self.upgrade(), |executor| executor.owns(target))
+  }
+
   /// Returns whether the system's scheduler has closed, which it does when
   /// the system ends; a system that is gone has closed it too.
   pub(crate) fn scheduler_is_closed(&self) -> bool {
