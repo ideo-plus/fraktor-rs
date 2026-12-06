@@ -806,5 +806,23 @@
       "job": "quint",
       "step": "quint-connect MBT"
     }
+  },
+  "crates/fraktor-actor/specs/debug_subscriber_failure.qnt": {
+    "debug-subscriber-failure": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/debug_subscriber_failure_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::debug_subscriber_failure_mbt_test::debug_subscriber_failure_matches_quint_spec",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    },
+    "debug-subscriber-failure-uncaught": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/executor/debug_subscriber_failure_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::executor::executor_value::tests::debug_subscriber_failure_mbt_test::rust_rejects_traces_where_the_debug_subscriber_failure_escapes",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    }
   }
 }
