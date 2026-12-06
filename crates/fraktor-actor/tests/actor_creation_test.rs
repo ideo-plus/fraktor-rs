@@ -101,7 +101,7 @@ fn a_recipe_from_a_closure_makes_an_actor_of_the_closure_type() {
   assert_eq!(started_class(&mut system, &mut probe, with_context), expected);
 
   let other = started_class(&mut system, &mut probe, Props::new(|| OtherActor));
-  assert_ne!(other, expected, "the reported type follows the factory");
+  assert_eq!(other, Some(ActorLogClass::of::<OtherActor>()), "the reported type follows the factory");
 }
 
 // testRightTopLevelNonStaticCreator: a creator declared on its own, outside
