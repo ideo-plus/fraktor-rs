@@ -547,6 +547,9 @@ impl EventStream {
       bus: self.bus.downgrade(),
     };
     let envelope = Envelope::new(unsubscriber.clone(), Message::new(notice), unsubscriber);
+    // The executor holds a `Terminated` for the unsubscriber while a notice
+    // posted before it is not handled yet.
+    self.bus.notice_posted();
     match &self.gate {
       | Some(gate) => gate.post(&**boundary, envelope),
       | None => boundary.post(envelope),

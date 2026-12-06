@@ -49,6 +49,10 @@ pub(crate) enum ManualTask<C> {
   /// subscriber's panic interrupted: the next driver sends it to the
   /// recipients that remain and then completes it.
   ResumeDebug(crate::kernel::executor::PendingUnsubscriberDebug),
+  /// A `Terminated` for an event stream's unsubscriber that waited for the
+  /// notices sent to it before the death: the executor hands it to the
+  /// unsubscriber now, or holds it again if more of those are pending.
+  UnsubscriberDeath(Envelope),
 }
 
 impl<C> ManualTask<C> {

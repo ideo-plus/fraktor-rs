@@ -62,6 +62,12 @@ mod stage4b_tests;
 #[cfg(test)]
 mod pre_restart_exception_tests;
 
+/// The replay of `unsubscriber_turn_order.qnt` (#1429). It drives the executor
+/// through the private `executor` field, so that an unsubscriber debug
+/// publication stays open while its subscriber stops.
+#[cfg(test)]
+mod unsubscriber_turn_order_mbt_test;
+
 struct QueueBoundary {
   queue: Mutex<VecDeque<Envelope>>,
 }
