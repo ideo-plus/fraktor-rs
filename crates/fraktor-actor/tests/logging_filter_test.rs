@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// A log publisher asks a `LoggingFilter` before it publishes, as Pekko's
+// `LoggingAdapter` does (#1219). `Logging(bus, …)` asks a
+// `DefaultLoggingFilter` over the bus's level, and an actor's log asks the
+// system's filter, `pekko.logging-filter`.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fraktor_actor_kernel::kernel::actor::logging::{
+  ActorLogClass, Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, LoggingFilter,
+  LoggingFilterSetup, Warning,
+};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_testkit::fraktorspec::FraktorSpec;
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+fn record_info_and_warning(spec: &mut FraktorSpec) -> Seen {
+  let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&seen);
+  let listener = spec.system_mut().function_ref("log-recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(info) = message.downcast_ref::<Info>() {
+      sink.lock().unwrap().push(format!("info:{}", info.message()));
+    } else if let Some(warning) = message.downcast_ref::<Warning>() {
+      sink.lock().unwrap().push(format!("warning:{}", warning.message()));
+    }
+  });
+  let stream = spec.system().event_stream();
+  assert!(stream.subscribe(Some(listener.clone()), EventClass::of::<Info>()));
+  assert!(stream.subscribe(Some(listener), EventClass::of::<Warning>()));
+  seen
+}
+
+fn await_seen(spec: &mut FraktorSpec, seen: &Seen, last: &str) -> Vec<String> {
+  spec.await_cond(|| seen.lock().unwrap().iter().any(|entry| entry == last), Duration::from_secs(5));
+  seen.lock().unwrap().clone()
+}
+
+fn publisher(stream: &EventStream) -> LogPublisher {
+  LogPublisher::new(stream, "LoggingFilterTest", LogClass::new(0))
+}
+
+#[test]
+fn a_publisher_from_the_stream_publishes_only_the_levels_of_the_stream() {
+  let mut spec = FraktorSpec::new("LoggingFilterStreamLevel");
+  let seen = record_info_and_warning(&mut spec);
+  let stream = spec.system().event_stream();
+  stream.set_log_level(LogLevel::Warning);
+  let log = publisher(&stream);
+
+  assert!(!log.is_info_enabled());
+  assert!(log.is_warning_enabled());
+  assert!(log.is_error_enabled());
+  log.log::<&str>(LogLevel::Info, "below the level", &[]);
+  log.log::<&str>(LogLevel::Warning, "at the level", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "warning:at the level"), ["warning:at the level"]);
+  spec.terminate();
+}
+
+#[test]
+fn a_change_of_the_stream_level_changes_what_the_publisher_publishes() {
+  let mut spec = FraktorSpec::new("LoggingFilterLevelChange");
+  let seen = record_info_and_warning(&mut spec);
+  let stream = spec.system().event_stream();
+  stream.set_log_level(LogLevel::Warning);
+  let log = publisher(&stream);
+  log.log::<&str>(LogLevel::Info, "before the change", &[]);
+
+  stream.set_log_level(LogLevel::Info);
+  assert!(log.is_info_enabled());
+  log.log::<&str>(LogLevel::Info, "after the change", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "info:after the change"), ["info:after the change"]);
+  spec.terminate();
+}
+
+#[test]
+fn a_stream_without_a_level_publishes_every_level() {
+  let mut spec = FraktorSpec::new("LoggingFilterNoLevel");
+  let seen = record_info_and_warning(&mut spec);
+  let log = publisher(&spec.system().event_stream());
+
+  assert!(log.is_debug_enabled());
+  log.log::<&str>(LogLevel::Info, "without a level", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "info:without a level"), ["info:without a level"]);
+  spec.terminate();
+}
+
+#[test]
+fn a_marker_adapter_asks_the_stream_level() {
+  let mut spec = FraktorSpec::new("LoggingFilterMarker");
+  let seen = record_info_and_warning(&mut spec);
+  let stream = spec.system().event_stream();
+  stream.set_log_level(LogLevel::Warning);
+  let marked = LogMarkerAdapter::new(stream.clone(), "LoggingFilterTest", LogClass::new(0));
+  marked.info(LogMarker::Security, "below the level");
+  publisher(&stream).log::<&str>(LogLevel::Warning, "the end", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "warning:the end"), ["warning:the end"]);
+  spec.terminate();
+}
+
+/// Turns down informational events from the actor type `Quiet`.
+struct QuietFilter;
+
+impl LoggingFilter for QuietFilter {
+  fn is_error_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+
+  fn is_warning_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+
+  fn is_info_enabled(&self, log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    log_class != Some(ActorLogClass::of::<Quiet>())
+  }
+
+  fn is_debug_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+}
+
+struct Quiet {
+  log: LogPublisher,
+}
+
+impl Actor for Quiet {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(text) = message.downcast_ref::<&'static str>() {
+      self.log.log::<&str>(LogLevel::Info, text, &[]);
+      self.log.log::<&str>(LogLevel::Warning, text, &[]);
+    }
+  }
+}
+
+impl DiagnosticActorLogging for Quiet {
+  fn log(&mut self) -> &mut LogPublisher {
+    &mut self.log
+  }
+}
+
+#[test]
+fn an_actor_log_asks_the_filter_of_the_system_and_a_stream_log_does_not() {
+  let setup = ActorSystemSetup::empty().with_setup(LoggingFilterSetup::new(|_stream| {
+    let filter: Arc<dyn LoggingFilter> = Arc::new(QuietFilter);
+    filter
+  }));
+  let mut spec = FraktorSpec::with_setup("LoggingFilterSystem", setup);
+  let seen = record_info_and_warning(&mut spec);
+  let quiet = spec.system_mut().actor_of(Props::diagnostic(|log| Quiet { log }));
+
+  quiet.tell("from the actor", spec.system().dead_letters());
+  assert_eq!(await_seen(&mut spec, &seen, "warning:from the actor"), ["warning:from the actor"]);
+
+  publisher(&spec.system().event_stream()).log::<&str>(LogLevel::Info, "from the stream", &[]);
+  assert_eq!(await_seen(&mut spec, &seen, "info:from the stream"), ["warning:from the actor", "info:from the stream"]);
+  spec.terminate();
+}
