@@ -156,7 +156,7 @@ impl Replay {
         }
       })
     };
-    stream.subscribe(Some(subscriber), EventClass::of::<Error>()).expect("the subscriber is present");
+    assert!(stream.subscribe(Some(subscriber), EventClass::of::<Error>()), "the subscription is new");
     let mut commands = HashMap::new();
     let mut threads = Vec::new();
     for name in ["A", "B"] {

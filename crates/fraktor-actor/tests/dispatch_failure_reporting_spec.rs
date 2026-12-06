@@ -68,11 +68,11 @@ fn error_subscriber(system: &mut ActorSystem, name: &str, on_error: impl Fn() + 
 }
 
 fn subscribe(stream: &EventStream, subscriber: &ActorRef) {
-  stream.subscribe(Some(subscriber.clone()), EventClass::of::<Error>()).expect("the subscriber is present");
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Error>()), "the subscription is new");
 }
 
 fn unsubscribe(stream: &EventStream, subscriber: &ActorRef) {
-  stream.unsubscribe(Some(subscriber.clone()), EventClass::of::<Error>()).expect("the subscriber is present");
+  assert!(stream.unsubscribe(Some(subscriber.clone()), EventClass::of::<Error>()), "the subscription is removed");
 }
 
 /// Runs `case` in a child process of this binary and returns the child's

@@ -40,9 +40,9 @@ fn deliveries_of_a_nested_report_on(context: Option<usize>) -> usize {
       }
     })
   };
-  stream.subscribe(Some(subscriber.clone()), EventClass::of::<Error>()).expect("the subscriber is present");
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Error>()), "the subscription is new");
   DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "outer"));
-  stream.unsubscribe(Some(subscriber), EventClass::of::<Error>()).expect("the subscriber is present");
+  assert!(stream.unsubscribe(Some(subscriber), EventClass::of::<Error>()), "the subscription is removed");
   deliveries.load(Ordering::SeqCst)
 }
 
