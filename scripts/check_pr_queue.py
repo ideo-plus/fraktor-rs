@@ -27,7 +27,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from check_pr_queue_rules import (
-    PRIORITY_REASON, Process, command_starts, count, effective_slots, may_start, parse_processes,
+    PRIORITY_REASON, STALL_SECONDS, Process, command_starts, count, effective_slots, may_start, next_index,
+    parse_processes,
     unqueued, with_running_owners,
 )
 from check_pr_queue_tickets import enqueue, held_ticket, live_tickets, mark_positional, started_marker
@@ -113,6 +114,8 @@ def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mappi
     last_report = 0.0
     parents: dict[int, float | None] = {}
     parents_read = -PROCESS_SECONDS
+    chosen_since: dict[str, float] = {}
+    stalled: set[str] = set()
     with (directory / START_LOCK).open("a") as start_lock:
         while True:
             if time.monotonic() - parents_read >= PROCESS_SECONDS:
@@ -127,9 +130,16 @@ def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mappi
                     raise SystemExit("error: heavy-queue の順番待ちの札が消えました")
                 position = names.index(path.name)
                 machine = machine_slots(env)
-                if may_start(tickets, position, machine, time.time()):
+                waiting_names = {ticket.name for ticket in tickets if not ticket.started}
+                stalled &= waiting_names
+                if may_start(tickets, position, machine, time.time(), frozenset(stalled)):
                     started_marker(path).touch()
                     break
+                chosen = next_index(tickets, machine, time.time(), frozenset(stalled))
+                chosen_name = tickets[chosen].name if chosen is not None and chosen != position else None
+                chosen_since = {chosen_name: chosen_since.get(chosen_name, time.monotonic())} if chosen_name else {}
+                if chosen_name and time.monotonic() - chosen_since[chosen_name] >= STALL_SECONDS:
+                    stalled.add(chosen_name)
             finally:
                 fcntl.flock(start_lock, fcntl.LOCK_UN)
             limit = effective_slots(machine, requested)
@@ -216,16 +226,18 @@ def status(env: Mapping[str, str]) -> int:
     table = process_table()
     # A queue process has a child only while its command runs, so a ticket with
     # a child is running even when an older copy wrote no started marker.
-    tickets = with_running_owners(tickets, command_starts(table))
+    starts = command_starts(table)
+    tickets = with_running_owners(tickets, starts)
     now = time.time()
     waiting = 0
     for index, ticket in enumerate(tickets):
         if ticket.started:
-            label = "実行中"
+            label = "実行中" if not table or ticket.pid in starts else "実行中（コマンドのプロセスが無い）"
         elif ticket.legacy and not table:
             label = "旧版の札（実行中か順番待ちかは分からない）"
         elif not ticket.legacy and may_start(tickets, index, machine, now):
-            label = "開始するところ"
+            # An owner that writes no "ages" runs an older rule and may wait for another ticket.
+            label = "開始するところ" if ticket.ages else "開始するところ（旧版の持ち主。始まらなければ2分で飛ばされる）"
         else:
             waiting += 1
             label = f"順番待ち {waiting} 番目"

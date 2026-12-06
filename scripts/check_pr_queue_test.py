@@ -123,27 +123,19 @@ def rule_without_aging(tickets: list, index: int, limit: int) -> bool:
 
 
 def mixed_queues(queue, count: int, seed: int):
-    """Random queues whose tickets come from the copies that may still wait side by side.
-
-    A queue with a ticket that asks for fewer slots holds no ticket of the copies
-    without aging: they choose and count tickets by the machine-wide limit alone,
-    so a lower request already stalls them among themselves, and no newer copy
-    can change what their waiting processes do.
-    """
+    """Random queues whose tickets come from the copies that may still wait side by side."""
     import random
     chooser, now = random.Random(seed), 100_000.0
     for _ in range(count):
         tickets = []
-        lowered = chooser.random() < 0.5
-        kinds = ("positional", "current") if lowered else ("positional", "without-aging", "current")
         for position in range(chooser.randint(1, 8)):
-            kind = chooser.choice(kinds)
+            kind = chooser.choice(("positional", "without-aging", "current"))
             tickets.append(dataclasses.replace(
                 ticket(queue, f"{position:02d}-{kind}", None if kind == "positional" else chooser.choice(("o/a", "o/b"))),
                 started=chooser.random() < 0.25,
                 enqueued=now - chooser.choice((60, 2 * queue.AGED_SECONDS)),
                 priority=chooser.choice((None, None, "bug:#1")) if kind != "positional" else None,
-                requested=chooser.choice((None, None, 1, 2)) if lowered else None,
+                requested=chooser.choice((None, None, 1, 2)) if kind != "without-aging" else None,
                 ages=kind == "current",
             ))
         yield tickets, chooser.randint(1, 5), now
@@ -711,24 +703,73 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertFalse(queue.may_start(tickets, 0, 5, now))
 
     def test_waiting_processes_of_mixed_copies_never_all_wait_for_each_other(self) -> None:
-        """Each ticket is judged by the rule its own owner runs; while none runs, one of them starts.
+        """Each ticket is judged by the rule its own owner runs, and a free slot does not stay empty.
 
-        While a run goes on, a ticket may wait for it to end (an older copy counts
-        every ticket ahead of it), so only a queue with nothing running can stall.
+        One of them starts while nothing runs, and while a ticket of the current
+        copy has room under its own limit. An older copy may wait for a run to end
+        (it counts every ticket ahead of it), so its room is not asked for. The
+        current copy passes over a ticket it has seen chosen for STALL_SECONDS
+        without starting, which `stalled` stands for here (2026-12-07, takt/ratfish).
         """
         queue = load_queue_module()
 
-        def owner_says_start(tickets: list, index: int, limit: int, now: float) -> bool:
+        def owner_says_start(tickets: list, index: int, limit: int, now: float, stalled: frozenset) -> bool:
             if tickets[index].ages or tickets[index].repo is None:
-                return queue.may_start(tickets, index, limit, now)
+                return queue.may_start(tickets, index, limit, now, stalled)
             return rule_without_aging(tickets, index, limit)
 
+        def someone_starts(tickets: list, limit: int, now: float) -> bool:
+            stalled: frozenset = frozenset()
+            for _ in range(len(tickets) + 1):
+                if any(owner_says_start(tickets, i, limit, now, stalled) for i in range(len(tickets))):
+                    return True
+                chosen = queue.next_index(tickets, limit, now, stalled)
+                if chosen is None:
+                    return False
+                stalled |= {tickets[chosen].name}
+            return False
+
         for tickets, limit, now in mixed_queues(queue, 3000, seed=1504):
-            if any(t.started for t in tickets):
+            def running(t, position: int) -> bool:
+                return t.started or (t.repo is None and position < queue.effective_slots(limit, t.requested))
+
+            count = sum(running(t, position) for position, t in enumerate(tickets))
+            room = any(
+                t.ages and not t.started and count < queue.effective_slots(limit, t.requested) for t in tickets
+            )
+            if count and not room:
                 continue
-            waiting = list(range(len(tickets)))
-            with self.subTest(tickets=[(t.name, t.started, t.repo, t.priority) for t in tickets], limit=limit):
-                self.assertTrue(any(owner_says_start(tickets, i, limit, now) for i in waiting))
+            with self.subTest(tickets=[(t.name, t.repo, t.priority, t.requested) for t in tickets], limit=limit):
+                self.assertTrue(someone_starts(tickets, limit, now))
+
+    def test_a_ticket_an_older_owner_will_not_start_is_passed_over_after_a_while(self) -> None:
+        queue = load_queue_module()
+        tickets = [
+            dataclasses.replace(ticket(queue, "00-low", "o/c"), requested=1, ages=True),
+            dataclasses.replace(ticket(queue, "01-running", "o/a"), started=True, ages=True),
+            ticket(queue, "02-older", "o/b"),
+            dataclasses.replace(ticket(queue, "03-current", "o/b"), ages=True),
+        ]
+        # The older owner waits for "00-low", whose own limit of 1 is taken; this copy chose "02-older".
+        self.assertFalse(rule_without_aging(tickets, 2, 3))
+        self.assertTrue(rule_without_aging(tickets, 0, 3))
+        self.assertFalse(queue.may_start(tickets, 0, 3))
+        self.assertEqual(queue.next_index(tickets, 3), 2)
+        self.assertFalse(queue.may_start(tickets, 3, 3))
+        self.assertTrue(queue.may_start(tickets, 3, 3, None, frozenset({"02-older"})))
+
+    def test_status_marks_a_started_ticket_whose_owner_runs_no_command(self) -> None:
+        self.queue.mkdir()
+        owner = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(owner.wait)
+        self.addCleanup(owner.kill)
+        path = self.write_ticket(1, {"pid": owner.pid, "worktree": "/idle", "enqueued": 0, "exclusive": False,
+                                     "requested": None, "repo": "o/r", "ages": True})
+        (self.queue / (path.name + ".started")).touch()
+        with path.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = self.status_listing()
+        self.assertIn(f"実行中（コマンドのプロセスが無い）: pid {owner.pid} /idle", listing)
 
     def test_a_new_ticket_says_that_it_ages(self) -> None:
         queue = load_queue_module()

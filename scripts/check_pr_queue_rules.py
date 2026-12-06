@@ -19,6 +19,8 @@ HELPER_NAMES = frozenset({"ps", "git", "lsof"})
 PRIORITY_REASON = re.compile(r"[^\s:]+:#[0-9]+")
 # A ticket that has waited this long starts as a priority ticket does, so later priority tickets cannot pass it forever.
 AGED_SECONDS = 3600.0
+# A ticket chosen this long without starting is passed over by the waiting processes of this copy.
+STALL_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,10 @@ def effective_slots(machine: int, requested: int | None) -> int:
     return machine if requested is None else min(machine, requested)
 
 
-def may_start(tickets: Sequence[Ticket], index: int, machine: int, now: float | None = None) -> bool:
+def may_start(
+    tickets: Sequence[Ticket], index: int, machine: int, now: float | None = None,
+    skip: frozenset[str] = frozenset(),
+) -> bool:
     """Whether tickets[index] may start now under the machine-wide limit `machine`.
 
     Each ticket's limit is the machine-wide one, lowered by its own request. An
@@ -74,6 +79,7 @@ def may_start(tickets: Sequence[Ticket], index: int, machine: int, now: float | 
     slots never holds up the others. A ticket of an older copy (no repository
     written) decides by its own position, so it is judged that way here, counts
     as running while it is within its own limit, and is never the one chosen.
+    Tickets named in `skip` are never chosen either (see next_index).
     """
     def limit(ticket: Ticket) -> int:
         return effective_slots(machine, ticket.requested)
@@ -90,16 +96,38 @@ def may_start(tickets: Sequence[Ticket], index: int, machine: int, now: float | 
     ]
     if len(running) >= limit(own):
         return False
+    return next_index(tickets, machine, now, skip) == index
+
+
+def next_index(
+    tickets: Sequence[Ticket], machine: int, now: float | None = None, skip: frozenset[str] = frozenset(),
+) -> int | None:
+    """The waiting ticket the fair order starts next, or None.
+
+    A waiting process passes in `skip` the tickets it has seen chosen for
+    STALL_SECONDS without starting: an older copy may wait for another ticket
+    while this rule waits for it, and the slot would stay empty (2026-12-07).
+    """
+    def limit(ticket: Ticket) -> int:
+        return effective_slots(machine, ticket.requested)
+
+    running = [
+        ticket for position, ticket in enumerate(tickets)
+        if ticket.started or (ticket.repo is None and position < limit(ticket))
+    ]
     per_repo = Counter(ticket.repo for ticket in running)
     candidates = []
     for position, ticket in enumerate(tickets):
         if ticket.exclusive:
             break
-        if not ticket.started and ticket.repo is not None and len(running) < limit(ticket):
+        if (
+            not ticket.started and ticket.repo is not None and ticket.name not in skip
+            and len(running) < limit(ticket)
+        ):
             aged = ticket.ages and now is not None and now - ticket.enqueued >= AGED_SECONDS
             rank = 0 if ticket.priority or aged else 1 + per_repo[ticket.repo]
             candidates.append((rank, position))
-    return bool(candidates) and min(candidates)[1] == index
+    return min(candidates)[1] if candidates else None
 
 
 # A process's parent pid, executable name and seconds since it began (None when ps gives no such time).
