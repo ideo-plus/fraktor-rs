@@ -942,10 +942,10 @@ nodes:
     module: actor-tests
     class: ActorCreationTest
     test_cases_approx: 17
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: adapt
+    reason: '原典 v2.0.0 の @Test 全7件のうち、Creator・クロージャによる Props 生成の5件を actor_creation_test.rs に移し、残る2件（testWrongAnonymousInPlaceCreator、testWrongAbstractActorClass）はオーナー判断（2026-12-06、項目2273）に従い Props::new の compile_fail doctest（crates/fraktor-actor-kernel/src/kernel/actor/props.rs）を代わりの試験として置いて完了（green）とした（台帳の式は #[test] 関数を数えるため2件は alternative つきの excluded に記録。docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: []
     premise_flags: []
@@ -953,14 +953,25 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 7
+    ported: 5
+    passing: 5
+    excluded:
+    - name: testWrongAnonymousInPlaceCreator
+      reason: '区分：型でコンパイル時に防ぐ。非 static なローカル参照を捕捉する工場は Props::new（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:186-192）の Send + Sync + ''static 境界でコンパイルエラーになる。'
+      alternative: 'crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new rustdoc の compile_fail doctest（原典 ActorCreationTest.java:177-195 対応、負の対照で通過版が落ちることを確認済み）'
+      approved_by: 'j5ik2o（オーナー。2026-12-06、項目2273）'
+      approved_at: 2026-12-06
+    - name: testWrongAbstractActorClass
+      reason: '区分：型でコンパイル時に防ぐ。抽象クラスに当たる実体化不能な型は Rust に無く、Box<dyn Actor> を返す工場は Props::new（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:186-192）の具体型 A: Actor + ''static 境界でコンパイルエラーになる。'
+      alternative: 'crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new rustdoc の compile_fail doctest（原典 ActorCreationTest.java:204-211 対応、負の対照で通過版が落ちることを確認済み）'
+      approved_by: 'j5ik2o（オーナー。2026-12-06、項目2273）'
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_creation_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
   name: actor-tests:ActorLifeCycleSpec
   kind: test
@@ -1165,10 +1176,10 @@ nodes:
     module: actor-tests
     class: ActorSelectionTest
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: adapt
+    reason: '原典 v2.0.0 の1件（testResolveOne）を移植した。文字列パス "user/ref1" の受け口（#1305）が未実装のため、ActorSelectionSpec と同じく user/ref1 の ActorPath で組んで resolve_one を確かめる（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -1176,14 +1187,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_selection_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemDispatcherSpec.scala
   name: actor-tests:ActorSystemDispatcherSpec
   kind: test
