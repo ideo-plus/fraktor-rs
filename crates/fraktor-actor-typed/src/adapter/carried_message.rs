@@ -49,3 +49,20 @@ impl<T> CarriedMessage<T> {
     self.message.lock().take()
   }
 }
+
+/// Two envelopes carry the same message when their messages are equal.
+///
+/// `watch_with` hands the kernel the message in an envelope, and the kernel
+/// compares a second registration with the first one by this equality, as
+/// Pekko's `checkWatchingSame` compares the messages with `!=`. The
+/// comparison holds both envelopes' locks; the messages cannot reach their
+/// own envelopes, which the adapter keeps to itself, so `T::eq` cannot take
+/// them again.
+impl<T: PartialEq> PartialEq for CarriedMessage<T> {
+  fn eq(&self, other: &Self) -> bool {
+    if core::ptr::eq(self, other) {
+      return true;
+    }
+    *self.message.lock() == *other.message.lock()
+  }
+}

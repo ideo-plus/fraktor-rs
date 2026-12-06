@@ -54,6 +54,19 @@ impl TestKitCommand {
   }
 }
 
+/// A command equals only itself.
+///
+/// `stop` registers a command as the termination message of the actor it
+/// stops, and the kernel compares a second registration with the first.
+/// Pekko's `StopActor` registers `ActorStopped(reply)` with a reply
+/// reference of its own `ask`, so two stops never register equal messages;
+/// each command here carries work of its own, and is equal to no other.
+impl PartialEq for TestKitCommand {
+  fn eq(&self, other: &Self) -> bool {
+    core::ptr::eq(self, other)
+  }
+}
+
 impl fmt::Debug for TestKitCommand {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("TestKitCommand")

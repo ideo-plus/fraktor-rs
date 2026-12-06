@@ -9660,10 +9660,10 @@ nodes:
     module: actor-typed-tests
     class: WatchSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち、watch と watchWith の9件を watch_spec.rs に移した（#1468）。fail when の3件は、原典の expectStopped() に当たるアクターの停止を確かめ、LoggingTestKit（#1395）で見る IllegalStateException の文面は、同じ kernel の経路を通る fraktor-actor の watch_with_redefinition_test.rs が確かめる。残る3件は、ChildFailed を待つ2件が監督（#1397）、DeathPact の1件が監督と LoggingTestKit（#1395）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9671,13 +9671,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/watch_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/WatchTest.java
   name: actor-typed-tests:WatchTest
