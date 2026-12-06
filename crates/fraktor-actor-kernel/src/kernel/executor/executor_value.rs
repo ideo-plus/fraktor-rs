@@ -5664,7 +5664,8 @@ impl SharedTables {
       // The guardian builds the queue before it starts the head's routees,
       // as `newCell` runs before `cell.start()` (`RepointableActorRef.scala:112-131`).
       // A queue that throws leaves the actor a plain cell whose `Create`
-      // fails, without routees.
+      // fails (`initWithFailure`): a router head gets no routees and routes
+      // nothing, so what is sent to it dies with it.
       let refused = |envelope: Envelope| {
         let (_, message, sender) = envelope.into_parts();
         self.route_undeliverable(message, sender, child.clone());
@@ -5672,7 +5673,7 @@ impl SharedTables {
       if let Some(failure) = mailbox.build_unstarted_queue(refused) {
         Self::hold_creation_failure(&mailbox, Some(failure));
         drop(pool);
-        child.open_routing_if_empty();
+        child.clear_routed_routees();
         Mailbox::point_and_enqueue_create(&mailbox);
         return;
       }

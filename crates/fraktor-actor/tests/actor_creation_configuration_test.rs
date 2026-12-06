@@ -26,13 +26,14 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, DebugSettings, IllegalStateException,
-  InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, DebugSettings, GroupRouterConfig,
+  IllegalStateException, InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -1816,4 +1817,33 @@ fn kept_messages_the_built_queue_has_no_room_for_go_to_dead_letters() {
 
   assert_eq!(*received.lock().unwrap(), vec![1]);
   assert_eq!(*letters.lock().unwrap(), vec![2, 3]);
+}
+
+// A group head whose queue threw is a plain cell in Pekko (`initWithFailure`),
+// which routes nothing: what is sent to it dies with the head instead of
+// reaching the group's routees.
+#[test]
+fn group_head_whose_queue_throws_routes_nothing() {
+  let mut system = catching_error_mailbox_system("ThrowingGroupHeadMailbox");
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let routee = system.actor_of_named(recording_props(&received), "routee").unwrap();
+  system.run_until_idle();
+  let group = GroupRouterConfig {
+    kind: GroupKind::RoundRobin,
+    paths: vec![routee.path().to_string_without_address()],
+    router_dispatcher: None,
+  };
+  let head = system.try_actor_of(Props::empty().with_mailbox(ERROR_MAILBOX).with_group_router(group), Some("group"));
+  let head = head.expect("the handle returns before the guardian builds the head's queue");
+
+  // Step the system one task at a time and send after each step, so a send
+  // lands between the guardian's turn and the head's failed `Create`.
+  for number in 1_u32..=20 {
+    let _delivered = system.run_one();
+    head.tell(number, system.dead_letters());
+  }
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&head), "the head fails its initialization and stops");
+  assert!(received.lock().unwrap().is_empty(), "nothing reaches the group's routee");
 }
