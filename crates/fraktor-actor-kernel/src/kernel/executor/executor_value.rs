@@ -40,6 +40,7 @@ use super::boundary_gate::BoundaryGate;
 use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
+use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
 use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
@@ -70,18 +71,18 @@ use crate::kernel::{
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
-    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill, NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout,
     ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
-    UnsupportedOperationException,
+    UnsupportedOperationException, WatchNotice,
   },
-  actor_path::ActorPath,
+  actor_path::{ActorPath, RootActorPath},
   actor_ref::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
   actor_system::RejectedExecutionException,
-  address::RelativeActorPath,
+  address::{ActorPathExtractor, RelativeActorPath},
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
@@ -128,6 +129,9 @@ const DEATH_PACT_CAUSE: &str = "DeathPactException";
 
 /// The cause name Pekko reports when an actor fails during `preStart`.
 const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
+
+/// The cause a pool routee's refused configuration raises.
+const CONFIGURATION_CAUSE: &str = "ConfigurationException";
 
 /// The cause name Pekko reports when `pre_restart` throws.
 const PRE_RESTART_CAUSE: &str = "PreRestartException";
@@ -233,7 +237,7 @@ struct ActorEntry {
   log_class: ActorLogClass,
   supervision: Option<ParentEntry>,
   restart_history: RestartHistory,
-  deferred_pool: Option<PoolRoutees>,
+  deferred_pool: Option<DeferredPool>,
   child_names: ChildNames,
 }
 
@@ -720,6 +724,27 @@ struct PoolRoutees {
   routees: Vec<PreparedRoutee>,
 }
 
+/// The first routees of a pool whose head waits for its parent's `Supervise`.
+enum DeferredPool {
+  /// Prepared before the head was registered, as for a child the
+  /// parent's `context.actorOf` creates.
+  Prepared(PoolRoutees),
+  /// Prepared when the user guardian starts the head, as Pekko's
+  /// `RoutedActorCell.start` creates them inside `point`
+  /// (`routing/RoutedActorCell.scala:114-128`).
+  OnSupervise(Box<PoolPlan>),
+}
+
+/// What the user guardian needs to prepare the first routees of an
+/// attached pool.
+struct PoolPlan {
+  endpoint: Arc<RoutedEndpoint>,
+  props: Props,
+  head_dispatcher: String,
+  routee_props: Props,
+  count: usize,
+}
+
 /// A first routee of a pool whose deployed props were verified and whose
 /// mailbox was built before the head was registered.
 struct PreparedRoutee {
@@ -918,6 +943,7 @@ type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
 /// that moment: a subscription made after the notice was delivered
 /// keeps the watch its own register earned, and a registration whose
 /// subscription is already gone earns no watch.
+#[derive(Clone)]
 pub(crate) struct UnsubscriberFollowUp {
   bus: EventStreamBus,
   unsubscriber: ActorRef,
@@ -951,6 +977,28 @@ struct DebugLane {
   follow_up: UnsubscriberFollowUp,
   waiting: Vec<Envelope>,
   recipients: DebugRecipients,
+}
+
+/// The `Terminated` notices an unsubscriber, which has no cell, has not
+/// been handed yet, and the subscription table whose notices they wait
+/// for.
+///
+/// Pekko's `EventStream` tells its unsubscriber actor each Register and
+/// unregister at once, so the actor takes them in the order they were
+/// sent, and the death of a subscriber it watches reaches it after the
+/// notices sent before that death (EventStreamUnsubscriber.scala:39-65).
+/// The port posts the notices to the shard boundary instead, where they
+/// wait for a driver. A `Terminated` for the unsubscriber therefore waits
+/// here while a notice the stream has posted is not handled yet, or while
+/// a debug publication of the unsubscriber is open, and is handed over
+/// once neither holds.
+struct UnsubscriberDeaths {
+  unsubscriber: ActorRef,
+  bus: EventStreamBusWeak,
+  held: Vec<Envelope>,
+  /// Whether a driver is handing the held deaths over. Only that driver
+  /// takes them, so two drivers never hand them over out of order.
+  releasing: bool,
 }
 
 /// A `watching` or `unwatching` debug event one unsubscriber is
@@ -1080,7 +1128,7 @@ struct ExecutorState {
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
   tick_duration_warning: Option<String>,
-  debug_lifecycle: bool,
+  debug: DebugSettings,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
   termination_cause: Option<TerminationFailure>,
@@ -1098,6 +1146,7 @@ struct ExecutorState {
   user_guardian_sender_generation: UserGuardianSenderGeneration,
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
+  unsubscriber_deaths: Vec<UnsubscriberDeaths>,
   termination_hooks: Vec<ActorRef>,
   waiting_function_refs: Vec<ActorRef>,
   /// The numbers of the parents without an entry of their own: the built-in
@@ -1506,7 +1555,7 @@ impl Executor {
       deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       tick_duration_warning,
-      debug_lifecycle: false,
+      debug: DebugSettings::defaults(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -1522,6 +1571,7 @@ impl Executor {
       user_guardian_sender_generation: UserGuardianSenderGeneration::initial(),
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
+      unsubscriber_deaths: Vec::new(),
       termination_hooks: Vec::new(),
       waiting_function_refs: Vec::new(),
       entryless_child_names: BTreeMap::new(),
@@ -1886,14 +1936,14 @@ impl SharedTables {
         return;
       }
       let message = Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated));
-      target.send_message(message, actor.clone());
+      self.send_terminated_to_non_cell(target, message, actor.clone());
     } else if is_live_function || through_function_table {
       // Mirrors Pekko's `FunctionRef.sendSystemMessage(DeathWatchNotification)`
       // (`ActorRef.scala:879-880`): a live `FunctionRef` delivers `Terminated`
       // directly even when the watch was registered from another system or via
       // `function_ref_watch`, while preserving `function_watching`.
       let message = Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated));
-      target.send_message(message, actor.clone());
+      self.send_terminated_to_non_cell(target, message, actor.clone());
     }
   }
 
@@ -1905,38 +1955,73 @@ impl SharedTables {
   }
 
   /// Holds the watch beyond this invocation of the guardian's hook.
-  pub(crate) fn watch_as_user_guardian(&self, target: &ActorRef, mut message: Option<Message>) {
+  ///
+  /// # Panics
+  ///
+  /// Panics, as Pekko's `checkWatchingSame` throws, when the guardian
+  /// already watches `target` with a different notice. The comparison runs
+  /// the message type's own `PartialEq`, so it runs after the lock is
+  /// released; the decision is then taken only if the registration it read
+  /// is still the one in the table, and otherwise the registration is read
+  /// again.
+  pub(crate) fn watch_as_user_guardian(&self, target: &ActorRef, mut notice: Option<WatchNotice>) {
     if self.is_user_guardian(target) {
       return;
     }
-    let conflict = self.inner.with(|s| {
-      if s.lifecycle.is_down(Guardian::User) {
-        return false;
+    loop {
+      let Some(previous) = self.register_as_user_guardian(target, &mut notice) else {
+        break;
+      };
+      let same = WatchNotice::is_same(previous.as_ref(), notice.as_ref());
+      if !self.user_guardian_registration_is(target, previous.as_ref()) {
+        continue;
       }
-      if let Some(previous) = s
-        .non_cell_watching
-        .iter()
-        .find(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target))
-      {
-        let payload_type = |value: &Message| value.payload_type_id();
-        return previous.message.as_ref().map(payload_type) != message.as_ref().map(payload_type);
+      if !same {
+        WatchNotice::fail_watching_same(self.user_guardian(), target, previous.as_ref(), notice.as_ref());
+      }
+      break;
+    }
+    self.drain_user_guardian_watch_commands();
+  }
+
+  /// Registers the guardian's watch of `target` with `notice`, or returns
+  /// the notice of the registration it already has.
+  fn register_as_user_guardian(&self, target: &ActorRef, notice: &mut Option<WatchNotice>) -> Option<Option<Message>> {
+    self.inner.with(|s| {
+      if s.lifecycle.is_down(Guardian::User) {
+        return None;
+      }
+      if let Some(previous) = self.user_guardian_registration(s, target) {
+        return Some(previous.message.clone());
       }
       let watcher = self.user_guardian().clone();
       s.non_cell_watching.push(NonCellWatch {
         watcher: watcher.clone(),
         watchee: target.clone(),
-        message: message.take(),
+        message: notice.take().map(WatchNotice::into_message),
       });
       s.user_guardian_watch_commands
         .push_back((target.clone(), SystemMessage::Watch { watchee: target.clone(), watcher }));
-      false
-    });
-    assert!(
-      !conflict,
-      "watching {} with a different termination message is not allowed; unwatch it first",
-      target.path()
-    );
-    self.drain_user_guardian_watch_commands();
+      None
+    })
+  }
+
+  /// Returns whether the guardian still watches `target` with the very
+  /// notice `expected`.
+  fn user_guardian_registration_is(&self, target: &ActorRef, expected: Option<&Message>) -> bool {
+    self.inner.with(|s| {
+      self.user_guardian_registration(s, target).is_some_and(|entry| match (entry.message.as_ref(), expected) {
+        | (None, None) => true,
+        | (Some(registered), Some(expected)) => registered.is_same_instance(expected),
+        | _ => false,
+      })
+    })
+  }
+
+  fn user_guardian_registration<'a>(&self, s: &'a ExecutorState, target: &ActorRef) -> Option<&'a NonCellWatch> {
+    s.non_cell_watching
+      .iter()
+      .find(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target))
   }
 
   fn unwatch_as_user_guardian(&self, target: &ActorRef) {
@@ -3075,7 +3160,8 @@ impl SharedTables {
     }
   }
 
-  fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
+  /// Returns the class of the actor `source` names, while it has an entry.
+  pub(crate) fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
     self.inner.with(|s| s.actors.get(&source.key()).map(|entry| entry.log_class))
   }
 
@@ -3561,14 +3647,19 @@ impl SharedTables {
     Arc::downgrade(&self.default_task_executor)
   }
 
-  /// Installs whether actor lifecycle debug events are published.
-  pub(crate) fn set_debug_lifecycle(&self, enabled: bool) {
-    self.inner.with(|s| s.debug_lifecycle = enabled);
+  /// Installs the `pekko.actor.debug` settings of the system.
+  pub(crate) fn set_debug_settings(&self, debug: DebugSettings) {
+    self.inner.with(|s| s.debug = debug);
+  }
+
+  /// Returns the `pekko.actor.debug` settings of the system.
+  pub(crate) fn debug_settings(&self) -> DebugSettings {
+    self.inner.with(|s| s.debug)
   }
 
   /// Returns whether actor lifecycle debug events are published.
   fn is_debug_lifecycle(&self) -> bool {
-    self.inner.with(|s| s.debug_lifecycle)
+    self.debug_settings().lifecycle()
   }
 
   /// Installs the strategy the user guardian applies to the top-level actors.
@@ -3840,6 +3931,11 @@ impl SharedTables {
     if let Some(delivery) =
       message.downcast_ref::<UserGuardianWatchDelivery>().filter(|_| self.is_user_guardian(guardian))
     {
+      // The notice a watch of /user carries is logged as it arrives, before
+      // a custom message replaces it, as for an actor with a cell.
+      if !self.guardian_is_down(guardian) && self.debug_settings().autoreceive() {
+        self.publish_auto_receive_from(|| ((), guardian.clone()), &Message::new(delivery.notice.clone()), &sender);
+      }
       if self.receive_user_guardian_watch_delivery(delivery, sender) {
         return GuardianReceipt::Completed;
       }
@@ -3849,6 +3945,9 @@ impl SharedTables {
       self.route_undeliverable(message, sender, guardian.clone());
       return GuardianReceipt::Discarded;
     }
+    // The guardian is an actor in Pekko, whose cell logs what it receives
+    // itself; the port's guardian has no cell, so it logs here.
+    self.publish_auto_receive_from(|| ((), guardian.clone()), &message, &sender);
     if message.is::<Kill>() {
       self.record_user_guardian_receive_failure(started_with, &sender);
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, Some(ACTOR_KILLED_MESSAGE), None);
@@ -4036,7 +4135,7 @@ impl SharedTables {
   /// flushes through another actor of the system finishes inside a synchronous
   /// `terminate`. When nothing is left to run it returns, and the phase stays
   /// terminating: a later `TerminationHookDone` or `Terminated` drives the rest.
-  fn drive_termination_hooks(&self) {
+  fn drive_termination_hooks(&self) -> bool {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
@@ -4044,34 +4143,12 @@ impl SharedTables {
         if polled {
           continue;
         }
-        return;
+        return false;
       };
       self.run_task(task, None);
     }
     self.inner.with(|s| s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped));
-  }
-
-  /// Runs the rest after the hooks: stops the default loggers, then the system
-  /// branch, the root branch, and closes every route.
-  fn finish_system_guardian(&self) {
-    let stream = self.inner.with(|s| {
-      s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
-      s.event_stream.clone()
-    });
-    let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
-    for logger in loggers {
-      self.stop(&logger);
-    }
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
-    let system = self.system_guardian.clone();
-    self.drive_branch(&system);
-    self.tell_guardian(&system);
-    self.deliver_pending_notices();
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-    let root = self.root_guardian.clone();
-    self.drive_branch(&root);
-    self.tell_guardian(&root);
-    self.finish_termination();
+    true
   }
 
   /// Takes the stopped phase once the last hook is gone, for a notice that
@@ -4144,7 +4221,9 @@ impl SharedTables {
       return;
     }
     self.point_child(child.key());
-    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) {
+    // A pool whose routee was refused failed the guardian inside the turn,
+    // as Pekko's `handleSupervise` throws before the log.
+    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) && !self.guardian_is_down(self.user_guardian()) {
       self.publish_now_supervising(self.user_guardian(), child);
     }
   }
@@ -4287,8 +4366,11 @@ impl SharedTables {
         | Some(_) => self.anchored_selection(lookup_root.clone(), elements),
       };
     }
-    match ActorPath::from_string(path) {
-      | Some(parsed) => self.actor_selection(parsed),
+    match ActorPathExtractor::try_apply(path) {
+      | Some((address, mut elements)) => {
+        elements.retain(|element| !element.is_empty());
+        self.actor_selection(ActorPath::new(RootActorPath::new(address), elements))
+      },
       | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
     }
   }
@@ -4417,7 +4499,7 @@ impl SharedTables {
         | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
-    let routees = if creation_failure.is_some() {
+    let routees = if creation_failure.is_some() || origin == SpawnOrigin::Attach {
       Vec::new()
     } else {
       match self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances) {
@@ -4428,6 +4510,7 @@ impl SharedTables {
         },
       }
     };
+    let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = if creation_failure.is_some() {
@@ -4444,8 +4527,13 @@ impl SharedTables {
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
     let head_key = head_ref.key();
     // The head's entry takes these numbers when it is registered, so a
-    // routee it adds at once goes on after the first ones.
-    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(routees.len())));
+    // routee it adds later goes on after the first ones, including those an
+    // attached pool creates in the user guardian's turn.
+    let first_routees = match (&plan_props, &creation_failure) {
+      | (Some(_), None) => router_config.nr_of_instances,
+      | _ => routees.len(),
+    };
+    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
       Arc::clone(&mailbox),
@@ -4469,14 +4557,23 @@ impl SharedTables {
       Self::hold_creation_failure(&mailbox, creation_failure);
       return Ok(head_ref);
     }
-    let pool = PoolRoutees { endpoint: routed, routees };
+    let pool = match plan_props {
+      | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
+        endpoint: routed,
+        props,
+        head_dispatcher: head_dispatcher.to_string(),
+        routee_props,
+        count: router_config.nr_of_instances,
+      })),
+      | None => DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees }),
+    };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
         | Some(entry) => entry.deferred_pool.replace(pool),
         | None => Some(pool),
       });
       drop(displaced);
-    } else {
+    } else if let DeferredPool::Prepared(pool) = pool {
       self.start_pool_routees(&head_ref, pool);
     }
     Ok(head_ref)
@@ -5683,12 +5780,41 @@ impl SharedTables {
       Some((entry.self_ref.clone(), Arc::clone(&entry.mailbox), entry.deferred_pool.take()))
     });
     if let Some((child, mailbox, pool)) = pending {
-      if let Some(pool) = pool {
-        self.start_pool_routees(&child, pool);
+      match pool {
+        | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
+        | Some(DeferredPool::OnSupervise(plan)) => {
+          if let Err(error) = self.start_planned_pool(&child, *plan) {
+            self.fail_user_guardian_for_routees(&child, error);
+            return;
+          }
+        },
+        | None => {},
       }
       child.open_routing_if_empty();
       Mailbox::point_and_enqueue_create(&mailbox);
     }
+  }
+
+  /// Prepares and starts the first routees of an attached pool in the user
+  /// guardian's turn, with the deployment for each routee's path applied.
+  fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
+    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count } = plan;
+    let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
+    self.start_pool_routees(head, PoolRoutees { endpoint, routees });
+    Ok(())
+  }
+
+  /// Fails the user guardian for a routee of an attached pool that was
+  /// refused: Pekko's `RoutedActorCell.start` throws outside the
+  /// `catchFailures` of `point`, so the guardian's `systemInvoke` fails and
+  /// the root guardian stops it (`RepointableActorRef.scala:112-131`,
+  /// `ActorRefProvider.scala:525-529`). The head never started, so it is
+  /// released as unstarted before the guardian stops.
+  fn fail_user_guardian_for_routees(&self, head: &ActorRef, error: ConfigurationException) {
+    self.abort_unstarted_child(head.key());
+    let message = error.to_string();
+    let cause = ErrorCause::from_payload(Box::new(error));
+    self.guardian_failed(self.user_guardian(), CONFIGURATION_CAUSE, Some(&message), Some(cause));
   }
 
   /// Releases a child whose parent stopped before processing `Supervise`.
@@ -5737,7 +5863,7 @@ impl SharedTables {
         self.publish_debug(&self_ref, &alloc::format!("now watched by {watcher}"));
       }
     } else if !watchee_self && watcher_self {
-      self.cell_watch(cell, &watchee, None);
+      self.cell_watch(cell, &watchee);
     }
   }
 
@@ -5756,24 +5882,23 @@ impl SharedTables {
     }
   }
 
-  /// Registers `cell` as a watcher of `watchee` and sends the `Watch`, with
-  /// the optional custom notice.
-  fn cell_watch(&self, cell: &mut ActorCell, watchee: &ActorRef, message: Option<Message>) {
+  /// Registers `cell` as a watcher of `watchee` and sends the `Watch`.
+  ///
+  /// # Panics
+  ///
+  /// Panics, as Pekko's `checkWatchingSame` throws, when `cell` already
+  /// watches `watchee` with a custom notice.
+  fn cell_watch(&self, cell: &mut ActorCell, watchee: &ActorRef) {
     let self_ref = cell.self_ref();
     if watchee == &self_ref {
       return;
     }
     let key = watchee.watch_key();
     if let Some((_, previous)) = cell.death_watch_mut().watching_entry(&key) {
-      match (previous, &message) {
-        | (None, None) => return,
-        | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
-        | _ => {
-          panic!("watching {} with a different termination message is not allowed; unwatch it first", watchee.path())
-        },
-      }
+      WatchNotice::check_watching_same(&self_ref, watchee, previous.as_ref(), None);
+      return;
     }
-    cell.death_watch_mut().insert_watching(key, watchee.clone(), message);
+    cell.death_watch_mut().insert_watching(key, watchee.clone(), None);
     self.send_system_message(watchee, SystemMessage::Watch { watchee: watchee.clone(), watcher: self_ref });
   }
 
@@ -7014,11 +7139,7 @@ impl SharedTables {
           return;
         };
         if let Some((_, previous)) = existing {
-          assert!(
-            previous.is_none(),
-            "watching {} with a different termination message is not allowed; unwatch it first",
-            target.path()
-          );
+          WatchNotice::check_watching_same(watcher, target, previous.as_ref(), None);
           return;
         }
         mailbox.insert_watching(key, target);
@@ -7267,6 +7388,25 @@ impl SharedTables {
 
   /// Completes the debug publication of `unsubscriber`.
   fn complete_debug(&self, unsubscriber: &ActorRef) {
+    // The lane stays open while the watch change is decided, so a death that
+    // arrives meanwhile is held rather than handed over before the change.
+    let follow_up = self.inner.with(|s| {
+      s.debug_lanes.iter().find(|lane| &lane.follow_up.unsubscriber == unsubscriber).map(|lane| lane.follow_up.clone())
+    });
+    let Some(follow_up) = follow_up else {
+      return;
+    };
+    if !self.is_terminated() {
+      let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
+      if follow_up.register {
+        if subscribed && !self.holds_death_of(&follow_up.unsubscriber, &follow_up.subscriber) {
+          self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
+        }
+      } else if !subscribed {
+        self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
+      }
+    }
+    drop(follow_up);
     let lane = self.inner.with(|s| {
       s.debug_lanes
         .iter()
@@ -7276,19 +7416,133 @@ impl SharedTables {
     let Some(lane) = lane else {
       return;
     };
-    if !self.is_terminated() {
-      let follow_up = &lane.follow_up;
-      let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
-      if follow_up.register {
-        if subscribed {
-          self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
-        }
-      } else if !subscribed {
-        self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
-      }
-    }
+    let unsubscriber = lane.follow_up.unsubscriber.clone();
     for envelope in lane.waiting.into_iter().rev() {
       self.manual.prepend(ManualTask::Envelope(envelope));
+    }
+    self.release_deaths_when_idle(&unsubscriber);
+  }
+
+  /// Records the subscription table whose notices `unsubscriber` takes.
+  ///
+  /// The stream records its own unsubscriber when it creates it, before any
+  /// watch exists; an unsubscriber handed to `init_unsubscriber` is recorded
+  /// when the executor takes its first notice.
+  pub(crate) fn record_unsubscriber(&self, unsubscriber: &ActorRef, bus: &EventStreamBusWeak) {
+    self.inner.with(|s| {
+      if !s.unsubscriber_deaths.iter().any(|deaths| &deaths.unsubscriber == unsubscriber) {
+        s.unsubscriber_deaths.push(UnsubscriberDeaths {
+          unsubscriber: unsubscriber.clone(),
+          bus: bus.clone(),
+          held: Vec::new(),
+          releasing: false,
+        });
+      }
+    });
+  }
+
+  /// Returns whether `unsubscriber` has a `Terminated` of `subscriber` waiting.
+  fn holds_death_of(&self, unsubscriber: &ActorRef, subscriber: &ActorRef) -> bool {
+    self.inner.with(|s| {
+      s.unsubscriber_deaths.iter().filter(|deaths| &deaths.unsubscriber == unsubscriber).any(|deaths| {
+        deaths.held.iter().any(|death| {
+          death.message().downcast_ref::<Terminated>().is_some_and(|terminated| terminated.target() == subscriber)
+        })
+      })
+    })
+  }
+
+  /// Returns whether the unsubscriber of `deaths` is busy with notices sent
+  /// before now: a debug publication of it is open, or its stream has posted
+  /// a notice the executor has not handled yet.
+  ///
+  /// Read under the executor's state lock, so a death from another system's
+  /// executor, which holds no permit of this one, is held or handed over in
+  /// the same step as this decision, never between it and a release. The
+  /// table's own lock is a leaf: nothing takes the executor's lock under it.
+  fn busy_in(lanes: &[DebugLane], deaths: &UnsubscriberDeaths) -> (bool, Option<EventStreamBus>) {
+    let lane_open = lanes.iter().any(|lane| lane.follow_up.unsubscriber == deaths.unsubscriber);
+    let bus = deaths.bus.upgrade();
+    let in_flight = bus.as_ref().map_or(0, EventStreamBus::notices_in_flight);
+    (lane_open || in_flight > 0, bus)
+  }
+
+  /// Sends a `Terminated` to a watcher without a cell, unless the watcher is
+  /// an unsubscriber still busy with notices sent before the death: then the
+  /// notice waits until they are handled. A second death of the same target
+  /// held behind the first is dropped, as an actor is told of a death once.
+  fn send_terminated_to_non_cell(&self, watcher: &ActorRef, message: Message, sender: ActorRef) {
+    let death = Envelope::new(watcher.clone(), message, sender);
+    // The death that is not kept and the table are returned and dropped
+    // after the lock is released.
+    let (unheld, repeated, bus) = self.inner.with(|s| {
+      let lanes = &s.debug_lanes;
+      let Some(deaths) = s.unsubscriber_deaths.iter_mut().find(|deaths| &deaths.unsubscriber == watcher) else {
+        return (Some(death), None, None);
+      };
+      let (busy, bus) = Self::busy_in(lanes, deaths);
+      // Deaths held, or one a release is handing over now, go first.
+      if !busy && deaths.held.is_empty() && !deaths.releasing {
+        return (Some(death), None, bus);
+      }
+      let target = death.message().downcast_ref::<Terminated>().map(Terminated::target);
+      let repeated =
+        deaths.held.iter().any(|held| held.message().downcast_ref::<Terminated>().map(Terminated::target) == target);
+      if repeated {
+        return (None, Some(death), bus);
+      }
+      deaths.held.push(death);
+      (None, None, bus)
+    });
+    drop((repeated, bus));
+    match unheld {
+      | Some(death) => {
+        let (watcher, message, sender) = death.into_parts();
+        watcher.expect("a Terminated names its watcher").send_message(message, sender);
+      },
+      | None => self.release_deaths_when_idle(watcher),
+    }
+  }
+
+  /// Hands the held `Terminated` notices of `unsubscriber` over, in the order
+  /// they arrived, once it is busy with no earlier notice. They go to the
+  /// unsubscriber at once, so no death waits between the hold and its handler
+  /// where a later Register could watch the stopped subscriber again.
+  ///
+  /// One driver at a time hands them over: a driver that finds another one
+  /// releasing leaves the deaths to it. Each death leaves the table only as
+  /// it is handed over, and when a handler unwinds, the rest stay held and
+  /// the next driver hands them over.
+  fn release_deaths_when_idle(&self, unsubscriber: &ActorRef) {
+    let mut resume: Option<DeathReleaseGuard<'_>> = None;
+    loop {
+      let owns = resume.is_some();
+      let (next, bus) = self.inner.with(|s| {
+        let lanes = &s.debug_lanes;
+        let Some(deaths) = s.unsubscriber_deaths.iter_mut().find(|deaths| &deaths.unsubscriber == unsubscriber) else {
+          return (None, None);
+        };
+        if deaths.releasing && !owns {
+          return (None, None);
+        }
+        let (busy, bus) = Self::busy_in(lanes, deaths);
+        if busy || deaths.held.is_empty() {
+          deaths.releasing = false;
+          return (None, bus);
+        }
+        deaths.releasing = true;
+        (Some(deaths.held.remove(0)), bus)
+      });
+      drop(bus);
+      let Some(death) = next else {
+        break;
+      };
+      resume.get_or_insert_with(|| DeathReleaseGuard { shared: self, unsubscriber: Some(unsubscriber.clone()) });
+      let (watcher, message, sender) = death.into_parts();
+      watcher.expect("a held Terminated names its unsubscriber").send_message(message, sender);
+    }
+    if let Some(mut resume) = resume {
+      resume.unsubscriber = None;
     }
   }
 
@@ -7349,6 +7603,10 @@ impl SharedTables {
       },
       | ManualTask::CompleteDebug(unsubscriber) => {
         self.complete_debug(&unsubscriber);
+        false
+      },
+      | ManualTask::ReleaseDeaths(unsubscriber) => {
+        self.release_deaths_when_idle(&unsubscriber);
         false
       },
     };
@@ -7440,6 +7698,13 @@ impl SharedTables {
   fn invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
+    let arrived_terminated = message.is::<Terminated>();
+    // A `Terminated` is logged as it arrives, before a `watch_with` message
+    // replaces it or a notice for an actor no longer watched drops it, as
+    // `autoReceiveMessage` logs before `receivedTerminated`.
+    if arrived_terminated {
+      self.publish_auto_receive(cell, &message, &sender);
+    }
     let Some(message) = self.prepare_terminated_message(cell, message) else {
       return Next::Continue;
     };
@@ -7449,6 +7714,11 @@ impl SharedTables {
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       return self.invoke_actor_control(cell, &message, control);
+    }
+    // A message a timer carried is logged once it is unwrapped, as Pekko's
+    // `Timers.aroundReceive` hands an auto-received one to `autoReceiveMessage`.
+    if !arrived_terminated {
+      self.publish_auto_receive(cell, &message, &sender);
     }
     if message.is::<Kill>() {
       return self.invoke_kill(cell, mailbox, message, sender);
@@ -7608,6 +7878,65 @@ impl SharedTables {
     }
     self.fire_due_timers();
     Next::Continue
+  }
+
+  /// Publishes `received AutoReceiveMessage Envelope(<message>,<sender>)` from
+  /// the actor of `cell` when `pekko.actor.debug.autoreceive` is on and the cell
+  /// receives `message` itself (Pekko's `ActorCell.autoReceiveMessage`). The
+  /// cell's handle is cloned only when the event is published.
+  ///
+  /// The cell is out of its mailbox here, so the event is published inside a
+  /// frame of the actor: a subscriber that resolves the actor's path while the
+  /// event is delivered finds it alive, as Pekko's cell is while it logs.
+  fn publish_auto_receive(&self, cell: &ActorCell, message: &Message, sender: &ActorRef) {
+    self.publish_auto_receive_from(
+      || {
+        let self_ref = cell.self_ref();
+        (self.enter_frame(&self_ref), self_ref)
+      },
+      message,
+      sender,
+    );
+  }
+
+  /// Publishes the auto-received message's Debug from the actor `recipient`
+  /// names, calling it only when the event is published. `recipient` also
+  /// returns a scope, such as the actor's frame, held while the event is
+  /// delivered.
+  fn publish_auto_receive_from<G>(
+    &self,
+    recipient: impl FnOnce() -> (G, ActorRef),
+    message: &Message,
+    sender: &ActorRef,
+  ) {
+    let auto_received =
+      message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() || message.is::<Terminated>();
+    if auto_received && self.debug_settings().autoreceive() {
+      let text = Self::auto_receive_text(message);
+      let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
+      let (_scope, recipient) = recipient();
+      self.publish_debug(&recipient, &envelope);
+    }
+  }
+
+  /// Returns the text of a message the cell receives itself rather than the
+  /// behaviour.
+  ///
+  /// No cell receives an `ActorSelectionMessage`: a selection is resolved
+  /// along the tree to its targets, as Pekko's `deliverSelection` does for
+  /// local actors, and an unresolved one goes to the system's carrier.
+  fn auto_receive_text(message: &Message) -> String {
+    if message.is::<PoisonPill>() {
+      String::from("PoisonPill")
+    } else if message.is::<Kill>() {
+      String::from("Kill")
+    } else if let Some(identify) = message.downcast_ref::<Identify>() {
+      alloc::format!("Identify({})", identify.message_id().display_text())
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      alloc::format!("Terminated({})", terminated.target())
+    } else {
+      message.display_text()
+    }
   }
 
   fn invoke_poison_pill(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) -> Next {
@@ -7804,17 +8133,54 @@ impl SharedTables {
       return;
     }
     let fatal = FatalOnUnwind::new(self);
-    if phase == SystemGuardianPhase::Active {
-      if let Some(listener) = listener {
-        // Unsubscribe before the branches run, so the messages the stop
-        // dead-letters below neither log nor make new dead letters, and then
-        // stop the listener itself (Pekko unsubscribes in its `postStop`).
-        if let Some(stream) = stream {
-          stream.unsubscribe_all(Some(listener.clone()));
+    let first = match phase {
+      | SystemGuardianPhase::Active => {
+        if let Some(listener) = listener {
+          // Unsubscribe before the branches run, so the messages the stop
+          // dead-letters below neither log nor make new dead letters, and then
+          // stop the listener itself (Pekko unsubscribes in its `postStop`).
+          if let Some(stream) = stream {
+            stream.unsubscribe_all(Some(listener.clone()));
+          }
+          self.stop(&listener);
         }
-        self.stop(&listener);
+        EndStage::first(order)
+      },
+      | SystemGuardianPhase::Terminating => EndStage::Hooks,
+      | SystemGuardianPhase::Stopped => EndStage::SystemBranch(SystemDown::AfterHooks),
+    };
+    self.run_end_stages(first, order);
+    self.inner.with(|s| s.lifecycle.end_terminating());
+    fatal.disarm();
+  }
+
+  /// Runs the stages of the end from `first` until the system has closed, or
+  /// until the termination hooks wait for an answer that a later
+  /// `TerminationHookDone` or `Terminated` brings.
+  fn run_end_stages(&self, first: EndStage, order: TerminationOrder) {
+    let mut stage = first;
+    loop {
+      self.enter_end_stage(stage);
+      if !self.drive_end_stage(stage) {
+        return;
       }
-      if order == TerminationOrder::SystemFirst {
+      self.leave_end_stage(stage, order);
+      match stage.next(order) {
+        | Some(next) => stage = next,
+        | None => return,
+      }
+    }
+  }
+
+  /// Starts `stage`: a branch is asked to stop, and the system closes at
+  /// the last stage.
+  fn enter_end_stage(&self, stage: EndStage) {
+    match stage {
+      | EndStage::UserBranch => {
+        self.close_user_guardian_watch();
+        self.stop_branch(&self.user_guardian().clone());
+      },
+      | EndStage::SystemBranch(SystemDown::First) => {
         let loggers = self
           .inner
           .with(|s| {
@@ -7828,39 +8194,55 @@ impl SharedTables {
         for logger in loggers {
           self.stop(&logger);
         }
-        let system = self.system_guardian.clone();
-        self.drive_branch(&system);
-        self.tell_guardian(&system);
-        self.deliver_pending_notices();
-        self.close_user_guardian_watch();
-        let user = self.user_guardian().clone();
-        self.drive_branch(&user);
-        self.tell_guardian(&user);
-        self.deliver_pending_notices();
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::SystemBranch(SystemDown::AfterHooks) => {
+        let stream = self.inner.with(|s| {
+          s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
+          s.event_stream.clone()
+        });
+        let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
+        for logger in loggers {
+          self.stop(&logger);
+        }
+        self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::RootBranch => {
         self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-        let root = self.root_guardian.clone();
-        self.drive_branch(&root);
-        self.tell_guardian(&root);
-        self.finish_termination();
-        self.inner.with(|s| s.lifecycle.end_terminating());
-        fatal.disarm();
-        return;
-      }
-      self.close_user_guardian_watch();
-      let user = self.user_guardian().clone();
-      self.drive_branch(&user);
-      self.tell_guardian(&user);
-      self.deliver_pending_notices();
-      self.begin_system_guardian_terminating();
+        self.stop_branch(&self.root_guardian.clone());
+      },
+      | EndStage::Finish => self.finish_termination(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Terminating {
-      self.drive_termination_hooks();
+  }
+
+  /// Drives the manual work until `stage` is complete, and returns whether
+  /// the end goes on. Only the termination hooks make it wait: with no work
+  /// left and a hook still to answer, the system guardian stays
+  /// terminating.
+  fn drive_end_stage(&self, stage: EndStage) -> bool {
+    match stage {
+      | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.drive_branch(&self.root_guardian.clone()),
+      | EndStage::UserNotices | EndStage::SystemNotices(_) => self.deliver_pending_notices(),
+      | EndStage::Hooks => return self.drive_termination_hooks(),
+      | EndStage::Finish => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Stopped {
-      self.finish_system_guardian();
+    true
+  }
+
+  /// Ends `stage`: a branch that has stopped tells its guardian's watchers,
+  /// and the ordinary end hands `/user`'s end to the system guardian.
+  fn leave_end_stage(&self, stage: EndStage, order: TerminationOrder) {
+    match stage {
+      | EndStage::UserBranch => self.tell_guardian(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.tell_guardian(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.tell_guardian(&self.root_guardian.clone()),
+      | EndStage::UserNotices if order == TerminationOrder::UserFirst => self.begin_system_guardian_terminating(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) | EndStage::Finish => {},
     }
-    self.inner.with(|s| s.lifecycle.end_terminating());
-    fatal.disarm();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -7942,9 +8324,10 @@ impl SharedTables {
     })
   }
 
-  /// Drives the manual work until the branch below `guardian` has finished.
+  /// Drives the manual work until the branch below `guardian` has finished,
+  /// asking it to stop again whenever the work runs out. It gives up after
+  /// four idle rounds.
   fn drive_branch(&self, guardian: &ActorRef) {
-    self.stop_branch(guardian);
     let mut idle_rounds = 0;
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
@@ -8032,6 +8415,8 @@ impl SharedTables {
       }
     }
     self.close_user_guardian_watch();
+    let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
+    drop(unsubscriber_deaths);
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
       s.lifecycle.end_terminating();
       let pending = s.system_termination_callbacks.close_and_take();
@@ -8379,6 +8764,7 @@ impl SharedTables {
     let notice = message
       .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
       .expect("take_unsubscriber_notice is called only for a subscription notice");
+    self.record_unsubscriber(&notice.unsubscriber, &notice.bus);
     let bus = notice.bus.upgrade();
     let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
     let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
@@ -8396,6 +8782,10 @@ impl SharedTables {
         return false;
       }
     }
+    // The notice is counted off only once its lane is open or its watch
+    // change is made below, so the unsubscriber never looks idle between.
+    let taken = bus.clone();
+    let death_held = self.holds_death_of(&notice.unsubscriber, &notice.subscriber);
     if notice.register {
       if debug {
         if let Some(bus) = bus {
@@ -8411,7 +8801,7 @@ impl SharedTables {
           };
           self.hold_unsubscriber_debug(bus, watching, follow_up);
         }
-      } else if subscribed {
+      } else if subscribed && !death_held {
         self.watch(&notice.unsubscriber, &notice.subscriber);
       }
     } else if !subscribed {
@@ -8430,6 +8820,10 @@ impl SharedTables {
         self.unwatch(&notice.unsubscriber, &notice.subscriber);
       }
     }
+    if let Some(bus) = taken {
+      bus.notice_taken();
+    }
+    self.release_deaths_when_idle(&notice.unsubscriber);
     true
   }
 
@@ -9592,7 +9986,7 @@ impl SharedTables {
     });
     for watcher in &watchers {
       let notice = Terminated::new(target.clone(), existence_confirmed, address_terminated);
-      watcher.send_message(Message::new(notice), target.clone());
+      self.send_terminated_to_non_cell(watcher, Message::new(notice), target.clone());
     }
     watchers
   }
@@ -9891,6 +10285,29 @@ impl Drop for TerminationCallbackLoan<'_> {
   fn drop(&mut self) {
     let mut slot = self.slot.lock();
     core::mem::swap(&mut *slot, &mut self.function);
+  }
+}
+
+/// Gives up the release of held unsubscriber deaths when a handler unwinds
+/// out of it and puts a new release at the head of the dispatcher, so the
+/// deaths still held are handed over by the next driver, in order. A
+/// release that returns clears it.
+struct DeathReleaseGuard<'a> {
+  shared: &'a SharedTables,
+  unsubscriber: Option<ActorRef>,
+}
+
+impl Drop for DeathReleaseGuard<'_> {
+  fn drop(&mut self) {
+    let Some(unsubscriber) = self.unsubscriber.take() else {
+      return;
+    };
+    self.shared.inner.with(|s| {
+      if let Some(deaths) = s.unsubscriber_deaths.iter_mut().find(|deaths| deaths.unsubscriber == unsubscriber) {
+        deaths.releasing = false;
+      }
+    });
+    self.shared.manual.prepend(ManualTask::ReleaseDeaths(unsubscriber));
   }
 }
 

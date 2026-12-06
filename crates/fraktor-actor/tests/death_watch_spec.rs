@@ -17,10 +17,8 @@
 // Ported from Pekko (Apache Pekko, actor-tests):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
 //   (Pekko v2.0.0)
-// The case map is docs/goals/issue-1269-selection-death-watch-specs.md. Ten of
-// the eleven cases are ported. "only notify when watching" sends a
-// `DeathWatchNotification` through `InternalActorRef.sendSystemMessage`, which
-// a test cannot reach here (#1309), so it is not ported.
+// The case map is docs/goals/issue-1269-selection-death-watch-specs.md. All
+// eleven cases are ported.
 //
 // The original's `supervisor ? props` and `terminal ? "foo"` are `ask`s, which
 // the spec's wait driver completes. The original's `Supervisor` and `Watcher`
@@ -525,6 +523,65 @@ fn be_able_to_watch_a_child_with_the_same_name_after_the_old_died() {
   spec.expect_msg(&"GREEN");
   parent.tell("NKOTB", spec.test_actor());
   spec.expect_msg(&"GREEN");
+  spec.terminate();
+}
+
+// Stands in for the original's `testActor` as the receiver of the
+// notification. The original's test actor is an actor with a mailbox, so the
+// notification reaches the cell's death watch, which drops it because the
+// actor watches nothing. The port's test actor is a function reference, which
+// turns every notification into `Terminated` as Pekko's `FunctionRef` does;
+// once the test actor has a mailbox (#1213) the case sends to it directly.
+struct NonWatchingForwarder {
+  test_actor: ActorRef,
+}
+
+impl Actor for NonWatchingForwarder {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      self.test_actor.forward(Message::new(WrappedTerminated(terminated.clone())), context);
+      return;
+    }
+    self.test_actor.forward(message, context);
+  }
+}
+
+fn started(spec: &mut FraktorSpec, props: Props) -> ActorRef {
+  let actor = spec.system_mut().actor_of(props);
+  actor.tell("hallo", spec.test_actor());
+  spec.expect_msg(&"hallo");
+  actor
+}
+
+// "only notify when watching"
+#[test]
+fn only_notify_when_watching() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let subject = spec.system_mut().actor_of(Props::empty());
+  let test_actor = spec.test_actor();
+  let receiver = started(&mut spec, Props::new(move || NonWatchingForwarder { test_actor: test_actor.clone() }));
+
+  receiver.send_death_watch_notification(&subject, true, false);
+
+  // the receiver is not watching subject and will not receive a Terminated msg
+  let no_message = spec.test_kit_settings().expect_no_message_default_timeout();
+  spec.test_kit_mut().expect_no_message(no_message);
+  spec.terminate();
+}
+
+// Not in the original. The control of "only notify when watching": the same
+// notification reaches an actor that watches the subject as `Terminated`, so
+// the case above passes because nobody watches, not because nothing arrives.
+#[test]
+fn notify_a_watching_actor_of_a_sent_death_watch_notification() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let subject = spec.system_mut().actor_of(Props::empty());
+  let props = watcher_props(subject.clone(), spec.test_actor());
+  let receiver = started(&mut spec, props);
+
+  receiver.send_death_watch_notification(&subject, true, false);
+
+  expect_termination_of(&mut spec, &subject);
   spec.terminate();
 }
 

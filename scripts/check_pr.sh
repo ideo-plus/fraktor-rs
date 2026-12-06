@@ -11,7 +11,7 @@
 # proceed at once on the machine; the rest wait in order and print their
 # position. Changing that file changes the limit for the runs already waiting.
 # FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. The queue
-# (scripts/check_pr_queue.py, installed on the machine as heavy-queue) is shared
+# (scripts/check_pr_queue.py, installed as heavy-queue by scripts/install_heavy_queue.sh) is shared
 # with the other heavy jobs on the machine, and a run waits while a
 # `heavy-queue run --exclusive` measurement runs.
 # `python3 scripts/check_pr_queue.py status` lists the running and waiting runs.
@@ -64,6 +64,10 @@ echo "check_pr: log $log_file (head $(git rev-parse --short HEAD), FRAKTOR_JOBS=
 stage_name=""
 stage_started=$SECONDS
 stage_times=()
+skipped=()
+# Every check skipped here still runs in the PR's CI and in merge_group
+# (Main PR CI calls ci.yml, whose check job runs all of them, #1502).
+skipped_report="$(mktemp)"
 end_stage() {
   if [ -n "$stage_name" ]; then
     stage_times+=("$((SECONDS - stage_started))s  $stage_name")
@@ -77,6 +81,10 @@ stage() {
   stage_started=$SECONDS
   echo "==> $1"
 }
+skip() {
+  skipped+=("$1: $2")
+  echo "--- skipped $1: $2"
+}
 report_stages() {
   local status=$?
   end_stage
@@ -85,6 +93,16 @@ report_stages() {
   for line in "${stage_times[@]}"; do
     echo "  $line"
   done
+  while IFS= read -r line; do
+    skipped+=("$line")
+  done < "$skipped_report"
+  rm -f "$skipped_report"
+  if [ "${#skipped[@]}" -gt 0 ]; then
+    echo "check_pr: skipped here; the PR's CI and merge_group run them (scope: ${scope-unknown})"
+    for line in "${skipped[@]}"; do
+      echo "  $line"
+    done
+  fi
 }
 trap report_stages EXIT
 
@@ -98,21 +116,67 @@ fi
 stage "fast gates"
 if [ "$scope" = all ]; then
   bash scripts/check_fast_gates.sh --all
+elif [ -z "$scope" ] || [ "$scope" = syn-check ]; then
+  # aislop runs cargo clippy on the whole workspace, which neither a change
+  # without Rust nor one to tools/syn-check alone needs.
+  if [[ " $(python3 scripts/select_fast_gates.py) " == *" aislop "* ]]; then
+    reason="no Rust input changed"
+    [ "$scope" = syn-check ] && reason="only tools/syn-check changed"
+    skip "check:aislop" "$reason, and aislop runs cargo clippy on the whole workspace"
+  fi
+  FAST_GATES_SKIPPED_REPORT="$skipped_report" bash scripts/check_fast_gates.sh --skip-aislop
 else
-  bash scripts/check_fast_gates.sh
+  FAST_GATES_SKIPPED_REPORT="$skipped_report" bash scripts/check_fast_gates.sh
 fi
 
 in_scope() {
   [ "$scope" = all ] || [[ " $scope " == *" $1 "* ]]
 }
 
-stage "[rust 1/7] cargo fmt --check"
-cargo fmt --all -- --check
+rust_stages=(
+  "[rust 1/7] cargo fmt --check"
+  "[rust 2/7] cargo clippy"
+  "[rust 3/7] cargo test"
+  "[rust 3/7] crate dependencies and tools tests"
+  "[rust 4/7] cargo check (no_std, thumbv7em)"
+  "[rust 5/7] no-std reentry verify (#689)"
+  "[rust 6/7] syn-check tests"
+  "[rust 7/7] syn checker"
+)
 
 if [ -z "$scope" ]; then
+  for name in "${rust_stages[@]}"; do
+    skip "$name" "no Rust input changed"
+  done
   echo "pre-PR gates: no Rust input changed; ALL PASS (run with --all to check the whole workspace)"
   exit 0
 fi
+
+syn_checker() {
+  stage "[rust 7/7] syn checker"
+  for dir in "${crate_dirs[@]}"; do
+    if ! output="$(cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" 2>&1)"; then
+      printf '%s\n' "$output" >&2
+      exit 1
+    fi
+  done
+}
+
+if [ "$scope" = syn-check ]; then
+  # Only tools/syn-check changed: its tests, then its checks of every crate.
+  crate_dirs=(crates/*/)
+  for name in "${rust_stages[@]:0:6}"; do
+    skip "$name" "only tools/syn-check changed"
+  done
+  stage "[rust 6/7] syn-check tests"
+  cargo test -j "$jobs" --quiet --locked --manifest-path tools/syn-check/Cargo.toml
+  syn_checker
+  echo "pre-PR gates: ALL PASS (scope: syn-check)"
+  exit 0
+fi
+
+stage "[rust 1/7] cargo fmt --check"
+cargo fmt --all -- --check
 
 if [ "$scope" = all ]; then
   packages=(--workspace)
@@ -155,26 +219,18 @@ if in_scope fraktor-actor; then
   cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
   cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
   cargo check -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+else
+  skip "${rust_stages[4]}" "fraktor-actor is not in the scope"
+  skip "${rust_stages[5]}" "fraktor-actor is not in the scope"
 fi
 
 if [ "$scope" = all ]; then
   stage "[rust 6/7] syn-check tests"
   cargo test -j "$jobs" --quiet --locked --manifest-path tools/syn-check/Cargo.toml
+else
+  skip "${rust_stages[6]}" "tools/syn-check did not change"
 fi
 
-stage "[rust 7/7] syn checker"
-for dir in "${crate_dirs[@]}"; do
-  if ! output="$(cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" 2>&1)"; then
-    printf '%s\n' "$output" >&2
-    exit 1
-  fi
-done
-
-# lock-callback is off by default while main still has violations (#1266).
-# Its violations are listed as warnings and do not fail the gates.
-stage "syn checker warnings (lock-callback, not a gate)"
-for dir in "${crate_dirs[@]}"; do
-  cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
-done
+syn_checker
 
 echo "pre-PR gates: ALL PASS (scope: $scope)"

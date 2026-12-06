@@ -20,6 +20,7 @@
 //! any anchor has no public entry yet (#1306), so the anchored cases build
 //! one through the crate-internal constructor.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -39,6 +40,8 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
 use crate::kernel::tests::ChannelBoundary;
+
+mod selection_incarnation_mbt_test;
 
 struct NoOp;
 
@@ -243,4 +246,187 @@ fn a_string_path_with_a_fragment_to_a_missing_actor_reaches_dead_letters_without
   fixture.system.run_until_idle();
 
   assert_eq!(*recipients.lock(), ["/user/missing"]);
+}
+
+struct Generations {
+  system: ActorSystem,
+  received: Arc<spin::Mutex<Vec<ActorRef>>>,
+  dead: Arc<spin::Mutex<Vec<String>>>,
+}
+
+impl Generations {
+  fn new() -> Self {
+    let mut system = ActorSystem::new("ActorSelectionSpec", Arc::new(ChannelBoundary::new()));
+    let dead = Arc::new(spin::Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&dead);
+    let dead_recorder = system.actor_of(Props::new(move || DeadLetterRecorder { recipients: Arc::clone(&recorded) }));
+    assert!(
+      system
+        .event_stream()
+        .subscribe(Some(dead_recorder), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>()),
+      "the dead letter recorder subscribes"
+    );
+    system.run_until_idle();
+    Self { system, received: Arc::new(spin::Mutex::new(Vec::new())), dead }
+  }
+
+  fn recorder_props(&self) -> Props {
+    let received = Arc::clone(&self.received);
+    Props::new(move || Recorder { senders: Arc::clone(&received) })
+  }
+
+  fn send(&mut self, selection: &ActorSelection, sender: &ActorRef) {
+    selection.tell("ping", sender.clone());
+    self.system.run_until_idle();
+  }
+}
+
+#[test]
+fn an_addressed_string_path_reaches_the_actor_whose_uid_its_fragment_names() {
+  let mut generations = Generations::new();
+  let target = generations.system.actor_of_named(generations.recorder_props(), "target").expect("target starts");
+  generations.system.run_until_idle();
+
+  let selection = generations.system.actor_selection_from_string(&format!("{}#{}", target.path(), target.uid()));
+  generations.send(&selection, &target);
+
+  assert_eq!(generations.received.lock().as_slice(), core::slice::from_ref(&target));
+  assert!(generations.dead.lock().is_empty());
+}
+
+#[test]
+fn an_addressed_string_path_whose_fragment_names_another_uid_reaches_dead_letters() {
+  let mut generations = Generations::new();
+  let target = generations.system.actor_of_named(generations.recorder_props(), "target").expect("target starts");
+  generations.system.run_until_idle();
+
+  let selection = generations.system.actor_selection_from_string(&format!("{}#{}", target.path(), target.uid() + 1));
+  generations.send(&selection, &target);
+
+  assert!(generations.received.lock().is_empty());
+  assert_eq!(*generations.dead.lock(), ["/user/target"]);
+}
+
+#[test]
+fn a_relative_string_path_reaches_the_actor_whose_uid_its_fragment_names() {
+  let mut generations = Generations::new();
+  let target = generations.system.actor_of_named(generations.recorder_props(), "target").expect("target starts");
+  generations.system.run_until_idle();
+
+  let selection = generations.system.actor_selection_from_string(&format!("/user/target#{}", target.uid()));
+  generations.send(&selection, &target);
+
+  assert_eq!(generations.received.lock().as_slice(), core::slice::from_ref(&target));
+  assert!(generations.dead.lock().is_empty());
+}
+
+#[test]
+fn a_relative_string_path_whose_fragment_names_another_uid_reaches_dead_letters() {
+  let mut generations = Generations::new();
+  let target = generations.system.actor_of_named(generations.recorder_props(), "target").expect("target starts");
+  generations.system.run_until_idle();
+
+  let selection = generations.system.actor_selection_from_string(&format!("/user/target#{}", target.uid() + 1));
+  generations.send(&selection, &target);
+
+  assert!(generations.received.lock().is_empty());
+  assert_eq!(*generations.dead.lock(), ["/user/target"]);
+}
+
+struct Selector {
+  selections: Arc<spin::Mutex<Vec<ActorSelection>>>,
+}
+
+impl Actor for Selector {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.selections.lock().push(context.actor_selection_from_string("child"));
+  }
+}
+
+struct ParentOf {
+  child: Props,
+}
+
+impl Actor for ParentOf {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.actor_of(self.child.clone(), "child").expect("child starts");
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+#[test]
+fn a_selection_anchored_at_a_stopped_actor_does_not_reach_the_child_of_a_later_incarnation_at_the_same_path() {
+  let mut generations = Generations::new();
+  let selections = Arc::new(spin::Mutex::new(Vec::new()));
+  let made = Arc::clone(&selections);
+  let first = generations
+    .system
+    .actor_of_named(Props::new(move || Selector { selections: Arc::clone(&made) }), "anchor")
+    .expect("the first anchor starts");
+  first.tell("select", first.clone());
+  generations.system.run_until_idle();
+  let stale = selections.lock().pop().expect("the first anchor made a selection");
+  generations.system.stop(&first);
+  generations.system.run_until_idle();
+
+  let child = generations.recorder_props();
+  let second = generations
+    .system
+    .actor_of_named(Props::new(move || ParentOf { child: child.clone() }), "anchor")
+    .expect("the name is free again");
+  generations.system.run_until_idle();
+  generations.send(&stale, &second);
+
+  assert!(generations.received.lock().is_empty(), "the child of the later incarnation got the message");
+  assert_eq!(*generations.dead.lock(), ["/user/anchor/child"]);
+}
+
+#[test]
+fn a_selection_anchored_at_a_live_actor_reaches_its_child() {
+  let mut generations = Generations::new();
+  let selections = Arc::new(spin::Mutex::new(Vec::new()));
+  let made = Arc::clone(&selections);
+  let child = generations.recorder_props();
+  let anchor = generations
+    .system
+    .actor_of_named(
+      Props::new(move || SelectorParent { selections: Arc::clone(&made), child: child.clone() }),
+      "anchor",
+    )
+    .expect("the anchor starts");
+  anchor.tell("select", anchor.clone());
+  generations.system.run_until_idle();
+  let selection = selections.lock().pop().expect("the anchor made a selection");
+
+  generations.send(&selection, &anchor);
+
+  assert_eq!(generations.received.lock().as_slice(), core::slice::from_ref(&anchor));
+  assert!(generations.dead.lock().is_empty());
+}
+
+struct SelectorParent {
+  selections: Arc<spin::Mutex<Vec<ActorSelection>>>,
+  child: Props,
+}
+
+impl Actor for SelectorParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.actor_of(self.child.clone(), "child").expect("child starts");
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.selections.lock().push(context.actor_selection_from_string("child"));
+  }
+}
+
+#[test]
+#[should_panic(expected = "For input string: \"abc\"")]
+fn a_string_path_whose_fragment_is_not_a_uid_fails_the_tell() {
+  let mut generations = Generations::new();
+  let target = generations.system.actor_of_named(generations.recorder_props(), "target").expect("target starts");
+  generations.system.run_until_idle();
+
+  let selection = generations.system.actor_selection_from_string("/user/target#abc");
+  generations.send(&selection, &target);
 }

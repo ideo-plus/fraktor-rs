@@ -1515,20 +1515,42 @@ fn assert_refused_routee_queue(result: Result<ActorRef, ActorCreationError>, hea
   assert_eq!(routee.with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
 }
 
+// A top-level pool is attached: the handle returns, and the routees are
+// created when the user guardian starts the head. Pekko's
+// `RoutedActorCell.start` runs inside `point` but outside its
+// `catchFailures` (RepointableActorRef.scala L112-131), so a routee whose
+// queue throws fails the guardian's `systemInvoke`, and the root guardian
+// stops it and the system (ActorRefProvider.scala L525-529).
 #[test]
-fn pool_whose_routee_mailbox_throws_is_refused_and_leaves_its_name_free() {
+fn top_level_pool_whose_routee_mailbox_throws_fails_the_user_guardian() {
   let mut system = mailbox_system("ThrowingRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
   let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
+  let errors = collect_errors(&mut system);
 
-  assert_refused_routee_queue(
-    system.try_actor_of(props.clone(), Some("pool")),
-    "pekko://ThrowingRouteeMailbox/user/pool",
-  );
-  assert!(system.try_actor_of(props, Some("pool")).is_ok(), "the refused pool left its name taken");
+  let head = system.try_actor_of(props, Some("pool")).expect("the handle returns before the routees are created");
+  assert!(!system.is_terminated(), "nothing fails before the guardian's turn");
   system.run_until_idle();
-  assert_eq!(starts.load(Ordering::SeqCst), 1, "only the routee of the accepted pool starts");
+
+  let errors = errors.lock().unwrap();
+  let first = errors.first().expect("the guardian's failure is logged");
+  assert_eq!(first.cause_name(), Some("ConfigurationException"));
+  assert_eq!(first.log_source(), "LocalActorRefProvider");
+  assert_eq!(first.message(), "guardian failed, shutting down system");
+  let refusal = first
+    .with_cause_ref::<ConfigurationException, _>(|error| error.to_string())
+    .expect("the cause is readable")
+    .expect("the cause is the pool's refusal");
+  assert!(
+    refusal.starts_with(
+      "configuration problem while creating [pekko://ThrowingRouteeMailbox/user/pool] with router dispatcher ["
+    ),
+    "{refusal}"
+  );
+  assert!(system.is_actor_terminated(&head), "the head never starts");
+  assert!(system.is_terminated(), "the failed guardian shuts the system down");
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
 
 #[test]

@@ -125,6 +125,12 @@ struct WatchValue {
   system: WeakActorSystem,
 }
 
+impl PartialEq for WatchValue {
+  fn eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.locks, &other.locks)
+  }
+}
+
 impl Drop for WatchValue {
   fn drop(&mut self) {
     self.locks.enter();
@@ -151,7 +157,7 @@ fn unwatching_releases_a_refused_watch_value_outside_the_watchers_mailbox_lock()
         locks.of_mailbox(actor);
       }
       executor.run_until_idle();
-      executor.watch_with(&refused, &watchee, Message::new(value));
+      executor.watch_with(&refused, &watchee, value);
       executor.run_until_idle();
       executor.stop(&watchee);
       refused.tell("filler", refused.clone());

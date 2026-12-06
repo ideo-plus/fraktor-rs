@@ -21,6 +21,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::fmt;
 
 use crate::kernel::actor_path::root_actor_path::RootActorPath;
@@ -153,6 +154,36 @@ impl ActorPath {
     let mut elements = self.elements.clone();
     elements.pop();
     Self::new(self.root.clone(), elements)
+  }
+
+  /// Compares this path with `other` as Pekko's `ActorPath.compareTo` does.
+  ///
+  /// The names are compared from the last element towards the root, as
+  /// Java strings. When every compared name is equal, the path that reaches
+  /// its root first orders after the other, and two roots compare by their
+  /// text (the address followed by the root name). This is the order of a
+  /// `TreeSet[ActorPath]`, which is not the order of the rendered paths.
+  ///
+  /// The order is not an [`Ord`]: two paths whose roots render the same
+  /// text compare equal without being equal.
+  pub fn compare_to(&self, other: &ActorPath) -> Ordering {
+    let mut left = self.elements.iter().rev();
+    let mut right = other.elements.iter().rev();
+    loop {
+      match (left.next(), right.next()) {
+        | (Some(left), Some(right)) => match left.encode_utf16().cmp(right.encode_utf16()) {
+          | Ordering::Equal => {},
+          | unequal => return unequal,
+        },
+        | (None, Some(_)) => return Ordering::Greater,
+        | (Some(_), None) => return Ordering::Less,
+        | (None, None) => {
+          let left = format!("{}{}", self.root.address(), self.root.name());
+          let right = format!("{}{}", other.root.address(), other.root.name());
+          return left.encode_utf16().cmp(right.encode_utf16());
+        },
+      }
+    }
   }
 
   /// Returns the path elements joined as `/a/b`, or `/` for the root.

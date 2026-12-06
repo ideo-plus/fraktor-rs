@@ -26,7 +26,7 @@
 | 検査・記録 | 検出できることと対象 |
 |---|---|
 | [`scripts/quint-check-specs.sh`](../../scripts/quint-check-specs.sh) と [`ci.yml` の `quint`](../../.github/workflows/ci.yml#L128) | glob で見つけた仕様の型、`run` の名前と実行件数、`invariant` の短いシミュレーションを検査する。glob が空なら落ちる。仕様が 1 本消えて残りが通る場合、欠けた振る舞いは分からない。 |
-| [`quint-verify.json`](../../quint-verify.json) と [`quint-verify.yml`](../../.github/workflows/quint-verify.yml) | `.qnt` を 13 本登録している。Apalache は PR で変更と逆 import を基に選び、週次と手動で全登録分を検査する。選ばれたパスにファイルがなければ共有 action がエラーにする。未登録の `.qnt` や、マニフェストからも消えたパスは別の根拠が要る。 [共有 action の実装](https://github.com/j5ik2o/ci/blob/e6ce08875c4739bdb65e8cb88fa7e376c135471a/actions/quint-verify/run_verify.py) |
+| [`quint-verify/`](../../quint-verify) と [`quint-verify.yml`](../../.github/workflows/quint-verify.yml) | `.qnt` を 13 本登録している。Apalache は PR で変更と逆 import を基に選び、週次と手動で全登録分を検査する。選ばれたパスにファイルがなければ共有 action がエラーにする。未登録の `.qnt` や、マニフェストからも消えたパスは別の根拠が要る。 [共有 action の実装](https://github.com/j5ik2o/ci/blob/e6ce08875c4739bdb65e8cb88fa7e376c135471a/actions/quint-verify/run_verify.py) |
 | [`quint_run_fixtures.py --check`](../../scripts/quint_run_fixtures.py) と [`ci.yml` の fixture 検査](../../.github/workflows/ci.yml#L202) | [`scripts/quint_fixtures/`](../../scripts/quint_fixtures/) の仕様ごとのモジュール（#1103）について、固定の `run` と登録済みの変異から再生成した JSON を照合する。仕様のパス、必要な `run`、出力の欠落、出力の不一致で落ちる。ほかに `terminate_from_receive_traces.py --check` や `execution_permit_traces.py --check` が個別の仕様を参照する。`scripts/quint_fixtures/` からモジュールも消えると一括実行はその仕様を巡回しない。Rust の試験名と起動条件は参照しない。 |
 | [台帳と検査](../../ledger/README.md) | `nodes.yaml` は Pekko のテストクラスと移植ケース、`capabilities.yaml` は TestKit の利用語彙を持つ。`report_ledger_1to1.py` の照合は原典ケースと Rust 試験について行う。ここから `.qnt` や MBT を要求する欄と検査は main にない。 |
 | [#739 の対応表](https://github.com/ideo-plus/fraktor-rs/issues/739) と [#877 の棚卸し](https://github.com/ideo-plus/fraktor-rs/issues/877) | #739 は仕様ごとの再生と CI、#877 は bug issue ごとに修正経路と負の対照を記録する。項目1819の `rust-build-pause.json` の `notify_on_resume` には `fsm_timing`、`test_fsm_ref`、`console_reporter` の再生を仕上げる作業が残っている。main には全仕様の対応と bug PR の変更を継続して照合する検査がない。2026-12-06 の追記：この 3 つの再生は #1097・#1107・#1138 で main に入り、#877 は締めの照合を終え、この追記を入れる PR で閉じる。残りは次の 3 件で追う。#1419（FSM の 8 件）と #1420（#346）は、修正前の版を退ける Rust の負の対照が無い。#1421（#938）は、駆動が系の scheduler の期限の仕事を撃つ順の `.qnt` も、Rust の再生も、負の対照も無い。bug PR の記載は、下の (2) の `scripts/bug_pr_mbt.py`（#924）が照合する。 |
@@ -35,7 +35,7 @@
 
 `mbt-replays.json` を追加し、`crates/*/specs/*.qnt` の Git 管理パスをキーに各仕様を 1 行登録する。Rust MBT は、Quint のトレースを実装で再生し、状態や出力を照合する試験を指す。1 行に複数の再生を登録できる。再生は安定した ID、Rust ソースのパス、package または独立 crate の manifest、テストターゲット、完全修飾されたテスト名、CI の job と実行ステップを持つ。fixture で再生する場合は生成元と fixture のパス、名前付きの `run` を使う場合は再生する `run` の名前も持つ。対象一覧は `ledger/mbt-targets.json` を候補とし、対象 ID とその根拠、期待する仕様と経路、再生 ID を持つ。
 
-登録の置き場所は、#1341 で1件1ファイル（`ledger/mbt-targets/`・`mbt-replays/`・`quint-verify/`）に変わった。この文書の `mbt-replays.json`・`ledger/mbt-targets.json`・`quint-verify.json` は、それらをまとめた形として読む。 [issue-1341-registry-split.md](issue-1341-registry-split.md)
+登録の置き場所は、#1341 で1件1ファイル（`ledger/mbt-targets/`・`mbt-replays/`・`quint-verify/`）に変わり、#1417 でまとめたファイルを消した。この文書の `mbt-replays.json`・`ledger/mbt-targets.json`・`quint-verify.json` は、それらをまとめた形として読む。 [issue-1341-registry-split.md](issue-1341-registry-split.md)
 
 照合結果には、欠けの起点を出す。
 
@@ -85,7 +85,7 @@
 
 bug PR は自分の CI の run の URL を本文や台帳に書けない。push の後で run が決まり、URL を書き足すと HEAD が変わるからだ。そこで PR の時点では、手元で確かめた結果を `evidence.pending.<種類>` に書き、マージの後で次の手順で証跡に置き換える。 [#1352](https://github.com/ideo-plus/fraktor-rs/issues/1352)
 
-1. `python3 -c "import json; [print(k, list(v['evidence']['pending'])) for k, v in json.load(open('ledger/mbt-targets.json'))['targets'].items() if v.get('evidence', {}).get('pending')]"` で、pending の残る対象と種類を一覧にする。
+1. `python3 scripts/mbt_registry.py dump | python3 -c "import json, sys; [print(k, list(v['evidence']['pending'])) for k, v in json.load(sys.stdin)['targets']['targets'].items() if v.get('evidence', {}).get('pending')]"` で、pending の残る対象と種類を一覧にする。
 2. 修正が入った main のコミットを含む、成功した run を選ぶ。merge group なら `Main PR CI`、main への push なら `CI`（`ci.yml`）の run を使う。`gh api repos/ideo-plus/fraktor-rs/actions/runs/<run>/jobs` で job の ID を得る。
 3. 対応表の `job` が指す job のログで、再生の試験が `test <名前> ... ok` と出ていることを確かめる。Quint の変異検出は、名前付き `run` なら `quint (specs)` のログで `ok <run> passed` を、乱択の再現条件なら、CI のコミットの検査スクリプトが変異の破れを要求していることと、その job が成功したことを確かめる。ログで `ignored` と出た試験は通過に数えない（`--ignored` で流して `ok` になった試験は数える）。修正前の失敗は、修正前の実装で正の再生が期待した差で落ちた既存の run（試験を先に足した PR の CI など）を選び、`gh run view <run> --log-failed` で狙った試験が狙った理由で落ちたことを確かめる。そうした run が無ければ、修正前の振る舞いを表す変異を退けた負の対照の試験が `ok` と出ていることを確かめる。
 4. 種類ごとに上の表のキーで記録を書き、`url` に `https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>` を入れて、`pending` の同じ種類を消す。`detail` には、手元の結果ではなく、その job で通った試験と観測した差を書く。`before_fix` には、落ちた試験の名前と観測した差を書く。負の対照で示すときは、同じ対象の `rust` と同じ `replay`（固定トレースなら `fixture_key` も）を書き、`detail` にその変異が表す修正前の振る舞いと、退けた段と差を書く。
@@ -108,7 +108,7 @@ bug PR は自分の CI の run の URL を本文や台帳に書けない。push 
 
 `python3 scripts/report_qnt_gaps.py --base origin/main` で作業ツリーを照合する。CI では `check` ジョブが基線のコミットを渡し、同じ報告をジョブのサマリーに載せる。欠けがあっても報告は正常終了する。入力 JSON を読めない場合や基線を取得できない場合は、実行エラーを出す。
 
-初版の対応表と対象一覧は #708 と #634 を扱った。#708 は仕様、Rust の `#[test]`、fixture のキーが揃う。#634 は登録された `run` が見つからず、追跡先を表示する。Python は指定されたモジュールの本文から `run` の宣言を探し、コメントと文字列を読み飛ばす。型や構文の検査は CI の既存の Quint 実行で確認できる。 [対応表](../../mbt-replays.json)、[対象一覧](../../ledger/mbt-targets.json)
+初版の対応表と対象一覧は #708 と #634 を扱った。#708 は仕様、Rust の `#[test]`、fixture のキーが揃う。#634 は登録された `run` が見つからず、追跡先を表示する。Python は指定されたモジュールの本文から `run` の宣言を探し、コメントと文字列を読み飛ばす。型や構文の検査は CI の既存の Quint 実行で確認できる。 [対応表](../../mbt-replays/)、[対象一覧](../../ledger/mbt-targets/)
 
 報告の「照合済みの対象」は仕様と再生の参照が揃った行を示す。「対象ごとの到達と負の対照」では各証跡の有無を確認できる。
 

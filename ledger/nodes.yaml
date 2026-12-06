@@ -942,7 +942,7 @@ nodes:
     module: actor-tests
     class: ActorCreationTest
     test_cases_approx: 17
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -953,14 +953,60 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 7
+    ported: 0
+    passing: 0
+    excluded:
+    - name: testWrongAnonymousInPlaceCreator
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L177-195。目的：アクターを作る工場が、それを作った側のアクター（囲むインスタンス）を掴まないこと。掴むと、アクターの状態がアクターの外から別のスレッドで触られる。原典は非 static の匿名の Creator を Props.create で拒む。Rust での達成：Props::new の工場は Fn() -> A + Send + Sync + 'static（props.rs の Props::new の境界）なので、囲むアクターを借りる閉包はコンパイルできない。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new の rustdoc の compile_fail の例（親の self を借りる工場はコンパイルできない）と、同じ所の通る例（必要な値を move する工場）。doctest の中で実行のホストを定義してリンクを通し、compile_fail が型の誤りだけで落ちることを、本体を正しいコードに替えると落ちる負の対照で確かめた"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testRightTopLevelNonStaticCreator
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L197-202。目的：アクターの外に単独で宣言した creator から作った Props が、その creator が作るアクターの型を持つこと。Rust での達成：単独の creator は名前つきの工場の関数で、Props::new が型引数 A から ActorLogClass::of::<A>() を記録する（props.rs の with_context）。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_named_factory_makes_an_actor_of_its_type（名前つきの関数から作った Props のアクターが、started の Debug にその型で出る）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testWrongAbstractActorClass
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L204-211。目的：作れない（abstract の）アクターの型で Props を作らせないこと。Rust での達成：Props::new の A は Actor を実装する Sized の具体型で、trait object（Box<dyn Actor>）は Actor を実装しないので、作れないアクターの Props はコンパイルできない。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new の rustdoc の compile_fail の例（Box<dyn Actor> を返す工場はコンパイルできない）。負の対照は testWrongAnonymousInPlaceCreator と同じ"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testRightPropsUsingLambda
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L222-226。目的：lambda から作った Props が、そのアクターの型を持つこと。Rust での達成：lambda は閉包で、Props::new と Props::with_context が型引数 A から ActorLogClass::of::<A>() を記録する。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_closure_makes_an_actor_of_the_closure_type（閉包と context を受ける閉包から作った Props のアクターが started の Debug にその型で出て、別の型の閉包では別の型になる）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testRightPropsUsingCreator
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L228-232。目的：Creator から作った Props が、そのアクターの型を持つこと。Rust での達成：Creator は閉包で、testRightPropsUsingLambda と同じ。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_closure_makes_an_actor_of_the_closure_type"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testPropsUsingCreatorWithoutClass
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L234-238。目的：クラスを別に渡さずに Creator から作った Props が、そのアクターの型を持つこと。Rust での達成：型は工場の戻り値の型から決まり、渡す口が無い。testRightPropsUsingLambda と同じ。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_closure_makes_an_actor_of_the_closure_type"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testIssue20537Reproducer
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L240-255。目的：同じ creator から Props を何度作っても、どれも同じアクターの型を持つこと（原典は Akka の issue 20537 のリフレクションの曖昧さの回帰）。Rust での達成：リフレクションが無く、型は工場の型から決まる。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の one_factory_makes_several_recipes_of_its_type（1つの工場から5つの Props を作り、どのアクターも started の Debug にその型で出る）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_creation_test.rs
+    tests_not_counted:
+    - test: a_recipe_from_a_closure_makes_an_actor_of_the_closure_type
+      kind: auxiliary
+      reason: "#1272 で足した、ActorCreationTest.java の除外したケース（testRightPropsUsingLambda・testRightPropsUsingCreator・testPropsUsingCreatorWithoutClass）の代わり。件数に含めない。"
+    - test: a_recipe_from_a_named_factory_makes_an_actor_of_its_type
+      kind: auxiliary
+      reason: "#1272 で足した、ActorCreationTest.java の除外したケース（testRightTopLevelNonStaticCreator）の代わり。件数に含めない。"
+    - test: one_factory_makes_several_recipes_of_its_type
+      kind: auxiliary
+      reason: "#1272 で足した、ActorCreationTest.java の除外したケース（testIssue20537Reproducer）の代わり。件数に含めない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
   name: actor-tests:ActorLifeCycleSpec
   kind: test
@@ -1165,7 +1211,7 @@ nodes:
     module: actor-tests
     class: ActorSelectionTest
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -1176,14 +1222,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_selection_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemDispatcherSpec.scala
   name: actor-tests:ActorSystemDispatcherSpec
   kind: test
@@ -1274,7 +1321,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: "ガーディアン戦略の Stop を扱う原典353–374行に関連する残差（#630）。/user の子終了フックの sender 互換性は部分一致。原典の同ケースは sender を検査せず、終了順を固定した fraktor の自己停止回帰にも対応する原典ケースがないため、sender 互換性は完全移植済みの集計に含めない。"
+    reason: "原典のケース 12（298–301行、#733）とケース 13（303–329行、#732）が残る。どちらも別スレッドからの同時の駆動（#256）を待つ。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -1345,6 +1392,9 @@ nodes:
     - test: does_not_allow_top_level_actor_creation_with_custom_guardian
       kind: deferred
       reason: "原典394–411行（#734、#201 の子 E2）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-267-guardian-and-system-actor.md`。"
+    - test: does_not_include_username_in_to_string
+      kind: deferred
+      reason: "原典412–428行（#735、#201 の子 E3）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-735-settings-to-string.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1774,6 +1824,7 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/BalancingDispatcherSpec.scala
   name: actor-tests:BalancingDispatcherSpec
   # Balancing の dispatcher（#258）待ち。mailbox.rs は名前の一致で、仕事を分け合う実装は無い（#1268）。
+  # 2026-12-06 の確認（main 0bd2eee）：Dispatchers は DispatcherKind::Balancing を登録できるが、共有のキューと仕事の盗みは無く、原典 L63 の have fast actor stealing work from slow actor は書けない。
   kind: test
   pekko:
     module: actor-tests
@@ -2644,10 +2695,10 @@ nodes:
     module: actor-tests
     class: DeathWatchSpec
     test_cases_approx: 11
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典11件のうち10件を移植し、10件が通る（#1269）。only notify when watching は、監視していないアクターへ InternalActorRef.sendSystemMessage で DeathWatchNotification を送る。試験からその口を使えないので未移植のまま数える（#1309）。#1309 が閉じてこのケースを移すまで red のままにする。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'last-sender', 'event-filter', 'test-latch', 'receive-while']
     premise_flags: []
@@ -2656,13 +2707,18 @@ nodes:
     coverage: approx
   cases:
     total: 11
-    ported: 10
-    passing: 10
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/death_watch_spec.rs
+    tests_not_counted:
+    - test: notify_a_watching_actor_of_a_sent_death_watch_notification
+      kind: auxiliary
+      reason: "#1309 で足した、only notify when watching の対照。同じ口で送った通知が、監視しているアクターには Terminated として届くことを確かめる補助試験。"
   goal: G0issue1269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/serialization/DecompressionSpec.scala
   name: actor-tests:DecompressionSpec
   kind: test
@@ -2746,16 +2802,16 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
   name: actor-tests:DispatchFailureReportingSpec
   # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
-  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。DispatchFailureReporting と実行の拒否の経路が無く #256 待ち（#1268）。
+  # #393（jvm-exit-on-fatal-error に当たる公開設定）は閉じた。report を直接呼ぶ3件は #1386 で移した。
   kind: test
   pekko:
     module: actor-tests
     class: DispatchFailureReportingSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典5件のうち、DispatchFailureReporting.report を直接呼ぶ3件（send a nested failure to stdout even when it crosses event streams・release the guard when an EventStream subscriber throws・keep concurrent reports and their nested stdout output isolated）を移植した（#1386）。原典は Console.withOut でスレッドごとの標準出力を読むが、Rust にスレッドごとの標準出力は無いので、出力を読むケースは試験のバイナリを子のプロセスで走らせてその標準出力を読む。L231 の Console.out と System.out が替わらないことの確かめは、標準出力を差し替えない Rust では比べるものが無い。未移植：実行器が断る間の送信の2件（not recurse into a StackOverflowError・still dispatch normally once the executor accepts again）は、差し替えのできる実行器が系に無く #256 待ち（#1268）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'await-assert']
     premise_flags: []
@@ -2763,16 +2819,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatch_failure_reporting_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dungeon/DispatchSpec.scala
   name: actor-tests:DispatchSpec
+  # 原典 L36 は pekko.actor.serialize-messages の検査。fraktor に直列化の仕組みが無く #1387 待ち（#1268）。除外しない（中将の判断、2026-12-06）。
   kind: test
   pekko:
     module: actor-tests
@@ -2885,7 +2942,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
+    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち（設計 docs/design/issue-234-multithread-executor.md の §8 の表で段5 が持つ）。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち（2026-12-06 の確認：ThreadPoolExecutor は fraktor-actor-adaptor-std にあるが系に配線されていない）。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -4281,10 +4338,10 @@ nodes:
     module: actor-tests
     class: LoggingReceiveSpec
     test_cases_approx: 9
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と、Supervision と LifeCycle のログを照合する2件（#1181、LifeCycle の `now supervising TestActor[<パス>]` の全文は #1332）を移植した。
+    reason: null
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4293,13 +4350,14 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 9
+    passing: 9
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest
   # v2.0.0 追加（#556）。
@@ -9786,10 +9844,10 @@ nodes:
     module: actor-typed-tests
     class: WatchSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち、watch と watchWith の9件を watch_spec.rs に移した（#1468）。fail when の3件は、原典の expectStopped() に当たるアクターの停止を確かめ、LoggingTestKit（#1395）で見る IllegalStateException の文面は、同じ kernel の経路を通る fraktor-actor の watch_with_redefinition_test.rs が確かめる。残る3件は、ChildFailed を待つ2件が監督（#1397）、DeathPact の1件が監督と LoggingTestKit（#1395）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9797,13 +9855,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/watch_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/WatchTest.java
   name: actor-typed-tests:WatchTest
