@@ -301,7 +301,7 @@ where
     self.check_not_terminated();
     let outcome = self.system.receive_directly(&self.actor_ref, Message::new(control), self.dead_letters.clone());
     if let RunOutcome::Failed { message, .. } = outcome {
-      panic!("{message}");
+      panic!("{}", message.unwrap_or_default());
     }
   }
 

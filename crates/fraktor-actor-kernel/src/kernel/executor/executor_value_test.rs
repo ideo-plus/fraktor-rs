@@ -4836,7 +4836,7 @@ mod stage4a {
       .iter()
       .filter_map(|(target, message)| match message {
         | SystemMessage::Failed(failure) if target == &parent && failure.child == child => {
-          Some((failure.cause_name, failure.cause_type, failure.message.as_str()))
+          Some((failure.cause_name, failure.cause_type, failure.message.as_deref().unwrap_or_default()))
         },
         | _ => None,
       })
@@ -4902,7 +4902,7 @@ mod stage4a {
     assert!(mailbox.is_suspended());
     assert_eq!(
       trace.iter().filter(|(target, message)| target == &parent && matches!(message,
-        SystemMessage::Failed(failure) if failure.child == child && failure.message == "ordinary failure after successful retry"
+        SystemMessage::Failed(failure) if failure.child == child && failure.message.as_deref() == Some("ordinary failure after successful retry")
       )).count(),
       1,
       "fatal state does not suppress the subsequent failure notice"
@@ -5180,7 +5180,7 @@ mod stage4a {
       original_actor: None,
       kind: super::FailureKind::MessageHandling,
       cause_name: "RuntimeException",
-      message: String::from("child failed during parent shutdown"),
+      message: Some(String::from("child failed during parent shutdown")),
       cause_type: "RuntimeException",
       cause_payload: None,
       initialization_path: None,
@@ -6991,7 +6991,7 @@ mod closed_mailbox_system_messages {
         | SystemMessage::Recreate { cause } => {
           assert_eq!(cause.cause_name, "ClosedMailbox");
           assert_eq!(cause.cause_type, "&str");
-          match cause.message.as_str() {
+          match cause.message.text().unwrap_or_default() {
             | "C" => "C",
             | "afterRun" => "afterRun",
             | other => panic!("unexpected Recreate cause: {other}"),
@@ -7271,7 +7271,7 @@ mod closed_mailbox_system_messages {
         child,
         kind: FailureKind::MessageHandling,
         cause_name: "RuntimeException",
-        message: "stashed failure".into(),
+        message: Some("stashed failure".into()),
         cause_type: "&str",
         cause_payload: None,
         original_actor: None,

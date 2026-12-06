@@ -66,7 +66,7 @@ pub struct FailureCause {
 #[derive(Clone)]
 pub(crate) struct CauseLink {
   kind: FailureKind,
-  message: String,
+  message: Option<String>,
   value: Option<ErrorCause>,
   actor_path: Option<ActorPath>,
   cause: Option<FailureCause>,
@@ -74,20 +74,20 @@ pub(crate) struct CauseLink {
 
 impl CauseLink {
   /// Returns the link for a value the actor raised itself.
-  pub(crate) fn thrown(kind: FailureKind, message: String, value: Option<ErrorCause>) -> Self {
+  pub(crate) fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
     Self { kind, message, value, actor_path: None, cause: None }
   }
 
   /// Returns the link for the wrapper Pekko raises around `cause` for the
   /// actor at `actor_path`.
   pub(crate) fn wrapping(kind: FailureKind, message: String, actor_path: ActorPath, cause: FailureCause) -> Self {
-    Self { kind, message, value: None, actor_path: Some(actor_path), cause: Some(cause) }
+    Self { kind, message: Some(message), value: None, actor_path: Some(actor_path), cause: Some(cause) }
   }
 }
 
 impl FailureCause {
   /// Returns the cause for a value the actor raised itself.
-  pub(crate) fn thrown(kind: FailureKind, message: String, value: Option<ErrorCause>) -> Self {
+  pub(crate) fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
     Self::from_chain(alloc::vec![CauseLink::thrown(kind, message, value)])
   }
 
@@ -108,9 +108,10 @@ impl FailureCause {
   }
 
   /// Returns `Throwable.getMessage`: the text of the actor's panic, or the
-  /// wrapper's own text.
-  pub fn message(&self) -> &str {
-    &self.link().message
+  /// wrapper's own text, or `None` when the panic carried no text (where
+  /// `getMessage` is `null`).
+  pub fn message(&self) -> Option<&str> {
+    self.link().message.as_deref()
   }
 
   /// Returns whether the value the actor raised has the concrete type `T`,

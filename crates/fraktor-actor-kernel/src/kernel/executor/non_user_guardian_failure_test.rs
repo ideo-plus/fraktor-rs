@@ -57,7 +57,7 @@ fn failure(child: &ActorRef, message: &str, payload: Option<ErrorCause>) -> Fail
     kind: FailureKind::MessageHandling,
     cause_name: "EscalationProbe",
     cause_type: "EscalationProbe",
-    message: message.to_string(),
+    message: Some(message.to_string()),
     cause_payload: payload,
     original_actor: None,
     initialization_path: None,
@@ -110,11 +110,11 @@ fn non_user_guardian_failure_system_then_root_sets_only_the_root_cause() {
   eprintln!("system stopping, root live, completion pending, termination cause empty");
 
   executor.guardian_failed_with_failure(&executor.root_guardian, &failure(&root_child, "root cause", None));
-  assert_eq!(executor.inner.with(|s| s.termination_cause.clone()).unwrap().message(), "root cause");
+  assert_eq!(executor.inner.with(|s| s.termination_cause.clone()).unwrap().message(), Some("root cause"));
   executor.guardian_failed_with_failure(&executor.root_guardian, &failure(&root_child, "too late", None));
   drain_shutdown(&executor);
   let late = executor.termination_future();
-  assert_eq!(future.result().unwrap().unwrap_err().message(), "root cause");
+  assert_eq!(future.result().unwrap().unwrap_err().message(), Some("root cause"));
   assert_eq!(late.result(), future.result());
   assert_eq!(completions.load(Ordering::Relaxed), 1);
   assert!(executor.is_actor_terminated(&system_child));
@@ -182,7 +182,7 @@ fn non_user_guardian_failure_root_blocks_a_second_thread_during_notification() {
   thread.join().unwrap();
   drain_shutdown(&executor);
   assert_eq!(trace.messages.lock().unwrap().len(), 1);
-  assert_eq!(executor.termination_future().result().unwrap().unwrap_err().message(), "first root");
+  assert_eq!(executor.termination_future().result().unwrap().unwrap_err().message(), Some("first root"));
 }
 
 fn post_restart_events(executor: &Executor, handle: &Arc<GatedExecutor>) -> Arc<Mutex<Vec<Error>>> {
@@ -241,8 +241,8 @@ fn non_user_guardian_failure_after_arm_cannot_replace_the_pending_completion() {
   assert!(!executor.reservations.try_acquire(), "publication has already been armed");
   assert!(future.result().is_none(), "the active reservation still defers publication");
 
-  executor.publish_guardian_failure(&executor.root_guardian, "EscalationProbe", "after arm", None, None);
-  assert_eq!(executor.termination_outcome().unwrap_err().message(), "after arm");
+  executor.publish_guardian_failure(&executor.root_guardian, "EscalationProbe", Some("after arm"), None, None);
+  assert_eq!(executor.termination_outcome().unwrap_err().message(), Some("after arm"));
   assert!(future.result().is_none());
   executor.reservations.release();
   eprintln!("armed before root cause: cause={:?}, published={:?}", executor.termination_outcome(), future.result());
@@ -257,8 +257,8 @@ fn non_user_guardian_failure_between_cause_read_and_arm_does_not_replace_the_sna
   // Split complete_termination's two calls to put the root cause at their boundary.
   let outcome = executor.termination_outcome();
   assert!(outcome.is_ok());
-  executor.publish_guardian_failure(&executor.root_guardian, "EscalationProbe", "after snapshot", None, None);
-  assert_eq!(executor.termination_outcome().unwrap_err().message(), "after snapshot");
+  executor.publish_guardian_failure(&executor.root_guardian, "EscalationProbe", Some("after snapshot"), None, None);
+  assert_eq!(executor.termination_outcome().unwrap_err().message(), Some("after snapshot"));
   executor.reservations.arm_completion(future.clone(), outcome);
   assert!(future.result().is_none());
   executor.reservations.release();
