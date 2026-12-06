@@ -25,6 +25,10 @@ use crate::kernel::executor::FsmClockSource;
 use crate::kernel::message::Message;
 use crate::kernel::sync::{Arc, LockCell};
 
+#[cfg(test)]
+#[path = "fsm_view_test.rs"]
+mod tests;
+
 /// The longest delay an FSM timer or state timeout may be armed with
 /// under the default scheduler settings.
 ///
@@ -50,6 +54,53 @@ fn cancel_before_reject(timers: &Option<Arc<LockCell<FsmTimerState>>>, name: &st
       }
     });
   }
+}
+
+/// Notes the debug line Pekko's `startTimer` logs for a timer start,
+/// `setting [repeating ]timer '<name>'/<delay>: <message>`, when the
+/// machine's `debugEvent` is on. The line is built outside the lock,
+/// as it prints the message through its `Display`.
+pub(crate) fn note_setting(
+  timers: &Arc<LockCell<FsmTimerState>>,
+  name: &str,
+  message: &Message,
+  delay: Duration,
+  mode: FsmTimerMode,
+) {
+  if !timers.with(|state| state.debug_event) {
+    return;
+  }
+  let repeating = if mode == FsmTimerMode::Single { "" } else { "repeating " };
+  let line =
+    alloc::format!("setting {repeating}timer '{name}'/{}: {}", finite_duration_text(delay), message.display_text());
+  timers.with(|state| state.note_debug_line(line));
+}
+
+/// Prints `duration` as Scala's `FiniteDuration.toString` does,
+/// `<length> <unit>` with the unit in the plural unless the length is
+/// one.
+///
+/// A Rust `Duration` carries no unit, so the unit is the one Scala's
+/// `Duration.fromNanos` picks: the largest of days, hours, minutes,
+/// seconds, milliseconds, microseconds, and nanoseconds that divides the
+/// length exactly. `1.5.seconds` is built that way and prints
+/// `1500 milliseconds`; a zero duration prints `0 days`, as
+/// `Duration.Zero` does.
+pub(crate) fn finite_duration_text(duration: Duration) -> String {
+  const UNITS: [(u128, &str); 7] = [
+    (86_400_000_000_000, "day"),
+    (3_600_000_000_000, "hour"),
+    (60_000_000_000, "minute"),
+    (1_000_000_000, "second"),
+    (1_000_000, "millisecond"),
+    (1_000, "microsecond"),
+    (1, "nanosecond"),
+  ];
+  let nanos = duration.as_nanos();
+  let (per_unit, unit) = UNITS.iter().copied().find(|(per_unit, _)| nanos % per_unit == 0).unwrap_or((1, "nanosecond"));
+  let length = nanos / per_unit;
+  let plural = if length == 1 { "" } else { "s" };
+  alloc::format!("{length} {unit}{plural}")
 }
 
 /// Panics with the rejection text for a repeating timer of zero period,
@@ -141,11 +192,23 @@ pub(crate) struct FsmTimerState {
   pub(crate) named_timer_gen: u64,
   /// The operations waiting to be reflected into the executor.
   pub(crate) pending_ops: Vec<FsmTimerOp>,
+  /// Whether the machine is a `LoggingFSM` whose `debugEvent` is on, so
+  /// each timer start and cancel is logged at the debug level.
+  pub(crate) debug_event: bool,
+  /// The debug lines the timer starts and cancels made, in call order,
+  /// waiting to be published when the operations are reflected.
+  pub(crate) debug_lines: Vec<String>,
 }
 
 impl FsmTimerState {
   pub(crate) fn new() -> Self {
-    Self { timers: Vec::new(), named_timer_gen: 0, pending_ops: Vec::new() }
+    Self {
+      timers: Vec::new(),
+      named_timer_gen: 0,
+      pending_ops: Vec::new(),
+      debug_event: false,
+      debug_lines: Vec::new(),
+    }
   }
 
   pub(crate) fn start(
@@ -163,7 +226,22 @@ impl FsmTimerState {
     self.pending_ops.push(FsmTimerOp::Start { name: name.into(), generation, mode, message, delay, started_at });
   }
 
+  /// Notes the debug line of a timer start when `debug_event` is on, as
+  /// Pekko's `startTimer` logs it before it cancels the old timer or
+  /// arms the new one, so a start the scheduler rejects is logged too.
+  /// The line is built by the caller, outside the table's lock, since
+  /// it prints the timer's message.
+  pub(crate) fn note_debug_line(&mut self, line: String) {
+    if self.debug_event {
+      self.debug_lines.push(line);
+    }
+  }
+
   pub(crate) fn cancel(&mut self, name: &str) {
+    if self.debug_event {
+      // Pekko's `cancelTimer` logs whether or not the name runs.
+      self.debug_lines.push(alloc::format!("canceling timer '{name}'"));
+    }
     self.timers.retain(|(used, _)| used != name);
     self.pending_ops.push(FsmTimerOp::Cancel { name: name.into() });
   }
@@ -241,6 +319,9 @@ impl<S> FsmView<S> {
   /// is armed; the limit is [`FSM_TIMER_MAX_DELAY`] under the default
   /// tick.
   pub fn start_single_timer(&self, name: &str, message: Message, delay: Duration) {
+    if let Some(timers) = &self.timers {
+      note_setting(timers, name, &message, delay, FsmTimerMode::Single);
+    }
     check_named_delay(&self.timers, name, delay, self.tick_duration);
     let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
@@ -261,6 +342,9 @@ impl<S> FsmView<S> {
   /// scheduler rejects such a delay when the timer is armed; the limit
   /// is [`FSM_TIMER_MAX_DELAY`] under the default tick.
   pub fn start_timer_with_fixed_delay(&self, name: &str, message: Message, delay: Duration) {
+    if let Some(timers) = &self.timers {
+      note_setting(timers, name, &message, delay, FsmTimerMode::FixedDelay);
+    }
     check_named_period(&self.timers, name, delay);
     check_named_delay(&self.timers, name, delay, self.tick_duration);
     let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
@@ -282,6 +366,9 @@ impl<S> FsmView<S> {
   /// Pekko's scheduler rejects such a delay when the timer is armed;
   /// the limit is [`FSM_TIMER_MAX_DELAY`] under the default tick.
   pub fn start_timer_at_fixed_rate(&self, name: &str, message: Message, interval: Duration) {
+    if let Some(timers) = &self.timers {
+      note_setting(timers, name, &message, interval, FsmTimerMode::FixedRate);
+    }
     check_named_period(&self.timers, name, interval);
     check_named_delay(&self.timers, name, interval, self.tick_duration);
     let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);

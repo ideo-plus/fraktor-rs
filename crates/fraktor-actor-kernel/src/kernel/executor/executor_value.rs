@@ -3137,7 +3137,7 @@ impl SharedTables {
   /// the event, as `EventBus.publish` stops at the one that threw. Without a
   /// failure catcher the kernel cannot catch, and the failure unwinds as any
   /// actor's does.
-  fn publish_debug(&self, source: &ActorRef, message: &str) {
+  pub(crate) fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
     let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));

@@ -22,3 +22,12 @@
 /// Mirrors `FSM.StateTimeout`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StateTimeout;
+
+impl core::fmt::Display for StateTimeout {
+  /// Prints `StateTimeout`, the `toString` of the original's case object,
+  /// which the debug line of a `LoggingFSM` and the unhandled-event
+  /// warning print for the event.
+  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    formatter.write_str("StateTimeout")
+  }
+}
