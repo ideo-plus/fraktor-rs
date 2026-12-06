@@ -89,8 +89,9 @@ use crate::kernel::{
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause, RunLimits,
-    RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
+    ManualExecutor, ManualTask, MessageDispatcher, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause,
+    RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -3266,6 +3267,24 @@ impl SharedTables {
       dispatchers = dispatchers.with_executor(DEFAULT_DISPATCHER_ID, executor, Throughput::new(DEFAULT_THROUGHPUT));
     }
     self.set_dispatchers(dispatchers);
+  }
+
+  /// Returns the dispatcher `id` names, following aliases, with the
+  /// throughput of its mailboxes (`Dispatchers.lookup`).
+  pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
+    self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
+      | DispatcherLookup::Configured(terminal) => {
+        let throughput = s
+          .pool_slots
+          .get(terminal)
+          .map(|(_, throughput)| *throughput)
+          .or_else(|| s.pinned_factories.contains_key(terminal).then(|| Throughput::new(u32::MAX)))
+          .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+        Ok(MessageDispatcher::new(terminal.to_string(), throughput))
+      },
+      | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
+      | DispatcherLookup::Broken(error) => Err(error.to_string()),
+    })
   }
 
   /// Installs the dispatcher registry that creation verifies against.

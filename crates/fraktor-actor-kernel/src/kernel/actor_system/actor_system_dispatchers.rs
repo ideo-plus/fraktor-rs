@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The entries of an actor system that look up its dispatchers.
+
+use crate::kernel::actor::ConfigurationException;
+use crate::kernel::actor_system::actor_system_value::ActorSystem;
+use crate::kernel::dispatch::MessageDispatcher;
+use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use crate::kernel::executor::Executor;
+
+impl ActorSystem {
+  /// Returns the default dispatcher of the system.
+  ///
+  /// Mirrors `ActorSystem.dispatcher` and `Dispatchers.defaultGlobalDispatcher`
+  /// (`ActorSystem.scala:1005`, `Dispatchers.scala:139`).
+  ///
+  /// # Panics
+  ///
+  /// Never: every system knows its default dispatcher.
+  pub fn dispatcher(&self) -> MessageDispatcher {
+    self.lookup_dispatcher(DEFAULT_DISPATCHER_ID).expect("every system knows its default dispatcher")
+  }
+
+  /// Returns the dispatcher `id` names, following aliases.
+  ///
+  /// Mirrors `Dispatchers.lookup` (`Dispatchers.scala:149`).
+  ///
+  /// # Errors
+  ///
+  /// Returns a [`ConfigurationException`] when no dispatcher of the system
+  /// has the id, or an alias leads nowhere.
+  pub fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, ConfigurationException> {
+    Executor::lend(&self.executor, |executor| executor.lookup_dispatcher(id)).map_err(ConfigurationException::new)
+  }
+}
