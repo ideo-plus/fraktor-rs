@@ -30,8 +30,9 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::EventStream;
 use crate::kernel::message::Message;
-use crate::kernel::sync::lock;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "actor_event_bus_test.rs"]
@@ -81,7 +82,7 @@ pub struct ActorEventBus<E: Clone + Send + Sync + 'static> {
   debug: bool,
   classify: Box<dyn Fn(&E) -> ActorRef>,
   subscriptions: Subscriptions,
-  shared: Arc<spin::Mutex<SharedSubscriptions>>,
+  shared: Arc<LockCell<SharedSubscriptions>>,
   removal_pending: Arc<AtomicBool>,
 }
 
@@ -96,7 +97,8 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   where
     F: Fn(&E) -> ActorRef + 'static,
   {
-    let shared = Arc::new(spin::Mutex::new(SharedSubscriptions::new()));
+    let shared =
+      Arc::new(LockCell::new(SpinLockFactory.new_lock(), "ActorEventBus::shared", SharedSubscriptions::new()));
     let removal_pending = Arc::new(AtomicBool::new(false));
     let callback = {
       let shared = Arc::downgrade(&shared);
@@ -110,13 +112,13 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
         let Some(event_stream) = event_stream.upgrade() else {
           return;
         };
-        if !lock(&shared).unwatch(target) {
+        if !borrow(&shared, |shared| shared.unwatch(target)) {
           return;
         }
         if debug {
           publish_detach_debug(|event| event_stream.publish(event), &name, target);
         }
-        lock(&shared).pending_removals.push(target.clone());
+        borrow(&shared, |shared| shared.pending_removals.push(target.clone()));
         removal_pending.store(true, Ordering::Release);
       }
     };
@@ -144,10 +146,10 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.add(&to, &subscriber) {
       return false;
     }
-    if lock(&self.shared).watch(&subscriber) {
+    if borrow(&self.shared, |shared| shared.watch(&subscriber)) {
       if self.system.is_actor_terminated(&subscriber) {
         self.subscriptions.dissociate(&subscriber);
-        lock(&self.shared).unwatch(&subscriber);
+        borrow(&self.shared, |shared| shared.unwatch(&subscriber));
         if self.debug {
           publish_detach_debug(|event| self.event_stream.publish(event), &self.name, &subscriber);
         }
@@ -170,7 +172,8 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.remove(from, subscriber) {
       return false;
     }
-    let unwatched = !self.subscriptions.holds_subscription_of(subscriber) && lock(&self.shared).unwatch(subscriber);
+    let unwatched = !self.subscriptions.holds_subscription_of(subscriber)
+      && borrow(&self.shared, |shared| shared.unwatch(subscriber));
     if unwatched && self.debug {
       let unregistered = format!("unregistered watch of {} in {}", subscriber.path(), self.name);
       self.event_stream.publish(Debug::new(self.name.clone(), DEBUG_LOG_CLASS, &unregistered));
@@ -211,16 +214,27 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.removal_pending.load(Ordering::Acquire) {
       return;
     }
-    let pending = {
-      let mut shared = lock(&self.shared);
+    let removal_pending = &self.removal_pending;
+    let pending = borrow(&self.shared, |shared| {
       let pending = core::mem::take(&mut shared.pending_removals);
-      self.removal_pending.store(false, Ordering::Release);
+      removal_pending.store(false, Ordering::Release);
       pending
-    };
+    });
     for target in &pending {
       self.subscriptions.dissociate(target);
     }
   }
+}
+
+/// Runs `f` on the shared subscriptions, panicking when another call holds
+/// them.
+///
+/// A re-entrant or concurrent call fails with the "already borrowed" panic
+/// the double borrow of stage 1 of #234 produced, instead of waiting (design
+/// section 2.3 and decision D5 in section 9.3).
+#[track_caller]
+fn borrow<R>(shared: &LockCell<SharedSubscriptions>, f: impl FnOnce(&mut SharedSubscriptions) -> R) -> R {
+  shared.try_with(f).unwrap_or_else(|| panic!("already borrowed: re-entrant or concurrent use"))
 }
 
 /// Reports the end of the watch of a subscriber that has terminated.

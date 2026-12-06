@@ -19,11 +19,12 @@
 
 use alloc::collections::VecDeque;
 
-use spin::Mutex;
-
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{DeadLetterJob, DeadLetterTrampoline};
 
-/// The kernel's trampoline: one flag and one queue behind a spin mutex,
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+
+/// The kernel's trampoline: one flag and one queue behind a lock,
 /// shared by every publication of one actor system.
 ///
 /// The lock is held only while a job is taken from or added to the queue,
@@ -33,7 +34,7 @@ use fraktor_actor_port::{DeadLetterJob, DeadLetterTrampoline};
 /// job queued by one thread may run on the thread that is already
 /// running the queue.
 pub(crate) struct SharedTrampoline {
-  state: Mutex<SharedState>,
+  state: LockCell<SharedState>,
 }
 
 struct SharedState {
@@ -43,20 +44,25 @@ struct SharedState {
 
 impl SharedTrampoline {
   pub(crate) fn new() -> Self {
-    Self { state: Mutex::new(SharedState { running: false, queue: VecDeque::new() }) }
+    let state = SharedState { running: false, queue: VecDeque::new() };
+    Self { state: LockCell::new(SpinLockFactory.new_lock(), "SharedTrampoline::state", state) }
   }
 }
 
 impl DeadLetterTrampoline for SharedTrampoline {
   fn run(&self, job: DeadLetterJob) {
-    {
-      let mut state = self.state.lock();
+    let first = self.state.with(|state| {
       if state.running {
         state.queue.push_back(job);
-        return;
+        None
+      } else {
+        state.running = true;
+        Some(job)
       }
-      state.running = true;
-    }
+    });
+    let Some(job) = first else {
+      return;
+    };
     let mut guard = SharedGuard { state: &self.state, armed: true };
     job();
     loop {
@@ -65,16 +71,13 @@ impl DeadLetterTrampoline for SharedTrampoline {
       // be left in a queue nobody runs, with the flag already down. What
       // is still queued on the normal path stays queued for the next
       // outermost run; only an unwind discards it (the guard below).
-      let next = {
-        let mut state = self.state.lock();
-        match state.queue.pop_front() {
-          | Some(next) => Some(next),
-          | None => {
-            state.running = false;
-            None
-          },
-        }
-      };
+      let next = self.state.with(|state| match state.queue.pop_front() {
+        | Some(next) => Some(next),
+        | None => {
+          state.running = false;
+          None
+        },
+      });
       match next {
         | Some(next) => next(),
         | None => break,
@@ -91,7 +94,7 @@ impl DeadLetterTrampoline for SharedTrampoline {
 /// lock and dropped after it is released: dropping one while holding it
 /// could re-enter this trampoline and wait on the lock for ever.
 struct SharedGuard<'a> {
-  state: &'a Mutex<SharedState>,
+  state: &'a LockCell<SharedState>,
   armed: bool,
 }
 
@@ -100,11 +103,10 @@ impl Drop for SharedGuard<'_> {
     if !self.armed {
       return;
     }
-    let queued = {
-      let mut state = self.state.lock();
+    let queued = self.state.with(|state| {
       state.running = false;
       core::mem::take(&mut state.queue)
-    };
+    });
     drop(queued);
   }
 }

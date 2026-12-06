@@ -42,6 +42,7 @@ jobs:
     outputs:
       should_run: ${{ steps.filter.outputs.should_run }}
       registry_changed: ${{ steps.filter.outputs.registry_changed }}
+      base: ${{ steps.filter.outputs.base }}
       full_count: ${{ steps.full.outputs.count }}
       full_minutes: ${{ steps.full.outputs.minutes }}
       full_manifest: ${{ steps.full.outputs.manifest }}
@@ -50,38 +51,18 @@ jobs:
         with:
           # quint_full_frame_test.py replays #1275 from the history.
           fetch-depth: 0
+      # A pull_request run compares with the first parent of the merge it
+      # checks out, not the event's base.sha, which can be older (#1604).
       - name: Check Quint-related changes
         id: filter
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$BASE_SHA" ]]; then
-            echo "::error::BASE_SHA is empty"
-            exit 1
-          fi
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          fi
-          changed_files=$(git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
-          should_run=false
-          registry_changed=false
-          while IFS= read -r path; do
-            case "$path" in
-              quint-verify.json|quint-verify/*|scripts/mbt_registry.py)
-                should_run=true
-                registry_changed=true
-                ;;
-              *.qnt|.github/workflows/quint-verify.yml)
-                should_run=true
-                ;;
-            esac
-          done <<< "$changed_files"
-          echo "should_run=$should_run" >> "$GITHUB_OUTPUT"
-          echo "registry_changed=$registry_changed" >> "$GITHUB_OUTPUT"
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: python3 scripts/quint_changes.py --event "$GITHUB_EVENT_NAME" --merge-group-base "$MERGE_GROUP_BASE" --github-output "$GITHUB_OUTPUT"
       - name: Test the full-budget selection
-        run: python3 scripts/quint_full_frame_test.py
+        run: |
+          python3 scripts/quint_full_frame_test.py
+          python3 scripts/quint_changes_test.py
       # The specs whose .qnt (or an imported .qnt) or registration this PR
       # changes are checked with their full budget too (#1463), on a
       # self-hosted runner. A PR that changes none starts no such job.
@@ -120,7 +101,7 @@ jobs:
           mode: pr
           quint-version: "0.35.0"
           apalache-version: "0.62.4"
-          base-ref: ${{ needs.changes.outputs.registry_changed != 'true' && (github.event.pull_request.base.sha || github.event.merge_group.base_sha) || '' }}
+          base-ref: ${{ needs.changes.outputs.registry_changed != 'true' && needs.changes.outputs.base || '' }}
           working-directory: .
 
   # Runs the specs the PR changes with full_max_steps and full_timeout_sec

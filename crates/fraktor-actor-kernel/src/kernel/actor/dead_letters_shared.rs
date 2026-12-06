@@ -25,8 +25,6 @@ mod tests;
 use alloc::collections::BTreeSet;
 use core::any::TypeId;
 
-use spin::Mutex;
-
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::logging::EventSink;
 #[cfg(feature = "test-support")]
@@ -41,7 +39,8 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::DeadLetterTrampoline;
 
 /// The state behind the dead letters handle.
@@ -56,15 +55,15 @@ use fraktor_actor_port::DeadLetterTrampoline;
 /// `DeadLetter`. The bus is filled in
 /// once, when the system is built, so it sits in a `spin::Once` that
 /// publishing reads without a lock. The suppression table sits behind a
-/// spin mutex because a function reference must be `Send + Sync`, the
+/// lock because a function reference must be `Send + Sync`, the
 /// handler never borrows the executor, and payload types can be
 /// registered at any time.
 pub(crate) struct DeadLettersShared {
   bus: spin::Once<EventStreamBusWeak>,
-  suppression: Mutex<BTreeSet<TypeId>>,
-  trampoline: Mutex<Option<Arc<dyn DeadLetterTrampoline>>>,
+  suppression: LockCell<BTreeSet<TypeId>>,
+  trampoline: LockCell<Option<Arc<dyn DeadLetterTrampoline>>>,
   #[cfg(feature = "test-support")]
-  sink: Mutex<Option<Arc<dyn EventSink>>>,
+  sink: LockCell<Option<Arc<dyn EventSink>>>,
 }
 
 impl DeadLettersShared {
@@ -85,10 +84,10 @@ impl DeadLettersShared {
     suppression.insert(TypeId::of::<SuppressedDeadLetter>());
     Self {
       bus: spin::Once::new(),
-      suppression: Mutex::new(suppression),
-      trampoline: Mutex::new(None),
+      suppression: LockCell::new(SpinLockFactory.new_lock(), "DeadLettersShared::suppression", suppression),
+      trampoline: LockCell::new(SpinLockFactory.new_lock(), "DeadLettersShared::trampoline", None),
       #[cfg(feature = "test-support")]
-      sink: Mutex::new(None),
+      sink: LockCell::new(SpinLockFactory.new_lock(), "DeadLettersShared::sink", None),
     }
   }
 
@@ -104,10 +103,7 @@ impl DeadLettersShared {
     // The replaced trampoline is taken out and dropped after the lock is
     // released: dropping it while the lock is held could publish a dead
     // letter from its drop, which would take the same lock again.
-    let replaced = {
-      let mut slot = self.trampoline.lock();
-      slot.replace(trampoline)
-    };
+    let replaced = self.trampoline.with(|slot| slot.replace(trampoline));
     drop(replaced);
   }
 
@@ -116,10 +112,7 @@ impl DeadLettersShared {
   #[cfg(feature = "test-support")]
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
     let replacement = sink.handles_routed_dead_letters().then_some(sink);
-    let replaced = {
-      let mut slot = self.sink.lock();
-      core::mem::replace(&mut *slot, replacement)
-    };
+    let replaced = self.sink.with(|slot| core::mem::replace(slot, replacement));
     drop(replaced);
   }
 
@@ -133,7 +126,7 @@ impl DeadLettersShared {
 
   /// Registers the payload type `id` for suppression.
   pub(crate) fn register_suppression(&self, id: TypeId) {
-    self.suppression.lock().insert(id);
+    self.suppression.with(|suppression| suppression.insert(id));
   }
 
   /// Returns whether the payload of `message` is marked for suppression.
@@ -142,7 +135,8 @@ impl DeadLettersShared {
   /// merely carries the same text as a control message is an ordinary
   /// message of its own type and is still reported.
   pub(crate) fn is_suppressed(&self, message: &Message) -> bool {
-    self.suppression.lock().contains(&message.payload_type_id())
+    let id = message.payload_type_id();
+    self.suppression.with(|suppression| suppression.contains(&id))
   }
 
   /// Routes a message whose delivery found no actor.
@@ -300,7 +294,7 @@ impl DeadLettersShared {
     let Some(bus) = self.bus.get().cloned() else {
       return;
     };
-    let trampoline = self.trampoline.lock().clone();
+    let trampoline = self.trampoline.with(|trampoline| trampoline.clone());
     match trampoline {
       | Some(trampoline) => trampoline.run(alloc::boxed::Box::new(move || bus.publish(event))),
       | None => bus.publish(event),
@@ -322,7 +316,7 @@ impl DeadLettersShared {
   /// `TestEventListener` skips it (`TestEventListener.scala:571`).
   #[cfg(feature = "test-support")]
   fn publish_dead_letter(&self, dead: DeadLetter, local_dead_letters: &ActorRef) {
-    let sink = self.sink.lock().clone();
+    let sink = self.sink.with(|sink| sink.clone());
     let Some(sink) = sink else {
       self.publish(dead);
       return;
@@ -338,7 +332,7 @@ impl DeadLettersShared {
       bus.publish(dead.clone());
       sink.publish_dead_letter(&dead, kind);
     };
-    let trampoline = self.trampoline.lock().clone();
+    let trampoline = self.trampoline.with(|trampoline| trampoline.clone());
     match trampoline {
       | Some(trampoline) => trampoline.run(alloc::boxed::Box::new(job)),
       | None => job(),
