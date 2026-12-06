@@ -1641,7 +1641,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典19件のうち11件を移植し、11件が通る（#1271）。L41・L50 は #1299、L72 は #1300、L94・L102・L117 は #1301 を直して通した。L258・L277 は #1302 をこの移植で直して通した。未移植の8件のうち、L132・L147・L164・L184・L201 はアクターの中で ActorSelection を作る口が無い（#1305）。L110 は ask に sender を渡す口が無い（#1304）。L56（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
+    reason: "原典19件のうち15件を移植し、15件が通る（#1271 で11件、#1305 後の追加移植で L153・L169・L190・L209 の4件）。L138（work when reply uses actor selection）は /temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）のため #[ignore] 付きで配置しており移植済みには数えない。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1650,8 +1650,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 11
-    passing: 11
+    ported: 15
+    passing: 15
     excluded:
     - name: "return broken promises on unsupported ActorRefs"
       reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
@@ -1664,6 +1664,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/ask_spec.rs
+    tests_not_counted:
+    - test: work_when_reply_uses_actor_selection
+      kind: deferred
+      reason: "AskSpec.scala L138（work when reply uses actor selection）。/temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）で落ちるので #[ignore] を付け、移植済みに数えない。#1648 を直す PR で #[ignore] を外し、数に入れる。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
@@ -3310,7 +3314,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典9件のうち #302 で onTermination の3件（run onTermination upon ActorRef.stop()、run onTermination with updated state upon stop(reason, stateData)、cancel all timers when terminated）を移植し、3件すべて成功した。残る6件は未移植で総数に含める。unlock the lock は状態関数からアクター自身の log.warning を出す口、log termination は Error の logger 名の照合、log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM、allow transforming of state results は transform を要する。allow cancelling stateTimeout by issuing forMax(Duration.Inf) は時間の試験として別に移す。'
+    reason: '原典9件のうち6件を移植し6件すべて成功。残る3件は未移植で総数に含める。log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM（#1658）、allow transforming of state results は transform（#1659）を要する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'test-actor-ref', 'test-fsm-ref']
     premise_flags: []
@@ -3319,8 +3323,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-actor
