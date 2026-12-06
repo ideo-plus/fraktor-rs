@@ -9,6 +9,7 @@ HEAVY_QUEUE_UNDER_TEST points the suite at another copy, such as
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 import fcntl
 import importlib.util
 import json
@@ -70,6 +71,23 @@ def start_order(queue, tickets: list, limit: int) -> list[str]:
 
 def ticket(queue, name: str, repo: str, exclusive: bool = False):
     return queue.Ticket(name, 1, "/w", 0.0, exclusive, None, False, False, repo)
+
+
+def fair_rule_before_55a8b371b(tickets: list, index: int, limit: int) -> bool:
+    """The fair rule of 88c4a1685 and 53a71eae8, which waiting processes of those copies still run."""
+    if tickets[index].exclusive:
+        return index == 0
+    running = [t for position, t in enumerate(tickets) if t.started or (t.legacy and position < limit)]
+    if len(running) >= limit:
+        return False
+    per_repo = Counter(t.repo for t in running)
+    candidates = []
+    for position, t in enumerate(tickets):
+        if t.exclusive:
+            break
+        if not (t.started or t.legacy):
+            candidates.append((per_repo[t.repo], position))
+    return bool(candidates) and min(candidates)[1] == index
 
 
 class CheckPrQueueTest(unittest.TestCase):
@@ -188,6 +206,7 @@ class CheckPrQueueTest(unittest.TestCase):
     def test_status_lists_running_and_waiting_runs(self) -> None:
         a = self.start("a", slots=1)
         b = self.start("b", slots=1)
+        wait_until(lambda: self.started() == ["a"])
         listing = subprocess.run(
             [sys.executable, str(QUEUE), "status"], env=self.env(1),
             capture_output=True, text=True, check=True,
@@ -256,6 +275,7 @@ class CheckPrQueueTest(unittest.TestCase):
 
     def test_status_marks_an_exclusive_ticket(self) -> None:
         a = self.start("a", slots=1, exclusive=True)
+        wait_until(lambda: self.started() == ["a"])
         listing = subprocess.run(
             [sys.executable, str(QUEUE), "status"], env=self.env(1),
             capture_output=True, text=True, check=True,
@@ -500,6 +520,69 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertTrue(queue.may_start(tickets, 1, 3))
         self.assertFalse(queue.may_start(tickets, 3, 3))
         self.assertEqual(start_order(queue, tickets[1:], limit=3)[:2], ["01-fair", "02-fair"])
+
+    def write_ticket(self, number: int, record: dict) -> Path:
+        self.queue.mkdir(exist_ok=True)
+        path = self.queue / f"{number:020d}-{record['pid']}.ticket"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return path
+
+    def test_positional_tickets_are_rewritten_in_place_under_their_owner_lock(self) -> None:
+        queue = load_queue_module()
+        positional = self.write_ticket(1, {"pid": 11, "worktree": "/w", "enqueued": 0, "exclusive": False, "requested": 3})
+        fair = self.write_ticket(2, {"pid": 12, "worktree": "/w", "enqueued": 0, "exclusive": False,
+                                     "requested": None, "repo": "o/r"})
+        before_fair = fair.read_bytes()
+        inode = positional.stat().st_ino
+        with positional.open("rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            queue.mark_positional(self.queue)
+            self.assertEqual(positional.stat().st_ino, inode)
+            with positional.open("rb") as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(
+            json.loads(positional.read_text(encoding="utf-8")),
+            {"pid": 11, "worktree": "/w", "enqueued": 0, "exclusive": False},
+        )
+        self.assertEqual(fair.read_bytes(), before_fair)
+
+    def test_the_mixed_copy_deadlock_of_1858_clears_once_positional_tickets_are_marked(self) -> None:
+        queue = load_queue_module()
+        held = []
+        for number, record in enumerate([
+            {"pid": 21, "requested": None, "repo": "o/fraktor"},
+            {"pid": 22, "requested": None, "repo": "o/fraktor"},
+            {"pid": 25, "requested": None, "repo": "o/fraktor"},
+            {"pid": 26, "requested": None, "repo": "o/fraktor"},
+            {"pid": 23, "requested": 3},
+            {"pid": 24, "requested": None, "repo": "o/other"},
+        ]):
+            path = self.write_ticket(number, {"worktree": "/w", "enqueued": 0, "exclusive": False, **record})
+            handle = path.open("rb")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            held.append(handle)
+            self.addCleanup(handle.close)
+        (self.queue / f"{0:020d}-21.ticket.started").touch()
+
+        def startable() -> list[int]:
+            tickets = queue.live_tickets(self.queue)
+            # Each process runs its own copy: the fair copies from before 55a8b371b, and the
+            # #1475 copy (no repository) that starts by position.
+            old = [i for i, t in enumerate(tickets) if t.repo is not None and fair_rule_before_55a8b371b(tickets, i, 3)]
+            own = [i for i, t in enumerate(tickets) if t.repo is None and queue.may_start(tickets, i, 3)]
+            return [tickets[i].pid for i in old + own]
+
+        self.assertEqual(startable(), [])
+        queue.mark_positional(self.queue)
+        self.assertEqual(startable(), [24])
+
+    def test_a_waiting_run_marks_positional_tickets_ahead_of_it(self) -> None:
+        positional = self.write_ticket(1, {"pid": 31, "worktree": "/w", "enqueued": 0, "exclusive": False, "requested": 1})
+        with positional.open("rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            self.start("a", slots=1)
+            wait_until(lambda: "requested" not in json.loads(positional.read_text(encoding="utf-8")))
+            self.assertEqual(self.started(), [])
 
 if __name__ == "__main__":
     unittest.main()

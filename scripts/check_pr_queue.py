@@ -298,6 +298,36 @@ def command_parents(table: Mapping[int, tuple[int, str]]) -> set[int]:
     return {parent for parent, name in table.values() if name not in HELPER_NAMES}
 
 
+def mark_positional(directory: Path) -> None:
+    """Make tickets that write no repository read as ones that start by position.
+
+    Copies from #1475 write their limit but no repository and start by
+    position. A fair copy from before 55a8b371b took such a ticket for the one
+    to start next and waited for it while it waited by position: a deadlock
+    (2026-12-06). Dropping the limit keys makes those copies read the ticket as
+    an older one, which they judge by position, as its owner does. The owner
+    holds a lock on the file's inode, so the ticket is rewritten in place, in
+    one write of the same length (JSON allows trailing spaces), never replaced.
+    """
+    for path in directory.glob("*.ticket"):
+        try:
+            old = path.read_bytes()
+            data = json.loads(old)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or "repo" in data or not {"requested", "slots"} & data.keys():
+            continue
+        new = json.dumps({key: value for key, value in data.items() if key not in ("requested", "slots")})
+        try:
+            descriptor = os.open(path, os.O_WRONLY)
+        except OSError:
+            continue
+        try:
+            os.pwrite(descriptor, new.ljust(len(old)).encode(), 0)
+        finally:
+            os.close(descriptor)
+
+
 def with_running_owners(tickets: list[Ticket], parents: set[int]) -> list[Ticket]:
     """Mark as started the tickets whose queue process runs a child, as older copies write no marker."""
     return [replace(ticket, started=True) if ticket.pid in parents else ticket for ticket in tickets]
@@ -313,6 +343,7 @@ def wait_for_slot(directory: Path, own: str, requested: int | None, env: Mapping
         if time.monotonic() - parents_read >= PROCESS_SECONDS:
             parents = command_parents(process_table())
             parents_read = time.monotonic()
+        mark_positional(directory)
         tickets = with_running_owners(live_tickets(directory), parents)
         names = [ticket.name for ticket in tickets]
         if own not in names:
