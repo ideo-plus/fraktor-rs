@@ -19,6 +19,7 @@
 mod byte_string_builder;
 mod byte_string_builder_output_stream;
 mod byte_string_input_stream;
+mod byte_string_search;
 mod byte_string_value;
 mod end_of_stream_error;
 mod index_out_of_bounds_error;
