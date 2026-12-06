@@ -40,7 +40,9 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::supervision::{CauseReadBusy, GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::supervision::{
+  CauseReadBusy, Directive, GuardianSupervisorStrategy, SupervisorStrategy,
+};
 
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty())
@@ -54,7 +56,7 @@ fn subscribe_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<Error>>> {
       sink.lock().unwrap().push(error.clone());
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the recorder subscribes");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   seen
 }
 
@@ -849,4 +851,54 @@ fn r11_kill_hands_the_same_actor_killed_exception_to_the_decider_and_the_event()
     killed.with_cause_ref::<ActorKilledException, _>(|cause| cause.message().to_string()),
     Ok(Some(String::from("Kill")))
   );
+}
+
+struct MessageReadingParent {
+  strategy: SupervisorStrategy,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for MessageReadingParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let custom = context.actor_of(Props::new(|| CustomPanicActor), "custom").expect("child spawns");
+    let text = context.actor_of(Props::new(|| StrPanicActor), "text").expect("child spawns");
+    *self.child_slot.lock().unwrap() = Some(custom.clone());
+    custom.tell("fail", context.self_ref());
+    text.tell("fail", context.self_ref());
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+}
+
+/// The name of a failed child and the message its cause carries.
+type ChildMessage = (String, Option<String>);
+
+// A Throwable thrown without a message has a null getMessage. A panic whose
+// value carries no text is that failure here: the cause the decider reads
+// has no message, where a panic with text keeps it.
+#[test]
+fn r12_panic_without_text_reaches_the_decider_without_a_message() {
+  let mut system = new_system("CauseR9");
+  let seen: Arc<Mutex<Vec<ChildMessage>>> = Arc::new(Mutex::new(Vec::new()));
+  let strategy = SupervisorStrategy::one_for_one(3).with_decider({
+    let seen = Arc::clone(&seen);
+    move |child, cause| {
+      seen.lock().unwrap().push((child.path().name().to_string(), cause.message().map(String::from)));
+      Directive::Resume
+    }
+  });
+  let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+  system.actor_of(Props::new({
+    let child_slot = Arc::clone(&child_slot);
+    move || MessageReadingParent { strategy: strategy.clone(), child_slot: Arc::clone(&child_slot) }
+  }));
+  system.run_until_idle();
+
+  let mut seen = seen.lock().unwrap().clone();
+  seen.sort();
+  assert_eq!(seen, vec![(String::from("custom"), None), (String::from("text"), Some(String::from("expected-str")))]);
 }

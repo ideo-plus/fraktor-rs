@@ -806,14 +806,14 @@ impl ActorSystem {
     let limit = settings.limit();
     let previous = Executor::lend(&self.executor, |executor| executor.take_dead_letter_listener());
     if let Some(previous) = previous {
-      self.event_stream.unsubscribe_all(Some(previous.clone())).ok();
+      self.event_stream.unsubscribe_all(Some(previous.clone()));
       Executor::lend(&self.executor, |executor| executor.stop(&previous));
     }
     let listener = Executor::lend(&self.executor, |executor| executor.start_dead_letter_listener(settings));
     if limit != DeadLetterLogLimit::Off {
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>()).ok();
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>()).ok();
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>()).ok();
+      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>());
+      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>());
+      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>());
     }
     listener
   }

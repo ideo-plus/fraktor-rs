@@ -190,7 +190,7 @@ impl World {
         dead.lock().dead[index].push(notice);
       }
     });
-    assert!(system.event_stream().subscribe(Some(dead_letters), EventClass::of::<DeadLetter>()).unwrap());
+    assert!(system.event_stream().subscribe(Some(dead_letters), EventClass::of::<DeadLetter>()));
     let answers = log.clone();
     let held = probe("prober");
     let prober = system.function_ref("prober", move |_: &ActorRef, message: Message| {

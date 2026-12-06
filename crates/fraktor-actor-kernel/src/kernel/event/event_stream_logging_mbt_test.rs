@@ -144,7 +144,7 @@ impl World {
       }
     });
     let recipient = system.function_ref("unhandledRecipient", |_: &ActorRef, _: Message| {});
-    stream.subscribe(Some(observer), EventClass::of::<Debug>()).expect("the observer is not null");
+    stream.subscribe(Some(observer), EventClass::of::<Debug>());
     stream.start_default_loggers(&[logger], start);
     let guard: &'static ReentrantGuard = Box::leak(Box::new(stream.logging_guard.clone()));
     Self { _system: system, stream, guard, logged, debugs, recipient }

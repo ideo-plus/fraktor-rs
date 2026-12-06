@@ -66,7 +66,7 @@ impl EnvelopeProbe {
       let payload = letter.message().downcast_ref::<&'static str>().expect("a string payload");
       observed.send(*payload).expect("the probe is listening");
     });
-    system.event_stream().subscribe(Some(subscriber), EventClass::of::<DeadLetter>()).expect("subscribe");
+    system.event_stream().subscribe(Some(subscriber), EventClass::of::<DeadLetter>());
     system.run_until_idle();
     Self { system, boundary, recipient, messages }
   }

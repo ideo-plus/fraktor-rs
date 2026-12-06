@@ -38,8 +38,9 @@
 //     debug flag of a system's stream (`configUnhandledWithDebug`) is
 //     `DebugSettings::with_event_stream` in the system's setup.
 //   * The two null cases (subscribe and unsubscribe) pass `None`, which is the
-//     owner decision that maps Scala's `null` to `Option`; the rejection is the
-//     `NullSubscriber` whose message is "subscriber is null".
+//     owner decision that maps Scala's `null` to `Option`; the rejection is a
+//     panic whose message is "subscriber is null", as the original's
+//     `IllegalArgumentException` is a broken precondition.
 //   * Case 14 uses an actor of the same system as the stream, and cases 16 and
 //     17 use probes of that system. The original takes them from another
 //     system; the cross-system variants of cases 14 and 16-17 are
@@ -122,8 +123,8 @@ impl Actor for MyLog {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
-      bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>()).expect("the logger is not null");
-      bus.subscribe(Some(context.self_ref()), EventClass::of::<UnhandledMessage>()).expect("the logger is not null");
+      bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
+      bus.subscribe(Some(context.self_ref()), EventClass::of::<UnhandledMessage>());
       let sender = context.sender();
       context.tell(&sender, LoggerInitialized);
       return;
@@ -292,8 +293,8 @@ fn an_event_stream_must_remove_one_unrelated_subscription_or_all_subscriptions_f
   let mut spec = FraktorSpec::new("EventStreamSpec");
   let bus = EventStream::new(spec.system().downgrade(), false);
   let mut listener = TestProbe::new(spec.system_mut());
-  assert!(bus.subscribe(Some(listener.ref_handle()), EventClass::of::<M>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(listener.ref_handle()), EventClass::of::<String>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(listener.ref_handle()), EventClass::of::<M>()));
+  assert!(bus.subscribe(Some(listener.ref_handle()), EventClass::of::<String>()));
   bus.publish(M(1));
   bus.publish(String::from("both subscriptions"));
   let received: M = listener.expect_msg_type();
@@ -301,14 +302,14 @@ fn an_event_stream_must_remove_one_unrelated_subscription_or_all_subscriptions_f
   let received: String = listener.expect_msg_type();
   assert_eq!(received, "both subscriptions");
 
-  assert!(bus.unsubscribe(Some(listener.ref_handle()), EventClass::of::<M>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(listener.ref_handle()), EventClass::of::<M>()));
   bus.publish(M(2));
   bus.publish(String::from("remaining subscription"));
   let received: String = listener.expect_msg_type();
   assert_eq!(received, "remaining subscription");
   listener.expect_no_message(Duration::from_millis(100));
 
-  bus.unsubscribe_all(Some(listener.ref_handle())).expect("the probe is not null");
+  bus.unsubscribe_all(Some(listener.ref_handle()));
   bus.publish(M(3));
   bus.publish(String::from("no subscriptions"));
   listener.expect_no_message(Duration::from_millis(100));
@@ -323,11 +324,11 @@ fn an_event_stream_must_manage_subscriptions() {
   bus.start_unsubscriber();
   let subscriber = spec.test_actor();
 
-  bus.subscribe(Some(subscriber.clone()), EventClass::of::<M>()).expect("the test actor is not null");
+  bus.subscribe(Some(subscriber.clone()), EventClass::of::<M>());
   bus.publish(M(42));
   spec.within(default_timeout(), |spec| {
     expect_event(spec, &M(42));
-    bus.unsubscribe_all(Some(subscriber.clone())).expect("the test actor is not null");
+    bus.unsubscribe_all(Some(subscriber.clone()));
     bus.publish(M(13));
     spec.test_kit_mut().expect_no_message(default_timeout());
   });
@@ -340,8 +341,7 @@ fn an_event_stream_must_not_allow_null_as_subscriber() {
   let mut spec = FraktorSpec::new("EventStreamSpec");
   let bus = EventStream::new(spec.system().downgrade(), true);
 
-  let error = bus.subscribe(None, EventClass::of::<M>()).expect_err("a null subscriber is refused");
-  assert_eq!(error.to_string(), "subscriber is null");
+  assert_eq!(panic_text(|| bus.subscribe(None, EventClass::of::<M>())), "subscriber is null");
   spec.terminate();
 }
 
@@ -351,11 +351,22 @@ fn an_event_stream_must_not_allow_null_as_unsubscriber() {
   let mut spec = FraktorSpec::new("EventStreamSpec");
   let bus = EventStream::new(spec.system().downgrade(), true);
 
-  let error = bus.unsubscribe(None, EventClass::of::<M>()).expect_err("a null subscriber is refused");
-  assert_eq!(error.to_string(), "subscriber is null");
-  let error = bus.unsubscribe_all(None).expect_err("a null subscriber is refused");
-  assert_eq!(error.to_string(), "subscriber is null");
+  assert_eq!(panic_text(|| bus.unsubscribe(None, EventClass::of::<M>())), "subscriber is null");
+  assert_eq!(panic_text(|| bus.unsubscribe_all(None)), "subscriber is null");
   spec.terminate();
+}
+
+/// Returns the text of the panic `body` raises, as `intercept` returns the
+/// exception the original expects; a body that returns fails the test.
+fn panic_text<R>(body: impl FnOnce() -> R) -> String {
+  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+    .err()
+    .expect("a null subscriber is refused with a panic, as Pekko throws IllegalArgumentException");
+  payload
+    .downcast_ref::<String>()
+    .cloned()
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+    .expect("the panic carries text")
 }
 
 // Original: `"be able to log unhandled messages" in { ... }`
@@ -374,7 +385,7 @@ fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   stream.start_unhandled_message_forwarder();
   let dead_letters = other.system().dead_letters();
   let subscriber = spec.test_actor();
-  stream.subscribe(Some(subscriber.clone()), EventClass::any()).expect("the test actor is not null");
+  stream.subscribe(Some(subscriber.clone()), EventClass::any());
 
   stream.publish(UnhandledMessage::new(42, dead_letters.clone(), dead_letters.clone()));
   let messages = spec.test_kit_mut().receive_n(2, default_timeout());
@@ -395,7 +406,7 @@ fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   let text = format!("unhandled message from Actor[{path}]: 42");
   assert_eq!((debug.log_source(), debug.log_class(), debug.message()), (path.as_str(), -1, text.as_str()));
 
-  stream.unsubscribe_all(Some(subscriber)).expect("the test actor is not null");
+  stream.unsubscribe_all(Some(subscriber));
   spec.terminate();
   other.terminate();
 }
@@ -435,12 +446,12 @@ fn an_event_stream_must_manage_sub_channels_using_classes() {
   let subscriber = spec.test_actor();
 
   spec.within(default_timeout(), |spec| {
-    assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<B3>()).expect("the test actor is not null"));
+    assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<B3>()));
     bus.publish(c);
     bus.publish(b3);
     expect_event(spec, &b3);
 
-    assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<A>()).expect("the test actor is not null"));
+    assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<A>()));
     bus.publish(c);
     expect_event(spec, &c);
     bus.publish(b2);
@@ -448,7 +459,7 @@ fn an_event_stream_must_manage_sub_channels_using_classes() {
 
     // Pekko's `unsubscribe(B2)` removes the value from the B2 key although B2
     // was only reached through the subscription to A, and answers `true`.
-    assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<B2>()).expect("the test actor is not null"));
+    assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<B2>()));
     bus.publish(c);
     bus.publish(b3);
     bus.publish(a);
@@ -472,10 +483,10 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_s
   let mut a3 = TestProbe::new(spec.system_mut());
   let mut a4 = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
+  assert!(bus.subscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()));
   bus.publish(tm1);
   bus.publish(tm2);
   // The original casts the received value to the subscribed trait; the port
@@ -493,10 +504,10 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_s
   let received: CcAtBt = a4.expect_msg_type();
   assert_eq!(received, tm2);
 
-  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
+  assert!(bus.unsubscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()));
   spec.terminate();
 }
 
@@ -513,11 +524,11 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_u
   let mut a3 = TestProbe::new(spec.system_mut());
   let mut a4 = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
+  assert!(bus.subscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()));
+  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
   bus.publish(tm1);
   bus.publish(tm2);
   let received: CcAtBt = a1.expect_msg_type();
@@ -528,9 +539,9 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_u
   let received: CcAtBt = a4.expect_msg_type();
   assert_eq!(received, tm2);
 
-  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.unsubscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()));
   spec.terminate();
 }
 
@@ -547,11 +558,11 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_u
   let mut a3 = TestProbe::new(spec.system_mut());
   let mut a4 = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
-  bus.unsubscribe_all(Some(a3.ref_handle())).expect("the probe is not null");
+  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
+  assert!(bus.subscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()));
+  bus.unsubscribe_all(Some(a3.ref_handle()));
   bus.publish(tm1);
   bus.publish(tm2);
   let received: CcAtBt = a1.expect_msg_type();
@@ -562,9 +573,9 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_u
   let received: CcAtBt = a4.expect_msg_type();
   assert_eq!(received, tm2);
 
-  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.unsubscribe(Some(a4.ref_handle()), EventClass::of::<CcAtBt>()));
   spec.terminate();
 }
 
@@ -579,8 +590,8 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_p
   let mut a1 = TestProbe::new(spec.system_mut());
   let mut a2 = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
   bus.publish(tm1);
   bus.publish(tm2);
   let received: CcAtBt = a1.expect_msg_type();
@@ -588,8 +599,8 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_p
   let received: CcAtBt = a2.expect_msg_type();
   assert_eq!(received, tm2);
 
-  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
   spec.terminate();
 }
 
@@ -605,14 +616,14 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_unsubscribe
   let mut a2 = TestProbe::new(spec.system_mut());
   let mut a3 = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Cc>()));
+  assert!(bus.subscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Cc>()));
   // The probe subscribed to CC, so unsubscribing it from CCATBT removes the
   // subscription CC gave it to that sub-channel, and answers `true`.
-  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<CcAtBt>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<CcAtBt>()));
   bus.publish(tm1);
   bus.publish(tm2);
   let received: CcAtBt = a1.expect_msg_type();
@@ -622,9 +633,9 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_unsubscribe
   let received: Cc = a3.expect_msg_type();
   assert_eq!(received, tm1);
 
-  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Bt>()));
+  assert!(bus.unsubscribe(Some(a3.ref_handle()), EventClass::of::<Cc>()));
   spec.terminate();
 }
 
@@ -638,20 +649,20 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_subscribe_a
   let mut a1 = TestProbe::new(spec.system_mut());
   let mut a2 = TestProbe::new(spec.system_mut());
 
-  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
   bus.publish(tm1);
   let received: CcAtBt = a1.expect_msg_type();
   assert_eq!(received, tm1);
   a2.expect_no_message(one_second());
-  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Btt>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Btt>()));
   bus.publish(tm1);
   let received: CcAtBt = a1.expect_msg_type();
   assert_eq!(received, tm1);
   let received: CcAtBt = a2.expect_msg_type();
   assert_eq!(received, tm1);
 
-  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()).expect("the probe is not null"));
-  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Btt>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(a1.ref_handle()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(a2.ref_handle()), EventClass::of::<Btt>()));
   spec.terminate();
 }
 
@@ -666,9 +677,9 @@ fn an_event_stream_must_unsubscribe_an_actor_on_its_termination() {
   let target = spec.system_mut().actor_of(Props::new(move || ForwardToProbe::new(a1_ref.clone())));
   let tm = A;
 
-  assert!(stream.subscribe(Some(a2.ref_handle()), EventClass::any()).expect("the probe is not null"));
-  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<A>()).expect("the actor is not null"));
-  assert!(!stream.subscribe(Some(target.clone()), EventClass::of::<A>()).expect("the actor is not null"));
+  assert!(stream.subscribe(Some(a2.ref_handle()), EventClass::any()));
+  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<A>()));
+  assert!(!stream.subscribe(Some(target.clone()), EventClass::of::<A>()));
 
   let sender = ImplicitSender::self_actor_ref(&spec);
   target.tell(PoisonPill, sender);
@@ -695,14 +706,14 @@ fn an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_term
   terminated.tell(PoisonPill, sender);
   spec.test_kit_mut().expect_msg_terminated(default_timeout());
 
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::any()).expect("the probe is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::any()));
   // The actor is terminated; the subscription is removed again right away.
-  assert!(stream.subscribe(Some(terminated.clone()), EventClass::of::<A>()).expect("the actor is not null"));
+  assert!(stream.subscribe(Some(terminated.clone()), EventClass::of::<A>()));
   fish_for_debug_message(&mut probe, &format!("unsubscribing {} from all channels", terminated.path()));
 
   // Once unsubscribed, the same terminated actor can subscribe again.
   let resubscribed = spec.await_assert(default_timeout(), poll_interval(), || {
-    stream.subscribe(Some(terminated.clone()), EventClass::of::<A>()).expect("the actor is not null")
+    stream.subscribe(Some(terminated.clone()), EventClass::of::<A>())
   });
   assert!(resubscribed);
   fish_for_debug_message(&mut probe, &format!("unsubscribing {} from all channels", terminated.path()));
@@ -730,11 +741,11 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
   let a2 = TestProbe::new(spec.system_mut());
   let a2_ref = a2.ref_handle();
 
-  assert!(stream.subscribe(Some(a1.ref_handle()), EventClass::of::<Debug>()).expect("the probe is not null"));
-  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<A>()).expect("the probe is not null"));
+  assert!(stream.subscribe(Some(a1.ref_handle()), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<A>()));
   fish_for_debug_message(&mut a1, &format!("watching {}", a2_ref.path()));
 
-  stream.unsubscribe_all(Some(a2_ref.clone())).expect("the probe is not null");
+  stream.unsubscribe_all(Some(a2_ref.clone()));
   fish_for_debug_message(&mut a1, &format!("unwatching {}", a2_ref.path()));
   spec.terminate();
 }
@@ -749,18 +760,18 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
   let a2 = TestProbe::new(spec.system_mut());
   let a2_ref = a2.ref_handle();
 
-  assert!(stream.subscribe(Some(a1.ref_handle()), EventClass::of::<Debug>()).expect("the probe is not null"));
-  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<A>()).expect("the probe is not null"));
-  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<T>()).expect("the probe is not null"));
+  assert!(stream.subscribe(Some(a1.ref_handle()), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<A>()));
+  assert!(stream.subscribe(Some(a2_ref.clone()), EventClass::of::<T>()));
   // The unsubscriber starts to watch each time; watching is idempotent.
   fish_for_debug_message(&mut a1, &format!("watching {}", a2_ref.path()));
   fish_for_debug_message(&mut a1, &format!("watching {}", a2_ref.path()));
 
-  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<A>()).expect("the probe is not null"));
+  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<A>()));
   fish_for_debug_message(&mut a1, &format!("unsubscribing {} from channel {}", a2_ref.path(), EventClass::of::<A>()));
   a1.expect_no_message(one_second());
 
-  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<T>()).expect("the probe is not null"));
+  assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<T>()));
   // The two entries are produced on different paths, so their order is not
   // fixed; both must arrive.
   let first: Debug = a1.expect_msg_type();
@@ -772,6 +783,6 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
   assert!(entries.iter().any(|entry| entry.starts_with(&unwatching)));
   a1.expect_no_message(one_second());
 
-  assert!(!stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<T>()).expect("the probe is not null"));
+  assert!(!stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<T>()));
   spec.terminate();
 }

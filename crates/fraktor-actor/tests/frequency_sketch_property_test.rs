@@ -52,8 +52,8 @@
 use std::collections::BTreeMap;
 
 use fraktor_actor_kernel::kernel::frequency_sketch::{
-  FastFrequencySketch, FastFrequencySketchSettings, FrequencySketch, FrequencySketchError, FrequencySketchHasher,
-  FrequencySketchSettings, StringHashCode, StringHasher,
+  FastFrequencySketch, FastFrequencySketchSettings, FrequencySketch, FrequencySketchHasher, FrequencySketchSettings,
+  StringHashCode, StringHasher,
 };
 
 struct SplitMix64 {
@@ -172,26 +172,28 @@ fn reference_settings_error(
   width_multiplier: i32,
   counter_bits: Option<i32>,
   depth: Option<i32>,
-) -> Option<FrequencySketchError> {
+) -> Option<String> {
   let wide = i64::from(width_multiplier) * i64::from(reference_ceiling_power_of_two(capacity));
   if wide > i64::from(i32::MAX) {
-    return Some(FrequencySketchError::WidthOverflow { width: wide });
+    return Some(format!(
+      "requirement failed: computed width ({wide}) exceeds Int.MaxValue; reduce capacity or widthMultiplier"
+    ));
   }
   let width = wide as i32;
   if width != 0 && width != i32::MIN && (width < 0 || (width as u32).count_ones() != 1) {
-    return Some(FrequencySketchError::WidthNotPowerOfTwo { width });
+    return Some(String::from("requirement failed: width must be a power of two"));
   }
   if width <= 0 {
-    return Some(FrequencySketchError::WidthNotPositive { width });
+    return Some(format!("width must be positive, got {width}"));
   }
   if let Some(bits) = counter_bits {
     if ![2, 4, 8, 16, 32, 64].contains(&bits) {
-      return Some(FrequencySketchError::UnsupportedCounterBits { counter_bits: bits });
+      return Some(String::from("requirement failed: counterBits must be 2, 4, 8, 16, 32, or 64 bits"));
     }
   }
   if let Some(depth) = depth {
     if depth < 0 {
-      return Some(FrequencySketchError::NegativeDepth { depth });
+      return Some(format!("depth must not be negative, got {depth}"));
     }
   }
   None
@@ -245,14 +247,14 @@ fn random_sketch(random: &mut SplitMix64) -> (Sketch, Shape, String) {
   let reset_size = reference_reset_size(capacity, reset_multiplier);
   if random.below(3) == 0 {
     let settings = FastFrequencySketchSettings { width_multiplier, reset_multiplier };
-    let sketch = FastFrequencySketch::new(capacity, settings).expect("the settings are valid");
+    let sketch = FastFrequencySketch::new(capacity, settings);
     let label = format!("fast capacity={capacity} {settings:?}");
     (Sketch::Fast(sketch), Shape { depth: 4, max_count: Some(15), reset_size }, label)
   } else {
     let counter_bits = random.pick(&[2, 4, 8, 16, 32, 64]);
     let depth = random.pick(&[0, 1, 2, 3, 4, 5, 8]);
     let settings = FrequencySketchSettings { width_multiplier, reset_multiplier, depth, counter_bits };
-    let sketch = FrequencySketch::new(capacity, settings).expect("the settings are valid");
+    let sketch = FrequencySketch::new(capacity, settings);
     let max_count = if counter_bits <= 16 { Some((1 << counter_bits) - 1) } else { None };
     let label = format!("capacity={capacity} {settings:?}");
     (Sketch::General(sketch), Shape { depth, max_count, reset_size }, label)
@@ -377,14 +379,20 @@ fn constructors_accept_exactly_the_valid_settings() {
     let small = (1..=1 << 16).contains(&width);
     let expected = reference_settings_error(capacity, width_multiplier, Some(counter_bits), Some(depth));
     if expected.is_some() || small {
-      let actual = FrequencySketch::<str>::new(capacity, settings).err();
+      let actual = refusal(|| FrequencySketch::<str>::new(capacity, settings));
       assert_eq!(actual, expected, "capacity={capacity} {settings:?}");
     }
     let fast_expected = reference_settings_error(capacity, width_multiplier, None, None);
     if fast_expected.is_some() || small {
       let fast_settings = FastFrequencySketchSettings { width_multiplier, reset_multiplier: 10.0 };
-      let fast = FastFrequencySketch::<str>::new(capacity, fast_settings).err();
+      let fast = refusal(|| FastFrequencySketch::<str>::new(capacity, fast_settings));
       assert_eq!(fast, fast_expected, "capacity={capacity}");
     }
   }
+}
+
+/// Returns the text of the panic `body` raises, or `None` when it returns.
+fn refusal<R>(body: impl FnOnce() -> R) -> Option<String> {
+  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err()?;
+  payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
 }

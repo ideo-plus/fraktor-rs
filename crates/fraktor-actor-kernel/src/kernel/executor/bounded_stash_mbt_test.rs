@@ -154,10 +154,8 @@ impl BoundedStashDriver {
         dead_inbox.lock().push(TERMINATED_ID);
       }
     });
-    dead_letter_bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
-    dead_letter_bus
-      .subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>())
-      .expect("subscribe suppressed dead letters");
+    dead_letter_bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    dead_letter_bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
 
     let mode = Arc::new(AtomicU8::new(MODE_HANDLE));
     let handled = Arc::new(spin::Mutex::new(Vec::new()));

@@ -702,7 +702,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
       observed.lock().unwrap().push(notice.target().clone());
     }
   });
-  bus.subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+  bus.subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>());
 
   let value = Arc::new(());
   let retained = Arc::downgrade(&value);
@@ -963,7 +963,7 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
       }
     }
   });
-  bus.subscribe(Some(reentrant_filler), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
+  bus.subscribe(Some(reentrant_filler), EventClass::of::<DeadLetter>());
 
   let suppressed: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
   let suppressed_sink = Arc::clone(&suppressed);
@@ -974,7 +974,7 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
       }
     }
   });
-  bus.subscribe(Some(suppressed_collector), EventClass::of::<SuppressedDeadLetter>()).expect("subscribe suppressed");
+  bus.subscribe(Some(suppressed_collector), EventClass::of::<SuppressedDeadLetter>());
 
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   let notice_a = Terminated::new(watchee_a.clone(), true, false);
@@ -1278,7 +1278,7 @@ fn stale_unregister_preserves_a_live_subscription_watch() {
   let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let bus = crate::kernel::event::EventStreamBus::new();
-  bus.subscribe(Some(target.clone()), crate::kernel::event::EventClass::of::<i32>()).unwrap();
+  bus.subscribe(Some(target.clone()), crate::kernel::event::EventClass::of::<i32>());
   deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
   let pair = (watcher.clone(), target.clone());
   assert!(executor.is_watching(&pair.0, &pair.1));
@@ -1981,7 +1981,7 @@ fn record_dead_letters(executor: &Executor) -> (DeadLetterLog, EventStreamBus) {
     let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
     inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
   });
-  bus.subscribe(Some(recorded), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>()).unwrap();
+  bus.subscribe(Some(recorded), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>());
   (delivered, bus)
 }
 
@@ -2196,7 +2196,7 @@ mod stage3 {
         }
       }
     });
-    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("a collector");
+    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     collected
   }
 
@@ -3141,8 +3141,8 @@ mod stage4a {
       }
     });
     let stream = system.event_stream();
-    stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("a collector");
-    stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("a collector");
+    stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
     collected
   }
 
@@ -4502,7 +4502,7 @@ mod stage4a {
         observed.lock().unwrap().push((error.cause_name().map(String::from), String::from(error.message())));
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap();
+    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
     let decisions = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&decisions);
     let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, _| {
@@ -4789,7 +4789,7 @@ mod stage4a {
         ));
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap();
+    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
     let strategy = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Restart);
     let parent = system.actor_of(Node::new("parent", &new_log()).supervising_with(strategy).props());
     system.run_until_idle();
@@ -4836,7 +4836,7 @@ mod stage4a {
       .iter()
       .filter_map(|(target, message)| match message {
         | SystemMessage::Failed(failure) if target == &parent && failure.child == child => {
-          Some((failure.cause_name, failure.cause_type, failure.message.as_str()))
+          Some((failure.cause_name, failure.cause_type, failure.message.as_deref().unwrap_or_default()))
         },
         | _ => None,
       })
@@ -4902,7 +4902,7 @@ mod stage4a {
     assert!(mailbox.is_suspended());
     assert_eq!(
       trace.iter().filter(|(target, message)| target == &parent && matches!(message,
-        SystemMessage::Failed(failure) if failure.child == child && failure.message == "ordinary failure after successful retry"
+        SystemMessage::Failed(failure) if failure.child == child && failure.message.as_deref() == Some("ordinary failure after successful retry")
       )).count(),
       1,
       "fatal state does not suppress the subsequent failure notice"
@@ -5180,7 +5180,7 @@ mod stage4a {
       original_actor: None,
       kind: super::FailureKind::MessageHandling,
       cause_name: "RuntimeException",
-      message: String::from("child failed during parent shutdown"),
+      message: Some(String::from("child failed during parent shutdown")),
       cause_type: "RuntimeException",
       cause_payload: None,
       initialization_path: None,
@@ -5723,7 +5723,7 @@ mod stage4a {
         }
       }
     });
-    family.system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("a collector");
+    family.system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     family.system.watch(&watcher, &family.x);
 
     family.x.tell("reply-stop", family.x.clone());
@@ -6550,7 +6550,7 @@ mod stage4a {
         };
         sink.lock().unwrap().push(report);
       });
-    system.event_stream().subscribe(Some(collector), EventClass::of::<AllDeadLetters>()).expect("a collector");
+    system.event_stream().subscribe(Some(collector), EventClass::of::<AllDeadLetters>());
     collected
   }
 
@@ -6690,8 +6690,8 @@ mod closed_mailbox_system_messages {
     let collector = executor.function_ref("systemMessageCollector", move |_: &ActorRef, message: Message| {
       inbox.lock().unwrap().push(message);
     });
-    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("the collector");
-    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("the collector");
+    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
     (executor, bus, delivered)
   }
 
@@ -6991,7 +6991,7 @@ mod closed_mailbox_system_messages {
         | SystemMessage::Recreate { cause } => {
           assert_eq!(cause.cause_name, "ClosedMailbox");
           assert_eq!(cause.cause_type, "&str");
-          match cause.message.as_str() {
+          match cause.message.text().unwrap_or_default() {
             | "C" => "C",
             | "afterRun" => "afterRun",
             | other => panic!("unexpected Recreate cause: {other}"),
@@ -7013,8 +7013,8 @@ mod closed_mailbox_system_messages {
         route.route_system_undeliverable(rejected, target.clone(), &dead_letters);
       }
     });
-    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).unwrap();
-    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
 
     for text in ["a", "b", "c"] {
       owner.tell(text, sender.clone());
@@ -7201,7 +7201,7 @@ mod closed_mailbox_system_messages {
     let all_collector = executor.function_ref("allDeadLettersCollector", move |_: &ActorRef, message: Message| {
       all_inbox.lock().unwrap().push(message);
     });
-    bus.subscribe(Some(all_collector), EventClass::of::<AllDeadLetters>()).expect("all dead letters collector");
+    bus.subscribe(Some(all_collector), EventClass::of::<AllDeadLetters>());
 
     let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
     let child = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
@@ -7271,7 +7271,7 @@ mod closed_mailbox_system_messages {
         child,
         kind: FailureKind::MessageHandling,
         cause_name: "RuntimeException",
-        message: "stashed failure".into(),
+        message: Some("stashed failure".into()),
         cause_type: "&str",
         cause_payload: None,
         original_actor: None,
@@ -7410,8 +7410,8 @@ mod full_bounded_mailbox {
       };
       sink.lock().unwrap().push(seen);
     });
-    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("the collector");
-    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("the collector");
+    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
     let sender = executor.function_ref("sender", |_: &ActorRef, _: Message| {});
 
     // A mailbox of capacity 2 with no actor in it. The executor is never
@@ -8432,25 +8432,19 @@ mod issue_444_stop_closed_child {
       let dl_ref = system.function_ref("issue444-dead-letters", move |_: &ActorRef, message: Message| {
         dl_sink.lock().unwrap().push(std::format!("{message:?}"));
       });
-      system.event_stream().subscribe(Some(dl_ref), EventClass::of::<DeadLetter>()).expect("subscribe DeadLetter");
+      system.event_stream().subscribe(Some(dl_ref), EventClass::of::<DeadLetter>());
 
       let sup_sink = Arc::clone(&suppressed);
       let sup_ref = system.function_ref("issue444-suppressed", move |_: &ActorRef, message: Message| {
         sup_sink.lock().unwrap().push(classify_suppressed(&message));
       });
-      system
-        .event_stream()
-        .subscribe(Some(sup_ref), EventClass::of::<SuppressedDeadLetter>())
-        .expect("subscribe SuppressedDeadLetter");
+      system.event_stream().subscribe(Some(sup_ref), EventClass::of::<SuppressedDeadLetter>());
 
       let all_sink = Arc::clone(&all);
       let all_ref = system.function_ref("issue444-all-dead-letters", move |_: &ActorRef, message: Message| {
         all_sink.lock().unwrap().push(classify_suppressed(&message));
       });
-      system
-        .event_stream()
-        .subscribe(Some(all_ref), EventClass::of::<AllDeadLetters>())
-        .expect("subscribe AllDeadLetters");
+      system.event_stream().subscribe(Some(all_ref), EventClass::of::<AllDeadLetters>());
 
       Self { dead_letters, suppressed, all }
     }
@@ -9364,8 +9358,10 @@ mod stage4c2_tests {
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     // A fatal delivery interrupted the end that had started.
     shared.inner.with(|s| {
-      s.terminating_system = true;
-      s.fatal_delivery = FatalDelivery::ShutdownRequested;
+      s.lifecycle.begin_terminating();
+      s.lifecycle.mark_delivery_escaped();
+      s.lifecycle.claim_escaped_delivery();
+      s.lifecycle.request_fatal_shutdown();
     });
 
     shared.finish_fatal_termination();

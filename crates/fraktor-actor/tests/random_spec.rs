@@ -241,7 +241,7 @@ fn empty_random_pool_routes_to_dead_letters() {
     let dead_letters = Arc::clone(&dead_letters);
     move || DeadLetterCollector { payloads: Arc::clone(&dead_letters) }
   }));
-  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
 
   let router = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
     pool: PoolKind::Random,

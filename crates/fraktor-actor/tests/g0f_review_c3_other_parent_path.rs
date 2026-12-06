@@ -60,8 +60,8 @@ fn g0f_review_c3_subscription_held_by_another_parent_path_survives() {
 
   // The same subscriber holds both parent subscriptions.
   let subscriber = probe.ref_handle();
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Left>()).expect("the probe is not null"));
-  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Right>()).expect("the probe is not null"));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Left>()));
+  assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Right>()));
 
   // Publish the child once, so its channel exists with the subscriber on it,
   // and take that first delivery off the queue.
@@ -71,7 +71,7 @@ fn g0f_review_c3_subscription_held_by_another_parent_path_survives() {
 
   // Remove only the left path; the right path still holds the subscription, so
   // the child must still reach the subscriber.
-  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Left>()).expect("the probe is not null"));
+  assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Left>()));
   bus.publish(Child);
 
   let second: Child = probe.fish_for_specific_message(wait(), |message| message.downcast_ref::<Child>().copied());

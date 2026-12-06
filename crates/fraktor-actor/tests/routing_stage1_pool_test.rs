@@ -157,7 +157,7 @@ fn broadcast_pool_delivers_to_all_routees_preserving_sender_without_unhandled() 
     let unhandled = Arc::clone(&unhandled);
     move || UnhandledCollector { events: Arc::clone(&unhandled) }
   }));
-  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
   let sender = system.actor_of(Props::new(|| IgnoringActor));
   let seen = Arc::new(Mutex::new(Vec::new()));
@@ -221,14 +221,14 @@ fn empty_pool_routes_normal_messages_to_dead_letters_not_unhandled() {
     let dead_letters = Arc::clone(&dead_letters);
     move || DeadLetterCollector { payloads: Arc::clone(&dead_letters) }
   }));
-  assert!(system.event_stream().subscribe(Some(dead_letter_collector), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(dead_letter_collector), EventClass::of::<DeadLetter>()));
 
   let unhandled = Arc::new(Mutex::new(Vec::new()));
   let unhandled_collector = system.actor_of(Props::new({
     let unhandled = Arc::clone(&unhandled);
     move || UnhandledCollector { events: Arc::clone(&unhandled) }
   }));
-  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
   let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
     pool: PoolKind::RoundRobin,
@@ -299,7 +299,7 @@ fn receive_timeout_and_not_influence_receive_timeout_are_routed_to_routees() {
     let unhandled = Arc::clone(&unhandled);
     move || UnhandledCollector { events: Arc::clone(&unhandled) }
   }));
-  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
   let timeouts = Arc::new(Mutex::new(Vec::new()));
   let quiet_pings = Arc::new(Mutex::new(Vec::new()));
@@ -456,14 +456,14 @@ fn broadcast_envelope_on_empty_pool_is_silently_dropped_without_dead_letter() {
     let dead_letters = Arc::clone(&dead_letters);
     move || DeadLetterCollector { payloads: Arc::clone(&dead_letters) }
   }));
-  assert!(system.event_stream().subscribe(Some(dead_letter_collector), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(dead_letter_collector), EventClass::of::<DeadLetter>()));
 
   let unhandled = Arc::new(Mutex::new(Vec::new()));
   let unhandled_collector = system.actor_of(Props::new({
     let unhandled = Arc::clone(&unhandled);
     move || UnhandledCollector { events: Arc::clone(&unhandled) }
   }));
-  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
   let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
     pool: PoolKind::RoundRobin,
@@ -499,7 +499,7 @@ fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
     let unhandled = Arc::clone(&unhandled);
     move || UnhandledCollector { events: Arc::clone(&unhandled) }
   }));
-  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()));
 
   let seen_identify = Arc::new(Mutex::new(0_usize));
   let router = system.actor_of(
@@ -545,7 +545,7 @@ fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_message
       *dead_letter_sink.lock().unwrap() += 1;
     }
   });
-  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
 
   let replies = Arc::new(Mutex::new(Vec::new()));
   let reply_sink = Arc::clone(&replies);
