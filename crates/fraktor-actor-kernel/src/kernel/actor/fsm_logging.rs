@@ -26,6 +26,12 @@ use crate::kernel::actor::FsmLogEntry;
 use crate::kernel::actor::FsmLogReader;
 use crate::kernel::message::Message;
 
+/// Records one processed event into the rolling log of a `LoggingFSM`,
+/// with the state and data it arrived in. Type-erased so that a machine
+/// whose data is not `Sync` stays `Send`; only a machine that asks for
+/// the log needs `D: Sync`.
+pub(super) type LogRecorder<S, D> = Box<dyn FnMut(&S, &D, &Message) + Send>;
+
 impl<S, D> Fsm<S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,
@@ -102,6 +108,21 @@ where
     let debug_event = self.logging_fsm && context.debug_settings().fsm();
     self.debug_event = debug_event;
     self.timer_state.with(|state| state.debug_event = debug_event);
+  }
+
+  /// Runs one event through the state functions as `LoggingFSM`'s
+  /// `processEvent` does: the logging before and after, around the
+  /// plain machine's handling.
+  pub(super) fn offer_logged(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    event: &Message,
+    reoffer: bool,
+    source: impl FnOnce(&ActorContext<'_>) -> String,
+  ) {
+    let before = self.before_processing(context, event, source);
+    self.offer_event(context, event, reoffer);
+    self.after_processing(context, before);
   }
 
   /// Runs the part of `LoggingFSM.processEvent` that comes before the

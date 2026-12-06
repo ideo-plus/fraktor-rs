@@ -97,7 +97,8 @@ pub(crate) fn finite_duration_text(duration: Duration) -> String {
     (1, "nanosecond"),
   ];
   let nanos = duration.as_nanos();
-  let (per_unit, unit) = UNITS.iter().copied().find(|(per_unit, _)| nanos % per_unit == 0).unwrap_or((1, "nanosecond"));
+  let (per_unit, unit) =
+    UNITS.iter().copied().find(|(per_unit, _)| nanos.is_multiple_of(*per_unit)).unwrap_or((1, "nanosecond"));
   let length = nanos / per_unit;
   let plural = if length == 1 { "" } else { "s" };
   alloc::format!("{length} {unit}{plural}")

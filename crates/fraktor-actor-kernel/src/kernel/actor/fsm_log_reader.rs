@@ -27,6 +27,9 @@ use fraktor_actor_port::sync::LockFactory;
 #[path = "fsm_log_reader_test.rs"]
 mod tests;
 
+/// The entries of a rolling log, oldest first, shared by its handles.
+type SharedEntries<S, D> = Arc<LockCell<VecDeque<Arc<FsmLogEntry<S, D>>>>>;
+
 /// A handle to the rolling event log of a logging
 /// [`Fsm`](crate::kernel::actor::Fsm).
 ///
@@ -40,7 +43,7 @@ mod tests;
 /// are lost on restart, as the original documents.
 pub struct FsmLogReader<S, D> {
   depth: usize,
-  entries: Arc<LockCell<VecDeque<Arc<FsmLogEntry<S, D>>>>>,
+  entries: SharedEntries<S, D>,
 }
 
 impl<S, D> Clone for FsmLogReader<S, D> {

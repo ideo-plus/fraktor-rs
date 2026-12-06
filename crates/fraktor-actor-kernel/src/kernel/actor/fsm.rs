@@ -83,12 +83,6 @@ static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 type StateFunction<S, D> =
   Box<dyn FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send>;
 
-/// Records one processed event into the rolling log of a `LoggingFSM`,
-/// with the state and data it arrived in. Type-erased so that a machine
-/// whose data is not `Sync` stays `Send`; only a machine that asks for
-/// the log needs `D: Sync`.
-pub(super) type LogRecorder<S, D> = Box<dyn FnMut(&S, &D, &Message) + Send>;
-
 /// A transition handler: hears every reported move from one state to another,
 /// with the data before and after the move.
 type PlainTransitionHandler<S, D> = Box<dyn FnMut(&mut ActorContext<'_>, &S, &S, &D, &D) + Send>;
@@ -158,7 +152,7 @@ pub struct Fsm<S, D> {
   pub(super) data_display: Option<fn(&D) -> String>,
   pub(super) logging_fsm: bool,
   pub(super) debug_event: bool,
-  pub(super) rolling_log: Option<LogRecorder<S, D>>,
+  pub(super) rolling_log: Option<crate::kernel::actor::fsm_logging::LogRecorder<S, D>>,
   #[cfg(feature = "test-support")]
   pub(super) handle: Option<FsmHandle<S, D>>,
   #[cfg(feature = "test-support")]
@@ -539,7 +533,7 @@ where
   /// data, replies, and timeout are not applied; only its timer
   /// operations and its `whenUnhandled` change are, because the first
   /// answer already decided the move.
-  fn offer_event(&mut self, context: &mut ActorContext<'_>, event: &Message, reoffer: bool) -> bool {
+  pub(super) fn offer_event(&mut self, context: &mut ActorContext<'_>, event: &Message, reoffer: bool) -> bool {
     // The guard flushes the timer operations the handlers queued if one
     // of them panics, before the executor reads the failure: a cancel
     // takes effect and a start is scheduled at its call time, as
@@ -779,8 +773,7 @@ where
           | FsmTimerKind::FixedDelay => crate::kernel::actor::FsmTimerMode::FixedDelay,
           | FsmTimerKind::FixedRate => crate::kernel::actor::FsmTimerMode::FixedRate,
         };
-        // `TestFSMRef`'s timer calls go through the machine's own
-        // `startTimer`, which logs before it checks the delay.
+        // `TestFSMRef` goes through `startTimer`, which logs first.
         crate::kernel::actor::fsm_view::note_setting(&self.timer_state, name, message, *delay, mode);
         let invalid_period = matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) && delay.is_zero();
         if invalid_period || check_max_delay(tick_duration, *delay).is_err() {
@@ -1038,9 +1031,7 @@ where
           // A timer receipt is an ordinary receipt for the state
           // timer: it cancels it and advances the generation.
           self.cancel_state_timer_with_context(context);
-          let before = self.before_processing(context, &timer_message, |_| alloc::format!("timer {name}"));
-          self.offer_event(context, &timer_message, false);
-          self.after_processing(context, before);
+          self.offer_logged(context, &timer_message, false, |_| alloc::format!("timer {name}"));
         },
         | FsmTimerMark::StateTimeout { generation, .. } => {
           if self.state_generation != generation {
@@ -1050,9 +1041,7 @@ where
           // advances the generation, as in Pekko: the timer still
           // reads as active until the next ordinary message.
           let event = Message::with_display(StateTimeout);
-          let before = self.before_processing(context, &event, |_| String::from("state timeout"));
-          self.offer_event(context, &event, true);
-          self.after_processing(context, before);
+          self.offer_logged(context, &event, true, |_| String::from("state timeout"));
         },
       }
       return;
@@ -1077,9 +1066,7 @@ where
     // subscribe, unsubscribe, and listener-terminated receipts above
     // are the exceptions Pekko names, and they return before this point.
     self.cancel_state_timer_with_context(context);
-    let before = self.before_processing(context, &message, |context| alloc::format!("{}", context.sender()));
-    self.offer_event(context, &message, true);
-    self.after_processing(context, before);
+    self.offer_logged(context, &message, true, |context| alloc::format!("{}", context.sender()));
   }
 
   fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
