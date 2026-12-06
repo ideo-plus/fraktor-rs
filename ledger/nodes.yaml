@@ -4281,10 +4281,10 @@ nodes:
     module: actor-tests
     class: LoggingReceiveSpec
     test_cases_approx: 9
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と、Supervision と LifeCycle のログを照合する2件（#1181、LifeCycle の `now supervising TestActor[<パス>]` の全文は #1332）を移植した。
+    reason: null
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4293,13 +4293,14 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 9
+    passing: 9
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest
   # v2.0.0 追加（#556）。

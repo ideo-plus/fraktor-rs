@@ -22,6 +22,7 @@
 
 //! The view an actor gets while it handles one message.
 
+use crate::kernel::actor::logging::{ActorLogClass, Mdc};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
@@ -29,6 +30,7 @@ use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::BehaviorStack;
 use crate::kernel::actor::DeathPactException;
+use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::DeliveryToken;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
@@ -73,6 +75,7 @@ pub struct ActorContext<'a> {
   stack: &'a mut BehaviorStack,
   local: &'a mut CellLocalState,
   current_message: Option<(Message, u64)>,
+  delivery_mdc: Option<Mdc>,
   death_pact: Option<DeathPactException>,
 }
 
@@ -84,7 +87,7 @@ impl<'a> ActorContext<'a> {
     stack: &'a mut BehaviorStack,
     local: &'a mut CellLocalState,
   ) -> Self {
-    Self { self_ref, sender, shared, stack, local, current_message: None, death_pact: None }
+    Self { self_ref, sender, shared, stack, local, current_message: None, delivery_mdc: None, death_pact: None }
   }
 
   /// Ends the context and gives back the sender it was lent together with any
@@ -227,6 +230,28 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Returns the event stream of the system, if one is set.
+  /// Returns the `pekko.actor.debug` settings of the system.
+  pub(crate) fn debug_settings(&self) -> DebugSettings {
+    self.shared.debug_settings()
+  }
+
+  /// Returns the class of the running actor, as Pekko's `clazz(actor)`.
+  pub(crate) fn actor_log_class(&self) -> Option<ActorLogClass> {
+    self.shared.actor_log_class(self.self_ref)
+  }
+
+  /// Records the diagnostic context a `DiagnosticActorLogging` actor gave for
+  /// the message being handled.
+  pub(crate) fn set_delivery_mdc(&mut self, mdc: Mdc) {
+    self.delivery_mdc = Some(mdc);
+  }
+
+  /// Returns the diagnostic context of the message being handled, when the
+  /// actor is a `DiagnosticActorLogging` one.
+  pub(crate) fn delivery_mdc(&self) -> Option<&Mdc> {
+    self.delivery_mdc.as_ref()
+  }
+
   pub(crate) fn event_stream(&self) -> Option<EventStream> {
     self.shared.event_stream()
   }
@@ -288,6 +313,7 @@ impl<'a> ActorContext<'a> {
     }
     restore.finish();
     self.current_message = None;
+    self.delivery_mdc = None;
   }
 
   /// Puts the message being handled aside, with its sender, until
