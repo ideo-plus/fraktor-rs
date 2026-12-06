@@ -80,7 +80,10 @@ jobs:
     needs: changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.should_run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A registry change verifies every spec: about 10 minutes in run
+    # 47662272250, with execution_permit.qnt cut at 90 seconds. Its bound is
+    # 300 seconds now (#1569); 30 minutes fits that on a runner twice as slow.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
