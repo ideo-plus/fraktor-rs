@@ -874,13 +874,16 @@ impl Actor for MessageReadingParent {
   }
 }
 
+/// The name of a failed child and the message its cause carries.
+type ChildMessage = (String, Option<String>);
+
 // A Throwable thrown without a message has a null getMessage. A panic whose
 // value carries no text is that failure here: the cause the decider reads
 // has no message, where a panic with text keeps it.
 #[test]
 fn r12_panic_without_text_reaches_the_decider_without_a_message() {
   let mut system = new_system("CauseR9");
-  let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+  let seen: Arc<Mutex<Vec<ChildMessage>>> = Arc::new(Mutex::new(Vec::new()));
   let strategy = SupervisorStrategy::one_for_one(3).with_decider({
     let seen = Arc::clone(&seen);
     move |child, cause| {
