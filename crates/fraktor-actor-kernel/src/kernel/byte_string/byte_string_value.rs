@@ -719,6 +719,16 @@ impl ByteString {
     }
   }
 
+  /// Decodes the bytes in `from..until` as UTF-8, as
+  /// [`decode_string`](Self::decode_string) does. A range past the end is cut
+  /// at the end; an empty or inverted range gives the empty string.
+  ///
+  /// Corresponds to Pekko's `decodeString(StandardCharsets.UTF_8, from, until)`.
+  #[must_use]
+  pub fn decode_string_range(&self, from: usize, until: usize) -> String {
+    self.slice(from, until).decode_string()
+  }
+
   /// Decodes the bytes as UTF-8, replacing malformed sequences with U+FFFD.
   ///
   /// Corresponds to Pekko's `decodeString(StandardCharsets.UTF_8)`.

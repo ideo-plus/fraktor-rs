@@ -2861,6 +2861,101 @@ mod fixed_cases {
     }
   }
 
+  // "ByteString.decodeString over a range" must (L1845). A negative `from` or
+  // `until` of the original clamps to `0`, the same as `usize`'s `0`. The
+  // expected strings come from `reference_decode_utf8`, the JDK's replacement.
+  mod decode_string_over_a_range {
+    use super::{copy_of, join, ByteString};
+    use crate::reference_decode_utf8;
+
+    fn representations(bytes: &[u8]) -> Vec<(&'static str, ByteString)> {
+      let full = copy_of(bytes);
+      let mut values = vec![("compact", full.compact()), ("whole", full.clone())];
+      if !bytes.is_empty() {
+        values.push(("sliced", join([copy_of(&[0x7f, 0x7f]), full.clone(), copy_of(&[0x7f])]).drop(2).drop_right(1)));
+        values.push(("per-byte rope", join(bytes.chunks(1).map(copy_of))));
+      }
+      if bytes.len() >= 2 {
+        values.push(("two fragments", join([copy_of(&bytes[..1]), copy_of(&bytes[1..])])));
+      }
+      values
+    }
+
+    const TEXTS: [&str; 6] =
+      ["", "a", "hello world", "Content-Type: application/json", "héllo wörld", "\u{e9}\u{e8}\u{ea}"];
+
+    // "decode the same string as slice(...).decodeString" (L1861)
+    #[test]
+    fn decodes_the_same_string_as_slice_decode_string() {
+      for text in TEXTS {
+        let bytes = text.as_bytes();
+        let n = bytes.len();
+        for (name, bs) in representations(bytes) {
+          for from in 0..=n {
+            for until in 0..=n + 1 {
+              let (start, end) = (from, until.min(n));
+              let expected = if start >= end { String::new() } else { reference_decode_utf8(&bytes[start..end]) };
+              let clue = format!("[{text}], {name}, from {from}, until {until}");
+              assert_eq!(bs.decode_string_range(from, until), expected, "{clue}");
+              let sliced_decoded = if start >= end { String::new() } else { bs.slice(start, end).decode_string() };
+              assert_eq!(bs.decode_string_range(from, until), sliced_decoded, "{clue}");
+            }
+          }
+        }
+      }
+    }
+
+    // "return the empty string for an empty or inverted range" (L1880). The
+    // original's `(-5, -1)` is `(0, 0)`.
+    #[test]
+    fn returns_the_empty_string_for_an_empty_or_inverted_range() {
+      let bs = copy_of(b"hello");
+      assert_eq!(bs.decode_string_range(2, 2), "");
+      assert_eq!(bs.decode_string_range(3, 1), "");
+      assert_eq!(bs.decode_string_range(10, 20), "");
+      assert_eq!(bs.decode_string_range(0, 0), "");
+      assert_eq!(ByteString::empty().decode_string_range(0, 1), "");
+    }
+
+    // "clamp a range that runs past the end" (L1889). The original's `(-3, 2)` is
+    // `(0, 2)`.
+    #[test]
+    fn clamps_a_range_that_runs_past_the_end() {
+      let bs = copy_of(b"hello");
+      assert_eq!(bs.decode_string_range(3, 99), "lo");
+      assert_eq!(bs.decode_string_range(0, 2), "he");
+    }
+
+    // "decode a multi-byte character that spans two fragments" (L1895)
+    #[test]
+    fn decodes_a_multi_byte_character_that_spans_two_fragments() {
+      let bytes = "aéb".as_bytes();
+      let split = join([copy_of(&bytes[..2]), copy_of(&bytes[2..])]);
+      assert_eq!(split.decode_string_range(0, bytes.len()), "aéb");
+      assert_eq!(split.decode_string_range(1, 3), "é");
+    }
+
+    // "decode every range of a fragmented ByteString, within and across fragments" (L1907)
+    #[test]
+    fn decodes_every_range_of_a_fragmented_byte_string_within_and_across_fragments() {
+      let text = "Content-Type: application/json; charset=utf-8 \u{e9}\u{e8}\u{ea} \u{4f60}\u{597d}";
+      let bytes = text.as_bytes();
+      let n = bytes.len();
+      for frag_size in [1, 2, 3, 5, 16] {
+        let rope = join(bytes.chunks(frag_size).map(copy_of));
+        for from in 0..=n {
+          for until in from..=n {
+            assert_eq!(
+              rope.decode_string_range(from, until),
+              reference_decode_utf8(&bytes[from..until]),
+              "fragSize {frag_size}, from {from}, until {until}"
+            );
+          }
+        }
+      }
+    }
+  }
+
   // "ByteStrings.byteAtUnchecked" must (L2045). The original reads with
   // `rope(i)`, which is `apply` and here `get(i)`.
   mod byte_strings_byte_at_unchecked {
