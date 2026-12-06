@@ -86,10 +86,10 @@ nodes:
     module: actor-testkit-typed
     class: ActorTestKitTest
     test_cases_approx: 4
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典4件のうち L60（testKitShouldSpawnActor）を actor_test_kit_java_test.rs へ移植して通る。L49（systemNameShouldComeFromGivenClassName）は ActorTestKit::new が scrubActorSystemName で名前を整形しない不具合（#1661）のため #[ignore] 付きで配置しており移植済みには数えない。残る2件（L34 JUnit 拡張由来名・L39 呼び出しスタック由来名）は未移植のまま総数に含める。'
   needs:
     testkit: ['actor-test-kit', 'log-capturing']
     premise_flags: []
@@ -98,13 +98,13 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/actor_test_kit_java_test.rs
   goal: null
 - id: actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/AsyncTestingExampleSpec.scala
   name: actor-testkit-typed:AsyncTestingExampleSpec
