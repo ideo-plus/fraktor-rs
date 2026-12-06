@@ -19,6 +19,7 @@
 
 #![cfg_attr(not(test), deny(clippy::expect_used))]
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -31,6 +32,10 @@ use crate::kernel::actor::Transition;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
+/// A termination handler: hears why the machine stopped, with the state
+/// and data it stopped in.
+pub(super) type TerminationHandler<S, D> = Box<dyn FnMut(&mut ActorContext<'_>, &FsmStopReason, &S, &D) + Send>;
+
 pub(super) enum Termination {
   Stop(FsmStopReason),
   FailedTransition(FsmStopReason),
@@ -41,6 +46,33 @@ where
   S: Clone + PartialEq + Send + Sync + 'static,
   D: Send + 'static,
 {
+  /// Sets the handler called when the machine stops, replacing the one set
+  /// before.
+  ///
+  /// Mirrors `FSM.onTermination(terminationHandler)` as `AbstractFSM`'s
+  /// `onTermination(FSMStopBuilder)` exposes it to Java: the handler
+  /// receives the fields of the original's `StopEvent`, the reason, the
+  /// state name, and the state data. A handler that matches only some
+  /// reasons does nothing for the others, as the original's partial
+  /// function is not defined for them.
+  ///
+  /// The handler runs at the end of the machine's `terminate`, once per
+  /// recorded stop reason, after the timers are cancelled and the stopping
+  /// state is in place: so the state and data are the ones the stop named,
+  /// the new data of `stop_with_reason_and_data` included. A stop from a
+  /// state function sends the recorded replies before the handler runs and
+  /// stops the actor after it. A stop from outside the machine reaches it
+  /// with [`FsmStopReason::Shutdown`] from `post_stop`, as does a restart.
+  /// A `goto` into a state with no state function calls it with the
+  /// failure `Next state ... does not exist`, and the actor keeps running.
+  /// No transition handler and no listener hears a stop.
+  pub fn on_termination<F>(&mut self, handler: F)
+  where
+    F: FnMut(&mut ActorContext<'_>, &FsmStopReason, &S, &D) + Send + 'static,
+  {
+    self.termination_handler = Some(Box::new(handler));
+  }
+
   /// Ends the machine's timers as Pekko's `terminate` does: it works
   /// only while no stop reason is recorded. It logs a failure reason,
   /// a missing state or an explicit `Failure` stop, before cancelling
