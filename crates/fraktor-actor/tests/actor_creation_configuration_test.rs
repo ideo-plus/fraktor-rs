@@ -31,7 +31,7 @@ use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
 };
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, ConfigurationException, DebugSettings, IllegalStateException,
+  Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, DebugSettings, IllegalStateException,
   InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
@@ -238,6 +238,47 @@ fn unsupported_builtin_names_are_configuration_errors() {
   }
   for id in ["bounded"] {
     assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
+  }
+}
+
+// `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a
+// `bounded-capacity:N` name into `BoundedMailbox(N, Duration.Zero)` without
+// reading the configuration: the queue holds N messages whatever
+// `default-mailbox` sets, and with a zero push time-out the next one goes to
+// dead letters on the sender's thread (`Mailbox.scala:584-591`).
+#[test]
+fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
+  struct Probe(usize);
+  struct Silent;
+
+  impl Actor for Silent {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  }
+
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(2, 0));
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("BoundedCapacityNames", Arc::new(ChannelBoundary::new()), setup);
+  let refused = Arc::new(Mutex::new(Vec::new()));
+  let seen = Arc::clone(&refused);
+  let listener = system.function_ref("refused", move |_: &ActorRef, message: Message| {
+    if let Some(probe) =
+      message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<Probe>())
+    {
+      seen.lock().unwrap().push(probe.0);
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
+  for capacity in [1, 3, 5] {
+    let name = format!("bounded-capacity:{capacity}");
+    let actor = system
+      .try_actor_of(Props::new(|| Silent).with_mailbox(&name), None)
+      .expect("a bounded-capacity name is built in");
+    for position in 1..=capacity + 1 {
+      actor.tell(Probe(position), actor.clone());
+    }
+    system.run_until_idle();
+    assert_eq!(std::mem::take(&mut *refused.lock().unwrap()), vec![capacity + 1], "{name}");
   }
 }
 
