@@ -99,7 +99,8 @@ use crate::kernel::{
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
+    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, RestartWindow,
+    SupervisorStrategy,
   },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
@@ -559,13 +560,19 @@ impl SystemTerminationCallbacks {
     Self { pending: Some(Vec::new()) }
   }
 
-  fn register(&mut self, callback: SystemTerminationCallback) -> Result<(), RejectedExecutionException> {
+  /// Takes `callback` while the list accepts registrations. A closed list
+  /// hands the callback back with the refusal, so the caller drops it
+  /// outside the lock that guards this list.
+  fn register(
+    &mut self,
+    callback: SystemTerminationCallback,
+  ) -> Result<(), (RejectedExecutionException, SystemTerminationCallback)> {
     match &mut self.pending {
       | Some(callbacks) => {
         callbacks.push(callback);
         Ok(())
       },
-      | None => Err(RejectedExecutionException::actor_system_already_terminated()),
+      | None => Err((RejectedExecutionException::actor_system_already_terminated(), callback)),
     }
   }
 
@@ -680,6 +687,24 @@ enum SystemGuardianPhase {
 enum RouterHeadMode {
   Pool { routee_props: Box<Props> },
   Group,
+}
+
+impl RouterHeadMode {
+  /// Returns the strategy the head applies to its children.
+  ///
+  /// A pool escalates every failure of a routee to the router's parent, as
+  /// `RouterPoolActor` does with `Pool.defaultSupervisorStrategy`
+  /// (`OneForOneStrategy() { case _ => Escalate }`). A group has no child
+  /// routees and keeps the actor's default, as `RouterActor` does.
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    match self {
+      | Self::Pool { .. } => {
+        SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
+          .with_decider(|_, _| Directive::Escalate)
+      },
+      | Self::Group => SupervisorStrategy::default_strategy(),
+    }
+  }
 }
 
 struct PoolRoutees {
@@ -801,6 +826,10 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
     if let Some(routed) = &self.routed {
       routed.set_routees(Vec::new());
     }
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.mode.supervisor_strategy()
   }
 
   fn pre_restart(
@@ -2104,7 +2133,15 @@ impl SharedTables {
   }
 
   /// Registers `callback` to run once when the system terminates.
-  pub(crate) fn register_system_termination<F>(&self, callback: F) -> Result<(), RejectedExecutionException>
+  ///
+  /// A refused callback comes back with the refusal, without running. The
+  /// caller drops it once it has let go of the executor, so a capture whose
+  /// `Drop` calls the system back does not wait for a lock its own thread
+  /// holds.
+  pub(crate) fn register_system_termination<F>(
+    &self,
+    callback: F,
+  ) -> Result<(), (RejectedExecutionException, SystemTerminationCallback)>
   where
     F: FnOnce() + Send + 'static,
   {
@@ -4077,7 +4114,7 @@ impl SharedTables {
     let path = head.path().with_child(&self.next_child_name(head));
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
-    match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit) {
+    match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Inherited) {
       | Ok(routee) => routee,
       | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
       | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
@@ -9225,7 +9262,7 @@ impl SharedTables {
           | None => alloc::format!("{message:?}"),
         },
       };
-      let text = alloc::format!("unhandled message from Actor[{}]: {message_text}", sender.path());
+      let text = alloc::format!("unhandled message from {sender}: {message_text}");
       sink.publish(&Warning::new(source, ACTOR_LOG_CLASS, &text));
     }
   }
@@ -9371,6 +9408,25 @@ impl Executor {
       return Self::with_reused_permit(gate.executor(), work);
     }
     Self::with_permit(gate, gate.take_permit(), declared, work)
+  }
+
+  /// Registers `callback` to run once when the system behind `gate`
+  /// terminates.
+  ///
+  /// The registration is refused once the callbacks have started, as Pekko's
+  /// `TerminationCallbacks.add` refuses (`ActorSystem.scala:1335-1363`). A
+  /// refused callback never runs, and it is dropped after the lend returns:
+  /// no lock of the executor is held then, and the permit is given back
+  /// unless a caller further out holds it, so a capture whose `Drop` calls
+  /// the system back returns (#1414).
+  pub(crate) fn register_on_termination<F>(gate: &GatedExecutor, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    Self::lend(gate, |executor| executor.register_system_termination(callback)).map_err(|(error, refused)| {
+      drop(refused);
+      error
+    })
   }
 
   /// Runs `work` on the executor behind `gate` when no other thread holds

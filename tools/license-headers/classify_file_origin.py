@@ -55,6 +55,7 @@ from header_core import SPDX_APACHE, notice_hash, strip_header_for_scan
 from notice_render import render_pekko_notice_lines
 from origin_decisions import DECISIONS_DEFAULT, apply_decisions, load_decisions
 from origin_evidence import H1_KINDS, classify, evidence_path
+from origin_inherit import keep_header_notices, keep_pekko_verdicts
 from origin_pekko import open_pekko, source_files, third_party_evidence
 
 RELOCATE_TABLE = Path("docs") / "baseline" / "v2.0.0-port-targets.tsv"
@@ -152,20 +153,14 @@ def target_files(repo):
 NEW_FILE_REASON = "新規ファイル：前の一覧に無いファイルは、自作も含めて Apache-2.0 とする（元帥の規則、2026-11-26）"
 
 
-def previous_rows(path):
-    """既存の一覧 TSV を path → (要確認, 要確認の理由, 付けるSPDX, 決定の出典) で
-    読む。ファイルが無ければ空。"""
+def previous_cells(path):
+    """既存の一覧 TSV を path → 列名→値 で読む。ファイルが無ければ空。"""
     if not path.is_file():
         return {}
     lines = path.read_text(encoding="utf-8").splitlines()
     if not lines:
         return {}
     header = lines[0].split("\t")
-    path_i = header.index("path")
-    flag_i = header.index("要確認")
-    reason_i = header.index("要確認の理由")
-    spdx_i = header.index("付けるSPDX")
-    source_i = header.index("決定の出典")
     out = {}
     for number, line in enumerate(lines[1:], start=2):
         if not line:
@@ -173,8 +168,15 @@ def previous_rows(path):
         cells = line.split("\t")
         if len(cells) != len(header):
             raise SystemExit(f"{path}:{number}: 列の数が {len(cells)} で、見出しの {len(header)} と合わない")
-        out[cells[path_i]] = (cells[flag_i], cells[reason_i], cells[spdx_i], cells[source_i])
+        out[cells[header.index("path")]] = dict(zip(header, cells))
     return out
+
+
+def previous_rows(path):
+    """既存の一覧 TSV を path → (要確認, 要確認の理由, 付けるSPDX, 決定の出典) で
+    読む。ファイルが無ければ空。"""
+    columns = ("要確認", "要確認の理由", "付けるSPDX", "決定の出典")
+    return {rel: tuple(cells[c] for c in columns) for rel, cells in previous_cells(path).items()}
 
 
 def mark_new_files(rows, previous):
@@ -260,9 +262,8 @@ def mask_moved(text, moved):
     return text
 
 
-def build_notice_hashes(rows, decided, origins, pekko):
-    """C6 用の `表示のハッシュ` を計算する（crates の Apache-2.0 / 外部式の行のみ）。"""
-    hashes = {}
+def notice_renderer(pekko):
+    """原典ファイルと第三者の表示から、ヘッダーへ写す表示のハッシュを計算する関数。"""
 
     def read_source(rel_path):
         return (pekko.tree / rel_path).read_text(encoding="utf-8", errors="replace")
@@ -270,12 +271,19 @@ def build_notice_hashes(rows, decided, origins, pekko):
     def resolve_third_party(owner, filename):
         return pekko.third_party_blocks.get((owner, filename), [])
 
+    def render(sources, third):
+        return notice_hash(render_pekko_notice_lines(sources, third, read_source, resolve_third_party))
+
+    return render
+
+
+def build_notice_hashes(rows, decided, origins, render):
+    """C6 用の `表示のハッシュ` を計算する（crates の Apache-2.0 / 外部式の行のみ）。"""
+    hashes = {}
     for rel, scope, _verdict, _kind, _snippet, _flag, _reason in rows:
         spdx = decided[rel][0]
         if scope == "crates" and (spdx == SPDX_APACHE or spdx.startswith(f"{SPDX_APACHE} AND ")):
-            sources, third = origins[rel]
-            lines = render_pekko_notice_lines(sources, third, read_source, resolve_third_party)
-            hashes[rel] = notice_hash(lines)
+            hashes[rel] = render(*origins[rel])
         else:
             hashes[rel] = ""
     return hashes
@@ -375,10 +383,14 @@ def main(argv=None):
     with open_pekko(args.pekko.resolve(), args.pekko_tree) as pekko:
         ledger = ledger_index(repo)
         rows, texts = build_rows(repo, ledger, pekko)
+        previous = previous_cells(repo / MANIFEST_DEFAULT)
+        rows = keep_pekko_verdicts(rows, previous)
         rows = mark_new_files(rows, previous_rows(repo / MANIFEST_DEFAULT))
         decided = apply_decisions(rows, load_decisions(decisions_path), decisions_path.name)
         origins = build_origins(rows, texts, ledger, pekko)
-        hashes = build_notice_hashes(rows, decided, origins, pekko)
+        render = notice_renderer(pekko)
+        hashes = build_notice_hashes(rows, decided, origins, render)
+        origins, hashes = keep_header_notices(repo, rows, origins, hashes, previous, render)
     text = render_tsv(rows, decided, origins, hashes, moved_ids(repo))
     if args.check:
         committed_bytes = (repo / MANIFEST_DEFAULT).read_bytes()
