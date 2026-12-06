@@ -39,7 +39,12 @@ on:
         default: ""
 
 env:
-  MBT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
+  # The factor the test kits dilate their waits by (#1586), Pekko's
+  # pekko.test.timefactor. Tests are written with times that pass locally at
+  # the default of 1. The GitHub and self-hosted runners ran the tests of
+  # `cargo test` in the same 145 s on 2026-12-06, so both get the same factor.
+  FRAKTOR_TEST_TIME_FACTOR: "3"
+  MBT_BASE_SHA:${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
 
 jobs:
   check:
