@@ -18,8 +18,11 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::ByteOrder;
-use crate::kernel::{byte_string::ByteChunk, sync::Arc};
+use super::{ByteIteratorInputStream, ByteOrder};
+use crate::kernel::{
+  byte_string::{ByteChunk, ByteString},
+  sync::Arc,
+};
 
 #[cfg(test)]
 #[path = "byte_iterator_value_test.rs"]
@@ -62,8 +65,116 @@ impl ByteIterator {
   }
 
   /// Returns whether a byte is left to read.
-  pub(crate) fn has_next(&self) -> bool {
+  ///
+  /// Corresponds to Pekko's `hasNext`.
+  #[must_use]
+  pub fn has_next(&self) -> bool {
     self.current < self.chunks.len()
+  }
+
+  /// Returns the next byte without consuming it, or `None` when no byte is
+  /// left.
+  ///
+  /// Corresponds to Pekko's `head`, which throws where this returns `None`.
+  #[must_use]
+  pub fn head(&self) -> Option<u8> {
+    self.chunks.get(self.current).map(|chunk| chunk.as_slice()[self.offset])
+  }
+
+  /// Returns an iterator over the bytes from `from` to `until`, counted from
+  /// the current position. A range past the end is cut at the end.
+  ///
+  /// Corresponds to Pekko's `slice(from, until)`.
+  #[must_use]
+  pub fn slice(mut self, from: usize, until: usize) -> Self {
+    self.skip_bytes(from);
+    self.prefix(until.saturating_sub(from))
+  }
+
+  /// Splits the bytes left into the longest prefix whose bytes all satisfy
+  /// `pred`, and the rest.
+  ///
+  /// Corresponds to Pekko's `span(p)`.
+  #[must_use]
+  pub fn span(mut self, mut pred: impl FnMut(u8) -> bool) -> (Self, Self) {
+    let count = self.clone().take_while(|&byte| pred(byte)).count();
+    let prefix = self.prefix(count);
+    self.skip_bytes(count);
+    (prefix, self)
+  }
+
+  /// Moves up to `len` bytes into `dest` from index `start` on, never past
+  /// the end of `dest`, and returns how many it moved.
+  ///
+  /// Corresponds to Pekko's `copyToArray(xs, start, len)`.
+  pub fn copy_to_array(&mut self, dest: &mut [u8], start: usize, len: usize) -> usize {
+    let count = len.min(dest.len().saturating_sub(start));
+    if count == 0 {
+      return 0;
+    }
+    self.copy_into(&mut dest[start..start + count])
+  }
+
+  /// Reads the next `dest.len()` bytes into `dest`. When fewer bytes are left
+  /// it returns `None` and consumes nothing.
+  ///
+  /// Corresponds to Pekko's `getBytes(xs, offset, n)` over `xs[offset..offset
+  /// + n]`, which throws `NoSuchElementException` where this returns `None`.
+  pub fn get_bytes_into(&mut self, dest: &mut [u8]) -> Option<()> {
+    if self.remaining_up_to(dest.len()) < dest.len() {
+      return None;
+    }
+    self.copy_into(dest);
+    Some(())
+  }
+
+  /// Reads the next `n` bytes. When fewer bytes are left it returns `None`
+  /// and consumes nothing.
+  ///
+  /// Corresponds to Pekko's `getBytes(n)`.
+  pub fn get_bytes(&mut self, n: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0_u8; n];
+    self.get_bytes_into(&mut bytes)?;
+    Some(bytes)
+  }
+
+  /// Reads the next `n` bytes as a byte string that shares the arrays. When
+  /// fewer bytes are left it returns `None` and consumes nothing.
+  ///
+  /// Corresponds to Pekko's `getByteString(n)`.
+  pub fn get_byte_string(&mut self, n: usize) -> Option<ByteString> {
+    if self.remaining_up_to(n) < n {
+      return None;
+    }
+    let bytes = ByteString::from_chunks(self.clone().prefix(n).chunks);
+    self.skip_bytes(n);
+    Some(bytes)
+  }
+
+  /// Returns a stream that reads from this iterator: what the stream reads,
+  /// the iterator no longer yields.
+  ///
+  /// Corresponds to Pekko's `asInputStream`.
+  pub fn as_input_stream(&mut self) -> ByteIteratorInputStream<'_> {
+    ByteIteratorInputStream::new(self)
+  }
+
+  // The first `count` bytes left, at most, as an iterator over the same
+  // arrays.
+  fn prefix(&self, count: usize) -> Self {
+    let mut chunks = Vec::new();
+    let mut left = count;
+    let mut offset = self.offset;
+    for chunk in self.chunks.get(self.current..).unwrap_or_default() {
+      if left == 0 {
+        break;
+      }
+      let take = (chunk.len() - offset).min(left);
+      chunks.push(chunk.range(offset, take));
+      left -= take;
+      offset = 0;
+    }
+    Self::over_chunks(chunks)
   }
 
   /// Returns how many bytes are left to read.
@@ -142,6 +253,97 @@ impl ByteIterator {
   /// eight bytes are left it returns `None` and consumes nothing.
   pub fn get_long(&mut self, byte_order: ByteOrder) -> Option<i64> {
     self.read_number(byte_order).map(i64::from_be_bytes)
+  }
+
+  /// Reads the next four bytes as an `f32` in `byte_order`.
+  ///
+  /// Corresponds to Pekko's `getFloat(implicit byteOrder)`. When fewer than
+  /// four bytes are left it returns `None` and consumes nothing.
+  pub fn get_float(&mut self, byte_order: ByteOrder) -> Option<f32> {
+    self.read_number(byte_order).map(f32::from_be_bytes)
+  }
+
+  /// Reads the next eight bytes as an `f64` in `byte_order`.
+  ///
+  /// Corresponds to Pekko's `getDouble(implicit byteOrder)`. When fewer than
+  /// eight bytes are left it returns `None` and consumes nothing.
+  pub fn get_double(&mut self, byte_order: ByteOrder) -> Option<f64> {
+    self.read_number(byte_order).map(f64::from_be_bytes)
+  }
+
+  /// Reads `dest.len()` numbers of 2 bytes each, in `byte_order`, into
+  /// `dest`. When fewer bytes are left it returns `None` and consumes
+  /// nothing.
+  ///
+  /// Corresponds to Pekko's `getShorts(xs, offset, n)` over `xs[offset..offset + n]`.
+  pub fn get_shorts(&mut self, dest: &mut [i16], byte_order: ByteOrder) -> Option<()> {
+    if self.remaining_up_to(dest.len().saturating_mul(2)) < dest.len().saturating_mul(2) {
+      return None;
+    }
+    for slot in dest {
+      *slot = self.read_number(byte_order).map(i16::from_be_bytes)?;
+    }
+    Some(())
+  }
+
+  /// Reads `dest.len()` numbers of 4 bytes each, in `byte_order`, into
+  /// `dest`. When fewer bytes are left it returns `None` and consumes
+  /// nothing.
+  ///
+  /// Corresponds to Pekko's `getInts(xs, offset, n)` over `xs[offset..offset + n]`.
+  pub fn get_ints(&mut self, dest: &mut [i32], byte_order: ByteOrder) -> Option<()> {
+    if self.remaining_up_to(dest.len().saturating_mul(4)) < dest.len().saturating_mul(4) {
+      return None;
+    }
+    for slot in dest {
+      *slot = self.read_number(byte_order).map(i32::from_be_bytes)?;
+    }
+    Some(())
+  }
+
+  /// Reads `dest.len()` numbers of 8 bytes each, in `byte_order`, into
+  /// `dest`. When fewer bytes are left it returns `None` and consumes
+  /// nothing.
+  ///
+  /// Corresponds to Pekko's `getLongs(xs, offset, n)` over `xs[offset..offset + n]`.
+  pub fn get_longs(&mut self, dest: &mut [i64], byte_order: ByteOrder) -> Option<()> {
+    if self.remaining_up_to(dest.len().saturating_mul(8)) < dest.len().saturating_mul(8) {
+      return None;
+    }
+    for slot in dest {
+      *slot = self.read_number(byte_order).map(i64::from_be_bytes)?;
+    }
+    Some(())
+  }
+
+  /// Reads `dest.len()` numbers of 4 bytes each, in `byte_order`, into
+  /// `dest`. When fewer bytes are left it returns `None` and consumes
+  /// nothing.
+  ///
+  /// Corresponds to Pekko's `getFloats(xs, offset, n)` over `xs[offset..offset + n]`.
+  pub fn get_floats(&mut self, dest: &mut [f32], byte_order: ByteOrder) -> Option<()> {
+    if self.remaining_up_to(dest.len().saturating_mul(4)) < dest.len().saturating_mul(4) {
+      return None;
+    }
+    for slot in dest {
+      *slot = self.read_number(byte_order).map(f32::from_be_bytes)?;
+    }
+    Some(())
+  }
+
+  /// Reads `dest.len()` numbers of 8 bytes each, in `byte_order`, into
+  /// `dest`. When fewer bytes are left it returns `None` and consumes
+  /// nothing.
+  ///
+  /// Corresponds to Pekko's `getDoubles(xs, offset, n)` over `xs[offset..offset + n]`.
+  pub fn get_doubles(&mut self, dest: &mut [f64], byte_order: ByteOrder) -> Option<()> {
+    if self.remaining_up_to(dest.len().saturating_mul(8)) < dest.len().saturating_mul(8) {
+      return None;
+    }
+    for slot in dest {
+      *slot = self.read_number(byte_order).map(f64::from_be_bytes)?;
+    }
+    Some(())
   }
 
   // Reads the next `N` bytes, most significant first, across array boundaries.

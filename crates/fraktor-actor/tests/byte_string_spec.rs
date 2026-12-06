@@ -3835,6 +3835,64 @@ mod a_byte_string_iterator {
       });
     }
 
+    // "calling head" (L3038). `head` consumes nothing.
+    #[test]
+    fn calling_head() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling head", |input| {
+        let a = input.byte_string();
+        if a.bytes().is_empty() {
+          return;
+        }
+        let iterator = a.value.iterator();
+        assert_eq!(iterator.head(), a.bytes().first().copied());
+        assert_eq!(iterator.collect::<Vec<u8>>(), a.bytes());
+      });
+    }
+
+    // "calling hasNext" (L3048)
+    #[test]
+    fn calling_has_next() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling hasNext", |input| {
+        let a = input.byte_string();
+        let iterator = a.value.iterator();
+        assert_eq!(iterator.has_next(), !a.bytes().is_empty());
+        assert_eq!(iterator.collect::<Vec<u8>>(), a.bytes());
+      });
+    }
+
+    // "calling span" (L3067)
+    #[test]
+    fn calling_span() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling span", |input| {
+        let (a, b) = (input.byte_string(), input.byte());
+        let (prefix, rest) = a.value.iterator().span(|x| x != b);
+        let split = a.bytes().iter().position(|&x| x == b).unwrap_or(a.len());
+        assert_eq!(
+          (prefix.collect::<Vec<u8>>(), rest.collect::<Vec<u8>>()),
+          (a.bytes()[..split].to_vec(), a.bytes()[split..].to_vec())
+        );
+      });
+    }
+
+    // Scala's `copyToArray(xs, start, len)`: copies `min(len, left, xs.length - start)`.
+    fn vec_copy_to_array(source: &[u8], array: &mut [u8], start: usize, len: usize) {
+      let n = len.min(source.len()).min(array.len().saturating_sub(start));
+      array[start..start + n].copy_from_slice(&source[..n]);
+    }
+
+    // "calling copyToArray" (L3138)
+    #[test]
+    fn calling_copy_to_array() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling copyToArray", |input| {
+        let (xs, from, until) = input.byte_string_slice();
+        let mut array = vec![0u8; xs.len()];
+        xs.value.iterator().slice(from, until).copy_to_array(&mut array, from, until);
+        let mut expected = vec![0u8; xs.len()];
+        vec_copy_to_array(&xs.bytes()[from..until], &mut expected, from, until);
+        assert_eq!(array, expected);
+      });
+    }
+
     // "calling take and drop" (L3127)
     #[test]
     fn calling_take_and_drop() {
@@ -3849,6 +3907,99 @@ mod a_byte_string_iterator {
   mod function_as_expected {
     use super::*;
 
+    // "getting Bytes, using getByte and getBytes" (L3153)
+    #[test]
+    fn getting_bytes_using_get_byte_and_get_bytes() {
+      check("ByteStringIterator function as expected when getting Bytes, using getByte and getBytes", |input| {
+        let (bytes, from, to) = input.byte_string_slice();
+        let mut iterator = bytes.value.iterator();
+        let mut output = vec![0u8; bytes.len()];
+        for slot in &mut output[..from] {
+          *slot = iterator.next().expect("getByte");
+        }
+        iterator.get_bytes_into(&mut output[from..to]).expect("getBytes");
+        for slot in &mut output[to..] {
+          *slot = iterator.next().expect("getByte");
+        }
+        assert_eq!(output, bytes.bytes());
+        assert!(!iterator.has_next());
+      });
+    }
+
+    // "getting Bytes with a given length" (L3166)
+    #[test]
+    fn getting_bytes_with_a_given_length() {
+      check("ByteStringIterator function as expected when getting Bytes with a given length", |input| {
+        let (bytes, _, _) = input.byte_string_slice();
+        let mut iterator = bytes.value.iterator();
+        assert_eq!(iterator.get_bytes(bytes.len()), Some(bytes.bytes().to_vec()));
+        assert!(!iterator.has_next());
+      });
+    }
+
+    // "getting ByteString with a given length" (L3174)
+    #[test]
+    fn getting_byte_string_with_a_given_length() {
+      check("ByteStringIterator function as expected when getting ByteString with a given length", |input| {
+        let (bytes, _, _) = input.byte_string_slice();
+        let mut iterator = bytes.value.iterator();
+        assert_eq!(iterator.get_byte_string(bytes.len()), Some(bytes.value.clone()));
+        assert!(!iterator.has_next());
+      });
+    }
+
+    // "getting Bytes, using the InputStream wrapper" (L3182). The original makes a
+    // new stream from the same iterator each time; the streams share its position.
+    // `read`'s `-1` is `None`.
+    #[test]
+    fn getting_bytes_using_the_input_stream_wrapper() {
+      check("ByteStringIterator function as expected when getting Bytes, using the InputStream wrapper", |input| {
+        let (bytes, from, to) = input.byte_string_slice();
+        let n = bytes.len();
+        let a = from.min(n);
+        let b = a.max(to).min(n);
+        let mut iterator = bytes.value.iterator();
+        let mut output = vec![0u8; n];
+        iterator.as_input_stream().skip(a);
+        let to_read = b - a;
+        let mut n_read = 0;
+        while n_read < to_read {
+          match iterator.as_input_stream().read_range(&mut output, a + n_read, to_read - n_read).expect("range") {
+            | Some(count) => n_read += count,
+            | None => panic!("Unexpected EOF"),
+          }
+        }
+        for slot in &mut output[b..] {
+          *slot = iterator.as_input_stream().read().expect("read");
+        }
+        assert_eq!(output[a..], bytes.bytes()[a..]);
+        assert_eq!(iterator.as_input_stream().read(), None);
+        if !output.is_empty() {
+          assert_eq!(iterator.as_input_stream().read_range(&mut output, 0, 1), Ok(None));
+        }
+      });
+    }
+
+    // "copying chunks to an array" (L3348)
+    #[test]
+    fn copying_chunks_to_an_array() {
+      let mut iterator = copy_of(b"123").concat(&copy_of(b"456")).iterator();
+      let mut array = [0u8; 6];
+      iterator.copy_to_array(&mut array, 0, 2);
+      iterator.copy_to_array(&mut array, 2, 2);
+      iterator.copy_to_array(&mut array, 4, 2);
+      assert_eq!(&array, b"123456");
+    }
+
+    // "calling copyToArray with length passing end of destination" (L3357)
+    #[test]
+    fn calling_copy_to_array_with_length_passing_end_of_destination() {
+      let mut iterator = copy_of(&[1, 2]).concat(&copy_of(&[3])).concat(&copy_of(&[4])).iterator();
+      let mut array = [0u8; 3];
+      iterator.copy_to_array(&mut array, 2, 2);
+      assert_eq!(array, [0, 0, 1]);
+    }
+
     // "calling copyToBuffer" (L3210)
     #[test]
     fn calling_copy_to_buffer() {
@@ -3859,6 +4010,163 @@ mod a_byte_string_iterator {
         assert_eq!(buffer, bytes.bytes());
       });
     }
+  }
+
+  // "decode data correctly" when (L3366)
+  mod decode_data_correctly {
+    use fraktor_actor_kernel::kernel::byte_iterator::ByteOrder;
+
+    use super::*;
+
+    // `testShortDecoding` (L238-L251) and the others. The original's reference
+    // comes from `ByteBuffer`; here from `from_be_bytes` and `from_le_bytes`.
+    // Floating point numbers compare by their bits.
+    macro_rules! decoding_test {
+      ($name:ident, $case:literal, $ty:ty, $size:literal, $get:ident, $gets:ident, $order:expr, $bits:expr) => {
+        #[test]
+        fn $name() {
+          check(concat!("ByteStringIterator decode data correctly when ", $case), |input| {
+            let (bytes, from, until) = input.byte_string_slice();
+            let order = $order;
+            let data = bytes.bytes();
+            let (n, a, b) = (data.len() / $size, from / $size, until / $size);
+            let reference: Vec<$ty> = data
+              .chunks_exact($size)
+              .map(|chunk| {
+                let raw = chunk.try_into().expect("size");
+                match order {
+                  | ByteOrder::BigEndian => <$ty>::from_be_bytes(raw),
+                  | ByteOrder::LittleEndian => <$ty>::from_le_bytes(raw),
+                }
+              })
+              .collect();
+            let mut iterator = bytes.value.iterator();
+            let mut decoded: Vec<$ty> = vec![Default::default(); n];
+            for slot in &mut decoded[..a] {
+              *slot = iterator.$get(order).expect("get");
+            }
+            iterator.$gets(&mut decoded[a..b], order).expect("bulk get");
+            for slot in &mut decoded[b..] {
+              *slot = iterator.$get(order).expect("get");
+            }
+            let bits = $bits;
+            assert_eq!(decoded.iter().map(bits).collect::<Vec<_>>(), reference.iter().map(bits).collect::<Vec<_>>());
+            assert_eq!(iterator.collect::<Vec<u8>>(), data[n * $size..]);
+          });
+        }
+      };
+    }
+
+    // "decoding Short in big-endian" (L3367)
+    decoding_test!(
+      decoding_short_in_big_endian,
+      "decoding Short in big-endian",
+      i16,
+      2,
+      get_short,
+      get_shorts,
+      ByteOrder::BigEndian,
+      |v: &i16| *v
+    );
+    // "decoding Short in little-endian" (L3372)
+    decoding_test!(
+      decoding_short_in_little_endian,
+      "decoding Short in little-endian",
+      i16,
+      2,
+      get_short,
+      get_shorts,
+      ByteOrder::LittleEndian,
+      |v: &i16| *v
+    );
+    // "decoding Int in big-endian" (L3377)
+    decoding_test!(
+      decoding_int_in_big_endian,
+      "decoding Int in big-endian",
+      i32,
+      4,
+      get_int,
+      get_ints,
+      ByteOrder::BigEndian,
+      |v: &i32| *v
+    );
+    // "decoding Int in little-endian" (L3382)
+    decoding_test!(
+      decoding_int_in_little_endian,
+      "decoding Int in little-endian",
+      i32,
+      4,
+      get_int,
+      get_ints,
+      ByteOrder::LittleEndian,
+      |v: &i32| *v
+    );
+    // "decoding Long in big-endian" (L3387)
+    decoding_test!(
+      decoding_long_in_big_endian,
+      "decoding Long in big-endian",
+      i64,
+      8,
+      get_long,
+      get_longs,
+      ByteOrder::BigEndian,
+      |v: &i64| *v
+    );
+    // "decoding Long in little-endian" (L3392)
+    decoding_test!(
+      decoding_long_in_little_endian,
+      "decoding Long in little-endian",
+      i64,
+      8,
+      get_long,
+      get_longs,
+      ByteOrder::LittleEndian,
+      |v: &i64| *v
+    );
+    // "decoding Float in big-endian" (L3397)
+    decoding_test!(
+      decoding_float_in_big_endian,
+      "decoding Float in big-endian",
+      f32,
+      4,
+      get_float,
+      get_floats,
+      ByteOrder::BigEndian,
+      |v: &f32| v.to_bits()
+    );
+    // "decoding Float in little-endian" (L3402)
+    decoding_test!(
+      decoding_float_in_little_endian,
+      "decoding Float in little-endian",
+      f32,
+      4,
+      get_float,
+      get_floats,
+      ByteOrder::LittleEndian,
+      |v: &f32| v.to_bits()
+    );
+    // "decoding Double in big-endian" (L3407)
+    decoding_test!(
+      decoding_double_in_big_endian,
+      "decoding Double in big-endian",
+      f64,
+      8,
+      get_double,
+      get_doubles,
+      ByteOrder::BigEndian,
+      |v: &f64| v.to_bits()
+    );
+    // "decoding Double in little-endian" (L3412)
+    decoding_test!(
+      decoding_double_in_little_endian,
+      "decoding Double in little-endian",
+      f64,
+      8,
+      get_double,
+      get_doubles,
+      ByteOrder::LittleEndian,
+      |v: &f64| v.to_bits()
+    );
   }
 }
 

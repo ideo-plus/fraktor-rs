@@ -64,6 +64,11 @@ impl ByteChunk {
     Self::new(bytes, 0, len)
   }
 
+  // The part `start..start + len` of this chunk, sharing its array.
+  pub(crate) fn range(&self, start: usize, len: usize) -> Self {
+    Self::new(self.bytes.clone(), self.start + start, len)
+  }
+
   pub(crate) fn len(&self) -> usize {
     self.len
   }
@@ -136,7 +141,7 @@ impl ByteString {
 
   // Takes over `chunks` without copying or filtering; the caller passes only
   // non-empty chunks, so the byte string keeps its invariant.
-  pub(super) fn from_chunks(chunks: Vec<ByteChunk>) -> Self {
+  pub(crate) fn from_chunks(chunks: Vec<ByteChunk>) -> Self {
     Self { chunks }
   }
 
