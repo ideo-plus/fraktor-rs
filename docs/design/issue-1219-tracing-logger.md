@@ -58,40 +58,42 @@ MDC の項目が `message`・`marker`・`cause` という名前のときは、�
 | log info with marker | 134 | 移植済み |
 | support null marker | 194 | 移植済み。null の marker は marker の無い事象として移す |
 | include actorSystem name in sourceActorSystem | 252 | 移植済み |
-| log error with stackTrace | 105 | 試験はあるが未移植に数える。`sourceThread`（#304）と `pekkoUid`（#1238）を待つ。スタックの行は下の伺い (b) |
+| log error with stackTrace | 105 | 試験はあるが未移植に数える。`sourceThread`（#304）と `pekkoUid`（#1238）を待つ。スタックの行は下の (b) の形で移す |
 | log info with parameters | 121 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
 | put custom MDC values when specified | 179 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
 | log info with marker and properties | 143 | 未移植。`LogMarker` に属性が無い（#1354） |
-| log info with slf4j marker | 154 | 未移植。下の伺い (a) |
-| log info with slf4j marker and MDC | 164 | 未移植。下の伺い (a) |
+| log info with slf4j marker | 154 | 未移植。下の (a) の形で移す |
+| log info with slf4j marker and MDC | 164 | 未移植。下の (a) の形で移す |
 | Support null values in custom MDC | 202 | 試験はあるが未移植に数える。null の値は `None` として移し、`ticketDesc=null` を照合する。`sourceThread`（#304）を待つ |
 | Logging(system, String) と Logging(eventStream, String)、Logging(system, class) と Logging(eventStream, class) の4件 | 216・225・234・243 | 未移植。log source を導く `LogSource` が kernel に無い。#1219 の後の PR で扱う |
 
 `sourceThread` を待つ4件は、台帳の `tests_not_counted` に `deferred` として載せ、差の一覧の #1219 の行が閉じるまで移植済みに数えない。
 
-### オーナーへの伺い：外す・部分で移す件
+### 外さずに移す件（2026-12-06 の決め）
 
-台帳から外すかどうかは、オーナーが1件ずつ決める。返事が出るまで、下の件は未移植に数える。
+オーナーの決め（原典どおりに写せるもの、Rust で同じ振る舞いを作れるものは伺わずに写す）と除外の原則（目的が達成できるなら外してよく、穴が残るなら代替案を置く）に照らし、次の2つは外さずに移す。
 
 **(a) slf4j の Marker の2件**（154行「log info with slf4j marker」、164行「log info with slf4j marker and MDC」）
 
-- 原典：`MarkerFactory.getMarker("SLF")` に子の marker `ADDED` を足し、`Slf4jLogMarker` で包んで info を出し、logback の出力が `marker=[SLF [ ADDED ]]` を含むことを照合する。164行は MDC の `ticketDesc` も照合する。
-- Rust で表せない理由：`tracing` には marker が無く、子を持つ marker の木に当たる型も無い。`Slf4jLogMarker` は slf4j の型を包むための型で、包む先の型がこちらに無い。
-- 外した場合の影響：marker は名前のフィールドとして渡す（134行の件で照合する）。marker の木を作る利用者の手段が無いことは変わらない。MDC の照合は179行の件が受け持つ。
+- 目的：利用者がログに子を持つ marker を付け、出力側がそれを見分けられること。
+- 移し方：原典の `LogMarker` に当たる fraktor の marker の型に、名前・属性（#1354）・子を持たせる。`TracingLogger` は marker の木を `marker` のフィールドに `SLF [ ADDED ]` の形で渡す。154行・164行の照合（`marker=[SLF [ ADDED ]]` と MDC）を移す。
 
-**(b) 105行「log error with stackTrace」のスタックの行**
+**(b) 105行「log error with stackTrace」のスタックの行**（118行）
 
-- 原典：117行で `java.lang.RuntimeException: Simulated error`、118行で `at org.apache.pekko.event.slf4j.Slf4jLoggerSpec` を照合する。
-- Rust で表せない理由：`LogEvent` の原因は名前と本文の文字列しか持たず、Rust の原因の値はスタックを持たない。
-- 部分で移した場合の影響：117行に当たる `cause` のフィールド（`RuntimeException: Simulated error`）は照合する。118行のスタックの行だけを外す。原因の起きた場所を知りたい利用者は、`tracing` の span など別の手段に頼ることになる。
+- 目的：原因の起きた場所を利用者が知れること。
+- 移し方：std では `std::backtrace::Backtrace` で原因の発生点を取れる。原因の記録にバックトレースを持たせる口を port に置き、std の adaptor が `Backtrace` で埋める。no_std の kernel には持ち込まない。`TracingLogger` はバックトレースを `cause` に続けて渡し、118行の照合を移す。
+- no_std で取れない分は、PR 本文に「環境の違い」として書き、`docs/pekko-differences.md` に行を足す。
 
 ## 分け方
 
 | PR | 中身 | issue |
 |:---|:---|:---|
-| 1（この PR） | 設計、`TracingLogger`、実行時の callsite の表、#930 の規則、`Slf4jLoggerSpec` のうち時刻とスレッドに頼らない分 | Refs #1219 |
-| 2 | kernel に `LoggingFilter`・`DefaultLoggingFilter` を原典どおり移し、`Slf4jLoggingFilter` に当たる絞り込みと `Slf4jLoggingFilterSpec` の4件。`log` を使う利用者への互換層（dispatcher の無いときに `log` の記録として出す、`tracing` の `log` feature と同じ働き） | Refs #1219 |
-| 3 | #304 の後、`sourceThread`・`pekkoTimestamp`。`LogSource` による log source の導出と4件 | Closes #1219 |
+| 1（#1374、マージ済み） | 設計、`TracingLogger`、実行時の callsite の表、#930 の規則、`Slf4jLoggerSpec` のうち時刻とスレッドに頼らない分 | Refs #1219 |
+| 2 | kernel に `LoggingFilter`・`DefaultLoggingFilter` を原典どおり移し、`LogPublisher` と `LogMarkerAdapter` が出す前に絞り込む。原典の `Logging(bus, …)` は bus の level の既定の絞り込みを、`Logging(system, …)` と `ActorLogging` は系の `logging-filter` を使う | Refs #1219 |
+| 3 | `Slf4jLoggingFilter` に当たる tracing の絞り込みと `Slf4jLoggingFilterSpec` の 3・4 件。大きさしだいで `log` を使う利用者への互換層 | Refs #1219 |
+| 4 | marker に名前・属性・子を持たせ（#1354）、`Slf4jLoggerSpec` の 143・154・164 行の3件 | Refs #1219、Closes #1354 |
+| 5 | 原因のバックトレースを port の口と std の adaptor で取り、`Slf4jLoggerSpec` の 118 行の照合 | Refs #1219 |
+| 6 | #304 の後、`sourceThread`・`pekkoTimestamp`。`LogSource` による log source の導出と `Logging(system, …)`（`Slf4jLoggerSpec` の4件、`Slf4jLoggingFilterSpec` の 1・2 件）。残りの互換層 | Closes #1219 |
 
 ## MBT
 
