@@ -181,9 +181,12 @@ impl Actor for TimerActor {
 
   fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), message: Option<&Message>) {
     let active = !Self::active(context).is_empty();
-    // A timer message the actor did not unwrap is of a type the test does
-    // not know.
-    let unwrapped = message.is_none_or(|message| message.is::<Payload>() || message.is::<Command>());
+    // The failing message must reach `pre_restart` as the payload the timer
+    // carried (or the command that threw); a timer message the actor did not
+    // unwrap is of a type the test does not know, and a missing one is wrong too.
+    let unwrapped = message.is_some_and(|message| {
+      message.is::<Payload>() || matches!(message.downcast_ref::<Command>(), Some(Command::Throw))
+    });
     self.observed.lock().unwrap().pre_restart.push((active, unwrapped));
   }
 

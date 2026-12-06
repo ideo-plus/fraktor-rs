@@ -278,7 +278,10 @@ module actor_timers {
               tm.owner == w.owner,
               tm.gen == t.gen,
               t.payload != PoisonPill,
-              val timersAfterCancel = if (w.mode == BugSkipCancelOnRestart) w.timers else Map()
+              // TimerSchedulerImpl.scala:146-147: a single timer is removed when its message
+              // is accepted, before receive throws.
+              val afterAccept = if (not(t.repeat) and w.mode != BugKeepSingleActive) removeKey(w.timers, tm.key) else w.timers
+              val timersAfterCancel = if (w.mode == BugSkipCancelOnRestart) afterAccept else Map()
               val unwrappedOk = w.mode != BugPassWrappedOnFail
               w' = {
                 ...w,
