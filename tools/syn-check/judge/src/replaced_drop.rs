@@ -147,14 +147,14 @@ pub fn judge(rule: &Rule, cx: &Context, assign: &Assign) -> Option<Name> {
     return None;
   }
   match foreign_on_the_way(rule, cx, &assign.place) {
-    Some(name) => Some(name),
-    None => {
+    | Some(name) => Some(name),
+    | None => {
       if rule.through_bound_guards {
         foreign_through_guard(rule, cx, &assign.place)
       } else {
         None
       }
-    }
+    },
   }
 }
 
@@ -163,12 +163,12 @@ pub fn foreign_on_the_way(rule: &Rule, cx: &Context, place: &Place) -> Option<Na
   let mut i = 0;
   while i < place.steps.len() {
     match place.steps[i] {
-      Step::Field(name) => {
+      | Step::Field(name) => {
         if field_holds_foreign(rule, cx, name) {
           return Some(name);
         }
-      }
-      _ => {}
+      },
+      | _ => {},
     }
     i += 1;
   }
@@ -179,13 +179,13 @@ pub fn foreign_on_the_way(rule: &Rule, cx: &Context, place: &Place) -> Option<Na
 /// and that holds foreign code.
 pub fn foreign_through_guard(rule: &Rule, cx: &Context, place: &Place) -> Option<Name> {
   match written_binding(rule, cx, place) {
-    None => None,
-    Some(b) => first_foreign(rule, cx, &cx.bindings[b].fields),
+    | None => None,
+    | Some(b) => first_foreign(rule, cx, &cx.bindings[b].fields),
   }
 }
 
 /// The first of `fields` that holds foreign code.
-pub fn first_foreign(rule: &Rule, cx: &Context, fields: &Vec<Name>) -> Option<Name> {
+pub fn first_foreign(rule: &Rule, cx: &Context, fields: &[Name]) -> Option<Name> {
   let mut i = 0;
   while i < fields.len() {
     if field_holds_foreign(rule, cx, fields[i]) {
@@ -205,23 +205,23 @@ pub fn written_binding(rule: &Rule, cx: &Context, place: &Place) -> Option<usize
   let mut i = 0;
   while i < place.steps.len() {
     match place.steps[i] {
-      Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {}
-      _ => return None,
+      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {},
+      | _ => return None,
     }
     i += 1;
   }
   match place.root {
-    Root::Ident(name) => match innermost(cx, name) {
-      None => None,
-      Some(b) => {
+    | Root::Ident(name) => match innermost(cx, name) {
+      | None => None,
+      | Some(b) => {
         if is_guard_kind(rule, cx.bindings[b].kind) {
           Some(b)
         } else {
           None
         }
-      }
+      },
     },
-    _ => None,
+    | _ => None,
   }
 }
 
@@ -230,14 +230,14 @@ pub fn is_bare_path(place: &Place) -> bool {
   let mut i = 0;
   while i < place.steps.len() {
     match place.steps[i] {
-      Step::Paren | Step::Group => {}
-      _ => return false,
+      | Step::Paren | Step::Group => {},
+      | _ => return false,
     }
     i += 1;
   }
   match place.root {
-    Root::Ident(_) | Root::Path => true,
-    Root::Other => false,
+    | Root::Ident(_) | Root::Path => true,
+    | Root::Other => false,
   }
 }
 
@@ -247,12 +247,12 @@ pub fn innermost(cx: &Context, name: Name) -> Option<usize> {
   while i > 0 {
     i -= 1;
     match cx.bindings[i].name {
-      Some(bound) => {
+      | Some(bound) => {
         if bound == name {
           return Some(i);
         }
-      }
-      None => {}
+      },
+      | None => {},
     }
   }
   None
@@ -270,14 +270,14 @@ pub fn is_guard_kind(rule: &Rule, kind: BindingKind) -> bool {
 }
 
 fn same_kind(a: BindingKind, b: BindingKind) -> bool {
-  match (a, b) {
+  matches!(
+    (a, b),
     (BindingKind::Guard, BindingKind::Guard)
-    | (BindingKind::BorrowedGuard, BindingKind::BorrowedGuard)
-    | (BindingKind::ClosureLiteral, BindingKind::ClosureLiteral)
-    | (BindingKind::SectionPlace, BindingKind::SectionPlace)
-    | (BindingKind::Value, BindingKind::Value) => true,
-    _ => false,
-  }
+      | (BindingKind::BorrowedGuard, BindingKind::BorrowedGuard)
+      | (BindingKind::ClosureLiteral, BindingKind::ClosureLiteral)
+      | (BindingKind::SectionPlace, BindingKind::SectionPlace)
+      | (BindingKind::Value, BindingKind::Value)
+  )
 }
 
 /// Whether a field named `name`, in any struct of the file, is declared with
@@ -293,7 +293,7 @@ pub fn field_holds_foreign(rule: &Rule, cx: &Context, name: Name) -> bool {
   false
 }
 
-pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &Vec<TyNode>) -> bool {
+pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &[TyNode]) -> bool {
   let mut i = 0;
   while i < ty.len() {
     if node_is_foreign(rule, cx, ty[i]) {
@@ -306,15 +306,15 @@ pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &Vec<TyNode>) -> bool {
 
 pub fn node_is_foreign(rule: &Rule, cx: &Context, node: TyNode) -> bool {
   match node {
-    TyNode::TraitObject => rule.trait_objects,
-    TyNode::Ident(name) => generic_is_closure(rule, &cx.generics, name),
-    TyNode::Bound(t) => is_closure_trait(rule, t),
-    TyNode::Other => false,
+    | TyNode::TraitObject => rule.trait_objects,
+    | TyNode::Ident(name) => generic_is_closure(rule, &cx.generics, name),
+    | TyNode::Bound(t) => is_closure_trait(rule, t),
+    | TyNode::Other => false,
   }
 }
 
 /// Whether a type parameter named `name` in scope is bounded by a closure trait.
-pub fn generic_is_closure(rule: &Rule, generics: &Vec<Generic>, name: Name) -> bool {
+pub fn generic_is_closure(rule: &Rule, generics: &[Generic], name: Name) -> bool {
   let mut i = 0;
   while i < generics.len() {
     if generics[i].name == name && bounds_have_closure(rule, &generics[i].bounds) {
@@ -325,7 +325,7 @@ pub fn generic_is_closure(rule: &Rule, generics: &Vec<Generic>, name: Name) -> b
   false
 }
 
-pub fn bounds_have_closure(rule: &Rule, bounds: &Vec<Trait>) -> bool {
+pub fn bounds_have_closure(rule: &Rule, bounds: &[Trait]) -> bool {
   let mut i = 0;
   while i < bounds.len() {
     if is_closure_trait(rule, bounds[i]) {
@@ -350,8 +350,5 @@ pub fn is_closure_trait(rule: &Rule, t: Trait) -> bool {
 /// `Other` names every trait that is not a closure trait, so it never
 /// matches, not even itself.
 fn same_trait(a: Trait, b: Trait) -> bool {
-  match (a, b) {
-    (Trait::Fn, Trait::Fn) | (Trait::FnMut, Trait::FnMut) | (Trait::FnOnce, Trait::FnOnce) => true,
-    _ => false,
-  }
+  matches!((a, b), (Trait::Fn, Trait::Fn) | (Trait::FnMut, Trait::FnMut) | (Trait::FnOnce, Trait::FnOnce))
 }

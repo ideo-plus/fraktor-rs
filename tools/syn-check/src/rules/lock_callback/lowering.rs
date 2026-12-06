@@ -35,7 +35,10 @@ pub(super) fn replaced_drop(
       .collect(),
     generics: generics
       .iter()
-      .map(|(name, bounds)| Generic { name: names.id(name), bounds: bounds.iter().map(String::as_str).map(trait_of).collect() })
+      .map(|(name, bounds)| Generic {
+        name: names.id(name),
+        bounds: bounds.iter().map(String::as_str).map(trait_of).collect(),
+      })
       .collect(),
     bindings: bindings
       .iter()

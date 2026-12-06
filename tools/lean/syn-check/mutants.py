@@ -20,10 +20,10 @@ MUTANTS = {
     "data-no-guard-fields": ("  through_bound_guards: true,", "  through_bound_guards: false,"),
     "data-value-as-guard": ("guard_kinds: [BindingKind::Guard, BindingKind::BorrowedGuard, BindingKind::SectionPlace]",
                             "guard_kinds: [BindingKind::Guard, BindingKind::BorrowedGuard, BindingKind::Value]"),
-    "rebind-reported": ("    Root::Ident(_) | Root::Path => true,\n    Root::Other => false,",
-                        "    Root::Ident(_) => false,\n    Root::Path => true,\n    Root::Other => false,"),
-    "through-method-call": ("      Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {}",
-                            "      Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren | Step::MethodCall => {}"),
+    "rebind-reported": ("    | Root::Ident(_) | Root::Path => true,\n    | Root::Other => false,",
+                        "    | Root::Ident(_) => false,\n    | Root::Path => true,\n    | Root::Other => false,"),
+    "through-method-call": ("      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {},",
+                            "      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren | Step::MethodCall => {},"),
     "first-field-only": ("        if field_holds_foreign(rule, cx, name) {\n          return Some(name);\n        }",
                          "        if field_holds_foreign(rule, cx, name) {\n          return Some(name);\n        }\n        return None;"),
     "generic-name-ignored": ("if generics[i].name == name && bounds_have_closure", "if bounds_have_closure"),
@@ -55,7 +55,7 @@ def run(name, old, new):
         return "SURVIVED"
     return "KILLED " + (errors[0] if errors else out[-500:])
 
-names = sys.argv[1:] or list(MUTANTS)
-for name in names:
-    old, new = MUTANTS[name]
-    print(f"{name}: {run(name, old, new)}", flush=True)
+if __name__ == "__main__":
+    for name in sys.argv[1:] or list(MUTANTS):
+        old, new = MUTANTS[name]
+        print(f"{name}: {run(name, old, new)}", flush=True)

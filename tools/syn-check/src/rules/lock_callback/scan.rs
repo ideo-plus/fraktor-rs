@@ -19,7 +19,8 @@ const GUARD_FUNCTIONS: [&str; 2] = ["lock", "try_lock"];
 
 /// The methods that keep their argument instead of calling it, so that a
 /// closure handed to them does not run under the guard.
-pub(super) const STORING_METHODS: [&str; 7] = ["push", "push_back", "push_front", "insert", "register", "replace", "set"];
+pub(super) const STORING_METHODS: [&str; 7] =
+  ["push", "push_back", "push_front", "insert", "register", "replace", "set"];
 
 /// The calls that only unwrap the result of taking a lock, so that
 /// `mutex.lock().unwrap()` still yields the guard.

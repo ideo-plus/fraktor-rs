@@ -558,7 +558,7 @@ def replaced_drop.written_binding
   else replaced_drop.written_binding_loop rule cx place 0#usize
 
 /-- [syn_check_judge::replaced_drop::same_trait]:
-    Source: 'judge/src/replaced_drop.rs', lines 352:0-357:1 -/
+    Source: 'judge/src/replaced_drop.rs', lines 352:0-354:1 -/
 def replaced_drop.same_trait
   (a : replaced_drop.Trait) (b : replaced_drop.Trait) : Result Bool := do
   match a with
@@ -625,16 +625,14 @@ def replaced_drop.is_closure_trait
     Visibility: public -/
 @[rust_loop_body]
 def replaced_drop.bounds_have_closure_loop.body
-  (rule : replaced_drop.Rule) (bounds : alloc.vec.Vec replaced_drop.Trait)
+  (rule : replaced_drop.Rule) (bounds : Slice replaced_drop.Trait)
   (i : Std.Usize) :
   Result (ControlFlow Std.Usize Bool)
   := do
-  let i1 := alloc.vec.Vec.len bounds
+  let i1 := Slice.len bounds
   if i < i1
   then
-    let t ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        replaced_drop.Trait) bounds i
+    let t ← Slice.index_usize bounds i
     let b ← replaced_drop.is_closure_trait rule t
     if b
     then ok (done true)
@@ -647,7 +645,7 @@ def replaced_drop.bounds_have_closure_loop.body
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.bounds_have_closure_loop
-  (rule : replaced_drop.Rule) (bounds : alloc.vec.Vec replaced_drop.Trait)
+  (rule : replaced_drop.Rule) (bounds : Slice replaced_drop.Trait)
   (i : Std.Usize) :
   Result Bool
   := do
@@ -660,7 +658,7 @@ def replaced_drop.bounds_have_closure_loop
     Visibility: public -/
 @[reducible]
 def replaced_drop.bounds_have_closure
-  (rule : replaced_drop.Rule) (bounds : alloc.vec.Vec replaced_drop.Trait) :
+  (rule : replaced_drop.Rule) (bounds : Slice replaced_drop.Trait) :
   Result Bool
   := do
   replaced_drop.bounds_have_closure_loop rule bounds 0#usize
@@ -670,19 +668,18 @@ def replaced_drop.bounds_have_closure
     Visibility: public -/
 @[rust_loop_body]
 def replaced_drop.generic_is_closure_loop.body
-  (rule : replaced_drop.Rule) (generics : alloc.vec.Vec replaced_drop.Generic)
+  (rule : replaced_drop.Rule) (generics : Slice replaced_drop.Generic)
   («name» : Std.U32) (i : Std.Usize) :
   Result (ControlFlow Std.Usize Bool)
   := do
-  let i1 := alloc.vec.Vec.len generics
+  let i1 := Slice.len generics
   if i < i1
   then
-    let g ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        replaced_drop.Generic) generics i
+    let g ← Slice.index_usize generics i
     if g.name = «name»
     then
-      let b ← replaced_drop.bounds_have_closure rule g.bounds
+      let s := alloc.vec.Vec.deref g.bounds
+      let b ← replaced_drop.bounds_have_closure rule s
       if b
       then ok (done true)
       else let i2 ← i + 1#usize
@@ -696,7 +693,7 @@ def replaced_drop.generic_is_closure_loop.body
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.generic_is_closure_loop
-  (rule : replaced_drop.Rule) (generics : alloc.vec.Vec replaced_drop.Generic)
+  (rule : replaced_drop.Rule) (generics : Slice replaced_drop.Generic)
   («name» : Std.U32) (i : Std.Usize) :
   Result Bool
   := do
@@ -710,7 +707,7 @@ def replaced_drop.generic_is_closure_loop
     Visibility: public -/
 @[reducible]
 def replaced_drop.generic_is_closure
-  (rule : replaced_drop.Rule) (generics : alloc.vec.Vec replaced_drop.Generic)
+  (rule : replaced_drop.Rule) (generics : Slice replaced_drop.Generic)
   («name» : Std.U32) :
   Result Bool
   := do
@@ -727,7 +724,8 @@ def replaced_drop.node_is_foreign
   match node with
   | replaced_drop.TyNode.TraitObject => ok rule.trait_objects
   | replaced_drop.TyNode.Ident «name» =>
-    replaced_drop.generic_is_closure rule cx.generics «name»
+    let s := alloc.vec.Vec.deref cx.generics
+    replaced_drop.generic_is_closure rule s «name»
   | replaced_drop.TyNode.Bound t => replaced_drop.is_closure_trait rule t
   | replaced_drop.TyNode.Other => ok false
 
@@ -737,15 +735,13 @@ def replaced_drop.node_is_foreign
 @[rust_loop_body]
 def replaced_drop.ty_holds_foreign_loop.body
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (ty : alloc.vec.Vec replaced_drop.TyNode) (i : Std.Usize) :
+  (ty : Slice replaced_drop.TyNode) (i : Std.Usize) :
   Result (ControlFlow Std.Usize Bool)
   := do
-  let i1 := alloc.vec.Vec.len ty
+  let i1 := Slice.len ty
   if i < i1
   then
-    let tn ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        replaced_drop.TyNode) ty i
+    let tn ← Slice.index_usize ty i
     let b ← replaced_drop.node_is_foreign rule cx tn
     if b
     then ok (done true)
@@ -759,7 +755,7 @@ def replaced_drop.ty_holds_foreign_loop.body
 @[rust_loop]
 def replaced_drop.ty_holds_foreign_loop
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (ty : alloc.vec.Vec replaced_drop.TyNode) (i : Std.Usize) :
+  (ty : Slice replaced_drop.TyNode) (i : Std.Usize) :
   Result Bool
   := do
   loop
@@ -772,7 +768,7 @@ def replaced_drop.ty_holds_foreign_loop
 @[reducible]
 def replaced_drop.ty_holds_foreign
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (ty : alloc.vec.Vec replaced_drop.TyNode) :
+  (ty : Slice replaced_drop.TyNode) :
   Result Bool
   := do
   replaced_drop.ty_holds_foreign_loop rule cx ty 0#usize
@@ -794,7 +790,8 @@ def replaced_drop.field_holds_foreign_loop.body
         replaced_drop.FieldDecl) cx.fields i
     if fd.name = «name»
     then
-      let b ← replaced_drop.ty_holds_foreign rule cx fd.ty
+      let s := alloc.vec.Vec.deref fd.ty
+      let b ← replaced_drop.ty_holds_foreign rule cx s
       if b
       then ok (done true)
       else let i2 ← i + 1#usize
@@ -833,15 +830,13 @@ def replaced_drop.field_holds_foreign
 @[rust_loop_body]
 def replaced_drop.first_foreign_loop.body
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (fields : alloc.vec.Vec Std.U32) (i : Std.Usize) :
+  (fields : Slice Std.U32) (i : Std.Usize) :
   Result (ControlFlow Std.Usize (Option Std.U32))
   := do
-  let i1 := alloc.vec.Vec.len fields
+  let i1 := Slice.len fields
   if i < i1
   then
-    let i2 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
-        fields i
+    let i2 ← Slice.index_usize fields i
     let b ← replaced_drop.field_holds_foreign rule cx i2
     if b
     then ok (done (some i2))
@@ -855,7 +850,7 @@ def replaced_drop.first_foreign_loop.body
 @[rust_loop]
 def replaced_drop.first_foreign_loop
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (fields : alloc.vec.Vec Std.U32) (i : Std.Usize) :
+  (fields : Slice Std.U32) (i : Std.Usize) :
   Result (Option Std.U32)
   := do
   loop
@@ -868,7 +863,7 @@ def replaced_drop.first_foreign_loop
 @[reducible]
 def replaced_drop.first_foreign
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (fields : alloc.vec.Vec Std.U32) :
+  (fields : Slice Std.U32) :
   Result (Option Std.U32)
   := do
   replaced_drop.first_foreign_loop rule cx fields 0#usize
@@ -888,7 +883,8 @@ def replaced_drop.foreign_through_guard
     let b1 ←
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
         replaced_drop.Binding) cx.bindings b
-    replaced_drop.first_foreign rule cx b1.fields
+    let s := alloc.vec.Vec.deref b1.fields
+    replaced_drop.first_foreign rule cx s
 
 /-- [syn_check_judge::replaced_drop::foreign_on_the_way]: loop body 0:
     Source: 'judge/src/replaced_drop.rs', lines 164:2-176:1

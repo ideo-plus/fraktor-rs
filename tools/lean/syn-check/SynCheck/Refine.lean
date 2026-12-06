@@ -4,6 +4,10 @@ open Aeneas Aeneas.Std Result
 namespace syn_check_judge.model
 open syn_check_judge replaced_drop
 
+@[simp]
+theorem deref_val {T : Type} (v : alloc.vec.Vec T) : (alloc.vec.Vec.deref v).val = v.val := by
+  simp [alloc.vec.Vec.deref]
+
 @[step]
 theorem same_trait_spec (a b : Trait) : replaced_drop.same_trait a b ⦃ r => r = sameTrait a b ⦄ := by
   cases a <;> cases b <;> simp [replaced_drop.same_trait, sameTrait]
@@ -66,7 +70,7 @@ theorem is_guard_kind_spec (rule : Rule) (k : BindingKind) :
   have := is_guard_kind_loop_spec rule k 0#usize (by simp)
   simpa [guardKind] using this
 
-theorem bounds_have_closure_loop_spec (rule : Rule) (bs : alloc.vec.Vec Trait) (i : Usize)
+theorem bounds_have_closure_loop_spec (rule : Rule) (bs : Slice Trait) (i : Usize)
     (hi : i.val ≤ bs.length) :
     replaced_drop.bounds_have_closure_loop rule bs i
       ⦃ r => r = (bs.val.drop i.val).any (closure rule) ⦄ := by
@@ -86,12 +90,12 @@ theorem bounds_have_closure_loop_spec (rule : Rule) (bs : alloc.vec.Vec Trait) (
   · exact ⟨hi, rfl⟩
 
 @[step]
-theorem bounds_have_closure_spec (rule : Rule) (bs : alloc.vec.Vec Trait) :
+theorem bounds_have_closure_spec (rule : Rule) (bs : Slice Trait) :
     replaced_drop.bounds_have_closure rule bs ⦃ r => r = boundsHaveClosure rule bs.val ⦄ := by
   have := bounds_have_closure_loop_spec rule bs 0#usize (by simp)
   simpa [boundsHaveClosure] using this
 
-theorem generic_is_closure_loop_spec (rule : Rule) (gs : alloc.vec.Vec Generic) (n : U32) (i : Usize)
+theorem generic_is_closure_loop_spec (rule : Rule) (gs : Slice Generic) (n : U32) (i : Usize)
     (hi : i.val ≤ gs.length) :
     replaced_drop.generic_is_closure_loop rule gs n i
       ⦃ r => r = (gs.val.drop i.val).any
@@ -108,12 +112,14 @@ theorem generic_is_closure_loop_spec (rule : Rule) (gs : alloc.vec.Vec Generic) 
     · have hql : q.val < gs.val.length := by scalar_tac
       rw [any_drop_step _ _ _ hql] at heq
       step*
+      all_goals simp_all [deref_val]
+      omega
     · have : gs.val.drop q.val = [] := by simp; scalar_tac
       simp_all
   · exact ⟨hi, rfl⟩
 
 @[step]
-theorem generic_is_closure_spec (rule : Rule) (gs : alloc.vec.Vec Generic) (n : U32) :
+theorem generic_is_closure_spec (rule : Rule) (gs : Slice Generic) (n : U32) :
     replaced_drop.generic_is_closure rule gs n ⦃ r => r = genericIsClosure rule gs.val n ⦄ := by
   have := generic_is_closure_loop_spec rule gs n 0#usize (by simp)
   simpa [genericIsClosure] using this
@@ -123,8 +129,9 @@ theorem node_is_foreign_spec (rule : Rule) (cx : Context) (node : TyNode) :
     replaced_drop.node_is_foreign rule cx node ⦃ r => r = nodeIsForeign rule cx node ⦄ := by
   unfold replaced_drop.node_is_foreign
   cases node <;> simp only [nodeIsForeign] <;> step*
+  simp_all [deref_val]
 
-theorem ty_holds_foreign_loop_spec (rule : Rule) (cx : Context) (ty : alloc.vec.Vec TyNode) (i : Usize)
+theorem ty_holds_foreign_loop_spec (rule : Rule) (cx : Context) (ty : Slice TyNode) (i : Usize)
     (hi : i.val ≤ ty.length) :
     replaced_drop.ty_holds_foreign_loop rule cx ty i
       ⦃ r => r = (ty.val.drop i.val).any (nodeIsForeign rule cx) ⦄ := by
@@ -144,7 +151,7 @@ theorem ty_holds_foreign_loop_spec (rule : Rule) (cx : Context) (ty : alloc.vec.
   · exact ⟨hi, rfl⟩
 
 @[step]
-theorem ty_holds_foreign_spec (rule : Rule) (cx : Context) (ty : alloc.vec.Vec TyNode) :
+theorem ty_holds_foreign_spec (rule : Rule) (cx : Context) (ty : Slice TyNode) :
     replaced_drop.ty_holds_foreign rule cx ty ⦃ r => r = tyHoldsForeign rule cx ty.val ⦄ := by
   have := ty_holds_foreign_loop_spec rule cx ty 0#usize (by simp)
   simpa [tyHoldsForeign] using this
@@ -166,6 +173,8 @@ theorem field_holds_foreign_loop_spec (rule : Rule) (cx : Context) (n : U32) (i 
     · have hql : q.val < cx.fields.val.length := by scalar_tac
       rw [any_drop_step _ _ _ hql] at heq
       step*
+      all_goals simp_all [deref_val]
+      omega
     · have : cx.fields.val.drop q.val = [] := by simp; scalar_tac
       simp_all
   · exact ⟨hi, rfl⟩
@@ -190,7 +199,7 @@ theorem all_drop_step {α} (xs : List α) (f : α → Bool) (i : Nat) (h : i < x
     (xs.drop i).all f = (f xs[i] && (xs.drop (i + 1)).all f) := by
   rw [List.drop_eq_getElem_cons h, List.all_cons]
 
-theorem first_foreign_loop_spec (rule : Rule) (cx : Context) (fs : alloc.vec.Vec U32) (i : Usize)
+theorem first_foreign_loop_spec (rule : Rule) (cx : Context) (fs : Slice U32) (i : Usize)
     (hi : i.val ≤ fs.length) :
     replaced_drop.first_foreign_loop rule cx fs i
       ⦃ r => r = (fs.val.drop i.val).find? (fieldHoldsForeign rule cx) ⦄ := by
@@ -212,7 +221,7 @@ theorem first_foreign_loop_spec (rule : Rule) (cx : Context) (fs : alloc.vec.Vec
   · exact ⟨hi, rfl⟩
 
 @[step]
-theorem first_foreign_spec (rule : Rule) (cx : Context) (fs : alloc.vec.Vec U32) :
+theorem first_foreign_spec (rule : Rule) (cx : Context) (fs : Slice U32) :
     replaced_drop.first_foreign rule cx fs ⦃ r => r = firstForeign rule cx fs.val ⦄ := by
   have := first_foreign_loop_spec rule cx fs 0#usize (by simp)
   simpa [firstForeign] using this
@@ -394,7 +403,7 @@ theorem foreign_through_guard_spec (rule : Rule) (cx : Context) (p : Place) :
   · exact writtenBinding_lt rule cx p _ o_post.symm
   · have hb : b.val < cx.bindings.val.length := by
       have := writtenBinding_lt rule cx p _ o_post.symm; simpa using this
-    simp only [← o_post, getElem!_pos cx.bindings.val b.val hb]
+    simp only [← o_post, getElem!_pos cx.bindings.val b.val hb, deref_val]
 
 @[step]
 theorem foreign_on_the_way_spec (rule : Rule) (cx : Context) (p : Place) :
