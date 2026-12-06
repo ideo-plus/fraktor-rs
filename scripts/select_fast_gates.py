@@ -39,7 +39,7 @@ GATE_INPUTS = {
     ),
     "license": ("crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*"),
     "hygiene": (
-        "crates/*", "tools/*.rs", "scripts/check_src_hygiene.py", "scripts/check_ignored_tests.py",
+        "crates/*", "*.rs", "scripts/check_src_hygiene.py", "scripts/check_ignored_tests.py",
         "scripts/src-hygiene-allow-baseline.json",
     ),
     "aislop": (

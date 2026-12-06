@@ -10,7 +10,7 @@ for the run that can judge it without stopping unrelated PRs:
 `ignore` inside a `#[cfg_attr(...)]`, gives a non-empty reason string.
 
 ``pr`` and ``merge-group`` (ci.yml's check): no ignore names an issue that
-the PR closes. A PR that fixes the bug an ignore waits for removes the ignore
+the PR closes, by a closing keyword or a link made in the PR's sidebar. A PR that fixes the bug an ignore waits for removes the ignore
 in the same PR, so the test sees the fix. The issues are the PR's closing
 issues as GitHub reads them now; a merge group takes those of every PR in it.
 
@@ -19,9 +19,11 @@ or a number that does not exist. Issues close outside PRs too, so this rule
 sees the whole tree, and it is not a required check: an issue closed by hand
 would otherwise stop every PR at once.
 
-An attribute is read only where it starts a line, so text in comments and
-string literals does not count. Exit status: 0 passes, 1 found violations,
-2 could not read GitHub.
+Attributes are found after comments and string literals are blanked out, so
+`#[ignore]` written in either does not count, and one after `#[test]` on the
+same line does. An issue is a reason's `#N`, or a link to an issue or PR of
+the checked repository. Exit status: 0 passes, 1 found violations, 2 could
+not read GitHub.
 
     python3 scripts/check_ignored_tests.py
     python3 scripts/check_ignored_tests.py --tree 1c05eca02^ closed --repo ideo-plus/fraktor-rs
@@ -41,17 +43,35 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bug_pr_mbt import group_pull_requests  # noqa: E402
-from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
+from bug_pr_mbt_github import Indeterminate, connection_nodes, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-ATTRIBUTE_START = re.compile(r"^[ \t]*#\[[ \t]*(ignore|cfg_attr)\b", re.MULTILINE)
+DEFAULT_REPOSITORY = "ideo-plus/fraktor-rs"
+ATTRIBUTE = re.compile(r"#\[\s*(ignore|cfg_attr)\b")
 STRING = r'(?:"((?:[^"\\]|\\.)*)"|r(#*)"(.*?)"\2)'
-IGNORE = re.compile(r"#\[\s*ignore\s*(?:=\s*" + STRING + r")?\s*\]", re.DOTALL)
-CFG_ATTR = re.compile(r"#\[\s*cfg_attr\s*\((.*?)\)\s*\]", re.DOTALL)
-CFG_ATTR_IGNORE = re.compile(r"(?<![\w\"])ignore\s*(?:=\s*" + STRING + r")?\s*(?=,|$)", re.DOTALL)
-ISSUE_REF = re.compile(r"(?<![\w/&])#(\d+)\b|/issues/(\d+)\b|/pull/(\d+)\b")
+REASON = re.compile(r"\s*=\s*" + STRING, re.DOTALL)
+IGNORE_TOKEN = re.compile(r"\bignore\b")
+RAW_STRING_START = re.compile(r"(?<![\w])[bc]?r(#*)\"")
+CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
+LOCAL_REF = re.compile(r"(?<![\w/&])#(\d+)\b")
+URL_REF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b")
 STATE_QUERY_CHUNK = 50
 ATTEMPTS = 3
+
+CLOSING_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 100, after: $after, excludeUserLinked: false) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { number repository { nameWithOwner } }
+      }
+    }
+  }
+}
+"""
 
 
 @dataclass(frozen=True)
@@ -60,11 +80,12 @@ class Ignore:
     line: int
     reason: str | None
 
-    @property
-    def issues(self) -> tuple[int, ...]:
+    def issues(self, repository: str = DEFAULT_REPOSITORY) -> tuple[int, ...]:
         if not self.reason:
             return ()
-        return tuple(sorted({int(next(group for group in match.groups() if group)) for match in ISSUE_REF.finditer(self.reason)}))
+        numbers = {int(match[1]) for match in LOCAL_REF.finditer(self.reason)}
+        numbers |= {int(match[2]) for match in URL_REF.finditer(self.reason) if match[1].lower() == repository.lower()}
+        return tuple(sorted(numbers))
 
 
 @dataclass(frozen=True)
@@ -83,34 +104,90 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
 
-def reason_of(match: re.Match) -> str | None:
-    if match.group(1) is not None:
-        return match.group(1)
-    return match.group(3)
+def mask(text: str) -> str:
+    """Blank out comments and string and char literals, keeping every offset and newline."""
+    out = list(text)
+
+    def blank(start: int, end: int) -> None:
+        for index in range(start, end):
+            if out[index] != "\n":
+                out[index] = " "
+
+    index, size = 0, len(text)
+    while index < size:
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            end = size if end < 0 else end
+        elif text.startswith("/*", index):
+            depth, end = 0, index
+            while end < size:
+                if text.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif text.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                    if depth == 0:
+                        break
+                else:
+                    end += 1
+        elif raw := RAW_STRING_START.match(text, index):
+            close = text.find('"' + raw[1], raw.end())
+            end = size if close < 0 else close + 1 + len(raw[1])
+        elif text[index] == '"':
+            end = index + 1
+            while end < size and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            end = min(end + 1, size)
+        elif text[index] == "'" and (char := CHAR_LITERAL.match(text, index)):
+            end = char.end()
+        else:
+            index += 1
+            continue
+        blank(index, end)
+        index = end
+    return "".join(out)
+
+
+def matching_paren(masked: str, start: int) -> int | None:
+    depth = 0
+    for index in range(start, len(masked)):
+        if masked[index] == "(":
+            depth += 1
+        elif masked[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def reason_at(text: str, position: int) -> str | None:
+    match = REASON.match(text, position)
+    if match is None:
+        return None
+    return match.group(1) if match.group(1) is not None else match.group(3)
 
 
 def scan_text(path: str, text: str) -> list[Ignore]:
+    masked = mask(text)
     found = []
-    for start in ATTRIBUTE_START.finditer(text):
-        offset = start.start() + start.group(0).index("#")
-        line = text.count("\n", 0, offset) + 1
-        if start.group(1) == "ignore":
-            match = IGNORE.match(text, offset)
-            found.append(Ignore(path, line, reason_of(match) if match else None))
+    for attribute in ATTRIBUTE.finditer(masked):
+        line = text.count("\n", 0, attribute.start()) + 1
+        if attribute[1] == "ignore":
+            found.append(Ignore(path, line, reason_at(text, attribute.end())))
             continue
-        attribute = CFG_ATTR.match(text, offset)
-        if attribute is None:
+        opening = attribute.end() + len(masked[attribute.end():]) - len(masked[attribute.end():].lstrip())
+        if masked[opening:opening + 1] != "(":
             continue
-        for match in CFG_ATTR_IGNORE.finditer(attribute.group(1)):
-            found.append(Ignore(path, line, reason_of(match)))
+        closing = matching_paren(masked, opening)
+        if closing is None:
+            continue
+        for token in IGNORE_TOKEN.finditer(masked, opening + 1, closing):
+            found.append(Ignore(path, line, reason_at(text, token.end())))
     return found
 
 
 def candidate_paths(root: Path, tree: str | None) -> list[str]:
-    pattern = r"^[[:space:]]*#\[[[:space:]]*(ignore|cfg_attr)"
-    args = ["grep", "-l", "-E", "-e", pattern]
-    if tree:
-        args.append(tree)
+    pattern = r"#\[[[:space:]]*(ignore|cfg_attr)"
+    args = ["grep", "-l", "-E", "-e", pattern, *([tree] if tree else ["--untracked"])]
     try:
         out = git(root, *args, "--", "*.rs")
     except subprocess.CalledProcessError as error:
@@ -137,11 +214,11 @@ def missing_reasons(ignores: list[Ignore]) -> list[Violation]:
     ]
 
 
-def cited(ignores: list[Ignore], issues: set[int], message: str) -> list[Violation]:
+def cited(ignores: list[Ignore], repository: str, issues: set[int], message: str) -> list[Violation]:
     return [
         Violation(ignore, message.format(issue=issue))
         for ignore in ignores
-        for issue in ignore.issues
+        for issue in ignore.issues(repository)
         if issue in issues
     ]
 
@@ -157,8 +234,27 @@ def retried(call, *args):
     raise AssertionError("unreachable")
 
 
+def fetch_closing_issues(graphql, repository: str, number: int) -> set[int]:
+    owner, name = repository.split("/", 1)
+    nodes, after = [], None
+    while True:
+        data = graphql(CLOSING_QUERY, {"owner": owner, "name": name, "number": number, "after": after})
+        pull_request = data["repository"]["pullRequest"]
+        if pull_request is None:
+            raise Indeterminate(f"PR #{number} を取得できない")
+        closing = pull_request["closingIssuesReferences"]
+        nodes += connection_nodes(closing, "closingIssuesReferences")
+        if not closing["pageInfo"]["hasNextPage"]:
+            break
+        after = closing["pageInfo"]["endCursor"]
+    if len(nodes) != closing["totalCount"]:
+        raise Indeterminate(f"PR #{number} の close 先が {closing['totalCount']} 件中 {len(nodes)} 件しか取れない")
+    own = data["repository"]["nameWithOwner"].lower()
+    return {issue["number"] for issue in nodes if issue["repository"]["nameWithOwner"].lower() == own}
+
+
 def pull_request_closing(graphql, repository: str, number: int) -> set[int]:
-    return set(retried(fetch_pull_request, graphql, repository, number).closing_issues)
+    return retried(fetch_closing_issues, graphql, repository, number)
 
 
 def merge_group_closing(root: Path, graphql, repository: str, base: str, head: str, head_ref: str) -> set[int]:
@@ -205,10 +301,10 @@ def issue_states(graphql_response, repository: str, numbers: set[int]) -> dict[i
     return states
 
 
-def closed_references(ignores: list[Ignore], states: dict[int, str | None]) -> list[Violation]:
+def closed_references(ignores: list[Ignore], repository: str, states: dict[int, str | None]) -> list[Violation]:
     violations = []
     for ignore in ignores:
-        for issue in ignore.issues:
+        for issue in ignore.issues(repository):
             state = states.get(issue)
             if state is None:
                 violations.append(Violation(ignore, f"#{issue} は issue にも PR にも無い。理由の番号を直す"))
@@ -244,20 +340,20 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
     try:
         if args.command == "pr":
             issues = pull_request_closing(graphql, args.repo, args.number)
-            violations += cited(ignores, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
+            violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
         elif args.command == "merge-group":
             issues = merge_group_closing(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
-            violations += cited(ignores, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら #[ignore] を外す")
+            violations += cited(ignores, args.repo, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら #[ignore] を外す")
         elif args.command == "closed":
-            numbers = {issue for ignore in ignores for issue in ignore.issues}
-            violations += closed_references(ignores, issue_states(graphql_response, args.repo, numbers))
+            numbers = {issue for ignore in ignores for issue in ignore.issues(args.repo)}
+            violations += closed_references(ignores, args.repo, issue_states(graphql_response, args.repo, numbers))
     except Indeterminate as error:
         print(f"GitHub を読めない: {error}", file=sys.stderr)
         return 2
 
     for violation in violations:
         print(violation.render(args.annotate))
-    cited_count = sum(1 for ignore in ignores if ignore.issues)
+    cited_count = sum(1 for ignore in ignores if ignore.issues(getattr(args, "repo", DEFAULT_REPOSITORY)))
     print(f"ignored tests: {len(ignores)} found, {cited_count} name an issue, {len(violations)} violation(s)")
     return 1 if violations else 0
 

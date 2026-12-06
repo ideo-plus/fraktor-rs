@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Read a PR's body, closing issues and merge queue entries from GitHub (#924, #1557).
+"""Read a PR's body, closing bug issues and merge queue entries from GitHub (#924).
 
 Every read is paginated to the end and checked against `totalCount`; a short
 read, a GraphQL error or a change between pages raises Indeterminate.
@@ -100,7 +100,6 @@ class PullRequestFacts:
     targets_default_branch: bool
     bug_issues: tuple
     created_at: str | None = None
-    closing_issues: tuple = ()
 
 
 def fetch_pull_request(graphql, repository, number):
@@ -122,15 +121,12 @@ def fetch_pull_request(graphql, repository, number):
     if len(nodes) != closing["totalCount"]:
         raise Indeterminate(f"PR #{number} の close 先が {closing['totalCount']} 件中 {len(nodes)} 件しか取れない")
     repository_data, pull_request = first
-    bug_issues, closing_issues = [], []
+    bug_issues = []
     for issue in nodes:
         labels = connection_nodes(issue["labels"], f"#{issue['number']} のラベル")
         if len(labels) != issue["labels"]["totalCount"]:
             raise Indeterminate(f"#{issue['number']} のラベルを全件取れない")
-        if issue["repository"]["nameWithOwner"] != repository_data["nameWithOwner"]:
-            continue
-        closing_issues.append(issue["number"])
-        if any(label["name"] == BUG_LABEL for label in labels):
+        if issue["repository"]["nameWithOwner"] == repository_data["nameWithOwner"] and any(label["name"] == BUG_LABEL for label in labels):
             bug_issues.append(issue["number"])
     default_branch = (repository_data.get("defaultBranchRef") or {}).get("name")
     return PullRequestFacts(
@@ -140,7 +136,6 @@ def fetch_pull_request(graphql, repository, number):
         targets_default_branch=default_branch is not None and pull_request["baseRefName"] == default_branch,
         bug_issues=tuple(sorted(set(bug_issues))),
         created_at=pull_request.get("createdAt"),
-        closing_issues=tuple(sorted(set(closing_issues))),
     )
 
 

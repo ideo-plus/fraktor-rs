@@ -70,13 +70,28 @@ class ScanTests(unittest.TestCase):
             "#[ignore_this_attribute]\n"
             '#[cfg_attr(feature = "ignore", test)]\n'
             "/// #[ignore]\n"
+            'let raw = r#"\n#[ignore]\n"#;\n'
+            "/* outer /* inner */\n#[ignore]\n*/\n"
+            "let quote = '\"'; let lifetime: &'static str = \"\";\n"
         )
         self.assertEqual(reasons(text), [])
 
+    def test_an_ignore_after_another_attribute_on_the_same_line_counts(self):
+        ignores = checker.scan_text("a.rs", 'fn x() {}\n#[test] #[ignore] fn skipped() {}\n#[test] #[ignore = "why"] fn other() {}\n')
+        self.assertEqual([(ignore.line, ignore.reason) for ignore in ignores], [(2, None), (3, "why")])
+
+    def test_a_nested_cfg_attr_is_read(self):
+        text = '#[cfg_attr(unix, cfg_attr(test, ignore))]\nfn a() {}\n#[cfg_attr(unix, cfg_attr(test, ignore = "#5"))]\nfn b() {}\n'
+        self.assertEqual(reasons(text), [None, "#5"])
+
     def test_issue_references(self):
-        ignore = checker.Ignore("a.rs", 1, "#1299 and https://github.com/ideo-plus/fraktor-rs/issues/1300, not abc#7 or &#8")
-        self.assertEqual(ignore.issues, (1299, 1300))
-        self.assertEqual(checker.Ignore("a.rs", 1, None).issues, ())
+        ignore = checker.Ignore(
+            "a.rs", 1,
+            "#1299, https://github.com/ideo-plus/fraktor-rs/issues/1300 and https://github.com/ideo-plus/fraktor-rs/pull/1301,"
+            " not https://github.com/apache/pekko/issues/1302, abc#7 or &#8",
+        )
+        self.assertEqual(ignore.issues(REPO), (1299, 1300, 1301))
+        self.assertEqual(checker.Ignore("a.rs", 1, None).issues(REPO), ())
 
 
 class GitRepo:
@@ -131,7 +146,8 @@ class PullRequestRuleTests(unittest.TestCase):
         before = self.repo.commit(ASK_SPEC_1328, "#1328")
         after = self.repo.commit(ASK_SPEC_1346, "#1346")
 
-        def graphql(_query, variables):
+        def graphql(query, variables):
+            self.assertIn("excludeUserLinked: false", query)
             self.assertEqual(variables["number"], 1346)
             return pull_request(1346, [1299, 1300, 1301])
 
@@ -180,6 +196,17 @@ class PullRequestRuleTests(unittest.TestCase):
         finally:
             checker.ATTEMPTS = attempts
         self.assertEqual(code, 2, out)
+
+
+class OfflineRuleTests(unittest.TestCase):
+    def test_an_untracked_file_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = GitRepo(Path(tmp))
+            repo.commit(ASK_SPEC_1346, "#1346")
+            (Path(tmp) / "new_test.rs").write_text("#[test]\n#[ignore]\nfn a() {}\n", encoding="utf-8")
+            code, out = run(["--root", tmp])
+        self.assertEqual(code, 1, out)
+        self.assertIn("new_test.rs:2: #[ignore] に理由が無い", out)
 
 
 class ClosedRuleTests(unittest.TestCase):

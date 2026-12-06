@@ -30,6 +30,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the reasons of every #[ignore]
+        # bash, not the default `bash -e`, so that pipefail keeps the checker's status past tee.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/check_ignored_tests.py --annotate closed --repo "$GITHUB_REPOSITORY" | tee -a "$GITHUB_STEP_SUMMARY"

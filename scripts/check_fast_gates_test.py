@@ -110,6 +110,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_ignored_tests.py": ("python", "hygiene", "aislop"),
             "scripts/check_ignored_tests_test.py": ("python", "aislop"),
             "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
+            "examples/demo/main.rs": ("hygiene", "aislop"),
             "scripts/aislop-accepted.json": ("aislop",),
         }
         for path, gates in cases.items():
