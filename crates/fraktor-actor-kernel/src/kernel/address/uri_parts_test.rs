@@ -77,3 +77,13 @@ fn relative_parse_accepts_brackets_in_the_query_and_the_fragment() {
   assert_eq!(parts.raw_path(), "/user/c1");
   assert_eq!(parts.raw_fragment(), Some("[b]"));
 }
+
+#[test]
+fn relative_parse_accepts_other_characters_and_rejects_space_separators() {
+  // `java.net.URI` accepts non-ASCII characters that are neither controls nor
+  // space separators in a path, a query and a fragment.
+  let parts = RelativeUriParts::parse("/user/caf\u{e9}?x=\u{e9}#\u{e9}").expect("other characters are legal");
+  assert_eq!(parts.raw_path(), "/user/caf\u{e9}");
+  assert!(RelativeUriParts::parse("/user/c1?x=\u{3000}").is_none());
+  assert!(RelativeUriParts::parse("/user/c1?x=\u{85}").is_none());
+}

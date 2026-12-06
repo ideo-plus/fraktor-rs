@@ -257,8 +257,13 @@ fn is_unreserved(byte: u8) -> bool {
     || byte == b')'
 }
 
-/// Returns whether `s` consists only of bytes accepted by `allowed` or of
-/// `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`.
+/// Returns whether `s` consists only of ASCII bytes accepted by `allowed`,
+/// of `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`,
+/// or of the characters `java.net.URI` calls "other".
+///
+/// `java.net.URI` accepts, in a path, a query and a fragment, the Unicode
+/// characters outside US-ASCII that are neither controls
+/// (`Character.isISOControl`) nor space separators (`Character.isSpaceChar`).
 fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
   let bytes = s.as_bytes();
   let mut position = 0;
@@ -274,10 +279,29 @@ fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
       }
       return false;
     }
-    if !allowed(byte) {
+    if byte.is_ascii() {
+      if !allowed(byte) {
+        return false;
+      }
+      position += 1;
+      continue;
+    }
+    let Some(other) = s[position..].chars().next() else {
+      return false;
+    };
+    if other.is_control() || is_space_separator(other) {
       return false;
     }
-    position += 1;
+    position += other.len_utf8();
   }
   true
+}
+
+/// Returns whether `c` is in the Unicode categories `Zs`, `Zl` or `Zp`, which
+/// `Character.isSpaceChar` tests. Only the non-ASCII ones reach this check.
+fn is_space_separator(c: char) -> bool {
+  matches!(
+    c,
+    '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+  )
 }
