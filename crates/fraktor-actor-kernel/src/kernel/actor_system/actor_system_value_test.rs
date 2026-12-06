@@ -3202,3 +3202,53 @@ fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register
   assert!(watching_at.is_some() && unsubscribe_at.is_some(), "records: {records:?}");
   assert!(watching_at < unsubscribe_at, "the Terminated overtook the posted Register: {records:?}");
 }
+
+/// When the unsubscriber's handling of one held `Terminated` unwinds - a
+/// `Debug` subscriber that panics on its record - the deaths held behind it
+/// stay held and the next driver hands them over (#1429): the stopped
+/// subscriber after it is still taken out of the stream.
+#[test]
+fn a_panic_on_one_held_death_leaves_the_later_held_deaths_for_the_next_driver() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(crate::kernel::actor::DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("HeldDeathPanic", Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  let records = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&records);
+  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      recorded.lock().unwrap().push(debug.message().to_string());
+    }
+  });
+  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
+  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
+  let trigger = alloc::format!("unsubscribe {} ", first.path());
+  let panicker = system.function_ref("panicker", move |_sender: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
+      if debug.message().starts_with(&trigger) {
+        panic!("debug recipient fails");
+      }
+    }
+  });
+  let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
+  assert!(stream.subscribe(Some(recorder), debug_channel));
+  assert!(stream.subscribe(Some(panicker), debug_channel));
+  system.run_until_idle();
+  // Both Registers wait at the boundary when the subscribers stop, so both
+  // deaths are held and handed over together after the last Register.
+  assert!(stream.subscribe(Some(first.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  assert!(stream.subscribe(Some(second.clone()), crate::kernel::event::EventClass::of::<u8>()));
+  system.stop(&first);
+  system.stop(&second);
+
+  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle()));
+  assert!(unwound.is_err(), "the Debug subscriber did not panic");
+  system.run_until_idle();
+
+  let unsubscribe = alloc::format!("unsubscribe {} ", second.path());
+  let records = records.lock().unwrap();
+  assert!(
+    records.iter().any(|record| record.starts_with(&unsubscribe)),
+    "the death held behind the panic was lost: {records:?}"
+  );
+}

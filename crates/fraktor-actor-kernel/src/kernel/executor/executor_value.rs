@@ -7047,7 +7047,8 @@ impl SharedTables {
         return (Some(death), None, None);
       };
       let (busy, bus) = Self::busy_in(lanes, deaths);
-      if !busy {
+      // Deaths left held by an interrupted release go first.
+      if !busy && deaths.held.is_empty() {
         return (Some(death), None, bus);
       }
       let target = death.message().downcast_ref::<Terminated>().map(Terminated::target);
@@ -7060,9 +7061,12 @@ impl SharedTables {
       (None, None, bus)
     });
     drop((repeated, bus));
-    if let Some(death) = unheld {
-      let (watcher, message, sender) = death.into_parts();
-      watcher.expect("a Terminated names its watcher").send_message(message, sender);
+    match unheld {
+      | Some(death) => {
+        let (watcher, message, sender) = death.into_parts();
+        watcher.expect("a Terminated names its watcher").send_message(message, sender);
+      },
+      | None => self.release_deaths_when_idle(watcher),
     }
   }
 
@@ -7070,23 +7074,31 @@ impl SharedTables {
   /// they arrived, once it is busy with no earlier notice. They go to the
   /// unsubscriber at once, so no death waits between the hold and its handler
   /// where a later Register could watch the stopped subscriber again.
+  ///
+  /// Each death leaves the table only as it is handed over: when a handler
+  /// unwinds, the rest stay held and the next driver hands them over.
   fn release_deaths_when_idle(&self, unsubscriber: &ActorRef) {
-    let (held, bus) = self.inner.with(|s| {
-      let lanes = &s.debug_lanes;
-      let Some(deaths) = s.unsubscriber_deaths.iter_mut().find(|deaths| &deaths.unsubscriber == unsubscriber) else {
-        return (Vec::new(), None);
+    let mut resume = DeathReleaseGuard { manual: &self.manual, unsubscriber: Some(unsubscriber.clone()) };
+    loop {
+      let (next, bus) = self.inner.with(|s| {
+        let lanes = &s.debug_lanes;
+        let Some(deaths) = s.unsubscriber_deaths.iter_mut().find(|deaths| &deaths.unsubscriber == unsubscriber) else {
+          return (None, None);
+        };
+        let (busy, bus) = Self::busy_in(lanes, deaths);
+        if busy || deaths.held.is_empty() {
+          return (None, bus);
+        }
+        (Some(deaths.held.remove(0)), bus)
+      });
+      drop(bus);
+      let Some(death) = next else {
+        break;
       };
-      let (busy, bus) = Self::busy_in(lanes, deaths);
-      if busy {
-        return (Vec::new(), bus);
-      }
-      (core::mem::take(&mut deaths.held), bus)
-    });
-    drop(bus);
-    for death in held {
       let (watcher, message, sender) = death.into_parts();
       watcher.expect("a held Terminated names its unsubscriber").send_message(message, sender);
     }
+    resume.unsubscriber = None;
   }
 
   /// Hands at most one normal message to an actor, or delivers at most one
@@ -7142,6 +7154,10 @@ impl SharedTables {
       },
       | ManualTask::CompleteDebug(unsubscriber) => {
         self.complete_debug(&unsubscriber);
+        false
+      },
+      | ManualTask::ReleaseDeaths(unsubscriber) => {
+        self.release_deaths_when_idle(&unsubscriber);
         false
       },
     };
@@ -9685,6 +9701,22 @@ impl Drop for TerminationCallbackLoan<'_> {
   fn drop(&mut self) {
     let mut slot = self.slot.lock();
     core::mem::swap(&mut *slot, &mut self.function);
+  }
+}
+
+/// Puts a release of held unsubscriber deaths at the head of the dispatcher
+/// when a handler unwinds out of it, so the deaths still held are handed
+/// over by the next driver, in order. A release that returns clears it.
+struct DeathReleaseGuard<'a> {
+  manual: &'a ManualExecutor<ActorCell>,
+  unsubscriber: Option<ActorRef>,
+}
+
+impl Drop for DeathReleaseGuard<'_> {
+  fn drop(&mut self) {
+    if let Some(unsubscriber) = self.unsubscriber.take() {
+      self.manual.prepend(ManualTask::ReleaseDeaths(unsubscriber));
+    }
   }
 }
 
