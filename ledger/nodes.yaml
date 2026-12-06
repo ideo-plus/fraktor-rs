@@ -2469,10 +2469,10 @@ nodes:
     module: actor-tests
     class: ConsistencySpec
     test_cases_approx: 1
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典1件を移し、#234 段5a の直列の実行のまま通る（#256、設計 §11.14.3 の条件 3）。記憶の一貫性は並べて走らせて初めて原典の意味になるので、設計の条件 2 により #1224 まで移植済みに数えない"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg']
     premise_flags: []
@@ -2480,13 +2480,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/consistency_spec.rs
+    tests_not_counted:
+    - test: provide_memory_consistency
+      kind: auxiliary
+      reason: "#1224：直列の実行のまま通るが、並べて走らせたときの記憶の一貫性を見る Spec なので、#1224 まで数えない（docs/design/issue-234-multithread-executor.md の 11.14.3 条件 2）"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/ConsistentHashSpec.scala
   name: actor-tests:ConsistentHashSpec
@@ -2874,10 +2878,10 @@ nodes:
     module: actor-tests
     class: DispatcherActorSpec
     test_cases_approx: 4
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典4件のうち support tell と support ask/reply を移植した（#256、プールの dispatcher）。respect the throughput setting と respect throughput deadline の2件は、receive の中で試験のスレッドが下げるラッチを待つ。#234 段5a の直列の実行では、そのあいだ試験のスレッドの送信が permit を待って止まるので、mailbox の実行を並べる #1224 待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'default-timeout']
     premise_flags: ['thread-sleep']
@@ -2885,13 +2889,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatcher_actor_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/DispatcherActorsSpec.scala
   name: actor-tests:DispatcherActorsSpec
@@ -2900,10 +2904,10 @@ nodes:
     module: actor-tests
     class: DispatcherActorsSpec
     test_cases_approx: 1
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "原典1件を移し、#234 段5a の直列の実行のまま通る（#256、設計 §11.14.3 の条件 3）。遅いアクターが速いアクターを塞がないことは並べて走らせて初めて原典の意味になるので、設計の条件 2 により #1224 まで移植済みに数えない"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: ['thread-sleep']
@@ -2911,13 +2915,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatcher_actors_spec.rs
+    tests_not_counted:
+    - test: not_block_fast_actors_by_slow_actors
+      kind: auxiliary
+      reason: "#1224：直列の実行のまま通るが、並べて走らせたときの振る舞いを見る Spec なので、#1224 まで数えない（docs/design/issue-234-multithread-executor.md の 11.14.3 条件 2）"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatcherShutdownSpec.scala
   name: actor-tests:DispatcherShutdownSpec
@@ -2955,7 +2963,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち、actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）を移植した（#1268）。原典は lookup とスレッド名で見るが、移植は lookup が無いので生成の検証の例外で、スレッド名の代わりに dispatcher ごとに別の mailbox の種類を持たせた配送で見る（mailbox の節は使わない）。未移植：lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）は Dispatchers に lookup・throughput・別名が無く #256 待ち（設計 docs/design/issue-234-multithread-executor.md の §8 の表で段5 が持つ）。スレッド名の5件は、fork-join・thread-pool・default・pinned が #256、balancing が #258 待ち（2026-12-06 の確認：ThreadPoolExecutor は fraktor-actor-adaptor-std にあるが系に配線されていない）。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
+    reason: "原典22件のうち14件を移植した。actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）は #1268 で移した。lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）と、スレッド名の4件（fork-join・thread-pool・default・pinned）は、#256 で ActorSystem::lookup_dispatcher と dispatcher の実行器（プールの系）を入れて移した。未移植：スレッド名の balancing は #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -2964,8 +2972,8 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 5
-    passing: 5
+    ported: 14
+    passing: 14
     excluded:
     - name: "get config for dispatcher"
       reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
@@ -3003,6 +3011,9 @@ nodes:
     - test: an_alias_of_a_configured_dispatcher_delivers_by_its_target
       kind: auxiliary
       reason: "#1268 の対照。別名の先がある dispatcher では生成が通り、先の dispatcher で配送されることを示す（complain_about_missing_aliased_dispatchers の拒否が別名の解決から来ることの裏付け）。"
+    - test: a_lookup_of_a_missing_dispatcher_is_refused
+      kind: auxiliary
+      reason: "#256 の負の対照。無い dispatcher と先の無い別名の lookup は断られ、別の dispatcher は既定の dispatcher と等しくならないことを示す（lookup の5件が引いた dispatcher を比べていることの裏付け）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DnsClientSpec.scala
   name: actor-tests:DnsClientSpec
@@ -4802,7 +4813,7 @@ nodes:
     module: actor-tests
     class: PinnedActorSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -4813,14 +4824,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/pinned_actor_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/PipeToSpec.scala
   name: actor-tests:PipeToSpec
   kind: test
