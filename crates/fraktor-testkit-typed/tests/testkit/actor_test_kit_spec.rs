@@ -17,15 +17,13 @@
 //! Port of Pekko v2.0.0
 //! `actor-testkit-typed/.../testkit/typed/scaladsl/ActorTestKitSpec.scala`.
 //!
-//! Six of the 19 cases are ported here (four passing, two ignored for the
-//! missing `scrubActorSystemName` sanitization in `ActorTestKit::new`).
+//! Six of the 19 cases are ported here.
 
 use fraktor_actor_typed::behavior::Behaviors;
 use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 
 // ActorTestKitSpec.scala L58-64: "use name from given class name with replaced package name"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1661"]
 fn uses_name_from_given_class_name_with_replaced_package_name() {
   let mut testkit2 = ActorTestKit::new("scala.collection.immutable.Vector");
   let name = testkit2.system().name().to_owned();
@@ -35,7 +33,6 @@ fn uses_name_from_given_class_name_with_replaced_package_name() {
 
 // ActorTestKitSpec.scala L66-72: "use sanitized name if passed invalid characters"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1661"]
 fn uses_sanitized_name_if_passed_invalid_characters() {
   let mut testkit2 = ActorTestKit::new("actor~!sys-tem&Name#1%(with*invalid^ch@racter$)`");
   let name = testkit2.system().name().to_owned();

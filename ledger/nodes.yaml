@@ -63,7 +63,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち4件（L74, L83, L93, L103）を actor_test_kit_spec.rs へ移植して通る。L58・L66 の2件は ActorTestKit::new が scrubActorSystemName で名前を整形しない不具合（#1661）のため #[ignore] 付きで配置しており移植済みには数えない。残る13件は ScalaTest/呼び出しスタック由来の自動命名6件（L37, L51, L162, L166, L173, L190）、既存 ActorSystem からの構築（L41）、HOCON 設定（L110, L115）、classic TestProbe との名前重複回避（L127）、createUnhandledMessageProbe・createDeadLetterProbe・createDroppedMessageProbe（L134, L141, L147、#1396）を待つ。'
+    reason: '原典19件のうち6件（L58, L66, L74, L83, L93, L103）を actor_test_kit_spec.rs へ移植して通る（L58・L66 は #1661 で直した scrubActorSystemName の整形）。残る13件は ScalaTest/呼び出しスタック由来の自動命名6件（L37, L51, L162, L166, L173, L190）、既存 ActorSystem からの構築（L41）、HOCON 設定（L110, L115）、classic TestProbe との名前重複回避（L127）、createUnhandledMessageProbe・createDeadLetterProbe・createDroppedMessageProbe（L134, L141, L147、#1396）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'receive-message', 'log-capturing']
     premise_flags: []
@@ -72,8 +72,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 4
-    passing: 4
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -89,7 +89,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典4件のうち L60（testKitShouldSpawnActor）を actor_test_kit_java_test.rs へ移植して通る。L49（systemNameShouldComeFromGivenClassName）は ActorTestKit::new が scrubActorSystemName で名前を整形しない不具合（#1661）のため #[ignore] 付きで配置しており移植済みには数えない。残る2件（L34 JUnit 拡張由来名・L39 呼び出しスタック由来名）は未移植のまま総数に含める。'
+    reason: '原典4件のうち L49（systemNameShouldComeFromGivenClassName、#1661 で直した scrubActorSystemName の整形）と L60（testKitShouldSpawnActor）を actor_test_kit_java_test.rs へ移植して通る。残る2件（L34 JUnit 拡張由来名・L39 呼び出しスタック由来名）は未移植のまま総数に含める。'
   needs:
     testkit: ['actor-test-kit', 'log-capturing']
     premise_flags: []
@@ -99,8 +99,8 @@ nodes:
     coverage: approx
   cases:
     total: 4
-    ported: 1
-    passing: 1
+    ported: 2
+    passing: 2
     excluded: []
   rust:
     crate: fraktor-testkit-typed

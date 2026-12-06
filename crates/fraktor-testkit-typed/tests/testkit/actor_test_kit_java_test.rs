@@ -17,18 +17,15 @@
 //! Port of Pekko v2.0.0
 //! `actor-testkit-typed/.../testkit/typed/javadsl/ActorTestKitTest.java`.
 //!
-//! Two of the four cases are ported here: `test_kit_should_spawn_actor` (L60)
-//! passes, and `system_name_should_come_from_given_class_name` (L49) is
-//! ignored for `#1661` (`ActorTestKit::new` missing `scrubActorSystemName`).
-//! The other two (L34, L39: JUnit extension / call-stack default naming) stay
-//! unported.
+//! Two of the four cases are ported here: `system_name_should_come_from_given_class_name`
+//! (L49) and `test_kit_should_spawn_actor` (L60). The other two (L34, L39:
+//! JUnit extension / call-stack default naming) stay unported.
 
 use fraktor_actor_typed::behavior::Behaviors;
 use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 
 // ActorTestKitTest.java L49-57: systemNameShouldComeFromGivenClassName
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1661"]
 fn system_name_should_come_from_given_class_name() {
   let mut test_kit2 = ActorTestKit::new("java.util.HashMap");
   let name = test_kit2.system().name().to_owned();
