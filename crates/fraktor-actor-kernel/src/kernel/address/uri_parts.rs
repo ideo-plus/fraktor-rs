@@ -15,6 +15,7 @@ pub(crate) struct UriParts<'a> {
   host: &'a str,
   port: Option<u16>,
   raw_path: &'a str,
+  raw_fragment: Option<&'a str>,
 }
 
 impl<'a> UriParts<'a> {
@@ -27,7 +28,7 @@ impl<'a> UriParts<'a> {
     if !is_scheme(scheme) {
       return None;
     }
-    let rest = strip_query_and_fragment(rest);
+    let (rest, raw_fragment) = strip_valid_query_and_fragment(rest)?;
     let (authority, raw_path) = match rest.find('/') {
       | Some(index) => (&rest[..index], &rest[index..]),
       | None => (rest, ""),
@@ -48,7 +49,7 @@ impl<'a> UriParts<'a> {
     if !is_raw_path(raw_path) {
       return None;
     }
-    Some(Self { scheme, user_info, host, port, raw_path })
+    Some(Self { scheme, user_info, host, port, raw_path, raw_fragment })
   }
 
   /// Returns the URI scheme.
@@ -75,11 +76,29 @@ impl<'a> UriParts<'a> {
   pub(crate) fn raw_path(&self) -> &'a str {
     self.raw_path
   }
+
+  /// Returns the raw fragment, which is not percent-decoded, if present.
+  pub(crate) fn raw_fragment(&self) -> Option<&'a str> {
+    self.raw_fragment
+  }
 }
 
-fn strip_query_and_fragment(rest: &str) -> &str {
-  let end = rest.find(['?', '#']).unwrap_or(rest.len());
-  &rest[..end]
+/// Returns `rest` without its query and fragment, and the fragment, or `None`
+/// when either of them holds a character `java.net.URI` refuses there (it
+/// checks both against `uric`).
+fn strip_valid_query_and_fragment(rest: &str) -> Option<(&str, Option<&str>)> {
+  let (before_fragment, fragment) = match rest.find('#') {
+    | Some(index) => (&rest[..index], Some(&rest[index + 1..])),
+    | None => (rest, None),
+  };
+  let (hierarchical, query) = match before_fragment.find('?') {
+    | Some(index) => (&before_fragment[..index], Some(&before_fragment[index + 1..])),
+    | None => (before_fragment, None),
+  };
+  if query.is_some_and(|query| !is_uric(query)) || fragment.is_some_and(|fragment| !is_uric(fragment)) {
+    return None;
+  }
+  Some((hierarchical, fragment))
 }
 
 /// The raw path and fragment of a relative URI reference.
@@ -108,7 +127,12 @@ impl<'a> RelativeUriParts<'a> {
       | None => (input, None),
     };
     let raw_path = match before_fragment.find('?') {
-      | Some(index) => &before_fragment[..index],
+      | Some(index) => {
+        if !is_uric(&before_fragment[index + 1..]) {
+          return None;
+        }
+        &before_fragment[..index]
+      },
       | None => before_fragment,
     };
     if !is_raw_path(raw_path) {
@@ -133,17 +157,29 @@ impl<'a> RelativeUriParts<'a> {
   }
 }
 
+/// Splits the host from the port, keeping the brackets of an IPv6 reference
+/// such as `[::1]` in the host, as `java.net.URI.getHost` does.
 fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+  if authority.starts_with('[') {
+    let close = authority.find(']')?;
+    let (host, rest) = authority.split_at(close + 1);
+    if rest.is_empty() {
+      return Some((host, None));
+    }
+    let port = rest.strip_prefix(':')?;
+    return Some((host, Some(parse_port(port)?)));
+  }
   match authority.rsplit_once(':') {
-    | Some((host, port)) => {
-      if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-      }
-      let port: u16 = port.parse().ok()?;
-      Some((host, Some(port)))
-    },
+    | Some((host, port)) => Some((host, Some(parse_port(port)?))),
     | None => Some((authority, None)),
   }
+}
+
+fn parse_port(port: &str) -> Option<u16> {
+  if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+    return None;
+  }
+  port.parse().ok()
 }
 
 fn is_scheme(scheme: &str) -> bool {
@@ -171,7 +207,7 @@ fn is_user_info_byte(byte: u8) -> bool {
 }
 
 fn is_host(host: &str) -> bool {
-  !host.is_empty() && (is_hostname(host) || is_ipv4(host))
+  !host.is_empty() && (is_hostname(host) || is_ipv4(host) || is_ipv6_reference(host))
 }
 
 fn is_hostname(host: &str) -> bool {
@@ -193,7 +229,65 @@ fn is_hostname_label(label: &str) -> bool {
 
 fn is_ipv4(host: &str) -> bool {
   let labels: Vec<&str> = host.split('.').collect();
-  labels.len() == 4 && labels.iter().all(|label| !label.is_empty() && label.parse::<u8>().is_ok())
+  labels.len() == 4
+    && labels
+      .iter()
+      .all(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit()) && label.parse::<u8>().is_ok())
+}
+
+/// Returns whether `host` is a bracketed IPv6 address with an optional scope
+/// id, as `java.net.URI` accepts it (RFC 2732, RFC 2373 and the `%` scope id
+/// of `[fe80::1%eth0]`).
+fn is_ipv6_reference(host: &str) -> bool {
+  let Some(inner) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) else {
+    return false;
+  };
+  match inner.split_once('%') {
+    | Some((address, scope)) => is_ipv6_address(address) && is_scope_id(scope),
+    | None => is_ipv6_address(inner),
+  }
+}
+
+/// Returns whether `address` is an RFC 2373 IPv6 address: eight groups of up
+/// to four hexadecimal digits, with at most one `::` standing for one or more
+/// zero groups and an IPv4 address allowed as the last two groups.
+fn is_ipv6_address(address: &str) -> bool {
+  match address.split_once("::") {
+    | Some((head, tail)) => match (ipv6_group_count(head, false), ipv6_group_count(tail, true)) {
+      | (Some(head), Some(tail)) => head + tail <= 7,
+      | _ => false,
+    },
+    | None => ipv6_group_count(address, true) == Some(8),
+  }
+}
+
+/// Counts the 16-bit groups of a `:`-separated sequence, counting an IPv4
+/// address in the last position as two, or returns `None` when a group is
+/// malformed.
+fn ipv6_group_count(sequence: &str, ipv4_last: bool) -> Option<usize> {
+  if sequence.is_empty() {
+    return Some(0);
+  }
+  let groups: Vec<&str> = sequence.split(':').collect();
+  let last = groups.len() - 1;
+  let mut count = 0;
+  for (index, group) in groups.iter().enumerate() {
+    if ipv4_last && index == last && group.contains('.') {
+      if !is_ipv4(group) {
+        return None;
+      }
+      count += 2;
+    } else if (1..=4).contains(&group.len()) && group.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+      count += 1;
+    } else {
+      return None;
+    }
+  }
+  Some(count)
+}
+
+fn is_scope_id(scope: &str) -> bool {
+  !scope.is_empty() && scope.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
 }
 
 /// Returns whether `path` consists only of `/`, path characters, or `%`
@@ -216,6 +310,9 @@ fn is_path_char(byte: u8) -> bool {
 
 /// Returns whether `text` consists only of RFC 2396 `uric` characters or of
 /// `%` followed by two hexadecimal digits.
+///
+/// As `java.net.URI` does for a query and a fragment (`L_URIC`), the reserved
+/// characters include `[` and `]`, which RFC 2732 added.
 fn is_uric(text: &str) -> bool {
   all_chars_or_escaped(text, is_uric_char)
 }
@@ -232,6 +329,8 @@ fn is_uric_char(byte: u8) -> bool {
     || byte == b'+'
     || byte == b'$'
     || byte == b','
+    || byte == b'['
+    || byte == b']'
 }
 
 fn is_unreserved(byte: u8) -> bool {
@@ -247,8 +346,13 @@ fn is_unreserved(byte: u8) -> bool {
     || byte == b')'
 }
 
-/// Returns whether `s` consists only of bytes accepted by `allowed` or of
-/// `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`.
+/// Returns whether `s` consists only of ASCII bytes accepted by `allowed`,
+/// of `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`,
+/// or of the characters `java.net.URI` calls "other".
+///
+/// `java.net.URI` accepts, in a path, a query and a fragment, the Unicode
+/// characters outside US-ASCII that are neither controls
+/// (`Character.isISOControl`) nor space separators (`Character.isSpaceChar`).
 fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
   let bytes = s.as_bytes();
   let mut position = 0;
@@ -264,10 +368,29 @@ fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
       }
       return false;
     }
-    if !allowed(byte) {
+    if byte.is_ascii() {
+      if !allowed(byte) {
+        return false;
+      }
+      position += 1;
+      continue;
+    }
+    let Some(other) = s[position..].chars().next() else {
+      return false;
+    };
+    if other.is_control() || is_space_separator(other) {
       return false;
     }
-    position += 1;
+    position += other.len_utf8();
   }
   true
+}
+
+/// Returns whether `c` is in the Unicode categories `Zs`, `Zl` or `Zp`, which
+/// `Character.isSpaceChar` tests. Only the non-ASCII ones reach this check.
+fn is_space_separator(c: char) -> bool {
+  matches!(
+    c,
+    '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+  )
 }

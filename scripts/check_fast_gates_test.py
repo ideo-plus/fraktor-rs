@@ -4,14 +4,22 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+REPO = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+
+from select_fast_gates import PYTHON_TESTS  # noqa: E402
+
+SLOW_TESTS = [test for test in PYTHON_TESTS if test.inputs is not None]
 RECORDER = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$GATE_LOG"\n'
 GATE_COMMANDS = {
     "python": "uv run python3 scripts/local_rust_pause_guard_test.py",
@@ -107,6 +115,10 @@ class FastGatesTest(unittest.TestCase):
             "scripts/bug_pr_mbt.py": ("python", "aislop"),
             "scripts/gha_expr.py": ("python", "aislop"),
             "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
+            "scripts/check_ignored_tests.py": ("python", "hygiene", "aislop"),
+            "scripts/check_ignored_tests_test.py": ("python", "aislop"),
+            "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
+            "examples/demo/main.rs": ("hygiene", "aislop"),
             "scripts/aislop-accepted.json": ("aislop",),
         }
         for path, gates in cases.items():
@@ -203,6 +215,116 @@ class FastGatesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("停止中", result.stderr)
         self.assertFalse(self.log.exists())
+
+
+    def python_test_calls(self, *args: str, ci: bool = False, report: Path | None = None) -> list[str]:
+        env = {**self.env, "GITHUB_ACTIONS": "true" if ci else ""}
+        if report is not None:
+            env["FAST_GATES_SKIPPED_REPORT"] = str(report)
+        result = subprocess.run(
+            ["python3", "scripts/select_fast_gates.py", "--python-tests", *args], cwd=self.repo,
+            env=env, capture_output=True, text=True, check=True,
+        )
+        return [line.split(" ", 1)[1] for line in result.stdout.splitlines()]
+
+    def test_registry_change_runs_the_quick_python_tests_only(self) -> None:
+        self.write("mbt-replays/stash.json")
+        calls = self.python_test_calls()
+        self.assertEqual(calls, [test.path for test in PYTHON_TESTS if test.inputs is None])
+
+    def test_a_slow_test_runs_when_a_path_it_reads_changes(self) -> None:
+        cases = {
+            "scripts/bug_pr_mbt.py": {"scripts/bug_pr_mbt_test.py"},
+            "ledger/tools/pekko_baseline.py": {
+                "ledger/tools/goal_complete_gate_test.py", "ledger/tools/verify_red_test.py",
+                "ledger/tools/verify_green_test.py", "ledger/tools/pekko_baseline_test.py",
+            },
+            ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
+            "scripts/check_pr_queue.py": {"scripts/check_pr_queue_test.py"},
+            "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
+            "tools/syn-check/Cargo.toml": {"ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py"},
+        }
+        slow = {test.path for test in SLOW_TESTS}
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                self.assertEqual(set(self.python_test_calls()) & slow, expected)
+
+    def test_every_python_test_is_reported_when_the_python_gate_is_not_selected(self) -> None:
+        for path in ("docs/notes.md", "ledger/nodes.yaml"):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                report = self.repo.parent / "skipped.txt"
+                report.unlink(missing_ok=True)
+                self.env["FAST_GATES_SKIPPED_REPORT"] = str(report)
+                try:
+                    result = self.run_gates("--skip-aislop")
+                finally:
+                    del self.env["FAST_GATES_SKIPPED_REPORT"]
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    report.read_text(encoding="utf-8").splitlines(),
+                    [f"python test {test.path}: no input of the python gate changed" for test in PYTHON_TESTS],
+                )
+
+    def test_python_code_no_slow_test_declares_runs_every_python_test(self) -> None:
+        everything = [test.path for test in PYTHON_TESTS]
+        for path in ("tools/merge-gate/review_threads_gate.py", "scripts/mbt_registry_test.py"):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                self.assertEqual(self.python_test_calls(), everything)
+
+    def test_all_and_github_actions_run_every_python_test(self) -> None:
+        everything = [test.path for test in PYTHON_TESTS]
+        self.write("mbt-replays/stash.json")
+        self.assertEqual(self.python_test_calls("--all"), everything)
+        self.assertEqual(self.python_test_calls("--skip-aislop", ci=True), everything)
+        self.write("scripts/check_fast_gates.sh", (SCRIPTS / "check_fast_gates.sh").read_text(encoding="utf-8") + "\n")
+        self.assertEqual(self.python_test_calls(), everything)
+
+    def test_skipped_python_tests_are_reported(self) -> None:
+        self.write("mbt-replays/stash.json")
+        report = self.repo.parent / "skipped.txt"
+        self.python_test_calls(report=report)
+        self.assertEqual(
+            report.read_text(encoding="utf-8").splitlines(),
+            [f"python test {test.path}: none of its inputs changed" for test in SLOW_TESTS],
+        )
+
+    def test_slow_test_inputs_cover_the_modules_they_import(self) -> None:
+        for test in SLOW_TESTS:
+            with self.subTest(test=test.path):
+                for module in local_import_closure(REPO / test.path):
+                    self.assertTrue(
+                        test.selected_by({module}), f"{test.path} imports {module}, which its inputs miss",
+                    )
+
+def local_import_closure(start: Path) -> set[str]:
+    """Return the repo files a test imports, directly or not, from its own directory or scripts/."""
+    seen: set[Path] = set()
+    pending = [start]
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else (
+                [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else []
+            )
+            for name in names:
+                for directory in (path.parent, SCRIPTS):
+                    candidate = directory / f"{name.split('.')[0]}.py"
+                    if candidate.is_file():
+                        pending.append(candidate)
+                        break
+    return {path.relative_to(REPO).as_posix() for path in seen}
 
 
 if __name__ == "__main__":

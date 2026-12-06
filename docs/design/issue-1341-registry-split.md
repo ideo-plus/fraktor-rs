@@ -27,13 +27,13 @@ git の merge driver（`union` など）で解く案は採らなかった。GitH
 
 ## 読む道具
 
-`scripts/mbt_registry.py` が、まとめたファイルとディレクトリの両方を読み、まとめたファイルと同じ形で返す。その上の道具は、返る形が変わらないので判定を変えていない。
+`scripts/mbt_registry.py` が、ディレクトリを読み、まとめたファイルと同じ形で返す。その上の道具は、返る形が変わらないので判定を変えていない。
 
 - `scripts/mbt_test_selection.py`
 - `scripts/report_qnt_gaps.py`（基線のコミットも同じ読み方をする）
 - `scripts/bug_pr_mbt.py` と `scripts/bug_pr_mbt_routes.py`（base と head のコミットを読む）
 
-同じ ID がまとめたファイルとディレクトリの両方にあれば、エラーにする。`quint-verify/` のファイル名が `spec` のファイル名と違う場合も、エラーにする。
+作業ツリーにまとめたファイルがあれば、エラーにする（#1417）。コミットは、まとめたファイルとディレクトリの両方を読む。#1417 より前に分かれた PR の base と head は、まとめたファイルを持つからだ。同じ ID がコミットのまとめたファイルとディレクトリの両方にあれば、エラーにする。`quint-verify/` のファイル名が `spec` のファイル名と違う場合も、エラーにする。
 
 Quint の検査の共有 action（`j5ik2o/ci/actions/quint-verify`）は、マニフェストを1つだけ読む。そこで `quint-verify.yml` は、`python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json"` でマニフェストを組み立ててから action に渡す。
 
@@ -47,7 +47,7 @@ Quint の検査の共有 action（`j5ik2o/ci/actions/quint-verify`）は、マ�
 
 1. **読む道具の切り替え（この PR）。** まとめたファイル3つは一字も変えない。読む道具が両方を読むようになるだけなので、追記している PR は競合しないで、そのまま通る。
 2. **新しい登録はディレクトリへ（1 のマージから）。** 新しい PR は、まとめたファイルに追記せず、上の表のディレクトリにファイルを足す。開いている PR も、競合したときには追記をファイルに移し、まとめたファイルを main の版に戻せばよい。
-3. **まとめたファイルの中身を移す（別の PR、#1347）。** まとめたファイルに触れる開いた PR が無くなったら、`python3 scripts/mbt_registry.py split` を流して、3つのファイルの中身をディレクトリへ移し、ファイルを消す。`split` は、移した後の登録が移す前と一致しないとエラーにする。同じ PR で、まとめたファイルがあったら読む道具がエラーにするようにする。そうしないと、消したファイルを競合の解消で戻しても、黙って読まれ続ける。
+3. **まとめたファイルの中身を移す（#1417）。** `python3 scripts/mbt_registry.py split` を流して、3つのファイルの中身をディレクトリへ移し、ファイルを消した。`split` は移した後の登録が移す前と一致しないとエラーにする。移したあとは要らないので、同じ PR で消した。前後の `mbt_registry.py dump` の差は0だった。同じ PR で、作業ツリーにまとめたファイルがあったら読む道具がエラーにするようにし、fast gates に `python3 scripts/mbt_registry.py check` を足した。そうしないと、消したファイルを競合の解消で戻しても、黙って読まれ続ける。
 
 3 の PR の時点でまとめたファイルに追記している PR は、modify/delete の競合になる。その PR は、追記をファイルに移せば直る。
 
@@ -55,8 +55,11 @@ Quint の検査の共有 action（`j5ik2o/ci/actions/quint-verify`）は、マ�
 
 `scripts/mbt_registry_test.py` が次を確かめる。fast gates の python に入れた。
 
-- 本物の3つのファイルを一時のリポジトリで `split` にかけ、移す前と後で読む道具の結果が一致する。比べるのは、`mbt_registry.py dump`、`mbt_test_selection` の再生と対象、`bug_pr_mbt_routes` の経路（コミットから読む）、Quint のマニフェスト。
-- 別々の登録をファイルで足した2つのブランチは、`git merge-tree` で競合しない。負の対照として、同じ2つの登録をまとめたファイルに追記すると競合する。同じ ID を足した2つのブランチも競合する。
-- 重なった ID、`spec` が無い再生、名前の合わない Quint の登録をエラーにする。
+- split の前のコミット（まとめたファイルだけ）と、同じ登録を1件1ファイルにしたコミットで、`mbt_registry.py dump` と `bug_pr_mbt_routes` の経路が一致する。
+- 作業ツリーにまとめたファイルがあると `check` が落ちる（3つのファイルそれぞれ）。消すと通る。本物の登録は通る。
+- 別々の登録をファイルで足した2つのブランチは、`git merge-tree` で競合しない。同じ ID を足した2つのブランチは競合する。
+- コミットのまとめたファイルとディレクトリに重なった ID、`spec` が無い再生、名前の合わない Quint の登録をエラーにする。
+
+`mbt_test_selection_test.py`・`bug_pr_mbt_test.py`・`report_qnt_gaps_test.py` は、まとめたファイルの形で書いた登録を `scripts/mbt_registry_fixture.py` で1件1ファイルに書き出して使う。
 
 組み立てたマニフェストで共有 action が選ぶ `.qnt` は、action の `run_verify.py`（`e6ce088`）の `select_entries` を手元で呼んで確かめた。base-ref が空のときは 25 本のすべてを選ぶ。base-ref があり `.qnt` の変更が無いときは何も選ばない。`switch.qnt` だけが変わったときは、それだけを選ぶ。

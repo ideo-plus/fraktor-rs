@@ -729,7 +729,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 
   let value = Arc::new(());
   let retained = Arc::downgrade(&value);
-  executor.watch_with(&watcher, &watchee, Message::new(value));
+  executor.watch_with(&watcher, &watchee, value);
   executor.run_until_idle();
   executor.stop(&watchee);
   watcher.tell("filler", watcher.clone());
@@ -742,7 +742,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 
   let mailbox = executor.mailbox_of(&watcher).unwrap();
   assert!(mailbox.suspend());
-  executor.watch_with(&watcher, &watchee, Message::new("NEW"));
+  executor.watch_with(&watcher, &watchee, "NEW");
   executor.run_until_idle();
   assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
   assert!(retained.upgrade().is_some());
@@ -840,7 +840,7 @@ mod death_watch_delivery_order {
       let watcher = bounded_watcher(executor);
       let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
       executor.run_until_idle();
-      executor.watch_with(&watcher, &watchee, Message::new("notice"));
+      executor.watch_with(&watcher, &watchee, "notice");
       executor.run_until_idle();
       executor.stop(&watchee);
       watcher.tell("filler", watcher.clone());
@@ -864,11 +864,11 @@ mod death_watch_delivery_order {
   }
 
   #[cfg(feature = "test-support")]
-  pub(super) fn queue_watch_for_direct_receive(
+  pub(super) fn queue_watch_for_direct_receive<M: core::any::Any + Send + Sync + PartialEq>(
     executor: &Executor,
     watcher: &ActorRef,
     watchee: &ActorRef,
-    value: Message,
+    value: M,
   ) {
     let handle = ActorHandle::new();
     handle.set_dispatcher_kind(Some(DispatcherKind::CallingThread));
@@ -897,7 +897,7 @@ mod death_watch_delivery_order {
     system.stop(&watchee);
     system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
-      queue_watch_for_direct_receive(executor, &watcher, &watchee, Message::new("notice"));
+      queue_watch_for_direct_receive(executor, &watcher, &watchee, "notice");
     });
 
     let weak = system.downgrade();
@@ -1742,7 +1742,12 @@ impl Executor {
   /// running the watcher's own `ActorContext::watch_with` on its cell's
   /// lent state, as a lifecycle hook does. The user guardian's watches do
   /// not read the cell's state.
-  pub(crate) fn watch_with(&self, watcher: &ActorRef, target: &ActorRef, message: Message) {
+  pub(crate) fn watch_with<M: core::any::Any + Send + Sync + PartialEq>(
+    &self,
+    watcher: &ActorRef,
+    target: &ActorRef,
+    message: M,
+  ) {
     let mailbox = self.mailbox_of(watcher);
     let lent =
       mailbox.as_ref().and_then(|mailbox| mailbox.with_cell_mut(|cell| (cell.take_stack(), cell.take_local_state())));
@@ -3778,6 +3783,27 @@ mod stage4a {
   }
 
   #[test]
+  fn an_actor_attached_after_a_poison_pill_to_the_user_guardian_starts_before_the_guardian_stops() {
+    let mut system = with_catcher("Stage4aAttachAfterPoisonPill");
+    let log = new_log();
+    let user = ActorPath::from_string("pekko://Stage4aAttachAfterPoisonPill")
+      .expect("the root of the system")
+      .with_child("user");
+    let user = system.resolve_actor_ref(&user);
+    user.tell(PoisonPill, system.dead_letters());
+    let actor = system.actor_of(Node::new("a", &log).props());
+    system.run_until_idle();
+
+    // The guardian takes the `Supervise` of the attached actor, a system
+    // message, before the `PoisonPill` it was sent first
+    // (`ActorCell.scala:520-554`), so the actor starts before the guardian
+    // stops it.
+    assert_eq!(entries(&log), ["a:pre_start", "a:post_stop"]);
+    assert!(system.is_actor_terminated(&actor));
+    assert!(system.is_terminated());
+  }
+
+  #[test]
   fn a_child_stopped_right_after_its_creation_starts_and_then_stops() {
     let mut system = with_catcher("Stage4aCreateThenStop");
     let log = new_log();
@@ -3786,10 +3812,12 @@ mod stage4a {
     actor.tell("hello", actor.clone());
     system.run_until_idle();
 
-    // The stop of a top-level actor is a `StopChild` on `/user`'s queue
-    // (`ActorSystem.scala:970-979`), so the message that follows it reaches
-    // the actor before the guardian stops it, and the start still comes first.
-    assert_eq!(entries(&log), ["a:pre_start", "a:hello", "a:post_stop"]);
+    // The actor is attached, so `/user` takes its `Supervise` (a system
+    // message) before the `StopChild` that `system.stop` queued as a normal
+    // message (`ActorSystem.scala:944-958`, `:970-979`). In the same turn the
+    // guardian starts the actor and then stops it, so the actor's first run
+    // takes `Create` and `Terminate` before the message it was sent.
+    assert_eq!(entries(&log), ["a:pre_start", "a:post_stop"]);
     assert!(system.is_actor_terminated(&actor));
   }
 
@@ -8154,6 +8182,7 @@ mod actor_creation_configuration {
         "router",
       )
       .expect("valid empty head alias takes precedence over the broken default");
+    system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
       assert_explicit_pool_capacities(executor, &router);
     });
@@ -8730,9 +8759,13 @@ mod stage4c2_tests {
     assert_eq!(tree.child_of(&parent.path(), "alpha"), Some(cell_a.clone()));
     assert_eq!(tree.child_of(&parent.path(), "beta"), Some(cell_b.clone()));
     assert_eq!(tree.child_of(&parent.path(), &fn_name), None);
-    assert_eq!(tree.get_single_child(&parent.path(), "alpha"), Some(cell_a.clone()));
-    assert_eq!(tree.get_single_child(&parent.path(), &fn_name), Some(fn_ref.as_actor_ref()));
+    assert_eq!(tree.get_single_child(&parent, "alpha", crate::kernel::actor_ref::UNDEFINED_UID), Some(cell_a.clone()));
+    assert_eq!(
+      tree.get_single_child(&parent, &fn_name, crate::kernel::actor_ref::UNDEFINED_UID),
+      Some(fn_ref.as_actor_ref())
+    );
 
+    let parent_ref = parent.clone();
     let parent_path = parent.path();
     let tree_for_thread = Arc::clone(&tree);
     let expected_children = vec![cell_a.clone(), cell_b.clone()];
@@ -8741,13 +8774,16 @@ mod stage4c2_tests {
       scope.spawn(move || {
         for _ in 0..64 {
           assert_eq!(tree_for_thread.children_of(&parent_path), expected_children);
-          assert_eq!(tree_for_thread.get_single_child(&parent_path, &fn_name), Some(expected_fn.clone()));
+          assert_eq!(
+            tree_for_thread.get_single_child(&parent_ref, &fn_name, crate::kernel::actor_ref::UNDEFINED_UID),
+            Some(expected_fn.clone())
+          );
         }
       });
     });
 
     executor.remove_function_ref(&parent, &fn_ref);
-    assert_eq!(tree.get_single_child(&parent.path(), fn_ref.path().name()), None);
+    assert_eq!(tree.get_single_child(&parent, fn_ref.path().name(), crate::kernel::actor_ref::UNDEFINED_UID), None);
   }
 
   #[test]
@@ -8835,13 +8871,16 @@ mod stage4c2_tests {
     let fn_ref = executor.add_function_ref(&parent, |_, _| {});
     let shared_name = fn_ref.path().name().to_string();
     let tree = executor.actor_tree();
-    assert_eq!(tree.get_single_child(&parent.path(), &shared_name), Some(fn_ref.as_actor_ref()));
+    assert_eq!(
+      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UNDEFINED_UID),
+      Some(fn_ref.as_actor_ref())
+    );
 
     // Insert a cell child with the exact same name after the function ref:
     // Pekko's getSingleChild always prefers the cell child over the function ref.
     let cell_child =
       executor.spawn_child(&parent, Props::empty(), Some(&shared_name), SupervisorStrategy::default_strategy());
-    assert_eq!(tree.get_single_child(&parent.path(), &shared_name), Some(cell_child));
+    assert_eq!(tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UNDEFINED_UID), Some(cell_child));
   }
 
   #[test]
@@ -9842,7 +9881,7 @@ fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
   executor.run_until_idle();
   assert!(executor.is_actor_terminated(&target));
 
-  executor.watch_with(&user, &target, Message::new("custom-notice"));
+  executor.watch_with(&user, &target, "custom-notice");
   let delivery = executor.boundary.poll().unwrap();
   assert!(delivery.message().downcast_ref::<UserGuardianWatchDelivery>().is_some());
   assert!(executor.deliver(delivery, None));

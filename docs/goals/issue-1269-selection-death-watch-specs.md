@@ -7,11 +7,11 @@
 | `actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala` | `crates/fraktor-actor/tests/actor_selection_spec.rs` | 28 |
 | `actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala` | `crates/fraktor-actor/tests/death_watch_spec.rs` | 11 |
 
-台帳は ActorSelectionSpec が原典28件、移植9件、成功9件です。DeathWatchSpec は原典11件、移植10件、成功10件です。未移植のケースは、移すのに要る API が無いものだけです。どれも JVM に固有ではないので、除外にはしません。total に数えたまま未移植とし、bug の issue が閉じてケースを移すまで、ノードは red のままにします。 [Issue #1269](https://github.com/ideo-plus/fraktor-rs/issues/1269)
+台帳は ActorSelectionSpec が原典28件、移植22件、成功22件です。DeathWatchSpec は原典11件、移植11件、成功11件です（only notify when watching は #1309 で移した）。未移植のケースは、移すのに要る API が無いものだけです。どれも JVM に固有ではないので、除外にはしません。total に数えたまま未移植とし、bug の issue が閉じてケースを移すまで、ノードは red のままにします。 [Issue #1269](https://github.com/ideo-plus/fraktor-rs/issues/1269)
 
 ## 移し方
 
-- 選択は `ActorSystem::actor_selection(&ActorPath)` で作ります。原典の `actorSelection(path: ActorPath)` に当たります。原典が `"/user/missing"` のような絶対の文字列で選択し、ケースの主題が文字列でないものは、同じパスを `ActorPath` で組みます。原典の `actorSelection(String)` は、絶対のパスを root guardian に anchor します。`actorSelection(ActorPath)` も同じ anchor なので、選択は同じになります。
+- 原典の `actorSelection(path: ActorPath)` は `ActorSystem::actor_selection(&ActorPath)` と `ActorContext::actor_selection(&ActorPath)`、`actorSelection(path: String)` は `ActorSystem::actor_selection_from_string(&str)` と `ActorContext::actor_selection_from_string(&str)` で作ります（#1305）。原典が文字列で選択するケースは、文字列のまま移します。
 - 原典の `identify` は、`Identify` の送信、`?`、`resolveOne` の3つが同じ答えを返すことを確かめます。Rust でも3つとも確かめます。
 - 原典の `supervisor ? props` と `terminal ? "foo"` は `ask` です。spec の wait driver がこれを完了させます。
 - 原典はケースごとに系を共有しますが、Rust はケースごとに系を作ります。`c1`・`c2`・`c21` と、DeathWatchSpec の `watchers` は、ケースごとに作ります。
@@ -21,15 +21,20 @@
 | 原典のケース | Rust の試験、または未移植の理由 |
 | --- | --- |
 | An ActorSystem must: select actors by their path | `an_actor_system_selects_actors_by_their_path`。`system.child`・`system / Seq`・`system.descendant` は、同じ `ActorPath` を組むので1つにまとめる |
-| An ActorSystem must: select actors by their string path representation | 未移植。文字列のパスでの選択が無い（[#1305](https://github.com/ideo-plus/fraktor-rs/issues/1305)） |
+| An ActorSystem must: select actors by their string path representation | `an_actor_system_selects_actors_by_their_string_path_representation`（[#1305](https://github.com/ideo-plus/fraktor-rs/issues/1305) で文字列のパスでの選択を入れた） |
 | An ActorSystem must: take actor incarnation into account when comparing actor references | `an_actor_system_takes_actor_incarnation_into_account_when_comparing_actor_references` |
-| An ActorSystem must: select actors by their root-anchored relative path | 未移植（#1305） |
-| An ActorSystem must: select actors by their relative path | 未移植（#1305） |
-| An ActorSystem must: select system-generated actors | 未移植。`""`・`".."`・`"user/"` などの文字列が主題（#1305） |
-| An ActorSystem must: return ActorIdentity(None), respectively, for non-existing paths, and deadLetters | 未移植。`"foo://user"`・`"deadLetters/"` などの文字列が主題（#1305） |
-| An ActorContext must: 6件すべて | 未移植。`context.actorSelection` が無い（#1305） |
+| An ActorSystem must: select actors by their root-anchored relative path | `an_actor_system_selects_actors_by_their_root_anchored_relative_path` |
+| An ActorSystem must: select actors by their relative path | `an_actor_system_selects_actors_by_their_relative_path` |
+| An ActorSystem must: select system-generated actors | `an_actor_system_selects_system_generated_actors` |
+| An ActorSystem must: return ActorIdentity(None), respectively, for non-existing paths, and deadLetters | `an_actor_system_returns_actor_identity_none_for_non_existing_paths_and_dead_letters` |
+| An ActorContext must: select actors by their path | `an_actor_context_selects_actors_by_their_path` |
+| An ActorContext must: select actors by their string path representation | `an_actor_context_selects_actors_by_their_string_path_representation` |
+| An ActorContext must: select actors by their root-anchored relative path | `an_actor_context_selects_actors_by_their_root_anchored_relative_path` |
+| An ActorContext must: select actors by their relative path | `an_actor_context_selects_actors_by_their_relative_path` |
+| An ActorContext must: find system-generated actors | `an_actor_context_finds_system_generated_actors` |
+| An ActorContext must: return deadLetters or ActorIdentity(None), respectively, for non-existing paths | `an_actor_context_returns_dead_letters_or_actor_identity_none_for_non_existing_paths` |
 | An ActorSelection must: send messages directly | 未移植。任意の anchor の `ActorSelection(c1, "")` が無い（[#1306](https://github.com/ideo-plus/fraktor-rs/issues/1306)） |
-| An ActorSelection must: send messages to string path | 未移植（#1305） |
+| An ActorSelection must: send messages to string path | `an_actor_selection_sends_messages_to_string_path` |
 | An ActorSelection must: send messages to actor path | `an_actor_selection_sends_messages_to_actor_path` |
 | An ActorSelection must: send messages with correct sender | 未移植（#1306） |
 | An ActorSelection must: drop messages which cannot be delivered | 未移植（#1306） |
@@ -42,7 +47,7 @@
 | An ActorSelection must: send ActorSelection targeted to missing actor to deadLetters | `an_actor_selection_sends_selection_targeted_to_missing_actor_to_dead_letters` |
 | An ActorSelection must: deliver a wildcard selection promptly even when the pattern would make a regex backtrack | `an_actor_selection_delivers_a_wildcard_selection_promptly_even_when_the_pattern_would_make_a_regex_backtrack` |
 | An ActorSelection must: identify actors with wildcard selection correctly | `an_actor_selection_identifies_actors_with_wildcard_selection_correctly` |
-| An ActorSelection must: forward to selection | 未移植（#1305、[#1308](https://github.com/ideo-plus/fraktor-rs/issues/1308)） |
+| An ActorSelection must: forward to selection | `an_actor_selection_forwards_to_selection` |
 
 ## DeathWatchSpec
 
@@ -55,7 +60,7 @@
 | notify with a Terminated message once when an Actor is stopped but not when restarted | `notify_with_a_terminated_message_once_when_an_actor_is_stopped_but_not_when_restarted`。原典の `List(classOf[Exception])` の decider は、どの失敗も再起動する |
 | fail a monitor which does not handle Terminated() | `fail_a_monitor_which_does_not_handle_terminated`。原典の `handleFailure` の上書きの代わりに、decider が `FF` を子を送り手にして送る |
 | be able to watch a child with the same name after the old died | `be_able_to_watch_a_child_with_the_same_name_after_the_old_died` |
-| only notify when watching | 未移植。試験から `DeathWatchNotification` を送る口が無い（[#1309](https://github.com/ideo-plus/fraktor-rs/issues/1309)） |
+| only notify when watching | `only_notify_when_watching`（#1309）。原典の `InternalActorRef.sendSystemMessage` に当たる `ActorRef::send_death_watch_notification` で送る。原典の受け手の testActor は mailbox を持つアクターで、監視していない通知を ActorCell が捨てる。fraktor の test actor は function ref で、原典の `FunctionRef` と同じく通知を `Terminated` に変えるため、受け手を監視しない mailbox アクター（受けたものを test actor へ転送する）にした。test actor が mailbox を持つアクターになったら（[#1213](https://github.com/ideo-plus/fraktor-rs/issues/1213)）test actor へ直接送る。対照として、監視しているアクターには同じ口の通知が `Terminated` として届くことを `notify_a_watching_actor_of_a_sent_death_watch_notification` で確かめる |
 | discard Terminated when unwatched between sysmsg and processing | `discard_terminated_when_unwatched_between_sysmsg_and_processing`。下の節を参照 |
 | watch with custom message | `watch_with_custom_message` |
 | stash watchWith termination message correctly | `stash_watch_with_termination_message_correctly` |

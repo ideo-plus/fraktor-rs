@@ -22,12 +22,15 @@
 
 //! The view an actor gets while it handles one message.
 
+use crate::kernel::actor::logging::{ActorLogClass, Mdc};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorCreationError;
+use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::BehaviorStack;
 use crate::kernel::actor::DeathPactException;
+use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::DeliveryToken;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
@@ -37,6 +40,8 @@ use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor::TimerScheduler;
 use crate::kernel::actor::TimerSchedulerImpl;
+use crate::kernel::actor::WatchNotice;
+use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
@@ -45,6 +50,7 @@ use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::sync::lock;
 use crate::kernel::sync::Arc;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -71,6 +77,7 @@ pub struct ActorContext<'a> {
   stack: &'a mut BehaviorStack,
   local: &'a mut CellLocalState,
   current_message: Option<(Message, u64)>,
+  delivery_mdc: Option<Arc<spin::Mutex<Mdc>>>,
   death_pact: Option<DeathPactException>,
 }
 
@@ -82,7 +89,7 @@ impl<'a> ActorContext<'a> {
     stack: &'a mut BehaviorStack,
     local: &'a mut CellLocalState,
   ) -> Self {
-    Self { self_ref, sender, shared, stack, local, current_message: None, death_pact: None }
+    Self { self_ref, sender, shared, stack, local, current_message: None, delivery_mdc: None, death_pact: None }
   }
 
   /// Ends the context and gives back the sender it was lent together with any
@@ -94,6 +101,25 @@ impl<'a> ActorContext<'a> {
   /// Returns a handle to the actor that is handling the message.
   pub fn self_ref(&self) -> ActorRef {
     self.self_ref.clone()
+  }
+
+  /// Returns a selection for `path`, anchored at the root guardian of its
+  /// address.
+  ///
+  /// Mirrors `ActorContext.actorSelection(path: ActorPath)`.
+  pub fn actor_selection(&self, path: &ActorPath) -> ActorSelection {
+    self.shared.actor_selection(path.clone())
+  }
+
+  /// Returns a selection for the string `path`, resolving a relative path
+  /// from this actor.
+  ///
+  /// Mirrors `ActorContext.actorSelection(path: String)`: a path starting
+  /// with `/` and the empty path are anchored at the root guardian, any other
+  /// relative path at this actor, an absolute path at the root guardian of
+  /// its address, and a malformed path selects dead letters.
+  pub fn actor_selection_from_string(&self, path: &str) -> ActorSelection {
+    self.shared.actor_selection_from_string(self.self_ref, path)
   }
 
   /// Returns a handle to the actor that sent the message being handled.
@@ -206,6 +232,29 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Returns the event stream of the system, if one is set.
+  /// Returns the `pekko.actor.debug` settings of the system.
+  pub(crate) fn debug_settings(&self) -> DebugSettings {
+    self.shared.debug_settings()
+  }
+
+  /// Returns the class of the running actor, as Pekko's `clazz(actor)`.
+  pub(crate) fn actor_log_class(&self) -> Option<ActorLogClass> {
+    self.shared.actor_log_class(self.self_ref)
+  }
+
+  /// Records the diagnostic context of a `DiagnosticActorLogging` actor's
+  /// logger for the message being handled, which the actor may change as it
+  /// handles the message.
+  pub(crate) fn set_delivery_mdc(&mut self, mdc: Arc<spin::Mutex<Mdc>>) {
+    self.delivery_mdc = Some(mdc);
+  }
+
+  /// Returns the diagnostic context of the message being handled, when the
+  /// actor is a `DiagnosticActorLogging` one.
+  pub(crate) fn delivery_mdc(&self) -> Option<Mdc> {
+    self.delivery_mdc.as_ref().map(|mdc| lock(mdc).clone())
+  }
+
   pub(crate) fn event_stream(&self) -> Option<EventStream> {
     self.shared.event_stream()
   }
@@ -267,6 +316,7 @@ impl<'a> ActorContext<'a> {
     }
     restore.finish();
     self.current_message = None;
+    self.delivery_mdc = None;
   }
 
   /// Puts the message being handled aside, with its sender, until
@@ -612,40 +662,36 @@ impl<'a> ActorContext<'a> {
   /// or calling [`watch`](Self::watch) for a target watched with a
   /// custom message, is a contract violation and panics, as Pekko's
   /// `checkWatchingSame` throws `IllegalStateException`. Repeating the
-  /// same registration is idempotent. Message equality is by payload
-  /// type, the strongest comparison the port's erased `Message` offers.
+  /// same registration is idempotent. Two messages are the same when they
+  /// have one type and are equal by its `PartialEq`, as Pekko compares
+  /// them with `!=`.
   ///
   /// # Panics
   ///
   /// Panics when the pair already carries a different notice.
-  pub fn watch_with<M: core::any::Any + Send + Sync>(&mut self, target: &ActorRef, message: M) -> ActorRef {
-    self.watch_inner(target, Some(Message::new(message)));
+  pub fn watch_with<M: core::any::Any + Send + Sync + PartialEq>(&mut self, target: &ActorRef, message: M) -> ActorRef {
+    self.watch_inner(target, Some(WatchNotice::new(message)));
     target.clone()
   }
 
-  fn watch_inner(&mut self, target: &ActorRef, message: Option<Message>) {
+  fn watch_inner(&mut self, target: &ActorRef, notice: Option<WatchNotice>) {
     let watcher = self.self_ref();
     if target == &watcher {
       return;
     }
     if self.shared.is_user_guardian(&watcher) {
-      self.shared.watch_as_user_guardian(target, message);
+      self.shared.watch_as_user_guardian(target, notice);
       return;
     }
     let key = target.watch_key();
     if let Some((_, previous)) = self.local.death_watch.watching_entry(&key) {
-      match (previous, &message) {
-        | (None, None) => return,
-        | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
-        | _ => {
-          panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-        },
-      }
+      WatchNotice::check_watching_same(&watcher, target, previous.as_ref(), notice.as_ref());
+      return;
     }
     // The registration goes in before the watch is sent, so a target that
     // answers at once (a function reference) still finds it and hands the
     // notice to `receive` instead of dropping it.
-    self.local.death_watch.insert_watching(key, target.clone(), message);
+    self.local.death_watch.insert_watching(key, target.clone(), notice.map(WatchNotice::into_message));
     self.shared.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
   }
 

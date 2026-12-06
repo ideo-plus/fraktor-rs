@@ -1,20 +1,24 @@
 //! Unit tests for the ask protocol's reply slot: what it releases, which
-//! lock a dropped recipient may take, and the wakers a wait leaves.
+//! lock a piped recipient may take, the deadline a pipe arms, and the wakers a
+//! wait leaves.
 
 use core::time::Duration;
 use std::sync::Mutex;
+use std::vec::Vec;
 
 use super::{AskDeadline, AskFailure, AskTimer, TimerCancel, TimerDecision};
+use crate::kernel::actor::Status;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::ChannelBoundary;
-use crate::kernel::timeout::Timeout;
+use crate::kernel::tests::{
+  advance_manual_clock, armed_decisions, manual_deadline, run_due_decisions, ChannelBoundary, MANUAL_ASK_TIMER,
+};
 
 /// A timer for tests whose asks schedule no watcher deadline.
-const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline };
+const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline, now: AskTimer::LINKED.now };
 
 fn no_deadline(_delay: Duration, _decide: TimerDecision) -> TimerCancel {
   panic!("these tests schedule no watcher deadline")
@@ -67,33 +71,115 @@ fn dropping_unanswered_watched_ask_releases_the_reply_slot() {
   assert!(weak_slot.upgrade().is_none(), "the watched ask kept its reply slot alive");
 }
 
+/// The timeout of the asks on the manual clock.
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// An ask to `responder` whose deadline and timer are the manual ones, so the
+/// test decides when the deadline passes.
+fn ask_held(responder: &ActorRef) -> super::AskHandle {
+  let deadline = manual_deadline(TIMEOUT, responder, "&str");
+  responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier))
+}
+
+/// The messages a [`recorder`] got, each with whether the reply slot was free
+/// when it arrived.
+type Received = Arc<Mutex<Vec<(Message, bool)>>>;
+
+/// A recipient that records each message, and whether the reply slot `slot`
+/// was free when it arrived.
+fn recorder(system: &mut ActorSystem, slot: &Arc<super::AskSlot>) -> (ActorRef, Received) {
+  let slot = Arc::downgrade(slot);
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let recorded = received.clone();
+  let recipient = system.function_ref("recipient", move |_sender: &ActorRef, message: Message| {
+    let free = slot.upgrade().is_none_or(|slot| slot.try_lock().is_some());
+    recorded.lock().unwrap().push((message, free));
+  });
+  (recipient, received)
+}
+
+fn is_timed_out_failure(message: &Message) -> bool {
+  message
+    .downcast_ref::<Status>()
+    .and_then(Status::cause)
+    .is_some_and(|cause| cause.downcast_ref::<crate::kernel::routing::AskTimeoutException>().is_some())
+}
+
 #[test]
-fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
+fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask(&responder, AskDeadline::from_timeout(Timeout::new(Duration::from_millis(100)), &responder, "&str"));
-  let slot = Arc::downgrade(&future.slot);
-  let result = Arc::new(Mutex::new(None));
-  let recorded = result.clone();
-
-  struct OnDrop<F: Fn()>(F);
-  impl<F: Fn()> Drop for OnDrop<F> {
-    fn drop(&mut self) {
-      self.0();
-    }
-  }
-
-  let detector = OnDrop(move || {
-    let slot = slot.upgrade().expect("the future still owns the slot");
-    *recorded.lock().unwrap() = Some(slot.try_lock().is_some());
-  });
-  let recipient = responder.replier("pending", move |_sender: &ActorRef, _message: Message| {
-    std::hint::black_box(&detector);
-  });
+  let future = ask_held(&responder);
+  let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
+  advance_manual_clock(TIMEOUT);
 
-  assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskFailure::AskTimedOut(_))));
-  assert_eq!(*result.lock().unwrap(), Some(true), "recipient drop must be able to reenter the ask");
+  assert!(future.is_completed(), "looking at the ask after its deadline expires it");
+  let received = received.lock().unwrap();
+  assert_eq!(received.len(), 1, "the expiry is piped once");
+  assert!(is_timed_out_failure(&received[0].0), "the expiry is piped as Status::failure");
+  assert!(received[0].1, "the piped recipient must be able to reenter the ask");
+}
+
+#[test]
+fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  let (recipient, received) = recorder(&mut system, &future.slot);
+  future.pipe_to(recipient);
+  assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
+
+  advance_manual_clock(TIMEOUT);
+  run_due_decisions();
+
+  let received = received.lock().unwrap();
+  assert_eq!(received.len(), 1, "the deadline pipes the expiry once");
+  assert!(is_timed_out_failure(&received[0].0), "the expiry is piped as Status::failure");
+  assert!(received[0].1, "the deadline sends outside the reply slot lock");
+}
+
+#[test]
+fn the_deadline_of_a_dropped_piped_ask_holds_its_slot_until_it_runs() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  let weak_slot = Arc::downgrade(&future.slot);
+  let (recipient, received) = recorder(&mut system, &future.slot);
+  future.pipe_to(recipient);
+  drop(future);
+  assert!(weak_slot.upgrade().is_some(), "the armed deadline keeps the slot of the dropped ask");
+
+  advance_manual_clock(TIMEOUT);
+  run_due_decisions();
+
+  assert_eq!(received.lock().unwrap().len(), 1, "the dropped ask still fails its piped recipient");
+  assert!(weak_slot.upgrade().is_none(), "the deadline released the slot once it ran");
+}
+
+#[test]
+fn a_reply_stops_the_deadline_and_releases_the_slot() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let future = ask_held(&responder);
+  let weak_slot = Arc::downgrade(&future.slot);
+  let (recipient, received) = recorder(&mut system, &future.slot);
+  future.pipe_to(recipient);
+  let replier = ask_sender.take();
+  replier.tell("reply", responder.clone());
+  assert_eq!(armed_decisions(), 0, "the reply stopped the deadline");
+
+  drop(future);
+  drop(replier);
+  assert!(
+    weak_slot.upgrade().is_none(),
+    "nothing holds the slot of the replied ask, though the timer keeps the stopped decision"
+  );
+  let received = received.lock().unwrap();
+  assert_eq!(received.len(), 1, "only the reply is piped");
+  assert_eq!(received[0].0.downcast_ref::<&str>(), Some(&"reply"));
 }
 
 #[test]
@@ -108,4 +194,22 @@ fn waits_that_end_leave_no_wakers_behind() {
   assert!(matches!(future.try_await_result(Duration::from_millis(5)), Err(AskFailure::WaitTimedOut)));
 
   assert!(future.slot.lock().wakers.is_empty(), "every wait removed its waker when it ended");
+}
+
+#[test]
+fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("piped recipient failure"));
+  let (recipient, received) = recorder(&mut system, &future.slot);
+  future.pipe_to(panicking);
+  future.pipe_to(recipient);
+  assert_eq!(armed_decisions(), 1, "both recipients are piped before the deadline");
+  advance_manual_clock(TIMEOUT);
+
+  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.is_completed()));
+
+  assert!(matches!(result, Ok(true)), "looking at the ask gets its expiry, not the panic");
+  assert_eq!(received.lock().unwrap().len(), 1, "the panic did not stop the next recipient's expiry");
 }

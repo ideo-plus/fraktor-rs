@@ -25,9 +25,11 @@ use std::{
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
+use fraktor_actor_kernel::kernel::actor::logging::{Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException,
   Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
@@ -1318,21 +1320,108 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
   assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
 
-// fraktor creates a top-level actor synchronously and returns a refusal of its
-// configuration as a creation error (#1205), so a throwing mailbox is refused
-// there the way it is for a child.
-#[test]
-fn top_level_actor_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
-  let mut system = error_mailbox_system("ThrowingTopLevelMailbox");
-  let starts = Arc::new(AtomicUsize::new(0));
-  let refused = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX), Some("top"));
+// A top-level actor is attached (`attachChild`, `async = true`): the handle
+// returns, and the queue that throws when the user guardian starts the actor
+// fails its initialization, so the guardian logs one ActorInitializationException
+// and stops it (RepointableActorRef.scala L112-121, Dispatch.scala L117-125).
+fn collect_errors(system: &mut ActorSystem) -> Arc<std::sync::Mutex<Vec<ErrorEvent>>> {
+  let errors = Arc::new(std::sync::Mutex::new(Vec::<ErrorEvent>::new()));
+  let collector = system.function_ref("errors", {
+    let errors = Arc::clone(&errors);
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<ErrorEvent>() {
+        errors.lock().unwrap().push(event.clone());
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<ErrorEvent>()));
+  errors
+}
 
-  assert_thrown_queue(
-    refused,
-    "configuration problem while creating [pekko://ThrowingTopLevelMailbox/user/top] with dispatcher [pekko.actor.default-dispatcher] and mailbox [error-mailbox]",
-  );
-  assert!(system.try_actor_of(Props::empty(), Some("top")).is_ok(), "the name stays free after the refusal");
+fn assert_failed_initialization(system: &mut ActorSystem, attached: &ActorRef, starts: &AtomicUsize) {
+  let errors = collect_errors(system);
+  assert!(!system.is_actor_terminated(attached), "the attached actor waits for the guardian's turn");
+
+  system.run_until_idle();
+
+  let errors = errors.lock().unwrap();
+  assert_eq!(errors.len(), 1, "one failure is logged");
+  assert_eq!(errors[0].cause_name(), Some("ActorInitializationException"));
+  assert_eq!(errors[0].log_source(), attached.path().to_string());
+  assert_eq!(errors[0].with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
+  assert!(system.is_actor_terminated(attached), "the guardian stops the actor that failed to start");
   assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+fn catching_error_mailbox_system(name: &str) -> ActorSystem {
+  let mut settings = DispatchSettings::new();
+  settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
+  ActorSystem::with_setup_and_failure_catcher(
+    name,
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+    Arc::new(UnwindCatcher),
+  )
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a top-level
+// actor" (L512-516).
+#[test]
+fn top_level_actor_whose_mailbox_throws_fails_its_initialization() {
+  let mut system = catching_error_mailbox_system("ThrowingTopLevelMailbox");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let attached = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX), Some("top"));
+  let attached = attached.expect("the handle returns before the guardian starts the actor");
+
+  assert_failed_initialization(&mut system, &attached, &starts);
+}
+
+// SupervisorSpec "log pre-creation check failures" / "creating a top-level
+// router" (L529-533): the head's queue throws, so no routee is created.
+#[test]
+fn top_level_router_whose_mailbox_throws_fails_its_initialization() {
+  let mut system = catching_error_mailbox_system("ThrowingTopLevelRouterMailbox");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let attached = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), None);
+  let attached = attached.expect("the handle returns before the guardian starts the router");
+
+  assert_failed_initialization(&mut system, &attached, &starts);
+}
+
+// A router head whose queue threw is a plain cell in Pekko (`initWithFailure`),
+// so a restart its guardian asks for fails again in the `RouterActor`
+// constructor (RoutedActorCell.scala L158-162) instead of running a head
+// without routees. The guardian restarts it until its limit and then stops it.
+#[test]
+fn restarting_a_top_level_router_whose_mailbox_threw_fails_its_initialization_again() {
+  for pool in [PoolKind::RoundRobin, PoolKind::Balancing] {
+    let mut settings = DispatchSettings::new();
+    settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
+    let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(GuardianSupervisorStrategy::new(|| {
+      SupervisorStrategy::one_for_one_restarting_initialization_failures(2)
+    }));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      "RestartedThrowingRouterMailbox",
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
+    let errors = collect_errors(&mut system);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let router = RouterConfig { pool: pool.clone(), nr_of_instances: 1, router_dispatcher: None };
+    let head = system
+      .try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), Some("router"))
+      .expect("the handle returns before the guardian starts the router");
+
+    system.run_until_idle();
+
+    let failures =
+      errors.lock().unwrap().iter().filter(|event| event.cause_name() == Some("ActorInitializationException")).count();
+    assert!(failures >= 2, "{pool:?}: every restart fails the head's initialization again: {failures}");
+    assert!(system.is_actor_terminated(&head), "{pool:?}: the guardian stops the head once its restarts are spent");
+    assert_eq!(starts.load(Ordering::SeqCst), 0, "{pool:?}: no routee starts");
+  }
 }
 
 #[test]
@@ -1426,20 +1515,42 @@ fn assert_refused_routee_queue(result: Result<ActorRef, ActorCreationError>, hea
   assert_eq!(routee.with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
 }
 
+// A top-level pool is attached: the handle returns, and the routees are
+// created when the user guardian starts the head. Pekko's
+// `RoutedActorCell.start` runs inside `point` but outside its
+// `catchFailures` (RepointableActorRef.scala L112-131), so a routee whose
+// queue throws fails the guardian's `systemInvoke`, and the root guardian
+// stops it and the system (ActorRefProvider.scala L525-529).
 #[test]
-fn pool_whose_routee_mailbox_throws_is_refused_and_leaves_its_name_free() {
+fn top_level_pool_whose_routee_mailbox_throws_fails_the_user_guardian() {
   let mut system = mailbox_system("ThrowingRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
   let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
+  let errors = collect_errors(&mut system);
 
-  assert_refused_routee_queue(
-    system.try_actor_of(props.clone(), Some("pool")),
-    "pekko://ThrowingRouteeMailbox/user/pool",
-  );
-  assert!(system.try_actor_of(props, Some("pool")).is_ok(), "the refused pool left its name taken");
+  let head = system.try_actor_of(props, Some("pool")).expect("the handle returns before the routees are created");
+  assert!(!system.is_terminated(), "nothing fails before the guardian's turn");
   system.run_until_idle();
-  assert_eq!(starts.load(Ordering::SeqCst), 1, "only the routee of the accepted pool starts");
+
+  let errors = errors.lock().unwrap();
+  let first = errors.first().expect("the guardian's failure is logged");
+  assert_eq!(first.cause_name(), Some("ConfigurationException"));
+  assert_eq!(first.log_source(), "LocalActorRefProvider");
+  assert_eq!(first.message(), "guardian failed, shutting down system");
+  let refusal = first
+    .with_cause_ref::<ConfigurationException, _>(|error| error.to_string())
+    .expect("the cause is readable")
+    .expect("the cause is the pool's refusal");
+  assert!(
+    refusal.starts_with(
+      "configuration problem while creating [pekko://ThrowingRouteeMailbox/user/pool] with router dispatcher ["
+    ),
+    "{refusal}"
+  );
+  assert!(system.is_actor_terminated(&head), "the head never starts");
+  assert!(system.is_terminated(), "the failed guardian shuts the system down");
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
 }
 
 #[test]
