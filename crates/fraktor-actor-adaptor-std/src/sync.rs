@@ -44,11 +44,22 @@ struct StdRawLock(Mutex<()>);
 
 // SAFETY: `Mutex` lets one guard live at a time and runs `section` once under
 // it, and it orders the sections as any mutex does. Locking it again on the
-// same thread never returns (std documents a panic or a deadlock). The guard is dropped when `section` unwinds, which unlocks, and the
+// same thread never returns (std documents a panic or a deadlock), and trying
+// it there fails. The guard is dropped when `section` unwinds, which unlocks, and the
 // poison that the unwind leaves is ignored.
 unsafe impl RawLock for StdRawLock {
   fn lock(&self, section: &mut dyn FnMut()) {
     let _guard = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     section();
+  }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    let _guard = match self.0.try_lock() {
+      | Ok(guard) => guard,
+      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    section();
+    true
   }
 }

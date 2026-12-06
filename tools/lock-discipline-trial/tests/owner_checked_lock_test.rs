@@ -32,6 +32,16 @@ unsafe impl RawLock for StdRawLock {
     let _guard = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     section();
   }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    let _guard = match self.0.try_lock() {
+      | Ok(guard) => guard,
+      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    section();
+    true
+  }
 }
 
 /// How long a call that is expected to panic may take to get there.

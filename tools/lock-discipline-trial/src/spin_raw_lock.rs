@@ -18,4 +18,12 @@ unsafe impl RawLock for SpinRawLock {
     let _guard = self.0.lock();
     section();
   }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    let Some(_guard) = self.0.try_lock() else {
+      return false;
+    };
+    section();
+    true
+  }
 }

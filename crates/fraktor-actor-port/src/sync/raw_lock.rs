@@ -30,11 +30,14 @@
 /// The kernel hands out `&mut` access to the guarded value inside `section`,
 /// so an implementation must:
 ///
-/// - run `section` exactly once per call to [`lock`](Self::lock);
+/// - run `section` exactly once per call to [`lock`](Self::lock), and at
+///   most once per call to [`try_lock`](Self::try_lock): once when it returns
+///   `true`, never when it returns `false`;
 /// - never run two sections of the same lock at the same time, on any thread
 ///   or in any interrupt, and also not on the same thread: a call to `lock`
 ///   from inside a section of the same lock must not run its section (it may
-///   panic, or block forever, but it must not enter);
+///   panic, or block forever, but it must not enter), and a call to
+///   `try_lock` from there returns `false`;
 /// - make every write of one section visible to the sections that run after
 ///   it: releasing the lock is a release and taking it is an acquire, as for
 ///   any mutex, so that the end of a section happens before the start of the
@@ -55,4 +58,14 @@
 pub unsafe trait RawLock: Send + Sync {
   /// Runs `section` while holding the lock.
   fn lock(&self, section: &mut dyn FnMut());
+
+  /// Runs `section` while holding the lock and returns `true` when the lock
+  /// is free now; returns `false` at once, without running `section`, when
+  /// any section of this lock runs, on another thread or further out on the
+  /// caller's own stack.
+  ///
+  /// A lock that cannot tell may return `false` where `lock` would have
+  /// waited, but never runs `section` while another section of the lock
+  /// runs.
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool;
 }
