@@ -788,6 +788,25 @@ impl ByteString {
     bytes
   }
 
+  /// Copies as many bytes as fit into `buffer`, from the start of both, and
+  /// returns how many it copied. The length of `buffer` stands for the
+  /// remaining capacity of Pekko's `ByteBuffer`.
+  ///
+  /// Corresponds to Pekko's `copyToBuffer(buffer)`.
+  pub fn copy_to_buffer(&self, buffer: &mut [u8]) -> usize {
+    self.copy_to_buffer_from(buffer, 0)
+  }
+
+  /// Copies as many bytes as fit into `buffer`, from index `offset` of this
+  /// byte string on, and returns how many it copied: none when `offset` is
+  /// past the end.
+  ///
+  /// Corresponds to Pekko's `copyToBuffer(buffer, offset)`.
+  pub fn copy_to_buffer_from(&self, buffer: &mut [u8], offset: usize) -> usize {
+    let len = buffer.len();
+    self.copy_to_array_from(offset, buffer, 0, len)
+  }
+
   /// Returns the bytes in groups of `size`; the last group may be shorter.
   ///
   /// Corresponds to Pekko's `grouped(size)`.

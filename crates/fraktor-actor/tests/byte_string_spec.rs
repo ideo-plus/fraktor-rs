@@ -3348,6 +3348,170 @@ mod fixed_cases {
     }
   }
 
+  // "A ByteStringIterator" must (L3028), "function as expected" when (L3152):
+  // `copyToBuffer`. The length of the destination slice stands for the
+  // remaining capacity of the original's `ByteBuffer`; `flip` and `get` read
+  // the copied part.
+  mod copy_to_buffer {
+    use super::{join, ranged, shared, sliced, whole, ByteString};
+
+    // "copyToBuffer returns the number of bytes written and respects buffer capacity" (L3222)
+    #[test]
+    fn copy_to_buffer_returns_the_number_of_bytes_written_and_respects_buffer_capacity() {
+      let bs1c = whole(&[1, 2, 3, 4, 5]);
+      let mut buf1 = [0u8; 5];
+      assert_eq!(bs1c.copy_to_buffer(&mut buf1), 5);
+      assert_eq!(buf1[0], 1);
+      let mut buf2 = [0u8; 3];
+      assert_eq!(bs1c.copy_to_buffer(&mut buf2), 3);
+      assert_eq!(buf2, [1, 2, 3]);
+      let mut buf3 = [0u8; 0];
+      assert_eq!(bs1c.copy_to_buffer(&mut buf3), 0);
+      let bs1 = ByteString::from_shared_range(shared(&[0, 10, 20, 30, 40, 50]), 1, 4);
+      let mut buf4 = [0u8; 4];
+      assert_eq!(bs1.copy_to_buffer(&mut buf4), 4);
+      assert_eq!(buf4[0], 10);
+      let mut buf5 = [0u8; 2];
+      assert_eq!(bs1.copy_to_buffer(&mut buf5), 2);
+      assert_eq!(buf5, [10, 20]);
+      let bss = join([sliced(b"abc"), sliced(b"def")]);
+      let mut buf6 = [0u8; 6];
+      assert_eq!(bss.copy_to_buffer(&mut buf6), 6);
+      assert_eq!(&buf6, b"abcdef");
+      let mut buf7 = [0u8; 4];
+      assert_eq!(bss.copy_to_buffer(&mut buf7), 4);
+      assert_eq!(&buf7, b"abcd");
+      let bss2 = join([ranged(&[1, 2, 3]), ranged(&[4, 5, 6])]);
+      let mut buf8 = [0u8; 3];
+      assert_eq!(bss2.copy_to_buffer(&mut buf8), 3);
+      assert_eq!(buf8, [1, 2, 3]);
+      assert_eq!(ByteString::empty().copy_to_buffer(&mut [0u8; 10]), 0);
+    }
+
+    // "copyToBuffer(buffer, offset) copies from the given offset for different ByteString types" (L3287)
+    #[test]
+    fn copy_to_buffer_with_offset_copies_from_the_given_offset_for_different_byte_string_types() {
+      let bs1c = whole(&[1, 2, 3, 4, 5]);
+      let mut buf1 = [0u8; 5];
+      assert_eq!(bs1c.copy_to_buffer_from(&mut buf1, 2), 3);
+      assert_eq!(buf1[..3], [3, 4, 5]);
+      assert_eq!(bs1c.copy_to_buffer_from(&mut [0u8; 5], 10), 0);
+      assert_eq!(bs1c.copy_to_buffer_from(&mut [0u8; 5], 0), 5);
+      let bs1 = ByteString::from_shared_range(shared(&[0, 10, 20, 30, 40, 50]), 1, 4);
+      let mut buf4 = [0u8; 4];
+      assert_eq!(bs1.copy_to_buffer_from(&mut buf4, 1), 3);
+      assert_eq!(buf4[..3], [20, 30, 40]);
+      let mut buf5 = [0u8; 4];
+      assert_eq!(bs1.copy_to_buffer_from(&mut buf5, 0), 4);
+      assert_eq!(buf5[0], 10);
+      let bss = join([sliced(b"abc"), sliced(b"def")]);
+      let mut buf6 = [0u8; 10];
+      assert_eq!(bss.copy_to_buffer_from(&mut buf6, 3), 3);
+      assert_eq!(&buf6[..3], b"def");
+      let mut buf7 = [0u8; 10];
+      assert_eq!(bss.copy_to_buffer_from(&mut buf7, 1), 5);
+      assert_eq!(&buf7[..5], b"bcdef");
+      assert_eq!(bss.copy_to_buffer_from(&mut [0u8; 6], 0), 6);
+      assert_eq!(ByteString::empty().copy_to_buffer_from(&mut [0u8; 10], 0), 0);
+      assert_eq!(ByteString::empty().copy_to_buffer_from(&mut [0u8; 10], 5), 0);
+    }
+  }
+
+  // "A ByteString" must (L2140): the two-fragment value against the whole
+  // array, for every read and transform.
+  mod byte_string2_like_byte_string1c {
+    use fraktor_actor_kernel::kernel::byte_iterator::{ByteIterator, ByteOrder};
+
+    use super::{hash_of, whole, ByteString};
+    use crate::expect_byte_string2;
+
+    // Original: `bs.iterator.drop(off)`.
+    fn iterator_from(bs: &ByteString, off: usize) -> ByteIterator {
+      let mut iterator = bs.iterator();
+      for _ in 0..off {
+        iterator.next();
+      }
+      iterator
+    }
+
+    // "ByteString2 must behave exactly like ByteString1C across every read/transform op" (L2901)
+    #[test]
+    fn byte_string2_behaves_exactly_like_byte_string1c_across_every_read_and_transform_op() {
+      const TOTAL: usize = 23;
+      let bytes: Vec<u8> = (0..TOTAL).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+      let reference = whole(&bytes);
+      for split in 1..TOTAL {
+        let bs2 = whole(&bytes[..split]).concat(&whole(&bytes[split..]));
+        expect_byte_string2(&bs2);
+        let clue = format!("split={split}");
+        assert_eq!(bs2.len(), reference.len(), "{clue}");
+        assert_eq!(bs2, reference, "{clue}");
+        assert_eq!(hash_of(&bs2), hash_of(&reference), "{clue}");
+        assert_eq!(bs2.as_byte_slices().map(<[u8]>::len).collect::<Vec<_>>(), [split, TOTAL - split], "{clue}");
+        for i in 0..TOTAL {
+          assert_eq!(bs2.get(i), reference.get(i), "{clue} apply({i})");
+        }
+        assert!(bs2.iterator().eq(reference.iterator()), "{clue} iterator");
+        for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+          for off in 0..=TOTAL - 2 {
+            assert_eq!(iterator_from(&reference, off).get_short(order), iterator_from(&bs2, off).get_short(order));
+          }
+          for off in 0..=TOTAL - 4 {
+            assert_eq!(iterator_from(&reference, off).get_int(order), iterator_from(&bs2, off).get_int(order));
+          }
+          for off in 0..=TOTAL - 8 {
+            assert_eq!(iterator_from(&reference, off).get_long(order), iterator_from(&bs2, off).get_long(order));
+          }
+        }
+        for off in 0..=TOTAL - 2 {
+          assert_eq!(bs2.read_short_be(off), reference.read_short_be(off), "{clue} {off}");
+          assert_eq!(bs2.read_short_le(off), reference.read_short_le(off), "{clue} {off}");
+        }
+        for off in 0..=TOTAL - 4 {
+          assert_eq!(bs2.read_int_be(off), reference.read_int_be(off), "{clue} {off}");
+          assert_eq!(bs2.read_int_le(off), reference.read_int_le(off), "{clue} {off}");
+        }
+        for off in 0..=TOTAL - 8 {
+          assert_eq!(bs2.read_long_be(off), reference.read_long_be(off), "{clue} {off}");
+          assert_eq!(bs2.read_long_le(off), reference.read_long_le(off), "{clue} {off}");
+        }
+        for n in 0..=TOTAL {
+          assert_eq!(bs2.take(n), reference.take(n), "{clue} take({n})");
+          assert_eq!(bs2.drop(n), reference.drop(n), "{clue} drop({n})");
+          assert_eq!(bs2.take_right(n), reference.take_right(n), "{clue} takeRight({n})");
+          assert_eq!(bs2.drop_right(n), reference.drop_right(n), "{clue} dropRight({n})");
+        }
+        for from in 0..=TOTAL {
+          for until in from..=TOTAL {
+            assert_eq!(bs2.slice(from, until), reference.slice(from, until), "{clue} slice({from}, {until})");
+          }
+        }
+        let (mut ref_buf, mut bs2_buf) = ([0u8; TOTAL], [0u8; TOTAL]);
+        assert_eq!(bs2.copy_to_buffer(&mut bs2_buf), reference.copy_to_buffer(&mut ref_buf), "{clue}");
+        assert_eq!(bs2_buf, ref_buf, "{clue}");
+        for start in 0..=TOTAL {
+          for len in 0..=TOTAL - start {
+            let (mut ref_arr, mut bs2_arr) = ([0u8; TOTAL], [0u8; TOTAL]);
+            let n_ref = reference.copy_to_array(&mut ref_arr, start, len);
+            let n_bs2 = bs2.copy_to_array(&mut bs2_arr, start, len);
+            assert_eq!(n_bs2, n_ref, "{clue} copyToArray({start}, {len})");
+            assert_eq!(bs2_arr, ref_arr, "{clue} copyToArray({start}, {len})");
+          }
+        }
+        let mut candidates: Vec<u8> = bytes.clone();
+        candidates.extend([0x80, 0, 0x7f]);
+        for b in candidates {
+          assert_eq!(bs2.index_of(b), reference.index_of(b), "{clue} indexOf({b})");
+          for from in 0..=TOTAL {
+            assert_eq!(bs2.index_of_from(b, from), reference.index_of_from(b, from), "{clue} indexOf({b}, {from})");
+          }
+        }
+        assert_eq!(bs2.compact(), reference, "{clue}");
+        assert!(bs2.compact().is_compact(), "{clue}");
+      }
+    }
+  }
+
   // "A ByteString" must (L2140), the fixed cases after the properties.
   mod a_byte_string_boundaries {
     use super::{join, ranged, shared, sliced, whole, ByteString};
@@ -3677,6 +3841,22 @@ mod a_byte_string_iterator {
       check("ByteStringIterator behave like a buffered Vector Iterator when calling take and drop", |input| {
         let (xs, from, until) = input.byte_string_slice();
         like_vec_it(&xs, false, |it| it.skip(from).take(until - from).collect::<Vec<u8>>());
+      });
+    }
+  }
+
+  // "function as expected" when (L3152)
+  mod function_as_expected {
+    use super::*;
+
+    // "calling copyToBuffer" (L3210)
+    #[test]
+    fn calling_copy_to_buffer() {
+      check("ByteStringIterator function as expected when calling copyToBuffer", |input| {
+        let bytes = input.byte_string();
+        let mut buffer = vec![0u8; bytes.len()];
+        assert_eq!(bytes.value.copy_to_buffer(&mut buffer), bytes.len());
+        assert_eq!(buffer, bytes.bytes());
       });
     }
   }
