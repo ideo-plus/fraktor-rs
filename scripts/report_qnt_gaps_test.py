@@ -289,6 +289,11 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"修正前の失敗（記録あり）負の対照 `{mutant['replay']}` で示す。", result.stdout)
 
+        before_fix["fixture_key"] = "anotherFixtureKeyTest"
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("同じ対象の Rust の変異拒否に記録した負の対照でなければならない", result.stdout)
+
         positive = dict(self.replays[PERMIT_SPEC][target["replay"]])
         self.replays[PERMIT_SPEC]["execution-permit-another-positive"] = positive
         self.write(REPLAYS, self.replays)
