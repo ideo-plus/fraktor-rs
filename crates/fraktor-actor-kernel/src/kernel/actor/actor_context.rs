@@ -40,6 +40,7 @@ use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor::TimerScheduler;
 use crate::kernel::actor::TimerSchedulerImpl;
+use crate::kernel::actor::WatchNotice;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
@@ -659,40 +660,36 @@ impl<'a> ActorContext<'a> {
   /// or calling [`watch`](Self::watch) for a target watched with a
   /// custom message, is a contract violation and panics, as Pekko's
   /// `checkWatchingSame` throws `IllegalStateException`. Repeating the
-  /// same registration is idempotent. Message equality is by payload
-  /// type, the strongest comparison the port's erased `Message` offers.
+  /// same registration is idempotent. Two messages are the same when they
+  /// have one type and are equal by its `PartialEq`, as Pekko compares
+  /// them with `!=`.
   ///
   /// # Panics
   ///
   /// Panics when the pair already carries a different notice.
-  pub fn watch_with<M: core::any::Any + Send + Sync>(&mut self, target: &ActorRef, message: M) -> ActorRef {
-    self.watch_inner(target, Some(Message::new(message)));
+  pub fn watch_with<M: core::any::Any + Send + Sync + PartialEq>(&mut self, target: &ActorRef, message: M) -> ActorRef {
+    self.watch_inner(target, Some(WatchNotice::new(message)));
     target.clone()
   }
 
-  fn watch_inner(&mut self, target: &ActorRef, message: Option<Message>) {
+  fn watch_inner(&mut self, target: &ActorRef, notice: Option<WatchNotice>) {
     let watcher = self.self_ref();
     if target == &watcher {
       return;
     }
     if self.shared.is_user_guardian(&watcher) {
-      self.shared.watch_as_user_guardian(target, message);
+      self.shared.watch_as_user_guardian(target, notice);
       return;
     }
     let key = target.watch_key();
     if let Some((_, previous)) = self.local.death_watch.watching_entry(&key) {
-      match (previous, &message) {
-        | (None, None) => return,
-        | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
-        | _ => {
-          panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-        },
-      }
+      WatchNotice::check_watching_same(&watcher, target, previous.as_ref(), notice.as_ref());
+      return;
     }
     // The registration goes in before the watch is sent, so a target that
     // answers at once (a function reference) still finds it and hands the
     // notice to `receive` instead of dropping it.
-    self.local.death_watch.insert_watching(key, target.clone(), message);
+    self.local.death_watch.insert_watching(key, target.clone(), notice.map(WatchNotice::into_message));
     self.shared.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
   }
 

@@ -210,6 +210,12 @@ impl Message {
     (*self.payload).as_any().downcast_ref::<T>()
   }
 
+  /// Returns whether `other` is a handle on the very payload this one holds,
+  /// rather than on an equal one.
+  pub(crate) fn is_same_instance(&self, other: &Message) -> bool {
+    Arc::ptr_eq(&self.payload, &other.payload)
+  }
+
   /// Returns the type of the payload it carries.
   ///
   /// A publisher that receives a `Message` needs this to route the message by

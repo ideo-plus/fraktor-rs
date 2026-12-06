@@ -102,6 +102,9 @@ mod transition;
 mod unhandled_message;
 mod unsubscribe_transition_call_back;
 mod unsupported_operation_exception;
+mod watch_notice;
+#[cfg(test)]
+mod watch_with_registration_mbt_test;
 
 pub use actor_context::ActorContext;
 pub use actor_creation_error::ActorCreationError;
@@ -186,3 +189,4 @@ pub use transition::Transition;
 pub use unhandled_message::UnhandledMessage;
 pub use unsubscribe_transition_call_back::UnsubscribeTransitionCallBack;
 pub use unsupported_operation_exception::UnsupportedOperationException;
+pub(crate) use watch_notice::WatchNotice;
