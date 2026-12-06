@@ -262,19 +262,23 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// tasks no executor runs, so that every other task runs on the thread of
   /// its dispatcher.
   pub(crate) fn pop(self: &Arc<Self>) -> Option<ReadyTask<C>> {
-    self.pop_where(|task| self.slot_of(task).is_none())
+    self.pop_where(Some(None))
   }
 
   /// Takes the first runnable task, also one an executor of the pools runs,
   /// for a caller that must finish the work itself, as a termination does.
   pub(crate) fn pop_any(self: &Arc<Self>) -> Option<ReadyTask<C>> {
-    self.pop_where(|_| true)
+    self.pop_where(None)
   }
 
-  fn pop_where(self: &Arc<Self>, wanted: impl Fn(&ManualTask<C>) -> bool) -> Option<ReadyTask<C>> {
+  /// Takes the first runnable task whose executor slot is `slot`, `Some(None)`
+  /// selecting the tasks a caller drives by hand, or any task when `slot` is
+  /// `None`.
+  fn pop_where(self: &Arc<Self>, slot: Option<Option<usize>>) -> Option<ReadyTask<C>> {
     let (task, is_user_turn) = self.tasks.with(|tasks| {
       let queue = tasks.as_mut()?;
-      let index = queue.runnable_index_where(self.user_guardian, &wanted)?;
+      let index =
+        queue.runnable_index_where(self.user_guardian, &|task| slot.is_none_or(|slot| self.slot_of(task) == slot))?;
       let task = queue.remove(index)?;
       let is_user_turn = task.is_user_turn(self.user_guardian);
       queue.user_busy |= is_user_turn;
@@ -363,7 +367,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// Takes the first runnable task of the executor `slot` of the pools, for a
   /// ticket of that executor.
   pub(crate) fn pop_for(self: &Arc<Self>, slot: usize) -> Option<ReadyTask<C>> {
-    self.pop_where(|task| self.slot_of(task) == Some(slot))
+    self.pop_where(Some(Some(slot)))
   }
 
   /// Returns whether no task waits.

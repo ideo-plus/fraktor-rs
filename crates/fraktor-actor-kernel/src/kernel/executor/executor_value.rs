@@ -3236,10 +3236,10 @@ impl SharedTables {
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
     if let Some((pool, slots, pinned)) = pool {
-      self.inner.with(|s| {
-        s.pool_slots = slots;
-        s.pinned_factories = pinned;
-      });
+      let previous = self
+        .inner
+        .with(|s| (core::mem::replace(&mut s.pool_slots, slots), core::mem::replace(&mut s.pinned_factories, pinned)));
+      drop(previous);
       self.manual.install_pool(pool);
     }
   }
