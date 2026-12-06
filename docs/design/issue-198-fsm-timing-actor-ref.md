@@ -109,7 +109,7 @@ assert_eq!(dead.recipient().path(), resolved.path());     // 宛先が解決し�
 
 原典の小ケースは 2 つの性質を同時に見ている。
 
-- **Rust で作れない性質**：`trait Actor` のコンストラクタが `ActorCell.contextStack`（`Actor.scala:500-506`、`ActorCell.scala:640-659`）を見て、`actorOf` の外で直接 `new` された `Actor` を `ActorInitializationException` で拒む。小ケース 1 はこれだけを見る。小ケース 2〜12 の `Failing*` の失敗の原因も、すべてコンストラクタの中の `val fail = new InnerActor`（`ActorRefSpec.scala:89, 98, 109, 118`）、または creator の中の 2 回目の `new`（`:257`）である。Rust の `Actor` は構造体に付けるトレイトなので、値を作るときにセルも検査も通らない。この性質は作らない（オーナー決定。§1.5 決定 4）。Pekko がこの禁止で守る「文脈の無いアクターが動かない」は、Rust では `actor_of` を通らないと動けないことで成り立つ。
+- **Rust で作れない性質**：`trait Actor` のコンストラクタが `ActorCell.contextStack`（`Actor.scala:500-506`、`ActorCell.scala:640-659`）を見て、`actorOf` の外で直接 `new` された `Actor` を `ActorInitializationException` で拒む。小ケース 1 はこれだけを見る。小ケース 2〜12 の `Failing*` の失敗の原因も、すべてコンストラクタの中の `val fail = new InnerActor`（`ActorRefSpec.scala:89, 98, 109, 118`）、または creator の中の 2 回目の `new`（`:259`）である。Rust の `Actor` は構造体に付けるトレイトなので、値を作るときにセルも検査も通らない。この性質は作らない（オーナー決定。§1.5 決定 4）。Pekko がこの禁止で守る「文脈の無いアクターが動かない」は、Rust では `actor_of` を通らないと動けないことで成り立つ。
 - **Rust で写せる性質**：初期化に失敗したアクターごとに `ActorInitializationException` のエラーログが 1 件出る（`occurrences = 1`／`2`）。失敗の原因の文面がそのログに残る（小ケース 13）。**失敗そのものが呼び手まで届く**（原典の `promiseIntercept`／`wrap`）。失敗のあとも系は壊れず、次の生成が普通に動く（`contextStackMustBeEmpty()`）。
 
 写し方：失敗の原因は「直接の `new`」の代わりに **`Props` の factory の中の panic** で起こす（オーナー決定：`pr288-decisions.md` の 4。前例：`classOf` → クロージャ）。panic の文面は原典の `contextStack` の文面（`Actor.scala:502-504` の `"You cannot create an instance of [...] explicitly using the constructor (new). ..."`）をテスト側の定数にして使う。Rust には継承が無いので、`FailingOuterActor` と `FailingInheritingOuterActor`、`FailingInnerActor` と `FailingInheritingInnerActor` は同じ形になる。内側と外側の作り方は §1.3 の「外側と内側の監督の形」に従う。各小ケースは `EventFilter::typed("ActorInitializationException").with_occurrences(n).intercept(spec.system_mut(), ...)` で包む。
@@ -146,7 +146,7 @@ fn promise_intercept(tx: std::sync::mpsc::Sender<String>, make: impl FnOnce() ->
 | 小ケース | 原典の行 | 原典の形 | 原典の `occurrences` | `Promise` を渡す先（原典） | Rust の形 |
 |:---:|:---|:---|:---:|:---|:---|
 | 1 | `:150-152` | `actorOf` の外の `new Actor` | （フィルタ無し） | 無し | **作らない**（オーナー決定。§1.5 決定 4） |
-| 2 | `:156-166` | 外側のコンストラクタの中の `new Actor` | 1 | 入れ子の匿名のアクター（`wrap(result => actorOf(Props(new Actor { val nested = promiseIntercept(...)(result) ... })))`。`:158-162`。`result` は `:158` の `wrap` が束縛する） | 外側の factory が `panic_intercept` で panic。内側は作らない。届いた失敗があることを確かめる |
+| 2 | `:156-166` | 外側のコンストラクタの中の `new Actor` | 1 | 入れ子の匿名のアクター（`wrap(result => actorOf(Props(new Actor { val nested = promiseIntercept(...)(result) ... })))`。`:158-162`。`result` は `:158` の `wrap` が束縛する） | 外側の factory が `promise_intercept` の中で panic。内側は作らない。届いた失敗があることを確かめる |
 | 3 | `:168-175` | `FailingOuterActor(actorOf(InnerActor))` | 1 | 外側（`:171`） | 内側は正常、外側の factory が panic。届いた失敗があることを確かめる |
 | 4 | `:177-184` | `OuterActor(actorOf(FailingInnerActor))` | 1 | 内側（`:180`） | 内側の factory が panic、外側は正常。届いた失敗があることを確かめる |
 | 5 | `:186-193` | `FailingInheritingOuterActor(actorOf(InnerActor))` | 1 | 外側（`:189`） | 小ケース 3 と同じ形 |
@@ -164,6 +164,16 @@ fn promise_intercept(tx: std::sync::mpsc::Sender<String>, make: impl FnOnce() ->
 - **失敗が呼び手まで届いている**：上の `promise_intercept` の受け口が、空でない文面を受け取っている（小ケース 13・ケース 2 は文面の完全一致）。
 - 失敗したアクターは監督に止められている：作る前に `watch` しておき、`expect_msg_terminated` で `Terminated` を受ける。失敗しなかった側（小ケース 3 の内側、小ケース 4 の外側など）は止まっていない（`system.is_actor_terminated(&r) == false`）。
 - 名前が空いている：失敗したアクターと同じ名前で、正常なアクターを `system.actor_of_named` で作り直せる（`ActorRefSpec` の `ReplyActor` を使い、`ask` に返事が返る）。原典の `contextStackMustBeEmpty()`（`:154`）はこれで代える。
+
+**main と原典での確認（#427、main `c3641762`・Pekko v2.0.0、2026-12-06）**：この節の原典の行は、上の表も含めて `ActorRefSpec.scala`・`Actor.scala:500-506`・`ActorCell.scala:640-659` と合う（2 回目の `new` の行だけ `:257` と書き違えていたので `:259` に直した）。移したテスト（`crates/fraktor-actor/tests/actor_ref_spec.rs` の `does_not_allow_actors_to_be_created_outside_of_an_actor_of`）は、小ケース 2〜13 を流す。この節と §1.3 の設計とは、主に次の点で形が違う。確かめる中身（パスごとの失敗の件数、呼び手へ届くこと、停止、名前の解放）は変わらない。
+
+- 小ケース 3〜12 の外側は、内側の参照を持たずに `/user` の下に作る（`make_case_actor`。失敗しない側は `ReplyActor`）。内側の参照を外側に渡すのは小ケース 13 だけ（`forwarding_outer_props`）。
+- 形が同じ小ケース 6・7・8・10 をまとめて先に流すので、小ケース 9 は 10 のあとに流れる（原典の順と違うが、どの小ケースも独立している）。
+- `promise_intercept` は `Props` ではなくアクターを作る関数を受け、成功した値を包んで返す（`actor_ref_spec.rs` の `promise_intercept<F, A>` と `InterceptedActor`）。
+- 件数は `EventFilter::intercept` ではなく、`EventSinkRegistry` の `arm`／`matched` で数える。あわせて `Error` を購読して、失敗したアクターのパスごとに 1 件、失敗しなかった側は 0 件であることも確かめる（`check_initialization_case`）。
+- `Terminated` は `expect_msg_terminated` ではなく、`Error` と一緒に `receive_while` で受ける（2 つの順が決まっていないため）。
+
+この節の本番の行（`executor_value.rs:1605-1624`、`fraktor_spec.rs:87`）は `53014ed` のものである。main `c3641762` では、`Create` の捕捉は `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` の `create_now`（`:5521`）、`UnwindCatcher` は `crates/fraktor-testkit/src/fraktorspec/fraktor_spec.rs:140` にある。
 
 ### 1.4 `#234` 段 6（`#257`）を前提にするケース（FSMTimingSpec ケース 7・8）
 
@@ -310,11 +320,11 @@ fn promise_intercept(tx: std::sync::mpsc::Sender<String>, make: impl FnOnce() ->
      1. `instance_id == self.instance_id` かつ `timers` に `name` があり `entry.generation == generation` のときのみ受理（原典 `FSM.scala:823` の `owner eq this` を含む 3 条件）。不一致は黙って破棄する。
      2. 受理した場合：`Single` なら `timers` から削除（`handle` 同期）し、通常メッセージと同じく状態タイマを取り消して `state_generation += 1` したうえで、そのタイマの `message` をイベントとして処理する（状態関数 → 未処理なら警告＋`stay()` → `make_transition`）。
    - **状態タイムアウトの印（`FsmTimerMark::StateTimeout { instance_id, generation }`）**：
-     1. `instance_id == self.instance_id` かつ `self.state_generation == generation` のときのみ受理する。不一致は黙って破棄する。`instance_id` の照合は設計 M1 の意図的な強化で、直さない（原典 `FSM.scala:818-819` の照合は `generation == gen` だけ）。
+     1. 原典 `FSM.scala:818-821` と同じく、`self.state_generation == generation` のときだけ受理する。不一致は黙って破棄する。印は `instance_id` も運ぶが、受理の照合には使わないので、再起動の前の個体の印も世代が合えば受理する（本番 `crates/fraktor-actor-kernel/src/kernel/actor/fsm.rs:1032-1035`、`fsm_timer_mark.rs` の `StateTimeout`。main `c3641762`）。設計の時点では `instance_id == self.instance_id` も求め、「設計 M1 の意図的な強化で、直さない」としていた。これは原典と違っていた。[#424](https://github.com/ideo-plus/fraktor-rs/issues/424) で世代だけの照合に戻した（PR #604、`673b726`。差の一覧の #424 の行）。
         - **直す前**（本番 `fsm.rs:961-967`）は、さらに `self.state_timer_armed == Some(generation)`（`fsm.rs:965`。ガードの旗で、`fsm.rs:124`）も見ていた。原典に無い照合で、正しい実装では結果を変えない（§6.4 の 1、変異 G1）が、名前付きの印で世代を進め忘れても、ケース 8 の道（遷移先がタイムアウトを張らない）ではこのガードが古い印を落とすので、誤りが見えなくなる（#341。§11.2 で実測した）。Quint はこのガードを持たない（原典どおり）。[#356](https://github.com/ideo-plus/fraktor-rs/issues/356) でガードと旗を消し、世代だけで照合する（§11.2）。
      2. 受理した場合：原典 `FSM.scala:818-821` どおり **`state_generation` は進めない**。`StateTimeout` をイベントとして処理し `make_transition` を通す。次の遷移が新しい状態タイマを張らない場合（例：`for_max(Infinite)` または既定タイムアウト無しの状態への遷移）、`Executor` の期限行は発火時に消費済みのため二度と発火しない一方、`is_state_timer_active`（test-support の `state_timer`、`fsm.rs:129` と一緒に動く `FsmHandle` の `state_timer_active`、`test_support/fsm_handle.rs:124`）は原典どおり次の通常メッセージまで `true` のまま残る（#181 設計 I5 を維持）。次の遷移が新しい状態タイマを張る場合（`for_max(After(d))` または既定タイムアウトありの状態への `stay()`/`goto`）は、現在の `state_generation` のまま `Executor` に新しい期限を登録する。
    - **`make_transition` での状態タイムアウト選択（`FSM.scala:901-912`）**：
-     - 遷移先が存在しない状態なら遷移せず、状態タイマも張らない（現行どおり）。さらに、原典 `FSM.scala:886-888` はこのとき `terminate` を呼び、`terminate`（`FSM.scala:933-939`）は**名前付きタイマをすべて取り消して表を空にし、状態タイマも取り消す**。ただし `terminate` は `timeoutFuture` を取り消すだけで `None` に戻さない（`:939`）。`StateTimeout` の印からこの道へ来たときは、`isStateTimerActive`（`:636`）は真のまま残る（通常のメッセージと名前付きの印の道では、受信の時点で `None` にしている）。Quint はこれに合わせた（#344。前の版は偽にしていた）。本番の test-support の `state_timer`（`fsm.rs:129`）と `FsmHandle` の `state_timer_active` はこの道で触らないので、真のまま残ると読める（読んだだけで、走らせていない。確かめるのは [#358](https://github.com/ideo-plus/fraktor-rs/issues/358)。直す前の本番はガードの旗 `state_timer_armed` を `None` にしていた、`fsm.rs:443`。#356 で旗ごと消す）。**`terminate` の働く条件**：原典の `terminate` は `currentState.stopReason` が空のときだけ働く（`:934`）。存在しない状態への遷移は `stopReason` つきの `stay()` を `currentState` に入れる（`:888`、`:940`）ので、遷移が 1 回成功するまでは、次の存在しない状態への遷移も `postStop` の `terminate` もタイマを消さない。直す前の本番と今の Quint はいつも消す（原典より強い。§11.3 で実測した）。[#357](https://github.com/ideo-plus/fraktor-rs/issues/357) で本番を原典に寄せる：`Fsm` が理由の有無（`stop_reason_recorded`）を持ち、`terminate` を 1 つの関数にして理由で止め、遷移が成功したら理由を消す（§11.3）。Quint は #357 を写していない（§6.4 の 3、§11.9）。差が出る列の形は §10.2 の P2 と §11.3 に書いた。通常の機械にも名前付きタイマが入るので、理由が立っていなければ、存在しない状態への遷移で名前付きタイマの表と `Executor` の期限索引の行と `FsmHandle` の記録を空にする（§6 の Quint `gotoNonExistentClearsTimersTest`。直す前の本番は `FsmHandle` の記録を消し忘れていた、§11.3 の実測の 5）。原典はこのとき `logTermination` でエラーログ（`"Next state X does not exist"`）も出し、`onTermination` を呼ぶが、port には `onTermination` が無く、ログも今は出していない（`fsm.rs:293-306` の doc）。これはタイマと別の話なので、この issue では足さない（§8 の別件）。
+     - 遷移先が存在しない状態なら遷移せず、状態タイマも張らない（現行どおり）。さらに、原典 `FSM.scala:886-888` はこのとき `terminate` を呼び、`terminate`（`FSM.scala:933-939`）は**名前付きタイマをすべて取り消して表を空にし、状態タイマも取り消す**。ただし `terminate` は `timeoutFuture` を取り消すだけで `None` に戻さない（`:939`）。`StateTimeout` の印からこの道へ来たときは、`isStateTimerActive`（`:636`）は真のまま残る（通常のメッセージと名前付きの印の道では、受信の時点で `None` にしている）。Quint はこれに合わせた（#344。前の版は偽にしていた）。本番の test-support の `state_timer`（`fsm.rs:129`）と `FsmHandle` の `state_timer_active` はこの道で触らないので、真のまま残ると読める（読んだだけで、走らせていない。確かめるのは [#358](https://github.com/ideo-plus/fraktor-rs/issues/358)。直す前の本番はガードの旗 `state_timer_armed` を `None` にしていた、`fsm.rs:443`。#356 で旗ごと消す）。**`terminate` の働く条件**：原典の `terminate` は `currentState.stopReason` が空のときだけ働く（`:934`）。存在しない状態への遷移は `stopReason` つきの `stay()` を `currentState` に入れる（`:888`、`:940`）ので、遷移が 1 回成功するまでは、次の存在しない状態への遷移も `postStop` の `terminate` もタイマを消さない。直す前の本番と今の Quint はいつも消す（原典より強い。§11.3 で実測した）。[#357](https://github.com/ideo-plus/fraktor-rs/issues/357) で本番を原典に寄せる：`Fsm` が理由の有無（`stop_reason_recorded`）を持ち、`terminate` を 1 つの関数にして理由で止め、遷移が成功したら理由を消す（§11.3）。Quint は #357 を写していない（§6.4 の 3、§11.9）。その後、[#894](https://github.com/ideo-plus/fraktor-rs/issues/894)（PR #1112、`175b495`）で Quint も `stopReason` を持ち、理由が立っていないときだけ後始末する形になった（§6 の冒頭の注）。差が出る列の形は §10.2 の P2 と §11.3 に書いた。通常の機械にも名前付きタイマが入るので、理由が立っていなければ、存在しない状態への遷移で名前付きタイマの表と `Executor` の期限索引の行と `FsmHandle` の記録を空にする（§6 の Quint `gotoNonExistentClearsTimersTest`。直す前の本番は `FsmHandle` の記録を消し忘れていた、§11.3 の実測の 5）。原典はこのとき `logTermination`（`:936`、`:952-956`）でエラーログ（`"Next state X does not exist"`）も出し、`onTermination` を呼ぶ（`:942-944`）。設計の時点の port はログを出さず、タイマと別の話なのでこの issue では足さないとした（§8 の別件）。ログは [#426](https://github.com/ideo-plus/fraktor-rs/issues/426) で出すようにした（PR #656、`a19f3c1`。本番 `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs:73-82` が、タイマを取り消す前に原因なしの `Error` を出す。差の一覧の #426 の行）。ハンドラ自身の `stop(Failure(..))` も、[#673](https://github.com/ideo-plus/fraktor-rs/pull/673)（`74ebe2f`）から原典の `logTermination` どおり `Error` を出す（`fsm_transition.rs:65-72`）。`onTermination` は今も無い（`fsm.rs:126` の doc、main `c3641762`）。原典と違う。直すのは [#302](https://github.com/ideo-plus/fraktor-rs/issues/302)（`FSMActorSpec` の移植。原典の `run onTermination upon ActorRef.stop()` などのケースが `onTermination` を使う）で、台帳のノード `actor-tests:FSMActorSpec` は 2026-12-06 の時点で未移植のまま残っている。差の一覧に行は無い。
      - 遷移が成立したら、`replies` 送信 → `onTransition` 実行（直後に `pending_ops` を反映）→ リスナー通知 → `current` 更新（`handle` スナップショット同期）の順で進めた後、`next_state.timeout` に従って状態タイマを張る：
        1. `Some(FsmTimeout::Infinite)` → **張らない**（既定タイムアウトを無効化）。
        2. `Some(FsmTimeout::After(d))` → `d` で張る（`self.state_generation` を載せて `Executor` 期限索引へ登録。test-support では `state_timer` も立てて `handle` 同期）。`d` が `FSM_TIMER_MAX_DELAY` を超えると、張る時点で panic する（#362、§11.5）。
@@ -326,7 +336,7 @@ fn promise_intercept(tx: std::sync::mpsc::Sender<String>, make: impl FnOnce() ->
 
 - `Fsm::new()` ごとに `portable_atomic::AtomicU64` の静的カウンタから一意の `instance_id: u64` を採番する（`no_std` 対応）。
 - `state_generation: u64` と `named_timer_gen: u64` を別カウンタにし、名前付きタイマの開始が状態タイマ世代を動かさないことを構造で保証する（[PR #275](https://github.com/ideo-plus/fraktor-rs/pull/275) の I2 をさらに明確化）。
-- 再起動で新しい `Fsm` 個体が作られローカル世代が `0` から始まっても、古い個体の印は古い `instance_id` を持つため必ず破棄される（原典 `FSM.scala:823` の `owner eq this` に対応）。
+- 再起動で新しい `Fsm` 個体が作られローカル世代が `0` から始まっても、古い個体の名前付きタイマの印は古い `instance_id` を持つため必ず破棄される（原典 `FSM.scala:823` の `owner eq this` に対応）。状態タイムアウトの印は、原典 `FSM.scala:818-821` と同じく世代だけで照合するので、古い個体の印も世代が合えば受理される。設計の時点では状態タイムアウトの印も `instance_id` で捨てるとしていたが、原典と違っていたので #424 で戻した（§3.1(a)）。
 - 発火印は **`pub(crate) enum FsmTimerMark`**（`Named { instance_id, name, generation }`／`StateTimeout { instance_id, generation }`）として `crates/fraktor-actor/src/kernel/actor/fsm_timer_mark.rs` に独立させ、`test_support::FsmControl`（`SetState`／`StartTimer`／`CancelTimer`／`Sentinel`）は引き続き `#[cfg(feature = "test-support")]` の下に閉じ込める。`FsmTimerKind` は今のまま、非公開のモジュール `test_support/fsm_timer_kind.rs` に `pub enum FsmTimerKind` として置き、`test_support.rs` の `pub use fsm_timer_kind::FsmTimerKind;` で `pub mod test_support`（`#[cfg(feature = "test-support")]` つき）から出す（`crates/fraktor-actor/src/kernel/actor/test_support.rs:36`、`actor.rs:60`）。kernel の側では `pub(crate)` として使い、**crate の外の公開面には出さない**（`pub(crate)` の項目は `pub use` で外へ出せず E0364 になる、というのが前の版の誤りだった）。
 
 #### (c) 発火の運搬：案 C（`#200` 型の `Executor` 期限索引＋`Clock`＋`await_envelope` 期限カット）を採る
@@ -525,7 +535,7 @@ pub struct EventFilter {
   cause_name: Option<String>,       // Error のみ。None は Error.NoCause（何の原因でもよい）
   source: Option<String>,           // 原典の source：log_source との完全一致
   text: EventFilterText,            // 下のどれか 1 つ（原典の Either[String, Regex] と complete）
-  occurrences: usize,               // 既定 1（今の intercept と同じ）
+  occurrences: usize,               // 既定 1（今の intercept と同じ）。#425 で原典どおり usize::MAX に戻した（下の注）
 }
 // 非公開の enum：Any（制限なし）／Exact（原典 message、complete = true）／
 // Start（原典 start、complete = false）／Contains（下の contains）
@@ -569,8 +579,8 @@ impl FraktorSpec {
 
 - **照合の規則**（原典 `doMatch`）：`level` が合うこと、`source` があれば `log_source` と完全一致すること、`text` が `Exact`／`Start`／`Contains` ならそれに合うこと。`Error` はさらに `cause_name` が合うこと。`Error` の文面は、原典 `ErrorFilter.matches`（`TestEventListener.scala:332-339`）と同じく `message()` と `cause_message()`（§3.4）の**どちらかが合えば**当たる。`with_message`・`start`・`contains` は最後に呼んだもの 1 つが効く（原典も `message`／`pattern`／`start` の 1 つしか持たない）。
 - **`pattern` の代わりに `contains` にする理由**：原典の `pattern` は正規表現で、`findFirstIn`（部分一致）で照合する。このテストで要るのは `"/user/failingActor:"` だけで、正規表現の特殊文字を含まない。部分一致の結果は原典と同じになる。正規表現を入れるには、外部の crate（`regex`）を testkit に足す判断が要る。これはこの issue の範囲ではない。正規表現でないものを `with_pattern` と呼ぶと、原典の `pattern` と同じだと読み違えられる。そこで、していることのとおり `contains` と名付ける。正規表現の要る移植（例：`ActorTimeoutSpec.scala:30` の `".*unhandled message from.*hallo"`）が来たときに、別の issue で `pattern` を足す。
-- **`occurrences` の既定**：原典の既定は `Int.MaxValue`（数を確かめない）である。今の port の `intercept` は 1 件を固定で確かめていて、既存のテストはそれに頼っている。既定は 1 のままにする。原典で `occurrences` を書いているケース（このテストではすべて）は `with_occurrences` で同じ数を書く。
-- **一致の数え方**：原典の `TestEventListener.filter`（`TestEventListener.scala:593-597`）は、張った順の新しいものから `exists` で見る。1 つの事象は最初に当たった 1 本のフィルタにしか数えない。今の `EventSinkRegistry::publish` は、当たったフィルタのすべてに数える。この issue で張るフィルタは重ならない（ケース 10 の 2 本は完全一致の文面が違う。ケース 1・2・11 は 1 本だけ）ので、どちらの数え方でも結果は原典と同じになる。数え方を変えると、張ったままにしている `actor_timeout_spec.rs:72` の `EventFilter::warning()` と後から張るフィルタの関係が変わる。そのため、この issue では変えない。別件として上げる（§8）。
+- **`occurrences` の既定**：原典の既定は `Int.MaxValue`（数を確かめない。`TestEventListener.scala:194-204`、`:107-110`）である。設計の時点の port の `intercept` は 1 件を固定で確かめていて、既存のテストはそれに頼っていたので、既定は 1 のままにするとした。これは原典と違っていた。[#425](https://github.com/ideo-plus/fraktor-rs/issues/425) で既定を `usize::MAX` に戻し、原典どおり数を確かめないようにした（PR #554、`b09f74a`。本番 `crates/fraktor-testkit/src/event_filter/event_filter_value.rs:74`・`:87`・`:95`・`:109`、件数の判定は `EventFilter::assert_matched`（`:126`）。main `c3641762`。差の一覧の #425 の行）。原典で `occurrences` を書いているケース（このテストではすべて）は `with_occurrences` で同じ数を書く。
+- **一致の数え方**：原典の `TestEventListener.filter`（`TestEventListener.scala:593-597`）は、張った順の新しいものから `exists` で見る。1 つの事象は最初に当たった 1 本のフィルタにしか数えない。設計の時点の `EventSinkRegistry::publish` は、当たったフィルタのすべてに数えていた。この issue で張るフィルタは重ならない（ケース 10 の 2 本は完全一致の文面が違う。ケース 1・2・11 は 1 本だけ）ので、どちらの数え方でも結果は原典と同じになる。数え方を変えると、張ったままにしている `actor_timeout_spec.rs:72` の `EventFilter::warning()` と後から張るフィルタの関係が変わる。そのため、この issue では変えない。別件として上げる（§8）。この差は別件の issue にはならず、[#382](https://github.com/ideo-plus/fraktor-rs/issues/382) で原典どおりに戻した（PR #583、`e6ae767`。本番 `crates/fraktor-testkit/src/event_filter/event_sink_registry.rs:209-218`（main `c3641762`）は、張った順の新しいものから見て、最初に当たった 1 本にだけ数える。差の一覧の #382 の行）。
 - **`EventSinkRegistry` の中の直し**：`arm` が返す値を、`Vec` の添字から単調に増える ID に変える。`filter_events` で複数を張って外すときや、`intercept` を入れ子にしたときに、`Vec::remove` で添字がずれないようにする。公開のシグネチャは変えない。
 - **既存のテスト 2 本（低11）**：`local_actor_ref_provider_spec.rs:105` と `actor_configuration_verification_property_test.rs:143` は、今は `EventFilter::warning().with_message(&format!("unhandled message from {}", dead_letters.path()))` と書き、引数が捨てられていたので通っている。**第 2 段では、いま出る文面の完全一致に書き直しはしない。** そうすると原典と違う今の文面の形（`Actor[...]` の包みと、`"hello"` の引用符）をテストに固めてしまう。次のどちらかにする。
   1. 今は `start(&format!("unhandled message from {}", dead_letters.path()))` に留める（原典の `EventFilter.warning(start = ...)` の形でもあり、元のテストの意図「文面の先頭」を守る）。
@@ -582,7 +592,7 @@ impl FraktorSpec {
 | 番号 | 不変条件 |
 |:---:|:---|
 | I1 | 状態タイマの選択と張り直し（`FSM.scala:511-513, 755-763, 768-772, 817-914`）：通常メッセージと受理された名前付きタイマ印は、処理前に状態タイマを取り消し `state_generation` を 1 進める。遷移が成立したら、`for_max(Infinite)` なら張らず、`for_max(After(d))` なら `d` で張り、上書き無し（`goto`, `stay()`, 未処理既定の `stay()`）なら遷移先状態の既定タイムアウトがあれば張る（同一状態への `goto` も入り直しとして張り直す）。同一状態への複数回 `when_with_state_timeout` は `timeout.or(existing)` で合成する。`StateTimeout` 印の受信は `state_generation` を進めず、遷移先が新たなタイムアウトを張らない限り `is_state_timer_active` を維持する。購読・購読解除・`ListenerTerminated` は状態タイマを取り消さず世代も進めない |
-| I2 | 世代分離と再起動 `instance_id` 分離：`state_generation` と `named_timer_gen` は別カウンタであり、名前付きタイマの開始・取り消しは状態タイマを無効化しない（[PR #275](https://github.com/ideo-plus/fraktor-rs/pull/275)）。また全印は `Fsm` 個体ごとの一意な `instance_id` を運び、再起動で新個体のローカル世代が 0 から始まっても旧個体の印は決して受理されない |
+| I2 | 世代分離と再起動 `instance_id` 分離：`state_generation` と `named_timer_gen` は別カウンタであり、名前付きタイマの開始・取り消しは状態タイマを無効化しない（[PR #275](https://github.com/ideo-plus/fraktor-rs/pull/275)）。また全印は `Fsm` 個体ごとの一意な `instance_id` を運び、再起動で新個体のローカル世代が 0 から始まっても旧個体の名前付きタイマの印は決して受理されない。状態タイムアウトの印は原典 `FSM.scala:818-821` どおり世代だけで照合する（設計の時点は状態タイムアウトの印も受理しないとしていた。#424 で戻した、§3.1(a)） |
 | I3 | 名前付きタイマの即時性と一回性：状態関数・`on_transition_with_view` 内の開始・取り消しは即座にライブ表へ反映され、同一ハンドラ内の `is_timer_active` が最新状態を返す。同名の開始は置き換えであり旧印は破棄される。`Single` は高々 1 回だけ発火して表から消え、`FixedDelay`／`FixedRate` は取り消されるまで続く。無い名前の取り消しは何もしない。存在しない状態への `goto` は、状態を変えず、`stopReason` が立っていなければ名前付きタイマをすべて取り消して `stopReason` を立てる。立っていれば何もしない（`FSM.scala:886-888, 933-940`）。`stopReason` は遷移が成功すると消える（`:899`。#357、§11.3） |
 | I4 | 停止の後始末：アクターが止まると（正常停止・失敗停止を問わず）、`post_stop` の `terminate` が名前付きタイマ・状態タイマの全期限を `Executor` 期限索引から削除し、**停止の後に新しい期限が撃たれない**（ケース 3。原典 `FSM.scala:924-931, 933-946` の `terminate`）。ただし `stopReason` が立ったまま止めたときは、原典どおり `terminate` が働かず、張ったタイマは止めたあとに 1 回撃って `DeadLetter` になる（#357、§11.3）。止めても状態タイマの枠（機械の中の値）は残る。止まりきったあとの `TestFsmRef` は、原典の `TestFSMRef` と同じく、どの口も `"underlying actor is terminated"` で panic するので、枠は `TestFsmRef` からは読めない（#361、§11.4）。panic で残った `pending_ops` は、後始末が `terminate` の前に `Executor` へ届ける（§11.3）。開始の失敗のあとは、原典と同じく `post_stop` も `terminate` も走らず、張ったタイマは止めたアクターへ 1 回撃つ（§11.3）。システム終了（`stop_all`）は残った期限をすべて捨てる。停止の前にメールボックスへ入った印は、原典と同じく（止めたアクターの郵便受けに届くので）`DeadLetter` として流れることがあり、これは I4 の破れではない。また全 FSM タイマは `Executor` 単一ドライバのみで駆動され、二重発火しない |
 | I5 | 未処理イベントの警告とハンドラ差し替え：状態関数もカスタム `whenUnhandled` も `None` を返したイベントは、`log_source = self.path()` で `"unhandled event {event} in state {state}"` の `Warning` を 1 回だけ発行し、`FsmState::stay()` として `make_transition` を通る（状態・データは不変、既定 `stateTimeout` があれば再張り直し）。`FsmState::with_unhandled`／`clear_unhandled` の変更は次のイベントから効く |
@@ -619,6 +629,15 @@ impl FraktorSpec {
 
 `scripts/quint-check-specs.sh` の規約（`crates/*/specs/*.qnt` の各ファイルに `init`/`step`/`val invariant`・`*Test` で終わる `run` が 1 本以上・`quint run --invariant=invariant` で `max > 1`）に従い、本体・不変条件・正のテスト・負の対照を **`crates/fraktor-actor/specs/fsm_timing.qnt` の 1 ファイル** にまとめる（レビュー M3）。変異・到達・本数の確かめは `scripts/quint_fsm_timing_mutants.py` で再現できる（§6.5）。
 
+**その後の `.qnt` の変更（#427 で main `c3641762` と照らした。2026-12-06）**：§6.1〜§6.5 は 2026-11-28 の形のまま残している。そのあと `fsm_timing.qnt` の中身は 4 回変わった（ほかに、#777 の注の 1 行と、#1122 の crate 分けがある。#1122 でファイルの場所は変わっていない）。
+
+- [#369](https://github.com/ideo-plus/fraktor-rs/issues/369)（PR #493、`1eddee5`）：名前付きタイマのメッセージを、印の送り手ではなく dead letters から届ける形にした。変数 `namedDispatch`、不変条件 `namedDispatchMatches`、run `namedPayloadOnlyAtMachineTest` を足した。
+- [#424](https://github.com/ideo-plus/fraktor-rs/issues/424)（PR #604、`673b726`）：状態タイムアウトの印を、原典どおり世代だけで照合する形にした（`receiveStateMark` は `m.gen == stateGen` で受理する）。`staleStateNeverFires` が見るのは今の個体の印だけになった（`staleStateAccepted` は `m.inst == curInst` のときだけ立つ）。変数 `liveSids`・`lastAcceptedStateInst` を足した。run `restartInstanceIdDropsOldMarksTest` は、`restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest`・`restartDropsOldStateMarkWhenGenDiffersTest`・`restartAcceptingOldStateMarkKeepsStandingStateDeadlineTest` の 3 本に分けた。
+- [#894](https://github.com/ideo-plus/fraktor-rs/issues/894)（PR #1112、`175b495`）：[#357](https://github.com/ideo-plus/fraktor-rs/issues/357) の停止の理由をモデルに写した。変数 `stopReason`（`NoStopReason`・`MissingState`・`Normal`・`Shutdown`）と `canTerminate` を足し、存在しない状態への遷移と停止の後始末は理由が立っていないときだけ働く（`clearsOnMissingState`、`stopWith`）。不変条件 `stoppedNeverArms`・`stoppedNeverFires` は `stopReason != MissingState` のときだけを見る形にした。run `fsmStateStopRecordsNormalTest`・`recordedReasonKeepsTimerUntilItFiresTest`・`stopWithRecordedReasonLeavesDeadlineTest` を足した。§6.2 の表（`stoppedNeverArms`・`stoppedNeverFires` の行）、§6.4 の 3、§11.9 の「モデルは #357 を写していない」は、この変更の前の記録である。
+- [#893](https://github.com/ideo-plus/fraktor-rs/issues/893)（PR #1120、`faa190c`）：期限の予約を写す変数 `timing`（tick、今の時刻、予約の表、断った理由）を足し、取消の時点、間隔 0 の反復、tick ごとの期限の上限を見る run を 8 本足した（`cancelBeforePanicDoesNotDeliverTest` など）。
+- 今の数：不変条件は 12 個、run は 45 本（正 35 本・負の対照 10 本）。負の対照は §6.3 の 10 本のままである。
+- `.qnt` の注は、`restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest` が変異 G1 も落とすと書いている。§6.4 の 1 の「G1 は等価」と §6.5 の変異の表は #424 の前に測ったもので、測り直していない。
+
 ### 6.1 状態と action
 
 - **状態**：
@@ -634,7 +653,7 @@ impl FraktorSpec {
   - `restartActor` と `stopActor` は 4 回に 1 回だけ選ばれる（`lifecycleDraw`）。止めると trace が終わるので、ほかの枝と同じ重みで選ぶと trace の平均が 6 手ほどになっていた（#344）。選ぶ頻度を変えるだけで、届く状態は変わらない。
 - **止めた後の再起動は作らない。** 原典でも止めたアクターは再起動しない。前の版の §6 が「実装の担当と決める」と残していた 2 点のうち、`namedMarks` の `List` 化は前の版でされ、こちらはこの決定で閉じる。
 
-### 6.2 不変条件（`val invariant`、11 個）
+### 6.2 不変条件（`val invariant`、2026-11-28 の 11 個。今は 12 個、§6 の冒頭の注）
 
 | 不変条件 | 設計 | 見るもの | 見ていないもの |
 |:---|:---|:---|:---|
@@ -652,7 +671,7 @@ impl FraktorSpec {
 
 設計の I5（未処理の警告とハンドラの差し替え）は、未処理のときに既定のタイムアウトを張り直すこと（`Unhandled` の種類、負の対照 3・8）だけを持つ。警告の回数と `with_unhandled`／`clear_unhandled` は持たない。I6・I7・I8 はこのモデルの外である。
 
-### 6.3 run（31 本：正 21 本・負の対照 10 本）
+### 6.3 run（2026-11-28 の 31 本：正 21 本・負の対照 10 本。今は 45 本、§6 の冒頭の注）
 
 - **正（21 本）**：`defaultTimeoutOnEnterAndStayTest`、`unhandledRearmsDefaultTimeoutTest`、`forMaxInfiniteDisablesDefaultTimeoutTest`、`forMaxAfterOverridesNoDefaultTest`、`sameStateGotoRearmsTimeoutTest`、`stateTimeoutRearmsWhenTargetHasDefaultTest`、`namedTimerDoesNotInvalidateStateTimerTest`、`namedTimerMarkCancelsStateTimerTest`（ケース 8 の原典の形。遷移先は張らない）、`restartInstanceIdDropsOldMarksTest`、`stopClearsAllTimersTest`（止めたあとに撃てないことも見る）、`gotoNonExistentClearsTimersTest`、`duplicateDeliveryStaysQueuedTest`、`singleRestartedUnderSameNameFiresOnceTest`、および今回足した・直したもの：
   - `namedMarkRearmDropsOldStateMarkTest`（#341）：ケース 8 の張り直す形。A へ移る → 名前付き `a` を張る → `a` が撃つ → 状態タイマが撃つ → `a` を受理して既定のタイムアウトのある B へ移る（張り直す）→ 古い状態タイムアウトの印が届いて捨てられる。本番のガードがあっても、ここでは枠がまた立つので、世代だけが古い印と新しい期限を分ける。
@@ -669,7 +688,7 @@ impl FraktorSpec {
   3. `bugUnhandledDoesNotRearmTest`（未処理イベントで `makeTransition(stay())` を通らず既定タイムアウトを落とす）
   4. `bugSameStateGotoDoesNotRearmTest`（同一状態 `goto` で張り直さない）
   5. `bugStayKeepsOldTimerTest`（`stay()` で世代を進めない。`receiveOrdinaryWith(stateGen, …)`。滞留した印がその手で `currentGenStateMarkIsLive` を破り、受理されて `staleStateNeverFires` を破る。#344：前の版は壊した action が自分で `liveSid` を -1 にして違反を作っていた）
-  6. `bugRestartReusesInstanceIdTest`（再起動時に `instance_id` を変えずローカル世代 0 始まりで旧印が誤一致する）
+  6. `bugRestartReusesInstanceIdTest`（再起動時に `instance_id` を変えず、ローカル世代 0 始まりで旧個体の名前付きタイマの印が誤一致して `staleNamedNeverFires` を破る。状態タイムアウトの印は原典どおり世代だけで照合するので、この対照の対象ではない）
   7. `bugNoOverrideNeverArmsTest`（レビュー低1 の変異 1：`NoOverride` で何も張らない）
   8. `bugUnhandledOnlyNeverArmsTest`（レビュー低1 の変異 2：未処理のときだけ張らない）
   9. `bugNamedMarkKeepsGenerationTest`（#341：名前付きの印を受理しても世代を進めない。`acceptNamedWith(stateGen, …)`。ケース 8 の原典の形の道で `currentGenStateMarkIsLive` が破れ、古い印が受理されて `staleStateNeverFires` が破れる）
@@ -679,8 +698,8 @@ impl FraktorSpec {
 
 | # | 差 | 原典の行 | モデル | 本番 | 扱い |
 |:---:|:---|:---|:---|:---|:---|
-| 1 | 状態タイムアウトの印を、枠が立っていること（`state_timer_armed == Some(generation)`）でも照合する | `FSM.scala:818-819`（`generation == gen` だけ） | 原典どおり持たない | 持つ（`fsm.rs:965`） | **直す（[#356](https://github.com/ideo-plus/fraktor-rs/issues/356)、§11.2）**：本番の `fsm.rs:965` から `state_timer_armed` の照合を外し、旗（`:124`）とその書き込みも消して、原典どおり世代だけ（と設計 M1 の個体）で照合する。正しい実装では結果を変えない（変異 G1 は正の run と不変条件を 1 つも落とさない。`currentGenStateMarkIsLive` が成り立つので余分）が、世代の進め忘れ（M05）を、遷移先が張らないケース 8 の道で隠す。これは本番に M05 を入れた試作で実測した（§11.2。前の版の「推測、走らせていない」を置き換える）。ガードを外しても既存のテストは 1 つも変わらない（実測）。Quint は変えない。変異 G1 は、外したガードを戻す変異として残す。`stActive` と `state_timer_armed` は `StateTimeout` から存在しない状態へ移る道で値が違う（モデルは真、直す前の本番は `None`。差 4）が、その道では `liveSid = -1` なので今の世代の印は滞留しない。だから G1 を等価とする判定は変わらない |
-| 2 | 状態タイムアウトの印も `instance_id` を運び、前の個体の印を捨てる | `FSM.scala:818`（`TimeoutMarker(gen)` は持ち主を運ばない。持ち主の照合は名前付きの `:823` だけ） | 持つ | 持つ（`fsm.rs:962`） | 原典より強い。設計 M1 の意図的な強化で、直さない |
+| 1 | 状態タイムアウトの印を、枠が立っていること（`state_timer_armed == Some(generation)`）でも照合する | `FSM.scala:818-819`（`generation == gen` だけ） | 原典どおり持たない | 持つ（`fsm.rs:965`） | **直す（[#356](https://github.com/ideo-plus/fraktor-rs/issues/356)、§11.2）**：本番の `fsm.rs:965` から `state_timer_armed` の照合を外し、旗（`:124`）とその書き込みも消して、原典どおり世代だけ（と設計 M1 の個体。個体の照合はその後 #424 で外した、この表の 2）で照合する。正しい実装では結果を変えない（変異 G1 は正の run と不変条件を 1 つも落とさない。`currentGenStateMarkIsLive` が成り立つので余分）が、世代の進め忘れ（M05）を、遷移先が張らないケース 8 の道で隠す。これは本番に M05 を入れた試作で実測した（§11.2。前の版の「推測、走らせていない」を置き換える）。ガードを外しても既存のテストは 1 つも変わらない（実測）。Quint は変えない。変異 G1 は、外したガードを戻す変異として残す。`stActive` と `state_timer_armed` は `StateTimeout` から存在しない状態へ移る道で値が違う（モデルは真、直す前の本番は `None`。差 4）が、その道では `liveSid = -1` なので今の世代の印は滞留しない。だから G1 を等価とする判定は変わらない |
+| 2 | 状態タイムアウトの印も `instance_id` を運び、前の個体の印を捨てる | `FSM.scala:818`（`TimeoutMarker(gen)` は持ち主を運ばない。持ち主の照合は名前付きの `:823` だけ） | 持たない（#424 で原典どおりにした。`receiveStateMark` は `m.gen == stateGen` で受理する） | 持たない（`fsm.rs:1032-1035`、main `c3641762`。印は `instance_id` を運ぶが照合に使わない） | 原典より強かった。設計の時点は「設計 M1 の意図的な強化で、直さない」としたが、**直した（[#424](https://github.com/ideo-plus/fraktor-rs/issues/424)、PR #604、`673b726`）**。差の一覧の #424 の行 |
 | 3 | 存在しない状態への遷移と停止のたびにタイマを消す | `FSM.scala:934`（`terminate` は `currentState.stopReason` が空のときだけ働く）、`:888`・`:940`（存在しない状態への遷移が `stopReason` を残す）、`:899`（遷移の成功で消える） | いつも消す（#357 を写していない。§11.9） | いつも消す（`fsm.rs:435-446`、`:990-999`。`Executor` も停止で消す、`executor_value.rs:1113`） | **直す（[#357](https://github.com/ideo-plus/fraktor-rs/issues/357)、§11.3）**：`Fsm` が理由の有無を持ち、`terminate` を 1 つの関数にして理由で止める。後始末は panic で残った操作を届けてから `terminate` し、`Executor` の名前付きの行のキーに個体を入れる。`Executor` は停止で FSM の期限を消さず、止めたアクター宛ての期限は 1 回だけ、送り手を `dead_letters` にして `DeadLetter` へ送って消す（2 回目の試作で決めた。§11.8）。直す前に実測した（§11.3 の表：2 回目の存在しない状態への遷移・止めたあと・再起動で、原典は張ったタイマが残り、本番は消す）。あわせて、存在しない状態への遷移で `FsmHandle` のタイマの記録が残る誤り（`TestFsmRef::is_timer_active` が真を返す。原典より弱い側）も直す。P2 で外していた形は、直したらランダムな列に戻す（§10.2）。Quint のモデルは今回は写さない（§11.9 の残り） |
 | 4 | `StateTimeout` の印から存在しない状態へ移ったあとの `isStateTimerActive` | `FSM.scala:939`（`timeoutFuture` を取り消すが `None` に戻さない）、`:636` | 原典どおり真のまま（#344 で直した。前の版は偽） | ガードの旗 `state_timer_armed` は `None`（`fsm.rs:443`。差 1 の旗で、#356 で消す）。`is_state_timer_active` の元の `state_timer`（`fsm.rs:129`）はこの道で触らないので真のまま、と読める（読んだだけで、走らせていない） | 観測できる値は原典どおりと読める。本番で走らせて確かめるのは [#358](https://github.com/ideo-plus/fraktor-rs/issues/358) |
 | 5 | `Single` が表にある間は何度でも撃てる | 原典のスケジューラは 1 回だけ撃つ | 何度でも撃てる（2 回目以降の印は 1 回目の受理のあと捨てられる） | 1 回だけ（`Executor` が行を消す） | モデルが原典より広い（安全側の近似）。直さない |
@@ -820,7 +839,7 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
 | `on_transition_with_view` からタイマを開始 | 従来の `on_transition` には `&FsmView` が無い | `on_transition_with_view` を新設し、遷移ハンドラ終了直後に `pending_ops` を `Executor` へ反映（ケース 6） |
 | `initialize()` を呼ばない `Fsm` が `when_with_state_timeout` で `stay()` しつつ `context.stop(self)` | `stay()` で状態タイマが張られ、停止時に消し忘れると `DeadLetter` になる | `stay()` は `make_transition` で既定タイムアウトを張り、`post_stop_with_context` の `terminate` が即時に取り消す（ケース 3、I4。#357 のあと `Executor::clear_fsm_timers` は無くなる。§11.3 の 11・13） |
 | 既定 `stateTimeout` ありの状態で未処理イベントを受信 | 現行 `fsm.rs:587-590` のままでは状態タイマが消えて戻らない | 未処理時は警告後に `FsmState::stay()` で `make_transition` を通す（I1、Quint `bugUnhandledDoesNotRearmTest`、P2） |
-| 通常 `Fsm` のタイマ印がメールボックスに残ったまま再起動 | 新個体の世代が 0 から始まり旧印と世代 1 が誤一致する | `Fsm::new()` で一意な `instance_id` を採番し全印に載せる（I2、Quint `bugRestartReusesInstanceIdTest`、P1） |
+| 通常 `Fsm` のタイマ印がメールボックスに残ったまま再起動 | 新個体の世代が 0 から始まり旧印と世代 1 が誤一致する | `Fsm::new()` で一意な `instance_id` を採番し全印に載せる（I2、Quint `bugRestartReusesInstanceIdTest`、P1）。照合に使うのは名前付きタイマの印だけで、状態タイムアウトの印は原典どおり世代が合えば受理する（#424、§3.1(a)） |
 | `TestFsmRef` の `drive_timers` と `Executor` 期限索引の両方が動く | 二重発火で `TestFSMRefSpec` や繰り返しタイマが壊れる | `TestFsmRef::drive_timers` を廃止し `Executor` 単一ドライバに統一（§3.1(c)） |
 | タイマ名が空文字、ワイルドカード文字（`*`）、極端に長い文字列、非 ASCII | 名前の誤解釈や拒否が起きうる | 完全一致の `String` キーとしてそのまま扱う（P1） |
 | 期限が `Duration::ZERO`／`Duration::MAX` 近傍、時計なしの境界 | 即時発火の無限ループ、加算あふれ panic、無音無視 | `FSM_TIMER_MAX_DELAY`（10ms × `i32::MAX`、約 248.55 日）を超える期限は、原典の `checkMaxDelay` どおり張った時点で panic する（#362、§6.4 の 7、§11.5）。上限ちょうどは受け付ける。`checked_add` のあふれ（発火なし）は後ろの守りとして残る。時計なしは FSM 専用文面で panic。`Duration::ZERO` は次の 2 行に分ける（§3.1(c)、P1、P2） |
@@ -852,9 +871,9 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
     3. `#181` 設計 line 219 の約束（`TestFsmRef::is_timer_active` が内側から張ったタイマも見える）が、`FsmHandle` の同期で保たれることを確かめるテストを足す。
 - **別件として上げるもの（この issue では直さない）**：
   - `publish_unhandled` の文面（`executor_value.rs:3389`、`"unhandled message from {path}: {message:?}"`）が、原典 `TestEventListener.scala:583`（`s"unhandled message from $sender: $msg"`。`$sender` は `Actor[path]`、文字列は引用符なし）と違う。
-  - `EventSinkRegistry::publish` は、1 つの事象を当たったフィルタのすべてに数える。原典は新しいフィルタから順に見て、最初の 1 本にだけ数える（§3.5）。
+  - `EventSinkRegistry::publish` は、1 つの事象を当たったフィルタのすべてに数える。原典は新しいフィルタから順に見て、最初の 1 本にだけ数える（§3.5）。→ #382 で原典どおりに戻した（PR #583、`e6ae767`）。
   - 正規表現の `pattern`（`regex` を testkit に足すかの判断が要る。§3.5）。
-  - 存在しない状態への遷移で、原典はエラーログ `"Next state X does not exist"` を出すが、port は出していない（§3.1(a)）。
+  - 存在しない状態への遷移で、原典はエラーログ `"Next state X does not exist"` を出すが、port は出していない（§3.1(a)）。→ #426 で出すようにした（PR #656、`a19f3c1`）。
 - **`test-support` の形**：発火印を `pub(crate) enum FsmTimerMark` に分離し、`FsmControl`・`FsmHandle` は引き続き `#[cfg(feature = "test-support")]` の下に閉じ込める。第 2 段では `cargo clippy -p fraktor-actor --lib -- -D warnings`（`test-support` 無効）で公開面漏れが無いことを検証する。
 - **`#234` 段 5・段 6（[Issue #256](https://github.com/ideo-plus/fraktor-rs/issues/256)・[Issue #257](https://github.com/ideo-plus/fraktor-rs/issues/257)）への影響（低8）**：`Scheduler` port に衝突しない。段 5〜6 で `ReceiveTimeout` と一緒に `Executor` 期限索引から `Scheduler` port へ一括移行する旨を `#257` へ転記する。さらに `#200` の §13-3 の条件 (c) と同じ制約、**「段 5 の複数スレッドの dispatcher では、アイドルの FSM のタイマが撃たれない（誰も `run_one`／`await_envelope` を回さないアクターの期限は検査されない）」**を `#256` と `#257` の両方へ転記する（`#200` の受信タイムアウトと同じ性質）。
   - `#200` の条件 (b)「汎用のタイマの表は作らない」に反しない理由：FSM の索引は `FsmTimerSlot`（`State` と `Named(String)`）と `FsmTimerMark` しか持たない FSM 専用の表で、ほかの用途の予約を載せない。受信タイムアウトの索引はそのまま別に残す。`Scheduler` の port は作らない。
@@ -862,12 +881,14 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
   - `FSMTimingSpec`：`total: 10, ported: 8, passing: 8, status: unported`（`verified_against` なし）。ケース 7・8 は `#257` の後に延ばし、`#257` が入ったら戻して数に入れる（決定：`pr288-decisions.md` の 5・6。後続 issue を作る）。
   - `ActorRefSpec`：ケース 3・4 は直列化の設計まで延ばす（「直列化が入ったら見直す」の但し書きつき）。ケース 5 はバイト列を延ばして 4 性質を今数に入れる。ケース 1 の小ケース 1 は「作らない」と確定した（分類「対象が Rust に無い（言語の違い）」、`cases.not_built`。`approved_by`・`approved_at` は元帥の項目 522、2026-11-27）。ケース 1 の小ケース 2〜13 とケース 2・5〜12 は今数に入れる。
   - 延ばすもの（ケース 3・4・5 のバイト列、FSMTimingSpec のケース 7・8）は、どの段で戻すかを PR の本文にも書く（決定の文面）。
-  - **`ActorRefSpec` の red の内訳（23/20/20）について（#182 から引き継ぐ数字であり、この設計では算出しない）**：`pr287-design-fix-report.md:20,38` の「red（23/20/20）」は [#182](https://github.com/ideo-plus/fraktor-rs/issues/182)（#287）の `ActorRefSpecSpec` ノードの値である。いまの `ledger/nodes.yaml:846-871` の `actor-tests:ActorRefSpec` は `cases.total: null`（`triage.kind: pending`）で、`23/20/20` に当たる数字は設計にも台帳にも無い。**この設計は台帳の値を決めない**（第 2 段で更新する。上の 2 行で、どこを延ばすかを決めただけ）。#182 の段 7b と #198 の関係は、#182 がケース 3・5・6 を段 7b へ回したのに対し、#198 では**ケース 6 を今移し、ケース 3・4・5 のバイト列だけを直列化の設計まで延ばす**という違いである（§1.5）。#182 の red の数え方（ケース 1 の 13 の小ケースを 1 件とするか 13 件とするか）を #198 が引き継ぐかどうかは、第 2 段で #182 のノードの書き方を見て決める。
+  - **`ActorRefSpec` の red の内訳（23/20/20）について（#182 から引き継ぐ数字であり、この設計では算出しない）**：`pr287-design-fix-report.md:20,38` の「red（23/20/20）」は [#182](https://github.com/ideo-plus/fraktor-rs/issues/182)（#287）の `testkit:TestActorRefSpec` ノード（前の版は `ActorRefSpecSpec` と書き違えていた）の値である。設計の時点の `ledger/nodes.yaml:846-871` の `actor-tests:ActorRefSpec` は `cases.total: null`（`triage.kind: pending`）だった。main `c3641762` では同じノード（`ledger/nodes.yaml:1037-1057`）は `cases.total: 12`・`ported: 10`・`passing: 10`（`status: red`、`triage.kind: pending`）である。どちらの時点でも、`23/20/20` に当たる数字は設計にも台帳にも無い。**この設計は台帳の値を決めない**（第 2 段で更新する。上の 2 行で、どこを延ばすかを決めただけ）。#182 の段 7b と #198 の関係は、#182 がケース 3・5・6 を段 7b へ回したのに対し、#198 では**ケース 6 を今移し、ケース 3・4・5 のバイト列だけを直列化の設計まで延ばす**という違いである（§1.5）。#182 の red の数え方（ケース 1 の 13 の小ケースを 1 件とするか 13 件とするか）を #198 が引き継ぐかどうかは、第 2 段で #182 のノードの書き方を見て決める。
 - **保存済みデータ・上流**：影響なし。
 
 ## 9. 変更の記録（独立設計レビュー・Bugbot 指摘への対応）
 
 独立設計レビュー `/Users/j5ik2o/.orca/bots/fraktor-ng-rs/memory/pr288-design-review.md`（固定 HEAD `4379e3f73ab4df22792fcd4e6228b3033af690f0`、高 4・中 6・低 4）および PR #288 の Cursor Bugbot 指摘（1 件）に対する判断と反映箇所を記録する。15 件すべてを直した。ただし、レビューの「直し方」のうち 3 つは原典を読み直した結果そのままの形では採らず、原典に合う別の形にした（H2 の「ログの文面にパスを入れる」、H2 の「`pattern`」、H4 の「`pre_start` での入れ子の子の生成」。理由は各行）。表の下に、レビューの外で見つけて直したものも記録する。
+
+この節（§9.0〜§9.1 を含む）は PR #288 のときの記録である。本番とテストの行番号は、その時点の基準（`53014ed`）のものである。原典の行は Pekko v2.0.0 と照らして合っていた（#427、2026-12-03）。そのあと main で変わったことは、該当する行の末尾に「その後」として書き足した。
 
 | 指摘 | 扱い | 対応内容と反映箇所 |
 |:---:|:---:|:---|
@@ -875,7 +896,7 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
 | H2 | 直す（直し方の 2 つは別の形） | `Message::with_display`／`display_text`（`Debug for Message` と `unhandled_notification_spec.rs` を壊さない。包括の実装をやめて `PlainPayload`／`DisplayPayload` の 2 つの包みにする）、`Fsm::with_state_display`（`Fsm<S, D>` の境界を壊さない）、`ActorContext::publish_warning`（`pub(crate)`）で、原典の文面 `"unhandled event {event} in state {state}"` を作る。`EventFilter` は中身を隠した struct にし、`with_message`／`start` を全 level で効かせ、`with_source`／`contains`／`with_occurrences`／`filter_events` を足し、`Error` は原典どおり文面と原因の文面のどちらかで当てる。`EventSinkRegistry` は安定 ID にする。**採らない形 1**：レビューの「`ActorInitializationException` の `message` を `"{path}: {message}"` にする」。原典では、パスは原因の `getMessage` にあり、`logFailure` のログの文面は根の原因の文面のまま（`ActorCell.scala:682-700`、`Actor.scala:202-204`、`FaultHandling.scala:404-422`）。そこでログの文面は変えず、`Error::with_cause_and_message` で原因の文面 `"{path}: exception during creation, root cause message: [..]"` を持たせ、`LogEvent::cause_message` で読めるようにした。**採らない形 2**：レビューの「`pattern`」。原典は正規表現だが、要るのは特殊文字の無い `"/user/failingActor:"` だけで、正規表現には外部 crate の判断が要る。していることのとおり `contains` と名付け、正規表現は別件にした。既存のテスト 2 本（`local_actor_ref_provider_spec.rs:105`・`actor_configuration_verification_property_test.rs:143`）が引数の黙殺で通っていた事実と、その直し方も記録した（§2.1、§2.2、§3.2、§3.4、§3.5、§8） |
 | H3 | 直す | 旧案 A（FSM 専用 `Scheduler` port＋std スレッド）と旧案 B を却下し、レビュー第一推奨の案 C（`#200` PR #283 と同じ `Executor` の `BTreeMap` 期限索引＋`Clock`＋`await_envelope` 期限カット）を採用した。`#234` 段 6（[Issue #257](https://github.com/ideo-plus/fraktor-rs/issues/257)）の汎用 `Scheduler` port と衝突せず、段 5〜6 で `ReceiveTimeout` と一括移行できる（§2.1、§3.1(c)、§8） |
 | H4 | 直す（直し方の 1 つは別の形） | `executor_value.rs:1236-1330, 1591-1624` の非同期 `Create` を本文に書き、「参照を渡さない」の誤りを消した。ケース 1 の 13 の小ケースを §1.3.1 の表に 1 つずつ書き、「作れない：`ActorCell.contextStack` による直接の `new` の禁止（小ケース 1 と、小ケース 2〜12 の失敗の原因）」と「写せる：外側・内側・両方の失敗の `occurrences` 1・2、根の原因の文面の保持（小ケース 13）、失敗のあとの停止・名前の解放・次の生成」に分けた。`Props` の factory の中から `actor_of` を呼ぶ再入の panic は、テストの本体が先に内側を作って参照を外側の factory に渡す形で避けた。**採らない形**：レビューの「`pre_start` での入れ子の子の生成」。原典では外側も内側も `/user` の兄弟で、内側を外側の子にすると、外側の失敗中に内側の失敗が `entry.held` に保留されて捨てられ、`occurrences = 2` が 1 になるため（§1.3、§1.3.1、§1.5 決定 4、§4 I7、§7） |
-| M1 | 直す | `Fsm::new()` ごとに `portable_atomic::AtomicU64` から一意の `instance_id` を採番し、`state_generation` と `named_timer_gen` を分離して全印に `instance_id` を載せる設計にした。発火印は `pub(crate) enum FsmTimerMark` へ分離して `FsmControl` を `test-support` に留め、`FsmView` からのタイマ操作も `FsmHandle` へ同期する経路を明記した（§3.1(a)(b)、§4 I2、§6、§8） |
+| M1 | 直す | `Fsm::new()` ごとに `portable_atomic::AtomicU64` から一意の `instance_id` を採番し、`state_generation` と `named_timer_gen` を分離して全印に `instance_id` を載せる設計にした。発火印は `pub(crate) enum FsmTimerMark` へ分離して `FsmControl` を `test-support` に留め、`FsmView` からのタイマ操作も `FsmHandle` へ同期する経路を明記した（§3.1(a)(b)、§4 I2、§6、§8）。その後：状態タイムアウトの印を `instance_id` でも照合する形は原典と違っていたので、#424 で世代だけの照合に戻した（PR #604、`673b726`。§3.1(a)）。`instance_id` で捨てるのは名前付きタイマの印だけになった |
 | M2 | 直す | `FsmView<S>` の破壊的変更を避け、`S` と `D` を既に持つ `FsmState<S, D>` に `with_unhandled`／`clear_unhandled` を置く形に確定した（既存テスト書き換え 0 件）（§3.1(d)、§3.2(c)、§8） |
 | M3 | 直す | 2 ファイル分割案を撤回し、`scripts/quint-check-specs.sh` の規約に合わせて `crates/fraktor-actor/specs/fsm_timing.qnt` の 1 ファイルに本体・`val invariant`・正のテスト 11 本・負の対照 8 本（`bugStayDropsDefaultTimeoutTest`, `bugUnhandledDoesNotRearmTest`, `bugRestartReusesInstanceIdTest`, `bugNoOverrideNeverArmsTest`, `bugUnhandledOnlyNeverArmsTest` 等を含む）を作成・検査した（§6） |
 | M4 | 直す | `FSMTimingSpec.scala:29-31` の `ignore_msg`、`spec.test_kit_mut().expect_no_message(spec.remaining())`（二重 dilate 回避）、およびケースごとの独立した `FraktorSpec`＋`StateMachine` 起動を明記した（§1.2） |
@@ -914,7 +935,7 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
 | # | 指摘 | 対応 |
 |:---:|:---|:---|
 | 1 | ケース 6 を「移す」としつつ、決定に「段 7b へ」と読める行が無い | `pr288-decisions.md` の 6 件はどれも ActorRefSpec ケース 6 を延ばすと言っておらず、段 7b へ回す記録も無い。**設計の「移す」を正とし、§1.3 のケース 6 と §1.5 にその関係を書いた**（#182 が 3・5・6 を段 7b へ回したのに対し、#198 は 6 を今移し、3・4・5 のバイト列だけを延ばす） |
-| 2 | 台帳 red 23/20/20 の根拠が設計に無い | §8 の台帳の項に 1 行足した。23/20/20 は #182（#287）の `ActorRefSpecSpec` ノードの数字（`pr287-design-fix-report.md:20,38`）であり、いまの `ledger/nodes.yaml:846-871` は `cases.total: null` で、この設計は台帳の値を決めない。第 2 段で #182 の書き方に合わせて確定する |
+| 2 | 台帳 red 23/20/20 の根拠が設計に無い | §8 の台帳の項に 1 行足した。23/20/20 は #182（#287）の `testkit:TestActorRefSpec` ノード（前の版は `ActorRefSpecSpec` と書き違えていた）の数字（`pr287-design-fix-report.md:20,38`）であり、設計の時点の `ledger/nodes.yaml:846-871` は `cases.total: null` で、この設計は台帳の値を決めない（main `c3641762` では `ledger/nodes.yaml:1037-1057` の `cases.total: 12`・`ported: 10`・`passing: 10`）。第 2 段で #182 の書き方に合わせて確定する |
 | 3 | 原典の引き違い 3 件 | (a) `FSM.scala:901-904` は `scheduleTimeout` の定義で、予約は `:908`／`:911`（選択は `:906-912`）— §3.1(c) と §9.0 の中3 を直した。(b) 小ケース 2 の `:160` の `result` は `:158` の `wrap(result => ...)` が束縛する — `:158-162` と書いた。(c) `FaultHandling.scala:406-413` は原因があるときだけ `getCause.getMessage` を使い、原因が無ければ `e.getMessage`（パス入りの `enrichedMessage`）— §3.4 を条件付きに書き直した |
 | 4 | red で書けない疑い 2 点 | (a) ケース 5 の `DeadLetter` の受け口を §1.3.2 に書いた（`system().event_stream().subscribe(Some(test_actor), EventClass::of::<DeadLetter>())` → `expect_msg_type::<DeadLetter>()` → `recipient().path()`。実物の口と 6 か所の使用例つき）。(b) ケース 10 の `source` の一致は §3.2(b) に根拠（`ActorRef::path()` は同じ `Arc<ActorPath>`、`Warning` は文字列をそのまま保持）と確かめ方（`occurrences` の照合で足りる）を書いた |
 
@@ -925,8 +946,8 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
 | FSMTimingSpec ケース 4・5・6 の引数なしの `expectNoMessage()` は、既定の 100ms（dilated。`TestKit.scala:733-734`、`reference.conf:26`）を待つ。scope の残りを待つのではない | §1.2 の写し方を `settings.dilated(settings.expect_no_message_default_timeout())` に直した。`remainingOrDefault` を渡すのはケース 1・2・3 だけ |
 | ケース 7 の形の変更（`mailbox.hasMessages` 待ちを落とす）は、Spec の中で滞留した古い印の破棄を通らなくなるので、原典より弱い | 数に入れず、ケース 8 と同じく `#257` の後に延ばすことにした（決定 6）。代わりの裏付けは P1 と Quint |
 | `Payload` の包括の実装があるので、`DisplayPayload` だけ上書きする形はコンパイルできない | §3.2(a) を 2 つの包みの形に直した |
-| 存在しない状態への `goto` で、原典は `terminate` を呼んで名前付きタイマを空にする（`FSM.scala:886-888, 933-939`） | §3.1(a) に足し、Quint にも入れた（`gotoNonExistentClearsTimersTest`）。エラーログを出さないことは別件（§8） |
-| 原典の `filter` は 1 つの事象を最初に当たったフィルタ 1 本にだけ数える。port は当たったすべてに数える | この issue のフィルタは重ならないので結果は同じ。変えると既存テストに響くため、別件にした（§3.5、§8） |
+| 存在しない状態への `goto` で、原典は `terminate` を呼んで名前付きタイマを空にする（`FSM.scala:886-888, 933-939`） | §3.1(a) に足し、Quint にも入れた（`gotoNonExistentClearsTimersTest`）。エラーログを出さないことは別件（§8）。その後：#426 でエラーログを出すようにした（PR #656、`a19f3c1`） |
+| 原典の `filter` は 1 つの事象を最初に当たったフィルタ 1 本にだけ数える。port は当たったすべてに数える | この issue のフィルタは重ならないので結果は同じ。変えると既存テストに響くため、別件にした（§3.5、§8）。その後：#382 で原典どおり最初の 1 本にだけ数えるようにした（PR #583、`e6ae767`） |
 | 基準の `main` が `53014ed` に進んだ | 取り込み、`executor_value.rs` の行番号を `53014ed` の位置に直した |
 
 ### 9.2 PR #288 の Quint の読み直し（#341〜#344）への対応（2026-11-28）
@@ -1066,7 +1087,7 @@ case TimeoutMarker(gen) =>
 
 §6.4 の 1 の「ケース 8 を Rust へ写しても、原典の形の道では同じ理由で見えないはず（推測、走らせていない）」は、この実測で確かめた。ガードを外した木で既存のテストを流しても、落ちるものは無かった（§11.6）。
 
-**直したあとの形**：状態タイムアウトの印は、個体（`instance_id`、設計 M1 の強化で直さない）と世代だけで照合する。
+**直したあとの形**：状態タイムアウトの印は、個体（`instance_id`、設計 M1 の強化で直さない）と世代だけで照合する。その後：個体の照合も原典と違っていたので、#424 で外し、世代だけで照合するようにした（PR #604、`673b726`。§3.1(a)）。
 
 **muse への申し送り**（`crates/fraktor-actor/src/kernel/actor/fsm.rs`）：
 
