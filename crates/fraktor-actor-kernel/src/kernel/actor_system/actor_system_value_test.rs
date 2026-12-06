@@ -3179,8 +3179,8 @@ fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register
   });
   let subscriber = system.function_ref("subscriber", |_sender: &ActorRef, _message: Message| {});
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
-  stream.subscribe(Some(recorder), debug_channel).expect("the recorder is not null");
-  stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u8>()).expect("not null");
+  assert!(stream.subscribe(Some(recorder), debug_channel));
+  assert!(stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u8>()));
   // The watches of a system start: made at once, with no notice.
   let (unsubscriber, subscribers) = stream.start_unsubscriber_at_system_start();
   crate::kernel::executor::Executor::lend(&system.executor, |executor| {
@@ -3188,7 +3188,7 @@ fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register
       executor.watch(&unsubscriber, watched);
     }
   });
-  stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u16>()).expect("not null");
+  assert!(stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u16>()));
 
   system.stop(&subscriber);
   system.run_until_idle();

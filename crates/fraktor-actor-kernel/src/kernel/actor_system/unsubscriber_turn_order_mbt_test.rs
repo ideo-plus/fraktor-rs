@@ -108,8 +108,8 @@ impl World {
         recorded.lock().push(String::from(tag));
       }
     });
-    stream.subscribe(Some(recorder), EventClass::of::<Debug>()).expect("the recorder is not null");
-    stream.subscribe(Some(subscriber.clone()), EventClass::of::<u8>()).expect("the subscriber is not null");
+    assert!(stream.subscribe(Some(recorder), EventClass::of::<Debug>()));
+    assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<u8>()));
     if watched_at_start {
       let (unsubscriber, present) = stream.start_unsubscriber_at_system_start();
       Executor::lend(&system.executor, |executor| {
@@ -147,10 +147,7 @@ impl UnsubscriberTurnOrderDriver {
 
   fn register_again(&mut self) -> Result {
     let world = self.world()?;
-    world
-      .stream
-      .subscribe(Some(world.subscriber.clone()), EventClass::of::<u16>())
-      .expect("the subscriber is not null");
+    assert!(world.stream.subscribe(Some(world.subscriber.clone()), EventClass::of::<u16>()));
     Ok(())
   }
 
