@@ -107,14 +107,14 @@ def runners(job: dict) -> list[str] | None:
     axes = {key: matrix.get(key) for key in keys}
     if any(values is not None and not isinstance(values, list) for values in axes.values()):
         return None
-    combinations = [dict(zip(keys, values)) for values in itertools.product(*(axes[key] or [None] for key in keys))]
+    combinations = []
+    if any(axes.values()):
+        combinations = [dict(zip(keys, values)) for values in itertools.product(*(axes[key] or [None] for key in keys))]
     combinations += [entry for entry in matrix.get("include") or [] if isinstance(entry, dict)]
-    labels = []
-    for combination in combinations:
-        if any(combination.get(key) is None for key in keys):
-            continue
-        labels.append(MATRIX_REF.sub(lambda match: str(combination[match[1]]), runs_on))
-    return labels or None
+    # An entry missing a key may be completed by an `include`; it is not resolved here, so the runner is unknown.
+    if not combinations or any(combination.get(key) is None for combination in combinations for key in keys):
+        return None
+    return [MATRIX_REF.sub(lambda match: str(combination[match[1]]), runs_on) for combination in combinations]
 
 
 def windows_shell_violations(path: str, workflow: dict) -> list[Violation]:

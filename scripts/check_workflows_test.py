@@ -155,6 +155,10 @@ class WorkflowLintTests(unittest.TestCase):
         self.assertEqual(rules(from_json), ["windows-shell"])
         self.assertEqual(rules(whole), ["windows-shell"])
 
+    def test_an_entry_an_include_completes_counts_as_windows(self):
+        completed = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix:\n        os: [windows]\n        include:\n          - version: '2022'\n          - os: ubuntu\n            version: latest\n    runs-on: ${{ matrix.os }}-${{ matrix.version }}")
+        self.assertEqual(rules(completed), ["windows-shell"])
+
     def test_sh_does_not_pass(self):
         self.assertEqual(rules(CI_BEFORE_1040.replace("        run: |", "        shell: sh\n        run: |")), ["windows-shell"])
 
