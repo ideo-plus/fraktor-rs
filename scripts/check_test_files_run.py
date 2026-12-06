@@ -6,8 +6,9 @@ A `*_test.py` that no gate runs rots unseen: `report_qnt_gaps_test.py` was
 run by ci.yml only as `report_qnt_gaps_test.py EvidencePolicyTests`, so its
 `ReportTests` broke with the kernel crate split (#1122) and stayed red on
 main (#1383, #1500). A test file counts as run when `scripts/check_fast_gates.sh`,
-a tracked shell script or a workflow invokes it with `python3` and no unittest
-selector after the path. The error names the file and where to add it.
+a tracked shell script or a workflow invokes it with `python3`, outside a
+comment, with no unittest selector after the path (options such as `-v` that
+select nothing are allowed). The error names the file and where to add it.
 """
 
 from __future__ import annotations
@@ -30,10 +31,36 @@ def tracked(root: Path, *patterns: str) -> list[str]:
     return sorted(path for path in listed.split("\0") if path and not path.startswith("node_modules/"))
 
 
-def invocations(text: str, path: str) -> list[str]:
-    """The arguments that follow each `python3 [options] <path>` in `text`."""
+# unittest options that do not narrow which tests run.
+FULL_RUN_OPTIONS = {"-v", "--verbose", "-q", "--quiet", "-b", "--buffer", "-f", "--failfast", "-c", "--catch", "--locals"}
+
+
+def without_comments(text: str) -> str:
+    """`text` with each `#` comment of a shell or YAML line removed (a `#` inside quotes is kept)."""
+    lines = []
+    for line in text.splitlines():
+        quote, kept = None, []
+        for index, char in enumerate(line):
+            if quote:
+                quote = None if char == quote else quote
+            elif char in "'\"":
+                quote = char
+            elif char == "#" and (index == 0 or line[index - 1].isspace()):
+                break
+            kept.append(char)
+        lines.append("".join(kept))
+    return "\n".join(lines)
+
+
+def invocations(text: str, path: str) -> list[list[str]]:
+    """The arguments that follow each `python3 [options] <path>` outside comments in `text`."""
     pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])([^\n|&;>)]*)")
-    return [match[1].strip() for match in pattern.finditer(text)]
+    return [match[1].split() for match in pattern.finditer(without_comments(text))]
+
+
+def runs_in_full(arguments: list[str]) -> bool:
+    """Whether unittest runs every test with these arguments: only options that select nothing."""
+    return all(argument in FULL_RUN_OPTIONS for argument in arguments)
 
 
 def unrun(root: Path) -> dict[str, str]:
@@ -44,8 +71,8 @@ def unrun(root: Path) -> dict[str, str]:
         found = [arguments for text in texts for arguments in invocations(text, path)]
         if not found:
             problems[path] = "どの検査からも流れていない"
-        elif all(arguments and not arguments.startswith("-") for arguments in found):
-            problems[path] = f"一部だけ流れている（{'、'.join(sorted(set(found)))}）"
+        elif not any(runs_in_full(arguments) for arguments in found):
+            problems[path] = f"一部だけ流れている（{'、'.join(sorted({' '.join(arguments) for arguments in found}))}）"
     return problems
 
 

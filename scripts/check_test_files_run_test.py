@@ -66,6 +66,24 @@ class TestFilesRunTests(unittest.TestCase):
         self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", " -v | tee log"))
         self.assertEqual(self.unrun(), {})
 
+    def test_a_commented_out_run_does_not_count(self):
+        self.write("scripts/check_fast_gates.sh", "# uv run python3 scripts/report_qnt_gaps_test.py\n")
+        self.write(".github/workflows/ci.yml", "jobs:\n  check:\n    steps:\n      # - run: python3 scripts/report_qnt_gaps_test.py\n")
+        self.assertEqual(self.unrun()["scripts/report_qnt_gaps_test.py"], "どの検査からも流れていない")
+
+    def test_a_trailing_comment_does_not_look_like_a_selector(self):
+        self.write("scripts/check_fast_gates.sh", "uv run python3 scripts/report_qnt_gaps_test.py  # all classes\n")
+        self.assertEqual(self.unrun(), {})
+
+    def test_a_selector_after_an_option_is_a_partial_run(self):
+        for arguments in ("-v EvidencePolicyTests", "-k Evidence", "-v -k Evidence"):
+            with self.subTest(arguments=arguments):
+                self.write(".github/workflows/ci.yml", CI_BEFORE.replace("EvidencePolicyTests", arguments))
+                self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
+
+    def test_a_hash_inside_quotes_is_kept(self):
+        self.assertEqual(check_test_files_run.without_comments("echo '#x' && python3 a_test.py # tail"), "echo '#x' && python3 a_test.py ")
+
     def test_a_file_no_runner_names_is_reported(self):
         self.write("tools/opencode-router/opencode_router_test.py", "")
         self.assertEqual(self.unrun()["tools/opencode-router/opencode_router_test.py"], "どの検査からも流れていない")
