@@ -201,7 +201,9 @@ Pekko v2.0.0（pekko-actor_3 2.0.0）で、ask を待たせたまま系を終了
 | ScatterGather の返信アドレスの watcher | 知らせない | `Terminated` を送る（#705） |
 | ask の asker | 完了しない | 期限のタイマーは系の外（`deadline_timer`）なので、期限で `AskTimeoutException` になる（推測。R0 の試験で確かめる） |
 
-ask の行は、fraktor の期限が系の scheduler に載っていないことから来る差である。原典に合わせるには、ask の期限を系の終了とつなぐ必要がある。やり方は R0 の試験の結果を見てから決める。
+ask の行は、fraktor の期限が系の scheduler に載っていないことから来る差である。元帥の決め（msg_974fbef9c8a0）により、これも原典に合わせる。系の終了の後は、ask を期限で失敗させず、未完了のまま残す。そのために、ask の期限を系の終了とつなぎ、系が終わったら期限の処理を捨てる（原典の scheduler の close が、`TaskRunOnClose` でない期限のタスクを捨てるのに当たる）。
+
+R0 の試験は、原典の観測と同じ形にする。系の中の actor へ短い期限で ask し、その返信アドレスを別の系から watch してから、系を終了させる。期限を過ぎた後も、ask は未完了のままで、watcher に `Terminated` が届かないことを確かめる。対照として、終了しない系の同じ ask は期限で `AskTimeoutException` になり、返事を送れば完了して watcher に `Terminated` が届くことも確かめる。ScatterGather の asker にも同じ形の試験を置く。
 
 ## 8. 型 4 のほかの bug
 
