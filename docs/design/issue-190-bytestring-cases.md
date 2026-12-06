@@ -1,6 +1,6 @@
 # ByteStringSpec のケースと公開 API の対応
 
-Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件と、数行で足せる公開 API（`contains`、`map`、`Hash`、`ByteStringBuilder::is_empty`）を足して7件を移植し、残りは139件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
+Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件と、数行で足せる公開 API（`contains`、`map`、`Hash`、`ByteStringBuilder::is_empty`）を足して7件、検索と照合の公開 API を足して15件を移植し、残りは124件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
 
 ## #704 で移植した22件
 
@@ -52,7 +52,7 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 2399、2406 | `iterator().for_each(…)`、`iterator().fold(…)` |
 | 2411、2417、2428、2439、2447 | `to_vec`、`slice`、`take`、`drop`、`grouped`、`copy_to_array` |
 
-## #190 の続きで移植した42件
+## #190 の続きで移植した57件
 
 原典のメソッドに当たる公開 API があるケースだけを移した。別の API で代わりに確かめられても、原典のメソッドに当たる API が無いケースは移さず、下の未移植に残した（たとえば `lastIndexOf` を `index_of` で、範囲付きの `decodeString` を `slice(…).decode_string()` で書くことはしない）。Scala の列や反復子から受け継いだ汎用の操作（`foreach`、`toSeq`、`length`、`duplicate`、`takeWhile` など）は、群1と同じく Rust の `Iterator` の操作に対応させた。
 
@@ -71,14 +71,14 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 1727、1966、2037 | `Hash`（この PR で足した。表現によらず、等しい値は同じハッシュ）。`hashCode` は `DefaultHasher` の値で比べる |
 | 2756 | `map`（この PR で足した） |
 | 3528 | `ByteStringBuilder::is_empty`（この PR で足した） |
+| 726、820、885、1141、1238、1252、1301、1357、1409、1473、1519、1595、1646、2811、2821 | 検索と照合の公開 API（続きの PR で足した）：`last_index_of`、`last_index_of_from`、`index_of_range`、`contains_slice`、`index_of_slice`、`index_of_slice_from`、`last_index_of_slice`、`last_index_of_slice_from`、`starts_with`、`starts_with_at`、`ends_with`。`-1` は `None`。原典の終端 `-1`（結果は `-1`）は `usize` で書けないので外した。2811・2821 の `Seq[Int]` は型で渡せないので、値で比べる部分を移した |
 
-## 未移植の139件
+## 未移植の124件
 
-原典のメソッドに当たる公開 API が無い132件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement #1400 に分けた（オーナーの判断）。
+原典のメソッドに当たる公開 API が無い117件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement #1400 に分けた（オーナーの判断）。
 
 | 群 | 件数 | 原典の行 | 足りない公開 API |
 |---|---|---|---|
-| 検索と照合 | 15 | 726、820、885、1141、1238、1252、1301、1357、1409、1473、1519、1595、1646、2811、2821 | `lastIndexOf`（終端付きも）、範囲付きの `indexOf`、`containsSlice`、`indexOfSlice`、`lastIndexOfSlice`、`startsWith`、`endsWith`。2811・2821 の `Seq[Int]` は型で渡せないので、値で比べる部分を移す（オーナーの判断） |
 | バイト列との等価 | 1 | 2017 | バイト列（`[u8]`・`Vec<u8>`）との等価と、同じバイト列と同じハッシュ |
 | コピー元の位置付きの `copyToArray` | 5 | 1770、1793、1805、1812、1822 | `copyToArray(srcOffset, dest, destOffset, len)` |
 | 範囲付きの `decodeString` | 5 | 1861、1880、1889、1895、1907 | `decodeString(charset, from, until)` |

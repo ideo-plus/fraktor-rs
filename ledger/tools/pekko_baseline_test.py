@@ -336,9 +336,14 @@ def test_issue_414_unlisted_v200_specs_registered_in_ledger() -> None:
 
     for node_id, (expected_cases, expected_testkit) in expected.items():
         node = by_id[node_id]
-        expected_status = "red" if node_id == dispatch_id else "unported"
-        assert node.get("status") == expected_status, (node_id, node.get("status"))
-        assert "verified_against" not in node, (node_id, node.get("verified_against"))
+        # A registered node starts unported; once ported it is green and
+        # carries the tag it was checked against.
+        if node.get("status") == "green":
+            assert node.get("verified_against") == "v2.0.0", (node_id, node.get("verified_against"))
+        else:
+            expected_status = "red" if node_id == dispatch_id else "unported"
+            assert node.get("status") == expected_status, (node_id, node.get("status"))
+            assert "verified_against" not in node, (node_id, node.get("verified_against"))
         assert node.get("pekko", {}).get("test_cases_approx") == expected_cases, (
             node_id,
             node.get("pekko", {}).get("test_cases_approx"),
