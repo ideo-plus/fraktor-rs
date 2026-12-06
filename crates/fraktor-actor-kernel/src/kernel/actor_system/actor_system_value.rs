@@ -245,6 +245,11 @@ impl ActorSystem {
       .copied()
       .unwrap_or_else(crate::kernel::actor::LoggingSettings::defaults);
     event_stream.set_log_level(logging.log_level());
+    // Pekko ActorSystemImpl builds `logFilter` from `pekko.logging-filter`
+    // with the settings and the event stream.
+    if let Some(filter_setup) = setup.get::<crate::kernel::actor::logging::LoggingFilterSetup>() {
+      event_stream.set_logging_filter(filter_setup.create(&event_stream));
+    }
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
     }
