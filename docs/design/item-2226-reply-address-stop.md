@@ -138,7 +138,7 @@ impl<S: ReplySink> TemporaryReply<S> {
 | R0 | 原典の Spec を先に移す。`AskSpec`（`actor-tests/.../pattern/AskSpec.scala`）と `ScatterGatherFirstCompletedSpec` のうち、止める・watch・期限切れのケースの移植の状態を台帳で確かめ、残りを RED で移す | 新しい試験 | ― |
 | R1 | `TemporaryReply` を入れ、ScatterGather の中身（`PendingReply`）を置き換える。2つの `close` を `stop()` の1つにする | `scatter_gather_reply.qnt` の MBT 再生、#705・#772 の試験 | `scatter_gather_reply.qnt` の bug の action（知らせずに捨てる、`Stopped` を返さない） |
 | R2 | ask の中身（`AskState` の watcher と `close_watchers`）を `TemporaryReply` に置き換える | ask の仕様の MBT 再生、#775 の試験、`ask_spec` | #775 の「`stop` が届かない」形 |
-| R3 | 型 3 の S2 が main に入ってから行う（D2）。`stop_all` で返信アドレスを直接閉じる処理（#705）を消し、系の終了で asker から見える結果を scheduler の close の振る舞いで決める。中身は §7.3 の判断しだい | `scatter_gather_reply.qnt` の run の書き直し | 直接閉じる版 |
+| R3 | 型 3 の S2 が main に入ってから行う（D2）。`stop_all` で返信アドレスを直接閉じる処理（#705）を消し、系の終了で asker から見える結果を scheduler の close の振る舞いで決める。系の終了の asker は完了しないままにする（§7.3） | `scatter_gather_reply.qnt` の run の書き直し | 直接閉じる版 |
 | R4 | `scatter_gather_reply.qnt` と ask の仕様を `temporary_reply.qnt` の1つにまとめ、MBT と 1:1 にする（D3）。2つの仕様の bug の action は負の対照として残す | 新しい MBT | 2つの仕様の bug の action と、入口の1つだけが watcher に知らせない変異 |
 
 R1 を先にする理由は、ScatterGather の方が入口が多く（`close` が2つ）、#705・#772 の直しが散っているからである。
@@ -179,17 +179,29 @@ R1 を先にする理由は、ScatterGather の方が入口が多く（`close` �
 
 これは読んだ結果で、原典の試験で確かめてはいない。原典の Spec（`AskSpec`・`ScatterGatherFirstCompletedSpec`・`SchedulerSpec`）に、系の終了と待っている ask の組み合わせを見るケースがあるかは、移植の作業の中で確かめる。
 
-### 7.3 D1 との関係（判断が要る）
+### 7.3 実行して確かめた結果と、決め（元帥 msg_da9c7be55041）
 
-D1 は「原典の観察できる振る舞いに合わせる」と「scheduler の close で同じ結果にする」の2つを決めた。§7.2 の読みでは、この2つは「待っている ask は完了しないままになる」で一致する。今の fraktor との差は次のとおりである。
+Pekko v2.0.0（pekko-actor_3 2.0.0）で、ask を待たせたまま系を終了させる小さな試しを手元で流した。コードと出力は PR #1446 のコメントに置いた（https://github.com/ideo-plus/fraktor-rs/pull/1446#issuecomment-7449493276）。
 
-| | 原典（読み） | 今の fraktor |
+- 系を終了させると、待っている ask の Future は完了しない。期限は 2 秒で、終了から約 6.5 秒後まで未完了のままだった。
+- 返信アドレスを別の系から watch しても、`Terminated` は届かない。
+- 対照：終了しない系の同じ ask は 2 秒で `AskTimeoutException` になる。返事を送れば Future は完了し、watcher に `Terminated` が届く。
+
+§7.2 の読みと同じである。元帥の決めにより、原典どおりにする。
+
+- `stop_all` で返信アドレスを直接閉じる処理（#705 の `ScatterGatherTimeoutEnd::Closed`）は消す（R3）。
+- 系の終了で待っている ask と ScatterGather の asker は、完了しないままにする。返信アドレスの watcher にも知らせない。
+- この観測を R0 の試験に加える。終了させた系の ask が、期限を過ぎても完了せず、watcher に `Terminated` が届かないことを確かめる。
+
+今の fraktor との差は次のとおりである。
+
+| | 原典（観測） | 今の fraktor |
 |---|---|---|
 | ScatterGather の asker | 完了しない | `stop_all` が `Stopped`（`ActorKilledException`）で失敗させる（#705・#772） |
 | ScatterGather の返信アドレスの watcher | 知らせない | `Terminated` を送る（#705） |
-| ask の asker | 完了しない | 期限のタイマーは系の外（`deadline_timer`）なので、期限で `AskTimeoutException` になる（推測。確かめていない） |
+| ask の asker | 完了しない | 期限のタイマーは系の外（`deadline_timer`）なので、期限で `AskTimeoutException` になる（推測。R0 の試験で確かめる） |
 
-原典に合わせると、asker が永久に待つ形になる。これは利用者に見える振る舞いとして弱い。原典どおりにするか、`docs/pekko-differences.md` に差として残すかは、元帥の判断が要る。元帥の見込みが前提にしていた「残ったタスクをその場で走らせる」は、原典では `TaskRunOnClose` に限られる。
+ask の行は、fraktor の期限が系の scheduler に載っていないことから来る差である。原典に合わせるには、ask の期限を系の終了とつなぐ必要がある。やり方は R0 の試験の結果を見てから決める。
 
 ## 8. 型 4 のほかの bug
 
