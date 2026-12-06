@@ -33,9 +33,12 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(tag = "tag")]
 enum ModelReason {
-  NoReason,
-  TerminateReason,
-  CustomReason,
+  #[serde(rename = "NoReason")]
+  Unset,
+  #[serde(rename = "TerminateReason")]
+  Terminate,
+  #[serde(rename = "CustomReason")]
+  Custom,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -86,11 +89,9 @@ impl Reason for CustomReason {}
 
 fn reason_of(co: &CoordinatedShutdown) -> ModelReason {
   match co.shutdown_reason() {
-    | None => ModelReason::NoReason,
-    | Some(reason) if (&*reason as &dyn std::any::Any).is::<ActorSystemTerminateReason>() => {
-      ModelReason::TerminateReason
-    },
-    | Some(reason) if (&*reason as &dyn std::any::Any).is::<CustomReason>() => ModelReason::CustomReason,
+    | None => ModelReason::Unset,
+    | Some(reason) if (&*reason as &dyn std::any::Any).is::<ActorSystemTerminateReason>() => ModelReason::Terminate,
+    | Some(reason) if (&*reason as &dyn std::any::Any).is::<CustomReason>() => ModelReason::Custom,
     | Some(reason) => panic!("the replay starts no run with {reason:?}"),
   }
 }
@@ -99,7 +100,7 @@ fn observe(system: &ActorSystem, co: &CoordinatedShutdown) -> Observed {
   let reason = reason_of(co);
   // A run that has started answers its completion to a later call without
   // starting another.
-  let run_done = reason != ModelReason::NoReason && co.run(UnknownReason).is_completed();
+  let run_done = reason != ModelReason::Unset && co.run(UnknownReason).is_completed();
   Observed { reason, terminated: system.when_terminated().is_completed(), run_done }
 }
 
