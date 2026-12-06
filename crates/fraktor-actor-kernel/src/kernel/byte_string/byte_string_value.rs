@@ -652,6 +652,18 @@ impl ByteString {
     bytes
   }
 
+  /// Returns the bytes as one shared array: the array itself when this byte
+  /// string is exactly one whole array, otherwise a new array of the bytes.
+  ///
+  /// Corresponds to Pekko's `toArrayUnsafe()`.
+  #[must_use]
+  pub fn to_array_unsafe(&self) -> Arc<[u8]> {
+    match self.chunks.as_slice() {
+      | [chunk] if chunk.is_full() => chunk.bytes.clone(),
+      | _ => Arc::from(self.to_vec()),
+    }
+  }
+
   /// Copies up to `len` bytes into `dest` from index `start` on, and returns
   /// how many it copied.
   ///
@@ -768,7 +780,11 @@ impl ByteString {
   fn read_array<const N: usize>(&self, offset: usize) -> [u8; N] {
     let mut bytes = [0_u8; N];
     let copied = self.copy_to_array_from(offset, &mut bytes, 0, N);
-    assert!(copied == N, "index out of bounds: reading {N} bytes at {offset} of a byte string of length {}", self.len());
+    assert!(
+      copied == N,
+      "index out of bounds: reading {N} bytes at {offset} of a byte string of length {}",
+      self.len()
+    );
     bytes
   }
 

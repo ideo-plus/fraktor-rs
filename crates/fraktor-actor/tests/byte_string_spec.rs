@@ -3444,6 +3444,18 @@ mod fixed_cases {
       assert_eq!(bs2.slice(0, 2).to_vec(), [2, 3]);
     }
 
+    // "unsafely wrap and unwrap bytes" (L2529). `fromArrayUnsafe` is
+    // `from_shared`; `theSameInstanceAs` is the same array (pointer and length).
+    #[test]
+    fn unsafely_wraps_and_unwraps_bytes() {
+      let bytes = shared(&[7; 100]);
+      let bs = ByteString::from_shared(bytes.clone());
+      let bytes2 = bs.to_array_unsafe();
+      assert_eq!((bytes2.as_ptr(), bytes2.len()), (bytes.as_ptr(), bytes.len()));
+      let combined = bs.concat(&bs);
+      assert_eq!(combined.to_array_unsafe().to_vec(), [&bytes[..], &bytes[..]].concat());
+    }
+
     // "ByteString1.apply factory returns canonical empty for non-positive length" (L2829).
     // A length of `-1` or `Int.MinValue` is `0`. `theSameInstanceAs(ByteString1.empty)`
     // is equality with the empty value, the same compactness, and no non-empty slice.
