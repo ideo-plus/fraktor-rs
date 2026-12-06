@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411).
+"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411, #1453).
 
 Review Thread Resolution must start runs only from PR events, evaluate every
 push and every human review event, and skip the bot events that do not change
@@ -12,6 +12,11 @@ No workflow starts a run on a PR title, body or base edit (#1411). A base
 change is caught by the merge group run instead: every required check is
 produced on `merge_group`, and ci.yml verifies that the group's base is on the
 first-parent chain of the head it tests.
+
+Security runs one job per run, and a push cancels only the run of an older
+head of the same PR; a re-run or a reopen never cancels the current head's
+run (#1453). Bug PR MBT skips the judgement only when its triage says the PR
+closes no bug (#1453).
 """
 
 from __future__ import annotations
@@ -248,6 +253,117 @@ class BugPrMbtTriggers(unittest.TestCase):
 
     def test_every_run_starts_the_job(self):
         self.assertNotIn("if", self.workflow["jobs"]["evidence"])
+
+
+STEP_STATUS = (("!cancelled()", "true"), ("cancelled()", "false"), ("always()", "true"), ("success()", "true"))
+
+
+def steps_run(job: dict, event_name: str, judge: str | None) -> list[str]:
+    """The steps of a job that run, the triage step's `judge` output given."""
+    github = {"event_name": event_name, "event": {"pull_request": {"number": PR}}}
+    ctx = {"github": github, "inputs": {}, "steps": {"triage": {"outputs": {} if judge is None else {"judge": judge}}}}
+    ran = []
+    for index, step in enumerate(job["steps"]):
+        condition = str(step.get("if", "true"))
+        for call, value in STEP_STATUS:
+            condition = condition.replace(call, value)
+        if evaluate(condition, ctx):
+            ran.append(step.get("id") or step.get("name") or f"checkout{index}")
+    return ran
+
+
+class BugPrMbtTriage(unittest.TestCase):
+    """A PR whose triage finds no bug ends before the full checkout; anything else is judged (#1453)."""
+
+    def setUp(self):
+        self.job = load("bug-pr-mbt.yml")["jobs"]["evidence"]
+        self.judge = self.job["steps"][-1]["name"]
+
+    def judged(self, event_name: str, judge: str | None) -> bool:
+        ran = steps_run(self.job, event_name, judge)
+        full_checkout = any(step.get("with", {}).get("fetch-depth") == 0 for step in self.job["steps"])
+        self.assertTrue(full_checkout)
+        return self.judge in ran
+
+    def test_only_a_pr_triaged_as_no_bug_skips_the_judgement(self):
+        self.assertFalse(self.judged("pull_request", "false"))
+        self.assertTrue(self.judged("pull_request", "true"))
+
+    def test_a_triage_fault_is_judged(self):
+        self.assertTrue(self.judged("pull_request", None))
+        triage = next(step for step in self.job["steps"] if step.get("id") == "triage")
+        self.assertTrue(triage.get("continue-on-error"))
+
+    def test_a_merge_group_is_judged_without_the_triage(self):
+        ran = steps_run(self.job, "merge_group", None)
+        self.assertNotIn("triage", ran)
+        self.assertIn(self.judge, ran)
+
+    def test_skipping_unless_the_triage_says_judge_loses_a_fault_and_the_merge_group(self):
+        for step in self.job["steps"]:
+            if "steps.triage.outputs.judge" in str(step.get("if", "")):
+                step["if"] = "steps.triage.outputs.judge == 'true'"
+        self.assertFalse(self.judged("pull_request", None))
+        self.assertFalse(self.judged("merge_group", None))
+
+
+# The Security workflow on main before #1453, kept as the negative control:
+# `${{ github.workflow }}-${{ github.ref }}`, in the one expression the evaluator reads.
+BEFORE_SECURITY_GROUP = "${{ format('{0}-{1}', github.workflow, github.ref) }}"
+BEFORE_SECURITY_MATRIX = {"include": [{"scan": "vulnerabilities"}, {"scan": "secrets"}]}
+
+
+def security_run(action: str, attempt: str = "1", number: int = PR, run_id: int = 4000) -> dict:
+    payload = {"action": action, "pull_request": {"number": number}}
+    github = {"event_name": "pull_request", "event": payload, "ref": f"refs/pull/{number}/merge",
+              "workflow": "Security", "run_id": str(run_id), "run_attempt": attempt}
+    return {"github": github, "inputs": {}}
+
+
+def cancels(group: str, cancel, older: dict, newer: dict) -> bool:
+    """Whether `newer` cancels `older` when it arrives while `older` is in progress."""
+    return evaluate(group, older) == evaluate(group, newer) and bool(evaluate(str(cancel), newer))
+
+
+def runner_jobs(workflow: dict) -> int:
+    count = 0
+    for job in workflow["jobs"].values():
+        include = ((job.get("strategy") or {}).get("matrix") or {}).get("include")
+        count += len(include) if include else 1
+    return count
+
+
+class SecurityRuns(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load("security.yml")
+        self.group = self.workflow["concurrency"]["group"]
+        self.cancel = self.workflow["concurrency"]["cancel-in-progress"]
+
+    def test_the_scans_stay_on_the_pr(self):
+        self.assertIn("synchronize", self.workflow["on"]["pull_request"]["types"])
+        self.assertIn("push", self.workflow["on"])
+
+    def test_a_push_cancels_the_run_of_the_older_head_of_the_same_pr_only(self):
+        older = security_run("synchronize", run_id=4000)
+        self.assertTrue(cancels(self.group, self.cancel, older, security_run("synchronize", run_id=4001)))
+        self.assertFalse(cancels(self.group, self.cancel, older, security_run("synchronize", number=PR + 1, run_id=4001)))
+
+    def test_a_rerun_or_a_reopen_never_cancels_the_run_of_the_current_head(self):
+        current = security_run("synchronize", run_id=4001)
+        self.assertFalse(cancels(self.group, self.cancel, current, security_run("synchronize", attempt="2", run_id=4000)))
+        self.assertFalse(cancels(self.group, self.cancel, current, security_run("reopened", run_id=4002)))
+
+    def test_before_a_rerun_cancelled_the_run_of_the_current_head(self):
+        current = security_run("synchronize", run_id=4001)
+        self.assertTrue(cancels(BEFORE_SECURITY_GROUP, "true", current, security_run("synchronize", attempt="2", run_id=4000)))
+
+    def test_one_runner_job_per_run_and_the_secrets_scan_runs_after_a_failed_scan(self):
+        self.assertEqual(runner_jobs(self.workflow), 1)
+        steps = {step.get("id"): step for step in self.workflow["jobs"]["trivy"]["steps"]}
+        self.assertIn("!cancelled()", steps["secrets"]["if"])
+        before = load("security.yml")
+        before["jobs"]["trivy"]["strategy"] = {"matrix": BEFORE_SECURITY_MATRIX}
+        self.assertEqual(runner_jobs(before), 2)
 
 
 DEFAULT_PR_TYPES = ["opened", "synchronize", "reopened"]

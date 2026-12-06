@@ -99,7 +99,8 @@ use crate::kernel::{
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
+    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, RestartWindow,
+    SupervisorStrategy,
   },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
@@ -682,6 +683,24 @@ enum RouterHeadMode {
   Group,
 }
 
+impl RouterHeadMode {
+  /// Returns the strategy the head applies to its children.
+  ///
+  /// A pool escalates every failure of a routee to the router's parent, as
+  /// `RouterPoolActor` does with `Pool.defaultSupervisorStrategy`
+  /// (`OneForOneStrategy() { case _ => Escalate }`). A group has no child
+  /// routees and keeps the actor's default, as `RouterActor` does.
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    match self {
+      | Self::Pool { .. } => {
+        SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
+          .with_decider(|_, _| Directive::Escalate)
+      },
+      | Self::Group => SupervisorStrategy::default_strategy(),
+    }
+  }
+}
+
 struct PoolRoutees {
   endpoint: Arc<RoutedEndpoint>,
   routees: Vec<PreparedRoutee>,
@@ -801,6 +820,10 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
     if let Some(routed) = &self.routed {
       routed.set_routees(Vec::new());
     }
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.mode.supervisor_strategy()
   }
 
   fn pre_restart(
@@ -4063,7 +4086,7 @@ impl SharedTables {
     let path = head.path().with_child(&self.next_child_name(head));
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
-    match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Explicit) {
+    match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Inherited) {
       | Ok(routee) => routee,
       | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
       | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),

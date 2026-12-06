@@ -1761,7 +1761,7 @@ nodes:
   status: red
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件のうち、既存の BoundedQueue で即時の投入・取得・排出と全件消去を検証する 7 件を移植した。残る 55 件の前提は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
+    reason: "Pekko v2.0.0 の全 62 件のうち、BoundedQueue で即時の投入・取得・排出と全件消去を検証する 8 件、BlockingBoundedQueue で満杯時の送り手の待機・起床・期限切れを検証する 11 件、原典の null を dequeue の None に置き換えて空の印と要素を取り違えないことを検証する 2 件の計 21 件を移植した。残る 41 件の前提と区分は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1770,8 +1770,8 @@ nodes:
     coverage: approx
   cases:
     total: 62
-    ported: 7
-    passing: 7
+    ported: 21
+    passing: 21
     excluded: []
   rust:
     crate: fraktor-actor
@@ -1982,7 +1982,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件のうち群1の43件（#290）と、範囲操作など22件（#704）を移植した。未移植181件は docs/design/issue-190-bytestring-cases.md に記載。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。未移植のうち Java 直列化7件（ByteStringSpec.scala 2461-2527行）は、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）
+    reason: 原典246件のうち群1の43件（#290）、範囲操作など22件（#704）と、今の公開 API で書ける35件と公開 API（contains・map・Hash・ByteStringBuilder::is_empty）を足して7件（#190）を移植した。未移植139件は docs/design/issue-190-bytestring-cases.md に記載。うち132件は公開 API が無く、API の群ごとに続きの PR で足して移す。Java 直列化の7件は fraktor の直列化で同じ振る舞いを作る enhancement（#1400、#1185 待ち）に分けた。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -1991,8 +1991,8 @@ nodes:
     coverage: approx
   cases:
     total: 246
-    ported: 65
-    passing: 65
+    ported: 107
+    passing: 107
     excluded: []
   rust:
     crate: fraktor-actor
@@ -5193,7 +5193,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：default to all-for-one-always-escalate strategy は、Pool の routee の失敗が親へ上がらずその routee だけ再起動するため落ちる、#1355 待ち。set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。default to all-for-one-always-escalate strategy を移植した（#1355）。原典の restarter が testActor へ送る例外は、文面を probe の受信列へ記録する。原典の EventFilter はログを読まない。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5202,8 +5202,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 7
-    passing: 7
+    ported: 8
+    passing: 8
     excluded: []
   rust:
     crate: fraktor-actor
