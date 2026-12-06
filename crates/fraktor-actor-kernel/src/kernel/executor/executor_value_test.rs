@@ -9362,8 +9362,10 @@ mod stage4c2_tests {
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     // A fatal delivery interrupted the end that had started.
     shared.inner.with(|s| {
-      s.terminating_system = true;
-      s.fatal_delivery = FatalDelivery::ShutdownRequested;
+      s.lifecycle.begin_terminating();
+      s.lifecycle.mark_delivery_escaped();
+      s.lifecycle.claim_escaped_delivery();
+      s.lifecycle.request_fatal_shutdown();
     });
 
     shared.finish_fatal_termination();
@@ -9963,4 +9965,13 @@ mod issue_689_declared_holder {
     assert!(there.is_some());
     assert_ne!(there, here);
   }
+}
+
+// The system closes in one place, under one guard for an unwind (#983):
+// a second caller of `stop_all` would be a second way to end the system,
+// with a guard of its own or none.
+#[test]
+fn stop_all_has_a_single_caller() {
+  let source = include_str!("executor_value.rs");
+  assert_eq!(source.matches("self.stop_all()").count(), 1, "only finish_termination may call stop_all");
 }
