@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+/// One of the three built-in guardians.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Guardian {
+  /// The user guardian, `/user`.
+  User,
+  /// The system guardian, `/system`.
+  System,
+  /// The root guardian, `/`.
+  Root,
+}
+
+/// The phase of the system guardian: it registers hooks while active, waits for
+/// them while terminating, and has nothing left to do once stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SystemGuardianPhase {
+  /// The user guardian still runs; termination hooks may register.
+  Active,
+  /// The user guardian has ended and the registered hooks are being waited on.
+  Terminating,
+  /// Every hook has finished; the system branch and the root branch may stop.
+  Stopped,
+}
+
+/// Tracks the first delivery failure through its exit hook and shutdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FatalDelivery {
+  Idle,
+  Escaped,
+  Handling,
+  ShutdownRequested,
+}
+
+/// The order in which the branches below `/user`, `/system` and the root
+/// guardian are stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TerminationOrder {
+  /// Ordinary termination and a failure or stop of `/user`: `/user`, then
+  /// `/system`, then the root.
+  UserFirst,
+  /// A failure or stop of `/system` or the root: `/system`, then `/user`,
+  /// then the root.
+  SystemFirst,
+}
+
+/// How far the system has gone towards its end: the guardians that are
+/// stopping, told or down, the phase of the system guardian, a reserved or
+/// running end, a fatal delivery, and the completion that waits for the
+/// permit to be given back.
+///
+/// It lives in the executor's state table and changes only under its lock.
+pub(super) struct SystemLifecycle {
+  user_guardian_stopping: bool,
+  system_guardian_stopping: bool,
+  user_guardian_told: bool,
+  system_guardian_told: bool,
+  root_guardian_told: bool,
+  user_guardian_down: bool,
+  system_guardian_down: bool,
+  root_guardian_down: bool,
+  system_guardian_phase: SystemGuardianPhase,
+  termination_order: TerminationOrder,
+  termination_reserved: bool,
+  terminating_system: bool,
+  fatal_delivery: FatalDelivery,
+  pending_termination_completion: bool,
+  // Set before the system first asks its boundary to close, so the
+  // boundary's `close` is tried once and an unwind out of it is not fatal.
+  boundary_close_attempted: bool,
+}
+
+impl SystemLifecycle {
+  /// A running system: no guardian is going down and no end has begun.
+  pub(super) const fn new() -> Self {
+    Self {
+      user_guardian_stopping: false,
+      system_guardian_stopping: false,
+      user_guardian_told: false,
+      system_guardian_told: false,
+      root_guardian_told: false,
+      user_guardian_down: false,
+      system_guardian_down: false,
+      root_guardian_down: false,
+      system_guardian_phase: SystemGuardianPhase::Active,
+      termination_order: TerminationOrder::UserFirst,
+      termination_reserved: false,
+      terminating_system: false,
+      fatal_delivery: FatalDelivery::Idle,
+      pending_termination_completion: false,
+      boundary_close_attempted: false,
+    }
+  }
+
+  /// Returns whether `guardian` has told its watchers that it ended.
+  pub(super) const fn is_told(&self, guardian: Guardian) -> bool {
+    match guardian {
+      | Guardian::User => self.user_guardian_told,
+      | Guardian::System => self.system_guardian_told,
+      | Guardian::Root => self.root_guardian_told,
+    }
+  }
+
+  /// Records that `guardian` tells its watchers, and returns whether it had
+  /// told them already.
+  pub(super) const fn mark_told(&mut self, guardian: Guardian) -> bool {
+    let told = match guardian {
+      | Guardian::User => &mut self.user_guardian_told,
+      | Guardian::System => &mut self.system_guardian_told,
+      | Guardian::Root => &mut self.root_guardian_told,
+    };
+    core::mem::replace(told, true)
+  }
+
+  /// Returns whether `guardian` is down: it takes no more children or
+  /// watches.
+  pub(super) const fn is_down(&self, guardian: Guardian) -> bool {
+    match guardian {
+      | Guardian::User => self.user_guardian_down,
+      | Guardian::System => self.system_guardian_down,
+      | Guardian::Root => self.root_guardian_down,
+    }
+  }
+
+  /// Records that `guardian` is down.
+  pub(super) const fn mark_down(&mut self, guardian: Guardian) {
+    match guardian {
+      | Guardian::User => self.user_guardian_down = true,
+      | Guardian::System => self.system_guardian_down = true,
+      | Guardian::Root => self.root_guardian_down = true,
+    }
+  }
+
+  /// Returns whether the user guardian has been asked to stop.
+  pub(super) const fn is_user_guardian_stopping(&self) -> bool {
+    self.user_guardian_stopping
+  }
+
+  /// Records that the user guardian is asked to stop, and returns whether
+  /// this is the first time.
+  pub(super) const fn begin_stopping_user_guardian(&mut self) -> bool {
+    !core::mem::replace(&mut self.user_guardian_stopping, true)
+  }
+
+  /// Returns whether the system guardian has been asked to stop.
+  pub(super) const fn is_system_guardian_stopping(&self) -> bool {
+    self.system_guardian_stopping
+  }
+
+  /// Records that the system guardian is asked to stop, which also takes it
+  /// down, and returns whether this is the first time.
+  pub(super) const fn begin_stopping_system_guardian(&mut self) -> bool {
+    if self.system_guardian_stopping {
+      return false;
+    }
+    self.system_guardian_stopping = true;
+    self.system_guardian_down = true;
+    true
+  }
+
+  /// Returns the phase of the system guardian.
+  pub(super) const fn system_guardian_phase(&self) -> SystemGuardianPhase {
+    self.system_guardian_phase
+  }
+
+  /// Moves the system guardian to `phase`.
+  pub(super) const fn set_system_guardian_phase(&mut self, phase: SystemGuardianPhase) {
+    self.system_guardian_phase = phase;
+  }
+
+  /// Returns the order in which the branches stop.
+  pub(super) const fn termination_order(&self) -> TerminationOrder {
+    self.termination_order
+  }
+
+  /// Stops the system branch first, as a failure or stop of `/system` or
+  /// the root does.
+  pub(super) const fn order_system_first(&mut self) {
+    self.termination_order = TerminationOrder::SystemFirst;
+  }
+
+  /// Returns whether an end of the system is reserved for the end of the
+  /// outermost run.
+  pub(super) const fn is_reserved(&self) -> bool {
+    self.termination_reserved
+  }
+
+  /// Reserves the end of the system for the end of the outermost run.
+  pub(super) const fn reserve(&mut self) {
+    self.termination_reserved = true;
+  }
+
+  /// Drops a reserved end.
+  pub(super) const fn clear_reservation(&mut self) {
+    self.termination_reserved = false;
+  }
+
+  /// Returns whether the ordinary end is being driven right now.
+  pub(super) const fn is_terminating(&self) -> bool {
+    self.terminating_system
+  }
+
+  /// Records that the ordinary end is being driven.
+  pub(super) const fn begin_terminating(&mut self) {
+    self.terminating_system = true;
+  }
+
+  /// Records that the ordinary end is no longer being driven.
+  pub(super) const fn end_terminating(&mut self) {
+    self.terminating_system = false;
+  }
+
+  /// Records a delivery panic that has not reached an executor caller yet.
+  /// Only the first one counts.
+  pub(super) fn mark_delivery_escaped(&mut self) {
+    if self.fatal_delivery == FatalDelivery::Idle {
+      self.fatal_delivery = FatalDelivery::Escaped;
+    }
+  }
+
+  /// Takes an escaped delivery to handle it, and returns where it stood
+  /// before.
+  pub(super) fn claim_escaped_delivery(&mut self) -> FatalDelivery {
+    let previous = self.fatal_delivery;
+    if previous == FatalDelivery::Escaped {
+      self.fatal_delivery = FatalDelivery::Handling;
+    }
+    previous
+  }
+
+  /// Asks for the fatal shutdown once the delivery being handled has applied
+  /// the system's policy.
+  pub(super) fn request_fatal_shutdown(&mut self) {
+    if self.fatal_delivery == FatalDelivery::Handling {
+      self.fatal_delivery = FatalDelivery::ShutdownRequested;
+    }
+  }
+
+  /// Returns whether the fatal shutdown waits to be driven.
+  pub(super) fn is_fatal_shutdown_requested(&self) -> bool {
+    self.fatal_delivery == FatalDelivery::ShutdownRequested
+  }
+
+  /// Takes the requested fatal shutdown to drive it, and returns whether one
+  /// was requested.
+  pub(super) fn take_fatal_shutdown_request(&mut self) -> bool {
+    if self.fatal_delivery != FatalDelivery::ShutdownRequested {
+      return false;
+    }
+    self.fatal_delivery = FatalDelivery::Handling;
+    true
+  }
+
+  /// Forgets the fatal delivery.
+  pub(super) const fn reset_fatal_delivery(&mut self) {
+    self.fatal_delivery = FatalDelivery::Idle;
+  }
+
+  /// Leaves the completion of the end to the outermost call, which publishes
+  /// it after it has given the permit back.
+  pub(super) const fn defer_completion(&mut self) {
+    self.pending_termination_completion = true;
+  }
+
+  /// Takes a completion left to the outermost call, and returns whether one
+  /// was left.
+  pub(super) const fn take_deferred_completion(&mut self) -> bool {
+    core::mem::replace(&mut self.pending_termination_completion, false)
+  }
+
+  /// Records the first attempt to close the boundary, and returns whether
+  /// this is it.
+  pub(super) const fn claim_boundary_close(&mut self) -> bool {
+    !core::mem::replace(&mut self.boundary_close_attempted, true)
+  }
+
+  /// Returns whether the system has tried to close its boundary.
+  pub(super) const fn boundary_close_attempted(&self) -> bool {
+    self.boundary_close_attempted
+  }
+}

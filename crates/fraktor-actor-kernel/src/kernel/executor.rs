@@ -18,6 +18,7 @@ mod scatter_gather_timeout_end;
 mod scatter_gather_timeout_key;
 mod shard_boundary;
 mod supervision_sends;
+mod system_lifecycle;
 mod user_guardian_sender_generation;
 mod user_guardian_watch_delivery;
 
