@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::{any::Any, marker::PhantomData};
 
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
 use crate::actor_ref::ActorRefImpl;
 
@@ -49,5 +49,9 @@ impl<U: Send + 'static> ActorRefImpl<U> for AnyActorRef<U> {
 
   fn uid(&self) -> i32 {
     self.target.uid()
+  }
+
+  fn classic_ref(&self) -> Option<ClassicActorRef> {
+    self.target.classic_ref()
   }
 }

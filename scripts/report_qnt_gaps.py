@@ -181,7 +181,7 @@ def reach_gap(target, record, replay):
     return None
 
 
-def proof_gap(name, runs, kind, record):
+def proof_gap(name, target, runs, kind, record):
     if not has_text(record, "target", "detail", "url"):
         return "対象 ID、観測した差、記録へのリンクが必要"
     if record["target"] != name:
@@ -192,8 +192,14 @@ def proof_gap(name, runs, kind, record):
     elif kind == "rust":
         if not has_text(record, "replay"):
             return "変異を退ける Rust の再生 ID がない"
-    elif not has_text(record, "commit") or not re.fullmatch(r"[0-9a-f]{40}", record["commit"]):
-        return "修正前の実装を実行したコミットが必要"
+    elif has_text(record, "commit") and not re.fullmatch(r"[0-9a-f]{40}", record["commit"]):
+        return "修正前の実装を実行したコミットが 40 桁の SHA でない"
+    elif has_text(record, "replay"):
+        rust = target.evidence.get("rust", {})
+        if record["replay"] != rust.get("replay") or record.get("fixture_key") != rust.get("fixture_key"):
+            return "修正前の振る舞いを退ける再生は、同じ対象の Rust の変異拒否に記録した負の対照でなければならない"
+    elif not has_text(record, "commit"):
+        return "修正前の実装を実行したコミットか、修正前の振る舞いを退ける負の対照の再生 ID が必要"
     return None
 
 
@@ -219,7 +225,8 @@ def evidence_rows(target, record_gaps):
             state = "未測" if kind == "before_fix" and not record and pending else "未充足"
             lines.append(f"{label}（{state}）{gap}" + (f"。{pending}" if pending else ""))
         else:
-            lines.append(f"{label}（記録あり）{record['detail']}。 [証跡]({record['url']})")
+            via = f"負の対照 `{record['replay']}` で示す。" if kind == "before_fix" and "replay" in record else ""
+            lines.append(f"{label}（記録あり）{via}{record['detail']}。 [証跡]({record['url']})")
     return "\n".join(f"  - {line}" for line in lines)
 
 
@@ -245,12 +252,13 @@ def check_targets(root, replays, targets):
         gaps = {"reach": gap or reach_gap(target, reach, replay)}
         for kind in ("quint", "rust", "before_fix"):
             record = target.evidence.get(kind, {})
-            gaps[kind] = proof_gap(name, runs, kind, record) if record else "記録がない"
+            gaps[kind] = proof_gap(name, target, runs, kind, record) if record else "記録がない"
         used_replays = {"reach": (target.replay, replay)}
-        if gaps["rust"] is None:
-            mutant = target.evidence["rust"]
-            gaps["rust"] = mutant_replay_gap(root, replays, target.spec, mutant)
-            used_replays["rust"] = (mutant["replay"], entries.get(mutant["replay"], {}))
+        for kind in ("rust", "before_fix"):
+            mutant = target.evidence.get(kind, {})
+            if gaps[kind] is None and has_text(mutant, "replay"):
+                gaps[kind] = mutant_replay_gap(root, replays, target.spec, mutant)
+                used_replays[kind] = (mutant["replay"], entries.get(mutant["replay"], {}))
         checks[name] = TargetCheck(target, section, gap, gaps, used_replays)
     return checks
 

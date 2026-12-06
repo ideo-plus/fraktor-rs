@@ -1,6 +1,5 @@
 {
   "issue": 1283,
-  "tracking_issue": 1353,
   "behavior": "Index の比較関数と、キーと値の Ord・PartialEq・Clone から同じ Index を読んでも戻る。比較関数の中で同じ Index に書くと、その書き込みは残り、外側の書き込みは新しい表でやり直す",
   "spec": "crates/fraktor-actor/specs/index_reentry.qnt",
   "module": "index_reentry",
@@ -22,9 +21,18 @@
       "detail": "index_mbt_rejects_each_mutant が、比較関数をロックの中で走らせる user-code-under-the-lock（holdsLock の差）と、古い表を新しい表の上に公開する publish-over-a-newer-table（present か結果の差）の 2 つの変異のトレースを、同じ seed で最初に違う段で退けた",
       "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078278"
     },
-    "pending": {
-      "quint": "変異 user-code-under-the-lock は noUserCodeUnderTheLock を破る。手元の確認だけで CI の記録はない",
-      "before_fix": "修正前の index_value.rs は内部の形が違い、再生の driver が組めない。修正前の失敗は index_value_test.rs の回帰試験 5 本（30 秒の見張りで落ちる）で手元で確かめた"
+    "quint": {
+      "target": "bug-1283",
+      "run": "bugUserCodeUnderTheLockTest",
+      "invariant": "noUserCodeUnderTheLock",
+      "detail": "修正前を表す beginBugUnderTheLock は比較関数をロックの中で呼び、noUserCodeUnderTheLock と invariant が破れることを、quint test の run が expect(not(...)) で示して通った",
+      "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487643"
+    },
+    "before_fix": {
+      "target": "bug-1283",
+      "replay": "index-reentry-mutants",
+      "detail": "変異 user-code-under-the-lock は、比較関数をロックの中で呼ぶ修正前の形を表し、比較関数に入った段で holdsLock=true を期待する。実装はロックを持たないため、index_mbt_rejects_each_mutant が同じ seed でその段の holdsLock の差で再生を退けた",
+      "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078278"
     }
   }
 }

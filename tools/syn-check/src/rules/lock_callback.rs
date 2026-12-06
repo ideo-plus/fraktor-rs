@@ -94,19 +94,21 @@ fn names_lock_guard(ty: &Type) -> bool {
   finder.0
 }
 
-/// The one place the rule does not look: the body of `lock` in an `impl` of
-/// `RawLock` (`fraktor_actor_port::sync::RawLock`).
+/// The one place the rule does not look: the bodies of `lock` and `try_lock`
+/// in an `impl` of `RawLock` (`fraktor_actor_port::sync::RawLock`).
 ///
-/// That body is the closed lock section itself: it takes the guard and runs
+/// Each body is the closed lock section itself: it takes the guard and runs
 /// `section`, the closure that `LockCell::with` passes. The rule exists to keep
 /// code the caller does not own out from under a guard, and `section` is not
 /// such code: by invariant I16 (`kernel/sync/lock_cell.rs`) it is a kernel
 /// closure that only moves values in and out of the cell and never reaches an
 /// actor, a reference or a handler. Every other method of the same `impl`, and
 /// a `lock` method of any other trait or of an inherent `impl`, is checked as
-/// usual. The owner allowed this exclusion, and only this one, for #1266.
+/// usual. The owner allowed this exclusion for `lock` in #1266, and for
+/// `try_lock`, which #1380 added as the same section entered without waiting,
+/// in #1287.
 const RAW_LOCK_TRAIT: &str = "RawLock";
-const RAW_LOCK_METHOD: &str = "lock";
+const RAW_LOCK_METHODS: [&str; 2] = ["lock", "try_lock"];
 
 /// Walks the items of a file and scans every function body, with the generics
 /// of the enclosing `impl` or `trait` in scope.
@@ -155,7 +157,7 @@ impl<'a> Visit<'a> for Items<'a, '_> {
   }
 
   fn visit_impl_item_fn(&mut self, item: &'a ImplItemFn) {
-    if !(self.in_raw_lock_impl && item.sig.ident == RAW_LOCK_METHOD) {
+    if !(self.in_raw_lock_impl && RAW_LOCK_METHODS.iter().any(|method| item.sig.ident == method)) {
       self.scan(&item.sig, &item.block);
     }
     let outer = core::mem::take(&mut self.outer);

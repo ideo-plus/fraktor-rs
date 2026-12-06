@@ -291,6 +291,6 @@ fn death_watch_debug_rejects_missing_watch_logs() {
   assert_eq!(difference.action, "addWatch");
   assert!(difference.model.is_empty());
   assert_eq!(difference.actual.len(), 1);
-  assert!(difference.actual[0].message.starts_with("now watched by Actor["));
+  assert!(difference.actual[0].message.starts_with("now watched by TestActor["));
   assert_eq!(difference.actual[0].class, Some(ActorLogClass::of::<Watchee>()));
 }

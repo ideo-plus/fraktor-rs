@@ -79,6 +79,14 @@ impl<'a> FnContext<'a> {
     Some(types.iter().any(|ty| carried_traits(ty, &self.by_param).contains(trait_name)))
   }
 
+  /// Whether a field named `name`, declared in a struct of the file, holds a
+  /// trait object (`Arc<dyn EventSink>`, `Box<dyn FnOnce()>`) or a generic
+  /// bounded by a closure trait. Dropping such a value runs a `Drop` the
+  /// caller does not own.
+  pub(super) fn field_holds_foreign(&self, name: &str) -> bool {
+    self.facts.fields.get(name).is_some_and(|types| types.iter().any(|ty| holds_foreign(ty, &self.by_param)))
+  }
+
   pub(super) fn is_guard_fn(&self, name: &str) -> bool {
     self.facts.guard_fns.contains(name)
   }
@@ -195,6 +203,27 @@ fn implied(bound: &str) -> Vec<String> {
 }
 
 const CLOSURE_TRAITS: [&str; 3] = ["Fn", "FnMut", "FnOnce"];
+
+/// Whether `ty` holds a trait object or a generic bounded by a closure trait
+/// anywhere in it.
+fn holds_foreign(ty: &Type, by_param: &BTreeMap<String, BTreeSet<String>>) -> bool {
+  struct Finder<'b>(bool, &'b BTreeMap<String, BTreeSet<String>>);
+  impl<'ast> Visit<'ast> for Finder<'_> {
+    fn visit_type_trait_object(&mut self, _object: &'ast syn::TypeTraitObject) {
+      self.0 = true;
+    }
+
+    fn visit_type(&mut self, ty: &'ast Type) {
+      if is_closure_type(ty, self.1) {
+        self.0 = true;
+      }
+      visit::visit_type(self, ty);
+    }
+  }
+  let mut finder = Finder(false, by_param);
+  finder.visit_type(ty);
+  finder.0
+}
 
 fn is_closure_type(ty: &Type, by_param: &BTreeMap<String, BTreeSet<String>>) -> bool {
   if let Type::Reference(reference) = ty {

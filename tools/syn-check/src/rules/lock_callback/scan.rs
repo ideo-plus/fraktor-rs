@@ -13,7 +13,7 @@ const GUARD_FUNCTIONS: [&str; 2] = ["lock", "try_lock"];
 
 /// The methods that keep their argument instead of calling it, so that a
 /// closure handed to them does not run under the guard.
-const STORING_METHODS: [&str; 7] = ["push", "push_back", "push_front", "insert", "register", "replace", "set"];
+pub(super) const STORING_METHODS: [&str; 7] = ["push", "push_back", "push_front", "insert", "register", "replace", "set"];
 
 /// The calls that only unwrap the result of taking a lock, so that
 /// `mutex.lock().unwrap()` still yields the guard.
@@ -32,6 +32,9 @@ pub(super) struct Scan<'c, 's> {
   /// The `let` bindings of the enclosing blocks, innermost last. A later
   /// binding of the same name shadows an earlier one.
   bindings: Vec<Binding>,
+  /// How many `with` sections the scan is inside. An assignment there runs
+  /// under the lock the section holds, as under a guard.
+  sections: usize,
 }
 
 /// What a `let` bound, so that `drop(name)` and a call of `name` refer to the
@@ -40,6 +43,9 @@ pub(super) struct Scan<'c, 's> {
 struct Binding {
   name: Option<String>,
   kind: BindingKind,
+  /// For a guard, the fields read on the way to the lock it took
+  /// (`event_sink` in `let slot = self.event_sink.lock();`).
+  fields: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,13 +58,16 @@ enum BindingKind {
   BorrowedGuard,
   /// A closure literal written right there, which is the author's own code.
   ClosureLiteral,
+  /// The parameter of a `with` section's closure: the place the lock guards
+  /// (`started` in `self.reason.with(|started| ..)`).
+  SectionPlace,
   /// Anything else.
   Value,
 }
 
 impl<'c, 's> Scan<'c, 's> {
   pub(super) fn new(cx: &'c FnContext<'c>, sink: &'s mut Sink) -> Self {
-    Self { cx, sink, bindings: Vec::new() }
+    Self { cx, sink, bindings: Vec::new(), sections: 0 }
   }
 
   pub(super) fn block(&mut self, block: &Block, locked: bool) {
@@ -109,19 +118,24 @@ impl<'c, 's> Scan<'c, 's> {
       self.shadow(&local.pat);
     }
     self.bind(name, kind);
+    if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard)
+      && let Some(binding) = self.bindings.last_mut()
+    {
+      binding.fields = guard_source_fields(&init.expr);
+    }
   }
 
   /// Records every name `pat` binds as a plain value, so that it shadows a
   /// guard or a closure literal of the same name until its scope ends.
   fn shadow(&mut self, pat: &Pat) {
     for name in pattern_names(pat) {
-      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value });
+      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value, fields: Vec::new() });
     }
   }
 
   fn bind(&mut self, name: Option<String>, kind: BindingKind) {
     if name.is_some() || kind != BindingKind::Value {
-      self.bindings.push(Binding { name, kind });
+      self.bindings.push(Binding { name, kind, fields: Vec::new() });
     }
   }
 
@@ -169,8 +183,60 @@ impl<'c, 's> Scan<'c, 's> {
     }
     if holds_guard {
       binding.kind = BindingKind::Guard;
+      binding.fields = guard_source_fields(&assign.right);
     } else if binding.kind == BindingKind::Guard && holds_no_guard(&assign.right) {
       binding.kind = BindingKind::Value;
+    }
+  }
+
+  /// The fields a bound guard was taken through, when `place` writes through
+  /// it (`*slot = ..` or `slot.field = ..` after `let slot = x.lock();`).
+  /// Assigning to the name itself (`slot = other.lock()`) replaces the guard,
+  /// not the value it guards.
+  fn guard_fields(&self, place: &Expr) -> &[String] {
+    if matches!(user_call::strip_parens(place), Expr::Path(_)) {
+      return &[];
+    }
+    let Expr::Path(path) = place_root(place) else {
+      return &[];
+    };
+    let Some(name) = path.path.get_ident().map(ToString::to_string) else {
+      return &[];
+    };
+    match self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name.as_str())) {
+      | Some(binding) if binding.holds_guard() || binding.kind == BindingKind::SectionPlace => &binding.fields,
+      | _ => &[],
+    }
+  }
+
+  /// Whether a binding in scope hides a parameter named `name`.
+  fn shadows(&self, name: &str) -> bool {
+    self.bindings.iter().any(|binding| binding.name.as_deref() == Some(name))
+  }
+
+  /// Reports, inside a `with` section with no guard of its own, a parameter
+  /// closure that `call` runs (`read(cell)`). Under a guard, the ordinary
+  /// checks report the same call.
+  fn report_call_in_section(&mut self, call: &ExprCall) {
+    if self.sections == 0 {
+      return;
+    }
+    if let Some(name) = user_call::called_param(call, self.cx).filter(|name| !self.shadows(name)) {
+      let what = format!("引数のクロージャ `{name}`（`with` の区間の中。呼ぶのは区間の外で）");
+      self.report_with(call.func.span(), Some(what));
+    }
+  }
+
+  /// Reports, inside a `with` section with no guard of its own, a parameter
+  /// closure that `call` hands to a method that runs it (`cell.map(read)`).
+  fn report_method_in_section(&mut self, call: &ExprMethodCall) {
+    if self.sections == 0 || STORING_METHODS.contains(&call.method.to_string().as_str()) {
+      return;
+    }
+    for argument in &call.args {
+      if user_call::passed_param(argument, self.cx).is_some_and(|name| !self.shadows(&name)) {
+        self.report_with(argument.span(), user_call::closure_argument(argument, self.cx));
+      }
     }
   }
 
@@ -280,7 +346,13 @@ impl<'c, 's> Scan<'c, 's> {
       },
       | Expr::Assign(assign) => {
         let right = self.expr(&assign.right, locked);
-        right | self.expr(&assign.left, locked || right)
+        let left = self.expr(&assign.left, locked || right);
+        if locked || right || left || self.sections > 0 {
+          let replaced = user_call::replaced_value(&assign.left, self.cx)
+            .or_else(|| user_call::replaced_through_guard(self.guard_fields(&assign.left), self.cx));
+          self.report_with(assign.eq_token.span(), replaced);
+        }
+        right | left
       },
       | Expr::Tuple(tuple) => self.sequence(tuple.elems.iter(), locked),
       | Expr::Array(array) => self.sequence(array.elems.iter(), locked),
@@ -305,14 +377,47 @@ impl<'c, 's> Scan<'c, 's> {
 
   fn method_call(&mut self, call: &ExprMethodCall, locked: bool) -> bool {
     let receiver = self.expr(&call.receiver, locked);
-    let made = receiver | self.sequence(call.args.iter(), locked || receiver);
+    let made = if call.method == "with" {
+      self.section(call, locked || receiver)
+    } else {
+      receiver | self.sequence(call.args.iter(), locked || receiver)
+    };
+    let made = receiver | made;
     if locked || made {
       self.report_with(call.method.span(), user_call::method(call, self.cx));
       if !STORING_METHODS.contains(&call.method.to_string().as_str()) {
         self.report_closure_arguments(call.args.iter());
       }
+    } else {
+      self.report_method_in_section(call);
     }
     made || self.is_guard_method(call)
+  }
+
+  /// Scans the arguments of a `with` call. The parameter of a closure
+  /// argument is the place the lock guards, reached through the fields of
+  /// the receiver, and its body runs inside the section.
+  fn section(&mut self, call: &ExprMethodCall, locked: bool) -> bool {
+    let fields = user_call::fields_on_the_way(&call.receiver);
+    let mut made = false;
+    for argument in &call.args {
+      let Expr::Closure(closure) = user_call::strip_parens(argument) else {
+        made |= self.expr(argument, locked || made);
+        continue;
+      };
+      let outside = self.bindings.clone();
+      for input in &closure.inputs {
+        self.shadow(input);
+      }
+      if let Some(place) = closure.inputs.first().and_then(bound_name) {
+        self.bindings.push(Binding { name: Some(place), kind: BindingKind::SectionPlace, fields: fields.clone() });
+      }
+      self.sections += 1;
+      self.expr(&closure.body, locked || made);
+      self.sections -= 1;
+      self.bindings = outside;
+    }
+    made
   }
 
   fn call(&mut self, call: &ExprCall, locked: bool) -> bool {
@@ -320,6 +425,8 @@ impl<'c, 's> Scan<'c, 's> {
     let made = made | self.sequence(call.args.iter(), locked || made);
     if (locked || made) && !callee_name(call).is_some_and(|name| self.is_closure_literal(&name)) {
       self.report_with(call.func.span(), user_call::call(call, self.cx));
+    } else if !(locked || made) {
+      self.report_call_in_section(call);
     }
     made || self.is_guard_call(call)
   }
@@ -384,6 +491,32 @@ impl<'c, 's> Scan<'c, 's> {
 }
 
 /// The tail expression of `block`, when it ends in one.
+/// The fields read on the way to the lock a guard expression takes, through
+/// the blocks, `if` branches and `match` arms that yield the guard and the
+/// unwrapping around them
+/// (`let slot = if a { self.x.lock() } else { self.y.lock() };`).
+fn guard_source_fields(expr: &Expr) -> Vec<String> {
+  match expr {
+    | Expr::Block(block) => tail(&block.block).map(guard_source_fields).unwrap_or_default(),
+    | Expr::Unsafe(block) => tail(&block.block).map(guard_source_fields).unwrap_or_default(),
+    | Expr::Paren(paren) => guard_source_fields(&paren.expr),
+    | Expr::If(expr_if) => {
+      let mut fields = tail(&expr_if.then_branch).map(guard_source_fields).unwrap_or_default();
+      if let Some((_, other)) = &expr_if.else_branch {
+        fields.extend(guard_source_fields(other));
+      }
+      fields
+    },
+    | Expr::Match(expr_match) => expr_match.arms.iter().flat_map(|arm| guard_source_fields(&arm.body)).collect(),
+    | Expr::MethodCall(call) if UNWRAPPERS.contains(&call.method.to_string().as_str()) => {
+      guard_source_fields(&call.receiver)
+    },
+    | Expr::Try(expr_try) => guard_source_fields(&expr_try.expr),
+    | Expr::Await(expr_await) => guard_source_fields(&expr_await.base),
+    | _ => user_call::fields_on_the_way(expr),
+  }
+}
+
 fn tail(block: &Block) -> Option<&Expr> {
   match block.stmts.last()? {
     | Stmt::Expr(expr, None) => Some(expr),

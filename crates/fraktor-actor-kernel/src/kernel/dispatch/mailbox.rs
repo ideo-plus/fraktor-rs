@@ -192,6 +192,7 @@ impl<C: MailboxCell> Mailbox<C> {
       started: AtomicBool::new(true),
       gate: LockCell::new(
         locks.new_lock(),
+        "Mailbox::gate",
         MailboxGate { system: VecDeque::new(), cell: slot, startup_enqueues: None },
       ),
       queue,

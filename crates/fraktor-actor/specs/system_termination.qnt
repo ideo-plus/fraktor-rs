@@ -12,6 +12,12 @@
 // root guardian failed (ActorRefProvider.scala:483-488). A registration made
 // after the callbacks have run is refused.
 //
+// A refused callback never runs. The system drops it once it has let go of
+// its executor, so a capture whose `Drop` calls the system back returns
+// (#1414). Pekko has no counterpart: the JVM collects the refused callback.
+// The model logs `disposed:` and the name when that `Drop` has returned,
+// before the caller sees the refusal.
+//
 // User code that the system calls can call the system back (#688, #689,
 // #1288). `region` is the call it is in: the leaf's `receive`, which runs
 // while a drive holds the permit, or the termination callbacks. A
@@ -28,6 +34,7 @@ module system_termination {
   pure val allHooks = Set("hookA", "hookB")
   pure val allCallbacks = Set("cbA", "cbB", "cbC")
   pure val refusal = Map("cbA" -> "refused:cbA", "cbB" -> "refused:cbB", "cbC" -> "refused:cbC")
+  pure val disposal = Map("cbA" -> "disposed:cbA", "cbB" -> "disposed:cbB", "cbC" -> "disposed:cbC")
   // The calls into user code from which the model calls the system back.
   pure val regions = Set("none", "receive", "callbacks")
   // The entries a drive of the leaf's `receive` writes; it runs before any end.
@@ -154,12 +161,13 @@ module system_termination {
     dead' = if (e == "systemChild") allHooks else dead,
     keepRegistrations, keepEnd, keepRegion,
   }
-  // `registerOnTermination`: refused once the callbacks have run.
+  // `registerOnTermination`: refused once the callbacks have run. The
+  // refused callback is dropped before the refusal returns.
   action register(c: str): bool = all {
     allCallbacks.contains(c), not(callbacks.indices().exists(i => callbacks[i] == c)),
     not(logged(log, refusal.get(c))),
     callbacks' = if (callbacksRan) callbacks else callbacks.append(c),
-    log' = if (callbacksRan) log.append(refusal.get(c)) else log,
+    log' = if (callbacksRan) log.append(disposal.get(c)).append(refusal.get(c)) else log,
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
     callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
   }
@@ -216,6 +224,15 @@ module system_termination {
     log' = log, requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
     callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
   }
+  // Before #1414: the refused callback is dropped while the system holds its
+  // executor, so a `Drop` that calls the system back never returns and the
+  // caller never sees the refusal. It is not a `step`.
+  action registerCallbackBugDroppedInTheLock(c: str): bool = all {
+    region == "none", callbacksRan, allCallbacks.contains(c), not(logged(log, refusal.get(c))),
+    callbacks' = callbacks, log' = log.append(refusal.get(c)),
+    requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
+  }
   action release = all {
     region == "receive",
     region' = "none", reserved' = reserved, log' = log.append("receiveReturns"),
@@ -249,6 +266,10 @@ module system_termination {
   // Every accepted callback has run once the callbacks have started: a
   // registration from a callback is refused.
   val registrationClosedInCallbacks = callbacksRan implies callbacks.indices().forall(i => logged(log, callbacks[i]))
+  // A refused callback has been dropped, and its `Drop` has returned, by the
+  // time the caller sees the refusal (#1414).
+  val refusedCallbackDropped =
+    allCallbacks.forall(c => logged(log, refusal.get(c)) implies before(log, disposal.get(c), refusal.get(c)))
   // The part of `invariant` about a call back from the `receive`, in the
   // operators `quint verify` takes (#1288). The callbacks run only after
   // thirteen steps, deeper than `quint verify` ends in time, so
@@ -262,6 +283,7 @@ module system_termination {
     receiveReentryInvariant,
     region == "callbacks" implies callbacksRan,
     registrationClosedInCallbacks,
+    refusedCallbackDropped,
     sgPhase == "active" or sgPhase == "terminating" or sgPhase == "stopped",
     sgPhase == "active" implies hooks == registrations.exclude(dead),
     sgPhase == "terminating" implies (requested == System and userFinished),
@@ -298,7 +320,7 @@ module system_termination {
     .then(finish("root")).then(runCallbacks).then(callbacksReturn).then(completeWhenTerminated)
     .then(registerCallback("cbC"))
     .expect(complete and outcome == "ok" and invariant
-      and log.slice(log.length() - 4, log.length()) == ["cbB", "cbA", "whenTerminated", "refused:cbC"])
+      and log.slice(log.length() - 5, log.length()) == ["cbB", "cbA", "whenTerminated", "disposed:cbC", "refused:cbC"])
   run terminationHooksTest = init
     .then(registerHook("hookA")).then(registerHook("hookB"))
     .then(request(System)).then(postStop).then(closeRef)
@@ -375,7 +397,7 @@ module system_termination {
     .then(completeWhenTerminated)
     .expect(complete and outcome == "ok" and invariant and log == [
       "receive", "receiveReturns", "postStop", "handler", "closeRef", "leaf", "sibling", "parent", "user",
-      "systemChild", "system", "root", "cbB", "cbA", "refused:cbC", "whenTerminated",
+      "systemChild", "system", "root", "cbB", "cbA", "disposed:cbC", "refused:cbC", "whenTerminated",
     ])
   // Before #708: `terminate()` from the `receive` ends the system on the
   // spot, and the caller's `postStop` runs before its `receive` returns.
@@ -391,4 +413,13 @@ module system_termination {
     .then(finish("systemChild")).then(finish("system"))
     .then(finish("root")).then(runCallbacks)
     .then(reenterRegisterBugAccepted("cbB")).expect(not(registrationClosedInCallbacks) and not(invariant))
+  // Before #1414: a registration after the end is refused, but the refused
+  // callback's `Drop` never returned.
+  run refusedCallbackDroppedInTheLockTest = init
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).then(runCallbacks).then(callbacksReturn).then(completeWhenTerminated)
+    .then(registerCallbackBugDroppedInTheLock("cbC")).expect(not(refusedCallbackDropped) and not(invariant))
 }

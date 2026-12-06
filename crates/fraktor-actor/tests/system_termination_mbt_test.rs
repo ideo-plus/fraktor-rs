@@ -38,6 +38,8 @@
 // handler, and termination notices from a watcher in a second system. Each
 // termination callback records its name, a refused registration records
 // `refused:` and the name, and a waker records `whenTerminated` on completion.
+// Each callback's capture calls the system back from its `Drop` when the
+// callback never ran, then records `disposed:` and the name (#1414).
 // The replay also checks which hooks have stopped, how many `TerminationHook`
 // messages reached each hook, and the system's completion and outcome.
 // The sources in Pekko v2.0.0 are the ones `system_termination_test.rs`
@@ -203,13 +205,19 @@ impl Callbacks {
     let log = self.log.clone();
     let system = self.system.lock().expect("the handle").clone().expect("the replay set the handle");
     let reentry = self.from_callback.lock().expect("the name").take();
+    let disposal = Disposal::new(&name, &log, &system);
     move || {
+      disposal.ran();
       log.push(name);
       if let Some(other) = reentry {
         let accepted = system.register_on_termination({
           let log = log.clone();
           let other = other.clone();
-          move || log.push(other)
+          let disposal = Disposal::new(&other, &log, &system);
+          move || {
+            disposal.ran();
+            log.push(other);
+          }
         });
         if accepted.is_err() {
           log.push(format!("refused:{other}"));
@@ -221,6 +229,35 @@ impl Callbacks {
   fn record_refusal(&self, name: &str, accepted: bool) {
     if !accepted {
       self.log.push(format!("refused:{name}"));
+    }
+  }
+}
+
+/// The capture of a termination callback. Dropped without the callback
+/// having run, it calls the system back, as a capture that holds the system
+/// may, and records `disposed:` and the name once that call has returned.
+struct Disposal {
+  name: Option<String>,
+  log: Log,
+  system: WeakActorSystem,
+}
+
+impl Disposal {
+  fn new(name: &str, log: &Log, system: &WeakActorSystem) -> Self {
+    Self { name: Some(name.to_string()), log: log.clone(), system: system.clone() }
+  }
+
+  fn ran(mut self) {
+    self.name = None;
+  }
+}
+
+impl Drop for Disposal {
+  fn drop(&mut self) {
+    if let Some(name) = self.name.take() {
+      let refused = self.system.register_on_termination(|| {}).is_err();
+      assert!(refused, "the system drops a callback it never ran only after refusing it");
+      self.log.push(format!("disposed:{name}"));
     }
   }
 }
@@ -824,5 +861,20 @@ fn system_termination_replay_rejects_the_register_from_a_callback_mutant() {
     include_str!("system_termination_register_from_a_callback_traces.json"),
     &[("terminateFromReceiveTest", "completeWhenTerminated", &["log"])],
     |run, difference| assert_log_counts_of(run, difference, "refused:cbC", (0, 1)),
+  );
+}
+
+// Negative control (#1414): a copy whose refused callback is dropped while the
+// system holds its executor, so the capture's `Drop` never returns. The
+// system drops it once it has let go, and the `Drop` records its return.
+#[test]
+fn system_termination_replay_rejects_the_refused_callback_dropped_in_the_lock_mutant() {
+  assert_rejects_with(
+    include_str!("system_termination_refused_callback_dropped_in_the_lock_traces.json"),
+    &[
+      ("ordinaryTest", "registerCallback(\"cbC\")", &["log"]),
+      ("terminateFromReceiveTest", "completeWhenTerminated", &["log"]),
+    ],
+    |run, difference| assert_log_counts_of(run, difference, "disposed:cbC", (0, 1)),
   );
 }

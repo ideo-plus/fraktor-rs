@@ -40,7 +40,7 @@ impl BoundedQueue {
   /// Creates an empty queue that holds at most `capacity` envelopes, guarded
   /// by a lock from `locks`. A capacity of 0 rejects every envelope.
   pub fn new(capacity: usize, locks: &dyn LockFactory) -> Self {
-    Self { capacity, envelopes: LockCell::new(locks.new_lock(), VecDeque::new()) }
+    Self { capacity, envelopes: LockCell::new(locks.new_lock(), "BoundedQueue::envelopes", VecDeque::new()) }
   }
 }
 

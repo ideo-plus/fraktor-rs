@@ -1,6 +1,5 @@
 {
   "issue": 1192,
-  "tracking_issue": 1353,
   "behavior": "test actor（TestProbe と TestKit の testActor）は Identify に自分を名乗る ActorIdentity を返し、Kill で止まる。Identify と Kill は受信キューに入らない。何で止まっても、受信キューに残る各メッセージを DeadLetter として dead letters に送る",
   "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
   "module": "test_actor_auto_receive",
@@ -26,8 +25,12 @@
       "detail": "修正前は identifyIsAnsweredByTheTargetTest の sendIdentify の段で identified=0 のまま（Identify が受信キューに入る）になり、正の run の再生が失敗した。3 つの負の対照も、修正前の probe が変異の側に従ったため失敗した",
       "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47493183645/job/145590320626"
     },
-    "pending": {
-      "quint": "変異 3 つは fixture の変異として持ち、仕様の run にはしていない。queue_is_kept は手元の quint run（--max-steps 8、--max-samples 2000）で invariant の違反になることを確かめたが、CI の記録はない。identify_is_a_message と kill_is_a_message は invariant では捕えず、Rust の再生だけが退ける"
+    "quint": {
+      "target": "bug-1192",
+      "run": "bugQueueIsKeptTest",
+      "invariant": "queueLeftToDeadLetters",
+      "detail": "修正前を表す stopBugKeepsTheQueue は止まった target の受信キューを dead letters に送らず、queueLeftToDeadLetters と invariant が破れることを、quint test の run が expect(not(...)) で示して通った。identify_is_a_message と kill_is_a_message は invariant では捕えず、Rust の再生が退ける",
+      "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487643"
     }
   }
 }

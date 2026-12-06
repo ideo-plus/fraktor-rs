@@ -42,7 +42,7 @@ pub struct LoggerQueue {
 impl LoggerQueue {
   /// Creates an empty logger queue guarded by a lock from `locks`.
   pub fn new(locks: &dyn LockFactory) -> Self {
-    Self { envelopes: LockCell::new(locks.new_lock(), VecDeque::new()) }
+    Self { envelopes: LockCell::new(locks.new_lock(), "LoggerQueue::envelopes", VecDeque::new()) }
   }
 
   /// Drains all remaining envelopes and emits every [`LogEvent`] with

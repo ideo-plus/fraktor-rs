@@ -6,6 +6,8 @@
 
 ## 結論
 
+（追記、#1394）T1 の束（#1394）で typed の系・`ActorTestKit`・`TestProbe` を足し、下の表で T1 だけを待つ8件を `crates/fraktor-testkit-typed/tests/typed/stash_spec.rs` に移した。残る11件の待ち先は、T4 が #1397、T5 が #1395、T7 が #1396 である。以下はこの PR の時点の記録である。
+
 `scaladsl/StashSpec`（19件）は、この PR では1件も移さない。どのケースも系に actor を spawn し、`TestProbe` で確かめる。typed にはまだ系も `TestProbe` も `Behaviors.supervise` も無い。`BehaviorTestKit` に書き換えると、試す対象が本物の actor cell ではなく stub の context になる。そのため #1273 の `ActorContextSpec` と同じく書き換えず、待つ束と理由を台帳に残す（中将の判断、2026-12-06）。
 
 `javadsl/StashBufferTest`（2件）は、Scala の `StashBufferSpec` に畳むかどうかがオーナーの判断待ちである。#1274 の `BehaviorTestKitTest` と一緒に伺う。決まるまで未移植に数える。

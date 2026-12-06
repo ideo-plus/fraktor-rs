@@ -1,6 +1,5 @@
 {
   "issue": 983,
-  "tracking_issue": 1353,
   "behavior": "致命的な失敗のあとの stop で、閉じた mailbox が返すセルの drop が panic しても、系に致命の印が残り、次の駆動で boundary を閉じて終了を完了させる",
   "spec": "crates/fraktor-actor/specs/fatal_stop_unwind.qnt",
   "module": "fatal_stop_unwind",
@@ -28,8 +27,12 @@
       "detail": "unwind の段で、変異 unwind_leaves_fatal_clear は fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear が再生を退けた",
       "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244"
     },
-    "pending": {
-      "before_fix": "with_permit を guard なしの stop_all に戻すと、正の再生は unwind の段で fatal=false になって落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
+    "before_fix": {
+      "target": "bug-983",
+      "replay": "fatal-stop-unwind-mutants",
+      "fixture_key": "dropPanicEndsAtTheNextDriveTest",
+      "detail": "変異 unwind_leaves_fatal_clear は、with_permit が guard なしで stop_all を呼んだ修正前の形を表し、unwind の段で fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear がその段で再生を退けた",
+      "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244"
     }
   }
 }

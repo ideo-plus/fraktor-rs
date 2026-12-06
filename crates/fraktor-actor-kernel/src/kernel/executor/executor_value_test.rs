@@ -6734,7 +6734,7 @@ mod closed_mailbox_system_messages {
     let event = AnyDeadLetter::from_message(&seen[0]).expect("a published dead letter");
     assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
     assert!(matches!(event.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
-    assert_eq!(event.sender(), &target);
+    assert_eq!(event.sender(), Some(&target));
     assert_eq!(event.recipient(), &target);
     let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), executor.dead_letters());
     let line = listener
@@ -6803,7 +6803,7 @@ mod closed_mailbox_system_messages {
     let is_suppressed = |m: &Message| executor.dead_letters_shared.is_suppressed(m);
     for event in [terminate, terminated_child] {
       assert!(matches!(event, AnyDeadLetter::Suppressed(_)), "expected SuppressedDeadLetter");
-      assert_eq!(event.sender(), &target);
+      assert_eq!(event.sender(), Some(&target));
       assert_eq!(event.recipient(), &dead_letters);
       assert!(listener.on_event(&event, Duration::ZERO, &is_suppressed).is_none());
     }
@@ -6826,7 +6826,7 @@ mod closed_mailbox_system_messages {
       .unwrap()
       .iter()
       .map(|message| AnyDeadLetter::from_message(message).expect("a dead letter event"))
-      .filter(|event| owner.is_none_or(|owner| event.recipient() == owner || event.sender() == owner))
+      .filter(|event| owner.is_none_or(|owner| event.recipient() == owner || event.sender() == Some(owner)))
       .map(|event| {
         if let Some(&text) = event.message().downcast_ref::<&'static str>() {
           Step::Text(text)
@@ -6970,13 +6970,13 @@ mod closed_mailbox_system_messages {
       let event = AnyDeadLetter::from_message(&message).expect("subscribed to both dead letter classes");
       if let Some(&text) = event.message().downcast_ref::<&'static str>() {
         assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
-        assert_eq!(event.sender(), &original_sender);
+        assert_eq!(event.sender(), Some(&original_sender));
         assert_eq!(event.recipient(), &target);
         recorded.lock().unwrap().push((text, entry_token.upgrade().is_some()));
         return;
       }
       let system = event.message().downcast_ref::<SystemMessage>().expect("system message or text");
-      assert_eq!(event.sender(), &target);
+      assert_eq!(event.sender(), Some(&target));
       let id = match system {
         | SystemMessage::Create => "Q1",
         | SystemMessage::Suspend => "Q2",
@@ -9351,12 +9351,12 @@ mod stage4c2_tests {
     let for_callback = std::sync::Arc::clone(&callback_runs);
     let dropped_while_unwinding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let capture = PanicsOnDrop(std::sync::Arc::clone(&dropped_while_unwinding));
-    executor
+    assert!(executor
       .register_system_termination(move || {
         let _capture = &capture;
         for_callback.fetch_add(1, Ordering::SeqCst);
       })
-      .unwrap();
+      .is_ok());
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();

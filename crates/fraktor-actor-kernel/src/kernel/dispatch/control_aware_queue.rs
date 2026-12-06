@@ -56,7 +56,10 @@ impl ControlAwareQueue {
   /// Creates an empty queue that sends the messages `is_control` accepts
   /// ahead of the others.
   pub fn new(is_control: impl Fn(&Message) -> bool + Send + Sync + 'static, locks: &dyn LockFactory) -> Self {
-    Self { is_control: Box::new(is_control), queues: LockCell::new(locks.new_lock(), Queues::default()) }
+    Self {
+      is_control: Box::new(is_control),
+      queues: LockCell::new(locks.new_lock(), "ControlAwareQueue::queues", Queues::default()),
+    }
   }
 }
 
