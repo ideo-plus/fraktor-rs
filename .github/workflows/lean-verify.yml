@@ -15,6 +15,7 @@ on:
       - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
       - crates/fraktor-actor-port/src/time.rs
       - tools/lean/**
+      - tools/syn-check/judge/**
       - .github/workflows/lean-verify.yml
   workflow_dispatch:
   schedule:
@@ -93,6 +94,15 @@ jobs:
           "$charon" cargo --preset=aeneas --start-from="$CHILD_SELECTION_START" --rustc-arg=--cap-lints=warn \
             --dest-file "$out/ChildSelection.llbc" -- -p fraktor-actor-kernel
 
+      # The judge of syn-check's lock-callback (a) (#1591): rules as data and
+      # the engine that reads them, proved in tools/lean/syn-check.
+      - name: Charon (syn-check judge)
+        working-directory: tools/syn-check/judge
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas \
+            --dest-file "$GITHUB_WORKSPACE/out/Judge.llbc" -- --lib
+
       - name: Aeneas
         working-directory: out
         run: |
@@ -102,6 +112,7 @@ jobs:
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_round_up RoundUp.llbc
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_token_bucket TokenBucket.llbc
           "$aeneas" -backend lean -no-progress-bar -loops-to-rec -dest gen_child_selection ChildSelection.llbc
+          "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -dest gen_syn_check Judge.llbc
 
       # The committed Lean records what the proofs were written against. The
       # proofs are checked against the regenerated Lean below, so a change
@@ -119,6 +130,7 @@ jobs:
             diff -u "$LEAN_DIR/RoundUp/$f.lean" "out/gen_round_up/$f.lean" | tee -a out/generated.diff || status=1
             diff -u "$LEAN_DIR/TokenBucket/$f.lean" "out/gen_token_bucket/$f.lean" | tee -a out/generated.diff || status=1
           done
+          diff -u "$LEAN_DIR/syn-check/SynCheck/Judge.lean" out/gen_syn_check/Judge.lean | tee -a out/generated.diff || status=1
           exit $status
 
       - name: Report a stale committed Lean
@@ -151,8 +163,16 @@ jobs:
           cp "$GITHUB_WORKSPACE/out/gen_child_selection/ChildSelection.lean" ChildSelection/Generated.lean
           cp "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/
           cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
+          cp "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
           lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
+
+      - name: Axioms of the syn-check judge's theorems
+        working-directory: ${{ env.LEAN_DIR }}
+        run: |
+          set -euo pipefail
+          lake env lean syn-check/Axioms.lean | tee "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"
+          if grep -n "sorryAx" "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"; then exit 1; fi
 
       - name: Hand-written model of round_up against the Rust code
         if: ${{ !cancelled() && steps.drift.outcome != '' }}

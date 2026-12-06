@@ -16,7 +16,7 @@ import sys
 
 import yaml
 
-from rollup import is_done, lineage_problems, load_nodes, load_retired
+from rollup import REPO_ROOT, is_done, ledger_repo_root, lineage_problems, load_nodes, load_retired
 
 
 def load_capabilities(path: str) -> dict[str, dict]:
@@ -25,7 +25,7 @@ def load_capabilities(path: str) -> dict[str, dict]:
     return {c["id"]: c for c in doc.get("capabilities") or []}
 
 
-def green_goals(nodes: list[dict], lineage: dict | None = None) -> set[str]:
+def green_goals(nodes: list[dict], lineage: dict | None = None, repo_root=REPO_ROOT) -> set[str]:
     """所属ノードがすべて完了したゴール（rollup の完了判定と同じ意味論）。
 
     rollup.is_done に加えて、退役と引き継ぎの記録に不足のあるノード（rollup.lineage_problems）を
@@ -40,7 +40,7 @@ def green_goals(nodes: list[dict], lineage: dict | None = None) -> set[str]:
         if n.get("goal"):
             by_goal[n["goal"]].append(n)
     return {g for g, members in by_goal.items()
-            if all(is_done(m) and m.get("id") not in lineage for m in members)}
+            if all(is_done(m, repo_root) and m.get("id") not in lineage for m in members)}
 
 
 def main() -> int:
@@ -52,7 +52,8 @@ def main() -> int:
 
     nodes = load_nodes(args.ledger)
     capabilities = load_capabilities(args.capabilities)
-    done = green_goals(nodes, lineage_problems(nodes, load_retired(args.ledger))) | {args.goal}
+    done = green_goals(nodes, lineage_problems(nodes, load_retired(args.ledger)),
+                       ledger_repo_root(args.ledger)) | {args.goal}
 
     members = [n for n in nodes if n.get("goal") == args.goal]
     if not members:

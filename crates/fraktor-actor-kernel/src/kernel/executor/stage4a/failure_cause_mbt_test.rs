@@ -28,11 +28,12 @@
 //!
 //! Every value a failure raises is a [`Token`] numbered in the order the
 //! values are raised, as the model numbers them. The replay compares the
-//! causes each decider received, read through [`FailureCause`], with the
-//! model's, before each input and at the end of the run.
+//! causes each decider received, and the reasons each `post_restart`
+//! received, read through [`FailureCause`], with the model's, before each
+//! input and at the end of the run.
 //!
-//! Each broken mode must first differ at the action and on the decider that
-//! the mode changes.
+//! Each broken mode must first differ at the action and on the decider or
+//! the hook that the mode changes.
 
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 
@@ -64,6 +65,8 @@ struct World {
 struct Seen {
   p_decider: Vec<Cause>,
   g_decider: Vec<Cause>,
+  p_post: Vec<Cause>,
+  c_post: Vec<Cause>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -123,6 +126,8 @@ struct Rejection<'a> {
 enum Difference {
   ParentDecider { model: Vec<Cause>, system: Vec<Cause> },
   GrandparentDecider { model: Vec<Cause>, system: Vec<Cause> },
+  ParentPostRestart { model: Vec<Cause>, system: Vec<Cause> },
+  ChildPostRestart { model: Vec<Cause>, system: Vec<Cause> },
 }
 
 /// The value every failure of the replay raises.
@@ -158,6 +163,8 @@ struct Script {
   next_value: i64,
   parent_decider: Vec<Cause>,
   grandparent_decider: Vec<Cause>,
+  parent_post_restart: Vec<Cause>,
+  child_post_restart: Vec<Cause>,
   child: Option<ActorRef>,
 }
 
@@ -232,8 +239,12 @@ impl Actor for Child {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
-    let ok = self.shared.lock().child_restarts.pop_front().unwrap_or(true);
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) {
+    let ok = {
+      let mut script = self.shared.lock();
+      script.child_post_restart.push(observed(reason));
+      script.child_restarts.pop_front().unwrap_or(true)
+    };
     if !ok {
       raise(&self.shared);
     }
@@ -265,7 +276,9 @@ impl Actor for Parent {
   ) {
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) {
+    self.shared.lock().parent_post_restart.push(observed(reason));
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let shared = self.shared.clone();
@@ -308,10 +321,20 @@ fn first_difference(model: &Seen, shared: &Shared) -> Option<Difference> {
   if model.p_decider != script.parent_decider {
     return Some(Difference::ParentDecider { model: model.p_decider.clone(), system: script.parent_decider.clone() });
   }
-  (model.g_decider != script.grandparent_decider).then(|| Difference::GrandparentDecider {
-    model: model.g_decider.clone(),
-    system: script.grandparent_decider.clone(),
-  })
+  if model.g_decider != script.grandparent_decider {
+    return Some(Difference::GrandparentDecider {
+      model: model.g_decider.clone(),
+      system: script.grandparent_decider.clone(),
+    });
+  }
+  if model.p_post != script.parent_post_restart {
+    return Some(Difference::ParentPostRestart {
+      model: model.p_post.clone(),
+      system: script.parent_post_restart.clone(),
+    });
+  }
+  (model.c_post != script.child_post_restart)
+    .then(|| Difference::ChildPostRestart { model: model.c_post.clone(), system: script.child_post_restart.clone() })
 }
 
 /// Replays one run and returns the first observation that differs.
@@ -390,6 +413,18 @@ fn failure_cause_replay_rejects_each_broken_mode() {
           model: alloc::vec![thrown(1), Cause { kind: Kind::PostRestart, value: 2, original: 0 }],
           system: alloc::vec![thrown(1), Cause { kind: Kind::PostRestart, value: 2, original: 1 }],
         },
+      },
+    )],
+  );
+  assert_rejects_mode(
+    "PostRestartWithoutCause",
+    include_str!("../../../../../fraktor-actor/tests/failure_cause_post_restart_without_cause_traces.json"),
+    &[(
+      "restartHandsTheThrownValueToTheHooksTest",
+      &Rejection {
+        index: 3,
+        action: "restartChild(true)",
+        difference: Difference::ChildPostRestart { model: alloc::vec![thrown(0)], system: alloc::vec![thrown(1)] },
       },
     )],
   );

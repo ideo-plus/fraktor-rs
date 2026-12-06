@@ -16,7 +16,6 @@
 
 //! Immutable value describing where an actor system listens.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use core::{cmp::Ordering, fmt};
@@ -108,12 +107,15 @@ impl Address {
     self.host.as_deref().is_some_and(|host| host.rsplit('.').next().is_some_and(|last| last.contains('_')))
   }
 
-  /// Returns an error when the host contains characters a URI would reject.
-  pub fn check_host_characters(&self) -> Result<(), String> {
-    if self.has_invalid_host_characters() {
-      Err(format!("Using invalid host characters '{:?}' in the Address is not allowed.", self.host))
-    } else {
-      Ok(())
+  /// Checks that the host contains no characters a URI would reject.
+  ///
+  /// # Panics
+  ///
+  /// Panics when [`Self::has_invalid_host_characters`] holds. The message
+  /// prints the host as Scala prints the `Option` the original formats.
+  pub fn check_host_characters(&self) {
+    if let Some(host) = self.host.as_deref().filter(|_| self.has_invalid_host_characters()) {
+      panic!("requirement failed: Using invalid host characters 'Some({host})' in the Address is not allowed.");
     }
   }
 

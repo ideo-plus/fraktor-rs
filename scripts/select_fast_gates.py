@@ -95,6 +95,7 @@ PYTHON_TESTS = (
         "ledger/*", ".takt/*", ".github/workflows/*", ".gitignore", "crates/*",
         "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
     )),
+    PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
     PythonTest("ledger/tools/retired_lineage_test.py", yaml=True),
     PythonTest("ledger/tools/reverify_against_test.py", yaml=True),
     PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),
