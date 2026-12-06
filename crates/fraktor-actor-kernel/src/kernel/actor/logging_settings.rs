@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The logging settings of an actor system.
+
+use crate::kernel::actor::logging::LogLevel;
+
+/// The `pekko.loglevel` that an actor system sets on its event stream when it
+/// starts.
+///
+/// Mirrors `ActorSystem.Settings.LogLevel`, which `LoggingBus.startDefaultLoggers`
+/// applies to the system's event stream at start (`event/Logging.scala`). The
+/// port has no configuration layer, so the value is handed in as a typed setup
+/// value, which
+/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// reads before any actor starts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoggingSettings {
+  log_level: LogLevel,
+}
+
+impl crate::kernel::setup::Setup for LoggingSettings {}
+
+impl Default for LoggingSettings {
+  fn default() -> Self {
+    Self::defaults()
+  }
+}
+
+impl LoggingSettings {
+  /// Returns the settings Pekko's `reference.conf` gives by default:
+  /// `pekko.loglevel = "INFO"`.
+  pub const fn defaults() -> Self {
+    Self { log_level: LogLevel::Info }
+  }
+
+  /// Returns a copy of these settings with `pekko.loglevel` set to `level`.
+  #[must_use]
+  pub const fn with_log_level(mut self, level: LogLevel) -> Self {
+    self.log_level = level;
+    self
+  }
+
+  /// Returns `pekko.loglevel`.
+  pub const fn log_level(&self) -> LogLevel {
+    self.log_level
+  }
+}

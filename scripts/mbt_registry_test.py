@@ -117,6 +117,17 @@ class SplitTests(unittest.TestCase):
         key = lambda entry: entry["spec"]  # noqa: E731
         self.assertEqual(sorted(specs, key=key), sorted(expected, key=key))
 
+    def test_quint_manifest_for_one_spec_has_only_that_spec(self):
+        expected = json.loads((ROOT / mbt_registry.QUINT_FILE).read_text())["specs"][1]
+        mbt_registry.split(self.root)
+        output = self.root / "out/manifest.json"
+        command = ["--root", str(self.root), "quint-manifest", str(output), "--spec"]
+        self.assertEqual(mbt_registry.main([*command, expected["spec"]]), 0)
+        self.assertEqual(json.loads(output.read_text())["specs"], [expected])
+        output.unlink()
+        self.assertEqual(mbt_registry.main([*command, "crates/none/specs/none.qnt"]), 1)
+        self.assertFalse(output.exists())
+
 
 class ParallelBranchTests(unittest.TestCase):
     """Two PRs that each register a different entry merge without a conflict."""

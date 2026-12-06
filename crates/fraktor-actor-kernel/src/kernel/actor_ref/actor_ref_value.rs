@@ -300,6 +300,15 @@ impl ActorRef {
     self.kind.log_class()
   }
 
+  /// Compares this reference with `other` as Pekko's `ActorRef.compareTo`
+  /// does: by [`ActorPath::compare_to`], then by the `uid` of the incarnation.
+  ///
+  /// The order is not an [`Ord`] because it disagrees with the equality of
+  /// handles, which compares the handle identity rather than the path.
+  pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
+    self.path.compare_to(&other.path).then_with(|| self.uid.cmp(&other.uid))
+  }
+
   /// Returns the path of the actor.
   pub fn path(&self) -> ActorPath {
     (*self.path).clone()
