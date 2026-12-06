@@ -556,7 +556,7 @@ impl ByteString {
       return (from <= len).then_some(from);
     }
     let last_start = len.checked_sub(slice.len())?;
-    (from..=last_start).find(|&start| self.matches_at(start, slice))
+    self.with_contiguous(|bytes| (from..=last_start).find(|&start| bytes[start..].starts_with(slice)))
   }
 
   /// Returns the index at which `slice` last appears.
@@ -580,7 +580,7 @@ impl ByteString {
       return Some(end.min(len));
     }
     let last_start = len.checked_sub(slice.len())?.min(end);
-    (0..=last_start).rev().find(|&start| self.matches_at(start, slice))
+    self.with_contiguous(|bytes| (0..=last_start).rev().find(|&start| bytes[start..].starts_with(slice)))
   }
 
   /// Returns whether this byte string starts with `bytes`.
@@ -610,7 +610,18 @@ impl ByteString {
   // Whether the bytes from `start` on begin with `needle`; `start +
   // needle.len()` is at most the length.
   fn matches_at(&self, start: usize, needle: &[u8]) -> bool {
-    self.iterator().skip(start).take(needle.len()).eq(needle.iter().copied())
+    self.slice(start, start + needle.len()).iterator().eq(needle.iter().copied())
+  }
+
+  // Runs `f` over the bytes as one slice: the shared array itself when there is
+  // at most one part, otherwise one copy made for the whole search, so that a
+  // search does not read the bytes again for each candidate.
+  fn with_contiguous<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+    match self.chunks.as_slice() {
+      | [] => f(&[]),
+      | [chunk] => f(chunk.as_slice()),
+      | _ => f(&self.to_vec()),
+    }
   }
 
   /// Returns whether a byte equal to `elem` is present.
