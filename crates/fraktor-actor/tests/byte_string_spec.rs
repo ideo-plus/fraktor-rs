@@ -2081,7 +2081,7 @@ mod fixed_cases {
   mod equality {
     use std::collections::HashSet;
 
-    use super::{copy_of, hash_of, join, sliced, whole, ByteString};
+    use super::{copy_of, hash_of, hash_of_bytes, join, sliced, whole, ByteString};
 
     const SIZES: [usize; 17] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, 128, 1000];
 
@@ -2174,6 +2174,23 @@ mod fixed_cases {
       assert_ne!(None, Some(bs));
     }
 
+    // "hold against other Seq[Byte] implementations" (L2017). `Vector` is
+    // `Vec<u8>` and `List` is `[u8]`. Pekko's hash code agrees with the
+    // `Vector`'s; here the `Hash` value agrees with the `Vec<u8>`'s.
+    #[test]
+    fn holds_against_other_seq_byte_implementations() {
+      for size in SIZES {
+        let bytes = sample(size);
+        for (name, bs) in representations(&bytes) {
+          assert!(bs == bytes, "size {size}, {name}");
+          assert!(bytes == bs, "size {size}, {name}");
+          assert!(bs == bytes[..], "size {size}, {name}");
+          assert!(bytes[..] == bs, "size {size}, {name}");
+          assert_eq!(hash_of(&bs), hash_of_bytes(&bytes), "size {size}, {name}");
+        }
+      }
+    }
+
     // "agree with hashCode for all internal representations" (L1966)
     #[test]
     fn agrees_with_hash_code_for_all_internal_representations() {
@@ -2199,6 +2216,12 @@ mod fixed_cases {
 
   // Original: `hashCode`, here the value of `Hash` under `DefaultHasher`.
   fn hash_of(value: &ByteString) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+  }
+
+  fn hash_of_bytes(value: &Vec<u8>) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()

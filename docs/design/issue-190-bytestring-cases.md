@@ -1,6 +1,6 @@
 # ByteStringSpec のケースと公開 API の対応
 
-Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件と、数行で足せる公開 API（`contains`、`map`、`Hash`、`ByteStringBuilder::is_empty`）を足して7件、検索と照合の公開 API を足して15件、範囲付きの `decodeString` を足して5件、コピー元の位置付きの `copyToArray` を足して5件、位置を指定した整数の読み取りを足して7件、`toArrayUnsafe` を足して1件を移植し、残りは106件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
+Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件と、数行で足せる公開 API（`contains`、`map`、`Hash`、`ByteStringBuilder::is_empty`）を足して7件、検索と照合の公開 API を足して15件、範囲付きの `decodeString` を足して5件、コピー元の位置付きの `copyToArray` を足して5件、位置を指定した整数の読み取りを足して7件、`toArrayUnsafe` を足して1件、バイト列との等価を足して1件を移植し、残りは105件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
 
 ## #704 で移植した22件
 
@@ -52,7 +52,7 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 2399、2406 | `iterator().for_each(…)`、`iterator().fold(…)` |
 | 2411、2417、2428、2439、2447 | `to_vec`、`slice`、`take`、`drop`、`grouped`、`copy_to_array` |
 
-## #190 の続きで移植した75件
+## #190 の続きで移植した76件
 
 原典のメソッドに当たる公開 API があるケースだけを移した。別の API で代わりに確かめられても、原典のメソッドに当たる API が無いケースは移さず、下の未移植に残した（たとえば `lastIndexOf` を `index_of` で、範囲付きの `decodeString` を `slice(…).decode_string()` で書くことはしない）。Scala の列や反復子から受け継いだ汎用の操作（`foreach`、`toSeq`、`length`、`duplicate`、`takeWhile` など）は、群1と同じく Rust の `Iterator` の操作に対応させた。
 
@@ -76,14 +76,14 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 1770、1793、1805、1812、1822 | `copy_to_array_from(src_offset, dest, dest_offset, len)`（続きの PR で足した）。範囲外の位置は何も写さず `0` を返す。原典の負の `srcOffset`・`destOffset`・`len`（結果は `0`）は `usize` で書けないので外した |
 | 2541、2563、2587、2611、2623、2643、2663 | `read_short_be`・`read_short_le`・`read_int_be`・`read_int_le`・`read_long_be`・`read_long_le`（続きの PR で足した）。原典の `IndexOutOfBoundsException` は panic で、試験は呼び出しごとに `catch_unwind` で確かめる。位置の `-1` は `usize::MAX` |
 | 2529 | `to_array_unsafe`（続きの PR で足した）。単一の配列全体ならその配列を共有して返す。`theSameInstanceAs` はポインタと長さの一致 |
+| 2017 | `PartialEq<[u8]>`・`PartialEq<Vec<u8>>` と逆向き（続きの PR で足した）。原典の `Vector`・`List` は `Vec<u8>`・`[u8]`。`hashCode` の一致は、`DefaultHasher` で同じバイト列の `Vec<u8>` と同じ値になることで確かめる（`Hash` は長さと各バイトを順に書くので、続けて書いた値を区切りによらず同じに扱う `DefaultHasher` では一致する） |
 
-## 未移植の106件
+## 未移植の105件
 
-原典のメソッドに当たる公開 API が無い99件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement #1400 に分けた（オーナーの判断）。
+原典のメソッドに当たる公開 API が無い98件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement #1400 に分けた（オーナーの判断）。
 
 | 群 | 件数 | 原典の行 | 足りない公開 API |
 |---|---|---|---|
-| バイト列との等価 | 1 | 2017 | バイト列（`[u8]`・`Vec<u8>`）との等価と、同じバイト列と同じハッシュ |
 | 位置を指定した整数の読み取り | 1 | 2901 | 2901 は `copyToBuffer` による（`copyToBuffer` と一緒に移す） |
 | `copyToBuffer` | 3 | 3210、3222、3287 | `copyToBuffer(buffer)`、`copyToBuffer(buffer, offset)` |
 | `ByteIterator` の読み出し | 20 | 3038、3048、3067、3138、3153、3166、3174、3182、3348、3357、3367、3372、3377、3382、3387、3392、3397、3402、3407、3412 | `head`、`hasNext`、`span`、`copyToArray`、`getBytes`、`getByteString`、`asInputStream`、`getShorts`・`getInts`・`getLongs`、`getFloat`・`getDouble` と配列版 |

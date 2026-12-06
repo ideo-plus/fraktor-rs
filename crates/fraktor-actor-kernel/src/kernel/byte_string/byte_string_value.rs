@@ -1031,6 +1031,32 @@ impl PartialEq for ByteString {
 
 impl Eq for ByteString {}
 
+/// Compares with the bytes of a slice, as Pekko's `equals` compares with any
+/// `Seq[Byte]` of the same bytes.
+impl PartialEq<[u8]> for ByteString {
+  fn eq(&self, other: &[u8]) -> bool {
+    self.iterator().eq(other.iter().copied())
+  }
+}
+
+impl PartialEq<ByteString> for [u8] {
+  fn eq(&self, other: &ByteString) -> bool {
+    other == self
+  }
+}
+
+impl PartialEq<Vec<u8>> for ByteString {
+  fn eq(&self, other: &Vec<u8>) -> bool {
+    self == other.as_slice()
+  }
+}
+
+impl PartialEq<ByteString> for Vec<u8> {
+  fn eq(&self, other: &ByteString) -> bool {
+    other == self.as_slice()
+  }
+}
+
 /// Hashes the bytes in order, one at a time, so that equal byte strings hash
 /// alike however their arrays are split, as Pekko's `hashCode` does.
 impl Hash for ByteString {
