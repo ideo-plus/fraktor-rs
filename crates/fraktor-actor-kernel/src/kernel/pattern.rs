@@ -33,6 +33,8 @@ mod error_message;
 #[cfg(feature = "blocking-api")]
 mod non_positive_ask_timeout_error;
 mod pipe;
+mod reply_outcome;
+mod reply_sink;
 mod retry;
 #[cfg(feature = "blocking-api")]
 mod status_ask_error;
@@ -42,6 +44,7 @@ mod status_ask_future;
 mod status_reply;
 #[cfg(feature = "blocking-api")]
 mod status_reply_ack;
+mod temporary_reply;
 
 #[cfg(feature = "blocking-api")]
 pub use ask_error::AskError;
@@ -54,6 +57,8 @@ pub use error_message::ErrorMessage;
 #[cfg(feature = "blocking-api")]
 pub use non_positive_ask_timeout_error::NonPositiveAskTimeoutError;
 pub use pipe::{pipe_to, pipe_to_selection};
+pub(crate) use reply_outcome::ReplyOutcome;
+pub(crate) use reply_sink::ReplySink;
 pub use retry::{retry, retry_with};
 #[cfg(feature = "blocking-api")]
 pub use status_ask_error::StatusAskError;
@@ -63,3 +68,4 @@ pub use status_ask_future::StatusAskFuture;
 pub use status_reply::StatusReply;
 #[cfg(feature = "blocking-api")]
 pub use status_reply_ack::StatusReplyAck;
+pub(crate) use temporary_reply::TemporaryReply;
