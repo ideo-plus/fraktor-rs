@@ -11,7 +11,7 @@ quint-verify action runs the manifest with `mode: full`.
 
 It runs on a GitHub-hosted runner, so that a PR that changes no spec takes no
 self-hosted runner. The GitHub output gives the number of specs and a timeout
-of four minutes per spec.
+that covers each spec's full timeout and the setup.
 """
 
 from __future__ import annotations
@@ -30,7 +30,8 @@ import mbt_registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MINUTES_PER_SPEC = 4
-IMPORT_FROM = re.compile(r'^\s*(?:import|export)\s+[^\n]*?\bfrom\s+"([^"]+)"', re.MULTILINE)
+SETUP_MINUTES = 5
+IMPORT_FROM = re.compile(r'\b(?:import|export)\s+[\w.*]+(?:\s+as\s+\w+)?\s+from\s+"([^"]+)"')
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 
 
@@ -45,14 +46,26 @@ def imported(spec: str, text: str) -> set[str]:
 
 
 def affected(specs: list[str], changed: set[str], read) -> set[str]:
-    """The specs that are changed or import, directly or not, a changed `.qnt`."""
-    imports = {spec: imported(spec, read(spec) or "") for spec in specs}
-    hit = {spec for spec in specs if spec in changed}
-    while True:
-        more = {spec for spec in specs if spec not in hit and imports[spec] & (changed | hit)}
-        if not more:
-            return hit
-        hit |= more
+    """The specs that are changed or import, directly or through other files, a changed `.qnt`."""
+    imports: dict[str, set[str]] = {}
+
+    def reaches_change(path: str, seen: set[str]) -> bool:
+        if path in changed:
+            return True
+        if path in seen:
+            return False
+        seen.add(path)
+        if path not in imports:
+            imports[path] = imported(path, read(path) or "")
+        return any(reaches_change(target, seen) for target in imports[path])
+
+    return {spec for spec in specs if reaches_change(spec, set())}
+
+
+def job_minutes(specs: list[dict]) -> int:
+    """The job limit: each spec's full timeout, or four minutes if longer, and the setup."""
+    seconds = sum(max(entry.get("full_timeout_sec", entry.get("timeout_sec", 60)), MINUTES_PER_SPEC * 60) for entry in specs)
+    return -(-seconds // 60) + SETUP_MINUTES
 
 
 def select(base: list[dict], head: list[dict], changed: set[str], read) -> list[dict]:
@@ -85,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as output:
             output.write(f"count={len(specs)}\n")
-            output.write(f"minutes={max(1, len(specs)) * MINUTES_PER_SPEC + 5}\n")
+            output.write(f"minutes={job_minutes(specs)}\n")
             output.write(f"manifest={json.dumps({'specs': specs}, ensure_ascii=False)}\n")
     return 0
 

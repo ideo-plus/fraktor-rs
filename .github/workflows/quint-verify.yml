@@ -113,13 +113,16 @@ jobs:
 
   # Runs the specs the PR changes with full_max_steps and full_timeout_sec
   # (#1463): #1462 deadlocked only past the PR depth and #1476 ran past its
-  # full limit, and both were seen only by the weekly run. One job per run,
-  # about four minutes per spec, on the self-hosted runners (item 2257).
+  # full limit, and both were seen only by the weekly run. One job per run;
+  # its limit covers each spec's full_timeout_sec and the setup (item 2257).
   quint-verify-full-changed:
     name: Quint Verify (Full, changed specs)
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.full_count != '' && needs.changes.outputs.full_count != '0'
-    runs-on: ${{ fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') }}
+    # Only a PR from a branch of this repository, whose author can already
+    # push here, runs on the self-hosted runners; a PR from a fork runs on
+    # GitHub's.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     timeout-minutes: ${{ fromJSON(needs.changes.outputs.full_minutes) }}
     steps:
       - uses: actions/checkout@v4

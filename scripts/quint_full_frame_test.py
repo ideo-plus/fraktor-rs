@@ -73,6 +73,23 @@ class SelectTests(unittest.TestCase):
         head = [*self.base, entry("specs/new.qnt")]
         self.assertEqual(self.picked([], head), ["specs/new.qnt"])
 
+    def test_an_import_over_lines_counts(self):
+        self.files[self.OTHER] = 'module other {\n  import queue as q\n    from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_an_unregistered_file_in_between_is_followed(self):
+        self.files[self.OTHER] = 'module other {\n  import helper.* from "./helper"\n}\n'
+        self.files["specs/helper.qnt"] = 'module helper {\n  import queue.* from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
+    def test_an_import_cycle_ends(self):
+        self.files[self.QUEUE] = 'module queue {\n  import mailbox.* from "./mailbox"\n}\n'
+        self.assertEqual(self.picked(["specs/unrelated.qnt"]), [])
+
+    def test_the_job_limit_covers_each_full_timeout(self):
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=600)]), 15)
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt"), entry("b.qnt")]), 13)
+
     def test_other_files_pick_nothing(self):
         self.assertEqual(self.picked(["crates/a/src/lib.rs", "specs/notes.md"]), [])
 
@@ -111,7 +128,7 @@ class CliTests(unittest.TestCase):
                     sys.stdout = saved
             self.assertEqual(code, 0)
             lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
-            self.assertEqual((lines["count"], lines["minutes"]), ("1", "9"))
+            self.assertEqual((lines["count"], lines["minutes"]), ("1", "9"))  # 90 秒の full 枠は 4 分で数える
             self.assertEqual([item["spec"] for item in json.loads(lines["manifest"])["specs"]], ["specs/a.qnt"])
 
 
