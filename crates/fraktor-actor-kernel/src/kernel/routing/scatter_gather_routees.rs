@@ -53,6 +53,20 @@ impl ScatterGatherRoutees {
     request.pipe_to(sender);
   }
 
+  /// The system whose scheduler keeps the deadline of the ask to `routee`.
+  /// Pekko asks each routee with `ref.ask`, whose `PromiseActorRef` takes the
+  /// scheduler of the routee's provider (`pattern/AskSupport.scala` L379,
+  /// L725), so the deadline ends with the routee's system. A routee with no
+  /// system of its own, such as a function reference, uses the router's.
+  fn system_of(routee: &Routee, router_system: &Arc<SharedTables>) -> Arc<SharedTables> {
+    let routee_system = match routee {
+      | Routee::ActorRef(actor) => actor.system_tables(),
+      | Routee::ActorSelection(selection) => selection.anchor().system_tables(),
+      | Routee::Several(_) | Routee::Custom(_) | Routee::NoRoutee => None,
+    };
+    routee_system.unwrap_or_else(|| Arc::clone(router_system))
+  }
+
   fn ask(&self, routee: &Routee, message: &Message, request: &Arc<ScatterGatherRequest>, system: &Arc<SharedTables>) {
     let message_type = message.payload_type_name();
     let target = match routee {
@@ -73,7 +87,9 @@ impl ScatterGatherRoutees {
         "Timeout length must be positive, question not sent to [{target}]. Message of type [{message_type}]."
       ));
       request.complete(Message::new(Status::failure(cause)));
-    } else if let Some(reply) = ScatterGatherReply::start(system, request, self.within, target, message_type) {
+    } else if let Some(reply) =
+      ScatterGatherReply::start(&Self::system_of(routee, system), request, self.within, target, message_type)
+    {
       routee.send(message.clone(), reply);
     }
   }

@@ -26,8 +26,9 @@ use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
-use crate::kernel::sync::Arc;
+use crate::kernel::executor::SharedTables;
 use crate::kernel::sync::LockCell;
+use crate::kernel::sync::{Arc, Weak};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::WakeSignal;
 
@@ -50,6 +51,8 @@ pub(crate) struct ManualExecutor<C> {
   /// for a reply from an actor of the system finds them.
   #[cfg(feature = "blocking-api")]
   wait_drivers: Option<Arc<WaitDrivers>>,
+  /// The tables of the system this dispatcher belongs to, set once they exist.
+  owner: Option<Arc<spin::Once<Weak<SharedTables>>>>,
 }
 
 impl<C: MailboxCell> ManualExecutor<C> {
@@ -65,7 +68,20 @@ impl<C: MailboxCell> ManualExecutor<C> {
       pending_dwms: AtomicUsize::new(0),
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      owner: None,
     }
+  }
+
+  /// The dispatcher, knowing the slot that will hold its system's tables.
+  pub(crate) fn with_owner(mut self, owner: Arc<spin::Once<Weak<SharedTables>>>) -> Self {
+    self.owner = Some(owner);
+    self
+  }
+
+  /// Returns the tables of the system this dispatcher belongs to, while the
+  /// system exists.
+  pub(crate) fn system_tables(&self) -> Option<Arc<SharedTables>> {
+    self.owner.as_ref()?.get()?.upgrade()
   }
 
   /// The dispatcher, knowing the contexts whose blocking waits may drive its

@@ -352,7 +352,7 @@ fn cancelling_a_rebased_scatter_gather_timeout_releases_its_captures() {
   let cancelled = Arc::new(AtomicBool::new(false));
   let capture = Arc::new(ReenterOnDrop { executor: executor.self_shared(), cancelled: cancelled.clone() });
   let captured = Arc::downgrade(&capture);
-  let expire = Box::new(move |_: crate::kernel::executor::ScatterGatherTimeoutEnd| drop(capture));
+  let expire = Box::new(move || drop(capture));
   let key = executor.arm_scatter_gather_timeout(Duration::from_secs(5), expire).expect("gather timer starts");
 
   executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(100)))));
@@ -360,6 +360,48 @@ fn cancelling_a_rebased_scatter_gather_timeout_releases_its_captures() {
   executor.cancel_scatter_gather_timeout(key);
   assert!(captured.upgrade().is_none(), "cancellation drops the callback captures");
   assert!(cancelled.load(Ordering::Acquire), "a capture can reenter the executor after removal");
+}
+
+// #1452: the termination drops a scatter-gather deadline that is not due
+// without running it, outside the executor's lock, and a later cancel of it
+// still succeeds, so a reply or a stop can end its reply address.
+#[test]
+fn terminating_the_system_drops_an_undue_gather_timeout_and_its_cancel_still_succeeds() {
+  struct ReenterOnDrop {
+    executor: Weak<SharedTables>,
+    reentered: Arc<AtomicBool>,
+  }
+
+  impl Drop for ReenterOnDrop {
+    fn drop(&mut self) {
+      if let Some(executor) = self.executor.upgrade() {
+        self.reentered.store(executor.earliest_timer_deadline().is_none(), Ordering::Release);
+      }
+    }
+  }
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(10)))));
+  let reentered = Arc::new(AtomicBool::new(false));
+  let ran = Arc::new(AtomicBool::new(false));
+  let capture = Arc::new(ReenterOnDrop { executor: executor.self_shared(), reentered: reentered.clone() });
+  let captured = Arc::downgrade(&capture);
+  let expire = {
+    let ran = ran.clone();
+    Box::new(move || {
+      ran.store(true, Ordering::Release);
+      drop(capture);
+    })
+  };
+  let key = executor.arm_scatter_gather_timeout(Duration::from_secs(5), expire).expect("gather timer starts");
+
+  executor.stop_all();
+
+  assert!(!ran.load(Ordering::Acquire), "the termination does not run a deadline that is not due");
+  assert!(captured.upgrade().is_none(), "the termination drops the deadline's captures");
+  assert!(reentered.load(Ordering::Acquire), "a capture can reenter the executor when it is dropped");
+  assert!(executor.cancel_scatter_gather_timeout(key), "cancelling the discarded deadline succeeds");
+  assert!(!executor.cancel_scatter_gather_timeout(key), "it succeeds once");
 }
 
 #[test]

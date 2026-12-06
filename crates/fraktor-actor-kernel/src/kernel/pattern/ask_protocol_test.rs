@@ -261,3 +261,52 @@ fn a_reply_recorded_before_the_deadline_keeps_the_reply() {
 
   assert!(matches!(future.slot.lock().outcome, Some(super::AskOutcome::Reply { .. })), "the reply came in time");
 }
+
+// #1452: the deadline of an ask rides on the scheduler of the asked actor's
+// system, whose close drops it (`LightArrayRevolverScheduler.scala` L188-210,
+// `AskSupport.scala` L379, L725-741). An ask that is pending when that system
+// terminates never expires; one past its deadline expires as at its time.
+
+#[test]
+fn an_ask_pending_at_its_systems_termination_keeps_no_deadline() {
+  let mut system = system();
+  let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  let (recipient, received) = recorder(&mut observer, &future.slot);
+  future.pipe_to(recipient);
+  assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
+
+  drop(system.terminate());
+  assert_eq!(armed_decisions(), 0, "the termination stops the ask's deadline");
+
+  advance_manual_clock(TIMEOUT * 2);
+  run_due_decisions();
+  assert!(!future.is_completed(), "the ask stays pending past its deadline");
+  observer.run_until_idle();
+  assert!(received.lock().unwrap().is_empty(), "the piped recipient gets nothing");
+
+  let reply = Arc::downgrade(future.reply.as_ref().expect("the ask has a reply address"));
+  drop(future);
+  assert!(reply.upgrade().is_none(), "the stopped deadline no longer holds the ask");
+  drop(observer.terminate());
+}
+
+#[test]
+fn an_ask_past_its_deadline_at_its_systems_termination_expires() {
+  let mut system = system();
+  let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  let (recipient, received) = recorder(&mut observer, &future.slot);
+  future.pipe_to(recipient);
+  advance_manual_clock(TIMEOUT);
+
+  drop(system.terminate());
+  observer.run_until_idle();
+
+  let received = received.lock().unwrap();
+  assert_eq!(received.len(), 1, "the expiry is piped once");
+  assert!(is_timed_out_failure(&received[0].0), "the expiry is piped as Status::failure");
+  drop(observer.terminate());
+}

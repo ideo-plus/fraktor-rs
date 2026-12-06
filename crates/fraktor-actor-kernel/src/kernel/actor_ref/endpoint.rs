@@ -38,6 +38,9 @@ pub(crate) struct RoutedBoundary {
   /// The system's gate, when the boundary is the one the system was created
   /// with (a guardian).
   pub(crate) gate: Option<BoundaryGate>,
+  /// The tables of the system that created the handle, when it is a function
+  /// reference of that system.
+  pub(crate) owner: Option<Weak<SharedTables>>,
 }
 
 impl RoutedBoundary {

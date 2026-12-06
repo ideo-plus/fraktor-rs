@@ -26,6 +26,13 @@
 //! L742-745). ScatterGatherFirstCompleted asks each routee through the same
 //! reply address, so its asker is checked the same way.
 //!
+//! When the system whose scheduler keeps the deadline terminates, the ask
+//! never expires and the watcher hears nothing, as the run against Pekko
+//! showed (https://github.com/ideo-plus/fraktor-rs/pull/1446#issuecomment-7449493276):
+//! the scheduler close drops the timeout, which is not `TaskRunOnClose`
+//! (`LightArrayRevolverScheduler.scala` L188-210, `AskSupport.scala`
+//! L727-741). An answer that comes later still completes the ask (#1452).
+//!
 //! These cases are not ported from a single Pekko spec file and are not
 //! counted in the ledger.
 
@@ -125,6 +132,47 @@ fn an_answered_ask_in_a_running_system_completes_and_tells_the_watcher() {
   fixture.finish();
 }
 
+// Long enough that the setup always ends before the deadline, so the ask is
+// still pending when its system terminates.
+const TERMINATED_ASK: Duration = Duration::from_secs(1);
+
+#[test]
+fn an_ask_in_a_terminated_system_stays_pending_past_its_deadline_and_tells_no_watcher() {
+  let mut fixture = start_ask("AskTerminated", TERMINATED_ASK);
+
+  fixture.asking.terminate();
+  std::thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
+  let outcome = fixture.pending.try_await_result(Duration::from_millis(100));
+  assert!(matches!(outcome, Err(AskError::WaitTimedOut)), "expected the ask to stay pending, got {outcome:?}");
+  assert!(!fixture.pending.is_completed(), "the ask stays pending past its deadline");
+  fixture.watcher.expect_no_message(Duration::from_millis(100));
+
+  fixture.reply_address.tell("answer", fixture.watching.system().dead_letters());
+  let answer = fixture.pending.try_await_result(WAIT).expect("a later answer completes the ask");
+  assert_eq!(answer.downcast_ref::<&str>(), Some(&"answer"));
+  fixture.assert_watcher_told();
+  fixture.watching.terminate();
+}
+
+#[test]
+fn an_actor_selection_ask_in_a_terminated_system_stays_pending_past_its_deadline() {
+  let mut asking = FraktorSpec::new("SelectionAskTerminatedAsking");
+  let mut captured = TestProbe::new(asking.system_mut());
+  let reporter = captured.ref_handle();
+  let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
+  let selection = asking.system_mut().actor_selection(&silent.path());
+
+  let pending = selection.ask_with_timeout("question", Timeout::new(TERMINATED_ASK));
+  let reply_address = captured.expect_msg_type::<ActorRef>();
+  asking.terminate();
+  std::thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
+  assert!(!pending.is_completed(), "the selection's ask stays pending past its deadline");
+
+  reply_address.tell("answer", reply_address.clone());
+  let answer = pending.try_await_result(WAIT).expect("a later answer completes the ask");
+  assert_eq!(answer.downcast_ref::<&str>(), Some(&"answer"));
+}
+
 const WITHIN: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -169,12 +217,16 @@ struct ScatterGatherFixture {
 
 // Asks a scatter-gather pool in the asking system whose only routee lives in
 // the watching system. The asker lives in the watching system too, so it
-// outlives the asking one.
+// outlives the asking one, and so does the deadline, which rides on the
+// routee's system.
 fn start_scatter_gather(name: &str) -> ScatterGatherFixture {
   let mut asking = ActorSystem::new(&format!("{name}Asking"), Arc::new(ChannelBoundary::new()));
-  let clock = Arc::new(ManualClock::default());
-  asking.set_clock(clock.clone());
   let mut watching = ActorSystem::new(&format!("{name}Watching"), Arc::new(ChannelBoundary::new()));
+  // The deadline of each ask rides on the scheduler of the routee's system,
+  // as Pekko's `ref.ask` takes the routee's provider (`AskSupport.scala` L379,
+  // L725).
+  let clock = Arc::new(ManualClock::default());
+  watching.set_clock(clock.clone());
 
   let reply_addresses = Shared::<ActorRef>::default();
   let notices = Shared::<Terminated>::default();
@@ -263,4 +315,99 @@ fn an_answered_scatter_gather_in_a_running_system_completes_and_tells_the_watche
   assert!(fixture.replies.lock().unwrap().is_empty(), "the deadline does not answer again");
   assert!(fixture.notices.lock().unwrap().is_empty(), "the reply address is not reported twice");
   fixture.finish();
+}
+
+/// Never answers, and hands the reply address it was asked from to `watcher`.
+struct SilentReportingRoutee {
+  watcher: ActorRef,
+}
+
+impl Actor for SilentReportingRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.watcher.tell(context.sender(), context.self_ref());
+  }
+}
+
+/// Watches each reply address it is handed, and records the `Terminated`
+/// notices it gets.
+struct ReplyAddressWatcher {
+  reply_addresses: Shared<ActorRef>,
+  notices: Shared<Terminated>,
+}
+
+impl Actor for ReplyAddressWatcher {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(notice) = message.downcast_ref::<Terminated>() {
+      self.notices.lock().unwrap().push(notice.clone());
+    } else if let Some(reply_address) = message.downcast_ref::<ActorRef>() {
+      context.watch(reply_address);
+      self.reply_addresses.lock().unwrap().push(reply_address.clone());
+    }
+  }
+}
+
+#[test]
+fn a_scatter_gather_whose_routee_system_terminated_stays_pending_past_within_and_tells_no_watcher() {
+  // The pool, the asker and the watcher live in the gathering system; the
+  // routee, and with it the deadline, live in the routee system.
+  let mut gathering = ActorSystem::new("ScatterGatherRouteeTerminatedGathering", Arc::new(ChannelBoundary::new()));
+  let mut routee_system = ActorSystem::new("ScatterGatherRouteeTerminatedRoutee", Arc::new(ChannelBoundary::new()));
+  let clock = Arc::new(ManualClock::default());
+  routee_system.set_clock(clock.clone());
+
+  let reply_addresses = Shared::<ActorRef>::default();
+  let notices = Shared::<Terminated>::default();
+  let watcher = gathering.actor_of({
+    let reply_addresses = reply_addresses.clone();
+    let notices = notices.clone();
+    Props::new(move || ReplyAddressWatcher { reply_addresses: reply_addresses.clone(), notices: notices.clone() })
+  });
+  let routee = routee_system.actor_of(Props::new(move || SilentReportingRoutee { watcher: watcher.clone() }));
+  let pool = gathering.actor_of(Props::empty().with_router(RouterConfig {
+    pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
+    nr_of_instances: 0,
+    router_dispatcher: None,
+  }));
+  let replies = Shared::<Message>::default();
+  let asker = gathering.function_ref("asker", {
+    let replies = replies.clone();
+    move |_, message| replies.lock().unwrap().push(message)
+  });
+  pool.tell(AddRoutee::new(Routee::ActorRef(routee.clone())), asker.clone());
+  gathering.run_until_idle();
+  pool.tell("question", asker);
+  gathering.run_until_idle();
+  routee_system.run_until_idle();
+  gathering.run_until_idle();
+  let reply_address = reply_addresses.lock().unwrap().pop().expect("the watcher got the reply address");
+
+  drop(routee_system.terminate());
+  *clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
+  drop(routee_system);
+  gathering.run_until_idle();
+  assert!(replies.lock().unwrap().is_empty(), "the asker has no answer past within");
+  assert!(notices.lock().unwrap().is_empty(), "the watcher has no Terminated past within");
+
+  // A watch that reaches the pending address after the termination is kept,
+  // not answered at once.
+  let late_notices = Shared::<Terminated>::default();
+  let late_watcher = gathering.actor_of({
+    let notices = late_notices.clone();
+    Props::new(move || ReplyAddressWatcher { reply_addresses: Shared::default(), notices: notices.clone() })
+  });
+  late_watcher.tell(reply_address.clone(), gathering.dead_letters());
+  gathering.run_until_idle();
+  assert!(late_notices.lock().unwrap().is_empty(), "the pending address is not reported to a new watcher");
+
+  reply_address.tell("answer", gathering.dead_letters());
+  gathering.run_until_idle();
+  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  assert_eq!(replies.len(), 1, "a later answer reaches the asker once");
+  assert_eq!(replies[0].downcast_ref::<&str>(), Some(&"answer"));
+  for notices in [&notices, &late_notices] {
+    let notices = core::mem::take(&mut *notices.lock().unwrap());
+    assert_eq!(notices.len(), 1, "each watcher gets exactly one Terminated for the reply address");
+    assert_eq!(notices[0].target(), &reply_address);
+  }
+  drop(gathering.terminate());
 }

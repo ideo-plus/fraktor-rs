@@ -184,7 +184,8 @@ impl ActorRef {
   pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
     if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
       let gate = self.endpoint.gate().cloned();
-      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate }));
+      self.endpoint =
+        Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate, owner: None }));
     }
     self
   }
@@ -233,6 +234,21 @@ impl ActorRef {
     if let Endpoint::Boundary(boundary) = &self.endpoint {
       let boundary = Arc::clone(boundary);
       self.endpoint = Endpoint::GatedBoundary(Arc::new(GatedBoundary { boundary, gate }));
+    }
+    self
+  }
+
+  /// Returns this handle with `tables` recorded as the system that created it,
+  /// for a handle with a system-message route, such as a function reference.
+  pub(crate) fn with_owner_tables(mut self, tables: Weak<SharedTables>) -> Self {
+    if let Endpoint::RoutedBoundary(routed) = &self.endpoint {
+      let routed = RoutedBoundary {
+        boundary: Arc::clone(&routed.boundary),
+        system_route: Arc::clone(&routed.system_route),
+        gate: routed.gate.clone(),
+        owner: Some(tables),
+      };
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(routed));
     }
     self
   }
@@ -614,6 +630,24 @@ impl ActorRef {
   /// Returns whether this handle and `other` send to the same place.
   pub(crate) fn shares_endpoint_with(&self, other: &ActorRef) -> bool {
     self.endpoint.same_as(&other.endpoint)
+  }
+
+  /// Returns the tables of the system this handle sends into, while it
+  /// exists: through its mailbox, the dead letters of its system, or the gate
+  /// of the boundary its system was created with. A handle to its own
+  /// boundary, such as a function reference or a temporary replier, has none.
+  pub(crate) fn system_tables(&self) -> Option<Arc<SharedTables>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor()?.system_tables(),
+      | Endpoint::GatedBoundary(gated) => gated.gate.system_tables(),
+      | Endpoint::RoutedBoundary(routed) => match &routed.gate {
+        | Some(gate) => gate.system_tables(),
+        | None => routed.owner.as_ref()?.upgrade(),
+      },
+      | Endpoint::DeadLetters(dead_letters) => dead_letters.owner.get()?.upgrade(),
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor()?.system_tables(),
+      | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
+    }
   }
 
   /// Returns the contexts whose blocking waits may drive the system this

@@ -96,16 +96,17 @@ enum InitialRoutees {
   Several,
   NoRoutee,
   /// A pool whose only routee and the asker live in another system, so the
-  /// routee watches the reply address and the asker hears the ask fail across
-  /// the gathering system's termination (#705, #772).
+  /// routee watches the reply address and the asker hears the ask across the
+  /// gathering system's termination. The deadline rides on the routee's
+  /// system, whose clock the trace moves (#705, #1452).
   Remote,
 }
 
 struct Fixture {
   system: ActorSystem,
+  /// The tables of the system that keeps the ask's deadline: the routee's.
   shared: Arc<SharedTables>,
   routee_system: Option<ActorSystem>,
-  watcher_shared: Arc<SharedTables>,
   clock: Arc<ManualClock>,
   ask: Option<(ActorRef, ActorRef)>,
   initial_key: Option<ScatterGatherTimeoutKey>,
@@ -125,15 +126,14 @@ impl Fixture {
   fn start(initial_routees: InitialRoutees) -> Result<Self> {
     let mut system = ActorSystem::new("ScatterGatherMBT", Arc::new(ChannelBoundary::new()));
     let clock = Arc::new(ManualClock(Mutex::new(Duration::from_secs(10))));
-    system.set_clock(clock.clone());
     let dead_letters = system.dead_letters();
-    let shared = dead_letters
-      .dead_letters_owner()
-      .and_then(Weak::upgrade)
-      .ok_or_else(|| IllegalStateException::new("scatter-gather system is missing".into()))?;
-
     let mut routee_system = matches!(initial_routees, InitialRoutees::Remote)
       .then(|| ActorSystem::new("ScatterGatherMBTRoutee", Arc::new(ChannelBoundary::new())));
+    match routee_system.as_mut() {
+      | Some(other) => other.set_clock(clock.clone()),
+      | None => system.set_clock(clock.clone()),
+    }
+    let shared = shared_of(routee_system.as_ref().unwrap_or(&system))?;
     let replies: Arc<Mutex<Vec<Message>>> = Arc::default();
     let record_reply = {
       let replies = replies.clone();
@@ -195,11 +195,7 @@ impl Fixture {
     if asks_a_routee && (ask.is_none() || initial_key.is_none()) {
       return Err(IllegalStateException::new("gather did not start a routee ask and timer".into()).into());
     }
-    let watcher_shared = match routee_system.as_ref() {
-      | Some(other) => shared_of(other)?,
-      | None => shared.clone(),
-    };
-    Ok(Self { system, shared, routee_system, watcher_shared, clock, ask, initial_key, replies, notices })
+    Ok(Self { system, shared, routee_system, clock, ask, initial_key, replies, notices })
   }
 
   fn ask(&self) -> Result<&(ActorRef, ActorRef)> {
@@ -214,7 +210,10 @@ impl Fixture {
       | "ReplaceClock" => {
         let reading = Duration::from_secs(pick_i64(step, "reading")?.try_into()?);
         self.clock = Arc::new(ManualClock(Mutex::new(reading)));
-        self.system.set_clock(self.clock.clone());
+        match self.routee_system.as_mut() {
+          | Some(other) => other.set_clock(self.clock.clone()),
+          | None => self.system.set_clock(self.clock.clone()),
+        }
       },
       | "Reply" => {
         let (routee, replier) = self.ask()?;
@@ -355,10 +354,7 @@ impl State<ReplyDriver> for ReplyState {
       timer_key,
       outcome,
       replies: replies.len(),
-      watching: fixture
-        .ask
-        .as_ref()
-        .is_some_and(|(routee, replier)| fixture.watcher_shared.is_watching(routee, replier)),
+      watching: fixture.ask.as_ref().is_some_and(|(routee, replier)| fixture.shared.is_watching(routee, replier)),
       notices: notices.len(),
       system_terminated: fixture.system.is_terminated(),
     })
@@ -420,9 +416,9 @@ fn reply_death_watch_mbt() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
-fn termination_ends_reply_address_mbt() {
-  replay("terminateNotifiesWatcherTest");
-  replay("terminateWithoutWatcherTest");
+fn terminating_the_gathering_system_leaves_the_deadline_mbt() {
+  replay("terminateLeavesDeadlineTest");
+  replay("terminateThenReplyTest");
   replay("terminateAfterReplyTest");
 }
 
@@ -473,14 +469,15 @@ fn scatter_gather_reply_rejects_each_mutant() {
         at: "StopFromContext",
         differs: |model, rust| model.replies != rust.replies,
       },
-      // Terminating the system leaves the watcher unnotified.
+      // #705, the address before #1452: terminating the gathering system
+      // ends the reply address that a routee in another system keeps.
       Mutant {
-        name: "terminate-skips-watcher-notice",
-        from: "transition({ ...stopped, systemTerminated: true }, Terminate)",
-        to: "transition({ ...stopped, systemTerminated: true, notices: s.notices }, Terminate)",
-        run: "terminateNotifiesWatcherTest",
+        name: "terminate-closes-address",
+        from: "transition({ ...s, systemTerminated: true }, Terminate)",
+        to: "transition({ ...stop(s), systemTerminated: true }, Terminate)",
+        run: "terminateLeavesDeadlineTest",
         at: "Terminate",
-        differs: |model, rust| model.notices != rust.notices,
+        differs: |model, rust| model.outcome != rust.outcome,
       },
       // A new clock keeps the old deadline.
       Mutant {

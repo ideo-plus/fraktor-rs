@@ -14,17 +14,21 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// Regression tests for #705 and #772: terminating a system that holds pending
-// scatter-gather replies must end each temporary reply address, fail its ask
-// for the asker, and tell its watchers, instead of dropping the timeout state.
+// Terminating the system of a scatter-gather pool while a routee in another
+// system has not answered: the deadline of the routee's ask rides on the
+// routee's system, so it still fails the ask at `within` and tells the
+// watchers of the reply address.
 //
 // Verified against Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
-// `pattern/AskSupport.scala` L654-678. A `PromiseActorRef` that stops completes
-// its promise with `ActorKilledException("Stopped")` and sends each watcher
-// `DeathWatchNotification(this, existenceConfirmed = true, addressTerminated =
-// false)`, which the watcher receives as `Terminated`; a `Watch` that reaches a
-// stopped one is answered the same way (L635-641). ScatterGatherFirstCompleted
-// pipes the failed future to the asker as `Status.Failure`.
+// `ScatterGatherFirstCompletedRoutees.send` asks each routee with `ref.ask`
+// (`routing/ScatterGatherFirstCompleted.scala` L67-69), whose `PromiseActorRef`
+// takes the scheduler of the routee's provider (`pattern/AskSupport.scala`
+// L379, L725). At the deadline the promise fails with `AskTimeoutException`,
+// and `stop` sends each watcher `DeathWatchNotification(this,
+// existenceConfirmed = true, addressTerminated = false)` (L654-678), which the
+// watcher receives as `Terminated`; a `Watch` that reaches a stopped one is
+// answered the same way (L635-641). The pool pipes the result to the asker
+// on the parasitic execution context, whatever the pool's system.
 // These cases are not ported from a single Pekko spec file and are not counted
 // in the ledger.
 
@@ -33,13 +37,11 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorKilledException, PoolKind, Props, RouterConfig, Status, Terminated,
-};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Status, Terminated};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::routing::{AddRoutee, Routee};
+use fraktor_actor_kernel::kernel::routing::{AddRoutee, AskTimeoutException, Routee};
 use fraktor_actor_port::Clock;
 
 const WITHIN: Duration = Duration::from_secs(5);
@@ -95,11 +97,12 @@ struct Fixture {
 // Starts a scatter-gather pool in one system whose only routee lives in
 // another system and watches the reply address of the question it receives.
 // The asker lives in the other system too, so it outlives the gathering one.
+// The deadline rides on the routee's system, whose clock the test moves.
 fn start() -> Fixture {
   let mut gather_system = ActorSystem::new("ScatterGatherTerminationGather", Arc::new(ChannelBoundary::new()));
-  let clock = Arc::new(ManualClock::default());
-  gather_system.set_clock(clock.clone());
   let mut routee_system = ActorSystem::new("ScatterGatherTerminationRoutee", Arc::new(ChannelBoundary::new()));
+  let clock = Arc::new(ManualClock::default());
+  routee_system.set_clock(clock.clone());
 
   let repliers = Repliers::default();
   let notices = Notices::default();
@@ -139,37 +142,61 @@ fn assert_terminated_once(notices: &Notices, replier: &ActorRef) {
   assert!(!notices[0].address_terminated());
 }
 
-fn assert_stopped_once(replies: &Replies) {
+fn assert_timed_out_once(replies: &Replies) {
   let replies = core::mem::take(&mut *replies.lock().unwrap());
   assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
   let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
-  let cause = cause.downcast_ref::<ActorKilledException>().expect("the ask fails as stopped");
-  assert_eq!(cause.message(), "Stopped");
+  assert!(cause.downcast_ref::<AskTimeoutException>().is_some(), "the ask fails with AskTimeoutException: {cause}");
+}
+
+impl Fixture {
+  fn assert_pending(&self) {
+    assert!(self.replies.lock().unwrap().is_empty(), "the asker has no answer");
+    assert!(self.notices.lock().unwrap().is_empty(), "the watcher has no Terminated");
+  }
+
+  fn move_clock_to(&mut self, now: Duration) {
+    *self.clock.0.lock().unwrap() = now;
+    self.routee_system.run_until_idle();
+  }
 }
 
 #[test]
-fn terminating_the_gathering_system_fails_the_pending_ask_as_stopped() {
+fn terminating_only_the_gathering_system_leaves_the_ask_to_its_deadline() {
   let mut fixture = start();
 
   drop(fixture.gather_system.terminate());
   fixture.routee_system.run_until_idle();
-  assert_stopped_once(&fixture.replies);
+  fixture.assert_pending();
 
-  // The deadline that was pending does not answer again.
-  *fixture.clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
-  fixture.routee_system.run_until_idle();
-  assert!(fixture.replies.lock().unwrap().is_empty(), "the asker is answered once");
+  fixture.move_clock_to(WITHIN - Duration::from_nanos(1));
+  fixture.assert_pending();
+
+  fixture.move_clock_to(WITHIN);
+  assert_timed_out_once(&fixture.replies);
+  assert_terminated_once(&fixture.notices, &fixture.replier);
+
+  fixture.move_clock_to(WITHIN + Duration::from_secs(1));
+  fixture.assert_pending();
   drop(fixture.routee_system.terminate());
 }
 
 #[test]
-fn terminating_the_gathering_system_tells_the_reply_address_watcher_in_another_system() {
+fn an_answer_after_the_gathering_system_terminated_completes_the_ask() {
   let mut fixture = start();
-
   drop(fixture.gather_system.terminate());
   fixture.routee_system.run_until_idle();
 
+  fixture.replier.tell("answer", fixture.routee.clone());
+  fixture.routee_system.run_until_idle();
+
+  let replies = core::mem::take(&mut *fixture.replies.lock().unwrap());
+  assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
+  assert_eq!(replies[0].downcast_ref::<&str>(), Some(&"answer"));
   assert_terminated_once(&fixture.notices, &fixture.replier);
+
+  fixture.move_clock_to(WITHIN + Duration::from_secs(1));
+  fixture.assert_pending();
   drop(fixture.routee_system.terminate());
 }
 
@@ -177,13 +204,12 @@ fn terminating_the_gathering_system_tells_the_reply_address_watcher_in_another_s
 fn the_ended_reply_address_does_not_notify_again_and_answers_a_new_watch_at_once() {
   let mut fixture = start();
   drop(fixture.gather_system.terminate());
-  fixture.routee_system.run_until_idle();
+  fixture.move_clock_to(WITHIN);
+  assert_timed_out_once(&fixture.replies);
   assert_terminated_once(&fixture.notices, &fixture.replier);
 
-  // The deadline that was pending at termination never fires afterwards.
-  *fixture.clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
-  fixture.routee_system.run_until_idle();
-  assert!(fixture.notices.lock().unwrap().is_empty(), "the ended reply address is not reported twice");
+  fixture.move_clock_to(WITHIN + Duration::from_secs(1));
+  fixture.assert_pending();
 
   // A watch that reaches the ended reply address is answered at once, as
   // Pekko answers a `Watch` that reaches a stopped `PromiseActorRef`.

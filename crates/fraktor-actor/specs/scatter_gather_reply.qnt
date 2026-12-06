@@ -8,15 +8,18 @@
 // 0fbdef3f9d878b3b5510189e4784ca1eebb0abb833ade9b8b593d107f896ea07).
 // The added actions are clock replacement, time advance, Watch, Unwatch and
 // reply. Aggregate races between routees are covered by the original model.
-// Terminate stops the gathering system while the ask may be pending (#705).
 // StopFromSystem and StopFromContext stop only the reply address (#775).
-// All three end a pending address as Pekko's PromiseActorRef.stop does
+// Both end a pending address as Pekko's PromiseActorRef.stop does
 // (pattern/AskSupport.scala L654-678): the ask fails with
 // ActorKilledException("Stopped"), which reaches the asker once (#772), and
 // the watcher is told once. StartRemoteRoutee starts the same ask with the
 // routee, which is the watcher, and the asker in another system, so both
-// outlive the termination. The runs terminate only after StartRemoteRoutee:
-// an asker inside the gathering system stops with it.
+// outlive the termination. Terminate stops the gathering system while the ask
+// may be pending: the deadline of the ask rides on the scheduler of the
+// routee's system (AskSupport.scala L379, L725; ScatterGatherFirstCompleted.scala
+// L67-69), so the address stays as it is and still expires at its deadline
+// (#705, #1452). The runs terminate only after StartRemoteRoutee: an asker
+// inside the gathering system stops with it.
 module scatter_gather_reply {
   type Outcome = Pending | Replied | TimedOut | NoRoutees | Closed
 
@@ -117,11 +120,9 @@ module scatter_gather_reply {
   pure def stop(r: ReplyState): ReplyState =
     if (r.outcome == Pending) complete(r, Closed) else r
 
-  // The gathering system terminates.
-  action terminate: bool = {
-    val stopped = stop(s)
-    transition({ ...stopped, systemTerminated: true }, Terminate)
-  }
+  // The gathering system terminates. The deadline lives on the routee's
+  // system, so the reply address stays as it is.
+  action terminate: bool = transition({ ...s, systemTerminated: true }, Terminate)
 
   action stopFromSystem: bool = transition(stop(s), StopFromSystem)
   action stopFromContext: bool = transition(stop(s), StopFromContext)
@@ -174,7 +175,7 @@ module scatter_gather_reply {
         if (before.outcome == Pending)
           s.outcome == (if (pick.reading >= before.deadline) TimedOut else Replied)
         else s.outcome == before.outcome
-    | Terminate => s.outcome == (if (before.outcome == Pending) Closed else before.outcome)
+    | Terminate => s == { ...before, systemTerminated: true }
     | StopFromSystem => s.outcome == (if (before.outcome == Pending) Closed else before.outcome)
     | StopFromContext => s.outcome == (if (before.outcome == Pending) Closed else before.outcome)
   }
@@ -185,10 +186,8 @@ module scatter_gather_reply {
     s.notices == before.notices + (if (completing or watchingEnded) 1 else 0)
   }
 
-  val systemInvariant: bool = all {
-    s.systemTerminated == (before.systemTerminated or lastAction == Terminate),
-    s.systemTerminated implies s.outcome != Pending,
-  }
+  val systemInvariant: bool =
+    s.systemTerminated == (before.systemTerminated or lastAction == Terminate)
 
   val invariant: bool = timerInvariant and transitionInvariant and noticeInvariant and systemInvariant
 
@@ -239,14 +238,16 @@ module scatter_gather_reply {
     .then(unwatch).expect(not(s.watching))
     .then(advance(15)).expect(s.outcome == TimedOut and s.notices == 0 and invariant)
 
-  run terminateNotifiesWatcherTest = startRemote
+  run terminateLeavesDeadlineTest = startRemote
     .then(watch).expect(s.watching and s.notices == 0)
-    .then(terminate).expect(s.outcome == Closed and s.timerKey == 0 and s.replies == 1 and s.notices == 1 and invariant)
-    .then(advance(20)).expect(s.replies == 1 and s.notices == 1 and invariant)
+    .then(terminate).expect(s.outcome == Pending and s.timerKey == 1 and s.replies == 0 and s.notices == 0 and invariant)
+    .then(advance(14)).expect(s.outcome == Pending and invariant)
+    .then(advance(15)).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
     .then(watch).expect(s.notices == 2 and invariant)
 
-  run terminateWithoutWatcherTest = startRemote
-    .then(terminate).expect(s.outcome == Closed and s.replies == 1 and s.notices == 0 and invariant)
+  run terminateThenReplyTest = startRemote
+    .then(terminate).expect(s.outcome == Pending and invariant)
+    .then(reply).expect(s.outcome == Replied and s.replies == 1 and s.notices == 0 and invariant)
     .then(watch).expect(s.notices == 1 and invariant)
 
   run terminateAfterReplyTest = startRemote
