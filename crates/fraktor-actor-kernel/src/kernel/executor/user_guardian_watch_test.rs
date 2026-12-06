@@ -57,7 +57,7 @@ fn user_guardian_watch_does_not_deliver_a_duplicate_or_stale_ticket() {
   let user = executor.user_guardian().clone();
   let old = executor.try_spawn_user(Props::new(|| Guardian), Some("same")).unwrap();
   executor.run_until_idle();
-  executor.watch_with(&user, &old, Message::new(PoisonPill));
+  executor.watch_with(&user, &old, PoisonPill);
   executor.run_until_idle();
   executor.stop(&old);
   // Finish the old cell and leave the ordinary notice on the boundary.
@@ -75,7 +75,7 @@ fn user_guardian_watch_does_not_deliver_a_duplicate_or_stale_ticket() {
   executor.run_until_idle();
   assert!(executor.is_watching(&user, &replacement));
 
-  executor.watch_with(&user, &old, Message::new(PoisonPill));
+  executor.watch_with(&user, &old, PoisonPill);
   let fresh = executor.boundary.poll().unwrap();
   let fresh_delivery = fresh.message().downcast_ref::<UserGuardianWatchDelivery>().unwrap();
   assert_eq!(fresh_delivery.notice.target(), &old);
@@ -107,6 +107,12 @@ struct RewatchOnDrop {
   target: ActorRef,
 }
 
+impl PartialEq for RewatchOnDrop {
+  fn eq(&self, other: &Self) -> bool {
+    Weak::ptr_eq(&self.shared, &other.shared) && self.target == other.target
+  }
+}
+
 impl Drop for RewatchOnDrop {
   fn drop(&mut self) {
     if let Some(shared) = self.shared.upgrade() {
@@ -123,7 +129,7 @@ fn user_guardian_watch_reentrant_drop_preserves_target_side_command_order() {
   let shared = Arc::downgrade(&executor.shared);
   executor.run_until_idle();
   arm_observation(&executor);
-  executor.watch_with(&user, &target, Message::new(RewatchOnDrop { shared: shared.clone(), target: target.clone() }));
+  executor.watch_with(&user, &target, RewatchOnDrop { shared: shared.clone(), target: target.clone() });
   executor.unwatch(&user, &target);
   observed_drain(&executor);
 
@@ -166,7 +172,7 @@ fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
     executor.watch_with(
       &user,
       &target,
-      Message::new(RewatchOnDrop { shared: Arc::downgrade(&executor.shared), target: target.clone() }),
+      RewatchOnDrop { shared: Arc::downgrade(&executor.shared), target: target.clone() },
     );
     executor.watch(&user, &pending);
     executor.run_until_idle();
@@ -194,4 +200,31 @@ fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
       assert!(registered_watchers(&executor, &target).is_empty());
     }
   }
+}
+
+// Pekko's `checkWatchingSame` compares the messages with `!=`
+// (DeathWatch.scala:126-131): an equal value of the same type registers
+// nothing new (#1468).
+#[test]
+fn user_guardian_watch_with_an_equal_message_is_idempotent() {
+  let executor = death_watch_executor();
+  let user = executor.user_guardian().clone();
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+  executor.watch_with(&user, &target, String::from("first"));
+  executor.watch_with(&user, &target, String::from("first"));
+  executor.run_until_idle();
+  assert!(executor.is_watching(&user, &target));
+}
+
+// Another value of the same type is another message (#1468).
+#[test]
+#[should_panic(expected = "termination message was not overwritten from [Some(first)] to [Some(second)]")]
+fn user_guardian_watch_with_another_value_of_the_same_type_panics() {
+  let executor = death_watch_executor();
+  let user = executor.user_guardian().clone();
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+  executor.watch_with(&user, &target, String::from("first"));
+  executor.watch_with(&user, &target, String::from("second"));
 }

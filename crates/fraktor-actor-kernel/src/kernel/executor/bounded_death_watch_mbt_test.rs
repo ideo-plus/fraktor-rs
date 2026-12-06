@@ -74,7 +74,7 @@ impl Replay {
     let mailbox = executor.mailbox_of(&self.watcher).unwrap();
     match input {
       | "ready" => {},
-      | "watch_old" => executor.watch_with(&self.watcher, &self.watchee, Message::new("old")),
+      | "watch_old" => executor.watch_with(&self.watcher, &self.watchee, "old"),
       | "refuse" => {
         assert!(mailbox.suspend());
         executor.stop(&self.watchee);
@@ -87,7 +87,7 @@ impl Replay {
       | "unwatch" => executor.unwatch(&self.watcher, &self.watchee),
       | "queue_notice" => {
         assert!(mailbox.suspend());
-        executor.watch_with(&self.watcher, &self.watchee, Message::new("new"));
+        executor.watch_with(&self.watcher, &self.watchee, "new");
       },
       | "calling_thread" => return self.receive_directly(executor),
       | other => panic!("unknown bounded DeathWatch input {other}"),
@@ -96,7 +96,7 @@ impl Replay {
   }
 
   fn receive_directly(&self, executor: &Executor) {
-    queue_watch_for_direct_receive(executor, &self.watcher, &self.watchee, Message::new("new"));
+    queue_watch_for_direct_receive(executor, &self.watcher, &self.watchee, "new");
     let system = self.system.downgrade();
     self.boundary.reenter_on_next_schedule(system.clone());
     let outcome = system.receive_directly(&self.watcher, Message::new("direct"), self.system.dead_letters());

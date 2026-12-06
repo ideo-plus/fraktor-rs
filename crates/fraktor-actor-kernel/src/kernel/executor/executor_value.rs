@@ -73,7 +73,7 @@ use crate::kernel::{
     InvalidActorNameException, Kill, NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout,
     ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
-    UnsupportedOperationException,
+    UnsupportedOperationException, WatchNotice,
   },
   actor_path::ActorPath,
   actor_ref::{
@@ -1909,37 +1909,41 @@ impl SharedTables {
   }
 
   /// Holds the watch beyond this invocation of the guardian's hook.
-  pub(crate) fn watch_as_user_guardian(&self, target: &ActorRef, mut message: Option<Message>) {
+  ///
+  /// # Panics
+  ///
+  /// Panics, as Pekko's `checkWatchingSame` throws, when the guardian
+  /// already watches `target` with a different notice. The notices are
+  /// compared after the lock is released, since the comparison runs the
+  /// message type's own `PartialEq`.
+  pub(crate) fn watch_as_user_guardian(&self, target: &ActorRef, mut notice: Option<WatchNotice>) {
     if self.is_user_guardian(target) {
       return;
     }
-    let conflict = self.inner.with(|s| {
+    let registered = self.inner.with(|s| {
       if s.user_guardian_down {
-        return false;
+        return None;
       }
       if let Some(previous) = s
         .non_cell_watching
         .iter()
         .find(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target))
       {
-        let payload_type = |value: &Message| value.payload_type_id();
-        return previous.message.as_ref().map(payload_type) != message.as_ref().map(payload_type);
+        return Some(previous.message.clone());
       }
       let watcher = self.user_guardian().clone();
       s.non_cell_watching.push(NonCellWatch {
         watcher: watcher.clone(),
         watchee: target.clone(),
-        message: message.take(),
+        message: notice.take().map(WatchNotice::into_message),
       });
       s.user_guardian_watch_commands
         .push_back((target.clone(), SystemMessage::Watch { watchee: target.clone(), watcher }));
-      false
+      None
     });
-    assert!(
-      !conflict,
-      "watching {} with a different termination message is not allowed; unwatch it first",
-      target.path()
-    );
+    if let Some(previous) = registered {
+      WatchNotice::check_watching_same(self.user_guardian(), target, previous.as_ref(), notice.as_ref());
+    }
     self.drain_user_guardian_watch_commands();
   }
 
@@ -5420,7 +5424,7 @@ impl SharedTables {
         self.publish_debug(&self_ref, &alloc::format!("now watched by {watcher}"));
       }
     } else if !watchee_self && watcher_self {
-      self.cell_watch(cell, &watchee, None);
+      self.cell_watch(cell, &watchee);
     }
   }
 
@@ -5439,24 +5443,23 @@ impl SharedTables {
     }
   }
 
-  /// Registers `cell` as a watcher of `watchee` and sends the `Watch`, with
-  /// the optional custom notice.
-  fn cell_watch(&self, cell: &mut ActorCell, watchee: &ActorRef, message: Option<Message>) {
+  /// Registers `cell` as a watcher of `watchee` and sends the `Watch`.
+  ///
+  /// # Panics
+  ///
+  /// Panics, as Pekko's `checkWatchingSame` throws, when `cell` already
+  /// watches `watchee` with a custom notice.
+  fn cell_watch(&self, cell: &mut ActorCell, watchee: &ActorRef) {
     let self_ref = cell.self_ref();
     if watchee == &self_ref {
       return;
     }
     let key = watchee.watch_key();
     if let Some((_, previous)) = cell.death_watch_mut().watching_entry(&key) {
-      match (previous, &message) {
-        | (None, None) => return,
-        | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
-        | _ => {
-          panic!("watching {} with a different termination message is not allowed; unwatch it first", watchee.path())
-        },
-      }
+      WatchNotice::check_watching_same(&self_ref, watchee, previous.as_ref(), None);
+      return;
     }
-    cell.death_watch_mut().insert_watching(key, watchee.clone(), message);
+    cell.death_watch_mut().insert_watching(key, watchee.clone(), None);
     self.send_system_message(watchee, SystemMessage::Watch { watchee: watchee.clone(), watcher: self_ref });
   }
 
@@ -6691,11 +6694,7 @@ impl SharedTables {
           return;
         };
         if let Some((_, previous)) = existing {
-          assert!(
-            previous.is_none(),
-            "watching {} with a different termination message is not allowed; unwatch it first",
-            target.path()
-          );
+          WatchNotice::check_watching_same(watcher, target, previous.as_ref(), None);
           return;
         }
         mailbox.with_cell_mut(|cell| {
