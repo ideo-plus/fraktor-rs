@@ -365,5 +365,31 @@ class CheckPrQueueTest(unittest.TestCase):
         wait_until(lambda: "順番待ち（前に 1 本" in self.reported("b"))
         self.assertEqual(self.started(), ["a"])
 
+    def test_status_keeps_showing_started_runs_after_the_limit_drops(self) -> None:
+        self.set_machine_limit(2)
+        a = self.start("a", slots=None)
+        b = self.start("b", slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        self.set_machine_limit(1)
+        listing = self.status_listing()
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn(f"実行中: pid {b.pid}", listing)
+
+    def test_a_limit_file_with_non_ascii_digits_means_the_default(self) -> None:
+        self.config.write_text("\u00b2\n", encoding="utf-8")
+        for name in "abcd":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+        wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
+
+    def test_a_requested_limit_with_non_ascii_digits_is_refused_with_a_message(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", "pass"],
+            env={**self.env(None), "HEAVY_QUEUE_SLOTS": "\u00b2"}, capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("1 以上の整数にしてください", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

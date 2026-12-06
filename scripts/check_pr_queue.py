@@ -50,6 +50,9 @@ check_pr_queue.py write tickets without a limit and start by position alone,
 so they may run beside an exclusive ticket, and `status` shows their tickets
 as of unknown state.
 
+A ticket's owner creates <ticket>.started when its command starts, so
+`status` shows a run as running even after the limit drops below it.
+
 `status` also lists the cargo and rustc processes that run outside the queue:
 those with no ticket owner among their ancestors, with their working
 directory. It reads only the pid, the parent pid and the executable name of
@@ -90,6 +93,7 @@ class Ticket:
     exclusive: bool
     requested: int | None
     legacy: bool
+    started: bool
 
     def describe(self) -> str:
         started = time.strftime("%H:%M:%S", time.localtime(self.enqueued))
@@ -101,14 +105,20 @@ def first_set(env: Mapping[str, str], names: Sequence[str]) -> str:
     return next((env[name] for name in names if env.get(name)), "")
 
 
+def count(raw: str) -> int | None:
+    """Parse ASCII digits only: str.isdigit() also accepts characters such as "²" that int() rejects."""
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
 def requested_slots(env: Mapping[str, str]) -> int | None:
     """Return the limit this run asks for, or None when it takes the machine-wide one."""
     raw = first_set(env, SLOTS_ENV)
     if not raw:
         return None
-    if not raw.isdigit() or int(raw) < 1:
+    slots = count(raw)
+    if slots is None or slots < 1:
         raise SystemExit(f"error: {SLOTS_ENV[0]} は 1 以上の整数にしてください（{raw!r}）")
-    return int(raw)
+    return slots
 
 
 def config_path(env: Mapping[str, str]) -> Path:
@@ -124,7 +134,8 @@ def machine_slots(env: Mapping[str, str]) -> int:
         raw = config_path(env).read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
         return DEFAULT_SLOTS
-    return int(raw) if raw.isdigit() and int(raw) >= 1 else DEFAULT_SLOTS
+    slots = count(raw)
+    return slots if slots is not None and slots >= 1 else DEFAULT_SLOTS
 
 
 def effective_slots(machine: int, requested: int | None) -> int:
@@ -138,6 +149,11 @@ def queue_dir(env: Mapping[str, str]) -> Path:
     return Path(env.get("HOME", "~")).expanduser() / ".cache/fraktor-rs/check-pr-queue"
 
 
+def started_marker(ticket: Path) -> Path:
+    """The file a ticket's owner creates when its command starts; status reads it."""
+    return ticket.with_name(ticket.name + ".started")
+
+
 def read_ticket(path: Path) -> Ticket | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -146,7 +162,7 @@ def read_ticket(path: Path) -> Ticket | None:
         return Ticket(
             path.name, int(data["pid"]), str(data["worktree"]), float(data["enqueued"]),
             bool(data.get("exclusive", False)), requested if isinstance(requested, int) else None,
-            "requested" not in data and "slots" not in data,
+            "requested" not in data and "slots" not in data, started_marker(path).exists(),
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -169,6 +185,7 @@ def live_tickets(directory: Path) -> list[Ticket]:
                     live.append(ticket)
                 continue
             path.unlink(missing_ok=True)
+            started_marker(path).unlink(missing_ok=True)
     return live
 
 
@@ -182,7 +199,7 @@ def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
 
 def ticket_numbers(directory: Path) -> list[int]:
     numbers = (path.name.split("-", 1)[0] for path in directory.glob("*.ticket"))
-    return [int(number) for number in numbers if number.isdigit()]
+    return [number for number in map(count, numbers) if number is not None]
 
 
 def enqueue(directory: Path, worktree: str, exclusive: bool, requested: int | None) -> tuple[Path, object]:
@@ -200,7 +217,7 @@ def enqueue(directory: Path, worktree: str, exclusive: bool, requested: int | No
     with os.fdopen(os.open(directory / ".sequence", os.O_RDWR | os.O_CREAT, 0o644), "r+") as sequence:
         fcntl.flock(sequence, fcntl.LOCK_EX)
         counted = sequence.read().strip()
-        number = max([int(counted) if counted.isdigit() else 0, *ticket_numbers(directory)]) + 1
+        number = max([count(counted) or 0, *ticket_numbers(directory)]) + 1
         sequence.seek(0)
         sequence.truncate()
         sequence.write(str(number))
@@ -278,6 +295,7 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
     path, handle = enqueue(directory, os.getcwd(), exclusive, requested)
     try:
         wait_for_slot(directory, path.name, requested, env)
+        started_marker(path).touch()
         child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
         forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
         signal.signal(signal.SIGTERM, forward)
@@ -292,6 +310,7 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
         return 130
     finally:
         path.unlink(missing_ok=True)
+        started_marker(path).unlink(missing_ok=True)
         handle.close()
 
 
@@ -306,8 +325,9 @@ def process_table() -> dict[int, tuple[int, str]]:
     table = {}
     for line in listing.splitlines():
         fields = line.split(None, 2)
-        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
-            table[int(fields[0])] = (int(fields[1]), os.path.basename(fields[2].strip()))
+        pid, parent = (count(field) for field in fields[:2]) if len(fields) == 3 else (None, None)
+        if pid is not None and parent is not None:
+            table[pid] = (parent, os.path.basename(fields[2].strip()))
     return table
 
 
@@ -351,10 +371,12 @@ def status(env: Mapping[str, str]) -> int:
         print("実行中も順番待ちもありません")
     waiting = 0
     for index, ticket in enumerate(tickets):
-        if ticket.legacy:
+        if ticket.started:
+            label = "実行中"
+        elif ticket.legacy:
             label = "旧版の札（実行中か順番待ちかは分からない）"
         elif may_start(tickets, index, effective_slots(machine, ticket.requested)):
-            label = "実行中"
+            label = "開始するところ"
         else:
             waiting += 1
             label = f"順番待ち {waiting} 番目"
