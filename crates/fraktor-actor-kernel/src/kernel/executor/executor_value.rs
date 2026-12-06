@@ -4344,8 +4344,13 @@ impl SharedTables {
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
     let head_key = head_ref.key();
     // The head's entry takes these numbers when it is registered, so a
-    // routee it adds at once goes on after the first ones.
-    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(routees.len())));
+    // routee it adds later goes on after the first ones, including those an
+    // attached pool creates in the user guardian's turn.
+    let first_routees = match (&plan_props, &creation_failure) {
+      | (Some(_), None) => router_config.nr_of_instances,
+      | _ => routees.len(),
+    };
+    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
       Arc::clone(&mailbox),
