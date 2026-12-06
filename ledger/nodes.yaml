@@ -5193,7 +5193,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：default to all-for-one-always-escalate strategy は、Pool の routee の失敗が親へ上がらずその routee だけ再起動するため落ちる、#1355 待ち。set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。default to all-for-one-always-escalate strategy を移植した（#1355）。原典の restarter が testActor へ送る例外は、文面を probe の受信列へ記録する。原典の EventFilter はログを読まない。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5202,8 +5202,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 7
-    passing: 7
+    ported: 8
+    passing: 8
     excluded: []
   rust:
     crate: fraktor-actor
