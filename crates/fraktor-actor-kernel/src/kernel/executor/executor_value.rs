@@ -6498,7 +6498,7 @@ impl SharedTables {
     let Some(mut later) = self.inner.with(|s| match s.termination_callback_failure {
       | Some(_) => Some(payload),
       | None => {
-        s.termination_callback_failure = Some(payload);
+        s.termination_callback_failure.get_or_insert(payload);
         None
       },
     }) else {
