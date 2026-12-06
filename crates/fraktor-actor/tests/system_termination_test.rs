@@ -32,7 +32,8 @@
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -43,7 +44,7 @@ use fraktor_actor_kernel::kernel::actor::{
   TerminationHook, TerminationHookDone, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, RejectedExecutionException};
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, RejectedExecutionException, WeakActorSystem};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
@@ -2420,6 +2421,77 @@ fn register_on_termination_during_post_stop_is_accepted_and_runs_in_reverse_orde
 
   assert!(registration_ok.load(Ordering::SeqCst), "registration during post_stop must succeed");
   assert_eq!(log.entries(), ["post_stop:cleanup", "cb:from_post_stop:cleanup", "cb:before"]);
+}
+
+/// A capture whose `Drop` calls its system back, as a capture that holds the
+/// system may: from its own thread, and from another thread it waits for.
+/// It records whether each call returned refused. The call from another
+/// thread is refused only once the system has given its permit back; while
+/// the permit is held it panics with "already borrowed", recorded as false.
+struct CallsBackOnDrop {
+  system: WeakActorSystem,
+  reentries: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Drop for CallsBackOnDrop {
+  fn drop(&mut self) {
+    let same_thread = self.system.register_on_termination(|| {}).is_err();
+    let system = self.system.clone();
+    let other_thread = thread::spawn(move || system.register_on_termination(|| {}).is_err()).join().unwrap_or(false);
+    self.reentries.lock().expect("the reentries").extend([same_thread, other_thread]);
+  }
+}
+
+/// Registers a callback whose capture calls the system back on a system that
+/// has terminated, on another thread, and returns how often the callback ran,
+/// the refusal, and what the capture's `Drop` saw from its own thread and
+/// from another. `None` means the
+/// registration did not return within ten seconds.
+fn register_after_termination(through_weak: bool) -> Option<(usize, String, Vec<bool>)> {
+  let (sender, receiver) = mpsc::channel();
+  thread::spawn(move || {
+    let mut system = new_system("CallbacksRefusedCapture");
+    system.terminate();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let reentries = Arc::new(Mutex::new(Vec::new()));
+    let capture = CallsBackOnDrop { system: system.downgrade(), reentries: Arc::clone(&reentries) };
+    let counter = Arc::clone(&runs);
+    let callback = move || {
+      let _capture = &capture;
+      counter.fetch_add(1, Ordering::SeqCst);
+    };
+    let refused = if through_weak {
+      system.downgrade().register_on_termination(callback)
+    } else {
+      system.register_on_termination(callback)
+    };
+    let refusal = refused.expect_err("a terminated system refuses the registration").to_string();
+    let seen = reentries.lock().expect("the reentries").clone();
+    drop(sender.send((runs.load(Ordering::SeqCst), refusal, seen)));
+  });
+  receiver.recv_timeout(Duration::from_secs(10)).ok()
+}
+
+// #1414: a refused callback is dropped once the system has let go of its
+// executor and given its permit back, so a capture whose `Drop` calls the
+// system back returns, from its own thread and from another. The callback
+// never runs and its capture drops once.
+#[test]
+fn register_on_termination_refused_drops_the_capture_after_the_system_lets_go() {
+  assert_eq!(
+    register_after_termination(false),
+    Some((0, "ActorSystem already terminated.".to_string(), vec![true, true])),
+    "the registration must return, refused, with the capture dropped once"
+  );
+}
+
+#[test]
+fn weak_register_on_termination_refused_drops_the_capture_after_the_system_lets_go() {
+  assert_eq!(
+    register_after_termination(true),
+    Some((0, "ActorSystem already terminated.".to_string(), vec![true, true])),
+    "the registration must return, refused, with the capture dropped once"
+  );
 }
 
 // D1: WeakActorSystem::register_on_termination registers while live and rejects after termination.

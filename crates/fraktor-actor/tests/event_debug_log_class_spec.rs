@@ -57,7 +57,7 @@ fn expect_unhandled_debug(spec: &mut FraktorSpec, sender: &ActorRef, recipient: 
   assert_eq!(debug.level(), LogLevel::Debug);
   assert!(debug.mdc().is_empty());
   let expected_path = recipient.path().to_string();
-  let expected_text = format!("unhandled message from Actor[{}]: 42", sender.path());
+  let expected_text = format!("unhandled message from {sender}: 42");
   assert_eq!(
     (debug.log_source(), debug.log_class(), debug.message()),
     (expected_path.as_str(), expected_class, expected_text.as_str()),
@@ -126,6 +126,28 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
   // so verify the router head's unhandled-message log class (-5) directly.
   stream.publish(UnhandledMessage::new(42_i32, sender.clone(), head.clone()));
   expect_unhandled_debug(&mut spec, &sender, &head, -5);
+  spec.terminate();
+}
+
+#[test]
+fn unhandled_delivery_names_the_sender_as_its_reference_prints_itself() {
+  let mut spec = FraktorSpec::new("UnhandledSenderText");
+  observe_unhandled(&spec);
+  let recipient = spec.system_mut().actor_of_named(Props::empty(), "receiver").unwrap();
+  let test_sender = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
+  let actor_sender = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
+  spec.system_mut().run_until_idle();
+  for (sender, prefix, suffix) in [
+    (test_sender.clone(), format!("unhandled message from TestActor[{}]: ", test_sender.path()), "]: 42"),
+    (actor_sender.clone(), format!("unhandled message from Actor[{}#", actor_sender.path()), "]: 42"),
+  ] {
+    recipient.tell(42_i32, sender);
+    let messages = spec.test_kit_mut().receive_n(2, Duration::from_secs(3));
+    let debug =
+      messages.iter().find_map(|message| message.downcast_ref::<Debug>()).expect("the debug event was not delivered");
+    let text = debug.message();
+    assert!(text.starts_with(&prefix) && text.ends_with(suffix), "Logging.scala writes the sender's toString: {text}");
+  }
   spec.terminate();
 }
 
