@@ -84,6 +84,31 @@ class ScanTests(unittest.TestCase):
         text = '#[cfg_attr(unix, cfg_attr(test, ignore))]\nfn a() {}\n#[cfg_attr(unix, cfg_attr(test, ignore = "#5"))]\nfn b() {}\n'
         self.assertEqual(reasons(text), [None, "#5"])
 
+    def test_comments_around_the_equals_sign_are_skipped(self):
+        self.assertEqual(reasons('#[ignore /* a */ = /* b */ "requires quint"]\nfn a() {}\n'), ["requires quint"])
+
+    def test_escapes_of_a_plain_string_are_decoded_and_a_raw_string_is_kept(self):
+        ignores = checker.scan_text("a.rs", '#[ignore = "\\t"]\nfn a() {}\n#[ignore = "\\x231300"]\nfn b() {}\n#[ignore = r"\\t"]\nfn c() {}\n')
+        self.assertEqual([ignore.reason for ignore in ignores], ["\t", "#1300", "\\t"])
+        self.assertEqual([violation.ignore.line for violation in checker.missing_reasons(ignores)], [1])
+        self.assertEqual(ignores[1].issues(REPO), (1300,))
+
+    def test_only_an_ignore_in_the_attribute_list_of_cfg_attr_counts(self):
+        text = (
+            "#[cfg_attr(test, doc = stringify!(ignore))]\nfn a() {}\n"
+            "#[cfg_attr(not(ignore), inline)]\nfn b() {}\n"
+            '#[cfg_attr(miri, inline, ignore = "slow")]\nfn c() {}\n'
+        )
+        self.assertEqual(reasons(text), ["slow"])
+
+    def test_an_attribute_split_over_lines_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = GitRepo(Path(tmp))
+            repo.commit("#[test]\n#[\n    ignore\n]\nfn skipped() {}\n", "split")
+            code, out = run(["--root", tmp])
+        self.assertEqual(code, 1, out)
+        self.assertIn("ask_spec.rs:2: #[ignore] に理由が無い", out)
+
     def test_issue_references(self):
         ignore = checker.Ignore(
             "a.rs", 1,

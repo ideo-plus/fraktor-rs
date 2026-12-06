@@ -49,8 +49,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REPOSITORY = "ideo-plus/fraktor-rs"
 ATTRIBUTE = re.compile(r"#\[\s*(ignore|cfg_attr)\b")
 STRING = r'(?:"((?:[^"\\]|\\.)*)"|r(#*)"(.*?)"\2)'
-REASON = re.compile(r"\s*=\s*" + STRING, re.DOTALL)
-IGNORE_TOKEN = re.compile(r"\bignore\b")
+STRING_LITERAL = re.compile(STRING, re.DOTALL)
+ATTRIBUTE_NAME = re.compile(r"\s*([A-Za-z_][\w:]*)")
+ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]{1,8})\}|\n\s*|(.))", re.DOTALL)
+SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
 RAW_STRING_START = re.compile(r"(?<![\w])[bc]?r(#*)\"")
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
 LOCAL_REF = re.compile(r"(?<![\w/&])#(\d+)\b")
@@ -104,8 +106,8 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
 
-def mask(text: str) -> str:
-    """Blank out comments and string and char literals, keeping every offset and newline."""
+def mask(text: str, strings: bool = True) -> str:
+    """Blank out comments, and string and char literals unless `strings` is false, keeping every offset and newline."""
     out = list(text)
 
     def blank(start: int, end: int) -> None:
@@ -115,6 +117,7 @@ def mask(text: str) -> str:
 
     index, size = 0, len(text)
     while index < size:
+        literal = False
         if text.startswith("//", index):
             end = text.find("\n", index)
             end = size if end < 0 else end
@@ -132,17 +135,21 @@ def mask(text: str) -> str:
         elif raw := RAW_STRING_START.match(text, index):
             close = text.find('"' + raw[1], raw.end())
             end = size if close < 0 else close + 1 + len(raw[1])
+            literal = True
         elif text[index] == '"':
             end = index + 1
             while end < size and text[end] != '"':
                 end += 2 if text[end] == "\\" else 1
             end = min(end + 1, size)
+            literal = True
         elif text[index] == "'" and (char := CHAR_LITERAL.match(text, index)):
             end = char.end()
+            literal = True
         else:
             index += 1
             continue
-        blank(index, end)
+        if strings or not literal:
+            blank(index, end)
         index = end
     return "".join(out)
 
@@ -159,35 +166,85 @@ def matching_paren(masked: str, start: int) -> int | None:
     return None
 
 
-def reason_at(text: str, position: int) -> str | None:
-    match = REASON.match(text, position)
+def skip_space(bare: str, position: int) -> int:
+    while position < len(bare) and bare[position].isspace():
+        position += 1
+    return position
+
+
+def unescape(body: str) -> str:
+    def replace(match: re.Match) -> str:
+        if match[1]:
+            return chr(int(match[1], 16))
+        if match[2]:
+            return chr(int(match[2].replace("_", ""), 16))
+        if match[3] is None:
+            return ""
+        return SIMPLE_ESCAPES.get(match[3], match[0])
+
+    return ESCAPE.sub(replace, body)
+
+
+def reason_at(text: str, bare: str, position: int) -> str | None:
+    """The reason after `ignore` at `position`: `= "..."`, with comments around `=` skipped and escapes decoded."""
+    position = skip_space(bare, position)
+    if bare[position:position + 1] != "=":
+        return None
+    match = STRING_LITERAL.match(text, skip_space(bare, position + 1))
     if match is None:
         return None
-    return match.group(1) if match.group(1) is not None else match.group(3)
+    return unescape(match[1]) if match[1] is not None else match[3]
+
+
+def items(masked: str, start: int, end: int) -> list[int]:
+    """The start offsets of the comma-separated items of `masked[start:end]`."""
+    starts, depth = [start], 0
+    for index in range(start, end):
+        if masked[index] in "([{":
+            depth += 1
+        elif masked[index] in ")]}":
+            depth -= 1
+        elif masked[index] == "," and depth == 0:
+            starts.append(index + 1)
+    return starts
+
+
+def cfg_attr_reasons(text: str, masked: str, bare: str, opening: int) -> list[str | None]:
+    """The reasons of the `ignore` attributes a `cfg_attr(predicate, attr, ...)` applies, nested ones too."""
+    closing = matching_paren(masked, opening)
+    if closing is None:
+        return []
+    reasons = []
+    for start in items(masked, opening + 1, closing)[1:]:
+        name = ATTRIBUTE_NAME.match(masked, start)
+        if name is None:
+            continue
+        if name[1] == "ignore":
+            reasons.append(reason_at(text, bare, name.end()))
+        elif name[1] == "cfg_attr":
+            inner = skip_space(masked, name.end())
+            if masked[inner:inner + 1] == "(":
+                reasons += cfg_attr_reasons(text, masked, bare, inner)
+    return reasons
 
 
 def scan_text(path: str, text: str) -> list[Ignore]:
-    masked = mask(text)
+    masked, bare = mask(text), mask(text, strings=False)
     found = []
     for attribute in ATTRIBUTE.finditer(masked):
         line = text.count("\n", 0, attribute.start()) + 1
         if attribute[1] == "ignore":
-            found.append(Ignore(path, line, reason_at(text, attribute.end())))
+            found.append(Ignore(path, line, reason_at(text, bare, attribute.end())))
             continue
-        opening = attribute.end() + len(masked[attribute.end():]) - len(masked[attribute.end():].lstrip())
-        if masked[opening:opening + 1] != "(":
-            continue
-        closing = matching_paren(masked, opening)
-        if closing is None:
-            continue
-        for token in IGNORE_TOKEN.finditer(masked, opening + 1, closing):
-            found.append(Ignore(path, line, reason_at(text, token.end())))
+        opening = skip_space(masked, attribute.end())
+        if masked[opening:opening + 1] == "(":
+            found += [Ignore(path, line, reason) for reason in cfg_attr_reasons(text, masked, bare, opening)]
     return found
 
 
 def candidate_paths(root: Path, tree: str | None) -> list[str]:
-    pattern = r"#\[[[:space:]]*(ignore|cfg_attr)"
-    args = ["grep", "-l", "-E", "-e", pattern, *([tree] if tree else ["--untracked"])]
+    """Files with the word `ignore` anywhere, so an attribute split over lines is read too."""
+    args = ["grep", "-l", "-w", "-e", "ignore", *([tree] if tree else ["--untracked"])]
     try:
         out = git(root, *args, "--", "*.rs")
     except subprocess.CalledProcessError as error:
