@@ -2644,10 +2644,10 @@ nodes:
     module: actor-tests
     class: DeathWatchSpec
     test_cases_approx: 11
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典11件のうち10件を移植し、10件が通る（#1269）。only notify when watching は、監視していないアクターへ InternalActorRef.sendSystemMessage で DeathWatchNotification を送る。試験からその口を使えないので未移植のまま数える（#1309）。#1309 が閉じてこのケースを移すまで red のままにする。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'last-sender', 'event-filter', 'test-latch', 'receive-while']
     premise_flags: []
@@ -2656,13 +2656,18 @@ nodes:
     coverage: approx
   cases:
     total: 11
-    ported: 10
-    passing: 10
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/death_watch_spec.rs
+    tests_not_counted:
+    - test: notify_a_watching_actor_of_a_sent_death_watch_notification
+      kind: auxiliary
+      reason: "#1309 で足した、only notify when watching の対照。同じ口で送った通知が、監視しているアクターには Terminated として届くことを確かめる補助試験。"
   goal: G0issue1269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/serialization/DecompressionSpec.scala
   name: actor-tests:DecompressionSpec
   kind: test
@@ -4281,10 +4286,10 @@ nodes:
     module: actor-tests
     class: LoggingReceiveSpec
     test_cases_approx: 9
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: 原典9件のうち DeathWatch のログを照合する1件（#1180）と、Supervision と LifeCycle のログを照合する2件（#1181、LifeCycle の `now supervising TestActor[<パス>]` の全文は #1332）を移植した。
+    reason: null
   needs:
     testkit: ['pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'event-filter', 'within', 'await-cond', 'fish-for-message', 'receive-one', 'ignore-msg', 'test-actor-ref']
     premise_flags: []
@@ -4293,13 +4298,14 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 9
+    passing: 9
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_receive_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
   name: actor-tests:LoggingVariantActorsTest
   # v2.0.0 追加（#556）。

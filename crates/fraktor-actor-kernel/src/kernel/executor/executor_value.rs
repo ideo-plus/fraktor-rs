@@ -70,18 +70,18 @@ use crate::kernel::{
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
-    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill, NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout,
     ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
     UnsupportedOperationException,
   },
-  actor_path::ActorPath,
+  actor_path::{ActorPath, RootActorPath},
   actor_ref::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
   actor_system::RejectedExecutionException,
-  address::RelativeActorPath,
+  address::{ActorPathExtractor, RelativeActorPath},
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
@@ -1066,7 +1066,7 @@ struct ExecutorState {
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
   tick_duration_warning: Option<String>,
-  debug_lifecycle: bool,
+  debug: DebugSettings,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
   termination_cause: Option<TerminationFailure>,
@@ -1487,7 +1487,7 @@ impl Executor {
       deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       tick_duration_warning,
-      debug_lifecycle: false,
+      debug: DebugSettings::defaults(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -3054,7 +3054,8 @@ impl SharedTables {
     }
   }
 
-  fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
+  /// Returns the class of the actor `source` names, while it has an entry.
+  pub(crate) fn actor_log_class(&self, source: &ActorRef) -> Option<ActorLogClass> {
     self.inner.with(|s| s.actors.get(&source.key()).map(|entry| entry.log_class))
   }
 
@@ -3440,14 +3441,19 @@ impl SharedTables {
     Arc::downgrade(&self.default_task_executor)
   }
 
-  /// Installs whether actor lifecycle debug events are published.
-  pub(crate) fn set_debug_lifecycle(&self, enabled: bool) {
-    self.inner.with(|s| s.debug_lifecycle = enabled);
+  /// Installs the `pekko.actor.debug` settings of the system.
+  pub(crate) fn set_debug_settings(&self, debug: DebugSettings) {
+    self.inner.with(|s| s.debug = debug);
+  }
+
+  /// Returns the `pekko.actor.debug` settings of the system.
+  pub(crate) fn debug_settings(&self) -> DebugSettings {
+    self.inner.with(|s| s.debug)
   }
 
   /// Returns whether actor lifecycle debug events are published.
   fn is_debug_lifecycle(&self) -> bool {
-    self.inner.with(|s| s.debug_lifecycle)
+    self.debug_settings().lifecycle()
   }
 
   /// Installs the strategy the user guardian applies to the top-level actors.
@@ -3719,6 +3725,11 @@ impl SharedTables {
     if let Some(delivery) =
       message.downcast_ref::<UserGuardianWatchDelivery>().filter(|_| self.is_user_guardian(guardian))
     {
+      // The notice a watch of /user carries is logged as it arrives, before
+      // a custom message replaces it, as for an actor with a cell.
+      if !self.guardian_is_down(guardian) && self.debug_settings().autoreceive() {
+        self.publish_auto_receive_from(|| ((), guardian.clone()), &Message::new(delivery.notice.clone()), &sender);
+      }
       if self.receive_user_guardian_watch_delivery(delivery, sender) {
         return GuardianReceipt::Completed;
       }
@@ -3728,6 +3739,9 @@ impl SharedTables {
       self.route_undeliverable(message, sender, guardian.clone());
       return GuardianReceipt::Discarded;
     }
+    // The guardian is an actor in Pekko, whose cell logs what it receives
+    // itself; the port's guardian has no cell, so it logs here.
+    self.publish_auto_receive_from(|| ((), guardian.clone()), &message, &sender);
     if message.is::<Kill>() {
       self.record_user_guardian_receive_failure(started_with, &sender);
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, Some(ACTOR_KILLED_MESSAGE), None);
@@ -4166,8 +4180,11 @@ impl SharedTables {
         | Some(_) => self.anchored_selection(lookup_root.clone(), elements),
       };
     }
-    match ActorPath::from_string(path) {
-      | Some(parsed) => self.actor_selection(parsed),
+    match ActorPathExtractor::try_apply(path) {
+      | Some((address, mut elements)) => {
+        elements.retain(|element| !element.is_empty());
+        self.actor_selection(ActorPath::new(RootActorPath::new(address), elements))
+      },
       | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
     }
   }
@@ -7256,6 +7273,13 @@ impl SharedTables {
   fn invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
+    let arrived_terminated = message.is::<Terminated>();
+    // A `Terminated` is logged as it arrives, before a `watch_with` message
+    // replaces it or a notice for an actor no longer watched drops it, as
+    // `autoReceiveMessage` logs before `receivedTerminated`.
+    if arrived_terminated {
+      self.publish_auto_receive(cell, &message, &sender);
+    }
     let Some(message) = self.prepare_terminated_message(cell, message) else {
       return Next::Continue;
     };
@@ -7265,6 +7289,11 @@ impl SharedTables {
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       return self.invoke_actor_control(cell, &message, control);
+    }
+    // A message a timer carried is logged once it is unwrapped, as Pekko's
+    // `Timers.aroundReceive` hands an auto-received one to `autoReceiveMessage`.
+    if !arrived_terminated {
+      self.publish_auto_receive(cell, &message, &sender);
     }
     if message.is::<Kill>() {
       return self.invoke_kill(cell, mailbox, message, sender);
@@ -7424,6 +7453,65 @@ impl SharedTables {
     }
     self.fire_due_timers();
     Next::Continue
+  }
+
+  /// Publishes `received AutoReceiveMessage Envelope(<message>,<sender>)` from
+  /// the actor of `cell` when `pekko.actor.debug.autoreceive` is on and the cell
+  /// receives `message` itself (Pekko's `ActorCell.autoReceiveMessage`). The
+  /// cell's handle is cloned only when the event is published.
+  ///
+  /// The cell is out of its mailbox here, so the event is published inside a
+  /// frame of the actor: a subscriber that resolves the actor's path while the
+  /// event is delivered finds it alive, as Pekko's cell is while it logs.
+  fn publish_auto_receive(&self, cell: &ActorCell, message: &Message, sender: &ActorRef) {
+    self.publish_auto_receive_from(
+      || {
+        let self_ref = cell.self_ref();
+        (self.enter_frame(&self_ref), self_ref)
+      },
+      message,
+      sender,
+    );
+  }
+
+  /// Publishes the auto-received message's Debug from the actor `recipient`
+  /// names, calling it only when the event is published. `recipient` also
+  /// returns a scope, such as the actor's frame, held while the event is
+  /// delivered.
+  fn publish_auto_receive_from<G>(
+    &self,
+    recipient: impl FnOnce() -> (G, ActorRef),
+    message: &Message,
+    sender: &ActorRef,
+  ) {
+    let auto_received =
+      message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() || message.is::<Terminated>();
+    if auto_received && self.debug_settings().autoreceive() {
+      let text = Self::auto_receive_text(message);
+      let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
+      let (_scope, recipient) = recipient();
+      self.publish_debug(&recipient, &envelope);
+    }
+  }
+
+  /// Returns the text of a message the cell receives itself rather than the
+  /// behaviour.
+  ///
+  /// No cell receives an `ActorSelectionMessage`: a selection is resolved
+  /// along the tree to its targets, as Pekko's `deliverSelection` does for
+  /// local actors, and an unresolved one goes to the system's carrier.
+  fn auto_receive_text(message: &Message) -> String {
+    if message.is::<PoisonPill>() {
+      String::from("PoisonPill")
+    } else if message.is::<Kill>() {
+      String::from("Kill")
+    } else if let Some(identify) = message.downcast_ref::<Identify>() {
+      alloc::format!("Identify({})", identify.message_id().display_text())
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      alloc::format!("Terminated({})", terminated.target())
+    } else {
+      message.display_text()
+    }
   }
 
   fn invoke_poison_pill(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) -> Next {

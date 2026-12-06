@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_ref::UNDEFINED_UID;
 use crate::kernel::sync::LockCell;
 use fraktor_actor_port::sync::LockFactory;
 
@@ -150,6 +151,11 @@ impl ChildList {
     self.cells.by_name.values().flatten().filter_map(|number| self.entries.get(number))
   }
 
+  /// Returns whether `actor` is an entry of the list.
+  fn contains(&self, actor: &ActorRef) -> bool {
+    self.cells.first_of(actor).is_some() || self.functions.first_of(actor).is_some()
+  }
+
   /// Returns whether a cell child is in the list.
   fn has_cells(&self) -> bool {
     !self.cells.is_empty()
@@ -167,6 +173,17 @@ struct ActorTreeState {
 }
 
 impl ActorTreeState {
+  /// Returns whether `actor` is the incarnation recorded at its path, either
+  /// in exact path lookup or, once its mailbox closed while it terminates, in
+  /// its parent's child list.
+  fn is_current(&self, actor: &ActorRef) -> bool {
+    let path = actor.path();
+    if self.by_path.get(&path.to_string()).is_some_and(|recorded| recorded == actor) {
+      return true;
+    }
+    self.children.get(&path.parent().to_string()).is_some_and(|list| list.contains(actor))
+  }
+
   /// Takes out the first entry of `kind` whose handle is `actor` under
   /// `parent_key`, and forgets the parent once it has no entry left.
   fn remove_child(&mut self, parent_key: &str, kind: ChildKind, actor: &ActorRef) -> Option<TreeChild> {
@@ -326,12 +343,36 @@ impl ActorTree {
     })
   }
 
-  /// Returns the child of `parent_path` named `name`, matching a cell child
-  /// first and falling back to a function reference (Pekko's `getSingleChild`).
-  pub(crate) fn get_single_child(&self, parent_path: &ActorPath, name: &str) -> Option<ActorRef> {
-    let parent_key = parent_path.to_string();
+  /// Returns the child of `parent` named `name` whose uid is `uid`, matching
+  /// a cell child first and falling back to a function reference.
+  ///
+  /// Mirrors `Children.getSingleChild` on the cell of `parent`
+  /// (`dungeon/Children.scala:230-243`): an undefined `uid` matches any
+  /// incarnation, and a `parent` that is no longer the incarnation the tree
+  /// records at its path has no children, as a terminated cell has none.
+  pub(crate) fn get_single_child(&self, parent: &ActorRef, name: &str, uid: i32) -> Option<ActorRef> {
     self.state.with(|state| {
-      state.children.get(&parent_key).and_then(|list| single_child(list, name)).map(|entry| entry.actor.clone())
+      if !state.is_current(parent) {
+        return None;
+      }
+      let list = state.children.get(&parent.path().to_string())?;
+      let named = |kind| list.first_named(kind, name).filter(|entry| uid == UNDEFINED_UID || entry.actor.uid() == uid);
+      named(ChildKind::Cell).or_else(|| named(ChildKind::FunctionRef)).map(|entry| entry.actor.clone())
+    })
+  }
+
+  /// Returns a snapshot of every cell child of `parent`, by name, or nothing
+  /// when `parent` is no longer the incarnation the tree records at its path.
+  pub(crate) fn current_children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
+    self.state.with(|state| {
+      if !state.is_current(parent) {
+        return Vec::new();
+      }
+      state
+        .children
+        .get(&parent.path().to_string())
+        .map(|list| list.cells().map(|entry| entry.actor.clone()).collect())
+        .unwrap_or_default()
     })
   }
 
