@@ -560,6 +560,26 @@ impl ByteString {
   ///
   /// Corresponds to Pekko's `lastIndexOf(elem, end)`, with `None` for its
   /// `-1`.
+  ///
+  /// `end` is a `usize`, so a negative `end` does not compile. This stands in
+  /// for the `lastIndexOf(elem, -1)` checks of Pekko v2.0.0's `ByteStringSpec`
+  /// "lastIndexOf from" (L821-L873) and "lastIndexOf (specialized)"
+  /// (L886-L933), where every such call answers `-1`:
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// ByteString::from_string("abc").last_index_of_from(b'a', -1);
+  /// ```
+  ///
+  /// The same code with a non-negative `end` compiles and runs, so the example
+  /// above fails only because `end` is negative:
+  ///
+  /// ```
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// assert_eq!(ByteString::from_string("abc").last_index_of_from(b'a', 0), Some(0));
+  /// ```
   #[must_use]
   pub fn last_index_of_from(&self, elem: u8, end: usize) -> Option<usize> {
     let mut found = None;
@@ -624,6 +644,26 @@ impl ByteString {
   /// Corresponds to Pekko's `lastIndexOfSlice(slice, end)`, with `None` for
   /// its `-1`. An empty `slice` appears at `end`, or at the length when `end`
   /// passes it.
+  ///
+  /// `end` is a `usize`, so a negative `end` does not compile. This stands in
+  /// for the `lastIndexOfSlice(slice, -1)` checks of Pekko v2.0.0's
+  /// `ByteStringSpec` "lastIndexOfSlice" (L1397) and "lastIndexOfSlice
+  /// (specialized)" (L1461), where the call answers `-1`:
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// ByteString::from_string("abc").last_index_of_slice_from(b"a", -1);
+  /// ```
+  ///
+  /// The same code with a non-negative `end` compiles and runs, so the example
+  /// above fails only because `end` is negative:
+  ///
+  /// ```
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// assert_eq!(ByteString::from_string("abc").last_index_of_slice_from(b"a", 0), Some(0));
+  /// ```
   #[must_use]
   pub fn last_index_of_slice_from(&self, slice: &[u8], end: usize) -> Option<usize> {
     let len = self.len();
@@ -742,6 +782,46 @@ impl ByteString {
   /// end of `dest`.
   ///
   /// Corresponds to Pekko's `copyToArray(srcOffset, dest, destOffset, len)`.
+  ///
+  /// `src_offset`, `dest_offset` and `len` are `usize`s, so a negative one
+  /// does not compile. This stands in for the negative arguments of Pekko
+  /// v2.0.0's `ByteStringSpec`: the `srcOffset` of `-1` in "copy the same
+  /// bytes as slice(...).copyToArray, for every offset and length" (L1775),
+  /// and `copyToArray(-1, dest, 0, 4)` (L1796), `copyToArray(0, dest, -1, 4)`
+  /// (L1797) and `copyToArray(0, dest, 0, -1)` (L1801) in "clamp out of range
+  /// arguments instead of throwing", where every such call copies nothing and
+  /// answers `0`:
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// ByteString::from_string("abcd").copy_to_array_from(-1, &mut dest, 0, 4);
+  /// ```
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, -1, 4);
+  /// ```
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, -1);
+  /// ```
+  ///
+  /// The same code with non-negative arguments compiles and runs, so each
+  /// example above fails only because one argument is negative:
+  ///
+  /// ```
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// assert_eq!(ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, 4), 4);
+  /// ```
   pub fn copy_to_array_from(&self, src_offset: usize, dest: &mut [u8], dest_offset: usize, len: usize) -> usize {
     if src_offset >= self.len() {
       return 0;

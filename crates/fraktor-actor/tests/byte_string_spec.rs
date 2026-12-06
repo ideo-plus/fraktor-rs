@@ -2419,7 +2419,8 @@ mod fixed_cases {
       assert_eq!(long.last_index_of(b'a'), Some(0));
     }
 
-    // "lastIndexOf from offset" (L820)
+    // "lastIndexOf from offset" (L820). The original's `end` of `-1` has no
+    // `usize`; the `compile_fail` example on `last_index_of_from` stands in for it.
     #[test]
     fn last_index_of_from_offset() {
       for end in [0, 1] {
@@ -2462,7 +2463,8 @@ mod fixed_cases {
       assert_eq!(bs5.last_index_of_from(b'z', 100), None);
     }
 
-    // "lastIndexOf (specialized)" (L885)
+    // "lastIndexOf (specialized)" (L885). The original's `end` of `-1` has no
+    // `usize`; the `compile_fail` example on `last_index_of_from` stands in for it.
     #[test]
     fn last_index_of_specialized() {
       assert_eq!(ByteString::empty().last_index_of(5), None);
@@ -2682,7 +2684,8 @@ mod fixed_cases {
       assert_eq!(ByteString::empty().last_index_of_slice(b"a"), None);
       assert_eq!(sliced(b"abc").last_index_of_slice(b"abc"), Some(0));
       assert_eq!(sliced(b"ab").last_index_of_slice(b"abc"), None);
-      // The original's `end` of `-1` has no `usize`.
+      // The original's `end` of `-1` has no `usize`; the `compile_fail` example
+      // on `last_index_of_slice_from` stands in for it.
       assert_eq!(sliced(b"abb").last_index_of_slice(b"ab"), Some(0));
       assert_eq!(sliced(b"aaaa").last_index_of_slice(b"aa"), Some(2));
       assert_eq!(join([sliced(b"ab"), sliced(b"cd")]).last_index_of_slice(b"bc"), Some(1));
@@ -2913,7 +2916,8 @@ mod fixed_cases {
     }
 
     // "copy the same bytes as slice(...).copyToArray, for every offset and length" (L1770).
-    // The original's `srcOffset` of `-1` has no `usize`.
+    // The original's `srcOffset` of `-1` has no `usize`; the `compile_fail`
+    // examples on `copy_to_array_from` stand in for it.
     #[test]
     fn copies_the_same_bytes_as_slice_copy_to_array_for_every_offset_and_length() {
       for n in [0, 1, 2, 3, 8, 16, 17, 64] {
@@ -2940,7 +2944,8 @@ mod fixed_cases {
     }
 
     // "clamp out of range arguments instead of throwing" (L1793). The original's
-    // negative `srcOffset`, `destOffset` and `len` have no `usize`.
+    // negative `srcOffset`, `destOffset` and `len` have no `usize`; the
+    // `compile_fail` examples on `copy_to_array_from` stand in for them.
     #[test]
     fn clamps_out_of_range_arguments_instead_of_throwing() {
       let bs = copy_of(&sample(8));
@@ -4231,7 +4236,9 @@ mod a_byte_string_builder {
       (data, from, to)
     }
 
-    // "correctly handle sizeHint with value smaller than already committed bytes" (L2737)
+    // "correctly handle sizeHint with value smaller than already committed bytes" (L2737).
+    // The original's `sizeHint(-1)` has no `usize`; the `compile_fail` example on
+    // `size_hint` stands in for it.
     #[test]
     fn handles_size_hint_with_value_smaller_than_already_committed_bytes() {
       let mut builder = ByteString::new_builder();

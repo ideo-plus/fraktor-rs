@@ -215,6 +215,28 @@ impl ByteStringBuilder {
   /// does not grow the buffer again. Never shrinks the buffer.
   ///
   /// Corresponds to Pekko's `sizeHint(len)`.
+  ///
+  /// `len` is a `usize`, so a negative `len` does not compile. This stands in
+  /// for `builder.sizeHint(-1)` of Pekko v2.0.0's `ByteStringSpec` "correctly
+  /// handle sizeHint with value smaller than already committed bytes" (L2743),
+  /// where the call throws nothing and changes nothing:
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut builder = ByteString::new_builder();
+  /// builder.size_hint(-1);
+  /// ```
+  ///
+  /// The same code with a non-negative `len` compiles and runs, so the example
+  /// above fails only because `len` is negative:
+  ///
+  /// ```
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut builder = ByteString::new_builder();
+  /// builder.size_hint(0);
+  /// ```
   pub fn size_hint(&mut self, len: usize) {
     let needed = len.saturating_sub(self.len() - self.pending.len());
     if needed > self.pending.capacity() {
