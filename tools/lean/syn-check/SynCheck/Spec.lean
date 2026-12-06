@@ -52,7 +52,10 @@ def WritesThrough (cx : Context) (p : Place) (j : Nat) : Prop :=
     ∃ n, p.root = .Ident n ∧ Innermost cx.bindings.val n j ∧
       ∃ h : j < cx.bindings.length, GuardBinding cx.bindings.val[j].kind
 
-/-- The assignment drops the old value of field `f`, which holds foreign code, under a guard. -/
+/-- The assignment drops the old value of field `f`, which holds foreign code, under a guard.
+This is the rule's syntactic condition: a field named `f` that some struct of the file declares
+with foreign code is on the way. It does not say that the value dropped at run time is that field's
+(a field of another struct with the same name also counts, #1608). -/
 def Dangerous (cx : Context) (a : Assign) (f : U32) : Prop :=
   a.live = true ∧ HoldsForeign cx f ∧
     (Step.Field f ∈ a.place.steps.val ∨

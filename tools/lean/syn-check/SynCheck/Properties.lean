@@ -196,7 +196,8 @@ theorem foreignThroughGuard_none (cx : Context) (p : Place) :
       subst this; exact h f hf
     · intro h f hf; exact h j hw hjl f hf
 
-/-- No false alarm: a reported field is dropped by a dangerous assignment. -/
+/-- No false alarm: a reported field is dropped by a dangerous assignment, in the syntactic sense
+of `Dangerous`. -/
 theorem reported_is_dangerous (cx : Context) (a : Assign) (f : U32) :
     model.judge R cx a = some f → Dangerous cx a f := by
   unfold model.judge

@@ -70,7 +70,8 @@ def placeStep : Step → Bool
 
 instance : Inhabited Binding := ⟨{ «name» := none, kind := .Value, fields := alloc.vec.Vec.new U32 }⟩
 
-/-- The last of the first `i` bindings named `n`. -/
+/-- The last of the first `i` bindings named `n`. Callers pass `i ≤ bs.length` (the engine passes
+the length itself); past the end, `bs[i]!` reads the default binding, which has no name. -/
 def innermost (bs : List Binding) (n : U32) : Nat → Option Nat
   | 0 => none
   | i + 1 => if bs[i]!.«name» = some n then some i else innermost bs n i

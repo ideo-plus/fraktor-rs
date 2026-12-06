@@ -1,6 +1,6 @@
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Local, Pat, Stmt, spanned::Spanned};
 
-use syn_check_judge::replaced_drop::BindingKind;
+use syn_check_judge::replaced_drop::{BindingKind, LOCK_CALLBACK};
 
 use super::{
   fn_context::FnContext,
@@ -182,6 +182,10 @@ impl<'c, 's> Scan<'c, 's> {
   /// The field whose old value an assignment to `place` drops under the
   /// guard, when `live`: lock-callback (a), judged by `syn_check_judge`.
   fn replaced_drop(&self, place: &Expr, live: bool) -> Option<String> {
+    // The rule reports nothing outside a guard; skip lowering the file for it.
+    if !live && LOCK_CALLBACK.only_while_live {
+      return None;
+    }
     let bindings: Vec<ScopeBinding<'_>> = self
       .bindings
       .iter()

@@ -3,7 +3,8 @@
 usage: heavy-queue run -- python3 mutants.py [name ...]   (run from tools/lean/syn-check)
 Each mutant is copied to a scratch directory, translated with extract.sh, and its `SynCheck`
 library is built with lake in a copy of the tools/lean project.
-A mutant that still builds is printed as SURVIVED.
+A mutant that still builds is printed as SURVIVED, one whose proofs fail as KILLED, and one whose
+build breaks without a proof error (a missing package, a full disk) as BUILD-FAILED.
 """
 import os, shutil, subprocess, sys, tempfile
 
@@ -68,7 +69,9 @@ def run(name, old, new):
     shutil.rmtree(work, ignore_errors=True)
     if b.returncode == 0:
         return "SURVIVED"
-    return "KILLED " + (errors[0] if errors else out[-500:])
+    if not errors:
+        return "BUILD-FAILED (no proof error; the build itself broke)\n" + out[-500:]
+    return "KILLED " + errors[0]
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or list(MUTANTS):
