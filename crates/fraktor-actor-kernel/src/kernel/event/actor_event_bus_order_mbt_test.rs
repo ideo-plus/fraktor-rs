@@ -27,12 +27,20 @@
 //!   to classifier `c`.
 //! - `unsubscribe(s, c)`: `unsubscribe` of subscriber `s` from classifier `c`.
 //!
-//! The compared `walks` is, for each classifier, the order in which the
-//! subscribers receive one event published to it. The negative control
-//! replays the spec's broken `bugSubscribe`, which appends in subscription
-//! order; the bus keeps the order, so the replay stops on `walks`.
+//! The compared state is read from the order in which the subscribers receive
+//! one event published to each classifier `c`: `members` holds `(c, s)` for
+//! each recipient `s` and `before` holds `(c, x, y)` when `x` receives before
+//! `y`. The negative control replays the spec's broken `bugSubscribe`, which
+//! appends in subscription order; the bus keeps the order, so the replay stops
+//! on `before`.
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  format,
+  string::String,
+  vec,
+  vec::Vec,
+};
 use core::cmp::Ordering;
 
 use quint_connect::{
@@ -60,7 +68,8 @@ const NAMES: [&str; 4] = ["a", "b", "c", "d"];
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct ActorEventBusOrderState {
-  walks: BTreeMap<i64, Vec<i64>>,
+  members: BTreeSet<(i64, i64)>,
+  before: BTreeSet<(i64, i64, i64)>,
 }
 
 struct World {
@@ -134,7 +143,15 @@ impl ActorEventBusOrderDriver {
 
 impl State<ActorEventBusOrderDriver> for ActorEventBusOrderState {
   fn from_driver(driver: &ActorEventBusOrderDriver) -> Result<Self> {
-    Ok(Self { walks: driver.walks.clone() })
+    let mut members = BTreeSet::new();
+    let mut before = BTreeSet::new();
+    for (c, walk) in &driver.walks {
+      for (i, x) in walk.iter().enumerate() {
+        members.insert((*c, *x));
+        before.extend(walk[i + 1..].iter().map(|y| (*c, *x, *y)));
+      }
+    }
+    Ok(Self { members, before })
   }
 }
 
@@ -225,7 +242,7 @@ fn rust_rejects_traces_that_publish_in_subscription_order() {
     "stepBugSubscriptionOrder",
     ActorEventBusOrderDriver::default(),
     Some("bugSubscribe"),
-    |model, rust| model.walks != rust.walks,
+    |model, rust| model.before != rust.before,
     |observed| run_test(observed, config),
   )]);
 }
