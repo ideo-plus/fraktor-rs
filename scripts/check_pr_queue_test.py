@@ -102,6 +102,44 @@ def fair_rule_before_55a8b371b(tickets: list, index: int, limit: int) -> bool:
     return bool(candidates) and min(candidates)[1] == index
 
 
+def rule_without_aging(tickets: list, index: int, limit: int) -> bool:
+    """The rule of c37e905e4 to 11ac39c49 (priority, no aging), which waiting processes of those copies still run."""
+    if tickets[index].exclusive:
+        return index == 0
+    if tickets[index].repo is None:
+        ahead = tickets[:index]
+        return len(ahead) < limit and not any(t.exclusive for t in ahead)
+    running = [t for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit)]
+    if len(running) >= limit:
+        return False
+    per_repo = Counter(t.repo for t in running)
+    candidates = []
+    for position, t in enumerate(tickets):
+        if t.exclusive:
+            break
+        if not t.started and t.repo is not None:
+            candidates.append((0 if t.priority else 1 + per_repo[t.repo], position))
+    return bool(candidates) and min(candidates)[1] == index
+
+
+def mixed_queues(queue, count: int, seed: int):
+    """Random queues whose tickets come from the copies that may still wait side by side."""
+    import random
+    chooser, now = random.Random(seed), 100_000.0
+    for _ in range(count):
+        tickets = []
+        for position in range(chooser.randint(1, 8)):
+            kind = chooser.choice(("positional", "without-aging", "current"))
+            tickets.append(dataclasses.replace(
+                ticket(queue, f"{position:02d}-{kind}", None if kind == "positional" else chooser.choice(("o/a", "o/b"))),
+                started=chooser.random() < 0.25,
+                enqueued=now - chooser.choice((60, 2 * queue.AGED_SECONDS)),
+                priority=chooser.choice((None, None, "bug:#1")) if kind != "positional" else None,
+                ages=kind == "current",
+            ))
+        yield tickets, chooser.randint(1, 5), now
+
+
 class CheckPrQueueTest(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -661,6 +699,23 @@ class CheckPrQueueTest(unittest.TestCase):
         ]
         self.assertTrue(queue.may_start(tickets, 2, 5, now))
         self.assertFalse(queue.may_start(tickets, 0, 5, now))
+
+    def test_waiting_processes_of_mixed_copies_never_all_wait_for_each_other(self) -> None:
+        """Each ticket is judged by the rule its own owner runs; while a slot is free one of them starts."""
+        queue = load_queue_module()
+
+        def owner_says_start(tickets: list, index: int, limit: int, now: float) -> bool:
+            if tickets[index].ages or tickets[index].repo is None:
+                return queue.may_start(tickets, index, limit, now)
+            return rule_without_aging(tickets, index, limit)
+
+        for tickets, limit, now in mixed_queues(queue, 3000, seed=1504):
+            running = sum(1 for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit))
+            waiting = [i for i, t in enumerate(tickets) if not t.started]
+            if running >= limit or not waiting:
+                continue
+            with self.subTest(tickets=[(t.name, t.started, t.repo, t.priority) for t in tickets], limit=limit):
+                self.assertTrue(any(owner_says_start(tickets, i, limit, now) for i in waiting))
 
     def test_a_new_ticket_says_that_it_ages(self) -> None:
         queue = load_queue_module()
