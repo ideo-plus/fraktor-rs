@@ -36,6 +36,7 @@ mod log_marker;
 mod log_marker_adapter;
 mod log_publisher;
 mod logger_initialized;
+mod logging_receive;
 mod mdc_value;
 mod warning;
 
@@ -52,6 +53,7 @@ pub use log_marker::LogMarker;
 pub use log_marker_adapter::LogMarkerAdapter;
 pub use log_publisher::LogPublisher;
 pub use logger_initialized::LoggerInitialized;
+pub use logging_receive::LoggingReceive;
 pub use mdc_value::MdcValue;
 pub use warning::Warning;
 

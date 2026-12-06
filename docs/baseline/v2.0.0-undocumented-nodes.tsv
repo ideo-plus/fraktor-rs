@@ -19,6 +19,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scal
 actor-tests/src/test/scala/org/apache/pekko/actor/AddressSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/DeadLetterSupressionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/DeadLetterSuspensionSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/DeployerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/FSMTransitionSpec.scala	no-report
@@ -40,6 +41,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.sca
 actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/LogSourceSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/MarkerLoggingSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/UnsynchronizedByteArrayInputStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/dns/DnsSettingsSpec.scala	no-report

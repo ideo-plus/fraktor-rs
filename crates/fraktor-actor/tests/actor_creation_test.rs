@@ -14,206 +14,113 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
-//   actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java
+// Alternatives for Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
+// actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java
 //
-// Five of the seven `@Test` methods are ported here. The other two
-// (`testWrongAnonymousInPlaceCreator` and `testWrongAbstractActorClass`) guard
-// JVM reflection invariants that `Props::new`'s `'static + Send + Sync` and
-// concrete `A: Actor` bounds enforce at compile time.
+// The owner excluded the original's seven cases (2026-12-06): they check
+// Java's `Creator`, anonymous classes, abstract classes, `Props.create(Class)`
+// and `Props.actorClass()`, which Rust has no counterpart for. The tests here
+// keep the promises those cases stand for and are not counted:
+//
+// - A recipe made from a factory makes an actor of the factory's type, and the
+//   system knows the actor by that type (the original's `actorClass()`): the
+//   `started` lifecycle debug event carries the actor's type. This covers the
+//   lambda, the creator, the creator without a class, the top-level creator
+//   and the reproducer of Akka issue 20537 (one creator, many recipes).
+// - A factory that borrows the enclosing actor (the original's non-static
+//   anonymous creator) and a factory of an actor that cannot be made (the
+//   original's abstract class) do not compile: the `compile_fail` examples on
+//   `Props::new`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, LogEvent};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_testkit::test_kit::TestProbe;
 
-struct RecordingActor {
-  label: &'static str,
-  value: i32,
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
-}
-
-impl Actor for RecordingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
-    self.log.lock().expect("log lock").push((self.label, self.value));
-  }
-}
-
-struct NonStaticCreator {
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
-}
-
-impl NonStaticCreator {
-  fn create(&self) -> RecordingActor {
-    RecordingActor { label: "NonStaticCreator", value: 0, log: Arc::clone(&self.log) }
-  }
-}
+const TIMEOUT: Duration = Duration::from_secs(3);
 
 struct TestActor {
-  magic_number: i32,
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
-}
-
-impl TestActor {
-  fn props_using_lambda(magic_number: i32, log: Arc<Mutex<Vec<(&'static str, i32)>>>) -> Props {
-    Props::new(move || Self { magic_number, log: Arc::clone(&log) })
-  }
+  magic_number: u32,
 }
 
 impl Actor for TestActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
-    self.log.lock().expect("log lock").push(("TestActor", self.magic_number));
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    assert_ne!(self.magic_number, 0);
   }
 }
 
-struct TestActor2Creator {
-  magic_number: i32,
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
+struct OtherActor;
+
+impl Actor for OtherActor {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
 }
 
-impl TestActor2Creator {
-  fn create(&self) -> TestActor2 {
-    TestActor2 { magic_number: self.magic_number, log: Arc::clone(&self.log) }
-  }
+fn lifecycle_system() -> (ActorSystem, TestProbe) {
+  let setup = ActorSystemSetup::empty().and(DebugSettings::defaults().with_lifecycle(true));
+  let mut system = ActorSystem::with_setup("ActorCreationTest", Arc::new(ChannelBoundary::new()), setup);
+  let probe = TestProbe::new(&mut system);
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
+  (system, probe)
 }
 
-struct TestActor2 {
-  magic_number: i32,
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
+/// Spawns `props` and returns the type the system reports for the actor in
+/// its `started` lifecycle event.
+fn started_class(system: &mut ActorSystem, probe: &mut TestProbe, props: Props) -> Option<ActorLogClass> {
+  let actor = system.actor_of(props);
+  let source = actor.path().to_string();
+  probe.fish_for_specific_message(TIMEOUT, |message| {
+    let event = message.downcast_ref::<Debug>()?;
+    (event.log_source() == source && event.message().starts_with("started")).then(|| event.actor_log_class())
+  })
 }
 
-impl TestActor2 {
-  fn props_using_creator(magic_number: i32, log: Arc<Mutex<Vec<(&'static str, i32)>>>) -> Props {
-    let creator = TestActor2Creator { magic_number, log };
-    Props::new(move || creator.create())
-  }
-
-  fn props_using_creator_without_class(magic_number: i32, log: Arc<Mutex<Vec<(&'static str, i32)>>>) -> Props {
-    let creator = TestActor2Creator { magic_number, log };
-    Props::new(move || creator.create())
-  }
+fn make_test_actor() -> TestActor {
+  TestActor { magic_number: 17 }
 }
 
-impl Actor for TestActor2 {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
-    self.log.lock().expect("log lock").push(("TestActor2", self.magic_number));
-  }
-}
-
-struct ReproducerCreator {
-  create_flag: bool,
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
-}
-
-impl ReproducerCreator {
-  fn create(&self) -> Issue20537Reproducer {
-    Issue20537Reproducer { create_flag: self.create_flag, log: Arc::clone(&self.log) }
-  }
-}
-
-struct Issue20537Reproducer {
-  create_flag: bool,
-  log: Arc<Mutex<Vec<(&'static str, i32)>>>,
-}
-
-impl Actor for Issue20537Reproducer {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
-    self.log.lock().expect("log lock").push(("Issue20537Reproducer", i32::from(self.create_flag)));
-  }
-}
-
-fn new_system() -> ActorSystem {
-  ActorSystem::new("ActorCreationTest", Arc::new(ChannelBoundary::new()))
-}
-
-// "testRightTopLevelNonStaticCreator" (lines 197-202)
+// testRightPropsUsingLambda, testRightPropsUsingCreator and
+// testPropsUsingCreatorWithoutClass: the original's lambda and anonymous
+// creators are one closure in Rust, with or without the actor's context.
 #[test]
-fn test_right_top_level_non_static_creator() {
-  let log = Arc::new(Mutex::new(Vec::new()));
-  let non_static = NonStaticCreator { log: Arc::clone(&log) };
-  let props = Props::new(move || non_static.create());
+fn a_recipe_from_a_closure_makes_an_actor_of_the_closure_type() {
+  let (mut system, mut probe) = lifecycle_system();
+  let expected = Some(ActorLogClass::of::<TestActor>());
 
-  let mut system = new_system();
-  let _actor = system.actor_of(props);
-  system.run_until_idle();
+  let magic_number = 17;
+  let from_closure = Props::new(move || TestActor { magic_number });
+  assert_eq!(started_class(&mut system, &mut probe, from_closure), expected);
 
-  assert_eq!(*log.lock().expect("log lock"), vec![("NonStaticCreator", 0)]);
-  system.terminate();
+  let with_context = Props::with_context(move |_context| TestActor { magic_number });
+  assert_eq!(started_class(&mut system, &mut probe, with_context), expected);
+
+  let other = started_class(&mut system, &mut probe, Props::new(|| OtherActor));
+  assert_eq!(other, Some(ActorLogClass::of::<OtherActor>()), "the reported type follows the factory");
 }
 
-// "testRightPropsUsingLambda" (lines 222-226)
+// testRightTopLevelNonStaticCreator: a creator declared on its own, outside
+// the actor, is a named factory function in Rust.
 #[test]
-fn test_right_props_using_lambda() {
-  let log = Arc::new(Mutex::new(Vec::new()));
-  let props = TestActor::props_using_lambda(17, Arc::clone(&log));
-
-  let mut system = new_system();
-  let _actor = system.actor_of(props);
-  system.run_until_idle();
-
-  assert_eq!(*log.lock().expect("log lock"), vec![("TestActor", 17)]);
-  system.terminate();
+fn a_recipe_from_a_named_factory_makes_an_actor_of_its_type() {
+  let (mut system, mut probe) = lifecycle_system();
+  let class = started_class(&mut system, &mut probe, Props::new(make_test_actor));
+  assert_eq!(class, Some(ActorLogClass::of::<TestActor>()));
 }
 
-// "testRightPropsUsingCreator" (lines 228-232)
+// testIssue20537Reproducer: one creator makes several recipes, and each makes
+// an actor of the creator's type.
 #[test]
-fn test_right_props_using_creator() {
-  let log = Arc::new(Mutex::new(Vec::new()));
-  let props = TestActor2::props_using_creator(17, Arc::clone(&log));
-
-  let mut system = new_system();
-  let _actor = system.actor_of(props);
-  system.run_until_idle();
-
-  assert_eq!(*log.lock().expect("log lock"), vec![("TestActor2", 17)]);
-  system.terminate();
-}
-
-// "testPropsUsingCreatorWithoutClass" (lines 234-238)
-#[test]
-fn test_props_using_creator_without_class() {
-  let log = Arc::new(Mutex::new(Vec::new()));
-  let props = TestActor2::props_using_creator_without_class(17, Arc::clone(&log));
-
-  let mut system = new_system();
-  let _actor = system.actor_of(props);
-  system.run_until_idle();
-
-  assert_eq!(*log.lock().expect("log lock"), vec![("TestActor2", 17)]);
-  system.terminate();
-}
-
-// "testIssue20537Reproducer" (lines 240-254)
-#[test]
-fn test_issue_20537_reproducer() {
-  let log = Arc::new(Mutex::new(Vec::new()));
-  let creator = Arc::new(ReproducerCreator { create_flag: false, log: Arc::clone(&log) });
-  let first_creator = Arc::clone(&creator);
-  let first_props = Props::new(move || first_creator.create());
-
-  let mut props_list = Vec::with_capacity(4);
-  for _ in 0..4 {
-    let each_creator = Arc::clone(&creator);
-    props_list.push(Props::new(move || each_creator.create()));
+fn one_factory_makes_several_recipes_of_its_type() {
+  let (mut system, mut probe) = lifecycle_system();
+  let factory = move || TestActor { magic_number: 1 };
+  for _ in 0..5 {
+    let class = started_class(&mut system, &mut probe, Props::new(factory));
+    assert_eq!(class, Some(ActorLogClass::of::<TestActor>()));
   }
-
-  let mut system = new_system();
-  let _first = system.actor_of(first_props);
-  for each in props_list {
-    let _actor = system.actor_of(each);
-  }
-  system.run_until_idle();
-
-  assert_eq!(*log.lock().expect("log lock"), vec![("Issue20537Reproducer", 0); 5]);
-  system.terminate();
 }

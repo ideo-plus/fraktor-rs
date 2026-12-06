@@ -38,8 +38,7 @@ impl Actor for JavaApiTestActor {
 fn test_resolve_one() {
   let mut spec = FraktorSpec::new("ActorSelectionTest");
   let actor_ref = spec.system_mut().actor_of_named(Props::new(|| JavaApiTestActor), "ref1").expect("spawn ref1");
-  let path = spec.system().dead_letters().path().parent().with_child("user").with_child("ref1");
-  let selection = spec.system().actor_selection(&path);
+  let selection = spec.system().actor_selection_from_string("user/ref1");
   let timeout = Timeout::new(Duration::from_millis(10));
 
   let resolved_ref = selection

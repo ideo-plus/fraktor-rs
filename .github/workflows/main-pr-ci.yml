@@ -37,8 +37,11 @@ concurrency:
 jobs:
   ci:
     name: Run CI
+    # The check job reads the issues the PR closes (#1557).
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
 
   gate:

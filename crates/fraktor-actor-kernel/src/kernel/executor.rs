@@ -7,6 +7,7 @@ mod boundary_gate;
 mod child_names;
 mod clock_generation;
 mod dispatcher_task_executor;
+mod end_stage;
 mod executor_id;
 mod executor_value;
 mod failed_message;

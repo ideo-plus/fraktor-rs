@@ -98,90 +98,111 @@ impl Props {
   /// `Send + Sync` bound of `Message`, so the factory must satisfy it: a
   /// recipe that crosses a shard boundary is created on the receiving thread.
   ///
-  /// A factory that moves owned values and returns a concrete `Actor` compiles:
+  /// The factory cannot borrow the actor that makes the recipe, as Pekko
+  /// refuses a creator that closes over its enclosing instance
+  /// (`Props.create` with a non-static anonymous `Creator`). A child's recipe
+  /// moves what it needs instead:
   ///
   /// ```
+  /// # use fraktor_actor_port::ExecutionHost;
   /// # struct Host;
-  /// # impl fraktor_actor_port::ExecutionHost for Host {
-  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn std::any::Any + Send>> {
-  /// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
   /// #   }
-  /// #   fn resume(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
-  /// #     std::panic::resume_unwind(payload)
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
   /// #   }
-  /// #   fn context_id(&self) -> Option<usize> { None }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
   /// use fraktor_actor_kernel::kernel::message::Message;
   ///
-  /// struct OwnedActor(i32);
-  ///
-  /// impl Actor for OwnedActor {
-  ///   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  /// struct Child(usize);
+  /// impl Actor for Child {
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
   /// }
   ///
-  /// let local = 17;
-  /// let _props = Props::new(move || OwnedActor(local));
+  /// struct Parent {
+  ///   greeting: String,
+  /// }
+  /// impl Parent {
+  ///   fn child_props(&self) -> Props {
+  ///     let length = self.greeting.len();
+  ///     Props::new(move || Child(length))
+  ///   }
+  /// }
+  /// # Parent { greeting: String::from("hello") }.child_props();
   /// ```
   ///
-  /// A factory that borrows a local value fails the `'static` bound at compile
-  /// time, matching Pekko v2.0.0
-  /// `actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java:177-195`
-  /// (`testWrongAnonymousInPlaceCreator`):
+  /// A factory that borrows the parent does not compile:
   ///
   /// ```compile_fail
+  /// # use fraktor_actor_port::ExecutionHost;
   /// # struct Host;
-  /// # impl fraktor_actor_port::ExecutionHost for Host {
-  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn std::any::Any + Send>> {
-  /// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
   /// #   }
-  /// #   fn resume(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
-  /// #     std::panic::resume_unwind(payload)
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
   /// #   }
-  /// #   fn context_id(&self) -> Option<usize> { None }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
   /// use fraktor_actor_kernel::kernel::message::Message;
   ///
-  /// struct LocalActor<'a>(&'a i32);
-  ///
-  /// impl Actor for LocalActor<'_> {
-  ///   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  /// struct Child(usize);
+  /// impl Actor for Child {
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
   /// }
   ///
-  /// let local = 17;
-  /// let _props = Props::new(|| LocalActor(&local));
+  /// struct Parent {
+  ///   greeting: String,
+  /// }
+  /// impl Parent {
+  ///   fn child_props(&self) -> Props {
+  ///     Props::new(|| Child(self.greeting.len()))
+  ///   }
+  /// }
   /// ```
   ///
-  /// A factory must return a concrete `Actor` type rather than a trait object
-  /// (`Box<dyn Actor>`), matching Pekko v2.0.0
-  /// `actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java:204-211`
-  /// (`testWrongAbstractActorClass`):
+  /// The factory makes one concrete actor type, as Pekko refuses an abstract
+  /// actor class. A factory of an unsized actor does not compile:
   ///
   /// ```compile_fail
+  /// # use fraktor_actor_port::ExecutionHost;
   /// # struct Host;
-  /// # impl fraktor_actor_port::ExecutionHost for Host {
-  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn std::any::Any + Send>> {
-  /// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
   /// #   }
-  /// #   fn resume(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
-  /// #     std::panic::resume_unwind(payload)
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
   /// #   }
-  /// #   fn context_id(&self) -> Option<usize> { None }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
   /// use fraktor_actor_kernel::kernel::message::Message;
   ///
-  /// struct ConcreteActor;
-  ///
-  /// impl Actor for ConcreteActor {
-  ///   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  /// struct Child;
+  /// impl Actor for Child {
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
   /// }
   ///
-  /// let _props = Props::new(|| -> Box<dyn Actor> { Box::new(ConcreteActor) });
+  /// Props::new(|| -> Box<dyn Actor> { Box::new(Child) });
   /// ```
   pub fn new<F, A>(factory: F) -> Self
   where
