@@ -95,11 +95,11 @@ fn non_user_guardian_failure_system_then_root_sets_only_the_root_cause() {
   executor.run_until_idle();
   let completions = Arc::new(AtomicUsize::new(0));
   let count = completions.clone();
-  executor
+  assert!(executor
     .register_system_termination(move || {
       count.fetch_add(1, Ordering::Relaxed);
     })
-    .unwrap();
+    .is_ok());
   let future = executor.termination_future();
 
   executor.guardian_failed_with_failure(&executor.system_guardian, &failure(&system_child, "system first", None));

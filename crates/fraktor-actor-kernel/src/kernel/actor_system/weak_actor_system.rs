@@ -376,7 +376,7 @@ impl WeakActorSystem {
   where
     F: FnOnce() + Send + 'static,
   {
-    Executor::lend(&self.upgrade(), |executor| executor.register_system_termination(callback))
+    Executor::register_on_termination(&self.upgrade(), callback)
   }
 
   /// Returns the shard boundary of the system, when the system is

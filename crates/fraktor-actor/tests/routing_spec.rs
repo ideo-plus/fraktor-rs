@@ -35,6 +35,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
   routing::{GetRoutees, Routees},
   setup::ActorSystemSetup,
+  supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
 };
 
 struct TestActor;
@@ -240,6 +241,89 @@ fn evict_terminated_routees() {
   system.stop(&c1);
   system.run_until_idle();
   assert_eq!(take(&received), [Received::Terminated(router, true)]);
+}
+
+// Original: `class Supervisor(override val supervisorStrategy: SupervisorStrategy)`
+// whose `receive` is `case x: Props => sender() ! context.actorOf(x)`. The
+// port's `actor_of` takes a name.
+struct Supervisor {
+  strategy: SupervisorStrategy,
+}
+
+impl Actor for Supervisor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some(props) = message.downcast_ref::<Props>() else {
+      return;
+    };
+    let child = context.actor_of(props.clone(), "router").expect("the router starts");
+    context.tell(&context.sender(), child);
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+}
+
+// Original: `case x: String => throw new Exception(x)` and
+// `override def postRestart(reason: Throwable): Unit = testActor ! "restarted"`.
+struct Dies {
+  test_actor: ActorRef,
+}
+
+impl Actor for Dies {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(&text) = message.downcast_ref::<&'static str>() {
+      panic!("{text}");
+    }
+  }
+
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    context.tell(&self.test_actor, "restarted");
+  }
+}
+
+// The original's `restarter` sends the exception to `testActor`; the port
+// records its text where the probe keeps what it receives, so the order
+// against the probe's "restarted" holds. The original mutes the logged
+// failure with `EventFilter`; the port does not read the log.
+#[test]
+fn default_to_all_for_one_always_escalate_strategy() {
+  let mut system = system();
+  let (test_actor, received) = probe(&mut system, Vec::new());
+  let restarter = SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
+    .with_decider({
+      let received = Arc::clone(&received);
+      move |_, cause| {
+        received.lock().unwrap().push(Received::Text(cause.message().to_string()));
+        Directive::Restart
+      }
+    });
+  let supervisor = system.actor_of(Props::new(move || Supervisor { strategy: restarter.clone() }));
+  let routee_props = Props::new({
+    let test_actor = test_actor.clone();
+    move || Dies { test_actor: test_actor.clone() }
+  });
+  supervisor.tell(
+    routee_props.with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
+    test_actor.clone(),
+  );
+  system.run_until_idle();
+  let replies = take(&received);
+  let [Received::Ref(router)] = replies.as_slice() else {
+    panic!("the supervisor answers with the router: {replies:?}");
+  };
+
+  router.tell("die", test_actor);
+  system.run_until_idle();
+  assert_eq!(
+    take(&received),
+    [
+      Received::Text("die".to_string()),
+      Received::Text("restarted".to_string()),
+      Received::Text("restarted".to_string()),
+      Received::Text("restarted".to_string()),
+    ]
+  );
 }
 
 struct StartsRouter;

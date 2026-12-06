@@ -16,6 +16,8 @@
 
 //! The predicate that decides whether a log event is expected.
 
+use core::any::{type_name, Any, TypeId};
+use core::fmt;
 use std::string::String;
 use std::string::ToString;
 
@@ -41,13 +43,28 @@ enum EventFilterText {
   Pattern(Regex),
 }
 
+/// The concrete type of the cause value an error filter expects, with its
+/// name for the filter's `Debug` output.
+#[derive(Clone, Copy)]
+struct CauseType {
+  id: TypeId,
+  name: &'static str,
+}
+
+impl fmt::Debug for CauseType {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(self.name)
+  }
+}
+
 /// Decides whether a log event is one that a test expects.
 ///
 /// Mirrors `org.apache.pekko.testkit.EventFilter`. Pekko builds a filter from
 /// the kind of the event, an optional source, an optional text, and the
 /// number of occurrences the test expects, and its `intercept` mutes the
 /// matching events while the test body runs. The port keeps those parts:
-/// the level, for an error the cause, the source compared whole, one
+/// the level, for an error the cause (by its name, or by the concrete
+/// type of its value), the source compared whole, one
 /// text restriction, and the expected count, which defaults to
 /// `usize::MAX` and so is not checked; [`with_occurrences`](Self::with_occurrences)
 /// narrows it to an exact count.
@@ -55,6 +72,7 @@ enum EventFilterText {
 pub struct EventFilter {
   level: LogLevel,
   cause_name: Option<String>,
+  cause_type: Option<CauseType>,
   source: Option<String>,
   text: EventFilterText,
   occurrences: usize,
@@ -69,6 +87,7 @@ impl EventFilter {
     Self {
       level: LogLevel::Error,
       cause_name: Some(Error::NO_CAUSE_NAME.to_string()),
+      cause_type: None,
       source: None,
       text: EventFilterText::Any,
       occurrences: usize::MAX,
@@ -82,6 +101,7 @@ impl EventFilter {
     Self {
       level: LogLevel::Warning,
       cause_name: None,
+      cause_type: None,
       source: None,
       text: EventFilterText::Any,
       occurrences: usize::MAX,
@@ -92,7 +112,14 @@ impl EventFilter {
   ///
   /// Mirrors `EventFilter.info()`.
   pub fn info() -> Self {
-    Self { level: LogLevel::Info, cause_name: None, source: None, text: EventFilterText::Any, occurrences: usize::MAX }
+    Self {
+      level: LogLevel::Info,
+      cause_name: None,
+      cause_type: None,
+      source: None,
+      text: EventFilterText::Any,
+      occurrences: usize::MAX,
+    }
   }
 
   /// Creates the error filter narrowed to the cause whose class name is
@@ -104,6 +131,28 @@ impl EventFilter {
     Self {
       level: LogLevel::Error,
       cause_name: Some(cause_name.to_string()),
+      cause_type: None,
+      source: None,
+      text: EventFilterText::Any,
+      occurrences: usize::MAX,
+    }
+  }
+
+  /// Creates the error filter narrowed to the events whose cause value has
+  /// the concrete type `T`.
+  ///
+  /// Mirrors `EventFilter[A]()`, which compares the runtime class of the
+  /// cause (`ClassTag.runtimeClass`) rather than its name. An actor of the
+  /// port fails with `panic_any(value)`, and the event keeps that value, so
+  /// the filter reads its type even when the catcher cannot name it.
+  /// Rust values have no subclasses, so only the exact type `T` matches;
+  /// the names of Pekko's exception hierarchy go through
+  /// [`typed`](Self::typed).
+  pub fn of<T: Any>() -> Self {
+    Self {
+      level: LogLevel::Error,
+      cause_name: None,
+      cause_type: Some(CauseType { id: TypeId::of::<T>(), name: type_name::<T>() }),
       source: None,
       text: EventFilterText::Any,
       occurrences: usize::MAX,
@@ -173,6 +222,11 @@ impl EventFilter {
           if !hierarchy.is_instance(actual, cause_name.as_str()) {
             return false;
           }
+        }
+      }
+      if let Some(cause_type) = &self.cause_type {
+        if event.cause_type_id() != Some(cause_type.id) {
+          return false;
         }
       }
     }

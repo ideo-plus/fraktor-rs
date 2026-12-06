@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mbt_registry  # noqa: E402
-from bug_pr_mbt_github import Indeterminate, fetch_pull_request, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
+from bug_pr_mbt_github import BUG_LABEL, Indeterminate, fetch_pull_request, fetch_pull_request_labels, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
 from bug_pr_mbt_routes import catalog_routes, replay_key, route_evidence, rust_test_path  # noqa: E402
 
 LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
@@ -290,6 +290,46 @@ def evaluate_merge_group(root, graphql, repository, base, head, head_ref):
     return verdicts
 
 
+def triage_reason(graphql, repository, number):
+    """Return why PR `number` needs the judgement that reads the history, or None when it does not (#1453).
+
+    A PR needs it when the PR carries the `bug` label, closes a `bug` issue, or
+    names an MBT route or exemption in its body, so a PR whose bug label was
+    forgotten on one side is still judged. Nothing here reads git, so the
+    workflow asks before the full checkout. An incomplete read needs it.
+    """
+    try:
+        if BUG_LABEL in fetch_pull_request_labels(graphql, repository, number):
+            return f"PR に `{BUG_LABEL}` ラベルがある"
+        facts = fetch_pull_request(graphql, repository, number)
+    except Indeterminate as error:
+        return f"判定に要る値を読めない: {error}"
+    if facts.bug_issues:
+        return "bug issue を閉じる: " + "、".join(f"#{issue}" for issue in facts.bug_issues)
+    declarations = parse_body(facts.body)
+    if declarations.claims or declarations.exemptions or declarations.problems:
+        return "本文に MBT の記載がある"
+    return None
+
+
+def triage(graphql, repository, number, github_output=None):
+    """Print the triage of PR `number` and record `judge=true|false` in `github_output`."""
+    try:
+        reason = triage_reason(graphql, repository, number)
+    except Exception as error:  # noqa: BLE001 - a fault in the triage falls back to the full judgement
+        traceback.print_exc()
+        reason = f"振り分けの途中のエラー: {error!r}"
+    if reason is None:
+        text = render([PullRequestVerdict(number, ())], f"PR #{number}、全履歴を読む前の振り分け")
+    else:
+        text = f"PR #{number} は全履歴を読んで判定する（{reason}）"
+    sys.stdout.write(text + "\n")
+    if github_output is not None:
+        with open(github_output, "a", encoding="utf-8") as output:
+            output.write(f"judge={'false' if reason is None else 'true'}\n")
+    return 0
+
+
 STATUS_LABELS = {"ok": "経路の変更あり", "exempt": "MBT 対象外", "missing": "未充足"}
 
 
@@ -331,11 +371,16 @@ def main(argv=None, graphql=gh_graphql):
     pr.add_argument("--number", type=int, required=True)
     pr.add_argument("--base", required=True, help="commit or ref of the base branch")
     pr.add_argument("--expect-head", help="the head SHA this run was started for")
+    sort = commands.add_parser("triage", help="decide, without git, whether a PR needs the judgement")
+    sort.add_argument("--number", type=int, required=True)
+    sort.add_argument("--github-output", help="file to append judge=true|false to")
     group = commands.add_parser("merge-group", help="judge each PR of a merge group by its own commit")
     group.add_argument("--base", required=True)
     group.add_argument("--head", required=True)
     group.add_argument("--head-ref", required=True)
     args = parser.parse_args(argv)
+    if args.command == "triage":
+        return triage(graphql, args.repo, args.number, args.github_output)
     if args.command == "pr":
         context = f"PR #{args.number}、比較の基線 `{args.base}` との merge base"
     else:

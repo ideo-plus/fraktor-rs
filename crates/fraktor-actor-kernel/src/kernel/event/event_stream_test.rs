@@ -25,18 +25,21 @@ use std::sync::{mpsc, Barrier};
 use std::time::Duration;
 
 use super::EventStream;
-use crate::kernel::actor::logging::{Debug, Error, Info, LogLevel, Warning};
+use crate::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Warning};
+use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
+use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
 mod event_stream_logging_mbt_test;
 mod event_stream_subscriptions_mbt_test;
+mod event_stream_unsubscribe_order_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
 
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
@@ -279,4 +282,69 @@ fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
     stream.publish(UnhandledMessage::new("unhandled", recipient.clone(), recipient.clone()));
     assert_eq!(forwarded.try_iter().count(), 1, "round {round}: exactly one forwarder turns the message into a Debug");
   }
+}
+
+/// Builds a system whose stream has `pekko.actor.debug.event-stream` on, a
+/// recorder of its `Debug` events, a subscriber on one channel the
+/// unsubscriber already watches, and a `Debug` recipient that panics on the
+/// record `unsubscribing <subscriber> <removal>`.
+fn stream_with_failing_debug_recipient(
+  removal: &'static str,
+) -> (ActorSystem, EventStream, ActorRef, EventClass, mpsc::Receiver<String>) {
+  let setup = ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("FailingDebugRecipient", Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  let (recorded_to, recorded) = mpsc::channel();
+  let recorder = system.function_ref("recorder", move |_: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      recorded_to.send(String::from(debug.message())).ok();
+    }
+  });
+  let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
+  let trigger = format!("unsubscribing {} {removal}", subscriber.path());
+  let failing = system.function_ref("failingRecipient", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)) {
+      panic!("the Debug recipient fails");
+    }
+  });
+  stream.subscribe(Some(recorder), EventClass::of::<Debug>());
+  stream.subscribe(Some(failing), EventClass::of::<Debug>());
+  let channel = EventClass::of::<u32>();
+  stream.subscribe(Some(subscriber.clone()), channel);
+  system.run_until_idle();
+  (system, stream, subscriber, channel, recorded)
+}
+
+fn unwatched(recorded: &mpsc::Receiver<String>, subscriber: &ActorRef) -> bool {
+  let unwatching = format!("unwatching {}, since has no subscriptions", subscriber.path());
+  recorded.try_iter().any(|record| record == unwatching)
+}
+
+/// Pekko's `EventStream.unsubscribe(subscriber, channel)` sends the unregister
+/// before it publishes the removal (EventStream.scala:71-79), so a `Debug`
+/// recipient that fails does not keep the subscriber watched (#1399).
+#[test]
+fn unsubscribe_unwatches_even_when_a_debug_recipient_fails() {
+  let (mut system, stream, subscriber, channel, recorded) = stream_with_failing_debug_recipient("from channel");
+
+  let call =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.unsubscribe(Some(subscriber.clone()), channel)));
+  system.run_until_idle();
+
+  assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");
+  assert!(unwatched(&recorded, &subscriber), "the unsubscriber still watches a subscriber with no subscription");
+}
+
+/// Pekko's `EventStream.unsubscribe(subscriber)` sends the unregister before it
+/// publishes the removal (EventStream.scala:84-90) (#1399).
+#[test]
+fn unsubscribe_all_unwatches_even_when_a_debug_recipient_fails() {
+  let (mut system, stream, subscriber, _, recorded) = stream_with_failing_debug_recipient("from all channels");
+
+  let call =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.unsubscribe_all(Some(subscriber.clone()))));
+  system.run_until_idle();
+
+  assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");
+  assert!(unwatched(&recorded, &subscriber), "the unsubscriber still watches a subscriber with no subscription");
 }

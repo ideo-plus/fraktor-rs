@@ -17,6 +17,7 @@
 //! An immutable sequence of bytes, kept as one or more shared byte arrays.
 
 use alloc::{string::String, vec::Vec};
+use core::hash::{Hash, Hasher};
 
 use super::{ByteStringBuilder, ByteStringInputStream};
 use crate::kernel::byte_iterator::ByteIterator;
@@ -485,6 +486,22 @@ impl ByteString {
     self.index_where_from(|byte| byte == elem, from)
   }
 
+  /// Returns whether a byte equal to `elem` is present.
+  ///
+  /// Corresponds to Pekko's `contains(elem)`.
+  #[must_use]
+  pub fn contains(&self, elem: u8) -> bool {
+    self.index_of(elem).is_some()
+  }
+
+  /// Returns a compact byte string of `f` applied to each byte, in order.
+  ///
+  /// Corresponds to Pekko's `map(f: Byte => Byte)`.
+  #[must_use]
+  pub fn map(&self, f: impl FnMut(u8) -> u8) -> Self {
+    Self::from_iterator(self.iterator().map(f))
+  }
+
   /// Returns a copy of the bytes, in order.
   ///
   /// Corresponds to Pekko's `toArray`.
@@ -750,3 +767,14 @@ impl PartialEq for ByteString {
 }
 
 impl Eq for ByteString {}
+
+/// Hashes the bytes in order, one at a time, so that equal byte strings hash
+/// alike however their arrays are split, as Pekko's `hashCode` does.
+impl Hash for ByteString {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    state.write_usize(self.len());
+    for byte in self.iterator() {
+      state.write_u8(byte);
+    }
+  }
+}
