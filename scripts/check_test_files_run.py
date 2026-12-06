@@ -5,8 +5,10 @@
 A `*_test.py` that no gate runs rots unseen: `report_qnt_gaps_test.py` was
 run by ci.yml only as `report_qnt_gaps_test.py EvidencePolicyTests`, so its
 `ReportTests` broke with the kernel crate split (#1122) and stayed red on
-main (#1383, #1500). A test file counts as run when `scripts/check_fast_gates.sh`,
-a tracked shell script or a workflow invokes it with `python3`, outside a
+main (#1383, #1500). A test file counts as run when it is in `PYTHON_TESTS` of
+`scripts/select_fast_gates.py`, whose every test the fast gates run in full on
+GitHub Actions, or when a tracked shell script or a workflow invokes it with
+`python3`, outside a
 comment, with no unittest selector after the path (options such as `-v` that
 select nothing are allowed). The error names the file and where to add it.
 """
@@ -23,7 +25,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUNNERS = ("*.sh", ".github/workflows/*.yml", ".github/workflows/*.yaml")
 TEST_FILES = "*_test.py"
-FIX = "scripts/check_fast_gates.sh の python の段に `uv run --with pyyaml python3 {path}` を足す（OS ごとの job で流すなら、その job の run に引数なしで足す）"
+REGISTRY = "scripts/select_fast_gates.py"
+REGISTERED = re.compile(r'PythonTest\(\s*"([^"]+)"')
+FIX = (f"{REGISTRY} の PYTHON_TESTS に `PythonTest(\"{{path}}\", ...)` を足す"
+       "（OS ごとの job で流すなら、その job の run に引数なしで足す）")
 
 
 def tracked(root: Path, *patterns: str) -> list[str]:
@@ -110,8 +115,12 @@ def runs_in_full(arguments: list[str]) -> bool:
 def unrun(root: Path) -> dict[str, str]:
     """Map each test file no runner runs in full to the reason."""
     texts = [(root / runner).read_text(encoding="utf-8") for runner in tracked(root, *RUNNERS)]
+    registry = root / REGISTRY
+    registered = set(REGISTERED.findall(registry.read_text(encoding="utf-8"))) if registry.is_file() else set()
     problems = {}
     for path in tracked(root, TEST_FILES):
+        if path in registered:
+            continue
         found = [arguments for text in texts for arguments in invocations(text, path)]
         if not found:
             problems[path] = "どの検査からも流れていない"

@@ -30,9 +30,8 @@ GATE_INPUTS = {
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
-        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py",
-        "scripts/report_qnt_gaps*.py", "scripts/actor_internal_hook_test.py", "scripts/check_test_files_run*.py",
-        "tools/opencode-router/*", "*_test.py", "*.sh", "scripts/check_workflows*.py",
+        "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
+        "scripts/check_test_files_run*.py", "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
@@ -131,6 +130,13 @@ PYTHON_TESTS = (
     PythonTest("scripts/workflow_triggers_test.py", yaml=True),
     PythonTest("scripts/check_workflows_test.py", yaml=True),
     PythonTest("scripts/check_workflows.py", yaml=True),
+    PythonTest("scripts/actor_internal_hook_test.py", yaml=False, inputs=(
+        "scripts/actor_internal_hook_test.py", "crates/*", "Cargo.toml", "Cargo.lock",
+    )),
+    PythonTest("tools/license-headers/license_headers_cli_test.py", yaml=False),
+    PythonTest("tools/opencode-router/opencode_router_test.py", yaml=False, inputs=("tools/opencode-router/*",)),
+    PythonTest("scripts/check_test_files_run_test.py", yaml=False),
+    PythonTest("scripts/check_test_files_run.py", yaml=False),
 )
 
 

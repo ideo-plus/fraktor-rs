@@ -58,6 +58,10 @@ class TestFilesRunTests(unittest.TestCase):
         self.write("scripts/check_fast_gates.sh", "uv run --with pyyaml python3 scripts/report_qnt_gaps_test.py\n")
         self.assertEqual(self.unrun(), {})
 
+    def test_a_test_in_the_python_tests_of_the_fast_gates_passes(self):
+        self.write("scripts/select_fast_gates.py", 'PYTHON_TESTS = (\n    PythonTest("scripts/report_qnt_gaps_test.py", yaml=True),\n)\n')
+        self.assertEqual(self.unrun(), {})
+
     def test_a_full_run_in_a_workflow_passes(self):
         self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", ""))
         self.assertEqual(self.unrun(), {})
@@ -123,7 +127,7 @@ class TestFilesRunTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
             code = check_test_files_run.main(["--root", str(self.root)])
         self.assertEqual(code, 1)
-        self.assertIn("scripts/check_fast_gates.sh の python の段に `uv run --with pyyaml python3 scripts/report_qnt_gaps_test.py` を足す", errors.getvalue())
+        self.assertIn('scripts/select_fast_gates.py の PYTHON_TESTS に `PythonTest("scripts/report_qnt_gaps_test.py", ...)` を足す', errors.getvalue())
 
 
 if __name__ == "__main__":
