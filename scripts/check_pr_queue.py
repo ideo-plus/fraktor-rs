@@ -116,7 +116,7 @@ def wait_for_slot(directory: Path, own: str, requested: int | None, env: Mapping
             raise SystemExit("error: heavy-queue の順番待ちの札が消えました")
         position = names.index(own)
         limit = effective_slots(machine_slots(env), requested)
-        if may_start(tickets, position, limit):
+        if may_start(tickets, position, limit, time.time()):
             if reported is not None:
                 waited = int(time.monotonic() - waited_since)
                 print(f"heavy-queue: 順番が来ました（待ち {waited // 60} 分 {waited % 60} 秒）", file=sys.stderr)
@@ -203,13 +203,14 @@ def status(env: Mapping[str, str]) -> int:
     # A queue process has a child only while its command runs, so a ticket with
     # a child is running even when an older copy wrote no started marker.
     tickets = with_running_owners(tickets, command_starts(table))
+    now = time.time()
     waiting = 0
     for index, ticket in enumerate(tickets):
         if ticket.started:
             label = "実行中"
         elif ticket.legacy and not table:
             label = "旧版の札（実行中か順番待ちかは分からない）"
-        elif not ticket.legacy and may_start(tickets, index, effective_slots(machine, ticket.requested)):
+        elif not ticket.legacy and may_start(tickets, index, effective_slots(machine, ticket.requested), now):
             label = "開始するところ"
         else:
             waiting += 1

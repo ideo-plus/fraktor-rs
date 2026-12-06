@@ -610,6 +610,22 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertEqual(order[:2], ["03-fraktor-bug", "05-fraktor-bug"])
         self.assertEqual(order[2:], ["00-fraktor", "01-takt", "02-fraktor", "04-takt"])
 
+    def test_a_ticket_that_waited_an_hour_goes_ahead_like_a_priority_ticket(self) -> None:
+        queue = load_queue_module()
+        now = 100_000.0
+        old = dataclasses.replace(ticket(queue, "00-old", "o/fraktor"), enqueued=now - queue.AGED_SECONDS - 1)
+        busy = dataclasses.replace(ticket(queue, "01-busy", "o/fraktor"), started=True, enqueued=now - 60)
+        later = [
+            dataclasses.replace(ticket(queue, f"0{i}-bug", "o/takt", priority=f"bug:#{i}"), enqueued=now - 10)
+            for i in (2, 3)
+        ]
+        tickets = [old, busy, *later]
+        self.assertTrue(queue.may_start(tickets, 0, 2, now))
+        self.assertFalse(queue.may_start(tickets, 2, 2, now))
+        fresh = dataclasses.replace(old, enqueued=now - queue.AGED_SECONDS + 60)
+        self.assertFalse(queue.may_start([fresh, busy, *later], 0, 2, now))
+        self.assertTrue(queue.may_start([fresh, busy, *later], 2, 2, now))
+
     def test_a_priority_ticket_does_not_pass_an_exclusive_ticket(self) -> None:
         queue = load_queue_module()
         tickets = [

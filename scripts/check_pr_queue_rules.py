@@ -17,6 +17,8 @@ UNQUEUED_NAMES = frozenset({"cargo", "rustc"})
 # What a queue process starts by itself while it waits; such a child is not its command.
 HELPER_NAMES = frozenset({"ps", "git", "lsof"})
 PRIORITY_REASON = re.compile(r"[^\s:]+:#[0-9]+")
+# A ticket that has waited this long starts as a priority ticket does, so later priority tickets cannot pass it forever.
+AGED_SECONDS = 3600.0
 
 
 @dataclass(frozen=True)
@@ -55,13 +57,14 @@ def effective_slots(machine: int, requested: int | None) -> int:
     return machine if requested is None else min(machine, requested)
 
 
-def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
+def may_start(tickets: Sequence[Ticket], index: int, limit: int, now: float | None = None) -> bool:
     """Whether tickets[index] may start now.
 
     An exclusive ticket starts only when no ticket at all is ahead of it, and no
     ticket behind it starts before it, so it is never pushed back. Otherwise,
-    while fewer than `limit` run, the earliest waiting priority ticket starts,
-    and without one the waiting ticket whose repository runs the fewest tickets
+    while fewer than `limit` run, the earliest waiting priority ticket starts
+    (a ticket queued AGED_SECONDS before `now` counts as one; no ticket ages
+    when `now` is None), and without one the waiting ticket whose repository runs the fewest tickets
     starts, the earlier one first among equals. A ticket of an
     older copy (no repository written) decides by its own position, so it is
     judged that way here, counts as running while it is among the first
@@ -84,7 +87,8 @@ def may_start(tickets: Sequence[Ticket], index: int, limit: int) -> bool:
         if ticket.exclusive:
             break
         if not ticket.started and ticket.repo is not None:
-            rank = 0 if ticket.priority else 1 + per_repo[ticket.repo]
+            aged = now is not None and now - ticket.enqueued >= AGED_SECONDS
+            rank = 0 if ticket.priority or aged else 1 + per_repo[ticket.repo]
             candidates.append((rank, position))
     return bool(candidates) and min(candidates)[1] == index
 
