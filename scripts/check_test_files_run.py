@@ -52,10 +52,27 @@ def without_comments(text: str) -> str:
     return "\n".join(lines)
 
 
+REDIRECTION = re.compile(r"^\d*(?:>>?|<)(?:&\d+|&-)?$")
+ATTACHED_REDIRECTION = re.compile(r"^\d*(?:>>?|<)\S+$")
+
+
+def without_redirections(arguments: list[str]) -> list[str]:
+    """`arguments` without shell redirections (`2>&1`, `> out`, `</dev/null`) and their targets."""
+    kept, skip_target = [], False
+    for argument in arguments:
+        if skip_target:
+            skip_target = False
+        elif REDIRECTION.match(argument):
+            skip_target = "&" not in argument
+        elif not ATTACHED_REDIRECTION.match(argument):
+            kept.append(argument)
+    return kept
+
+
 def invocations(text: str, path: str) -> list[list[str]]:
-    """The arguments that follow each `python3 [options] <path>` outside comments in `text`."""
-    pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])([^\n|&;<>)]*?)(?:\s+\d+(?=[<>]))?(?=\s*(?:[\n|&;<>)]|$))")
-    return [match[1].split() for match in pattern.finditer(without_comments(text))]
+    """The arguments that follow each `python3 [options] <path>` outside comments in `text`, up to the end of the command."""
+    pattern = re.compile(r"python3?(?:\s+-\S+)*\s+(?:\./)?" + re.escape(path) + r"(?![\w./-])((?:[^\n|;)&]|&(?!&)|(?<=[<>])&)*)")
+    return [without_redirections(match[1].split()) for match in pattern.finditer(without_comments(text))]
 
 
 def runs_in_full(arguments: list[str]) -> bool:

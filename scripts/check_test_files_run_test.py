@@ -76,10 +76,14 @@ class TestFilesRunTests(unittest.TestCase):
         self.assertEqual(self.unrun(), {})
 
     def test_a_redirection_is_not_an_argument(self):
-        for tail in (" -v 2>&1 | tee log", " 2>/dev/null", " -q 1> out.txt", " > out.txt"):
+        for tail in (" -v 2>&1 | tee log", " 2>/dev/null", " -q 1> out.txt", " > out.txt", " </dev/null", " >out.txt && echo done"):
             with self.subTest(tail=tail):
                 self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", tail))
                 self.assertEqual(self.unrun(), {})
+        for tail in (" </dev/null EvidencePolicyTests", " 2>&1 -k Evidence", " > out.txt EvidencePolicyTests"):
+            with self.subTest(tail=tail):
+                self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", tail))
+                self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
         self.write(".github/workflows/ci.yml", CI_BEFORE.replace(" EvidencePolicyTests", " 2"))
         self.assertIn("一部だけ流れている", self.unrun()["scripts/report_qnt_gaps_test.py"])
 
