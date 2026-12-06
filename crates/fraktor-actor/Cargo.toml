@@ -19,6 +19,9 @@ workspace = true
 default = ["std"]
 std = ["dep:fraktor-actor-adaptor-std", "fraktor-actor-kernel/blocking-api", "critical-section/std"]
 tokio = ["std", "dep:fraktor-actor-adaptor-tokio", "dep:tokio"]
+# The logger that hands the event stream's log events to `tracing`, the
+# counterpart of Pekko's pekko-slf4j module (#1219).
+tracing = ["std", "dep:tracing-core"]
 test-support = ["fraktor-actor-kernel/test-support"]
 
 [dependencies]
@@ -27,6 +30,9 @@ fraktor-actor-adaptor-tokio = { path = "../fraktor-actor-adaptor-tokio", optiona
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
+# 0.1.36 is the first release with `FieldSet::value_set_all`, which takes the
+# values of a field set whose length is known only at run time (#1219).
+tracing-core = { version = "0.1.36", default-features = false, features = ["std"], optional = true }
 
 # The kernel's identifier counters update inside a critical section on
 # targets without 64-bit atomics; the final binary provides the section
@@ -41,6 +47,21 @@ itf = "0.4.0"
 quint-connect = "0.1.2"
 serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "test-util", "time"] }
+
+[[test]]
+name = "slf4j_logger_spec"
+path = "tests/slf4j_logger_spec.rs"
+required-features = ["tracing"]
+
+[[test]]
+name = "tracing_logger_callsite_limit_test"
+path = "tests/tracing_logger_callsite_limit_test.rs"
+required-features = ["tracing"]
+
+[[test]]
+name = "tracing_logger_test"
+path = "tests/tracing_logger_test.rs"
+required-features = ["tracing"]
 
 [[test]]
 name = "port_contract"

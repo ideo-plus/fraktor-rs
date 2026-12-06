@@ -3388,7 +3388,9 @@ impl SharedTables {
     if let Some(reference) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
       return reference;
     }
-    next_actor_ref(path.clone(), self.boundary.clone()).with_boundary_gate(self.boundary_gate())
+    next_actor_ref(path.clone(), self.boundary.clone())
+      .with_boundary_gate(self.boundary_gate())
+      .with_kind(ActorRefKind::Empty)
   }
 
   /// Returns the guardian handle for a guardian `path`, when it is one.
@@ -7206,7 +7208,7 @@ impl SharedTables {
       self.fire_due_timers();
       return None;
     };
-    if unwrapped.is::<PoisonPill>() || unwrapped.is::<Kill>() || unwrapped.is::<Identify>() {
+    if unwrapped.is::<PoisonPill>() || unwrapped.is::<Kill>() {
       sender = cell.self_ref();
     }
     Some((unwrapped, sender))

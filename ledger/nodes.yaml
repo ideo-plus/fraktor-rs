@@ -1518,7 +1518,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典19件のうち11件を移植し、5件が通る（#1271）。落ちる6件は bug の番号つきの ignore で残し、passing に数えない（#1299 が L41・L50、#1300 が L72、#1301 が L94・L102・L117）。L258・L277 は #1302 をこの移植で直して通した。未移植の8件のうち、L132・L147・L164・L184・L201 はアクターの中で ActorSelection を作る口が無い（#1305）。L110 は ask に sender を渡す口が無い（#1304）。L56（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
+    reason: "原典19件のうち11件を移植し、11件が通る（#1271）。L41・L50 は #1299、L72 は #1300、L94・L102・L117 は #1301 を直して通した。L258・L277 は #1302 をこの移植で直して通した。未移植の8件のうち、L132・L147・L164・L184・L201 はアクターの中で ActorSelection を作る口が無い（#1305）。L110 は ask に sender を渡す口が無い（#1304）。L56（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1528,7 +1528,7 @@ nodes:
   cases:
     total: 19
     ported: 11
-    passing: 5
+    passing: 11
     excluded:
     - name: "return broken promises on unsupported ActorRefs"
       reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
@@ -4923,10 +4923,10 @@ nodes:
     module: actor-tests
     class: ReceiveTimeoutSpec
     test_cases_approx: 2
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: 移植14件は成功している。ケース9（Timers で予定した影響しないメッセージ）は #257（#234 の段6）に依存するため後続の issue #293 へ分け、数からは外さない。中将が 2026-11-27 に、台帳のノードを red（15/14/14）のまま #200 を完了とすることを決めた（docs/design/issue-200-receive-timeout.md §13-1）
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch']
     premise_flags: []
@@ -4935,13 +4935,14 @@ nodes:
     coverage: approx
   cases:
     total: 15
-    ported: 14
-    passing: 14
+    ported: 15
+    passing: 15
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/receive_timeout_spec.rs
   goal: G0issue200
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/RecencyListSpec.scala
   name: actor-tests:RecencyListSpec
   kind: test
@@ -26972,10 +26973,10 @@ nodes:
     module: slf4j
     class: Slf4jLoggerSpec
     test_cases_approx: 14
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く3件（log info with marker、support null marker、include actorSystem name in sourceActorSystem）を移植した（#1219）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行と pekkoUid（#1238）、slf4j の Marker の2件は、外すかどうかをオーナーに伺っている間、未移植と数える（docs/design/issue-1219-tracing-logger.md）。log info with marker and properties は LogMarker に属性が無く（#1354）、Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-cond']
     premise_flags: []
@@ -26983,13 +26984,26 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 14
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/slf4j_logger_spec.rs
+    tests_not_counted:
+    - test: slf4j_logger_must_log_error_with_stack_trace
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+    - test: slf4j_logger_must_log_info_with_parameters
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+    - test: slf4j_logger_must_put_custom_mdc_values_when_specified
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+    - test: slf4j_logger_must_support_null_values_in_custom_mdc
+      kind: deferred
+      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
   goal: null
 - id: slf4j/src/test/scala/org/apache/pekko/event/slf4j/Slf4jLoggingFilterSpec.scala
   name: slf4j:Slf4jLoggingFilterSpec

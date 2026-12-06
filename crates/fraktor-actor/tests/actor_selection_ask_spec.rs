@@ -114,7 +114,7 @@ fn r2_selection_ask_with_timeout_expires_on_silent_actor() {
 
   assert!(started.elapsed() >= timeout, "elapsed {:?} should be at least {:?}", started.elapsed(), timeout);
   let outcome = future.try_await_result(Duration::ZERO);
-  assert!(matches!(outcome, Err(AskError::AskTimedOut)), "expected AskTimedOut, got {outcome:?}");
+  assert!(matches!(outcome, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {outcome:?}");
 }
 
 #[test]
@@ -124,7 +124,13 @@ fn selection_ask_with_zero_timeout_does_not_deliver_message() {
   let selection = system.actor_selection(&target.ref_handle().path());
 
   let ask = selection.ask_with_timeout("question", Timeout::new(Duration::ZERO));
-  assert!(matches!(ask.try_await_result(Duration::ZERO), Err(AskError::AskTimedOut)));
+  match ask.try_await_result(Duration::ZERO) {
+    | Err(AskError::Failed(cause)) => assert_eq!(
+      cause.to_string(),
+      format!("Timeout length must be positive, question not sent to [{selection}]. Message of type [&str].")
+    ),
+    | other => panic!("expected the zero timeout to fail the ask, got {other:?}"),
+  }
   system.run_until_idle();
   target.expect_no_message(Duration::ZERO);
 }
@@ -308,7 +314,7 @@ fn r9_selection_ask_and_resolve_one_after_system_termination_time_out_cleanly() 
   let ask_timeout = Duration::from_millis(40);
   let ask_outcome =
     selection.ask_with_timeout("ping", Timeout::new(ask_timeout)).try_await_result(Duration::from_millis(150));
-  assert!(matches!(ask_outcome, Err(AskError::AskTimedOut)), "expected AskTimedOut, got {ask_outcome:?}");
+  assert!(matches!(ask_outcome, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {ask_outcome:?}");
 
   let resolve_err = selection
     .resolve_one(Timeout::new(Duration::from_millis(40)))

@@ -225,12 +225,15 @@ fn ask_timeout_wins_over_late_status_failure() {
   let sender = ask_sender.take();
 
   let first = ask.try_await_result(Duration::from_millis(150));
-  assert!(matches!(first, Err(AskError::AskTimedOut)), "expected AskTimedOut, got {first:?}");
+  assert!(matches!(first, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {first:?}");
 
   sender.tell(Status::failure(TestFailure("late-failure")), sender.clone());
 
   let second = ask.try_await_result(Duration::ZERO);
-  assert!(matches!(second, Err(AskError::AskTimedOut)), "late Status::failure must not overwrite timeout: {second:?}");
+  assert!(
+    matches!(second, Err(AskError::AskTimedOut(_))),
+    "late Status::failure must not overwrite timeout: {second:?}"
+  );
 }
 
 #[test]

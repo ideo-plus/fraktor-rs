@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
+//   slf4j/src/test/scala/org/apache/pekko/event/slf4j/Slf4jLoggerSpec.scala
+//
+// The original holds 14 cases and checks the lines logback writes through a
+// pattern in logback-test.xml. The port starts `TracingLogger` as the
+// system's logger and checks the `tracing` events a global subscriber
+// receives: the level, the target (logback's `logger=`) and the fields
+// (logback's `%X{...}`, `msg=` and `marker=`). It keeps seven cases:
+//   * "log error with stackTrace"
+//   * "log info with parameters"
+//   * "log info with marker"
+//   * "put custom MDC values when specified"
+//   * "support null marker"
+//   * "Support null values in custom MDC"
+//   * "include actorSystem name in sourceActorSystem"
+// Pekko's `null` marker is an event without a marker here, and its `null`
+// MDC value is `None`, which the logger writes as `null` as `String.valueOf`
+// does. The first, second, fourth and sixth also match `sourceThread` in the
+// original; the log events carry no thread yet, so that part waits for the
+// thread name of #304. The first also matches the stack trace lines of the cause, which a
+// Rust cause does not have; the cause is matched as `<name>: <message>`, the
+// line a `Throwable` starts with. The first also matches `pekkoUid`, which
+// waits for the system's uid (#1238).
+//
+// The other seven are not ported here (docs/design/issue-1219-tracing-logger.md):
+//   * "log info with marker and properties": `LogMarker` has no properties
+//     (#1354).
+//   * "log info with slf4j marker", "log info with slf4j marker and MDC":
+//     SLF4J's `Marker`, which holds child markers, has no counterpart.
+//   * The four cases on `Logging(system, ...)` and `Logging(eventStream, ...)`
+//     need the log source that `LogSource` derives, which the library lacks.
+//
+// The original names its loggers and level in configuration text; the port
+// passes the same choices to `start_default_loggers`.
+
+mod support {
+  mod captured_event;
+  mod tracing_capture;
+
+  pub(super) use captured_event::CapturedEvent;
+  pub(super) use tracing_capture::TracingCapture;
+}
+
+use std::any::type_name;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use fraktor_actor::adaptor::TracingLogger;
+use fraktor_actor_kernel::kernel::actor::logging::{
+  LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, Mdc, MdcValue,
+};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventStream;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_testkit::fraktorspec::FraktorSpec;
+use support::{CapturedEvent, TracingCapture};
+use tracing_core::metadata::Level;
+
+struct RuntimeException(&'static str);
+
+impl fmt::Debug for RuntimeException {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("RuntimeException")
+  }
+}
+
+impl fmt::Display for RuntimeException {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(self.0)
+  }
+}
+
+#[derive(Clone)]
+struct Fail(&'static str);
+
+#[derive(Clone)]
+struct WithParameters(&'static str, i32, i32);
+
+#[derive(Clone)]
+struct StringWithMdc(&'static str, Mdc);
+
+#[derive(Clone)]
+struct StringWithoutMarker(&'static str);
+
+struct LogProducer {
+  log: LogPublisher,
+}
+
+impl Actor for LogProducer {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(Fail(text)) = message.downcast_ref::<Fail>() {
+      self.log.error::<_, &str>(Arc::new(RuntimeException(text)), text, &[]);
+    } else if let Some(WithParameters(template, x, y)) = message.downcast_ref::<WithParameters>() {
+      self.log.log(LogLevel::Info, template, &[x, y]);
+    } else if let Some(StringWithoutMarker(text)) = message.downcast_ref::<StringWithoutMarker>() {
+      self.log.log::<&str>(LogLevel::Info, text, &[]);
+    } else if let Some(StringWithMdc(text, mdc)) = message.downcast_ref::<StringWithMdc>() {
+      self.log.set_mdc(Some(mdc));
+      self.log.log::<&str>(LogLevel::Info, text, &[]);
+      self.log.clear_mdc();
+    }
+  }
+}
+
+impl DiagnosticActorLogging for LogProducer {
+  fn log(&mut self) -> &mut LogPublisher {
+    &mut self.log
+  }
+}
+
+fn start(system_name: &str) -> (FraktorSpec, EventStream, &'static TracingCapture) {
+  let capture = TracingCapture::install();
+  let mut spec = FraktorSpec::new(system_name);
+  let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
+  let stream = spec.system().event_stream();
+  stream.start_default_loggers(&[logger], LogLevel::Info);
+  (spec, stream, capture)
+}
+
+fn log_producer(spec: &mut FraktorSpec) -> ActorRef {
+  spec
+    .system_mut()
+    .actor_of_named(Props::diagnostic(|log| LogProducer { log }), "logProducer")
+    .expect("the name is free")
+}
+
+fn await_event(
+  spec: &mut FraktorSpec,
+  capture: &TracingCapture,
+  pick: impl Fn(&CapturedEvent) -> bool,
+) -> CapturedEvent {
+  spec.await_cond(|| !capture.events(&pick).is_empty(), Duration::from_secs(5));
+  capture.events(&pick).remove(0)
+}
+
+fn of_system<'a>(system_name: &'a str, message: &'a str) -> impl Fn(&CapturedEvent) -> bool + 'a {
+  move |event| event.field("sourceActorSystem") == Some(system_name) && event.field("message") == Some(message)
+}
+
+#[test]
+fn slf4j_logger_must_log_error_with_stack_trace() {
+  const SYSTEM: &str = "Slf4jLoggerSpecError";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  let producer = log_producer(&mut spec);
+
+  producer.tell(Fail("Simulated error"), spec.system().dead_letters());
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "Simulated error"));
+  assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecError/user/logProducer"));
+  assert_eq!(event.field("pekkoAddress"), Some("pekko://Slf4jLoggerSpecError"));
+  assert_eq!(event.level, Level::ERROR);
+  assert_eq!(event.target, type_name::<LogProducer>());
+  assert_eq!(event.field("cause"), Some("RuntimeException: Simulated error"));
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_log_info_with_parameters() {
+  const SYSTEM: &str = "Slf4jLoggerSpecParameters";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  let producer = log_producer(&mut spec);
+
+  producer.tell(WithParameters("test x={} y={}", 3, 17), spec.system().dead_letters());
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "test x=3 y=17"));
+  assert_eq!(event.names(), ["message", "pekkoAddress", "pekkoSource", "sourceActorSystem"]);
+  assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecParameters/user/logProducer"));
+  assert_eq!(event.field("pekkoAddress"), Some("pekko://Slf4jLoggerSpecParameters"));
+  assert_eq!(event.level, Level::INFO);
+  assert_eq!(event.target, type_name::<LogProducer>());
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_log_info_with_marker() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMarker";
+  let (mut spec, stream, capture) = start(SYSTEM);
+
+  LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarker/user/logProducer", LogClass::new(0))
+    .info(LogMarker::Security, "security-wise interesting message");
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
+  assert_eq!(event.field("marker"), Some("SECURITY"));
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_put_custom_mdc_values_when_specified() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMdc";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  let producer = log_producer(&mut spec);
+  let mut mdc = Mdc::new();
+  mdc.insert(String::from("ticketNumber"), MdcValue::from(3671_i32));
+  mdc.insert(String::from("ticketDesc"), MdcValue::from("Custom MDC Values"));
+
+  producer.tell(StringWithMdc("Message with custom MDC values", mdc), spec.system().dead_letters());
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "Message with custom MDC values"));
+  assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecMdc/user/logProducer"));
+  assert_eq!(event.level, Level::INFO);
+  assert_eq!(event.target, type_name::<LogProducer>());
+  assert_eq!(event.field("ticketDesc"), Some("Custom MDC Values"));
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_include_actor_system_name_in_source_actor_system() {
+  const SOURCE: &str = "Slf4jLoggerSpec$MyLogSource";
+  let (mut spec, stream, capture) = start("Slf4jLoggerSpec");
+
+  LogPublisher::new(&stream, SOURCE, LogClass::new(0)).log::<&str>(LogLevel::Info, "test", &[]);
+
+  let event = await_event(&mut spec, capture, |event| {
+    event.field("pekkoSource") == Some(SOURCE) && event.field("message") == Some("test")
+  });
+  assert_eq!(event.field("sourceActorSystem"), Some("Slf4jLoggerSpec"));
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_support_null_marker() {
+  const SYSTEM: &str = "Slf4jLoggerSpecNullMarker";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  let producer = log_producer(&mut spec);
+
+  producer.tell(StringWithoutMarker("security-wise interesting message"), spec.system().dead_letters());
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
+  assert_eq!(event.field("marker"), None);
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_support_null_values_in_custom_mdc() {
+  const SYSTEM: &str = "Slf4jLoggerSpecNullMdc";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  let producer = log_producer(&mut spec);
+  let mut mdc = Mdc::new();
+  mdc.insert(String::from("ticketNumber"), MdcValue::from(3671_i32));
+  mdc.insert(String::from("ticketDesc"), MdcValue::new(None::<String>));
+
+  producer.tell(StringWithMdc("Message with null custom MDC values", mdc), spec.system().dead_letters());
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "Message with null custom MDC values"));
+  assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecNullMdc/user/logProducer"));
+  assert_eq!(event.level, Level::INFO);
+  assert_eq!(event.target, type_name::<LogProducer>());
+  assert_eq!(event.field("ticketDesc"), Some("null"));
+  spec.terminate();
+}

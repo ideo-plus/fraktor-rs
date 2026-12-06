@@ -205,9 +205,19 @@ fn stash_buffer_rejects_a_clear_that_misses_the_call() {
   let runs = runs(include_str!("stash_buffer_clear_misses_the_call_traces.json"));
   assert_eq!(runs.len(), 2, "both runs with a clear during a call are replayed");
   for (run, rows) in runs {
+    // What the model delivers when the clear misses the call, and what the
+    // real buffer delivers and keeps instead.
+    let (model_delivered, delivered, kept): (&[u32], &[u32], &[u32]) = match run.as_str() {
+      | "clearWhileUnstashingTest" => (&[1, 2, 3], &[1, 2], &[]),
+      | "stashAfterClearInCallTest" => (&[1, 2], &[1, 3], &[]),
+      | other => panic!("unexpected run {other}"),
+    };
     match replay(&rows).map_err(|diverged| *diverged) {
       | Err(Diverged { step, model, buffer })
-        if step.starts_with("call(") && model.delivered.iter().any(|id| !buffer.delivered.contains(id)) => {},
+        if step.starts_with("call(")
+          && model.delivered == model_delivered
+          && buffer.delivered == delivered
+          && buffer.buffer == kept => {},
       | Ok(()) => panic!("{run}: the buffer follows the clear that misses the call"),
       | Err(diverged) => panic!("{run}: the replay must part where the model takes a cleared message: {diverged:?}"),
     }

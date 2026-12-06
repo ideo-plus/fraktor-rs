@@ -19,10 +19,9 @@
 //   (Pekko v2.0.0)
 // Original test names are kept as comments next to the ported cases.
 //
-// Design: docs/design/issue-200-receive-timeout.md. Fourteen of the fifteen
-// cases are ported. The case "get timeout while receiving
-// NotInfluenceReceiveTimeout messages scheduled with Timers" waits for the
-// port of Pekko's `Timers` (#257) and is not in this file.
+// Design: docs/design/issue-200-receive-timeout.md. All fifteen cases are
+// ported. The case "get timeout while receiving NotInfluenceReceiveTimeout
+// messages scheduled with Timers" uses `ActorContext::timers` (#293).
 //
 // The original calls `context.setReceiveTimeout` in the actor's constructor;
 // the port calls it from `Actor::pre_start`, which runs right after the
@@ -360,6 +359,39 @@ fn gets_timeout_while_receiving_only_not_influence_messages() {
     }));
 
   timeout_latch.ready(spec.system(), TestLatch::DEFAULT_TIMEOUT);
+  spec.system_mut().stop(&timeout_actor);
+  spec.terminate();
+}
+
+// "get timeout while receiving NotInfluenceReceiveTimeout messages scheduled
+// with Timers"
+#[test]
+fn gets_timeout_while_receiving_not_influence_messages_scheduled_with_timers() {
+  let mut spec = new_spec();
+  let timeout_latch = new_latch(&spec, 1);
+  let latch = timeout_latch.clone();
+  let count = Arc::new(AtomicUsize::new(0));
+  let counter = Arc::clone(&count);
+
+  let start = |context: &mut ActorContext<'_>| {
+    context.timers().start_timer_with_fixed_delay("transparentTick", Message::new(TransparentTick), millis(100));
+    context.timers().start_timer_with_fixed_delay(
+      "identifyTick",
+      Message::new(Identify::new(Option::<()>::None)),
+      millis(100),
+    );
+    context.set_receive_timeout(finite(millis(1000)));
+  };
+  let timeout_actor = spec.system_mut().actor_of(anonymous(start, move |_context, message| {
+    if is_receive_timeout(message) {
+      latch.open();
+    } else if message.is::<TransparentTick>() {
+      counter.fetch_add(1, Ordering::SeqCst);
+    }
+  }));
+
+  timeout_latch.ready(spec.system(), TestLatch::DEFAULT_TIMEOUT);
+  assert!(count.load(Ordering::SeqCst) > 0, "the timer delivered TransparentTick before the timeout");
   spec.system_mut().stop(&timeout_actor);
   spec.terminate();
 }

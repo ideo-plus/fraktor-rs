@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Replays the runs of `specs/ask_start.qnt` against a real ask: to a live
+//! actor, a stopped one, an empty reference and dead letters, with a zero or
+//! a positive timeout (#1299, #1300, #1301).
+
+use alloc::format;
+use alloc::string::ToString;
+use alloc::vec::Vec;
+use core::any::type_name;
+use core::time::Duration;
+
+use quint_connect::{
+  runner::{run_test, Config as TestRunner, TestConfig},
+  Config, Driver, Result, State, Step,
+};
+use serde::Deserialize;
+use spin::Mutex;
+
+use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props};
+use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::event::EventClass;
+use crate::kernel::message::Message;
+use crate::kernel::pattern::{AskError, AskFuture, NonPositiveAskTimeoutError};
+use crate::kernel::routing::AskTimeoutException;
+use crate::kernel::sync::Arc;
+use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
+use crate::kernel::timeout::Timeout;
+
+const SPEC: &str = "../../crates/fraktor-actor/specs/ask_start.qnt";
+const SEED: &str = "0x1299";
+const RUNS: [&str; 6] = [
+  "deadLettersFailAtOnceTest",
+  "emptyReferenceFailsAtOnceTest",
+  "stoppedRecipientFailsBeforeTheTimeoutIsCheckedTest",
+  "zeroTimeoutIsNotSentTest",
+  "positiveTimeoutExpiresTest",
+  "positiveTimeoutRepliedTest",
+];
+const QUESTION: &str = "question";
+/// Long enough that no step before `Expire` reaches the deadline on a slow
+/// runner: the ask's deadline is read on the host's real wait clock.
+const POSITIVE: Duration = Duration::from_secs(5);
+
+/// What the live recipient saw: the questions it received and the sender of
+/// the last one.
+#[derive(Default)]
+struct Received {
+  questions: usize,
+  sender: Option<ActorRef>,
+}
+
+struct Recipient(Arc<Mutex<Received>>);
+
+impl Actor for Recipient {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&str>() == Some(&QUESTION) {
+      let mut received = self.0.lock();
+      received.questions += 1;
+      received.sender = Some(context.sender());
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag")]
+enum RecipientKind {
+  Live,
+  Stopped,
+  Empty,
+  DeadLetters,
+}
+
+struct Fixture {
+  system: ActorSystem,
+  kind: RecipientKind,
+  recipient: ActorRef,
+  received: Arc<Mutex<Received>>,
+  dead_letters: Arc<Mutex<usize>>,
+  future: Option<AskFuture>,
+}
+
+impl Fixture {
+  fn start(kind: RecipientKind) -> Result<Self> {
+    let mut system = ActorSystem::new("AskStartMBT", Arc::new(ChannelBoundary::new()));
+    let dead_letters = Arc::new(Mutex::new(0));
+    let counted = dead_letters.clone();
+    let listener = system.function_ref("dead-letters", move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<DeadLetter>().is_some_and(|letter| letter.message().downcast_ref() == Some(&QUESTION)) {
+        *counted.lock() += 1;
+      }
+    });
+    if system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()) != Ok(true) {
+      return Err(IllegalStateException::new("the dead letter listener was not subscribed".into()).into());
+    }
+    let received = Arc::new(Mutex::new(Received::default()));
+    let recipient = match kind {
+      | RecipientKind::Live => system.actor_of({
+        let received = received.clone();
+        Props::new(move || Recipient(received.clone()))
+      }),
+      | RecipientKind::Empty => {
+        let unknown = system.dead_letters().path().parent().with_child("user").with_child("unknown");
+        system.resolve_actor_ref(&unknown)
+      },
+      | RecipientKind::DeadLetters => system.dead_letters(),
+      | RecipientKind::Stopped => {
+        return Err(IllegalStateException::new("a trace starts with a recipient that runs or never ran".into()).into());
+      },
+    };
+    system.run_until_idle();
+    Ok(Self { system, kind, recipient, received, dead_letters, future: None })
+  }
+
+  fn step(&mut self, action: &str) -> Result {
+    match action {
+      | "Stop" => {
+        self.system.stop(&self.recipient);
+        self.kind = RecipientKind::Stopped;
+      },
+      | "AskZero" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(Duration::ZERO))),
+      | "AskPositive" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(POSITIVE))),
+      | "Reply" => {
+        let sender = self.received.lock().sender.clone();
+        let sender = sender.ok_or_else(|| IllegalStateException::new("the question has no sender".into()))?;
+        sender.tell("reply", self.recipient.clone());
+      },
+      | "Expire" => {
+        let future = self.future.as_ref().ok_or_else(|| IllegalStateException::new("nothing was asked".into()))?;
+        drop(future.try_await_result(POSITIVE * 3));
+      },
+      | other => return Err(IllegalStateException::new(format!("unexpected ask action {other}")).into()),
+    }
+    self.system.run_until_idle();
+    Ok(())
+  }
+
+  fn outcome(&self) -> Result<Outcome> {
+    let Some(future) = &self.future else {
+      return Ok(Outcome::NotAsked);
+    };
+    let message_type = type_name::<&str>();
+    let terminated = AskTimeoutException::recipient_terminated(&self.recipient, message_type);
+    let timed_out = AskTimeoutException::timed_out(&self.recipient, POSITIVE, message_type);
+    let not_sent = NonPositiveAskTimeoutError::new(&self.recipient, message_type);
+    Ok(match future.try_await_result(Duration::ZERO) {
+      | Err(AskError::WaitTimedOut) => Outcome::Pending,
+      | Ok(message) if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
+      | Err(AskError::AskTimedOut(cause)) if cause == terminated => Outcome::RecipientTerminated,
+      | Err(AskError::AskTimedOut(cause)) if cause == timed_out => Outcome::TimedOut,
+      | Err(AskError::Failed(cause)) if cause.downcast_ref::<NonPositiveAskTimeoutError>() == Some(&not_sent) => {
+        Outcome::NotSent
+      },
+      | other => return Err(IllegalStateException::new(format!("unexpected ask result {other:?}")).into()),
+    })
+  }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag")]
+enum Outcome {
+  NotAsked,
+  Pending,
+  Replied,
+  RecipientTerminated,
+  NotSent,
+  TimedOut,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct AskState {
+  recipient: RecipientKind,
+  outcome: Outcome,
+  delivered: usize,
+  dead_letters: usize,
+}
+
+#[derive(Default)]
+struct AskStartDriver(Option<Fixture>);
+
+impl Driver for AskStartDriver {
+  type State = AskState;
+
+  fn config() -> Config {
+    Config { state: &["s"], nondet: &["lastAction"] }
+  }
+
+  fn step(&mut self, step: &Step) -> Result {
+    let kind = match step.action_taken.as_str() {
+      | "InitLive" => RecipientKind::Live,
+      | "InitEmpty" => RecipientKind::Empty,
+      | "InitDeadLetters" => RecipientKind::DeadLetters,
+      | action => {
+        let fixture = self.0.as_mut().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?;
+        return fixture.step(action);
+      },
+    };
+    self.0 = Some(Fixture::start(kind)?);
+    Ok(())
+  }
+}
+
+impl State<AskStartDriver> for AskState {
+  fn from_driver(driver: &AskStartDriver) -> Result<Self> {
+    let fixture = driver.0.as_ref().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?;
+    let recipient = match fixture.kind {
+      | RecipientKind::Live if fixture.recipient.is_terminated() => RecipientKind::Stopped,
+      | kind => kind,
+    };
+    Ok(Self {
+      recipient,
+      outcome: fixture.outcome()?,
+      delivered: fixture.received.lock().questions,
+      dead_letters: *fixture.dead_letters.lock(),
+    })
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn an_ask_decides_at_once_for_a_terminated_recipient_and_a_zero_timeout_mbt() {
+  let mut failures = Vec::new();
+  for run in RUNS {
+    let config = TestRunner {
+      test_name: run.to_string(),
+      gen_config: TestConfig {
+        spec: SPEC.to_string(),
+        main: None,
+        test: run.to_string(),
+        max_samples: Some(1),
+        seed: SEED.to_string(),
+      },
+    };
+    if let Err(error) = run_test(AskStartDriver::default(), config) {
+      failures.push(format!("{run}: {error:#}"));
+    }
+  }
+  assert!(failures.is_empty(), "the real ask does not follow these runs:\n{}", failures.join("\n"));
+}
+
+// Negative controls (#853): each mutant is the ask before #1299 or #1300, and
+// the real ask rejects the run it changes, at the first state that differs and
+// on the outcome the rule decides (#979).
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn an_ask_rejects_each_mutant_of_its_start() {
+  let waits_for_the_deadline = "{ ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }";
+  let waits = "{ ...r, outcome: Pending, deadLetters: r.deadLetters + 1 }";
+  let differs: fn(&AskState, &AskState) -> bool = |model, rust| model.outcome != rust.outcome;
+  let mutants: [RunMutant<'_, AskState>; 4] = [
+    // #1299: an ask to dead letters waits for its deadline.
+    RunMutant {
+      name: "dead-letters-wait",
+      from: waits_for_the_deadline,
+      to: waits,
+      run: "deadLettersFailAtOnceTest",
+      at: "AskPositive",
+      differs,
+    },
+    // #1299: an ask to an empty reference waits for its deadline.
+    RunMutant {
+      name: "empty-reference-waits",
+      from: waits_for_the_deadline,
+      to: waits,
+      run: "emptyReferenceFailsAtOnceTest",
+      at: "AskPositive",
+      differs,
+    },
+    // #1299: a stopped recipient is not looked at before the timeout.
+    RunMutant {
+      name: "stopped-recipient-checked-after-the-timeout",
+      from: "if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }\n    else if (timeout == Zero) { ...r, outcome: NotSent }",
+      to: "if (timeout == Zero) { ...r, outcome: NotSent }\n    else if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }",
+      run: "stoppedRecipientFailsBeforeTheTimeoutIsCheckedTest",
+      at: "AskZero",
+      differs,
+    },
+    // #1300: a zero timeout sends the question and times out.
+    RunMutant {
+      name: "zero-timeout-sends",
+      from: "else if (timeout == Zero) { ...r, outcome: NotSent }",
+      to: "else if (timeout == Zero) { ...r, outcome: TimedOut, delivered: r.delivered + 1 }",
+      run: "zeroTimeoutIsNotSentTest",
+      at: "AskZero",
+      differs,
+    },
+  ];
+  assert_rejects_run_mutants(SPEC, SEED, &mutants, AskStartDriver::default);
+}

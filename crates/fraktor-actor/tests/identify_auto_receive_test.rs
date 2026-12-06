@@ -38,6 +38,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -223,8 +224,10 @@ fn r3_live_guardians_auto_reply_actor_identity_without_unhandled() {
 }
 
 // R4: `ActorRef::ask_with_timeout(Identify::new(id), timeout)` completes with
-// `ActorIdentity(id, Some(target))` for a live actor and `ActorIdentity(id, None)`
-// for a stopped actor.
+// `ActorIdentity(id, Some(target))` for a live actor. An ask to a stopped actor
+// fails at once, as Pekko's `AskableActorRef.internalAsk` fails one to an
+// `isTerminated` recipient (#1299); the `ActorIdentity(id, None)` that a
+// stopped actor answers with is covered by R5.
 #[test]
 fn r4_actor_ref_ask_completes_with_actor_identity_for_live_and_stopped_actors() {
   let mut spec = FraktorSpec::new("IdentifyR4Ask");
@@ -241,13 +244,10 @@ fn r4_actor_ref_ask_completes_with_actor_identity_for_live_and_stopped_actors() 
   assert_eq!(live_identity.correlation_id().downcast_ref::<u32>(), Some(&101_u32));
   assert_eq!(live_identity.actor_ref(), Some(&live_actor));
 
-  let dead_reply = dead_actor
-    .ask_with_timeout(Identify::new(202_u32), timeout)
-    .try_await_result(Duration::from_secs(3))
-    .expect("ask on stopped actor must succeed with ActorIdentity(_, None)");
-  let dead_identity = dead_reply.downcast_ref::<ActorIdentity>().expect("dead ask reply must be ActorIdentity");
-  assert_eq!(dead_identity.correlation_id().downcast_ref::<u32>(), Some(&202_u32));
-  assert_eq!(dead_identity.actor_ref(), None);
+  let dead_ask = dead_actor.ask_with_timeout(Identify::new(202_u32), timeout);
+  assert!(dead_ask.is_completed(), "an ask to a stopped actor completes at once");
+  let dead_reply = dead_ask.try_await_result(Duration::ZERO);
+  assert!(matches!(dead_reply, Err(AskError::AskTimedOut(_))), "{dead_reply:?}");
 
   spec.terminate();
 }

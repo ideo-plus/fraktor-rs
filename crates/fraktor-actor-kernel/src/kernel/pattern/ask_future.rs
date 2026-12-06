@@ -27,7 +27,9 @@ use core::time::Duration;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer};
+use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError};
+use crate::kernel::routing::AskTimeoutException;
+use crate::kernel::sync::Arc;
 use crate::kernel::timeout::Timeout;
 
 #[cfg(test)]
@@ -64,7 +66,7 @@ impl AskFuture {
     match self.try_await_result(max) {
       | Ok(message) => message,
       | Err(AskError::WaitTimedOut) => panic!("timeout ({max:?}) during ask while waiting for a reply"),
-      | Err(AskError::AskTimedOut) => panic!("ask deadline expired while waiting for a reply"),
+      | Err(error @ AskError::AskTimedOut(_)) => panic!("{error}"),
       | Err(AskError::Failed(cause)) => panic!("ask failed: {cause}"),
     }
   }
@@ -82,7 +84,7 @@ impl AskFuture {
   /// [`AskError::Failed`] when the ask completed with a failure.
   pub fn try_await_result(&self, max: Duration) -> Result<Message, AskError> {
     self.handle.try_await_result(max).map_err(|failure| match failure {
-      | AskFailure::AskTimedOut => AskError::AskTimedOut,
+      | AskFailure::AskTimedOut(cause) => AskError::AskTimedOut(cause),
       | AskFailure::WaitTimedOut => AskError::WaitTimedOut,
       | AskFailure::Failed(cause) => AskError::Failed(cause),
     })
@@ -115,7 +117,16 @@ impl ActorRef {
   /// handle is a function reference, so the reply fills the slot before the
   /// replying actor returns, which is why the caller can observe completion
   /// straight after the send.
+  ///
+  /// A recipient that has already been terminated (dead letters, a path that
+  /// resolved to no actor, or a stopped actor) still gets the message, with
+  /// no sender to reply to, and the ask fails at once with
+  /// [`AskError::AskTimedOut`].
   pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
+    let message = Message::new(message);
+    if self.is_terminated() {
+      return self.ask_terminated(message);
+    }
     self.start_ask(message, AskDeadline::Unspecified)
   }
 
@@ -124,15 +135,35 @@ impl ActorRef {
   ///
   /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
+  ///
+  /// Mirrors `AskableActorRef.internalAsk`: a zero `timeout` fails the ask with
+  /// [`NonPositiveAskTimeoutError`] without sending the question, unless the
+  /// recipient has already been terminated, which fails it as
+  /// [`ask`](Self::ask) does.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
-    self.start_ask(message, AskDeadline::from_timeout(timeout))
+    let message = Message::new(message);
+    if self.is_terminated() {
+      return self.ask_terminated(message);
+    }
+    let message_type = message.payload_type_name();
+    if timeout.duration().is_zero() {
+      return AskFuture::new(AskHandle::not_sent(Arc::new(NonPositiveAskTimeoutError::new(self, message_type))));
+    }
+    self.start_ask(message, AskDeadline::from_timeout(timeout, self, message_type))
   }
 
-  fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
+  /// Sends the question to this recipient, which has already been terminated,
+  /// with a sender that drops any reply, and fails the ask at once with
+  /// [`AskTimeoutException`], as Pekko's `internalAsk` does.
+  fn ask_terminated(&self, message: Message) -> AskFuture {
+    let cause = AskTimeoutException::recipient_terminated(self, message.payload_type_name());
+    self.tell(message, self.replier("ask", |_sender: &ActorRef, _message: Message| {}));
+    AskFuture::new(AskHandle::recipient_terminated(cause))
+  }
+
+  fn start_ask(&self, message: Message, deadline: AskDeadline) -> AskFuture {
     let prefix = self.path().name().replace('/', "_");
-    AskFuture::new(
-      self.start_ask_with(&prefix, deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)),
-    )
+    AskFuture::new(self.start_ask_with(&prefix, deadline, AskTimer::LINKED, |replier| self.tell(message, replier)))
   }
 }
 
@@ -155,20 +186,22 @@ impl ActorSelection {
   /// Sends a question to this selection whose result expires after `timeout`,
   /// independently of how long any caller waits for it.
   ///
-  /// A zero timeout expires immediately and skips message delivery.
+  /// A zero timeout fails the ask with [`NonPositiveAskTimeoutError`] and
+  /// sends nothing, as Pekko's `AskableActorSelection.internalAsk` does.
   /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
-    AskFuture::new(self.anchor().start_ask_with(
-      &self.temp_name_prefix(),
-      AskDeadline::from_timeout(timeout),
-      AskTimer::LINKED,
-      |replier| {
-        if !timeout.duration().is_zero() {
-          self.tell(message, replier);
-        }
-      },
-    ))
+    let message = Message::new(message);
+    let message_type = message.payload_type_name();
+    if timeout.duration().is_zero() {
+      return AskFuture::new(AskHandle::not_sent(Arc::new(NonPositiveAskTimeoutError::new(self, message_type))));
+    }
+    let deadline = AskDeadline::from_timeout(timeout, self, message_type);
+    AskFuture::new(
+      self
+        .anchor()
+        .start_ask_with(&self.temp_name_prefix(), deadline, AskTimer::LINKED, |replier| self.tell(message, replier)),
+    )
   }
 
   /// The name prefix of an ask's temporary handle: the selection's path with

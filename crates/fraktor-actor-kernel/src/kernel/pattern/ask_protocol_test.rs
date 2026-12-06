@@ -71,7 +71,7 @@ fn dropping_unanswered_watched_ask_releases_the_reply_slot() {
 fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask(&responder, AskDeadline::from_timeout(Timeout::new(Duration::from_millis(100))));
+  let future = ask(&responder, AskDeadline::from_timeout(Timeout::new(Duration::from_millis(100)), &responder, "&str"));
   let slot = Arc::downgrade(&future.slot);
   let result = Arc::new(Mutex::new(None));
   let recorded = result.clone();
@@ -92,7 +92,7 @@ fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
   });
   future.pipe_to(recipient);
 
-  assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskFailure::AskTimedOut)));
+  assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskFailure::AskTimedOut(_))));
   assert_eq!(*result.lock().unwrap(), Some(true), "recipient drop must be able to reenter the ask");
 }
 

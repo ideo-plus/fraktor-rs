@@ -30,6 +30,8 @@ mod ask_future;
 mod ask_protocol;
 #[cfg(feature = "blocking-api")]
 mod error_message;
+#[cfg(feature = "blocking-api")]
+mod non_positive_ask_timeout_error;
 mod pipe;
 mod retry;
 #[cfg(feature = "blocking-api")]
@@ -49,6 +51,8 @@ pub use ask_future::AskFuture;
 pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer};
 #[cfg(feature = "blocking-api")]
 pub use error_message::ErrorMessage;
+#[cfg(feature = "blocking-api")]
+pub use non_positive_ask_timeout_error::NonPositiveAskTimeoutError;
 pub use pipe::{pipe_to, pipe_to_selection};
 pub use retry::{retry, retry_with};
 #[cfg(feature = "blocking-api")]

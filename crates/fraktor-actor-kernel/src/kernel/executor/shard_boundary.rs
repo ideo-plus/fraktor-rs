@@ -144,4 +144,12 @@ pub trait ShardBoundary: Send + Sync {
   /// can still be taken by `poll`, so the shard can drain them before it goes
   /// away.
   fn close(&self);
+
+  /// Returns whether this boundary has stopped taking messages for good, as
+  /// a stopped function reference has, so that a handle posting here can
+  /// report its recipient as terminated. A boundary that keeps no such
+  /// state answers false.
+  fn is_closed(&self) -> bool {
+    false
+  }
 }
