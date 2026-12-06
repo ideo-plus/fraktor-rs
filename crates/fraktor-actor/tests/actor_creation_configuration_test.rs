@@ -1348,6 +1348,10 @@ fn assert_failed_initialization(system: &mut ActorSystem, attached: &ActorRef, s
   assert_eq!(errors.len(), 1, "one failure is logged");
   assert_eq!(errors[0].cause_name(), Some("ActorInitializationException"));
   assert_eq!(errors[0].log_source(), attached.path().to_string());
+  // `initWithFailure` wraps what the queue threw without its message
+  // (dungeon/Dispatch.scala L117-125).
+  let wrapper = format!("{}: failure while creating ActorCell", attached.path());
+  assert_eq!(errors[0].cause_message(), Some(wrapper.as_str()));
   assert_eq!(errors[0].with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
   assert!(system.is_actor_terminated(attached), "the guardian stops the actor that failed to start");
   assert_eq!(starts.load(Ordering::SeqCst), 0);
