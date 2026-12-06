@@ -37,6 +37,7 @@ use crate::kernel::actor::logging::InitializeLogger;
 use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::actor::logging::LogLevel;
 use crate::kernel::actor::logging::LoggingFilter;
+use crate::kernel::actor::logging::LoggingFilterSetup;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -50,6 +51,7 @@ use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -178,10 +180,16 @@ impl EventStream {
     move || setup.upgrade().and_then(|setup| setup.lock().log_level)
   }
 
-  /// Keeps `filter` as the filter the system's actor logs ask, the
-  /// `ActorSystem.logFilter` Pekko builds from `pekko.logging-filter`.
-  pub(crate) fn set_logging_filter(&self, filter: Arc<dyn LoggingFilter>) {
-    self.setup.lock().logging_filter = Some(filter);
+  /// Builds the filter the system's actor logs ask from the
+  /// [`LoggingFilterSetup`] in `setup`, if there is one.
+  ///
+  /// Mirrors how `ActorSystemImpl` builds `logFilter` from
+  /// `pekko.logging-filter` with the settings and the event stream.
+  pub(crate) fn apply_logging_filter_setup(&self, setup: &ActorSystemSetup) {
+    if let Some(filter_setup) = setup.get::<LoggingFilterSetup>() {
+      let filter = filter_setup.create(self);
+      self.setup.lock().logging_filter = Some(filter);
+    }
   }
 
   /// Returns the filter the system's actor logs ask: the one the system set,
