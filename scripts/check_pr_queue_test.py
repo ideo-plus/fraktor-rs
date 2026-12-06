@@ -48,9 +48,11 @@ def wait_until(condition: Callable[[], bool]) -> None:
 
 
 def load_queue_module():
-    spec = importlib.util.spec_from_loader("heavy_queue_under_test", loader=None)
+    spec = importlib.util.spec_from_file_location("heavy_queue_under_test", QUEUE)
     module = importlib.util.module_from_spec(spec)
-    exec(compile(QUEUE.read_text(encoding="utf-8"), str(QUEUE), "exec"), module.__dict__)
+    # dataclass resolves string annotations through sys.modules[cls.__module__].
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
     return module
 
 
