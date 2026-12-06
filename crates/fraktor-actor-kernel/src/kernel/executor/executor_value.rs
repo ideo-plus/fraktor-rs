@@ -4148,10 +4148,16 @@ impl SharedTables {
         group_config.router_dispatcher.clone().unwrap_or_else(|| String::from(DEFAULT_DISPATCHER_ID));
       let router = routing_logic_for_group(&group_config.kind).map(|logic| Router::new(logic, Vec::new()));
       Some((head_dispatcher, router, group_config.paths.clone()))
+    } else if let Some(custom) = props.custom_router() {
+      // The original creates the router in `RoutedActorCell.start`, inside the
+      // `try` of `ActorRefProvider.scala:745-762`, so a throw refuses the creation.
+      let router = match crate::kernel::execution_host::catch_unwind(|| custom.create_router()) {
+        | Ok(router) => router,
+        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
+      };
+      Some((String::from(DEFAULT_DISPATCHER_ID), Some(router), Vec::new()))
     } else {
-      props
-        .custom_router()
-        .map(|custom| (String::from(DEFAULT_DISPATCHER_ID), Some(custom.create_router()), Vec::new()))
+      None
     };
     if let Some((head_dispatcher, router, paths)) = head {
       let head_dispatcher = head_dispatcher.as_str();

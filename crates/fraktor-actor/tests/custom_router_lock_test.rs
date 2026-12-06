@@ -27,7 +27,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
     deploy::{CustomRouterRegistry, Deployer, DeploymentSection, RouterSelection},
-    CustomRouterConfig, FromConfig, Props,
+    ActorCreationError, CustomRouterConfig, FromConfig, Props,
   },
   actor_ref::{ActorRef, WeakActorRef},
   actor_system::ActorSystem,
@@ -38,6 +38,7 @@ use fraktor_actor_kernel::kernel::{
 
 const REENTERING: &str = "reentering";
 const PLAIN: &str = "plain";
+const PANICKING: &str = "panicking";
 
 /// Records each message it is handed.
 struct Recorder(Mutex<mpsc::Sender<&'static str>>);
@@ -160,4 +161,29 @@ fn the_users_router_is_freed_with_the_system() {
   drop(router);
   drop(system);
   assert!(weak.upgrade().is_none(), "nothing holds the router after the system is gone");
+}
+
+/// A router whose creation throws.
+struct PanickingRouter;
+
+impl CustomRouterConfig for PanickingRouter {
+  fn create_router(&self) -> Router {
+    panic!("the user's router cannot be created")
+  }
+}
+
+// The original creates the router in `RoutedActorCell.start`, inside the
+// `try` of `LocalActorRefProvider.actorOf`, so a router that throws while
+// it is created refuses the creation with a `ConfigurationException`.
+#[test]
+fn a_router_whose_creation_panics_refuses_the_creation() {
+  let routers =
+    CustomRouterRegistry::new().with_router(PANICKING, |_| Arc::new(PanickingRouter) as Arc<dyn CustomRouterConfig>);
+  let section = DeploymentSection { router: RouterSelection::from_setting(PANICKING), ..DeploymentSection::default() };
+  let deployer = Deployer::from_sections_with_routers([(format!("/{PANICKING}"), section)], &routers)
+    .expect("the router is registered");
+  let setup = ActorSystemSetup::empty().with_setup(deployer);
+  let mut system = ActorSystem::with_setup("CustomRouterLockTest", Arc::new(ChannelBoundary::new()), setup);
+  let result = system.try_actor_of(Props::empty().with_from_config(FromConfig::default()), Some(PANICKING));
+  assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
 }
