@@ -216,6 +216,27 @@ def notice_hash(notice_comment_lines):
     return hashlib.sha256("\n".join(notice_comment_lines).encode("utf-8")).hexdigest()
 
 
+def header_notice_lines(parsed):
+    """解析済みヘッダーの写した表示ブロック（C6 が比べる行）。形が違えば None。"""
+    trailer_len = len(PEKKO_TRAILER_LINES)
+    lines = parsed.header_lines
+    if len(lines) < 2 + trailer_len or lines[1] != "//" or lines[-trailer_len:] != PEKKO_TRAILER_LINES:
+        return None
+    return lines[2:-trailer_len]
+
+
+def header_notice_hash(text):
+    """ファイル先頭の Apache-2.0 / 外部式のヘッダーにある表示のハッシュ。ヘッダーが無いか形が違えば None。"""
+    try:
+        parsed = parse_header(text, allowed_external=EXTERNAL_EXPRESSIONS)
+    except HeaderError:
+        return None
+    if parsed.state not in ("APACHE", "EXTERNAL"):
+        return None
+    lines = header_notice_lines(parsed)
+    return None if lines is None else notice_hash(lines)
+
+
 def _validate_line_lengths(header_lines):
     for line in header_lines:
         if len(line) > MAX_HEADER_LINE_LEN:
