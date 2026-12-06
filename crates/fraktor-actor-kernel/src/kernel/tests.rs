@@ -13,6 +13,7 @@
 mod channel_boundary;
 mod condvar_signal;
 mod deadline;
+mod manual_ask_timer;
 mod mbt_support_test;
 mod ownership;
 mod sender_thread_trampoline;
@@ -22,6 +23,9 @@ mod unwind_catcher;
 pub(crate) use channel_boundary::ChannelBoundary;
 pub(crate) use condvar_signal::CondvarSignal;
 pub(crate) use deadline::finishes_within;
+pub(crate) use manual_ask_timer::{
+  advance_manual_clock, armed_decisions, manual_deadline, run_due_decisions, MANUAL_ASK_TIMER,
+};
 pub(crate) use mbt_support_test::{
   assert_all_rejected, assert_rejects_mutants, assert_rejects_run_mutants, pick_bool, pick_enum, pick_i64, pick_value,
   rejected_as_named, replay_mbt, run_mbt, run_mbt_with_step, ModelEntry, RunMutant, TraceMutant,

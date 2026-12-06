@@ -70,13 +70,16 @@ pub(crate) struct AskTimer {
   /// Runs a decision once, after the delay, in real time, and returns what
   /// stops it.
   pub(crate) schedule_after: fn(Duration, TimerDecision) -> TimerCancel,
+  /// Reads the clock the ask's deadline and reply times are compared on.
+  pub(crate) now: fn() -> Duration,
 }
 
 impl AskTimer {
   /// The deadline timer the final binary links, through
   /// `define_execution_host!(Host, deadlines)`. Only the deadline of an ask
   /// with a deadline that is watched or piped reaches it.
-  pub(crate) const LINKED: Self = Self { schedule_after: schedule_on_the_linked_timer };
+  /// It reads the execution host's wait clock.
+  pub(crate) const LINKED: Self = Self { schedule_after: schedule_on_the_linked_timer, now };
 }
 
 fn schedule_on_the_linked_timer(delay: Duration, decide: TimerDecision) -> TimerCancel {
@@ -217,6 +220,11 @@ impl AskState {
     }
   }
 
+  /// Reads the clock of the ask's timer.
+  fn now(&self) -> Duration {
+    (self.timer.now)()
+  }
+
   /// Lets `waker` wake a wait that sleeps until the state changes.
   fn register(&mut self, waker: &Waker) {
     if !self.wakers.iter().any(|registered| registered.will_wake(waker)) {
@@ -265,6 +273,13 @@ impl AskState {
     AskWatchers::default()
   }
 
+  /// [`expire_if_due`](Self::expire_if_due) at the time on the clock of the
+  /// ask's timer.
+  fn expire_if_overdue(&mut self) -> AskWatchers {
+    let now = self.now();
+    self.expire_if_due(now)
+  }
+
   /// Arms the deadline timer of `slot`, this state's slot, unless it is armed
   /// or the ask has no deadline.
   fn arm_deadline(&mut self, slot: &Arc<AskSlot>) {
@@ -298,7 +313,7 @@ impl AskState {
   fn result_for_wait(&mut self, outer: Duration) -> (Option<Result<Message, AskFailure>>, AskWatchers) {
     let deadline = self.deadline.instant();
     let unspecified = matches!(self.deadline, AskDeadline::Unspecified);
-    let expired = self.expire_if_due(now());
+    let expired = self.expire_if_overdue();
     let Some(outcome) = self.outcome.as_ref() else {
       return (None, expired);
     };
@@ -329,7 +344,7 @@ impl AskState {
   /// `AskSupport.scala:621-629` does. Later replies are dropped, matching
   /// Pekko's future, which completes once.
   fn complete(&mut self, message: &Message) -> (Option<CompletedAsk>, AskWatchers) {
-    let received_at = now();
+    let received_at = self.now();
     let expired = self.expire_if_due(received_at);
     if self.outcome.is_some() {
       return (None, expired);
@@ -349,7 +364,7 @@ impl AskState {
   /// Returns the result to send if the ask has one, otherwise queues
   /// `recipient` and arms the deadline that fails it.
   fn pipe(&mut self, slot: &Arc<AskSlot>, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, AskWatchers) {
-    let expired = self.expire_if_due(now());
+    let expired = self.expire_if_overdue();
     let message = match self.outcome.as_ref() {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
       | Some(AskOutcome::Failed { cause, .. }) => Some(Message::new(Status::from_cause_arc(Arc::clone(cause)))),
@@ -439,7 +454,7 @@ impl ArmedDeadline {
 
 /// Arms the deadline of the ask whose slot is `slot`.
 fn schedule_deadline(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -> ArmedDeadline {
-  let delay = deadline.saturating_sub(now());
+  let delay = deadline.saturating_sub((timer.now)());
   let hold: SlotHold = Arc::new(spin::Mutex::new(Some(Arc::clone(slot))));
   let held = Arc::clone(&hold);
   // The decision runs in the timer's context and calls no user code: the
@@ -449,7 +464,7 @@ fn schedule_deadline(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -
     let slot = held.lock().clone()?;
     let (expired, previous_timeout, wakers) = {
       let mut state = slot.lock();
-      let expired = state.expire_if_due(now());
+      let expired = state.expire_if_overdue();
       let previous = if state.outcome.is_none() {
         state.deadline_timer.replace(schedule_deadline(&slot, deadline, timer))
       } else {
@@ -504,7 +519,7 @@ impl AskHandle {
   pub(crate) fn is_completed(&self) -> bool {
     let (completed, expired) = {
       let mut guard = self.slot.lock();
-      let expired = guard.expire_if_due(now());
+      let expired = guard.expire_if_overdue();
       (guard.outcome.is_some(), expired)
     };
     notify_ask_watchers(expired);
@@ -582,7 +597,7 @@ impl ActorRef {
         if watchee == recipient && watcher != recipient {
           let (expired, already_closed) = {
             let mut guard = watch_slot.lock();
-            let expired = guard.expire_if_due(now());
+            let expired = guard.expire_if_overdue();
             let already_closed = guard.add_watcher(watcher.clone());
             if !already_closed {
               guard.arm_deadline(&watch_slot);

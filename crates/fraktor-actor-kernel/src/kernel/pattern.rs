@@ -48,7 +48,7 @@ pub use ask_error::AskError;
 #[cfg(feature = "blocking-api")]
 pub use ask_future::AskFuture;
 #[cfg(feature = "blocking-api")]
-pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer};
+pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer, TimerCancel, TimerDecision};
 #[cfg(feature = "blocking-api")]
 pub use error_message::ErrorMessage;
 #[cfg(feature = "blocking-api")]

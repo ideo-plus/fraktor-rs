@@ -3,8 +3,6 @@
 //! wait leaves.
 
 use core::time::Duration;
-use std::boxed::Box;
-use std::cell::RefCell;
 use std::sync::Mutex;
 use std::vec::Vec;
 
@@ -15,11 +13,12 @@ use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::ChannelBoundary;
-use crate::kernel::timeout::Timeout;
+use crate::kernel::tests::{
+  advance_manual_clock, armed_decisions, manual_deadline, run_due_decisions, ChannelBoundary, MANUAL_ASK_TIMER,
+};
 
 /// A timer for tests whose asks schedule no watcher deadline.
-const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline };
+const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline, now: AskTimer::LINKED.now };
 
 fn no_deadline(_delay: Duration, _decide: TimerDecision) -> TimerCancel {
   panic!("these tests schedule no watcher deadline")
@@ -72,57 +71,14 @@ fn dropping_unanswered_watched_ask_releases_the_reply_slot() {
   assert!(weak_slot.upgrade().is_none(), "the watched ask kept its reply slot alive");
 }
 
-/// A decision [`HELD`] scheduled, and whether it was stopped.
-struct HeldDecision {
-  decide: Option<TimerDecision>,
-  stopped: bool,
-}
+/// The timeout of the asks on the manual clock.
+const TIMEOUT: Duration = Duration::from_secs(1);
 
-std::thread_local! {
-  /// The decisions [`HELD`] scheduled on this thread.
-  static HELD_DECISIONS: RefCell<Vec<HeldDecision>> = const { RefCell::new(Vec::new()) };
-}
-
-/// A timer for tests that keeps each decision until the test runs it with
-/// [`run_held_decisions`]. Like the standard library's deadline timer, it
-/// keeps a stopped decision, which then never runs.
-const HELD: AskTimer = AskTimer { schedule_after: hold_decision };
-
-fn hold_decision(_delay: Duration, decide: TimerDecision) -> TimerCancel {
-  let index = HELD_DECISIONS.with(|held| {
-    let mut held = held.borrow_mut();
-    held.push(HeldDecision { decide: Some(decide), stopped: false });
-    held.len() - 1
-  });
-  Box::new(move || HELD_DECISIONS.with(|held| held.borrow_mut()[index].stopped = true))
-}
-
-/// Runs the decisions held on this thread that were not stopped, and the
-/// deliveries they hand back.
-fn run_held_decisions() {
-  let decisions: Vec<TimerDecision> = HELD_DECISIONS.with(|held| {
-    held.borrow_mut().iter_mut().filter(|held| !held.stopped).filter_map(|held| held.decide.take()).collect()
-  });
-  for decide in decisions {
-    if let Some(delivery) = decide() {
-      delivery();
-    }
-  }
-}
-
-/// The decisions held on this thread that may still run.
-fn held_decisions() -> usize {
-  HELD_DECISIONS.with(|held| held.borrow().iter().filter(|held| !held.stopped && held.decide.is_some()).count())
-}
-
-/// The deadline of the asks whose pipe must arm it: long enough that the
-/// pipe comes before it on a slow runner, so it is armed rather than sent at
-/// once.
-const ARMED: Duration = Duration::from_millis(500);
-
-fn ask_held(responder: &ActorRef, timeout: Duration) -> super::AskHandle {
-  let deadline = AskDeadline::from_timeout(Timeout::new(timeout), responder, "&str");
-  responder.start_ask_with("responder", deadline, HELD, |replier| responder.tell("question", replier))
+/// An ask to `responder` whose deadline and timer are the manual ones, so the
+/// test decides when the deadline passes.
+fn ask_held(responder: &ActorRef) -> super::AskHandle {
+  let deadline = manual_deadline(TIMEOUT, responder, "&str");
+  responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier))
 }
 
 /// The messages a [`recorder`] got, each with whether the reply slot was free
@@ -153,11 +109,12 @@ fn is_timed_out_failure(message: &Message) -> bool {
 fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, Duration::from_millis(20));
+  let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
+  advance_manual_clock(TIMEOUT);
 
-  assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskFailure::AskTimedOut(_))));
+  assert!(future.is_completed(), "looking at the ask after its deadline expires it");
   let received = received.lock().unwrap();
   assert_eq!(received.len(), 1, "the expiry is piped once");
   assert!(is_timed_out_failure(&received[0].0), "the expiry is piped as Status::failure");
@@ -168,13 +125,13 @@ fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
 fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, ARMED);
+  let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
-  assert_eq!(held_decisions(), 1, "the pipe arms the ask's deadline");
+  assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
 
-  std::thread::sleep(ARMED + Duration::from_millis(100));
-  run_held_decisions();
+  advance_manual_clock(TIMEOUT);
+  run_due_decisions();
 
   let received = received.lock().unwrap();
   assert_eq!(received.len(), 1, "the deadline pipes the expiry once");
@@ -186,15 +143,15 @@ fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
 fn the_deadline_of_a_dropped_piped_ask_holds_its_slot_until_it_runs() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, ARMED);
+  let future = ask_held(&responder);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
   drop(future);
   assert!(weak_slot.upgrade().is_some(), "the armed deadline keeps the slot of the dropped ask");
 
-  std::thread::sleep(ARMED + Duration::from_millis(100));
-  run_held_decisions();
+  advance_manual_clock(TIMEOUT);
+  run_due_decisions();
 
   assert_eq!(received.lock().unwrap().len(), 1, "the dropped ask still fails its piped recipient");
   assert!(weak_slot.upgrade().is_none(), "the deadline released the slot once it ran");
@@ -206,13 +163,13 @@ fn a_reply_stops_the_deadline_and_releases_the_slot() {
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
   let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
-  let future = ask_held(&responder, Duration::from_secs(60));
+  let future = ask_held(&responder);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
   let replier = ask_sender.take();
   replier.tell("reply", responder.clone());
-  assert_eq!(held_decisions(), 0, "the reply stopped the deadline");
+  assert_eq!(armed_decisions(), 0, "the reply stopped the deadline");
 
   drop(future);
   drop(replier);
@@ -243,17 +200,16 @@ fn waits_that_end_leave_no_wakers_behind() {
 fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, ARMED);
+  let future = ask_held(&responder);
   let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("piped recipient failure"));
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(panicking);
   future.pipe_to(recipient);
-  assert_eq!(held_decisions(), 1, "both recipients are piped before the deadline");
-  std::thread::sleep(ARMED + Duration::from_millis(100));
+  assert_eq!(armed_decisions(), 1, "both recipients are piped before the deadline");
+  advance_manual_clock(TIMEOUT);
 
-  let result =
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.try_await_result(Duration::from_secs(1))));
+  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.is_completed()));
 
-  assert!(matches!(result, Ok(Err(AskFailure::AskTimedOut(_)))), "the wait gets the expiry, not the panic");
+  assert!(matches!(result, Ok(true)), "looking at the ask gets its expiry, not the panic");
   assert_eq!(received.lock().unwrap().len(), 1, "the panic did not stop the next recipient's expiry");
 }

@@ -18,15 +18,18 @@
 //! deadline whose result is piped to two recipients, before and after it
 //! replies or expires (#1455).
 //!
-//! Nothing in the replay waits on the ask before it has read the recipients:
-//! a wait expires the ask on the waiting thread, which would hide whether the
-//! ask's own deadline fails the recipients piped to it.
+//! The ask's clock and deadline timer are the manual ones, so `Expire` moves
+//! the clock past the deadline and runs the timer's decision, and no step
+//! depends on how long the others take. Nothing in the replay looks at the
+//! ask itself: looking expires it on the looking thread, which would hide
+//! whether the ask's own deadline fails the recipients piped to it. The
+//! ask's result is read from one more recipient, piped to at the start.
 
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
+use core::any::type_name;
 use core::time::Duration;
-use std::time::Instant;
 
 use quint_connect::{
   runner::{run_test, Config as TestRunner, TestConfig},
@@ -39,21 +42,20 @@ use crate::kernel::actor::{IllegalStateException, Status};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{AskError, AskFuture};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
-use crate::kernel::timeout::Timeout;
+use crate::kernel::tests::{
+  advance_manual_clock, assert_rejects_run_mutants, manual_deadline, run_due_decisions, ChannelBoundary, RunMutant,
+  MANUAL_ASK_TIMER,
+};
+
+use super::super::AskFuture;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/ask_pipe_timeout.qnt";
 const SEED: &str = "0x1455";
 const RUNS: [&str; 4] = ["pipeThenExpireTest", "expireThenPipeTest", "replyThenExpireTest", "expireThenReplyTest"];
-/// Long enough that no step before `Expire` reaches the deadline on a slow
-/// runner: the ask's deadline is read on the host's real wait clock.
-const TIMEOUT: Duration = Duration::from_secs(2);
-/// How long `Expire` waits past the deadline for the deadline timer to send
-/// what it sends.
-const DELIVERY: Duration = Duration::from_secs(3);
+/// The ask's timeout on the manual clock.
+const TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The messages one piped recipient got, and whether it was piped to.
 #[derive(Default)]
@@ -90,13 +92,8 @@ struct Fixture {
   replier: Arc<Mutex<Option<ActorRef>>>,
   responder: ActorRef,
   future: AskFuture,
-  /// Taken before the ask took its deadline: the deadline is not before
-  /// `before_ask + TIMEOUT`.
-  before_ask: Instant,
-  /// Taken after the ask took its deadline: the deadline is not after
-  /// `asked_at + TIMEOUT`.
-  asked_at: Instant,
-  expired: bool,
+  /// The recipient piped to at the start, whose message is the ask's result.
+  result: Arc<Mutex<Vec<Message>>>,
   first: Recipient,
   second: Recipient,
 }
@@ -109,37 +106,17 @@ impl Fixture {
     let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| {
       *captured.lock() = Some(sender.clone());
     });
-    let before_ask = Instant::now();
-    let future = responder.ask_with_timeout("question", Timeout::new(TIMEOUT));
-    let asked_at = Instant::now();
+    let deadline = manual_deadline(TIMEOUT, &responder, type_name::<&str>());
+    let future = AskFuture::new(
+      responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier)),
+    );
+    let result = Arc::new(Mutex::new(Vec::new()));
+    let recorded = result.clone();
+    future.pipe_to(
+      system.function_ref("result", move |_sender: &ActorRef, message: Message| recorded.lock().push(message)),
+    );
     system.run_until_idle();
-    Self {
-      system,
-      replier,
-      responder,
-      future,
-      before_ask,
-      asked_at,
-      expired: false,
-      first: Recipient::default(),
-      second: Recipient::default(),
-    }
-  }
-
-  /// Fails the replay, naming its premise, when a step that the run puts
-  /// before `Expire` may have run after the ask's deadline: the replay then
-  /// says nothing about the ask.
-  fn before_the_deadline(&self, action: &str) -> Result {
-    if self.expired || Instant::now() < self.before_ask + TIMEOUT {
-      return Ok(());
-    }
-    Err(
-      IllegalStateException::new(format!(
-        "the replay's premise broke: {action} ran {:?} after the ask, not within its timeout {TIMEOUT:?}",
-        self.before_ask.elapsed()
-      ))
-      .into(),
-    )
+    Self { system, replier, responder, future, result, first: Recipient::default(), second: Recipient::default() }
   }
 
   fn pipe(&mut self, second: bool) {
@@ -152,27 +129,14 @@ impl Fixture {
     self.future.pipe_to(target);
   }
 
-  /// Lets the deadline pass and waits until each recipient piped to while the
-  /// ask was pending has got a message, or `DELIVERY` has passed.
+  /// Moves the clock past the deadline and runs the timer's decision, as the
+  /// deadline timer does at the deadline.
   fn expire(&mut self) {
-    self.expired = true;
-    let deadline = self.asked_at + TIMEOUT;
-    let now = Instant::now();
-    if now < deadline {
-      std::thread::sleep(deadline - now);
-    }
-    let until = Instant::now() + DELIVERY;
-    let waiting = |recipient: &Recipient| recipient.piped && recipient.received.lock().is_empty();
-    while (waiting(&self.first) || waiting(&self.second)) && Instant::now() < until {
-      self.system.run_until_idle();
-      std::thread::sleep(Duration::from_millis(5));
-    }
+    advance_manual_clock(TIMEOUT);
+    run_due_decisions();
   }
 
   fn step(&mut self, action: &str) -> Result {
-    if action != "Expire" {
-      self.before_the_deadline(action)?;
-    }
     match action {
       | "PipeFirst" => self.pipe(false),
       | "PipeSecond" => self.pipe(true),
@@ -185,14 +149,16 @@ impl Fixture {
       | other => return Err(IllegalStateException::new(format!("unexpected ask action {other}")).into()),
     }
     self.system.run_until_idle();
-    self.before_the_deadline(action)
+    Ok(())
   }
 
+  /// The ask's result, as the recipient piped to at the start got it.
   fn outcome(&self) -> Result<Outcome> {
-    Ok(match self.future.try_await_result(Duration::ZERO) {
-      | Err(AskError::WaitTimedOut) => Outcome::Pending,
-      | Ok(message) if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
-      | Err(AskError::AskTimedOut(_)) => Outcome::TimedOut,
+    let result = self.result.lock();
+    Ok(match result.as_slice() {
+      | [] => Outcome::Pending,
+      | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
+      | [message] if is_timed_out_failure(message) => Outcome::TimedOut,
       | other => return Err(IllegalStateException::new(format!("unexpected ask result {other:?}")).into()),
     })
   }
@@ -242,7 +208,6 @@ impl Driver for PipeDriver {
 impl State<PipeDriver> for PipeState {
   fn from_driver(driver: &PipeDriver) -> Result<Self> {
     let fixture = driver.0.as_ref().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?;
-    // The recipients first: reading the ask's result expires it here.
     let first = fixture.first.observed()?;
     let second = fixture.second.observed()?;
     Ok(Self { outcome: fixture.outcome()?, first, second })
