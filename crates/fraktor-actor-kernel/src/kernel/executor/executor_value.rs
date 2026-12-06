@@ -4646,9 +4646,21 @@ impl SharedTables {
 
   fn build_mailbox_with_capacities(
     &self,
+    capacities: (CapacityLimit, CapacityLimit),
+    kind: MailboxKind,
+    deferred: bool,
+  ) -> Result<BuiltMailbox, PanicPayload> {
+    self.build_mailbox_for(capacities, kind, deferred, false)
+  }
+
+  /// Builds a mailbox of `kind`. The queue of an `attached` actor is built
+  /// later, in its guardian's turn ([`UnstartedQueue`]).
+  fn build_mailbox_for(
+    &self,
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
+    attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -4673,30 +4685,13 @@ impl SharedTables {
       kind,
       MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
     );
-    let queue: Arc<dyn MessageQueue> = match kind {
-      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
-        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
-      },
-      | MailboxKind::UnboundedControlAware => {
-        let table = Arc::clone(&self.control_messages);
-        Arc::new(ControlAwareQueue::new(
-          move |message| table.lock().contains(&message.payload_type_id()),
-          &SpinLockFactory,
-        ))
-      },
-      | MailboxKind::BoundedControlAware => {
-        let table = Arc::clone(&self.control_messages);
-        Arc::new(BoundedControlAwareQueue::new(
-          bounded_capacity,
-          move |message| table.lock().contains(&message.payload_type_id()),
-          &SpinLockFactory,
-        ))
-      },
-      | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
-      | MailboxKind::Custom(factory, _) => {
-        crate::kernel::execution_host::catch_unwind(|| factory.create_queue(&SpinLockFactory))?
-      },
+    let control = Arc::clone(&self.control_messages);
+    let build = move || Self::new_queue(&kind, bounded_capacity, &control);
+    let (queue, unstarted) = if attached {
+      let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
+      (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
+    } else {
+      (crate::kernel::execution_host::catch_unwind(build)?, None)
     };
     let mailbox = Mailbox::for_actor(
       queue,
@@ -4705,7 +4700,43 @@ impl SharedTables {
       Arc::downgrade(&self.manual),
       self.dead_letter_route(),
     );
+    let mailbox = match unstarted {
+      | Some(unstarted) => mailbox.with_unstarted_queue(unstarted),
+      | None => mailbox,
+    };
     Ok((capacities, self.finish_mailbox(mailbox, deferred, is_logger_queue, has_bounded_deque)))
+  }
+
+  /// Builds the queue a mailbox of `kind` names. A queue factory of the
+  /// user's may throw.
+  fn new_queue(
+    kind: &MailboxKind,
+    bounded_capacity: usize,
+    control: &Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+  ) -> Arc<dyn MessageQueue> {
+    match kind {
+      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
+        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
+      },
+      | MailboxKind::UnboundedControlAware => {
+        let table = Arc::clone(control);
+        Arc::new(ControlAwareQueue::new(
+          move |message| table.lock().contains(&message.payload_type_id()),
+          &SpinLockFactory,
+        ))
+      },
+      | MailboxKind::BoundedControlAware => {
+        let table = Arc::clone(control);
+        Arc::new(BoundedControlAwareQueue::new(
+          bounded_capacity,
+          move |message| table.lock().contains(&message.payload_type_id()),
+          &SpinLockFactory,
+        ))
+      },
+      | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
+      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
+    }
   }
 
   /// Gives a new mailbox the routes and the reservation tracker of this
@@ -4737,10 +4768,9 @@ impl SharedTables {
   }
 
   /// Builds the mailbox of an actor created through `origin`. An attached
-  /// actor whose mailbox type is the user's own waits with an unstarted
-  /// queue, and its guardian calls the factory in its turn, as `newCell`
-  /// does inside `point` (`RepointableActorRef.scala:112-121`). The queues
-  /// the system builds itself cannot throw, so they are built at once.
+  /// actor waits with an unstarted queue, and its guardian builds the queue
+  /// its mailbox type names in its turn, as `newCell` does inside `point`
+  /// (`RepointableActorRef.scala:112-121`).
   fn build_spawn_mailbox(
     &self,
     dispatcher: Option<&str>,
@@ -4756,19 +4786,7 @@ impl SharedTables {
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
       (capacities, kind.into_owned())
     });
-    let MailboxKind::Custom(factory, semantics) = kind else {
-      return self.build_mailbox_with_capacities(capacities, kind, true);
-    };
-    let unstarted = Arc::new(UnstartedQueue::new(factory));
-    let mailbox = Mailbox::for_actor(
-      Arc::clone(&unstarted) as Arc<dyn MessageQueue>,
-      RunLimits::new(Throughput::new(MANUAL_THROUGHPUT)),
-      &SpinLockFactory,
-      Arc::downgrade(&self.manual),
-      self.dead_letter_route(),
-    )
-    .with_unstarted_queue(unstarted);
-    Ok((capacities, self.finish_mailbox(mailbox, true, false, semantics == MailboxSemantics::BoundedDeque)))
+    self.build_mailbox_for(capacities, kind, true, true)
   }
 
   fn select_actor_mailbox<'a>(

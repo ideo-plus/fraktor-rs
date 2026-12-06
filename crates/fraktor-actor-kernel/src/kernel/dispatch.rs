@@ -20,6 +20,7 @@
 //! Every actor of a system has a mailbox, which the dispatcher its caller
 //! drives by hand runs.
 
+mod acquire_cell;
 mod blocking_bounded_queue;
 mod bounded_control_aware_queue;
 mod bounded_queue;
@@ -56,6 +57,7 @@ mod throughput_deadline;
 mod unbounded_queue;
 mod unstarted_queue;
 
+pub(crate) use acquire_cell::AcquireCell;
 pub use blocking_bounded_queue::BlockingBoundedQueue;
 pub use bounded_control_aware_queue::BoundedControlAwareQueue;
 pub use bounded_queue::BoundedQueue;
@@ -71,7 +73,7 @@ pub use dispatcher_prerequisites::DispatcherPrerequisites;
 pub use dispatchers::{Dispatchers, DEFAULT_DISPATCHER_ID};
 pub(crate) use initialization_wrapper::InitializationWrapper;
 pub use logger_queue::LoggerQueue;
-pub(crate) use mailbox::{AcquireCell, Mailbox};
+pub(crate) use mailbox::Mailbox;
 pub(crate) use mailbox_cell::MailboxCell;
 pub(crate) use mailbox_run::MailboxRun;
 pub(crate) use manual_executor::{ManualExecutor, ReadyTask, UserTurn};

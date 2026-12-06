@@ -10,10 +10,10 @@
 
 ## 作り
 
-- `UnstartedQueue`（`dispatch/unstarted_queue.rs`）：独自の mailbox の型（`MailboxKind::Custom`）を使う付けたアクターのキュー。置き換わるまでは上限の無い列にため、`build` が guardian の番に factory を呼ぶ（投げたら上限の無いキューと投げた値を返し、失敗の印を立てる）。`point` のあとは、`MessageQueue` のすべての操作を作ったキューへ委ねる。
-- システムが自分で作るキュー（Unbounded・Bounded・ControlAware・Logger）は投げないので、今までどおりその場で作る。作る時点の違いは外から見えない。
-- `Mailbox::build_unstarted_queue`：guardian の番に `point_child` が呼ぶ。キューを作り、ためたものを取り出しては作ったキューの `classify`（ゲートの外、I16）と `enqueue_classified`（ゲートの中）で移す。入らなかったもの（満杯、閉じた mailbox）は呼び出し元へ返し、executor がアクターの宛先の dead letters に送る。取り出したあとに送られたものはまた列にたまり、次の回で移す。ゲートの中で列が空のときにだけ `point` するので、順序は保たれる。
-- 送信の側：`offer` と `send_after_routing_check` は、分類した時点で置き換わっていなかったのに、ゲートの中で置き換わっていたら、作ったキューで分類し直して送り直す（`Offer::Repointed`）。置き換わる前の分類（優先度なし）のまま作ったキューに入れることはない。
+- `UnstartedQueue`（`dispatch/unstarted_queue.rs`）：付けたアクターのキュー。置き換わるまでは上限の無い列にため、guardian の番に mailbox の型が名指すキューを作る（独自の型なら factory を呼び、投げたら上限の無いキューと投げた値を返して失敗の印を立てる）。置き換わったあとは、`MessageQueue` のすべての操作を作ったキューへ委ねる。
+- システムが自分で作るキュー（Unbounded・Bounded・ControlAware・Logger）も同じく guardian の番に作る。投げはしないが、Bounded を付けた時点で作ると、guardian の番より前に容量を超えて送ったものがその場で dead letters に行き、原典（`UnstartedCell` は上限なくためて、`replaceWith` で入らなかったものを guardian の番に dead letters へ送る）と時点が違うため。
+- `Mailbox::build_unstarted_queue`（`UnstartedQueue::build_and_move`）：guardian の番に `point_child` が呼ぶ。キューを作り、ゲートの中でためたものを一度に取り出して移し始める。取り出したものは作ったキューの `classify`（ゲートの外、I16）と `enqueue_classified`（ゲートの中）で移し、入らなかったもの（満杯、閉じた mailbox）は executor がアクター宛ての dead letters に送る。移している間に来た送信は、移し終わるまで送り直す（原典の `UnstartedCell.sendMessage` が `replaceWith` の持つ lock を待つのと同じ）。移す量は取り出した時点で決まるので、送信が続いても移し替えは有限で終わり、移している間の送信はためたものの後ろに入る。
+- 送信の側：`offer` と `send_after_routing_check` は、分類した時点で置き換わっていなかったのに、ゲートの中で作ったキューがあれば（移している最中も含む）、作ったキューで分類し直して送り直す（`Offer::Repointed`）。置き換わる前の分類（優先度なし）のまま作ったキューに入れることはない。
 - キューが投げたアクターは、`hold_creation_failure` で `Create` を初期化の失敗にする（文面は先の PR の `CellCreation`）。Pool の head なら routee の用意をやめる。router の head の recipe は `Props::failing_router_head_when` で包み、キューの失敗の印が立っていれば、原典の `RouterActor` の構築子と同じく毎回失敗する（再起動しても routee の無い head にならない）。今までの「生成の時点でキューが投げたら Unbounded の mailbox と失敗した head の recipe を選ぶ」分岐は消した。
 - 付けたアクターが guardian の番より前に片付けられる（guardian が先に止まる、系が終わる）と、キューは作らない。mailbox を閉じると、ためたものは今までどおり dead letters に行く。
 

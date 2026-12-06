@@ -18,6 +18,11 @@
 // DeadLetters immediately (pushTimeOut = 0, matching Pekko v2.0.0
 // `bounded-capacity:N` in `dispatch/Mailboxes.scala:221-225` and
 // `dispatch/Mailbox.scala:581-595`).
+//
+// Each test lets the guardian start the top-level actor first: until then
+// Pekko's `UnstartedCell` keeps what is sent without bound
+// (RepointableActorRef.scala L265-289), and the bounded queue exists only
+// from the guardian's turn on.
 
 use std::sync::{Arc, Mutex};
 
@@ -120,6 +125,7 @@ fn bounded_mailbox_via_dispatcher_routes_overflow_tell_to_dead_letters() {
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-d"));
+  system.run_until_idle();
   let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
 
   target.tell("m1", sender.clone());
@@ -159,12 +165,14 @@ fn bounded_mailbox_via_mailbox_and_dispatcher_alias_routes_overflow() {
 
   let received_m = Arc::new(Mutex::new(Vec::new()));
   let via_mailbox = system.actor_of(recording_props(&received_m).with_mailbox("bounded-m"));
+  system.run_until_idle();
   via_mailbox.tell("a1", sender.clone());
   via_mailbox.tell("a2", sender.clone());
   via_mailbox.tell("a3", sender.clone());
 
   let received_a = Arc::new(Mutex::new(Vec::new()));
   let via_alias = system.actor_of(recording_props(&received_a).with_dispatcher("alias-2"));
+  system.run_until_idle();
   via_alias.tell("b1", sender.clone());
   via_alias.tell("b2", sender.clone());
   via_alias.tell("b3", sender.clone());
@@ -191,6 +199,7 @@ fn bounded_mailbox_recovers_capacity_after_draining() {
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-d"));
+  system.run_until_idle();
   let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
 
   target.tell("m1", sender.clone());
@@ -251,6 +260,7 @@ fn full_bounded_mailbox_preserves_sender_and_handles_dead_letter_suppression() {
   let dead_letters_log = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-1"));
+  system.run_until_idle();
   let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
   let dead_letters_ref = system.dead_letters();
 

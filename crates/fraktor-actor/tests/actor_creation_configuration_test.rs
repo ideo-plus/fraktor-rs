@@ -1847,3 +1847,41 @@ fn group_head_whose_queue_throws_routes_nothing() {
   assert!(system.is_actor_terminated(&head), "the head fails its initialization and stops");
   assert!(received.lock().unwrap().is_empty(), "nothing reaches the group's routee");
 }
+
+// The system's own bounded mailbox waits unstarted too: `UnstartedCell` keeps
+// what is sent before the guardian's turn, and what the built queue has no room
+// for goes to dead letters in that turn, not when it was sent.
+#[test]
+fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
+  let mut system = ActorSystem::with_setup(
+    "BoundedInGuardianTurn",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  let letters = Arc::new(Mutex::new(Vec::new()));
+  let listener = system.function_ref("letters", {
+    let letters = Arc::clone(&letters);
+    move |_: &ActorRef, message: Message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        if let Some(number) = letter.message().downcast_ref::<u32>() {
+          letters.lock().unwrap().push(*number);
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
+  system.run_until_idle();
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox("bounded-one"), Some("top")).unwrap();
+  attached.tell(1_u32, system.dead_letters());
+  attached.tell(2_u32, system.dead_letters());
+  assert!(letters.lock().unwrap().is_empty(), "both are kept until the guardian's turn");
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1]);
+  assert_eq!(*letters.lock().unwrap(), vec![2]);
+}

@@ -21,6 +21,7 @@ use core::{mem, time::Duration};
 
 use portable_atomic::{AtomicBool, Ordering};
 
+use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::CloseDrain;
 use crate::kernel::dispatch::UnstartedQueue;
@@ -95,16 +96,6 @@ impl<C> MailboxGate<C> {
       *enqueues = enqueues.wrapping_add(1);
     }
   }
-}
-
-/// The outcome of acquiring a cell at the start of a [`MailboxRun`].
-pub(crate) enum AcquireCell<C> {
-  /// The mailbox is open and the cell was moved out for this run.
-  Acquired(Box<C>),
-  /// The mailbox has closed; the run exits cleanly without panicking.
-  Closed,
-  /// The mailbox is open but the slot is empty (concurrent run violation).
-  Occupied,
 }
 
 /// The mailbox of one actor: its status, the gate, its queue of normal
@@ -250,6 +241,17 @@ impl<C: MailboxCell> Mailbox<C> {
     self.unstarted.as_ref().is_none_or(|unstarted| unstarted.is_pointed())
   }
 
+  /// Returns whether a send classified while `pointed_before` held offers
+  /// again: the real queue was built since, or is taking what was kept. A
+  /// sender that offers again while the move runs spins first.
+  fn offers_again(&self, pointed_before: bool) -> bool {
+    let again = !pointed_before && self.unstarted.as_ref().is_some_and(|unstarted| unstarted.has_real());
+    if again {
+      core::hint::spin_loop();
+    }
+    again
+  }
+
   /// Holds incoming messages without scheduling until the parent starts the mailbox.
   pub(crate) fn with_deferred_start(mut self, deferred: bool) -> Self {
     *self.started.get_mut() = !deferred;
@@ -318,23 +320,26 @@ impl<C: MailboxCell> Mailbox<C> {
     buffering: &AtomicBool,
     envelope: Envelope,
   ) -> Result<Option<Envelope>, Envelope> {
-    let pointed_before = mailbox.is_pointed();
-    let envelope = mailbox.queue.classify(envelope);
-    let offered = mailbox.gate.with(|gate| {
-      if mailbox.is_closed() {
-        Err(envelope.into_envelope())
-      } else if !buffering.load(Ordering::Relaxed) {
-        Ok(Ok(Some(envelope.into_envelope())))
-      } else if !pointed_before && mailbox.is_pointed() {
-        Ok(Err(envelope.into_envelope()))
-      } else {
-        gate.note_normal_enqueue();
-        mailbox.queue.enqueue_classified(envelope).map(|()| Ok(None))
+    let mut envelope = envelope;
+    let to_route = loop {
+      let pointed_before = mailbox.is_pointed();
+      let classified = mailbox.queue.classify(envelope);
+      let offered = mailbox.gate.with(|gate| {
+        if mailbox.is_closed() {
+          Err(classified.into_envelope())
+        } else if !buffering.load(Ordering::Relaxed) {
+          Ok(Ok(Some(classified.into_envelope())))
+        } else if mailbox.offers_again(pointed_before) {
+          Ok(Err(classified.into_envelope()))
+        } else {
+          gate.note_normal_enqueue();
+          mailbox.queue.enqueue_classified(classified).map(|()| Ok(None))
+        }
+      })?;
+      match offered {
+        | Ok(to_route) => break to_route,
+        | Err(again) => envelope = again,
       }
-    })?;
-    let to_route = match offered {
-      | Ok(to_route) => to_route,
-      | Err(again) => return Self::send_after_routing_check(mailbox, buffering, again),
     };
     if to_route.is_none() {
       Self::schedule(mailbox);
@@ -451,7 +456,7 @@ impl<C: MailboxCell> Mailbox<C> {
     self.gate.with(|gate| {
       if status.is_closed() {
         Offer::Closed(envelope.into_envelope())
-      } else if !pointed_before && self.is_pointed() {
+      } else if self.offers_again(pointed_before) {
         Offer::Repointed(envelope.into_envelope())
       } else {
         gate.note_normal_enqueue();
