@@ -203,7 +203,7 @@ SupervisorStrategy::one_for_one(3).with_decider(|_, cause| match cause.kind() {
 
 ## fraktor-actor の post_restart が受け取る再起動の原因（#714）
 
-`Actor::post_restart` に3つ目の引数 `reason: &FailureCause` を足しました。Pekko の `postRestart(reason: Throwable)` に合わせたもので、再起動が答えた原因、つまり親の decider が受け取ったものと同じ値が渡ります。再起動そのものが失敗した後の再起動では、原典の `PostRestartException` に当たる包みが渡り、`reason.original_cause()` で元の原因を読めます。再起動の失敗には、新しい個体を作るとき（`Props` の工場、原典の構築子）の panic と、`post_restart` の panic の両方が入ります（原典の `finishRecreate` が `newActor()` と `aroundPostRestart` を同じ `try` で包むのと同じ、`dungeon/FaultHandling.scala:286-301`）。`reason.cause()` が返すのは、そのどちらかで実際に投げられた値です。
+`Actor::post_restart` に3つ目の引数 `reason: &FailureCause` を足しました。Pekko の `postRestart(reason: Throwable)` に合わせたもので、再起動が答えた原因、つまり親の decider が受け取ったものと同じ値が渡ります。再起動そのものが失敗した後の再起動では、原典の `PostRestartException` に当たる包みが渡り、`reason.original_cause()` で元の原因を読めます。再起動の失敗には、新しい個体を作るとき（`Props` の工場、原典の構築子）の panic と、`post_restart` の panic の両方が入ります（原典の `finishRecreate` が `newActor()` と `aroundPostRestart` を同じ `try` で包むのと同じ、`dungeon/FaultHandling.scala:286-301`）。このとき `reason.cause()` は、そのどちらかで投げられた値を持つ原因を返します。ただし、`post_restart` の後に受信のタイムアウトの検査が設定を拒んだとき（#451、原典の `checkMaxDelay`）も、再起動の失敗として扱われ、その原因には投げられた値がありません。`reason.cause()` は拒否の文言（`message()`）だけを持ち、`is::<T>()` は偽、`with_ref` は `Ok(None)` を返します。値が必ずあるとは考えないでください。なお、panic を受け止める catcher の無い系では、この拒否は再起動の中で panic します。
 
 `post_restart` を上書きしている実装は、引数を足してください。原因を使わない場合は `_reason` で受けます。
 
