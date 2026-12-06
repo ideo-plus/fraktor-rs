@@ -845,12 +845,16 @@ class CheckPrQueueTest(unittest.TestCase):
                 self.assertEqual(record["repo"], "ideo-plus/fraktor-rs")
 
     def test_credentials_in_origin_never_reach_the_ticket(self) -> None:
-        for url in ("https://alice:secret@git.example/repo.git", "https://alice:se:cret@git.example"):
+        common = str((self.workspace / "repo" / ".git").resolve())
+        # Without a path the URL names no owner/repo, so the git common directory stands for it.
+        for url, expected in (
+            ("https://alice:secret@git.example/repo.git", "git.example/repo"),
+            ("https://alice:se:cret@git.example", common),
+        ):
             with self.subTest(url=url):
                 shutil.rmtree(self.workspace / "repo", ignore_errors=True)
                 record = self.run_in_git([["git", "init", "-q"], ["git", "remote", "add", "origin", url]])
-                for secret in ("alice", "secret", "se", "cret"):
-                    self.assertNotIn(secret, record["repo"])
+                self.assertEqual(record["repo"], expected)
 
     def test_without_origin_the_repository_is_the_git_common_directory(self) -> None:
         record = self.run_in_git([["git", "init", "-q"]])
