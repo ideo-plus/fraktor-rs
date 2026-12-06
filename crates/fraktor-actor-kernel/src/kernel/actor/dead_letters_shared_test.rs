@@ -9,7 +9,7 @@
 //
 // Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
 //
-// Licensed under the Apache License, version 2.0. See LICENSE-APACHE and NOTICE
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
@@ -120,7 +120,7 @@ fn shared_with_reports(executor: &mut Executor) -> (Arc<DeadLettersShared>, Even
       inbox.lock().unwrap().push(report);
     }
   });
-  bus.subscribe(Some(collector), EventClass::any()).expect("the collector");
+  bus.subscribe(Some(collector), EventClass::any());
   (shared, bus, delivered)
 }
 
@@ -210,7 +210,7 @@ fn shared_with_dead_letter_buckets(
       suppressed_inbox.lock().unwrap().push(event.clone());
     }
   });
-  bus.subscribe(Some(collector), EventClass::any()).expect("the collector");
+  bus.subscribe(Some(collector), EventClass::any());
   (shared, bus, (dead_letters, suppressed))
 }
 

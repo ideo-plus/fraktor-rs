@@ -226,7 +226,7 @@ fn repeating_message_helpers_send_then_stop_for_terminated_receiver() {
       counter_for_probe.fetch_add(1, Ordering::SeqCst);
     }
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()));
 
   let target = system.actor_of(Props::new(|| NoopActor));
   system.stop(&target);

@@ -215,7 +215,7 @@ impl World {
         sink.lock().unwrap().push(letter.sender().path().name().to_string());
       }
     });
-    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector subscribes");
+    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     let log: Log = Log::default();
     let replies = log.clone();
     let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {
@@ -882,8 +882,8 @@ fn observe_restart_timer(
     }
   });
   let stream = world.system.event_stream();
-  stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>()).unwrap();
-  stream.subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+  stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>());
+  stream.subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>());
   seen
 }
 
@@ -1156,8 +1156,8 @@ fn subscribe_log_events(world: &mut World) -> (Log, Log) {
     }
   });
   let stream = world.system.event_stream();
-  stream.subscribe(Some(listener.clone()), EventClass::of::<Warning>()).expect("subscribe Warning");
-  stream.subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error");
+  stream.subscribe(Some(listener.clone()), EventClass::of::<Warning>());
+  stream.subscribe(Some(listener), EventClass::of::<Error>());
   (warnings, errors)
 }
 
@@ -2136,7 +2136,7 @@ fn transition_to_nonexistent_state_publishes_error_log() {
       ));
     }
   });
-  world.system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error");
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
 
   let fsm = TestFsmRef::new(&mut world.system, || {
     let mut fsm: Fsm<u8, ()> = Fsm::new();
@@ -2295,7 +2295,7 @@ fn subscribe_error_records(world: &mut World) -> Arc<Mutex<Vec<ErrorRecord>>> {
       ));
     }
   });
-  world.system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error");
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   recorded
 }
 

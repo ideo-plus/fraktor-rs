@@ -131,7 +131,7 @@ fn watch_probe(unwatch: bool) {
       SupervisorStrategy::default_strategy(),
     )
     .unwrap();
-  assert!(sys.event_stream().subscribe(Some(observer.clone()), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(sys.event_stream().subscribe(Some(observer.clone()), EventClass::of::<UnhandledMessage>()));
   let shutdown_trace = trace.clone();
   sys.register_on_termination(move || record(&shutdown_trace, "system stopped")).unwrap();
   sys.run_until_idle();

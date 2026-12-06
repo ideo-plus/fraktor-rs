@@ -55,7 +55,7 @@ fn g0f_review_a_system_failure_error_reaches_the_event_stream() {
 
   // Subscribe the test actor to `Error` on the system's own event stream, which
   // is the subscription the bot's example names.
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()).expect("the test actor is not null"));
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()));
 
   let victim = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   let sender = ImplicitSender::self_actor_ref(&spec);

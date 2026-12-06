@@ -21,6 +21,7 @@
 //! (`Deploy`, `Scope`). The original reads HOCON; the port takes typed
 //! [`DeploymentSection`] values instead.
 
+mod custom_router_registry;
 mod default_resizer;
 mod deploy_error;
 mod deploy_value;
@@ -33,6 +34,7 @@ mod resizer_section;
 mod router_selection;
 mod scope;
 
+pub use custom_router_registry::CustomRouterRegistry;
 pub use default_resizer::DefaultResizer;
 pub use deploy_error::DeployError;
 pub use deploy_value::Deploy;

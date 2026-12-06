@@ -770,5 +770,23 @@
       "step": "quint-connect MBT",
       "test": "kernel_crate::kernel::actor::test_support::fsm_handle::tests::fsm_handle_mbt_test::fsm_handle_mbt_rejects_each_mutant"
     }
+  },
+  "crates/fraktor-actor/specs/event_stream_unsubscribe_order.qnt": {
+    "event-stream-unsubscribe-order": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/event/event_stream_unsubscribe_order_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::event::event_stream::tests::event_stream_unsubscribe_order_mbt_test::event_stream_unsubscribe_order_matches_quint_spec",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    },
+    "event-stream-unsubscribe-order-publish-first": {
+      "source": "crates/fraktor-actor-kernel/src/kernel/event/event_stream_unsubscribe_order_mbt_test.rs",
+      "manifest": "tools/kernel-source-tests/Cargo.toml",
+      "target": "kernel_source_tests",
+      "test": "kernel_crate::kernel::event::event_stream::tests::event_stream_unsubscribe_order_mbt_test::rust_rejects_traces_that_publish_the_removal_before_the_unregister",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    }
   }
 }

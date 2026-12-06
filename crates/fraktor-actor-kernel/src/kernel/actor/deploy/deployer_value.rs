@@ -20,6 +20,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use super::custom_router_registry::CustomRouterRegistry;
 use super::default_resizer::DefaultResizer;
 use super::deploy_error::DeployError;
 use super::deploy_value::Deploy;
@@ -83,12 +84,34 @@ impl Deployer {
   /// Returns the [`DeployError`] of the first section that fails to
   /// interpret or to register, in the order given.
   pub fn from_sections(sections: impl IntoIterator<Item = (String, DeploymentSection)>) -> Result<Self, DeployError> {
+    Self::from_sections_with_routers(sections, &CustomRouterRegistry::new())
+  }
+
+  /// Builds a deployer as [`from_sections`](Self::from_sections) does,
+  /// creating the router of a section whose `router` names one of the
+  /// user's routers through `routers`.
+  ///
+  /// Mirrors the original's constructor reading a section whose
+  /// `router` is a class name: the class is instantiated by reflection
+  /// with the section's `Config`. The port calls the function `routers`
+  /// holds under the name, with the section.
+  ///
+  /// # Errors
+  ///
+  /// As [`from_sections`](Self::from_sections); a name that is neither
+  /// built in nor registered in `routers` is
+  /// [`DeployError::UnsupportedRouter`], the original's "Cannot
+  /// instantiate router".
+  pub fn from_sections_with_routers(
+    sections: impl IntoIterator<Item = (String, DeploymentSection)>,
+    routers: &CustomRouterRegistry,
+  ) -> Result<Self, DeployError> {
     let mut deployer = Self { index: WildcardIndex::new() };
     for (key, section) in sections {
       if key == "default" {
         continue;
       }
-      let router = interpret(&section, &key)?;
+      let router = interpret(&section, &key, routers)?;
       let deploy = Deploy {
         path: key,
         dispatcher: section.dispatcher.clone(),
@@ -250,8 +273,14 @@ fn whole_millis(duration: Duration) -> Duration {
 /// constructors of each router kind: each kind reads only the fields
 /// its constructor reads. Pools read the count; the resizer is read
 /// by every pool except balancing; groups read only their paths and
-/// their own values; `from-code` reads nothing.
-fn interpret(section: &DeploymentSection, key: &str) -> Result<DeployedRouter, DeployError> {
+/// their own values; `from-code` reads nothing; a user's router is
+/// created from the whole section by the function registered under its
+/// name.
+fn interpret(
+  section: &DeploymentSection,
+  key: &str,
+  routers: &CustomRouterRegistry,
+) -> Result<DeployedRouter, DeployError> {
   let pool = |kind: PoolKind, resizer: Option<DefaultResizer>, use_pool_dispatcher: bool| {
     Ok(DeployedRouter::Pool { kind, nr_of_instances: read_count(section)?, resizer, use_pool_dispatcher })
   };
@@ -302,9 +331,10 @@ fn interpret(section: &DeploymentSection, key: &str) -> Result<DeployedRouter, D
     | RouterSelection::ConsistentHashingGroup => {
       Ok(group(GroupKind::ConsistentHashing { virtual_nodes_factor: 0 }, section))
     },
-    | RouterSelection::Custom(name) => {
-      Err(DeployError::UnsupportedRouter { selection: name.clone(), key: String::from(key) })
-    },
+    | RouterSelection::Custom(name) => routers
+      .create(name, section)
+      .map(DeployedRouter::Custom)
+      .ok_or_else(|| DeployError::UnsupportedRouter { selection: name.clone(), key: String::from(key) }),
   }
 }
 

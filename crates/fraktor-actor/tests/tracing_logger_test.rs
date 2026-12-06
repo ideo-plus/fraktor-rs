@@ -58,7 +58,7 @@ fn a_message_that_is_not_a_log_event_is_unhandled() {
       sink.lock().unwrap().push(unhandled.clone());
     }
   });
-  spec.system().event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()).expect("subscribes");
+  spec.system().event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
   let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
   spec.system().event_stream().start_default_loggers(std::slice::from_ref(&logger), LogLevel::Info);
 

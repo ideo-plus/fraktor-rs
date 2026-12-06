@@ -191,7 +191,7 @@ impl Driver for DeadLetterListenerDriver {
         self.feed(&AnyDeadLetter::DeadLetter(&dead))?;
       },
       | "receiveDropped" => {
-        let dropped = Dropped::new(2_i32, "queue full", self.recipient.clone(), self.recipient.clone());
+        let dropped = Dropped::new(2_i32, "queue full", Some(self.recipient.clone()), self.recipient.clone());
         self.feed(&AnyDeadLetter::Dropped(&dropped))?;
       },
       | "receiveUnhandled" => {
@@ -356,7 +356,7 @@ impl ListenerLifecycle {
         bus.upgrade().expect("live event stream").unsubscribe(&stopped_recipient, EventClass::of::<Info>());
       }
     });
-    stream.subscribe(Some(probe), EventClass::of::<Info>()).expect("Info probe subscription");
+    stream.subscribe(Some(probe), EventClass::of::<Info>());
     let listener = system.start_dead_letter_listener(settings);
     system.run_until_idle();
     Self { system, subscriber, listener, starts: 1, info }
@@ -415,7 +415,7 @@ impl ListenerLifecycle {
         self.system.run_until_idle();
       },
       | "SubscribeInfo" => {
-        self.system.event_stream().subscribe(Some(self.subscriber.clone()), EventClass::of::<Info>()).unwrap();
+        self.system.event_stream().subscribe(Some(self.subscriber.clone()), EventClass::of::<Info>());
       },
       | "SendToStoppedSubscriber" => {
         self.subscriber.tell("trigger", self.system.dead_letters());

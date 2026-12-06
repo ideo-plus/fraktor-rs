@@ -36,7 +36,10 @@ pub(crate) struct ScatterGatherRequest {
 
 impl ScatterGatherRequest {
   pub(crate) fn new(dead_letters: ActorRef) -> Self {
-    Self { phase: LockCell::new(SpinLockFactory.new_lock(), Phase::Scattering), dead_letters }
+    Self {
+      phase: LockCell::new(SpinLockFactory.new_lock(), "ScatterGatherRequest::phase", Phase::Scattering),
+      dead_letters,
+    }
   }
 
   pub(crate) fn dead_letters(&self) -> &ActorRef {

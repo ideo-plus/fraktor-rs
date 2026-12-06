@@ -225,7 +225,7 @@ fn function_ref_matches_the_registry_model() {
     );
     let mut kit = TestKit::new(system);
     let test_actor = kit.test_actor();
-    kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+    kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
     let parent = kit.system_mut().actor_of(Props::new({
       let probe = test_actor.clone();
       move || Parent { probe: probe.clone(), refs: Vec::new() }

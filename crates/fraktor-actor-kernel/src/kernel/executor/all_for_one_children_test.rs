@@ -95,7 +95,7 @@ fn every_recreate_carries_the_failure_cause() {
     .into_sends()
     .into_iter()
     .filter_map(|(_, message)| match message {
-      | SystemMessage::Recreate { cause } => Some(cause.message.as_str().to_string()),
+      | SystemMessage::Recreate { cause } => Some(cause.message.text().unwrap_or_default().to_string()),
       | _ => None,
     })
     .collect();

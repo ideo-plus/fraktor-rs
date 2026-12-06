@@ -201,7 +201,7 @@ fn unhandled_user_receive_clears_failed_sender_before_later_self_stop() {
   });
   system.watch(&observer, &a);
   system.watch(&observer, &b);
-  assert!(system.event_stream().subscribe(Some(observer), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(observer), EventClass::of::<UnhandledMessage>()));
   system.run_until_idle();
 
   a.tell("die", dead_letters.clone());
@@ -451,7 +451,7 @@ fn failure_in_an_unhandled_callback_is_decided_after_the_guardians_receive() {
     assert_eq!(decided.lock().unwrap().len(), 1, "B's failure waits for /user's next turn");
     assert!(observed.lock().unwrap().replace(b).is_none(), "the callback runs once");
   });
-  assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<UnhandledMessage>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<UnhandledMessage>()));
   system.run_until_idle();
 
   user.tell("start-b-in-callback", dead_letters);

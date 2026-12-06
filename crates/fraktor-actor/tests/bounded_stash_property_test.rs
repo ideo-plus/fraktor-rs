@@ -112,7 +112,7 @@ fn bounded_stash_matches_the_vecdeque_model() {
     );
     let mut kit = TestKit::new(system);
     let test_actor = kit.test_actor();
-    kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>()).expect("subscribe");
+    kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
     let stasher = kit.system_mut().actor_of(
       Props::new({
         let probe = test_actor.clone();

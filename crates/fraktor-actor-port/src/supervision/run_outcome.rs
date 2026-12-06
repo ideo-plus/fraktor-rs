@@ -33,8 +33,9 @@ pub enum RunOutcome {
   Completed,
   /// The work failed, with the message that describes the failure.
   Failed {
-    /// The message of the failure, or an empty string when it has none.
-    message: String,
+    /// The message of the failure, or `None` when the work threw a value that
+    /// carries no text: Pekko's `getMessage` is `null` there.
+    message: Option<String>,
     /// The name of the type of the value the work threw, as
     /// `core::any::type_name` names it: the class of the original cause
     /// where Pekko's `getClass` would stand.

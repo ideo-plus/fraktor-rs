@@ -47,7 +47,7 @@ fn missing_argument_keeps_the_unmatched_placeholder() {
   let mut spec = FraktorSpec::new("LogPublisherFormat");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(SPEC_LOG_CLASS));
 
   // Two placeholders, one argument: the first `{}` is filled and the second
@@ -66,7 +66,7 @@ fn extra_arguments_append_a_warning_with_the_leftover_count() {
   let mut spec = FraktorSpec::new("LogPublisherFormat");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(SPEC_LOG_CLASS));
 
   // One placeholder, three arguments: the first fills the placeholder, the
@@ -84,7 +84,7 @@ fn empty_arguments_keep_the_placeholders_as_written() {
   let mut spec = FraktorSpec::new("LogPublisherFormat");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(SPEC_LOG_CLASS));
 
   // No arguments: every placeholder stays as written.
@@ -101,7 +101,7 @@ fn clearing_diagnostic_context_removes_it_from_later_events() {
   let mut spec = FraktorSpec::new("LogPublisherMdc");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).expect("the probe actor is not null"));
+  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let mut log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(SPEC_LOG_CLASS));
   let mdc = Mdc::from([("messageLength".to_owned(), MdcValue::from(3_i32))]);
 
@@ -126,7 +126,7 @@ fn independent_stream_without_unsubscriber_stops_delivering_after_drop() {
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = EventStream::new(spec.system().downgrade(), false);
   for class in [EventClass::of::<Debug>(), EventClass::of::<Error>()] {
-    assert!(stream.subscribe(Some(probe.ref_handle()), class).expect("the probe actor is not null"));
+    assert!(stream.subscribe(Some(probe.ref_handle()), class));
   }
   let log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(SPEC_LOG_CLASS));
   let cause = Arc::new(String::from("owned cause"));

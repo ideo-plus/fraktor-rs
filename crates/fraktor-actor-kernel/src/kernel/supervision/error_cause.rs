@@ -65,7 +65,10 @@ impl ErrorCause {
       | Ok(text) => Self::Shared(Arc::new(*text)),
       | Err(payload) => {
         let type_id = payload.as_ref().type_id();
-        Self::Captured { type_id, slot: Arc::new(LockCell::new(SpinLockFactory.new_lock(), Some(payload))) }
+        Self::Captured {
+          type_id,
+          slot: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "ErrorCause::slot", Some(payload))),
+        }
       },
     }
   }

@@ -90,7 +90,7 @@ impl PriorityQueue {
     Self {
       priority: Box::new(priority),
       stable,
-      state: LockCell::new(locks.new_lock(), Heap { entries: BinaryHeap::new(), next_seq: 0 }),
+      state: LockCell::new(locks.new_lock(), "PriorityQueue::state", Heap { entries: BinaryHeap::new(), next_seq: 0 }),
     }
   }
 }

@@ -37,7 +37,7 @@ impl Spawned {
   /// Expects a child named `child_name` that runs `behavior`.
   ///
   /// Mirrors `Effect.Spawned(behavior, childName)`, which has no reference.
-  pub fn new<U: 'static>(behavior: Behavior<U>, child_name: &str) -> Self {
+  pub fn new<U: Send + 'static>(behavior: Behavior<U>, child_name: &str) -> Self {
     Self { behavior: ChildBehavior::new(behavior), child_name: child_name.to_owned(), child: None }
   }
 

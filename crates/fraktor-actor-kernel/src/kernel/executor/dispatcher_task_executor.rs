@@ -73,12 +73,18 @@ impl TaskExecutor for DispatcherTaskExecutor {
     task();
   }
 
-  fn report_failure(&self, message: &str) {
-    self.publish(Error::new(DEFAULT_DISPATCHER_ID.to_string(), ACTOR_LOG_CLASS, message));
+  fn report_failure(&self, message: Option<&str>) {
+    self.publish(Error::new(DEFAULT_DISPATCHER_ID.to_string(), ACTOR_LOG_CLASS, message.unwrap_or_default()));
   }
 
-  fn report_failure_with_cause(&self, message: &str, cause_type: &'static str, cause: Option<Box<dyn Any + Send>>) {
-    let mut error = Error::with_cause_name(cause_type, DEFAULT_DISPATCHER_ID.to_string(), ACTOR_LOG_CLASS, message);
+  fn report_failure_with_cause(
+    &self,
+    message: Option<&str>,
+    cause_type: &'static str,
+    cause: Option<Box<dyn Any + Send>>,
+  ) {
+    let text = message.unwrap_or_default();
+    let mut error = Error::with_cause_name(cause_type, DEFAULT_DISPATCHER_ID.to_string(), ACTOR_LOG_CLASS, text);
     if let Some(cause) = cause {
       error = error.with_captured_cause(ErrorCause::from_payload(cause));
     }

@@ -18,13 +18,16 @@
 
 use super::default_resizer::DefaultResizer;
 use super::group_kind::GroupKind;
+use crate::kernel::actor::CustomRouterConfig;
 use crate::kernel::actor::PoolKind;
+use crate::kernel::sync::Arc;
 
 /// The interpretation result a [`Deploy`](super::Deploy) holds for its
 /// router.
 ///
 /// Mirrors the `routerConfig` of a `Deploy` produced by
-/// `Deployer.createRouterConfig`: `NoRouter`, a pool, or a group. The
+/// `Deployer.createRouterConfig`: `NoRouter`, a pool, a group, or a
+/// router the user writes. The
 /// existing [`RouterConfig`](crate::kernel::actor::RouterConfig) of
 /// #194 is a narrower shape kept for verification and is not changed;
 /// the two are left to be unified in a later issue.
@@ -52,4 +55,7 @@ pub enum DeployedRouter {
     /// The routee paths, from the section's `routees.paths`.
     paths: alloc::vec::Vec<alloc::string::String>,
   },
+  /// A router the user writes, created by the function registered
+  /// under the section's name. Mirrors a `CustomRouterConfig`.
+  Custom(Arc<dyn CustomRouterConfig>),
 }

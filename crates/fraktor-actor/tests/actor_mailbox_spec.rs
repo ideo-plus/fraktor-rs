@@ -190,7 +190,7 @@ fn first_dead_letter(system: &mut ActorSystem, actor: &ActorRef, attempts: usize
       }
     }
   });
-  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
   for position in 1..=attempts {
     actor.tell(MailboxProbe(position), actor.clone());
     if *first.lock().unwrap() != 0 {

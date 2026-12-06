@@ -88,7 +88,7 @@ class FastGatesTest(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         actual = {gate for gate, command in GATE_COMMANDS.items() if command in calls}
         self.assertEqual(actual, set(expected), "\n".join(calls))
-        needs_pekko = "ledger" in expected and not (self.repo / "pekko/.git").exists()
+        needs_pekko = bool({"ledger", "license"} & set(expected)) and not (self.repo / "pekko/.git").exists()
         self.assertEqual("prepare_pekko_source.sh " in calls, needs_pekko)
         self.assertFalse(any(call.startswith("cargo ") for call in calls), calls)
 
@@ -160,6 +160,23 @@ class FastGatesTest(unittest.TestCase):
         self.write("ledger/nodes.yaml")
         self.write("pekko/.git")
         self.assert_gates("ledger")
+
+    def test_license_gate_uses_pekko_repo_without_preparing(self) -> None:
+        self.write("docs/design/issue-206-known-exceptions.md")
+        self.env["PEKKO_REPO"] = str(self.repo / "elsewhere")
+        result = self.run_gates()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn(GATE_COMMANDS["license"], calls)
+        self.assertNotIn("prepare_pekko_source.sh ", calls)
+
+    def test_license_gate_checks_the_origins_of_changed_files(self) -> None:
+        self.write("docs/design/issue-206-known-exceptions.md")
+        self.assert_gates("license")
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn(
+            "uv run --with pyyaml python3 tools/license-headers/check_changed_origins.py", calls,
+        )
 
     def test_unselected_aislop_needs_no_node_modules(self) -> None:
         (self.repo / "node_modules").rmdir()

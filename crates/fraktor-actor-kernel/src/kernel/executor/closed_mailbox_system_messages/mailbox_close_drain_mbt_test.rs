@@ -282,7 +282,7 @@ fn replay(setup: &Setup) -> Outcome {
       // letter, so only what the owner's mailbox routes is recorded: a dead
       // letter addressed to it, or a suppressed one it sent.
       let ours = if matches!(event, AnyDeadLetter::Suppressed(_)) {
-        event.sender() == &target
+        event.sender() == Some(&target)
       } else {
         event.recipient() == &target
       };
@@ -301,8 +301,8 @@ fn replay(setup: &Setup) -> Outcome {
       }
     }
   });
-  bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).unwrap();
-  bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+  bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+  bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
 
   for text in ["a", "b", "c"] {
     owner.tell(text, sender.clone());

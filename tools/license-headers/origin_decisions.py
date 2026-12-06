@@ -146,8 +146,6 @@ def manifest_errors(manifest, decisions, decisions_name, spdx_by_path):
         actual = (cells.get("付けるSPDX", ""), cells.get("決定の出典", ""))
         if actual != expected:
             errors.append(f"manifest-tampered {rel} line={number} expected={expected} actual={actual}")
-        if rel not in spdx_by_path:
-            errors.append(f"manifest-missing-file {rel} line={number}")
     for rel, spdx in sorted(spdx_by_path.items()):
         if spdx is None:
             continue

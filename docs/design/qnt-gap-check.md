@@ -75,9 +75,11 @@
 |---|---|
 | `quint` | 破れた不変条件 `invariant` と、検出した `run` か乱択の再現条件。`expect(not(...))` でその破れを検査した成功も証跡になる。 |
 | `rust` | 変異のトレースを退けた試験の再生 ID `replay`。固定の変異トレースを使う場合は、そのキー `fixture_key` も書く。対象の手で起きた観測の差を試験で検査する。 |
-| `before_fix` | 修正前の実装または当該変更だけを戻したコミット `commit`。正の再生を実行し、予期した差で落ちた試験名とログを示す。 |
+| `before_fix` | 修正前の実装または当該変更だけを戻したコミット `commit`。正の再生を実行し、予期した差で落ちた試験名とログを示す。修正前の実装を CI で流さないときは、修正前の振る舞いを表す変異を Rust の再生が退ける負の対照の再生 ID `replay`（固定の変異トレースなら `fixture_key` も）で示す。`replay` と `fixture_key` は同じ対象の `rust` に記録したものと同じでなければならない。対応表は再生の正負を持たないので、正の再生を負の対照と取り違えないようにこう限る。 |
 
-モデルの変異を退けた試験が成功しても、修正前の実装で試験が落ちたことはまだ分からない。ビルド失敗や対象の操作に入る前の失敗は、修正前の証跡に数えない。報告は対象 ID が異なる証跡を除外する。変異が対象の前提と操作を変え、その結果を Rust の再生が照合しているかは、差の記録とテストをレビューして判断する。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[ブランチ CI](ci-branch-run.md)
+モデルの変異を退けた試験が成功しても、修正前の実装で試験が落ちたことはまだ分からない。RED のための probe ブランチは作らず、試験がバグを捕まえることは同じ PR の負の対照で示す（オーナー 2026-12-05）。そこで `before_fix` は、修正前の振る舞いを表す変異を退ける負の対照でも示せる。`detail` には、その変異が修正前のどの振る舞いを表すかと、退けた段と差を書く。報告は `replay` で示した証跡に「負の対照で示す」と添え、修正前の実装を流した証跡と区別する。修正前の振る舞いが状態の差で表せない（待ったまま進めない）バグは、今の負の対照では示せない。 [#1353](https://github.com/ideo-plus/fraktor-rs/issues/1353)、[#1371](https://github.com/ideo-plus/fraktor-rs/issues/1371)
+
+ビルド失敗や対象の操作に入る前の失敗は、修正前の証跡に数えない。報告は対象 ID が異なる証跡を除外する。変異が対象の前提と操作を変え、その結果を Rust の再生が照合しているかは、差の記録とテストをレビューして判断する。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[ブランチ CI](ci-branch-run.md)
 
 ### 手元の結果だけの証跡は、マージ後の CI の URL で埋める
 
@@ -85,16 +87,18 @@ bug PR は自分の CI の run の URL を本文や台帳に書けない。push 
 
 1. `python3 -c "import json; [print(k, list(v['evidence']['pending'])) for k, v in json.load(open('ledger/mbt-targets.json'))['targets'].items() if v.get('evidence', {}).get('pending')]"` で、pending の残る対象と種類を一覧にする。
 2. 修正が入った main のコミットを含む、成功した run を選ぶ。merge group なら `Main PR CI`、main への push なら `CI`（`ci.yml`）の run を使う。`gh api repos/ideo-plus/fraktor-rs/actions/runs/<run>/jobs` で job の ID を得る。
-3. 対応表の `job` が指す job のログで、再生の試験が `test <名前> ... ok` と出ていることを確かめる。Quint の変異検出は、名前付き `run` なら `quint (specs)` のログで `ok <run> passed` を、乱択の再現条件なら、CI のコミットの検査スクリプトが変異の破れを要求していることと、その job が成功したことを確かめる。ログで `ignored` と出た試験は通過に数えない（`--ignored` で流して `ok` になった試験は数える）。修正前の失敗は、修正前の実装で正の再生が期待した差で落ちた既存の run（試験を先に足した PR の CI など）を選び、`gh run view <run> --log-failed` で狙った試験が狙った理由で落ちたことを確かめる。
-4. 種類ごとに上の表のキーで記録を書き、`url` に `https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>` を入れて、`pending` の同じ種類を消す。`detail` には、手元の結果ではなく、その job で通った試験と観測した差を書く。`before_fix` には、落ちた試験の名前と観測した差を書く。
-5. Quint の証跡は、名前付き `run` か乱択の再現条件（`seed`・`samples`・`steps`）で、CI が不変条件の破れを示したときに入れる。変異を CI のどの job も Quint で流していない（fixture やトレースだけの変異）なら、証跡にならない。修正前の実装を流した既存の run が無いときも、そのために RED の probe ブランチは作らない（2026-12-05 のオーナーの決まり）。これらは `pending` に理由を残し、対象行の `tracking_issue` で追う。
+3. 対応表の `job` が指す job のログで、再生の試験が `test <名前> ... ok` と出ていることを確かめる。Quint の変異検出は、名前付き `run` なら `quint (specs)` のログで `ok <run> passed` を、乱択の再現条件なら、CI のコミットの検査スクリプトが変異の破れを要求していることと、その job が成功したことを確かめる。ログで `ignored` と出た試験は通過に数えない（`--ignored` で流して `ok` になった試験は数える）。修正前の失敗は、修正前の実装で正の再生が期待した差で落ちた既存の run（試験を先に足した PR の CI など）を選び、`gh run view <run> --log-failed` で狙った試験が狙った理由で落ちたことを確かめる。そうした run が無ければ、修正前の振る舞いを表す変異を退けた負の対照の試験が `ok` と出ていることを確かめる。
+4. 種類ごとに上の表のキーで記録を書き、`url` に `https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>` を入れて、`pending` の同じ種類を消す。`detail` には、手元の結果ではなく、その job で通った試験と観測した差を書く。`before_fix` には、落ちた試験の名前と観測した差を書く。負の対照で示すときは、同じ対象の `rust` と同じ `replay`（固定トレースなら `fixture_key` も）を書き、`detail` にその変異が表す修正前の振る舞いと、退けた段と差を書く。
+5. Quint の証跡は、名前付き `run` か乱択の再現条件（`seed`・`samples`・`steps`）で、CI が不変条件の破れを示したときに入れる。変異を fixture やトレースとしてだけ持ち、CI のどの job も Quint で流していないなら、証跡にならない。その .qnt に修正前を表す action（`step` には入れない）と、`expect(not(<不変条件>))` で終わる `run` を足して仕様の run にする。fixture の変異が置き換える文字列は仕様に1度だけ現れる必要があるので、足す action では同じ文字列を書かない。修正前の実装を流した run が無いときも、RED の probe ブランチは作らず（2026-12-05 のオーナーの決まり）、修正前を表す負の対照で示す。どちらの形でも示せないもの（待ったまま進めないバグなど）だけを、`pending` に理由を残して対象行の `tracking_issue` で追う。 [#1353](https://github.com/ideo-plus/fraktor-rs/issues/1353)
+
+   新しい `run` の URL は、標準ではマージ後の merge group の run で埋める。例外として、新しい `run` と同じ PR で pending を外す必要があるときだけ、PR を作る前にブランチを push して `gh workflow run ci.yml --ref <ブランチ> -f jobs=quint` を1回流し、その `quint (specs)` の job の URL を使う（#1353 で使った）。Actions の待ちが詰まりやすいので、これを毎回の手順にはしない。
 6. `python3 scripts/report_qnt_gaps.py --base origin/main` で、埋めた種類が「記録あり」になったことを確かめる。
 
 ### 必須化の候補は新規・変更の対象から判定する
 
 候補では、新規の対象と、前提・操作・観測結果または再生を変更した対象に、正の再生の到達、Quint による仕様の変異の検出、Rust による変異トレースの拒否を求める。正の再生と Rust の負の対照が CI で実際に選ばれることは #922 の一覧で確認する。新規・変更した対象の試験が選ばれない場合は、`selection_tracking_issue` があっても候補の未充足に出す。候補の結果は CI に報告する。
 
-旧い実装を直接試していないときは `evidence.pending.before_fix` に理由を書き、対象行の `tracking_issue` で追う。バグ修正の失敗の確認には、修正前の実装か、同じ不具合を再現する実装側の負の対照を使う。Quint の変異検出はモデル側の証跡になる。
+修正前の実装も、修正前を表す負の対照もないときは `evidence.pending.before_fix` に理由を書き、対象行の `tracking_issue` で追う。バグ修正の失敗の確認には、修正前の実装か、同じ不具合を再現する実装側の負の対照を使う。Quint の変異検出はモデル側の証跡になる。
 
 候補の判定には、通常の PR の `base.sha` または `merge_group` の `base_sha` を使う。基点の対応表、仕様、Rust の宣言、fixture を読み、不足の内容が基点と同じ場合は対象の `tracking_issue` とともに報告する。基点にあった証跡や仕様が欠けた場合は候補の未充足になる。新しい不足に追跡先を加えても判定は変わらない。対象外の判断は #877 の C 区分に基づき、bug PR の本文に理由を残す。対象一覧から行を除く場合は `retired` にも理由を残す。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[#923](https://github.com/ideo-plus/fraktor-rs/issues/923)
 
@@ -152,7 +156,7 @@ MBT 対象外 #1068：期限の計算の溢れの直しで、状態を持たな�
 
 本文、close 先（`excludeUserLinked: true`）、ラベルは、判定の前後に 2 回 GraphQL で読む。close 先とラベルを全件読めない場合、GraphQL のエラー、2 回の読み取りの不一致、起動時と違う head は、判定不能として報告する。マージキューでは、`base_sha..head_sha` の first-parent のコミットごとに、`headCommit` が一致するキューの項目から PR を決め、Git でそのコミットの親が前のコミットか `base_sha` であることを確かめる。最後の PR は ref の `pr-<番号>` と一致しなければならない。対応しないコミットがあれば判定不能とする。合っている PR ごとに、そのコミットの差分だけで判定するので、前の PR の `.qnt` の変更が後ろの bug PR を通すことはない。
 
-job は報告をサマリーに書き、充足しなくても成功で終わる。判定の途中で例外が出たときも、判定不能として報告する。必須にするときは `--enforce` を付ける。未充足なら終了コード 1、判定不能なら 2 で落ちる。本文を編集したときと、issue のラベルだけを変えたときは、PR の `Bug PR MBT` の最新の実行を再実行すれば、本文とラベルを読み直す。base を変えたときは run ができない（#1411）。キューに入ると、`merge_group` の run が今の main の上で判定する。main に入る前のブランチや過去の PR は、`gh workflow run ci.yml --ref <ブランチ> -f jobs=bug-pr-mbt -f pr_numbers="820 1075"` で判定できる。`python3 scripts/bug_pr_mbt_test.py` は、一時リポジトリのコミットと GitHub の偽の応答で、別経路の変更、別の PR の変更、取得の欠けなどの対照を再現する。
+PR の run は、全履歴を読む前に `bug_pr_mbt.py triage` で振り分ける。PR の `bug` ラベル（run の起動時ではなく今の値）、PR が閉じる issue の `bug` ラベル、本文の `MBT #` と `MBT 対象外` の行のどれも無ければ、「対象外」と書いて全履歴の checkout の前に終わる。読めないときと振り分けが落ちたときは判定する。ジョブの `if` では閉じる issue のラベルを読めないので、ジョブそのものは走る。`merge_group` の run は振り分けずに判定する（#1453）。job は報告をサマリーに書き、充足しなくても成功で終わる。判定の途中で例外が出たときも、判定不能として報告する。必須にするときは `--enforce` を付ける。未充足なら終了コード 1、判定不能なら 2 で落ちる。本文を編集したときと、issue のラベルだけを変えたときは、PR の `Bug PR MBT` の最新の実行を再実行すれば、本文とラベルを読み直す。base を変えたときは run ができない（#1411）。キューに入ると、`merge_group` の run が今の main の上で判定する。main に入る前のブランチや過去の PR は、`gh workflow run ci.yml --ref <ブランチ> -f jobs=bug-pr-mbt -f pr_numbers="820 1075"` で判定できる。`python3 scripts/bug_pr_mbt_test.py` は、一時リポジトリのコミットと GitHub の偽の応答で、別経路の変更、別の PR の変更、取得の欠けなどの対照を再現する。
 
 初期は PR の報告だけに出す。必須にする前に `merge_group` でも issue ラベルと本文を取り直し、各 PR の差分に対して同じ判定をする。現行のキューは複数 PR をまとめられるため、グループ全体の一つの差分を入力にすると、前の PR の `.qnt` 変更が別の bug PR を通してしまう。`MergeQueueEntry` の base・head とイベントの SHA を突き合わせ、グループに含まれる PR を解決できるか CI で試してから必須にする。外部 fork での読み取り権限と、本文・ラベル更新後の再評価も確認する。 [既存のキュー検査](../../.github/workflows/review-thread-resolution.yml)、[GitHub の merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
 
