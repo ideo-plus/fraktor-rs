@@ -70,14 +70,16 @@ pub(crate) struct AskTimer {
   /// Runs a decision once, after the delay, in real time, and returns what
   /// stops it.
   pub(crate) schedule_after: fn(Duration, TimerDecision) -> TimerCancel,
+  /// Reads the clock the ask's deadline and reply times are compared on.
+  pub(crate) now: fn() -> Duration,
 }
 
 impl AskTimer {
   /// The deadline timer the final binary links, through
-  /// `define_execution_host!(Host, deadlines)`. Only the deadline of a watched
-  /// ask with a deadline reaches it, so a binary that never watches such an
-  /// ask calls no deadline timer.
-  pub(crate) const LINKED: Self = Self { schedule_after: schedule_on_the_linked_timer };
+  /// `define_execution_host!(Host, deadlines)`. Only the deadline of an ask
+  /// with a deadline that is watched or piped reaches it.
+  /// It reads the execution host's wait clock.
+  pub(crate) const LINKED: Self = Self { schedule_after: schedule_on_the_linked_timer, now };
 }
 
 fn schedule_on_the_linked_timer(delay: Duration, decide: TimerDecision) -> TimerCancel {
@@ -133,16 +135,22 @@ impl AskReplier {
 struct AskWatchers {
   replier: Option<ActorRef>,
   watchers: Vec<ActorRef>,
-  discarded: Vec<PipedRecipient>,
-  timeout: Option<TimerCancel>,
+  expired: Option<CompletedAsk>,
+  timeout: Option<ArmedDeadline>,
   settle: Option<(AskSettle, Result<Message, AskFailure>)>,
-  settle_timeout: Option<TimerCancel>,
+}
+
+impl AskWatchers {
+  fn is_empty(&self) -> bool {
+    self.timeout.is_none() && self.watchers.is_empty() && self.expired.is_none() && self.settle.is_none()
+  }
 }
 
 /// The piped recipients and forwarded payload produced by the first reply.
 type CompletedAsk = (Vec<PipedRecipient>, Message);
 
-/// Owns the ask deadline, its terminal result, and pending success recipients.
+/// Owns the ask deadline, its terminal result, and the recipients piped to
+/// before it.
 ///
 /// Keeping them under one lock is what makes `pipe_to` and the
 /// reply order-independent: whichever arrives second sees the first and makes
@@ -153,13 +161,11 @@ struct AskState {
   pending: Vec<PipedRecipient>,
   watchers: Option<Vec<ActorRef>>,
   replier: Option<AskReplier>,
-  watch_timeout: Option<TimerCancel>,
+  deadline_timer: Option<ArmedDeadline>,
   timer: AskTimer,
   wakers: Vec<Waker>,
   /// What runs with the final outcome once the ask settles.
   on_settle: Option<AskSettle>,
-  /// The deadline timer that settles an ask nobody reads.
-  settle_timeout: Option<TimerCancel>,
 }
 
 /// When an ask expires, and the failure it expires with.
@@ -211,12 +217,16 @@ impl AskState {
       pending: Vec::new(),
       watchers: Some(Vec::new()),
       replier: None,
-      watch_timeout: None,
+      deadline_timer: None,
       timer,
       wakers: Vec::new(),
       on_settle: None,
-      settle_timeout: None,
     }
+  }
+
+  /// Reads the clock of the ask's timer.
+  fn now(&self) -> Duration {
+    (self.timer.now)()
   }
 
   /// Lets `waker` wake a wait that sleeps until the state changes.
@@ -244,14 +254,7 @@ impl AskState {
     let watchers = self.watchers.take().unwrap_or_default();
     let replier = if watchers.is_empty() { None } else { self.replier.as_ref().and_then(AskReplier::upgrade) };
     let settle = self.on_settle.take().zip(self.final_result());
-    AskWatchers {
-      replier,
-      watchers,
-      timeout: self.watch_timeout.take(),
-      settle,
-      settle_timeout: self.settle_timeout.take(),
-      ..AskWatchers::default()
-    }
+    AskWatchers { replier, watchers, timeout: self.deadline_timer.take(), settle, ..AskWatchers::default() }
   }
 
   /// The settled outcome as the waits read it, regardless of any wait limit.
@@ -263,18 +266,42 @@ impl AskState {
     })
   }
 
+  /// Fails the ask with its timeout once `now` reaches the deadline, and
+  /// returns the recipients piped to before it with the `Status::failure` to
+  /// send them, as `PipeToSupport.scala:32-35` sends a failed future's cause.
   fn expire_if_due(&mut self, now: Duration) -> AskWatchers {
     let expired = match &self.deadline {
       | AskDeadline::At(deadline, cause) if self.outcome.is_none() && now >= *deadline => Some(cause.clone()),
       | _ => None,
     };
     if let Some(cause) = expired {
+      let failure = timed_out_failure(&cause);
       self.outcome = Some(AskOutcome::TimedOut(cause));
       let mut closed = self.close_watchers();
-      closed.discarded = core::mem::take(&mut self.pending);
+      let pending = core::mem::take(&mut self.pending);
+      if !pending.is_empty() {
+        closed.expired = Some((pending, failure));
+      }
       return closed;
     }
     AskWatchers::default()
+  }
+
+  /// [`expire_if_due`](Self::expire_if_due) at the time on the clock of the
+  /// ask's timer.
+  fn expire_if_overdue(&mut self) -> AskWatchers {
+    let now = self.now();
+    self.expire_if_due(now)
+  }
+
+  /// Arms the deadline timer of `slot`, this state's slot, unless it is armed
+  /// or the ask has no deadline.
+  fn arm_deadline(&mut self, slot: &Arc<AskSlot>) {
+    if self.deadline_timer.is_none() {
+      if let Some(deadline) = self.deadline.instant() {
+        self.deadline_timer = Some(schedule_deadline(slot, deadline, self.timer));
+      }
+    }
   }
 
   fn add_watcher(&mut self, watcher: ActorRef) -> bool {
@@ -300,7 +327,7 @@ impl AskState {
   fn result_for_wait(&mut self, outer: Duration) -> (Option<Result<Message, AskFailure>>, AskWatchers) {
     let deadline = self.deadline.instant();
     let unspecified = matches!(self.deadline, AskDeadline::Unspecified);
-    let expired = self.expire_if_due(now());
+    let expired = self.expire_if_overdue();
     let Some(outcome) = self.outcome.as_ref() else {
       return (None, expired);
     };
@@ -331,7 +358,7 @@ impl AskState {
   /// `AskSupport.scala:621-629` does. Later replies are dropped, matching
   /// Pekko's future, which completes once.
   fn complete(&mut self, message: &Message) -> (Option<CompletedAsk>, AskWatchers) {
-    let received_at = now();
+    let received_at = self.now();
     let expired = self.expire_if_due(received_at);
     if self.outcome.is_some() {
       return (None, expired);
@@ -348,20 +375,27 @@ impl AskState {
     (Some((core::mem::take(&mut self.pending), forwarded)), watchers)
   }
 
-  /// Returns the reply if it has already arrived, otherwise queues `recipient`.
-  fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, AskWatchers) {
-    let expired = self.expire_if_due(now());
+  /// Returns the result to send if the ask has one, otherwise queues
+  /// `recipient` and arms the deadline that fails it.
+  fn pipe(&mut self, slot: &Arc<AskSlot>, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, AskWatchers) {
+    let expired = self.expire_if_overdue();
     let message = match self.outcome.as_ref() {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
       | Some(AskOutcome::Failed { cause, .. }) => Some(Message::new(Status::from_cause_arc(Arc::clone(cause)))),
-      | Some(AskOutcome::TimedOut(_)) => None,
+      | Some(AskOutcome::TimedOut(cause)) => Some(timed_out_failure(cause)),
       | None => {
         self.pending.push(PipedRecipient { recipient, sender });
+        self.arm_deadline(slot);
         None
       },
     };
     (message, expired)
   }
+}
+
+/// The `Status::failure` a piped recipient gets for an ask that timed out.
+fn timed_out_failure(cause: &AskTimeoutException) -> Message {
+  Message::new(Status::failure(cause.clone()))
 }
 
 fn complete_ask(slot: &AskSlot, message: Message) {
@@ -386,18 +420,20 @@ fn wake_all(wakers: Vec<Waker>) {
 }
 
 fn notify_ask_watchers(closed: AskWatchers) {
-  if let Some(cancel) = closed.timeout {
-    cancel();
-  }
-  if let Some(cancel) = closed.settle_timeout {
-    cancel();
+  if let Some(armed) = closed.timeout {
+    armed.stop();
   }
   if let Some(watchee) = closed.replier {
     for watcher in closed.watchers {
       notify_ask_watcher(&watchee, &watcher);
     }
   }
-  drop(closed.discarded);
+  if let Some((pending, failure)) = closed.expired {
+    for PipedRecipient { recipient, sender } in pending {
+      // A function recipient can call user code on this thread.
+      ignore_unwind(|| recipient.tell(failure.clone(), sender));
+    }
+  }
   if let Some((settle, result)) = closed.settle {
     settle(result);
   }
@@ -408,18 +444,46 @@ fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
   ignore_unwind(|| watchee.notify_temporary_reply_termination(watcher));
 }
 
-fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -> TimerCancel {
-  let delay = deadline.saturating_sub(now());
-  let slot = Arc::downgrade(slot);
+/// The slot an armed deadline keeps alive, until the ask ends.
+type SlotHold = Arc<spin::Mutex<Option<Arc<AskSlot>>>>;
+
+/// The armed deadline of an ask that is watched or piped: what stops its
+/// decision, and the hold through which the decision keeps the slot.
+///
+/// The hold keeps the slot as Pekko's scheduler keeps the `PromiseActorRef`
+/// until its timeout (`AskSupport.scala:727-741`), so an ask whose future was
+/// dropped still fails its piped recipients at the deadline. The reply or the
+/// expiry empties it, whether or not the timer drops a stopped decision at
+/// once.
+struct ArmedDeadline {
+  cancel: TimerCancel,
+  hold: SlotHold,
+}
+
+impl ArmedDeadline {
+  /// Stops the decision and lets go of the slot.
+  fn stop(self) {
+    (self.cancel)();
+    let slot = self.hold.lock().take();
+    drop(slot);
+  }
+}
+
+/// Arms the deadline of the ask whose slot is `slot`.
+fn schedule_deadline(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -> ArmedDeadline {
+  let delay = deadline.saturating_sub((timer.now)());
+  let hold: SlotHold = Arc::new(spin::Mutex::new(Some(Arc::clone(slot))));
+  let held = Arc::clone(&hold);
   // The decision runs in the timer's context and calls no user code: the
-  // notices, which may, go back to the timer as the delivery.
+  // notices and the piped failures, which may, go back to the timer as the
+  // delivery.
   let decide: TimerDecision = Box::new(move || {
-    let slot = slot.upgrade()?;
+    let slot = held.lock().clone()?;
     let (expired, previous_timeout, wakers) = {
       let mut state = slot.lock();
-      let expired = state.expire_if_due(now());
-      let previous = if state.outcome.is_none() && state.watchers.is_some() {
-        state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline, timer))
+      let expired = state.expire_if_overdue();
+      let previous = if state.outcome.is_none() {
+        state.deadline_timer.replace(schedule_deadline(&slot, deadline, timer))
       } else {
         None
       };
@@ -427,41 +491,18 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTim
     };
     wake_all(wakers);
     drop(previous_timeout);
-    if expired.timeout.is_some() || expired.settle.is_some() {
+    if !expired.is_empty() {
       let delivery: TimerJob = Box::new(move || notify_ask_watchers(expired));
       Some(delivery)
     } else {
       None
     }
   });
-  (timer.schedule_after)(delay, decide)
+  ArmedDeadline { cancel: (timer.schedule_after)(delay, decide), hold }
 }
 
 /// What runs with an ask's final outcome once it settles.
 pub(crate) type AskSettle = Box<dyn FnOnce(Result<Message, AskFailure>) + Send>;
-
-/// Arms `timer` to expire the ask at `deadline` when nobody reads it, so that
-/// its `on_settle` runs then. A timer that fires before the wait clock reaches
-/// the deadline arms again, as `schedule_watch_timeout` does.
-fn schedule_settle(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -> TimerCancel {
-  let delay = deadline.saturating_sub(now());
-  let weak = Arc::downgrade(slot);
-  let decide: TimerDecision = Box::new(move || {
-    let slot = weak.upgrade()?;
-    let (expired, wakers) = {
-      let mut state = slot.lock();
-      let expired = state.expire_if_due(now());
-      if state.outcome.is_none() {
-        state.settle_timeout = Some(schedule_settle(&slot, deadline, timer));
-      }
-      (expired, state.take_wakers())
-    };
-    wake_all(wakers);
-    let delivery: TimerJob = Box::new(move || notify_ask_watchers(expired));
-    Some(delivery)
-  });
-  (timer.schedule_after)(delay, decide)
-}
 
 /// The protocol's handle on one ask, which the bundle's `AskFuture` wraps.
 pub(crate) struct AskHandle {
@@ -498,7 +539,7 @@ impl AskHandle {
   pub(crate) fn is_completed(&self) -> bool {
     let (completed, expired) = {
       let mut guard = self.slot.lock();
-      let expired = guard.expire_if_due(now());
+      let expired = guard.expire_if_overdue();
       (guard.outcome.is_some(), expired)
     };
     notify_ask_watchers(expired);
@@ -539,8 +580,8 @@ impl AskHandle {
 
   /// Hands `settle` the ask's final outcome as soon as it settles: with the
   /// reply or failure when one arrives, or with the timeout at the deadline,
-  /// which a timer enforces even when nobody reads the ask. A settled ask
-  /// cancels that timer. Mirrors a callback on the future of Pekko's
+  /// which the deadline timer enforces even when nobody reads the ask. A
+  /// settled ask stops that timer. Mirrors a callback on the future of Pekko's
   /// `PromiseActorRef`, whose scheduled timeout is cancelled on completion
   /// (`AskSupport.scala:728-744`, `PromiseActorRef.apply`).
   pub(crate) fn on_settle(&self, settle: AskSettle) {
@@ -550,10 +591,7 @@ impl AskHandle {
         | Some(result) => Some((settle, result)),
         | None => {
           state.on_settle = Some(settle);
-          if let Some(deadline) = state.deadline.instant() {
-            let timer = state.timer;
-            state.settle_timeout = Some(schedule_settle(&self.slot, deadline, timer));
-          }
+          state.arm_deadline(&self.slot);
           None
         },
       }
@@ -563,10 +601,11 @@ impl AskHandle {
     }
   }
 
-  /// Sends the reply to `recipient` once it arrives, from a no-op sender.
+  /// Sends the result to `recipient` once the ask has one, from a no-op
+  /// sender.
   pub(crate) fn pipe_to(&self, recipient: ActorRef) {
     let sender = recipient.replier("pipe", |_sender: &ActorRef, _message: Message| {});
-    let (message, expired) = self.slot.lock().pipe(recipient.clone(), sender.clone());
+    let (message, expired) = self.slot.lock().pipe(&self.slot, recipient.clone(), sender.clone());
     notify_ask_watchers(expired);
     if let Some(message) = message {
       recipient.tell(message, sender);
@@ -601,12 +640,10 @@ impl ActorRef {
         if watchee == recipient && watcher != recipient {
           let (expired, already_closed) = {
             let mut guard = watch_slot.lock();
-            let expired = guard.expire_if_due(now());
+            let expired = guard.expire_if_overdue();
             let already_closed = guard.add_watcher(watcher.clone());
-            if !already_closed && guard.watch_timeout.is_none() {
-              if let Some(deadline) = guard.deadline.instant() {
-                guard.watch_timeout = Some(schedule_watch_timeout(&watch_slot, deadline, guard.timer));
-              }
+            if !already_closed {
+              guard.arm_deadline(&watch_slot);
             }
             (expired, already_closed)
           };

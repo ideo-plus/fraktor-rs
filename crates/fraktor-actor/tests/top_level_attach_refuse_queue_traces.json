@@ -1,0 +1,3 @@
+{
+"queueFailureReturnsTheHandleTest":[{"action":"init","obs":{"deadLetters":[],"delivered":[],"initFailures":{"#bigint":"0"},"returned":false,"started":{"#bigint":"0"},"terminated":false}},{"action":"attachWith(true)","obs":{"deadLetters":[],"delivered":[],"initFailures":{"#bigint":"0"},"returned":false,"started":{"#bigint":"0"},"terminated":false}}]
+}

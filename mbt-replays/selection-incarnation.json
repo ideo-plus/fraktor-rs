@@ -1,0 +1,9 @@
+{
+  "source": "crates/fraktor-actor-kernel/src/kernel/actor/selection_incarnation_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::actor::actor_selection::tests::selection_incarnation_mbt_test::selection_incarnation_matches_quint_spec",
+  "spec": "crates/fraktor-actor/specs/selection_incarnation.qnt"
+}
