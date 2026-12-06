@@ -4702,6 +4702,7 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/pattern_spec.rs
   goal: G0issue1303
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/pattern/PatternsTest.java
   name: actor-tests:PatternsTest
   kind: test
@@ -4834,6 +4835,7 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/pipe_to_spec.rs
   goal: G0issue303
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/PrettyDurationSpec.scala
   name: actor-tests:PrettyDurationSpec
   kind: test
