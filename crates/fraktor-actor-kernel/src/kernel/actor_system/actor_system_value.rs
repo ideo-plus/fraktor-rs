@@ -304,7 +304,9 @@ impl ActorSystem {
     // the manual dispatcher. Consume it before the system is published, as
     // Pekko has its listener started by the time `ActorSystem` returns:
     // a freshly built system must leave no ready work behind.
-    Executor::lend(&system.executor, |executor| executor.run_until_idle());
+    // A logging filter factory that started the unsubscriber leaves the
+    // listener's watch behind a debug publication, which this drain sends.
+    system.drain_executor();
     system
   }
 
@@ -842,6 +844,12 @@ impl ActorSystem {
   /// delivers (#938).
   pub fn run_until_idle(&mut self) {
     self.scheduler.fire_due_tasks();
+    self.drain_executor();
+  }
+
+  /// Runs the executor until idle, publishing each unsubscriber debug
+  /// event a drain leaves waiting.
+  fn drain_executor(&self) {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
