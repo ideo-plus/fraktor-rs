@@ -50,7 +50,8 @@ where
   /// row, and keeps the state and data the stopping state carries. The
   /// state timer's slot itself is left as it stands, as Pekko cancels
   /// `timeoutFuture` without setting it back to `None`, and the state
-  /// generation does not advance.
+  /// generation does not advance. Last it calls the termination handler
+  /// with the reason and the state and data it keeps.
   pub(super) fn terminate(
     &mut self,
     context: &mut ActorContext<'_>,
@@ -116,6 +117,14 @@ where
           handle.write_snapshot(state, data);
         }
       }
+    }
+    // Pekko's `terminate` ends by handing
+    // `StopEvent(reason, stateName, stateData)` of the state it just put in
+    // place to `terminateEvent`.
+    if let (Some(handler), Some(reason), Some((state, data))) =
+      (self.termination_handler.as_mut(), self.stop_reason.as_ref(), self.current.as_ref())
+    {
+      handler(context, reason, state, data);
     }
   }
 
