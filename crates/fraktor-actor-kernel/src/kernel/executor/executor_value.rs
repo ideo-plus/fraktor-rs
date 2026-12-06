@@ -1613,7 +1613,7 @@ impl Executor {
       system_guardian,
       termination,
       reservations: Arc::new(ReservationTracker::new()),
-      inner: LockCell::new(SpinLockFactory.new_lock(), state),
+      inner: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::inner", state),
     });
     let weak_shared = Arc::downgrade(&shared);
     owner.call_once(|| weak_shared.clone());

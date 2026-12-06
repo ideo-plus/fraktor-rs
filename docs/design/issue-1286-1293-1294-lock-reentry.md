@@ -124,6 +124,29 @@ pub unsafe trait RawLock: Send + Sync {
 
 勧めは「有効にする」です。費用は §6 のとおり1回の取得あたり数 ns から 10 ns ほど で、止まって原因が分からない失敗を、その場で名前つきの panic に変えます。`#[cfg(test)]` だけで入れることは、製品に試験専用の処理を置かない決まりに反するので、しません。
 
+### 4.7 製品に入れた形（#1294）
+
+§4.2 の勧めどおり、検知は `LockCell` の中に入れました（`crates/fraktor-actor-kernel/src/kernel/sync/lock_cell.rs`）。
+
+- 持ち主の記録は `OwnerRecord`（`kernel/sync/owner_record.rs`）です。#1282 の `ReentrantMonitor` が持っていた番号の記録を取り出し、`LockCell` と `ReentrantMonitor` の両方が使います（§4.4）。番号は `ExecutionHost::context_id` から読み、`None` の host では何も記録しません。
+- `LockCell::new(lock, name, value)` で名前を受け取ります。今の14か所は `型::欄`（`Mailbox::gate`、`SharedTables::inner` など）で名付けました。
+- `LockCell::with` は `#[track_caller]` で呼んだ場所を取り、区間の中で記録と場所を書きます。区間が戻るか unwind すると、記録を消してから手放します。
+- 取得は、まず `RawLock::try_lock`（#1286 段 1）を試します。取れなかったときだけ記録と自分の番号を比べ、一致すれば、ロックの名前、取り直した場所、持った場所を添えた `re-entrant lock` の文で panic し、一致しなければ `lock` で待ちます。§6 の推定どおり、取り合いのときに待つ側が毎回記録を読むことはなくなりました。
+- release でも有効です（§4.6）。
+
+回帰は `lock_cell_test.rs`（同じ文脈の取り直しが名前と両方の場所つきで panic する、別のスレッドは待つ、unwind の後は記録が消える、負の対照として同じ取り直しを検知の無い std のロックで行うと止まったままになる）と、`crates/fraktor-actor/specs/lock_owner.qnt` の再生 `lock_owner_mbt_test.rs` です。再生は文脈2つで、セルの取得・取り直し・戻り・unwind、モニタの入れ子の取得と解放を、本物の `LockCell` と `ReentrantMonitor` に当てます。負の対照の変異は、unwind で記録を消さない版、待つ側が記録を上書きする版、モニタが深さを数えない版の3つです。
+
+製品の `LockCell` での再計測（Apple M4 Pro、14 コア、1分の load average 5.6〜7.7、5回、各回は 200 万回の取得を 15 回の中央値。比べる相手は同じ `RawLock` を検知なしで閉区間で取る形）：
+
+| 場合 | 検知なし | `LockCell`（検知つき） |
+|:---|---:|---:|
+| 単一スレッド、spin | 2.63〜2.71 ns | 5.44〜5.58 ns |
+| 単一スレッド、std | 4.85〜4.97 ns | 6.54〜6.62 ns |
+| 4 スレッドで取り合い、spin | 113〜177 ns | 47〜75 ns |
+| 4 スレッドで取り合い、std | 21〜48 ns | 22〜25 ns |
+
+取り合いの無い取得では、spin で +2.8 ns、std で +1.6 ns です。取り合いでは、検知つきが遅くなった回はありません。spin で検知つきが速いのは、`try_lock` に失敗してから `lock` に入るまでの間に、取り合う行への書き込みが減るためと推定します（確かめていません）。取り合いの値は回ごとに揺れが大きく、差の大きさは測れたとは言えません。
+
 ## 5. #1293：鍵の型
 
 ### 5.1 形

@@ -16,17 +16,13 @@
 
 //! A monitor that the context holding it can enter again, as a JVM monitor.
 
-use fraktor_actor_port::execution_host;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use super::OwnerRecord;
 
 #[cfg(test)]
 #[path = "reentrant_monitor_test.rs"]
 mod tests;
-
-/// The owner record while the monitor is free, or while a context the
-/// execution host does not name holds it. A host that names a context with
-/// this value is treated as one that cannot tell contexts apart.
-const NO_OWNER: usize = usize::MAX;
 
 /// A monitor that one execution context holds at a time, and that the
 /// context holding it can enter again further in on its call stack.
@@ -47,7 +43,7 @@ const NO_OWNER: usize = usize::MAX;
 /// lock does.
 pub(crate) struct ReentrantMonitor {
   held: AtomicBool,
-  owner: AtomicUsize,
+  pub(super) owner: OwnerRecord,
   depth: AtomicUsize,
 }
 
@@ -65,7 +61,7 @@ impl Drop for Exit<'_> {
 impl ReentrantMonitor {
   /// Returns a free monitor.
   pub(crate) const fn new() -> Self {
-    Self { held: AtomicBool::new(false), owner: AtomicUsize::new(NO_OWNER), depth: AtomicUsize::new(0) }
+    Self { held: AtomicBool::new(false), owner: OwnerRecord::new(), depth: AtomicUsize::new(0) }
   }
 
   /// Runs `section` while the caller's context holds the monitor, and
@@ -82,20 +78,15 @@ impl ReentrantMonitor {
   }
 
   fn acquire(&self) -> Exit<'_> {
-    let context = execution_host().context_id().filter(|context| *context != NO_OWNER);
-    // Only the named context itself records its name, and it clears the
-    // record before it frees the monitor, so reading its own name here
-    // means it holds the monitor further out on its call stack.
-    if let Some(context) = context {
-      if self.owner.load(Ordering::Acquire) == context {
-        self.depth.fetch_add(1, Ordering::Relaxed);
-        return Exit { monitor: self };
-      }
+    let context = OwnerRecord::caller();
+    if self.owner.is_held_by(context) {
+      self.depth.fetch_add(1, Ordering::Relaxed);
+      return Exit { monitor: self };
     }
     while self.held.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
       core::hint::spin_loop();
     }
-    self.owner.store(context.unwrap_or(NO_OWNER), Ordering::Release);
+    self.owner.record(context);
     Exit { monitor: self }
   }
 
@@ -104,7 +95,7 @@ impl ReentrantMonitor {
       self.depth.fetch_sub(1, Ordering::Relaxed);
       return;
     }
-    self.owner.store(NO_OWNER, Ordering::Release);
+    self.owner.clear();
     self.held.store(false, Ordering::Release);
   }
 }
