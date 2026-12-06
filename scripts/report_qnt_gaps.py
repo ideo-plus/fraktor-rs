@@ -192,13 +192,13 @@ def proof_gap(name, target, runs, kind, record):
     elif kind == "rust":
         if not has_text(record, "replay"):
             return "変異を退ける Rust の再生 ID がない"
-    elif has_text(record, "commit"):
-        if not re.fullmatch(r"[0-9a-f]{40}", record["commit"]):
-            return "修正前の実装を実行したコミットが 40 桁の SHA でない"
-    elif not has_text(record, "replay"):
+    elif has_text(record, "commit") and not re.fullmatch(r"[0-9a-f]{40}", record["commit"]):
+        return "修正前の実装を実行したコミットが 40 桁の SHA でない"
+    elif has_text(record, "replay"):
+        if record["replay"] != target.evidence.get("rust", {}).get("replay"):
+            return "修正前の振る舞いを退ける再生は、同じ対象の Rust の変異拒否に記録した負の対照でなければならない"
+    elif not has_text(record, "commit"):
         return "修正前の実装を実行したコミットか、修正前の振る舞いを退ける負の対照の再生 ID が必要"
-    elif record["replay"] == target.replay:
-        return "正の再生は修正前の振る舞いを退ける負の対照にならない"
     return None
 
 

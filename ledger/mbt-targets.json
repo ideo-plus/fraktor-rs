@@ -776,9 +776,9 @@
         },
         "rust": {
           "target": "bug-1181",
-          "replay": "death-watch-debug-log-while-stopping",
-          "fixture_key": "logWhileStoppingTest",
-          "detail": "stopThenSpawn の段で、変異 LogWhileStopping は止めたあとの子にも now supervising を期待する。実装は出さないため、death_watch_debug_rejects_a_stopping_parent_that_logs_its_child が再生を退けた",
+          "replay": "death-watch-debug-no-supervise",
+          "fixture_key": "noSuperviseTest",
+          "detail": "startParentWithChild の段で、変異 NoSupervise は now supervising の無い出力を期待する。実装は出すため、death_watch_debug_rejects_a_parent_without_its_supervise_turn が再生を退けた。止まりかけの親が子にも出す LogWhileStopping は、stopThenSpawn の段で death_watch_debug_rejects_a_stopping_parent_that_logs_its_child が同じく退けた",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47577081226/job/145852767097"
         },
         "before_fix": {

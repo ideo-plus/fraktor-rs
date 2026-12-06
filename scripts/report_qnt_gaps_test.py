@@ -289,17 +289,22 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"修正前の失敗（記録あり）負の対照 `{mutant['replay']}` で示す。", result.stdout)
 
-        before_fix["replay"] = target["replay"]
+        positive = dict(self.replays[PERMIT_SPEC][target["replay"]])
+        self.replays[PERMIT_SPEC]["execution-permit-another-positive"] = positive
+        self.write(REPLAYS, self.replays)
         before_fix["fixture_key"] = target["run"]
-        result = self.report("--enforce")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("正の再生は修正前の振る舞いを退ける負の対照にならない", result.stdout)
+        for replay in (target["replay"], "execution-permit-another-positive"):
+            before_fix["replay"] = replay
+            result = self.report("--enforce")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("同じ対象の Rust の変異拒否に記録した負の対照でなければならない", result.stdout)
 
-        before_fix["replay"] = "unregistered-mutant"
-        before_fix.pop("fixture_key")
+        before_fix["commit"] = "0" * 40
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("修正前の失敗（未充足）", result.stdout)
+        self.assertIn("同じ対象の Rust の変異拒否に記録した負の対照でなければならない", result.stdout)
+        before_fix.pop("commit")
+        before_fix.pop("fixture_key")
 
         before_fix.pop("replay")
         result = self.report("--enforce")
