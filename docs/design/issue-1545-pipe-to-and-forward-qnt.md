@@ -60,3 +60,29 @@
 - **`ActorSelection` のワイルドカード複数一致（`*` / `?`）と再帰的パス解決**：1 宛先の解決成功／停止済み（未到達 `DeadLetters`）の 2 値に抽象化している。
 - **`CompletionStage` の `null` 成功値（`PipeToSupport.scala:59`）と Java/Scala DSL の構文差**：Rust の `Result` / `Option` への対応は Rust 側試験で検証し、モデルでは成功値／失敗値の 2 値に絞っている。
 - **`ask` のタイムアウトと `PromiseActorRef` 停止競合**：既覆いの `ask_start.qnt`・`ask_reply.qnt`・`actor_selection_ask.qnt` の責務とし重複させない。
+
+---
+
+## 6. 見直しと MBT への接続（claude / claude-opus-5-5）
+
+### 見直し（quint-modeling の手順）
+
+- **恒真でないか**：不変条件の2〜5は、直前の手の更新式を言い直した関係の不変条件で、`bug` 引数の分岐でしか偽にならない。そのため、`bug` の分岐を `"none"` の手でも取る変異を4つ作り（下の表）、どれも `quint run --invariant=invariant`（seed 0x1545、5000 本×20 手）で違反することを確かめた。元の仕様は同じ条件で違反しない。
+- **各 action が起きるか**：`allActionsReachableTest` が step の8種の手をすべて通る。
+- **本番の関数との対応**：fraktor の `pattern::pipe_to`・`pipe_to_selection`（`crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs`）は、値をそのまま、失敗を `Status::failure` で、渡された送り手から送る。`ActorRef::forward` は受けたメッセージの送り手のまま送る。原典の `NoSender` は、fraktor では系の dead letters を送り手にすることに当たる。
+- **検査の大きさ**：Apalache（`quint verify`）は 6 手で約10秒、8 手で約6秒（`quint-verify/pipe_to_and_forward.json` の上限 60 秒・90 秒の半分を下回る）。
+
+### Rust の再生
+
+`crates/fraktor-actor/tests/pipe_to_and_forward_mbt_test.rs` が、`scripts/quint_fixtures/pipe_to_and_forward.py` の fixture を本物の系で再生する。アクターは仕様の番号どおりで、2 は `ask` の一時の参照（受け手が最初に見た送り手）。転送の連鎖は系が一度に走らせるので、`forwardHopWith`・`replierReply` の手は再生では何もしない。モデルで転送中のメッセージと実行中の pipe が無い段で、最後の配送（種類・送り手・宛先）、dead letters の数と最後の送り手、元の送り手が受けた返信の数、`ask` の完了を比べる。`via` は、どちらの道で送ったかを手が決めるので、比べない。
+
+正の run 7本（`bug*Test` の4本は、壊した遷移を起こす呼び出しが再生に無いので外す。理由は `mbt-replays/pipe-to-and-forward.json`）が通る。
+
+### 負の対照（変異）
+
+| 変異 | 当てる run | 退ける段 |
+|:---|:---|:---|
+| `forward_overwrites_sender` | `forwardOnTellTest` | 返信の段で、変異は宛先 5（最後の中継）、本物は 1 |
+| `pipe_drops_failure` | `pipeToActorRefFailureTest` | 失敗の pipe で、変異は配送なし、本物は `Status` の失敗 |
+| `pipe_raw_failure` | `pipeToActorRefFailureTest` | 失敗の pipe で、変異は生のエラー、本物は `Status` の失敗 |
+| `pipe_drops_sender` | `pipeToActorRefSuccessAndSenderTest` | 2本目の pipe で、変異は送り手 0、本物は 1 |
