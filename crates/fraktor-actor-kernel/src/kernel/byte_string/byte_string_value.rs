@@ -673,6 +673,19 @@ impl ByteString {
     copied
   }
 
+  /// Copies up to `len` bytes, from index `src_offset` of this byte string
+  /// on, into `dest` from index `dest_offset` on, and returns how many it
+  /// copied. Out of range offsets copy nothing; nothing is written past the
+  /// end of `dest`.
+  ///
+  /// Corresponds to Pekko's `copyToArray(srcOffset, dest, destOffset, len)`.
+  pub fn copy_to_array_from(&self, src_offset: usize, dest: &mut [u8], dest_offset: usize, len: usize) -> usize {
+    if src_offset >= self.len() {
+      return 0;
+    }
+    self.drop(src_offset).copy_to_array(dest, dest_offset, len)
+  }
+
   /// Returns the bytes in groups of `size`; the last group may be shorter.
   ///
   /// Corresponds to Pekko's `grouped(size)`.

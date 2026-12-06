@@ -2861,6 +2861,115 @@ mod fixed_cases {
     }
   }
 
+  // "ByteString.copyToArray with a source offset" must (L1747)
+  mod copy_to_array_with_a_source_offset {
+    use super::{copy_of, join, ByteString};
+
+    fn sample(n: usize) -> Vec<u8> {
+      (0..n).map(|i| ((i * 31 + 7) % 251) as u8).collect()
+    }
+
+    fn representations(bytes: &[u8]) -> Vec<(&'static str, ByteString)> {
+      let full = copy_of(bytes);
+      let mut values = vec![("compact", full.compact()), ("whole", full.clone())];
+      if !bytes.is_empty() {
+        values.push(("sliced", join([copy_of(&[0x7f, 0x7f]), full.clone(), copy_of(&[0x7f])]).drop(2).drop_right(1)));
+        values.push(("per-byte rope", join(bytes.chunks(1).map(copy_of))));
+      }
+      if bytes.len() >= 2 {
+        values.push(("two fragments", join([copy_of(&bytes[..1]), copy_of(&bytes[1..])])));
+      }
+      if bytes.len() >= 4 {
+        let q = bytes.len() / 4;
+        values.push((
+          "four fragments",
+          join([&bytes[..q], &bytes[q..2 * q], &bytes[2 * q..3 * q], &bytes[3 * q..]].map(copy_of)),
+        ));
+      }
+      values
+    }
+
+    // "copy the same bytes as slice(...).copyToArray, for every offset and length" (L1770).
+    // The original's `srcOffset` of `-1` has no `usize`.
+    #[test]
+    fn copies_the_same_bytes_as_slice_copy_to_array_for_every_offset_and_length() {
+      for n in [0, 1, 2, 3, 8, 16, 17, 64] {
+        let bytes = sample(n);
+        for (name, bs) in representations(&bytes) {
+          for src_offset in 0..=n {
+            for dest_offset in [0, 1, 3] {
+              for len in [0, 1, 3, n, n + 5] {
+                let dest_size = n + 8;
+                let mut actual = vec![0x7f; dest_size];
+                let mut expected = vec![0x7f; dest_size];
+                let expected_copied =
+                  if len == 0 || src_offset >= n { 0 } else { len.min(n - src_offset).min(dest_size - dest_offset) };
+                expected[dest_offset..dest_offset + expected_copied]
+                  .copy_from_slice(&bytes[src_offset..src_offset + expected_copied]);
+                let clue = format!("size {n}, {name}, srcOffset {src_offset}, destOffset {dest_offset}, len {len}");
+                assert_eq!(bs.copy_to_array_from(src_offset, &mut actual, dest_offset, len), expected_copied, "{clue}");
+                assert_eq!(actual, expected, "{clue}");
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // "clamp out of range arguments instead of throwing" (L1793). The original's
+    // negative `srcOffset`, `destOffset` and `len` have no `usize`.
+    #[test]
+    fn clamps_out_of_range_arguments_instead_of_throwing() {
+      let bs = copy_of(&sample(8));
+      let mut dest = [0u8; 8];
+      assert_eq!(bs.copy_to_array_from(8, &mut dest, 0, 4), 0);
+      assert_eq!(bs.copy_to_array_from(100, &mut dest, 0, 4), 0);
+      assert_eq!(bs.copy_to_array_from(0, &mut dest, 0, 0), 0);
+      assert_eq!(bs.copy_to_array_from(0, &mut dest, 8, 4), 0);
+    }
+
+    // "not write past the end of the destination" (L1805)
+    #[test]
+    fn does_not_write_past_the_end_of_the_destination() {
+      let bs = copy_of(&sample(64));
+      let mut dest = [0x7f_u8; 10];
+      assert_eq!(bs.copy_to_array_from(0, &mut dest, 6, 64), 4);
+      assert_eq!(dest[..6], [0x7f; 6]);
+    }
+
+    // "leave an empty ByteString as a no-op" (L1812)
+    #[test]
+    fn leaves_an_empty_byte_string_as_a_no_op() {
+      let mut dest = [0x7f_u8; 4];
+      assert_eq!(ByteString::empty().copy_to_array_from(0, &mut dest, 0, 4), 0);
+      assert_eq!(dest, [0x7f; 4]);
+    }
+
+    // "copy correctly under repeated access on a fragmented ByteString" (L1822)
+    #[test]
+    fn copies_correctly_under_repeated_access_on_a_fragmented_byte_string() {
+      let bytes = sample(200);
+      let rope = join(bytes.chunks(7).map(copy_of));
+      let forwards: Vec<usize> = (0..200).step_by(3).collect();
+      let backwards: Vec<usize> = forwards.iter().rev().copied().collect();
+      let mut scattered = forwards.clone();
+      scattered.sort_by_key(|&i| (i * 71) % 97);
+      for (order_name, offsets) in [("forwards", forwards), ("backwards", backwards), ("scattered", scattered)] {
+        for len in [1, 5, 20] {
+          for &src_offset in &offsets {
+            let mut actual = vec![0x7f; len];
+            let mut expected = vec![0x7f; len];
+            let copied = len.min(200 - src_offset);
+            expected[..copied].copy_from_slice(&bytes[src_offset..src_offset + copied]);
+            let clue = format!("{order_name}, srcOffset {src_offset}, len {len}");
+            assert_eq!(rope.copy_to_array_from(src_offset, &mut actual, 0, len), copied, "{clue}");
+            assert_eq!(actual, expected, "{clue}");
+          }
+        }
+      }
+    }
+  }
+
   // "ByteString.decodeString over a range" must (L1845). A negative `from` or
   // `until` of the original clamps to `0`, the same as `usize`'s `0`. The
   // expected strings come from `reference_decode_utf8`, the JDK's replacement.
