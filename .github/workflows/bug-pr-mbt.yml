@@ -51,8 +51,11 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      # A fault in the triage or in its checkout leaves `judge` unset, and the
+      # full judgement runs.
       - uses: actions/checkout@v6
         if: github.event_name == 'pull_request'
+        continue-on-error: true
         with:
           path: triage
           sparse-checkout: scripts
@@ -60,14 +63,14 @@ jobs:
       - name: Triage by labels and the body
         id: triage
         if: github.event_name == 'pull_request'
-        # A fault leaves `judge` unset, and the full judgement runs.
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 triage/scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" triage --number "$PR_NUMBER" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 triage/scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" triage --number "$PR_NUMBER" --expect-head "$PR_HEAD" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v6
         if: steps.triage.outputs.judge != 'false'
         with:
