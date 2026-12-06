@@ -111,15 +111,21 @@ class WorkflowLintTests(unittest.TestCase):
         self.assertEqual(rules(fixed), [])
 
     def test_review_threads_before_1252_take_a_run_per_bot_comment(self):
-        self.assertEqual(rules(REVIEW_THREADS_BEFORE_1252), ["bot-events"])
+        self.assertEqual(rules(REVIEW_THREADS_BEFORE_1252), ["bot-events"] * 3)
 
     def test_a_pr_keyed_workflow_group_passes(self):
         fixed = REVIEW_THREADS_BEFORE_1252.replace("jobs:", "concurrency:\n  group: rt-${{ github.event.pull_request.number || github.event.issue.number }}\njobs:", 1)
         self.assertEqual(rules(fixed), [])
 
+    def test_comments_need_the_issue_number_in_the_group(self):
+        pr_only = REVIEW_THREADS_BEFORE_1252.replace("jobs:", "concurrency:\n  group: rt-${{ github.event.pull_request.number }}\njobs:", 1)
+        violations = check_workflows.lint("w.yml", pr_only)
+        self.assertEqual([v.rule for v in violations], ["bot-events"])
+        self.assertIn("issue_comment", violations[0].message)
+
     def test_a_group_per_run_does_not_pass(self):
         unkeyed = REVIEW_THREADS_BEFORE_1252.replace("jobs:", "concurrency:\n  group: rt-${{ github.run_id }}\njobs:", 1)
-        self.assertEqual(rules(unkeyed), ["bot-events"])
+        self.assertEqual(rules(unkeyed), ["bot-events"] * 3)
 
     def test_ci_before_1040_lets_pwsh_miss_a_failing_line(self):
         self.assertEqual(rules(CI_BEFORE_1040), ["windows-shell"])
@@ -138,6 +144,19 @@ class WorkflowLintTests(unittest.TestCase):
         self.assertEqual(rules(matrix), ["windows-shell"])
         self.assertEqual(rules(included), ["windows-shell"])
         self.assertEqual(rules(linux_only), [])
+
+    def test_a_label_built_around_the_matrix_value_is_seen(self):
+        built = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix:\n        version: ['2022']\n    runs-on: windows-${{ matrix.version }}")
+        self.assertEqual(rules(built), ["windows-shell"])
+
+    def test_a_matrix_read_only_at_run_time_counts_as_windows(self):
+        from_json = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.plan.outputs.os) }}\n    runs-on: ${{ matrix.os }}")
+        whole = CI_BEFORE_1040.replace("    runs-on: windows-latest", "    strategy:\n      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}\n    runs-on: ${{ matrix.os }}")
+        self.assertEqual(rules(from_json), ["windows-shell"])
+        self.assertEqual(rules(whole), ["windows-shell"])
+
+    def test_sh_does_not_pass(self):
+        self.assertEqual(rules(CI_BEFORE_1040.replace("        run: |", "        shell: sh\n        run: |")), ["windows-shell"])
 
     def test_explicit_pwsh_does_not_pass(self):
         self.assertEqual(rules(CI_BEFORE_1040.replace("        run: |", "        shell: pwsh\n        run: |")), ["windows-shell"])

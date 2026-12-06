@@ -7,9 +7,11 @@
   `github.event.changes.base`, so an edit starts no job (#697, #728, #1154).
 - bot-events: a workflow started by `issue_comment`, `pull_request_review` or
   `pull_request_review_comment` gets one run per bot comment. Its
-  workflow-level concurrency group names the PR, so the runs of one PR fold
+  workflow-level concurrency group names the PR by the number that event
+  carries (`issue.number` for comments), so the runs of one PR fold
   into one (#1249, #1189).
-- windows-shell: a multi-line `run` on a Windows runner sets `shell: bash`
+- windows-shell: a multi-line `run` on a Windows runner, or on a runner the
+  matrix leaves unknown until the run, sets `shell: bash`
   (on the step, the job's defaults or the workflow's defaults). pwsh, the
   default there, does not stop at a failing line, so only the last line
   decides the step (#1034).
@@ -20,6 +22,7 @@ These are the CI design bugs (type 3) of the shift-left classification of item 2
 from __future__ import annotations
 
 import argparse
+import itertools
 import re
 import sys
 from dataclasses import dataclass
@@ -29,10 +32,13 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
-BOT_EVENTS = ("issue_comment", "pull_request_review", "pull_request_review_comment")
+# The PR number each bot event carries; a group keyed by another event's number is empty for it.
+BOT_EVENT_KEYS = {
+    "issue_comment": "github.event.issue.number",
+    "pull_request_review": "github.event.pull_request.number",
+    "pull_request_review_comment": "github.event.pull_request.number",
+}
 PR_EVENTS = ("pull_request", "pull_request_target")
-PR_KEYS = ("github.event.pull_request.number", "github.event.issue.number")
-BASH_SHELLS = ("bash", "sh")
 
 
 @dataclass(frozen=True)
@@ -70,14 +76,13 @@ def edited_violations(path: str, workflow: dict) -> list[Violation]:
 
 
 def bot_event_violations(path: str, workflow: dict) -> list[Violation]:
-    events = [event for event in BOT_EVENTS if event in triggers(workflow)]
-    if not events:
-        return []
     concurrency = workflow.get("concurrency")
     group = concurrency.get("group", "") if isinstance(concurrency, dict) else str(concurrency or "")
-    if any(key in group for key in PR_KEYS):
-        return []
-    return [Violation(path, "bot-events", f"{'・'.join(events)} で起動するのに、workflow の concurrency の group が PR の番号（{' か '.join(PR_KEYS)}）を含まない。ボットのコメントのたびに run が溜まる")]
+    return [
+        Violation(path, "bot-events", f"{event} で起動するのに、workflow の concurrency の group が `{key}` を含まない。ボットのコメントのたびに run が溜まる")
+        for event, key in BOT_EVENT_KEYS.items()
+        if event in triggers(workflow) and key not in group
+    ]
 
 
 def default_shell(scope: dict) -> str | None:
@@ -87,30 +92,44 @@ def default_shell(scope: dict) -> str | None:
 MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
 
 
-def runners(job: dict) -> list[str]:
-    """The runner labels of a job, with `${{ matrix.<key> }}` replaced by every value the matrix gives it."""
+def runners(job: dict) -> list[str] | None:
+    """The runner labels of a job, each `${{ matrix.<key> }}` replaced by the values the matrix gives it.
+
+    None when the matrix cannot be read statically (an expression, or an axis that is not a list).
+    """
     runs_on = str(job.get("runs-on", ""))
-    keys = MATRIX_REF.findall(runs_on)
+    keys = sorted(set(MATRIX_REF.findall(runs_on)))
     if not keys:
         return [runs_on]
-    matrix = ((job.get("strategy") or {}).get("matrix")) or {}
-    values = [str(v) for key in keys for v in (matrix.get(key) or [])]
-    values += [str(entry.get(key)) for entry in matrix.get("include") or [] for key in keys if isinstance(entry, dict) and key in entry]
-    return values or [runs_on]
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict):
+        return None
+    axes = {key: matrix.get(key) for key in keys}
+    if any(values is not None and not isinstance(values, list) for values in axes.values()):
+        return None
+    combinations = [dict(zip(keys, values)) for values in itertools.product(*(axes[key] or [None] for key in keys))]
+    combinations += [entry for entry in matrix.get("include") or [] if isinstance(entry, dict)]
+    labels = []
+    for combination in combinations:
+        if any(combination.get(key) is None for key in keys):
+            continue
+        labels.append(MATRIX_REF.sub(lambda match: str(combination[match[1]]), runs_on))
+    return labels or None
 
 
 def windows_shell_violations(path: str, workflow: dict) -> list[Violation]:
     found = []
     for name, job in (workflow.get("jobs") or {}).items():
         job = job or {}
-        if not any("windows" in runner.lower() for runner in runners(job)):
+        labels = runners(job)
+        if labels is not None and not any("windows" in label.lower() for label in labels):
             continue
         for index, step in enumerate(job.get("steps") or []):
             script = step.get("run")
             if not isinstance(script, str) or len(script.strip().splitlines()) < 2:
                 continue
             shell = step.get("shell") or default_shell(job) or default_shell(workflow)
-            if shell not in BASH_SHELLS:
+            if shell != "bash":
                 label = step.get("name") or f"steps[{index}]"
                 found.append(Violation(path, "windows-shell", f"job `{name}` の step `{label}` は Windows で複数行の run を {shell or 'pwsh（既定）'} で動かす。途中の行の失敗を見落とすので `shell: bash` にする"))
     return found
