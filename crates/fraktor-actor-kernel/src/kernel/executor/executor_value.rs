@@ -3711,7 +3711,7 @@ impl SharedTables {
       // The notice a watch of /user carries is logged as it arrives, before
       // a custom message replaces it, as for an actor with a cell.
       if !self.guardian_is_down(guardian) && self.debug_settings().autoreceive() {
-        self.publish_auto_receive_from(|| guardian.clone(), &Message::new(delivery.notice.clone()), &sender);
+        self.publish_auto_receive_from(|| ((), guardian.clone()), &Message::new(delivery.notice.clone()), &sender);
       }
       if self.receive_user_guardian_watch_delivery(delivery, sender) {
         return GuardianReceipt::Completed;
@@ -3724,7 +3724,7 @@ impl SharedTables {
     }
     // The guardian is an actor in Pekko, whose cell logs what it receives
     // itself; the port's guardian has no cell, so it logs here.
-    self.publish_auto_receive_from(|| guardian.clone(), &message, &sender);
+    self.publish_auto_receive_from(|| ((), guardian.clone()), &message, &sender);
     if message.is::<Kill>() {
       self.record_user_guardian_receive_failure(started_with, &sender);
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, Some(ACTOR_KILLED_MESSAGE), None);
@@ -7302,19 +7302,38 @@ impl SharedTables {
   /// the actor of `cell` when `pekko.actor.debug.autoreceive` is on and the cell
   /// receives `message` itself (Pekko's `ActorCell.autoReceiveMessage`). The
   /// cell's handle is cloned only when the event is published.
+  ///
+  /// The cell is out of its mailbox here, so the event is published inside a
+  /// frame of the actor: a subscriber that resolves the actor's path while the
+  /// event is delivered finds it alive, as Pekko's cell is while it logs.
   fn publish_auto_receive(&self, cell: &ActorCell, message: &Message, sender: &ActorRef) {
-    self.publish_auto_receive_from(|| cell.self_ref(), message, sender);
+    self.publish_auto_receive_from(
+      || {
+        let self_ref = cell.self_ref();
+        (self.enter_frame(&self_ref), self_ref)
+      },
+      message,
+      sender,
+    );
   }
 
   /// Publishes the auto-received message's Debug from the actor `recipient`
-  /// names, calling it only when the event is published.
-  fn publish_auto_receive_from(&self, recipient: impl FnOnce() -> ActorRef, message: &Message, sender: &ActorRef) {
+  /// names, calling it only when the event is published. `recipient` also
+  /// returns a scope, such as the actor's frame, held while the event is
+  /// delivered.
+  fn publish_auto_receive_from<G>(
+    &self,
+    recipient: impl FnOnce() -> (G, ActorRef),
+    message: &Message,
+    sender: &ActorRef,
+  ) {
     let auto_received =
       message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() || message.is::<Terminated>();
     if auto_received && self.debug_settings().autoreceive() {
       let text = Self::auto_receive_text(message);
       let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
-      self.publish_debug(&recipient(), &envelope);
+      let (_scope, recipient) = recipient();
+      self.publish_debug(&recipient, &envelope);
     }
   }
 

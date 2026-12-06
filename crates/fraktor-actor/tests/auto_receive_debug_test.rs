@@ -20,7 +20,7 @@
 //! timer carries is logged once it is unwrapped (`actor/Timers.scala:54-56`),
 //! and the `/user` guardian, an actor in Pekko, logs what it receives itself.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -158,4 +158,30 @@ fn the_user_guardian_logs_a_watched_childs_terminated_as_auto_received() {
   system.watch(&user, &child);
   system.stop(&child);
   expect_auto_received(&mut probe, &source, &format!("Terminated({child}"));
+}
+
+#[test]
+fn a_subscriber_resolves_the_logging_actor_as_alive() {
+  let (mut system, mut probe) = autoreceive_system("autoreceiveResolve");
+  let actor = system.actor_of(Props::new(|| Target));
+  let source = actor.path().to_string();
+  let resolved = Arc::new(Mutex::new(Vec::new()));
+  let weak = system.downgrade();
+  let receiver = system.function_ref("resolveOnLog", {
+    let resolved = Arc::clone(&resolved);
+    let actor = actor.clone();
+    let source = source.clone();
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<Debug>() {
+        if event.log_source() == source && event.message().starts_with("received AutoReceiveMessage") {
+          resolved.lock().unwrap().push(weak.resolve_actor_ref(&actor.path()) == actor);
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()));
+
+  actor.tell(Identify::new(1_i32), probe.ref_handle());
+  probe.fish_for_message(TIMEOUT, |message| message.is::<ActorIdentity>());
+  assert_eq!(*resolved.lock().unwrap(), vec![true]);
 }
