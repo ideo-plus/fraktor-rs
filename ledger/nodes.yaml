@@ -1320,7 +1320,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: "ガーディアン戦略の Stop を扱う原典353–374行に関連する残差（#630）。/user の子終了フックの sender 互換性は部分一致。原典の同ケースは sender を検査せず、終了順を固定した fraktor の自己停止回帰にも対応する原典ケースがないため、sender 互換性は完全移植済みの集計に含めない。"
+    reason: "原典のケース 12（298–301行、#733）とケース 13（303–329行、#732）が残る。どちらも別スレッドからの同時の駆動（#256）を待つ。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -1391,6 +1391,9 @@ nodes:
     - test: does_not_allow_top_level_actor_creation_with_custom_guardian
       kind: deferred
       reason: "原典394–411行（#734、#201 の子 E2）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-267-guardian-and-system-actor.md`。"
+    - test: does_not_include_username_in_to_string
+      kind: deferred
+      reason: "原典412–428行（#735、#201 の子 E3）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-735-settings-to-string.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest

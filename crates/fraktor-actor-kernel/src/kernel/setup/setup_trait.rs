@@ -17,6 +17,7 @@
 //! A part of the setup an actor system is created with.
 
 use core::any::Any;
+use core::fmt;
 
 use crate::kernel::setup::ActorSystemSetup;
 
@@ -25,7 +26,11 @@ use crate::kernel::setup::ActorSystemSetup;
 /// Mirrors `org.apache.pekko.actor.setup.Setup`. The concrete type of a setup
 /// is its key: an [`ActorSystemSetup`] holds at most one value of each type.
 /// No setup is mandatory, so a system created without one uses its defaults.
-pub trait Setup: Any + Send + Sync {
+///
+/// A setup is part of the configuration the system's
+/// [`Settings`](crate::kernel::actor_system::Settings) render, and its
+/// `Debug` form is how it appears there.
+pub trait Setup: Any + Send + Sync + fmt::Debug {
   /// Returns a setup holding this setup and `other`, which replaces this one
   /// when both have the same concrete type.
   ///

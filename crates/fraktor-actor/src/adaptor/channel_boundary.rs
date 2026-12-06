@@ -46,6 +46,10 @@ impl ShardBoundary for ChannelBoundary {
     self.transport.exit_on_fatal_error();
   }
 
+  fn user_name(&self) -> Option<String> {
+    fraktor_actor_adaptor_std::user_name()
+  }
+
   fn monotonic_time(&self) -> Option<Duration> {
     Some(self.transport.monotonic_time())
   }
