@@ -296,7 +296,8 @@ fn dropped_and_unhandled_format_real_actors_with_uid_and_omit_foreign_dead_lette
   parse_actor_uid(sender_token, &sender.path());
   parse_actor_uid(recipient_token, &recipient.path());
 
-  let foreign_dropped = Dropped::new(3_i32, "no party", Some(foreign_dead_letters.clone()), foreign_dead_letters.clone());
+  let foreign_dropped =
+    Dropped::new(3_i32, "no party", Some(foreign_dead_letters.clone()), foreign_dead_letters.clone());
   let line = listener
     .on_event(&AnyDeadLetter::Dropped(&foreign_dropped), Duration::ZERO, &never_suppressed)
     .expect("foreign deadLetters dropped must be logged");
