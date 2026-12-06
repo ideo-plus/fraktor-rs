@@ -3717,6 +3717,9 @@ impl SharedTables {
       self.route_undeliverable(message, sender, guardian.clone());
       return GuardianReceipt::Discarded;
     }
+    // The guardian is an actor in Pekko, whose cell logs what it receives
+    // itself; the port's guardian has no cell, so it logs here.
+    self.publish_auto_receive_from(|| guardian.clone(), &message, &sender);
     if message.is::<Kill>() {
       self.record_user_guardian_receive_failure(started_with, &sender);
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, Some(ACTOR_KILLED_MESSAGE), None);
@@ -7108,10 +7111,11 @@ impl SharedTables {
   fn invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
+    let arrived_terminated = message.is::<Terminated>();
     // A `Terminated` is logged as it arrives, before a `watch_with` message
     // replaces it or a notice for an actor no longer watched drops it, as
     // `autoReceiveMessage` logs before `receivedTerminated`.
-    if message.is::<Terminated>() {
+    if arrived_terminated {
       self.publish_auto_receive(cell, &message, &sender);
     }
     let Some(message) = self.prepare_terminated_message(cell, message) else {
@@ -7124,7 +7128,9 @@ impl SharedTables {
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       return self.invoke_actor_control(cell, &message, control);
     }
-    if !message.is::<Terminated>() {
+    // A message a timer carried is logged once it is unwrapped, as Pekko's
+    // `Timers.aroundReceive` hands an auto-received one to `autoReceiveMessage`.
+    if !arrived_terminated {
       self.publish_auto_receive(cell, &message, &sender);
     }
     if message.is::<Kill>() {
@@ -7292,12 +7298,18 @@ impl SharedTables {
   /// receives `message` itself (Pekko's `ActorCell.autoReceiveMessage`). The
   /// cell's handle is cloned only when the event is published.
   fn publish_auto_receive(&self, cell: &ActorCell, message: &Message, sender: &ActorRef) {
+    self.publish_auto_receive_from(|| cell.self_ref(), message, sender);
+  }
+
+  /// Publishes the auto-received message's Debug from the actor `recipient`
+  /// names, calling it only when the event is published.
+  fn publish_auto_receive_from(&self, recipient: impl FnOnce() -> ActorRef, message: &Message, sender: &ActorRef) {
     let auto_received =
       message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() || message.is::<Terminated>();
     if auto_received && self.debug_settings().autoreceive() {
       let text = Self::auto_receive_text(message);
       let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
-      self.publish_debug(&cell.self_ref(), &envelope);
+      self.publish_debug(&recipient(), &envelope);
     }
   }
 
