@@ -337,3 +337,39 @@ fn a_pool_thread_publishes_the_debug_event_of_the_unsubscriber() {
 fn an_executor_needs_a_non_empty_dispatcher_id() {
   drop(Dispatchers::with_defaults().with_executor("", two_threads(), Throughput::new(5)));
 }
+
+/// Fails on `"fail"`, and reports on `restarts` when the guardian restarts
+/// it.
+struct FailsOnce {
+  restarts: Arc<Mutex<mpsc::Sender<()>>>,
+}
+
+impl Actor for FailsOnce {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&str>() == Some(&"fail") {
+      std::panic::panic_any("the actor fails");
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    self.restarts.lock().unwrap().send(()).unwrap();
+  }
+}
+
+/// A top-level actor on another pool fails, and the user guardian, whose
+/// dispatcher runs its tasks on the caller's thread, decides on the failure
+/// once the actor's run has returned.
+#[test]
+fn the_guardian_on_an_inline_context_decides_on_a_failure_from_another_pool() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor)))
+    .with_setup(Dispatchers::with_defaults().with_executor("worker", two_threads(), Throughput::new(5)));
+  let mut system = ActorSystem::with_setup("PoolInlineGuardian", Arc::new(ChannelBoundary::new()), setup);
+  let (restarts, restarted) = mpsc::channel();
+  let restarts = Arc::new(Mutex::new(restarts));
+  let actor =
+    system.actor_of(Props::new(move || FailsOnce { restarts: Arc::clone(&restarts) }).with_dispatcher("worker"));
+  actor.tell("fail", system.dead_letters());
+  restarted.recv_timeout(WAIT).expect("the guardian restarted the actor");
+}

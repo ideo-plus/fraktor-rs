@@ -19,7 +19,7 @@ use std::{
   panic::{catch_unwind, AssertUnwindSafe},
   sync::{
     atomic::{AtomicUsize, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
   },
   time::Duration,
 };
@@ -29,10 +29,10 @@ use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
-use fraktor_actor_kernel::kernel::actor::logging::{Error as ErrorEvent, LogEvent};
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException,
-  Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, ActorCreationError, ConfigurationException, DebugSettings, IllegalStateException,
+  InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -1348,6 +1348,10 @@ fn assert_failed_initialization(system: &mut ActorSystem, attached: &ActorRef, s
   assert_eq!(errors.len(), 1, "one failure is logged");
   assert_eq!(errors[0].cause_name(), Some("ActorInitializationException"));
   assert_eq!(errors[0].log_source(), attached.path().to_string());
+  // `initWithFailure` wraps what the queue threw without its message
+  // (dungeon/Dispatch.scala L117-125).
+  let wrapper = format!("{}: failure while creating ActorCell", attached.path());
+  assert_eq!(errors[0].cause_message(), Some(wrapper.as_str()));
   assert_eq!(errors[0].with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE), Ok(Some(true)));
   assert!(system.is_actor_terminated(attached), "the guardian stops the actor that failed to start");
   assert_eq!(starts.load(Ordering::SeqCst), 0);
@@ -1387,6 +1391,112 @@ fn top_level_router_whose_mailbox_throws_fails_its_initialization() {
   let attached = attached.expect("the handle returns before the guardian starts the router");
 
   assert_failed_initialization(&mut system, &attached, &starts);
+}
+
+// `systemActorOf` attaches the child to the system guardian with
+// `attachChild` (`async = true`, ActorSystem.scala L941-942), so the handle
+// returns, and a queue that throws fails the child's initialization in the
+// guardian's turn (RepointableActorRef.scala L112-121).
+#[test]
+fn system_actor_whose_mailbox_throws_fails_its_initialization() {
+  let mut system = catching_error_mailbox_system("ThrowingSystemActorMailbox");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let attached = system.system_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX), "service");
+  let attached = attached.expect("the handle returns before the system guardian starts the actor");
+
+  assert_failed_initialization(&mut system, &attached, &starts);
+}
+
+// A weak handle that names a guardian as the parent attaches the child as
+// `attachChild` does, for `/user` and for `/system` alike.
+#[test]
+fn weak_handle_child_of_a_guardian_whose_mailbox_throws_fails_its_initialization() {
+  for guardian in ["user", "system"] {
+    let mut system = catching_error_mailbox_system("ThrowingWeakGuardianChildMailbox");
+    let parent = if guardian == "user" { system.guardian() } else { system.system_guardian() };
+    let starts = Arc::new(AtomicUsize::new(0));
+    let attached = system.downgrade().try_spawn_child(
+      &parent,
+      counting_props(&starts).with_mailbox(ERROR_MAILBOX),
+      Some("child"),
+      SupervisorStrategy::default_strategy(),
+    );
+    let attached = attached.expect("the handle returns before the guardian starts the actor");
+
+    assert_failed_initialization(&mut system, &attached, &starts);
+  }
+}
+
+// The child of `systemActorOf` starts when the system guardian takes its
+// `Supervise`, which logs `now supervising` there (ActorCell.scala L730-733,
+// `handleSupervise`), not before the handle returns.
+#[test]
+fn system_actor_is_supervised_in_the_system_guardians_turn() {
+  let setup = ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_lifecycle(true));
+  let mut system = ActorSystem::with_setup("SystemActorSupervisedInTurn", Arc::new(ChannelBoundary::new()), setup);
+  let supervising = Arc::new(Mutex::new(Vec::new()));
+  let listener = system.function_ref("supervising", {
+    let supervising = Arc::clone(&supervising);
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<Debug>() {
+        if event.message().starts_with("now supervising") {
+          supervising.lock().unwrap().push(event.message().to_string());
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Debug>()));
+  system.run_until_idle();
+  supervising.lock().unwrap().clear();
+  let starts = Arc::new(AtomicUsize::new(0));
+
+  let attached = system.system_actor_of(counting_props(&starts), "service").expect("the handle returns");
+
+  assert!(supervising.lock().unwrap().is_empty(), "the system guardian has not taken the Supervise yet");
+  system.run_until_idle();
+  assert_eq!(*supervising.lock().unwrap(), vec![format!("now supervising {attached}")]);
+  assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+// A pool `systemActorOf` attaches creates its routees in the system
+// guardian's turn, so a routee whose queue throws fails the system guardian,
+// whose root supervisor stops it and the system (ActorRefProvider.scala
+// L525-529).
+#[test]
+fn system_pool_whose_routee_mailbox_throws_fails_the_system_guardian() {
+  let mut system = mailbox_system("ThrowingSystemRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
+  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let starts = Arc::new(AtomicUsize::new(0));
+  let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
+  let errors = collect_errors(&mut system);
+
+  let head = system.system_actor_of(props, "pool").expect("the handle returns before the routees are created");
+  assert!(!system.is_terminated(), "nothing fails before the system guardian's turn");
+  system.run_until_idle();
+
+  let errors = errors.lock().unwrap();
+  let first = errors.first().expect("the guardian's failure is logged");
+  assert_eq!(first.cause_name(), Some("ConfigurationException"));
+  assert_eq!(first.message(), "guardian failed, shutting down system");
+  assert!(system.is_actor_terminated(&head), "the head never starts");
+  assert!(system.is_terminated(), "the failed system guardian shuts the system down");
+  assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+// A system that terminates before the system guardian takes a child's
+// `Supervise` releases the unstarted child and ends: the guardian never waits
+// for a child that never started.
+#[test]
+fn terminating_before_the_system_guardians_turn_releases_the_unstarted_child() {
+  let mut system = catching_error_mailbox_system("TerminateBeforeSystemTurn");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let attached = system.system_actor_of(counting_props(&starts), "service").expect("the handle returns");
+
+  system.terminate();
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "the system ends");
+  assert!(system.is_actor_terminated(&attached));
 }
 
 // A router head whose queue threw is a plain cell in Pekko (`initWithFailure`),

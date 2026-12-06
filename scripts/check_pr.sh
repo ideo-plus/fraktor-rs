@@ -10,11 +10,20 @@
 # At most the number in ~/.config/heavy-queue/slots (default 3) of heavy runs
 # proceed at once on the machine; the rest wait in order and print their
 # position. Changing that file changes the limit for the runs already waiting.
-# FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. The queue
-# (scripts/check_pr_queue.py, installed as heavy-queue by scripts/install_heavy_queue.sh) is shared
-# with the other heavy jobs on the machine, and a run waits while a
-# `heavy-queue run --exclusive` measurement runs.
-# `python3 scripts/check_pr_queue.py status` lists the running and waiting runs.
+# FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. A run waits through
+# the machine's `heavy-queue run` (installed by scripts/install_heavy_queue.sh,
+# docs/design/heavy-queue.md), so the queue is shared with the other heavy jobs
+# on the machine and judged by whatever copy the machine has installed; a run
+# waits while a `heavy-queue run --exclusive` measurement runs. Without
+# heavy-queue on PATH it waits through this repository's scripts/check_pr_queue.py
+# instead (#1601).
+# `heavy-queue status` lists the running and waiting runs.
+#
+# Where heavy-queue-remote-check is on PATH, the run goes to a throwaway
+# container on a Spark host instead, and only committed history is sent; it
+# falls back to the Mac's queue (with FRAKTOR_CHECK_PR_LOCAL=1) for uncommitted
+# files, an unreachable or busy host, low memory, or a run cut short (#1626).
+# FRAKTOR_CHECK_PR_LOCAL=1 bash scripts/check_pr.sh runs on the Mac directly.
 #
 # Usage:
 #   bash scripts/check_pr.sh [--all]
@@ -36,6 +45,13 @@ done
 if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   python3 scripts/local_rust_pause_guard.py
 
+  # A machine with heavy-queue-remote-check (j5ik2o/heavy-queue, remote-check/)
+  # runs this script for HEAD in a throwaway container on a Spark host. When it
+  # cannot, it comes back here with FRAKTOR_CHECK_PR_LOCAL=1 (#1626).
+  if [ -z "${FRAKTOR_CHECK_PR_LOCAL:-}" ] && command -v heavy-queue-remote-check >/dev/null 2>&1; then
+    exec heavy-queue-remote-check --repo "$repo_root" "$@"
+  fi
+
   if ! command -v cargo >/dev/null 2>&1; then
     echo "error: 'cargo' is required for Rust gates. Install Rust (rustup) and rerun: bash scripts/check_pr.sh" >&2
     exit 2
@@ -47,6 +63,10 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   fi
 
   export FRAKTOR_CHECK_PR_QUEUED=1
+  if command -v heavy-queue >/dev/null 2>&1; then
+    exec heavy-queue run -- bash "$repo_root/scripts/check_pr.sh" "$@"
+  fi
+  echo "info: heavy-queue is not on PATH; waiting through scripts/check_pr_queue.py (bash scripts/install_heavy_queue.sh installs it)" >&2
   exec python3 scripts/check_pr_queue.py run -- bash "$repo_root/scripts/check_pr.sh" "$@"
 fi
 

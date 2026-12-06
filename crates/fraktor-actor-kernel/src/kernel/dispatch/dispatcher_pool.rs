@@ -122,19 +122,27 @@ impl DispatcherPool {
     }
   }
 
-  /// Takes the tickets of every slot that were kept, by slot.
-  pub(crate) fn take_parked(&self) -> Vec<(usize, usize)> {
+  /// Returns the slots that keep a ticket, without walking the slots when
+  /// none does.
+  pub(crate) fn parked_slots(&self) -> Vec<usize> {
     if self.parked_total.load(Ordering::Acquire) == 0 {
       return Vec::new();
     }
+    let parked = self.parked.lock();
+    parked.iter().enumerate().filter(|(_, count)| **count > 0).map(|(slot, _)| slot).collect()
+  }
+
+  /// Takes one ticket kept for `slot`, returning whether there was one.
+  pub(crate) fn unpark(&self, slot: usize) -> bool {
     let mut parked = self.parked.lock();
-    self.parked_total.store(0, Ordering::Release);
-    parked
-      .iter_mut()
-      .enumerate()
-      .filter(|(_, count)| **count > 0)
-      .map(|(slot, count)| (slot, core::mem::take(count)))
-      .collect()
+    match parked.get_mut(slot) {
+      | Some(count) if *count > 0 => {
+        *count -= 1;
+        self.parked_total.fetch_sub(1, Ordering::AcqRel);
+        true
+      },
+      | _ => false,
+    }
   }
 
   /// Returns the slot of the executor that runs the work of no mailbox.

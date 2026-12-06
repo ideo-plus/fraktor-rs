@@ -1,6 +1,6 @@
 # heavy-queue：マシン全体の重い処理の順番待ち
 
-heavy-queue は、重いコマンドを、マシン全体の列が枠を渡したときだけ走らせる道具です（#1317・#1474・#1504）。fraktor-rs の `scripts/check_pr.sh` も、ほかのリポジトリの重い検査や計測も、同じ列で順番を待ちます。Python 3 の標準ライブラリだけを使い、リポジトリに依存しません。
+heavy-queue は、重いコマンドを、マシン全体の列が枠を渡したときだけ走らせる道具です（#1317・#1474・#1504）。fraktor-rs の `scripts/check_pr.sh` も、ほかのリポジトリの重い検査や計測も、同じ列で順番を待ちます。 `scripts/check_pr.sh` は PATH にある `heavy-queue run` で順番を待ち、PATH に無いマシンでだけリポジトリの中の `scripts/check_pr_queue.py` で待ちます（#1601）。Python 3 の標準ライブラリだけを使い、リポジトリに依存しません。
 
 ## 使い方
 
