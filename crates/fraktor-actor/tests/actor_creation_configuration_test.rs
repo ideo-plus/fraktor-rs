@@ -203,6 +203,7 @@ fn system_accepts_dispatcher_definitions_aliases_and_equivalent_defaults() {
       Some("pekko.actor.mailbox.unbounded-control-aware-queue-based"),
       Some("pekko.actor.mailbox.bounded-control-aware-queue-based"),
       Some("pekko.actor.mailbox.logger-queue"),
+      Some("bounded-capacity:1"),
       Some("registered-mailbox"),
     ] {
       let starts = Arc::new(AtomicUsize::new(0));
@@ -235,7 +236,29 @@ fn unsupported_builtin_names_are_configuration_errors() {
   for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
     assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
   }
-  for id in ["bounded", "bounded-capacity:1"] {
+  for id in ["bounded"] {
+    assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
+  }
+}
+
+// `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) reads the capacity
+// of a `bounded-capacity:` name with `id.split(':')(1).toInt`, and
+// `BoundedMailbox` (`Mailbox.scala:737`) refuses a negative one, so a missing,
+// non-numeric, out-of-range or negative capacity throws inside
+// `ActorRefProvider.actorOf`, which wraps it in a `ConfigurationException`
+// (`ActorRefProvider.scala:713-725`). A capacity of zero passes the lookup, and
+// the `LinkedBlockingQueue` of the mailbox refuses it when the mailbox is
+// created, inside the same `try`.
+#[test]
+fn malformed_bounded_capacity_names_are_configuration_errors() {
+  let mut system = system();
+  for id in [
+    "bounded-capacity:",
+    "bounded-capacity:x",
+    "bounded-capacity:-1",
+    "bounded-capacity:0",
+    "bounded-capacity:2147483648",
+  ] {
     assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
   }
 }

@@ -214,6 +214,22 @@ fn first_stash_overflow(system: &mut ActorSystem, actor: &ActorRef, attempts: us
   0
 }
 
+// `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a
+// `bounded-capacity:N` name into `BoundedMailbox(N, Duration.Zero)` without
+// reading the configuration: the queue holds N messages whatever
+// `default-mailbox` sets, and with a zero push time-out the next one goes to
+// dead letters (`Mailbox.scala:584-591`).
+#[test]
+fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
+  let mut system = system(fixture(), Dispatchers::default());
+  for capacity in [1, 3, 5] {
+    let (props, _) = recorder::<Bounded>();
+    let name = format!("bounded-capacity:{capacity}");
+    let actor = system.try_actor_of(props.with_mailbox(&name), None).expect("a bounded queue satisfies Bounded");
+    assert_eq!(first_dead_letter(&mut system, &actor, capacity + 2), capacity + 1, "{name}");
+  }
+}
+
 #[test]
 fn actor_requirements_select_the_reference_queues() {
   let mut settings = fixture();
