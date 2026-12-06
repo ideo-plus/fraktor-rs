@@ -8,6 +8,11 @@ on:
     # Weekly Sunday 03:00 JST (Saturday 18:00 UTC).
     - cron: "0 18 * * 6"
   workflow_dispatch:
+    inputs:
+      spec:
+        description: "Run the full verification of this spec only (a path in quint-verify.json); empty runs every spec."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -117,15 +122,45 @@ jobs:
             exit 1
           fi
 
-  quint-verify-full:
-    name: Quint Verify (Full)
+  quint-full-specs:
+    name: Quint Full specs
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      specs: ${{ steps.specs.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: List the registered specs
+        id: specs
+        env:
+          SPEC: ${{ inputs.spec }}
+        run: |
+          python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" ${SPEC:+--spec "$SPEC"}
+          python3 -c 'import json, sys; print("specs=" + json.dumps([s["spec"] for s in json.load(open(sys.argv[1]))["specs"]]))' \
+            "$RUNNER_TEMP/quint-verify.json" >> "$GITHUB_OUTPUT"
+
+  # One job per spec, so a slow spec no longer shares the 45 minutes with all
+  # the others (#1477). It runs on the ephemeral self-hosted runners (#1469)
+  # once a week, out of GitHub's runner limit; max-parallel leaves runners
+  # for the merge queue's quint parts. A job with the self-hosted labels never
+  # falls back, so if those runners are down, replace them with ubuntu-latest.
+  quint-verify-full:
+    name: Quint Verify (Full)
+    needs: quint-full-specs
+    runs-on: [self-hosted, linux, ARM64, fraktor]
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        spec: ${{ fromJSON(needs.quint-full-specs.outputs.specs) }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Assemble the Quint verify manifest
-        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json"
+        env:
+          SPEC: ${{ matrix.spec }}
+        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" --spec "$SPEC"
       - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
         with:
           manifest: ${{ runner.temp }}/quint-verify.json
