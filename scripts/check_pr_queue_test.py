@@ -8,7 +8,10 @@ HEAVY_QUEUE_UNDER_TEST points the suite at another copy, such as
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
+import importlib.util
+import json
 import os
 import shutil
 import signal
@@ -41,6 +44,32 @@ def wait_until(condition: Callable[[], bool]) -> None:
         if time.monotonic() > deadline:
             raise AssertionError("timed out")
         time.sleep(0.05)
+
+
+def load_queue_module():
+    spec = importlib.util.spec_from_loader("heavy_queue_under_test", loader=None)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(QUEUE.read_text(encoding="utf-8"), str(QUEUE), "exec"), module.__dict__)
+    return module
+
+
+def start_order(queue, tickets: list, limit: int) -> list[str]:
+    """Start tickets as the queue would; when every slot is full, the run that started first ends."""
+    tickets, order = list(tickets), []
+    while any(not ticket.started for ticket in tickets):
+        startable = [i for i in range(len(tickets)) if not tickets[i].started and queue.may_start(tickets, i, limit)]
+        if startable:
+            index = startable[0]
+            tickets[index] = dataclasses.replace(tickets[index], started=True)
+            order.append(tickets[index].name)
+        else:
+            first = next(name for name in order if any(t.name == name for t in tickets))
+            tickets = [t for t in tickets if t.name != first]
+    return order
+
+
+def ticket(queue, name: str, repo: str, exclusive: bool = False):
+    return queue.Ticket(name, 1, "/w", 0.0, exclusive, None, False, False, repo)
 
 
 class CheckPrQueueTest(unittest.TestCase):
@@ -254,17 +283,31 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertIn(f"実行中: pid {a.pid}", listing)
         self.assertIn(f"実行中: pid {b.pid}", listing)
 
-    def test_status_does_not_judge_a_ticket_of_an_older_copy(self) -> None:
+    def test_status_shows_a_ticket_without_a_marker_as_running_while_its_owner_has_a_child(self) -> None:
         self.queue.mkdir()
-        legacy = self.queue / f"{1:020d}-{os.getpid()}.ticket"
-        legacy.write_text(f'{{"pid": {os.getpid()}, "worktree": "/old", "enqueued": 0}}', encoding="utf-8")
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        older = self.queue / f"{1:020d}-{os.getpid()}.ticket"
+        older.write_text(
+            f'{{"pid": {os.getpid()}, "worktree": "/older", "enqueued": 0, "requested": null}}', encoding="utf-8",
+        )
+        with older.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = self.status_listing()
+        self.assertIn(f"実行中: pid {os.getpid()} /older", listing)
+
+    def test_status_shows_a_ticket_of_an_older_copy_as_waiting_while_its_owner_has_no_child(self) -> None:
+        self.queue.mkdir()
+        owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(owner.wait)
+        self.addCleanup(owner.kill)
+        legacy = self.queue / f"{1:020d}-{owner.pid}.ticket"
+        legacy.write_text(f'{{"pid": {owner.pid}, "worktree": "/old", "enqueued": 0}}', encoding="utf-8")
         with legacy.open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            listing = subprocess.run(
-                [sys.executable, str(QUEUE), "status"], env=self.env(1),
-                capture_output=True, text=True, check=True,
-            ).stdout
-        self.assertIn("旧版の札（実行中か順番待ちかは分からない）: pid", listing)
+            listing = self.status_listing()
+        self.assertIn(f"順番待ち 1 番目: pid {owner.pid} /old", listing)
         self.assertNotIn("実行中: pid", listing)
 
     def fake_cargo(self, name: str) -> tuple[list[str], dict[str, str], Path]:
@@ -390,6 +433,61 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("1 以上の整数にしてください", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_the_1530_queue_gives_another_repository_the_second_slot(self) -> None:
+        queue = load_queue_module()
+        repos = ["fraktor", "fraktor", "takt", "takt", *["fraktor"] * 16, "takt", "takt"]
+        tickets = [ticket(queue, f"{i:02d}-{repo}", f"o/{repo}") for i, repo in enumerate(repos)]
+        order = start_order(queue, tickets, limit=2)
+        takt = [position for position, name in enumerate(order, 1) if name.endswith("takt")]
+        self.assertEqual(takt[0], 2)
+        self.assertLessEqual(takt[-1], 8)
+        self.assertEqual(sorted(order), sorted(t.name for t in tickets))
+
+    def test_one_repository_alone_uses_every_slot_in_order(self) -> None:
+        queue = load_queue_module()
+        tickets = [ticket(queue, f"{i:02d}", "o/fraktor") for i in range(5)]
+        self.assertTrue(queue.may_start(tickets, 0, 3))
+        running = [dataclasses.replace(t, started=i < 2) for i, t in enumerate(tickets)]
+        self.assertEqual([queue.may_start(running, i, 3) for i in range(2, 5)], [True, False, False])
+
+    def test_an_exclusive_ticket_is_not_pushed_back_by_fair_order(self) -> None:
+        queue = load_queue_module()
+        repos = ["fraktor", "fraktor", "takt", *["fraktor"] * 6, *["takt"] * 3]
+        tickets = [ticket(queue, f"{i:02d}-{repo}", f"o/{repo}") for i, repo in enumerate(repos)]
+        tickets.insert(3, ticket(queue, "03x-exclusive", "o/bench", exclusive=True))
+        self.assertFalse(queue.may_start(tickets, 3, 2))
+        order = start_order(queue, tickets, limit=2)
+        self.assertEqual(order[3], "03x-exclusive")
+        self.assertEqual(order[:3], ["00-fraktor", "02-takt", "01-fraktor"])
+
+    def run_in_git(self, setup: list[list[str]]) -> dict:
+        repo = self.workspace / "repo"
+        repo.mkdir()
+        for command in setup:
+            subprocess.run(command, cwd=repo, check=True, capture_output=True)
+        record = self.workspace / "record.json"
+        reader = f"import glob, shutil; shutil.copy(glob.glob({str(self.queue / '*.ticket')!r})[0], {str(record)!r})"
+        subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", reader],
+            env=self.env(1), cwd=repo, check=True, timeout=TIMEOUT,
+        )
+        return json.loads(record.read_text(encoding="utf-8"))
+
+    def test_the_repository_is_the_owner_and_name_of_origin(self) -> None:
+        for url in ("git@github.com:Ideo-Plus/Fraktor-RS.git", "https://github.com/ideo-plus/fraktor-rs"):
+            with self.subTest(url=url):
+                shutil.rmtree(self.workspace / "repo", ignore_errors=True)
+                record = self.run_in_git([["git", "init", "-q"], ["git", "remote", "add", "origin", url]])
+                self.assertEqual(record["repo"], "ideo-plus/fraktor-rs")
+
+    def test_without_origin_the_repository_is_the_git_common_directory(self) -> None:
+        record = self.run_in_git([["git", "init", "-q"]])
+        self.assertEqual(record["repo"], str((self.workspace / "repo" / ".git").resolve()))
+
+    def test_outside_git_the_repository_is_the_working_directory(self) -> None:
+        record = self.run_in_git([])
+        self.assertEqual(record["repo"], str((self.workspace / "repo").resolve()))
 
 if __name__ == "__main__":
     unittest.main()
