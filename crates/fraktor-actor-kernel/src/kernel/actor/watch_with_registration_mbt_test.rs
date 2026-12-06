@@ -130,7 +130,7 @@ impl Fixture {
         *counted.lock() += 1;
       }
     });
-    if system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()) != Ok(true) {
+    if !system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()) {
       return Err(IllegalStateException::new("the error listener was not subscribed".into()).into());
     }
     let target = system.actor_of(Props::empty());
