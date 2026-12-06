@@ -6,7 +6,7 @@
 # - render（読むだけ）：原典を準備して一覧を作り直し、差があれば一覧を artifact に出す。
 # - publish（書き込む）：main をもう一度 checkout し（原典の準備も npm ci もしない）、artifact の一覧だけを置いて、
 #   題が spec_port_gaps_guard.REFRESH_TITLE の 1 コミットにし、run ごとに新しいブランチ
-#   chore/spec-port-gaps-refresh-<run id> へ push する。前の run のブランチは消す（開いた作り直しの PR も閉じる）。
+#   chore/spec-port-gaps-refresh-<run id>-<試行> へ push する。前の run のブランチは消す（開いた作り直しの PR も閉じる）。
 #   既にあるブランチは更新しない（GITHUB_TOKEN の push は workflow を起こさないので、PR を開いたブランチを
 #   更新すると、新しい head に必須の検査が付かない）。差が無い run も、前の run のブランチは消す。
 # PR は作らない（GITHUB_TOKEN では PR を作れず、作れても CI が起きない）。PR は担当（中将）の定時の作業が、
@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           prefix=chore/spec-port-gaps-refresh-
-          branch="${prefix}${GITHUB_RUN_ID}"
+          branch="${prefix}${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           earlier=$(git ls-remote --heads "$remote" "refs/heads/${prefix}*" | awk '{print $2}')
           if [ "$CHANGED" = true ]; then
             title=$(python3 -c 'import sys; sys.path.insert(0, "ledger/tools"); import spec_port_gaps_guard as g; print(g.REFRESH_TITLE)')
@@ -107,9 +107,13 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git switch -c "$branch"
             git add -- docs/baseline/v2.0.0-spec-port-gaps.md
-            git commit -q -m "$title" -m "定時の作り直し（.github/workflows/spec-port-gaps.yml、run ${GITHUB_RUN_ID}、main $(git rev-parse --short HEAD~1)）。"
-            git push "$remote" "HEAD:refs/heads/${branch}"
-            echo "差を ${branch} に push した。PR の題は「${title}」で始める。" >> "$GITHUB_STEP_SUMMARY"
+            if git diff --cached --quiet; then
+              echo "render の後に main が同じ一覧になった。push しない。" >> "$GITHUB_STEP_SUMMARY"
+            else
+              git commit -q -m "$title" -m "定時の作り直し（.github/workflows/spec-port-gaps.yml、run ${GITHUB_RUN_ID}、main $(git rev-parse --short HEAD~1)）。"
+              git push "$remote" "HEAD:refs/heads/${branch}"
+              echo "差を ${branch} に push した。PR の題は「${title}」で始める。" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
           for ref in $earlier; do
             git push "$remote" --delete "${ref#refs/heads/}"

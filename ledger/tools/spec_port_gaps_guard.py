@@ -52,7 +52,7 @@ def resolve_base(repo: Path, explicit: str | None, event: str | None) -> str:
     candidates = [explicit, first_parent(repo) if event == "pull_request" else None, os.environ.get("MBT_BASE_SHA")]
     for sha in candidates:
         if sha and sha != ZERO_SHA:
-            return sha
+            return ensure_commit(repo, sha)
     for ref in ("refs/remotes/origin/main", "refs/heads/main"):
         found = git(repo, "merge-base", "HEAD", ref, check=False)
         if found.returncode == 0:
@@ -61,9 +61,21 @@ def resolve_base(repo: Path, explicit: str | None, event: str | None) -> str:
 
 
 def differs(repo: Path, against: str) -> bool:
-    """作業ツリーか index の一覧が `against` と違うか。"""
-    return any(git(repo, "diff", "--quiet", *cached, against, "--", GAPS, check=False).returncode != 0
-               for cached in ((), ("--cached",)))
+    """作業ツリーか index の一覧が `against` と違うか。比べられないときは止まる（変更ありと取り違えない）。"""
+    found = False
+    for cached in ((), ("--cached",)):
+        result = git(repo, "diff", "--quiet", *cached, against, "--", GAPS, check=False)
+        if result.returncode not in (0, 1):
+            raise SystemExit(f"{against[:12]} と比べられない: {result.stderr.strip()}")
+        found = found or result.returncode == 1
+    return found
+
+
+def ensure_commit(repo: Path, sha: str) -> str:
+    """浅い checkout に base のコミットが無ければ取ってくる。"""
+    if git(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
+        git(repo, "fetch", "--no-tags", "--depth=1", "origin", sha, check=False)
+    return sha
 
 
 def pull_request_head(event_path: str | None) -> tuple[str | None, bool]:

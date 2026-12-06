@@ -141,6 +141,10 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.errors(self.repo, main, "pull_request", "feature", True), [])
         self.assertTrue(guard.errors(self.repo, self.base, "pull_request", "feature", True))
 
+    def test_a_base_that_cannot_be_read_stops_instead_of_reporting_a_change(self):
+        with self.assertRaises(SystemExit):
+            guard.errors(self.repo, "1" * 40, "pull_request", "feature", True)
+
     def test_the_command_exits_non_zero_on_a_rewrite(self):
         self.write(guard.GAPS, SUMMARY.replace("41", "42"))
         self.commit("feat: e を移す")
