@@ -11,7 +11,7 @@ pstack:correct の結果（`correct-report-20261206.md` の §1）は、型 3「
 - 移す順と、各段の安全網
 - 過去の bug それぞれについて、この形で起き得なくなるかどうか
 
-先に結論を書く。11 件のうち、入口を1つにすることで構造として起き得なくなるのは 5 件である（#707・#708・#836・#983・#737 の場合 3）。#1142・#849 は「誰が駆動するか」の問題、#705・#772・#775 は一時的な返信アドレスの止め方（型 4 に近い）、#709 は子の一覧の問題である。この 6 件はこの形でも根が残るので、§7 で分けて書く。なお、報告の §1 は #849 を「一時的な差として登録してから計画どおり直したもので、対策の対象にしない」としながら、型 3 の根拠にも数えている。この食い違いは §7 にも記す。
+先に結論を書く。11 件のうち、入口を1つにすることで、直しで足した guard ごと要らなくなるのは 3 件と 1 つの場合である（#707・#708・#836 と、#737 の場合 3）。#983 は guard が消えるのではなく、1か所に寄る。残る 6 件と #737 の場合 1・2・4 は、この形でも根が残る。#1142・#849 は「誰が駆動するか」の問題、#705・#772・#775 は一時的な返信アドレスの止め方（型 4 に近い）、#709 は子の一覧の問題、#737 の場合 1・2 は使い回した permit の境で panic に気づく問題である。§7 で分けて書く。なお、報告の §1 は #849 を「一時的な差として登録してから計画どおり直したもので、対策の対象にしない」としながら、型 3 の根拠にも数えている。この食い違いは §7 にも記す。
 
 ## 2. 原典 v2.0.0 の終了の流れ
 
@@ -80,7 +80,7 @@ pstack:correct の結果（`correct-report-20261206.md` の §1）は、型 3「
 
 ### 3.3 後片付け（finisher）
 
-`stop_all`（`:7650`）の呼び元は4つある。
+`stop_all`（`:7650`）の呼び元は3か所ある。3 は2つの関数から呼ばれる。
 
 1. `finish_system_guardian`（`:3956`）
 2. `terminate_system` の `SystemFirst` の枝（`:7486`）
@@ -95,9 +95,9 @@ pstack:correct の結果（`correct-report-20261206.md` の §1）は、型 3「
 
 ### 3.5 終了を表す状態
 
-終了の状態は、`ExecutorState` の 14 個の欄と、`SharedTables` の 2 つの atomic に散っている。
+終了の状態は、`ExecutorState` の 17 個の欄と、`SharedTables` の 2 つの atomic に散っている。
 
-- `ExecutorState`（`:1008-1075`）：`terminating_system`、`termination_reserved`、`in_run_depth`、`driving_termination_callbacks`、`fatal_delivery`（4値、`:1099`）、`user_guardian_stopping`、`user_guardian_told`、`system_guardian_stopping`、`system_guardian_told`、`system_guardian_phase`（3値、`:668`）、`system_guardian_down`、`root_guardian_down`、`termination_order`、`pending_termination_completion`、`boundary_close_attempted`
+- `ExecutorState`（`:1008-1075`）：`terminating_system`、`termination_reserved`、`in_run_depth`、`driving_termination_callbacks`、`fatal_delivery`（4値、`:1099`）、`user_guardian_stopping`、`user_guardian_told`、`user_guardian_down`、`system_guardian_stopping`、`system_guardian_told`、`system_guardian_phase`（3値、`:668`）、`system_guardian_down`、`root_guardian_told`、`root_guardian_down`、`termination_order`、`pending_termination_completion`、`boundary_close_attempted`
 - `SharedTables`（`:1267-1268`）：`routes_closed`、`fatal`
 
 組み合わせのほとんどは意味を持たない。たとえば `terminating_system && termination_reserved`、`fatal && fatal_delivery == Idle`。#983 は、`stop_all` が冒頭で `fatal` を戻したあとに巻き戻り、どの欄も「終わりかけ」を表さなくなった状態だった。
@@ -110,7 +110,12 @@ fraktor には、もう原典の形に近い道がある。guardian の停止の
 2. 子の終了の通知を処理するたびに `check_guardian_branch_progress`（`:3511`。呼び元は `:5409`・`:5890`・`:6568`）が呼ばれ、`/user` が空になったら予約する。
 3. 最外の run の終わりで、予約を消費する。
 
-これは通知で進む道で、受信の中から始まっても、受信が戻ってから進む。
+これは通知で進む道で、受信の中から始まっても、受信が戻ってから進む。ただし、今この道が通知で進めるのは、`/user` の段と、`/system` か root が失敗したときの最初の `/system` の段（`system_ready`）だけである。次の4つの限りがある。
+
+- `check_guardian_branch_progress` は、`terminating_system` が立っている間は何もせずに戻る（`:3515-3517`）。
+- 進む条件は `/user` にセルを持つ子が残っていないこと（`has_cell_children`）で、関数参照・待ちの関数参照・`ref_parents` を見る `branch_complete` ではない。
+- `stop_user_guardian` が止めるのはトップレベルのアクター（`top_level_actors()`）だけである。関数参照・待ちの関数参照の停止は `stop_branch`（`:7520`）にしかない。
+- フックの後の `/system` の段と root の段には、通知で進む道が無い。予約を消費した `terminate_system` が同期で押し切る。
 
 一方、`ActorSystem::terminate` はこの道を通らない。`terminate_system` が、呼んだ文脈の中で次のすべてを同期で行う。
 
@@ -177,8 +182,9 @@ pub(crate) enum EndStage {
   Finishing,       // root が止まり終えた。区切りで finish_termination を待つ
 }
 
-/// 「区切り」の証。最外の permit の外側と、callback の駆動の末尾でだけ作れる。
-pub(crate) struct SettlePoint<'a> { _shared: &'a SharedTables }
+/// 「区切り」の証。最外の permit の work が戻った後でだけ作れる。
+/// gated_executor.rs に置き、HolderRecord を消費する口からしか作らない。
+pub(crate) struct SettlePoint<'a> { _gate: &'a GatedExecutor }
 
 impl SharedTables {
   /// 唯一の始める口。Running なら Ending に移し、order の最初の guardian に止まれと送る。
@@ -190,7 +196,20 @@ impl SharedTables {
 }
 ```
 
-`SettlePoint` は `executor` モジュールの中でだけ作れる型にする。そのうえで、作る場所を `with_permit` の後半と `drive_termination_callbacks` の末尾の2か所に限る。こうすると、受信の中や callback の中から `finish_termination` を呼ぶコードは、コンパイルが通らなくなる。#708・#836 の形は書けなくなる。
+**区切りは1か所にする。** 区切りは `with_permit`（`:9375`）の後半、`work` が戻った後の1か所だけにする。今は区切りが3か所に散っている。
+
+- `with_permit` の冒頭（`:9388`）
+- 最外の run の終わりの `settle_after_run`（`:7054`）
+- callback の駆動の末尾（`:6445`、`in_run_depth == 0` のとき）
+
+受信も、関数参照の終了 callback（`WeakActorSystem::on_termination`）も、すべて `work` の中で走る。そのため `work` が戻った時点では、この系の利用者のコードはスタックに残っていない。この1か所に寄せれば、`in_run_depth` と `driving_termination_callbacks` を区切りの判定に使う必要がなくなる。どちらも #820・#841 で足した例外である。使い回した permit（`with_reused_permit`、`:9356`）は最外でないので、区切りを作らない。
+
+**型だけでは足りない。** `executor_value.rs` は1つのモジュールなので、`SettlePoint` の作り方をモジュールの私有にしても、同じファイルの中のコードは止められない。そこで次の2つを組み合わせる。
+
+- `SettlePoint` を `gated_executor.rs` に置く。作る口は `HolderRecord`（`gated_executor.rs:106` の `record_holder` が返す）を消費する1つだけにする。`executor_value.rs` からは作れない。
+- `finish_termination` の呼び元が1か所であることを、検査（syn-check の規則か試験）で固定する（§8.3）。
+
+この2つで、受信の中や callback の中から系を終えるコードは書きにくくなり、書けば検査で落ちる。#708・#836・#707 は、この同じ1つの理由で起き得なくなる。
 
 ### 5.3 各入口の行き先
 
@@ -208,9 +227,14 @@ impl SharedTables {
 
 ### 5.4 枝の止まりを、見張るのでなく通知で知る
 
-- `drive_branch` は、枝が空になるまで仕事を回して見張っていた。これをやめる。
-- 枝の止まりは、`check_guardian_branch_progress` が通知の処理の中で判定する。この関数は今も、ふつうの guardian の停止のために動いている。stage はそこで進める。
-- 実行中のアクターのセルが外にあっても、そのアクターの `Terminate` は受信が戻ってから処理される。その通知で stage が進むので、「4回空回りしたら抜ける」上限は要らない。
+`drive_branch` は、枝が空になるまで仕事を回して見張っていた。これをやめ、枝の止まりは通知の処理の中で判定する。実行中のアクターのセルが外にあっても、そのアクターの `Terminate` は受信が戻ってから処理され、その通知で stage が進む。そのため「4回空回りしたら抜ける」上限は要らない。
+
+§4 の限りのとおり、今の通知の道でこれを全部受けることはできない。次の4つは新しく作る仕事である。
+
+1. **止める側と見張る側を分ける。** `stop_branch`（`:7520`）は、枝の下のアクター・関数参照・待ちの関数参照に止まれと送るだけの関数として残す。stage が `StoppingFirst`・`StoppingSecond`・`StoppingRoot` に入るときに1回呼ぶ。関数参照を止めるのは今と同じ `stop_function_refs_of` で、原典の `finishTerminate` の `stopFunctionRefs`（`dungeon/FaultHandling.scala:247-280`）に当たる。
+2. **判定を3つの枝にそろえる。** `check_guardian_branch_progress` を、`/user`・`/system`・root のどれについても `branch_complete` で判定する形に広げる。今の `has_cell_children` では、関数参照の残りを見落とす。
+3. **早く戻る判定を消す。** `terminating_system` の間に何もせずに戻る判定（`:3515-3517`）は、`SystemLifecycle` に置き換わるので消す。
+4. **新しい段を作る。** フックの後の `/system` の段と root の段は、今は同期で押し切っている。これを通知で進める段として新しく作る。root が止まり終えたら stage を `Finishing` にする。原典の bubble walker の `stop()` に当たる。
 
 ## 6. 移す順
 
@@ -220,10 +244,10 @@ impl SharedTables {
 |---|---|---|---|
 | S0 | 原典 `ActorSystemSpec` の終了のケースを先に移す。ledger の `actor-tests:ActorSystemSpec` は 20 件のうち移植済み 1 件（`ledger/nodes.yaml:1195`）。対象は 215・237・253・266・275・331・339・376 行のケース。`tests_not_counted` の deferred の 4 件を数えるようにする | 新しい RED。CI で確かめる | ― |
 | S1 | 3.5 の欄を `SystemLifecycle` に置き換える。振る舞いは変えない | `system_termination.qnt`、`terminate_from_receive.qnt`、`termination_callback_end.qnt`、`fatal_delivery.qnt`、`fatal_delivery_contexts.qnt`、`fatal_stop_unwind.qnt`、`actor_system_close.qnt`、`boundary_close.qnt` の MBT 再生と、S0 の試験 | ― |
-| S2 | `finish_termination` と `SettlePoint` を入れ、`stop_all` の呼び元を1つにする。`stop_all_marking_fatal_on_unwind` と `FatalOnUnwind` の受けを1つにまとめる | `fatal_stop_unwind.qnt`（#983 の bug の action を、そのまま負の対照に使う） | 致命の経路だけ guard が無い形 |
-| S3 | `begin_termination` を入れる。guardian の停止と予約（`reserve_termination`、`termination_reserved`）をそこへ移す | `system_termination.qnt`、`child_terminated_siblings.qnt` | ― |
-| S4 | `terminate_system` の同期の押し切り（`drive_branch`、`deliver_pending_notices`、`drive_termination_hooks`）を消し、`ActorSystem::terminate` を `begin_termination` に替える。`in_run_depth > 0 \|\| driving_termination_callbacks` の例外も消す | `terminate_from_receive.qnt`（#708 の `reenterTerminateBugAtOnce`）、`termination_callback_end.qnt`（#836 の `terminateBugEnds`）、`actor_system_close.qnt`、`tokio_tick_shutdown.qnt` | 受信と callback の中で「その場で終える」action が、型の上で書けなくなる |
-| S5 | 致命の経路を `begin_termination(Fatal)` にまとめる。`finish_fatal_termination` と `FatalDelivery` の `ShutdownRequested` を消す | `fatal_delivery.qnt`、`fatal_delivery_contexts.qnt`（#737 の4つの場合） | 場合 1〜3 の「始めない」 |
+| S2 | `finish_termination` と `SettlePoint` を入れ、`stop_all` の呼び元を1つにする。区切りを `with_permit` の後半の1か所に寄せる。`stop_all_marking_fatal_on_unwind` と `FatalOnUnwind` の受けを1つにまとめる | `fatal_stop_unwind.qnt`（#983 の bug の action を、そのまま負の対照に使う）、`termination_callback_end.qnt` | 致命の経路だけ guard が無い形 |
+| S3 | `begin_termination` を入れる。guardian の停止と予約（`reserve_termination`、`termination_reserved`）をそこへ移す。§5.4 の新しい仕事（止める側と見張る側の分離、3つの枝の `branch_complete` の判定、フックの後の `/system` の段と root の段）を作る | `system_termination.qnt`、`child_terminated_siblings.qnt` | ― |
+| S4 | `terminate_system` の同期の押し切り（`drive_branch`、`deliver_pending_notices`、`drive_termination_hooks`）を消し、`ActorSystem::terminate` を `begin_termination` に替える。`in_run_depth > 0 \|\| driving_termination_callbacks` の例外も消す | `terminate_from_receive.qnt`（#708 の `reenterTerminateBugAtOnce`）、`termination_callback_end.qnt`（#836 の `terminateBugEnds`）、`actor_system_close.qnt`、`tokio_tick_shutdown.qnt` | 受信と callback の中で「その場で終える」action（区切りの外の finish は、書けば §8.3 の検査で落ちる） |
+| S5 | 致命の経路を `begin_termination(Fatal)` にまとめる。`finish_fatal_termination` と `FatalDelivery` の `ShutdownRequested` を消す。使い回した permit の境で panic に気づく仕組み（`with_reused_permit`）は残す | `fatal_delivery.qnt`、`fatal_delivery_contexts.qnt`（#737 の4つの場合） | 場合 3 の「終了の最中は始めない」 |
 | S6 | CoordinatedShutdown を `terminate()` につなぐ（#1261 と同じ PR か、その後） | `coordinated_shutdown_tasks.qnt`、原典 `CoordinatedShutdownSpec` | ― |
 | S7 | 新しい Quint 仕様 `system_lifecycle.qnt` を1つ書く。始める口・通知・区切り・終える口を action にし、「`Closed` の前に callback の区間が開いていない」「`finish` は区切りでだけ取れる」を不変条件にする。S4 で役目を終えた `terminate_from_receive.qnt` は、ここに吸収するか残すかを決める（D3） | 新しい MBT と、壊した版を退ける負の対照 | ― |
 
@@ -239,10 +263,10 @@ impl SharedTables {
 | bug | 直し（main の commit） | 直しで足した guard | この形で | 根拠 |
 |---|---|---|---|---|
 | #708 | bcf05a41e（#820） | `terminate_system` の `in_run_depth > 0` で予約に回す | **消える** | 始める口は記録だけで、終える口は `SettlePoint` が要る。受信の中では `SettlePoint` を作れない。呼んだアクターの `Terminate` は受信の後に処理され、`postStop` も走る（原典 `Mailbox.scala:285-290`） |
-| #836 | 85912e414（#841） | `driving_termination_callbacks` で予約に回す | **消える** | 同じ理由。callback の駆動の末尾が区切りになる |
-| #707 | 8e0312288（#821） | callback の駆動の末尾で `settle_after_run`。`stop_all` は通常の終了ではキューを捨てない | **消える** | 完了を公開するのは `finish_termination` だけで、区切りでしか走らない。区切りの条件に「callback のキューが空」を入れる |
-| #983 | 217757790（#1297） | `stop_all_marking_fatal_on_unwind` | **消える** | `stop_all` の呼び元が1つになり、guard も1つになる。「ある道にだけ guard が無い」形が書けない。`fatal_stop_unwind.qnt` の bug の action は S2 の負の対照に使う |
-| #737 | d89b284f0（#738）、2f65c911a（#833） | 4つの場合の個別の扱い | **場合 1〜3 は消える。場合 4 は残る** | 始めることは記録だけなので、入れ子の permit・別の系・終了の最中でも、その場で始められる。場合 4（no_std で panic を捕まえられない）は環境の違いで、`docs/pekko-differences.md:86` の行のまま |
+| #836 | 85912e414（#841） | `driving_termination_callbacks` で予約に回す | **消える** | 同じ理由。関数参照の終了 callback は `with_permit` の `work` の中で走るので、区切り（`work` が戻った後）では callback はスタックに無い。`driving_termination_callbacks` を区切りの判定に使わなくなる |
+| #707 | 8e0312288（#821） | callback の駆動の末尾で `settle_after_run`（`:6445`）。`stop_all` は通常の終了ではキューを捨てない | **消える** | 区切りを `with_permit` の後半の1か所に寄せるので、callback の駆動の末尾の `settle_after_run` は消す。完了を公開するのは `finish_termination` だけで、区切りでしか走らない。`Finishing` に入る条件に「callback のキューが空」を入れるので、待たせた通知を捨てる形も無くなる。#708・#836 と同じ1つの理由である |
+| #983 | 217757790（#1297） | `stop_all_marking_fatal_on_unwind` | **1か所に寄る** | guard は消えない。`stop_all` の呼び元が1つになるので、guard も1つにまとまる。「ある道にだけ guard が無い」形は書けなくなる。`fatal_stop_unwind.qnt` の bug の action は S2 の負の対照に使う |
+| #737 | 2f65c911a（#833）。差は d89b284f0（#738）で生まれた | 場合 1・2：使い回した permit の境（`with_reused_permit`、`:9356`）で `request_fatal_termination` を呼ぶ。場合 3：終了の最中・予約の間・フック待ちの間も `fatal_delivery` の印を立てる | **場合 3 は消える。場合 1・2・4 は残る** | 場合 3 は、終了の状態がいくつもの欄に散り、「終了の最中」に印を立てない例外があったことが根である（`docs/design/issue-737-fatal-delivery.md`）。`begin_termination(Fatal)` は記録と原因の格上げだけなので、どの段からでも同じに呼べる。場合 1・2 は、抜けた panic にどこで気づくかの問題で、入口を1つにしても変わらない。`with_reused_permit` の受けは残す。場合 4 は環境の違いで、`docs/pekko-differences.md:86` の行のまま |
 | #1142 | a95ae9031（#1152） | 駆動 Future の `Drop` を、spawner の切り離した drop に回す | **残る** | 根は、利用者の callback を誰のスレッドで走らせるかにある。始める口が駆動しなくなるので、`Drop` で走るのは区切り1回だけになる。それでも、同期の `Drop` は今と同じく callback を走らせる。切り離した drop は残す |
 | #849 | c3dcb309e（#920） | `close` が待つ間に駆動する | **残る（駆動の問題）** | 終了だけの pump（`drive_termination_hooks`）が消えるので、「フックが後から答えると誰も駆動しない」形は無くなる。ただし `close` が駆動することは、この形でも要る。報告の §1 は、#849 を「計画どおり直したので対策の対象にしない」としながら、型 3 の根拠にも数えている。食い違いとしてここに記す |
 | #705 | 41765f889（#745） | `stop_all` で ScatterGather の返信待ちを閉じ、watcher に知らせる | **残る（型 4）** | 一時的な返信アドレスの止め方の問題で、`stop_all` の中の個別の処理が残る。原典の `PromiseActorRef.stop()`（`pattern/AskSupport.scala:654-678`）に当たる1つの止め方に寄せるのは、型 4（中身1つと、委ねるだけの入口）の仕事である |
@@ -250,16 +274,21 @@ impl SharedTables {
 | #775 | 4f86d06b9（#807） | 公開の `stop` を返信アドレスに届ける | **残る（型 4）** | 同上。系の終了の道と公開の `stop` の道が、同じ止め方を呼ぶようにするのは型 4 の案 |
 | #709 | ce577ee75（#746） | 子の終了フックに `children_of()` を渡す | **残る（関係が薄い）** | 子の一覧の作り方の問題で、終了の入口とは関係が薄い。この形では、`stop_all` の中で表を消すのが `Finishing` の後だけになる。そのため、終了の途中で一覧から子が抜ける形は減る。効き目は間接的である |
 
-まとめると、型 3 の 11 件のうち、この形で guard ごと要らなくなるのは 5 件（#737 は場合 1〜3）である。残りの 6 件は、型 4 の案（返信アドレスの止め方を1つにする）か、駆動の受け持ち（#1142・#849）で受ける。
+まとめると、型 3 の 11 件のうち、この形で guard ごと要らなくなるのは #707・#708・#836 の 3 件と #737 の場合 3 である。3 件は「区切りを `with_permit` の後半の1か所にする」という同じ理由で消える。#983 は guard が1か所に寄る。残りは次の3つで受ける。
+
+- 型 4 の案（返信アドレスの止め方を1つにする）：#705・#772・#775
+- 駆動の受け持ち：#1142・#849
+- この形の外：#709、#737 の場合 1・2・4
 
 ## 8. 手間とリスク
 
 ### 8.1 手間（見積もり。測っていない）
 
-- 製品のコード：`executor_value.rs`（9672 行）のうち、終了にかかわる約 600 行（`:3478-3600`、`:3901-3980`、`:6385-6450`、`:7040-7080`、`:7410-7900`、`:9340-9650`）を書き換える。新しいファイルは `system_lifecycle.rs` の1つ。
+- 製品のコード：`executor_value.rs`（9672 行）のうち、終了にかかわる約 600 行（`:3478-3600`、`:3901-3980`、`:6385-6450`、`:7040-7080`、`:7410-7900`、`:9340-9650`）を書き換える。新しいファイルは `system_lifecycle.rs` の1つで、`gated_executor.rs` に `SettlePoint` を足す。
+- 新しく作る仕事：§5.4 の4つ。とくに、フックの後の `/system` の段と root の段を通知で進める道は、今は無い。今ある道を付け替えるだけでは済まないので、S3 がいちばん大きくなる見込みである。
 - 試験：`.terminate()` を呼ぶ試験は 149 ファイル・736 か所ある（`grep`、main `1c05eca02`）。そのうち直後の3行で `is_terminated()` か `is_completed()` を確かめるものは 38 か所ある。D1 で「最外の `terminate()` は区切りで回しきる」を選べば、この 38 か所は変わらないはずである（推測。S4 の CI で確かめる）。
 - Quint：S7 の新しい仕様1つと、S1〜S5 の既存の再生の手直し。
-- PR：S0〜S7 の 8 本。S1 と S4 が大きい。
+- PR：S0〜S7 の 8 本。S1・S3・S4 が大きい。
 
 ### 8.2 リスク
 
@@ -273,7 +302,7 @@ impl SharedTables {
 
 構造でまとめた後は、次の2つで後戻りを止める。
 
-- `stop_all` と `begin_termination` の呼び元の数を、syn-check の規則か試験で固定する（案。`SettlePoint` を引数に取る形なら、型だけで足りるかもしれない）。
+- `finish_termination`（`stop_all` の唯一の呼び元）と `SettlePoint` を作る口の呼び元の数を、syn-check の規則か試験で固定する（案）。`executor_value.rs` は1つのモジュールなので、型だけでは同じファイルの中の呼び出しを止められない（§5.2）。
 - S7 の `system_lifecycle.qnt` の負の対照で、「区切りの外で終える」action を退ける。
 
 ## 9. 決めること（判断待ち）
