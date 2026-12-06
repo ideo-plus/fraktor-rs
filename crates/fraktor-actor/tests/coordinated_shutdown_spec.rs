@@ -33,13 +33,14 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
     logging::{Info, LogEvent, Warning},
-    SchedulerSettings,
+    PoisonPill, SchedulerSettings, Terminated,
   },
   actor_ref::ActorRef,
   actor_system::{
     coordinated_shutdown::{
-      ClusterDowningReason, CoordinatedShutdown, CoordinatedShutdownConfig, CoordinatedShutdownId,
-      CoordinatedShutdownSettings, CoordinatedShutdownSettingsError, Reason, ShutdownPhaseConfig, UnknownReason,
+      ActorSystemTerminateReason, ClusterDowningReason, CoordinatedShutdown, CoordinatedShutdownConfig,
+      CoordinatedShutdownFuture, CoordinatedShutdownId, CoordinatedShutdownSettings, CoordinatedShutdownSettingsError,
+      Reason, ShutdownPhaseConfig, UnknownReason,
     },
     ActorSystem,
   },
@@ -50,6 +51,7 @@ use fraktor_actor_kernel::kernel::{
   setup::ActorSystemSetup,
 };
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
+use fraktor_testkit::test_kit::TestProbe;
 
 fn phase(depends_on: &[&str]) -> ShutdownPhaseConfig {
   ShutdownPhaseConfig {
@@ -815,4 +817,185 @@ fn coordinated_shutdown_must_be_possible_to_add_tasks_in_later_phase_from_task_i
 
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   assert_eq!(test_actor.received(), ["A", "B"]);
+}
+
+// The cases that run the coordinated shutdown of a new system. The original
+// starts it with the spec's config, which is the default one here.
+
+fn new_system(config: CoordinatedShutdownConfig) -> ActorSystem {
+  let settings = CoordinatedShutdownSettings::try_from(config).expect("the config is valid");
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  ActorSystem::with_setup("CoordinatedShutdownSpec", Arc::new(ChannelBoundary::new()), setup)
+}
+
+fn is_reason<R: Reason>(reason: Option<Arc<dyn Reason>>) -> bool {
+  reason.is_some_and(|reason| (&*reason as &dyn std::any::Any).is::<R>())
+}
+
+// CoordinatedShutdown must "terminate ActorSystem".
+#[test]
+fn coordinated_shutdown_must_terminate_actor_system() {
+  let mut sys = new_system(CoordinatedShutdownConfig::default());
+  let co = sys.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+  let result = co.run(CustomReason);
+  sys.run_until_idle();
+
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert!(sys.when_terminated().is_completed());
+  assert!(is_reason::<CustomReason>(co.shutdown_reason()));
+}
+
+// CoordinatedShutdown must "be run by ActorSystem.terminate".
+#[test]
+fn coordinated_shutdown_must_be_run_by_actor_system_terminate() {
+  let mut sys = new_system(CoordinatedShutdownConfig::default());
+
+  sys.terminate();
+  sys.run_until_idle();
+
+  assert!(sys.when_terminated().is_completed());
+  let co = sys.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  assert!(is_reason::<ActorSystemTerminateReason>(co.shutdown_reason()));
+}
+
+// CoordinatedShutdown must "not be run by ActorSystem.terminate when
+// run-by-actor-system-terminate=off".
+#[test]
+fn coordinated_shutdown_must_not_be_run_by_actor_system_terminate_when_run_by_actor_system_terminate_is_off() {
+  let mut sys = new_system(CoordinatedShutdownConfig {
+    run_by_actor_system_terminate: false,
+    ..CoordinatedShutdownConfig::default()
+  });
+
+  sys.terminate();
+  sys.run_until_idle();
+
+  assert!(sys.when_terminated().is_completed());
+  let co = sys.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  assert!(co.shutdown_reason().is_none());
+}
+
+/// A system whose shutdown adds the phases a and b after
+/// `before-actor-system-terminate` (the original's `withCoordinatedShutdown`).
+fn with_coordinated_shutdown(block: impl FnOnce(&mut ActorSystem, &CoordinatedShutdown)) {
+  let mut config = CoordinatedShutdownConfig::default();
+  config
+    .phases
+    .insert("a".to_owned(), timed_phase(&["before-actor-system-terminate"], Duration::from_secs(10), false, true));
+  config.phases.insert("b".to_owned(), timed_phase(&["a"], Duration::from_secs(10), false, true));
+  let mut system = new_system(config);
+  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  block(&mut system, &co);
+}
+
+/// Drives `system` until `result` has ended, as the original's `futureValue`
+/// waits for it.
+fn future_value(system: &mut ActorSystem, result: &CoordinatedShutdownFuture) -> Option<Result<(), String>> {
+  system.run_until_idle();
+  result.result().map(|outcome| outcome.map_err(|error| error.to_string()))
+}
+
+const NO_MESSAGE: Duration = Duration::from_millis(100);
+
+// CoordinatedShutdown must "support actor termination tasks with a stop
+// message".
+#[test]
+fn coordinated_shutdown_must_support_actor_termination_tasks_with_a_stop_message() {
+  with_coordinated_shutdown(|system, co| {
+    let mut actor_to_watch = TestProbe::new(system);
+    co.add_actor_termination_task(
+      "before-actor-system-terminate",
+      "a1",
+      &actor_to_watch.ref_handle(),
+      Some(Message::new("stop")),
+    )
+    .unwrap();
+    let result = co.run(UnknownReason);
+    actor_to_watch.expect_msg(&"stop");
+    assert!(!result.is_completed());
+    actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
+    assert_eq!(future_value(system, &result), Some(Ok(())));
+  });
+}
+
+// CoordinatedShutdown must "support actor termination tasks without a stop
+// message".
+#[test]
+fn coordinated_shutdown_must_support_actor_termination_tasks_without_a_stop_message() {
+  with_coordinated_shutdown(|system, co| {
+    let mut actor_to_watch = TestProbe::new(system);
+    co.add_actor_termination_task("before-actor-system-terminate", "a1", &actor_to_watch.ref_handle(), None).unwrap();
+    let result = co.run(UnknownReason);
+    actor_to_watch.expect_no_message(NO_MESSAGE);
+    assert!(!result.is_completed());
+    actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
+    assert_eq!(future_value(system, &result), Some(Ok(())));
+  });
+}
+
+// CoordinatedShutdown must "support actor termination tasks for actors that
+// are already shutdown".
+#[test]
+fn coordinated_shutdown_must_support_actor_termination_tasks_for_actors_that_are_already_shutdown() {
+  with_coordinated_shutdown(|system, co| {
+    let mut test_actor = TestProbe::new(system);
+    let actor_to_watch = TestProbe::new(system);
+    test_actor.watch(&actor_to_watch.ref_handle());
+    actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
+    system.run_until_idle();
+    assert_eq!(test_actor.expect_msg_type::<Terminated>().target(), &actor_to_watch.ref_handle());
+    co.add_actor_termination_task("before-actor-system-terminate", "a1", &actor_to_watch.ref_handle(), None).unwrap();
+    let result = co.run(UnknownReason);
+    assert_eq!(future_value(system, &result), Some(Ok(())));
+  });
+}
+
+// CoordinatedShutdown must "allow watching the same actor twice in the same
+// phase".
+#[test]
+fn coordinated_shutdown_must_allow_watching_the_same_actor_twice_in_the_same_phase() {
+  with_coordinated_shutdown(|system, co| {
+    let mut actor_to_watch = TestProbe::new(system);
+    co.add_actor_termination_task(
+      "before-actor-system-terminate",
+      "a1",
+      &actor_to_watch.ref_handle(),
+      Some(Message::new("stop1")),
+    )
+    .unwrap();
+    co.add_actor_termination_task(
+      "before-actor-system-terminate",
+      "a2",
+      &actor_to_watch.ref_handle(),
+      Some(Message::new("stop2")),
+    )
+    .unwrap();
+    let result = co.run(UnknownReason);
+    let mut received =
+      vec![actor_to_watch.expect_msg_type::<&'static str>(), actor_to_watch.expect_msg_type::<&'static str>()];
+    received.sort_unstable();
+    assert_eq!(received, ["stop1", "stop2"]);
+    actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
+    assert_eq!(future_value(system, &result), Some(Ok(())));
+  });
+}
+
+// CoordinatedShutdown must "allow watching the same actor twice in different
+// phases".
+#[test]
+fn coordinated_shutdown_must_allow_watching_the_same_actor_twice_in_different_phases() {
+  with_coordinated_shutdown(|system, co| {
+    let mut actor_to_watch = TestProbe::new(system);
+    // arbitrary phase that runs before the phase of b1
+    co.add_actor_termination_task("service-stop", "a1", &actor_to_watch.ref_handle(), Some(Message::new("stopa")))
+      .unwrap();
+    // no stop message because it's just going to end up being dead lettered
+    co.add_actor_termination_task("before-actor-system-terminate", "b1", &actor_to_watch.ref_handle(), None).unwrap();
+    let result = co.run(UnknownReason);
+    actor_to_watch.expect_msg(&"stopa");
+    actor_to_watch.expect_no_message(NO_MESSAGE);
+    actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
+    assert_eq!(future_value(system, &result), Some(Ok(())));
+  });
 }

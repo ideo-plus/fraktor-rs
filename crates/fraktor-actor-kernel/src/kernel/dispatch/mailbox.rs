@@ -34,6 +34,7 @@ use crate::kernel::{
   sync::{Arc, LockCell, Weak},
 };
 use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::PanicPayload;
 
 #[cfg(test)]
 #[path = "mailbox_test.rs"]
@@ -536,6 +537,32 @@ impl<C: MailboxCell> Mailbox<C> {
     })
   }
 
+  /// Lets a router head that was pointed with nothing buffered route
+  /// directly from now on, as Pekko's `RepointableActorRef` swaps in the
+  /// routed cell once `replaceWith` finds the unstarted queue empty
+  /// (`RepointableActorRef.scala:224-250`). A head that holds messages keeps
+  /// buffering until it has routed them.
+  ///
+  /// The queue is read outside the gate, and an enqueue counted after the
+  /// read keeps the head buffering (invariant I16).
+  pub(crate) fn open_routing_if_empty(&self, buffering: &AtomicBool) {
+    let Some(enqueues) =
+      self.gate.with(|gate| buffering.load(Ordering::Relaxed).then(|| *gate.startup_enqueues.get_or_insert(0)))
+    else {
+      return;
+    };
+    if self.has_messages() {
+      return;
+    }
+    self.gate.with(|gate| {
+      if gate.startup_enqueues != Some(enqueues) || self.is_closed() {
+        return;
+      }
+      gate.startup_enqueues = None;
+      buffering.store(false, Ordering::Release);
+    });
+  }
+
   /// Points a deferred mailbox and puts `Create` ahead of its buffered system messages.
   pub(crate) fn point_and_enqueue_create(mailbox: &Arc<Self>) {
     if mailbox.point() {
@@ -1014,6 +1041,18 @@ impl Mailbox<ActorCell> {
   #[cfg(feature = "test-support")]
   pub(crate) fn cell_failure_decision(&self) -> Option<(bool, Option<ActorRef>)> {
     self.gate.with(|gate| gate.cell().map(|cell| (self.awaits_failure_decision(cell), cell.parent())))
+  }
+
+  /// Gives the actor in the slot what its queue threw, for its first
+  /// `Create` to raise, or hands it back when the actor is out or closed.
+  pub(crate) fn fail_cell_creation(&self, payload: PanicPayload) -> Option<PanicPayload> {
+    self.gate.with(|gate| match gate.cell_mut() {
+      | Some(cell) => {
+        cell.fail_creation(payload);
+        None
+      },
+      | None => Some(payload),
+    })
   }
 
   /// The entry the actor in the slot keeps for watching `key`.
