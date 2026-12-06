@@ -2183,7 +2183,7 @@ nodes:
       reason: "#1497 のレビュー指摘（部分列の検索が候補ごとに先頭から読み直す）の回帰試験。原典のケースではない。"
     - test: a_byte_string_builder::result_hands_over_the_buffer_only_when_more_than_half_of_it_is_used
       kind: auxiliary
-      reason: "ビルダーの一時配列の増え方（16 から倍々）と、半分を超えたときだけ写さずに渡すこと（原典の ensureTempSize と clearTempForResult）を確かめる補助の試験。原典のケースではない。"
+      reason: "#190 のビルダーの一時配列の増え方（16 から倍々）と、半分を超えたときだけ写さずに渡すこと（原典の ensureTempSize と clearTempForResult）を確かめる補助の試験。原典のケースではない（docs/design/issue-190-bytestring-cases.md）。"
   goal: G0issue190
 - id: actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java
   name: actor-tests:ByteStringTest
