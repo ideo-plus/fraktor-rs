@@ -118,7 +118,7 @@ fn an_actor_must_log_life_cycle_events_if_requested() {
   let actor =
     TestActorRef::with_supervisor_and_name(&mut system, || TestLogActor, &supervisor, "none").unwrap().actor_ref();
   let aname = actor.path().to_string();
-  let supervising = format!("now supervising {actor}");
+  let supervising = format!("now supervising TestActor[{aname}]");
   expect_all_matching(&mut probe, 2, |message| {
     if debug_of(message, &aname, class).is_some_and(|event| event.message().starts_with(&started)) {
       Some(0)

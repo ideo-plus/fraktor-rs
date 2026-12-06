@@ -9216,7 +9216,7 @@ impl SharedTables {
           | None => alloc::format!("{message:?}"),
         },
       };
-      let text = alloc::format!("unhandled message from Actor[{}]: {message_text}", sender.path());
+      let text = alloc::format!("unhandled message from {sender}: {message_text}");
       sink.publish(&Warning::new(source, ACTOR_LOG_CLASS, &text));
     }
   }
