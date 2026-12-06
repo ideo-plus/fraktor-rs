@@ -7,7 +7,7 @@
   "replay": "actor-event-bus-order",
   "evidence": {
     "operation": "classifier 2 を購読者 3 と同じ function ref にし、購読者を2つの classifier へ subscribe・unsubscribe し、購読者を止め、止めた後にも subscribe する",
-    "observation": "watch している購読者 3 が止まると、3 を購読者とする組と、classifier 2 の組が全部消える。classifier 2 の購読者の watch は残り、止まった購読者の subscribe は両方の側からすぐ消える",
+    "observation": "watch している購読者 3 が止まると、3 を購読者とする組と、classifier 2 の組が全部消え、止まった購読者の subscribe は両方の側からすぐ消える（再生が比べるのは classifier ごとの受け手の集合と順の対だけ。classifier 2 の購読者の watch が残ることは Quint のモデルの watched でだけ確かめる）",
     "pending": {
       "reach": "actor_event_bus_order_matches_quint_spec の再生は手元の cargo test（--include-ignored）で通したが、CI の run の記録はまだない",
       "quint": "stepBugStopKeepsClassifier で invariant が破れることを手元の quint run で、bugStopKeepsClassifierBreaksTheInvariantTest で not(invariant) を手元の quint test で通したが、CI の run の記録はまだない",
