@@ -8760,9 +8760,12 @@ mod stage4c2_tests {
     assert_eq!(tree.child_of(&parent.path(), "alpha"), Some(cell_a.clone()));
     assert_eq!(tree.child_of(&parent.path(), "beta"), Some(cell_b.clone()));
     assert_eq!(tree.child_of(&parent.path(), &fn_name), None);
-    assert_eq!(tree.get_single_child(&parent, "alpha", crate::kernel::actor_ref::UNDEFINED_UID), Some(cell_a.clone()));
     assert_eq!(
-      tree.get_single_child(&parent, &fn_name, crate::kernel::actor_ref::UNDEFINED_UID),
+      tree.get_single_child(&parent, "alpha", crate::kernel::actor_ref::UidSelector::ANY),
+      Some(cell_a.clone())
+    );
+    assert_eq!(
+      tree.get_single_child(&parent, &fn_name, crate::kernel::actor_ref::UidSelector::ANY),
       Some(fn_ref.as_actor_ref())
     );
 
@@ -8776,7 +8779,7 @@ mod stage4c2_tests {
         for _ in 0..64 {
           assert_eq!(tree_for_thread.children_of(&parent_path), expected_children);
           assert_eq!(
-            tree_for_thread.get_single_child(&parent_ref, &fn_name, crate::kernel::actor_ref::UNDEFINED_UID),
+            tree_for_thread.get_single_child(&parent_ref, &fn_name, crate::kernel::actor_ref::UidSelector::ANY),
             Some(expected_fn.clone())
           );
         }
@@ -8784,7 +8787,7 @@ mod stage4c2_tests {
     });
 
     executor.remove_function_ref(&parent, &fn_ref);
-    assert_eq!(tree.get_single_child(&parent, fn_ref.path().name(), crate::kernel::actor_ref::UNDEFINED_UID), None);
+    assert_eq!(tree.get_single_child(&parent, fn_ref.path().name(), crate::kernel::actor_ref::UidSelector::ANY), None);
   }
 
   #[test]
@@ -8873,7 +8876,7 @@ mod stage4c2_tests {
     let shared_name = fn_ref.path().name().to_string();
     let tree = executor.actor_tree();
     assert_eq!(
-      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UNDEFINED_UID),
+      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UidSelector::ANY),
       Some(fn_ref.as_actor_ref())
     );
 
@@ -8881,7 +8884,10 @@ mod stage4c2_tests {
     // Pekko's getSingleChild always prefers the cell child over the function ref.
     let cell_child =
       executor.spawn_child(&parent, Props::empty(), Some(&shared_name), SupervisorStrategy::default_strategy());
-    assert_eq!(tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UNDEFINED_UID), Some(cell_child));
+    assert_eq!(
+      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UidSelector::ANY),
+      Some(cell_child)
+    );
   }
 
   #[test]

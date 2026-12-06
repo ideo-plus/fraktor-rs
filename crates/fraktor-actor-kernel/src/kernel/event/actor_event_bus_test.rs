@@ -53,7 +53,7 @@ fn an_expired_stream_leaves_the_shared_state_unchanged_on_termination() {
   // the table's contents are checked here, before the bus is dropped.
   let shared = Arc::clone(&bus.shared);
   assert_eq!(bus.subscriptions.subscribers_of(&classifier), vec![subscriber.clone()]);
-  assert!(shared.lock().watched.contains(&subscriber));
+  assert!(shared.with(|shared| shared.watched.contains(&subscriber)));
   assert!(stream_weak.upgrade().is_some());
 
   drop(bus);
@@ -61,7 +61,13 @@ fn an_expired_stream_leaves_the_shared_state_unchanged_on_termination() {
   system.stop(&subscriber);
 
   assert!(system.is_actor_terminated(&subscriber));
-  assert!(shared.lock().watched.contains(&subscriber), "stream upgrade failure must leave the registration unchanged");
-  assert!(shared.lock().pending_removals.is_empty(), "stream upgrade failure must not record a pending removal");
+  assert!(
+    shared.with(|shared| shared.watched.contains(&subscriber)),
+    "stream upgrade failure must leave the registration unchanged"
+  );
+  assert!(
+    shared.with(|shared| shared.pending_removals.is_empty()),
+    "stream upgrade failure must not record a pending removal"
+  );
   system.terminate();
 }

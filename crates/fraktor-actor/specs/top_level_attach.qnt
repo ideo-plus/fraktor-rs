@@ -11,9 +11,12 @@
 // dungeon/Dispatch.scala:117-125). A pool creates its routees when the
 // guardian starts its head (routing/RoutedActorCell.scala:114-128), outside
 // that catchFailures, so a refused routee fails the guardian itself and the
-// root guardian shuts the system down (ActorRefProvider.scala:525-529). The
-// checks that refuse the call itself (name, state, configuration) do not
-// change and are not modelled here.
+// root guardian shuts the system down (ActorRefProvider.scala:525-529).
+// systemActorOf attaches the actor below /system in the same way
+// (ActorSystem.scala:941-942), so the system guardian's turn behaves alike;
+// the `attachSystem*` actions name that entry for the replay. The checks
+// that refuse the call itself (name, state, configuration) do not change and
+// are not modelled here.
 
 module top_level_attach {
   type Phase = Detached | Refused | Waiting | Running | Failed | Down
@@ -62,6 +65,11 @@ module top_level_attach {
 
   action attachWith(fails: bool): bool = attachUsing(fails, Fixed)
 
+  // systemActorOf attaches the actor below /system.
+  action attachSystemUsing(fails: bool, mode: Mode): bool = attachUsing(fails, mode)
+
+  action attachSystemWith(fails: bool): bool = attachSystemUsing(fails, Fixed)
+
   // The caller attaches a pool of one routee; `refused` says whether the
   // deployment for the routee's path is refused.
   action attachPoolUsing(refused: bool, mode: Mode): bool = all {
@@ -80,10 +88,20 @@ module top_level_attach {
 
   action attachPoolWith(refused: bool): bool = attachPoolUsing(refused, Fixed)
 
+  // systemActorOf attaches a pool of one routee below /system.
+  action attachSystemPoolUsing(refused: bool, mode: Mode): bool = attachPoolUsing(refused, mode)
+
+  action attachSystemPoolWith(refused: bool): bool = attachSystemPoolUsing(refused, Fixed)
+
   action attach = {
     nondet fails = Set(false, true).oneOf()
     nondet pool = Set(false, true).oneOf()
-    if (pool) attachPoolWith(fails) else attachWith(fails)
+    nondet below = Set("user", "system").oneOf()
+    if (below == "system") {
+      if (pool) attachSystemPoolWith(fails) else attachSystemWith(fails)
+    } else {
+      if (pool) attachPoolWith(fails) else attachWith(fails)
+    }
   }
 
   // The caller sends the next message. A live actor keeps it until the
@@ -196,6 +214,25 @@ module top_level_attach {
 
   run routeeRefusalFailsTheGuardianTest =
     init.then(attachPoolWith(true)).expect(invariant and phase == Waiting and obs.returned)
+      .then(tell).expect(invariant and not(obs.systemDown))
+      .then(drive).expect(invariant and obs.systemDown and obs.terminated and obs.started == 0
+        and obs.deadLetters == [1])
+
+  run systemStartsInTheGuardianTurnTest =
+    init.then(attachSystemWith(false)).expect(invariant and phase == Waiting and obs.returned)
+      .then(tell).expect(invariant and obs.started == 0 and obs.delivered == [])
+      .then(drive).expect(invariant and obs.started == 1 and obs.delivered == [1])
+
+  run systemQueueFailureReturnsTheHandleTest =
+    init.then(attachSystemWith(true)).expect(invariant and obs.returned and obs.initFailures == 0)
+
+  run systemQueueFailureFailsInitializationTest =
+    init.then(attachSystemWith(true)).expect(invariant and phase == Waiting and obs.returned)
+      .then(tell).expect(invariant and obs.initFailures == 0)
+      .then(drive).expect(invariant and obs.initFailures == 1 and obs.terminated and obs.deadLetters == [1])
+
+  run systemRouteeRefusalFailsTheGuardianTest =
+    init.then(attachSystemPoolWith(true)).expect(invariant and phase == Waiting and obs.returned)
       .then(tell).expect(invariant and not(obs.systemDown))
       .then(drive).expect(invariant and obs.systemDown and obs.terminated and obs.started == 0
         and obs.deadLetters == [1])
