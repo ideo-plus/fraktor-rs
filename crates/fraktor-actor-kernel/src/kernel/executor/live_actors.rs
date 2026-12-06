@@ -25,7 +25,9 @@ use alloc::vec::Vec;
 
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_ref::UNDEFINED_UID;
+use crate::kernel::actor_ref::ParentCell;
+use crate::kernel::actor_ref::SingleChild;
+use crate::kernel::actor_ref::UidSelector;
 use crate::kernel::sync::LockCell;
 use fraktor_actor_port::sync::LockFactory;
 
@@ -343,21 +345,32 @@ impl ActorTree {
     })
   }
 
-  /// Returns the child of `parent` named `name` whose uid is `uid`, matching
-  /// a cell child first and falling back to a function reference.
+  /// Returns the child of `parent` named `name` that `requested` admits,
+  /// matching a cell child first and falling back to a function reference.
   ///
   /// Mirrors `Children.getSingleChild` on the cell of `parent`
-  /// (`dungeon/Children.scala:230-243`): an undefined `uid` matches any
+  /// (`dungeon/Children.scala:230-243`): an undefined uid admits any
   /// incarnation, and a `parent` that is no longer the incarnation the tree
   /// records at its path has no children, as a terminated cell has none.
-  pub(crate) fn get_single_child(&self, parent: &ActorRef, name: &str, uid: i32) -> Option<ActorRef> {
+  /// [`SingleChild::pick_from`] makes the decision.
+  pub(crate) fn get_single_child(&self, parent: &ActorRef, name: &str, requested: UidSelector) -> Option<ActorRef> {
     self.state.with(|state| {
-      if !state.is_current(parent) {
-        return None;
+      let parent_cell = ParentCell::from_current(state.is_current(parent));
+      let list = state.children.get(&parent.path().to_string());
+      let cell = list.and_then(|list| list.first_named(ChildKind::Cell, name));
+      let function_ref = list.and_then(|list| list.first_named(ChildKind::FunctionRef, name));
+      let picked = SingleChild::pick_from(
+        parent_cell,
+        cell.map(|entry| entry.actor.actor_uid()),
+        function_ref.map(|entry| entry.actor.actor_uid()),
+        requested,
+      );
+      match picked {
+        | SingleChild::Cell => cell,
+        | SingleChild::FunctionRef => function_ref,
+        | SingleChild::Nobody => None,
       }
-      let list = state.children.get(&parent.path().to_string())?;
-      let named = |kind| list.first_named(kind, name).filter(|entry| uid == UNDEFINED_UID || entry.actor.uid() == uid);
-      named(ChildKind::Cell).or_else(|| named(ChildKind::FunctionRef)).map(|entry| entry.actor.clone())
+      .map(|entry| entry.actor.clone())
     })
   }
 
@@ -365,7 +378,7 @@ impl ActorTree {
   /// when `parent` is no longer the incarnation the tree records at its path.
   pub(crate) fn current_children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
     self.state.with(|state| {
-      if !state.is_current(parent) {
+      if !ParentCell::from_current(state.is_current(parent)).sees_children() {
         return Vec::new();
       }
       state
