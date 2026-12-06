@@ -36,6 +36,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/event/LogSourceSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/MarkerLoggingSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/UnsynchronizedByteArrayInputStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/dns/DnsSettingsSpec.scala	no-report
@@ -73,6 +74,7 @@ actor-tests/src/test/scala/org/apache/pekko/util/SwitchSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/VersionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/WildcardIndexSpec.scala	no-report
+actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/StashBufferTest.java	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/OrElseSpec.scala	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala	no-report
