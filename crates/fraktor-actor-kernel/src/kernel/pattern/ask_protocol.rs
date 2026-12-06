@@ -28,6 +28,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::error::Error;
+use core::fmt;
 use core::task::Waker;
 use core::time::Duration;
 
@@ -42,6 +43,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
 use crate::kernel::executor::{FunctionBoundary, ShardBoundary};
 use crate::kernel::message::Message;
+use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::timeout::Timeout;
 
@@ -85,8 +87,9 @@ fn schedule_on_the_linked_timer(delay: Duration, decide: TimerDecision) -> Timer
 /// Why a wait for an ask's reply returned none.
 #[derive(Clone)]
 pub(crate) enum AskFailure {
-  /// The ask expired without a reply and its result is final.
-  AskTimedOut,
+  /// The ask expired without a reply, or its recipient had already been
+  /// terminated, and its result is final.
+  AskTimedOut(AskTimeoutException),
   /// This wait expired. The ask retains its own result.
   WaitTimedOut,
   /// The ask completed with a failure.
@@ -153,24 +156,30 @@ struct AskState {
   wakers: Vec<Waker>,
 }
 
-#[derive(Clone, Copy)]
+/// When an ask expires, and the failure it expires with.
+#[derive(Clone)]
 pub(crate) enum AskDeadline {
   Unspecified,
-  At(Duration),
+  At(Duration, AskTimeoutException),
   BeyondClockRange,
 }
 
 impl AskDeadline {
-  pub(crate) fn from_timeout(timeout: Timeout) -> Self {
-    match execution_host().wait_time() {
-      | Some(now) => now.checked_add(timeout.duration()).map_or(Self::BeyondClockRange, Self::At),
-      | None => Self::At(Duration::ZERO),
-    }
+  /// The deadline `timeout` from now of an ask to `target` with a message of
+  /// type `message_type`.
+  pub(crate) fn from_timeout(timeout: Timeout, target: &dyn fmt::Display, message_type: &str) -> Self {
+    let deadline = match execution_host().wait_time() {
+      | Some(now) => now.checked_add(timeout.duration()),
+      | None => Some(Duration::ZERO),
+    };
+    deadline.map_or(Self::BeyondClockRange, |deadline| {
+      Self::At(deadline, AskTimeoutException::timed_out(target, timeout.duration(), message_type))
+    })
   }
 
-  fn instant(self) -> Option<Duration> {
+  fn instant(&self) -> Option<Duration> {
     match self {
-      | Self::At(deadline) => Some(deadline),
+      | Self::At(deadline, _) => Some(*deadline),
       | Self::Unspecified | Self::BeyondClockRange => None,
     }
   }
@@ -179,7 +188,7 @@ impl AskDeadline {
 enum AskOutcome {
   Reply { message: Message, received_at: Duration },
   Failed { cause: Arc<dyn Error + Send + Sync>, received_at: Duration },
-  TimedOut,
+  TimedOut(AskTimeoutException),
 }
 
 /// A recipient waiting for the reply, with the sender to send it from.
@@ -230,8 +239,12 @@ impl AskState {
   }
 
   fn expire_if_due(&mut self, now: Duration) -> AskWatchers {
-    if self.outcome.is_none() && self.deadline.instant().is_some_and(|deadline| now >= deadline) {
-      self.outcome = Some(AskOutcome::TimedOut);
+    let expired = match &self.deadline {
+      | AskDeadline::At(deadline, cause) if self.outcome.is_none() && now >= *deadline => Some(cause.clone()),
+      | _ => None,
+    };
+    if let Some(cause) = expired {
+      self.outcome = Some(AskOutcome::TimedOut(cause));
       let mut closed = self.close_watchers();
       closed.discarded = core::mem::take(&mut self.pending);
       return closed;
@@ -260,7 +273,8 @@ impl AskState {
   }
 
   fn result_for_wait(&mut self, outer: Duration) -> (Option<Result<Message, AskFailure>>, AskWatchers) {
-    let deadline = self.deadline;
+    let deadline = self.deadline.instant();
+    let unspecified = matches!(self.deadline, AskDeadline::Unspecified);
     let expired = self.expire_if_due(now());
     let Some(outcome) = self.outcome.as_ref() else {
       return (None, expired);
@@ -268,14 +282,14 @@ impl AskState {
     let result = match outcome {
       // A single driver step can overrun both deadlines. Preserve which
       // deadline came first without changing the ask's terminal result.
-      | AskOutcome::TimedOut if deadline.instant().is_some_and(|deadline| outer < deadline) => {
+      | AskOutcome::TimedOut(_) if deadline.is_some_and(|deadline| outer < deadline) => {
         Some(Err(AskFailure::WaitTimedOut))
       },
-      | AskOutcome::TimedOut => Some(Err(AskFailure::AskTimedOut)),
+      | AskOutcome::TimedOut(cause) => Some(Err(AskFailure::AskTimedOut(cause.clone()))),
       // A deadline-bound ask may accept a reply after this wait has expired.
       // Keep the reply available to any later wait.
       | AskOutcome::Reply { received_at, .. } | AskOutcome::Failed { received_at, .. }
-        if !matches!(deadline, AskDeadline::Unspecified) && *received_at > outer =>
+        if !unspecified && *received_at > outer =>
       {
         Some(Err(AskFailure::WaitTimedOut))
       },
@@ -315,7 +329,7 @@ impl AskState {
     let message = match self.outcome.as_ref() {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
       | Some(AskOutcome::Failed { cause, .. }) => Some(Message::new(Status::from_cause_arc(Arc::clone(cause)))),
-      | Some(AskOutcome::TimedOut) => None,
+      | Some(AskOutcome::TimedOut(_)) => None,
       | None => {
         self.pending.push(PipedRecipient { recipient, sender });
         None
@@ -401,6 +415,27 @@ pub(crate) struct AskHandle {
 }
 
 impl AskHandle {
+  /// The handle on an ask whose recipient had already been terminated: the
+  /// ask failed at once with `cause`, as Pekko's `internalAsk` returns a failed
+  /// future for an `isTerminated` recipient.
+  pub(crate) fn recipient_terminated(cause: AskTimeoutException) -> Self {
+    Self::settled(AskOutcome::TimedOut(cause))
+  }
+
+  /// The handle on an ask that failed with `cause` and sent nothing.
+  pub(crate) fn not_sent(cause: Arc<dyn Error + Send + Sync>) -> Self {
+    Self::settled(AskOutcome::Failed { cause, received_at: now() })
+  }
+
+  /// The handle on an ask that has its result already, with no reply address
+  /// and so no watcher.
+  fn settled(outcome: AskOutcome) -> Self {
+    let mut state = AskState::new(AskDeadline::Unspecified, AskTimer::LINKED);
+    state.outcome = Some(outcome);
+    state.watchers = None;
+    Self { slot: Arc::new(spin::Mutex::new(state)), wait_drivers: None }
+  }
+
   /// Returns whether the ask has completed with a reply, a failure, or a
   /// timeout.
   pub(crate) fn is_completed(&self) -> bool {
