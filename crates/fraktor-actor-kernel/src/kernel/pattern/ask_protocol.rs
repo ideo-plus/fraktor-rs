@@ -401,7 +401,8 @@ fn notify_ask_watchers(closed: AskWatchers) {
   }
   if let Some((pending, failure)) = closed.expired {
     for PipedRecipient { recipient, sender } in pending {
-      recipient.tell(failure.clone(), sender);
+      // A function recipient can call user code on this thread.
+      ignore_unwind(|| recipient.tell(failure.clone(), sender));
     }
   }
 }

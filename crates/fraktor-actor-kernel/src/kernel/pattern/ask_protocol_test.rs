@@ -115,6 +115,11 @@ fn held_decisions() -> usize {
   HELD_DECISIONS.with(|held| held.borrow().iter().filter(|held| !held.stopped && held.decide.is_some()).count())
 }
 
+/// The deadline of the asks whose pipe must arm it: long enough that the
+/// pipe comes before it on a slow runner, so it is armed rather than sent at
+/// once.
+const ARMED: Duration = Duration::from_millis(500);
+
 fn ask_held(responder: &ActorRef, timeout: Duration) -> super::AskHandle {
   let deadline = AskDeadline::from_timeout(Timeout::new(timeout), responder, "&str");
   responder.start_ask_with("responder", deadline, HELD, |replier| responder.tell("question", replier))
@@ -163,12 +168,12 @@ fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
 fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, Duration::from_millis(20));
+  let future = ask_held(&responder, ARMED);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
   assert_eq!(held_decisions(), 1, "the pipe arms the ask's deadline");
 
-  std::thread::sleep(Duration::from_millis(40));
+  std::thread::sleep(ARMED + Duration::from_millis(100));
   run_held_decisions();
 
   let received = received.lock().unwrap();
@@ -181,14 +186,14 @@ fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
 fn the_deadline_of_a_dropped_piped_ask_holds_its_slot_until_it_runs() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, Duration::from_millis(20));
+  let future = ask_held(&responder, ARMED);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
   drop(future);
   assert!(weak_slot.upgrade().is_some(), "the armed deadline keeps the slot of the dropped ask");
 
-  std::thread::sleep(Duration::from_millis(40));
+  std::thread::sleep(ARMED + Duration::from_millis(100));
   run_held_decisions();
 
   assert_eq!(received.lock().unwrap().len(), 1, "the dropped ask still fails its piped recipient");
@@ -232,4 +237,21 @@ fn waits_that_end_leave_no_wakers_behind() {
   assert!(matches!(future.try_await_result(Duration::from_millis(5)), Err(AskFailure::WaitTimedOut)));
 
   assert!(future.slot.lock().wakers.is_empty(), "every wait removed its waker when it ended");
+}
+
+#[test]
+fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder, Duration::from_millis(20));
+  let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("piped recipient failure"));
+  let (recipient, received) = recorder(&mut system, &future.slot);
+  future.pipe_to(panicking);
+  future.pipe_to(recipient);
+
+  let result =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.try_await_result(Duration::from_secs(1))));
+
+  assert!(matches!(result, Ok(Err(AskFailure::AskTimedOut(_)))), "the wait gets the expiry, not the panic");
+  assert_eq!(received.lock().unwrap().len(), 1, "the panic did not stop the next recipient's expiry");
 }

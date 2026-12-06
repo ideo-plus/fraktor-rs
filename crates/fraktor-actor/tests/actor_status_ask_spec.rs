@@ -474,7 +474,7 @@ fn pipe_to_a_probe_gets_status_failure_when_the_ask_expires() {
 
   silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(200))).pipe_to(probe.ref_handle());
 
-  let message = probe.fish_for_message(Duration::from_secs(2), |message| message.downcast_ref::<Status>().is_some());
+  let message = probe.fish_for_message(Duration::from_secs(2), |_| true);
   ask_timeout_of(&[message]);
   probe.expect_no_message(Duration::from_millis(300));
   spec.terminate();

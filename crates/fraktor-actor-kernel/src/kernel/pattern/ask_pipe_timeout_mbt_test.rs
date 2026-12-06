@@ -103,8 +103,9 @@ impl Fixture {
     let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| {
       *captured.lock() = Some(sender.clone());
     });
-    let asked_at = Instant::now();
     let future = responder.ask_with_timeout("question", Timeout::new(TIMEOUT));
+    // Taken after the ask took its deadline, so `Expire` never ends before it.
+    let asked_at = Instant::now();
     system.run_until_idle();
     Self { system, replier, responder, future, asked_at, first: Recipient::default(), second: Recipient::default() }
   }
