@@ -68,7 +68,7 @@ fn reports_a_failure_with_its_cause_as_one_error_from_the_default_dispatcher() {
   let (executor, sink) = executor_with_sink();
 
   let cause: Box<dyn Any + Send> = Box::new("TEST");
-  executor.report_failure_with_cause("TEST", core::any::type_name::<&'static str>(), Some(cause));
+  executor.report_failure_with_cause(Some("TEST"), core::any::type_name::<&'static str>(), Some(cause));
 
   let events = sink.events.lock();
   assert_eq!(events.len(), 1);
@@ -83,7 +83,7 @@ fn reports_a_failure_with_its_cause_as_one_error_from_the_default_dispatcher() {
 fn reports_a_failure_without_a_cause_as_an_error_without_a_cause() {
   let (executor, sink) = executor_with_sink();
 
-  executor.report_failure("TEST");
+  executor.report_failure(Some("TEST"));
 
   let events = sink.events.lock();
   assert_eq!(events.len(), 1);

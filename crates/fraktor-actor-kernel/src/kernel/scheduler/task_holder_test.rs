@@ -173,7 +173,7 @@ impl FailureCatcher for FailingCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
     body();
     RunOutcome::Failed {
-      message: "close failed".into(),
+      message: Some("close failed".into()),
       cause_type: core::any::type_name::<&'static str>(),
       payload: Some(Box::new("close failed")),
     }
@@ -190,9 +190,14 @@ impl TaskExecutor for CauseRecordingExecutor {
     task();
   }
 
-  fn report_failure_with_cause(&self, message: &str, cause_type: &'static str, cause: Option<Box<dyn Any + Send>>) {
+  fn report_failure_with_cause(
+    &self,
+    message: Option<&str>,
+    cause_type: &'static str,
+    cause: Option<Box<dyn Any + Send>>,
+  ) {
     let is_str = cause.is_some_and(|cause| cause.downcast_ref::<&'static str>().is_some());
-    self.reported.lock().push((message.into(), cause_type, is_str));
+    self.reported.lock().push((message.unwrap_or_default().into(), cause_type, is_str));
   }
 }
 
@@ -208,7 +213,7 @@ fn a_failing_run_on_close_task_returns_its_cause_instead_of_reporting_it_to_its_
     panic!("the failing close task must return its failure");
   };
 
-  assert_eq!(message, "close failed");
+  assert_eq!(message, Some("close failed".into()));
   assert_eq!(cause_type, core::any::type_name::<&'static str>());
   assert!(payload.is_some_and(|cause| cause.downcast_ref::<&'static str>().is_some()));
   assert!(executor.reported.lock().is_empty());

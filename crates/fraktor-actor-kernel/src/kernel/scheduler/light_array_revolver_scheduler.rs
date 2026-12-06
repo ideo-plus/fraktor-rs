@@ -111,7 +111,7 @@ impl SchedulerClock {
 /// Where the scheduler logs a task that failed while it closed: the message
 /// of the failure, the name of the type of the value the task threw, and the
 /// value itself when the task panicked.
-pub(crate) type TimerTaskLog = Arc<dyn Fn(String, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
+pub(crate) type TimerTaskLog = Arc<dyn Fn(Option<String>, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
 
 struct SchedulerInner {
   tick_duration: Duration,
@@ -194,7 +194,7 @@ impl SchedulerInner {
       match outcome {
         | RunOutcome::Completed => control,
         | RunOutcome::Failed { message, cause_type, payload } => {
-          executor.report_failure_with_cause(&message, cause_type, payload);
+          executor.report_failure_with_cause(message.as_deref(), cause_type, payload);
           RepeatControl::Stop
         },
       }

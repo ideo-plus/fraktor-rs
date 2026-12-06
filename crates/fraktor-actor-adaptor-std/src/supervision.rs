@@ -23,9 +23,6 @@ use core::panic::AssertUnwindSafe;
 
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
-/// The message reported when a panic carries no string payload.
-const UNKNOWN_FAILURE_MESSAGE: &str = "";
-
 /// Catches the panic a failing actor raises.
 ///
 /// Pekko turns the exception of a failing actor into a supervisor decision.
@@ -36,7 +33,7 @@ const UNKNOWN_FAILURE_MESSAGE: &str = "";
 ///
 /// The failure message is the payload of the panic: `&'static str` and `String`
 /// are read as text, which is how a ported test states the cause it expects. A
-/// panic with any other payload reports an empty message.
+/// panic with any other payload reports no message (`None`).
 pub struct UnwindCatcher;
 
 impl FailureCatcher for UnwindCatcher {
@@ -68,13 +65,10 @@ fn panic_cause_type(payload: &(dyn Any + Send)) -> &'static str {
   core::any::type_name::<Box<dyn Any + Send>>()
 }
 
-/// Returns the text a panic payload carries, or an empty string.
-fn panic_message(payload: &(dyn Any + Send)) -> String {
+/// Returns the text a panic payload carries, or `None` when it carries none.
+fn panic_message(payload: &(dyn Any + Send)) -> Option<String> {
   if let Some(text) = payload.downcast_ref::<&'static str>() {
-    return String::from(*text);
+    return Some(String::from(*text));
   }
-  if let Some(text) = payload.downcast_ref::<String>() {
-    return text.clone();
-  }
-  String::from(UNKNOWN_FAILURE_MESSAGE)
+  payload.downcast_ref::<String>().cloned()
 }
