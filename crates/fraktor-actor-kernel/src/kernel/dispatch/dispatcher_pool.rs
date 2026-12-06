@@ -35,6 +35,22 @@ impl Drop for ReportDone<'_> {
   }
 }
 
+/// Keeps the ticket of `slot` among the parked ones when handing it to its
+/// executor unwinds, so that the task it was made for keeps a ticket and
+/// runs once the list changes.
+struct ParkOnUnwind<'a> {
+  pool: &'a DispatcherPool,
+  slot: Option<usize>,
+}
+
+impl Drop for ParkOnUnwind<'_> {
+  fn drop(&mut self) {
+    if let Some(slot) = self.slot {
+      self.pool.park(slot);
+    }
+  }
+}
+
 /// A piece of work a pool runs: it takes the permit of the system and runs
 /// one task of the dispatcher it was handed for.
 pub(crate) type Ticket = Box<dyn FnOnce() + Send>;
@@ -151,10 +167,13 @@ impl DispatcherPool {
     let Some(executor) = executor else {
       return false;
     };
-    match executor.execute((self.ticket)(slot)) {
+    let mut unwinding = ParkOnUnwind { pool: self, slot: Some(slot) };
+    let accepted = match executor.execute((self.ticket)(slot)) {
       | Ok(()) => true,
       | Err(refused) => executor.execute(refused.into_task()).is_ok(),
-    }
+    };
+    unwinding.slot = None;
+    accepted
   }
 
   /// Shuts every executor down, for a system that terminates. The tasks

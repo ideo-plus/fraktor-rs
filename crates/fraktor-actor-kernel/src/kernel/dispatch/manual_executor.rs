@@ -167,9 +167,9 @@ impl<C: MailboxCell> ManualExecutor<C> {
     let refused = self.tasks.with(|tasks| match tasks {
       | Some(_) if matches!(&task, ManualTask::Run(run) if run.mailbox_is_closed()) => Err(task),
       | Some(queue) => {
-        let was_ready = queue.runnable_index(self.user_guardian).is_some();
+        let was_ready = self.drivable(queue);
         queue.push(task, first);
-        Ok(!was_ready && queue.runnable_index(self.user_guardian).is_some())
+        Ok(!was_ready && self.drivable(queue))
       },
       | None => Err(task),
     });
@@ -185,8 +185,8 @@ impl<C: MailboxCell> ManualExecutor<C> {
     }
   }
 
-  /// Hands the executor of `slot` a ticket for a task just queued. When it
-  /// refuses twice, the run of `mailbox` is taken back out of the list, its
+  /// Hands the executor of `slot` a ticket for a task just queued, and the
+  /// parked tickets again, as the list changed. When it refuses twice, the run of `mailbox` is taken back out of the list, its
   /// scheduled bit is lowered so that a later message can schedule it again,
   /// and the refusal is reported (I15, `Dispatcher.registerForExecution`).
   fn dispatch(&self, slot: usize, mailbox: Option<&Arc<Mailbox<C>>>) {
@@ -194,6 +194,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
       return;
     };
     if pool.dispatch(slot) {
+      self.hand_parked_tickets_over();
       return;
     }
     if let Some(mailbox) = mailbox {
@@ -234,13 +235,13 @@ impl<C: MailboxCell> ManualExecutor<C> {
     let slot = self.slot_of(&task);
     let refused = self.tasks.with(|tasks| match tasks {
       | Some(queue) => {
-        let was_ready = queue.runnable_index(self.user_guardian).is_some();
+        let was_ready = self.drivable(queue);
         let guardian = self.user_guardian;
         let first_normal = queue.tasks.iter().position(|waiting| waiting.is_user_envelope(guardian));
         let index = first_normal.unwrap_or(queue.tasks.len());
         queue.count_in(&task);
         queue.tasks.insert(index, task);
-        Ok(!was_ready && queue.runnable_index(self.user_guardian).is_some())
+        Ok(!was_ready && self.drivable(queue))
       },
       | None => Err(task),
     });
@@ -284,19 +285,21 @@ impl<C: MailboxCell> ManualExecutor<C> {
 
   /// Returns whether a task a caller can drive by hand is runnable.
   pub(crate) fn has_runnable(&self) -> bool {
-    self.tasks.with(|tasks| {
-      tasks.as_ref().is_some_and(|queue| {
-        queue.runnable_index_where(self.user_guardian, &|task| self.slot_of(task).is_none()).is_some()
-      })
-    })
+    self.tasks.with(|tasks| tasks.as_ref().is_some_and(|queue| self.drivable(queue)))
+  }
+
+  /// Returns whether `queue` holds a runnable task no executor runs, the
+  /// work a waiting caller is told about.
+  fn drivable(&self, queue: &ManualQueue<C>) -> bool {
+    queue.runnable_index_where(self.user_guardian, &|task| self.slot_of(task).is_none()).is_some()
   }
 
   pub(crate) fn return_run(&self, returned: &AtomicBool) -> bool {
     let ready = self.tasks.with(|tasks| {
       let Some(queue) = tasks else { return false };
-      let was_ready = queue.runnable_index(self.user_guardian).is_some();
+      let was_ready = self.drivable(queue);
       returned.store(true, Ordering::Relaxed);
-      !was_ready && queue.runnable_index(self.user_guardian).is_some()
+      !was_ready && self.drivable(queue)
     });
     self.hand_parked_tickets_over();
     ready
@@ -305,9 +308,9 @@ impl<C: MailboxCell> ManualExecutor<C> {
   fn finish_user_turn(&self) -> bool {
     let ready = self.tasks.with(|tasks| {
       let Some(queue) = tasks else { return false };
-      let was_ready = queue.runnable_index(self.user_guardian).is_some();
+      let was_ready = self.drivable(queue);
       queue.user_busy = false;
-      !was_ready && queue.runnable_index(self.user_guardian).is_some()
+      !was_ready && self.drivable(queue)
     });
     self.hand_parked_tickets_over();
     ready
@@ -476,10 +479,6 @@ impl<C: MailboxCell> ManualQueue<C> {
     let index = self.tasks.iter().rposition(|waiting| waiting.is_user_turn(guardian)).map_or(0, |i| i + 1);
     self.count_in(&task);
     self.tasks.insert(index, task);
-  }
-
-  fn runnable_index(&self, guardian: Option<(u64, u32)>) -> Option<usize> {
-    self.runnable_index_where(guardian, &|_| true)
   }
 
   /// The first runnable task that `wanted` accepts: a task that is not a

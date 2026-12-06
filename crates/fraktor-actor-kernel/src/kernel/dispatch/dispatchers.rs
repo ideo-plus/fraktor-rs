@@ -66,6 +66,11 @@ impl Dispatchers {
   ///
   /// Mirrors `Dispatchers.registerConfigurator`. A system whose dispatchers
   /// have executors needs `DispatcherPrerequisites` in its setup.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `id` is empty: an actor that names the empty id runs on the
+  /// default dispatcher, so the registration could never be selected.
   #[must_use]
   pub fn with_executor(self, id: &str, factory: Arc<dyn DispatcherExecutorFactory>, throughput: Throughput) -> Self {
     self.with_registration(DispatcherExecutorRegistration { id: id.to_string(), factory, throughput, pinned: false })
@@ -81,7 +86,8 @@ impl Dispatchers {
   /// # Panics
   ///
   /// Panics when `id` is the default dispatcher's: the system's own actors
-  /// run on it and do not run pinned yet (#256).
+  /// run on it and do not run pinned yet (#256). Panics when `id` is empty,
+  /// as [`with_executor`](Self::with_executor) does.
   #[must_use]
   pub fn with_pinned(self, id: &str, factory: Arc<dyn DispatcherExecutorFactory>) -> Self {
     assert!(id != self.default_id, "the default dispatcher [{id}] cannot be pinned");
@@ -90,6 +96,7 @@ impl Dispatchers {
   }
 
   fn with_registration(mut self, registration: DispatcherExecutorRegistration) -> Self {
+    assert!(!registration.id.is_empty(), "a dispatcher's executor needs a non-empty dispatcher id");
     if registration.id != self.default_id {
       match self.configs.iter_mut().find(|config| config.id == registration.id) {
         // The kind follows the registration: a pinned one makes the

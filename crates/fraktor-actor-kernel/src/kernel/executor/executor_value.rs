@@ -4739,8 +4739,15 @@ impl SharedTables {
 
   /// Returns where a mailbox of the default dispatcher runs: its executor's
   /// slot and throughput, or `None` when a caller drives it by hand.
+  /// The default dispatcher is resolved as for an actor that names none, so
+  /// an alias of it leads to the executor of its target.
   fn default_place(&self) -> Option<(usize, Throughput, bool)> {
-    self.inner.with(|s| s.pool_slots.get(DEFAULT_DISPATCHER_ID).map(|(slot, throughput)| (*slot, *throughput, false)))
+    self.inner.with(|s| match Self::lookup_dispatcher_in(s, None) {
+      | DispatcherLookup::Configured(terminal) => {
+        s.pool_slots.get(terminal).map(|(slot, throughput)| (*slot, *throughput, false))
+      },
+      | _ => None,
+    })
   }
 
   /// The recipe of an attached router head whose queue threw. Pekko's

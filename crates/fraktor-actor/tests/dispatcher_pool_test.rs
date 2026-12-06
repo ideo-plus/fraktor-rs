@@ -265,15 +265,16 @@ fn the_default_dispatcher_hands_tasks_over_after_its_context_panicked() {
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(context)));
   let mut system = ActorSystem::with_setup("PoolContextPanic", Arc::new(ChannelBoundary::new()), setup);
-  let (names, named) = mpsc::channel();
+  let (names, _named) = mpsc::channel();
   let first = system.actor_of(thread_name_echo(&names));
   armed.store(true, std::sync::atomic::Ordering::SeqCst);
   let sender = system.dead_letters();
   let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.tell("lost", sender.clone())));
   assert!(unwound.is_err(), "the context panicked on the task it was handed");
-  let second = system.actor_of(thread_name_echo(&names));
+  let (second_names, second_named) = mpsc::channel();
+  let second = system.actor_of(thread_name_echo(&second_names));
   second.tell("after the panic", sender);
-  named.recv_timeout(WAIT).expect("the dispatcher handed the next task over");
+  second_named.recv_timeout(WAIT).expect("the dispatcher handed the next task over");
 }
 
 /// Forwards the text of each `Debug` event it gets.
@@ -327,4 +328,12 @@ fn a_pool_thread_publishes_the_debug_event_of_the_unsubscriber() {
       break;
     }
   }
+}
+
+/// An executor registered under the empty dispatcher id could never be
+/// selected, as an actor that names the empty id runs on the default one.
+#[test]
+#[should_panic(expected = "non-empty dispatcher id")]
+fn an_executor_needs_a_non_empty_dispatcher_id() {
+  drop(Dispatchers::with_defaults().with_executor("", two_threads(), Throughput::new(5)));
 }
