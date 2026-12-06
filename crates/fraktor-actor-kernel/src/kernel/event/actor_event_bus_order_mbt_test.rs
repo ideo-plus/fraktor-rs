@@ -191,6 +191,7 @@ impl Driver for ActorEventBusOrderDriver {
         let (subscriber, classifier) = world.pair(pick_i64(step, "s")?, pick_i64(step, "c")?)?;
         world.bus.unsubscribe(&subscriber, &classifier);
       },
+      | "stop" | "bugStopKeepsClassifier" => self.world()?.stop(pick_i64(step, "s")?)?,
       | other => {
         return Err(std::io::Error::other(format!("unexpected actor event bus order action `{other}`")).into())
       },
