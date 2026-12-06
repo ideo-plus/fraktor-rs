@@ -7,7 +7,7 @@
 # fast gates are the ones the change affects. --all checks the whole workspace,
 # as the PR's CI always does.
 #
-# At most FRAKTOR_CHECK_PR_SLOTS runs (default 1) proceed at once on the
+# At most FRAKTOR_CHECK_PR_SLOTS runs (default 2) proceed at once on the
 # machine; the rest wait in order and print their position. The queue
 # (scripts/check_pr_queue.py, installed on the machine as heavy-queue) is shared
 # with the other heavy jobs on the machine, and a run waits while a
@@ -16,7 +16,7 @@
 #
 # Usage:
 #   bash scripts/check_pr.sh [--all]
-#   FRAKTOR_JOBS=2 FRAKTOR_CHECK_PR_SLOTS=1 bash scripts/check_pr.sh
+#   FRAKTOR_JOBS=2 FRAKTOR_CHECK_PR_SLOTS=2 bash scripts/check_pr.sh
 set -euo pipefail
 unset CDPATH
 
@@ -51,12 +51,49 @@ fi
 python3 scripts/local_rust_pause_guard.py
 jobs="${FRAKTOR_JOBS:-2}"
 
+# Every run keeps its output and the elapsed time of each stage in
+# FRAKTOR_CHECK_PR_LOG_DIR (default ~/.cache/fraktor-rs/check-pr-logs).
+log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
+mkdir -p "$log_dir"
+log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo_root")-$$.log"
+exec > >(tee -a "$log_file") 2>&1
+echo "check_pr: log $log_file (head $(git rev-parse --short HEAD), FRAKTOR_JOBS=$jobs)"
+
+stage_name=""
+stage_started=$SECONDS
+stage_times=()
+end_stage() {
+  if [ -n "$stage_name" ]; then
+    stage_times+=("$((SECONDS - stage_started))s  $stage_name")
+    echo "<== $stage_name: $((SECONDS - stage_started))s"
+  fi
+  stage_name=""
+}
+stage() {
+  end_stage
+  stage_name="$1"
+  stage_started=$SECONDS
+  echo "==> $1"
+}
+report_stages() {
+  local status=$?
+  end_stage
+  echo "check_pr: stage times (exit $status, total ${SECONDS}s, log $log_file)"
+  local line
+  for line in "${stage_times[@]}"; do
+    echo "  $line"
+  done
+}
+trap report_stages EXIT
+
 if $run_all; then
   scope=all
 else
+  stage "select scope"
   scope="$(python3 scripts/select_rust_scope.py)"
 fi
 
+stage "fast gates"
 if [ "$scope" = all ]; then
   bash scripts/check_fast_gates.sh --all
 else
@@ -67,7 +104,7 @@ in_scope() {
   [ "$scope" = all ] || [[ " $scope " == *" $1 "* ]]
 }
 
-echo "==> [rust 1/7] cargo fmt --check"
+stage "[rust 1/7] cargo fmt --check"
 cargo fmt --all -- --check
 
 if [ -z "$scope" ]; then
@@ -88,19 +125,20 @@ else
   done
 fi
 
-echo "==> [rust 2/7] cargo clippy"
+stage "[rust 2/7] cargo clippy"
 cargo clippy -j "$jobs" "${packages[@]}" --all-targets -- -D warnings
 if in_scope fraktor-actor; then
   cargo clippy -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract -- -D warnings
   cargo clippy -j "$jobs" --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test -- -D warnings
 fi
 
-echo "==> [rust 3/7] cargo test"
+stage "[rust 3/7] cargo test"
 cargo test -j "$jobs" --locked "${packages[@]}"
 if in_scope fraktor-actor; then
   cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract
   cargo test -j "$jobs" --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test
 fi
+stage "[rust 3/7] crate dependencies and tools tests"
 python3 scripts/check_crate_dependencies_test.py
 python3 scripts/check_crate_dependencies.py
 cargo test -j "$jobs" --locked --manifest-path tools/actor-architecture/Cargo.toml
@@ -108,21 +146,21 @@ cargo test -j "$jobs" --locked --manifest-path tools/lock-discipline-trial/Cargo
 cargo check -j "$jobs" --locked --manifest-path tools/lock-discipline-trial/Cargo.toml --lib --target thumbv7em-none-eabihf
 
 if in_scope fraktor-actor; then
-  echo "==> [rust 4/7] cargo check (no_std, thumbv7em)"
+  stage "[rust 4/7] cargo check (no_std, thumbv7em)"
   cargo check -j "$jobs" -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
 
-  echo "==> [rust 5/7] no-std reentry verify (#689)"
+  stage "[rust 5/7] no-std reentry verify (#689)"
   cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
   cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
   cargo check -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
 fi
 
 if [ "$scope" = all ]; then
-  echo "==> [rust 6/7] syn-check tests"
+  stage "[rust 6/7] syn-check tests"
   cargo test -j "$jobs" --quiet --locked --manifest-path tools/syn-check/Cargo.toml
 fi
 
-echo "==> [rust 7/7] syn checker"
+stage "[rust 7/7] syn checker"
 for dir in "${crate_dirs[@]}"; do
   if ! output="$(cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" 2>&1)"; then
     printf '%s\n' "$output" >&2
@@ -132,7 +170,7 @@ done
 
 # lock-callback is off by default while main still has violations (#1266).
 # Its violations are listed as warnings and do not fail the gates.
-echo "==> syn checker warnings (lock-callback, not a gate)"
+stage "syn checker warnings (lock-callback, not a gate)"
 for dir in "${crate_dirs[@]}"; do
   cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
 done

@@ -13,7 +13,7 @@ machine wait in one queue.
 
 `run` takes a ticket, waits until the ticket may start, runs the command and
 exits with its status. While waiting it prints its position and the runs ahead
-of it to stderr. A ticket starts when fewer than HEAVY_QUEUE_SLOTS (default 1)
+of it to stderr. A ticket starts when fewer than HEAVY_QUEUE_SLOTS (default 2)
 live tickets and no exclusive ticket are ahead of it. `--exclusive` (for
 measurements and benchmarks) starts only when no ticket at all is ahead of it,
 so it runs alone and the tickets behind it wait until it ends. `status` prints
@@ -58,10 +58,10 @@ from pathlib import Path
 SLOTS_ENV = ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS")
 QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
 HELD_ENV = "HEAVY_QUEUE_HELD"
-DEFAULT_SLOTS = 1
+DEFAULT_SLOTS = 2
 POLL_SECONDS = 0.5
 REPORT_SECONDS = 60.0
-USAGE = "重い処理をマシン全体の順番待ち（既定で同時1本、--exclusive は単独）に並べて実行する"
+USAGE = "重い処理をマシン全体の順番待ち（既定で同時2本、--exclusive は単独）に並べて実行する"
 
 
 @dataclass(frozen=True)
