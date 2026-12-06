@@ -58,7 +58,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// empty.
   pub(crate) fn new(key: usize, signal: Option<Arc<dyn WakeSignal>>, locks: &dyn LockFactory) -> Self {
     Self {
-      tasks: LockCell::new(locks.new_lock(), Some(ManualQueue::new())),
+      tasks: LockCell::new(locks.new_lock(), "ManualExecutor::tasks", Some(ManualQueue::new())),
       user_guardian: None,
       signal,
       key,

@@ -77,7 +77,11 @@ impl BlockingBoundedQueue {
     Self {
       capacity,
       push_time_out,
-      held: LockCell::new(locks.new_lock(), Held { envelopes: VecDeque::new(), waiting: Vec::new() }),
+      held: LockCell::new(
+        locks.new_lock(),
+        "BlockingBoundedQueue::held",
+        Held { envelopes: VecDeque::new(), waiting: Vec::new() },
+      ),
     }
   }
 

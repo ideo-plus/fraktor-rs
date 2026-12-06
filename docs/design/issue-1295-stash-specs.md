@@ -10,7 +10,7 @@
 
 `scaladsl/StashSpec`（19件）は、この PR では1件も移さない。どのケースも系に actor を spawn し、`TestProbe` で確かめる。typed にはまだ系も `TestProbe` も `Behaviors.supervise` も無い。`BehaviorTestKit` に書き換えると、試す対象が本物の actor cell ではなく stub の context になる。そのため #1273 の `ActorContextSpec` と同じく書き換えず、待つ束と理由を台帳に残す（中将の判断、2026-12-06）。
 
-`javadsl/StashBufferTest`（2件）は、Scala の `StashBufferSpec` に畳むかどうかがオーナーの判断待ちである。#1274 の `BehaviorTestKitTest` と一緒に伺う。決まるまで未移植に数える。
+`javadsl/StashBufferTest`（2件）は、オーナーの決定（2026-12-06、元帥経由）で Scala の `StashBufferSpec` に畳んだ。台帳は2件を承認済みの `cases.excluded`（区分：設計で畳む）に記録し、畳み先が green なのでノードを green にした。
 
 ## StashSpec のケースと待つ束
 
@@ -49,7 +49,7 @@
 | testProcessElementsInTheRightOrder | process elements in the right order（`stash_buffer_spec.rs`） |
 | testAnyMatchAndContains | answer 'exists' and 'contains' correctly（Java の `anyMatch` は fraktor の `exists`） |
 
-fraktor は Scala と Java の DSL を1つにまとめた（`issue-1200-actor-typed-t0a.md`）。どちらのケースも、同じ `StashBuffer` の同じ操作を確かめる。畳むか、2本の試験として別に移すかは計画 §5.2 の判断 2 に当たり、オーナーが決める。判断が出たら、この PR の後に台帳を直す。
+fraktor は Scala と Java の DSL を1つにまとめた（`issue-1200-actor-typed-t0a.md`）。どちらのケースも、同じ `StashBuffer` の同じ操作を確かめる。計画 §5.2 の判断 2 として、オーナーが畳むと決めた（2026-12-06）。
 
 ## 確かめたこと
 

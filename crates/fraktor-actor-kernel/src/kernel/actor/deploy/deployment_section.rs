@@ -16,6 +16,7 @@
 
 //! The typed value of one `pekko.actor.deployment` section.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -60,6 +61,11 @@ pub struct DeploymentSection {
   /// The `tail-chopping-router.interval` of the section; the default
   /// is ten milliseconds.
   pub tail_chopping_interval: Duration,
+  /// The keys of the section that the fields above do not hold, with
+  /// their values as written; empty by default. A router named by
+  /// [`CustomRouterRegistry`](super::CustomRouterRegistry) reads them,
+  /// as the original's router reads the section's `Config` (`foo = bar`).
+  pub settings: BTreeMap<String, String>,
 }
 
 impl Default for DeploymentSection {
@@ -76,6 +82,7 @@ impl Default for DeploymentSection {
       pool_dispatcher_given: false,
       routees_paths: Vec::new(),
       tail_chopping_interval: Duration::from_millis(10),
+      settings: BTreeMap::new(),
     }
   }
 }

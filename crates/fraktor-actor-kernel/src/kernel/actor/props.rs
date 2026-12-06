@@ -55,6 +55,7 @@ pub struct Props {
   router: Option<crate::kernel::actor::RouterConfig>,
   group_router: Option<crate::kernel::actor::GroupRouterConfig>,
   from_config: Option<crate::kernel::actor::FromConfig>,
+  custom_router: Option<Arc<dyn crate::kernel::actor::CustomRouterConfig>>,
 }
 
 /// The actor that [`Props::empty`] builds.
@@ -126,6 +127,7 @@ impl Props {
       router: None,
       group_router: None,
       from_config: None,
+      custom_router: None,
     }
   }
 
@@ -206,6 +208,7 @@ impl Props {
     self.router = Some(router);
     self.group_router = None;
     self.from_config = None;
+    self.custom_router = None;
     self
   }
 
@@ -225,6 +228,7 @@ impl Props {
     self.group_router = Some(router);
     self.router = None;
     self.from_config = None;
+    self.custom_router = None;
     self
   }
 
@@ -243,6 +247,7 @@ impl Props {
     self.from_config = Some(from_config);
     self.router = None;
     self.group_router = None;
+    self.custom_router = None;
     self
   }
 
@@ -250,13 +255,30 @@ impl Props {
     self.from_config.as_ref()
   }
 
+  /// Records that this recipe's actor heads a router the user writes,
+  /// clearing any other router previously set on this recipe.
+  ///
+  /// Mirrors `Props.withRouter(customRouterConfig)`, which the deployment
+  /// of a section naming a user's router applies.
+  pub(crate) fn with_custom_router(mut self, router: Arc<dyn crate::kernel::actor::CustomRouterConfig>) -> Self {
+    self.custom_router = Some(router);
+    self.router = None;
+    self.group_router = None;
+    self.from_config = None;
+    self
+  }
+
+  pub(crate) fn custom_router(&self) -> Option<&Arc<dyn crate::kernel::actor::CustomRouterConfig>> {
+    self.custom_router.as_ref()
+  }
+
   /// Returns whether the recipe records a router of any kind: a pool, a
-  /// group, or one taken from the deployment.
+  /// group, a user's router, or one taken from the deployment.
   ///
   /// Mirrors `props.routerConfig != NoRouter`, the test that sends a
   /// creation down the router branch of `LocalActorRefProvider.actorOf`.
   pub(crate) fn has_router(&self) -> bool {
-    self.router.is_some() || self.group_router.is_some() || self.from_config.is_some()
+    self.router.is_some() || self.group_router.is_some() || self.from_config.is_some() || self.custom_router.is_some()
   }
 
   /// Builds head props with the original mailbox and the head's dispatcher.
@@ -282,6 +304,7 @@ impl Props {
       router: None,
       group_router: None,
       from_config: None,
+      custom_router: None,
     }
   }
 
@@ -305,6 +328,7 @@ impl Clone for Props {
       router: self.router.clone(),
       group_router: self.group_router.clone(),
       from_config: self.from_config.clone(),
+      custom_router: self.custom_router.clone(),
     }
   }
 }

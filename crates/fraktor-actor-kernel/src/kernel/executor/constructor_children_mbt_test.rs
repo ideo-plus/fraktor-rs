@@ -233,12 +233,17 @@ fn constructor_children_rejects_each_mutant() {
     None,
     ("0x487", 64, 8),
     &[
-      // The parent's constructor cannot create its first child.
+      // The parent's constructor cannot create its first child. Every start
+      // shows it in the lifecycle; a start that fails on a duplicate name and
+      // is not retried also ends the parent in the implementation.
       Mutant {
         name: "reject-first-child",
         from: "action complete = completeUsing(Fixed)",
         to: "action complete = completeUsing(RejectFirstChild)",
-        differs: |model, rust| model.obs.parent_alive != rust.obs.parent_alive,
+        differs: |model, rust| {
+          let registered = Event::ChildRegistered(1);
+          !model.obs.lifecycle.contains(&registered) && rust.obs.lifecycle.contains(&registered)
+        },
       },
       // A failed start that is stopped leaves its child behind.
       Mutant {

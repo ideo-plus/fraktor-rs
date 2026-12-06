@@ -689,6 +689,18 @@ mod routed_startup_mbt_test {
 // The ways the tests make and read a mailbox. A mailbox of an actor is made
 // with `Mailbox::for_actor`, which names its dispatcher.
 impl<C: MailboxCell> Mailbox<C> {
+  /// Reads the actor in its slot, or returns `None` when it is out or closed.
+  /// `read` runs inside the gate's lock.
+  pub(crate) fn with_cell<R>(&self, read: impl FnOnce(&C) -> R) -> Option<R> {
+    self.gate.with(|gate| gate.cell().map(read))
+  }
+
+  /// Changes the actor in its slot, or returns `None` when it is out or
+  /// closed. `change` runs inside the gate's lock.
+  pub(crate) fn with_cell_mut<R>(&self, change: impl FnOnce(&mut C) -> R) -> Option<R> {
+    self.gate.with(|gate| gate.cell_mut().map(change))
+  }
+
   /// Creates the mailbox of `cell` with a queue of its own and no way back to
   /// a dispatcher. Closing the mailbox takes what the queue still holds.
   pub(crate) fn new(

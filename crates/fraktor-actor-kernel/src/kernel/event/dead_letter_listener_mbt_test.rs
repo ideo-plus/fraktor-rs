@@ -191,7 +191,7 @@ impl Driver for DeadLetterListenerDriver {
         self.feed(&AnyDeadLetter::DeadLetter(&dead))?;
       },
       | "receiveDropped" => {
-        let dropped = Dropped::new(2_i32, "queue full", self.recipient.clone(), self.recipient.clone());
+        let dropped = Dropped::new(2_i32, "queue full", Some(self.recipient.clone()), self.recipient.clone());
         self.feed(&AnyDeadLetter::Dropped(&dropped))?;
       },
       | "receiveUnhandled" => {
