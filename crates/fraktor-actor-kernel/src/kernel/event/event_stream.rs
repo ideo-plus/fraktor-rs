@@ -429,9 +429,18 @@ impl EventStream {
   ///
   /// The port has no `StandardOutLogger`, so no stdout logger is set up first.
   /// Returns the loggers for the caller to stop, since stopping one needs the
-  /// executor that the caller already holds.
+  /// executor that the caller already holds. The system stops its loggers only
+  /// when it terminates, so this also lets go of the system's logging filter;
+  /// an actor log bound later asks a [`DefaultLoggingFilter`].
   pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
-    let loggers = core::mem::take(&mut self.setup.lock().loggers);
+    let (loggers, filter) = {
+      let mut setup = self.setup.lock();
+      (core::mem::take(&mut setup.loggers), setup.logging_filter.take())
+    };
+    // A filter the system's setup built may keep this stream, whose setup
+    // keeps the filter; letting it go here breaks that cycle. It drops outside
+    // the lock, since its `Drop` may reach the stream.
+    drop(filter);
     for logger in &loggers {
       self.unsubscribe_all(Some(logger.clone()));
     }

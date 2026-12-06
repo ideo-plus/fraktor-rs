@@ -19,6 +19,7 @@
 // `DefaultLoggingFilter` over the bus's level, and an actor's log asks the
 // system's filter, `pekko.logging-filter`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -178,4 +179,50 @@ fn an_actor_log_asks_the_filter_of_the_system_and_a_stream_log_does_not() {
   publisher(&spec.system().event_stream()).log::<&str>(LogLevel::Info, "from the stream", &[]);
   assert_eq!(await_seen(&mut spec, &seen, "info:from the stream"), ["warning:from the actor", "info:from the stream"]);
   spec.terminate();
+}
+
+/// Keeps the event stream it was built from, and records that it was dropped.
+struct StreamKeepingFilter {
+  _stream: EventStream,
+  dropped: Arc<AtomicBool>,
+}
+
+impl Drop for StreamKeepingFilter {
+  fn drop(&mut self) {
+    self.dropped.store(true, Ordering::SeqCst);
+  }
+}
+
+impl LoggingFilter for StreamKeepingFilter {
+  fn is_error_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+
+  fn is_warning_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+
+  fn is_info_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+
+  fn is_debug_enabled(&self, _log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    true
+  }
+}
+
+#[test]
+fn a_filter_that_keeps_the_stream_is_dropped_when_the_system_terminates() {
+  let dropped = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&dropped);
+  let setup = ActorSystemSetup::empty().with_setup(LoggingFilterSetup::new(move |stream| {
+    let filter: Arc<dyn LoggingFilter> =
+      Arc::new(StreamKeepingFilter { _stream: stream.clone(), dropped: Arc::clone(&flag) });
+    filter
+  }));
+  let mut spec = FraktorSpec::with_setup("LoggingFilterRelease", setup);
+  spec.terminate();
+  drop(spec);
+
+  assert!(dropped.load(Ordering::SeqCst), "the filter is released, not kept alive by the stream it keeps");
 }
