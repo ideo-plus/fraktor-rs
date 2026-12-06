@@ -22,6 +22,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 
 use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
@@ -306,4 +308,76 @@ fn handle_failure_in_creation_when_strategy_returns_resume_and_restart() {
   assert_eq!(counts.successful_starts.load(Ordering::SeqCst), 1);
   assert_eq!(counts.post_restarts.load(Ordering::SeqCst), 0);
   spec.terminate();
+}
+
+// SupervisorHierarchySpec.scala:834-861
+// "suspend children while failing"
+#[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/713"]
+fn suspend_children_while_failing() {
+  let mut spec = FraktorSpec::new(SYSTEM_NAME);
+  let latch = TestLatch::new(1, spec.test_kit_settings());
+  let sender = spec.test_actor();
+  let slow_resumer_props = Props::new({
+    let latch = latch.clone();
+    move || SlowResumer { latch: latch.clone(), next_child: 0 }
+  });
+  let slow_resumer = spec.system_mut().actor_of_named(slow_resumer_props, "slowResumer").expect("spawn slowResumer");
+
+  slow_resumer.tell("spawn", sender.clone());
+  let boss: ActorRef = spec.expect_msg_type();
+  boss.tell("spawn", sender.clone());
+  let middle: ActorRef = spec.expect_msg_type();
+  middle.tell("spawn", sender.clone());
+  let worker: ActorRef = spec.expect_msg_type();
+  worker.tell("ping", sender.clone());
+  spec.expect_msg(&"pong");
+
+  let warning = EventFilter::warning().with_message("expected").with_occurrences(1);
+  spec.intercept(&warning, |spec| {
+    boss.tell("fail", sender.clone());
+    // The original then waits until the worker's mailbox is suspended
+    // (`awaitCond(...mailbox.isSuspended)`); observing that waits for #713.
+    worker.tell("ping", sender.clone());
+    spec.test_kit_mut().expect_no_message(Duration::from_secs(2));
+    latch.count_down();
+  });
+  spec.expect_msg(&"pong");
+  spec.terminate();
+}
+
+struct SlowResumer {
+  latch: TestLatch,
+  next_child: u32,
+}
+
+impl Actor for SlowResumer {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "spawn" {
+      let name = format!("child-{}", self.next_child);
+      self.next_child += 1;
+      let child = context.actor_of(Props::new(Resumer::default), &name).expect("spawn resumer");
+      context.sender().tell(child, context.self_ref());
+    }
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    let latch = self.latch.clone();
+    one_for_one(move |_, _| {
+      // Original: `Await.ready(latch, 4.seconds.dilated); SupervisorStrategy.Resume`.
+      let deadline = Instant::now() + Duration::from_secs(4);
+      while !latch.is_open() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+      }
+      Directive::Resume
+    })
+  }
+}
+
+// SupervisorHierarchySpec.scala:916-941
+// "survive being stressed"
+#[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/717"]
+fn survive_being_stressed() {
+  panic!("blocked on #717 (#714, #713, #256): 500-actor StressTest with custom DispatcherConfigurator");
 }

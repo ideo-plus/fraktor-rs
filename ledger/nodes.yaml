@@ -5880,7 +5880,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: ケース1・2・3・5を #712 で移植。ケース4は #713（#256 の後）、ケース6は #717 で移植する
+    reason: ケース1・2・3・5を #712 で移植。ケース4（#713、#256 待ち）とケース6（#717、#714・#713・#256 待ち）は #[ignore = "<issue URL>"] で写し、未計上（tests_not_counted）とする
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'event-filter', 'test-latch', 'await-cond']
     premise_flags: ['thread-sleep', 'random', 'nano-time']
@@ -5895,6 +5895,13 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/supervisor_hierarchy_spec.rs
+    tests_not_counted:
+    - test: suspend_children_while_failing
+      kind: deferred
+      reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測と、判断の中で待つことが #713（#256 の後）待ちのため #[ignore] で置き、未計上とする。"
+    - test: survive_being_stressed
+      kind: deferred
+      reason: "原典 L916-941。500 体の StressTest と独自の DispatcherConfigurator が #717（#714・#713・#256 の後）待ちのため、本体を持たない #[ignore] の試験として置き、未計上とする。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala
   name: actor-tests:SupervisorMiscSpec
