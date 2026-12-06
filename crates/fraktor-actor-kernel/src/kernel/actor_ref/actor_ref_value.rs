@@ -262,7 +262,12 @@ impl ActorRef {
   }
 
   /// Returns the incarnation identifier displayed with this actor's path.
-  pub(crate) const fn uid(&self) -> i32 {
+  ///
+  /// Mirrors `ActorPath.uid`. It is zero for a handle that names no
+  /// incarnation, such as a guardian or the dead letters. The typed layer
+  /// tells two incarnations at one path apart by it, as Pekko's typed
+  /// `ActorRef` equality does through the classic reference it wraps.
+  pub const fn uid(&self) -> i32 {
     self.uid
   }
 
