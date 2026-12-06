@@ -486,6 +486,133 @@ impl ByteString {
     self.index_where_from(|byte| byte == elem, from)
   }
 
+  /// Returns the index of the first byte in `from..to` equal to `elem`.
+  ///
+  /// Corresponds to Pekko's `indexOf(elem, from, to)`, with `None` for its
+  /// `-1`. A `to` past the end searches to the end.
+  #[must_use]
+  pub fn index_of_range(&self, elem: u8, from: usize, to: usize) -> Option<usize> {
+    self.index_of_from(elem, from).filter(|&index| index < to)
+  }
+
+  /// Returns the index of the last byte equal to `elem`.
+  ///
+  /// Corresponds to Pekko's `lastIndexOf(elem)`, with `None` for its `-1`.
+  #[must_use]
+  pub fn last_index_of(&self, elem: u8) -> Option<usize> {
+    self.last_index_of_from(elem, usize::MAX)
+  }
+
+  /// Returns the index of the last byte at or before `end` equal to `elem`,
+  /// searching backward from `end`. An `end` past the last index searches
+  /// the whole byte string.
+  ///
+  /// Corresponds to Pekko's `lastIndexOf(elem, end)`, with `None` for its
+  /// `-1`.
+  #[must_use]
+  pub fn last_index_of_from(&self, elem: u8, end: usize) -> Option<usize> {
+    let mut found = None;
+    let mut index = 0_usize;
+    for chunk in &self.chunks {
+      for &byte in chunk.as_slice() {
+        if index > end {
+          return found;
+        }
+        if byte == elem {
+          found = Some(index);
+        }
+        index += 1;
+      }
+    }
+    found
+  }
+
+  /// Returns whether `slice` appears in this byte string.
+  ///
+  /// Corresponds to Pekko's `containsSlice(slice)`.
+  #[must_use]
+  pub fn contains_slice(&self, slice: &[u8]) -> bool {
+    self.index_of_slice(slice).is_some()
+  }
+
+  /// Returns the index at which `slice` first appears.
+  ///
+  /// Corresponds to Pekko's `indexOfSlice(slice)`, with `None` for its `-1`.
+  /// An empty `slice` appears at `0`.
+  #[must_use]
+  pub fn index_of_slice(&self, slice: &[u8]) -> Option<usize> {
+    self.index_of_slice_from(slice, 0)
+  }
+
+  /// Returns the first index at or after `from` at which `slice` appears.
+  ///
+  /// Corresponds to Pekko's `indexOfSlice(slice, from)`, with `None` for its
+  /// `-1`. An empty `slice` appears at `from` when `from` is at most the
+  /// length.
+  #[must_use]
+  pub fn index_of_slice_from(&self, slice: &[u8], from: usize) -> Option<usize> {
+    let len = self.len();
+    if slice.is_empty() {
+      return (from <= len).then_some(from);
+    }
+    let last_start = len.checked_sub(slice.len())?;
+    (from..=last_start).find(|&start| self.matches_at(start, slice))
+  }
+
+  /// Returns the index at which `slice` last appears.
+  ///
+  /// Corresponds to Pekko's `lastIndexOfSlice(slice)`, with `None` for its
+  /// `-1`. An empty `slice` appears at the length.
+  #[must_use]
+  pub fn last_index_of_slice(&self, slice: &[u8]) -> Option<usize> {
+    self.last_index_of_slice_from(slice, usize::MAX)
+  }
+
+  /// Returns the last index at or before `end` at which `slice` appears.
+  ///
+  /// Corresponds to Pekko's `lastIndexOfSlice(slice, end)`, with `None` for
+  /// its `-1`. An empty `slice` appears at `end`, or at the length when `end`
+  /// passes it.
+  #[must_use]
+  pub fn last_index_of_slice_from(&self, slice: &[u8], end: usize) -> Option<usize> {
+    let len = self.len();
+    if slice.is_empty() {
+      return Some(end.min(len));
+    }
+    let last_start = len.checked_sub(slice.len())?.min(end);
+    (0..=last_start).rev().find(|&start| self.matches_at(start, slice))
+  }
+
+  /// Returns whether this byte string starts with `bytes`.
+  ///
+  /// Corresponds to Pekko's `startsWith(bytes)`.
+  #[must_use]
+  pub fn starts_with(&self, bytes: &[u8]) -> bool {
+    self.starts_with_at(bytes, 0)
+  }
+
+  /// Returns whether `bytes` appears at `offset`.
+  ///
+  /// Corresponds to Pekko's `startsWith(bytes, offset)`.
+  #[must_use]
+  pub fn starts_with_at(&self, bytes: &[u8], offset: usize) -> bool {
+    self.len().checked_sub(offset).is_some_and(|rest| rest >= bytes.len()) && self.matches_at(offset, bytes)
+  }
+
+  /// Returns whether this byte string ends with `bytes`.
+  ///
+  /// Corresponds to Pekko's `endsWith(bytes)`.
+  #[must_use]
+  pub fn ends_with(&self, bytes: &[u8]) -> bool {
+    self.len().checked_sub(bytes.len()).is_some_and(|start| self.matches_at(start, bytes))
+  }
+
+  // Whether the bytes from `start` on begin with `needle`; `start +
+  // needle.len()` is at most the length.
+  fn matches_at(&self, start: usize, needle: &[u8]) -> bool {
+    self.iterator().skip(start).take(needle.len()).eq(needle.iter().copied())
+  }
+
   /// Returns whether a byte equal to `elem` is present.
   ///
   /// Corresponds to Pekko's `contains(elem)`.

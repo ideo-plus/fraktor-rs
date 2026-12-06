@@ -2054,7 +2054,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件のうち群1の43件（#290）、範囲操作など22件（#704）と、今の公開 API で書ける35件と公開 API（contains・map・Hash・ByteStringBuilder::is_empty）を足して7件（#190）を移植した。未移植139件は docs/design/issue-190-bytestring-cases.md に記載。うち132件は公開 API が無く、API の群ごとに続きの PR で足して移す。Java 直列化の7件は fraktor の直列化で同じ振る舞いを作る enhancement（#1400、#1185 待ち）に分けた。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。
+    reason: 原典246件のうち群1の43件（#290）、範囲操作など22件（#704）と、今の公開 API で書ける35件と公開 API（contains・map・Hash・ByteStringBuilder::is_empty）を足して7件（#190）を移植した。続いて検索と照合の公開 API を足して15件を移植した。未移植124件は docs/design/issue-190-bytestring-cases.md に記載。うち117件は公開 API が無く、API の群ごとに続きの PR で足して移す。Java 直列化の7件は fraktor の直列化で同じ振る舞いを作る enhancement（#1400、#1185 待ち）に分けた。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -2063,8 +2063,8 @@ nodes:
     coverage: approx
   cases:
     total: 246
-    ported: 107
-    passing: 107
+    ported: 122
+    passing: 122
     excluded: []
   rust:
     crate: fraktor-actor
