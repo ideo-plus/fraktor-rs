@@ -32,7 +32,10 @@ fn test_get_when_terminated() {
     ActorSystem::new(Behaviors::empty::<()>(), "GetWhenTerminatedSystem", Arc::new(ChannelBoundary::new()));
   let _termination = system.terminate();
   system.classic().downgrade().run_until_idle();
-  assert!(system.when_terminated().is_completed(), "when_terminated must complete after terminate");
+  assert!(
+    matches!(system.when_terminated().result(), Some(Ok(_))),
+    "when_terminated must complete normally after terminate"
+  );
 }
 
 // ActorSystemTest.java L37-41: testGetWhenTerminatedWithoutTermination
