@@ -415,23 +415,25 @@ impl<C: MailboxCell> ManualQueue<C> {
     self.runnable_index_where(guardian, &|_| true)
   }
 
-  /// The first runnable task that `wanted` accepts. The guardian's turns
-  /// keep their order among themselves, whoever runs them.
+  /// The first runnable task that `wanted` accepts: a task that is not a
+  /// turn of the guardian, or the guardian's first turn when it is ready and
+  /// no turn runs. The guardian's turns keep their order among themselves,
+  /// whoever runs them. The walk stops at the first match, so a list whose
+  /// first task is runnable answers at once.
   fn runnable_index_where(
     &self,
     guardian: Option<(u64, u32)>,
     wanted: &dyn Fn(&ManualTask<C>) -> bool,
   ) -> Option<usize> {
-    let first_turn = self.tasks.iter().position(|task| task.is_user_turn(guardian));
-    self.tasks.iter().enumerate().position(|(index, task)| {
-      if !wanted(task) {
-        return false;
+    let mut seen_turn = false;
+    for (index, task) in self.tasks.iter().enumerate() {
+      let is_turn = task.is_user_turn(guardian);
+      if wanted(task) && (!is_turn || (!seen_turn && !self.user_busy && task.is_ready())) {
+        return Some(index);
       }
-      if !task.is_user_turn(guardian) {
-        return true;
-      }
-      first_turn == Some(index) && !self.user_busy && task.is_ready()
-    })
+      seen_turn |= is_turn;
+    }
+    None
   }
 }
 
