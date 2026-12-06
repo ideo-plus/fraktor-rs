@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! A system whose dispatchers run their mailboxes on pools of threads (#256,
+//! stage 5a of #234).
+
+use std::num::NonZeroUsize;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::DispatcherKind;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
+use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// Reports the name of the thread each message runs on, as the original's
+/// `ThreadNameEcho` (`DispatchersSpec.scala`) answers it.
+struct ThreadNameEcho {
+  names: Arc<Mutex<mpsc::Sender<String>>>,
+}
+
+impl Actor for ThreadNameEcho {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let name = std::thread::current().name().unwrap_or("").to_string();
+    self.names.lock().unwrap().send(name).unwrap();
+  }
+}
+
+fn thread_name_echo(names: &mpsc::Sender<String>) -> Props {
+  let names = Arc::new(Mutex::new(names.clone()));
+  Props::new(move || ThreadNameEcho { names: Arc::clone(&names) })
+}
+
+fn pooled_system(name: &str, dispatchers: Dispatchers) -> ActorSystem {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
+}
+
+fn two_threads() -> Arc<ThreadPoolExecutorFactory> {
+  Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()))
+}
+
+#[test]
+fn a_message_runs_on_a_thread_of_the_default_dispatcher() {
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolDefault", dispatchers);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(WAIT).expect("the actor ran on the pool");
+  assert!(name.starts_with("PoolDefault-pekko.actor.default-dispatcher-"), "ran on {name:?}");
+}
+
+#[test]
+fn a_message_runs_on_a_thread_of_the_dispatcher_the_actor_names() {
+  let dispatchers = Dispatchers::with_defaults()
+    .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
+    .with_executor("myapp.thread-pool-dispatcher", two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolNamed", dispatchers);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names).with_dispatcher("myapp.thread-pool-dispatcher"));
+  echo.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(WAIT).expect("the actor ran on the pool");
+  assert!(name.starts_with("PoolNamed-myapp.thread-pool-dispatcher-"), "ran on {name:?}");
+}
+
+/// Keeps `token` alive for as long as the actor lives.
+struct Holder {
+  _token: Arc<()>,
+  names: Arc<Mutex<mpsc::Sender<String>>>,
+}
+
+impl Actor for Holder {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.names.lock().unwrap().send(String::from("received")).unwrap();
+  }
+}
+
+/// The tickets a pool runs hold the system only weakly, so dropping a system
+/// whose mailboxes ran on a pool releases its actors (#256).
+#[test]
+fn dropping_a_pooled_system_releases_its_actors() {
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolDrop", dispatchers);
+  let token = Arc::new(());
+  let weak = Arc::downgrade(&token);
+  let (names, named) = mpsc::channel();
+  let names = Arc::new(Mutex::new(names));
+  let holder = system.actor_of(Props::new(move || Holder { _token: Arc::clone(&token), names: Arc::clone(&names) }));
+  holder.tell("hello", system.dead_letters());
+  named.recv_timeout(WAIT).expect("the actor ran on the pool");
+  drop(holder);
+  drop(system);
+  let deadline = std::time::Instant::now() + WAIT;
+  while weak.upgrade().is_some() {
+    assert!(std::time::Instant::now() < deadline, "the dropped system still holds its actor");
+    std::thread::sleep(Duration::from_millis(10));
+  }
+}
+
+/// Runs each task on a new thread named `bootstrap-context`.
+struct NamedThreads;
+
+impl TaskExecutor for NamedThreads {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    std::thread::Builder::new().name(String::from("bootstrap-context")).spawn(task).unwrap();
+  }
+}
+
+/// A `BootstrapSetup` with a default execution context runs the default
+/// dispatcher's mailboxes on it, as Pekko's `BootstrapSetup.defaultExecutionContext`.
+#[test]
+fn the_default_dispatcher_runs_on_the_execution_context_of_the_bootstrap_setup() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
+}
+
+/// Reports the name and id of the thread it runs on.
+struct ThreadEcho {
+  threads: Arc<Mutex<mpsc::Sender<(String, std::thread::ThreadId)>>>,
+}
+
+impl Actor for ThreadEcho {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let current = std::thread::current();
+    let name = current.name().unwrap_or("").to_string();
+    self.threads.lock().unwrap().send((name, current.id())).unwrap();
+  }
+}
+
+/// Each actor of a pinned dispatcher runs on a thread of its own, named
+/// after the dispatcher (`PinnedDispatcher`).
+#[test]
+fn each_actor_of_a_pinned_dispatcher_runs_on_its_own_thread() {
+  let one = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(1).unwrap()));
+  let dispatchers = Dispatchers::with_defaults().with_pinned("myapp.my-pinned-dispatcher", one);
+  let mut system = pooled_system("PoolPinned", dispatchers);
+  let (threads, ran) = mpsc::channel();
+  let threads = Arc::new(Mutex::new(threads));
+  let props =
+    Props::new(move || ThreadEcho { threads: Arc::clone(&threads) }).with_dispatcher("myapp.my-pinned-dispatcher");
+  let first = system.actor_of(props.clone());
+  let second = system.actor_of(props);
+  first.tell("which thread?", system.dead_letters());
+  let (first_name, first_thread) = ran.recv_timeout(WAIT).expect("the first actor ran");
+  second.tell("which thread?", system.dead_letters());
+  let (second_name, second_thread) = ran.recv_timeout(WAIT).expect("the second actor ran");
+  assert!(first_name.starts_with("PoolPinned-myapp.my-pinned-dispatcher-"), "ran on {first_name:?}");
+  assert!(second_name.starts_with("PoolPinned-myapp.my-pinned-dispatcher-"), "ran on {second_name:?}");
+  assert_ne!(first_thread, second_thread, "each pinned actor has a thread of its own");
+  first.tell("again", system.dead_letters());
+  assert_eq!(ran.recv_timeout(WAIT).expect("the first actor ran again").1, first_thread);
+}
+
+/// Sends itself `left` more messages, then reports on `done`.
+struct SelfSender {
+  left: usize,
+  done: Arc<Mutex<mpsc::Sender<()>>>,
+}
+
+impl Actor for SelfSender {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    if self.left == 0 {
+      self.done.lock().unwrap().send(()).unwrap();
+      return;
+    }
+    self.left -= 1;
+    let me = context.self_ref();
+    me.tell(1_u32, me.clone());
+  }
+}
+
+/// An execution context that runs each task on the caller's thread hands
+/// the next run of a mailbox over from inside the run before. The runs are
+/// handed over one after another, so a long backlog does not nest them.
+#[test]
+fn an_execution_context_that_runs_tasks_inline_does_not_nest_the_runs() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor)));
+  let mut system = ActorSystem::with_setup("PoolInline", Arc::new(ChannelBoundary::new()), setup);
+  let (done, finished) = mpsc::channel();
+  let done = Arc::new(Mutex::new(done));
+  let actor = system.actor_of(Props::new(move || SelfSender { left: 200_000, done: Arc::clone(&done) }));
+  actor.tell(1_u32, system.dead_letters());
+  finished.recv_timeout(WAIT).expect("the actor took all its messages");
+}
+
+/// Registering a dispatcher again as pinned or as a pool makes its kind
+/// follow the registration.
+#[test]
+fn the_kind_of_a_dispatcher_follows_its_last_registration() {
+  let pinned =
+    Dispatchers::with_defaults().with_executor("x", two_threads(), Throughput::new(5)).with_pinned("x", two_threads());
+  assert_eq!(pinned.kind_of("x"), Some(DispatcherKind::Pinned));
+  let pooled = pinned.with_executor("x", two_threads(), Throughput::new(5));
+  assert_eq!(pooled.kind_of("x"), Some(DispatcherKind::ForkJoin));
+}

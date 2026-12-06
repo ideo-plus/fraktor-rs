@@ -752,6 +752,12 @@ impl<C: MailboxCell> Mailbox<C> {
     })
   }
 
+  /// Returns the status word of the mailbox, for a replay that moves it
+  /// step by step (`mailbox_scheduling_mbt_test.rs`).
+  pub(crate) fn status_for_replay(&self) -> &super::MailboxStatus {
+    &self.status
+  }
+
   /// Returns whether a system message is waiting.
   pub(crate) fn has_system_messages(&self) -> bool {
     self.has_queued_system_messages()

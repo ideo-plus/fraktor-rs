@@ -155,6 +155,14 @@ pub(crate) struct Mailbox<C> {
   shares_queue: bool,
   is_logger_queue: bool,
   has_bounded_deque: bool,
+  /// The executor of the mailbox's dispatcher among the executors of a
+  /// system whose dispatchers run on pools, or `None` when the caller
+  /// drives the mailbox by hand (#256).
+  pool_slot: Option<usize>,
+  /// Whether the executor of `pool_slot` is this mailbox's own, as a
+  /// pinned dispatcher gives each actor; it is shut down when the mailbox
+  /// closes.
+  pinned: bool,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
   reservations: Option<Arc<ReservationTracker>>,
@@ -218,6 +226,8 @@ impl<C: MailboxCell> Mailbox<C> {
       shares_queue,
       is_logger_queue: false,
       has_bounded_deque: false,
+      pool_slot: None,
+      pinned: false,
       limits,
       executor,
       reservations: None,
@@ -581,6 +591,25 @@ impl<C: MailboxCell> Mailbox<C> {
     self
   }
 
+  /// The mailbox, run on the executor `slot` of its system's pools.
+  pub(crate) fn with_pool_slot(mut self, slot: Option<usize>) -> Self {
+    self.pool_slot = slot;
+    self
+  }
+
+  /// The mailbox, run on the executor `slot` of its system's pools, which
+  /// is its own and is shut down when it closes (`PinnedDispatcher`).
+  pub(crate) fn with_pinned_slot(mut self, slot: usize) -> Self {
+    self.pool_slot = Some(slot);
+    self.pinned = true;
+    self
+  }
+
+  /// Returns the executor of the system's pools this mailbox runs on.
+  pub(crate) fn pool_slot(&self) -> Option<usize> {
+    self.pool_slot
+  }
+
   /// Returns whether a front insertion can fail because the queue is full.
   pub(crate) fn has_bounded_deque(&self) -> bool {
     self.has_bounded_deque
@@ -619,8 +648,20 @@ impl<C: MailboxCell> Mailbox<C> {
         if !shares_queue {
           queue.wake_waiting_senders();
         }
+        self.release_pinned_executor();
         CloseDrain { messages, system: Vec::from(system), cell }
       },
+    }
+  }
+
+  /// Shuts down the executor of a pinned mailbox that closed, as Pekko's
+  /// `PinnedDispatcher` lets its thread go once its actor unregisters.
+  fn release_pinned_executor(&self) {
+    let Some(slot) = self.pool_slot.filter(|_| self.pinned) else {
+      return;
+    };
+    if let Some(pool) = self.executor().as_ref().and_then(|executor| executor.pool()) {
+      pool.remove(slot);
     }
   }
 
