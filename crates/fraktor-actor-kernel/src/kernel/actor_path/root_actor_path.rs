@@ -25,6 +25,10 @@ use core::fmt;
 use crate::kernel::actor_path::actor_path_value::ActorPath;
 use crate::kernel::address::Address;
 
+#[cfg(test)]
+#[path = "root_actor_path_test.rs"]
+mod tests;
+
 /// The root actor path of an actor system.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RootActorPath {
@@ -40,22 +44,18 @@ impl RootActorPath {
 
   /// Creates a root path with an explicit name.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns an error when `name` contains the path separator `/` after the
-  /// first character, or the fragment separator `#`.
-  pub fn with_name(address: Address, name: &str) -> Result<Self, String> {
-    if !(name.len() == 1 || name.get(1..).is_some_and(|rest| !rest.contains('/'))) {
-      return Err(format!(
-        "/ may only exist at the beginning of the root actors name, \
-                 it is a path separator and is not legal in ActorPath names: [{}]",
-        name
-      ));
-    }
-    if name.contains('#') {
-      return Err(format!("# is a fragment separator and is not legal in ActorPath names: [{}]", name));
-    }
-    Ok(Self { address, name: name.to_string() })
+  /// Panics when `name` contains the path separator `/` after its first
+  /// character, or the fragment separator `#`.
+  pub fn with_name(address: Address, name: &str) -> Self {
+    assert!(
+      !name.chars().skip(1).any(|c| c == '/'),
+      "/ may only exist at the beginning of the root actors name, it is a path separator and is not legal in \
+       ActorPath names: [{name}]"
+    );
+    assert!(!name.contains('#'), "# is a fragment separator and is not legal in ActorPath names: [{name}]");
+    Self { address, name: name.to_string() }
   }
 
   /// Returns the address of this actor system.
