@@ -82,13 +82,15 @@ jobs:
       # The specs whose .qnt (or an imported .qnt) or registration this PR
       # changes are checked with their full budget too (#1463), on a
       # self-hosted runner. A PR that changes none starts no such job.
+      # The checkout is the PR's merge commit, and its first parent is the
+      # main it merges into. pull_request.base.sha can be older than that
+      # parent, and a diff from it carries the specs other PRs changed on
+      # main since (#1590 ran listeners_order.qnt from #1573).
       - name: Select the specs to check with their full budget
         id: full
         if: github.event_name == 'pull_request'
         shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/quint_full_frame.py --base "$BASE_SHA" --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/quint_full_frame.py --base HEAD^1 --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   quint-verify-pr:
     name: Quint Verify (PR)

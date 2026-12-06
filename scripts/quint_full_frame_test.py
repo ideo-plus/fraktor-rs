@@ -122,6 +122,16 @@ class PastBugTests(unittest.TestCase):
         self.assertEqual([(item["spec"], item["full_max_steps"]) for item in chosen], [(AUTO_RECEIVE, 8)])
 
 
+class WorkflowTests(unittest.TestCase):
+    def test_the_selection_diffs_against_the_parent_of_the_merge_commit(self):
+        """A stale pull_request.base.sha selected the specs other PRs changed on main (#1590)."""
+        workflow = (ROOT / ".github/workflows/quint-verify.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("- name: Select the specs to check with their full budget"):]
+        run = step[step.index("run: "):].splitlines()[0]
+        self.assertIn("--base HEAD^1", run)
+        self.assertNotIn("pull_request.base.sha", step[:step.index("run: ")])
+
+
 class CliTests(unittest.TestCase):
     def test_outputs_count_minutes_and_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
