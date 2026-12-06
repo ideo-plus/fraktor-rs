@@ -690,10 +690,7 @@ fn console_reporter_rejects_each_mutant() {
     ("thread_at_zero_interval", include_str!("console_reporter_thread_at_zero_interval_traces.json")),
     ("no_final_report", include_str!("console_reporter_no_final_report_traces.json")),
     ("second_stop_joins", include_str!("console_reporter_second_stop_joins_traces.json")),
-    (
-      "concurrent_stop_returns_early",
-      include_str!("console_reporter_concurrent_stop_returns_early_traces.json"),
-    ),
+    ("concurrent_stop_returns_early", include_str!("console_reporter_concurrent_stop_returns_early_traces.json")),
   ];
   for (mutant, json) in mutants {
     for (run, rows) in runs(json) {
