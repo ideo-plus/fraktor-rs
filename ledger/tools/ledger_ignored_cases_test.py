@@ -81,6 +81,31 @@ def test_an_ignored_test_listed_as_not_counted_is_not_reported() -> None:
         assert ignored_counted_tests(node, root) == []
 
 
+def test_an_invalid_not_counted_entry_does_not_hide_an_ignored_test() -> None:
+    """The equation deducts only the entries _check_not_counted accepts, so the ignore check does too."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _write(root, MAIN, _main_file(ignored=True))
+        node = _green_node()
+        node["rust"]["tests_not_counted"] = [{"test": "two", "kind": "auxiliary", "reason": ""}]
+        assert [t.label for t in ignored_counted_tests(node, root)] == [f"{MAIN}::two"]
+
+
+def test_without_a_main_file_only_carried_ignores_are_subtracted() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        _write(root, OTHER, '#[test]\nfn carried_case() {}\n#[test]\n#[ignore = "u"]\nfn outside_case() {}\n')
+        node = {"id": "S.scala", "status": "red",
+                "rust": {"crate": "c", "test_file": None,
+                         "cases_outside_test_file": [{"file": OTHER, "test": "outside_case"}]},
+                "cases": {"total": 1, "ported": 1, "passing": 0, "excluded": [],
+                          "carried": [{"name": "carried_case", "rust_test": OTHER}]}}
+        errors = check_node(node, root, pekko, True)
+        assert not any("ledger equation" in e for e in errors), errors
+
+
 def test_outside_and_carried_ignored_tests_are_counted_out() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -91,8 +116,8 @@ def test_outside_and_carried_ignored_tests_are_counted_out() -> None:
         node["rust"]["cases_outside_test_file"] = [{"file": OTHER, "test": "outside_case"},
                                                    {"file": OTHER, "test": "fine"}]
         node["cases"]["carried"] = [{"name": "carried_case", "rust_test": OTHER}]
-        assert sorted(ignored_counted_tests(node, root)) == [f"{OTHER}::carried_case",
-                                                             f"{OTHER}::outside_case"]
+        assert sorted(ignored_counted_tests(node, root)) == [("carried", f"{OTHER}::carried_case"),
+                                                             ("outside", f"{OTHER}::outside_case")]
 
 
 def test_the_ledger_equation_of_completion_drops_ignored_tests() -> None:
@@ -124,6 +149,8 @@ def main() -> int:
         test_parse_reads_ignore_forms_and_not_strings,
         test_ledger_check_rejects_a_green_node_with_an_ignored_counted_test,
         test_an_ignored_test_listed_as_not_counted_is_not_reported,
+        test_an_invalid_not_counted_entry_does_not_hide_an_ignored_test,
+        test_without_a_main_file_only_carried_ignores_are_subtracted,
         test_outside_and_carried_ignored_tests_are_counted_out,
         test_the_ledger_equation_of_completion_drops_ignored_tests,
         test_rollup_does_not_count_a_node_with_an_ignored_test_as_done,

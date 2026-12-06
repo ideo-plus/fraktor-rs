@@ -83,8 +83,8 @@ def copy_rollup(root: Path) -> None:
     """rollup.py と、それが読むモジュールを一時ディレクトリへ写す。"""
     write(root / "ledger" / "tools" / "rollup.py", ROLLUP.read_text(encoding="utf-8"))
     write(root / "ledger" / "tools" / "excluded_approvals.py", APPROVALS.read_text(encoding="utf-8"))
-    for name in ("lineage.py", "ledger_ignored_cases.py", "ledger_case_names.py", "ledger_case_paths.py",
-                 "ledger_rust_source.py"):
+    for name in ("lineage.py", "ledger_ignored_cases.py", "ledger_case_fields.py", "ledger_case_names.py",
+                 "ledger_case_paths.py", "ledger_rust_source.py"):
         write(root / "ledger" / "tools" / name, (ROLLUP.parent / name).read_text(encoding="utf-8"))
     # 引き継ぎのタグの検査に、基準ファイルとその読み手を使う。
     write(root / "ledger" / "tools" / "pekko_baseline.py", (ROLLUP.parent / "pekko_baseline.py").read_text(encoding="utf-8"))

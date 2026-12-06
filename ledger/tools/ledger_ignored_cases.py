@@ -6,14 +6,19 @@ is not a ported case, and a node with such a case is not green. The ledger
 equation, the green check of `ledger_node_check` and `rollup.is_done` all read
 the counted tests through `ignored_counted_tests`.
 """
+from collections import namedtuple
 from pathlib import Path
 
+from ledger_case_fields import _check_not_counted
 from ledger_case_names import case_from_comments, parse_case_string
 from ledger_case_paths import _resolve_repo_path
 from ledger_rust_source import parse_rust_tests
 
 OUTSIDE = "cases_outside_test_file"
 NOT_COUNTED = "tests_not_counted"
+
+# source is "main", "outside" or "carried"; label is `file::test`.
+IgnoredTest = namedtuple("IgnoredTest", ("source", "label"))
 
 
 def carried_test(tests, entry):
@@ -49,27 +54,38 @@ def _tests(repo_root, file):
     return resolved, parse_rust_tests(resolved) or []
 
 
-def ignored_counted_tests(node, repo_root):
-    """`file::test` of every counted test of the node that carries `#[ignore]`.
+def _carried_names(cases):
+    """The non-blank names of `cases.carried`, as `ledger_node_check._check_carried` collects them."""
+    return [entry["name"].strip() for entry in _list(cases.get("carried"))
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip()]
 
-    Counted tests are the main file's tests not listed in
-    `rust.tests_not_counted`, the `rust.cases_outside_test_file` tests, and the
-    `cases.carried` tests in other files. Unreadable files count nothing; the
-    ledger check reports them on its own.
+
+def ignored_counted_tests(node, repo_root):
+    """Every counted test of the node that carries `#[ignore]`, as `IgnoredTest`.
+
+    Counted tests are the main file's tests that `_check_not_counted` does not
+    deduct (the same deduction the ledger equation uses), the
+    `rust.cases_outside_test_file` tests, and the `cases.carried` tests in
+    other files. Unreadable files count nothing; the ledger check reports them
+    on its own.
     """
     repo_root = Path(repo_root)
     rust, cases = _mapping(node.get("rust")), _mapping(node.get("cases"))
     found = []
     main_file = rust.get("test_file")
     resolved_main, main_tests = _tests(repo_root, main_file)
-    deducted = {entry.get("test") for entry in _list(rust.get(NOT_COUNTED)) if isinstance(entry, dict)}
-    found += [f"{main_file}::{test.name}" for test in main_tests
+    not_counted = rust.get(NOT_COUNTED)
+    deducted = set(_check_not_counted(not_counted if isinstance(not_counted, list) else None,
+                                      [test.name for test in main_tests], "", [],
+                                      repo_root=repo_root, carried=bool(_carried_names(cases))))
+    found += [IgnoredTest("main", f"{main_file}::{test.name}") for test in main_tests
               if test.ignored and test.name not in deducted]
     for entry in _list(rust.get(OUTSIDE)):
         entry = _mapping(entry)
         file, name = entry.get("file"), entry.get("test")
         _resolved, tests = _tests(repo_root, file)
-        found += [f"{file}::{test.name}" for test in tests if test.name == name and test.ignored]
+        found += [IgnoredTest("outside", f"{file}::{test.name}") for test in tests
+                  if test.name == name and test.ignored]
     for entry in _list(cases.get("carried")):
         entry = _mapping(entry)
         file = entry.get("rust_test")
@@ -78,5 +94,5 @@ def ignored_counted_tests(node, repo_root):
             continue
         test = carried_test(tests, entry)
         if test is not None and test.ignored:
-            found.append(f"{file}::{test.name}")
+            found.append(IgnoredTest("carried", f"{file}::{test.name}"))
     return found

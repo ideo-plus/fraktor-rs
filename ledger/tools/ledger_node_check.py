@@ -159,9 +159,9 @@ def check_node(node, repo_root, pekko_root, source_verified, completion=False):
     ignored = ignored_counted_tests(node, repo_root)
     if ignored and status == "green":
         errors.append(prefix + "a green node has counted tests under #[ignore], which are not "
-                               f"ported cases (#1609): {', '.join(ignored)}")
+                               f"ported cases (#1609): {', '.join(test.label for test in ignored)}")
     error_state = {"node": node, "cases": cases, "repo_root": repo_root, "prefix": prefix,
-                   "errors": errors, "candidate": candidate, "ignored": len(ignored)}
+                   "errors": errors, "candidate": candidate, "ignored": ignored}
     if not isinstance(test_file, str) or not test_file:
         error_state.update({"outside": outside, "not_counted": not_counted})
         return _check_without_main_file(error_state)
@@ -191,7 +191,9 @@ def _check_without_main_file(state):
     carried_external, carried_names = _check_carried(cases, None, repo_root, prefix, errors)
     unstarted = (node.get("status") != "green" and not outside and not not_counted
                  and not carried_names)
-    _check_counts(node, cases, carried_external - state["ignored"], None, prefix, errors,
+    # Without a main file only the carried tests are counted (outside entries are an error above).
+    ignored_carried = sum(1 for test in state["ignored"] if test.source == "carried")
+    _check_counts(node, cases, carried_external - ignored_carried, None, prefix, errors,
                   carried_count=len(carried_names), candidate=state["candidate"],
                   unstarted=unstarted)
     return errors
@@ -227,7 +229,7 @@ def _check_main_file(state, main_tests, test_file):
             if not valid:
                 errors.append(prefix + f"cases.{kind} has an unapproved or duplicate record")
     computed = (len(main_tests) - len(deducted) + (len(outside) if outside else 0) + carried_external
-                - state["ignored"])
+                - len(state["ignored"]))
     unstarted = (status in ("unported", "red") and cases.get("total") is None
                  and cases.get("passing") is None and not outside and not not_counted
                  and not carried_names)

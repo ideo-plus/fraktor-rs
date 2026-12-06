@@ -198,7 +198,7 @@ def ignore_problems(node: dict) -> list[str]:
     """
     if node.get("status") != "green":
         return []
-    return [f"#[ignore] の残る数える試験: {test}" for test in ignored_counted_tests(node, REPO_ROOT)]
+    return [f"#[ignore] の残る数える試験: {test.label}" for test in ignored_counted_tests(node, REPO_ROOT)]
 
 
 def is_done(node: dict) -> bool:
