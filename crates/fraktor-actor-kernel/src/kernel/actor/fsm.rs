@@ -89,6 +89,10 @@ type PlainTransitionHandler<S, D> = Box<dyn FnMut(&mut ActorContext<'_>, &S, &S,
 /// start and cancel named timers while a move is reported.
 type ViewTransitionHandler<S> = Box<dyn FnMut(&mut ActorContext<'_>, &FsmView<S>, &S, &S) + Send>;
 
+/// A termination handler: hears why the machine stopped, with the state
+/// and data it stopped in.
+pub(super) type TerminationHandler<S, D> = Box<dyn FnMut(&mut ActorContext<'_>, &FsmStopReason, &S, &D) + Send>;
+
 /// One registered transition handler, kept in the order it was added.
 ///
 /// The plain form hears the move with the data before and after it;
@@ -123,7 +127,8 @@ struct ListenerTerminated(ActorRef);
 /// The port covers starting, handling events, moving between states with
 /// `goto`, `stay`, and `using`, transition notices to handlers and to
 /// subscribed listeners, `when_unhandled`, and replies recorded with
-/// `replying`. `onTermination` is not part of it. Named timers and the
+/// `replying`, and the handler [`on_termination`](Self::on_termination)
+/// calls when the machine stops. Named timers and the
 /// state timeout are driven by the executor's deadline index: the
 /// machine keeps the live timer table, the generations, and the
 /// judgement of firing marks in `receive`, and the executor sends a
@@ -135,6 +140,7 @@ pub struct Fsm<S, D> {
   state_functions: Vec<(S, StateFunction<S, D>)>,
   state_timeouts: Vec<(S, Option<Duration>)>,
   pub(super) transition_handlers: Vec<TransitionHandler<S, D>>,
+  pub(super) termination_handler: Option<TerminationHandler<S, D>>,
   unhandled_function: Option<StateFunction<S, D>>,
   pub(super) listeners: Vec<ActorRef>,
   watched_listeners: Vec<ActorRef>,
@@ -163,6 +169,7 @@ where
       state_functions: Vec::new(),
       state_timeouts: Vec::new(),
       transition_handlers: Vec::new(),
+      termination_handler: None,
       unhandled_function: None,
       listeners: Vec::new(),
       watched_listeners: Vec::new(),
@@ -359,6 +366,33 @@ where
     F: FnMut(&mut ActorContext<'_>, &S, &S, &D, &D) + Send + 'static,
   {
     self.transition_handlers.push(TransitionHandler::Plain(Box::new(handler)));
+  }
+
+  /// Sets the handler called when the machine stops, replacing the one set
+  /// before.
+  ///
+  /// Mirrors `FSM.onTermination(terminationHandler)` as `AbstractFSM`'s
+  /// `onTermination(FSMStopBuilder)` exposes it to Java: the handler
+  /// receives the fields of the original's `StopEvent`, the reason, the
+  /// state name, and the state data. A handler that matches only some
+  /// reasons does nothing for the others, as the original's partial
+  /// function is not defined for them.
+  ///
+  /// The handler runs at the end of the machine's `terminate`, once per
+  /// recorded stop reason, after the timers are cancelled and the stopping
+  /// state is in place: so the state and data are the ones the stop named,
+  /// the new data of `stop_with_reason_and_data` included. A stop from a
+  /// state function sends the recorded replies before the handler runs and
+  /// stops the actor after it. A stop from outside the machine reaches it
+  /// with [`FsmStopReason::Shutdown`] from `post_stop`, as does a restart.
+  /// A `goto` into a state with no state function calls it with the
+  /// failure `Next state ... does not exist`, and the actor keeps running.
+  /// No transition handler and no listener hears a stop.
+  pub fn on_termination<F>(&mut self, handler: F)
+  where
+    F: FnMut(&mut ActorContext<'_>, &FsmStopReason, &S, &D) + Send + 'static,
+  {
+    self.termination_handler = Some(Box::new(handler));
   }
 
   /// Makes the machine report its move into the initial state once the actor
