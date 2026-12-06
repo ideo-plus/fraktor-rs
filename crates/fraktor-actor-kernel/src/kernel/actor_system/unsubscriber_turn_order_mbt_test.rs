@@ -20,7 +20,11 @@
 //!
 //! Each trace gets a system, a recorder of the stream's `Debug` events, and a
 //! function reference subscribed on one channel, which the unsubscriber
-//! already watches when the trace begins. The driver drives the executor
+//! already watches when the trace begins. With the `watchedAtStart` pick the
+//! stream is one made for the trace, whose unsubscriber starts the way a
+//! system starts its own: it watches the subscribers present at once, with
+//! no notice. Without it the stream is the system's, and the subscriber is
+//! watched through a Register. The driver drives the executor
 //! itself, through the private `executor` field, so that a debug publication
 //! can stay open while the subscriber stops:
 //!
@@ -60,12 +64,12 @@ use crate::kernel::{
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
-  event::EventClass,
+  event::{EventClass, EventStream},
   executor::Executor,
   message::Message,
   setup::ActorSystemSetup,
   sync::Arc,
-  tests::{assert_all_rejected, rejected_as_named, run_mbt, ChannelBoundary},
+  tests::{assert_all_rejected, pick_bool, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/unsubscriber_turn_order.qnt";
@@ -82,15 +86,16 @@ type Records = Arc<spin::Mutex<Vec<String>>>;
 
 struct World {
   system: ActorSystem,
+  stream: EventStream,
   subscriber: ActorRef,
   records: Records,
 }
 
 impl World {
-  fn new() -> Self {
+  fn new(watched_at_start: bool) -> Self {
     let setup = ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_event_stream(true));
     let mut system = ActorSystem::with_setup("UnsubscriberTurnOrderMbt", Arc::new(ChannelBoundary::new()), setup);
-    let stream = system.event_stream();
+    let stream = if watched_at_start { EventStream::new(system.downgrade(), true) } else { system.event_stream() };
     let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
     let records: Records = Arc::new(spin::Mutex::new(Vec::new()));
     let recorded = Arc::clone(&records);
@@ -105,9 +110,17 @@ impl World {
     });
     stream.subscribe(Some(recorder), EventClass::of::<Debug>()).expect("the recorder is not null");
     stream.subscribe(Some(subscriber.clone()), EventClass::of::<u8>()).expect("the subscriber is not null");
+    if watched_at_start {
+      let (unsubscriber, present) = stream.start_unsubscriber_at_system_start();
+      Executor::lend(&system.executor, |executor| {
+        for watched in &present {
+          executor.watch(&unsubscriber, watched);
+        }
+      });
+    }
     system.run_until_idle();
     records.lock().clear();
-    Self { system, subscriber, records }
+    Self { system, stream, subscriber, records }
   }
 }
 
@@ -134,8 +147,10 @@ impl UnsubscriberTurnOrderDriver {
 
   fn register_again(&mut self) -> Result {
     let world = self.world()?;
-    let stream = world.system.event_stream();
-    stream.subscribe(Some(world.subscriber.clone()), EventClass::of::<u16>()).expect("the subscriber is not null");
+    world
+      .stream
+      .subscribe(Some(world.subscriber.clone()), EventClass::of::<u16>())
+      .expect("the subscriber is not null");
     Ok(())
   }
 
@@ -173,7 +188,7 @@ impl Driver for UnsubscriberTurnOrderDriver {
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "init" => {
-        self.world = Some(World::new());
+        self.world = Some(World::new(pick_bool(step, "watchedAtStart")?));
         Ok(())
       },
       | "registerAgain" => self.register_again(),

@@ -19,11 +19,16 @@
 // `watching` record the next driver publishes (`publish`). One subscriber is
 // modelled; it is already watched and may stop at any time (`targetDies`).
 // The Terminated waits while a notice posted before it is not taken or while a
-// lane is open, and is handled when neither holds.
+// lane is open, and is handled when neither holds. The subscriber was
+// watched either through a Register taken earlier or by the unsubscriber's own
+// start, which watches the subscribers present at once, without a notice
+// (`startWatch`); the order must not depend on which.
 //
 // Broken shape before #1429: the Terminated went to the unsubscriber's handler
 // at once, so its records came out before the `watching` record of a Register
-// sent before the death.
+// sent before the death. A first version of the fix learned which notices the
+// unsubscriber waits for only from the first notice it took, so a subscriber
+// watched at the unsubscriber's start still overtook its later Register.
 module unsubscriber_turn_order {
   var inFlight: bool
   var laneOpen: bool
@@ -32,10 +37,12 @@ module unsubscriber_turn_order {
   var registered: bool
   var log: List[str]
   var lastAction: str
+  var startWatch: bool
 
   pure val TERMINATION_RECORDS = ["unsubscribe", "unsubscribing", "unwatching"]
 
-  action init = all {
+  action initWith(watchedAtStart: bool): bool = all {
+    startWatch' = watchedAtStart,
     inFlight' = false,
     laneOpen' = false,
     heldDeath' = false,
@@ -43,6 +50,11 @@ module unsubscriber_turn_order {
     registered' = false,
     log' = [],
     lastAction' = "init",
+  }
+
+  action init = {
+    nondet watchedAtStart = Set(true, false).oneOf()
+    initWith(watchedAtStart)
   }
 
   // The subscriber subscribes again: the stream posts a Register.
@@ -56,6 +68,7 @@ module unsubscriber_turn_order {
     registered' = true,
     log' = log,
     lastAction' = "registerAgain",
+    startWatch' = startWatch,
   }
 
   // A driver takes the Register: the unsubscriber holds its `watching` record.
@@ -68,6 +81,7 @@ module unsubscriber_turn_order {
     registered' = registered,
     log' = log,
     lastAction' = "take",
+    startWatch' = startWatch,
   }
 
   // The subscriber stops. Its Terminated waits for the earlier Register.
@@ -83,6 +97,7 @@ module unsubscriber_turn_order {
     laneOpen' = laneOpen,
     registered' = registered,
     lastAction' = "targetDies",
+    startWatch' = startWatch,
   }
 
   // The `watching` record is published, then a Terminated that waited for it
@@ -96,6 +111,7 @@ module unsubscriber_turn_order {
     registered' = registered,
     log' = log.append("watching").concat(if (heldDeath) TERMINATION_RECORDS else []),
     lastAction' = "publish",
+    startWatch' = startWatch,
   }
 
   // The broken shape: the Terminated is handled at once.
@@ -108,6 +124,7 @@ module unsubscriber_turn_order {
     registered' = registered,
     log' = log.concat(TERMINATION_RECORDS),
     lastAction' = "bugTargetDies",
+    startWatch' = startWatch,
   }
 
   action step = any { registerAgain, take, targetDies, publish }
@@ -135,7 +152,7 @@ module unsubscriber_turn_order {
 
   // Positive scenario: the subscriber stops before its Register is taken.
   run terminatedWaitsForThePostedRegisterTest =
-    init
+    initWith(false)
       .then(registerAgain)
       .then(targetDies)
       .expect(heldDeath and log == [] and invariant)
@@ -146,7 +163,7 @@ module unsubscriber_turn_order {
 
   // Positive scenario: the subscriber stops while the Register's record waits.
   run terminatedWaitsForTheTurnTest =
-    init
+    initWith(false)
       .then(registerAgain)
       .then(take)
       .then(targetDies)
@@ -154,16 +171,27 @@ module unsubscriber_turn_order {
       .then(publish)
       .expect(log == ["watching", "unsubscribe", "unsubscribing", "unwatching"] and invariant)
 
+  // Positive scenario: a subscriber the unsubscriber watched at its start waits
+  // the same way for its Register sent before the death.
+  run terminatedOfAStartWatchWaitsForThePostedRegisterTest =
+    initWith(true)
+      .then(registerAgain)
+      .then(targetDies)
+      .expect(heldDeath and log == [] and invariant)
+      .then(take)
+      .then(publish)
+      .expect(log == ["watching", "unsubscribe", "unsubscribing", "unwatching"] and invariant)
+
   // Positive scenario: a death with nothing pending is handled at once.
   run terminatedOutsideATurnTest =
-    init
+    initWith(false)
       .then(targetDies)
       .expect(not(heldDeath) and log == TERMINATION_RECORDS and invariant)
 
   // Negative control: handling the Terminated at once puts its records ahead
   // of the `watching` record of the Register sent before the death.
   run bugImmediateTerminatedOvertakesTheRegisterTest =
-    init
+    initWith(false)
       .then(registerAgain)
       .then(bugTargetDies)
       .then(take)
