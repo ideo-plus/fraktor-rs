@@ -60,10 +60,10 @@ nodes:
     module: actor-testkit-typed
     class: ActorTestKitSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典19件のうち4件（L74, L83, L93, L103）を actor_test_kit_spec.rs へ移植して通る。L58・L66 の2件は ActorTestKit::new が scrubActorSystemName で名前を整形しない不具合（#1661）のため #[ignore] 付きで配置しており移植済みには数えない。残る13件は ScalaTest/呼び出しスタック由来の自動命名6件（L37, L51, L162, L166, L173, L190）、既存 ActorSystem からの構築（L41）、HOCON 設定（L110, L115）、classic TestProbe との名前重複回避（L127）、createUnhandledMessageProbe・createDeadLetterProbe・createDroppedMessageProbe（L134, L141, L147、#1396）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'receive-message', 'log-capturing']
     premise_flags: []
@@ -71,13 +71,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 19
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/actor_test_kit_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/ActorTestKitTest.java
   name: actor-testkit-typed:ActorTestKitTest
