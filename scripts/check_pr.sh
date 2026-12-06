@@ -90,12 +90,14 @@ echo "==> [rust 2/7] cargo clippy"
 cargo clippy -j "$jobs" "${packages[@]}" --all-targets -- -D warnings
 if in_scope fraktor-actor; then
   cargo clippy -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract -- -D warnings
+  cargo clippy -j "$jobs" --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test -- -D warnings
 fi
 
 echo "==> [rust 3/7] cargo test"
 cargo test -j "$jobs" --locked "${packages[@]}"
 if in_scope fraktor-actor; then
   cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract
+  cargo test -j "$jobs" --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test
 fi
 python3 scripts/check_crate_dependencies_test.py
 python3 scripts/check_crate_dependencies.py
