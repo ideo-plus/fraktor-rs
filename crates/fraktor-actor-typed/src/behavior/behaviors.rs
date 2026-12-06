@@ -120,6 +120,19 @@ impl Behaviors {
     Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message), Some(Box::new(on_signal)))))
   }
 
+  /// Returns a behavior that reacts to signals only: it keeps itself for
+  /// every message and hands each signal to `on_signal`.
+  ///
+  /// Mirrors `Behaviors.receiveSignal`, which is
+  /// `receive((_, _) => same).receiveSignal(handler)`.
+  pub fn receive_signal<T, G>(on_signal: G) -> Behavior<T>
+  where
+    T: 'static,
+    G: Fn(&mut dyn ActorContext<T>, &Signal) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Self::receive_with_signal(|_: &mut dyn ActorContext<T>, _: T| Behavior::same(), on_signal)
+  }
+
   /// Returns a behavior that hands each message to `on_message`.
   ///
   /// Mirrors `Behaviors.receiveMessage`.
@@ -143,6 +156,22 @@ impl Behaviors {
     Self::receive_message(move |message: T| {
       on_message(message);
       Behavior::same()
+    })
+  }
+
+  /// Returns a behavior that hands the context and each message to
+  /// `on_message`, and leaves the message unhandled when `on_message` returns
+  /// `None`.
+  ///
+  /// Mirrors `Behaviors.receivePartial`: a message the partial function is
+  /// not defined at is unhandled.
+  pub fn receive_partial<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>, T) -> Option<Behavior<T>> + Send + Sync + 'static,
+  {
+    Self::receive(move |ctx: &mut dyn ActorContext<T>, message: T| {
+      on_message(ctx, message).unwrap_or_else(Behavior::unhandled)
     })
   }
 
