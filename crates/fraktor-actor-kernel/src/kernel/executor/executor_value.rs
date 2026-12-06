@@ -7108,6 +7108,12 @@ impl SharedTables {
   fn invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
+    // A `Terminated` is logged as it arrives, before a `watch_with` message
+    // replaces it or a notice for an actor no longer watched drops it, as
+    // `autoReceiveMessage` logs before `receivedTerminated`.
+    if message.is::<Terminated>() {
+      self.publish_auto_receive(&cell.self_ref(), &message, &sender);
+    }
     let Some(message) = self.prepare_terminated_message(cell, message) else {
       return Next::Continue;
     };
@@ -7118,11 +7124,8 @@ impl SharedTables {
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       return self.invoke_actor_control(cell, &message, control);
     }
-    if let Some(text) = Self::auto_receive_text(&message) {
-      if self.debug_settings().autoreceive() {
-        let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
-        self.publish_debug(&cell.self_ref(), &envelope);
-      }
+    if !message.is::<Terminated>() {
+      self.publish_auto_receive(&cell.self_ref(), &message, &sender);
     }
     if message.is::<Kill>() {
       return self.invoke_kill(cell, mailbox, message, sender);
@@ -7284,14 +7287,30 @@ impl SharedTables {
     Next::Continue
   }
 
+  /// Publishes `received AutoReceiveMessage Envelope(<message>,<sender>)` from
+  /// `recipient` when `pekko.actor.debug.autoreceive` is on and the cell
+  /// receives `message` itself (Pekko's `ActorCell.autoReceiveMessage`).
+  fn publish_auto_receive(&self, recipient: &ActorRef, message: &Message, sender: &ActorRef) {
+    if let Some(text) = Self::auto_receive_text(message) {
+      if self.debug_settings().autoreceive() {
+        let envelope = alloc::format!("received AutoReceiveMessage Envelope({text},{sender})");
+        self.publish_debug(recipient, &envelope);
+      }
+    }
+  }
+
   /// Returns the text of `message` when the cell receives it itself rather
-  /// than the behaviour (Pekko's `ActorCell.autoReceiveMessage`).
+  /// than the behaviour.
+  ///
+  /// No cell receives an `ActorSelectionMessage`: a selection is resolved
+  /// along the tree to its targets, as Pekko's `deliverSelection` does for
+  /// local actors, and an unresolved one goes to the system's carrier.
   fn auto_receive_text(message: &Message) -> Option<String> {
     if message.is::<PoisonPill>() {
       Some(String::from("PoisonPill"))
     } else if message.is::<Kill>() {
       Some(String::from("Kill"))
-    } else if message.is::<Identify>() || message.is::<Terminated>() || message.is::<ActorSelectionMessage>() {
+    } else if message.is::<Identify>() || message.is::<Terminated>() {
       Some(message.display_text())
     } else {
       None
