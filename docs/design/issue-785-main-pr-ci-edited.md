@@ -2,6 +2,8 @@
 
 [Issue #785](https://github.com/ideo-plus/fraktor-rs/issues/785) の設計メモ。
 
+`main-pr-base-change.yml` は #1411 で外した。下の「付け替えの運用」と「残る窓」は #1411 より前の形で、今の形は末尾の「#1411 で外したこと」にある。
+
 ## 何が起きていたか
 
 `Main PR CI` は `pull_request` の `edited` を受けていた（#694）。
@@ -94,3 +96,17 @@ main を取り込むコミットを push すれば、新しい HEAD になる。
 - この変更より前に skipped の suite ができた PR は、新しい HEAD を push するまで BLOCKED のまま。
 - fork の PR では token が読み取り専用なので、status を付けられず、付け替えのあとも古い成功が残る。そのときも `merge_group` が検査し直す。
 - `Quint Verify` は前から `edited` を受けておらず、付け替えでは流れない。付け替えのあとの push で流れる。
+
+## #1411 で外したこと
+
+[Issue #1411](https://github.com/ideo-plus/fraktor-rs/issues/1411) で `main-pr-base-change.yml` を消し、`pull_request` の `edited` を受ける workflow を無くした。
+
+- 題や本文の編集のたびに、ジョブが skipped の run が1本できていた。2026-12-05 19:45〜2026-12-06 00:37 UTC（4.88 時間）の repo の run 1000 本のうち 96 本（1時間あたり 19.7 本）がこれで、96 本とも skipped だった。
+- 付け替えの実例は、#785 の検証用の PR（#796〜#811）のほかに無かった。
+- 付け替えのあとに古い base の `Fraktor CI Gate` の成功が残っても、キューの `merge_group` の run が今の main の上で必須の3件を作り直す。`ci.yml` の `Verify merge group parents` は、group の base が group の head の第1親の連なりにあることを確かめる。
+  - #1377 は、PR の `Main PR CI` が base 900e76e で通り（run 47576200656）、`merge_group` の run は 9 コミット進んだ main の 2d8650b の上で流れて通った（run 47581493522）。
+  - #1372 は、PR の `Main PR CI` が base 900e76e で通ったが、`merge_group` の run（base 137aeee、run 47580041152）で `cargo test` が落ちてキューから外れた。PR の側の緑は、キューの判定を代えない。
+- `Main PR CI` は base が main の PR でしか流れない（`branches: [main]`）。別の base から main へ付け替えた PR には `Fraktor CI Gate` が無く、push するまで expected のまま入れない。古い成功が残るのは、main から別の base を経て main へ戻した PR だけで、そのときも上の `merge_group` が今の main で検査し直す。
+- 付け替えのときに auto-merge を外す運用は要らない。
+
+`scripts/workflow_triggers_test.py` の `PrEditTriggers` は、どの workflow も `edited` を受けないことを、#1411 より前の定義を負の対照にして確かめる。`BaseChangeIsCheckedInTheMergeGroup` は、必須の3件がどれも `merge_group` で作られることと、`Verify merge group parents` が `merge_group` で流れることを、それぞれを外した版を負の対照にして確かめる。

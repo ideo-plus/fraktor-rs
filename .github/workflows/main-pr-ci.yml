@@ -15,7 +15,10 @@ on:
 # from the newest check suite of this workflow on the head. An `edited` run
 # for a title or body edit, such as a review bot's summary, leaves a newer
 # suite even when every job is skipped, and the earlier Fraktor CI Gate then
-# no longer counts. A base change is run by main-pr-base-change.yml.
+# no longer counts. A base change starts no run either (#1411): a gate that
+# passed on an old base can let the PR into the queue, but the merge group run
+# checks the PR on top of the current main, and ci.yml verifies that the
+# group's base is on its first-parent chain.
 
 # One run per PR. A push cancels the run for the older head; the cancelled
 # suite stays on that older head, and the new head gets a run of its own

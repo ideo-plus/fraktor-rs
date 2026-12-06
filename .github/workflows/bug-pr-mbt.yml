@@ -8,8 +8,8 @@ run-name: >-
 # its body (#924, docs/design/qnt-gap-check.md (2)). The body is written when
 # the PR is opened, and `edited` is not subscribed (#1251): review bots edit
 # PR bodies many times, and each edit would start a run that changes no MBT
-# line. A base change makes main-pr-base-change.yml ask for a new head, whose
-# push runs this workflow on the new base. After a body edit or a label change
+# line. A base change starts no run either (#1411); the merge group run reads
+# the body on top of the current main. After a body edit or a label change
 # on the issue, re-run this workflow's latest run on the PR; it reads the body
 # and the labels again. ci.yml's `jobs=bug-pr-mbt` judges any PR on a branch.
 # The job reports and succeeds; scripts/bug_pr_mbt.py --enforce is the form
