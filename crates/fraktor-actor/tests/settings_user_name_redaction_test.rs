@@ -44,9 +44,10 @@ const CHILD_MARKER: &str = "FRAKTOR_SETTINGS_USER_NAME_CHILD";
 const REDACTED: &str = "<username>";
 
 /// A name for the bogus environment that cannot hold `user_name`: it repeats
-/// a letter `user_name` lacks, one more time than `user_name` is long.
+/// `b` when `user_name` is only `a`s, and `a` otherwise, so it lacks a letter
+/// of `user_name` or is longer than it.
 fn bogus_user_name(user_name: &str) -> String {
-  let letter = ('a'..='z').find(|letter| !user_name.contains(*letter)).expect("a name lacks some letter");
+  let letter = if user_name.chars().all(|letter| letter == 'a') { 'b' } else { 'a' };
   letter.to_string().repeat(user_name.chars().count() + 1)
 }
 
