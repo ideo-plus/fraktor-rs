@@ -33,9 +33,9 @@ impl ActorSystem {
   /// Returns a selection for the string `path`.
   ///
   /// Mirrors `ActorSystem.actorSelection(path: String)`: a path starting
-  /// with `/` and any other relative path are both anchored at the root
-  /// guardian, an absolute path at the root guardian of its address, and an
-  /// empty or malformed path selects dead letters.
+  /// with `/`, the empty path and any other relative path are all anchored at
+  /// the root guardian, an absolute path at the root guardian of its address,
+  /// and a malformed path selects dead letters.
   pub fn actor_selection_from_string(&self, path: &str) -> ActorSelection {
     Executor::lend(&self.executor, |executor| executor.actor_selection_from_string(executor.root_guardian(), path))
   }

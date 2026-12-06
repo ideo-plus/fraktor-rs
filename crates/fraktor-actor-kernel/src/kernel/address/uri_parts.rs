@@ -108,7 +108,12 @@ impl<'a> RelativeUriParts<'a> {
       | None => (input, None),
     };
     let raw_path = match before_fragment.find('?') {
-      | Some(index) => &before_fragment[..index],
+      | Some(index) => {
+        if !is_uric(&before_fragment[index + 1..]) {
+          return None;
+        }
+        &before_fragment[..index]
+      },
       | None => before_fragment,
     };
     if !is_raw_path(raw_path) {

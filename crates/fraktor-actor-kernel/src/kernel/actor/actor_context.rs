@@ -110,9 +110,9 @@ impl<'a> ActorContext<'a> {
   /// from this actor.
   ///
   /// Mirrors `ActorContext.actorSelection(path: String)`: a path starting
-  /// with `/` is anchored at the root guardian, any other relative path at
-  /// this actor, an absolute path at the root guardian of its address, and
-  /// an empty or malformed path selects dead letters.
+  /// with `/` and the empty path are anchored at the root guardian, any other
+  /// relative path at this actor, an absolute path at the root guardian of
+  /// its address, and a malformed path selects dead letters.
   pub fn actor_selection_from_string(&self, path: &str) -> ActorSelection {
     self.shared.actor_selection_from_string(self.self_ref, path)
   }

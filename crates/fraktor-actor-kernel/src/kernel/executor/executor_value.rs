@@ -4106,10 +4106,10 @@ impl SharedTables {
   ///
   /// Mirrors `ActorRefFactory.actorSelection(path: String)`
   /// (`ActorRefProvider.scala:262-271`): a relative path with no elements
-  /// selects dead letters, one starting with `/` is anchored at the root
-  /// guardian, any other relative path at `lookup_root`, and an absolute
-  /// path at the root guardian of its address. A string that is neither
-  /// selects dead letters.
+  /// selects dead letters, one starting with `/` (and the empty string,
+  /// whose only element is empty) is anchored at the root guardian, any other
+  /// relative path at `lookup_root`, and an absolute path at the root
+  /// guardian of its address. A string that is neither selects dead letters.
   pub(crate) fn actor_selection_from_string(&self, lookup_root: &ActorRef, path: &str) -> ActorSelection {
     if let Some(elements) = RelativeActorPath::try_apply(path) {
       return match elements.split_first() {
@@ -4124,7 +4124,11 @@ impl SharedTables {
     }
   }
 
-  fn anchored_selection(&self, anchor: ActorRef, elements: Vec<String>) -> ActorSelection {
+  /// Creates a selection of `elements` below `anchor`, dropping the empty
+  /// elements as `ActorSelection.apply(anchorRef, elements)` does, so a
+  /// trailing `/` selects and compares as the path without it.
+  fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
+    elements.retain(|element| !element.is_empty());
     ActorSelection::new(
       self.boundary.clone(),
       self.boundary_gate(),

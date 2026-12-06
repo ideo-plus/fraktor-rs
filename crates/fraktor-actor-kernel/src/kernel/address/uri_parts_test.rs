@@ -62,3 +62,9 @@ fn relative_parts_keep_leading_empty_elements() {
   let parts = RelativeUriParts::parse("/user/a").unwrap();
   assert_eq!(parts.raw_path(), "/user/a");
 }
+
+#[test]
+fn relative_parse_rejects_a_query_with_illegal_characters() {
+  // `java.net.URI` throws for a query that is not RFC 2396 `uric`.
+  assert!(RelativeUriParts::parse("/user/c1?bad query").is_none());
+}
