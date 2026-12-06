@@ -1,0 +1,110 @@
+# Issue #1540: `actor_timers.qnt` 設計メモ（Pekko v2.0.0 クリーンルームモデル）
+
+- 対象 issue：`#1540`（通常アクターの `Timers`・監督・Stash 連動）
+- モデル：`crates/fraktor-actor/specs/actor_timers.qnt`（module `actor_timers`）
+- 登録：`quint-verify/actor_timers.json`
+- 作成方針：Pekko v2.0.0 の原典ソースおよび試験のみから作成（fraktor 側のコードは参照していない）。後続の Opus 担当が 1:1 の Rust MBT（`actor_timers_mbt_test.rs`）および `ledger/mbt-targets/`・`mbt-replays/` へ接続する前提の仕様モデル。
+
+---
+
+## 1. 原典（Pekko v2.0.0）の行との対応
+
+| モデル要素 | Pekko v2.0.0 ファイル・行 | 対応する振る舞い |
+|---|---|---|
+| `owner`（インカーネーション ID） | `actor/src/main/scala/org/apache/pekko/actor/Timers.scala:34`, `dungeon/TimerSchedulerImpl.scala:30, 140-143` | アクター再起動ごとに新しい `TimerSchedulerImpl` が作られ、旧インカーネーションの `TimerMsg` は同キー・同世代でも `owner ne this` で破棄される |
+| `timerGen`（単調増加世代） | `dungeon/TimerSchedulerImpl.scala:64-68, 90, 144-156` | `startTimer` のたびに世代を進め、同キーで置換された旧世代の `TimerMsg` を破棄する |
+| `startSingle` / `startRepeating` | `dungeon/TimerSchedulerImpl.scala:70-109` | 同キーの既存タイマーをキャンセルし、新世代の `Timer` を登録してスケジューラへ予約する |
+| `fireTimer` | `dungeon/TimerSchedulerImpl.scala:98-105` | 予約済みタイマーが発火し、`TimerMsg(key, gen, owner)` をメールボックス末尾へ積む（`replace` / `cancel` / `restart` / `stop` との競合を再現） |
+| `cancelTimer` | `dungeon/TimerSchedulerImpl.scala:114-124` | 指定キーを `timers` から削除（未登録キーでも無操作）。既にメールボックスにある `TimerMsg` は `deliverNext` 時に破棄される |
+| `deliverNext`（`TimerEnv` 受理・破棄・単発削除） | `Timers.scala:51-67`, `dungeon/TimerSchedulerImpl.scala:133-159` | 未登録・`owner` 不一致・`gen` 不一致は破棄。一致すれば受理し、非繰り返し（`!repeat`）は `timers` から即座に削除する |
+| `deliverNext`（`PoisonPill`） | `Timers.scala:55-56`, `TimerSpec.scala:70-72, 309-315` | `AutoReceivedMessage` はユーザ `receive` ではなく `autoReceiveMessage` に渡され、アクターを停止して `aroundPostStop`（`cancelAll`）を実行する |
+| `deliverNext`（Stash 中のアンラップ） | `Timers.scala:57-61`, `Stash.scala:88-102`, `TimerSpec.scala:368-450` | `actorCell.currentMessage` をアンラップ済みペイロードへ差し替えてから `receive` を呼ぶため、`stash()` は `PlainEnv(payload)` を退避し、`unstashAll()` 後に通常メッセージとして配信される |
+| `deliverTimerAndFail` | `Timers.scala:41-44, 57-61`, `TimerSpec.scala:326-360` | タイマー由来の通常メッセージ処理で例外が起きると、`aroundPreRestart` が全タイマーをキャンセルし、`preRestart` へアンラップ済みメッセージが渡される |
+| `triggerRestart` | `Timers.scala:41-44`, `TimerSpec.scala:251-300` | 通常例外による再起動で `aroundPreRestart` が `cancelAll()` を呼び、`preRestart` 内では `isTimerActive == false` となる。新インカーネーションは `owner + 1`, `timerGen = 0` で始まり、メールボックス残留分は `owner` 判定で破棄される |
+| `stopActor` | `Timers.scala:46-49`, `TimerSpec.scala:302-307` | `aroundPostStop` が `cancelAll()` を呼び、`postStop` 内では `isTimerActive == false` となる |
+
+### `TimerSpec.scala` 対象 13 ケースとの対応
+
+| `TimerSpec.scala` 行・ケース | 対応する witness `run` |
+|---|---|
+| L201 `schedule non-repeated ticks` | `singleTimerFiresOnceAndStopsTest` |
+| L212 `schedule repeated ticks` | `repeatingTimerFiresMultipleTimesTest` |
+| L225 `replace timer` | `replaceTimerDiscardsEnqueuedOldGenTest` |
+| L240 `cancel timer` | `cancelTimerDiscardsEnqueuedTimerTest` |
+| L251 `cancel timers when restarted` | `restartCancelsActiveTimersTest` |
+| L261 `discard timers from old incarnation after restart, alt 1` | `restartDiscardsOldIncarnationSameKeySameGenAlt1Test` |
+| L281 `discard timers from old incarnation after restart, alt 2` | `restartDiscardsOldIncarnationAfterBumpAlt2Test` |
+| L302 `cancel timers when stopped` | `stopCancelsActiveTimersTest` |
+| L309 `handle AutoReceivedMessages automatically` | `autoReceivedPoisonPillStopsActorTest` |
+| L350 `pass the unwrapped timer message to preRestart for non-stash actors` | `supervisionPassesUnwrappedTimerMsgToPreRestartTest` |
+| L425 / L433 / L441 `Timers combined with stashing`（`Stash` / `UnboundedStash` / `UnrestrictedStash`） | `stashUnstashesUnwrappedTimerMessageTest` |
+
+---
+
+## 2. 不変条件（`invariant`）
+
+`val invariant` は以下 8 つの安全性の連言である。
+
+1. `noActiveTimersInPreRestart`：`preRestartLog` の全記録で `timerActive == false`（`Timers.scala:42`）。
+2. `preRestartReceivesUnwrappedMessage`：`preRestartLog` の全記録で `unwrapped == true`（`Timers.scala:60`）。
+3. `noActiveTimersInPostStop`：`postStopLog` の全記録で `timerActive == false`（`Timers.scala:47`）。
+4. `stoppedActorHasNoTimers`：`not(w.alive)` ならば `w.timers` は空（`Timers.scala:47`）。
+5. `noStaleDelivery`：`owner` 不一致・`gen` 不一致・キャンセル済みの `TimerEnv` が一度も受理されない（`TimerSchedulerImpl.scala:134-158`）。
+6. `singleTimerRemovedOnDelivery`：単発タイマー（`repeat == false`）は受理後に `timers` に残留しない（`TimerSchedulerImpl.scala:146-147`）。
+7. `stashedTimerNotWrapped`：`stash` に積まれる要素は常にアンラップ済みの `PlainEnv` であり、生の `TimerEnv` が入らない（`Timers.scala:60`）。
+8. `poisonPillNeverDeliveredToUserReceive`：`PoisonPill`（`AutoReceivedMessage`）はユーザの `delivered` に現れない（`Timers.scala:55-56`）。
+
+---
+
+## 3. わざと壊した版（負の対照・7 種）
+
+各 `Mode` は Pekko の重要な分岐を 1 か所だけ壊した版であり、それぞれ対応する `run` が `.expect(not(invariant) and not(<対象不変条件>))` で違反を返すことを `quint test` で検証する。
+
+| 壊した版（`Mode`） | 壊した仕様 | 破れる不変条件 | 検証 `run` |
+|---|---|---|---|
+| `BugIgnoreOwner` | `interceptTimerMsg` で `owner ne this` 判定を外す | `noStaleDelivery` | `bugIgnoreOwnerViolatesInvariantTest` |
+| `BugIgnoreGen` | `interceptTimerMsg` で `generation == t.generation` 判定を外す | `noStaleDelivery` | `bugIgnoreGenViolatesInvariantTest` |
+| `BugKeepSingleActive` | 非繰り返しタイマー受理後に `timers -= key` しない | `singleTimerRemovedOnDelivery` | `bugKeepSingleActiveViolatesInvariantTest` |
+| `BugSkipCancelOnRestart` | `aroundPreRestart` で `timers.cancelAll()` を省く | `noActiveTimersInPreRestart` | `bugSkipCancelOnRestartViolatesInvariantTest` |
+| `BugSkipCancelOnStop` | `aroundPostStop` で `timers.cancelAll()` を省く | `noActiveTimersInPostStop`, `stoppedActorHasNoTimers` | `bugSkipCancelOnStopViolatesInvariantTest` |
+| `BugPassWrappedOnFail` | 例外時に `currentMessage` をアンラップせず渡す | `preRestartReceivesUnwrappedMessage` | `bugPassWrappedOnFailViolatesInvariantTest` |
+| `BugStashWrappedTimer` | `stash()` 前に `currentMessage` をアンラップしない | `stashedTimerNotWrapped` | `bugStashWrappedTimerViolatesInvariantTest` |
+
+---
+
+## 4. 各 action の到達性（少なくとも 1 回起きること）
+
+`step` を構成する全 10 action は、正の witness `run` 群によってすべて少なくとも 1 回以上発火することが保証されている。
+
+| action | 到達を確認する witness `run` |
+|---|---|
+| `startSingle` | `singleTimerFiresOnceAndStopsTest`, `autoReceivedPoisonPillStopsActorTest`, `supervisionPassesUnwrappedTimerMsgToPreRestartTest`, `stashUnstashesUnwrappedTimerMessageTest` |
+| `startRepeating` | `repeatingTimerFiresMultipleTimesTest`, `replaceTimerDiscardsEnqueuedOldGenTest`, `cancelTimerDiscardsEnqueuedTimerTest`, `restartCancelsActiveTimersTest`, `restartDiscardsOldIncarnationSameKeySameGenAlt1Test`, `restartDiscardsOldIncarnationAfterBumpAlt2Test`, `stopCancelsActiveTimersTest` |
+| `fireTimer` | `singleTimerFiresOnceAndStopsTest` ほか 9 run |
+| `cancelTimer` | `cancelTimerDiscardsEnqueuedTimerTest` |
+| `deliverNext` | `singleTimerFiresOnceAndStopsTest` ほか 8 run（通常配信・キャンセル破棄・旧世代破棄・旧 owner 破棄・PoisonPill 自動停止・Stash 退避・unstash 後配信の全分岐） |
+| `deliverTimerAndFail` | `supervisionPassesUnwrappedTimerMsgToPreRestartTest` |
+| `triggerRestart` | `restartCancelsActiveTimersTest`, `restartDiscardsOldIncarnationSameKeySameGenAlt1Test`, `restartDiscardsOldIncarnationAfterBumpAlt2Test` |
+| `stopActor` | `singleTimerFiresOnceAndStopsTest` ほか 9 run |
+| `enterStashing` | `stashUnstashesUnwrappedTimerMessageTest` |
+| `stopStashingAndUnstashAll` | `stashUnstashesUnwrappedTimerMessageTest` |
+
+---
+
+## 5. 検査の大きさと見られないもの
+
+### 検査の大きさ
+
+- キー集合：`KEYS = Set("T", "A")`（2 キー）
+- ペイロード集合：`Tick(1)`, `Tick(2)`, `Scheduled`, `PoisonPill`（4 値）
+- メールボックス上限：`MAX_MAILBOX = 4`
+- `quint typecheck`・`quint test --main=actor_timers`（全 18 run：正 11＋負 7）・`quint run --main=actor_timers --invariant=invariant --max-samples=2000 --max-steps=20` を `heavy-queue` で実行して検証。
+  - 実行結果：`quint typecheck` 通過、`quint test` 18 passing (426ms)、`quint run` `[ok] No violation found (47ms at 42553 traces/second)`（Trace length: max=21, min=2, average=7.65、再現シード `--seed=0x5a30990dba754950 --backend=rust`）。
+- `quint-verify/actor_timers.json`：`max_steps = 6`（CI 通常）、`full_max_steps = 10`（CI full）。
+
+### このモデルで見られないもの（抽象化による限界）
+
+1. **実時間・遅延間隔の算術（`FixedDelay` と `FixedRate` のドリフト差・初期遅延・負／ゼロ期間拒否）**：発火タイミングは非決定的な `fireTimer` に抽象化しており、ホイールタイマーの期限算術は既存の `executor_timer_deadline.qnt` / `repeating_message_scheduler.qnt` の担当範囲とする。
+2. **`NotInfluenceReceiveTimeout` の伝播**：`TimerSchedulerImpl.scala:92-96` の `NotInfluenceReceiveTimeoutTimerMsg` と `ReceiveTimeout` の相互作用は `receive_timeout.qnt` 側でモデル化されており、本モデルでは扱わない。
+3. **有界 Stash / 有界メールボックスの容量超過（`StashOverflowException`・DeadLetters）**：`bounded_stash.qnt`・`mailbox_dead_letter_routing.qnt` の担当範囲とし、本モデルでは `Stash` / `UnboundedStash` / `UnrestrictedStash` に共通する「アンラップ済み `currentMessage` の退避と `unstashAll` 後の再配信」に絞っている。
+4. **スレッド間のメモリ可視性・ロック再入**：スケジューラスレッドからの `Cancellable.cancel()` とアクター実行スレッドの物理競合は、メールボックスへの先行投入（`fireTimer`→`cancel`/`replace`/`restart`→`deliverNext`）として逐次インターリーブに抽象化している。
