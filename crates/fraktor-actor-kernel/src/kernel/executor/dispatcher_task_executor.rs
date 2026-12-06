@@ -22,7 +22,7 @@ use core::any::Any;
 
 use super::executor_value::ACTOR_LOG_CLASS;
 use crate::kernel::actor::logging::{Error, EventSink};
-use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use crate::kernel::dispatch::{DispatchFailureReporting, DEFAULT_DISPATCHER_ID};
 use crate::kernel::event::EventStream;
 use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::supervision::ErrorCause;
@@ -33,8 +33,9 @@ use crate::kernel::sync::Arc;
 mod tests;
 
 /// Runs scheduled work inline and reports its failures as Pekko's default
-/// dispatcher does: `MessageDispatcher.reportFailure` publishes
-/// `Error(t, getClass.getName, getClass, t.getMessage)` to the event stream.
+/// dispatcher does: `MessageDispatcher.reportFailure` reports
+/// `Error(t, getClass.getName, getClass, t.getMessage)` to the event stream
+/// through `DispatchFailureReporting`.
 ///
 /// The event names [`DEFAULT_DISPATCHER_ID`] as its source and goes to the
 /// system's event stream and to an installed sink, the path the system's own
@@ -59,7 +60,7 @@ impl DispatcherTaskExecutor {
   fn publish(&self, error: Error) {
     let stream = self.event_stream.lock().clone();
     if let Some(stream) = stream {
-      stream.publish(error.clone());
+      DispatchFailureReporting::report(&stream, error.clone());
     }
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {

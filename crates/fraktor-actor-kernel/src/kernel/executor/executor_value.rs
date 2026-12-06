@@ -40,6 +40,7 @@ use super::boundary_gate::BoundaryGate;
 use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
+use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
 use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
@@ -128,6 +129,9 @@ const DEATH_PACT_CAUSE: &str = "DeathPactException";
 
 /// The cause name Pekko reports when an actor fails during `preStart`.
 const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
+
+/// The cause a pool routee's refused configuration raises.
+const CONFIGURATION_CAUSE: &str = "ConfigurationException";
 
 /// The cause name Pekko reports when `pre_restart` throws.
 const PRE_RESTART_CAUSE: &str = "PreRestartException";
@@ -229,7 +233,7 @@ struct ActorEntry {
   log_class: ActorLogClass,
   supervision: Option<ParentEntry>,
   restart_history: RestartHistory,
-  deferred_pool: Option<PoolRoutees>,
+  deferred_pool: Option<DeferredPool>,
   child_names: ChildNames,
 }
 
@@ -714,6 +718,27 @@ impl RouterHeadMode {
 struct PoolRoutees {
   endpoint: Arc<RoutedEndpoint>,
   routees: Vec<PreparedRoutee>,
+}
+
+/// The first routees of a pool whose head waits for its parent's `Supervise`.
+enum DeferredPool {
+  /// Prepared before the head was registered, as for a child the
+  /// parent's `context.actorOf` creates.
+  Prepared(PoolRoutees),
+  /// Prepared when the user guardian starts the head, as Pekko's
+  /// `RoutedActorCell.start` creates them inside `point`
+  /// (`routing/RoutedActorCell.scala:114-128`).
+  OnSupervise(Box<PoolPlan>),
+}
+
+/// What the user guardian needs to prepare the first routees of an
+/// attached pool.
+struct PoolPlan {
+  endpoint: Arc<RoutedEndpoint>,
+  props: Props,
+  head_dispatcher: String,
+  routee_props: Props,
+  count: usize,
 }
 
 /// A first routee of a pool whose deployed props were verified and whose
@@ -3989,7 +4014,7 @@ impl SharedTables {
   /// flushes through another actor of the system finishes inside a synchronous
   /// `terminate`. When nothing is left to run it returns, and the phase stays
   /// terminating: a later `TerminationHookDone` or `Terminated` drives the rest.
-  fn drive_termination_hooks(&self) {
+  fn drive_termination_hooks(&self) -> bool {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
@@ -3997,34 +4022,12 @@ impl SharedTables {
         if polled {
           continue;
         }
-        return;
+        return false;
       };
       self.run_task(task, None);
     }
     self.inner.with(|s| s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped));
-  }
-
-  /// Runs the rest after the hooks: stops the default loggers, then the system
-  /// branch, the root branch, and closes every route.
-  fn finish_system_guardian(&self) {
-    let stream = self.inner.with(|s| {
-      s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
-      s.event_stream.clone()
-    });
-    let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
-    for logger in loggers {
-      self.stop(&logger);
-    }
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
-    let system = self.system_guardian.clone();
-    self.drive_branch(&system);
-    self.tell_guardian(&system);
-    self.deliver_pending_notices();
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-    let root = self.root_guardian.clone();
-    self.drive_branch(&root);
-    self.tell_guardian(&root);
-    self.finish_termination();
+    true
   }
 
   /// Takes the stopped phase once the last hook is gone, for a notice that
@@ -4097,7 +4100,9 @@ impl SharedTables {
       return;
     }
     self.point_child(child.key());
-    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) {
+    // A pool whose routee was refused failed the guardian inside the turn,
+    // as Pekko's `handleSupervise` throws before the log.
+    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) && !self.guardian_is_down(self.user_guardian()) {
       self.publish_now_supervising(self.user_guardian(), child);
     }
   }
@@ -4373,11 +4378,12 @@ impl SharedTables {
         | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
-    let routees = if creation_failure.is_some() {
+    let routees = if creation_failure.is_some() || origin == SpawnOrigin::Attach {
       Vec::new()
     } else {
       self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
     };
+    let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = if creation_failure.is_some() {
@@ -4394,8 +4400,13 @@ impl SharedTables {
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
     let head_key = head_ref.key();
     // The head's entry takes these numbers when it is registered, so a
-    // routee it adds at once goes on after the first ones.
-    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(routees.len())));
+    // routee it adds later goes on after the first ones, including those an
+    // attached pool creates in the user guardian's turn.
+    let first_routees = match (&plan_props, &creation_failure) {
+      | (Some(_), None) => router_config.nr_of_instances,
+      | _ => routees.len(),
+    };
+    self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
       Arc::clone(&mailbox),
@@ -4419,14 +4430,23 @@ impl SharedTables {
       Self::hold_creation_failure(&mailbox, creation_failure);
       return Ok(head_ref);
     }
-    let pool = PoolRoutees { endpoint: routed, routees };
+    let pool = match plan_props {
+      | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
+        endpoint: routed,
+        props,
+        head_dispatcher: head_dispatcher.to_string(),
+        routee_props,
+        count: router_config.nr_of_instances,
+      })),
+      | None => DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees }),
+    };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
         | Some(entry) => entry.deferred_pool.replace(pool),
         | None => Some(pool),
       });
       drop(displaced);
-    } else {
+    } else if let DeferredPool::Prepared(pool) = pool {
       self.start_pool_routees(&head_ref, pool);
     }
     Ok(head_ref)
@@ -5581,12 +5601,41 @@ impl SharedTables {
       Some((entry.self_ref.clone(), Arc::clone(&entry.mailbox), entry.deferred_pool.take()))
     });
     if let Some((child, mailbox, pool)) = pending {
-      if let Some(pool) = pool {
-        self.start_pool_routees(&child, pool);
+      match pool {
+        | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
+        | Some(DeferredPool::OnSupervise(plan)) => {
+          if let Err(error) = self.start_planned_pool(&child, *plan) {
+            self.fail_user_guardian_for_routees(&child, error);
+            return;
+          }
+        },
+        | None => {},
       }
       child.open_routing_if_empty();
       Mailbox::point_and_enqueue_create(&mailbox);
     }
+  }
+
+  /// Prepares and starts the first routees of an attached pool in the user
+  /// guardian's turn, with the deployment for each routee's path applied.
+  fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
+    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count } = plan;
+    let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
+    self.start_pool_routees(head, PoolRoutees { endpoint, routees });
+    Ok(())
+  }
+
+  /// Fails the user guardian for a routee of an attached pool that was
+  /// refused: Pekko's `RoutedActorCell.start` throws outside the
+  /// `catchFailures` of `point`, so the guardian's `systemInvoke` fails and
+  /// the root guardian stops it (`RepointableActorRef.scala:112-131`,
+  /// `ActorRefProvider.scala:525-529`). The head never started, so it is
+  /// released as unstarted before the guardian stops.
+  fn fail_user_guardian_for_routees(&self, head: &ActorRef, error: ConfigurationException) {
+    self.abort_unstarted_child(head.key());
+    let message = error.to_string();
+    let cause = ErrorCause::from_payload(Box::new(error));
+    self.guardian_failed(self.user_guardian(), CONFIGURATION_CAUSE, Some(&message), Some(cause));
   }
 
   /// Releases a child whose parent stopped before processing `Supervise`.
@@ -7900,17 +7949,54 @@ impl SharedTables {
       return;
     }
     let fatal = FatalOnUnwind::new(self);
-    if phase == SystemGuardianPhase::Active {
-      if let Some(listener) = listener {
-        // Unsubscribe before the branches run, so the messages the stop
-        // dead-letters below neither log nor make new dead letters, and then
-        // stop the listener itself (Pekko unsubscribes in its `postStop`).
-        if let Some(stream) = stream {
-          stream.unsubscribe_all(Some(listener.clone()));
+    let first = match phase {
+      | SystemGuardianPhase::Active => {
+        if let Some(listener) = listener {
+          // Unsubscribe before the branches run, so the messages the stop
+          // dead-letters below neither log nor make new dead letters, and then
+          // stop the listener itself (Pekko unsubscribes in its `postStop`).
+          if let Some(stream) = stream {
+            stream.unsubscribe_all(Some(listener.clone()));
+          }
+          self.stop(&listener);
         }
-        self.stop(&listener);
+        EndStage::first(order)
+      },
+      | SystemGuardianPhase::Terminating => EndStage::Hooks,
+      | SystemGuardianPhase::Stopped => EndStage::SystemBranch(SystemDown::AfterHooks),
+    };
+    self.run_end_stages(first, order);
+    self.inner.with(|s| s.lifecycle.end_terminating());
+    fatal.disarm();
+  }
+
+  /// Runs the stages of the end from `first` until the system has closed, or
+  /// until the termination hooks wait for an answer that a later
+  /// `TerminationHookDone` or `Terminated` brings.
+  fn run_end_stages(&self, first: EndStage, order: TerminationOrder) {
+    let mut stage = first;
+    loop {
+      self.enter_end_stage(stage);
+      if !self.drive_end_stage(stage) {
+        return;
       }
-      if order == TerminationOrder::SystemFirst {
+      self.leave_end_stage(stage, order);
+      match stage.next(order) {
+        | Some(next) => stage = next,
+        | None => return,
+      }
+    }
+  }
+
+  /// Starts `stage`: a branch is asked to stop, and the system closes at
+  /// the last stage.
+  fn enter_end_stage(&self, stage: EndStage) {
+    match stage {
+      | EndStage::UserBranch => {
+        self.close_user_guardian_watch();
+        self.stop_branch(&self.user_guardian().clone());
+      },
+      | EndStage::SystemBranch(SystemDown::First) => {
         let loggers = self
           .inner
           .with(|s| {
@@ -7924,39 +8010,55 @@ impl SharedTables {
         for logger in loggers {
           self.stop(&logger);
         }
-        let system = self.system_guardian.clone();
-        self.drive_branch(&system);
-        self.tell_guardian(&system);
-        self.deliver_pending_notices();
-        self.close_user_guardian_watch();
-        let user = self.user_guardian().clone();
-        self.drive_branch(&user);
-        self.tell_guardian(&user);
-        self.deliver_pending_notices();
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::SystemBranch(SystemDown::AfterHooks) => {
+        let stream = self.inner.with(|s| {
+          s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
+          s.event_stream.clone()
+        });
+        let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
+        for logger in loggers {
+          self.stop(&logger);
+        }
+        self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::RootBranch => {
         self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-        let root = self.root_guardian.clone();
-        self.drive_branch(&root);
-        self.tell_guardian(&root);
-        self.finish_termination();
-        self.inner.with(|s| s.lifecycle.end_terminating());
-        fatal.disarm();
-        return;
-      }
-      self.close_user_guardian_watch();
-      let user = self.user_guardian().clone();
-      self.drive_branch(&user);
-      self.tell_guardian(&user);
-      self.deliver_pending_notices();
-      self.begin_system_guardian_terminating();
+        self.stop_branch(&self.root_guardian.clone());
+      },
+      | EndStage::Finish => self.finish_termination(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Terminating {
-      self.drive_termination_hooks();
+  }
+
+  /// Drives the manual work until `stage` is complete, and returns whether
+  /// the end goes on. Only the termination hooks make it wait: with no work
+  /// left and a hook still to answer, the system guardian stays
+  /// terminating.
+  fn drive_end_stage(&self, stage: EndStage) -> bool {
+    match stage {
+      | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.drive_branch(&self.root_guardian.clone()),
+      | EndStage::UserNotices | EndStage::SystemNotices(_) => self.deliver_pending_notices(),
+      | EndStage::Hooks => return self.drive_termination_hooks(),
+      | EndStage::Finish => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Stopped {
-      self.finish_system_guardian();
+    true
+  }
+
+  /// Ends `stage`: a branch that has stopped tells its guardian's watchers,
+  /// and the ordinary end hands `/user`'s end to the system guardian.
+  fn leave_end_stage(&self, stage: EndStage, order: TerminationOrder) {
+    match stage {
+      | EndStage::UserBranch => self.tell_guardian(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.tell_guardian(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.tell_guardian(&self.root_guardian.clone()),
+      | EndStage::UserNotices if order == TerminationOrder::UserFirst => self.begin_system_guardian_terminating(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) | EndStage::Finish => {},
     }
-    self.inner.with(|s| s.lifecycle.end_terminating());
-    fatal.disarm();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -8038,9 +8140,10 @@ impl SharedTables {
     })
   }
 
-  /// Drives the manual work until the branch below `guardian` has finished.
+  /// Drives the manual work until the branch below `guardian` has finished,
+  /// asking it to stop again whenever the work runs out. It gives up after
+  /// four idle rounds.
   fn drive_branch(&self, guardian: &ActorRef) {
-    self.stop_branch(guardian);
     let mut idle_rounds = 0;
     while !self.branch_complete(guardian) {
       self.fire_due_timers();

@@ -1,0 +1,11 @@
+{
+  "spec": "crates/fraktor-actor/specs/tokio_tick_shutdown.qnt",
+  "source": "crates/fraktor-actor/tests/port_contract/tick_shutdown_replay.rs",
+  "package": "fraktor-actor",
+  "target": "port_contract",
+  "test": "tick_shutdown_replay::shutdown_quint_runs_replay_on_the_tokio_driver",
+  "job": "check",
+  "step": "cargo test (port contracts with tokio)",
+  "fixture": "crates/fraktor-actor/tests/tokio_tick_shutdown_traces.json",
+  "generator": "scripts/quint_run_fixtures.py"
+}

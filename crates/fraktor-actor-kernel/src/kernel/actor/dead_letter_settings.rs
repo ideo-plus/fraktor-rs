@@ -44,7 +44,7 @@ use crate::kernel::actor::DeadLetterLogLimit;
 /// the clock first and then replace the listener with
 /// `start_dead_letter_listener` so the new listener captures it.
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct DeadLetterSettings {
   limit: DeadLetterLogLimit,
   suspend_duration: Option<Duration>,

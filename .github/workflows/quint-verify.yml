@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       spec:
-        description: "Run the full verification of this spec only (a path in quint-verify.json); empty runs every spec."
+        description: "Run the full verification of this spec only (the `spec` of a file in quint-verify/); empty runs every spec."
         required: false
         default: ""
 
@@ -21,12 +21,15 @@ permissions:
 # suite stays on that older head (#1249). Only a push cancels, so a reopen on
 # the same head waits instead. A re-run keeps the head of its first attempt,
 # so it takes a group of its own and neither cancels nor replaces the current
-# head's run. Merge group, schedule and manual runs each get a group of their
-# own and are never cancelled.
+# head's run. Merge group runs each get a group of their own and are never
+# cancelled. Schedule and manual runs share one group, so a second Full run
+# waits instead of taking three more self-hosted runners from the merge queue
+# (#1477); only a third one waiting replaces the second.
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && github.run_attempt == '1'
       && format('quint-verify-pr-{0}', github.event.pull_request.number)
+      || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'quint-verify-full'
       || format('quint-verify-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
@@ -82,29 +85,33 @@ jobs:
       # The specs whose .qnt (or an imported .qnt) or registration this PR
       # changes are checked with their full budget too (#1463), on a
       # self-hosted runner. A PR that changes none starts no such job.
+      # The checkout is the PR's merge commit, and its first parent is the
+      # main it merges into. pull_request.base.sha can be older than that
+      # parent, and a diff from it carries the specs other PRs changed on
+      # main since (#1590 ran listeners_order.qnt from #1573).
       - name: Select the specs to check with their full budget
         id: full
         if: github.event_name == 'pull_request'
         shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/quint_full_frame.py --base "$BASE_SHA" --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/quint_full_frame.py --base HEAD^1 --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   quint-verify-pr:
     name: Quint Verify (PR)
     needs: changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.should_run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A registry change verifies every spec: about 10 minutes in run
+    # 47662272250, with execution_permit.qnt cut at 90 seconds. Its bound is
+    # 300 seconds now (#1569); 30 minutes fits that on a runner twice as slow.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       # The action reads one manifest; scripts/mbt_registry.py assembles it
-      # from quint-verify.json and quint-verify/ (#1341). Generated outside the
-      # repository, a changed entry no longer shows up in the action's own
-      # diff, so an empty base-ref makes it verify every spec, as a changed
-      # quint-verify.json did before.
+      # from quint-verify/ (#1341, #1417). Generated outside the repository, a
+      # changed entry does not show up in the action's own diff, so an empty
+      # base-ref makes it verify every spec, as a changed quint-verify.json did.
       - name: Assemble the Quint verify manifest
         run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json"
       - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a

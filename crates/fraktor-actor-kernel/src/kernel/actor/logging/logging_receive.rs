@@ -38,12 +38,11 @@ const STRING_SOURCE_LOG_CLASS: i32 = 0;
 /// `received handled message <msg> from <sender>` or `received unhandled
 /// message ...`, followed by ` in state <label>` when a label is given. The
 /// event is published only while the event stream's log level admits the
-/// receive's level. A stream whose level was never set, by
+/// receive's level: the system's `pekko.loglevel`
+/// ([`LoggingSettings`](crate::kernel::actor::LoggingSettings), `INFO` by
+/// default), or the level a later
 /// [`EventStream::set_log_level`](crate::kernel::event::EventStream::set_log_level)
-/// or [`EventStream::start_default_loggers`](crate::kernel::event::EventStream::start_default_loggers),
-/// admits none, as Pekko's `LoggingBus` before its loggers start
-/// (`OffLevel`); the system does not yet set Pekko's default
-/// `pekko.loglevel = INFO` when it starts (#1556). Without a source, the event names the actor: its path,
+/// sets. Without a source, the event names the actor: its path,
 /// its class, and, for a `DiagnosticActorLogging` actor, the diagnostic
 /// context of the message being handled.
 pub struct LoggingReceive {
@@ -123,7 +122,7 @@ impl LoggingReceive {
         context.self_ref().path().to_string(),
         ACTOR_LOG_CLASS,
         context.actor_log_class(),
-        context.delivery_mdc().cloned().unwrap_or_else(empty_mdc),
+        context.delivery_mdc().unwrap_or_else(empty_mdc),
       ),
     };
     match self.log_level {

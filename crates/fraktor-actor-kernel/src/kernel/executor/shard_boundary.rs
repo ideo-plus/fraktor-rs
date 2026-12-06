@@ -16,6 +16,7 @@
 
 //! The port that carries messages across a shard boundary.
 
+use alloc::string::String;
 use core::time::Duration;
 
 use crate::kernel::message::Envelope;
@@ -45,6 +46,20 @@ pub trait ShardBoundary: Send + Sync {
   /// time returns `None`, and a hand-driven clock is installed on the
   /// system instead.
   fn monotonic_time(&self) -> Option<Duration> {
+    None
+  }
+
+  /// Returns the name of the user running the process, when the platform
+  /// has one.
+  ///
+  /// Mirrors the `user.name` system property that Pekko reads when it
+  /// renders its settings (`Helpers.scala:190-194`). A system on this
+  /// boundary replaces the name with `<username>` in the text of its
+  /// [`Settings`], so the text can go to a log. A boundary without a
+  /// process user returns `None`, and the text is not redacted.
+  ///
+  /// [`Settings`]: crate::kernel::actor_system::Settings
+  fn user_name(&self) -> Option<String> {
     None
   }
 

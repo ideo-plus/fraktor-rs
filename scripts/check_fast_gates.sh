@@ -22,14 +22,18 @@ cd "$repo_root"
 gates="$(python3 scripts/select_fast_gates.py "$@")"
 python3 scripts/local_rust_pause_guard.py
 
+selected() {
+  [[ " $gates " == *" $1 "* ]]
+}
+
+if ! selected python; then
+  python3 scripts/select_fast_gates.py --report-python-gate-skipped
+fi
+
 if [ -z "$gates" ]; then
   echo "fast gates: no affected gates"
   exit 0
 fi
-
-selected() {
-  [[ " $gates " == *" $1 "* ]]
-}
 
 if [ "$gates" != aislop ] && ! command -v uv >/dev/null 2>&1; then
   echo "error: 'uv' is required to run Python gates. Install uv (https://docs.astral.sh/uv/) and rerun: bash scripts/check_fast_gates.sh" >&2
@@ -56,41 +60,16 @@ fi
 
 if selected python; then
   echo "==> [1/5] python tests"
-  uv run --with pyyaml python3 ledger/tools/goal_complete_gate_test.py
-  uv run --with pyyaml python3 ledger/tools/verify_red_test.py
-  uv run --with pyyaml python3 ledger/tools/verify_green_test.py
-  uv run --with pyyaml python3 ledger/tools/verify_green_test_aislop.py
-  uv run --with pyyaml python3 ledger/tools/verify_green_test_crate.py
-  uv run --with pyyaml python3 ledger/tools/pekko_baseline_test.py
-  uv run --with pyyaml python3 ledger/tools/retired_lineage_test.py
-  uv run --with pyyaml python3 ledger/tools/reverify_against_test.py
-  uv run --with pyyaml python3 ledger/tools/relocate_nodes_test.py
-  uv run --with pyyaml python3 ledger/tools/report_ledger_1to1_test.py
-  uv run --with pyyaml python3 ledger/tools/spec_port_gaps_test.py
-  uv run --with pyyaml python3 tools/license-headers/classify_file_origin_test.py
-  uv run --with pyyaml python3 tools/license-headers/check_changed_origins_test.py
-  uv run --with pyyaml python3 tools/license-headers/license_headers_test.py
-  uv run --with pyyaml python3 tools/pekko-source/prepare_pekko_source_test.py
-  uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py
-  uv run python3 tools/merge-gate/review_threads_gate_test.py
-  uv run python3 tools/merge-gate/merge_queue_gate_test.py
-  uv run python3 scripts/check_src_hygiene_test.py
-  uv run python3 scripts/check_ignored_tests_test.py
-  uv run python3 scripts/local_rust_pause_guard_test.py
-  uv run python3 scripts/pub_api_diff_test.py
-  uv run --with pyyaml python3 scripts/check_pekko_differences_test.py
-  uv run python3 scripts/check_fast_gates_test.py
-  uv run python3 scripts/check_pr_queue_test.py
-  uv run python3 scripts/select_rust_scope_test.py
-  uv run python3 scripts/compare_test_runs_test.py
-  uv run python3 scripts/mbt_test_selection_test.py
-  uv run python3 scripts/bug_pr_mbt_test.py
-  uv run python3 scripts/bug_pr_shift_left_test.py
-  uv run python3 scripts/mbt_registry_test.py
-  uv run python3 scripts/check_thread_fix_commits_test.py
-  uv run --with pyyaml python3 scripts/workflow_triggers_test.py
-  uv run --with pyyaml python3 scripts/check_workflows_test.py
-  uv run --with pyyaml python3 scripts/check_workflows.py
+  python_tests="$(python3 scripts/select_fast_gates.py --python-tests "$@")"
+  while read -r kind test; do
+    [ -n "$test" ] || continue
+    if [ "$kind" = yaml ]; then
+      uv run --with pyyaml python3 "$test"
+    else
+      uv run python3 "$test"
+    fi
+  done <<< "$python_tests"
+  uv run python3 scripts/mbt_registry.py check
 fi
 
 if selected ledger; then

@@ -464,6 +464,15 @@ fn scatter_gather_reply_rejects_each_mutant() {
         at: "StopFromSystem",
         differs: |model, rust| model.outcome != rust.outcome,
       },
+      // A stop ends the address without failing the ask (#772).
+      Mutant {
+        name: "stop-skips-asker-failure",
+        from: "if (r.outcome == Pending) complete(r, Closed) else r",
+        to: "if (r.outcome == Pending) { ...complete(r, Closed), replies: r.replies } else r",
+        run: "stopFromContextTest",
+        at: "StopFromContext",
+        differs: |model, rust| model.replies != rust.replies,
+      },
       // Terminating the system leaves the watcher unnotified.
       Mutant {
         name: "terminate-skips-watcher-notice",
