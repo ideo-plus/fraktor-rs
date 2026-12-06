@@ -78,11 +78,14 @@ PYTHON_TESTS = (
         "ledger/tools/*", ".takt/*", "docs/goals/*", "ledger/nodes.yaml", "tools/pekko-source/*",
         "scripts/local_rust_pause_guard.py",
     )),
+    # verify_green.py runs the real tools/syn-check through cargo, which the audit hook does not see.
     PythonTest("ledger/tools/verify_red_test.py", yaml=True, inputs=(
         "ledger/tools/*", ".takt/*", "scripts/local_rust_pause_guard.py", "tools/pekko-source/*",
+        "tools/syn-check/*",
     )),
     PythonTest("ledger/tools/verify_green_test.py", yaml=True, inputs=(
         "ledger/tools/*", ".takt/*", "scripts/local_rust_pause_guard.py", "tools/pekko-source/*",
+        "tools/syn-check/*",
         "scripts/aislop-*", "package*.json",
     )),
     PythonTest("ledger/tools/verify_green_test_aislop.py", yaml=True),
@@ -217,6 +220,15 @@ def unclaimed_python_code(paths: set[str]) -> list[str]:
     ]
 
 
+def report_python_gate_skipped() -> None:
+    """List every python test in FAST_GATES_SKIPPED_REPORT when the python gate is not selected."""
+    report = os.environ.get("FAST_GATES_SKIPPED_REPORT")
+    if report:
+        with open(report, "a", encoding="utf-8") as handle:
+            for test in PYTHON_TESTS:
+                handle.write(f"python test {test.path}: no input of the python gate changed\n")
+
+
 def print_python_tests(run_all: bool) -> None:
     """Print `yaml|plain <path>` per test to run; list the skipped ones in FAST_GATES_SKIPPED_REPORT."""
     chosen, skipped = select_python_tests(run_all)
@@ -236,8 +248,12 @@ def main() -> None:
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--skip-aislop", action="store_true")
     parser.add_argument("--python-tests", action="store_true")
+    parser.add_argument("--report-python-gate-skipped", action="store_true")
     args = parser.parse_args()
     run_all = args.all or os.environ.get("GITHUB_ACTIONS") == "true"
+    if args.report_python_gate_skipped:
+        report_python_gate_skipped()
+        return
     if args.python_tests:
         print_python_tests(run_all)
         return

@@ -22,14 +22,18 @@ cd "$repo_root"
 gates="$(python3 scripts/select_fast_gates.py "$@")"
 python3 scripts/local_rust_pause_guard.py
 
+selected() {
+  [[ " $gates " == *" $1 "* ]]
+}
+
+if ! selected python; then
+  python3 scripts/select_fast_gates.py --report-python-gate-skipped
+fi
+
 if [ -z "$gates" ]; then
   echo "fast gates: no affected gates"
   exit 0
 fi
-
-selected() {
-  [[ " $gates " == *" $1 "* ]]
-}
 
 if [ "$gates" != aislop ] && ! command -v uv >/dev/null 2>&1; then
   echo "error: 'uv' is required to run Python gates. Install uv (https://docs.astral.sh/uv/) and rerun: bash scripts/check_fast_gates.sh" >&2

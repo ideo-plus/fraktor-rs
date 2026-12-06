@@ -242,6 +242,7 @@ class FastGatesTest(unittest.TestCase):
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_pr_queue.py": {"scripts/check_pr_queue_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
+            "tools/syn-check/Cargo.toml": {"ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py"},
         }
         slow = {test.path for test in SLOW_TESTS}
         for path, expected in cases.items():
@@ -250,6 +251,25 @@ class FastGatesTest(unittest.TestCase):
                 self.git("clean", "-qfd", "--exclude=node_modules")
                 self.write(path)
                 self.assertEqual(set(self.python_test_calls()) & slow, expected)
+
+    def test_every_python_test_is_reported_when_the_python_gate_is_not_selected(self) -> None:
+        for path in ("docs/notes.md", "ledger/nodes.yaml"):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                report = self.repo.parent / "skipped.txt"
+                report.unlink(missing_ok=True)
+                self.env["FAST_GATES_SKIPPED_REPORT"] = str(report)
+                try:
+                    result = self.run_gates("--skip-aislop")
+                finally:
+                    del self.env["FAST_GATES_SKIPPED_REPORT"]
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    report.read_text(encoding="utf-8").splitlines(),
+                    [f"python test {test.path}: no input of the python gate changed" for test in PYTHON_TESTS],
+                )
 
     def test_python_code_no_slow_test_declares_runs_every_python_test(self) -> None:
         everything = [test.path for test in PYTHON_TESTS]
