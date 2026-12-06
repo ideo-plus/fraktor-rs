@@ -7014,10 +7014,10 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち今の typed ActorSystem API で移せる6件（L74, L92, L103, L126, L141, L180）を actor_system_spec.rs へ移植し、6件すべて通る。残る6件は未移植のまま総数に含める：L137（原典自体が pending）、L147（uptime）、L155（threadFactory）、L165（executionContext）、L172（null メッセージ）、L187（user guardian 向け MailboxSelector）。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
@@ -7025,13 +7025,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/ActorSystemTest.java
   name: actor-typed-tests:ActorSystemTest
