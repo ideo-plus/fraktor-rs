@@ -369,15 +369,9 @@ impl Actor for SlowResumer {
       while !latch.is_open() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
       }
+      // `Await.ready` throws `TimeoutException` when the latch stays closed.
+      assert!(latch.is_open(), "the latch did not open within 4 seconds");
       Directive::Resume
     })
   }
-}
-
-// SupervisorHierarchySpec.scala:916-941
-// "survive being stressed"
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/717"]
-fn survive_being_stressed() {
-  panic!("blocked on #717 (#714, #713, #256): 500-actor StressTest with custom DispatcherConfigurator");
 }
