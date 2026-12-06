@@ -246,22 +246,50 @@ fn observe(states: &[State]) -> Vec<String> {
   replay.finish()
 }
 
-/// How what was seen differs from the run's states, or `None`. Each state is
-/// what had happened by then, so each is a prefix of `seen`, and the last is
-/// all of it.
-fn difference(seen: &[String], states: &[State]) -> Option<String> {
-  if let Some(state) = states.iter().find(|state| !seen.starts_with(&state.log)) {
-    return Some(format!("the trace state {:?} is not what happened first: {seen:?}", state.log));
+/// The first entry where what was seen leaves a run: the action of the state
+/// it leaves, the entry's position, and the entry the state expects and the
+/// one seen there (`None` past the end).
+#[derive(Debug, PartialEq)]
+struct Mismatch {
+  action: String,
+  position: usize,
+  expected: Option<String>,
+  seen: Option<String>,
+}
+
+impl Mismatch {
+  /// The first position below `upto` where `state` and `seen` differ.
+  fn find(state: &State, seen: &[String], upto: usize) -> Option<Self> {
+    (0..upto).find(|&position| state.log.get(position) != seen.get(position)).map(|position| Self {
+      action: state.action.clone(),
+      position,
+      expected: state.log.get(position).cloned(),
+      seen: seen.get(position).cloned(),
+    })
   }
-  let last = &states.last().expect("the run has states").log;
-  (seen != last.as_slice()).then(|| format!("the run ends at {last:?}, the reporter at {seen:?}"))
+
+  fn new(action: &str, position: usize, expected: &str, seen: &str) -> Self {
+    Self { action: action.to_string(), position, expected: Some(expected.to_string()), seen: Some(seen.to_string()) }
+  }
+}
+
+/// Where what was seen first differs from the run's states, or `None`. Each
+/// state is what had happened by then, so each is a prefix of `seen`, and the
+/// last is all of it.
+fn difference(seen: &[String], states: &[State]) -> Option<Mismatch> {
+  if let Some(mismatch) = states.iter().find_map(|state| Mismatch::find(state, seen, state.log.len())) {
+    return Some(mismatch);
+  }
+  let last = states.last().expect("the run has states");
+  Mismatch::find(last, seen, last.log.len().max(seen.len()))
 }
 
 #[test]
 fn dispatch_failure_reporting_replays_every_run_of_the_spec() {
   for (run, states) in traces(include_str!("dispatch_failure_reporting_traces.json")).runs() {
-    if let Some(difference) = difference(&observe(&states), &states) {
-      panic!("{run}: {difference}");
+    let seen = observe(&states);
+    if let Some(mismatch) = difference(&seen, &states) {
+      panic!("{run}: {mismatch:?}, the reporter recorded {seen:?}");
     }
   }
 }
@@ -273,16 +301,20 @@ fn dispatch_failure_reporting_replays_every_run_of_the_spec() {
 // its run.
 #[test]
 fn dispatch_failure_reporting_rejects_each_mutant() {
-  for (variant, fixture) in [
-    ("shared_flag", include_str!("dispatch_failure_reporting_shared_flag_traces.json")),
-    ("unwind_keeps_the_mark", include_str!("dispatch_failure_reporting_unwind_keeps_the_mark_traces.json")),
+  for (variant, fixture, rejected) in [
+    (
+      "shared_flag",
+      include_str!("dispatch_failure_reporting_shared_flag_traces.json"),
+      Mismatch::new("report(\"B\")", 1, "stdout:B", "publish:B"),
+    ),
+    (
+      "unwind_keeps_the_mark",
+      include_str!("dispatch_failure_reporting_unwind_keeps_the_mark_traces.json"),
+      Mismatch::new("report(\"A\")", 2, "stdout:A", "publish:A"),
+    ),
   ] {
     for (run, states) in traces(fixture).runs() {
-      let difference = difference(&observe(&states), &states);
-      assert!(
-        difference.as_deref().is_some_and(|text| text.starts_with("the trace state")),
-        "{variant} {run}: {difference:?}"
-      );
+      assert_eq!(difference(&observe(&states), &states).as_ref(), Some(&rejected), "{variant} {run}");
     }
   }
 }
