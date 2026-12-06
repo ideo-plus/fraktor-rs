@@ -37,6 +37,18 @@ name = "stash_buffer_spec"
 path = "tests/typed/stash_buffer_spec.rs"
 
 [[test]]
+name = "deferred_spec"
+path = "tests/typed/deferred_spec.rs"
+
+[[test]]
+name = "on_signal_spec"
+path = "tests/typed/on_signal_spec.rs"
+
+[[test]]
+name = "receive_partial_spec"
+path = "tests/typed/receive_partial_spec.rs"
+
+[[test]]
 name = "stash_spec"
 path = "tests/typed/stash_spec.rs"
 
