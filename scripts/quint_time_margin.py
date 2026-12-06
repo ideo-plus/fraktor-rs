@@ -31,7 +31,7 @@ API = "https://api.github.com"
 JOB_PREFIX = "Quint Verify ("
 GATE = "Quint Verify Gate"
 VERIFYING = re.compile(r"==> Verifying (\S+\.qnt) \(.*?\btimeout=(\d+)s\b")
-ROW = re.compile(r"^\|\s*(\S+\.qnt)\s*\|[^|]*\|\s*(\d+)\s*\|\s*([0-9.]+)\s*\|\s*(-?\d+)\s*\|\s*([A-Z]+)\s*\|")
+ROW = re.compile(r"^\|\s*(\S+\.qnt)\s*\|[^|]*\|\s*(\d+)\s*\|\s*(\d+(?:\.\d+)?)\s*\|\s*(-?\d+)\s*\|\s*([A-Z]+)\s*\|")
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+Z ")
 
 
@@ -149,13 +149,14 @@ def sources(args: argparse.Namespace) -> list[tuple[str, Callable[[], str]]]:
 def check(name: str, load: Callable[[], str], rows: list[tuple[str, Timing]], unread: list[str]) -> None:
     try:
         log = load()
+        found = timings(log)
     except Exception as error:  # noqa: BLE001 - a warning must never fail the run
         unreadable(name, error)
         unread.append(name)
         return
-    found = timings(log)
-    if not found and VERIFYING.search(log):
-        unreadable(name, "要約の表の行が上限と対にならない。quint-verify の action の出力の形が変わった")
+    started = {match[1] for match in VERIFYING.finditer(log)}
+    if unpaired := sorted(started - {t.spec for t in found}):
+        unreadable(name, "要約の表の行が上限と対にならない仕様: " + ", ".join(unpaired))
         unread.append(name)
     for line in report(name, found):
         print(line)

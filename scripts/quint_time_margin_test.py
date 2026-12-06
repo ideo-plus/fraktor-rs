@@ -141,6 +141,32 @@ class FormatTests(unittest.TestCase):
             self.assertNotIn("どれも上限の半分以内", written)
 
 
+class PartialTests(unittest.TestCase):
+    def run_main(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "Quint Verify (PR).log"
+            log.write_text(text, encoding="utf-8")
+            summary = Path(directory) / "s.md"
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = quint_time_margin.main(["--log", str(log), "--summary", str(summary)])
+            return code, out.getvalue(), summary.read_text(encoding="utf-8")
+
+    def test_a_spec_missing_from_the_table_is_not_counted_within_half(self):
+        lines = [line for line in EXECUTION_PERMIT_59.splitlines() if "60.56" not in line]
+        code, out, written = self.run_main("\n".join(lines) + "\n")
+        self.assertEqual(code, 0)
+        self.assertIn("上限と対にならない仕様: crates/fraktor-actor/specs/execution_permit.qnt", out)
+        self.assertIn("判定できなかったジョブ", written)
+        self.assertNotIn("どれも上限の半分以内", written)
+
+    def test_a_malformed_row_is_not_parsed(self):
+        code, out, written = self.run_main(EXECUTION_PERMIT_59.replace("60.56", "6.0.56"))
+        self.assertEqual(code, 0)
+        self.assertIn("上限と対にならない仕様: crates/fraktor-actor/specs/execution_permit.qnt", out)
+        self.assertNotIn("どれも上限の半分以内", written)
+
+
 class WorkflowTests(unittest.TestCase):
     def test_the_check_reads_every_quint_verify_job_and_never_fails(self):
         workflow = (ROOT / ".github/workflows/quint-verify.yml").read_text(encoding="utf-8")
