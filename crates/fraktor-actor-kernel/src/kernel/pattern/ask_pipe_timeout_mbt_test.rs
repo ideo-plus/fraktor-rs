@@ -90,7 +90,13 @@ struct Fixture {
   replier: Arc<Mutex<Option<ActorRef>>>,
   responder: ActorRef,
   future: AskFuture,
+  /// Taken before the ask took its deadline: the deadline is not before
+  /// `before_ask + TIMEOUT`.
+  before_ask: Instant,
+  /// Taken after the ask took its deadline: the deadline is not after
+  /// `asked_at + TIMEOUT`.
   asked_at: Instant,
+  expired: bool,
   first: Recipient,
   second: Recipient,
 }
@@ -103,11 +109,37 @@ impl Fixture {
     let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| {
       *captured.lock() = Some(sender.clone());
     });
+    let before_ask = Instant::now();
     let future = responder.ask_with_timeout("question", Timeout::new(TIMEOUT));
-    // Taken after the ask took its deadline, so `Expire` never ends before it.
     let asked_at = Instant::now();
     system.run_until_idle();
-    Self { system, replier, responder, future, asked_at, first: Recipient::default(), second: Recipient::default() }
+    Self {
+      system,
+      replier,
+      responder,
+      future,
+      before_ask,
+      asked_at,
+      expired: false,
+      first: Recipient::default(),
+      second: Recipient::default(),
+    }
+  }
+
+  /// Fails the replay, naming its premise, when a step that the run puts
+  /// before `Expire` may have run after the ask's deadline: the replay then
+  /// says nothing about the ask.
+  fn before_the_deadline(&self, action: &str) -> Result {
+    if self.expired || Instant::now() < self.before_ask + TIMEOUT {
+      return Ok(());
+    }
+    Err(
+      IllegalStateException::new(format!(
+        "the replay's premise broke: {action} ran {:?} after the ask, not within its timeout {TIMEOUT:?}",
+        self.before_ask.elapsed()
+      ))
+      .into(),
+    )
   }
 
   fn pipe(&mut self, second: bool) {
@@ -123,6 +155,7 @@ impl Fixture {
   /// Lets the deadline pass and waits until each recipient piped to while the
   /// ask was pending has got a message, or `DELIVERY` has passed.
   fn expire(&mut self) {
+    self.expired = true;
     let deadline = self.asked_at + TIMEOUT;
     let now = Instant::now();
     if now < deadline {
@@ -137,6 +170,9 @@ impl Fixture {
   }
 
   fn step(&mut self, action: &str) -> Result {
+    if action != "Expire" {
+      self.before_the_deadline(action)?;
+    }
     match action {
       | "PipeFirst" => self.pipe(false),
       | "PipeSecond" => self.pipe(true),
@@ -149,7 +185,7 @@ impl Fixture {
       | other => return Err(IllegalStateException::new(format!("unexpected ask action {other}")).into()),
     }
     self.system.run_until_idle();
-    Ok(())
+    self.before_the_deadline(action)
   }
 
   fn outcome(&self) -> Result<Outcome> {

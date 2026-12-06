@@ -243,11 +243,13 @@ fn waits_that_end_leave_no_wakers_behind() {
 fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
   let mut system = system();
   let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = ask_held(&responder, Duration::from_millis(20));
+  let future = ask_held(&responder, ARMED);
   let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("piped recipient failure"));
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(panicking);
   future.pipe_to(recipient);
+  assert_eq!(held_decisions(), 1, "both recipients are piped before the deadline");
+  std::thread::sleep(ARMED + Duration::from_millis(100));
 
   let result =
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.try_await_result(Duration::from_secs(1))));
