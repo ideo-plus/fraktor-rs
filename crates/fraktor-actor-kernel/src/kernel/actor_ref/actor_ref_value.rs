@@ -59,6 +59,8 @@ pub(crate) enum ActorRefKind {
   TemporaryReply,
   #[cfg(feature = "test-support")]
   TestActor,
+  /// A local path that resolved to no actor, as Pekko's `EmptyLocalActorRef`.
+  Empty,
   Unclassified,
 }
 
@@ -74,7 +76,7 @@ impl ActorRefKind {
       | Self::RouterHead => -5,
       #[cfg(feature = "test-support")]
       | Self::TestActor => -6,
-      | Self::TemporaryReply | Self::Unclassified => 0,
+      | Self::TemporaryReply | Self::Empty | Self::Unclassified => 0,
     }
   }
 }
@@ -271,6 +273,20 @@ impl ActorRef {
   /// not a real sender or recipient, not just the listener's own.
   pub(crate) fn is_dead_letters(&self) -> bool {
     self.kind == ActorRefKind::DeadLetters
+  }
+
+  /// Returns whether this handle names no running actor: dead letters, a
+  /// local path that resolved to no actor, an actor that has stopped, or a
+  /// function reference that has stopped.
+  ///
+  /// Mirrors `isTerminated` of Pekko's `DeadLetterActorRef`,
+  /// `EmptyLocalActorRef`, `LocalActorRef` and `FunctionRef`. It takes no
+  /// lock, so an ask made while the recipient's system runs can read it.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn is_terminated(&self) -> bool {
+    matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
+      || self.mailbox_is_closed()
+      || self.boundary().is_some_and(|boundary| boundary.is_closed())
   }
 
   /// Returns the log class the unhandled-message forwarder publishes

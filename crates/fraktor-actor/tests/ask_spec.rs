@@ -56,10 +56,9 @@ fn report_sender_props(probe: ActorRef) -> Props {
   Props::new(move || ReportSender { probe: probe.clone() })
 }
 
-/// Whether the ask itself expired. It names the other two outcomes so that it
-/// holds whether or not `AskTimedOut` carries the original's message (#1301).
+/// Whether the ask itself expired.
 fn is_ask_timed_out(outcome: &Result<Message, AskError>) -> bool {
-  matches!(outcome, Err(error) if !matches!(error, AskError::WaitTimedOut | AskError::Failed(_)))
+  matches!(outcome, Err(AskError::AskTimedOut(_)))
 }
 
 fn ask_timed_out_message(outcome: Result<Message, AskError>) -> String {
@@ -82,7 +81,6 @@ fn send_request_to_actor_and_wrap_the_answer_in_future() {
 
 // AskSpec.scala L41
 #[test]
-#[ignore = "#1299: an ask to a terminated recipient waits for its deadline instead of failing at once"]
 fn return_broken_promises_on_dead_letters() {
   let mut spec = FraktorSpec::new("AskSpecDeadLetters");
 
@@ -95,7 +93,6 @@ fn return_broken_promises_on_dead_letters() {
 
 // AskSpec.scala L50
 #[test]
-#[ignore = "#1299: an ask to a terminated recipient waits for its deadline instead of failing at once"]
 fn return_broken_promises_on_empty_local_actor_refs() {
   let mut spec = FraktorSpec::new("AskSpecEmptyLocal");
   let unknown = spec.system().dead_letters().path().parent().with_child("user").with_child("unknown");
@@ -110,7 +107,6 @@ fn return_broken_promises_on_empty_local_actor_refs() {
 
 // AskSpec.scala L72
 #[test]
-#[ignore = "#1300: a zero timeout ends in AskTimedOut instead of failing as an illegal argument"]
 fn return_broken_promises_on_0_timeout() {
   let mut spec = FraktorSpec::new("AskSpecZeroTimeout");
   let mut probe = TestProbe::new(spec.system_mut());
@@ -132,7 +128,6 @@ fn return_broken_promises_on_0_timeout() {
 
 // AskSpec.scala L94
 #[test]
-#[ignore = "#1301: the ask timeout message names no target, deadline or message type"]
 fn include_target_information_in_ask_timeout() {
   let mut spec = FraktorSpec::new("AskSpecTargetInfo");
   let silent = spec.system_mut().actor_of_named(Props::empty(), "silent").expect("spawn silent");
@@ -146,7 +141,6 @@ fn include_target_information_in_ask_timeout() {
 
 // AskSpec.scala L102
 #[test]
-#[ignore = "#1301: the ask timeout message names no target, deadline or message type"]
 fn include_timeout_information_in_ask_timeout() {
   let mut spec = FraktorSpec::new("AskSpecTimeoutInfo");
   let silent = spec.system_mut().actor_of(Props::empty());
@@ -160,7 +154,6 @@ fn include_timeout_information_in_ask_timeout() {
 
 // AskSpec.scala L117
 #[test]
-#[ignore = "#1301: the ask timeout message names no target, deadline or message type"]
 fn include_message_class_information_in_ask_timeout() {
   let mut spec = FraktorSpec::new("AskSpecMessageClass");
   let silent = spec.system_mut().actor_of(Props::empty());

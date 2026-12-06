@@ -154,4 +154,8 @@ impl ShardBoundary for FunctionBoundary {
   fn close(&self) {
     self.open.store(false, Ordering::Release);
   }
+
+  fn is_closed(&self) -> bool {
+    !self.open.load(Ordering::Acquire)
+  }
 }
