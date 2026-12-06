@@ -378,17 +378,23 @@ class CheckPrQueueTest(unittest.TestCase):
     def test_status_takes_the_start_of_a_ticket_without_a_marker_from_its_owners_child(self) -> None:
         queue = load_queue_module()
         self.queue.mkdir()
-        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        self.addCleanup(sleeper.wait)
-        self.addCleanup(sleeper.kill)
-        older = self.queue / f"{1:020d}-{os.getpid()}.ticket"
-        older.write_text(f'{{"pid": {os.getpid()}, "worktree": "/older", "enqueued": 0}}', encoding="utf-8")
+        # An owner of its own, so no child left over from another test sets the start.
+        owner = subprocess.Popen([
+            sys.executable, "-c",
+            "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']);"
+            " time.sleep(30)",
+        ], start_new_session=True)
+        self.addCleanup(owner.wait)
+        self.addCleanup(lambda: os.killpg(owner.pid, signal.SIGKILL))
+        older = self.queue / f"{1:020d}-{owner.pid}.ticket"
+        older.write_text(f'{{"pid": {owner.pid}, "worktree": "/older", "enqueued": 0}}', encoding="utf-8")
         with older.open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
+            wait_until(lambda: f"実行中: pid {owner.pid}" in self.status_listing())
             listing = self.status_listing()
         now = time.time()
         recent = {queue.clock(now - delta) for delta in range(0, 10)}
-        line = next(line for line in listing.splitlines() if line.startswith(f"実行中: pid {os.getpid()} /older"))
+        line = next(line for line in listing.splitlines() if line.startswith(f"実行中: pid {owner.pid} /older"))
         self.assertIn(f"（{queue.clock(0)} に並び、", line)
         self.assertTrue(any(f"{moment} から実行）" in line for moment in recent), line)
 
