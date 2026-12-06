@@ -30,10 +30,11 @@ type LevelSource = dyn Fn() -> Option<LogLevel> + Send + Sync;
 ///
 /// Mirrors `org.apache.pekko.event.DefaultLoggingFilter`, which asks
 /// `eventStream.logLevel` on every question, so a later
-/// [`EventStream::set_log_level`] changes the answer. Pekko's stream always
-/// has a level, read from the configuration; a stream here has one only after
-/// its default loggers start or its level is set, and until then every level
-/// is published, as it was before the filter existed (#1187).
+/// [`EventStream::set_log_level`] changes the answer. A system's stream gets
+/// `pekko.loglevel` when the system starts. Pekko's stream starts at
+/// `OffLevel`, so a stream made directly passes no level until one is set; a
+/// stream made directly here has no level then and every level is published,
+/// as it was before the filter existed (#1616).
 #[derive(Clone)]
 pub struct DefaultLoggingFilter {
   level: Arc<LevelSource>,

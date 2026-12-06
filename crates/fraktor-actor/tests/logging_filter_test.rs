@@ -97,15 +97,29 @@ fn a_change_of_the_stream_level_changes_what_the_publisher_publishes() {
 }
 
 #[test]
-fn a_stream_without_a_level_publishes_every_level() {
-  let mut spec = FraktorSpec::new("LoggingFilterNoLevel");
+fn the_system_stream_starts_at_the_configured_level() {
+  let mut spec = FraktorSpec::new("LoggingFilterSystemLevel");
   let seen = record_info_and_warning(&mut spec);
   let log = publisher(&spec.system().event_stream());
 
-  assert!(log.is_debug_enabled());
-  log.log::<&str>(LogLevel::Info, "without a level", &[]);
+  assert!(!log.is_debug_enabled());
+  assert!(log.is_info_enabled());
+  log.log::<&str>(LogLevel::Info, "at the configured level", &[]);
 
-  assert_eq!(await_seen(&mut spec, &seen, "info:without a level"), ["info:without a level"]);
+  assert_eq!(await_seen(&mut spec, &seen, "info:at the configured level"), ["info:at the configured level"]);
+  spec.terminate();
+}
+
+/// A stream made directly has no level until one is set, and its filter
+/// passes every level then. Pekko's starts at `OffLevel` and passes none
+/// (#1616).
+#[test]
+fn a_stream_made_directly_without_a_level_publishes_every_level() {
+  let mut spec = FraktorSpec::new("LoggingFilterNoLevel");
+  let stream = EventStream::new(spec.system().downgrade(), false);
+  let log = publisher(&stream);
+
+  assert!(log.is_debug_enabled());
   spec.terminate();
 }
 
