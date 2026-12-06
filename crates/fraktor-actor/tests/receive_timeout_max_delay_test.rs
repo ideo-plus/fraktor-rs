@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use fraktor_actor_port::Clock;
 
@@ -163,7 +164,7 @@ impl Actor for PreStartOverActor {
 struct PostRestartOverActor;
 
 impl Actor for PostRestartOverActor {
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(OVER));
   }
 

@@ -28,6 +28,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, FailureKind, RestartWindow, SupervisorStrategy};
 
 type Trace = Arc<Mutex<Vec<String>>>;
@@ -268,7 +269,7 @@ impl Actor for FailsAfterRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let cause = self.0.lock().unwrap().take();
     if let Some(cause) = cause {
       std::panic::panic_any(cause);

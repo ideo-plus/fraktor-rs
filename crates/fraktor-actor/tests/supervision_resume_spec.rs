@@ -30,6 +30,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureKind, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
 };
@@ -139,7 +140,7 @@ impl Actor for CounterWorker {
     self.counts.pre_restart.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.counts.post_restart.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -243,7 +244,7 @@ impl Actor for FlakyPostRestartWorker {
     self.counts.pre_restart.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let call = self.counts.post_restart.fetch_add(1, Ordering::SeqCst) + 1;
     assert!(call != 1, "first post_restart fails fatally");
   }
