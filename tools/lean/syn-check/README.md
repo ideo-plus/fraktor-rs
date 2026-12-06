@@ -10,7 +10,7 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 | `tools/syn-check/src/rules/lock_callback/lowering.rs` | syn の AST から小さな構文への変換。エンジンの外で、証明しない（既存の試験とフィクスチャで確かめる） |
 | `SynCheck/Judge.lean` | Aeneas の出力（手を入れていない）。`extract.sh` で作り直す |
 | `SynCheck/Model.lean` | エンジンの各関数が計算するものを、リストの関数で書いたもの |
-| `SynCheck/Refine.lean` | 訳したエンジンが、どの規則のデータでも `Model` のとおりに計算すること（`judge_spec`）。ループごとの補題 |
+| `SynCheck/Refine.lean` | 訳したエンジンが、どの規則のデータでも `Model` のとおりに計算すること（`judge_spec`）。ループは `-loops-to-rec` で再帰関数に訳し、残りの長さで再帰して証明する。Aeneas の tips-and-tricks に従い、`omega`・`simp_all`・`Aeneas.Std` の定義の unfold を使わない（`Vec.deref` だけは補題が無いので `deref_val` の中で開く） |
 | `SynCheck/Spec.lean` | 規則の意味。危ない形 `Dangerous` と直した形 `Fixed`。規則のデータにもエンジンのループにも触れずに書く |
 | `SynCheck/Properties.lean` | `LOCK_CALLBACK` で、報告は危ない形だけ・危ない形はすべて報告・直した形は報告しない |
 | `Axioms.lean` | 定理の使う公理を出す |
@@ -56,11 +56,12 @@ mkdir -p .lake && ln -s ~/lean-pilot-20261206/lean/.lake/packages .lake/packages
 ```
 
 ```sh
-bash extract.sh                                   # judge を Lean に訳す（.extract/Judge.lean）
+export LEAN_NUM_THREADS=4
+heavy-queue run -- bash extract.sh                # judge を Lean に訳す（.extract/Judge.lean）
 cp .extract/Judge.lean SynCheck/Judge.lean        # 訳し直したときだけ
-lake build                                        # 証明を確かめる
-lake env lean Axioms.lean                         # 使う公理
-python3 mutants.py                                # 壊したエンジンが落ちること
+heavy-queue run -- lake build                     # 証明を確かめる
+heavy-queue run -- lake env lean Axioms.lean      # 使う公理
+heavy-queue run -- python3 mutants.py             # 壊したエンジンが落ちること
 ```
 
 ## 結果を変えないこと

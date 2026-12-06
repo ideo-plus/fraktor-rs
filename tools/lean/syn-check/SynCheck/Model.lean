@@ -23,8 +23,11 @@ def guardKind (rule : Rule) (k : BindingKind) : Bool := rule.guard_kinds.val.any
 
 def boundsHaveClosure (rule : Rule) (bs : List Trait) : Bool := bs.any (closure rule)
 
+def genericMatches (rule : Rule) (n : U32) (g : Generic) : Bool :=
+  decide (g.«name» = n) && boundsHaveClosure rule g.bounds.val
+
 def genericIsClosure (rule : Rule) (gs : List Generic) (n : U32) : Bool :=
-  gs.any (fun g => decide (g.«name» = n) && boundsHaveClosure rule g.bounds.val)
+  gs.any (genericMatches rule n)
 
 def nodeIsForeign (rule : Rule) (cx : Context) : TyNode → Bool
   | .TraitObject => rule.trait_objects
@@ -35,8 +38,11 @@ def nodeIsForeign (rule : Rule) (cx : Context) : TyNode → Bool
 def tyHoldsForeign (rule : Rule) (cx : Context) (ty : List TyNode) : Bool :=
   ty.any (nodeIsForeign rule cx)
 
+def declMatches (rule : Rule) (cx : Context) (n : U32) (d : FieldDecl) : Bool :=
+  decide (d.«name» = n) && tyHoldsForeign rule cx d.ty.val
+
 def fieldHoldsForeign (rule : Rule) (cx : Context) (n : U32) : Bool :=
-  cx.fields.val.any (fun d => decide (d.«name» = n) && tyHoldsForeign rule cx d.ty.val)
+  cx.fields.val.any (declMatches rule cx n)
 
 def firstForeign (rule : Rule) (cx : Context) (fs : List U32) : Option U32 :=
   fs.find? (fieldHoldsForeign rule cx)

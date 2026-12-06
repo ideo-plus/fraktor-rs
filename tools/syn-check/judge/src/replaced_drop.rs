@@ -285,12 +285,17 @@ fn same_kind(a: BindingKind, b: BindingKind) -> bool {
 pub fn field_holds_foreign(rule: &Rule, cx: &Context, name: Name) -> bool {
   let mut i = 0;
   while i < cx.fields.len() {
-    if cx.fields[i].name == name && ty_holds_foreign(rule, cx, &cx.fields[i].ty) {
+    if decl_matches(rule, cx, name, &cx.fields[i]) {
       return true;
     }
     i += 1;
   }
   false
+}
+
+/// Whether `decl` declares a field named `name` and holds foreign code.
+pub fn decl_matches(rule: &Rule, cx: &Context, name: Name, decl: &FieldDecl) -> bool {
+  decl.name == name && ty_holds_foreign(rule, cx, &decl.ty)
 }
 
 pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &[TyNode]) -> bool {
@@ -317,12 +322,17 @@ pub fn node_is_foreign(rule: &Rule, cx: &Context, node: TyNode) -> bool {
 pub fn generic_is_closure(rule: &Rule, generics: &[Generic], name: Name) -> bool {
   let mut i = 0;
   while i < generics.len() {
-    if generics[i].name == name && bounds_have_closure(rule, &generics[i].bounds) {
+    if generic_matches(rule, &generics[i], name) {
       return true;
     }
     i += 1;
   }
   false
+}
+
+/// Whether `generic` is named `name` and bounded by a closure trait.
+pub fn generic_matches(rule: &Rule, generic: &Generic, name: Name) -> bool {
+  generic.name == name && bounds_have_closure(rule, &generic.bounds)
 }
 
 pub fn bounds_have_closure(rule: &Rule, bounds: &[Trait]) -> bool {

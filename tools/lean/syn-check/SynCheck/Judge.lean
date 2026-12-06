@@ -344,25 +344,6 @@ def replaced_drop.same_kind
     | replaced_drop.BindingKind.SectionPlace => ok false
     | replaced_drop.BindingKind.Value => ok true
 
-/-- [syn_check_judge::replaced_drop::is_guard_kind]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 263:2-270:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.is_guard_kind_loop.body
-  (rule : replaced_drop.Rule) (kind : replaced_drop.BindingKind)
-  (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  if i < 3#usize
-  then
-    let bk ← Array.index_usize rule.guard_kinds i
-    let b ← replaced_drop.same_kind bk kind
-    if b
-    then ok (done true)
-    else let i1 ← i + 1#usize
-         ok (cont i1)
-  else ok (done false)
-
 /-- [syn_check_judge::replaced_drop::is_guard_kind]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 263:2-270:1
     Visibility: public -/
@@ -372,9 +353,16 @@ def replaced_drop.is_guard_kind_loop
   (i : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun i1 => replaced_drop.is_guard_kind_loop.body rule kind i1)
-    i
+  if i < 3#usize
+  then
+    let bk ← Array.index_usize rule.guard_kinds i
+    let b ← replaced_drop.same_kind bk kind
+    if b
+    then ok true
+    else let i1 ← i + 1#usize
+         replaced_drop.is_guard_kind_loop rule kind i1
+  else ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::is_guard_kind]:
     Source: 'judge/src/replaced_drop.rs', lines 261:0-270:1
@@ -386,29 +374,6 @@ def replaced_drop.is_guard_kind
   := do
   replaced_drop.is_guard_kind_loop rule kind 0#usize
 
-/-- [syn_check_judge::replaced_drop::innermost]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 247:2-259:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.innermost_loop.body
-  (v : alloc.vec.Vec replaced_drop.Binding) («name» : Std.U32)
-  (i : Std.Usize) :
-  Result (ControlFlow Std.Usize (Option Std.Usize))
-  := do
-  if i > 0#usize
-  then
-    let i1 ← i - 1#usize
-    let b ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        replaced_drop.Binding) v i1
-    match b.name with
-    | none => ok (cont i1)
-    | some bound =>
-      if bound = «name»
-      then ok (done (some i1))
-      else ok (cont i1)
-  else ok (done none)
-
 /-- [syn_check_judge::replaced_drop::innermost]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 247:2-259:1
     Visibility: public -/
@@ -418,9 +383,20 @@ def replaced_drop.innermost_loop
   (i : Std.Usize) :
   Result (Option Std.Usize)
   := do
-  loop
-    (fun i1 => replaced_drop.innermost_loop.body v «name» i1)
-    i
+  if i > 0#usize
+  then
+    let i1 ← i - 1#usize
+    let b ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        replaced_drop.Binding) v i1
+    match b.name with
+    | none => replaced_drop.innermost_loop v «name» i1
+    | some bound =>
+      if bound = «name»
+      then ok (some i1)
+      else replaced_drop.innermost_loop v «name» i1
+  else ok none
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::innermost]:
     Source: 'judge/src/replaced_drop.rs', lines 245:0-259:1
@@ -432,14 +408,12 @@ def replaced_drop.innermost
   let i := alloc.vec.Vec.len cx.bindings
   replaced_drop.innermost_loop cx.bindings «name» i
 
-/-- [syn_check_judge::replaced_drop::is_bare_path]: loop body 0:
+/-- [syn_check_judge::replaced_drop::is_bare_path]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 231:2-242:1
     Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.is_bare_path_loop.body
-  (place : replaced_drop.Place) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
+@[rust_loop]
+def replaced_drop.is_bare_path_loop
+  (place : replaced_drop.Place) (i : Std.Usize) : Result Bool := do
   let i1 := alloc.vec.Vec.len place.steps
   if i < i1
   then
@@ -447,33 +421,26 @@ def replaced_drop.is_bare_path_loop.body
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
         replaced_drop.Step) place.steps i
     match s with
-    | replaced_drop.Step.Field _ => ok (done false)
-    | replaced_drop.Step.Unnamed => ok (done false)
-    | replaced_drop.Step.MethodCall => ok (done false)
-    | replaced_drop.Step.Index => ok (done false)
-    | replaced_drop.Step.Try => ok (done false)
-    | replaced_drop.Step.Reference => ok (done false)
-    | replaced_drop.Step.Deref => ok (done false)
-    | replaced_drop.Step.OtherUnary => ok (done false)
-    | replaced_drop.Step.Paren => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.Group => let i2 ← i + 1#usize
-                                  ok (cont i2)
+    | replaced_drop.Step.Field _ => ok false
+    | replaced_drop.Step.Unnamed => ok false
+    | replaced_drop.Step.MethodCall => ok false
+    | replaced_drop.Step.Index => ok false
+    | replaced_drop.Step.Try => ok false
+    | replaced_drop.Step.Reference => ok false
+    | replaced_drop.Step.Deref => ok false
+    | replaced_drop.Step.OtherUnary => ok false
+    | replaced_drop.Step.Paren =>
+      let i2 ← i + 1#usize
+      replaced_drop.is_bare_path_loop place i2
+    | replaced_drop.Step.Group =>
+      let i2 ← i + 1#usize
+      replaced_drop.is_bare_path_loop place i2
   else
     match place.root with
-    | replaced_drop.Root.Ident _ => ok (done true)
-    | replaced_drop.Root.Path => ok (done true)
-    | replaced_drop.Root.Other => ok (done false)
-
-/-- [syn_check_judge::replaced_drop::is_bare_path]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 231:2-242:1
-    Visibility: public -/
-@[rust_loop]
-def replaced_drop.is_bare_path_loop
-  (place : replaced_drop.Place) (i : Std.Usize) : Result Bool := do
-  loop
-    (fun i1 => replaced_drop.is_bare_path_loop.body place i1)
-    i
+    | replaced_drop.Root.Ident _ => ok true
+    | replaced_drop.Root.Path => ok true
+    | replaced_drop.Root.Other => ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::is_bare_path]:
     Source: 'judge/src/replaced_drop.rs', lines 229:0-242:1
@@ -482,54 +449,6 @@ def replaced_drop.is_bare_path_loop
 def replaced_drop.is_bare_path
   (place : replaced_drop.Place) : Result Bool := do
   replaced_drop.is_bare_path_loop place 0#usize
-
-/-- [syn_check_judge::replaced_drop::written_binding]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 206:2-226:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.written_binding_loop.body
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (place : replaced_drop.Place) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize (Option Std.Usize))
-  := do
-  let i1 := alloc.vec.Vec.len place.steps
-  if i < i1
-  then
-    let s ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        replaced_drop.Step) place.steps i
-    match s with
-    | replaced_drop.Step.Field _ => let i2 ← i + 1#usize
-                                    ok (cont i2)
-    | replaced_drop.Step.Unnamed => let i2 ← i + 1#usize
-                                    ok (cont i2)
-    | replaced_drop.Step.MethodCall => ok (done none)
-    | replaced_drop.Step.Index => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.Try => ok (done none)
-    | replaced_drop.Step.Reference => ok (done none)
-    | replaced_drop.Step.Deref => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.OtherUnary => ok (done none)
-    | replaced_drop.Step.Paren => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.Group => ok (done none)
-  else
-    match place.root with
-    | replaced_drop.Root.Ident «name» =>
-      let o ← replaced_drop.innermost cx «name»
-      match o with
-      | none => ok (done none)
-      | some b =>
-        let b1 ←
-          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-            replaced_drop.Binding) cx.bindings b
-        let b2 ← replaced_drop.is_guard_kind rule b1.kind
-        if b2
-        then ok (done o)
-        else ok (done none)
-    | replaced_drop.Root.Path => ok (done none)
-    | replaced_drop.Root.Other => ok (done none)
 
 /-- [syn_check_judge::replaced_drop::written_binding]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 206:2-226:1
@@ -540,9 +459,50 @@ def replaced_drop.written_binding_loop
   (place : replaced_drop.Place) (i : Std.Usize) :
   Result (Option Std.Usize)
   := do
-  loop
-    (fun i1 => replaced_drop.written_binding_loop.body rule cx place i1)
-    i
+  let i1 := alloc.vec.Vec.len place.steps
+  if i < i1
+  then
+    let s ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        replaced_drop.Step) place.steps i
+    match s with
+    | replaced_drop.Step.Field _ =>
+      let i2 ← i + 1#usize
+      replaced_drop.written_binding_loop rule cx place i2
+    | replaced_drop.Step.Unnamed =>
+      let i2 ← i + 1#usize
+      replaced_drop.written_binding_loop rule cx place i2
+    | replaced_drop.Step.MethodCall => ok none
+    | replaced_drop.Step.Index =>
+      let i2 ← i + 1#usize
+      replaced_drop.written_binding_loop rule cx place i2
+    | replaced_drop.Step.Try => ok none
+    | replaced_drop.Step.Reference => ok none
+    | replaced_drop.Step.Deref =>
+      let i2 ← i + 1#usize
+      replaced_drop.written_binding_loop rule cx place i2
+    | replaced_drop.Step.OtherUnary => ok none
+    | replaced_drop.Step.Paren =>
+      let i2 ← i + 1#usize
+      replaced_drop.written_binding_loop rule cx place i2
+    | replaced_drop.Step.Group => ok none
+  else
+    match place.root with
+    | replaced_drop.Root.Ident «name» =>
+      let o ← replaced_drop.innermost cx «name»
+      match o with
+      | none => ok none
+      | some b =>
+        let b1 ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+            replaced_drop.Binding) cx.bindings b
+        let b2 ← replaced_drop.is_guard_kind rule b1.kind
+        if b2
+        then ok o
+        else ok none
+    | replaced_drop.Root.Path => ok none
+    | replaced_drop.Root.Other => ok none
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::written_binding]:
     Source: 'judge/src/replaced_drop.rs', lines 201:0-226:1
@@ -558,7 +518,7 @@ def replaced_drop.written_binding
   else replaced_drop.written_binding_loop rule cx place 0#usize
 
 /-- [syn_check_judge::replaced_drop::same_trait]:
-    Source: 'judge/src/replaced_drop.rs', lines 352:0-354:1 -/
+    Source: 'judge/src/replaced_drop.rs', lines 362:0-364:1 -/
 def replaced_drop.same_trait
   (a : replaced_drop.Trait) (b : replaced_drop.Trait) : Result Bool := do
   match a with
@@ -582,66 +542,35 @@ def replaced_drop.same_trait
     | replaced_drop.Trait.Other => ok false
   | replaced_drop.Trait.Other => ok false
 
-/-- [syn_check_judge::replaced_drop::is_closure_trait]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 341:2-348:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.is_closure_trait_loop.body
-  (rule : replaced_drop.Rule) (t : replaced_drop.Trait) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  if i < 3#usize
-  then
-    let t1 ← Array.index_usize rule.closure_traits i
-    let b ← replaced_drop.same_trait t1 t
-    if b
-    then ok (done true)
-    else let i1 ← i + 1#usize
-         ok (cont i1)
-  else ok (done false)
-
 /-- [syn_check_judge::replaced_drop::is_closure_trait]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 341:2-348:1
+    Source: 'judge/src/replaced_drop.rs', lines 351:2-358:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.is_closure_trait_loop
   (rule : replaced_drop.Rule) (t : replaced_drop.Trait) (i : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun i1 => replaced_drop.is_closure_trait_loop.body rule t i1)
-    i
+  if i < 3#usize
+  then
+    let t1 ← Array.index_usize rule.closure_traits i
+    let b ← replaced_drop.same_trait t1 t
+    if b
+    then ok true
+    else let i1 ← i + 1#usize
+         replaced_drop.is_closure_trait_loop rule t i1
+  else ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::is_closure_trait]:
-    Source: 'judge/src/replaced_drop.rs', lines 339:0-348:1
+    Source: 'judge/src/replaced_drop.rs', lines 349:0-358:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.is_closure_trait
   (rule : replaced_drop.Rule) (t : replaced_drop.Trait) : Result Bool := do
   replaced_drop.is_closure_trait_loop rule t 0#usize
 
-/-- [syn_check_judge::replaced_drop::bounds_have_closure]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 330:2-337:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.bounds_have_closure_loop.body
-  (rule : replaced_drop.Rule) (bounds : Slice replaced_drop.Trait)
-  (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  let i1 := Slice.len bounds
-  if i < i1
-  then
-    let t ← Slice.index_usize bounds i
-    let b ← replaced_drop.is_closure_trait rule t
-    if b
-    then ok (done true)
-    else let i2 ← i + 1#usize
-         ok (cont i2)
-  else ok (done false)
-
 /-- [syn_check_judge::replaced_drop::bounds_have_closure]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 330:2-337:1
+    Source: 'judge/src/replaced_drop.rs', lines 340:2-347:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.bounds_have_closure_loop
@@ -649,12 +578,21 @@ def replaced_drop.bounds_have_closure_loop
   (i : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun i1 => replaced_drop.bounds_have_closure_loop.body rule bounds i1)
-    i
+  let i1 := Slice.len bounds
+  if i < i1
+  then
+    let t ← Slice.index_usize bounds i
+    let b ← replaced_drop.is_closure_trait rule t
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      replaced_drop.bounds_have_closure_loop rule bounds i2
+  else ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::bounds_have_closure]:
-    Source: 'judge/src/replaced_drop.rs', lines 328:0-337:1
+    Source: 'judge/src/replaced_drop.rs', lines 338:0-347:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.bounds_have_closure
@@ -663,33 +601,22 @@ def replaced_drop.bounds_have_closure
   := do
   replaced_drop.bounds_have_closure_loop rule bounds 0#usize
 
-/-- [syn_check_judge::replaced_drop::generic_is_closure]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 319:2-326:1
+/-- [syn_check_judge::replaced_drop::generic_matches]:
+    Source: 'judge/src/replaced_drop.rs', lines 334:0-336:1
     Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.generic_is_closure_loop.body
-  (rule : replaced_drop.Rule) (generics : Slice replaced_drop.Generic)
-  («name» : Std.U32) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
+def replaced_drop.generic_matches
+  (rule : replaced_drop.Rule) (generic : replaced_drop.Generic)
+  («name» : Std.U32) :
+  Result Bool
   := do
-  let i1 := Slice.len generics
-  if i < i1
+  if generic.name = «name»
   then
-    let g ← Slice.index_usize generics i
-    if g.name = «name»
-    then
-      let s := alloc.vec.Vec.deref g.bounds
-      let b ← replaced_drop.bounds_have_closure rule s
-      if b
-      then ok (done true)
-      else let i2 ← i + 1#usize
-           ok (cont i2)
-    else let i2 ← i + 1#usize
-         ok (cont i2)
-  else ok (done false)
+    let s := alloc.vec.Vec.deref generic.bounds
+    replaced_drop.bounds_have_closure rule s
+  else ok false
 
 /-- [syn_check_judge::replaced_drop::generic_is_closure]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 319:2-326:1
+    Source: 'judge/src/replaced_drop.rs', lines 324:2-331:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.generic_is_closure_loop
@@ -697,13 +624,21 @@ def replaced_drop.generic_is_closure_loop
   («name» : Std.U32) (i : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun i1 => replaced_drop.generic_is_closure_loop.body rule generics
-      «name» i1)
-    i
+  let i1 := Slice.len generics
+  if i < i1
+  then
+    let g ← Slice.index_usize generics i
+    let b ← replaced_drop.generic_matches rule g «name»
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      replaced_drop.generic_is_closure_loop rule generics «name» i2
+  else ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::generic_is_closure]:
-    Source: 'judge/src/replaced_drop.rs', lines 317:0-326:1
+    Source: 'judge/src/replaced_drop.rs', lines 322:0-331:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.generic_is_closure
@@ -714,7 +649,7 @@ def replaced_drop.generic_is_closure
   replaced_drop.generic_is_closure_loop rule generics «name» 0#usize
 
 /-- [syn_check_judge::replaced_drop::node_is_foreign]:
-    Source: 'judge/src/replaced_drop.rs', lines 307:0-314:1
+    Source: 'judge/src/replaced_drop.rs', lines 312:0-319:1
     Visibility: public -/
 def replaced_drop.node_is_foreign
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
@@ -729,28 +664,8 @@ def replaced_drop.node_is_foreign
   | replaced_drop.TyNode.Bound t => replaced_drop.is_closure_trait rule t
   | replaced_drop.TyNode.Other => ok false
 
-/-- [syn_check_judge::replaced_drop::ty_holds_foreign]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 298:2-305:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.ty_holds_foreign_loop.body
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (ty : Slice replaced_drop.TyNode) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  let i1 := Slice.len ty
-  if i < i1
-  then
-    let tn ← Slice.index_usize ty i
-    let b ← replaced_drop.node_is_foreign rule cx tn
-    if b
-    then ok (done true)
-    else let i2 ← i + 1#usize
-         ok (cont i2)
-  else ok (done false)
-
 /-- [syn_check_judge::replaced_drop::ty_holds_foreign]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 298:2-305:1
+    Source: 'judge/src/replaced_drop.rs', lines 303:2-310:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.ty_holds_foreign_loop
@@ -758,12 +673,21 @@ def replaced_drop.ty_holds_foreign_loop
   (ty : Slice replaced_drop.TyNode) (i : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun i1 => replaced_drop.ty_holds_foreign_loop.body rule cx ty i1)
-    i
+  let i1 := Slice.len ty
+  if i < i1
+  then
+    let tn ← Slice.index_usize ty i
+    let b ← replaced_drop.node_is_foreign rule cx tn
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      replaced_drop.ty_holds_foreign_loop rule cx ty i2
+  else ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::ty_holds_foreign]:
-    Source: 'judge/src/replaced_drop.rs', lines 296:0-305:1
+    Source: 'judge/src/replaced_drop.rs', lines 301:0-310:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.ty_holds_foreign
@@ -773,32 +697,19 @@ def replaced_drop.ty_holds_foreign
   := do
   replaced_drop.ty_holds_foreign_loop rule cx ty 0#usize
 
-/-- [syn_check_judge::replaced_drop::field_holds_foreign]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 287:2-294:1
+/-- [syn_check_judge::replaced_drop::decl_matches]:
+    Source: 'judge/src/replaced_drop.rs', lines 297:0-299:1
     Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.field_holds_foreign_loop.body
+def replaced_drop.decl_matches
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context) («name» : Std.U32)
-  (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
+  (decl : replaced_drop.FieldDecl) :
+  Result Bool
   := do
-  let i1 := alloc.vec.Vec.len cx.fields
-  if i < i1
+  if decl.name = «name»
   then
-    let fd ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        replaced_drop.FieldDecl) cx.fields i
-    if fd.name = «name»
-    then
-      let s := alloc.vec.Vec.deref fd.ty
-      let b ← replaced_drop.ty_holds_foreign rule cx s
-      if b
-      then ok (done true)
-      else let i2 ← i + 1#usize
-           ok (cont i2)
-    else let i2 ← i + 1#usize
-         ok (cont i2)
-  else ok (done false)
+    let s := alloc.vec.Vec.deref decl.ty
+    replaced_drop.ty_holds_foreign rule cx s
+  else ok false
 
 /-- [syn_check_judge::replaced_drop::field_holds_foreign]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 287:2-294:1
@@ -809,9 +720,20 @@ def replaced_drop.field_holds_foreign_loop
   (i : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun i1 => replaced_drop.field_holds_foreign_loop.body rule cx «name» i1)
-    i
+  let i1 := alloc.vec.Vec.len cx.fields
+  if i < i1
+  then
+    let fd ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        replaced_drop.FieldDecl) cx.fields i
+    let b ← replaced_drop.decl_matches rule cx «name» fd
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      replaced_drop.field_holds_foreign_loop rule cx «name» i2
+  else ok false
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::field_holds_foreign]:
     Source: 'judge/src/replaced_drop.rs', lines 285:0-294:1
@@ -824,26 +746,6 @@ def replaced_drop.field_holds_foreign
   := do
   replaced_drop.field_holds_foreign_loop rule cx «name» 0#usize
 
-/-- [syn_check_judge::replaced_drop::first_foreign]: loop body 0:
-    Source: 'judge/src/replaced_drop.rs', lines 190:2-197:1
-    Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.first_foreign_loop.body
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (fields : Slice Std.U32) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize (Option Std.U32))
-  := do
-  let i1 := Slice.len fields
-  if i < i1
-  then
-    let i2 ← Slice.index_usize fields i
-    let b ← replaced_drop.field_holds_foreign rule cx i2
-    if b
-    then ok (done (some i2))
-    else let i3 ← i + 1#usize
-         ok (cont i3)
-  else ok (done none)
-
 /-- [syn_check_judge::replaced_drop::first_foreign]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 190:2-197:1
     Visibility: public -/
@@ -853,9 +755,18 @@ def replaced_drop.first_foreign_loop
   (fields : Slice Std.U32) (i : Std.Usize) :
   Result (Option Std.U32)
   := do
-  loop
-    (fun i1 => replaced_drop.first_foreign_loop.body rule cx fields i1)
-    i
+  let i1 := Slice.len fields
+  if i < i1
+  then
+    let i2 ← Slice.index_usize fields i
+    let b ← replaced_drop.field_holds_foreign rule cx i2
+    if b
+    then ok (some i2)
+    else
+      let i3 ← i + 1#usize
+      replaced_drop.first_foreign_loop rule cx fields i3
+  else ok none
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::first_foreign]:
     Source: 'judge/src/replaced_drop.rs', lines 188:0-197:1
@@ -886,14 +797,14 @@ def replaced_drop.foreign_through_guard
     let s := alloc.vec.Vec.deref b1.fields
     replaced_drop.first_foreign rule cx s
 
-/-- [syn_check_judge::replaced_drop::foreign_on_the_way]: loop body 0:
+/-- [syn_check_judge::replaced_drop::foreign_on_the_way]: loop 0:
     Source: 'judge/src/replaced_drop.rs', lines 164:2-176:1
     Visibility: public -/
-@[rust_loop_body]
-def replaced_drop.foreign_on_the_way_loop.body
+@[rust_loop]
+def replaced_drop.foreign_on_the_way_loop
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
   (place : replaced_drop.Place) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize (Option Std.U32))
+  Result (Option Std.U32)
   := do
   let i1 := alloc.vec.Vec.len place.steps
   if i < i1
@@ -905,41 +816,39 @@ def replaced_drop.foreign_on_the_way_loop.body
     | replaced_drop.Step.Field «name» =>
       let b ← replaced_drop.field_holds_foreign rule cx «name»
       if b
-      then ok (done (some «name»))
-      else let i2 ← i + 1#usize
-           ok (cont i2)
-    | replaced_drop.Step.Unnamed => let i2 ← i + 1#usize
-                                    ok (cont i2)
-    | replaced_drop.Step.MethodCall => let i2 ← i + 1#usize
-                                       ok (cont i2)
-    | replaced_drop.Step.Index => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.Try => let i2 ← i + 1#usize
-                                ok (cont i2)
-    | replaced_drop.Step.Reference => let i2 ← i + 1#usize
-                                      ok (cont i2)
-    | replaced_drop.Step.Deref => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.OtherUnary => let i2 ← i + 1#usize
-                                       ok (cont i2)
-    | replaced_drop.Step.Paren => let i2 ← i + 1#usize
-                                  ok (cont i2)
-    | replaced_drop.Step.Group => let i2 ← i + 1#usize
-                                  ok (cont i2)
-  else ok (done none)
-
-/-- [syn_check_judge::replaced_drop::foreign_on_the_way]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 164:2-176:1
-    Visibility: public -/
-@[rust_loop]
-def replaced_drop.foreign_on_the_way_loop
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (place : replaced_drop.Place) (i : Std.Usize) :
-  Result (Option Std.U32)
-  := do
-  loop
-    (fun i1 => replaced_drop.foreign_on_the_way_loop.body rule cx place i1)
-    i
+      then ok (some «name»)
+      else
+        let i2 ← i + 1#usize
+        replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Unnamed =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.MethodCall =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Index =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Try =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Reference =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Deref =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.OtherUnary =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Paren =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+    | replaced_drop.Step.Group =>
+      let i2 ← i + 1#usize
+      replaced_drop.foreign_on_the_way_loop rule cx place i2
+  else ok none
+partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::foreign_on_the_way]:
     Source: 'judge/src/replaced_drop.rs', lines 162:0-176:1

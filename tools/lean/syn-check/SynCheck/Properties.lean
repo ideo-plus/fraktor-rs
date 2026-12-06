@@ -10,10 +10,10 @@ open syn_check_judge replaced_drop model
 abbrev R : Rule := LOCK_CALLBACK
 
 theorem closure_iff (t : Trait) : closure R t = true ↔ ClosureTrait t := by
-  cases t <;> simp [closure, R, LOCK_CALLBACK, sameTrait, ClosureTrait, Array.make]
+  cases t <;> simp [closure, R, LOCK_CALLBACK, sameTrait, ClosureTrait, Array.make_val]
 
 theorem guardKind_iff (k : BindingKind) : guardKind R k = true ↔ GuardBinding k := by
-  cases k <;> simp [guardKind, R, LOCK_CALLBACK, sameKind, GuardBinding, Array.make]
+  cases k <;> simp [guardKind, R, LOCK_CALLBACK, sameKind, GuardBinding, Array.make_val]
 
 theorem fieldHoldsForeign_iff (cx : Context) (f : U32) :
     fieldHoldsForeign R cx f = true ↔ HoldsForeign cx f := by
@@ -22,12 +22,12 @@ theorem fieldHoldsForeign_iff (cx : Context) (f : U32) :
     cases node with
     | TraitObject => simp [nodeIsForeign, R, LOCK_CALLBACK, ForeignNode]
     | Ident n =>
-      simp only [nodeIsForeign, genericIsClosure, boundsHaveClosure, ForeignNode, ClosureGeneric,
-        List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, closure_iff]
+      simp only [nodeIsForeign, genericIsClosure, genericMatches, boundsHaveClosure, ForeignNode,
+        ClosureGeneric, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, closure_iff]
     | Bound t => simp [nodeIsForeign, ForeignNode, closure_iff]
     | Other => simp [nodeIsForeign, ForeignNode]
-  simp only [fieldHoldsForeign, tyHoldsForeign, HoldsForeign, List.any_eq_true, Bool.and_eq_true,
-    decide_eq_true_eq, hnode]
+  simp only [fieldHoldsForeign, declMatches, tyHoldsForeign, HoldsForeign, List.any_eq_true,
+    Bool.and_eq_true, decide_eq_true_eq, hnode]
 
 theorem foreignOnTheWay_some (cx : Context) (steps : List Step) (f : U32) :
     foreignOnTheWay R cx steps = some f → Step.Field f ∈ steps ∧ HoldsForeign cx f := by
@@ -53,13 +53,12 @@ theorem foreignOnTheWay_none (cx : Context) (steps : List Step) :
     rename_i n
     have := h n hs
     rw [← fieldHoldsForeign_iff] at this
-    simp_all
+    simp [this]
 
 theorem firstForeign_some (cx : Context) (fs : List U32) (f : U32) :
     firstForeign R cx fs = some f → f ∈ fs ∧ HoldsForeign cx f := by
   intro h
-  have := List.find?_some h
-  exact ⟨List.mem_of_find?_eq_some h, (fieldHoldsForeign_iff cx f).1 this⟩
+  exact ⟨List.mem_of_find?_eq_some h, (fieldHoldsForeign_iff cx f).1 (List.find?_some h)⟩
 
 theorem firstForeign_none (cx : Context) (fs : List U32) :
     firstForeign R cx fs = none ↔ ∀ f ∈ fs, ¬ HoldsForeign cx f := by
@@ -73,30 +72,30 @@ theorem innermost_iff (bs : List Binding) (n : U32) :
   | zero => simp [model.innermost]
   | succ k ih =>
     intro hk j
-    have hkl : k < bs.length := by omega
+    have hkl : k < bs.length := by scalar_tac
     simp only [model.innermost, getElem!_pos bs k hkl]
     split
     · rename_i hn
       constructor
       · intro h; cases h
-        exact ⟨hkl, by omega, hn, fun m hm h1 h2 => by omega⟩
+        exact ⟨hkl, by scalar_tac, hn, fun m hm h1 h2 => by scalar_tac⟩
       · rintro ⟨hj, hjk, hjn, hmax⟩
         rcases Nat.lt_or_ge j k with h | h
-        · exact absurd hn (hmax k hkl h (by omega))
-        · simp; omega
+        · exact absurd hn (hmax k hkl h (by scalar_tac))
+        · simp; scalar_tac
     · rename_i hn
-      rw [ih (by omega) j]
+      rw [ih (by scalar_tac) j]
       constructor
       · rintro ⟨hj, hjk, hjn, hmax⟩
-        refine ⟨hj, by omega, hjn, fun m hm h1 h2 => ?_⟩
+        refine ⟨hj, by scalar_tac, hjn, fun m hm h1 h2 => ?_⟩
         rcases Nat.lt_or_ge m k with h | h
         · exact hmax m hm h1 h
-        · have : m = k := by omega
+        · have : m = k := by scalar_tac
           subst this; exact hn
       · rintro ⟨hj, hjk, hjn, hmax⟩
         rcases Nat.lt_or_ge j k with h | h
-        · exact ⟨hj, h, hjn, fun m hm h1 h2 => hmax m hm h1 (by omega)⟩
-        · have : j = k := by omega
+        · exact ⟨hj, h, hjn, fun m hm h1 h2 => hmax m hm h1 (by scalar_tac)⟩
+        · have : j = k := by scalar_tac
           subst this; exact absurd hjn hn
 
 theorem innermost_spec_iff (bs : List Binding) (n : U32) (j : Nat) :
@@ -111,11 +110,11 @@ theorem bare_iff (p : Place) : bare p = true ↔ Bare p := by
   constructor
   · rintro ⟨hs, hr⟩
     refine ⟨fun s hs' => ?_, fun h => by simp [h, rootNotOther] at hr⟩
-    have := hs s hs'; cases s <;> simp_all [parenOrGroup]
+    have := hs s hs'; cases s <;> simp [parenOrGroup] at this ⊢
   · rintro ⟨hs, hr⟩
     refine ⟨fun s hs' => ?_, ?_⟩
     · rcases hs s hs' with h | h <;> simp [h, parenOrGroup]
-    · cases h : p.root <;> simp_all [rootNotOther]
+    · cases h : p.root <;> simp [rootNotOther, h] at hr ⊢
 
 theorem placeStep_iff (s : Step) : placeStep s = true ↔ PlaceStep s := by
   cases s <;> simp [placeStep, PlaceStep]
@@ -185,7 +184,7 @@ theorem foreignThroughGuard_none (cx : Context) (p : Place) :
     simp only [true_iff]
     intro j hw
     rw [← writtenBinding_iff] at hw
-    simp_all
+    simp [hw] at hj
   · rename_i j hj
     have hjl : j < cx.bindings.val.length := writtenBinding_lt R cx p j hj
     have hw := (writtenBinding_iff cx p j).1 hj
@@ -245,7 +244,7 @@ theorem fixed_is_not_reported (cx : Context) (a : Assign) (hfix : Fixed cx a) :
     exfalso
     obtain ⟨hlive, hf, hway⟩ := reported_is_dangerous cx a f h
     rcases hfix with hm | hr | ⟨hown, hguard⟩ | ⟨hown, hplain⟩
-    · simp_all [MovedOut]
+    · simp [MovedOut, hlive] at hm
     · rcases hway with hmem | ⟨j, hw, -⟩
       · have := hr.1 _ hmem; simp at this
       · exact hw.1 hr
