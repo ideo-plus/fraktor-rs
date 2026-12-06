@@ -1,0 +1,156 @@
+# マージキューの run を先に通す：重いジョブを merge_group に寄せる案（項目2250）
+
+状態：案だけ。コードは変えていない。PR・issue は作っていない。採否は中将とオーナーの判断を待つ。
+
+## 何を解きたいか
+
+ideo-plus の Actions は同時に走るジョブの数に上限がある（Free の org。実測では合計約20本。オーナーは「現状維持で」）。PR の push のたびに起きる run が runner を埋め、マージキューの merge_group の run がその後ろに並んでマージが止まる。GitHub Actions には run の優先度の設定が無い。そこで、PR の push で走るジョブを減らし、merge_group の run の待ちを短くする。守り（main に入る前に必ず全部が1回走る）は弱めない。
+
+Pekko 互換への影響：どの案も `.github/workflows` だけを変え、crates の実行時のコードと試験の中身は変えない。既定の振る舞いは Pekko v2.0.0 と同じままで、利用者から見て何も変わらない。
+
+## 数字の出どころ
+
+- 直近 run：`GET /actions/runs` を 2026-12-05 21:53Z〜2026-12-06 02:03Z（約4.2時間、800本で打ち切り）で取った。
+- Main PR CI の長い窓：2026-12-03 18:50Z〜2026-12-06 01:55Z（約55時間、1000本で打ち切り）。失敗した run 181本は全部、ジョブと失敗したステップまで読んだ。
+- ジョブの所要時間は、成功したジョブの `started_at`〜`completed_at` の中央値（Main PR CI は PR 10〜13本、merge_group 20〜27本）。Quint Verify・Security・RTR・Bug PR MBT は各3本しか読んでいないので目安。
+- 「スロット×分」は、ジョブが runner を握っていた分の和。runner の起動と後始末の時間は入っていない。
+- 変更した PR の中身は、直近にマージされた PR 60本のファイル一覧から数えた。
+
+## 今の起動の表
+
+### PR の push（`pull_request` の `opened`・`synchronize`・`reopened`、base が main）
+
+| workflow | ジョブ | 1回あたりの本数 | 所要（中央値・分） | runner |
+|:---|:---|---:|---:|:---|
+| Main PR CI → ci.yml（`workflow_call`） | check | 1 | 13.7 | ubuntu |
+| 〃 | quint (specs) | 1 | 7.9 | ubuntu |
+| 〃 | quint (fixtures) | 1 | 5.9 | ubuntu |
+| 〃 | quint (mbt) | 1 | 4.5 | ubuntu |
+| 〃 | no-std-reentry・kernel-no-std・id-allocator・embedded-link-check・fsm-timer-scan-coverage・condition-one-coverage・execution-host-link-check (ubuntu-latest) | 7 | 0.4〜1.4（計 6.6） | ubuntu |
+| 〃 | execution-host-link-check (macos-15) | 1 | 1.4 | macos |
+| 〃 | windows | 1 | 1.1 | windows |
+| 〃 | cargo-mutants・bug-pr-mbt | 0（毎回 skipped） | ― | ― |
+| Main PR CI | Fraktor CI Gate（必須） | 1 | 0.1 | ubuntu |
+| Quint Verify | Detect Quint Changes・Quint Verify Gate（必須） | 2 | 0.1 | ubuntu |
+| 〃 | Quint Verify (PR)（`.qnt` などを変えたときだけ） | 0〜1 | 0.3〜6.5 | ubuntu |
+| Security（項目2248 の担当分） | Trivy (vulnerabilities)・Trivy (secrets) | 2 | 0.2 | ubuntu |
+| Bug PR MBT（項目2248 の担当分） | Bug PR MBT evidence | 1 | 0.1 | ubuntu |
+| Review Thread Resolution | refresh（Check unresolved comments を PR の head に書く） | 1 | 0.1 | ubuntu |
+
+push 1回で約20〜21ジョブ、約43スロット×分。Main PR CI が 14 ジョブ・約41スロット×分で、その中で check が約1/3、quint の3部が約44%、windows と macos は合わせて約6%を占める。
+
+このほか、レビューの投稿（`pull_request_review`）で RTR が1ジョブずつ走る。直近4.2時間で 162 run、うち 41 本はジョブを作らずに終わった。
+
+### merge_group（`checks_requested`）
+
+| workflow | ジョブ | 本数 |
+|:---|:---|---:|
+| Main PR CI | 上の ci.yml の13ジョブ＋Fraktor CI Gate（PR と同じ。quint (specs) は中央値 9.7 分） | 14 |
+| Quint Verify | Detect・Gate、`.qnt` を変えたときは Quint Verify (PR)（中央値 6.5 分） | 2〜3 |
+| Review Thread Resolution | Resolve queued PR・評価・Publish merge group status | 3 |
+| Bug PR MBT | evidence | 1 |
+| Security | 走らない | 0 |
+
+merge_group 1回で約20〜21ジョブ、約42〜49スロット×分。今もう全部のジョブが merge_group で走っている。
+
+### main への push（キューのマージの後）
+
+ci.yml の `push: main` が13ジョブ、Security が2ジョブ走る。merge_group の head の SHA がそのまま main の SHA になる（例：pr-1427 の merge group の head `a7cf9ae` が main の `a7cf9ae`）。だから、この run は merge_group で検査済みのコミットをもう一度検査している。ただし、rust-cache と quint の評価器の cache を main の ref に保存するのはこの run だけである。キュー用のブランチ（`gh-readonly-queue/main/...`）や PR の merge ref に保存した cache は、ほかの ref から読めない。PR と merge_group は main の cache を読むので、この run は cache を温める役を持つ。
+
+### 1時間あたりの起動
+
+| 窓 | PR の push（Main PR CI の pull_request の run） | merge_group | main の push |
+|:---|---:|---:|---:|
+| 直近4.2時間 | 約16.8本／時（うち取り消し12本） | 約7.4本／時 | 約3.4本／時 |
+| 12-04 00:00Z からの約50時間 | 約11本／時 | 約6本／時 | ― |
+
+ジョブの本数では、直近4.2時間で PR 側が約340本／時、merge_group 側が約150本／時、main の push が約50本／時になる。PR 側が merge_group 側の約2倍の runner を使っている。
+
+### 待ち時間（ジョブの `created_at` から `started_at` まで、直近の標本）
+
+| runner | 本数 | 中央値（分） | p90（分） |
+|:---|---:|---:|---:|
+| ubuntu | 554 | 6.5 | 19.0 |
+| windows-latest | 43 | 1.0 | 5.9 |
+| macos-15 | 43 | 0.7 | 4.1 |
+
+同じ run の中で同時に作られたジョブでも、windows と macos はほとんど待たず、ubuntu だけが待っている。
+
+### 同時に走っていたジョブの数（実測）
+
+2026-12-05 23:15Z〜2026-12-06 00:45Z の90分を30秒ごとに切り、走っていたジョブを数えた（22:30Z 以降に作られた run のジョブ 1019本から。それより前の run のジョブは入っていないので、実際の数はこれ以上）。
+
+- 全 runner の合計：最大20、18〜20本の時間が37%。
+- ubuntu：最大20、中央値12、p90 19。windows：最大4、macos：最大3（どちらも中央値0）。
+
+上限は約20本（Free の org の同時ジョブ数）で、混む時間はそこに張り付いている。タスクの前提の「6〜7本」とは合わない。6〜7は run の数か別の時間帯の観測かもしれない。どちらの場合でも、案の比べ方（PR 側のスロット×分をどれだけ減らすか）は変わらない。windows と macos も合計20の枠を使うが、push 1回あたり約2.5スロット×分で、全体の約6%にとどまる。
+
+## 必須の3件が何に依っているか
+
+ブランチ保護の必須チェックは `Check unresolved comments`・`Fraktor CI Gate`・`Quint Verify Gate`（`strict: false`）。ruleset「main merge queue」は `ALLGREEN`、`max_entries_to_build: 5`、`max_entries_to_merge: 5`、SQUASH。
+
+| 必須チェック | 出すジョブ | PR の push で成功を求める | merge_group で成功を求める | 何に依るか |
+|:---|:---|:---|:---|:---|
+| Fraktor CI Gate | main-pr-ci.yml の `gate` | はい（キューに入る条件） | はい | `needs.ci.result == success` と `needs.ci.outputs.check-result == success`。後者は check ジョブの `syn checker` ステップの結果。`ci.result` は呼んだ ci.yml の全ジョブの結果で、`if` で skipped になったジョブは失敗に数えない |
+| Quint Verify Gate | quint-verify.yml の `gate` | はい | はい | `changes` の成功と、`quint-verify-pr` が success か skipped |
+| Check unresolved comments | review-thread-resolution.yml。PR では `refresh`（`j5ik2o/ci` の再利用 workflow）が status を書く。merge_group では `merge-group-status` が head に status を書く | はい | はい | PR のレビューのスレッドと要約の状態 |
+
+skipped のジョブが Gate を落とさないことは、今の run で確かめられる。ci.yml の `cargo-mutants` と `bug-pr-mbt` は、PR と merge_group のどの run でも skipped で、それでも Fraktor CI Gate は success になっている（例：run 47592171298、47591232262）。
+
+## 案
+
+3つの案は、どれも次を守る。
+
+- 必須の3件の名前と、成功を求めるイベント（PR の push と merge_group）を変えない。`main-pr-ci.yml` の `gate`、`quint-verify.yml`、`review-thread-resolution.yml` には触れない。
+- check ジョブは PR と merge_group の両方に残す。Fraktor CI Gate の `check-result` が check ジョブから出るためである。
+- 寄せたジョブは、merge_group と main の push では今と同じく必ず走る。`strict: false` なので、PR の段の緑は古い base の上の結果である。main に入る前の最後の検査は今も merge_group であり、寄せても変わらない。
+- 飛ばす条件は「base が main の PR」に限る。ci.yml は main 以外へ向けた PR（`pull_request: branches-ignore: [main]`）でも走る。そこはマージキューを通らないので、今のまま全部を走らせる。式は `!(github.event_name == 'pull_request' && github.base_ref == 'main')`。`workflow_call` で呼ばれた ci.yml の中でも `github.event_name` と `github.base_ref` は呼び元の PR のものになる。
+- `workflow_dispatch` の `jobs=<ジョブ名>` は今のまま使える。PR の段で寄せたジョブを確かめたいときは、ブランチ CI でそのジョブだけを流せる。
+- security.yml と bug-pr-mbt.yml は変えない（項目2248 の担当分）。
+
+### 案1：quint (specs) と quint (fixtures) を PR の push から外す
+
+ci.yml の `quint` の matrix のうち `specs` と `fixtures` を、base が main の PR では走らせない。matrix の `include` の中で `if` は書けないので、`quint` ジョブを2つに分ける（Rust を作らない specs・fixtures と、Rust を作る mbt）か、各ステップの `if` に条件を足してジョブを空で成功させる。前者のほうが runner を取らない。
+
+- 必須の3件：変わらない。Fraktor CI Gate は skipped を失敗に数えず、check ジョブは残る。
+- 守り：specs と fixtures は merge_group と main の push で毎回走る。PR の段で見つけていた「仕様の型の誤り・`run` の失敗・不変条件の反例」と「fixture が仕様と食い違う」が、キューに入ってから見つかるようになる。
+- 実績：12-04 00:00Z 以降の PR の run 442本で、check が通ったのに quint の specs か fixtures だけが落ちた run は 0本だった（統計の目安として、上限はおよそ 3/442 ≒ 0.7%）。12-03 の分割前の `quint` ジョブの PR での失敗 6本は、どれも `quint-connect MBT`（今の mbt の部）だった。merge_group で `quint typecheck, test, and a short run` が落ちた 9本（12-03 18:55〜19:24Z）は、PR の段では落ちておらず、もとから merge_group で初めて見つかっていた。
+- seed：quint は seed を固定せず、回数を重ねて広く探す設計である（docs/design/quint-in-ci.md の「seed：乱数のままにする」）。specs を走らせる回数は、PR＋merge_group＋main の push の約27本／時から、merge_group＋main の push の約11本／時へ減る（直近4.2時間の率）。まれな反例が初めて出る場所は、PR の run から、無関係な PR の merge_group の run に移る。どちらでも無関係な PR が落ちる点は同じで、違いは、merge_group ではキューから外れて後ろの組が作り直されることである。
+- 見積もり（push 1回）：Main PR CI は 14 → 12 ジョブ、ubuntu のスロット×分は約38.7 → 約24.9（−36%）。全体では約20〜21 → 約18〜19 ジョブ。
+- 見積もり（merge_group 1回）：変わらない（14ジョブ）。PR 側が軽くなる分、merge_group のジョブの待ちが短くなる（推測）。
+- 手戻り：実績どおり 0本なら、キューから外れる回数は増えない。上限の 0.7% で見ても、キューに入る PR 約6本／時に対して約0.04回／時（1日に約1回）。1回外れると、その PR の作り直しと、後ろの組（直近4.2時間の実績で平均約1.3組）の作り直しが起きる。
+
+### 案2：quint (specs)・quint (fixtures) を、関係のファイルを変えた PR だけで走らせる
+
+quint-verify.yml の `changes` と同じ形の検出ジョブを ci.yml に足す。base が main の PR では、`.qnt`・`scripts/quint*`・`scripts/*_traces.py`・`scripts/*_fixtures.py`・fixture のファイル・`package.json`・`package-lock.json`・ci.yml を変えたときだけ specs と fixtures を走らせる。merge_group・main の push・main 以外へ向けた PR では、検出の結果を見ずに常に走らせる。
+
+- 必須の3件：変わらない（案1 と同じ理由）。検出ジョブが落ちたときに Gate が落ちるよう、検出ジョブも ci.yml の中に置く。
+- 守り：仕様や fixture を変えた PR では、今と同じく PR の段で見つかる。パスの一覧が古くなって見落としても、merge_group で必ず走るので main には入らない。
+- 見積もり（push 1回）：直近60本の PR のうち、上のパスを変えたのは 25本（42%）。Main PR CI は 14 → 平均約13.8 ジョブ（検出の +1、specs と fixtures の −2 × 58%）。ジョブの本数はほとんど減らず、減るのは ubuntu のスロット×分で、約38.7 → 約30.8（−21%）。
+- 見積もり（merge_group 1回）：検出ジョブの +1（約0.1分）。
+- 手戻り：案1 より小さい。仕様を変えない PR で specs が落ちるのは、seed による反例か、ほかの PR との組み合わせによるもので、どちらも今すでに merge_group で見つかっている。
+- 保守：パスの一覧を手で持つ。新しい fixture のスクリプトを足すたびに一覧の見直しが要る。
+
+### 案3：quint の3部・windows・macos を PR の push から外す（参考。勧めない）
+
+タスクの例のとおり、quint の3部と windows と execution-host-link-check (macos-15) を base が main の PR では走らせない。
+
+- 必須の3件：変わらない（案1 と同じ理由）。
+- 見積もり（push 1回）：Main PR CI は 14 → 9 ジョブ。ubuntu のスロット×分は約38.7 → 約20.4（−47%）。windows と macos の約2.5スロット×分も減るが、push 1回の約43スロット×分の約6%にとどまる。
+- 守り：quint (mbt) は Rust のコードと仕様の再生を見る。バグ修正の PR は MBT を足す決まりなので、mbt の部が落ちる PR は出やすい。12-03 の分割前の PR では `quint-connect MBT` が 6本落ちた（55時間の PR の run の約1.2%）。12-04 以降は 0本だった。windows の PR での失敗 9本（どれも `cargo clippy`）は、どれも check の失敗と同じ run で起きていて、windows だけが落ちた run は 0本だった。macos の link-check だけが落ちた run は 1本（12-05 04:01Z）あった。
+- 手戻り：mbt が 12-03 の率に戻ると、キューから外れる回数は約0.07回／時（1日に約1.7回）増え、そのたびに後ろの組が作り直される。windows と macos を外す得は小さく、外す理由は薄い。
+
+## 勧める案
+
+案1 を勧める。ubuntu の詰まりに効くのは quint の specs と fixtures で、PR の段でそこだけが落ちた実績は 12-04 以降 0本だからである。PR の段で仕様の誤りを早く知りたいなら、案2 にする（減り方は案1 の約6割）。windows と macos は push 1回の約6%しか使っておらず、macos だけが落ちた実績も1本あるので、寄せない。
+
+採るなら、次を同じ PR で確かめる。
+
+- 変更の PR の CI で、寄せたジョブが skipped になり、Fraktor CI Gate が success になること。同じ PR の merge_group の run で、寄せたジョブが走ること。
+- Gate のステップは変えないので、寄せたジョブが落ちたときに Gate が落ちることは、今の Gate の判定（`needs.ci.result` が failure なら exit 1）がそのまま担う。新しい負の対照は要らない。
+- 変更後1日の、PR の push と merge_group のジョブの待ちの中央値と p90、キューから外れた回数。
+
+## 別に検討してよいこと
+
+- main の push の CI（約3.4本／時 × 13ジョブ）は、merge_group で検査済みの同じコミットを再び検査している。cache を温める役があるので丸ごとは外せない。cache を保存しない quint の specs と fixtures だけを main の push で飛ばせば、1マージあたり2ジョブ減る。ただし quint の評価器の `actions/cache` は main で温まるので、外すなら評価器の cache の扱いも見直す。cache の当たり外れは測っていない。
+- Security と Bug PR MBT の削減は項目2248 の担当分で、ここでは数えていない。項目2248 が入れば、push 1回あたりのジョブはさらに最大3本減る。
