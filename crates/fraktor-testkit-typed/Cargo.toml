@@ -80,6 +80,14 @@ path = "tests/testkit/behavior_test_kit_spec.rs"
 name = "behavior_test_kit_effect_test"
 path = "tests/testkit/behavior_test_kit_effect_test.rs"
 
+[[test]]
+name = "test_probe_spec"
+path = "tests/testkit/test_probe_spec.rs"
+
+[[test]]
+name = "test_probe_test"
+path = "tests/testkit/test_probe_test.rs"
+
 # The typed actors of a kernel system through ActorTestKit and TestProbe (#1394).
 [[test]]
 name = "actor_test_kit_test"

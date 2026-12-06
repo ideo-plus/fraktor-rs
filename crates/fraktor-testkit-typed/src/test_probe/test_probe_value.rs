@@ -21,9 +21,10 @@
 use std::{
   collections::VecDeque,
   fmt::Debug,
+  panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
   sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError,
   },
   time::{Duration, Instant},
 };
@@ -35,13 +36,22 @@ use fraktor_actor_typed::{
 };
 
 use crate::{
+  fishing_outcome::FishingOutcome,
   system_driver::SystemDriver,
   test_kit_settings::TestKitSettings,
   test_probe::{probe_command::ProbeCommand, probe_ref::ProbeRef},
 };
 
+#[cfg(test)]
+#[path = "test_probe_value_test.rs"]
+mod tests;
+
 /// The name a probe's actor takes when the test gives none.
 const DEFAULT_PROBE_NAME: &str = "testProbe";
+
+/// How long `await_assert` waits between attempts when the test names no
+/// interval.
+const DEFAULT_AWAIT_ASSERT_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The counter that tells the actors of two probes of one name apart.
 static TEST_ACTOR_ID: AtomicUsize = AtomicUsize::new(0);
@@ -61,6 +71,12 @@ pub struct TestProbe<M: 'static> {
   terminations: Arc<Mutex<VecDeque<Terminated>>>,
   driver: SystemDriver,
   settings: TestKitSettings,
+  /// The deadline of the innermost enclosing `within` block, as the
+  /// original's `end`.
+  within_end: Mutex<Option<Instant>>,
+  /// Whether the last check was an `expect_no_message` that saw nothing, as
+  /// the original's `lastWasNoMessage`.
+  last_was_no_message: AtomicBool,
 }
 
 impl<M: Send + Debug + 'static> TestProbe<M> {
@@ -97,7 +113,16 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
       .unwrap_or_else(|error| panic!("{error}"));
     let reference = ActorRef::new(Arc::new(ProbeRef::new(actor.clone())));
     let driver = SystemDriver::new(system.classic().downgrade());
-    Self { actor, reference, queue, terminations, driver, settings }
+    Self {
+      actor,
+      reference,
+      queue,
+      terminations,
+      driver,
+      settings,
+      within_end: Mutex::new(None),
+      last_was_no_message: AtomicBool::new(false),
+    }
   }
 
   /// Returns the reference that sends messages to this probe.
@@ -119,7 +144,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   where
     M: PartialEq,
   {
-    self.expect_message_for(self.settings.single_expect_default_timeout(), expected)
+    self.expect_message_for(self.remaining_or_default(), expected)
   }
 
   /// Waits for the next message for at most `max`, dilated, and returns it
@@ -159,7 +184,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   ///
   /// Panics when no message arrives in time.
   pub fn receive_message(&self) -> M {
-    let max = self.settings.single_expect_default_timeout();
+    let max = self.remaining_or_default();
     self
       .receive_one(max)
       .unwrap_or_else(|| panic!("Timeout ({max:?}) during receiveMessage while waiting for message."))
@@ -188,7 +213,24 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   ///
   /// Panics when fewer than `n` messages arrive in time.
   pub fn receive_messages(&self, n: usize) -> Vec<M> {
-    let max = self.settings.single_expect_default_timeout();
+    self.receive_messages_for(n, self.remaining_or_default())
+  }
+
+  /// Waits for the next `n` messages, all within `max`, dilated, and
+  /// returns them.
+  ///
+  /// Mirrors `TestProbe.receiveMessages(n, max)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than `n` messages arrive in time.
+  pub fn receive_messages_within(&self, n: usize, max: Duration) -> Vec<M> {
+    self.receive_messages_for(n, self.settings.dilated(max))
+  }
+
+  /// Mirrors `TestProbeImpl.receiveMessages_internal`, with `max` already
+  /// dilated.
+  fn receive_messages_for(&self, n: usize, max: Duration) -> Vec<M> {
     let stop = Instant::now() + max;
     (1..=n)
       .map(|x| {
@@ -231,7 +273,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Panics when no actor stops in time, or another watched actor stops
   /// first.
   pub fn expect_terminated<U: 'static>(&self, actor: &ActorRef<U>) {
-    self.expect_terminated_for(actor, self.settings.single_expect_default_timeout());
+    self.expect_terminated_for(actor, self.remaining_or_default());
   }
 
   /// Watches `actor` and waits for at most `max`, dilated, for it to stop.
@@ -263,6 +305,213 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
     );
   }
 
+  /// Returns the time left in the innermost enclosing `within` block, or the
+  /// single-expect default outside of one.
+  ///
+  /// Mirrors `TestProbe.remainingOrDefault`.
+  pub fn remaining_or_default(&self) -> Duration {
+    self.remaining_or(self.settings.single_expect_default_timeout())
+  }
+
+  /// Returns the time left in the innermost enclosing `within` block.
+  ///
+  /// Mirrors `TestProbe.remaining`.
+  ///
+  /// # Panics
+  ///
+  /// Panics outside of a `within` block.
+  pub fn remaining(&self) -> Duration {
+    match self.within_end() {
+      | Some(end) => end.saturating_duration_since(Instant::now()),
+      | None => panic!("`remaining` may not be called outside of `within`"),
+    }
+  }
+
+  /// Returns the time left in the innermost enclosing `within` block, or
+  /// `duration` outside of one.
+  ///
+  /// Mirrors `TestProbe.remainingOr(duration)`.
+  pub fn remaining_or(&self, duration: Duration) -> Duration {
+    self.within_end().map_or(duration, |end| end.saturating_duration_since(Instant::now()))
+  }
+
+  /// Runs `f` and checks that it took at least `min` and at most `max`,
+  /// dilated. The waits in `f` that take no time limit wait for what is left
+  /// of `max`, and `within` blocks nest.
+  ///
+  /// Mirrors `TestProbe.within(min, max)(f)`, which does not dilate `min`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when an enclosing `within` block has less than `min` left, when
+  /// `f` panics, or when `f` took less than `min` or longer than `max`. A
+  /// block whose last check was an [`Self::expect_no_message`] that saw
+  /// nothing may take longer than `max`.
+  pub fn within<T>(&self, min: Duration, max: Duration, f: impl FnOnce() -> T) -> T {
+    self.within_for(min, self.settings.dilated(max), f)
+  }
+
+  /// Runs `f` as [`Self::within`] does with no lower bound.
+  ///
+  /// Mirrors `TestProbe.within(max)(f)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::within`] does.
+  pub fn within_max<T>(&self, max: Duration, f: impl FnOnce() -> T) -> T {
+    self.within_for(Duration::ZERO, self.settings.dilated(max), f)
+  }
+
+  /// Mirrors `TestProbeImpl.within_internal`, with `max` already dilated.
+  fn within_for<T>(&self, min: Duration, max: Duration, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let rem = self.within_end().map(|end| end.saturating_duration_since(start));
+    if let Some(rem) = rem {
+      assert!(rem >= min, "required min time {min:?} not possible, only {rem:?} left");
+    }
+    self.last_was_no_message.store(false, Ordering::Relaxed);
+    let max_diff = rem.map_or(max, |rem| max.min(rem));
+    let prev_end = lock(&self.within_end).replace(start + max_diff);
+    let result = catch_unwind(AssertUnwindSafe(f));
+    *lock(&self.within_end) = prev_end;
+    let value = result.unwrap_or_else(|failure| resume_unwind(failure));
+    let diff = start.elapsed();
+    assert!(min <= diff, "block took {diff:?}, should at least have been {min:?}");
+    if !self.last_was_no_message.load(Ordering::Relaxed) {
+      assert!(diff <= max_diff, "block took {diff:?}, exceeding {max_diff:?}");
+    }
+    value
+  }
+
+  fn within_end(&self) -> Option<Instant> {
+    *lock(&self.within_end)
+  }
+
+  /// Takes messages for at most `max`, dilated, and hands each to `fisher`
+  /// until it completes, then returns the messages it collected in the order
+  /// they arrived.
+  ///
+  /// Mirrors `TestProbe.fishForMessage(max, hint)(fisher)`; the original's
+  /// `fishForMessage(max)(fisher)` is this with an empty `hint`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when no message arrives in what is left of `max`, or `fisher`
+  /// returns [`FishingOutcome::Fail`].
+  pub fn fish_for_message(&self, max: Duration, hint: &str, mut fisher: impl FnMut(&M) -> FishingOutcome) -> Vec<M> {
+    self.fish_for_message_for(self.settings.dilated(max), hint, |message, _| fisher(message))
+  }
+
+  /// Fishes as [`Self::fish_for_message`] does with a `fisher` that answers
+  /// only the messages it matches.
+  ///
+  /// Mirrors `TestProbe.fishForMessagePF(max, hint)(fisher)`; the original's
+  /// `fishForMessagePF(max)(fisher)` is this with an empty `hint`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::fish_for_message`] does, and when `fisher` matches
+  /// no outcome to a message (returns `None`).
+  pub fn fish_for_message_pf(
+    &self,
+    max: Duration,
+    hint: &str,
+    mut fisher: impl FnMut(&M) -> Option<FishingOutcome>,
+  ) -> Vec<M> {
+    self.fish_for_message_for(self.settings.dilated(max), hint, |message, seen| {
+      fisher(message).unwrap_or_else(|| {
+        panic!("Unexpected message {message:?} while fishing for messages, seen messages {seen:?}, hint: {hint}")
+      })
+    })
+  }
+
+  /// Mirrors `TestProbeImpl.fishForMessage_internal`, with `max` already
+  /// dilated. `fisher` also sees the messages collected so far, for the
+  /// failure the partial form names.
+  fn fish_for_message_for(
+    &self,
+    max: Duration,
+    hint: &str,
+    mut fisher: impl FnMut(&M, &[M]) -> FishingOutcome,
+  ) -> Vec<M> {
+    let mut timeout = max;
+    let mut seen = Vec::new();
+    loop {
+      let start = Instant::now();
+      let Some(message) = self.receive_one(timeout) else {
+        panic!("timeout ({max:?}) during fishForMessage, seen messages {seen:?}, hint: {hint}");
+      };
+      match fisher(&message, &seen) {
+        | FishingOutcome::Complete => {
+          seen.push(message);
+          return seen;
+        },
+        | FishingOutcome::Fail(error) => panic!("{error}, hint: {hint}"),
+        | FishingOutcome::Continue => seen.push(message),
+        | FishingOutcome::ContinueAndIgnore => {},
+      }
+      timeout = timeout.saturating_sub(start.elapsed());
+    }
+  }
+
+  /// Runs `assertion` every `interval` until it stops panicking, and returns
+  /// what it returned. When `max`, dilated, passes first, the last panic
+  /// goes on.
+  ///
+  /// Mirrors `TestProbe.awaitAssert(a, max, interval)`, which does not dilate
+  /// `interval`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with the last panic of `assertion` when it still panics at the
+  /// deadline.
+  pub fn await_assert<T>(&self, max: Duration, interval: Duration, assertion: impl FnMut() -> T) -> T {
+    self.await_assert_for(self.settings.dilated(max), interval, assertion)
+  }
+
+  /// Runs `assertion` as [`Self::await_assert`] does, every 100 ms.
+  ///
+  /// Mirrors `TestProbe.awaitAssert(a, max)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::await_assert`] does.
+  pub fn await_assert_within<T>(&self, max: Duration, assertion: impl FnMut() -> T) -> T {
+    self.await_assert_for(self.settings.dilated(max), DEFAULT_AWAIT_ASSERT_INTERVAL, assertion)
+  }
+
+  /// Runs `assertion` as [`Self::await_assert`] does, every 100 ms, for what
+  /// [`Self::remaining_or_default`] returns.
+  ///
+  /// Mirrors `TestProbe.awaitAssert(a)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::await_assert`] does.
+  pub fn await_assert_default<T>(&self, assertion: impl FnMut() -> T) -> T {
+    self.await_assert_for(self.remaining_or_default(), DEFAULT_AWAIT_ASSERT_INTERVAL, assertion)
+  }
+
+  /// Mirrors `TestProbeImpl.awaitAssert_internal`, with `max` already
+  /// dilated. Between attempts it delivers the system's messages instead of
+  /// sleeping, as the other waits of the probe do.
+  fn await_assert_for<T>(&self, max: Duration, interval: Duration, mut assertion: impl FnMut() -> T) -> T {
+    let stop = Instant::now() + max;
+    let mut pause = max.min(interval);
+    loop {
+      match catch_unwind(AssertUnwindSafe(&mut assertion)) {
+        | Ok(value) => return value,
+        | Err(failure) => {
+          if Instant::now() + pause >= stop {
+            resume_unwind(failure);
+          }
+          self.driver.run_until(pause, || false);
+          pause = stop.saturating_duration_since(Instant::now()).min(interval);
+        },
+      }
+    }
+  }
+
   /// Stops the probe's actor.
   ///
   /// Mirrors `TestProbe.stop()`.
@@ -274,6 +523,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
     if let Some(message) = self.receive_one(max) {
       panic!("Received unexpected message {message:?}");
     }
+    self.last_was_no_message.store(true, Ordering::Relaxed);
   }
 
   /// Takes the next message, waiting for at most `max`.
@@ -282,7 +532,9 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   fn receive_one(&self, max: Duration) -> Option<M> {
     let queue = &self.queue;
     self.driver.run_until(max, || !lock(queue).is_empty());
-    lock(queue).pop_front()
+    let message = lock(queue).pop_front();
+    self.last_was_no_message.store(false, Ordering::Relaxed);
+    message
   }
 }
 
@@ -315,8 +567,8 @@ fn test_actor<M: Send + 'static>(
   )
 }
 
-fn lock<E>(queue: &Mutex<VecDeque<E>>) -> MutexGuard<'_, VecDeque<E>> {
-  queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<M: 'static> Debug for TestProbe<M> {

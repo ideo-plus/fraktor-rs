@@ -1,4 +1,5 @@
 id	category
+actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/TestProbeTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java	no-report

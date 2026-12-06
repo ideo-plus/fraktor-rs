@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2017-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Unit tests for the `within`, `remaining` and `await_assert` bookkeeping of
+//! [`TestProbe`](super::TestProbe), which the ported specs do not observe.
+
+use std::{
+  panic::{catch_unwind, AssertUnwindSafe},
+  time::{Duration, Instant},
+};
+
+use super::TestProbe;
+use crate::{actor_test_kit::ActorTestKit, test_kit_settings::TestKitSettings, FishingOutcome};
+
+fn probe(kit: &ActorTestKit) -> TestProbe<u32> {
+  TestProbe::with_settings(kit.system(), "probe", TestKitSettings::with_time_factor(1.0))
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+  payload
+    .downcast_ref::<String>()
+    .cloned()
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+    .unwrap_or_default()
+}
+
+#[test]
+fn a_wait_without_a_limit_waits_for_what_is_left_of_the_enclosing_within() {
+  let kit = ActorTestKit::new("TestProbeValueWithinBoundsDefault");
+  let probe = probe(&kit);
+  let started = Instant::now();
+
+  let failure =
+    catch_unwind(AssertUnwindSafe(|| probe.within_max(Duration::from_millis(200), || probe.receive_message())))
+      .expect_err("receive_message found a message although none was sent");
+
+  assert!(panic_text(failure.as_ref()).contains("during receiveMessage"), "{}", panic_text(failure.as_ref()));
+  assert!(
+    started.elapsed() < Duration::from_secs(2),
+    "the wait took the 3s default instead of the within block's 200ms"
+  );
+}
+
+#[test]
+fn remaining_or_default_returns_the_default_outside_and_the_rest_inside_a_within() {
+  let kit = ActorTestKit::new("TestProbeValueRemainingOrDefault");
+  let probe = probe(&kit);
+
+  assert_eq!(probe.remaining_or_default(), Duration::from_secs(3));
+  let inside = probe.within_max(Duration::from_millis(500), || probe.remaining_or_default());
+  assert!(inside <= Duration::from_millis(500), "{inside:?}");
+  assert_eq!(probe.remaining_or(Duration::from_millis(7)), Duration::from_millis(7));
+}
+
+#[test]
+#[should_panic(expected = "`remaining` may not be called outside of `within`")]
+fn remaining_panics_outside_of_a_within() {
+  let kit = ActorTestKit::new("TestProbeValueRemainingOutside");
+  probe(&kit).remaining();
+}
+
+#[test]
+fn a_nested_within_is_bounded_by_the_enclosing_one() {
+  let kit = ActorTestKit::new("TestProbeValueNestedWithin");
+  let probe = probe(&kit);
+
+  let inner =
+    probe.within_max(Duration::from_millis(300), || probe.within_max(Duration::from_secs(5), || probe.remaining()));
+
+  assert!(inner <= Duration::from_millis(300), "{inner:?}");
+}
+
+#[test]
+#[should_panic(expected = "required min time")]
+fn a_nested_within_panics_when_the_enclosing_one_has_less_than_its_min_left() {
+  let kit = ActorTestKit::new("TestProbeValueNestedMin");
+  let probe = probe(&kit);
+
+  probe
+    .within_max(Duration::from_millis(100), || probe.within(Duration::from_millis(500), Duration::from_secs(1), || ()));
+}
+
+#[test]
+#[should_panic(expected = "should at least have been")]
+fn within_panics_when_the_block_is_quicker_than_min() {
+  let kit = ActorTestKit::new("TestProbeValueWithinMin");
+  probe(&kit).within(Duration::from_millis(200), Duration::from_secs(1), || ());
+}
+
+#[test]
+#[should_panic(expected = "exceeding")]
+fn within_panics_when_the_block_takes_longer_than_max() {
+  let kit = ActorTestKit::new("TestProbeValueWithinMax");
+  probe(&kit).within_max(Duration::from_millis(50), || std::thread::sleep(Duration::from_millis(150)));
+}
+
+#[test]
+fn within_tolerates_an_overrun_when_the_last_check_saw_no_message() {
+  let kit = ActorTestKit::new("TestProbeValueWithinNoMessage");
+  let probe = probe(&kit);
+
+  probe.within_max(Duration::from_millis(50), || probe.expect_no_message_within(Duration::from_millis(150)));
+}
+
+#[test]
+fn within_restores_the_enclosing_deadline_when_its_block_panics() {
+  let kit = ActorTestKit::new("TestProbeValueWithinRestore");
+  let probe = probe(&kit);
+
+  let outcome =
+    catch_unwind(AssertUnwindSafe(|| probe.within_max(Duration::from_millis(100), || panic!("block failed"))));
+
+  assert!(outcome.is_err());
+  assert_eq!(probe.remaining_or_default(), Duration::from_secs(3));
+}
+
+#[test]
+fn await_assert_retries_until_the_assertion_holds() {
+  let kit = ActorTestKit::new("TestProbeValueAwaitAssertRetry");
+  let probe = probe(&kit);
+  let mut attempts = 0;
+
+  let result = probe.await_assert(Duration::from_secs(3), Duration::from_millis(10), || {
+    attempts += 1;
+    assert!(attempts >= 3, "attempt {attempts}");
+    attempts
+  });
+
+  assert_eq!(result, 3);
+}
+
+#[test]
+fn fishing_collects_only_what_the_fisher_keeps() {
+  let kit = ActorTestKit::new("TestProbeValueFishIgnore");
+  let probe = probe(&kit);
+  for message in [1, 2, 3, 4] {
+    probe.actor_ref().tell(message);
+  }
+
+  let result = probe.fish_for_message(Duration::from_secs(1), "", |message| match *message {
+    | 2 => FishingOutcome::ContinueAndIgnore,
+    | 4 => FishingOutcome::Complete,
+    | _ => FishingOutcome::Continue,
+  });
+
+  assert_eq!(result, vec![1, 3, 4]);
+}
