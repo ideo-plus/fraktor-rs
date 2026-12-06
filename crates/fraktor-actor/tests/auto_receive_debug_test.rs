@@ -144,6 +144,18 @@ fn the_user_guardian_logs_an_identify_as_auto_received() {
   let source = user.path().to_string();
 
   user.tell(Identify::new(7_i32), probe.ref_handle());
-  expect_auto_received(&mut probe, &source, "");
+  expect_auto_received(&mut probe, &source, "Identify(7)");
   probe.fish_for_message(TIMEOUT, |message| message.is::<ActorIdentity>());
+}
+
+#[test]
+fn the_user_guardian_logs_a_watched_childs_terminated_as_auto_received() {
+  let (mut system, mut probe) = autoreceive_system("autoreceiveGuardianWatch");
+  let user = system.resolve_actor_ref(&system.dead_letters().path().parent().with_child("user"));
+  let source = user.path().to_string();
+  let child = system.actor_of(Props::new(|| Target));
+
+  system.watch(&user, &child);
+  system.stop(&child);
+  expect_auto_received(&mut probe, &source, &format!("Terminated({child}"));
 }

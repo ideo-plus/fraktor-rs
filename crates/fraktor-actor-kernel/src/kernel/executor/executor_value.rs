@@ -3708,6 +3708,11 @@ impl SharedTables {
     if let Some(delivery) =
       message.downcast_ref::<UserGuardianWatchDelivery>().filter(|_| self.is_user_guardian(guardian))
     {
+      // The notice a watch of /user carries is logged as it arrives, before
+      // a custom message replaces it, as for an actor with a cell.
+      if !self.guardian_is_down(guardian) && self.debug_settings().autoreceive() {
+        self.publish_auto_receive_from(|| guardian.clone(), &Message::new(delivery.notice.clone()), &sender);
+      }
       if self.receive_user_guardian_watch_delivery(delivery, sender) {
         return GuardianReceipt::Completed;
       }
@@ -7324,6 +7329,10 @@ impl SharedTables {
       String::from("PoisonPill")
     } else if message.is::<Kill>() {
       String::from("Kill")
+    } else if let Some(identify) = message.downcast_ref::<Identify>() {
+      alloc::format!("Identify({})", identify.message_id().display_text())
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      alloc::format!("Terminated({})", terminated.target())
     } else {
       message.display_text()
     }
