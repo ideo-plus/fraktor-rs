@@ -88,7 +88,11 @@ impl<S: ReplySink> TemporaryReply<S> {
     match message {
       | SystemMessage::Watch { watchee, watcher } if watchee == recipient && watcher != recipient => {
         if !reply.is_some_and(|reply| reply.add_watcher(&watchee, &watcher)) {
-          watchee.notify_temporary_reply_termination(&watcher);
+          let mut notice = || watchee.notify_temporary_reply_termination(&watcher);
+          match reply {
+            | Some(reply) => reply.sink.guard(&mut notice),
+            | None => notice(),
+          }
         }
       },
       | SystemMessage::Unwatch { watchee, watcher } if watchee == recipient && watcher != recipient => {
