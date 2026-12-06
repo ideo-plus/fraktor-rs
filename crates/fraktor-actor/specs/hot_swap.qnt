@@ -490,6 +490,27 @@ module hot_swap {
       .then(beginReceiveWith("none"))
       .expect(lastDispatched == 2 and stack == List(2, InitBehavior) and invariant)
 
+  // ActorCell.scala:622: `become(b, discardOld = true)` drops only the head,
+  // so a later `unbecome` reaches the frame that was below it. The frame
+  // below is not the initial behavior, which `unbecome` would restore anyway.
+  run replaceKeepsLowerFramesTest =
+    init
+      .then(finishConstructWith("none"))
+      .then(beginReceiveWith("none"))
+      .then(becomeInReceiveWith("none", 1, false))
+      .then(becomeInReceiveWith("none", 2, false))
+      .then(finishReceive)
+      .then(beginReceiveWith("none"))
+      .then(becomeInReceiveWith("none", 3, true))
+      .expect(stack == List(3, 1, InitBehavior) and invariant)
+      .then(finishReceive)
+      .then(beginReceiveWith("none"))
+      .then(unbecomeInReceiveWith("none"))
+      .then(finishReceive)
+      .then(beginReceiveWith("none"))
+      .expect(lastDispatched == 1 and stack == List(1, InitBehavior) and invariant)
+      .then(finishReceive)
+
   // FaultHandling.scala:136-153: Resume preserves the behavior stack.
   run resumePreservesStackTest =
     init

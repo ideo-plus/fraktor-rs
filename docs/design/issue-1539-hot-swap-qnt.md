@@ -82,3 +82,34 @@
 - **コンストラクタ内での `unbecome()`・コンストラクタ失敗・`preRestart`/`postRestart` 内での `become`/`unbecome`**：`HotSwapSpec` / `ActorLifeCycleSpec` の範囲（コンストラクタ内 `become`、受信中 `become`/`unbecome`、再起動時のスタッククリア）に焦点を絞っている。
 - **複数アクター間の親子停止待ち・`Stash` との相互作用・`aroundReceive` での例外捕捉の詳細**：別仕様（`actor_termination.qnt`・`bounded_stash.qnt`・`post_restart_supervision.qnt`）の責務とし、単一アクターの振る舞いスタックに集中させている。
 - **スレッド安全性（他スレッドからの不正な `become` 呼び出し）**：`ActorCell.scala:109-110` が非スレッドセーフと明記する契約外操作のためモデル化しない。
+
+---
+
+## 6. 見直しと MBT への接続（claude / claude-opus-5-5）
+
+### 見直し（quint-modeling の手順）
+
+- **恒真でないか**：不変条件の多く（6〜11）は、直前の手の更新式を言い直した関係の不変条件で、`bug` 引数の分岐でしか偽にならない。独立に効くのは 1〜5（生存中のスタックが空でない、停止で空、配送が先頭）である。そのため、`bug` の分岐を `"none"` の手でも取る変異を6つ作り（§6.3）、どれも `quint run --invariant=invariant`（seed 0x1539、5000 本×20 手）で違反することを確かめた。
+- **各 action が起きるか**：`allActionsReachableTest` が step の11種をすべて通る。
+- **本番の関数との対応**：fraktor の `BehaviorStack`（`crates/fraktor-actor-kernel/src/kernel/actor/behavior_stack.rs`）は初期の `receive` を暗黙の底として持たず、空のスタックで初期の `receive` を走らせる。原典の `unbecome` は深さ1で初期の `receive` に戻すので、配送の先は原典と一致する。コンストラクタの `become` は `pre_start`（再起動では `post_restart` から）が当たる。受信中に panic しても走っている振る舞いを戻す守り（`ActorContext::run_behavior` の `RunningRestore`）があり、resume でスタックが残る。
+- **検査の大きさ**：Apalache（`quint verify`）は 6 手で約5秒、10 手で約14秒、12 手で約60秒。`quint-verify/hot_swap.json` は 6 手（深い検査は 10 手）にした。
+- **足した run**：`replaceKeepsLowerFramesTest`。`discardOld = true` が初期でない下の振る舞いを残すことを、後の `unbecome` の配送で見る。既存の run では、下の振る舞いが初期の `receive` なので、`discard_drops_all` を配送で見分けられなかった。
+
+### Rust の再生
+
+`crates/fraktor-actor/tests/hot_swap_mbt_test.rs` が、`scripts/quint_fixtures/hot_swap.py` の fixture を、ユーザーのガーディアンの下の本物のアクターで再生する。振る舞いは spec と同じ番号（初期の `receive` が 0）で、`Turn` を受けると自分の番号を記録し、その受信の `become`/`unbecome` をして、返るか panic する。ガーディアンの decider は panic の文面で resume と restart を分ける。受信の始まりから終わりまでの手をまとめて1通の `Turn` にし、終わりの手（と run の終わり）で、最後に受けた振る舞い・再起動の数・停止を比べる。
+
+正の run 12本（`bug*Test` の6本は、壊した遷移を起こす呼び出しが再生に無いので外す。理由は `mbt-replays/hot-swap.json`）が通る。
+
+### 負の対照（変異）
+
+| 変異 | 当てる run | 退ける段 |
+|:---|:---|:---|
+| `discard_drops_all` | `replaceKeepsLowerFramesTest` | 最後の受信で、変異は 0、本物は 1 |
+| `push_replaces_top` | `becomeWithStackingMultipleTimesInConstructorTest` | 2通目で、変異は 0、本物は 3 |
+| `ctor_always_pushes_init` | `becomeInConstructorTest`、`becomeMultipleTimesInConstructorTest` | 1通目で、変異は 0 |
+| `restart_keeps_stack` | `revertToInitialOnRestartTest`、`clearStackedBehaviorOnRestartTest` | 再起動のあとの1通目で、変異は 1、本物は 0 |
+| `dispatch_uses_init` | `hotswapWithBecomeTest` | 2通目で、変異は 0、本物は 1 |
+| `resume_resets_stack` | `resumePreservesStackTest` | resume のあとの1通目で、変異は 0、本物は 1 |
+
+`bugUnbecomeEmptiesTest` の欠陥（空のスタック）は、fraktor では空が初期の `receive` を表すので、再生では作れない。quint test の run が示す。
