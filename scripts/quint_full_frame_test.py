@@ -77,6 +77,10 @@ class SelectTests(unittest.TestCase):
         self.files[self.OTHER] = 'module other {\n  import queue as q\n    from "./queue"\n}\n'
         self.assertIn(self.OTHER, self.picked([self.QUEUE]))
 
+    def test_an_import_with_arguments_counts(self):
+        self.files[self.OTHER] = 'module other {\n  import queue(C = false).* from "./queue"\n}\n'
+        self.assertIn(self.OTHER, self.picked([self.QUEUE]))
+
     def test_an_unregistered_file_in_between_is_followed(self):
         self.files[self.OTHER] = 'module other {\n  import helper.* from "./helper"\n}\n'
         self.files["specs/helper.qnt"] = 'module helper {\n  import queue.* from "./queue"\n}\n'
@@ -89,6 +93,8 @@ class SelectTests(unittest.TestCase):
     def test_the_job_limit_covers_each_full_timeout(self):
         self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=600)]), 15)
         self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt"), entry("b.qnt")]), 13)
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=None, timeout_sec=300)]), 10)
+        self.assertEqual(quint_full_frame.job_minutes([entry("a.qnt", full_timeout_sec=None, timeout_sec=None)]), 9)
 
     def test_other_files_pick_nothing(self):
         self.assertEqual(self.picked(["crates/a/src/lib.rs", "specs/notes.md"]), [])

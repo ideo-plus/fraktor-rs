@@ -31,7 +31,7 @@ import mbt_registry  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 MINUTES_PER_SPEC = 4
 SETUP_MINUTES = 5
-IMPORT_FROM = re.compile(r'\b(?:import|export)\s+[\w.*]+(?:\s+as\s+\w+)?\s+from\s+"([^"]+)"')
+IMPORT_FROM = re.compile(r'\b(?:import|export)\s[^"]*?\bfrom\s+"([^"]+)"')
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 
 
@@ -62,9 +62,18 @@ def affected(specs: list[str], changed: set[str], read) -> set[str]:
     return {spec for spec in specs if reaches_change(spec, set())}
 
 
+def full_timeout(entry: dict) -> int:
+    """`full_timeout_sec`, or `timeout_sec` when it is missing or null, or 60, as the action reads it."""
+    return entry.get("full_timeout_sec") or entry.get("timeout_sec") or 60
+
+
+def full_steps(entry: dict) -> int:
+    return entry.get("full_max_steps") or entry["max_steps"]
+
+
 def job_minutes(specs: list[dict]) -> int:
     """The job limit: each spec's full timeout, or four minutes if longer, and the setup."""
-    seconds = sum(max(entry.get("full_timeout_sec", entry.get("timeout_sec", 60)), MINUTES_PER_SPEC * 60) for entry in specs)
+    seconds = sum(max(full_timeout(entry), MINUTES_PER_SPEC * 60) for entry in specs)
     return -(-seconds // 60) + SETUP_MINUTES
 
 
@@ -92,8 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     specs = select(base, mbt_registry.load_quint(tree)["specs"], changed_files(args.root, args.base), tree.read)
     args.output.write_text(json.dumps({"specs": specs}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for entry in specs:
-        print(f"full 枠で検査する: {entry['spec']}（{entry.get('full_max_steps', entry['max_steps'])} 段、"
-              f"{entry.get('full_timeout_sec', entry.get('timeout_sec', 60))} 秒）")
+        print(f"full 枠で検査する: {entry['spec']}（{full_steps(entry)} 段、{full_timeout(entry)} 秒）")
     print(f"full 枠で検査する本: {len(specs)}")
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as output:
