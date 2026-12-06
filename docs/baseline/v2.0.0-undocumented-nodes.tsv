@@ -1,6 +1,7 @@
 id	category
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java	no-report
+actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AddressTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/setup/ActorSystemSetupTest.java	no-report

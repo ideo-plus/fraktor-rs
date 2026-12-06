@@ -942,7 +942,7 @@ nodes:
     module: actor-tests
     class: ActorCreationTest
     test_cases_approx: 17
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -953,14 +953,60 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 7
+    ported: 0
+    passing: 0
+    excluded:
+    - name: testWrongAnonymousInPlaceCreator
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L177-195。目的：アクターを作る工場が、それを作った側のアクター（囲むインスタンス）を掴まないこと。掴むと、アクターの状態がアクターの外から別のスレッドで触られる。原典は非 static の匿名の Creator を Props.create で拒む。Rust での達成：Props::new の工場は Fn() -> A + Send + Sync + 'static（props.rs の Props::new の境界）なので、囲むアクターを借りる閉包はコンパイルできない。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new の rustdoc の compile_fail の例（親の self を借りる工場はコンパイルできない）と、同じ所の通る例（必要な値を move する工場）。doctest の中で実行のホストを定義してリンクを通し、compile_fail が型の誤りだけで落ちることを、本体を正しいコードに替えると落ちる負の対照で確かめた"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testRightTopLevelNonStaticCreator
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L197-202。目的：アクターの外に単独で宣言した creator から作った Props が、その creator が作るアクターの型を持つこと。Rust での達成：単独の creator は名前つきの工場の関数で、Props::new が型引数 A から ActorLogClass::of::<A>() を記録する（props.rs の with_context）。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_named_factory_makes_an_actor_of_its_type（名前つきの関数から作った Props のアクターが、started の Debug にその型で出る）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testWrongAbstractActorClass
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L204-211。目的：作れない（abstract の）アクターの型で Props を作らせないこと。Rust での達成：Props::new の A は Actor を実装する Sized の具体型で、trait object（Box<dyn Actor>）は Actor を実装しないので、作れないアクターの Props はコンパイルできない。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new の rustdoc の compile_fail の例（Box<dyn Actor> を返す工場はコンパイルできない）。負の対照は testWrongAnonymousInPlaceCreator と同じ"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testRightPropsUsingLambda
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L222-226。目的：lambda から作った Props が、そのアクターの型を持つこと。Rust での達成：lambda は閉包で、Props::new と Props::with_context が型引数 A から ActorLogClass::of::<A>() を記録する。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_closure_makes_an_actor_of_the_closure_type（閉包と context を受ける閉包から作った Props のアクターが started の Debug にその型で出て、別の型の閉包では別の型になる）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testRightPropsUsingCreator
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L228-232。目的：Creator から作った Props が、そのアクターの型を持つこと。Rust での達成：Creator は閉包で、testRightPropsUsingLambda と同じ。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_closure_makes_an_actor_of_the_closure_type"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testPropsUsingCreatorWithoutClass
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L234-238。目的：クラスを別に渡さずに Creator から作った Props が、そのアクターの型を持つこと。Rust での達成：型は工場の戻り値の型から決まり、渡す口が無い。testRightPropsUsingLambda と同じ。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の a_recipe_from_a_closure_makes_an_actor_of_the_closure_type"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
+    - name: testIssue20537Reproducer
+      reason: "v2.0.0 の actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java L240-255。目的：同じ creator から Props を何度作っても、どれも同じアクターの型を持つこと（原典は Akka の issue 20537 のリフレクションの曖昧さの回帰）。Rust での達成：リフレクションが無く、型は工場の型から決まる。承認：オーナー（j5ik2o）が 2026-12-06 に「7件とも外す」と答えた（項目2225 の問い e41297 への答え e41299、中将経由）。この記録はその転記"
+      alternative: "crates/fraktor-actor/tests/actor_creation_test.rs の one_factory_makes_several_recipes_of_its_type（1つの工場から5つの Props を作り、どのアクターも started の Debug にその型で出る）"
+      approved_by: j5ik2o
+      approved_at: 2026-12-06
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_creation_test.rs
+    tests_not_counted:
+    - test: a_recipe_from_a_closure_makes_an_actor_of_the_closure_type
+      kind: auxiliary
+      reason: "#1272 で足した、ActorCreationTest.java の除外したケース（testRightPropsUsingLambda・testRightPropsUsingCreator・testPropsUsingCreatorWithoutClass）の代わり。件数に含めない。"
+    - test: a_recipe_from_a_named_factory_makes_an_actor_of_its_type
+      kind: auxiliary
+      reason: "#1272 で足した、ActorCreationTest.java の除外したケース（testRightTopLevelNonStaticCreator）の代わり。件数に含めない。"
+    - test: one_factory_makes_several_recipes_of_its_type
+      kind: auxiliary
+      reason: "#1272 で足した、ActorCreationTest.java の除外したケース（testIssue20537Reproducer）の代わり。件数に含めない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
   name: actor-tests:ActorLifeCycleSpec
   kind: test
