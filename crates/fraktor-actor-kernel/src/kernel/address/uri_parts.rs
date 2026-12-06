@@ -15,6 +15,7 @@ pub(crate) struct UriParts<'a> {
   host: &'a str,
   port: Option<u16>,
   raw_path: &'a str,
+  raw_fragment: Option<&'a str>,
 }
 
 impl<'a> UriParts<'a> {
@@ -27,7 +28,7 @@ impl<'a> UriParts<'a> {
     if !is_scheme(scheme) {
       return None;
     }
-    let rest = strip_valid_query_and_fragment(rest)?;
+    let (rest, raw_fragment) = strip_valid_query_and_fragment(rest)?;
     let (authority, raw_path) = match rest.find('/') {
       | Some(index) => (&rest[..index], &rest[index..]),
       | None => (rest, ""),
@@ -48,7 +49,7 @@ impl<'a> UriParts<'a> {
     if !is_raw_path(raw_path) {
       return None;
     }
-    Some(Self { scheme, user_info, host, port, raw_path })
+    Some(Self { scheme, user_info, host, port, raw_path, raw_fragment })
   }
 
   /// Returns the URI scheme.
@@ -75,12 +76,17 @@ impl<'a> UriParts<'a> {
   pub(crate) fn raw_path(&self) -> &'a str {
     self.raw_path
   }
+
+  /// Returns the raw fragment, which is not percent-decoded, if present.
+  pub(crate) fn raw_fragment(&self) -> Option<&'a str> {
+    self.raw_fragment
+  }
 }
 
-/// Returns `rest` without its query and fragment, or `None` when either of
-/// them holds a character `java.net.URI` refuses there (it checks both
-/// against `uric`).
-fn strip_valid_query_and_fragment(rest: &str) -> Option<&str> {
+/// Returns `rest` without its query and fragment, and the fragment, or `None`
+/// when either of them holds a character `java.net.URI` refuses there (it
+/// checks both against `uric`).
+fn strip_valid_query_and_fragment(rest: &str) -> Option<(&str, Option<&str>)> {
   let (before_fragment, fragment) = match rest.find('#') {
     | Some(index) => (&rest[..index], Some(&rest[index + 1..])),
     | None => (rest, None),
@@ -92,7 +98,7 @@ fn strip_valid_query_and_fragment(rest: &str) -> Option<&str> {
   if query.is_some_and(|query| !is_uric(query)) || fragment.is_some_and(|fragment| !is_uric(fragment)) {
     return None;
   }
-  Some(hierarchical)
+  Some((hierarchical, fragment))
 }
 
 /// The raw path and fragment of a relative URI reference.

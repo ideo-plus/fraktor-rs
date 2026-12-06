@@ -76,12 +76,12 @@ use crate::kernel::{
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
     UnsupportedOperationException,
   },
-  actor_path::ActorPath,
+  actor_path::{ActorPath, RootActorPath},
   actor_ref::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
   actor_system::RejectedExecutionException,
-  address::RelativeActorPath,
+  address::{ActorPathExtractor, RelativeActorPath},
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
@@ -4118,8 +4118,11 @@ impl SharedTables {
         | Some(_) => self.anchored_selection(lookup_root.clone(), elements),
       };
     }
-    match ActorPath::from_string(path) {
-      | Some(parsed) => self.actor_selection(parsed),
+    match ActorPathExtractor::try_apply(path) {
+      | Some((address, mut elements)) => {
+        elements.retain(|element| !element.is_empty());
+        self.actor_selection(ActorPath::new(RootActorPath::new(address), elements))
+      },
       | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
     }
   }
