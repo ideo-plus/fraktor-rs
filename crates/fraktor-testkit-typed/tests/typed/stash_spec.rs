@@ -106,7 +106,12 @@ fn stashing(buffer: StashBuffer<Command>, processed: Vec<String>) -> Behavior<Co
       Behaviors::same()
     },
     | Command::UnstashAll => buffer.unstash_all(context, active(buffer.clone(), processed.clone())),
-    | Command::Unstash => unstash_two(context, &buffer, unstashing(buffer.clone(), processed.clone()), active(buffer.clone(), processed.clone())),
+    | Command::Unstash => unstash_two(
+      context,
+      &buffer,
+      unstashing(buffer.clone(), processed.clone()),
+      active(buffer.clone(), processed.clone()),
+    ),
     | Command::Stash => Behaviors::unhandled(),
     | Command::Unstashed(command) => panic!("Unexpected Unstashed({command:?}) in stashing"),
   })
@@ -131,7 +136,12 @@ fn unstashing(buffer: StashBuffer<Command>, processed: Vec<String>) -> Behavior<
       Behaviors::same()
     },
     | Command::Stash => stashing(buffer.clone(), processed.clone()),
-    | Command::Unstash => unstash_two(context, &buffer, unstashing(buffer.clone(), processed.clone()), active(buffer.clone(), processed.clone())),
+    | Command::Unstash => unstash_two(
+      context,
+      &buffer,
+      unstashing(buffer.clone(), processed.clone()),
+      active(buffer.clone(), processed.clone()),
+    ),
     | Command::GetStashSize(reply_to) => {
       reply_to.tell(buffer.size());
       Behaviors::same()
@@ -242,18 +252,20 @@ fn mutable_stash() -> Behavior<Command> {
   })
 }
 
-/// The subclasses of `AbstractStashSpec`: the name of each, which names the
-/// system of its test kit as the original's does, and its
-/// `behaviorUnderTest`.
-fn behaviors_under_test() -> [(&'static str, fn() -> Behavior<Command>); 2] {
-  [("ImmutableStashSpec", immutable_stash), ("MutableStashSpec", mutable_stash)]
+/// Runs `case` once for each subclass of `AbstractStashSpec`, in a test kit
+/// whose system is named after the subclass, as the original's is, with the
+/// subclass's `behaviorUnderTest`.
+fn for_each_stash_spec(case: impl Fn(&ActorTestKit, Behavior<Command>)) {
+  for (spec, behavior_under_test) in [("ImmutableStashSpec", immutable_stash()), ("MutableStashSpec", mutable_stash())]
+  {
+    case(&ActorTestKit::new(spec), behavior_under_test);
+  }
 }
 
 #[test]
 fn stashing_must_support_unstash_all() {
-  for (spec, behavior_under_test) in behaviors_under_test() {
-    let kit = ActorTestKit::new(spec);
-    let actor = kit.spawn(behavior_under_test());
+  for_each_stash_spec(|kit, behavior_under_test| {
+    let actor = kit.spawn(behavior_under_test);
     let probe = kit.create_test_probe_named::<Vec<String>>("probe");
     let size_probe = kit.create_test_probe_named::<usize>("sizeProbe");
 
@@ -271,14 +283,13 @@ fn stashing_must_support_unstash_all() {
     actor.tell(Command::UnstashAll);
     actor.tell(Command::GetProcessed(probe.actor_ref().clone()));
     probe.expect_message(processed(&["a", "b", "c", "d", "e", "f"]));
-  }
+  });
 }
 
 #[test]
 fn stashing_must_support_unstash_a_few_at_a_time() {
-  for (spec, behavior_under_test) in behaviors_under_test() {
-    let kit = ActorTestKit::new(spec);
-    let actor = kit.spawn(behavior_under_test());
+  for_each_stash_spec(|kit, behavior_under_test| {
+    let actor = kit.spawn(behavior_under_test);
     let probe = kit.create_test_probe_named::<Vec<String>>("probe");
     let size_probe = kit.create_test_probe_named::<usize>("sizeProbe");
 
@@ -299,7 +310,7 @@ fn stashing_must_support_unstash_a_few_at_a_time() {
     actor.tell(msg("g"));
     actor.tell(Command::GetProcessed(probe.actor_ref().clone()));
     probe.expect_message(processed(&["a", "b", "c", "d", "e", "f", "g"]));
-  }
+  });
 }
 
 #[test]

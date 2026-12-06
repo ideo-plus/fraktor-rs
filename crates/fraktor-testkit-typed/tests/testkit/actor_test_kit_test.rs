@@ -141,7 +141,10 @@ fn expecting_the_termination_of_a_running_actor_times_out() {
   let probe = kit.create_test_probe::<String>();
   let actor = kit.spawn_named(Behaviors::ignore::<String>(), "running");
   let message = panic_message(|| probe.expect_terminated_within(&actor, SHORT));
-  assert_eq!(message, "timeout (50ms) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop");
+  assert_eq!(
+    message,
+    "timeout (50ms) during expectTerminated waiting for actor [pekko://ActorTestKitTest/user/running] to stop"
+  );
 }
 
 #[test]

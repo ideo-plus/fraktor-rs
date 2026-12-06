@@ -21,8 +21,8 @@ use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{
   actor::{ActorContext as ClassicActorContext, DeadLetter},
-  supervision::SupervisorStrategy,
   actor_ref::ActorRef as ClassicActorRef,
+  supervision::SupervisorStrategy,
 };
 
 use crate::{

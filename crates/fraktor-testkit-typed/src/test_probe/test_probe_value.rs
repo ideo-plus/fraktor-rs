@@ -152,7 +152,9 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Panics when no message arrives in time.
   pub fn receive_message(&self) -> M {
     let max = self.settings.single_expect_default_timeout();
-    self.receive_one(max).unwrap_or_else(|| panic!("Timeout ({max:?}) during receiveMessage while waiting for message."))
+    self
+      .receive_one(max)
+      .unwrap_or_else(|| panic!("Timeout ({max:?}) during receiveMessage while waiting for message."))
   }
 
   /// Waits for the next message for at most `max`, dilated, and returns it.
@@ -164,7 +166,9 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Panics when no message arrives in time.
   pub fn receive_message_within(&self, max: Duration) -> M {
     let max = self.settings.dilated(max);
-    self.receive_one(max).unwrap_or_else(|| panic!("Timeout ({max:?}) during receiveMessage while waiting for message."))
+    self
+      .receive_one(max)
+      .unwrap_or_else(|| panic!("Timeout ({max:?}) during receiveMessage while waiting for message."))
   }
 
   /// Waits for the next `n` messages, all within the single-expect default,
@@ -271,7 +275,10 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
 /// Returns the behavior of a probe's actor.
 ///
 /// Mirrors `TestProbeImpl.testActor`.
-fn test_actor<M: Send + 'static>(queue: Arc<Mutex<VecDeque<M>>>, terminations: Arc<Mutex<VecDeque<Terminated>>>) -> Behavior<ProbeCommand<M>> {
+fn test_actor<M: Send + 'static>(
+  queue: Arc<Mutex<VecDeque<M>>>,
+  terminations: Arc<Mutex<VecDeque<Terminated>>>,
+) -> Behavior<ProbeCommand<M>> {
   Behaviors::receive_with_signal(
     move |context, command| match command {
       | ProbeCommand::Message(message) => {

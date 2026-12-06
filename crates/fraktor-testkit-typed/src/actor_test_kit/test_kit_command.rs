@@ -23,6 +23,9 @@ use fraktor_actor_typed::{
   context::ActorContext,
 };
 
+/// The work a test kit asks its guardian to do in the guardian's context.
+type Work = Box<dyn FnOnce(&mut dyn ActorContext<TestKitCommand>) + Send>;
+
 /// A message to the guardian of an [`ActorTestKit`](crate::actor_test_kit::ActorTestKit).
 ///
 /// Mirrors `ActorTestKitGuardian.TestKitCommand`. Pekko's commands
@@ -31,7 +34,7 @@ use fraktor_actor_typed::{
 /// carries the work itself, which the guardian runs in its context, and
 /// answers through what the work captured.
 pub struct TestKitCommand {
-  work: Box<dyn FnOnce(&mut dyn ActorContext<TestKitCommand>) + Send>,
+  work: Work,
 }
 
 impl TestKitCommand {
