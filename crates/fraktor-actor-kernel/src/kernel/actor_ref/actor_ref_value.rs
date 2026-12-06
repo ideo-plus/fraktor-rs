@@ -26,7 +26,7 @@ use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
+use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
@@ -101,7 +101,7 @@ pub(crate) const UNDEFINED_UID: i32 = 0;
 pub struct ActorRef {
   id: u64,
   generation: u32,
-  uid: i32,
+  uid: ActorUid,
   path: Arc<ActorPath>,
   endpoint: Endpoint,
   owner_executor: Option<ExecutorId>,
@@ -118,7 +118,7 @@ impl ActorRef {
     Self {
       id,
       generation,
-      uid: UNDEFINED_UID,
+      uid: ActorUid::UNDEFINED,
       path,
       endpoint,
       owner_executor: None,
@@ -194,7 +194,7 @@ impl ActorRef {
     Self {
       id,
       generation: 0,
-      uid: next_actor_uid(),
+      uid: ActorUid::new(next_actor_uid()),
       path,
       endpoint: Endpoint::Mailbox(mailbox),
       owner_executor: None,
@@ -208,7 +208,7 @@ impl ActorRef {
     Self {
       id,
       generation: 0,
-      uid: next_actor_uid(),
+      uid: ActorUid::new(next_actor_uid()),
       path,
       endpoint: Endpoint::Routed(routed),
       owner_executor: None,
@@ -257,7 +257,7 @@ impl ActorRef {
   /// [`UNDEFINED_UID`]; the executor sets a fresh one for each function
   /// reference, and [`ActorRef::for_mailbox`] already carries one.
   pub(crate) fn with_uid(mut self, uid: i32) -> Self {
-    self.uid = uid;
+    self.uid = ActorUid::new(uid);
     self
   }
 
@@ -268,6 +268,12 @@ impl ActorRef {
   /// tells two incarnations at one path apart by it, as Pekko's typed
   /// `ActorRef` equality does through the classic reference it wraps.
   pub const fn uid(&self) -> i32 {
+    self.uid.get()
+  }
+
+  /// Returns the incarnation this handle names, as the value a selection
+  /// step matches a requested uid against.
+  pub(crate) const fn actor_uid(&self) -> ActorUid {
     self.uid
   }
 
@@ -306,7 +312,7 @@ impl ActorRef {
   /// The order is not an [`Ord`] because it disagrees with the equality of
   /// handles, which compares the handle identity rather than the path.
   pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
-    self.path.compare_to(&other.path).then_with(|| self.uid.cmp(&other.uid))
+    self.path.compare_to(&other.path).then_with(|| self.uid.get().cmp(&other.uid.get()))
   }
 
   /// Returns the path of the actor.
@@ -747,10 +753,10 @@ impl fmt::Display for ActorRef {
     if self.kind == ActorRefKind::TestActor {
       return write!(formatter, "TestActor[{}]", self.path);
     }
-    if self.uid == UNDEFINED_UID {
+    if self.uid.get() == UNDEFINED_UID {
       write!(formatter, "Actor[{}]", self.path)
     } else {
-      write!(formatter, "Actor[{}#{}]", self.path, self.uid)
+      write!(formatter, "Actor[{}#{}]", self.path, self.uid.get())
     }
   }
 }
