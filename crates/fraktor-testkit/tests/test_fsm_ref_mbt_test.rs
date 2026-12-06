@@ -250,9 +250,8 @@ impl World {
     let for_machine = Arc::clone(&cell);
     let transition_timer = TransitionTimer::default();
     let timer_for_machine = Arc::clone(&transition_timer);
-    let fsm = TestFsmRef::new(&mut system, move || {
-      machine(start, Arc::clone(&for_machine), Arc::clone(&timer_for_machine))
-    });
+    let fsm =
+      TestFsmRef::new(&mut system, move || machine(start, Arc::clone(&for_machine), Arc::clone(&timer_for_machine)));
     system.run_until_idle();
     Self { system, clock, cell, transition_timer, fsm }
   }

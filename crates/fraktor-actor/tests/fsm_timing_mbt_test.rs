@@ -39,6 +39,16 @@
 // - `restart`: a message whose handling panics; the guardian restarts the
 //   machine. `stop`: `ActorSystem::stop`. `stopFromState`: an ordinary
 //   message the machine handles with `FsmState::stop()`.
+// - `crashQueued`, `ordinaryQueued`: the failing message, and an ordinary
+//   message, told without a run. The failure suspends the mailbox until the
+//   guardian restarts the machine, so the ordinary message waits behind it.
+//   The test does not compare after them, as the machine has not run them.
+// - `receiveStateMark`: the clock moves to the state timer's deadline and the
+//   system runs. The executor fires the timer before it runs the guardian, so
+//   the mark waits behind both and the new instance takes it after them.
+// - `startFromRequest`: a message from a requester, on which the machine
+//   starts the named timer (the requester is the one Pekko must not forward
+//   the timer's message to).
 //
 // After each step the test compares whether the machine is alive and, while
 // it is, its state, whether its state timer is active, and the names of its
@@ -54,17 +64,30 @@
 // M22 keeps the named timers over a restart), which the machine must reject.
 // Named runs also check the stop reason, cancellation on unwind,
 // zero-period rejection, and the deadline limit.
+//
+// Three named runs check the shapes before four fixes, each against the
+// mutant that stands for it: a prior instance's state mark is dropped when
+// the new instance has no state timer (G1, the guard #356 removed) or comes
+// from another instance (M06, #424); the stop clears the state timer slot
+// (M13, #361), which the test reads through an `FsmHandle` of its own on a
+// plain actor, since `TestFsmRef` refuses to read a stopped machine; and
+// the accepted named timer's message comes from the requester or goes on to
+// it (M31, M32, #369), which the test sees in the sender the machine reads
+// and in what the requester receives.
 
 use core::time::Duration;
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::test_support::FsmHandle;
 use fraktor_actor_kernel::kernel::actor::{
-  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, SchedulerSettings, StateTimeout,
+  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, SchedulerSettings, StateTimeout,
 };
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::message::Message;
@@ -96,6 +119,14 @@ struct Fixture {
   stop_from_state: Vec<Step>,
   m33: Vec<Step>,
   m34: Vec<Step>,
+  prior_state_mark: Vec<Step>,
+  g1: Vec<Step>,
+  m06: Vec<Step>,
+  stop_slot: Vec<Step>,
+  m13: Vec<Step>,
+  named_dispatch: Vec<Step>,
+  m31: Vec<Step>,
+  m32: Vec<Step>,
   timer_boundaries: Vec<TimerBoundary>,
 }
 
@@ -141,6 +172,10 @@ struct Compare {
   timers: Vec<String>,
   #[serde(default)]
   failure: String,
+  /// The deliveries of the named timer messages of the step, as (to, from);
+  /// only the run that starts the timer from a request has them.
+  #[serde(default)]
+  dispatch: Option<Vec<Vec<String>>>,
 }
 
 fn fixture() -> Fixture {
@@ -183,7 +218,11 @@ enum Kind {
   Unhandled,
 }
 
-type Cell = Arc<Mutex<Option<Instruction>>>;
+/// The instructions for the events of the current step, in order. The last
+/// one stays for any later event of the same step.
+type Cell = Arc<Mutex<VecDeque<Instruction>>>;
+/// The senders of the named timer messages the machine handled.
+type Senders = Arc<Mutex<Vec<ActorRef>>>;
 
 #[derive(Clone, Copy)]
 struct Ordinary;
@@ -193,6 +232,11 @@ struct Crash;
 struct NamedTimerMessage;
 #[derive(Clone, Copy)]
 struct StopFromState;
+#[derive(Clone, Copy)]
+struct StartFromRequest {
+  name: &'static str,
+  delay: Duration,
+}
 
 #[derive(Clone, Copy)]
 struct CancelAtDeadline {
@@ -244,7 +288,11 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
   if !(message.is::<Ordinary>() || message.is::<NamedTimerMessage>() || message.is::<StateTimeout>()) {
     return None;
   }
-  let instruction = cell.lock().unwrap().expect("the step leaves an instruction before the machine runs");
+  let instruction = {
+    let mut instructions = cell.lock().unwrap();
+    let next = if instructions.len() > 1 { instructions.pop_front() } else { instructions.front().copied() };
+    next.expect("the step leaves an instruction before the machine runs")
+  };
   let state = match instruction.kind {
     | Kind::Goto => FsmState::goto(instruction.target),
     | Kind::Stay => FsmState::stay(),
@@ -258,7 +306,12 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
 
 type TransitionCancel = Arc<Mutex<Option<CancelAtDeadline>>>;
 
-fn machine(cell: Cell, clock: ControlledClock, cancel_on_transition: TransitionCancel) -> Fsm<u8, ()> {
+fn machine(
+  cell: Cell,
+  clock: ControlledClock,
+  cancel_on_transition: TransitionCancel,
+  senders: Senders,
+) -> Fsm<u8, ()> {
   let mut fsm = Fsm::new();
   fsm.start_with(0, ());
   for (state, timeout) in
@@ -266,12 +319,20 @@ fn machine(cell: Cell, clock: ControlledClock, cancel_on_transition: TransitionC
   {
     let cell = Arc::clone(&cell);
     let clock = clock.clone();
+    let senders = Arc::clone(&senders);
     fsm.when_with_state_timeout(
       state,
       timeout,
-      move |_: &mut ActorContext<'_>, view: &FsmView<u8>, message: &Message, _: &()| {
+      move |context: &mut ActorContext<'_>, view: &FsmView<u8>, message: &Message, _: &()| {
         if let Some(cancel) = message.downcast_ref::<CancelAtDeadline>() {
           cancel.fail(view, &clock);
+        }
+        if let Some(request) = message.downcast_ref::<StartFromRequest>() {
+          view.start_single_timer(request.name, Message::new(NamedTimerMessage), request.delay);
+          return Some(FsmState::stay());
+        }
+        if message.is::<NamedTimerMessage>() {
+          senders.lock().unwrap().push(context.sender());
         }
         transition(&cell, message)
       },
@@ -293,6 +354,12 @@ struct World {
   cell: Cell,
   cancel_on_transition: TransitionCancel,
   fsm: TestFsmRef<u8, ()>,
+  /// Set by a step that leaves its message in the mailbox: the next step's
+  /// instruction goes behind the queued one instead of replacing it.
+  queued: bool,
+  senders: Senders,
+  requester: ActorRef,
+  requester_received: Arc<AtomicU64>,
 }
 
 impl World {
@@ -316,19 +383,33 @@ impl World {
     fraktor_actor::adaptor::attach_wait_driver(&system);
     let clock = ControlledClock(Arc::new(AtomicU64::new(0)));
     system.set_clock(Arc::new(clock.clone()));
-    let cell: Cell = Arc::new(Mutex::new(None));
+    let cell: Cell = Cell::default();
     let for_machine = Arc::clone(&cell);
     let cancel_on_transition = TransitionCancel::default();
     let machine_cancel = Arc::clone(&cancel_on_transition);
     let machine_clock = clock.clone();
+    let senders = Senders::default();
+    let machine_senders = Arc::clone(&senders);
     let fsm = TestFsmRef::new(&mut system, move || {
-      machine(Arc::clone(&for_machine), machine_clock.clone(), Arc::clone(&machine_cancel))
+      machine(
+        Arc::clone(&for_machine),
+        machine_clock.clone(),
+        Arc::clone(&machine_cancel),
+        Arc::clone(&machine_senders),
+      )
+    });
+    let requester_received = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&requester_received);
+    let requester = system.function_ref("requester", move |_: &ActorRef, message: Message| {
+      if message.is::<NamedTimerMessage>() {
+        counted.fetch_add(1, Ordering::SeqCst);
+      }
     });
     system.run_until_idle();
-    Self { system, clock, cell, cancel_on_transition, fsm }
+    Self { system, clock, cell, cancel_on_transition, fsm, queued: false, senders, requester, requester_received }
   }
 
-  fn instruct(&self, step: &Step) -> Result<(), String> {
+  fn instruct(&mut self, step: &Step) -> Result<(), String> {
     let picks = &step.picks;
     let kind = match picks.kind.as_str() {
       | "Goto" => Kind::Goto,
@@ -342,7 +423,11 @@ impl World {
       | "OverrideInfinite" => Some(FsmTimeout::Infinite),
       | other => return Err(format!("unexpected override {other:?}")),
     };
-    *self.cell.lock().unwrap() = Some(Instruction { kind, target: picks.target, timeout });
+    let mut instructions = self.cell.lock().unwrap();
+    if !std::mem::take(&mut self.queued) {
+      instructions.clear();
+    }
+    instructions.push_back(Instruction { kind, target: picks.target, timeout });
     Ok(())
   }
 
@@ -353,6 +438,8 @@ impl World {
 
   fn apply(&mut self, step: &Step) -> Result<&'static str, String> {
     self.clock.move_to(step.time)?;
+    self.senders.lock().unwrap().clear();
+    self.requester_received.store(0, Ordering::SeqCst);
     match step.step.as_str() {
       | "init" | "namedDue" | "stateDue" => {},
       | last if last.starts_with("drop") => {},
@@ -361,8 +448,24 @@ impl World {
         self.fsm.tell(Ordinary, self.system.dead_letters());
         self.system.run_until_idle();
       },
-      | "acceptNamed" | "acceptState" => {
+      | "acceptNamed" | "acceptState" | "receiveStateMark" => {
         self.instruct(step)?;
+        self.system.run_until_idle();
+      },
+      | "crashQueued" => {
+        // The failing message takes no instruction; the queued ones start here.
+        self.cell.lock().unwrap().clear();
+        self.fsm.tell(Crash, self.system.dead_letters());
+        self.queued = true;
+      },
+      | "ordinaryQueued" => {
+        self.instruct(step)?;
+        self.fsm.tell(Ordinary, self.system.dead_letters());
+        self.queued = true;
+      },
+      | "startFromRequest" => {
+        let request = StartFromRequest { name: Self::name(step)?, delay: Duration::from_millis(step.delay) };
+        self.fsm.tell(request, self.requester.clone());
         self.system.run_until_idle();
       },
       | "start:new" | "start:replace" => {
@@ -446,10 +549,37 @@ impl World {
     Ok(failure)
   }
 
+  /// Where the named timer messages of the step went: to the machine, from
+  /// the sender it read, and on to the requester.
+  fn dispatch(&self) -> Vec<Vec<String>> {
+    let dead_letters = self.system.dead_letters();
+    let mut deliveries: Vec<Vec<String>> = self
+      .senders
+      .lock()
+      .unwrap()
+      .iter()
+      .map(|sender| {
+        let from = if *sender == dead_letters {
+          "DeadLetters"
+        } else if *sender == self.requester {
+          "Starter"
+        } else {
+          "Machine"
+        };
+        vec!["Machine".to_string(), from.to_string()]
+      })
+      .collect();
+    for _ in 0..self.requester_received.load(Ordering::SeqCst) {
+      deliveries.push(vec!["Starter".to_string(), "Machine".to_string()]);
+    }
+    deliveries
+  }
+
   fn observe(&self, model: &Compare, failure: &str) -> Compare {
+    let dispatch = model.dispatch.as_ref().map(|_| self.dispatch());
     if self.system.is_actor_terminated(&self.fsm.actor_ref()) {
       // A stopped machine cannot be read. The action's result remains observable.
-      return Compare { alive: false, failure: failure.to_string(), ..model.clone() };
+      return Compare { alive: false, failure: failure.to_string(), dispatch, ..model.clone() };
     }
     Compare {
       alive: true,
@@ -457,6 +587,7 @@ impl World {
       st_active: self.fsm.is_state_timer_active(),
       timers: NAMES.iter().filter(|name| self.fsm.is_timer_active(name)).map(|name| name.to_string()).collect(),
       failure: failure.to_string(),
+      dispatch,
     }
   }
 }
@@ -484,6 +615,9 @@ fn replay(trace: Vec<Step>, tick_ms: u64, progress: &Progress) -> Result<(), Box
   for (index, step) in trace.into_iter().enumerate() {
     *progress.lock().unwrap() = format!("step {index} ({}) at {} ms", step.step, step.time);
     let failure = world.apply(&step).unwrap_or_else(|error| panic!("step {index} ({}): {error}", step.step));
+    if step.step.ends_with("Queued") {
+      continue;
+    }
     let observed = world.observe(&step.compare, failure);
     if observed != step.compare {
       return Err(Box::new(Difference { index, action: step.step, observed, expected: step.compare }));
@@ -595,4 +729,102 @@ fn fsm_timing_rejects_stop_reason_mutants() {
   assert_eq!((m34.index, m34.action.as_str()), (3, "stopFromState"));
   assert!(!m34.observed.alive);
   assert!(m34.expected.alive);
+}
+
+/// Replays a run of `init`, `ordinary` and `stop` steps on the machine as a
+/// plain actor with an `FsmHandle` of the test's own, which still reads the
+/// state timer slot once the machine has stopped.
+fn replay_on_handle(trace: Vec<Step>) -> Result<(), Box<Difference>> {
+  let mut system =
+    ActorSystem::with_failure_catcher("FsmTimingHandle", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+  let clock = ControlledClock(Arc::new(AtomicU64::new(0)));
+  system.set_clock(Arc::new(clock.clone()));
+  let cell = Cell::default();
+  let handle: FsmHandle<u8, ()> = FsmHandle::new();
+  let (for_machine, attached, machine_clock) = (Arc::clone(&cell), handle.clone(), clock.clone());
+  let actor = system.actor_of(Props::new(move || {
+    let mut fsm =
+      machine(Arc::clone(&for_machine), machine_clock.clone(), TransitionCancel::default(), Senders::default());
+    fsm.attach_handle(attached.clone());
+    fsm
+  }));
+  system.run_until_idle();
+  let mut result = Ok(());
+  for (index, step) in trace.into_iter().enumerate() {
+    clock.move_to(step.time).unwrap_or_else(|error| panic!("step {index}: {error}"));
+    match step.step.as_str() {
+      | "init" => {},
+      | "ordinary" => {
+        let picks = &step.picks;
+        assert_eq!((picks.kind.as_str(), picks.ov.as_str()), ("Goto", "NoOverride"), "step {index}");
+        *cell.lock().unwrap() = VecDeque::from([Instruction { kind: Kind::Goto, target: picks.target, timeout: None }]);
+        actor.tell(Ordinary, system.dead_letters());
+        system.run_until_idle();
+      },
+      | "stop" => {
+        system.stop(&actor);
+        system.run_until_idle();
+      },
+      | other => panic!("step {index}: the handle replay does not take `{other}`"),
+    }
+    let alive = !system.is_actor_terminated(&actor);
+    let observed = Compare {
+      alive,
+      // The snapshot of a stopped machine is gone; its slot is not.
+      state: if alive { handle.state_name().expect("a running machine has a state") } else { step.compare.state },
+      st_active: handle.is_state_timer_active(),
+      timers: NAMES.iter().filter(|name| handle.is_timer_active(name)).map(|name| name.to_string()).collect(),
+      failure: String::new(),
+      dispatch: None,
+    };
+    if observed != step.compare {
+      result = Err(Box::new(Difference { index, action: step.step, observed, expected: step.compare }));
+      break;
+    }
+  }
+  drop(system.terminate());
+  system.run_until_idle();
+  result
+}
+
+/// The replay of `positive` passes, and the replay of each mutant departs at
+/// its last step, where the machine shows the positive run's state.
+fn rejects_at_the_last_step(
+  label: &str,
+  positive: &[Step],
+  mutant: Vec<Step>,
+  replay: impl Fn(Vec<Step>) -> Result<(), Box<Difference>>,
+) {
+  let index = mutant.len() - 1;
+  let expected = mutant[index].compare.clone();
+  let Err(difference) = replay(mutant) else {
+    panic!("{label}: the machine follows the mutant");
+  };
+  assert_eq!((difference.index, difference.action.as_str()), (index, positive[index].step.as_str()), "{label}");
+  assert_eq!(difference.observed, positive[index].compare, "{label}");
+  assert_eq!(difference.expected, expected, "{label}");
+}
+
+#[test]
+fn fsm_timing_replays_the_runs_of_the_fixes() {
+  let fixture = fixture();
+  replay_within_limit("restartAcceptsPriorStateMarkInUnarmedStateTest", fixture.prior_state_mark).unwrap();
+  replay_on_handle(fixture.stop_slot).unwrap();
+  replay_within_limit("namedPayloadOnlyAtMachineTest", fixture.named_dispatch).unwrap();
+}
+
+#[test]
+fn fsm_timing_rejects_the_shapes_before_the_fixes() {
+  let fixture = fixture();
+  let in_world = |trace| replay_within_limit("a mutant of a fix", trace);
+  // #356: the guard on the slot drops the prior instance's mark.
+  rejects_at_the_last_step("G1", &fixture.prior_state_mark, fixture.g1, in_world);
+  // #424: the instance check drops it.
+  rejects_at_the_last_step("M06", &fixture.prior_state_mark, fixture.m06, in_world);
+  // #361: the stop clears the slot.
+  rejects_at_the_last_step("M13", &fixture.stop_slot, fixture.m13, replay_on_handle);
+  // #369: the machine reads the requester as the sender, or the message goes
+  // on to the requester.
+  rejects_at_the_last_step("M31", &fixture.named_dispatch, fixture.m31, in_world);
+  rejects_at_the_last_step("M32", &fixture.named_dispatch, fixture.m32, in_world);
 }

@@ -1348,6 +1348,20 @@ module fsm_timing {
           and invariant
       )
 
+  // #356, #424: a prior instance's state mark whose generation matches is
+  // accepted although the new instance has no state timer armed
+  // (`FSM.scala:818-821` checks the generation only). The replay queues the
+  // ordinary message behind the failure and the mark behind both.
+  run restartAcceptsPriorStateMarkInUnarmedStateTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(stateTimerDue)
+      .then(restartActor)
+      .then(receiveOrdinary(Goto, SNoTimeout, NoOverride))
+      .expect(stateGen == 1 and not(stActive) and invariant)
+      .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SWithTimeoutB, OverrideInfinite))
+      .expect(lastAction == "acceptState" and lastAcceptedStateInst == 0 and state == SWithTimeoutB and invariant)
+
   // #424 control: a prior instance's queued state timeout mark with a
   // different generation (`1 != 0`) is dropped after restart.
   run restartDropsOldStateMarkWhenGenDiffersTest =
