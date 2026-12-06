@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Run real check_pr_queue.py processes against a temporary queue (#1317)."""
+"""Run real heavy-queue processes against a temporary queue (#1317).
+
+HEAVY_QUEUE_UNDER_TEST points the suite at another copy, such as
+~/.local/bin/heavy-queue.
+"""
 
 from __future__ import annotations
 
+import fcntl
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,8 +20,9 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 
-QUEUE = Path(__file__).resolve().parent / "check_pr_queue.py"
-# Records its start, then holds its slot until the test creates release-<name>.
+QUEUE = Path(os.environ.get("HEAVY_QUEUE_UNDER_TEST") or Path(__file__).resolve().parent / "check_pr_queue.py")
+# Records its start, holds its slot until the test creates release-<name>, then
+# creates done-<name>.
 WORK = (
     "import os, sys, time\n"
     "log, name = sys.argv[1], sys.argv[2]\n"
@@ -22,6 +30,7 @@ WORK = (
     "release = os.path.join(os.path.dirname(log), 'release-' + name)\n"
     "while not os.path.exists(release):\n"
     "    time.sleep(0.05)\n"
+    "open(os.path.join(os.path.dirname(log), 'done-' + name), 'w').close()\n"
 )
 TIMEOUT = 30.0
 
@@ -41,25 +50,39 @@ class CheckPrQueueTest(unittest.TestCase):
         self.workspace = Path(temporary.name)
         self.queue = self.workspace / "queue"
         self.log = self.workspace / "started.log"
+        self.config = self.workspace / "slots"
         self.processes: list[subprocess.Popen] = []
         self.addCleanup(self.release_all)
 
-    def env(self, slots: int) -> dict[str, str]:
-        return {
-            **os.environ,
-            "FRAKTOR_CHECK_PR_QUEUE_DIR": str(self.queue),
-            "FRAKTOR_CHECK_PR_SLOTS": str(slots),
+    def env(self, slots: int | None) -> dict[str, str]:
+        env = {
+            name: value for name, value in os.environ.items()
+            if name not in (
+                "HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "HEAVY_QUEUE_CONFIG",
+                "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR",
+            )
         }
+        env["HEAVY_QUEUE_DIR"] = str(self.queue)
+        env["HEAVY_QUEUE_CONFIG"] = str(self.config)
+        if slots is not None:
+            env["HEAVY_QUEUE_SLOTS"] = str(slots)
+        return env
+
+    def set_machine_limit(self, slots: int) -> None:
+        self.config.write_text(f"{slots}\n", encoding="utf-8")
 
     def tickets(self) -> int:
         return len(list(self.queue.glob("*.ticket"))) if self.queue.is_dir() else 0
 
-    def start(self, name: str, slots: int) -> subprocess.Popen:
+    def start(
+        self, name: str, slots: int | None, exclusive: bool = False, env: dict[str, str] | None = None,
+    ) -> subprocess.Popen:
         expected = self.tickets() + 1
+        flags = ["--exclusive"] if exclusive else []
         with self.stderr(name).open("w", encoding="utf-8") as stderr:
             process = subprocess.Popen(
-                [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
-                env=self.env(slots), stderr=stderr,
+                [sys.executable, str(QUEUE), "run", *flags, "--", sys.executable, "-c", WORK, str(self.log), name],
+                env=env or self.env(slots), stderr=stderr,
             )
         self.processes.append(process)
         wait_until(lambda: self.tickets() == expected)
@@ -78,7 +101,7 @@ class CheckPrQueueTest(unittest.TestCase):
         (self.workspace / f"release-{name}").touch()
 
     def release_all(self) -> None:
-        for name in "abc":
+        for name in "abcd":
             self.release(name)
         for process in self.processes:
             process.wait(timeout=TIMEOUT)
@@ -90,8 +113,8 @@ class CheckPrQueueTest(unittest.TestCase):
     def test_limit_one_runs_one_at_a_time_in_enqueue_order(self) -> None:
         a, b, c = (self.start(name, slots=1) for name in "abc")
         wait_until(lambda: self.started() == ["a"])
-        wait_until(lambda: "順番待ち 1 番目（同時実行の上限 1" in self.reported("b"))
-        wait_until(lambda: "順番待ち 2 番目" in self.reported("c"))
+        wait_until(lambda: "順番待ち（前に 1 本、同時実行の上限 1" in self.reported("b"))
+        wait_until(lambda: "順番待ち（前に 2 本" in self.reported("c"))
         self.assertEqual(self.started(), ["a"])
         self.assertIn(f"pid {a.pid}", self.reported("c"))
         self.release("a")
@@ -109,7 +132,7 @@ class CheckPrQueueTest(unittest.TestCase):
         for name in "abc":
             self.start(name, slots=2)
         wait_until(lambda: sorted(self.started()) == ["a", "b"])
-        wait_until(lambda: "順番待ち 1 番目（同時実行の上限 2" in self.reported("c"))
+        wait_until(lambda: "順番待ち（前に 2 本、同時実行の上限 2" in self.reported("c"))
         self.assertEqual(sorted(self.started()), ["a", "b"])
 
     def test_ticket_of_a_dead_owner_is_removed_instead_of_blocking(self) -> None:
@@ -130,7 +153,7 @@ class CheckPrQueueTest(unittest.TestCase):
         wait_until(lambda: self.started() == ["a"])
         (self.queue / ".sequence").write_text("", encoding="utf-8")
         self.start("b", slots=1)
-        wait_until(lambda: "順番待ち 1 番目" in self.reported("b"))
+        wait_until(lambda: "順番待ち（前に 1 本" in self.reported("b"))
         self.assertEqual(self.started(), ["a"])
 
     def test_status_lists_running_and_waiting_runs(self) -> None:
@@ -150,6 +173,223 @@ class CheckPrQueueTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 3)
 
+
+    def test_default_limit_is_three(self) -> None:
+        for name in "abcd":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+        wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
+        self.assertEqual(sorted(self.started()), ["a", "b", "c"])
+
+    def test_fraktor_check_pr_slots_is_read_when_the_generic_name_is_unset(self) -> None:
+        env = {**self.env(None), "FRAKTOR_CHECK_PR_SLOTS": "2"}
+        self.start("a", slots=None, env=env)
+        self.start("b", slots=None, env=env)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+
+    def test_exclusive_run_waits_until_the_running_ones_end(self) -> None:
+        self.start("a", slots=2)
+        self.start("b", slots=2)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        self.start("c", slots=2, exclusive=True)
+        wait_until(lambda: "順番待ち（前に 2 本" in self.reported("c"))
+        self.release("a")
+        wait_until(lambda: "順番待ち（前に 1 本" in self.reported("c"))
+        self.assertEqual(sorted(self.started()), ["a", "b"])
+        self.release("b")
+        wait_until(lambda: self.started()[-1:] == ["c"])
+
+    def test_nothing_runs_beside_an_exclusive_run_and_nothing_overtakes_it(self) -> None:
+        self.start("a", slots=3)
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b", slots=3, exclusive=True)
+        self.start("c", slots=3)
+        wait_until(lambda: "[独占]" in self.reported("c"))
+        self.assertEqual(self.started(), ["a"])
+        self.release("a")
+        wait_until(lambda: self.started() == ["a", "b"])
+        wait_until(lambda: "前に 1 本" in self.reported("c") and self.reported("c").count("前の札") >= 2)
+        self.assertEqual(self.started(), ["a", "b"])
+        self.release("b")
+        wait_until(lambda: self.started() == ["a", "b", "c"])
+
+    def test_killed_queue_process_gives_its_slot_back(self) -> None:
+        a = self.start("a", slots=1)
+        self.start("b", slots=1, exclusive=True)
+        wait_until(lambda: self.started() == ["a"])
+        os.kill(a.pid, signal.SIGKILL)
+        a.wait(timeout=TIMEOUT)
+        wait_until(lambda: self.started() == ["a", "b"])
+        self.assertEqual(self.tickets(), 1)
+        # The command of the killed queue process is an orphan no cleanup waits for.
+        self.release("a")
+        wait_until(lambda: (self.workspace / "done-a").exists())
+
+    def test_status_marks_an_exclusive_ticket(self) -> None:
+        a = self.start("a", slots=1, exclusive=True)
+        listing = subprocess.run(
+            [sys.executable, str(QUEUE), "status"], env=self.env(1),
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn("[独占]", listing)
+
+    def test_run_nested_in_a_running_command_does_not_wait_for_its_parent(self) -> None:
+        nested = [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", "raise SystemExit(3)"]
+        result = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--exclusive", "--", *nested],
+            env=self.env(1), capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(result.stderr, "")
+
+    def test_status_judges_each_ticket_by_its_own_request(self) -> None:
+        a = self.start("a", slots=1)
+        b = self.start("b", slots=2)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        listing = subprocess.run(
+            [sys.executable, str(QUEUE), "status"], env=self.env(1),
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn(f"実行中: pid {b.pid}", listing)
+
+    def test_status_does_not_judge_a_ticket_of_an_older_copy(self) -> None:
+        self.queue.mkdir()
+        legacy = self.queue / f"{1:020d}-{os.getpid()}.ticket"
+        legacy.write_text(f'{{"pid": {os.getpid()}, "worktree": "/old", "enqueued": 0}}', encoding="utf-8")
+        with legacy.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            listing = subprocess.run(
+                [sys.executable, str(QUEUE), "status"], env=self.env(1),
+                capture_output=True, text=True, check=True,
+            ).stdout
+        self.assertIn("旧版の札（実行中か順番待ちかは分からない）: pid", listing)
+        self.assertNotIn("実行中: pid", listing)
+
+    def fake_cargo(self, name: str) -> tuple[list[str], dict[str, str], Path]:
+        """Return a command named cargo that creates `started` and sleeps, its env and its directory.
+
+        It is the Python interpreter under the name cargo: macOS kills copies of
+        system binaries such as /bin/sleep, and a hard link keeps the signature.
+        """
+        directory = (self.workspace / name).resolve()
+        directory.mkdir()
+        cargo = directory / "cargo"
+        interpreter = os.path.realpath(sys.executable)
+        try:
+            os.link(interpreter, cargo)
+        except OSError:
+            shutil.copy2(interpreter, cargo)
+        env = {**self.env(1), "PYTHONHOME": sys.base_prefix}
+        sleep = "open('started', 'w').close(); import time; time.sleep(30)"
+        return [str(cargo), "-c", sleep], env, directory
+
+    def status_listing(self) -> str:
+        return subprocess.run(
+            [sys.executable, str(QUEUE), "status"], env=self.env(1),
+            capture_output=True, text=True, check=True,
+        ).stdout
+
+    def test_status_lists_cargo_running_outside_the_queue(self) -> None:
+        command, env, directory = self.fake_cargo("outside")
+        cargo = subprocess.Popen(command, env=env, cwd=directory)
+        self.addCleanup(cargo.wait)
+        self.addCleanup(cargo.kill)
+        wait_until(lambda: f"列の外: pid {cargo.pid} cargo {directory}" in self.status_listing())
+
+    def test_status_does_not_list_cargo_started_under_a_ticket(self) -> None:
+        command, env, directory = self.fake_cargo("inside")
+        outside_command, outside_env, outside = self.fake_cargo("outside")
+        queued = subprocess.Popen([sys.executable, str(QUEUE), "run", "--", *command], env=env, cwd=directory)
+        self.addCleanup(queued.wait)
+        self.addCleanup(queued.terminate)
+        control = subprocess.Popen(outside_command, env=outside_env, cwd=outside)
+        self.addCleanup(control.wait)
+        self.addCleanup(control.kill)
+        wait_until(lambda: (directory / "started").exists() and (outside / "started").exists())
+        wait_until(lambda: f"cargo {outside}" in self.status_listing())
+        self.assertNotIn(f"cargo {directory}", self.status_listing())
+
+    def test_raising_the_machine_limit_starts_a_ticket_already_waiting(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a", slots=None)
+        self.start("b", slots=None)
+        wait_until(lambda: self.started() == ["a"])
+        wait_until(lambda: "同時実行の上限 1" in self.reported("b"))
+        self.set_machine_limit(2)
+        wait_until(lambda: self.started() == ["a", "b"])
+
+    def test_lowering_the_machine_limit_starts_nothing_new(self) -> None:
+        self.set_machine_limit(2)
+        for name in "abc":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        self.set_machine_limit(1)
+        wait_until(lambda: "同時実行の上限 1" in self.reported("c"))
+        self.release("a")
+        wait_until(lambda: "前に 1 本、同時実行の上限 1" in self.reported("c"))
+        self.assertEqual(sorted(self.started()), ["a", "b"])
+        self.release("b")
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+
+    def test_a_request_above_the_machine_limit_does_not_raise_it(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a", slots=3)
+        self.start("b", slots=3)
+        wait_until(lambda: self.started() == ["a"])
+        wait_until(lambda: "同時実行の上限 1" in self.reported("b"))
+        self.assertEqual(self.started(), ["a"])
+
+    def test_a_broken_limit_file_means_the_default(self) -> None:
+        self.config.write_text("many\n", encoding="utf-8")
+        for name in "abcd":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+        wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
+
+    def test_exclusive_run_nested_in_a_normal_slot_is_refused(self) -> None:
+        nested = [sys.executable, str(QUEUE), "run", "--exclusive", "--", sys.executable, "-c", "raise SystemExit(0)"]
+        result = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--", *nested],
+            env=self.env(2), capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--exclusive は通常の枠の中からは走らせられません", result.stderr)
+
+    def test_a_held_ticket_that_is_gone_does_not_skip_the_queue(self) -> None:
+        self.start("a", slots=1, exclusive=True)
+        wait_until(lambda: self.started() == ["a"])
+        stale = {**self.env(1), "HEAVY_QUEUE_HELD": str((self.queue / f"{1:020d}-1.ticket").resolve())}
+        self.start("b", slots=1, env=stale)
+        wait_until(lambda: "順番待ち（前に 1 本" in self.reported("b"))
+        self.assertEqual(self.started(), ["a"])
+
+    def test_status_keeps_showing_started_runs_after_the_limit_drops(self) -> None:
+        self.set_machine_limit(2)
+        a = self.start("a", slots=None)
+        b = self.start("b", slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b"])
+        self.set_machine_limit(1)
+        listing = self.status_listing()
+        self.assertIn(f"実行中: pid {a.pid}", listing)
+        self.assertIn(f"実行中: pid {b.pid}", listing)
+
+    def test_a_limit_file_with_non_ascii_digits_means_the_default(self) -> None:
+        self.config.write_text("\u00b2\n", encoding="utf-8")
+        for name in "abcd":
+            self.start(name, slots=None)
+        wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
+        wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
+
+    def test_a_requested_limit_with_non_ascii_digits_is_refused_with_a_message(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--", sys.executable, "-c", "pass"],
+            env={**self.env(None), "HEAVY_QUEUE_SLOTS": "\u00b2"}, capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("1 以上の整数にしてください", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

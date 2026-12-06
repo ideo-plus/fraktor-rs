@@ -236,7 +236,7 @@ fn attach_debug_observers(system: &mut ActorSystem) -> (CapturedLog, CapturedLog
   let collector = system
     .actor_of_named(Props::new(move || DebugCollectorActor { events: Arc::clone(&collector_events) }), "collector")
     .unwrap();
-  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<Debug>()));
   system.set_event_sink(Arc::new(RecordingDebugSink { events: Arc::clone(&sink_events) }));
   system.run_until_idle();
   (stream_events, sink_events)

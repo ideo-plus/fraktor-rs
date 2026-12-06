@@ -119,7 +119,7 @@ fn exercise(system_branch: bool, relay: bool, initialize: bool) {
       errors_in.lock().unwrap().push(error.clone());
     }
   });
-  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()));
 
   let weak = system.downgrade();
   let sibling = weak
@@ -288,7 +288,7 @@ fn exercise_post_restart(system_branch: bool) {
       captured.lock().unwrap().push(error.clone());
     }
   });
-  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()));
 
   let trace = Trace::default();
   let selected = trace.clone();

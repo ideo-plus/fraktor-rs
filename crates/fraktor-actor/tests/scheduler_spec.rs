@@ -120,7 +120,7 @@ fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<RecordedError>>> {
       });
     }
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<LogError>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<LogError>()));
   system.run_until_idle();
   errors
 }
@@ -990,7 +990,7 @@ fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()));
   let exec = system.default_task_executor();
 
   let _handle = mode

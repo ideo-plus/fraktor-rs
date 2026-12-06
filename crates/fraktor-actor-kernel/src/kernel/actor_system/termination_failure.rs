@@ -31,12 +31,12 @@ use core::fmt;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TerminationFailure {
   cause_name: String,
-  message: String,
+  message: Option<String>,
 }
 
 impl TerminationFailure {
-  pub(crate) fn new(cause_name: impl Into<String>, message: impl Into<String>) -> Self {
-    Self { cause_name: cause_name.into(), message: message.into() }
+  pub(crate) fn new(cause_name: impl Into<String>, message: Option<&str>) -> Self {
+    Self { cause_name: cause_name.into(), message: message.map(String::from) }
   }
 
   /// Returns the name of the failure's cause, such as `ActorKilledException`.
@@ -44,15 +44,19 @@ impl TerminationFailure {
     &self.cause_name
   }
 
-  /// Returns the message the failure carried, such as `Kill`.
-  pub fn message(&self) -> &str {
-    &self.message
+  /// Returns the message the failure carried, such as `Kill`, or `None`
+  /// when it carried none (Pekko's `getMessage` is `null`).
+  pub fn message(&self) -> Option<&str> {
+    self.message.as_deref()
   }
 }
 
 impl fmt::Display for TerminationFailure {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(formatter, "actor system root guardian failed: {} ({})", self.cause_name, self.message)
+    match &self.message {
+      | Some(message) => write!(formatter, "actor system root guardian failed: {} ({message})", self.cause_name),
+      | None => write!(formatter, "actor system root guardian failed: {}", self.cause_name),
+    }
   }
 }
 

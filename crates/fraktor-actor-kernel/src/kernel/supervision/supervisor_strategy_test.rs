@@ -17,7 +17,6 @@
 //! Unit tests for [`SupervisorStrategy`](super::SupervisorStrategy).
 
 use alloc::format;
-use alloc::string::String;
 use alloc::sync::Arc;
 
 use crate::kernel::actor_path::ActorPath;
@@ -36,7 +35,7 @@ use core::time::Duration;
 
 /// Builds a handle the decider tests pass in place of a failing child.
 fn cause_of(kind: FailureKind) -> FailureCause {
-  FailureCause::thrown(kind, String::new(), None)
+  FailureCause::thrown(kind, None, None)
 }
 
 fn child_ref(name: &str) -> ActorRef {

@@ -41,7 +41,7 @@ fn dead_letter_logs(limit: DeadLetterLogLimit, messages: i32) -> Vec<String> {
   let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
-  system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()).unwrap();
+  system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
   let actor = system.actor_of(echo_actor_props());
   system.stop(&actor);
   system.run_until_idle();
@@ -78,7 +78,7 @@ fn explicitly_started_off_listener_is_registered_without_subscriptions() {
 
   let stream = system.event_stream();
   for class in [EventClass::of::<DeadLetter>(), EventClass::of::<Dropped>(), EventClass::of::<UnhandledMessage>()] {
-    assert!(!stream.unsubscribe(Some(listener.clone()), class).unwrap(), "the Off listener subscribed to {class}");
+    assert!(!stream.unsubscribe(Some(listener.clone()), class), "the Off listener subscribed to {class}");
   }
 }
 
@@ -115,7 +115,7 @@ impl ListenerRestart {
         logs.fetch_add(1, Ordering::SeqCst);
       }
     });
-    system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()).unwrap();
+    system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
     Self { kit: TestKit::new(system), settings, final_logs }
   }
 

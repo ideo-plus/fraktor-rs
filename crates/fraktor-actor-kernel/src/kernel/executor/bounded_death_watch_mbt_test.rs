@@ -64,7 +64,7 @@ impl Replay {
         refused_log.fetch_add(1, Ordering::Relaxed);
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+    system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>());
     system.run_until_idle();
 
     Self { system, boundary, watcher, watchee, received, refused }

@@ -295,7 +295,7 @@ fn stopping_a_parent_drops_its_replaced_restart_wait_reason_outside_the_executor
       child: parent.clone(),
       kind: crate::kernel::supervision::FailureKind::MessageHandling,
       cause_name: "RuntimeException",
-      message: String::from("boom"),
+      message: Some(String::from("boom")),
       cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
       cause_payload: Some(cause),
       original_actor: None,

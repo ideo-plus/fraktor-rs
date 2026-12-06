@@ -234,11 +234,7 @@ impl EventStreamInitDriver {
 
   fn subscribe_add(&mut self, c: i64, s: i64) -> Result {
     let world = self.world()?;
-    world
-      .stream
-      .bus
-      .subscribe(Some(world.subscriber(s)?), EventClass::of::<i32>())
-      .map_err(|_| std::io::Error::other("the subscriber is not null"))?;
+    world.stream.bus.subscribe(Some(world.subscriber(s)?), EventClass::of::<i32>());
     self.adding.insert(c, s);
     Ok(())
   }

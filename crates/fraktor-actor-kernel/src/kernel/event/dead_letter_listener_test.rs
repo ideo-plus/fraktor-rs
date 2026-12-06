@@ -141,7 +141,7 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
   });
   let stream = system.event_stream();
-  assert!(stream.subscribe(Some(probe), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(probe), EventClass::of::<Info>()));
 
   let sender = system.dead_letters();
   let root = sender.path().parent();

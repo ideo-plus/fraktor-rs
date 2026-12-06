@@ -145,7 +145,7 @@ impl World {
         captured.lock().unwrap().push(error.message().to_string());
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>()).expect("subscribe error listener");
+    system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>());
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     let replies = log.clone();
     let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {

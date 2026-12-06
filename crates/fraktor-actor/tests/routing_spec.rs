@@ -294,7 +294,7 @@ fn default_to_all_for_one_always_escalate_strategy() {
     .with_decider({
       let received = Arc::clone(&received);
       move |_, cause| {
-        received.lock().unwrap().push(Received::Text(cause.message().to_string()));
+        received.lock().unwrap().push(Received::Text(cause.message().expect("the failure carries text").to_string()));
         Directive::Restart
       }
     });

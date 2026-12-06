@@ -18,7 +18,7 @@ fn stopping_a_subscriber_after_dropping_its_bus_does_not_publish_bus_debug() {
       }
     })
   };
-  assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()));
   let subscriber = system.function_ref("subscriber", |_, _| {});
   let classifier = system.dead_letters();
   let mut bus = ActorEventBus::new(system.downgrade(), stream.clone(), "DroppedBusDebug.Bus", true, {

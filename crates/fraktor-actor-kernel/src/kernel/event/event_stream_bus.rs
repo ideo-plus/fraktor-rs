@@ -29,7 +29,6 @@ use spin::Mutex;
 
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
-use crate::kernel::event::NullSubscriber;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
@@ -94,15 +93,20 @@ impl EventStreamBus {
   /// and to every known subclass channel, and the call answers whether the
   /// table changed. A repeated subscription answers `false`.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`NullSubscriber`] when `subscriber` is `None`, which is the
-  /// `IllegalArgumentException` Pekko throws for a null subscriber.
-  pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> Result<bool, NullSubscriber> {
-    let Some(subscriber) = subscriber else {
-      return Err(NullSubscriber);
-    };
-    Ok(self.state.lock().subscribe(&subscriber, event_class))
+  /// Panics with `subscriber is null` when `subscriber` is `None`, as Pekko
+  /// throws `IllegalArgumentException` for a null subscriber.
+  pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
+    let subscriber = Self::require_subscriber(subscriber);
+    self.state.lock().subscribe(&subscriber, event_class)
+  }
+
+  /// Returns `subscriber`, or panics as Pekko's `EventStream` throws
+  /// `IllegalArgumentException("subscriber is null")` for a null one
+  /// (`event/EventStream.scala:61`, 72, 85).
+  pub(crate) fn require_subscriber(subscriber: Option<ActorRef>) -> ActorRef {
+    subscriber.unwrap_or_else(|| panic!("subscriber is null"))
   }
 
   /// Removes the subscription of `subscriber` from `event_class`.

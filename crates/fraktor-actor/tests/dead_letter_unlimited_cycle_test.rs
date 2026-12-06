@@ -155,7 +155,7 @@ fn unlimited_stopped_info_subscriber_before_unsubscriber_notice_does_not_cycle()
   system.run_until_idle();
 
   let stream = system.event_stream();
-  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<Info>()));
 
   target.tell("trigger", system.dead_letters());
   system.run_until_idle();
@@ -166,7 +166,7 @@ fn unlimited_stopped_info_subscriber_before_unsubscriber_notice_does_not_cycle()
     trampoline.executed()
   );
   assert!(
-    stream.subscribe(Some(target), EventClass::of::<Info>()).unwrap(),
+    stream.subscribe(Some(target), EventClass::of::<Info>()),
     "stopped Info subscriber must be unsubscribed after convergence"
   );
 }
@@ -182,8 +182,8 @@ fn unlimited_stopped_info_subscriber_with_debug_stream_does_not_cycle() {
   system.run_until_idle();
 
   let system_stream = system.event_stream();
-  assert!(debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()).unwrap());
-  assert!(system_stream.subscribe(Some(target.clone()), EventClass::of::<Info>()).unwrap());
+  assert!(debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()));
+  assert!(system_stream.subscribe(Some(target.clone()), EventClass::of::<Info>()));
 
   target.tell("trigger", system.dead_letters());
   system.run_until_idle();
@@ -194,11 +194,11 @@ fn unlimited_stopped_info_subscriber_with_debug_stream_does_not_cycle() {
     trampoline.executed()
   );
   assert!(
-    debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()).unwrap(),
+    debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()),
     "stopped Debug subscriber must be unsubscribed via CompleteDebug after convergence"
   );
   assert!(
-    system_stream.subscribe(Some(target), EventClass::of::<Info>()).unwrap(),
+    system_stream.subscribe(Some(target), EventClass::of::<Info>()),
     "stopped Info subscriber must be unsubscribed after convergence"
   );
 }
@@ -211,8 +211,8 @@ fn unlimited_debug_unsubscriber_termination_with_info_subscriber_does_not_cycle(
 
   let target = system.actor_of(sink_props());
   let system_stream = system.event_stream();
-  assert!(debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()).unwrap());
-  assert!(system_stream.subscribe(Some(target.clone()), EventClass::of::<Info>()).unwrap());
+  assert!(debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()));
+  assert!(system_stream.subscribe(Some(target.clone()), EventClass::of::<Info>()));
   system.run_until_idle();
 
   assert!(!trampoline.exceeded(), "unexpected trampoline budget overflow during watch setup");
@@ -226,11 +226,11 @@ fn unlimited_debug_unsubscriber_termination_with_info_subscriber_does_not_cycle(
     trampoline.executed()
   );
   assert!(
-    debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()).unwrap(),
+    debug_stream.subscribe(Some(target.clone()), EventClass::of::<Debug>()),
     "terminated subscriber must be unsubscribed from debug stream"
   );
   assert!(
-    system_stream.subscribe(Some(target), EventClass::of::<Info>()).unwrap(),
+    system_stream.subscribe(Some(target), EventClass::of::<Info>()),
     "terminated subscriber must be unsubscribed from system stream"
   );
 }
@@ -245,13 +245,13 @@ fn count_limit_with_stopped_info_subscriber_converges_within_budget() {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
   let stream = system.event_stream();
-  assert!(stream.subscribe(Some(observer), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(observer), EventClass::of::<Info>()));
 
   let target = system.actor_of(sink_props());
   system.stop(&target);
   system.run_until_idle();
 
-  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<Info>()));
 
   target.tell("trigger", system.dead_letters());
   system.run_until_idle();
@@ -263,7 +263,7 @@ fn count_limit_with_stopped_info_subscriber_converges_within_budget() {
   );
   assert_eq!(seen.lock().unwrap().len(), 2, "Count(2) must stop logging after two dead letters");
   assert!(
-    stream.subscribe(Some(target), EventClass::of::<Info>()).unwrap(),
+    stream.subscribe(Some(target), EventClass::of::<Info>()),
     "stopped Info subscriber must be unsubscribed once idle"
   );
 }
@@ -277,7 +277,7 @@ fn unlimited_delivers_dead_letter_info_to_live_subscriber() {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
   let stream = system.event_stream();
-  assert!(stream.subscribe(Some(observer), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(observer), EventClass::of::<Info>()));
 
   let target = system.actor_of(sink_props());
   system.stop(&target);

@@ -78,7 +78,7 @@ fn subscribe_errors(system: &mut ActorSystem) -> SeenErrors {
       });
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the error recorder subscribes");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   seen
 }
 
@@ -90,10 +90,7 @@ fn subscribe_unhandled(system: &mut ActorSystem) -> SeenUnhandled {
       sink.lock().unwrap().push(unhandled.clone());
     }
   });
-  system
-    .event_stream()
-    .subscribe(Some(listener), EventClass::of::<UnhandledMessage>())
-    .expect("the unhandled recorder subscribes");
+  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
   seen
 }
 

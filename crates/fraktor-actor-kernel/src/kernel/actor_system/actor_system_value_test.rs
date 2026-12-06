@@ -3124,9 +3124,9 @@ fn subscription_debug_texts(setup: ActorSystemSetup) -> Vec<String> {
   let other = system.function_ref("other", |_sender: &ActorRef, _message: Message| {});
   let stream = system.event_stream();
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
-  assert!(stream.subscribe(Some(recorder), debug_channel).expect("the recorder is not null"));
+  assert!(stream.subscribe(Some(recorder), debug_channel));
   let subscribing = alloc::format!("subscribing {} to channel", other.path());
-  assert!(stream.subscribe(Some(other), crate::kernel::event::EventClass::any()).expect("the reference is not null"));
+  assert!(stream.subscribe(Some(other), crate::kernel::event::EventClass::any()));
   system.run_until_idle();
   let texts = seen.lock().unwrap().iter().filter(|text| text.starts_with(&subscribing)).cloned().collect();
   system.terminate();

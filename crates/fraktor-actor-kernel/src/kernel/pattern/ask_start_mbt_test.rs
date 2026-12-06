@@ -105,7 +105,7 @@ impl Fixture {
         *counted.lock() += 1;
       }
     });
-    if system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()) != Ok(true) {
+    if !system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()) {
       return Err(IllegalStateException::new("the dead letter listener was not subscribed".into()).into());
     }
     let received = Arc::new(Mutex::new(Received::default()));

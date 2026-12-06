@@ -115,7 +115,7 @@ impl World {
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let (collector, dead) = recorder::<DeadLetter>(&mut system, "collector");
-    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector subscribes");
+    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     let requester_received: Received<String> = Received::default();
     let sink = requester_received.clone();
     let requester = system.function_ref("requester", move |_: &ActorRef, message: Message| {

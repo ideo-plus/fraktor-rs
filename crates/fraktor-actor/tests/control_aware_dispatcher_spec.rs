@@ -162,7 +162,7 @@ fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
       }
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
 
   let deque_received = Arc::new(Mutex::new(Vec::<String>::new()));
   let deque_sink = Arc::clone(&deque_received);
@@ -221,7 +221,7 @@ fn builtin_mailbox_inherits_default_bound() {
       sink.lock().unwrap().push(*text);
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
 
   for mailbox in ["pekko.actor.mailbox.bounded-deque-based", "pekko.actor.mailbox.bounded-control-aware-queue-based"] {
     let actor = system.actor_of(Props::empty().with_dispatcher("smaller-dispatcher").with_mailbox(mailbox));
@@ -259,7 +259,7 @@ fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters
       *dl_count.lock().unwrap() += 1;
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
 
   let parent = system.actor_of(Props::empty());
   // `system.stop` on a top-level actor goes through `/user`'s `StopChild`
@@ -340,7 +340,7 @@ fn unbounded_mailbox_kind_with_finite_capacity_unstashes_without_dead_letters() 
       }
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
 
   let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
   let sink = Arc::clone(&delivered);
@@ -388,7 +388,7 @@ fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_ki
       }
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
 
   let received = Arc::new(Mutex::new(Vec::<String>::new()));
   let sink = Arc::clone(&received);
