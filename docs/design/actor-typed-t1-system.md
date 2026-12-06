@@ -37,6 +37,7 @@ kernel の前提は揃っている。guardian を与えて系を作る `ActorSys
 - `pre_start`：behavior を `start` し、`validate_as_initial` で確かめる。生きていなければ自分を止める（`ActorAdapter.preStart`）。
 - 配送：kernel の `Terminated` は `Signal::Terminated` に、運び箱（下）は behavior のメッセージにして解釈する。返った behavior が unhandled ならメッセージを kernel の unhandled へ、`stopped` なら**その前の behavior を残したまま**自分を止める（原典の `ComposedStoppingBehavior`）。それ以外は `canonicalize` する（`ActorAdapter.next`）。
 - `post_stop`：今の behavior が deferred でなければ `PostStop` を解釈させる（`ActorAdapter.postStop`）。`stopped` を返した behavior でも、`PostStop` は止まる前の behavior に届く。
+- 再起動：`pre_restart` で behavior に `PreRestart` を解釈させ、子は止めない（`ActorAdapter.preRestart` が classic の既定を上書きするのと同じ。kernel の既定は子を止めて `PostStop` を送る）。新しい個体は `post_restart` で最初の behavior を始める（`ActorAdapter.postRestart`）。typed の親の子は止まるので、再起動するのは `/system` の既定の戦略の下の actor（`system_actor_of`）である。
 - 子の失敗：typed の親は子の失敗でいつも子を止める（`ActorAdapter.supervisorStrategy`）。kernel の `Actor::supervisor_strategy` を停止の戦略にする。原因を `ChildFailed` で運ぶのは #714 を待つ（計画 §2 の5行目）。
 
 **メッセージの運び箱。** kernel の `Message` は `Any + Send + Sync` を求め、中身を `downcast_ref` でしか読めない。typed の `T` は `Send` だけでよい（`Behavior<T>`・`ActorRef<T>` と同じ）。そこで `T` を `spin::Mutex<Option<T>>` に入れた運び箱で送り、受けた adapter が1回だけ取り出す。
@@ -57,6 +58,8 @@ kernel が運び箱を複製する経路と、それぞれが見るもの：
 **匿名の子の名前。** 原典の `spawnAnonymous` は classic の `actorOf(props)` を呼び、名前は classic が付ける。adapter も kernel の匿名の spawn（`actor_of_with_strategy` に親と同じ停止の戦略を渡す）に任せる。kernel は利用者の名前に `$` で始まる名前を許さない（原典の `checkName` と同じ）ので、typed の側で名前を作って名前つきの spawn に渡すことはできない。原典の名前は親ごとの数を base64 にした `$a`・`$b`… で、kernel は系全体の10進（`$4` など）を付ける。これは kernel の bug #1356 で、typed も同じ原因で原典と違う名前になる。匿名の名前を確かめる試験は #1356 を直す PR で入れる。
 
 **`stop`。** 原典の `ActorContextAdapter.stop` のとおり、子の path の親が自分なら止める（もう止まった子なら何もしない）。自分自身なら「`Behaviors.stopped` を返せ」、それ以外なら「子でない」の `IllegalArgumentException` の文言で panic する。
+
+**`watch_with` を2回。** 原典の `checkWatchingSame` は、同じ相手を別のメッセージで2回 `watchWith` すると `IllegalStateException` を投げる。kernel はメッセージを型で比べる（`ActorContext::watch_with`）。typed のメッセージはどれも同じ型の運び箱で送るので、別のメッセージでの2回目も同じ登録と見なされ、最初のメッセージが残る。`T` の等しさを typed は求めていないので、今は比べられない。
 
 **death pact。** typed の `Behavior::interpret_signal` は、処理されない `Terminated` で文字列の panic をする。kernel は `context.unhandled(Terminated)` で `FailureKind::DeathPact` を記録する。どちらも typed の親の停止の戦略で止まるので、S1 では結果は同じである。原因の型の違いは #714 と一緒に揃える。
 

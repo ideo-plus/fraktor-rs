@@ -27,8 +27,9 @@ use std::{
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
+  context::ActorContext,
 };
-use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestKitSettings};
 
 const SHORT: Duration = Duration::from_millis(50);
 
@@ -178,4 +179,61 @@ fn shutting_down_drops_the_behaviors_of_the_actors() {
     kit.shutdown_test_kit();
   }
   assert!(weak.upgrade().is_none(), "a behavior outlived its system");
+}
+
+#[test]
+fn a_default_expectation_dilates_its_timeout_once() {
+  let kit = ActorTestKit::with_settings("ActorTestKitTest", TestKitSettings::with_time_factor(0.5));
+  let probe = kit.create_test_probe::<String>();
+  let message = panic_message(|| {
+    probe.expect_message(String::from("b"));
+  });
+  assert_eq!(message, "timeout (1.5s) during expectMessage while waiting for \"b\"");
+}
+
+#[test]
+fn a_behavior_that_returns_a_deferred_stopped_behavior_stops_its_actor() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(Behaviors::receive_message(|_: String| {
+    Behaviors::setup(|_: &mut dyn ActorContext<String>| Behaviors::stopped())
+  }));
+  actor.tell(String::from("stop"));
+  probe.expect_terminated(&actor);
+}
+
+#[test]
+fn a_restarted_actor_is_sent_pre_restart_instead_of_post_stop() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let probe = kit.create_test_probe::<String>();
+  let on_message = probe.actor_ref().clone();
+  let on_signal = probe.actor_ref().clone();
+  // A system actor is supervised by the system guardian, whose default
+  // strategy restarts it.
+  let actor = kit
+    .system()
+    .system_actor_of(
+      Behaviors::receive_with_signal(
+        move |_, message: String| {
+          assert!(message != "fail", "failing on purpose");
+          on_message.tell(String::from("pong"));
+          Behaviors::same()
+        },
+        move |_, signal| {
+          match signal {
+            | Signal::PreRestart => on_signal.tell(String::from("pre-restart")),
+            | Signal::PostStop => on_signal.tell(String::from("post-stop")),
+            | _ => {},
+          }
+          Behaviors::same()
+        },
+      ),
+      "restarting",
+    )
+    .expect("the system takes the actor");
+  actor.tell(String::from("fail"));
+  probe.expect_message(String::from("pre-restart"));
+  actor.tell(String::from("ping"));
+  probe.expect_message(String::from("pong"));
+  probe.expect_no_message();
 }

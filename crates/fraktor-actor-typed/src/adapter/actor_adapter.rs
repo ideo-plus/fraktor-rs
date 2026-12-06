@@ -17,7 +17,7 @@
 //! The kernel actor that runs a typed behavior.
 
 use alloc::sync::Arc;
-use core::convert::Infallible;
+use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated},
@@ -115,6 +115,24 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
     }
+  }
+
+  /// Sends `PreRestart` to the behavior, and leaves the children alone.
+  ///
+  /// Mirrors `ActorAdapter.preRestart`, which overrides the classic default:
+  /// the behavior is sent `PreRestart` instead of `PostStop`, and the
+  /// children are not stopped. The new instance starts its initial behavior
+  /// in `post_restart`, as `ActorAdapter.postRestart` does.
+  fn pre_restart(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    _reason: &(dyn Any + Send),
+    _message: Option<&Message>,
+  ) {
+    let current = self.behavior.clone();
+    let mut context = ActorContextAdapter::new(classic, &current);
+    current.interpret_signal(&mut context, &Signal::PreRestart);
+    self.behavior = Behaviors::stopped();
   }
 
   fn post_stop_with_context(&mut self, classic: &mut ClassicActorContext<'_>) {

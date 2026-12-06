@@ -50,14 +50,15 @@ impl SystemDriver {
       }
       let remaining = deadline.saturating_duration_since(Instant::now());
       if remaining.is_zero() {
-        return false;
+        // The scheduler's work whose time came during the last wait runs
+        // here, before the wait gives up.
+        self.system.run_one();
+        return done();
       }
       if self.system.run_one() {
         continue;
       }
-      if self.system.await_envelope(remaining.min(POLL_INTERVAL)) {
-        self.system.run_one();
-      }
+      self.system.await_envelope(remaining.min(POLL_INTERVAL));
     }
   }
 }

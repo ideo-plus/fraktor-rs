@@ -53,7 +53,11 @@ impl<T> ActorRef<T> {
   /// Returns the kernel's reference to the actor, when a kernel actor is
   /// behind this reference.
   ///
-  /// Mirrors `ActorRefAdapter.toClassic`.
+  /// Mirrors `ActorRefAdapter.toClassic`. The reference names the actor for
+  /// the kernel's own operations, such as watching or stopping it. A typed
+  /// actor receives only what its typed references send, so a message told
+  /// through the kernel's reference fails the actor, as a message of another
+  /// class fails a Pekko behavior with a `ClassCastException`.
   pub fn classic_ref(&self) -> Option<ClassicActorRef> {
     self.inner.classic_ref()
   }

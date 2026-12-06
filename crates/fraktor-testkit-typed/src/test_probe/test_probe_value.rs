@@ -119,7 +119,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   where
     M: PartialEq,
   {
-    self.expect_message_within(self.settings.single_expect_default_timeout(), expected)
+    self.expect_message_for(self.settings.single_expect_default_timeout(), expected)
   }
 
   /// Waits for the next message for at most `max`, dilated, and returns it
@@ -134,7 +134,15 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   where
     M: PartialEq,
   {
-    let max = self.settings.dilated(max);
+    self.expect_message_for(self.settings.dilated(max), expected)
+  }
+
+  /// Mirrors `TestProbeImpl.expectMessage_internal`, with `max` already
+  /// dilated.
+  fn expect_message_for(&self, max: Duration, expected: M) -> M
+  where
+    M: PartialEq,
+  {
     match self.receive_one(max) {
       | Some(message) if message == expected => message,
       | Some(message) => panic!("expected {expected:?}, found {message:?}"),
@@ -223,7 +231,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Panics when no actor stops in time, or another watched actor stops
   /// first.
   pub fn expect_terminated<U: 'static>(&self, actor: &ActorRef<U>) {
-    self.expect_terminated_within(actor, self.settings.single_expect_default_timeout());
+    self.expect_terminated_for(actor, self.settings.single_expect_default_timeout());
   }
 
   /// Watches `actor` and waits for at most `max`, dilated, for it to stop.
@@ -234,7 +242,13 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   ///
   /// Panics as [`Self::expect_terminated`] does.
   pub fn expect_terminated_within<U: 'static>(&self, actor: &ActorRef<U>, max: Duration) {
-    let max = self.settings.dilated(max);
+    self.expect_terminated_for(actor, self.settings.dilated(max));
+  }
+
+  /// Mirrors `TestProbeImpl.expectTerminated_internal`, with `max` already
+  /// dilated. Each call watches `actor` again, as the original's sends
+  /// `WatchActor` each time.
+  fn expect_terminated_for<U: 'static>(&self, actor: &ActorRef<U>, max: Duration) {
     self.actor.tell(ProbeCommand::Watch(actor.to_nothing()));
     let terminations = &self.terminations;
     self.driver.run_until(max, || !lock(terminations).is_empty());
