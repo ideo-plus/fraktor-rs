@@ -2236,9 +2236,11 @@ mod fixed_cases {
 
   // "ByteStrings" must (L545), the searches of the public API.
   mod byte_strings_search {
+    use std::{sync::mpsc, time::Duration};
+
     use super::{
-      check_index_of, check_index_of_from, hash_of, join, multi_byte_strings_sample,
-      multi_byte_strings_with_empty_components, shared, sliced, ByteString,
+      check_index_of, check_index_of_from, copy_of, hash_of, join, multi_byte_strings_sample,
+      multi_byte_strings_with_empty_components, ranged, shared, sliced, whole, ByteString,
     };
 
     fn abc_efg() -> ByteString {
@@ -2366,6 +2368,477 @@ mod fixed_cases {
     #[test]
     fn contains_specialized() {
       check_contains();
+    }
+
+    fn abb_efg() -> ByteString {
+      join([sliced(b"abb"), sliced(b"efg")])
+    }
+
+    // "lastIndexOf" (L726)
+    #[test]
+    fn last_index_of() {
+      assert_eq!(ByteString::empty().index_of(5), None);
+      let byte_string1 = sliced(b"abb");
+      assert_eq!(byte_string1.last_index_of(b'a'), Some(0));
+      assert_eq!(byte_string1.last_index_of(b'b'), Some(2));
+      assert_eq!(byte_string1.last_index_of(b'd'), None);
+      let byte_strings = abb_efg();
+      for input in [&byte_strings, &byte_strings.compact()] {
+        for (elem, expected) in
+          [(b'a', Some(0)), (b'b', Some(2)), (b'd', None), (b'e', Some(3)), (b'f', Some(4)), (b'g', Some(5))]
+        {
+          assert_eq!(input.last_index_of(elem), expected, "{input} {elem}");
+        }
+      }
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      assert_eq!(long.last_index_of(b'm'), Some(12));
+      assert_eq!(long.last_index_of(b'z'), Some(25));
+      assert_eq!(long.last_index_of(b'a'), Some(0));
+    }
+
+    // "lastIndexOf from offset" (L820)
+    #[test]
+    fn last_index_of_from_offset() {
+      for end in [0, 1] {
+        assert_eq!(ByteString::empty().last_index_of_from(5, end), None);
+      }
+      let byte_string1 = sliced(b"abb");
+      let byte_string2 = ByteString::from_shared_range(shared(b"xyzabb"), 3, 3);
+      for (input, absent) in [(&byte_string1, b'd'), (&byte_string2, b'x')] {
+        for end in [4, 3, 1, 0] {
+          assert_eq!(input.last_index_of_from(absent, end), None);
+        }
+        assert_eq!(input.last_index_of_from(b'a', 0), Some(0));
+        assert_eq!(input.last_index_of_from(b'a', 1), Some(0));
+        assert_eq!(input.last_index_of_from(b'b', 2), Some(2));
+        assert_eq!(input.last_index_of_from(b'b', 1), Some(1));
+        assert_eq!(input.last_index_of_from(b'b', 0), None);
+      }
+      let byte_strings = abb_efg();
+      for input in [&byte_strings, &byte_strings.compact()] {
+        for (elem, end, expected) in [
+          (b'e', 6, Some(3)),
+          (b'e', 4, Some(3)),
+          (b'e', 1, None),
+          (b'e', 0, None),
+          (b'b', 6, Some(2)),
+          (b'b', 4, Some(2)),
+          (b'b', 1, Some(1)),
+          (b'b', 0, None),
+        ] {
+          assert_eq!(input.last_index_of_from(elem, end), expected, "{input} {elem} {end}");
+        }
+      }
+      let concat0 = join([sliced(b"ab"), sliced(b"dd")]);
+      assert_eq!(concat0.last_index_of_from(b'd', 2), Some(2));
+      assert_eq!(concat0.last_index_of_from(b'd', 3), Some(3));
+      // end larger than length - 1 should be clamped to the last valid index
+      let bs5 = sliced(b"abcde");
+      assert_eq!(bs5.last_index_of_from(b'e', 100), Some(4));
+      assert_eq!(bs5.last_index_of_from(b'a', 100), Some(0));
+      assert_eq!(bs5.last_index_of_from(b'z', 100), None);
+    }
+
+    // "lastIndexOf (specialized)" (L885)
+    #[test]
+    fn last_index_of_specialized() {
+      assert_eq!(ByteString::empty().last_index_of(5), None);
+      assert_eq!(ByteString::empty().last_index_of_from(5, 0), None);
+      assert_eq!(ByteString::empty().last_index_of_from(5, 1), None);
+      let byte_string1 = sliced(b"abb");
+      assert_eq!(byte_string1.last_index_of(b'd'), None);
+      for end in [4, 1, 0] {
+        assert_eq!(byte_string1.last_index_of_from(b'd', end), None);
+      }
+      assert_eq!(byte_string1.last_index_of(b'a'), Some(0));
+      assert_eq!(byte_string1.last_index_of_from(b'a', 0), Some(0));
+      assert_eq!(byte_string1.last_index_of_from(b'a', 1), Some(0));
+      assert_eq!(byte_string1.last_index_of(b'b'), Some(2));
+      assert_eq!(byte_string1.last_index_of_from(b'b', 2), Some(2));
+      assert_eq!(byte_string1.last_index_of_from(b'b', 1), Some(1));
+      assert_eq!(byte_string1.last_index_of_from(b'b', 0), None);
+      let byte_strings = abb_efg();
+      for input in [&byte_strings, &byte_strings.compact()] {
+        assert_eq!(input.last_index_of(b'e'), Some(3));
+        assert_eq!(input.last_index_of(b'b'), Some(2));
+        for (elem, end, expected) in [
+          (b'e', 6, Some(3)),
+          (b'e', 4, Some(3)),
+          (b'e', 1, None),
+          (b'e', 0, None),
+          (b'b', 6, Some(2)),
+          (b'b', 4, Some(2)),
+          (b'b', 1, Some(1)),
+          (b'b', 0, None),
+        ] {
+          assert_eq!(input.last_index_of_from(elem, end), expected, "{input} {elem} {end}");
+        }
+      }
+      assert_eq!(sliced(b"xxabcdefghijk").drop(2).last_index_of(b'k'), Some(10));
+      assert_eq!(copy_of(&[0, 1, 0, 1]).last_index_of(0), Some(2));
+      assert_eq!(copy_of(&[0xff, 0, 0xff]).last_index_of(0xff), Some(2));
+      let concat0 = multi_byte_strings_sample();
+      assert_eq!(concat0.last_index_of(0xff), Some(18));
+      assert_eq!(concat0.last_index_of_from(0xff, 18), Some(18));
+      assert_eq!(concat0.last_index_of_from(0xff, 17), Some(0));
+      assert_eq!(concat0.last_index_of(0xfe), None);
+      let single = ranged(b"x");
+      assert_eq!(single.last_index_of(b'x'), Some(0));
+      assert_eq!(single.last_index_of(b'y'), None);
+      let len7 = sliced(b"abcdefg");
+      for (elem, expected) in [(b'g', Some(6)), (b'a', Some(0)), (b'd', Some(3)), (b'z', None)] {
+        assert_eq!(len7.last_index_of(elem), expected);
+      }
+      let len8 = sliced(b"abcdefgh");
+      for (elem, expected) in [(b'h', Some(7)), (b'a', Some(0)), (b'd', Some(3)), (b'z', None)] {
+        assert_eq!(len8.last_index_of(elem), expected);
+      }
+      let len9 = sliced(b"abcdefghi");
+      for (elem, expected) in [(b'i', Some(8)), (b'a', Some(0)), (b'h', Some(7)), (b'z', None)] {
+        assert_eq!(len9.last_index_of(elem), expected);
+      }
+      let len16 = sliced(b"abcdefghijklmnop");
+      for (elem, expected) in [(b'p', Some(15)), (b'a', Some(0)), (b'h', Some(7)), (b'i', Some(8))] {
+        assert_eq!(len16.last_index_of(elem), expected);
+      }
+      let all_same = copy_of(&[7; 9]);
+      assert_eq!(all_same.last_index_of(7), Some(8));
+      assert_eq!(all_same.last_index_of_from(7, 5), Some(5));
+      assert_eq!(all_same.last_index_of_from(7, 0), Some(0));
+      let sliced_long = sliced(b"xxabcdefghijk").drop(2);
+      assert_eq!(sliced_long.last_index_of(b'a'), Some(0));
+      assert_eq!(sliced_long.last_index_of(b'h'), Some(7));
+      let long1 = sliced(b"abcdefghijklmnop");
+      assert_eq!(long1.last_index_of(b'a'), Some(0));
+      assert_eq!(long1.last_index_of(b'p'), Some(15));
+      assert_eq!(long1.last_index_of_from(b'h', 7), Some(7));
+      assert_eq!(long1.last_index_of_from(b'h', 6), None);
+      assert_eq!(multi_byte_strings_with_empty_components().last_index_of(16), Some(17));
+    }
+
+    // "indexOf from/to" (L1141). A `from` or `to` of `-1` is `0`.
+    #[test]
+    fn index_of_from_to() {
+      assert_eq!(ByteString::empty().index_of_range(5, 0, 10), None);
+      assert_eq!(ByteString::empty().index_of_range(5, 0, 1), None);
+      assert_eq!(ByteString::empty().index_of_range(5, 1, 0), None);
+      let byte_string1 = sliced(b"abc");
+      assert_eq!(byte_string1.index_of_range(b'd', 0, 1), None);
+      assert_eq!(byte_string1.index_of_range(b'a', 0, 1), Some(0));
+      assert_eq!(byte_string1.index_of_range(b'a', 0, 0), None);
+      assert_eq!(byte_string1.index_of_range(b'a', 1, 2), None);
+      let byte_string2 = ByteString::from_shared_range(shared(b"xyzabc"), 3, 2);
+      assert_eq!(byte_string2.index_of_range(b'x', 0, 3), None);
+      assert_eq!(byte_string2.index_of_range(b'a', 0, 1), Some(0));
+      assert_eq!(byte_string2.index_of_range(b'a', 0, 0), None);
+      assert_eq!(byte_string2.index_of_range(b'a', 1, 2), None);
+      let byte_strings = join([sliced(b"abc"), sliced(b"efg")]);
+      for input in [&byte_strings, &byte_strings.compact()] {
+        for (elem, from, to, expected) in [
+          (b'c', 0, 6, Some(2)),
+          (b'c', 2, 3, Some(2)),
+          (b'c', 2, 2, None),
+          (b'c', 3, 4, None),
+          (b'e', 0, 6, Some(3)),
+          (b'e', 0, 4, Some(3)),
+          (b'e', 1, 4, Some(3)),
+          (b'e', 4, 5, None),
+          (b'g', 0, 6, Some(5)),
+          (b'g', 0, 5, None),
+        ] {
+          assert_eq!(input.index_of_range(elem, from, to), expected, "{input} {elem} {from} {to}");
+        }
+      }
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      assert_eq!(long.index_of_range(b'm', 2, 24), Some(12));
+      assert_eq!(long.index_of_range(b'z', 2, 26), Some(25));
+      assert_eq!(long.index_of_range(b'z', 2, 24), None);
+      assert_eq!(long.index_of_range(b'a', 2, 24), None);
+      let bs_compact = sliced(b"abcdefghijklmnopqrstuvwxyz").compact();
+      let bs1 = ByteString::from_shared_range(shared(b"xyzabcdefghijklmnopqrstuvwxyz"), 3, 26);
+      for input in [&bs_compact, &bs1] {
+        for (elem, from, to, expected) in [
+          (b'a', 0, 5, Some(0)),
+          (b'e', 0, 5, Some(4)),
+          (b'f', 0, 5, None),
+          (b'z', 0, 5, None),
+          (b'c', 2, 5, Some(2)),
+          (b'a', 2, 5, None),
+        ] {
+          assert_eq!(input.index_of_range(elem, from, to), expected, "{input} {elem} {from} {to}");
+        }
+      }
+    }
+
+    // "containsSlice" (L1238)
+    #[test]
+    fn contains_slice() {
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      assert!(long.contains_slice(b"xyz"));
+      assert!(!long.contains_slice(b"xyzabc"));
+      assert!(!long.contains_slice(b"12345"));
+      assert!(byte_strings.contains_slice(b"xyz"));
+      assert!(byte_strings.contains_slice(b"xyzabc"));
+      assert!(!byte_strings.contains_slice(b"12345"));
+    }
+
+    // The part that "indexOfSlice" (L1252) and "indexOfSlice (specialized)" (L1301)
+    // share. A `from` of `-1` is `0`.
+    fn check_index_of_slice_common() {
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      assert_eq!(long.index_of_slice(b"xyz"), Some(23));
+      assert_eq!(long.index_of_slice(b"xyzabc"), None);
+      assert_eq!(long.index_of_slice(b"12345"), None);
+      assert_eq!(long.index_of_slice(b"p"), Some(15));
+      assert_eq!(byte_strings.index_of_slice(b"xyz"), Some(23));
+      assert_eq!(byte_strings.index_of_slice(b"xyzabc"), Some(23));
+      assert_eq!(byte_strings.index_of_slice(b"12345"), None);
+      assert_eq!(byte_strings.index_of_slice(b"p"), Some(15));
+      assert_eq!(byte_strings.index_of_slice_from(b"p", 16), Some(41));
+      let xxyz = sliced(b"xxyz");
+      assert_eq!(xxyz.index_of_slice(b"xyz"), Some(1));
+      assert_eq!(xxyz.index_of_slice_from(b"xyz", 0), Some(1));
+      assert_eq!(xxyz.index_of_slice_from(b"xyz", 2), None);
+      assert_eq!(xxyz.index_of_slice(b""), Some(0));
+      assert_eq!(xxyz.index_of_slice_from(b"", 0), Some(0));
+      assert_eq!(xxyz.index_of_slice_from(b"", 1), Some(1));
+      // empty slice at from == length: should return length
+      assert_eq!(xxyz.index_of_slice_from(b"", 4), Some(4));
+      // empty slice at from > length: should return -1
+      assert_eq!(xxyz.index_of_slice_from(b"", 5), None);
+      assert_eq!(ByteString::empty().index_of_slice(b""), Some(0));
+      assert_eq!(ByteString::empty().index_of_slice(b"a"), None);
+      assert_eq!(sliced(b"abc").index_of_slice(b"abc"), Some(0));
+      assert_eq!(sliced(b"ab").index_of_slice(b"abc"), None);
+      assert_eq!(join([sliced(b"ab"), sliced(b"cd")]).index_of_slice(b"bc"), Some(1));
+      assert_eq!(sliced(b"aabc").index_of_slice(b"ab"), Some(1));
+    }
+
+    // "indexOfSlice" (L1252)
+    #[test]
+    fn index_of_slice() {
+      check_index_of_slice_common();
+    }
+
+    // "indexOfSlice (specialized)" (L1301)
+    #[test]
+    fn index_of_slice_specialized() {
+      check_index_of_slice_common();
+      let with_offset = ByteString::from_shared_range(shared(b"abcdefghijklmnopqrstuvwxyz"), 2, 24);
+      assert_eq!(with_offset.index_of_slice(b"xyz"), Some(21));
+      let concat0 = multi_byte_strings_with_empty_components();
+      assert_eq!(concat0.index_of_slice(&[15, 16]), Some(16));
+      assert_eq!(concat0.index_of_slice(&[16, 15]), None);
+    }
+
+    // The part that "lastIndexOfSlice" (L1357) and "lastIndexOfSlice (specialized)"
+    // (L1409) share.
+    fn check_last_index_of_slice_common() {
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      assert_eq!(long.last_index_of_slice(b"xyz"), Some(23));
+      assert_eq!(long.last_index_of_slice(b"xyzabc"), None);
+      assert_eq!(long.last_index_of_slice(b"12345"), None);
+      assert_eq!(long.last_index_of_slice(b"p"), Some(15));
+      assert_eq!(byte_strings.last_index_of_slice(b"xyz"), Some(49));
+      assert_eq!(byte_strings.last_index_of_slice(b"xyzabc"), Some(23));
+      assert_eq!(byte_strings.last_index_of_slice(b"12345"), None);
+      assert_eq!(byte_strings.last_index_of_slice(b"p"), Some(41));
+      assert_eq!(byte_strings.last_index_of_slice_from(b"p", 40), Some(15));
+      let xxyz = sliced(b"xxyz");
+      assert_eq!(xxyz.last_index_of_slice(b"xyz"), Some(1));
+      assert_eq!(xxyz.last_index_of_slice_from(b"xyz", 10), Some(1));
+      assert_eq!(xxyz.last_index_of_slice_from(b"xyz", 0), None);
+      assert_eq!(xxyz.last_index_of_slice_from(b"xyz", 2), Some(1));
+      assert_eq!(xxyz.last_index_of_slice(b""), Some(4));
+      assert_eq!(xxyz.last_index_of_slice_from(b"", 2), Some(2));
+      assert_eq!(sliced(b"xyzx").last_index_of_slice(b"xyz"), Some(0));
+      assert_eq!(ByteString::empty().last_index_of_slice(b""), Some(0));
+      assert_eq!(ByteString::empty().last_index_of_slice(b"a"), None);
+      assert_eq!(sliced(b"abc").last_index_of_slice(b"abc"), Some(0));
+      assert_eq!(sliced(b"ab").last_index_of_slice(b"abc"), None);
+      // The original's `end` of `-1` has no `usize`.
+      assert_eq!(sliced(b"abb").last_index_of_slice(b"ab"), Some(0));
+      assert_eq!(sliced(b"aaaa").last_index_of_slice(b"aa"), Some(2));
+      assert_eq!(join([sliced(b"ab"), sliced(b"cd")]).last_index_of_slice(b"bc"), Some(1));
+    }
+
+    // "lastIndexOfSlice" (L1357)
+    #[test]
+    fn last_index_of_slice() {
+      check_last_index_of_slice_common();
+    }
+
+    // "lastIndexOfSlice (specialized)" (L1409)
+    #[test]
+    fn last_index_of_slice_specialized() {
+      check_last_index_of_slice_common();
+      let with_offset = ByteString::from_shared_range(shared(b"abcdefghijklmnopqrstuvwxyz"), 2, 24);
+      assert_eq!(with_offset.last_index_of_slice(b"xyz"), Some(21));
+      let concat0 = multi_byte_strings_sample();
+      assert_eq!(concat0.last_index_of_slice(&[16, 0xff]), Some(17));
+      assert_eq!(concat0.last_index_of_slice(&[16, 0xfe]), None);
+      let concat1 = multi_byte_strings_with_empty_components();
+      assert_eq!(concat1.last_index_of_slice(&[15, 16]), Some(16));
+      assert_eq!(concat1.last_index_of_slice(&[16, 15]), None);
+    }
+
+    fn check_starts_with_common() {
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      assert!(long.starts_with(b"abcdefghijk"));
+      assert!(long.starts_with_at(b"xyz", 23));
+      assert!(!long.starts_with(b"12345"));
+      assert!(byte_strings.starts_with(b"abcdefghijk"));
+      assert!(byte_strings.starts_with_at(b"xyz", 23));
+      assert!(byte_strings.starts_with_at(b"zabcdefghijk", 25));
+      assert!(!byte_strings.starts_with(b"12345"));
+      let with_offset = ByteString::from_shared_range(shared(b"abcdefghijklmnopqrstuvwxyz"), 2, 20);
+      assert!(with_offset.starts_with(b"cdefghijklmn"));
+      assert!(long.starts_with(b""));
+      assert!(byte_strings.starts_with(b""));
+      assert!(long.starts_with(b"abcdefghijklmnopqrstuvwxyz"));
+      assert!(!long.starts_with(b"abcdefghijklmnopqrstuvwxyz1"));
+      let byte_string1c = whole(b"abcdefghijklmnopqrstuvwxyz");
+      assert!(byte_string1c.starts_with(b"abcdefghijk"));
+      assert!(!byte_string1c.starts_with(b"12345"));
+      assert!(byte_string1c.starts_with(b""));
+      assert!(ByteString::empty().starts_with(b""));
+      assert!(!ByteString::empty().starts_with(b"a"));
+    }
+
+    // "startsWith" (L1473)
+    #[test]
+    fn starts_with() {
+      check_starts_with_common();
+    }
+
+    // "startsWith (specialized)" (L1519)
+    #[test]
+    fn starts_with_specialized() {
+      check_starts_with_common();
+      let concat0 = multi_byte_strings_with_empty_components();
+      assert!(concat0.starts_with(&[0xff, 0, 1]));
+      assert!(!concat0.starts_with(&[0xff, 1]));
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      assert!(long.starts_with(b"abcdefgh"));
+      assert!(!long.starts_with(b"12345678"));
+      assert!(long.starts_with(b"abcdefghijklmnop"));
+      assert!(!long.starts_with(b"ponmlkjihgfedcba"));
+      assert!(long.starts_with(b"abcdefghi"));
+      assert!(!long.starts_with(b"abcdefghijklmno_"));
+      let bs1_with_offset = ByteString::from_shared_range(shared(b"abcdefghijklmnopqrstuvwxyz"), 0, 26);
+      assert!(bs1_with_offset.starts_with_at(b"ijklmnop", 8));
+      assert!(!bs1_with_offset.starts_with_at(b"12345678", 8));
+      let bs1c = whole(b"abcdefghijklmnopqrstuvwxyz");
+      assert!(bs1c.starts_with(b"abcdefgh"));
+      assert!(bs1c.starts_with(b"abcdefghijklmnop"));
+      assert!(bs1c.starts_with(b"abcdefghi"));
+      assert!(!bs1c.starts_with(b"12345678"));
+      assert!(bs1c.starts_with_at(b"abcdefghi", 0));
+      assert!(bs1c.starts_with_at(b"bcdefghi", 1));
+      assert!(!bs1c.starts_with_at(b"12345678", 1));
+    }
+
+    fn check_ends_with_common() {
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      assert!(long.ends_with(b"uvwxyz"));
+      assert!(!long.ends_with(b"12345"));
+      assert!(long.ends_with(b"abcdefghijklmnopqrstuvwxyz"));
+      assert!(!long.ends_with(b"0abcdefghijklmnopqrstuvwxyz"));
+      assert!(long.ends_with(b""));
+      assert!(byte_strings.ends_with(b"uvwxyz"));
+      assert!(!byte_strings.ends_with(b"12345"));
+      assert!(byte_strings.ends_with(b""));
+      assert!(byte_strings.ends_with(b"xyzabcdefghijklmnopqrstuvwxyz"));
+      let byte_string1c = whole(b"abcdefghijklmnopqrstuvwxyz");
+      assert!(byte_string1c.ends_with(b"uvwxyz"));
+      assert!(!byte_string1c.ends_with(b"12345"));
+      assert!(byte_string1c.ends_with(b""));
+      // ByteString1(bytes, 2, 20) represents "cdefghijklmnopqrstuv"
+      let with_offset = ByteString::from_shared_range(shared(b"abcdefghijklmnopqrstuvwxyz"), 2, 20);
+      assert!(with_offset.ends_with(b"rstuv"));
+      assert!(!with_offset.ends_with(b"12345"));
+      assert!(ByteString::empty().ends_with(b""));
+      assert!(!ByteString::empty().ends_with(b"a"));
+    }
+
+    // "endsWith" (L1595)
+    #[test]
+    fn ends_with() {
+      check_ends_with_common();
+    }
+
+    // "endsWith (specialized)" (L1646)
+    #[test]
+    fn ends_with_specialized() {
+      check_ends_with_common();
+      let concat1 = multi_byte_strings_with_empty_components();
+      assert!(concat1.ends_with(&[16, 0xff]));
+      assert!(!concat1.ends_with(&[15, 0xff]));
+      let long2 = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      assert!(long2.ends_with(b"stuvwxyz"));
+      assert!(!long2.ends_with(b"12345678"));
+      assert!(long2.ends_with(b"klmnopqrstuvwxyz"));
+      assert!(!long2.ends_with(b"klmnopqrstuvwxy_"));
+      assert!(long2.ends_with(b"rstuvwxyz"));
+      assert!(!long2.ends_with(b"_lmnopqrstuvwxyz"));
+      let bs1_with_offset2 = ByteString::from_shared_range(shared(b"abcdefghijklmnopqrstuvwxyz"), 2, 20);
+      assert!(bs1_with_offset2.ends_with(b"mnopqrstuv"));
+      assert!(!bs1_with_offset2.ends_with(b"12345678"));
+      let bs1c2 = whole(b"abcdefghijklmnopqrstuvwxyz");
+      assert!(bs1c2.ends_with(b"stuvwxyz"));
+      assert!(bs1c2.ends_with(b"klmnopqrstuvwxyz"));
+      assert!(bs1c2.ends_with(b"rstuvwxyz"));
+      assert!(!bs1c2.ends_with(b"12345678"));
+      assert!(!bs1c2.ends_with(b"_lmnopqrstuvwxyz"));
+    }
+
+    // "indexOfSlice handles non-Byte typed Seq safely" (L2811). A `Seq[Int]` cannot
+    // be passed, so the port keeps the comparison by value.
+    #[test]
+    fn index_of_slice_handles_non_byte_typed_seq_safely() {
+      let bs = ByteString::from_string("abc");
+      assert_eq!(bs.index_of_slice(&[97, 98]), Some(0));
+      assert_eq!(bs.index_of_slice(&[99]), Some(2));
+      assert_eq!(bs.index_of_slice(&[100]), None);
+    }
+
+    // "lastIndexOfSlice handles non-Byte typed Seq safely" (L2821)
+    #[test]
+    fn last_index_of_slice_handles_non_byte_typed_seq_safely() {
+      let bs = ByteString::from_string("aabb");
+      assert_eq!(bs.last_index_of_slice(&[97, 97]), Some(0));
+      assert_eq!(bs.last_index_of_slice(&[98]), Some(3));
+      assert_eq!(bs.last_index_of_slice(&[100]), None);
+    }
+
+    // Not a case of the original: a slice search over 1 MiB must not read
+    // the bytes again for each candidate. Reading from the start for every
+    // candidate takes about 5.5 * 10^11 steps here and never ends within the
+    // limit; one pass ends within milliseconds.
+    #[test]
+    fn slice_searches_do_not_reread_the_bytes_for_each_candidate() {
+      const MIB: usize = 1 << 20;
+      const LIMIT: Duration = Duration::from_secs(20);
+      let zeros = vec![0_u8; MIB];
+      let whole_value = whole(&zeros);
+      let fragmented = join(zeros.chunks(4096).map(copy_of));
+      let (sender, receiver) = mpsc::channel();
+      std::thread::spawn(move || {
+        for value in [whole_value, fragmented] {
+          assert!(!value.contains_slice(&[1]));
+          assert_eq!(value.index_of_slice(&[0, 1]), None);
+          assert_eq!(value.index_of_slice_from(&[1], 1), None);
+          assert_eq!(value.last_index_of_slice(&[1, 0]), None);
+          assert_eq!(value.last_index_of_slice_from(&[1], MIB), None);
+        }
+        sender.send(()).ok();
+      });
+      assert!(receiver.recv_timeout(LIMIT).is_ok(), "slice searches over 1 MiB did not end within {LIMIT:?}");
     }
 
     // "return same hashCode" (L1727). `hashCode` is the `Hash` value.
