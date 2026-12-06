@@ -47,6 +47,8 @@ mod from_config;
 mod fsm;
 mod fsm_state;
 mod fsm_stop_reason;
+#[cfg(all(test, feature = "test-support"))]
+mod fsm_termination_mbt_test;
 mod fsm_timeout;
 mod fsm_timer_flush;
 mod fsm_timer_mark;
