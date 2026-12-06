@@ -7484,10 +7484,10 @@ nodes:
     module: actor-typed-tests
     class: DeferredSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典9件（DeferredSpec 7件・DeferredStubbedSpec 2件）のうち、今の口で書ける5件を deferred_spec.rs に移した（#1394）。残る4件は、must stop when exception from factory と must not allow setup(same) が LoggingTestKit（#1395）、wrapped by transformMessages が transformMessages（#1311）、wrapped by monitor が Behaviors.monitor（#1394）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -7495,13 +7495,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/deferred_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/DispatcherSelectorSpec.scala
   name: actor-typed-tests:DispatcherSelectorSpec
@@ -8752,10 +8752,10 @@ nodes:
     module: actor-typed-tests
     class: OnSignalSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: '原典の 1 件と、子が 0 と 2 のそれぞれで生成する 2 件ずつ、合わせて 5 件を on_signal_spec.rs に移した（#1394）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'log-capturing']
     premise_flags: []
@@ -8763,14 +8763,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/on_signal_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/OrElseSpec.scala
   name: actor-typed-tests:OrElseSpec
   kind: test
@@ -8936,7 +8937,7 @@ nodes:
     module: actor-typed-tests
     class: ReceivePartialSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -8947,14 +8948,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/receive_partial_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/receptionist/ReceptionistApiSpec.scala
   name: actor-typed-tests:ReceptionistApiSpec
   kind: test
