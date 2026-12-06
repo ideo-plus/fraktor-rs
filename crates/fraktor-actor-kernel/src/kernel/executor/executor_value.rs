@@ -4047,7 +4047,9 @@ impl SharedTables {
       return;
     }
     self.point_child(child.key());
-    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) {
+    // A pool whose routee was refused failed the guardian inside the turn,
+    // as Pekko's `handleSupervise` throws before the log.
+    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) && !self.guardian_is_down(self.user_guardian()) {
       self.publish_now_supervising(self.user_guardian(), child);
     }
   }
