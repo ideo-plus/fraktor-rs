@@ -46,15 +46,14 @@ use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownSettings;
+use crate::kernel::actor_system::coordinated_shutdown::{
+  ActorSystemTerminateReason, CoordinatedShutdownId, CoordinatedShutdownSettings,
+};
 use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::FatalErrorSettings;
 use crate::kernel::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor_system::RejectedExecutionException;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::{TerminationWaitError, WaitDeadline};
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
@@ -970,14 +969,37 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
   /// which starts the shutdown and answers its own `whenTerminated` future.
+  /// When `run-by-actor-system-terminate` is on, the call runs the system's
+  /// [`CoordinatedShutdown`](crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdown)
+  /// with [`ActorSystemTerminateReason`], whose last phase terminates the
+  /// system; the system ends once the tasks of the earlier phases have ended
+  /// or timed out. Otherwise, or when the shutdown's phases leave out
+  /// `actor-system-terminate`, the call terminates the system directly.
   /// Calling it again is a no-op that answers the same handle, as in Pekko.
   /// The returned value is not `#[must_use]`, so an existing call that only
   /// states the intent keeps compiling.
   pub fn terminate(&mut self) -> TerminationFuture {
     if !self.is_terminated() {
-      Executor::lend(&self.executor, |executor| executor.terminate_system());
+      let run_by_terminate = self
+        .setup
+        .get::<CoordinatedShutdownSettings>()
+        .is_none_or(CoordinatedShutdownSettings::run_by_actor_system_terminate);
+      let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
+      match coordinated.filter(|coordinated| coordinated.terminates_system()) {
+        | Some(coordinated) => drop(coordinated.run(ActorSystemTerminateReason)),
+        | None => self.final_terminate(),
+      }
     }
     self.when_terminated.clone()
+  }
+
+  /// Terminates the system without running its coordinated shutdown.
+  ///
+  /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`).
+  fn final_terminate(&self) {
+    if !self.is_terminated() {
+      Executor::lend(&self.executor, |executor| executor.terminate_system());
+    }
   }
 
   /// Registers `callback` to run once when the system terminates.
@@ -1021,68 +1043,19 @@ impl ActorSystem {
   }
 }
 
-#[cfg(feature = "blocking-api")]
-impl ActorSystem {
-  /// Lets the blocking waits of the calling context drive this system.
-  ///
-  /// The port drives a system from one context at a time, so a ported test
-  /// that asks an actor and waits for the reply on its own thread has to run
-  /// the system while it waits. After this call, a wait of this context on
-  /// the system - `AskFuture::await_result` for an actor of the system,
-  /// [`TerminationFuture::await_result`] for its end - steps the system one
-  /// message at a time until it completes or its limit passes. A context that
-  /// did not attach only waits, so another context has to drive the system.
-  /// Attaching again from the same context changes nothing.
-  pub fn attach_wait_driver(&self) {
-    self.when_terminated.wait_drivers().attach(&self.downgrade());
-  }
-
-  /// Terminates the system and waits for it to end.
-  ///
-  /// Mirrors `ActorSystem.close` (`ActorSystem.scala:1137-1141`), the
-  /// `AutoCloseable` side of the system: `terminate()`, and then a wait of at
-  /// most `pekko.coordinated-shutdown.close-actor-system-timeout` for
-  /// `whenTerminated`. The limit is read from the
-  /// [`CoordinatedShutdownSettings`] of the system's setup, 60 seconds by
-  /// default, and measured on the execution host's wait clock. Once it
-  /// returns `Ok`, the future of [`when_terminated`](ActorSystem::when_terminated)
-  /// is complete. A system that ended because its root guardian failed has
-  /// ended too, so `close` answers `Ok` for it, as the original's
-  /// `whenTerminated` completes in either case.
-  ///
-  /// The original's dispatcher threads finish the termination while `close`
-  /// waits. Here the wait drives the system itself, one message at a time, so
-  /// an end that `terminate()` does not finish, such as one whose termination
-  /// hook answers later from another thread, is finished by the wait.
-  /// Dropping the system only terminates it, as before.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`TerminationWaitError::WaitTimedOut`] when the system has not
-  /// ended within the limit, where the original throws `TimeoutException`.
-  pub fn close(&mut self) -> Result<(), TerminationWaitError> {
-    let limit = self.setup().get::<CoordinatedShutdownSettings>().map_or_else(
-      || CoordinatedShutdownSettings::defaults().close_actor_system_timeout(),
-      CoordinatedShutdownSettings::close_actor_system_timeout,
-    );
-    let future = self.terminate();
-    if WaitDeadline::after(limit).drive(|| self.run_one(), || future.is_completed()) {
-      Ok(())
-    } else {
-      Err(TerminationWaitError::WaitTimedOut)
-    }
-  }
-}
-
 impl Drop for ActorSystem {
   fn drop(&mut self) {
     // A dropped system gets no later call, so when its end unwinds, the drop
     // drives it once more after the unwinding has ended. The termination
     // callbacks the end has taken run then, as the next drive would run them.
+    // A shutdown task that is still waiting would hold the end back, and
+    // nothing drives the system after the drop, so the drop then terminates
+    // the system directly.
     let executor = Arc::clone(&self.executor);
     crate::kernel::execution_host::settle_unwind(
       || {
         self.terminate();
+        self.final_terminate();
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());
