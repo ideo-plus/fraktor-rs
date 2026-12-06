@@ -122,7 +122,7 @@ fn terminates_immediately() {
 fn has_a_name() {
   let mut sys = new_system("name", Behaviors::empty::<String>());
   assert_eq!(sys.name(), "adapter-name");
-  let _ = sys.terminate();
+  let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
 }
 
@@ -132,6 +132,6 @@ fn has_a_name() {
 fn returns_default_address() {
   let mut sys = new_system("address", Behaviors::empty::<String>());
   assert_eq!(sys.path().root().address(), &Address::new("pekko", "adapter-address"));
-  let _ = sys.terminate();
+  let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
 }

@@ -30,7 +30,7 @@ use fraktor_actor_typed::{behavior::Behaviors, system::ActorSystem};
 fn test_get_when_terminated() {
   let mut system =
     ActorSystem::new(Behaviors::empty::<()>(), "GetWhenTerminatedSystem", Arc::new(ChannelBoundary::new()));
-  let _ = system.terminate();
+  let _termination = system.terminate();
   system.classic().downgrade().run_until_idle();
   assert!(system.when_terminated().is_completed(), "when_terminated must complete after terminate");
 }
