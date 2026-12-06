@@ -559,13 +559,19 @@ impl SystemTerminationCallbacks {
     Self { pending: Some(Vec::new()) }
   }
 
-  fn register(&mut self, callback: SystemTerminationCallback) -> Result<(), RejectedExecutionException> {
+  /// Takes `callback` while the list accepts registrations. A closed list
+  /// hands the callback back with the refusal, so the caller drops it
+  /// outside the lock that guards this list.
+  fn register(
+    &mut self,
+    callback: SystemTerminationCallback,
+  ) -> Result<(), (RejectedExecutionException, SystemTerminationCallback)> {
     match &mut self.pending {
       | Some(callbacks) => {
         callbacks.push(callback);
         Ok(())
       },
-      | None => Err(RejectedExecutionException::actor_system_already_terminated()),
+      | None => Err((RejectedExecutionException::actor_system_already_terminated(), callback)),
     }
   }
 
@@ -2104,7 +2110,15 @@ impl SharedTables {
   }
 
   /// Registers `callback` to run once when the system terminates.
-  pub(crate) fn register_system_termination<F>(&self, callback: F) -> Result<(), RejectedExecutionException>
+  ///
+  /// A refused callback comes back with the refusal, without running. The
+  /// caller drops it once it has let go of the executor, so a capture whose
+  /// `Drop` calls the system back does not wait for a lock its own thread
+  /// holds.
+  pub(crate) fn register_system_termination<F>(
+    &self,
+    callback: F,
+  ) -> Result<(), (RejectedExecutionException, SystemTerminationCallback)>
   where
     F: FnOnce() + Send + 'static,
   {
@@ -9337,6 +9351,25 @@ impl Executor {
       return Self::with_reused_permit(gate.executor(), work);
     }
     Self::with_permit(gate, gate.take_permit(), declared, work)
+  }
+
+  /// Registers `callback` to run once when the system behind `gate`
+  /// terminates.
+  ///
+  /// The registration is refused once the callbacks have started, as Pekko's
+  /// `TerminationCallbacks.add` refuses (`ActorSystem.scala:1335-1363`). A
+  /// refused callback never runs, and it is dropped after the lend returns:
+  /// no lock of the executor is held then, and the permit is given back
+  /// unless a caller further out holds it, so a capture whose `Drop` calls
+  /// the system back returns (#1414).
+  pub(crate) fn register_on_termination<F>(gate: &GatedExecutor, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    Self::lend(gate, |executor| executor.register_system_termination(callback)).map_err(|(error, refused)| {
+      drop(refused);
+      error
+    })
   }
 
   /// Runs `work` on the executor behind `gate` when no other thread holds
