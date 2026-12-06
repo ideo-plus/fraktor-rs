@@ -54,7 +54,11 @@ fn bounded_capacity_names_resolve_to_a_bounded_mailbox_of_that_capacity() {
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(30, 40));
   for (name, capacity) in [("bounded-capacity:1", 1), ("bounded-capacity:+7", 7), ("bounded-capacity:5:9", 5)] {
-    assert_eq!(settings.resolve_mailbox(name), Ok(Some(MailboxDefinition::new(Some(limited(capacity)), None))), "{name}");
+    assert_eq!(
+      settings.resolve_mailbox(name),
+      Ok(Some(MailboxDefinition::new(Some(limited(capacity)), None))),
+      "{name}"
+    );
     assert_eq!(settings.mailbox_kind(name).map(MailboxKind::semantics), Some(MailboxSemantics::Bounded), "{name}");
   }
 }
