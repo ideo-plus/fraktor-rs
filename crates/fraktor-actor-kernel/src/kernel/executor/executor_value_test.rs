@@ -706,7 +706,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 
   let value = Arc::new(());
   let retained = Arc::downgrade(&value);
-  executor.watch_with(&watcher, &watchee, Message::new(value));
+  executor.watch_with(&watcher, &watchee, value);
   executor.run_until_idle();
   executor.stop(&watchee);
   watcher.tell("filler", watcher.clone());
@@ -719,7 +719,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 
   let mailbox = executor.mailbox_of(&watcher).unwrap();
   assert!(mailbox.suspend());
-  executor.watch_with(&watcher, &watchee, Message::new("NEW"));
+  executor.watch_with(&watcher, &watchee, "NEW");
   executor.run_until_idle();
   assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
   assert!(retained.upgrade().is_some());
@@ -817,7 +817,7 @@ mod death_watch_delivery_order {
       let watcher = bounded_watcher(executor);
       let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
       executor.run_until_idle();
-      executor.watch_with(&watcher, &watchee, Message::new("notice"));
+      executor.watch_with(&watcher, &watchee, "notice");
       executor.run_until_idle();
       executor.stop(&watchee);
       watcher.tell("filler", watcher.clone());
@@ -841,11 +841,11 @@ mod death_watch_delivery_order {
   }
 
   #[cfg(feature = "test-support")]
-  pub(super) fn queue_watch_for_direct_receive(
+  pub(super) fn queue_watch_for_direct_receive<M: core::any::Any + Send + Sync + PartialEq>(
     executor: &Executor,
     watcher: &ActorRef,
     watchee: &ActorRef,
-    value: Message,
+    value: M,
   ) {
     let handle = ActorHandle::new();
     handle.set_dispatcher_kind(Some(DispatcherKind::CallingThread));
@@ -874,7 +874,7 @@ mod death_watch_delivery_order {
     system.stop(&watchee);
     system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
-      queue_watch_for_direct_receive(executor, &watcher, &watchee, Message::new("notice"));
+      queue_watch_for_direct_receive(executor, &watcher, &watchee, "notice");
     });
 
     let weak = system.downgrade();
@@ -1719,7 +1719,12 @@ impl Executor {
   /// running the watcher's own `ActorContext::watch_with` on its cell's
   /// lent state, as a lifecycle hook does. The user guardian's watches do
   /// not read the cell's state.
-  pub(crate) fn watch_with(&self, watcher: &ActorRef, target: &ActorRef, message: Message) {
+  pub(crate) fn watch_with<M: core::any::Any + Send + Sync + PartialEq>(
+    &self,
+    watcher: &ActorRef,
+    target: &ActorRef,
+    message: M,
+  ) {
     let mailbox = self.mailbox_of(watcher);
     let lent =
       mailbox.as_ref().and_then(|mailbox| mailbox.with_cell_mut(|cell| (cell.take_stack(), cell.take_local_state())));
@@ -9853,7 +9858,7 @@ fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
   executor.run_until_idle();
   assert!(executor.is_actor_terminated(&target));
 
-  executor.watch_with(&user, &target, Message::new("custom-notice"));
+  executor.watch_with(&user, &target, "custom-notice");
   let delivery = executor.boundary.poll().unwrap();
   assert!(delivery.message().downcast_ref::<UserGuardianWatchDelivery>().is_some());
   assert!(executor.deliver(delivery, None));

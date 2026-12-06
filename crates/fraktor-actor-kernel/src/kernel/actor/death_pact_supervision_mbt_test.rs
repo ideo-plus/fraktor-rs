@@ -153,6 +153,7 @@ struct Effects {
 type Recorded = Arc<Mutex<Effects>>;
 
 /// The custom notice the monitor registers with `watch_with`.
+#[derive(PartialEq)]
 struct CustomNotice;
 
 /// Asks the monitor or the observer to watch the target.

@@ -186,14 +186,19 @@ fn a_pool_routee_is_deployed_by_its_generated_path() {
   assert_eq!(burst(&mut system, &head, &received), ["first", "second"]);
 }
 
+// The routee of a top-level pool is created when the user guardian starts
+// the head, so its refused deployment fails the guardian, which shuts the
+// system down (RepointableActorRef.scala L112-131).
 #[test]
-fn a_pool_whose_routee_is_refused_is_not_created() {
+fn a_top_level_pool_whose_routee_is_refused_fails_the_user_guardian() {
   let mut system = system(&[("/pool/*", section("absent", ""))]);
-  let (props, _) = recorder();
-  let error = system.actor_of_named(props.clone().with_router(pool(1)), "pool").unwrap_err();
-  assert!(matches!(error, ActorCreationError::Configuration(_)), "{error}");
-  assert!(error.to_string().contains("with router dispatcher ["), "{error}");
-  assert!(system.actor_of_named(props, "pool").is_ok(), "the refused pool left its name taken");
+  let (props, received) = recorder();
+  let head = system.actor_of_named(props.with_router(pool(1)), "pool").expect("the handle returns at once");
+  head.tell("first", system.dead_letters());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&head), "the head never starts");
+  assert!(system.is_terminated(), "the failed guardian shuts the system down");
+  assert!(received.lock().unwrap().is_empty());
 }
 
 struct PoolParent {
