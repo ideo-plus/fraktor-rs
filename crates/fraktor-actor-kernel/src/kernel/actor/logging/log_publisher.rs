@@ -190,6 +190,11 @@ impl LogPublisher {
   /// formatted text, where `<n>` is the number of arguments that were not
   /// consumed.
   pub fn log<A: fmt::Display>(&self, level: LogLevel, template: &str, args: &[A]) {
+    // `OFF` is never enabled, so nothing is formatted, as
+    // `LoggingAdapter.isEnabled` answers `false` for it before `log` formats.
+    if level == LogLevel::Off {
+      return;
+    }
     let message = format_template(template, args);
     let mdc = self.mdc.clone();
     let log_class = self.log_class.value();
