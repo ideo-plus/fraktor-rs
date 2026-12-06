@@ -32,11 +32,8 @@ use fraktor_actor_typed::{behavior::Behaviors, system::ActorSystem};
 #[test]
 fn drop_automatically_terminates_actor_system() {
   let when_terminated = {
-    let system = ActorSystem::new(
-      Behaviors::empty::<()>(),
-      "using-terminates-system",
-      Arc::new(ChannelBoundary::new()),
-    );
+    let system =
+      ActorSystem::new(Behaviors::empty::<()>(), "using-terminates-system", Arc::new(ChannelBoundary::new()));
     system.when_terminated()
   };
 

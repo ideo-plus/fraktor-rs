@@ -28,11 +28,8 @@ use fraktor_actor_typed::{behavior::Behaviors, system::ActorSystem};
 // ActorSystemTest.java L28-34: testGetWhenTerminated
 #[test]
 fn test_get_when_terminated() {
-  let mut system = ActorSystem::new(
-    Behaviors::empty::<()>(),
-    "GetWhenTerminatedSystem",
-    Arc::new(ChannelBoundary::new()),
-  );
+  let mut system =
+    ActorSystem::new(Behaviors::empty::<()>(), "GetWhenTerminatedSystem", Arc::new(ChannelBoundary::new()));
   let _ = system.terminate();
   system.classic().downgrade().run_until_idle();
   assert!(system.when_terminated().is_completed(), "when_terminated must complete after terminate");
@@ -41,11 +38,8 @@ fn test_get_when_terminated() {
 // ActorSystemTest.java L37-41: testGetWhenTerminatedWithoutTermination
 #[test]
 fn test_get_when_terminated_without_termination() {
-  let system = ActorSystem::new(
-    Behaviors::empty::<()>(),
-    "GetWhenTerminatedWithoutTermination",
-    Arc::new(ChannelBoundary::new()),
-  );
+  let system =
+    ActorSystem::new(Behaviors::empty::<()>(), "GetWhenTerminatedWithoutTermination", Arc::new(ChannelBoundary::new()));
   assert!(!system.when_terminated().is_completed(), "when_terminated must stay incomplete before terminate");
 }
 
@@ -53,11 +47,7 @@ fn test_get_when_terminated_without_termination() {
 #[test]
 fn test_try_with_resources() {
   let when_terminated = {
-    let system = ActorSystem::new(
-      Behaviors::empty::<()>(),
-      "TryWithResourcesSystem",
-      Arc::new(ChannelBoundary::new()),
-    );
+    let system = ActorSystem::new(Behaviors::empty::<()>(), "TryWithResourcesSystem", Arc::new(ChannelBoundary::new()));
     system.when_terminated()
   };
   assert!(when_terminated.is_completed(), "dropping ActorSystem must complete when_terminated");
