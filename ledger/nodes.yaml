@@ -3310,7 +3310,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典9件のうち #302 で onTermination の3件（run onTermination upon ActorRef.stop()、run onTermination with updated state upon stop(reason, stateData)、cancel all timers when terminated）を移植し、3件すべて成功した。残る6件は未移植で総数に含める。unlock the lock は状態関数からアクター自身の log.warning を出す口、log termination は Error の logger 名の照合、log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM、allow transforming of state results は transform を要する。allow cancelling stateTimeout by issuing forMax(Duration.Inf) は時間の試験として別に移す。'
+    reason: '原典9件のうち6件を移植し、6件すべて成功した（#302 で onTermination の3件、追加移植で unlock the lock・log termination・allow cancelling stateTimeout by issuing forMax(Duration.Inf) の3件）。残る3件は未移植で総数に含める。log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM、allow transforming of state results は transform を要する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'test-actor-ref', 'test-fsm-ref']
     premise_flags: []
@@ -3319,8 +3319,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 3
-    passing: 3
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-actor
