@@ -205,10 +205,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitTest
     test_cases_approx: 17
-  status: unported
+  status: red
   triage:
-    kind: pending
-    reason: '原典18件（うち1件は本体の無い @Disabled）。javadsl の DSL で BehaviorTestKitSpec と同じ振る舞いを確かめる。Scala の版に畳むか、@Disabled の allowAssertionsUsingPartialFunctions と compile だけの canUseTimerScheduledInJavaApi を外すかは、計画の判断2としてオーナーの判断を待つ（#1274）。決まるまで未移植として数える。どのケースも BehaviorTestKitSpec と同じく #1333〜#1338 の口を使う（docs/design/issue-1274-behavior-test-kit-specs.md）。'
+    kind: adapt
+    reason: '原典 v2.0.0 全18件のうち、T1（#1333）で揃った口を使う9件を移植した。残る8件は未実装の口（T2:#1334 2件、T3:#1335 2件、T5:#1336 2件、T6:#1337 2件）待ち、1件（allowAssertionsUsingPartialFunctions、原典で @Disabled）は除外申請中（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -217,13 +217,13 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_test.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/jdocs/org/apache/pekko/actor/testkit/typed/javadsl/JUnitJupiterIntegrationExampleTest.java
   name: actor-testkit-typed:JUnitJupiterIntegrationExampleTest
@@ -870,10 +870,10 @@ nodes:
     module: actor-tests
     class: ActorCreationTest
     test_cases_approx: 17
-  status: unported
+  status: red
   triage:
-    kind: pending
-    reason: null
+    kind: adapt
+    reason: '原典 v2.0.0 の @Test 全7件のうち、Creator・クロージャによる Props 生成の5件を移植した。残る2件（testWrongAnonymousInPlaceCreator、testWrongAbstractActorClass）は Rust の型境界でコンパイル時に防ぐため除外申請中（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: []
     premise_flags: []
@@ -881,13 +881,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_creation_test.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
   name: actor-tests:ActorLifeCycleSpec
@@ -1093,10 +1093,10 @@ nodes:
     module: actor-tests
     class: ActorSelectionTest
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: adapt
+    reason: '原典 v2.0.0 の1件（testResolveOne）を移植した。文字列パス "user/ref1" の受け口（#1305）が未実装のため、ActorSelectionSpec と同じく user/ref1 の ActorPath で組んで resolve_one を確かめる（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -1104,14 +1104,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_selection_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemDispatcherSpec.scala
   name: actor-tests:ActorSystemDispatcherSpec
   kind: test
@@ -1281,10 +1282,10 @@ nodes:
     module: actor-tests
     class: ActorSystemTest
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: adapt
+    reason: '原典 v2.0.0 の3件（testGetWhenTerminated、testGetWhenTerminatedWithoutTermination、testTryWithResources）を移植した。try-with-resources は Rust のスコープ離脱（Drop）に対応させた（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: []
     premise_flags: []
@@ -1292,14 +1293,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_system_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala
   name: actor-tests:ActorTimeoutSpec
   kind: test
@@ -9321,10 +9323,10 @@ nodes:
     module: actor-typed-tests
     class: StashBufferTest
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: '原典2件（testProcessElementsInTheRightOrder、testAnyMatchAndContains）は、移植済みの StashBufferSpec の process elements in the right order と answer exists and contains correctly と同じ振る舞いを Java の API で確かめる。Scala の StashBufferSpec に畳むかは、#1274 の BehaviorTestKitTest と一緒にオーナーの判断を待つ（#1295、docs/design/issue-1295-stash-specs.md）。決まるまで未移植に数える。'
+    kind: adapt
+    reason: '原典 v2.0.0 の2件（testProcessElementsInTheRightOrder、testAnyMatchAndContains）を移植した。Java の anyMatch は fraktor の StashBuffer::exists に対応させた（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9333,14 +9335,15 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/stash_buffer_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/StashDocSpec.scala
   name: actor-typed-tests:StashDocSpec
   kind: test
