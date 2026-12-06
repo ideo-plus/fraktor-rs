@@ -84,27 +84,27 @@ fn canonical_to_string_and_host_port_for_local_and_remote() {
 fn invalid_host_character_detection_matches_pekko_regex() {
   let local = Address::new("pekko", "sys");
   assert!(!local.has_invalid_host_characters());
-  assert!(local.check_host_characters().is_ok());
+  local.check_host_characters();
 
   let valid = Address::with_host_port("pekko", "sys", "my-host.example.com", 2552);
   assert!(!valid.has_invalid_host_characters());
-  assert!(valid.check_host_characters().is_ok());
+  valid.check_host_characters();
 
   let underscore_before_dot = Address::with_host_port("pekko", "sys", "my_host.example.com", 2552);
   assert!(!underscore_before_dot.has_invalid_host_characters());
-  assert!(underscore_before_dot.check_host_characters().is_ok());
+  underscore_before_dot.check_host_characters();
 
   let trailing_dot = Address::with_host_port("pekko", "sys", "my_host.", 2552);
   assert!(!trailing_dot.has_invalid_host_characters());
-  assert!(trailing_dot.check_host_characters().is_ok());
+  trailing_dot.check_host_characters();
 
   let invalid_single = Address::with_host_port("pekko", "sys", "my_host", 2552);
   assert!(invalid_single.has_invalid_host_characters());
-  assert!(invalid_single.check_host_characters().is_err());
+  assert!(std::panic::catch_unwind(|| invalid_single.check_host_characters()).is_err());
 
   let invalid_last_label = Address::with_host_port("pekko", "sys", "example.my_host", 2552);
   assert!(invalid_last_label.has_invalid_host_characters());
-  assert!(invalid_last_label.check_host_characters().is_err());
+  assert!(std::panic::catch_unwind(|| invalid_last_label.check_host_characters()).is_err());
 }
 
 // Pekko v2.0.0 Address.scala:136-146

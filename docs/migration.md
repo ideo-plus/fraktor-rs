@@ -201,6 +201,23 @@ SupervisorStrategy::one_for_one(3).with_decider(|_, cause| match cause.kind() {
 
 `default_decider` に委ねるコードは、受け取った `cause` をそのまま渡してください。値で判断するときは、`cause.is::<T>()` と `cause.with_ref::<T, _>(|value| ...)` で、アクターが `panic_any` で投げた値を読めます。初期化の失敗と再起動の失敗は、原典の `ActorInitializationException` と `PostRestartException` に当たる包みで、中の値は `cause.cause()`、再起動の元の原因は `cause.original_cause()` で読めます。
 
+## fraktor-actor の post_restart が受け取る再起動の原因（#714）
+
+`Actor::post_restart` に3つ目の引数 `reason: &FailureCause` を足しました。Pekko の `postRestart(reason: Throwable)` に合わせたもので、再起動が答えた原因、つまり親の decider が受け取ったものと同じ値が渡ります。再起動そのものが失敗した後の再起動では、原典の `PostRestartException` に当たる包みが渡り、`reason.original_cause()` で元の原因を読めます。再起動の失敗には、新しい個体を作るとき（`Props` の工場、原典の構築子）の panic と、`post_restart` の panic の両方が入ります（原典の `finishRecreate` が `newActor()` と `aroundPostRestart` を同じ `try` で包むのと同じ、`dungeon/FaultHandling.scala:286-301`）。このとき `reason.cause()` は、そのどちらかで投げられた値を持つ原因を返します。ただし、`post_restart` の後に受信のタイムアウトの検査が設定を拒んだとき（#451、原典の `checkMaxDelay`）も、再起動の失敗として扱われ、その原因には投げられた値がありません。`reason.cause()` は拒否の文言（`message()`）だけを持ち、`is::<T>()` は偽、`with_ref` は `Ok(None)` を返します。値が必ずあるとは考えないでください。なお、panic を受け止める catcher の無い系では、この拒否は再起動の中で panic します。
+
+`post_restart` を上書きしている実装は、引数を足してください。原因を使わない場合は `_reason` で受けます。
+
+```rust
+// 旧
+fn post_restart(&mut self, context: &mut ActorContext<'_>) { ... }
+// 新
+fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) { ... }
+```
+
+既定の実装は、これまでどおり `pre_start` を呼びます。`pre_restart` の `reason` の型は変えていません。
+
+`reason` を受け取るのは、失敗したアクターだけではありません。`AllForOne` の戦略で一緒に再起動される兄弟や、親の再起動で再起動される子も、同じ原因（失敗したアクターが投げた値とその文言、包んだ原因の鎖）を受け取ります。原典の `finishRecreate` が生き残りの子を同じ `cause` で再起動するのと同じです（`dungeon/FaultHandling.scala:278-302`）。再起動の組の中で共有したくない情報は、失敗の値に入れないでください。
+
 ## fraktor-actor の dead letter listener の登録パス（#460）
 
 dead letter listener の登録名を Pekko v2.0.0 と同じ `deadLetterListener` に変えました。既定の起動でも `start_dead_letter_listener` による明示の置き換えでも、パスは `/system/deadLetterListener` です。型名の `DeadLetterListener` と設定の `DeadLetterSettings` は変わりません。

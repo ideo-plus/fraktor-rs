@@ -288,7 +288,7 @@ impl Actor for Child {
     assert!(!panics, "pre_restart failed");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let ok = {
       let mut script = self.shared.lock().unwrap();
       script.post_hooks.push(self.instance);

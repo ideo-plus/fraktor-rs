@@ -169,3 +169,15 @@ fn a_section_that_unwinds_clears_the_record() {
   assert!(unwound.is_err());
   assert_eq!(again.ok(), Some(0));
 }
+
+#[test]
+fn try_with_runs_on_a_free_cell_and_refuses_a_held_one() {
+  let cell = LockCell::new(SpinLockFactory.new_lock(), "Test::value", 1);
+
+  let free = cell.try_with(|value| core::mem::replace(value, 2));
+  let nested = cell.with(|_| cell.try_with(|value| *value));
+
+  assert_eq!(free, Some(1));
+  assert_eq!(nested, None, "the caller's own section holds the cell");
+  assert_eq!(cell.with(|value| *value), 2);
+}

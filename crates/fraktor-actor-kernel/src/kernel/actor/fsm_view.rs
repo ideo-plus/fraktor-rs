@@ -23,7 +23,7 @@ use core::time::Duration;
 use crate::kernel::actor::fsm_timer_mark::FsmTimerMode;
 use crate::kernel::executor::FsmClockSource;
 use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell};
 
 /// The longest delay an FSM timer or state timeout may be armed with
 /// under the default scheduler settings.
@@ -41,20 +41,21 @@ pub const FSM_TIMER_MAX_DELAY: Duration = Duration::from_millis(21_474_836_470);
 /// moves the named-timer generation on, before a start is rejected: as
 /// Pekko's `startTimer` cancels the old timer before its `schedule`
 /// throws, while the live table's entry stays.
-fn cancel_before_reject(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &str) {
+fn cancel_before_reject(timers: &Option<Arc<LockCell<FsmTimerState>>>, name: &str) {
   if let Some(timers) = timers {
-    let mut state = timers.lock();
-    state.named_timer_gen += 1;
-    if state.timers.iter().any(|(used, _)| used == name) {
-      state.pending_ops.push(FsmTimerOp::CancelExecutorOnly { name: name.into() });
-    }
+    timers.with(|state| {
+      state.named_timer_gen += 1;
+      if state.timers.iter().any(|(used, _)| used == name) {
+        state.pending_ops.push(FsmTimerOp::CancelExecutorOnly { name: name.into() });
+      }
+    });
   }
 }
 
 /// Panics with the rejection text for a repeating timer of zero period,
 /// as Pekko's `checkPeriod` throws, after cancelling the executor row of
 /// a timer of `name` that already runs.
-fn check_named_period(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &str, period: Duration) {
+fn check_named_period(timers: &Option<Arc<LockCell<FsmTimerState>>>, name: &str, period: Duration) {
   if !period.is_zero() {
     return;
   }
@@ -69,7 +70,7 @@ fn check_named_period(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &s
 /// timer of `name` that already runs, as Pekko's `startTimer` cancels
 /// the old timer before its `schedule` throws.
 fn check_named_delay(
-  timers: &Option<Arc<spin::Mutex<FsmTimerState>>>,
+  timers: &Option<Arc<LockCell<FsmTimerState>>>,
   name: &str,
   delay: Duration,
   tick_duration: Duration,
@@ -166,6 +167,15 @@ impl FsmTimerState {
     self.timers.retain(|(used, _)| used != name);
     self.pending_ops.push(FsmTimerOp::Cancel { name: name.into() });
   }
+  /// Returns the mode and the message of the live timer `name` when its
+  /// generation is `generation`: a mark of an older start finds nothing.
+  pub(crate) fn live(&self, name: &str, generation: u64) -> Option<(FsmTimerMode, Message)> {
+    self
+      .timers
+      .iter()
+      .find(|(used, _)| used == name)
+      .and_then(|(_, entry)| (entry.generation == generation).then(|| (entry.mode, entry.message.clone())))
+  }
 }
 
 /// A view of the machine, handed to state functions and to transition
@@ -183,7 +193,7 @@ impl FsmTimerState {
 pub struct FsmView<S> {
   listener_count: usize,
   state_name: S,
-  timers: Option<Arc<spin::Mutex<FsmTimerState>>>,
+  timers: Option<Arc<LockCell<FsmTimerState>>>,
   clock: Option<FsmClockSource>,
   tick_duration: Duration,
 }
@@ -194,7 +204,7 @@ impl<S> FsmView<S> {
   pub(crate) fn with_timers(
     listener_count: usize,
     state_name: S,
-    timers: Arc<spin::Mutex<FsmTimerState>>,
+    timers: Arc<LockCell<FsmTimerState>>,
     clock: Option<FsmClockSource>,
     tick_duration: Duration,
   ) -> Self {
@@ -234,7 +244,7 @@ impl<S> FsmView<S> {
     check_named_delay(&self.timers, name, delay, self.tick_duration);
     let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, delay, FsmTimerMode::Single, started_at);
+      timers.with(|state| state.start(name, message, delay, FsmTimerMode::Single, started_at));
     }
   }
 
@@ -255,7 +265,7 @@ impl<S> FsmView<S> {
     check_named_delay(&self.timers, name, delay, self.tick_duration);
     let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, delay, FsmTimerMode::FixedDelay, started_at);
+      timers.with(|state| state.start(name, message, delay, FsmTimerMode::FixedDelay, started_at));
     }
   }
 
@@ -276,7 +286,7 @@ impl<S> FsmView<S> {
     check_named_delay(&self.timers, name, interval, self.tick_duration);
     let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, interval, FsmTimerMode::FixedRate, started_at);
+      timers.with(|state| state.start(name, message, interval, FsmTimerMode::FixedRate, started_at));
     }
   }
 
@@ -288,7 +298,7 @@ impl<S> FsmView<S> {
   /// in the same handler.
   pub fn cancel_timer(&self, name: &str) {
     if let Some(timers) = &self.timers {
-      timers.lock().cancel(name);
+      timers.with(|state| state.cancel(name));
     }
   }
 
@@ -298,7 +308,7 @@ impl<S> FsmView<S> {
   /// a cancel made earlier in the same handler is already reflected.
   pub fn is_timer_active(&self, name: &str) -> bool {
     match &self.timers {
-      | Some(timers) => timers.lock().timers.iter().any(|(used, _)| used == name),
+      | Some(timers) => timers.with(|state| state.timers.iter().any(|(used, _)| used == name)),
       | None => false,
     }
   }

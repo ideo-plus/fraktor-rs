@@ -24,7 +24,6 @@ use core::any::Any;
 use core::time::Duration;
 use fraktor_actor_port::scheduler::SchedulerTick;
 use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use spin::Mutex;
 
 use super::wheel_state::WheelState;
 use super::{
@@ -33,9 +32,10 @@ use super::{
 };
 use crate::kernel::actor::{check_max_delay, SchedulerSettings};
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::Clock;
 
 #[cfg(test)]
@@ -72,7 +72,7 @@ struct InstalledClock {
 #[derive(Clone)]
 enum SchedulerClock {
   Standalone(Arc<dyn Clock>),
-  System { boundary: Arc<dyn ShardBoundary>, installed: Arc<Mutex<Option<InstalledClock>>> },
+  System { boundary: Arc<dyn ShardBoundary>, installed: Arc<LockCell<Option<InstalledClock>>> },
 }
 
 impl SchedulerClock {
@@ -80,7 +80,7 @@ impl SchedulerClock {
     match self {
       | Self::Standalone(clock) => (clock.monotonic(), ClockCorrection::ZERO),
       | Self::System { boundary, installed } => {
-        let sample = installed.lock().clone();
+        let sample = installed.with(|installed| installed.clone());
         match sample {
           | Some(sample) => (sample.clock.monotonic(), sample.correction),
           | None => (boundary.monotonic_time().unwrap_or(Duration::ZERO), ClockCorrection::ZERO),
@@ -94,9 +94,10 @@ impl SchedulerClock {
       unreachable!("only an actor system replaces its scheduler clock");
     };
     let shift = ClockCorrection::between(previous_now, installed_now);
-    let mut installed = installed.lock();
-    let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
-    installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
+    installed.with(|installed| {
+      let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
+      installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
+    })
   }
 
   fn notify_scheduled(&self) {
@@ -116,11 +117,11 @@ pub(crate) type TimerTaskLog = Arc<dyn Fn(Option<String>, &'static str, Option<B
 struct SchedulerInner {
   tick_duration: Duration,
   clock: SchedulerClock,
-  failure_catcher: Mutex<Option<Arc<dyn FailureCatcher>>>,
-  timer_task_log: Mutex<Option<TimerTaskLog>>,
+  failure_catcher: LockCell<Option<Arc<dyn FailureCatcher>>>,
+  timer_task_log: LockCell<Option<TimerTaskLog>>,
   stopped: AtomicBool,
-  queue: Mutex<VecDeque<Arc<TaskHolder>>>,
-  wheel: Mutex<WheelState>,
+  queue: LockCell<VecDeque<Arc<TaskHolder>>>,
+  wheel: LockCell<WheelState>,
   clock_generation: AtomicU64,
 }
 
@@ -139,23 +140,27 @@ impl SchedulerInner {
     Self {
       tick_duration,
       clock,
-      failure_catcher: Mutex::new(failure_catcher),
-      timer_task_log: Mutex::new(None),
+      failure_catcher: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::failure_catcher", failure_catcher),
+      timer_task_log: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::timer_task_log", None),
       stopped: AtomicBool::new(false),
-      queue: Mutex::new(VecDeque::new()),
+      queue: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::queue", VecDeque::new()),
       clock_generation: AtomicU64::new(0),
-      wheel: Mutex::new(WheelState::new(wheel_size, tick_nanos, start_nanos)),
+      wheel: LockCell::new(
+        SpinLockFactory.new_lock(),
+        "Scheduler::wheel",
+        WheelState::new(wheel_size, tick_nanos, start_nanos),
+      ),
     }
   }
 
   fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
-    self.failure_catcher.lock().clone()
+    self.failure_catcher.with(|catcher| catcher.clone())
   }
 
   fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
     // The replaced catcher is dropped after the lock is released, so a
     // catcher whose drop reads this scheduler does not spin on this lock.
-    let replaced = core::mem::replace(&mut *self.failure_catcher.lock(), catcher);
+    let replaced = self.failure_catcher.with(|slot| core::mem::replace(slot, catcher));
     drop(replaced);
   }
 
@@ -225,7 +230,8 @@ impl SchedulerInner {
     check_max_delay(self.tick_duration, delay).map_err(ScheduleError::DelayTooLong)?;
     let ticks = (delay.as_nanos() / self.tick_duration.as_nanos()) as i32;
     let holder = Arc::new(TaskHolder::new(task, ticks, executor));
-    self.queue.lock().push_back(Arc::clone(&holder));
+    let queued = Arc::clone(&holder);
+    self.queue.with(|queue| queue.push_back(queued));
 
     if self.is_closed() && holder.cancel() {
       return Err(ScheduleError::SchedulerShutDown(String::from(SHUTDOWN_MESSAGE)));
@@ -236,8 +242,8 @@ impl SchedulerInner {
 
   /// Returns whether a task waits to be ingested or in the wheel.
   fn has_scheduled(&self) -> bool {
-    let queued = !self.queue.lock().is_empty();
-    queued || self.wheel.lock().has_tasks()
+    let queued = !self.queue.with(|queue| queue.is_empty());
+    queued || self.wheel.with(|wheel| wheel.has_tasks())
   }
 
   /// Moves an empty wheel up to the clock in one step (see
@@ -246,12 +252,16 @@ impl SchedulerInner {
     loop {
       let generation = self.clock_generation.load(Ordering::Acquire);
       let now_nanos = self.clock_nanos();
-      let mut wheel = self.wheel.lock();
-      if generation != self.clock_generation.load(Ordering::Relaxed) {
-        continue;
+      let skipped = self.wheel.with(|wheel| {
+        if generation != self.clock_generation.load(Ordering::Relaxed) {
+          return false;
+        }
+        wheel.skip_empty_ticks(now_nanos);
+        true
+      });
+      if skipped {
+        return;
       }
-      wheel.skip_empty_ticks(now_nanos);
-      return;
     }
   }
 
@@ -262,20 +272,20 @@ impl SchedulerInner {
     let (sleep_nanos, tasks_to_run) = loop {
       let generation = self.clock_generation.load(Ordering::Acquire);
       let now_nanos = self.clock_nanos();
-      let mut wheel = self.wheel.lock();
-      if generation != self.clock_generation.load(Ordering::Relaxed) {
-        continue;
-      }
-      let sleep_time = wheel.sleep_time_nanos(now_nanos);
-      if sleep_time > 0 {
-        let immediate = {
-          let mut queue = self.queue.lock();
-          wheel.ingest_queue(&mut queue, now_nanos)
-        };
-        break (Some(sleep_time), immediate);
-      } else {
-        let due = wheel.advance_bucket();
-        break (None, due);
+      let stepped = self.wheel.with(|wheel| {
+        if generation != self.clock_generation.load(Ordering::Relaxed) {
+          return None;
+        }
+        let sleep_time = wheel.sleep_time_nanos(now_nanos);
+        if sleep_time > 0 {
+          let immediate = self.queue.with(|queue| wheel.ingest_queue(queue, now_nanos));
+          Some((Some(sleep_time), immediate))
+        } else {
+          Some((None, wheel.advance_bucket()))
+        }
+      });
+      if let Some(stepped) = stepped {
+        break stepped;
       }
     };
 
@@ -297,13 +307,9 @@ impl SchedulerInner {
     if self.stopped.swap(true, Ordering::AcqRel) {
       return;
     }
-    let drained = {
-      let mut wheel = self.wheel.lock();
-      let mut queue = self.queue.lock();
-      wheel.clear_all(&mut queue)
-    };
+    let drained = self.wheel.with(|wheel| self.queue.with(|queue| wheel.clear_all(queue)));
     let catcher = self.failure_catcher();
-    let log = self.timer_task_log.lock().clone();
+    let log = self.timer_task_log.with(|log| log.clone());
     for holder in drained {
       if holder.runs_on_close() {
         if let Some(RunOutcome::Failed { message, cause_type, payload }) =
@@ -320,11 +326,7 @@ impl SchedulerInner {
   }
 
   fn discard_all(&self) {
-    let drained = {
-      let mut wheel = self.wheel.lock();
-      let mut queue = self.queue.lock();
-      wheel.clear_all(&mut queue)
-    };
+    let drained = self.wheel.with(|wheel| self.queue.with(|queue| wheel.clear_all(queue)));
     for holder in drained {
       holder.discard();
     }
@@ -463,7 +465,8 @@ impl LightArrayRevolverScheduler {
     boundary: Arc<dyn ShardBoundary>,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
   ) -> Self {
-    let clock = SchedulerClock::System { boundary, installed: Arc::new(Mutex::new(None)) };
+    let installed = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SchedulerClock::installed", None));
+    let clock = SchedulerClock::System { boundary, installed };
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, failure_catcher, true)) }
   }
 
@@ -477,7 +480,7 @@ impl LightArrayRevolverScheduler {
   /// system's `log` (`LightArrayRevolverScheduler.scala:188-205`). A
   /// scheduler without this log drops the failure.
   pub(crate) fn set_timer_task_log(&self, log: TimerTaskLog) {
-    let previous = self.inner.timer_task_log.lock().replace(log);
+    let previous = self.inner.timer_task_log.with(|slot| slot.replace(log));
     drop(previous);
   }
 
@@ -485,7 +488,7 @@ impl LightArrayRevolverScheduler {
   pub(crate) fn wheel_origin_nanos(&self, at: Duration) -> i128 {
     let at_nanos = at.as_nanos() as i128;
     let wheel_now = at_nanos as i64;
-    let start = self.inner.wheel.lock().ensure_started(wheel_now);
+    let start = self.inner.wheel.with(|wheel| wheel.ensure_started(wheel_now));
     at_nanos - i128::from(wheel_now.wrapping_sub(start))
   }
 
@@ -497,10 +500,12 @@ impl LightArrayRevolverScheduler {
     previous_now: Duration,
     installed_now: Duration,
   ) -> Option<Arc<dyn Clock>> {
-    let mut wheel = self.inner.wheel.lock();
-    let old = self.inner.clock.replace(clock, previous_now, installed_now);
-    wheel.rebase_clock(previous_now.as_nanos() as i64, installed_now.as_nanos() as i64);
-    self.inner.clock_generation.fetch_add(1, Ordering::Release);
+    let old = self.inner.wheel.with(|wheel| {
+      let old = self.inner.clock.replace(clock, previous_now, installed_now);
+      wheel.rebase_clock(previous_now.as_nanos() as i64, installed_now.as_nanos() as i64);
+      self.inner.clock_generation.fetch_add(1, Ordering::Release);
+      old
+    });
     old.map(|sample| sample.clock)
   }
 
@@ -535,9 +540,11 @@ impl LightArrayRevolverScheduler {
     loop {
       let generation = self.inner.clock_generation.load(Ordering::Acquire);
       let now = self.inner.clock_nanos();
-      let mut wheel = self.inner.wheel.lock();
-      if generation == self.inner.clock_generation.load(Ordering::Relaxed) {
-        return Some(Duration::from_nanos(wheel.sleep_time_nanos(now).max(0) as u64));
+      let sleep = self.inner.wheel.with(|wheel| {
+        (generation == self.inner.clock_generation.load(Ordering::Relaxed)).then(|| wheel.sleep_time_nanos(now))
+      });
+      if let Some(sleep) = sleep {
+        return Some(Duration::from_nanos(sleep.max(0) as u64));
       }
     }
   }

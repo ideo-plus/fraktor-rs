@@ -4285,7 +4285,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典11件のうち、今の EventStream と Logging で主張に届く3件を移植し、3件とも成功している（#304）。Ticket 3671（log message with given MDC values）は、DiagnosticActorLogging（#700）と型付きの MDC の値（#701）で原典どおりに整数として照合する。残り8件は対応する公開面が無いため未移植である。StdOutLogger の標準出力が2件（log messages to standard output、not log messages to standard output。後者は LogLevel に OFF も要る）、StdOutLogger の timestamp と cause の文面が2件、Helpers.currentTimeMillisToUTCString が3件、LogEvent の直列化（Ticket 3165）が1件である。除外とも作らないとも記録しない
+    reason: 原典11件のうち7件を移植し、7件とも成功している（#304）。残り4件は未移植で、除外とも作らないとも記録しない。StdOutLogger の3件（log messages to standard output、format timestamp to with system default TimeZone、include the cause message）は、出力の各行が事象の時刻とスレッド名を使うため、壁時計の裁定（項目2132）を待つ。Ticket 3165（LogEvent の直列化）は serialization の移植（#1185）を待つ
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe', 'fish-for-message']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -4294,8 +4294,8 @@ nodes:
     coverage: approx
   cases:
     total: 11
-    ported: 3
-    passing: 3
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
@@ -5941,7 +5941,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典 28 件のうちケース1、2、3、4、17、23 の 6 件を移した（#720、#747）。ケース2（restart properly when same instance is returned）は近似であり、オーナーが採用した（元帥の項目1816、#747）。原典の Props は再起動のたびに同じ外側の個体を返し、newActor() がすでに作られた個体を受け取る経路を通るが、Rust の Props の工場は所有した Box を返し ActorCell::restart は古い値を捨てる前に新しい値を作るため、同じ外側の個体を返すことは確かめられない。移植は再起動をまたいで同じ処理本体を共有する薄い Actor で、原典の観測（初回の開始、応答、前後のフックの続き番号、4回目の停止、例外4件、余分な通知が無いこと）をすべて確かめる（docs/design/issue-202-supervisor-spec.md §4）。ケース3、4の PingPongActor は、post_restart が原因を受け取れない（#714）ため、原典の reason.getMessage の代わりに固定の文言を送る。この 2 件は再起動が起きないことだけを expectNoMessage で確かめるので、観測は弱まらない。残りの22件は #721、#724、#725 で移す
+    reason: 原典 28 件のうちケース1〜17、23〜28 の 23 件を移した（#720、#747、#721）。ケース5〜16と24〜28の17件は、#714 で post_restart が再起動の原因（FailureCause）を受け取るようにしてから、原典の reason.getMessage を待つ形のまま移した。ケース2（restart properly when same instance is returned）は近似であり、オーナーが採用した（元帥の項目1816、#747）。原典の Props は再起動のたびに同じ外側の個体を返し、newActor() がすでに作られた個体を受け取る経路を通るが、Rust の Props の工場は所有した Box を返し ActorCell::restart は古い値を捨てる前に新しい値を作るため、同じ外側の個体を返すことは確かめられない。移植は再起動をまたいで同じ処理本体を共有する薄い Actor で、原典の観測（初回の開始、応答、前後のフックの続き番号、4回目の停止、例外4件、余分な通知が無いこと）をすべて確かめる（docs/design/issue-202-supervisor-spec.md §4）。残りの5件は、ケース18が #256 待ち（#724）、ケース19〜22が mailbox の生成の失敗（#722）待ち（#725）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch']
     premise_flags: []
@@ -5950,8 +5950,8 @@ nodes:
     coverage: approx
   cases:
     total: 28
-    ported: 6
-    passing: 6
+    ported: 23
+    passing: 23
     excluded: []
   rust:
     crate: fraktor-actor
