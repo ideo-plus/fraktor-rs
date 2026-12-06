@@ -2,7 +2,9 @@
 
 固定の版：Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）。
 
-`docs/baseline/v2.0.0-spec-port-gaps.md` の一覧（実装の根拠がある 37 ノード）のうち、Java API（`javadsl`・Java から使う口）の 5 ノードを調べ、`actor-tests` の 3 ノード・11 ケースを扱った記録である。`ActorSystemTest.java` の 3 件は先に #1435 で main に入ったので、この PR では移さず、#1435 の試験（`crates/fraktor-actor/tests/actor_system_test.rs`）をそのまま使う。残る 2 ノード（`actor-typed-tests` の `javadsl/StashBufferTest.java`、`actor-testkit-typed` の `javadsl/BehaviorTestKitTest.java`）は、オーナー承認（msg_6ca015af441c、#1274・#1295）により Scala の `StashBufferSpec`・`BehaviorTestKitSpec` へ畳み、#1379 で台帳に記録済みなので、ここでは移さない。
+`docs/baseline/v2.0.0-spec-port-gaps.md` の一覧のうち、調べた時点の版（56db2e932、#1409 で生成。実装の根拠がある 37 ノード）に載っていた、Java API（`javadsl`・Java から使う口）の 5 ノードを調べ、`actor-tests` の 3 ノード・11 ケースを扱った記録である。`ActorSystemTest.java` の 3 件は先に #1435 で main に入ったので、この PR では移さず、#1435 の試験（`crates/fraktor-actor/tests/actor_system_test.rs`）をそのまま使う。残る 2 ノード（`actor-typed-tests` の `javadsl/StashBufferTest.java`、`actor-testkit-typed` の `javadsl/BehaviorTestKitTest.java`）は、オーナー承認（msg_6ca015af441c、#1274・#1295）により Scala の `StashBufferSpec`・`BehaviorTestKitSpec` へ畳み、#1379 で台帳に記録済みなので、ここでは移さない。
+
+今の main の一覧（5f7eeff9a の時点で 44 ノード、Java は 7 ノード）との差：`actor/ActorCreationTest.java`・`actor/ActorSelectionTest.java` はこの記録で扱い、`actor/ActorSystemTest.java` は #1435 で移植済み（一覧は生成し直す前なので残っている）。`StashBufferTest.java`・`BehaviorTestKitTest.java` は #1379 の畳みで一覧から外れた。そのあと一覧に加わった 4 ノード（`actor-typed-tests` の `actor/typed/javadsl/AdapterTest.java`・`actor/typed/ActorSystemTest.java`、`actor-testkit-typed` の `actor/testkit/typed/javadsl/TestProbeTest.java`・`actor/testkit/typed/javadsl/ActorTestKitTest.java`）はこの記録では調べておらず、未移植（`unported`）のまま残る。
 
 ## 対象ノード集計
 
