@@ -142,10 +142,19 @@ FIXTURE = actor_fixture("system_termination",
         Mutant(
             "register_from_a_callback",
             (("callbacks' = if (callbacksRan) callbacks else callbacks.append(c),\n"
-              "    log' = if (callbacksRan) log.append(refusal.get(c)) else log,",
+              "    log' = if (callbacksRan) log.append(disposal.get(c)).append(refusal.get(c)) else log,",
               "callbacks' = if (callbacksRan and region != \"callbacks\") callbacks else callbacks.append(c),\n"
-              "    log' = if (callbacksRan and region != \"callbacks\") log.append(refusal.get(c)) else log,"),),
+              "    log' = if (callbacksRan and region != \"callbacks\") log.append(disposal.get(c)).append(refusal.get(c))"
+              " else log,"),),
             ("terminateFromReceiveTest",),
+        ),
+        # Before #1414: the refused callback is dropped while the system
+        # holds its executor, so a `Drop` that calls the system back never
+        # returns. The copy refuses without the `Drop` returning.
+        Mutant(
+            "refused_callback_dropped_in_the_lock",
+            (("log.append(disposal.get(c)).append(refusal.get(c))", "log.append(refusal.get(c))"),),
+            ("ordinaryTest", "terminateFromReceiveTest"),
         ),
     ),
 )
