@@ -3760,6 +3760,27 @@ mod stage4a {
   }
 
   #[test]
+  fn an_actor_attached_after_a_poison_pill_to_the_user_guardian_starts_before_the_guardian_stops() {
+    let mut system = with_catcher("Stage4aAttachAfterPoisonPill");
+    let log = new_log();
+    let user = ActorPath::from_string("pekko://Stage4aAttachAfterPoisonPill")
+      .expect("the root of the system")
+      .with_child("user");
+    let user = system.resolve_actor_ref(&user);
+    user.tell(PoisonPill, system.dead_letters());
+    let actor = system.actor_of(Node::new("a", &log).props());
+    system.run_until_idle();
+
+    // The guardian takes the `Supervise` of the attached actor, a system
+    // message, before the `PoisonPill` it was sent first
+    // (`ActorCell.scala:520-554`), so the actor starts before the guardian
+    // stops it.
+    assert_eq!(entries(&log), ["a:pre_start", "a:post_stop"]);
+    assert!(system.is_actor_terminated(&actor));
+    assert!(system.is_terminated());
+  }
+
+  #[test]
   fn a_child_stopped_right_after_its_creation_starts_and_then_stops() {
     let mut system = with_catcher("Stage4aCreateThenStop");
     let log = new_log();
@@ -3768,10 +3789,12 @@ mod stage4a {
     actor.tell("hello", actor.clone());
     system.run_until_idle();
 
-    // The stop of a top-level actor is a `StopChild` on `/user`'s queue
-    // (`ActorSystem.scala:970-979`), so the message that follows it reaches
-    // the actor before the guardian stops it, and the start still comes first.
-    assert_eq!(entries(&log), ["a:pre_start", "a:hello", "a:post_stop"]);
+    // The actor is attached, so `/user` takes its `Supervise` (a system
+    // message) before the `StopChild` that `system.stop` queued as a normal
+    // message (`ActorSystem.scala:944-958`, `:970-979`). In the same turn the
+    // guardian starts the actor and then stops it, so the actor's first run
+    // takes `Create` and `Terminate` before the message it was sent.
+    assert_eq!(entries(&log), ["a:pre_start", "a:post_stop"]);
     assert!(system.is_actor_terminated(&actor));
   }
 
@@ -8136,6 +8159,7 @@ mod actor_creation_configuration {
         "router",
       )
       .expect("valid empty head alias takes precedence over the broken default");
+    system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
       assert_explicit_pool_capacities(executor, &router);
     });
