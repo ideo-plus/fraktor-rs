@@ -48,7 +48,12 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 
 ## 流し方
 
-道具は Aeneas の試作（`~/lean-pilot-20261206`）の Charon・Aeneas・Lean 4.36.0・ビルド済みの Mathlib を使い回す。`lakefile.lean` の `require` と `packagesDir` は、その場所を指す（CI で回す形にするのは、`tools/lean/` の CI のジョブができてから）。
+`lakefile.lean` と `lake-manifest.json` は `tools/lean-verification` と同じ形にした。Aeneas のリリース（charon・aeneas・Lean の backend）を `.aeneas/` に置き、Mathlib は `.lake/packages` に `lake exe cache get` で取る（`.github/workflows/lean-verify.yml` と同じ手順）。手元では、Aeneas の試作のビルド済みの物へ symlink を張れば、Mathlib をビルドし直さずに済む。
+
+```sh
+ln -s ~/lean-pilot-20261206/tools/aeneas .aeneas
+mkdir -p .lake && ln -s ~/lean-pilot-20261206/lean/.lake/packages .lake/packages
+```
 
 ```sh
 bash extract.sh                                   # judge を Lean に訳す（.extract/Judge.lean）

@@ -1,6 +1,6 @@
 {
  "version": "1.3.0",
- "packagesDir": "/Users/j5ik2o/lean-pilot-20261206/lean/.lake/packages",
+ "packagesDir": ".lake/packages",
  "packages": [
   {
    "type": "path",
@@ -8,7 +8,7 @@
    "name": "aeneas",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
-   "dir": "/Users/j5ik2o/lean-pilot-20261206/tools/aeneas/backends/lean",
+   "dir": ".aeneas/backends/lean",
    "copy": false,
    "configFile": "lakefile.lean"
   },
