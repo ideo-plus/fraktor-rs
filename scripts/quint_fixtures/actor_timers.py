@@ -1,0 +1,67 @@
+"""The fixture of crates/fraktor-actor/specs/actor_timers.qnt (#1540).
+
+Every positive run of the spec. Each mutant starts the spec in one of the
+broken modes its `bug*Test` runs check, and keeps the runs in which the
+broken mode changes what the replay sees.
+"""
+
+from __future__ import annotations
+
+from quint_fixtures import Mutant, actor_fixture
+
+RUNS = (
+    "singleTimerFiresOnceAndStopsTest",
+    "repeatingTimerFiresMultipleTimesTest",
+    "replaceTimerDiscardsEnqueuedOldGenTest",
+    "cancelTimerDiscardsEnqueuedTimerTest",
+    "restartCancelsActiveTimersTest",
+    "restartDiscardsOldIncarnationSameKeySameGenAlt1Test",
+    "restartDiscardsOldIncarnationAfterBumpAlt2Test",
+    "stopCancelsActiveTimersTest",
+    "autoReceivedPoisonPillStopsActorTest",
+    "supervisionPassesUnwrappedTimerMsgToPreRestartTest",
+    "stashUnstashesUnwrappedTimerMessageTest",
+)
+
+
+def payload(value: dict) -> str:
+    """`Tick(1)`, `Scheduled` or `PoisonPill`."""
+    if value["tag"] == "Tick":
+        return f"Tick({int(value['value']['#bigint'])})"
+    return value["tag"]
+
+
+def project(_field: str, world: dict) -> dict:
+    """What the replay can see of the actor: the payloads its receive took,
+    whether it is alive, its active timer keys, and what `preRestart` and
+    `postStop` saw."""
+    return {
+        "delivered": [payload(entry) for entry in world["delivered"]],
+        "alive": world["alive"],
+        "timers": sorted(key for key, _ in world["timers"]["#map"]),
+        "preRestart": [[entry["timerActive"], entry["unwrapped"]] for entry in world["preRestartLog"]],
+        "postStop": [entry["timerActive"] for entry in world["postStopLog"]],
+    }
+
+
+def broken(mode: str, runs: tuple[str, ...]) -> Mutant:
+    """The spec started in `mode` instead of `Fixed`."""
+    return Mutant(mode, (("action init: bool = initWith(Fixed)", f"action init: bool = initWith({mode})"),), runs)
+
+
+FIXTURE = actor_fixture("actor_timers",
+    runs=RUNS,
+    fields=("w",),
+    project=project,
+    mutants=(
+        # In alt 2 the stale tick also carries an old generation, so the
+        # generation check still drops it.
+        broken("BugIgnoreOwner", ("restartDiscardsOldIncarnationSameKeySameGenAlt1Test",)),
+        broken("BugIgnoreGen", ("replaceTimerDiscardsEnqueuedOldGenTest",)),
+        broken("BugKeepSingleActive", ("singleTimerFiresOnceAndStopsTest",)),
+        broken("BugSkipCancelOnRestart", ("restartCancelsActiveTimersTest",)),
+        broken("BugSkipCancelOnStop", ("stopCancelsActiveTimersTest",)),
+        broken("BugPassWrappedOnFail", ("supervisionPassesUnwrappedTimerMsgToPreRestartTest",)),
+        broken("BugStashWrappedTimer", ("stashUnstashesUnwrappedTimerMessageTest",)),
+    ),
+)

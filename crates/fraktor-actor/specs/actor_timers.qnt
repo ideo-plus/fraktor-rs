@@ -263,6 +263,8 @@ module actor_timers {
   // Timers.scala:41-44, 57-61 + TimerSpec.scala:326-360:
   // Accepting an ordinary timer message whose receive throws triggers aroundPreRestart
   // with `currentMessage` already unwrapped to the payload and all timers cancelled.
+  // Stash.scala:88-90: a stashing actor's preRestart calls unstashAll(), which puts the
+  // stashed envelopes back at the front of the mailbox.
   action deliverTimerAndFail: bool = all {
     w.alive,
     w.mailbox.length() > 0,
@@ -283,7 +285,7 @@ module actor_timers {
                 owner: w.owner + 1,
                 timerGen: 0,
                 timers: Map(),
-                mailbox: rest,
+                mailbox: w.stash.concat(rest),
                 stash: List(),
                 stashing: false,
                 preRestartLog: w.preRestartLog.append({
@@ -305,6 +307,8 @@ module actor_timers {
   // Restart triggered by an ordinary exception cancels all timers before preRestart and
   // creates a fresh incarnation (`owner + 1`, `timerGen = 0`, empty timers), while any
   // already-enqueued TimerEnvs remain in the mailbox to be filtered by `owner`.
+  // Stash.scala:88-90: preRestart unstashes first, so stashed envelopes go back to the
+  // front of the mailbox.
   action triggerRestart: bool = all {
     w.alive,
     val timersAfterCancel = if (w.mode == BugSkipCancelOnRestart) w.timers else Map()
@@ -313,6 +317,7 @@ module actor_timers {
       owner: w.owner + 1,
       timerGen: 0,
       timers: Map(),
+      mailbox: w.stash.concat(w.mailbox),
       stash: List(),
       stashing: false,
       preRestartLog: w.preRestartLog.append({
