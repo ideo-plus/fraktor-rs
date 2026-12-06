@@ -42,6 +42,7 @@ enum Change {
   Keep,
   Replace,
   Clear,
+  ReplaceOnClone,
 }
 
 struct Accept;
@@ -70,6 +71,7 @@ impl Actor for RequestActor {
       | Change::Keep => {},
       | Change::Replace => self.log.set_mdc(Some(&request("B"))),
       | Change::Clear => self.log.clear_mdc(),
+      | Change::ReplaceOnClone => self.log.clone().set_mdc(Some(&request("B"))),
     }
     self.receive.as_mut().expect("pre_start installs the receive").receive(context, message);
   }
@@ -117,4 +119,9 @@ fn logging_receive_records_the_context_as_the_actor_left_it() {
   assert_eq!(logged_mdc(Change::Keep), request("A"));
   assert_eq!(logged_mdc(Change::Replace), request("B"));
   assert_eq!(logged_mdc(Change::Clear), Mdc::new());
+}
+
+#[test]
+fn a_clone_of_the_logger_does_not_change_what_logging_receive_records() {
+  assert_eq!(logged_mdc(Change::ReplaceOnClone), request("A"));
 }

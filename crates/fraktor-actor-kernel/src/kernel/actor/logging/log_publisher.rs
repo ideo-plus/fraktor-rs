@@ -57,7 +57,6 @@ use crate::kernel::sync::{lock, Arc};
 /// allowing a `Props` factory to capture it. Publishing stops when the last
 /// strong reference to the table is dropped. An unsubscriber can keep the
 /// table alive after the last [`EventStream`] handle is dropped.
-#[derive(Clone)]
 pub struct LogPublisher {
   bus: EventStreamBusWeak,
   log_source: String,
@@ -65,8 +64,27 @@ pub struct LogPublisher {
   actor_log_class: Option<ActorLogClass>,
   mdc: Mdc,
   /// The context of an actor's publisher, which the actor's `LoggingReceive`
-  /// reads when it logs; `None` until the publisher is bound to an actor.
+  /// reads when it logs; `None` until the publisher is bound to an actor. Only
+  /// the bound publisher itself writes it: a clone does not share it.
   actor_mdc: Option<Arc<spin::Mutex<Mdc>>>,
+}
+
+impl Clone for LogPublisher {
+  /// Copies the publisher with its own context.
+  ///
+  /// A copy publishes to the same stream with the same source and the same
+  /// context, but changing the copy's context does not change the original's,
+  /// and the copy is not the logger the actor's `LoggingReceive` reads.
+  fn clone(&self) -> Self {
+    Self {
+      bus: self.bus.clone(),
+      log_source: self.log_source.clone(),
+      log_class: self.log_class,
+      actor_log_class: self.actor_log_class,
+      mdc: self.mdc.clone(),
+      actor_mdc: None,
+    }
+  }
 }
 
 impl LogPublisher {
