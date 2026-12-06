@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use super::TemporaryReply;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
+use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
@@ -194,4 +194,41 @@ fn a_death_watch_notification_reaches_an_ended_address_as_terminated() {
   assert_eq!(received.len(), 1);
   let terminated = received[0].downcast_ref::<Terminated>().expect("a Terminated reached the address");
   assert_eq!(terminated.target(), &fixture.watchers[0]);
+}
+
+/// Runs its closure when dropped.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+  fn drop(&mut self) {
+    (self.0)();
+  }
+}
+
+#[test]
+fn a_watcher_dropped_by_the_end_can_reenter_the_address() {
+  let fixture = fixture();
+  let reply = Arc::new(TemporaryReply::new(RecordingSink::default()));
+  let reentered = Arc::new(Mutex::new(None));
+  let watcher = {
+    let state = Arc::downgrade(&reply);
+    let reentered = reentered.clone();
+    let guard = OnDrop(move || *reentered.lock().unwrap() = Some(state.upgrade().map(|reply| reply.stop())));
+    let handler = move |_: &ActorRef, _: Message| {
+      std::hint::black_box(&guard);
+    };
+    let root = fixture.address.path().root().clone();
+    next_actor_ref(
+      ActorPath::from_root(root).with_child("temp").with_child("dropped-watcher"),
+      Arc::new(FunctionBoundary::new(Arc::new(handler))),
+    )
+  };
+  watch(&reply, &fixture.address, &watcher);
+  drop(watcher);
+  assert_eq!(*reentered.lock().unwrap(), None, "the watchers hold the only watcher");
+
+  assert!(reply.stop());
+
+  assert_eq!(*reentered.lock().unwrap(), Some(Some(false)), "the dropped watcher reentered the ended address");
+  assert_eq!(reply.sink.events(), ["notice", "stopped"]);
 }
