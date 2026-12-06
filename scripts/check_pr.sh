@@ -10,11 +10,14 @@
 # At most the number in ~/.config/heavy-queue/slots (default 3) of heavy runs
 # proceed at once on the machine; the rest wait in order and print their
 # position. Changing that file changes the limit for the runs already waiting.
-# FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. The queue
-# (scripts/check_pr_queue.py, installed as heavy-queue by scripts/install_heavy_queue.sh) is shared
-# with the other heavy jobs on the machine, and a run waits while a
-# `heavy-queue run --exclusive` measurement runs.
-# `python3 scripts/check_pr_queue.py status` lists the running and waiting runs.
+# FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. A run waits through
+# the machine's `heavy-queue run` (installed by scripts/install_heavy_queue.sh,
+# docs/design/heavy-queue.md), so the queue is shared with the other heavy jobs
+# on the machine and judged by whatever copy the machine has installed; a run
+# waits while a `heavy-queue run --exclusive` measurement runs. Without
+# heavy-queue on PATH it waits through this repository's scripts/check_pr_queue.py
+# instead (#1601).
+# `heavy-queue status` lists the running and waiting runs.
 #
 # Usage:
 #   bash scripts/check_pr.sh [--all]
@@ -47,6 +50,10 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   fi
 
   export FRAKTOR_CHECK_PR_QUEUED=1
+  if command -v heavy-queue >/dev/null 2>&1; then
+    exec heavy-queue run -- bash "$repo_root/scripts/check_pr.sh" "$@"
+  fi
+  echo "info: heavy-queue is not on PATH; waiting through scripts/check_pr_queue.py (bash scripts/install_heavy_queue.sh installs it)" >&2
   exec python3 scripts/check_pr_queue.py run -- bash "$repo_root/scripts/check_pr.sh" "$@"
 fi
 
