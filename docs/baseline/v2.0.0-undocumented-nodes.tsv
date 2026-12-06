@@ -1,6 +1,7 @@
 id	category
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java	no-report
+actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AddressTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/setup/ActorSystemSetupTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java	no-report
@@ -76,6 +77,8 @@ actor-tests/src/test/scala/org/apache/pekko/util/WildcardIndexSpec.scala	no-repo
 actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/StashBufferTest.java	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/OrElseSpec.scala	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala	no-report
+actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/OnSignalSpec.scala	no-report
+actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ReceivePartialSpec.scala	no-report
 actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/AbstractSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/CoronerSpec.scala	no-report
@@ -87,4 +90,5 @@ testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/TestEventListenerSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/TestProbeSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/TestTimeSpec.scala	no-report
+testkit/src/test/scala/org/apache/pekko/testkit/metrics/FileDescriptorMetricSetSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKitSpec.scala	no-report
