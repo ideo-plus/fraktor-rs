@@ -252,7 +252,7 @@ impl ActorSystem {
     if let Some(guardian) = guardian {
       Executor::lend(&executor, |executor| executor.install_user_guardian(guardian));
     }
-    Executor::lend(&executor, |executor| executor.set_debug_lifecycle(debug.lifecycle()));
+    Executor::lend(&executor, |executor| executor.set_debug_settings(debug));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
     // channel, as the trait links declare in Pekko.
