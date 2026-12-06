@@ -733,6 +733,8 @@ enum DeferredPool {
 /// What the user guardian needs to prepare the first routees of an
 /// attached pool.
 struct PoolPlan {
+  /// The guardian that starts the head, which a refused routee fails.
+  guardian: ActorRef,
   endpoint: Arc<RoutedEndpoint>,
   props: Props,
   head_dispatcher: String,
@@ -4111,20 +4113,21 @@ impl SharedTables {
     Ok(child)
   }
 
-  /// Handles a top-level child's `Supervise` in the user guardian's turn
-  /// (Pekko's `ActorCell.supervise`): a guardian that is down leaves the
-  /// child unstarted, and any other starts it. A guardian that has not begun
-  /// to stop logs `now supervising` there.
-  fn supervise_top_level(&self, child: &ActorRef) {
-    if self.is_terminated() || self.guardian_is_down(self.user_guardian()) {
+  /// Handles a child's `Supervise` in `guardian`'s turn (Pekko's
+  /// `ActorCell.supervise`): a guardian that is down leaves the child
+  /// unstarted, and any other starts it. A guardian that has not begun to
+  /// stop logs `now supervising` there.
+  fn supervise_attached(&self, guardian: &ActorRef, child: &ActorRef) {
+    if self.is_terminated() || self.guardian_is_down(guardian) {
       self.abort_unstarted_child(child.key());
       return;
     }
     self.point_child(child.key());
     // A pool whose routee was refused failed the guardian inside the turn,
     // as Pekko's `handleSupervise` throws before the log.
-    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) && !self.guardian_is_down(self.user_guardian()) {
-      self.publish_now_supervising(self.user_guardian(), child);
+    let stopping = guardian == self.user_guardian() && self.inner.with(|s| s.lifecycle.is_user_guardian_stopping());
+    if !stopping && !self.guardian_is_down(guardian) {
+      self.publish_now_supervising(guardian, child);
     }
   }
 
@@ -4405,6 +4408,7 @@ impl SharedTables {
       self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
     };
     let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
+    let parent_for_plan = parent.clone();
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = if creation_failure.is_some() {
@@ -4453,6 +4457,7 @@ impl SharedTables {
     }
     let pool = match plan_props {
       | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
+        guardian: parent_for_plan.unwrap_or_else(|| self.user_guardian().clone()),
         endpoint: routed,
         props,
         head_dispatcher: head_dispatcher.to_string(),
@@ -4976,7 +4981,7 @@ impl SharedTables {
       | Some(entry) => (true, entry.is_terminating(), entry.children.has_name(name)),
       | None => (false, false, false),
     });
-    if !has_entry && origin != SpawnOrigin::External {
+    if !has_entry && !origin.is_deferred() {
       return Err(IllegalStateException::terminating().into());
     }
     if self.is_terminated() || parent_terminating {
@@ -4989,7 +4994,7 @@ impl SharedTables {
     }
     let path = parent.path().with_child(name);
     let props = self.deployed_props(props, &path);
-    if origin != SpawnOrigin::External {
+    if !origin.is_deferred() {
       self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
@@ -5055,16 +5060,31 @@ impl SharedTables {
         }
       }
     }
+    // A guardian without a cell attaches the child as `attachChild` does
+    // (`async = true`, `dungeon/Children.scala:63-66`): the handle returns at
+    // once and the guardian starts the child in its own turn.
+    let attached_to = if self.builtin_user_guardian() == Some(parent) || parent == &self.system_guardian {
+      Some(parent.clone())
+    } else {
+      None
+    };
+    let origin = if attached_to.is_some() { SpawnOrigin::Attach } else { SpawnOrigin::External };
     let child = match name {
       | Some(name) => {
         let path = parent.path().with_child(name);
         let props = self.deployed_props(props, &path);
         self.verify_configuration(&props, &path)?;
-        self.spawn_named_child_under(parent, props, name, strategy, SpawnOrigin::External)?
+        self.spawn_named_child_under(parent, props, name, strategy, origin)?
       },
-      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?,
+      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, origin)?,
     };
-    if parent.mailbox_endpoint().is_some() {
+    if let Some(guardian) = attached_to {
+      if guardian == self.system_guardian {
+        self.manual.enqueue_system_supervise(ManualTask::SystemGuardianSupervise(child.clone()), guardian.key());
+      } else {
+        self.manual.enqueue_user_supervise(ManualTask::UserGuardianSupervise(child.clone()));
+      }
+    } else if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
     } else {
       self.point_child(child.key());
@@ -5625,8 +5645,9 @@ impl SharedTables {
       match pool {
         | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
         | Some(DeferredPool::OnSupervise(plan)) => {
+          let guardian = plan.guardian.clone();
           if let Err(error) = self.start_planned_pool(&child, *plan) {
-            self.fail_user_guardian_for_routees(&child, error);
+            self.fail_guardian_for_routees(&guardian, &child, error);
             return;
           }
         },
@@ -5637,26 +5658,26 @@ impl SharedTables {
     }
   }
 
-  /// Prepares and starts the first routees of an attached pool in the user
+  /// Prepares and starts the first routees of an attached pool in its
   /// guardian's turn, with the deployment for each routee's path applied.
   fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
-    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count } = plan;
+    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count, .. } = plan;
     let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
     self.start_pool_routees(head, PoolRoutees { endpoint, routees });
     Ok(())
   }
 
-  /// Fails the user guardian for a routee of an attached pool that was
-  /// refused: Pekko's `RoutedActorCell.start` throws outside the
-  /// `catchFailures` of `point`, so the guardian's `systemInvoke` fails and
-  /// the root guardian stops it (`RepointableActorRef.scala:112-131`,
+  /// Fails `guardian` for a routee of an attached pool that was refused:
+  /// Pekko's `RoutedActorCell.start` throws outside the `catchFailures` of
+  /// `point`, so the guardian's `systemInvoke` fails and the root guardian
+  /// stops it (`RepointableActorRef.scala:112-131`,
   /// `ActorRefProvider.scala:525-529`). The head never started, so it is
   /// released as unstarted before the guardian stops.
-  fn fail_user_guardian_for_routees(&self, head: &ActorRef, error: ConfigurationException) {
+  fn fail_guardian_for_routees(&self, guardian: &ActorRef, head: &ActorRef, error: ConfigurationException) {
     self.abort_unstarted_child(head.key());
     let message = error.to_string();
     let cause = ErrorCause::from_payload(Box::new(error));
-    self.guardian_failed(self.user_guardian(), CONFIGURATION_CAUSE, Some(&message), Some(cause));
+    self.guardian_failed(guardian, CONFIGURATION_CAUSE, Some(&message), Some(cause));
   }
 
   /// Releases a child whose parent stopped before processing `Supervise`.
@@ -7430,7 +7451,13 @@ impl SharedTables {
         false
       },
       | ManualTask::UserGuardianSupervise(child) => {
-        self.supervise_top_level(&child);
+        let guardian = self.user_guardian().clone();
+        self.supervise_attached(&guardian, &child);
+        false
+      },
+      | ManualTask::SystemGuardianSupervise(child) => {
+        let guardian = self.system_guardian.clone();
+        self.supervise_attached(&guardian, &child);
         false
       },
       | ManualTask::ResumeDebug(work) => {
