@@ -123,18 +123,27 @@ def rule_without_aging(tickets: list, index: int, limit: int) -> bool:
 
 
 def mixed_queues(queue, count: int, seed: int):
-    """Random queues whose tickets come from the copies that may still wait side by side."""
+    """Random queues whose tickets come from the copies that may still wait side by side.
+
+    A queue with a ticket that asks for fewer slots holds no ticket of the copies
+    without aging: they choose and count tickets by the machine-wide limit alone,
+    so a lower request already stalls them among themselves, and no newer copy
+    can change what their waiting processes do.
+    """
     import random
     chooser, now = random.Random(seed), 100_000.0
     for _ in range(count):
         tickets = []
+        lowered = chooser.random() < 0.5
+        kinds = ("positional", "current") if lowered else ("positional", "without-aging", "current")
         for position in range(chooser.randint(1, 8)):
-            kind = chooser.choice(("positional", "without-aging", "current"))
+            kind = chooser.choice(kinds)
             tickets.append(dataclasses.replace(
                 ticket(queue, f"{position:02d}-{kind}", None if kind == "positional" else chooser.choice(("o/a", "o/b"))),
                 started=chooser.random() < 0.25,
                 enqueued=now - chooser.choice((60, 2 * queue.AGED_SECONDS)),
                 priority=chooser.choice((None, None, "bug:#1")) if kind != "positional" else None,
+                requested=chooser.choice((None, None, 1, 2)) if lowered else None,
                 ages=kind == "current",
             ))
         yield tickets, chooser.randint(1, 5), now
@@ -301,7 +310,8 @@ class CheckPrQueueTest(unittest.TestCase):
         installer = Path(__file__).resolve().parent / "install_heavy_queue.sh"
         lib, bin_dir = self.workspace / "lib", self.workspace / "bin"
         subprocess.run(
-            ["bash", str(installer)], env={**os.environ, "HEAVY_QUEUE_LIB": "lib", "HEAVY_QUEUE_BIN": "bin"},
+            ["bash", str(installer)],
+            env={**os.environ, "HEAVY_QUEUE_LIB": "lib", "HEAVY_QUEUE_BIN": "bin", "CDPATH": str(self.workspace)},
             check=True, capture_output=True, timeout=TIMEOUT, cwd=self.workspace,
         )
         link = bin_dir / "heavy-queue"
@@ -701,7 +711,11 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertFalse(queue.may_start(tickets, 0, 5, now))
 
     def test_waiting_processes_of_mixed_copies_never_all_wait_for_each_other(self) -> None:
-        """Each ticket is judged by the rule its own owner runs; while a slot is free one of them starts."""
+        """Each ticket is judged by the rule its own owner runs; while none runs, one of them starts.
+
+        While a run goes on, a ticket may wait for it to end (an older copy counts
+        every ticket ahead of it), so only a queue with nothing running can stall.
+        """
         queue = load_queue_module()
 
         def owner_says_start(tickets: list, index: int, limit: int, now: float) -> bool:
@@ -710,10 +724,9 @@ class CheckPrQueueTest(unittest.TestCase):
             return rule_without_aging(tickets, index, limit)
 
         for tickets, limit, now in mixed_queues(queue, 3000, seed=1504):
-            running = sum(1 for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit))
-            waiting = [i for i, t in enumerate(tickets) if not t.started]
-            if running >= limit or not waiting:
+            if any(t.started for t in tickets):
                 continue
+            waiting = list(range(len(tickets)))
             with self.subTest(tickets=[(t.name, t.started, t.repo, t.priority) for t in tickets], limit=limit):
                 self.assertTrue(any(owner_says_start(tickets, i, limit, now) for i in waiting))
 
@@ -817,7 +830,7 @@ class CheckPrQueueTest(unittest.TestCase):
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.assertEqual(
             json.loads(positional.read_text(encoding="utf-8")),
-            {"pid": 11, "worktree": "/w", "enqueued": 0, "exclusive": False},
+            {"pid": 11, "worktree": "/w", "enqueued": 0, "exclusive": False, "limit": 3},
         )
         self.assertEqual(fair.read_bytes(), before_fair)
 
@@ -850,6 +863,22 @@ class CheckPrQueueTest(unittest.TestCase):
         self.assertEqual(startable(), [])
         queue.mark_positional(self.queue)
         self.assertEqual(startable(), [24])
+
+    def test_a_marked_positional_ticket_keeps_the_limit_its_owner_waits_by(self) -> None:
+        queue = load_queue_module()
+        current = self.write_ticket(1, {"pid": 41, "worktree": "/w", "enqueued": 0, "exclusive": False,
+                                        "requested": 1, "repo": "o/a", "ages": True})
+        positional = self.write_ticket(2, {"pid": 42, "worktree": "/w", "enqueued": 0, "exclusive": False, "requested": 1})
+        handles = [path.open("rb") for path in (current, positional)]
+        for handle in handles:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.addCleanup(handle.close)
+        queue.mark_positional(self.queue)
+        tickets = queue.live_tickets(self.queue)
+        self.assertEqual([(t.legacy, t.requested) for t in tickets], [(False, 1), (True, 1)])
+        # The owner of the positional ticket still waits by its limit 1, so the ticket ahead of it must start.
+        self.assertTrue(queue.may_start(tickets, 0, 2))
+        self.assertFalse(queue.may_start(tickets, 1, 2))
 
     def test_a_waiting_run_marks_positional_tickets_ahead_of_it(self) -> None:
         positional = self.write_ticket(1, {"pid": 31, "worktree": "/w", "enqueued": 0, "exclusive": False, "requested": 1})

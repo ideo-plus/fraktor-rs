@@ -23,8 +23,8 @@ def started_marker(ticket: Path) -> Path:
 def read_ticket(path: Path) -> Ticket | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        # Copies between #1317 and this one wrote their limit as "slots".
-        requested = data.get("requested", data.get("slots"))
+        # Copies between #1317 and this one wrote their limit as "slots"; mark_positional renames it "limit".
+        requested = data.get("requested", data.get("slots", data.get("limit")))
         return Ticket(
             path.name, int(data["pid"]), str(data["worktree"]), float(data["enqueued"]),
             bool(data.get("exclusive", False)), requested if isinstance(requested, int) else None,
@@ -115,10 +115,11 @@ def mark_positional(directory: Path) -> None:
     Copies from #1475 write their limit but no repository and start by
     position. A fair copy from before 55a8b371b took such a ticket for the one
     to start next and waited for it while it waited by position: a deadlock
-    (2026-12-06). Dropping the limit keys makes those copies read the ticket as
-    an older one, which they judge by position, as its owner does. The owner
+    (2026-12-06). Renaming the limit key to "limit" makes those copies read the
+    ticket as an older one, which they judge by position, as its owner does,
+    while this copy still reads the limit its owner keeps in memory. The owner
     holds a lock on the file's inode, so the ticket is rewritten in place, in
-    one write of the same length (JSON allows trailing spaces), never replaced.
+    one write no shorter than the old text (JSON allows trailing spaces).
     """
     for path in directory.glob("*.ticket"):
         try:
@@ -128,7 +129,10 @@ def mark_positional(directory: Path) -> None:
             continue
         if not isinstance(data, dict) or "repo" in data or not {"requested", "slots"} & data.keys():
             continue
-        new = json.dumps({key: value for key, value in data.items() if key not in ("requested", "slots")})
+        limit = data.get("requested", data.get("slots"))
+        new = json.dumps({
+            **{key: value for key, value in data.items() if key not in ("requested", "slots")}, "limit": limit,
+        })
         try:
             descriptor = os.open(path, os.O_WRONLY)
         except OSError:

@@ -4,6 +4,7 @@
 # ~/.local/bin/heavy-queue as a link to the entry module (docs/design/heavy-queue.md).
 # HEAVY_QUEUE_LIB and HEAVY_QUEUE_BIN change the two directories.
 set -euo pipefail
+unset CDPATH
 
 src="$(cd "$(dirname "$0")" && pwd)"
 lib="${HEAVY_QUEUE_LIB:-$HOME/.local/lib/heavy-queue}"
