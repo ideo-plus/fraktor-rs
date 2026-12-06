@@ -1885,3 +1885,88 @@ fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
   assert_eq!(*received.lock().unwrap(), vec![1]);
   assert_eq!(*letters.lock().unwrap(), vec![2]);
 }
+
+// A dead letter's subscriber runs while the guardian moves what was kept; a
+// send of its to the same actor goes on after the move, as a send to Pekko's
+// `UnstartedCell` waits for `replaceWith` (RepointableActorRef.scala L211-238).
+#[test]
+fn a_send_from_a_dead_letter_subscriber_during_the_move_goes_on_after_it() {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
+  let mut system = ActorSystem::with_setup(
+    "SendFromDeadLetterDuringMove",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  let target: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+  let letters = Arc::new(Mutex::new(Vec::new()));
+  let listener = system.function_ref("letters", {
+    let letters = Arc::clone(&letters);
+    let target = Arc::clone(&target);
+    move |_: &ActorRef, message: Message| {
+      let Some(number) =
+        message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<u32>().copied())
+      else {
+        return;
+      };
+      letters.lock().unwrap().push(number);
+      if number == 2 {
+        if let Some(target) = target.lock().unwrap().as_ref() {
+          target.tell(3_u32, target.clone());
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
+  system.run_until_idle();
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox("bounded-one"), Some("top")).unwrap();
+  *target.lock().unwrap() = Some(attached.clone());
+  attached.tell(1_u32, system.dead_letters());
+  attached.tell(2_u32, system.dead_letters());
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1]);
+  assert_eq!(*letters.lock().unwrap(), vec![2, 3], "3 finds the queue full once the move has ended");
+}
+
+/// Builds a queue whose ordering sends `2` to the actor the first time it
+/// orders `1`.
+struct SendingWhileOrdering(Arc<Mutex<Option<ActorRef>>>);
+
+impl MessageQueueFactory for SendingWhileOrdering {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    let target = Arc::clone(&self.0);
+    Arc::new(PriorityQueue::new(
+      move |message: &Message| {
+        if message.downcast_ref::<u32>() == Some(&1) {
+          if let Some(target) = target.lock().unwrap().take() {
+            target.tell(2_u32, target.clone());
+          }
+        }
+        MessagePriority::new(0)
+      },
+      true,
+      locks,
+    ))
+  }
+}
+
+// The real queue classifies what was kept outside the gate; a send it makes
+// to the same actor goes behind what was kept instead of holding the move up.
+#[test]
+fn a_send_from_the_built_queues_ordering_during_the_move_goes_behind_what_was_kept() {
+  let target = Arc::new(Mutex::new(None));
+  let mut system = mailbox_system("SendFromOrderingDuringMove", Arc::new(SendingWhileOrdering(Arc::clone(&target))));
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox(ERROR_MAILBOX), Some("top")).unwrap();
+  *target.lock().unwrap() = Some(attached.clone());
+  attached.tell(1_u32, system.dead_letters());
+  attached.tell(3_u32, system.dead_letters());
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1, 3, 2]);
+}

@@ -43,6 +43,7 @@ pub(crate) struct UnstartedQueue {
   build: Box<dyn Fn() -> Arc<dyn MessageQueue> + Send + Sync>,
   real: spin::Once<Arc<dyn MessageQueue>>,
   moving: AtomicBool,
+  late: spin::Mutex<Vec<ClassifiedEnvelope>>,
   failed: AtomicBool,
 }
 
@@ -55,26 +56,15 @@ impl UnstartedQueue {
       build,
       real: spin::Once::new(),
       moving: AtomicBool::new(false),
+      late: spin::Mutex::new(Vec::new()),
       failed: AtomicBool::new(false),
     }
   }
 
-  /// Returns whether the real queue has taken over and holds everything
-  /// that was kept.
-  pub(crate) fn is_pointed(&self) -> bool {
-    self.real.is_completed() && !self.is_moving()
-  }
-
-  /// Returns whether the real queue was built, moved into or not yet.
+  /// Returns whether the real queue was built. An envelope classified
+  /// before it was is classified again by the real queue.
   pub(crate) fn has_real(&self) -> bool {
     self.real.is_completed()
-  }
-
-  /// Returns whether what was kept is being moved into the real queue. A
-  /// sender then offers again once the move is done, as a send to Pekko's
-  /// `UnstartedCell` waits for the lock `replaceWith` holds.
-  pub(crate) fn is_moving(&self) -> bool {
-    self.moving.load(Ordering::Acquire)
   }
 
   /// Returns whether the factory threw when the guardian built the queue.
@@ -105,10 +95,14 @@ impl UnstartedQueue {
   /// classified by the real queue outside the gate (invariant I16; a panic
   /// there drops the envelope) and handed to `offer`, which puts it on the
   /// real queue inside the gate as a send would, or hands it back when the
-  /// queue has no room or the mailbox has closed; `refused` takes what comes
-  /// back. While the move runs, senders offer again
-  /// ([`is_moving`](Self::is_moving)), so a send that keeps coming cannot
-  /// hold the move up and goes behind what was kept.
+  /// queue has no room or the mailbox has closed. A send that comes while
+  /// the move runs, from another thread or from inside it (a `classify`, a
+  /// dead letter's subscriber), is classified by the real queue and kept
+  /// behind; the move puts those on the real queue after what was kept,
+  /// inside the gate where it ends, so it always ends and the order holds,
+  /// as a send to Pekko's `UnstartedCell` waits for `replaceWith`'s lock.
+  /// `refused` takes what the real queue had no room for once the move has
+  /// ended, so it may send to the actor again.
   ///
   /// Returns what the factory threw, for the actor's `Create` to raise.
   pub(crate) fn build_and_move(
@@ -117,7 +111,7 @@ impl UnstartedQueue {
     offer: impl Fn(&dyn MessageQueue, ClassifiedEnvelope) -> Option<Envelope>,
     mut refused: impl FnMut(Envelope),
   ) -> Option<PanicPayload> {
-    if self.is_pointed() {
+    if self.has_real() {
       return None;
     }
     let (real, failure) = self.build();
@@ -127,15 +121,19 @@ impl UnstartedQueue {
       self.moving.store(true, Ordering::Release);
       self.real.call_once(|| Arc::clone(&real));
     });
+    let mut refusals = Vec::new();
     for envelope in kept {
       let Ok(classified) = crate::kernel::execution_host::catch_unwind(|| real.classify(envelope)) else {
         continue;
       };
-      if let Some(envelope) = offer(real.as_ref(), classified) {
-        refused(envelope);
-      }
+      refusals.extend(offer(real.as_ref(), classified));
     }
-    in_gate(&mut || self.moving.store(false, Ordering::Release));
+    in_gate(&mut || {
+      let late = core::mem::take(&mut *self.late.lock());
+      refusals.extend(late.into_iter().filter_map(|classified| real.enqueue_classified(classified).err()));
+      self.moving.store(false, Ordering::Release);
+    });
+    refusals.into_iter().for_each(&mut refused);
     failure
   }
 
@@ -153,6 +151,10 @@ impl MessageQueue for UnstartedQueue {
   }
 
   fn enqueue_classified(&self, envelope: ClassifiedEnvelope) -> Result<(), Envelope> {
+    if self.moving.load(Ordering::Acquire) {
+      self.late.lock().push(envelope);
+      return Ok(());
+    }
     self.current().enqueue_classified(envelope)
   }
 
@@ -169,15 +171,17 @@ impl MessageQueue for UnstartedQueue {
   }
 
   fn has_messages(&self) -> bool {
-    self.current().has_messages()
+    self.current().has_messages() || !self.late.lock().is_empty()
   }
 
   fn number_of_messages(&self) -> usize {
-    self.current().number_of_messages()
+    self.current().number_of_messages() + self.late.lock().len()
   }
 
   fn drain(&self) -> Vec<Envelope> {
-    self.current().drain()
+    let mut drained = self.current().drain();
+    drained.extend(core::mem::take(&mut *self.late.lock()).into_iter().map(ClassifiedEnvelope::into_envelope));
+    drained
   }
 
   fn enqueue_first(&self, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {

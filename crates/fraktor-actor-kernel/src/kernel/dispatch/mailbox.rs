@@ -236,20 +236,15 @@ impl<C: MailboxCell> Mailbox<C> {
     self.unstarted.as_ref()?.build_and_move(|work| self.gate.with(|_| work()), offer, refused)
   }
 
-  /// Returns whether an attached actor's real queue has taken over.
+  /// Returns whether an attached actor's real queue has been built.
   fn is_pointed(&self) -> bool {
-    self.unstarted.as_ref().is_none_or(|unstarted| unstarted.is_pointed())
+    self.unstarted.as_ref().is_none_or(|unstarted| unstarted.has_real())
   }
 
   /// Returns whether a send classified while `pointed_before` held offers
-  /// again: the real queue was built since, or is taking what was kept. A
-  /// sender that offers again while the move runs spins first.
+  /// once more, classified by the real queue built since.
   fn offers_again(&self, pointed_before: bool) -> bool {
-    let again = !pointed_before && self.unstarted.as_ref().is_some_and(|unstarted| unstarted.has_real());
-    if again {
-      core::hint::spin_loop();
-    }
-    again
+    !pointed_before && self.is_pointed()
   }
 
   /// Holds incoming messages without scheduling until the parent starts the mailbox.
