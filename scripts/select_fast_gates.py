@@ -23,7 +23,7 @@ GATE_INPUTS = {
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pr_queue*.py", "scripts/select_rust_scope*.py",
         "scripts/check_pekko_differences*.py",
-        "scripts/check_src_hygiene*.py", "scripts/local_rust_pause_guard*.py",
+        "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
@@ -37,7 +37,10 @@ GATE_INPUTS = {
         ".takt/*", ".github/workflows/*", ".gitignore",
     ),
     "license": ("crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*"),
-    "hygiene": ("crates/*", "scripts/check_src_hygiene.py", "scripts/src-hygiene-allow-baseline.json"),
+    "hygiene": (
+        "crates/*", "tools/*.rs", "scripts/check_src_hygiene.py", "scripts/check_ignored_tests.py",
+        "scripts/src-hygiene-allow-baseline.json",
+    ),
     "aislop": (
         "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.go", "*.rs",
         "*.rb", "*.java", "*.scala", "*.sc", "*.php", "*.cs",
