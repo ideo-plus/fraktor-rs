@@ -11,7 +11,7 @@
     "observation": "最後のメッセージは振る舞い 1 が受ける（3 だけが外れ、1 と初期の receive が残る）",
     "pending": {
       "reach": "再生 hot-swap が12本の正の run を本物のアクターで再生する。手元の cargo test で通したが、CI の記録はまだない",
-      "quint": "変異6つ（discard_drops_all・push_replaces_top・ctor_always_pushes_init・restart_keeps_stack・dispatch_uses_init・resume_resets_stack）は、手元の quint run（seed 0x1539、5000 本×20 手）でどれも invariant を破る。前の5つは bug*Test の run も expect(not(...)) で示す。CI の記録はまだない",
+      "quint": "変異6つ（discard_drops_all・push_replaces_top・ctor_always_pushes_init・restart_keeps_stack・dispatch_uses_init・resume_resets_stack）は、手元の quint run（seed 0x1539、5000 本×20 手）でどれも invariant を破り、bug*Test の run も同じ欠陥で expect(not(...)) を示す。CI の記録はまだない",
       "rust": "再生 hot-swap-mutants が、各変異の run を、メッセージを受けた振る舞いの食い違い（再起動の数と停止は一致）として退ける。手元の cargo test で通したが、CI の記録はまだない",
       "before_fix": "bug の修正ではない（#1539 は試験の issue）。変異は原典の行（ActorCell.scala:621-653、FaultHandling.scala:92-153）から外れた形で、修正前のコミットは無い"
     }

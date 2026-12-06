@@ -36,7 +36,10 @@
 // At each step that ends a turn, at `finishConstructWith`, at `stopActor`, and
 // at the end of the run, the replay compares the behaviour that handled the
 // last message (`lastDispatched`), the number of restarts (`incarnation`), and
-// whether the actor has stopped.
+// whether the actor has stopped. Every message a step sends must be handled
+// exactly once; a message lost or handled twice is its own departure. The
+// reachability run takes each branch of `step` through `stepBy`, which the
+// replay reads as the action of that branch.
 //
 // The negative control replays runs of six mutants of the spec, each taking one
 // defect's branch on every step: `become(_, discardOld = true)` drops every
@@ -46,6 +49,7 @@
 // resume drops the stack. The actor must reject each at a step it compares.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -148,6 +152,30 @@ struct Observed {
   last_dispatched: i64,
 }
 
+/// The action of a row in the form the other runs use: the reachability run
+/// takes each branch of `step` through `stepBy(name, b)`.
+fn canonical(action: &str) -> String {
+  let Some(arguments) = action.strip_prefix("stepBy(").and_then(|rest| rest.strip_suffix(')')) else {
+    return action.to_string();
+  };
+  let (name, behavior) = arguments.split_once(',').unwrap_or_else(|| panic!("`{action}` names no branch"));
+  let behavior = behavior.trim();
+  match name.trim().trim_matches('"') {
+    | "ctor_become_replace" => format!("ctorBecomeWith(\"none\", {behavior}, true)"),
+    | "ctor_become_push" => format!("ctorBecomeWith(\"none\", {behavior}, false)"),
+    | "finish_ctor" => "finishConstructWith(\"none\")".to_string(),
+    | "begin_receive" => "beginReceiveWith(\"none\")".to_string(),
+    | "become_replace" => format!("becomeInReceiveWith(\"none\", {behavior}, true)"),
+    | "become_push" => format!("becomeInReceiveWith(\"none\", {behavior}, false)"),
+    | "unbecome" => "unbecomeInReceiveWith(\"none\")".to_string(),
+    | "finish_receive" => "finishReceive".to_string(),
+    | "restart" => "failAndRestartWith(\"none\")".to_string(),
+    | "resume" => "failAndResume".to_string(),
+    | "stop" => "stopActor".to_string(),
+    | other => panic!("`{action}` names the unknown branch `{other}`"),
+  }
+}
+
 impl Row {
   fn expected(&self) -> Observed {
     Observed { stopped: self.phase == "Stopped", incarnation: self.incarnation, last_dispatched: self.last_dispatched }
@@ -226,16 +254,21 @@ impl World {
     self.actor.as_ref().expect("the run constructs the actor before it sends")
   }
 
-  fn send(&mut self, end: End) {
+  /// Sends the turn and answers how many behaviours handled it.
+  fn send(&mut self, end: End) -> usize {
     let calls = self.turn.take().expect("a turn has begun");
+    let before = self.shared.dispatched.lock().unwrap().len();
     self.actor().tell(Turn { calls, end }, self.system.dead_letters());
     self.system.run_until_idle();
+    self.shared.dispatched.lock().unwrap().len() - before
   }
 
-  /// Runs one step and answers whether the replay compares after it.
-  fn apply(&mut self, row: &Row) -> bool {
+  /// Runs one step and answers whether the replay compares after it, with the
+  /// number of behaviours that handled the message the step sent, if it sent
+  /// one.
+  fn apply(&mut self, row: &Row) -> (bool, Option<usize>) {
     match row.name() {
-      | "init" | "ctorBecomeWith" => false,
+      | "init" | "ctorBecomeWith" => (false, None),
       | "finishConstructWith" => {
         if self.actor.is_none() {
           let shared = Arc::clone(&self.shared);
@@ -246,33 +279,24 @@ impl World {
           self.actor = Some(self.system.actor_of(props));
           self.system.run_until_idle();
         }
-        true
+        (true, None)
       },
       | "beginReceiveWith" => {
         self.turn = Some(Vec::new());
-        false
+        (false, None)
       },
       | "becomeInReceiveWith" | "unbecomeInReceiveWith" => {
         self.turn.as_mut().expect("a turn has begun").push(row.call());
-        false
+        (false, None)
       },
-      | "finishReceive" => {
-        self.send(End::Return);
-        true
-      },
-      | "failAndRestartWith" => {
-        self.send(End::Panic(RESTART));
-        true
-      },
-      | "failAndResume" => {
-        self.send(End::Panic(RESUME));
-        true
-      },
+      | "finishReceive" => (true, Some(self.send(End::Return))),
+      | "failAndRestartWith" => (true, Some(self.send(End::Panic(RESTART)))),
+      | "failAndResume" => (true, Some(self.send(End::Panic(RESUME)))),
       | "stopActor" => {
         let actor = self.actor().clone();
         self.system.stop(&actor);
         self.system.run_until_idle();
-        true
+        (true, None)
       },
       | other => panic!("unexpected step `{other}`"),
     }
@@ -294,32 +318,55 @@ impl Drop for World {
   }
 }
 
-/// The first step at which the actor differs from the run: its index, its
-/// action, what the run expects, and what the actor shows.
-type Departure = (usize, String, Observed, Observed);
+/// Where the actor first differs from the run.
+enum Departure {
+  /// At the step of this index and action, the actor shows another state than
+  /// the run expects.
+  State { index: usize, action: String, expected: Observed, observed: Observed },
+  /// The message the step of this index sent was handled this many times, not
+  /// once.
+  Deliveries { index: usize, action: String, handled: usize },
+}
+
+impl fmt::Display for Departure {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      | Self::State { index, action, expected, observed } => {
+        write!(f, "step {index} ({action}): the run expects {expected:?}, the actor shows {observed:?}")
+      },
+      | Self::Deliveries { index, action, handled } => {
+        write!(f, "step {index} ({action}): its message was handled {handled} times, not once")
+      },
+    }
+  }
+}
 
 fn replay(rows: &[Row]) -> Result<(), Departure> {
   let shared = Arc::new(Shared { incarnation: AtomicI64::new(-1), ..Shared::default() });
   *shared.constructions.lock().unwrap() = constructions(rows);
   let mut world = World::new(Arc::clone(&shared));
-  let compare = |index: usize, row: &Row, world: &World| {
+  let check = |index: usize, row: &Row, world: &World, handled: Option<usize>| {
+    if let Some(handled) = handled.filter(|handled| *handled != 1) {
+      return Err(Departure::Deliveries { index, action: row.action.clone(), handled });
+    }
     let observed = world.observe();
     if observed == row.expected() {
       Ok(())
     } else {
-      Err((index, row.action.clone(), row.expected(), observed))
+      Err(Departure::State { index, action: row.action.clone(), expected: row.expected(), observed })
     }
   };
   for (index, row) in rows.iter().enumerate() {
-    if world.apply(row) {
-      compare(index, row, &world)?;
+    let (compares, handled) = world.apply(row);
+    if compares {
+      check(index, row, &world, handled)?;
     }
   }
   // A run that ends inside a turn has dispatched the turn's message.
   if world.turn.is_some() {
-    world.send(End::Return);
+    let handled = world.send(End::Return);
     let last = rows.len() - 1;
-    compare(last, &rows[last], &world)?;
+    check(last, &rows[last], &world, Some(handled))?;
   }
   Ok(())
 }
@@ -359,7 +406,12 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
     ("allActionsReachableTest", runs.all_actions_reachable_test),
   ]
   .into_iter()
-  .filter_map(|(name, rows)| rows.map(|rows| (name, rows)))
+  .filter_map(|(name, rows)| {
+    rows.map(|rows| {
+      let rows = rows.into_iter().map(|row| Row { action: canonical(&row.action), ..row }).collect();
+      (name, rows)
+    })
+  })
   .collect()
 }
 
@@ -369,7 +421,7 @@ fn hot_swap_replays_the_runs() {
   assert_eq!(runs.len(), 12, "the fixture holds every positive run");
   for (run, rows) in runs {
     if let Err(departure) = replay(&rows) {
-      panic!("{run}: {departure:?}");
+      panic!("{run}: {departure}");
     }
   }
 }
@@ -390,10 +442,10 @@ fn hot_swap_rejects_each_mutant() {
       // Each mutant departs in the behaviour that handles a message; the
       // restarts and the stop follow the run.
       match replay(&rows) {
-        | Err((_, _, expected, observed))
+        | Err(Departure::State { expected, observed, .. })
           if expected.last_dispatched != observed.last_dispatched
             && (expected.incarnation, expected.stopped) == (observed.incarnation, observed.stopped) => {},
-        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure:?}"),
+        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure}"),
         | Ok(()) => panic!("{mutant} {run}: the actor follows the mutant"),
       }
     }

@@ -58,13 +58,6 @@ FIXTURE = actor_fixture("hot_swap",
         # A message goes to the initial behavior instead of the head.
         Mutant("dispatch_uses_init", (taken("dispatch_uses_init"),), ("hotswapWithBecomeTest",)),
         # A resume drops the stack back to the initial behavior.
-        Mutant("resume_resets_stack", ((
-            "    stack' = stack,\n    phase' = \"Idle\",\n    incarnation' = incarnation,\n"
-            "    activeFrame' = -1,\n    lastDispatched' = lastDispatched,\n    opsInReceive' = 0,\n"
-            "    lastOp' = \"resume\",",
-            "    stack' = List(InitBehavior),\n    phase' = \"Idle\",\n    incarnation' = incarnation,\n"
-            "    activeFrame' = -1,\n    lastDispatched' = lastDispatched,\n    opsInReceive' = 0,\n"
-            "    lastOp' = \"resume\",",
-        ),), ("resumePreservesStackTest",)),
+        Mutant("resume_resets_stack", (taken("resume_resets_stack"),), ("resumePreservesStackTest",)),
     ),
 )

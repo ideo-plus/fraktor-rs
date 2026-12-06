@@ -113,3 +113,9 @@
 | `resume_resets_stack` | `resumePreservesStackTest` | resume のあとの1通目で、変異は 0、本物は 1 |
 
 `bugUnbecomeEmptiesTest` の欠陥（空のスタック）は、fraktor では空が初期の `receive` を表すので、再生では作れない。quint test の run が示す。
+
+### レビューを受けて（PR #1647）
+
+- 到達の run `allActionsReachableTest` は、`step` の分岐を名前で選ぶ `stepBy(name, b)` を通して手を取る。`step` は `stepBy` を呼ぶだけなので、分岐を1つ外すとこの run が落ちる（`resume` の分岐を外した写しで確かめた）。再起動の前に差し替えの振る舞いを2つ（3 と 1）積み、再起動のあとの1通が初期の `receive` に届くことも見る（先頭だけを外す誤りなら 1 に届く）。
+- resume の欠陥にも bug 引数（`failAndResumeWith("resume_resets_stack")`）と負の対照の run `bugResumeResetsStackTest` を足し、変異 `resume_resets_stack` をほかの変異と同じ形にした。
+- Rust の再生は、送った1通がちょうど1回受けられたことを数えて確かめる。届かない、2回受ける、は配送の食い違いとは別の失敗にする。

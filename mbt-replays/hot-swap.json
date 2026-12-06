@@ -9,11 +9,12 @@
   "test": "hot_swap_replays_the_runs",
   "fixture": "crates/fraktor-actor/tests/hot_swap_traces.json",
   "excluded_runs": {
-    "bugDiscardDropsAllTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
-    "bugPushReplacesTopTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
     "bugCtorAlwaysPushesInitTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
-    "bugRestartKeepsStackTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
+    "bugDiscardDropsAllTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
     "bugDispatchUsesInitTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
+    "bugPushReplacesTopTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
+    "bugRestartKeepsStackTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
+    "bugResumeResetsStackTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として hot-swap-mutants が退ける（quint test が検査する）",
     "bugUnbecomeEmptiesTest": "bug 引数で空のスタックを作る負の対照の run。fraktor のスタックは空のとき初期の receive を表すので、空のスタックを再生で作れない（quint test が検査する）"
   }
 }

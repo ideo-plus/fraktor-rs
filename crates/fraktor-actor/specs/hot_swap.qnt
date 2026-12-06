@@ -235,10 +235,10 @@ module hot_swap {
 
   // Failure during receive followed by supervisor Resume (FaultHandling.scala:136-153):
   // behaviorStack is preserved unchanged.
-  action failAndResume: bool = all {
+  action failAndResumeWith(bug: str): bool = all {
     phase == "Receiving",
     preOpStack' = stack,
-    stack' = stack,
+    stack' = if (bug == "resume_resets_stack") List(InitBehavior) else stack,
     phase' = "Idle",
     incarnation' = incarnation,
     activeFrame' = -1,
@@ -248,6 +248,8 @@ module hot_swap {
     lastBecomeTarget' = -1,
     seenActions' = seenActions.union(Set("resume")),
   }
+
+  action failAndResume: bool = failAndResumeWith("none")
 
   // Actor stops (FaultHandling.scala:273-274, ActorCell.scala:739):
   // clearActorFields empties behaviorStack.
@@ -265,38 +267,27 @@ module hot_swap {
     seenActions' = seenActions.union(Set("stop")),
   }
 
-  action ctorBecomeReplaceStep = {
-    nondet b = SwappedBehaviors.oneOf()
-    ctorBecomeWith("none", b, true)
+  // One branch of `step`, chosen by the name of its action (`AllActionNames`)
+  // and, for a `become`, the behavior it installs. The reachability run calls
+  // this, so a branch missing here is missing from `step` too.
+  action stepBy(name: str, b: int): bool = any {
+    all { name == "ctor_become_replace", ctorBecomeWith("none", b, true) },
+    all { name == "ctor_become_push", ctorBecomeWith("none", b, false) },
+    all { name == "finish_ctor", finishConstructWith("none") },
+    all { name == "begin_receive", beginReceiveWith("none") },
+    all { name == "become_replace", becomeInReceiveWith("none", b, true) },
+    all { name == "become_push", becomeInReceiveWith("none", b, false) },
+    all { name == "unbecome", unbecomeInReceiveWith("none") },
+    all { name == "finish_receive", finishReceive },
+    all { name == "restart", failAndRestartWith("none") },
+    all { name == "resume", failAndResume },
+    all { name == "stop", stopActor },
   }
 
-  action ctorBecomePushStep = {
+  action step: bool = {
+    nondet name = AllActionNames.oneOf()
     nondet b = SwappedBehaviors.oneOf()
-    ctorBecomeWith("none", b, false)
-  }
-
-  action becomeReplaceStep = {
-    nondet b = SwappedBehaviors.oneOf()
-    becomeInReceiveWith("none", b, true)
-  }
-
-  action becomePushStep = {
-    nondet b = SwappedBehaviors.oneOf()
-    becomeInReceiveWith("none", b, false)
-  }
-
-  action step: bool = any {
-    ctorBecomeReplaceStep,
-    ctorBecomePushStep,
-    finishConstructWith("none"),
-    beginReceiveWith("none"),
-    becomeReplaceStep,
-    becomePushStep,
-    unbecomeInReceiveWith("none"),
-    finishReceive,
-    failAndRestartWith("none"),
-    failAndResume,
-    stopActor,
+    stepBy(name, b)
   }
 
   // --- Safety Invariants ---
@@ -523,23 +514,29 @@ module hot_swap {
       .then(beginReceiveWith("none"))
       .expect(lastDispatched == 1 and stack == List(1, InitBehavior) and incarnation == 0 and invariant)
 
-  // Action reachability witness: every action in `step` fires at least once.
+  // Action reachability witness: every branch of `step` fires at least once,
+  // taken through `stepBy`. The restart drops both swapped frames (3 and 1),
+  // so the next message reaches the initial behavior.
   run allActionsReachableTest =
     init
-      .then(ctorBecomeWith("none", 1, true))
-      .then(ctorBecomeWith("none", 2, false))
-      .then(finishConstructWith("none"))
-      .then(beginReceiveWith("none"))
-      .then(becomeInReceiveWith("none", 3, true))
-      .then(becomeInReceiveWith("none", 4, false))
-      .then(unbecomeInReceiveWith("none"))
-      .then(finishReceive)
-      .then(beginReceiveWith("none"))
-      .then(failAndResume)
-      .then(beginReceiveWith("none"))
-      .then(failAndRestartWith("none"))
-      .then(finishConstructWith("none"))
-      .then(stopActor)
+      .then(stepBy("ctor_become_replace", 1))
+      .then(stepBy("ctor_become_push", 2))
+      .then(stepBy("finish_ctor", 0))
+      .then(stepBy("begin_receive", 0))
+      .then(stepBy("become_replace", 3))
+      .then(stepBy("become_push", 4))
+      .then(stepBy("unbecome", 0))
+      .then(stepBy("finish_receive", 0))
+      .then(stepBy("begin_receive", 0))
+      .then(stepBy("resume", 0))
+      .then(stepBy("begin_receive", 0))
+      .expect(stack == List(3, 1) and invariant)
+      .then(stepBy("restart", 0))
+      .then(stepBy("finish_ctor", 0))
+      .then(stepBy("begin_receive", 0))
+      .expect(lastDispatched == InitBehavior and stack == List(InitBehavior) and invariant)
+      .then(stepBy("finish_receive", 0))
+      .then(stepBy("stop", 0))
       .expect(seenActions == AllActionNames and invariant)
 
   // --- Negative Controls (proving invariants are non-vacuous) ---
@@ -581,6 +578,16 @@ module hot_swap {
       .then(beginReceiveWith("none"))
       .then(failAndRestartWith("restart_keeps_stack"))
       .expect(stack == List(1, InitBehavior) and not(restartClearsBehaviorStack) and not(invariant))
+
+  run bugResumeResetsStackTest =
+    init
+      .then(finishConstructWith("none"))
+      .then(beginReceiveWith("none"))
+      .then(becomeInReceiveWith("none", 1, false))
+      .then(finishReceive)
+      .then(beginReceiveWith("none"))
+      .then(failAndResumeWith("resume_resets_stack"))
+      .expect(stack == List(InitBehavior) and not(resumePreservesBehaviorStack) and not(invariant))
 
   run bugDispatchUsesInitTest =
     init
