@@ -26,6 +26,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{AskError, StatusAskError};
+use fraktor_actor_kernel::kernel::routing::AskTimeoutException;
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
@@ -56,6 +57,32 @@ impl Sink {
   fn take(&self) -> Vec<Message> {
     core::mem::take(&mut self.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
   }
+
+  /// Takes what arrived once something has, or nothing after `max`, without
+  /// touching any ask: a wait on the ask would expire it on the waiting
+  /// thread and hide whether its own deadline sends anything.
+  fn take_within(&self, max: Duration) -> Vec<Message> {
+    let until = std::time::Instant::now() + max;
+    loop {
+      let received = self.take();
+      if !received.is_empty() || std::time::Instant::now() >= until {
+        return received;
+      }
+      std::thread::sleep(Duration::from_millis(5));
+    }
+  }
+}
+
+/// The cause of the one `Status::failure` in `received`, which must be the
+/// ask's own expiry.
+fn ask_timeout_of(received: &[Message]) -> AskTimeoutException {
+  assert_eq!(received.len(), 1, "exactly one message is piped: {received:?}");
+  let status = received[0].downcast_ref::<Status>().expect("the expiry is piped as a Status");
+  assert!(status.is_failure(), "the expiry is piped as Status::failure");
+  status
+    .cause()
+    .and_then(|cause| cause.downcast_ref::<AskTimeoutException>().cloned())
+    .expect("the piped failure carries the AskTimeoutException")
 }
 
 #[derive(Clone, Default)]
@@ -330,5 +357,125 @@ fn ask_with_status_propagates_status_failure() {
   };
   assert_eq!(cause.downcast_ref::<TestFailure>(), Some(&TestFailure("status-boom")));
 
+  spec.terminate();
+}
+
+// PipeToSupport.scala:32-35: `Failure(f) => recipient ! Status.Failure(f)`, and
+// an ask that expires fails with AskTimeoutException (AskSupport.scala:727-741),
+// so a recipient piped to before the deadline gets Status::failure at it, with
+// nobody waiting on the ask (#1455).
+#[test]
+fn pipe_to_sends_status_failure_when_the_ask_expires() {
+  let mut system = system();
+  let silent = system.function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let sink = Sink::default();
+  let recorder = sink.clone();
+  let recipient =
+    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+
+  let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100)));
+  ask.pipe_to(recipient);
+
+  let cause = ask_timeout_of(&sink.take_within(Duration::from_secs(2)));
+  assert!(cause.to_string().starts_with("Ask timed out on ["), "unexpected cause: {cause}");
+  assert!(sink.take_within(Duration::from_millis(200)).is_empty(), "the expiry is piped once");
+  assert!(matches!(ask.try_await_result(Duration::ZERO), Err(AskError::AskTimedOut(_))));
+}
+
+// The same with the future dropped at once, as `ask(..).pipeTo(..)` leaves it in
+// Pekko, where the scheduler keeps the PromiseActorRef until the deadline
+// (#1455).
+#[test]
+fn pipe_to_sends_status_failure_when_a_dropped_ask_expires() {
+  let mut system = system();
+  let silent = system.function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let sink = Sink::default();
+  let recorder = sink.clone();
+  let recipient =
+    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+
+  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100))).pipe_to(recipient);
+
+  ask_timeout_of(&sink.take_within(Duration::from_secs(2)));
+  assert!(sink.take_within(Duration::from_millis(200)).is_empty(), "the expiry is piped once");
+}
+
+// A recipient piped to after the ask expired gets the same failure at once, as
+// `andThen` on a failed future runs at once (#1455).
+#[test]
+fn pipe_to_after_the_ask_expired_sends_status_failure() {
+  let mut system = system();
+  attach_wait_driver(&system);
+  let silent = system.function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let sink = Sink::default();
+  let recorder = sink.clone();
+  let recipient =
+    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+
+  let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(40)));
+  let AskError::AskTimedOut(expected) = ask.try_await_result(Duration::from_secs(2)).expect_err("the ask expires")
+  else {
+    panic!("expected AskTimedOut");
+  };
+  ask.pipe_to(recipient);
+
+  assert_eq!(ask_timeout_of(&sink.take()), expected);
+}
+
+// An ask to a recipient that had already been terminated fails at once with
+// AskTimeoutException (AskSupport.scala `internalAsk`), so pipeTo sends it as
+// Status::failure (#1455).
+#[test]
+fn pipe_to_an_ask_of_a_terminated_recipient_sends_status_failure() {
+  let mut system = system();
+  let sink = Sink::default();
+  let recorder = sink.clone();
+  let recipient =
+    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+
+  let ask = system.dead_letters().ask_with_timeout("question", Timeout::new(ASK_TIMEOUT));
+  ask.pipe_to(recipient);
+
+  let cause = ask_timeout_of(&sink.take());
+  assert!(cause.to_string().contains("had already been terminated"), "unexpected cause: {cause}");
+}
+
+// A reply before the deadline is the only message piped: the deadline that
+// passes after it sends nothing more (#1455).
+#[test]
+fn pipe_to_sends_only_the_reply_when_the_deadline_passes_after_it() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let sink = Sink::default();
+  let recorder = sink.clone();
+  let recipient =
+    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+
+  let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_secs(1)));
+  ask.pipe_to(recipient);
+  let sender = ask_sender.take();
+  sender.tell("reply", sender.clone());
+
+  let received = sink.take();
+  assert_eq!(received.len(), 1);
+  assert_eq!(received[0].downcast_ref::<&str>(), Some(&"reply"));
+  assert!(sink.take_within(Duration::from_millis(1500)).is_empty(), "the deadline after the reply pipes nothing");
+}
+
+// The steps of #1455 as written: a probe piped to an ask that gets no reply
+// receives Status::failure with the ask's AskTimeoutException within 2 seconds.
+#[test]
+fn pipe_to_a_probe_gets_status_failure_when_the_ask_expires() {
+  let mut spec = FraktorSpec::new("PipeToAskTimeout");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let silent = spec.system_mut().function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+
+  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(200))).pipe_to(probe.ref_handle());
+
+  let message = probe.fish_for_message(Duration::from_secs(2), |message| message.downcast_ref::<Status>().is_some());
+  ask_timeout_of(&[message]);
+  probe.expect_no_message(Duration::from_millis(300));
   spec.terminate();
 }

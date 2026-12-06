@@ -19,6 +19,7 @@ use crate::kernel::timeout::Timeout;
 
 use super::AskFuture;
 
+mod ask_pipe_timeout_mbt_test;
 mod ask_reply_mbt_test;
 mod ask_start_mbt_test;
 
