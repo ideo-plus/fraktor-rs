@@ -41,6 +41,29 @@
   - `termination_after_partial_unsubscribe_leaves_remaining_subscription_and_dead_letters_as_in_pekko`：停止時に `(a2, subs)` が削除されたため `bus.unsubscribe(&subs, &a2)` が `false` となり失敗。
 - `uv run python3 scripts/check_src_hygiene.py`：`checked 779 file(s), 0 violation(s)`。
 
+### 原典 Pekko `v2.0.0` 実機実行による観測（`sbt` / Corretto 21）
+
+`~/Sources/github.com/j5ik2o/pekko` の `v2.0.0`（commit `9fbd2283b1`）を一時 worktree へ取り出し、`ActorEventBusSpec` に検証ケースを 1 件追加して `heavy-queue run --priority bug:#1641 -- mise exec java@corretto-21.0.13.1.2 -- sbt "actor-tests/testOnly org.apache.pekko.event.ActorEventBusSpec -- -z 1641"` を実行した実測出力：
+
+```text
+[info] ActorEventBusSpec:
+Coroner Thread Count starts at 16 in org.apache.pekko.event.ActorEventBusSpec
+[info] ActorEventBus
+[OBS-0] unsubscribe(X, A) = true
+[OBS-1] debug right after partial unsubscribe(X, A): Debug(ActorClassificationUnsubscriber,class org.apache.pekko.event.ActorClassificationUnsubscriber,unregistered watch of Actor[pekko://ActorEventBusSpec/user/$d#-1018282347] in org.apache.pekko.event.ActorEventBusSpec$MyActorEventBus@64e7c5a4)
+[OBS-2] deadLetter after X stopped and publish(B): DeadLetter(Notification(Actor[pekko://ActorEventBusSpec/user/$c#1886746805],42),Actor[pekko://ActorEventBusSpec/deadLetters],Actor[pekko://ActorEventBusSpec/user/$d#-1018282347])
+[OBS-3] unsubscribe(X, B) after X stopped = true
+[WARN] [12/07/2026 06:34:11.680] [ActorEventBusSpec-pekko.actor.default-dispatcher-6] [pekko://ActorEventBusSpec/user/$d] received dead letter: Notification(Actor[pekko://ActorEventBusSpec/user/$c#1886746805],42)
+[info] - observe unwatch timing on partial unsubscribe (#1641 verification) (44 milliseconds)
+[info] Run completed in 2 seconds, 208 milliseconds.
+[info] Total number of tests run: 1
+[info] Suites: completed 1, aborted 0
+[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0
+[info] All tests passed.
+```
+
+これにより、原典 `v2.0.0` 実機で (1) 部分解除 `unsubscribe(X, A)` 直後に `Debug("unregistered watch of ...")` が出ること、(2) `X` 停止後の `B` 宛 `publish` で `DeadLetter` が出ること、(3) `X` 停止後の `unsubscribe(X, B)` が `true` を返すこと、の 3 点すべてを実測で確認した。
+
 ---
 
 ## 4. `#1641` の方針判断への材料
