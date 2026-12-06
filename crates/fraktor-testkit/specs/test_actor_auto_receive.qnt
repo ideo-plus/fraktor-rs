@@ -114,9 +114,18 @@ module test_actor_auto_receive {
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
   }
 
+  // Every send is spent. Nothing changes from here: the stopped target only
+  // leaves later messages to dead letters, which the bound on `sent` cuts off.
+  action idle = all {
+    sent >= 4,
+    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
+    terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed,
+  }
+
   action step = any {
     watchTarget, sendMessage, sendIdentify, sendKill, sendPoisonPill, stopTarget,
-    sendIdentifyFromAnotherThread, sendKillFromAnotherThread, stopWithAMessageInHand,
+    sendIdentifyFromAnotherThread, sendKillFromAnotherThread, stopWithAMessageInHand, idle,
   }
 
   val lettersOnlyAfterTheStop = running implies deadLetters == 0
