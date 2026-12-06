@@ -124,13 +124,44 @@ struct RecordedTick {
 
 #[derive(Clone, Debug)]
 enum Command {
-  StartFixedRate { key: &'static str, id: i32, interval: Duration },
-  StartFixedRateWithInitial { key: &'static str, id: i32, initial: Duration, interval: Duration },
-  StartFixedDelay { key: &'static str, id: i32, delay: Duration },
-  StartSingle { key: &'static str, id: i32, timeout: Duration },
+  StartFixedRate {
+    key: &'static str,
+    id: i32,
+    interval: Duration,
+  },
+  StartFixedRateWithInitial {
+    key: &'static str,
+    id: i32,
+    initial: Duration,
+    interval: Duration,
+  },
+  StartFixedDelay {
+    key: &'static str,
+    id: i32,
+    delay: Duration,
+  },
+  StartSingle {
+    key: &'static str,
+    id: i32,
+    timeout: Duration,
+  },
   CancelAll,
-  CancelAllAndStartFixedRate { key: &'static str, id: i32, interval: Duration },
-  QueryActive { key: &'static str, slot: Arc<AtomicBool> },
+  CancelAllAndStartFixedRate {
+    key: &'static str,
+    id: i32,
+    interval: Duration,
+  },
+  QueryActive {
+    key: &'static str,
+    slot: Arc<AtomicBool>,
+  },
+  StartFixedRateCatchingRejection {
+    key: &'static str,
+    id: i32,
+    interval: Duration,
+    rejected: Arc<AtomicBool>,
+    active_after: Arc<AtomicBool>,
+  },
   Crash,
   Tick(i32),
 }
@@ -177,6 +208,13 @@ impl Actor for TimerProbeActor {
       },
       | Command::QueryActive { key, slot } => {
         slot.store(context.timers().is_timer_active(key), Ordering::Release);
+      },
+      | Command::StartFixedRateCatchingRejection { key, id, interval, rejected, active_after } => {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+          context.timers().start_timer_at_fixed_rate(key, Message::new(Command::Tick(id)), interval);
+        }));
+        rejected.store(outcome.is_err(), Ordering::Release);
+        active_after.store(context.timers().is_timer_active(key), Ordering::Release);
       },
       | Command::Crash => {
         panic!("simulated actor failure");
@@ -410,16 +448,19 @@ fn start_timer_at_fixed_rate_with_initial_delay_compensates_and_replaces_same_ke
 #[test]
 fn start_timer_at_fixed_rate_cancelled_on_restart_and_stop() {
   let (mut system, clock) = system_with_clock();
-  let (actor, ticks, _) = spawn_probe_actor(&mut system, &clock);
+  let (actor, ticks, starts) = spawn_probe_actor(&mut system, &clock);
+  assert_eq!(starts.load(Ordering::Acquire), 1);
 
   actor.tell(Command::StartFixedRate { key: "k", id: 1, interval: Duration::from_millis(100) }, system.dead_letters());
   system.run_until_idle();
+  assert!(query_active(&mut system, &actor, "k"), "fixed-rate timer must be active before the crash");
 
   // Enqueue Crash, then let a fixed-rate tick enqueue behind it before processing.
   actor.tell(Command::Crash, system.dead_letters());
   advance_scheduler_only(&system, &clock, Duration::from_millis(100), TICK);
   system.run_until_idle();
 
+  assert_eq!(starts.load(Ordering::Acquire), 2, "the crash must restart the actor");
   assert!(!query_active(&mut system, &actor, "k"), "fixed-rate timer must be cancelled across restart");
   drive_for(&mut system, &clock, Duration::from_millis(300), TICK);
   assert!(take_ticks(&ticks).is_empty(), "no ticks from pre-restart fixed-rate timer may be delivered");
@@ -427,6 +468,7 @@ fn start_timer_at_fixed_rate_cancelled_on_restart_and_stop() {
   // Start again after restart, then stop the actor and verify no further ticks arrive.
   actor.tell(Command::StartFixedRate { key: "k", id: 2, interval: Duration::from_millis(100) }, system.dead_letters());
   system.run_until_idle();
+  assert!(query_active(&mut system, &actor, "k"), "the timer started after the restart must be active");
   actor.tell(PoisonPill, system.dead_letters());
   system.run_until_idle();
 
@@ -536,6 +578,40 @@ fn start_timer_at_fixed_rate_zero_interval_rejects_and_cancels_prior() {
 
   assert_eq!(starts.load(Ordering::Acquire), 2, "zero interval must fail the actor and trigger supervisor restart");
   assert!(!query_active(&mut system, &actor, "k"));
+  drive_for(&mut system, &clock, Duration::from_millis(300), TICK);
+  assert!(take_ticks(&ticks).is_empty(), "prior timer must not fire after zero-interval rejection");
+}
+
+// Pekko v2.0.0 TimerSchedulerImpl.scala:86-105 and LightArrayRevolverScheduler.scala:145
+// (`checkPeriod`): `startTimer` cancels the prior timer for the key before
+// scheduling, so the rejection of a zero interval leaves no timer for the key
+// in the same incarnation, independent of the cancellation on restart.
+#[test]
+fn start_timer_at_fixed_rate_zero_interval_rejection_cancels_prior_without_restart() {
+  let (mut system, clock) = system_with_clock();
+  let (actor, ticks, starts) = spawn_probe_actor(&mut system, &clock);
+
+  actor.tell(Command::StartFixedRate { key: "k", id: 1, interval: Duration::from_millis(100) }, system.dead_letters());
+  system.run_until_idle();
+  assert!(query_active(&mut system, &actor, "k"));
+
+  let rejected = Arc::new(AtomicBool::new(false));
+  let active_after = Arc::new(AtomicBool::new(true));
+  actor.tell(
+    Command::StartFixedRateCatchingRejection {
+      key: "k",
+      id: 2,
+      interval: Duration::ZERO,
+      rejected: Arc::clone(&rejected),
+      active_after: Arc::clone(&active_after),
+    },
+    system.dead_letters(),
+  );
+  system.run_until_idle();
+
+  assert!(rejected.load(Ordering::Acquire), "a zero interval must be rejected");
+  assert!(!active_after.load(Ordering::Acquire), "the rejection must have cancelled the prior timer for the key");
+  assert_eq!(starts.load(Ordering::Acquire), 1, "the caught rejection must not restart the actor");
   drive_for(&mut system, &clock, Duration::from_millis(300), TICK);
   assert!(take_ticks(&ticks).is_empty(), "prior timer must not fire after zero-interval rejection");
 }
