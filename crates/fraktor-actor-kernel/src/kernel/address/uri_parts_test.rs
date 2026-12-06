@@ -160,4 +160,3 @@ fn rejects_the_ipv6_references_java_net_uri_rejects() {
     assert_eq!(UriParts::parse(input), None, "java.net.URI rejects {input}");
   }
 }
-||||||| 5f7eeff9a
