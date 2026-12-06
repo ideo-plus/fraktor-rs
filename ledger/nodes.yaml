@@ -7060,6 +7060,7 @@ nodes:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorThreadSpec.scala
   name: actor-typed-tests:ActorThreadSpec
   kind: test
