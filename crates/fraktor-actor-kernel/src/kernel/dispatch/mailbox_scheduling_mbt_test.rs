@@ -38,6 +38,13 @@
 //! test, so the run is not replayed on a real mailbox here; the status word is
 //! the part of the model that both sides share step by step.
 //!
+//! The status word is the one of that real [`Mailbox`], whose dispatcher runs
+//! on a pool (#256): a reservation that wins its `fetch_or` hands a real
+//! [`MailboxRun`] to a real [`ManualExecutor`], whose pool takes it or, once
+//! the model shuts the pool down, refuses it twice. The refusal goes through
+//! the executor's own path (I15): the run is taken back out, the scheduled
+//! bit comes down, and the refusal is reported.
+//!
 //! Where the actor is goes through a real [`Mailbox`] (#1281): `take` takes
 //! the actor from its slot, the end of a run hands it back, a close takes it
 //! out, and the driver drops what it got back when the model drops it. The
@@ -55,9 +62,11 @@ use alloc::{
   vec::Vec,
 };
 use core::{
-  sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+  sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
   time::Duration,
 };
+
+use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 
 use quint_connect::{Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
@@ -67,8 +76,8 @@ use crate::kernel::{
   actor_ref::next_actor_ref,
   address::Address,
   dispatch::{
-    mailbox_status::MailboxStatus, AcquireCell, Mailbox, MailboxCell, Next, RunLimits, SystemMessage, Throughput,
-    UnboundedQueue,
+    mailbox_status::MailboxStatus, AcquireCell, DispatcherPool, Mailbox, MailboxCell, MailboxRun, ManualExecutor,
+    ManualTask, Next, RunLimits, SystemMessage, Throughput, UnboundedQueue,
   },
   executor::NoOpBoundary,
   message::{Envelope, Message},
@@ -114,6 +123,7 @@ struct SchedulingState {
   queue: i64,
   sys: Vec<Kind>,
   submitted: i64,
+  rejected: i64,
   senders: BTreeMap<String, String>,
   regs: BTreeMap<String, String>,
   workers: BTreeMap<String, String>,
@@ -150,6 +160,7 @@ impl<'de> Deserialize<'de> for SchedulingState {
       queue: i64,
       sys: Vec<SysEntry>,
       submitted: i64,
+      rejected: i64,
       cell: Tag,
     }
     #[derive(Deserialize)]
@@ -172,6 +183,7 @@ impl<'de> Deserialize<'de> for SchedulingState {
       queue: st.queue,
       sys: st.sys.into_iter().map(|entry| entry.kind).collect(),
       submitted: st.submitted,
+      rejected: st.rejected,
       senders: phases(spec.senders),
       regs: phases(spec.regs),
       workers: phases(spec.workers),
@@ -184,6 +196,7 @@ impl<'de> Deserialize<'de> for SchedulingState {
 enum Outside {
   System(Kind),
   Stop,
+  ShutdownPool,
 }
 
 fn pick_outside(step: &Step) -> Result<Outside> {
@@ -195,6 +208,7 @@ fn pick_outside(step: &Step) -> Result<Outside> {
   match tag.tag.as_str() {
     | "OSystem" => Ok(Outside::System(pick_value::<OSystem>(step, "op")?.value)),
     | "OStop" => Ok(Outside::Stop),
+    | "OShutdownPool" => Ok(Outside::ShutdownPool),
     | other => Err(std::io::Error::other(format!("unknown outside operation {other}")).into()),
   }
 }
@@ -237,21 +251,72 @@ impl Drop for Probe {
   }
 }
 
-fn probed_mailbox() -> (Arc<Mailbox<Probe>>, Arc<DropLog>) {
+/// The executor of the mailbox's dispatcher: it takes tickets until it is
+/// shut down, and refuses them after (`ExecutorService.shutdown`).
+struct Shutter {
+  open: AtomicBool,
+}
+
+impl DispatcherExecutor for Shutter {
+  fn execute(&self, task: alloc::boxed::Box<dyn FnOnce() + Send>) -> core::result::Result<(), RejectedExecution> {
+    if self.open.load(Ordering::Acquire) {
+      Ok(())
+    } else {
+      Err(RejectedExecution::new(task))
+    }
+  }
+
+  fn shutdown(&self) {
+    self.open.store(false, Ordering::Release);
+  }
+}
+
+/// The dispatcher of the replayed mailbox: a real list of work on a pool of
+/// one executor, and the refusals it reported.
+struct Pool {
+  manual: Arc<ManualExecutor<Probe>>,
+  executor: Arc<Shutter>,
+  rejected: Arc<AtomicI64>,
+}
+
+impl Pool {
+  fn new() -> Self {
+    let manual = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+    let executor = Arc::new(Shutter { open: AtomicBool::new(true) });
+    let rejected = Arc::new(AtomicI64::new(0));
+    let counted = Arc::clone(&rejected);
+    manual.install_pool(DispatcherPool::new(
+      alloc::vec![Arc::clone(&executor) as Arc<dyn DispatcherExecutor>],
+      None,
+      alloc::boxed::Box::new(|_| alloc::boxed::Box::new(|| {})),
+      alloc::boxed::Box::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+      }),
+    ));
+    Self { manual, executor, rejected }
+  }
+}
+
+fn probed_mailbox(pool: &Pool) -> (Arc<Mailbox<Probe>>, Arc<DropLog>) {
   let log = Arc::new(DropLog::default());
   let probe = Probe { log: Arc::clone(&log) };
-  let mailbox = Arc::new(Mailbox::new(
-    probe,
-    Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-    RunLimits::new(Throughput::new(5)),
-    &SpinLockFactory,
-  ));
+  let mailbox = Arc::new(
+    Mailbox::for_actor(
+      Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      RunLimits::new(Throughput::new(5)),
+      &SpinLockFactory,
+      Arc::downgrade(&pool.manual),
+      Mailbox::<Probe>::recording_refused_route(),
+    )
+    .with_pool_slot(Some(0)),
+  );
+  mailbox.put_back_cell(alloc::boxed::Box::new(probe));
   *log.mailbox.lock() = Arc::downgrade(&mailbox);
   (mailbox, log)
 }
 
 struct SchedulingDriver {
-  status: MailboxStatus,
+  pool: Pool,
   queue: i64,
   sys: VecDeque<Kind>,
   submitted: i64,
@@ -270,13 +335,17 @@ struct SchedulingDriver {
   wins: Arc<AtomicUsize>,
   // How many actors the traces dropped.
   drops: Arc<AtomicUsize>,
+  // How many reservations the pool refused twice, so the test can tell that
+  // the traces reached I15.
+  refusals: Arc<AtomicUsize>,
 }
 
 impl Default for SchedulingDriver {
   fn default() -> Self {
-    let (mailbox, log) = probed_mailbox();
+    let pool = Pool::new();
+    let (mailbox, log) = probed_mailbox(&pool);
     Self {
-      status: MailboxStatus::new(),
+      pool,
       queue: 0,
       sys: VecDeque::new(),
       submitted: 0,
@@ -290,6 +359,7 @@ impl Default for SchedulingDriver {
       dropping: None,
       wins: Arc::new(AtomicUsize::new(0)),
       drops: Arc::new(AtomicUsize::new(0)),
+      refusals: Arc::new(AtomicUsize::new(0)),
     }
   }
 }
@@ -300,7 +370,6 @@ fn phase_map(names: &[&str], phase: &str) -> BTreeMap<String, String> {
 
 impl SchedulingDriver {
   fn reset(&mut self) {
-    self.status = MailboxStatus::new();
     self.queue = 0;
     self.sys.clear();
     self.submitted = 0;
@@ -310,7 +379,13 @@ impl SchedulingDriver {
     self.run_cell = None;
     self.owed = None;
     self.dropping = None;
-    (self.mailbox, self.log) = probed_mailbox();
+    self.pool = Pool::new();
+    (self.mailbox, self.log) = probed_mailbox(&self.pool);
+  }
+
+  /// The status word of the replayed mailbox.
+  fn status(&self) -> &MailboxStatus {
+    self.mailbox.status_for_replay()
   }
 
   /// Where the actor is, named as the spec's `CellAt`.
@@ -339,14 +414,22 @@ impl SchedulingDriver {
 
   /// `canBeScheduledForExecution`, asked of the real status.
   fn may_schedule(&self) -> bool {
-    self.status.can_be_scheduled(|| self.queue > 0, || !self.sys.is_empty())
+    self.status().can_be_scheduled(|| self.queue > 0, || !self.sys.is_empty())
   }
 
   /// The `fetch_or` of a reservation.
+  /// One that wins hands the run to the pool, which keeps it as a
+  /// submission or refuses it twice (I15).
   fn fetch_or(&mut self) {
-    if self.status.set_as_scheduled() {
-      self.submitted += 1;
+    if self.status().set_as_scheduled() {
       self.wins.fetch_add(1, Ordering::Relaxed);
+      let refused = self.pool.rejected.load(Ordering::Relaxed);
+      self.pool.manual.submit(ManualTask::Run(MailboxRun::new(Arc::clone(&self.mailbox))));
+      if self.pool.rejected.load(Ordering::Relaxed) == refused {
+        self.submitted += 1;
+      } else {
+        self.refusals.fetch_add(1, Ordering::Relaxed);
+      }
     }
   }
 
@@ -357,11 +440,11 @@ impl SchedulingDriver {
   /// A system message from outside or from the parent: enqueued, with the
   /// flag raised, inside the gate; a closed mailbox hands it to dead letters.
   fn system_send(&mut self, from: &str, kind: Kind) {
-    if self.status.is_closed() {
+    if self.status().is_closed() {
       return;
     }
     self.sys.push_back(kind);
-    self.status.raise_system_flag();
+    self.status().raise_system_flag();
     Self::set(&mut self.regs, from, "RReading");
   }
 
@@ -369,10 +452,10 @@ impl SchedulingDriver {
   fn apply(&mut self, kind: Kind) {
     match kind {
       | Kind::Suspend => {
-        self.status.suspend();
+        self.status().suspend();
       },
       | Kind::Resume => {
-        self.status.resume();
+        self.status().resume();
       },
       | Kind::Terminate => self.close(),
     }
@@ -380,8 +463,8 @@ impl SchedulingDriver {
 
   /// Closing moves what the mailbox holds to dead letters, and takes the
   /// actor out of its slot when no run holds it.
+  /// `Mailbox::close` turns the status word closed.
   fn close(&mut self) {
-    self.status.become_closed();
     self.queue = 0;
     self.sys.clear();
     if let Some(cell) = self.mailbox.close().cell {
@@ -398,26 +481,27 @@ impl SchedulingDriver {
   fn unwind(&mut self, worker: &str) {
     self.hand_back();
     if !self.sys.is_empty() {
-      self.status.raise_system_flag();
+      self.status().raise_system_flag();
     }
-    self.status.set_as_idle();
+    self.status().set_as_idle();
     Self::set(&mut self.workers, worker, "Rescheduling");
   }
 }
 
 impl State<SchedulingDriver> for SchedulingState {
   fn from_driver(driver: &SchedulingDriver) -> Result<Self> {
-    let closed = driver.status.is_closed();
+    let closed = driver.status().is_closed();
     Ok(Self {
       closed,
       open: (!closed).then(|| OpenStatus {
-        scheduled: driver.status.is_scheduled(),
-        suspend_count: i64::try_from(driver.status.suspend_count()).expect("a small suspend count"),
-        sys_flag: driver.status.has_system_messages(),
+        scheduled: driver.status().is_scheduled(),
+        suspend_count: i64::try_from(driver.status().suspend_count()).expect("a small suspend count"),
+        sys_flag: driver.status().has_system_messages(),
       }),
       queue: driver.queue,
       sys: driver.sys.iter().copied().collect(),
       submitted: driver.submitted,
+      rejected: driver.pool.rejected.load(Ordering::Relaxed),
       senders: driver.senders.clone(),
       regs: driver.regs.clone(),
       workers: driver.workers.clone(),
@@ -437,7 +521,7 @@ impl Driver for SchedulingDriver {
       | "init" | "step" => self.reset(),
       | "send" => {
         let sender = who("s")?;
-        if self.status.is_closed() {
+        if self.status().is_closed() {
           Self::set(&mut self.senders, &sender, "SReady");
         } else {
           self.queue += 1;
@@ -458,8 +542,10 @@ impl Driver for SchedulingDriver {
           // The end of the system closes the mailbox outside every run and
           // takes the waiting run out of the pool.
           self.close();
+          drop(self.pool.manual.take_runs_of(&self.mailbox));
           self.submitted = 0;
         },
+        | Outside::ShutdownPool => self.pool.executor.shutdown(),
       },
       | "decide" => self.system_send(PARENT, Kind::Resume),
       | "regRead" => {
@@ -471,6 +557,7 @@ impl Driver for SchedulingDriver {
         Self::set(&mut self.regs, &who("r")?, "RIdle");
       },
       | "take" => {
+        drop(self.pool.manual.pop_any());
         self.submitted -= 1;
         match self.mailbox.acquire_cell_for_run() {
           | AcquireCell::Acquired(cell) => self.run_cell = Some(cell),
@@ -479,14 +566,14 @@ impl Driver for SchedulingDriver {
         }
         Self::set(&mut self.workers, &who("w")?, "Running");
       },
-      | "clearSysFlag" => self.status.clear_system_flag(),
+      | "clearSysFlag" => self.status().clear_system_flag(),
       | "processSystem" => {
         let kind = self.take_system()?;
         self.apply(kind);
       },
       | "drainDone" => {},
       | "startInvoke" => {
-        if !self.status.should_process_message() {
+        if !self.status().should_process_message() {
           return Err(std::io::Error::other("the model takes a message the status refuses").into());
         }
         self.queue -= 1;
@@ -494,13 +581,13 @@ impl Driver for SchedulingDriver {
       },
       | "endInvoke" => Self::set(&mut self.workers, &who("w")?, "Running"),
       | "failInvoke" => {
-        self.status.suspend();
+        self.status().suspend();
         Self::set(&mut self.workers, &who("w")?, "Running");
       },
       | "decideFinish" | "yieldRun" => Self::set(&mut self.workers, &who("w")?, "Finishing"),
       | "finishIdle" => {
         self.hand_back();
-        self.status.set_as_idle();
+        self.status().set_as_idle();
         Self::set(&mut self.workers, &who("w")?, "Rescheduling");
       },
       | "finishRegister" => {
@@ -519,7 +606,7 @@ impl Driver for SchedulingDriver {
       | "failSystem" => {
         let kind = self.take_system()?;
         self.apply(kind);
-        self.status.suspend();
+        self.status().suspend();
       },
       // Mailbox::close let its lock go and woke the waiting senders inside
       // the close; the actor's Drop sends to the mailbox at `dropDone`.
@@ -548,10 +635,12 @@ fn mailbox_scheduling_mbt() {
     let driver = SchedulingDriver::default();
     let wins = Arc::clone(&driver.wins);
     let drops = Arc::clone(&driver.drops);
+    let refusals = Arc::clone(&driver.refusals);
     run_mbt("mailbox_scheduling_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
     if std::env::var("QUINT_SEED").is_err() {
       assert!(wins.load(Ordering::Relaxed) > 0, "the traces never won a reservation");
       assert!(drops.load(Ordering::Relaxed) > 0, "the traces never dropped the actor");
+      assert!(refusals.load(Ordering::Relaxed) > 0, "the traces never had the pool refuse a reservation");
     }
   });
 }
@@ -587,6 +676,17 @@ fn mailbox_scheduling_mbt_rejects_each_mutant() {
           // closed alone is not one in the count.
           differs: |model, rust| match (&model.open, &rust.open) {
             | (Some(model), Some(rust)) => model.suspend_count != rust.suspend_count,
+            | _ => false,
+          },
+        },
+        // A reservation the pool refused twice keeps the scheduled bit set,
+        // and no later message can schedule the mailbox (I15, #256).
+        Mutant {
+          name: "reject-keeps-scheduled",
+          from: "{ ...s, scheduled: md == RejectKeepsScheduled, rejected: s.rejected + 1 }",
+          to: "{ ...s, scheduled: true, rejected: s.rejected + 1 }",
+          differs: |model, rust| match (&model.open, &rust.open) {
+            | (Some(model), Some(rust)) => model.scheduled && !rust.scheduled,
             | _ => false,
           },
         },
