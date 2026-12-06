@@ -3322,7 +3322,7 @@ fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
   let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()));
 
   system.log_configuration();
   system.run_until_idle();
