@@ -348,5 +348,22 @@ class CheckPrQueueTest(unittest.TestCase):
         wait_until(lambda: sorted(self.started()) == ["a", "b", "c"])
         wait_until(lambda: "同時実行の上限 3" in self.reported("d"))
 
+    def test_exclusive_run_nested_in_a_normal_slot_is_refused(self) -> None:
+        nested = [sys.executable, str(QUEUE), "run", "--exclusive", "--", sys.executable, "-c", "raise SystemExit(0)"]
+        result = subprocess.run(
+            [sys.executable, str(QUEUE), "run", "--", *nested],
+            env=self.env(2), capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--exclusive は通常の枠の中からは走らせられません", result.stderr)
+
+    def test_a_held_ticket_that_is_gone_does_not_skip_the_queue(self) -> None:
+        self.start("a", slots=1, exclusive=True)
+        wait_until(lambda: self.started() == ["a"])
+        stale = {**self.env(1), "HEAVY_QUEUE_HELD": str((self.queue / f"{1:020d}-1.ticket").resolve())}
+        self.start("b", slots=1, env=stale)
+        wait_until(lambda: "順番待ち（前に 1 本" in self.reported("b"))
+        self.assertEqual(self.started(), ["a"])
+
 if __name__ == "__main__":
     unittest.main()

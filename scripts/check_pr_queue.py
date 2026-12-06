@@ -17,9 +17,12 @@ of it to stderr. A ticket starts when fewer live tickets than its limit and no
 exclusive ticket are ahead of it. `--exclusive` (for
 measurements and benchmarks) starts only when no ticket at all is ahead of it,
 so it runs alone and the tickets behind it wait until it ends. `status` prints
-every live ticket. A `run` inside a command that already holds a slot of the
-same queue (HEAVY_QUEUE_HELD names that queue) runs its command at once, so a
-nested heavy job never waits behind its own parent.
+every live ticket. A `run` inside a command that holds a slot of the same
+queue runs its command at once, so a nested heavy job never waits behind its
+own parent. HEAVY_QUEUE_HELD names the parent's ticket, and the shortcut holds
+only while that ticket is alive: a process that outlives its parent's ticket
+queues again. `run --exclusive` inside a normal slot is refused, since it
+could not run alone there.
 
 A ticket is a file in HEAVY_QUEUE_DIR (default
 $HOME/.cache/fraktor-rs/check-pr-queue, the directory older copies of
@@ -244,15 +247,38 @@ def wait_for_slot(directory: Path, own: str, requested: int | None, env: Mapping
         time.sleep(POLL_SECONDS)
 
 
+def held_ticket(held: str, directory: Path) -> Ticket | None:
+    """Return the parent's ticket named by HEAVY_QUEUE_HELD while its owner still holds it."""
+    path = Path(held) if held else None
+    if path is None or path.parent != directory:
+        return None
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return None
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return read_ticket(path)
+    return None
+
+
 def run(command: list[str], exclusive: bool, env: Mapping[str, str]) -> int:
     requested = requested_slots(env)
     directory = queue_dir(env).resolve()
-    if env.get(HELD_ENV) == str(directory):
+    parent = held_ticket(env.get(HELD_ENV, ""), directory)
+    if parent is not None:
+        if exclusive and not parent.exclusive:
+            raise SystemExit(
+                "error: heavy-queue run --exclusive は通常の枠の中からは走らせられません。"
+                "外側の heavy-queue run に --exclusive を付けてください",
+            )
         os.execvp(command[0], command)
     path, handle = enqueue(directory, os.getcwd(), exclusive, requested)
     try:
         wait_for_slot(directory, path.name, requested, env)
-        child = subprocess.Popen(command, env={**env, HELD_ENV: str(directory)})
+        child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
         forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
         signal.signal(signal.SIGTERM, forward)
         signal.signal(signal.SIGHUP, forward)
