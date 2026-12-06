@@ -80,7 +80,7 @@ Rust の enum の variant は型ではないので、`expectEffectType[E]` は `
 
 ## BehaviorTestKitTest
 
-javadsl の DSL で、`BehaviorTestKitSpec` と同じ振る舞いを確かめる（18件、うち `allowAssertionsUsingPartialFunctions` は本体の無い `@Disabled`、`canUseTimerScheduledInJavaApi` は compile だけを確かめる）。fraktor の DSL は1つなので、Scala の版に畳むかどうかは計画の判断2で、オーナーの判断を待つ（中将から元帥経由）。2件を外すかどうかも同じく待つ。決まるまでノードは未移植として数え、試験を書かない。どのケースも `BehaviorTestKitSpec` の同じ名前のケースと同じ束を待つ。
+javadsl の DSL で、`BehaviorTestKitSpec` と同じ振る舞いを確かめる（18件、うち `allowAssertionsUsingPartialFunctions` は本体の無い `@Disabled`、`canUseTimerScheduledInJavaApi` は compile だけを確かめる）。fraktor の DSL は1つなので、オーナーの決定（2026-12-06、元帥経由、案 A）で、16件を `BehaviorTestKitSpec` へ畳み、`allowAssertionsUsingPartialFunctions`（原典に中身が無い）と `canUseTimerScheduledInJavaApi`（対象が Rust に無い）を外した。台帳は18件を承認済みの `cases.excluded` に記録し、区分と畳み先のケースを書く。Java の版には試験を書かない。ノードの状態は畳み先と同じにし、`BehaviorTestKitSpec` が green になったら green にする。
 
 ## 確かめたこと
 

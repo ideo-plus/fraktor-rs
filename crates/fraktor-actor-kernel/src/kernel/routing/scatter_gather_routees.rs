@@ -66,7 +66,7 @@ impl ScatterGatherRoutees {
       },
       | Routee::ActorRef(actor) => format!("{actor}"),
       | Routee::ActorSelection(selection) => format!("{selection:?}"),
-      | Routee::Several(_) | Routee::NoRoutee => return,
+      | Routee::Several(_) | Routee::Custom(_) | Routee::NoRoutee => return,
     };
     if self.within.is_zero() {
       let cause = ScheduleError::InvalidPeriod(format!(

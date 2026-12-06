@@ -26,17 +26,19 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
-    deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
-    Actor, ActorContext, ActorCreationError, FromConfig, PoolKind, Props, RouterConfig,
+    deploy::{CustomRouterRegistry, DeployError, Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
+    Actor, ActorContext, ActorCreationError, CustomRouterConfig, FromConfig, PoolKind, Props, RouterConfig,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
-  routing::{GetRoutees, Routee, Routees},
+  routing::{CustomRoutee, GetRoutees, Routee, Routees, Router, RoutingLogic},
   setup::ActorSystemSetup,
 };
 
 type Deliveries = Arc<Mutex<BTreeMap<String, usize>>>;
+
+const MY_ROUTER: &str = "org.apache.pekko.routing.ConfiguredLocalRoutingSpec$MyRouter";
 
 struct CountingRoutee(Deliveries);
 
@@ -44,6 +46,36 @@ impl Actor for CountingRoutee {
   fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
     *self.0.lock().unwrap().entry(context.self_ref().path().to_string()).or_insert(0) += 1;
   }
+}
+
+struct MyRouter(BTreeMap<String, String>);
+
+impl CustomRouterConfig for MyRouter {
+  fn create_router(&self) -> Router {
+    Router::new(Arc::new(MyRoutingLogic(self.0.clone())), Vec::new())
+  }
+}
+
+struct MyRoutingLogic(BTreeMap<String, String>);
+
+impl RoutingLogic for MyRoutingLogic {
+  fn select(&self, message: &Message, _routees: &[Routee]) -> Routee {
+    let key = message.downcast_ref::<&'static str>().expect("the case sends a key");
+    Routee::Custom(Arc::new(MyRoutee(self.0[*key].clone())))
+  }
+}
+
+struct MyRoutee(String);
+
+impl CustomRoutee for MyRoutee {
+  fn send(&self, _message: Message, sender: ActorRef) {
+    sender.tell(self.0.clone(), sender.clone());
+  }
+}
+
+fn routers() -> CustomRouterRegistry {
+  CustomRouterRegistry::new()
+    .with_router(MY_ROUTER, |section| Arc::new(MyRouter(section.settings.clone())) as Arc<dyn CustomRouterConfig>)
 }
 
 fn pool(kind: RouterSelection, nr_of_instances: i32) -> DeploymentSection {
@@ -57,6 +89,11 @@ fn pool(kind: RouterSelection, nr_of_instances: i32) -> DeploymentSection {
 fn system() -> ActorSystem {
   let mut config_section = pool(RouterSelection::RandomPool, 4);
   config_section.pool_dispatcher_given = true;
+  let my_router = DeploymentSection {
+    router: RouterSelection::from_setting(MY_ROUTER),
+    settings: BTreeMap::from([("foo".to_string(), "bar".to_string())]),
+    ..DeploymentSection::default()
+  };
   let paths = DeploymentSection {
     router: RouterSelection::RandomGroup,
     routees_paths: vec!["/user/service1".to_string(), "/user/service2".to_string()],
@@ -67,10 +104,14 @@ fn system() -> ActorSystem {
     ("/paths", paths),
     ("/weird", pool(RouterSelection::RoundRobinPool, 3)),
     ("/weird/*", pool(RouterSelection::RoundRobinPool, 2)),
+    ("/myrouter", my_router),
     ("/sys-parent/round", pool(RouterSelection::RoundRobinPool, 6)),
   ];
-  let deployer = Deployer::from_sections(sections.into_iter().map(|(path, section)| (path.to_string(), section)))
-    .expect("the deployments are valid");
+  let deployer = Deployer::from_sections_with_routers(
+    sections.into_iter().map(|(path, section)| (path.to_string(), section)),
+    &routers(),
+  )
+  .expect("the deployments are valid");
   let setup = ActorSystemSetup::empty().with_setup(deployer);
   ActorSystem::with_setup("ConfiguredLocalRoutingSpec", Arc::new(ChannelBoundary::new()), setup)
 }
@@ -161,6 +202,25 @@ fn not_get_confused_when_trying_to_wildcard_configure_children() {
   let expected: BTreeSet<String> = ['a', 'b', 'c'].iter().map(|i| format!("/user/weird/${i}")).collect();
   assert_eq!(received, expected);
   assert_eq!(started.len(), 3, "{started:?}");
+}
+
+#[test]
+fn support_custom_router() {
+  let mut system = system();
+  let myrouter = system.actor_of_named(Props::empty().with_from_config(FromConfig::default()), "myrouter").unwrap();
+  system.run_until_idle();
+
+  let reply = myrouter.ask("foo");
+  system.run_until_idle();
+  let reply = reply.try_await_result(Duration::from_secs(1)).expect("the router's routee answers");
+  assert_eq!(reply.downcast_ref::<String>().map(String::as_str), Some("bar"));
+}
+
+#[test]
+fn a_router_name_nothing_is_registered_under_is_refused() {
+  let section = DeploymentSection { router: RouterSelection::from_setting(MY_ROUTER), ..DeploymentSection::default() };
+  let error = Deployer::from_sections([("/myrouter".to_string(), section)]).expect_err("nothing is registered");
+  assert!(matches!(&error, DeployError::UnsupportedRouter { selection, .. } if selection == MY_ROUTER), "{error:?}");
 }
 
 // Original: `class Parent`, which answers `(props, name)` with a child.

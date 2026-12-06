@@ -30,7 +30,8 @@ jobs:
   trivy:
     name: Trivy
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Each scan had 10 minutes of its own as a matrix job; the two share this.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

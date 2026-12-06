@@ -296,6 +296,7 @@ fn deployer_kinds_that_do_not_read_the_resizer_ignore_even_a_broken_one() {
       },
       | DeployedRouter::Group { .. } => {},
       | DeployedRouter::NoRouter => {},
+      | DeployedRouter::Custom(_) => panic!("no user's router is registered"),
     }
   }
 }
