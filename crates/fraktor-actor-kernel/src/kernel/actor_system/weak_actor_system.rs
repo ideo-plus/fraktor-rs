@@ -429,6 +429,12 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
   }
 
+  /// Returns whether the system's scheduler has closed, which it does when
+  /// the system ends; a system that is gone has closed it too.
+  pub(crate) fn scheduler_is_closed(&self) -> bool {
+    self.scheduler.upgrade().is_none_or(|scheduler| scheduler.is_closed())
+  }
+
   /// Terminates the system without running its coordinated shutdown.
   ///
   /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`),

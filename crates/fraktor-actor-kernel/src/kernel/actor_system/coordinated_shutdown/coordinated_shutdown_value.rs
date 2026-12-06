@@ -121,6 +121,12 @@ impl CoordinatedShutdown {
   /// whose phases leave it out gets no task, as the original's constructor
   /// without `init` does.
   ///
+  /// The end of the system closes its scheduler, which runs the phase's
+  /// timeout before it is due. As in the original
+  /// (`CoordinatedShutdown.scala:745-747`), a timeout of
+  /// `actor-system-terminate` that arrives once the system's scheduler has
+  /// closed is too early, and the phase waits for the task.
+  ///
   /// The system's end can unwind, as the close of a boundary without a
   /// catcher does (#635). The end still completes, so the task waits for it
   /// as usual, and the call that drove the run resumes the unwind once the
@@ -130,22 +136,23 @@ impl CoordinatedShutdown {
     *self.shared.system.lock() = Some(system.clone());
     let shared = self.shared.this.clone();
     let added = self.add_task(PHASE_ACTOR_SYSTEM_TERMINATE, "terminate-system", move || {
-      let shared = shared.upgrade();
-      let terminating = shared.as_ref().is_some_and(|shared| {
+      let terminating = shared.upgrade().is_some_and(|shared| {
         let reason = shared.reason.lock().clone();
         shared.settings.terminate_actor_system(reason.as_deref())
       });
-      if terminating {
-        if let (Err(payload), Some(shared)) = (catch_unwind(|| system.final_terminate()), &shared) {
-          *shared.termination_panic.lock() = Some(payload);
-        }
-      }
+      // The system ends when the task is first polled, after every task of
+      // the phase has been started, as the original's `finalTerminate` only
+      // starts the end and the other tasks of the phase run beside it.
       async move {
-        if terminating {
-          when_terminated.await.map(drop).map_err(|failure| Box::new(failure) as Box<dyn Error + Send + Sync>)
-        } else {
-          Ok(())
+        if !terminating {
+          return Ok(());
         }
+        if let Err(payload) = catch_unwind(|| system.final_terminate()) {
+          if let Some(shared) = shared.upgrade() {
+            *shared.termination_panic.lock() = Some(payload);
+          }
+        }
+        when_terminated.await.map(drop).map_err(|failure| Box::new(failure) as Box<dyn Error + Send + Sync>)
       }
     });
     self.shared.terminates_system.store(added.is_ok(), Ordering::Release);
@@ -507,9 +514,19 @@ impl Shared {
   /// and the log are called with no lock held, so any of them may add,
   /// cancel or run again; what they cause is queued for the same loop.
   fn submit(&self, input: Input) {
+    let closed = matches!(input, Input::Deadline { .. })
+      && self.system.lock().clone().is_some_and(|system| system.scheduler_is_closed());
     {
       let mut driver = self.driver.lock();
       if let Input::Deadline { epoch } = input {
+        let early = closed
+          && driver
+            .phase
+            .as_ref()
+            .is_some_and(|active| active.epoch == epoch && active.name == PHASE_ACTOR_SYSTEM_TERMINATE);
+        if early {
+          return;
+        }
         if let Some(active) = driver.phase.as_mut().filter(|active| active.epoch == epoch) {
           active.expired = true;
         }

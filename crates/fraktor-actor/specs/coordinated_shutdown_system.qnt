@@ -12,7 +12,8 @@
 // phase, `actor-system-terminate`, terminates the system. `terminate` runs the
 // shutdown with ActorSystemTerminateReason when run-by-actor-system-terminate
 // is on and terminates the system directly when it is off. A run started with
-// another reason ends the system in the same way.
+// another reason ends the system in the same way. Ending the system directly
+// stops its actors, so a run that waits for one of them then ends.
 //
 // `Unwired` stands for the code before #1261: `terminate` ended the system
 // directly and a run never ended it. Its run shows the invariant breaking, and
@@ -66,7 +67,8 @@ module coordinated_shutdown_system {
   action terminate = all {
     not(system.terminated),
     system' = if (system.mode == Wired and system.runByTerminate) startRun(system, TerminateReason)
-      else { ...system, terminated: true },
+      // Ending the system directly stops its actors, the waited one too.
+      else settle({ ...system, terminated: true, actorAlive: false }),
   }
 
   action runCustom = all {
@@ -80,7 +82,13 @@ module coordinated_shutdown_system {
     system' = settle({ ...system, actorAlive: false }),
   }
 
-  action step = any { terminate, runCustom, stopActor }
+  // An ended system stays as it is.
+  action idle = all {
+    system.terminated,
+    system' = system,
+  }
+
+  action step = any { terminate, runCustom, stopActor, idle }
 
   action init = any { initWaiting, initNoTask, initNotRunByTerminate }
 
@@ -113,6 +121,11 @@ module coordinated_shutdown_system {
   run notRunByTerminateTest =
     initNotRunByTerminate
       .then(terminate).expect(system.reason == NoReason and system.terminated and invariant)
+
+  run terminateDirectlyWhileARunWaitsTest =
+    initNotRunByTerminate
+      .then(runCustom).expect(system.reason == CustomReason and not(system.runDone) and invariant)
+      .then(terminate).expect(system.terminated and system.runDone and invariant)
 
   run unwiredTest =
     initUnwired

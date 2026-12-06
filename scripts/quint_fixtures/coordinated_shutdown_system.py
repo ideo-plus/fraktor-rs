@@ -5,7 +5,8 @@ from __future__ import annotations
 from quint_fixtures import Mutant, actor_fixture
 
 FIXTURE = actor_fixture("coordinated_shutdown_system",
-    runs=("terminateWaitsForTheActorTest", "terminateWithoutTasksTest", "runEndsTheSystemTest", "notRunByTerminateTest"),
+    runs=("terminateWaitsForTheActorTest", "terminateWithoutTasksTest", "runEndsTheSystemTest", "notRunByTerminateTest",
+          "terminateDirectlyWhileARunWaitsTest"),
     fields=("system",),
     # Before #1261 a run of the shutdown never ended its system.
     mutants=(Mutant("unwired", (), ("unwiredTest",)),),

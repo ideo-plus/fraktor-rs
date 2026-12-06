@@ -64,6 +64,7 @@ struct Traces {
   terminate_without_tasks_test: Vec<Step>,
   run_ends_the_system_test: Vec<Step>,
   not_run_by_terminate_test: Vec<Step>,
+  terminate_directly_while_a_run_waits_test: Vec<Step>,
   unwired_test: Vec<Step>,
 }
 
@@ -148,6 +149,7 @@ fn coordinated_shutdown_system_replays_every_run_of_the_spec() {
     traces.terminate_without_tasks_test,
     traces.run_ends_the_system_test,
     traces.not_run_by_terminate_test,
+    traces.terminate_directly_while_a_run_waits_test,
   ] {
     assert!(!trace.is_empty());
     replay(&trace).unwrap();
