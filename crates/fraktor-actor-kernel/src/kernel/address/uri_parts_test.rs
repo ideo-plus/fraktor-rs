@@ -68,3 +68,12 @@ fn relative_parse_rejects_a_query_with_illegal_characters() {
   // `java.net.URI` throws for a query that is not RFC 2396 `uric`.
   assert!(RelativeUriParts::parse("/user/c1?bad query").is_none());
 }
+
+#[test]
+fn relative_parse_accepts_brackets_in_the_query_and_the_fragment() {
+  // `java.net.URI` checks a query and a fragment against `L_URIC`, whose
+  // reserved characters include `[` and `]` (RFC 2732).
+  let parts = RelativeUriParts::parse("/user/c1?x=[a]#[b]").expect("brackets are legal in a query and a fragment");
+  assert_eq!(parts.raw_path(), "/user/c1");
+  assert_eq!(parts.raw_fragment(), Some("[b]"));
+}

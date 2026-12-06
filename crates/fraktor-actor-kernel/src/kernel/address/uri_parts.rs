@@ -221,6 +221,9 @@ fn is_path_char(byte: u8) -> bool {
 
 /// Returns whether `text` consists only of RFC 2396 `uric` characters or of
 /// `%` followed by two hexadecimal digits.
+///
+/// As `java.net.URI` does for a query and a fragment (`L_URIC`), the reserved
+/// characters include `[` and `]`, which RFC 2732 added.
 fn is_uric(text: &str) -> bool {
   all_chars_or_escaped(text, is_uric_char)
 }
@@ -237,6 +240,8 @@ fn is_uric_char(byte: u8) -> bool {
     || byte == b'+'
     || byte == b'$'
     || byte == b','
+    || byte == b'['
+    || byte == b']'
 }
 
 fn is_unreserved(byte: u8) -> bool {
