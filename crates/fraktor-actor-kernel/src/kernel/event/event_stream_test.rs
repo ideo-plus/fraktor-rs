@@ -197,7 +197,7 @@ fn concurrent_set_log_level_leaves_the_loggers_on_the_saved_level() {
       accepted(saved),
       "round {round}: the loggers must listen to exactly the levels the saved level {saved:?} accepts"
     );
-    stream.unsubscribe_all(Some(logger.clone())).ok();
+    stream.unsubscribe_all(Some(logger.clone()));
   }
 }
 
@@ -221,7 +221,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
       }
     })
   };
-  stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>()).expect("the subscriber is not null");
+  stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>());
   assert!(!fired.load(Ordering::SeqCst), "nothing reached the handler before the outer call");
 
   // The call runs on its own thread, so a guard that made it wait for itself
@@ -243,7 +243,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
   assert_eq!(stream.log_level(), Some(LogLevel::Info), "the outer call saves its level last, as in Pekko");
   assert_eq!(received_levels(&stream, &inbox), accepted(LogLevel::Info));
   // The handler holds the stream, and the stream's table holds the handler.
-  stream.unsubscribe_all(Some(reentrant)).expect("the subscriber is not null");
+  stream.unsubscribe_all(Some(reentrant));
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
 
   for round in 0..ROUNDS {
     let stream = EventStream::new(system.downgrade(), false);
-    stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).expect("the subscriber is not null");
+    stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
     let barrier = Barrier::new(THREADS);
     std::thread::scope(|scope| {
       for _ in 0..THREADS {

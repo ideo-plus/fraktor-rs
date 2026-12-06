@@ -206,7 +206,7 @@ fn subscribe(system: &mut ActorSystem, child: &Slot) -> Arc<Mutex<Vec<Letter>>> 
     sink.lock().unwrap().push(letter);
   });
   for class in [EventClass::of::<DeadLetter>(), EventClass::of::<SuppressedDeadLetter>()] {
-    system.event_stream().subscribe(Some(collector.clone()), class).expect("subscribe to dead letters");
+    system.event_stream().subscribe(Some(collector.clone()), class);
   }
   log
 }

@@ -360,11 +360,7 @@ fn cancels_a_state_timeout() {
 fn cancels_a_state_timeout_when_the_actor_is_stopped() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let mut probe = TestProbe::new(spec.system_mut());
-  spec
-    .system()
-    .event_stream()
-    .subscribe(Some(probe.ref_handle()), EventClass::of::<DeadLetter>())
-    .expect("subscribe to DeadLetter");
+  spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<DeadLetter>());
   let stopping = spec.system_mut().actor_of(stopping_props());
   probe.watch(&stopping);
   let dead_letters = sender(&spec);

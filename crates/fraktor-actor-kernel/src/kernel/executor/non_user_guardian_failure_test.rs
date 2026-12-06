@@ -204,7 +204,7 @@ fn post_restart_events(executor: &Executor, handle: &Arc<GatedExecutor>) -> Arc<
       collected.lock().unwrap().push(event.clone());
     }
   });
-  assert!(stream.subscribe(Some(listener), EventClass::of::<Error>()).unwrap());
+  assert!(stream.subscribe(Some(listener), EventClass::of::<Error>()));
   executor.set_event_stream(stream);
   errors
 }

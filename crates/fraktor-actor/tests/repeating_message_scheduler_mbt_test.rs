@@ -115,7 +115,7 @@ impl World {
     let props = Props::new(move || ObserveDeliveries(Arc::clone(&observed)));
     let receiver = system.actor_of(props.clone());
     let dead_letter_listener = system.actor_of(props);
-    system.event_stream().subscribe(Some(dead_letter_listener), EventClass::of::<DeadLetter>()).unwrap();
+    system.event_stream().subscribe(Some(dead_letter_listener), EventClass::of::<DeadLetter>());
     system.run_until_idle();
     Self { system, receiver, clock, deliveries, handle: None, rate }
   }

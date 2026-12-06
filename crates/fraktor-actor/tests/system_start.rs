@@ -49,7 +49,7 @@ fn system_stream_already_has_an_unsubscriber() {
 
 fn info_probe(spec: &mut FraktorSpec) -> TestProbe {
   let probe = TestProbe::new(spec.system_mut());
-  spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).unwrap();
+  spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>());
   probe
 }
 
@@ -228,13 +228,13 @@ fn terminated_subscriber_leaves_the_system_stream() {
   let mut spec = FraktorSpec::new("StopSubscriber");
   let actor = spec.system_mut().actor_of(echo_actor_props());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()));
   spec.test_kit_mut().watch(&actor);
   actor.tell(PoisonPill, spec.test_actor());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &actor);
   spec.system_mut().run_until_idle();
-  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()));
 }
 
 struct SubscribeOnStart {
@@ -243,7 +243,7 @@ struct SubscribeOnStart {
 }
 impl Actor for SubscribeOnStart {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    assert!(self.stream.subscribe(Some(context.self_ref()), EventClass::of::<i32>()).unwrap());
+    assert!(self.stream.subscribe(Some(context.self_ref()), EventClass::of::<i32>()));
     self.starts.fetch_add(1, Ordering::SeqCst);
   }
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -258,7 +258,7 @@ fn subscription_from_pre_start_is_watched_without_restarting_the_actor() {
   let mut spec = FraktorSpec::new("SubscribeOnStart");
   let stream = spec.system().event_stream();
   let mut errors = TestProbe::new(spec.system_mut());
-  stream.subscribe(Some(errors.ref_handle()), EventClass::of::<Error>()).unwrap();
+  stream.subscribe(Some(errors.ref_handle()), EventClass::of::<Error>());
   let starts = Arc::new(AtomicUsize::new(0));
   let actor = spec.system_mut().actor_of(Props::new({
     let starts = starts.clone();
@@ -271,7 +271,7 @@ fn subscription_from_pre_start_is_watched_without_restarting_the_actor() {
   errors.expect_no_message(Duration::from_millis(50));
   spec.system_mut().stop(&actor);
   spec.system_mut().run_until_idle();
-  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()));
 }
 
 #[derive(Default)]
@@ -337,8 +337,8 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
     } else {
       drop(system);
     }
-    assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
-    assert!(stream.unsubscribe(Some(actor), EventClass::of::<i32>()).unwrap());
+    assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()));
+    assert!(stream.unsubscribe(Some(actor), EventClass::of::<i32>()));
   }
 
   // A stream made from the handle of a dropped system is a stream without a
@@ -352,7 +352,7 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
   drop(system);
   let empty = EventStream::new(weak.clone(), false);
   let subscribed = EventStream::new(weak, false);
-  assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap());
+  assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()));
   let initialized = [empty.init_unsubscriber(unsubscriber.clone()), subscribed.init_unsubscriber(unsubscriber)];
   assert_eq!(initialized, [false, false]);
 }
@@ -366,8 +366,8 @@ fn foreign_subscriber(owner: &str, publisher: &str) {
   let collector = home.system_mut().function_ref("collector", move |_: &ActorRef, message: Message| {
     received.lock().unwrap().push(*message.downcast_ref::<i32>().unwrap());
   });
-  stream.subscribe(Some(collector), EventClass::of::<i32>()).unwrap();
-  stream.subscribe(Some(home.test_actor()), EventClass::of::<i32>()).unwrap();
+  stream.subscribe(Some(collector), EventClass::of::<i32>());
+  stream.subscribe(Some(home.test_actor()), EventClass::of::<i32>());
   other.system_mut().run_until_idle();
   home.system_mut().run_until_idle();
   stream.publish(7_i32);
@@ -396,8 +396,8 @@ fn subscription_changes_on_another_thread_can_overlap_dispatch() {
     scope.spawn(move || {
       other.wait();
       for _ in 0..20_000 {
-        stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>()).unwrap();
-        stream.unsubscribe(Some(subscriber.clone()), EventClass::of::<i32>()).unwrap();
+        stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>());
+        stream.unsubscribe(Some(subscriber.clone()), EventClass::of::<i32>());
       }
     });
     ready.wait();
@@ -413,7 +413,7 @@ struct SubscribeSender(EventStream);
 impl Actor for SubscribeSender {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&str>() == Some(&"sub-sender") {
-      self.0.subscribe(Some(context.sender()), EventClass::of::<i32>()).unwrap();
+      self.0.subscribe(Some(context.sender()), EventClass::of::<i32>());
     }
   }
 }
@@ -442,8 +442,8 @@ fn concurrent_subscribers_can_change_channels_on_the_same_stream() {
       scope.spawn(move || {
         start.wait();
         for _ in 0..20_000 {
-          assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>()).unwrap());
-          assert!(stream.unsubscribe(Some(subscriber.clone()), EventClass::of::<i32>()).unwrap());
+          assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>()));
+          assert!(stream.unsubscribe(Some(subscriber.clone()), EventClass::of::<i32>()));
         }
       });
     }
@@ -458,11 +458,11 @@ fn stopped_function_ref_and_probe_leave_the_system_stream() {
   let probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   let resubscribed = [function, probe.ref_handle()].map(|subscriber| {
-    assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>()).unwrap());
+    assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>()));
     spec.system_mut().run_until_idle();
     spec.system_mut().stop(&subscriber);
     spec.system_mut().run_until_idle();
-    stream.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap()
+    stream.subscribe(Some(subscriber), EventClass::of::<i32>())
   });
   assert_eq!(resubscribed, [true, true]);
 }
@@ -487,10 +487,10 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
   let already_stopped = spec.system_mut().function_ref("alreadyStopped", |_: &ActorRef, _: Message| {});
   spec.system_mut().stop(&already_stopped);
   spec.system_mut().run_until_idle();
-  assert!(stream.subscribe(Some(already_stopped.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(already_stopped.clone()), EventClass::of::<i32>()));
   spec.system_mut().run_until_idle();
   assert!(
-    stream.subscribe(Some(already_stopped), EventClass::of::<i32>()).unwrap(),
+    stream.subscribe(Some(already_stopped), EventClass::of::<i32>()),
     "a stopped top-level function_ref subscribed after stop must be auto-unsubscribed"
   );
 
@@ -504,20 +504,20 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
   parent.tell((), sender);
   spec.system_mut().run_until_idle();
   let removed_child = slot.lock().unwrap().take().expect("actor created and removed its child function_ref");
-  assert!(stream.subscribe(Some(removed_child.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(removed_child.clone()), EventClass::of::<i32>()));
   spec.system_mut().run_until_idle();
   assert!(
-    stream.subscribe(Some(removed_child), EventClass::of::<i32>()).unwrap(),
+    stream.subscribe(Some(removed_child), EventClass::of::<i32>()),
     "a removed child function_ref subscribed after removal must be auto-unsubscribed"
   );
 
   // 3. Subscribe then stop before run_until_idle drains the Register notice.
   let raced = spec.system_mut().function_ref("raced", |_: &ActorRef, _: Message| {});
-  assert!(stream.subscribe(Some(raced.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(raced.clone()), EventClass::of::<i32>()));
   spec.system_mut().stop(&raced);
   spec.system_mut().run_until_idle();
   assert!(
-    stream.subscribe(Some(raced), EventClass::of::<i32>()).unwrap(),
+    stream.subscribe(Some(raced), EventClass::of::<i32>()),
     "a function_ref stopped before its Register notice drained must be auto-unsubscribed"
   );
 }
@@ -576,8 +576,8 @@ fn starting_a_debug_stream_reports_each_initial_subscriber_once() {
     }
   });
   let actor = system.actor_of(echo_actor_props());
-  stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()).unwrap();
-  stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap();
+  stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>());
+  stream.subscribe(Some(actor.clone()), EventClass::of::<i32>());
   stream.start_unsubscriber();
   system.run_until_idle();
   let counts = [&collector, &actor].map(|target| {
@@ -587,7 +587,7 @@ fn starting_a_debug_stream_reports_each_initial_subscriber_once() {
   assert_eq!(counts, [1, 1]);
   system.stop(&actor);
   system.run_until_idle();
-  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()));
 }
 
 /// A started debug stream whose Debug events are recorded, with nothing left to
@@ -602,7 +602,7 @@ fn recorded_debug_stream(system: &mut ActorSystem) -> (EventStream, Arc<Mutex<Ve
       recorded.lock().unwrap().push(event.message().to_owned());
     }
   });
-  stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  stream.subscribe(Some(collector), EventClass::of::<Debug>());
   system.run_until_idle();
   (stream, logs)
 }
@@ -645,10 +645,10 @@ fn watching_debug_subscriber_can_create_a_function_ref_in_the_same_system() {
       received.fetch_add(1, Ordering::Relaxed);
     }
   });
-  stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  stream.subscribe(Some(collector), EventClass::of::<Debug>());
   system.run_until_idle();
 
-  stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap();
+  stream.subscribe(Some(actor), EventClass::of::<i32>());
   let dispatched = catch_unwind(AssertUnwindSafe(|| system.run_until_idle()));
   assert_eq!((dispatched.is_ok(), system.is_terminated(), count.load(Ordering::Relaxed)), (true, false, 1));
 }
@@ -665,7 +665,7 @@ fn debug_subscriber_panic_allows_later_system_stream_cleanup() {
       panic!("watching subscriber failed");
     }
   });
-  debug_stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  debug_stream.subscribe(Some(collector), EventClass::of::<Debug>());
   let panic = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
   assert_eq!(panic.downcast_ref::<&str>(), Some(&"watching subscriber failed"));
 
@@ -674,12 +674,12 @@ fn debug_subscriber_panic_allows_later_system_stream_cleanup() {
   let stream = system.event_stream();
   let actor = system.actor_of(echo_actor_props());
   let class = EventClass::of::<i32>();
-  assert!(stream.subscribe(Some(actor.clone()), class).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), class));
   system.run_until_idle();
   system.stop(&actor);
   system.run_until_idle();
   assert!(system.is_actor_terminated(&actor));
-  assert!(stream.subscribe(Some(actor), class).unwrap(), "the system stream retained the stopped subscriber");
+  assert!(stream.subscribe(Some(actor), class), "the system stream retained the stopped subscriber");
 }
 
 #[test]
@@ -687,8 +687,8 @@ fn debug_stream_reports_watching_before_unwatching_for_back_to_back_changes() {
   let mut system = ActorSystem::new("DebugOrder", Arc::new(ChannelBoundary::new()));
   let (stream, logs) = recorded_debug_stream(&mut system);
   let actor = system.actor_of(echo_actor_props());
-  stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap();
-  stream.unsubscribe_all(Some(actor.clone())).unwrap();
+  stream.subscribe(Some(actor.clone()), EventClass::of::<i32>());
+  stream.unsubscribe_all(Some(actor.clone()));
   system.run_until_idle();
   // Pekko's subscribe sends Register (EventStream.scala:60-65, :142-151) and the
   // unsubscribe that follows sends UnregisterIfNoMoreSubscribedChannels
@@ -704,8 +704,8 @@ fn debug_stream_reports_watching_for_each_repeated_subscription() {
   let mut system = ActorSystem::new("DebugRepeat", Arc::new(ChannelBoundary::new()));
   let (stream, logs) = recorded_debug_stream(&mut system);
   let actor = system.actor_of(echo_actor_props());
-  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
-  assert!(!stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()));
+  assert!(!stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()));
   system.run_until_idle();
   // Pekko sends Register on every subscribe, before it knows whether the table
   // changes (EventStream.scala:60-65, :142-151), and the unsubscriber publishes
@@ -734,9 +734,9 @@ fn guardian_subscription_lasts_until_guardian_termination() {
   let (observer, targets) = termination_recorder(&mut system);
   system.watch(&observer, &guardian);
   for (target, removed) in [(&guardian, false), (&missing, true)] {
-    assert!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap());
+    assert!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()));
     system.run_until_idle();
-    assert_eq!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap(), removed, "{}", target.path());
+    assert_eq!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()), removed, "{}", target.path());
   }
   // The child is watched after the guardian, so the order of the notices cannot
   // come from the order of the watches.
@@ -785,7 +785,7 @@ struct InitStream {
 impl Actor for InitStream {
   fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) {
     let stream = EventStream::new(context.system(), false);
-    stream.subscribe(Some(self.initial.clone()), EventClass::of::<i32>()).unwrap();
+    stream.subscribe(Some(self.initial.clone()), EventClass::of::<i32>());
     let initialized = stream.init_unsubscriber(self.observer.clone());
     *self.result.lock().unwrap() = Some((stream, initialized));
   }
@@ -812,7 +812,7 @@ fn stream_initialized_inside_actor_watches_initial_and_later_subscribers() {
   system.run_until_idle();
   let initial_notifications = targets.lock().unwrap().clone();
   let later = system.actor_of(echo_actor_props());
-  stream.subscribe(Some(later.clone()), EventClass::of::<i32>()).unwrap();
+  stream.subscribe(Some(later.clone()), EventClass::of::<i32>());
   system.run_until_idle();
   system.stop(&later);
   system.run_until_idle();
@@ -836,7 +836,7 @@ fn run_one_counts_subscription_notice_and_ordinary_delivery() {
       let actor = system.actor_of(Props::new(move || CountDeliveries(counter.clone())));
       let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
       system.run_until_idle();
-      system.event_stream().subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap();
+      system.event_stream().subscribe(Some(subscriber), EventClass::of::<i32>());
       if ordinary {
         actor.tell(42_i32, system.dead_letters());
       }
@@ -900,7 +900,7 @@ fn pause_debug(
       logs.lock().unwrap().push(debug.message().to_owned());
     }
   });
-  stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  stream.subscribe(Some(collector), EventClass::of::<Debug>());
   system.run_until_idle();
   (arrival, resume)
 }
@@ -915,12 +915,12 @@ fn stale_unregister_preserves_the_resubscribed_watch() {
   let logs = Arc::new(Mutex::new(Vec::new()));
   let (arrival, resume) = pause_debug(&mut system, &stream, format!("unwatching {},", target.path()), logs.clone());
   let class = EventClass::of::<i32>();
-  stream.subscribe(Some(target.clone()), class).unwrap();
+  stream.subscribe(Some(target.clone()), class);
   system.run_until_idle();
-  stream.unsubscribe_all(Some(target.clone())).unwrap();
+  stream.unsubscribe_all(Some(target.clone()));
   let driver = std::thread::spawn(move || weak.run_until_idle());
   arrival.recv_timeout(DEBUG_WAIT).unwrap();
-  assert!(stream.subscribe(Some(target.clone()), class).unwrap());
+  assert!(stream.subscribe(Some(target.clone()), class));
   system.run_one();
   resume.send(()).unwrap();
   driver.join().unwrap();
@@ -929,7 +929,7 @@ fn stale_unregister_preserves_the_resubscribed_watch() {
   system.run_until_idle();
   let line = format!("unsubscribing {} from all channels", target.path());
   let count = logs.lock().unwrap().iter().filter(|msg| *msg == &line).count();
-  assert_eq!((count, stream.unsubscribe(Some(target), class).unwrap()), (1, false));
+  assert_eq!((count, stream.unsubscribe(Some(target), class)), (1, false));
 }
 
 #[test]
@@ -942,10 +942,10 @@ fn concurrent_unregister_follows_register() {
   let target = system.actor_of(echo_actor_props());
   let logs = Arc::new(Mutex::new(Vec::new()));
   let (arrival, resume) = pause_debug(&mut system, &stream, format!("watching {} ", target.path()), logs.clone());
-  stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+  stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
   let driver = std::thread::spawn(move || weak.run_until_idle());
   arrival.recv_timeout(DEBUG_WAIT).unwrap();
-  stream.unsubscribe_all(Some(target.clone())).unwrap();
+  stream.unsubscribe_all(Some(target.clone()));
   system.run_one();
   resume.send(()).unwrap();
   driver.join().unwrap();
@@ -965,7 +965,7 @@ fn weak_drivers_return_when_the_system_drops_during_watching() {
     let target = system.actor_of(echo_actor_props());
     let (arrival, resume) =
       pause_debug(&mut system, &stream, format!("watching {} ", target.path()), Arc::new(Mutex::new(Vec::new())));
-    stream.subscribe(Some(target), EventClass::of::<i32>()).unwrap();
+    stream.subscribe(Some(target), EventClass::of::<i32>());
     let driver = std::thread::spawn(move || {
       if drain {
         weak.run_until_idle();
@@ -1014,7 +1014,7 @@ impl PausedWatching {
     let target = system.actor_of(echo_actor_props());
     let logs = Arc::new(Mutex::new(Vec::new()));
     let (arrival, resume) = pause_debug(system, &stream, format!("watching {} ", target.path()), logs.clone());
-    stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+    stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
     let driver = std::thread::spawn(move || {
       if drain {
         weak.run_until_idle();
@@ -1041,12 +1041,12 @@ fn held_register_precedes_a_register_already_polled_by_the_dispatcher() {
     let second = system.actor_of(echo_actor_props());
     let third = system.actor_of(echo_actor_props());
     let class = EventClass::of::<i32>();
-    first.stream.subscribe(Some(second.clone()), class).unwrap();
+    first.stream.subscribe(Some(second.clone()), class);
     assert!(!system.run_one(), "the second Register must wait for the first");
 
     // The next step polls the third Register, but spends its delivery on the echo.
     first.target.tell(1_i32, system.dead_letters());
-    first.stream.subscribe(Some(third.clone()), class).unwrap();
+    first.stream.subscribe(Some(third.clone()), class);
     assert!(system.run_one());
     let prefixes = [&first.target, &second, &third].map(|actor| format!("watching {} ", actor.path()));
     let logs = first.logs.clone();
@@ -1072,11 +1072,11 @@ fn system_stream_cleans_up_while_another_stream_is_publishing_debug() {
     let target = system.actor_of(echo_actor_props());
     let stream = system.event_stream();
     let class = EventClass::of::<i32>();
-    stream.subscribe(Some(target.clone()), class).unwrap();
+    stream.subscribe(Some(target.clone()), class);
     system.run_until_idle();
     system.stop(&target);
     system.run_until_idle();
-    let still_subscribed = stream.unsubscribe(Some(target), class).unwrap();
+    let still_subscribed = stream.unsubscribe(Some(target), class);
     first.release().unwrap();
     assert!(!still_subscribed, "the default stream retained its stopped subscriber while watching was paused");
   });
@@ -1107,7 +1107,7 @@ fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
       system.run_until_idle();
       system.stop(&target);
       system.run_until_idle();
-      assert!(!stream.unsubscribe(Some(target), EventClass::of::<i32>()).unwrap());
+      assert!(!stream.unsubscribe(Some(target), EventClass::of::<i32>()));
     }
   });
 }
@@ -1140,7 +1140,7 @@ fn panic_on_first_watching<const N: usize>(
         on_resume();
       }
     });
-    stream.subscribe(Some(recipient), EventClass::of::<Debug>()).unwrap();
+    stream.subscribe(Some(recipient), EventClass::of::<Debug>());
   }
   system.run_until_idle();
   deliveries
@@ -1155,14 +1155,14 @@ fn watching_resumes_at_each_unsent_recipient_after_a_subscriber_panics() {
     let target = system.actor_of(echo_actor_props());
     let deliveries = panic_on_first_watching(&mut system, &stream, &target, ["one", "two", "three"], || {});
     let class = EventClass::of::<i32>();
-    stream.subscribe(Some(target.clone()), class).unwrap();
+    stream.subscribe(Some(target.clone()), class);
     let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
     assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
     system.run_until_idle();
     assert_eq!(*deliveries.lock().unwrap(), [1, 1, 1], "each recipient must be attempted exactly once");
     system.stop(&target);
     system.run_until_idle();
-    assert!(!stream.unsubscribe(Some(target), class).unwrap());
+    assert!(!stream.unsubscribe(Some(target), class));
   });
 }
 
@@ -1173,7 +1173,7 @@ fn terminating_during_watching_discards_later_registers() {
       let mut system = ActorSystem::new("TerminateDuringWatching", Arc::new(ChannelBoundary::new()));
       let first = PausedWatching::start(&mut system, drain);
       let target = system.actor_of(echo_actor_props());
-      first.stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+      first.stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
       system.run_one();
       system.terminate();
       let logs = first.logs.clone();
@@ -1211,9 +1211,9 @@ fn terminate_closes_peer_before_dropping_held_function_ref() {
     let held = system.function_ref("held", move |_: &ActorRef, _: Message| {
       let _capture = &captured;
     });
-    first.stream.subscribe(Some(held.clone()), EventClass::of::<i32>()).unwrap();
+    first.stream.subscribe(Some(held.clone()), EventClass::of::<i32>());
     assert!(!system.run_one());
-    first.stream.unsubscribe_all(Some(held.clone())).unwrap();
+    first.stream.unsubscribe_all(Some(held.clone()));
     assert!(!system.run_one());
     system.stop(&held);
     drop(held);
@@ -1238,7 +1238,7 @@ fn step_after_watching_panic(use_weak: bool, queue_echo: bool) -> (bool, usize) 
     count.fetch_add(1, Ordering::SeqCst);
   });
   let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"], || {});
-  stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+  stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
   let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
   assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
   if queue_echo {
@@ -1282,7 +1282,7 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
         wait_for_reply.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("second driver did not enter reply");
       });
       let class = EventClass::of::<i32>();
-      stream.subscribe(Some(target.clone()), class).unwrap();
+      stream.subscribe(Some(target.clone()), class);
       let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
       assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
 
@@ -1306,7 +1306,7 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
       assert_eq!(*attempts.lock().unwrap(), [1, 1]);
       system.stop(&target);
       system.run_until_idle();
-      assert!(!stream.unsubscribe(Some(target), class).unwrap());
+      assert!(!stream.unsubscribe(Some(target), class));
       result.ok()
     });
     assert_eq!(results, [Some(false); 2], "strong and weak run_one must return without a delivery");
@@ -1343,9 +1343,9 @@ fn init_unsubscriber_publishes_debug_before_watching_initial_subscribers() {
   let stream = EventStream::new(system.downgrade(), true);
   let (collector, events) = debug_collector(&mut system, "debugCollector");
   let actor = system.actor_of(echo_actor_props());
-  assert!(stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()).unwrap());
-  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
-  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<bool>()).unwrap());
+  assert!(stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()));
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<bool>()));
   system.run_until_idle();
   events.lock().unwrap().clear();
 
@@ -1408,9 +1408,9 @@ fn init_unsubscriber_with_debug_disabled_emits_no_debug_events_and_watches_subsc
   let stream = EventStream::new(system.downgrade(), false);
   let (collector, events) = debug_collector(&mut system, "debugCollector");
   let actor = system.actor_of(echo_actor_props());
-  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
-  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
-  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<bool>()).unwrap());
+  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()));
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<bool>()));
 
   stream.publish(Debug::new(String::from("Probe"), 7, "debug-channel-alive"));
   system.run_until_idle();
@@ -1452,8 +1452,8 @@ fn init_unsubscriber_on_dropped_debug_stream_returns_false_and_emits_no_debug() 
 
   let empty = EventStream::new(weak.clone(), true);
   let subscribed = EventStream::new(weak, true);
-  assert!(subscribed.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
-  assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap());
+  assert!(subscribed.subscribe(Some(collector), EventClass::of::<Debug>()));
+  assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()));
   observer_system.run_until_idle();
   assert!(!events.lock().unwrap().is_empty(), "debug collector must observe publications on the dropped-system stream");
   events.lock().unwrap().clear();
@@ -1474,8 +1474,8 @@ fn concurrent_init_unsubscriber_elects_single_winner_and_reports_losers() {
     let stream = EventStream::new(system.downgrade(), true);
     let (collector, events) = debug_collector(&mut system, "debugCollector");
     let subject = system.actor_of(echo_actor_props());
-    assert!(stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()).unwrap());
-    assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()).unwrap());
+    assert!(stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()));
+    assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()));
     system.run_until_idle();
     events.lock().unwrap().clear();
 
@@ -1597,8 +1597,8 @@ fn second_init_unsubscriber_publishes_not_using_debug_without_watching() {
   let stream = EventStream::new(system.downgrade(), true);
   let (collector, events) = debug_collector(&mut system, "debugCollector");
   let subject = system.actor_of(echo_actor_props());
-  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
-  assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()));
   system.run_until_idle();
   events.lock().unwrap().clear();
 
@@ -1636,8 +1636,8 @@ fn init_unsubscriber_after_start_unsubscriber_publishes_not_using_debug() {
   let stream = EventStream::new(system.downgrade(), true);
   let (collector, events) = debug_collector(&mut system, "debugCollector");
   let subject = system.actor_of(echo_actor_props());
-  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
-  assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()));
+  assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()));
   system.run_until_idle();
 
   stream.start_unsubscriber();
@@ -1675,7 +1675,7 @@ fn init_unsubscriber_after_start_unsubscriber_publishes_not_using_debug() {
   system.run_until_idle();
   assert!(u2_terminated.lock().unwrap().is_empty());
   assert!(
-    stream.subscribe(Some(subject), EventClass::of::<i32>()).unwrap(),
+    stream.subscribe(Some(subject), EventClass::of::<i32>()),
     "the default unsubscriber must remove the stopped subscriber",
   );
 }

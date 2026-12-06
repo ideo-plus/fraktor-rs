@@ -123,7 +123,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()));
   for step in steps {
     match step.action.as_str() {
       | "initEnabled" | "initDisabled" | "initMissingLogs" => {},
@@ -215,7 +215,7 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()));
   let spawned = Arc::new(Mutex::new(0));
   let mut parent = None;
   for step in steps {

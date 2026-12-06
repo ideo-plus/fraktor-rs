@@ -834,7 +834,7 @@ fn repeating_message_stops_when_receiver_mailbox_is_closed() {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()));
   let received = Arc::new(AtomicUsize::new(0));
   let target = system.actor_of(Props::new({
     let r = Arc::clone(&received);

@@ -71,7 +71,7 @@ impl Actor for MyLog {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
-      bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>()).expect("the logger is not null");
+      bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
       let sender = context.sender();
       context.tell(&sender, LoggerInitialized);
       return;

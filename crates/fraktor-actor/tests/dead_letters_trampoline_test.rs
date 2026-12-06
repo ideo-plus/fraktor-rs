@@ -113,7 +113,7 @@ fn subscribe_resender(system: &mut ActorSystem, target: ActorRef, final_number: 
     }
   });
   let stream = system.event_stream();
-  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("a subscriber");
+  stream.subscribe(Some(collector), EventClass::of::<DeadLetter>());
   log
 }
 

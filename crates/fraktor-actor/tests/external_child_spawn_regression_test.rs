@@ -173,7 +173,7 @@ fn parent_terminate_before_supervise_aborts_unstarted_child_without_deadlock() {
       observed.lock().unwrap().push(letter.sender().clone());
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+  system.event_stream().subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>());
 
   // Stopping a nested actor queues Terminate directly, ahead of Supervise.
   system.stop(&parent);

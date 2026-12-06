@@ -77,7 +77,7 @@ fn debug_of<'a>(message: &'a Message, source: &str, class: Option<ActorLogClass>
 fn an_actor_must_log_supervision_events_if_requested() {
   let mut system = lifecycle_system();
   let mut probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let supervisor = TestActorRef::new(&mut system, || TestLogActor).actor_ref();
   let lname = supervisor.path().parent().to_string();
   let sname = supervisor.path().to_string();
@@ -97,8 +97,8 @@ fn an_actor_must_log_supervision_events_if_requested() {
 fn an_actor_must_log_life_cycle_events_if_requested() {
   let mut system = lifecycle_system();
   let mut probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Error>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Error>()));
   let class = Some(ActorLogClass::of::<TestLogActor>());
   let started = started_prefix(class);
 
@@ -138,7 +138,7 @@ fn an_actor_must_log_life_cycle_events_if_requested() {
       }
     }
   });
-  assert!(system.event_stream().subscribe(Some(counter), EventClass::of::<Error>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(counter), EventClass::of::<Error>()));
   actor.tell(Kill, probe.ref_handle());
   expect_all_matching(&mut probe, 3, |message| {
     if message.downcast_ref::<Error>().is_some_and(|event| {
@@ -179,7 +179,7 @@ fn started_prefix(class: Option<ActorLogClass>) -> String {
 fn an_actor_must_log_death_watch_events_if_requested() {
   let mut system = lifecycle_system();
   let mut probe = TestProbe::new(&mut system);
-  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).unwrap());
+  assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
   let supervisor = TestActorRef::new(&mut system, || TestLogActor);
   let child = TestActorRef::with_supervisor_and_name(&mut system, || TestLogActor, &supervisor.actor_ref(), "none")
     .unwrap()
