@@ -100,7 +100,7 @@
 - メールボックス上限：`MAX_MAILBOX = 4`
 - `quint typecheck`・`quint test --main=actor_timers`（全 18 run：正 11＋負 7）・`quint run --main=actor_timers --invariant=invariant --max-samples=2000 --max-steps=20` を `heavy-queue` で実行して検証。
   - 実行結果：`quint typecheck` 通過、`quint test` 18 passing (426ms)、`quint run` `[ok] No violation found (47ms at 42553 traces/second)`（Trace length: max=21, min=2, average=7.65、再現シード `--seed=0x5a30990dba754950 --backend=rust`）。
-- `quint-verify/actor_timers.json`：`max_steps = 6`（CI 通常、上限 60 秒）、`full_max_steps = 7`（CI full、上限 120 秒）。Apalache 0.62.4 の手元の実測は 6 手 14 秒・7 手 23 秒・8 手 58 秒（CI の PR 枠の 6 手は 16.9 秒）。最初の登録の 10 手は CI の full 枠で 120 秒を超えたので、#1593 の考え方（上限の半分を超えない）で 7 手にした。
+- `quint-verify/actor_timers.json`：`max_steps = 6`（CI 通常、上限 60 秒）、`full_max_steps = 7`（CI full、上限 120 秒）。Apalache 0.62.4 の手元の実測は 6 手 14 秒・7 手 23 秒・8 手 58 秒（CI の PR 枠の 6 手は 16.9 秒）。最初の登録の 10 手は CI の full 枠で 120 秒を超えたので、#1593 の考え方（上限の半分を超えない）で 7 手にした。witness の run の手数は 2〜9 手で、7 手では 11 本のうち 9 本に最後まで届く。alt 1（8 手）と alt 2（9 手）は、旧インカーネーションのタイマーのメッセージを捨てる手までは 7 手以内で届き（alt 1 は 6 手目、alt 2 は 7 手目）、そのあとの新しい Tick の配信と停止に届かない。深さを戻すのは #1678 で行う。
 
 ### このモデルで見られないもの（抽象化による限界）
 
