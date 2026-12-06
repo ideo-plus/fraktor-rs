@@ -16,14 +16,11 @@
 
 //! The guarded report of a dispatch failure to the event stream.
 
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 
 use crate::kernel::actor::logging::{LogEvent, StandardOutLogger, StdOutLogger};
 use crate::kernel::event::EventStream;
-use crate::kernel::execution_host;
 
 #[cfg(test)]
 #[path = "dispatch_failure_reporting_test.rs"]
