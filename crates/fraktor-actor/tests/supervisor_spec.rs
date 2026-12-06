@@ -19,14 +19,12 @@
 //
 // The design is docs/design/issue-202-supervisor-spec.md (#202). Original test
 // names and lines are kept as comments next to each ported case. This file
-// holds cases 1 to 17 and 23 to 28 (#720, #747 and #721). The waits of the
-// original (500 milliseconds, 1 second, 3 seconds and the 5-second `Timeout`)
-// are kept as they are.
+// holds cases 1 to 17 and 19 to 28 (#720, #747, #721 and #725). The waits of
+// the original (500 milliseconds, 1 second, 3 seconds and the 5-second
+// `Timeout`) are kept as they are.
 //
 // Not here yet: case 18 ("not lose system messages ..."), which needs #256
-// (#724); and the four "log pre-creation check failures" cases 19 to 22,
-// which need a mailbox whose creation can fail (#722, #725). The ledger node
-// stays red until they are ported or a human excludes them.
+// (#724). The ledger node stays red until it is ported or a human excludes it.
 //
 // Case 2 ("restart properly when same instance is returned", L242-292) is an
 // approximation, which the owner adopted (tracked in #747). The original's `Props(childInstance)`
@@ -48,13 +46,19 @@ use std::panic::panic_any;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Status, Terminated};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, ConfigurationException, PoolKind, Props, RouterConfig, Status, Terminated,
+};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::dispatch::{MessageQueue, MessageQueueFactory};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskError;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
@@ -798,6 +802,153 @@ fn attempt_restart_when_exception_during_restart() {
 
   spec.system_mut().stop(&supervisor);
   spec.terminate();
+}
+
+// Original: `val failure = new AssertionError("deliberate test failure")` (L114)
+#[derive(Debug, PartialEq)]
+struct DeliberateFailure(&'static str);
+
+const FAILURE: DeliberateFailure = DeliberateFailure("deliberate test failure");
+
+// Original: the `error-mailbox` of the spec's config (L122-126)
+const ERROR_MAILBOX: &str = "error-mailbox";
+
+// Original: `class Mailbox ... extends MailboxType`, whose `create` throws
+// `failure` (L116-120)
+struct ThrowingQueue;
+
+impl MessageQueueFactory for ThrowingQueue {
+  fn create_queue(&self, _: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    panic_any(FAILURE)
+  }
+}
+
+// Original: `PekkoSpec(SupervisorSpec.config)`, the config that defines `error-mailbox`
+fn error_mailbox_spec() -> FraktorSpec {
+  let mut settings = DispatchSettings::new();
+  settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
+  FraktorSpec::with_setup(SPEC_SYSTEM_NAME, ActorSystemSetup::empty().with_setup(settings))
+}
+
+// Original: `class Creator(target: ActorRef)` (L87-96). Its children have no
+// name in the original; the port numbers them.
+struct Creator {
+  target: ActorRef,
+  created: u32,
+}
+
+impl Actor for Creator {
+  // Original: `case p: Props => sender() ! context.actorOf(p)`. `actorOf`
+  // throws the `ConfigurationException` it refuses with, so the port fails
+  // with that value.
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some(props) = message.downcast_ref::<Props>() else {
+      return;
+    };
+    let name = format!("child-{}", self.created);
+    self.created += 1;
+    match context.actor_of(props.clone(), &name) {
+      | Ok(child) => context.sender().tell(child, context.self_ref()),
+      | Err(ActorCreationError::Configuration(error)) => panic_any(error),
+      | Err(other) => panic!("unexpected refusal: {other:?}"),
+    }
+  }
+
+  // Original: `override val supervisorStrategy = OneForOneStrategy() {
+  //   case ex => target ! ((self, sender(), ex)); SupervisorStrategy.Stop }`.
+  // The cases read only `ex`; the port sends the failed child with it.
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    let target = self.target.clone();
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(
+      move |child, failure| {
+        target.tell((child.clone(), failure.clone()), child.clone());
+        Directive::Stop
+      },
+    )
+  }
+}
+
+// Original: `def creator(target: ActorRef, fail: Boolean = false)` (L109-112)
+fn creator(target: &ActorRef, fail: bool) -> Props {
+  let target = target.clone();
+  let props = Props::new(move || Creator { target: target.clone(), created: 0 });
+  if fail {
+    props.with_mailbox(ERROR_MAILBOX)
+  } else {
+    props
+  }
+}
+
+// Original: `RoundRobinPool(1)`
+fn round_robin_pool_1() -> RouterConfig {
+  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None }
+}
+
+// Original: `system.actorOf(props); watch(ref); expectTerminated(ref)` inside
+// `EventFilter[ActorInitializationException](occurrences = 1).intercept`.
+fn expect_top_level_initialization_failure(failing: impl FnOnce(&ActorRef) -> Props) {
+  let mut spec = error_mailbox_spec();
+  let filter = EventFilter::typed("ActorInitializationException").with_occurrences(1);
+  spec.intercept(&filter, |spec| {
+    let test_actor = spec.test_actor();
+    let reference = spec.system_mut().actor_of(failing(&test_actor));
+    spec.test_kit_mut().watch(&reference);
+    assert_eq!(spec.expect_msg_type::<Terminated>().target(), &reference);
+  });
+  spec.terminate();
+}
+
+// Original: the body of the two child cases inside
+// `EventFilter[ConfigurationException](occurrences = 1).intercept`. The top
+// creator makes `middle`, whose `actorOf` of `failing` throws, and the top's
+// decider hands the thrown value to the test actor.
+fn expect_child_configuration_failure(failing: impl FnOnce(&ActorRef) -> Props) {
+  let mut spec = error_mailbox_spec();
+  let sender = ImplicitSender::self_actor_ref(&spec);
+  let filter = EventFilter::of::<ConfigurationException>().with_occurrences(1);
+  spec.intercept(&filter, |spec| {
+    let test_actor = spec.test_actor();
+    let top = spec.system_mut().actor_of(creator(&test_actor, false));
+    top.tell(creator(&test_actor, false), sender.clone());
+    let middle: ActorRef = spec.expect_msg_type();
+    middle.tell(failing(&test_actor), sender.clone());
+    // Original: `expectMsgPF(hint = "ConfigurationException") {
+    //   case (_, _, ex: ConfigurationException) => ex.getCause should ===(failure) }`
+    let (_, ex): (ActorRef, FailureCause) = spec.expect_msg_type();
+    let cause = ex.with_ref::<ConfigurationException, _>(|ex| {
+      ex.with_cause_ref::<DeliberateFailure, _>(|cause| *cause == FAILURE).expect("the cause is readable")
+    });
+    assert_eq!(
+      cause.expect("the failure is readable"),
+      Some(Some(true)),
+      "ConfigurationException with `failure` as cause"
+    );
+  });
+  spec.terminate();
+}
+
+// "log pre-creation check failures" when { "creating a top-level actor" in ... } (L512-516)
+#[test]
+fn log_pre_creation_check_failures_when_creating_a_top_level_actor() {
+  expect_top_level_initialization_failure(|test_actor| creator(test_actor, true));
+}
+
+// "log pre-creation check failures" when { "creating a normal child actor" in ... } (L518-527)
+#[test]
+fn log_pre_creation_check_failures_when_creating_a_normal_child_actor() {
+  expect_child_configuration_failure(|test_actor| creator(test_actor, true));
+}
+
+// "log pre-creation check failures" when { "creating a top-level router" in ... } (L529-533)
+#[test]
+fn log_pre_creation_check_failures_when_creating_a_top_level_router() {
+  expect_top_level_initialization_failure(|test_actor| creator(test_actor, true).with_router(round_robin_pool_1()));
+}
+
+// "log pre-creation check failures" when { "creating a router" in ... } (L535-544)
+#[test]
+fn log_pre_creation_check_failures_when_creating_a_router() {
+  expect_child_configuration_failure(|test_actor| creator(test_actor, true).with_router(round_robin_pool_1()));
 }
 
 // Original: `class Child(cnt: Int)` (L98-107)
