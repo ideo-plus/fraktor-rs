@@ -262,12 +262,12 @@ impl LockLatches {
   fn new(spec: &FraktorSpec) -> Self {
     let settings = spec.test_kit_settings();
     Self {
-      unlocked: TestLatch::new(1, settings.clone()),
-      locked: TestLatch::new(1, settings.clone()),
-      unhandled: TestLatch::new(1, settings.clone()),
-      terminated: TestLatch::new(1, settings.clone()),
-      transition: TestLatch::new(1, settings.clone()),
-      initial_state: TestLatch::new(1, settings.clone()),
+      unlocked: TestLatch::new(1, settings),
+      locked: TestLatch::new(1, settings),
+      unhandled: TestLatch::new(1, settings),
+      terminated: TestLatch::new(1, settings),
+      transition: TestLatch::new(1, settings),
+      initial_state: TestLatch::new(1, settings),
       transition_callback: TestLatch::new(1, settings),
     }
   }
