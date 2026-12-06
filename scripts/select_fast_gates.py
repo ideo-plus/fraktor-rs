@@ -9,6 +9,7 @@ import csv
 import os
 import subprocess
 import sys
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -53,6 +54,81 @@ GATE_INPUTS = {
 }
 
 
+@dataclass(frozen=True)
+class PythonTest:
+    """One test of the python gate. A test with inputs runs only when a changed path matches them."""
+
+    path: str
+    yaml: bool
+    inputs: tuple[str, ...] | None = None
+
+    def selected_by(self, paths: set[str]) -> bool:
+        return self.inputs is None or any(
+            fnmatchcase(path, pattern) for path in paths for pattern in (self.path, *self.inputs)
+        )
+
+
+# The python gate runs these in order. Most take a second or less and always run.
+# The slow ones (#1502: 10 s to 2 min each, 366 s of 397 s in all) run only when a
+# path they read changes. Their inputs are the repo files each one was seen to open
+# or import under an audit hook, widened to directories. GitHub Actions and --all
+# run every test.
+PYTHON_TESTS = (
+    PythonTest("ledger/tools/goal_complete_gate_test.py", yaml=True, inputs=(
+        "ledger/tools/*", ".takt/*", "docs/goals/*", "ledger/nodes.yaml", "tools/pekko-source/*",
+        "scripts/local_rust_pause_guard.py",
+    )),
+    PythonTest("ledger/tools/verify_red_test.py", yaml=True, inputs=(
+        "ledger/tools/*", ".takt/*", "scripts/local_rust_pause_guard.py", "tools/pekko-source/*",
+    )),
+    PythonTest("ledger/tools/verify_green_test.py", yaml=True, inputs=(
+        "ledger/tools/*", ".takt/*", "scripts/local_rust_pause_guard.py", "tools/pekko-source/*",
+        "scripts/aislop-*", "package*.json",
+    )),
+    PythonTest("ledger/tools/verify_green_test_aislop.py", yaml=True),
+    PythonTest("ledger/tools/verify_green_test_crate.py", yaml=True),
+    PythonTest("ledger/tools/pekko_baseline_test.py", yaml=True, inputs=(
+        "ledger/*", ".takt/*", ".github/workflows/*", ".gitignore", "crates/*",
+        "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
+    )),
+    PythonTest("ledger/tools/retired_lineage_test.py", yaml=True),
+    PythonTest("ledger/tools/reverify_against_test.py", yaml=True),
+    PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),
+    PythonTest("ledger/tools/report_ledger_1to1_test.py", yaml=True),
+    PythonTest("ledger/tools/spec_port_gaps_test.py", yaml=True),
+    PythonTest("tools/license-headers/classify_file_origin_test.py", yaml=True),
+    PythonTest("tools/license-headers/check_changed_origins_test.py", yaml=True),
+    PythonTest("tools/license-headers/license_headers_test.py", yaml=True),
+    PythonTest("tools/pekko-source/prepare_pekko_source_test.py", yaml=True),
+    PythonTest("tools/takt-facets/knowledge_budget_test.py", yaml=True),
+    PythonTest("tools/merge-gate/review_threads_gate_test.py", yaml=False),
+    PythonTest("tools/merge-gate/merge_queue_gate_test.py", yaml=False),
+    PythonTest("scripts/check_src_hygiene_test.py", yaml=False),
+    PythonTest("scripts/check_ignored_tests_test.py", yaml=False),
+    PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
+    PythonTest("scripts/pub_api_diff_test.py", yaml=False),
+    PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
+    PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
+        "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
+    )),
+    PythonTest("scripts/check_pr_queue_test.py", yaml=False, inputs=(
+        "scripts/check_pr_queue*.py",
+    )),
+    PythonTest("scripts/select_rust_scope_test.py", yaml=False),
+    PythonTest("scripts/compare_test_runs_test.py", yaml=False),
+    PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
+    PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(
+        "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py", "scripts/mbt_test_selection.py",
+    )),
+    PythonTest("scripts/bug_pr_shift_left_test.py", yaml=False),
+    PythonTest("scripts/mbt_registry_test.py", yaml=False),
+    PythonTest("scripts/check_thread_fix_commits_test.py", yaml=False),
+    PythonTest("scripts/workflow_triggers_test.py", yaml=True),
+    PythonTest("scripts/check_workflows_test.py", yaml=True),
+    PythonTest("scripts/check_workflows.py", yaml=True),
+)
+
+
 def git_output(*args: str) -> bytes:
     return subprocess.run(["git", *args], check=True, capture_output=True).stdout
 
@@ -80,10 +156,14 @@ def license_inputs_changed(paths: set[str], base: str) -> bool:
     return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:"))
 
 
+def changed_paths(base: str) -> set[str]:
+    untracked = git_output("ls-files", "-z", "--others", "--exclude-standard")
+    return tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
+
+
 def gates_for_changes() -> set[str]:
     base = merge_base()
-    untracked = git_output("ls-files", "-z", "--others", "--exclude-standard")
-    paths = tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
+    paths = changed_paths(base)
     if "scripts/check_fast_gates.sh" in paths:
         return set(GATE_INPUTS)
     gates = {
@@ -106,14 +186,45 @@ def select_gates(run_all: bool) -> list[str]:
     return [gate for gate in GATE_INPUTS if gate in gates]
 
 
+def select_python_tests(run_all: bool) -> tuple[list[PythonTest], list[PythonTest]]:
+    """Return the python tests to run and the ones the change does not reach."""
+    if run_all:
+        return list(PYTHON_TESTS), []
+    try:
+        paths = changed_paths(merge_base())
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        return list(PYTHON_TESTS), []
+    if "scripts/check_fast_gates.sh" in paths:
+        return list(PYTHON_TESTS), []
+    chosen = [test for test in PYTHON_TESTS if test.selected_by(paths)]
+    return chosen, [test for test in PYTHON_TESTS if test not in chosen]
+
+
+def print_python_tests(run_all: bool) -> None:
+    """Print `yaml|plain <path>` per test to run; list the skipped ones in FAST_GATES_SKIPPED_REPORT."""
+    chosen, skipped = select_python_tests(run_all)
+    for test in chosen:
+        print(f"{'yaml' if test.yaml else 'plain'} {test.path}")
+    report = os.environ.get("FAST_GATES_SKIPPED_REPORT")
+    if report and skipped:
+        with open(report, "a", encoding="utf-8") as handle:
+            for test in skipped:
+                handle.write(f"python test {test.path}: none of its inputs changed\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="bash scripts/check_fast_gates.sh", add_help=False, allow_abbrev=False,
     )
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--skip-aislop", action="store_true")
+    parser.add_argument("--python-tests", action="store_true")
     args = parser.parse_args()
-    gates = select_gates(args.all or os.environ.get("GITHUB_ACTIONS") == "true")
+    run_all = args.all or os.environ.get("GITHUB_ACTIONS") == "true"
+    if args.python_tests:
+        print_python_tests(run_all)
+        return
+    gates = select_gates(run_all)
     print(" ".join(gate for gate in gates if gate != "aislop" or not args.skip_aislop))
 
 
