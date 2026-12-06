@@ -19,13 +19,16 @@
 //
 // The original's `getWhenTerminated` is the port's `when_terminated`, and its
 // `CompletionStage.get(2, SECONDS)` is `try_await_result` with the same limit.
+// The wait drives the system (`attach_wait_driver`), so the 2 seconds cover the
+// whole termination from `terminate`, as the original's wait does.
 // The original's try-with-resources closes the system at the end of the
 // block; the port's system is ended by `Drop` at the end of its scope.
 
 use core::time::Duration;
 use std::sync::Arc;
+use std::time::Instant;
 
-use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
 fn system() -> ActorSystem {
@@ -34,12 +37,17 @@ fn system() -> ActorSystem {
 
 #[test]
 fn test_get_when_terminated() {
+  const LIMIT: Duration = Duration::from_secs(2);
   let mut system = system();
-  system.terminate();
-  system.run_until_idle();
+  attach_wait_driver(&system);
   let terminated = system.when_terminated();
-  let outcome = terminated.try_await_result(Duration::from_secs(2)).expect("the system ends within 2 seconds");
+  let started = Instant::now();
+  system.terminate();
+  let outcome = terminated
+    .try_await_result(LIMIT.saturating_sub(started.elapsed()))
+    .expect("the system ends within 2 seconds of terminate");
   assert!(outcome.is_ok(), "{outcome:?}");
+  assert!(started.elapsed() <= LIMIT, "the termination took {:?}", started.elapsed());
 }
 
 #[test]
