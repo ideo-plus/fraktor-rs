@@ -47,7 +47,9 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// (`GracefulStopSupport.scala:59-69`): a temporary reference watches
 /// `target`, `stop_message` is sent without a sender, and the target's
 /// `Terminated` completes the future. A target that has already stopped
-/// answers the watch with its `Terminated` at once. When the future settles
+/// answers the watch with its `Terminated` at once, which gives `true` when it
+/// arrives before the deadline; a zero or very short timeout may still expire
+/// first. When the future settles
 /// in any other way, the temporary reference stops watching `target` then,
 /// and at the timeout at the latest, without waiting for a caller to read
 /// the result.

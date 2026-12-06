@@ -30,7 +30,11 @@ use crate::kernel::routing::TimeoutException;
 /// Mirrors `timeout(duration, using)(value)` (`FutureTimeoutSupport.scala:97-122`):
 /// `value` starts at once, a `value` that is ready on its first poll is
 /// returned without starting the wait, and otherwise the first of the two to
-/// complete decides. On a timeout the unfinished `value` is dropped, as
+/// complete decides. A future reports its completion only when it is polled,
+/// so when both have completed by the same later poll the order is not
+/// known; `value` is then preferred, as `tokio::time::timeout` does. The
+/// deadline is therefore not a cutoff that stops a `value` which completes
+/// after the wait did but before the next poll. On a timeout the unfinished `value` is dropped, as
 /// Pekko cancels a `CompletableFuture`; the wait is dropped as soon as
 /// `value` completes, as Pekko cancels its scheduled timeout. As
 /// `retry_with` does, the caller supplies the wait through `wait_for`.
