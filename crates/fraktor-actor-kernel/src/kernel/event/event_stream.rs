@@ -333,12 +333,18 @@ impl EventStream {
   /// watches itself, inside a borrow of the executor it already holds,
   /// before the system is published, so a freshly created system has
   /// no registration notice waiting at its boundary.
+  ///
+  /// The logging filter the system's setup builds gets the stream before
+  /// this runs and may already have called [`Self::start_unsubscriber`],
+  /// as Pekko's `logFilter` may before `_start`. Starting again changes
+  /// nothing then: the installed handle is returned with no subscribers,
+  /// since that call registered them.
   pub(crate) fn start_unsubscriber_at_system_start(&self) -> (ActorRef, Vec<ActorRef>) {
     let unsubscriber = self.make_unsubscriber_ref();
-    let subscribers = self
-      .install_unsubscriber_once(unsubscriber.clone())
-      .expect("system start installs the unsubscriber before the stream is published");
-    (unsubscriber, subscribers)
+    match self.install_unsubscriber_once(unsubscriber.clone()) {
+      | Ok(subscribers) => (unsubscriber, subscribers),
+      | Err(present) => (present, Vec::new()),
+    }
   }
 
   /// Uses `unsubscriber` as the handle that watches subscribers.
