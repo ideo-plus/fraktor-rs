@@ -109,6 +109,10 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("ask_spec.rs:2: #[ignore] に理由が無い", out)
 
+    def test_a_raw_identifier_is_the_same_attribute(self):
+        text = '#[r#ignore = "#1300"]\nfn a() {}\n#[cfg_attr(test, r#ignore)]\nfn b() {}\n#[r#cfg_attr(test, ignore = "x")]\nfn c() {}\n'
+        self.assertEqual(reasons(text), ["#1300", None, "x"])
+
     def test_issue_references(self):
         ignore = checker.Ignore(
             "a.rs", 1,

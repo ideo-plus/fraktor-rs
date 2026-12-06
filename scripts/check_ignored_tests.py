@@ -47,10 +47,10 @@ from bug_pr_mbt_github import Indeterminate, connection_nodes, fetch_queue_entri
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REPOSITORY = "ideo-plus/fraktor-rs"
-ATTRIBUTE = re.compile(r"#\[\s*(ignore|cfg_attr)\b")
+ATTRIBUTE = re.compile(r"#\[\s*(?:r#)?(ignore|cfg_attr)\b")
 STRING = r'(?:"((?:[^"\\]|\\.)*)"|r(#*)"(.*?)"\2)'
 STRING_LITERAL = re.compile(STRING, re.DOTALL)
-ATTRIBUTE_NAME = re.compile(r"\s*([A-Za-z_][\w:]*)")
+ATTRIBUTE_NAME = re.compile(r"\s*(?:r#)?([A-Za-z_][\w:]*)")
 ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]{1,8})\}|\n\s*|(.))", re.DOTALL)
 SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
 RAW_STRING_START = re.compile(r"(?<![\w])[bc]?r(#*)\"")
