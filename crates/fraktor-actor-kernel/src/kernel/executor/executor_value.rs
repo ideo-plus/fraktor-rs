@@ -81,6 +81,7 @@ use crate::kernel::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
   actor_system::RejectedExecutionException,
+  address::RelativeActorPath,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
@@ -1567,6 +1568,11 @@ impl Executor {
 }
 
 impl SharedTables {
+  /// Returns the root guardian's handle.
+  pub(crate) fn root_guardian(&self) -> &ActorRef {
+    &self.root_guardian
+  }
+
   /// Returns the `/user` handle.
   ///
   /// # Panics
@@ -4095,24 +4101,42 @@ impl SharedTables {
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
   }
 
-  fn actor_selection_for_group(&self, head_ref: &ActorRef, path_str: &str) -> ActorSelection {
-    if let Some(parsed) = ActorPath::from_string(path_str) {
-      return self.actor_selection(parsed);
+  /// Creates a selection for the string `path`, resolving a relative path
+  /// from `lookup_root`.
+  ///
+  /// Mirrors `ActorRefFactory.actorSelection(path: String)`
+  /// (`ActorRefProvider.scala:262-271`): a relative path with no elements
+  /// selects dead letters, one starting with `/` (and the empty string,
+  /// whose only element is empty) is anchored at the root guardian, any other
+  /// relative path at `lookup_root`, and an absolute path at the root
+  /// guardian of its address. A string that is neither selects dead letters.
+  pub(crate) fn actor_selection_from_string(&self, lookup_root: &ActorRef, path: &str) -> ActorSelection {
+    if let Some(elements) = RelativeActorPath::try_apply(path) {
+      return match elements.split_first() {
+        | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
+        | Some((head, tail)) if head.is_empty() => self.anchored_selection(self.root_guardian.clone(), tail.to_vec()),
+        | Some(_) => self.anchored_selection(lookup_root.clone(), elements),
+      };
     }
-    let elements: Vec<String> = path_str.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
-    let actor_path = ActorPath::new(self.root.root().clone(), elements);
-    if path_str.starts_with('/') {
-      self.actor_selection(actor_path)
-    } else {
-      ActorSelection::new(
-        self.boundary.clone(),
-        self.boundary_gate(),
-        self.dead_letters.as_ref().clone(),
-        head_ref.clone(),
-        actor_path,
-        Arc::downgrade(&self.tree),
-      )
+    match ActorPath::from_string(path) {
+      | Some(parsed) => self.actor_selection(parsed),
+      | None => self.anchored_selection(self.dead_letters.as_ref().clone(), Vec::new()),
     }
+  }
+
+  /// Creates a selection of `elements` below `anchor`, dropping the empty
+  /// elements as `ActorSelection.apply(anchorRef, elements)` does, so a
+  /// trailing `/` selects and compares as the path without it.
+  fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
+    elements.retain(|element| !element.is_empty());
+    ActorSelection::new(
+      self.boundary.clone(),
+      self.boundary_gate(),
+      self.dead_letters.as_ref().clone(),
+      anchor,
+      ActorPath::new(self.root.root().clone(), elements),
+      Arc::downgrade(&self.tree),
+    )
   }
 
   fn try_spawn_router(
@@ -4183,7 +4207,7 @@ impl SharedTables {
       )?;
       let group_routees = paths
         .iter()
-        .map(|path_str| Routee::ActorSelection(self.actor_selection_for_group(&head_ref, path_str)))
+        .map(|path_str| Routee::ActorSelection(self.actor_selection_from_string(&head_ref, path_str)))
         .collect();
       routed.add_routees(group_routees);
       return Ok(head_ref);

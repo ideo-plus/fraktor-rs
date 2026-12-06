@@ -30,7 +30,6 @@ use core::fmt;
 use core::time::Duration;
 
 use crate::kernel::actor::dispatch_settings::DispatchSettings;
-use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::AllDeadLetters;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
@@ -815,14 +814,6 @@ impl ActorSystem {
       self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>());
     }
     listener
-  }
-
-  /// Returns a selection that resolves `path` when a message is delivered.
-  ///
-  /// Mirrors `ActorSystem.actorSelection`. The selection captures the
-  /// shard boundary, so it never borrows the executor when it sends.
-  pub fn actor_selection(&self, path: &ActorPath) -> ActorSelection {
-    Executor::lend(&self.executor, |executor| executor.actor_selection(path.clone()))
   }
 
   /// Returns the handle that absorbs messages which no actor takes.

@@ -81,8 +81,17 @@ fn parse_elements(path: &ActorPath) -> Vec<SelectionPathElement> {
     .collect()
 }
 
+/// Builds the path of the empty reference an unresolved selection goes to.
+///
+/// Mirrors `ref.path / sel.elements.map(_.toString)` in
+/// `ActorSelection.deliverSelection`: Pekko's `ActorPath./` splits a `#uid`
+/// off each element (`ActorCell.splitNameAndUid`), so an element that a string
+/// path carried with a fragment names the actor without it.
 fn build_empty_path(anchor_path: &ActorPath, elements: &[SelectionPathElement]) -> ActorPath {
-  elements.iter().fold(anchor_path.clone(), |acc, element| acc.with_child(element.as_str()))
+  elements.iter().fold(anchor_path.clone(), |acc, element| {
+    let name = element.as_str().split('#').next().unwrap_or_default();
+    acc.with_child(name)
+  })
 }
 
 /// The envelope a selection posts to its shard when a path cannot be resolved
