@@ -59,8 +59,6 @@ kernel が運び箱を複製する経路と、それぞれが見るもの：
 
 **`stop`。** 原典の `ActorContextAdapter.stop` のとおり、子の path の親が自分なら止める（もう止まった子なら何もしない）。自分自身なら「`Behaviors.stopped` を返せ」、それ以外なら「子でない」の `IllegalArgumentException` の文言で panic する。
 
-**`watch_with` を2回。** 原典の `checkWatchingSame` は、同じ相手を別のメッセージで2回 `watchWith` すると `IllegalStateException` を投げる。kernel はメッセージを型で比べる（`ActorContext::watch_with`）。typed のメッセージはどれも同じ型の運び箱で送るので、別のメッセージでの2回目も同じ登録と見なされ、最初のメッセージが残る。`T` の等しさを typed は求めていないので、今は比べられない。
-
 **death pact。** typed の `Behavior::interpret_signal` は、処理されない `Terminated` で文字列の panic をする。kernel は `context.unhandled(Terminated)` で `FailureKind::DeathPact` を記録する。どちらも typed の親の停止の戦略で止まるので、S1 では結果は同じである。原因の型の違いは #714 と一緒に揃える。
 
 ### 系（原典 `ActorSystem.scala`、`ActorSystemAdapter.scala`）
