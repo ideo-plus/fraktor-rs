@@ -10,9 +10,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import mbt_registry  # noqa: E402
+from mbt_registry_fixture import READERS, read_registry, write_registry  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-REPLAYS = "mbt-replays.json"
-TARGETS = "ledger/mbt-targets.json"
+REPLAYS = mbt_registry.REPLAYS_FILE
+TARGETS = mbt_registry.TARGETS_FILE
 RECEIVE_SPEC = "crates/fraktor-actor/specs/terminate_from_receive.qnt"
 SYSTEM_SPEC = "crates/fraktor-actor/specs/system_termination.qnt"
 PERMIT_SPEC = "crates/fraktor-actor/specs/execution_permit.qnt"
@@ -38,12 +43,15 @@ class ReportTests(unittest.TestCase):
         return subprocess.check_output(command, text=True)
 
     def copy_input(self, path, ref):
+        if path in READERS:
+            write_registry(self.root, path, READERS[path](mbt_registry.GitTree(ROOT, ref)))
+            return
         destination = self.root / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(git(ROOT, "show", f"{ref}:{path}"), encoding="utf-8")
 
     def copy_replay(self, spec, ref):
-        replays = json.loads((self.root / REPLAYS).read_text())[spec]
+        replays = read_registry(self.root, REPLAYS)[spec]
         self.copy_input(spec, ref)
         for row in replays.values():
             self.copy_input(row["source"], ref)
@@ -51,10 +59,9 @@ class ReportTests(unittest.TestCase):
                 self.copy_input(row["fixture"], ref)
 
     def edit_json(self, path, edit):
-        destination = self.root / path
-        value = json.loads(destination.read_text())
+        value = read_registry(self.root, path)
         edit(value)
-        destination.write_text(json.dumps(value), encoding="utf-8")
+        write_registry(self.root, path, value)
 
     def test_before_and_after_pr_820(self):
         before = git(ROOT, "ls-tree", "--name-only", "-r", f"{PR_820}^", "--", RECEIVE_SPEC)
@@ -70,7 +77,9 @@ class ReportTests(unittest.TestCase):
         report = self.report()
         self.assertIn(f"## 未登録の .qnt (1)\n\n- `{RECEIVE_SPEC}`", report)
         self.assertIn("対応表に仕様の登録がない", report)
-        self.edit_json(REPLAYS, lambda replays: replays.update({RECEIVE_SPEC: {}}))
+        self.copy_input(REPLAYS, REPORT_INTRO)
+        self.edit_json(REPLAYS, lambda replays: replays.update(
+            {RECEIVE_SPEC: {"renamed": next(iter(replays[RECEIVE_SPEC].values()))}}))
         self.assertIn("対応表に再生 ID `terminate-from-receive` がない", self.report())
         self.copy_input(REPLAYS, REPORT_INTRO)
         report = self.report()
@@ -91,7 +100,7 @@ class ReportTests(unittest.TestCase):
 
     def test_removing_target_shows_previous_row_and_reason(self):
         git(self.root, "init", "-q")
-        git(self.root, "add", TARGETS)
+        git(self.root, "add", mbt_registry.TARGETS_DIR)
         git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "-qm", "baseline")
         self.edit_json(TARGETS, lambda doc: doc["targets"].pop("bug-708"))
@@ -144,8 +153,8 @@ class EvidencePolicyTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        target = json.loads((ROOT / TARGETS).read_text())["targets"]["bug-430"]
-        entries = json.loads((ROOT / REPLAYS).read_text())[PERMIT_SPEC]
+        target = read_registry(ROOT, TARGETS)["targets"]["bug-430"]
+        entries = read_registry(ROOT, REPLAYS)[PERMIT_SPEC]
         replay_ids = (target["replay"], target["evidence"]["rust"]["replay"])
         self.replays = {PERMIT_SPEC: {replay_id: entries[replay_id] for replay_id in replay_ids}}
         self.targets = {"bug-688-c8": {
@@ -165,6 +174,9 @@ class EvidencePolicyTests(unittest.TestCase):
         self.targets["bug-430"] = target
 
     def write(self, path, value):
+        if path in READERS:
+            write_registry(self.root, path, value)
+            return
         destination = self.root / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(value), encoding="utf-8")

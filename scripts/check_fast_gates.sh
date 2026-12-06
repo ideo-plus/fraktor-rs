@@ -83,6 +83,7 @@ if selected python; then
   uv run python3 scripts/mbt_test_selection_test.py
   uv run python3 scripts/bug_pr_mbt_test.py
   uv run python3 scripts/mbt_registry_test.py
+  uv run python3 scripts/mbt_registry.py check
   uv run --with pyyaml python3 scripts/workflow_triggers_test.py
 fi
 

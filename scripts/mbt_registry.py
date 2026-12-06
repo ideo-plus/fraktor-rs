@@ -11,14 +11,17 @@ add different entries add different files and never conflict:
 - ``quint-verify/<spec file stem>.json``: the Quint verify entry of that spec.
 
 The file name is the ID, so two PRs that add the same ID still collide in git.
-Until the entries of the single files (``ledger/mbt-targets.json``,
-``mbt-replays.json``, ``quint-verify.json``) move into the directories, the
-readers merge both, and an ID found twice is an error. Each reader returns
-the shape the single file had, so the tools above it do not change.
+The single files that held every entry (``ledger/mbt-targets.json``,
+``mbt-replays.json``, ``quint-verify.json``) were split into the directories
+(#1417). In the working tree a single file is an error, so an entry appended to
+one, or a file restored while resolving a conflict, fails the fast gates. A
+commit is still read from its single files when it has no entry directories,
+because the base of a PR branched before the split has only those. Each reader
+returns the shape the single file had, so the tools above it do not change.
 
-    python3 scripts/mbt_registry.py dump [--commit REF]   # merged registries as JSON
+    python3 scripts/mbt_registry.py dump [--commit REF]   # registries as JSON
     python3 scripts/mbt_registry.py quint-manifest OUT    # manifest for the quint-verify action
-    python3 scripts/mbt_registry.py split                 # move the single files into the directories
+    python3 scripts/mbt_registry.py check                 # fail on a single file or an unreadable entry
 
 Design: docs/design/issue-1341-registry-split.md.
 """
@@ -27,10 +30,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -98,15 +99,17 @@ def entry_files(tree, directory):
         yield name.removesuffix(".json"), path, json_document(tree.read(path), path)
 
 
-def legacy(tree, path, empty):
+def pre_split(tree, path, *directories):
+    """The single file at ``path``, which only a commit made before the split may have, or None."""
     text = tree.read(path)
-    return empty if text is None else json_document(text, path)
-
-
-def add_entry(merged, key, value, path, origin):
-    if key in merged:
-        raise ValueError(f"`{key}` が `{origin}` と `{path}` の両方にある")
-    merged[key] = value
+    if text is None:
+        return None
+    if isinstance(tree, WorkTree) or any(tree.names(directory) for directory in directories):
+        raise ValueError(
+            f"`{path}` は使わない。登録は `{directories[0]}/<ID>.json` に1件1ファイルで書く"
+            "（docs/design/issue-1341-registry-split.md）"
+        )
+    return require_object(json_document(text, path), path)
 
 
 def require_object(value, path):
@@ -121,11 +124,7 @@ def exists(tree, single_file, *directories):
 
 def require(tree, single_file, *directories):
     if not exists(tree, single_file, *directories):
-        raise ValueError(f"`{single_file}` も `{directories[0]}/` の登録も無い")
-
-
-def presence(tree):
-    return tuple(exists(tree, *registry) for registry in REGISTRIES)
+        raise ValueError(f"`{directories[0]}/` の登録が無い")
 
 
 def required_key(document, key, kind, path):
@@ -138,42 +137,39 @@ def required_key(document, key, kind, path):
 
 def load_targets(tree):
     """The targets and retired targets, as ``{"targets": ..., "retired": ...}``."""
-    document = require_object(legacy(tree, TARGETS_FILE, {"targets": {}}), TARGETS_FILE)
-    targets = required_key(document, "targets", dict, TARGETS_FILE)
-    merged = {"targets": dict(targets), "retired": dict(document.get("retired", {}))}
-    for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
-        for key, path, value in entry_files(tree, directory):
-            if section == "targets":
-                require_object(value, path)
-            add_entry(merged[section], key, value, path, TARGETS_FILE)
-    return merged
+    document = pre_split(tree, TARGETS_FILE, TARGETS_DIR, RETIRED_DIR)
+    if document is not None:
+        return {"targets": dict(required_key(document, "targets", dict, TARGETS_FILE)), "retired": dict(document.get("retired", {}))}
+    targets = {key: require_object(value, path) for key, path, value in entry_files(tree, TARGETS_DIR)}
+    return {"targets": targets, "retired": {key: value for key, _, value in entry_files(tree, RETIRED_DIR)}}
 
 
 def load_replays(tree):
     """The replays, as ``{spec: {replay ID: row}}``."""
-    replays = {spec: dict(rows) for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}), REPLAYS_FILE).items()}
-    origin = {replay: REPLAYS_FILE for rows in replays.values() for replay in rows}
+    document = pre_split(tree, REPLAYS_FILE, REPLAYS_DIR)
+    if document is not None:
+        return {spec: dict(rows) for spec, rows in document.items()}
+    replays = {}
     for key, path, value in entry_files(tree, REPLAYS_DIR):
         row = dict(require_object(value, path))
         spec = row.pop("spec", None)
         if not isinstance(spec, str) or not spec:
             raise ValueError(f"`{path}` に `spec` がない")
-        add_entry(origin, key, path, path, origin.get(key, ""))
         replays.setdefault(spec, {})[key] = row
     return replays
 
 
 def load_quint(tree):
     """The Quint verify manifest, as ``{"specs": [...]}``. Each spec appears once."""
-    document = require_object(legacy(tree, QUINT_FILE, {"specs": []}), QUINT_FILE)
-    specs = list(required_key(document, "specs", list, QUINT_FILE))
-    origin = {entry["spec"]: QUINT_FILE for entry in specs}
+    document = pre_split(tree, QUINT_FILE, QUINT_DIR)
+    if document is not None:
+        return {"specs": list(required_key(document, "specs", list, QUINT_FILE))}
+    specs = []
     for key, path, value in entry_files(tree, QUINT_DIR):
         entry = require_object(value, path)
         spec = entry.get("spec")
         if not isinstance(spec, str) or PurePosixPath(spec).stem != key:
             raise ValueError(f"`{path}` の名前は `spec` のファイル名（拡張子なし）と同じでなければならない")
-        add_entry(origin, spec, path, path, origin.get(spec, ""))
         specs.append(entry)
     return {"specs": specs}
 
@@ -189,56 +185,6 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def planned_files(tree):
-    """The entry file each entry of the single files moves to. Two entries for one file are an error."""
-    planned = {}
-
-    def plan(path, value):
-        if path in planned or tree.read(path) is not None:
-            raise ValueError(f"`{path}` へ移す登録が2件ある")
-        planned[path] = value
-
-    targets = require_object(legacy(tree, TARGETS_FILE, {}), TARGETS_FILE)
-    for section, directory in (("targets", TARGETS_DIR), ("retired", RETIRED_DIR)):
-        for key, value in targets.get(section, {}).items():
-            plan(f"{directory}/{key}.json", value)
-    for spec, rows in require_object(legacy(tree, REPLAYS_FILE, {}), REPLAYS_FILE).items():
-        for key, row in rows.items():
-            plan(f"{REPLAYS_DIR}/{key}.json", {"spec": spec, **row})
-    for entry in require_object(legacy(tree, QUINT_FILE, {"specs": []}), QUINT_FILE).get("specs", []):
-        plan(f"{QUINT_DIR}/{PurePosixPath(entry['spec']).stem}.json", entry)
-    return planned
-
-
-def split(root):
-    """Move every entry of the single files into its own file and delete the single files.
-
-    The result is built and compared in a scratch copy first, so a failed split changes nothing.
-    A single file with no entries stays, so a registry that existed still exists.
-    """
-    before = (dump(WorkTree(root)), presence(WorkTree(root)))
-    planned = planned_files(WorkTree(root))
-    with tempfile.TemporaryDirectory() as scratch:
-        staged = Path(scratch)
-        for registry in REGISTRIES:
-            if (root / registry[0]).is_file():
-                (staged / registry[0]).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(root / registry[0], staged / registry[0])
-            if (root / registry[1]).is_dir():
-                shutil.copytree(root / registry[1], staged / registry[1])
-        for path, value in planned.items():
-            write_json(staged / path, value)
-        moved = [registry[0] for registry in REGISTRIES if any(WorkTree(staged).names(d) for d in registry[1:])]
-        for path in moved:
-            (staged / path).unlink(missing_ok=True)
-        if (dump(WorkTree(staged)), presence(WorkTree(staged))) != before:
-            raise ValueError("分けた後の登録が分ける前と一致しない")
-    for path, value in planned.items():
-        write_json(root / path, value)
-    for path in moved:
-        (root / path).unlink(missing_ok=True)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -247,7 +193,7 @@ def main(argv=None):
     dump_parser.add_argument("--commit")
     manifest_parser = commands.add_parser("quint-manifest")
     manifest_parser.add_argument("output", type=Path)
-    commands.add_parser("split")
+    commands.add_parser("check")
     args = parser.parse_args(argv)
     try:
         if args.command == "dump":
@@ -261,7 +207,10 @@ def main(argv=None):
                 raise ValueError("Quint の検査の登録が1件も無い")
             write_json(args.output, manifest)
         else:
-            split(args.root)
+            tree = WorkTree(args.root)
+            for registry in REGISTRIES:
+                require(tree, *registry)
+            dump(tree)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
