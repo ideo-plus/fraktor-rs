@@ -11,7 +11,7 @@
 # proceed at once on the machine; the rest wait in order and print their
 # position. Changing that file changes the limit for the runs already waiting.
 # FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. The queue
-# (scripts/check_pr_queue.py, installed on the machine as heavy-queue) is shared
+# (scripts/check_pr_queue.py, installed as heavy-queue by scripts/install_heavy_queue.sh) is shared
 # with the other heavy jobs on the machine, and a run waits while a
 # `heavy-queue run --exclusive` measurement runs.
 # `python3 scripts/check_pr_queue.py status` lists the running and waiting runs.
