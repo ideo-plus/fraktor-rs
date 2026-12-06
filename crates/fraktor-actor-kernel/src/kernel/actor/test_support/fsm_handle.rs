@@ -245,7 +245,8 @@ impl<S, D> FsmHandle<S, D> {
   /// Records the reference of the machine this handle is attached to,
   /// which the sentinel is sent to.
   pub fn set_actor_ref(&self, actor_ref: ActorRef) {
-    self.shared.with(|shared| shared.actor_ref = Some(actor_ref));
+    let replaced = self.shared.with(|shared| shared.actor_ref.replace(actor_ref));
+    drop(replaced);
   }
 
   /// Returns the reference of the machine this handle is attached to.

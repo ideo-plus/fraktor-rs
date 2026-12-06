@@ -184,7 +184,8 @@ impl ActorHandle {
 
   /// Records the dead letters handle the probes name as their sender.
   pub(crate) fn set_dead_letters(&self, dead_letters: ActorRef) {
-    self.shared.with(|shared| shared.dead_letters = Some(dead_letters));
+    let replaced = self.shared.with(|shared| shared.dead_letters.replace(dead_letters));
+    drop(replaced);
   }
 
   /// Records that the actor processed the probe of `sequence`: the
