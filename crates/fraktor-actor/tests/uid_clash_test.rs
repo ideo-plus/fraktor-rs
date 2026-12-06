@@ -168,7 +168,7 @@ impl Actor for RestartedActor {
   //
   // `stopped_noop_ref` refuses an actor that is still live, so a watch of a
   // still-live child is a test failure rather than a silent pass.
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let old = self.shared.old_actor.lock().expect("the old actor slot is not poisoned").clone();
     let old = old.expect("pre_restart saved the old child");
     let colliding = create_colliding_ref(context, &old);

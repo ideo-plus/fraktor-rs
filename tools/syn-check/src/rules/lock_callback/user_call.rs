@@ -51,22 +51,6 @@ fn clones_bound_generic(receiver: &Expr, cx: &FnContext<'_>) -> bool {
   param_with(receiver, "Clone", cx) || cx.returns_bound("Clone")
 }
 
-/// The drop of the old value that an assignment under a live guard replaces,
-/// when the place is reached through a field that holds a trait object or a
-/// closure (#868: `*self.event_sink.lock() = Some(sink)`).
-pub(super) fn replaced_value(left: &Expr, cx: &FnContext<'_>) -> Option<String> {
-  let field = fields_on_the_way(left).into_iter().find(|field| cx.field_holds_foreign(field))?;
-  Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
-}
-
-/// The same drop when the place is written through a bound guard, judged by
-/// the fields the guard was taken through
-/// (`let mut slot = self.event_sink.lock(); *slot = Some(sink);`).
-pub(super) fn replaced_through_guard(fields: &[String], cx: &FnContext<'_>) -> Option<String> {
-  let field = fields.iter().find(|field| cx.field_holds_foreign(field))?;
-  Some(format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
-}
-
 /// The name of the parameter closure that `call` runs (`read(cell)`).
 pub(super) fn called_param(call: &ExprCall, cx: &FnContext<'_>) -> Option<String> {
   let Expr::Path(path) = strip_parens(&call.func) else {

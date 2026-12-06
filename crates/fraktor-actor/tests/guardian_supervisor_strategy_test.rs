@@ -51,6 +51,7 @@ use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
 };
@@ -110,7 +111,7 @@ impl Actor for Member {
     self.record("pre_restart");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.record("post_restart");
   }
 
@@ -545,7 +546,7 @@ fn replay_user_guardian_supervision(steps: Vec<SupervisionStep>) {
       self.0.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn post_restart(&mut self, _: &mut ActorContext<'_>) {}
+    fn post_restart(&mut self, _: &mut ActorContext<'_>, _reason: &FailureCause) {}
   }
 
   let decisions = Arc::new(AtomicUsize::new(0));
