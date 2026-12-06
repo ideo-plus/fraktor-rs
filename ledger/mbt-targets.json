@@ -2,7 +2,6 @@
   "targets": {
     "bug-983": {
       "issue": 983,
-      "tracking_issue": 1353,
       "behavior": "致命的な失敗のあとの stop で、閉じた mailbox が返すセルの drop が panic しても、系に致命の印が残り、次の駆動で boundary を閉じて終了を完了させる",
       "spec": "crates/fraktor-actor/specs/fatal_stop_unwind.qnt",
       "module": "fatal_stop_unwind",
@@ -30,8 +29,12 @@
           "detail": "unwind の段で、変異 unwind_leaves_fatal_clear は fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear が再生を退けた",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244"
         },
-        "pending": {
-          "before_fix": "with_permit を guard なしの stop_all に戻すと、正の再生は unwind の段で fatal=false になって落ち、負の対照は実装が変異に従うので落ちた（手元）。CI の記録はまだない"
+        "before_fix": {
+          "target": "bug-983",
+          "replay": "fatal-stop-unwind-mutants",
+          "fixture_key": "dropPanicEndsAtTheNextDriveTest",
+          "detail": "変異 unwind_leaves_fatal_clear は、with_permit が guard なしで stop_all を呼んだ修正前の形を表し、unwind の段で fatal=false を期待する。実装は fatal=true を残すため、fatal_stop_rejects_the_unwind_that_leaves_the_mark_clear がその段で再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244"
         }
       }
     },
@@ -602,7 +605,6 @@
     },
     "bug-1192": {
       "issue": 1192,
-      "tracking_issue": 1353,
       "behavior": "test actor（TestProbe と TestKit の testActor）は Identify に自分を名乗る ActorIdentity を返し、Kill で止まる。Identify と Kill は受信キューに入らない。何で止まっても、受信キューに残る各メッセージを DeadLetter として dead letters に送る",
       "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
       "module": "test_actor_auto_receive",
@@ -628,14 +630,17 @@
           "detail": "修正前は identifyIsAnsweredByTheTargetTest の sendIdentify の段で identified=0 のまま（Identify が受信キューに入る）になり、正の run の再生が失敗した。3 つの負の対照も、修正前の probe が変異の側に従ったため失敗した",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47493183645/job/145590320626"
         },
-        "pending": {
-          "quint": "変異 3 つは fixture の変異として持ち、仕様の run にはしていない。queue_is_kept は手元の quint run（--max-steps 8、--max-samples 2000）で invariant の違反になることを確かめたが、CI の記録はない。identify_is_a_message と kill_is_a_message は invariant では捕えず、Rust の再生だけが退ける"
+        "quint": {
+          "target": "bug-1192",
+          "run": "bugQueueIsKeptTest",
+          "invariant": "queueLeftToDeadLetters",
+          "detail": "修正前を表す stopBugKeepsTheQueue は止まった target の受信キューを dead letters に送らず、queueLeftToDeadLetters と invariant が破れることを、quint test の run が expect(not(...)) で示して通った。identify_is_a_message と kill_is_a_message は invariant では捕えず、Rust の再生が退ける",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487643"
         }
       }
     },
     "bug-1257": {
       "issue": 1257,
-      "tracking_issue": 1353,
       "behavior": "系を別のスレッドが駆動している間に、permit を持たないスレッドから test actor に Identify・Kill を送っても、送り手は失敗せず、Identify には target を名乗る ActorIdentity が返り、Kill で target が止まる。止まるときに処理中だったメッセージと、その後ろで処理を待っていたメッセージも dead letters に届く",
       "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
       "module": "test_actor_auto_receive",
@@ -656,15 +661,24 @@
           "detail": "sendIdentifyFromAnotherThread・sendKillFromAnotherThread の段で、変異 sender_enters_the_system は senderFailed=true を期待する。実装は送り手を失敗させないため再生を退けた。in_hand_is_kept は stopWithAMessageInHand の段で、test_actor_auto_receive_rejects_the_kept_message_in_hand が同じく退けた",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
         },
-        "pending": {
-          "quint": "変異 sender_enters_the_system と in_hand_is_kept は fixture の変異として持ち、仕様の run にはしていない。手元の quint run（--max-steps 8、--max-samples 2000）でどちらも invariant の違反になることを確かめたが、CI の記録はない",
-          "before_fix": "修正（#1239）は main に入っており、修正前の形は main に無い。手元で Kill の扱いを WeakActorSystem::stop に戻し、止まった後の DeadLetter 送りを外した版で、正の再生が sendKillFromAnotherThread の段で senderFailed=true（already borrowed の panic）になって落ち、2 つの変異の再生は変異の側に従ったことを確かめた。CI の記録はない"
+        "quint": {
+          "target": "bug-1257",
+          "run": "bugSenderEntersTheSystemTest",
+          "invariant": "senderNeverFails",
+          "detail": "修正前を表す sendFromAnotherThreadBugSenderFails のあとで senderNeverFails と invariant が破れ、stopWithAMessageInHandBugKeepsIt のあとで queueLeftToDeadLetters と invariant が破れる（bugMessageInHandIsKeptTest）ことを、quint test の run が expect(not(...)) で示して通った",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487643"
+        },
+        "before_fix": {
+          "target": "bug-1257",
+          "replay": "test-actor-auto-receive-sender-mutant",
+          "fixture_key": "killFromAnotherThreadStopsTheWatchedTargetTest",
+          "detail": "変異 sender_enters_the_system は、permit を持たない送り手が系に入って失敗する修正前の形を表し、sendKillFromAnotherThread の段で senderFailed=true を期待する。実装は送り手を失敗させないため、test_actor_auto_receive_rejects_the_sender_entering_the_system がその段で再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078026"
         }
       }
     },
     "bug-1283": {
       "issue": 1283,
-      "tracking_issue": 1353,
       "behavior": "Index の比較関数と、キーと値の Ord・PartialEq・Clone から同じ Index を読んでも戻る。比較関数の中で同じ Index に書くと、その書き込みは残り、外側の書き込みは新しい表でやり直す",
       "spec": "crates/fraktor-actor/specs/index_reentry.qnt",
       "module": "index_reentry",
@@ -686,9 +700,18 @@
           "detail": "index_mbt_rejects_each_mutant が、比較関数をロックの中で走らせる user-code-under-the-lock（holdsLock の差）と、古い表を新しい表の上に公開する publish-over-a-newer-table（present か結果の差）の 2 つの変異のトレースを、同じ seed で最初に違う段で退けた",
           "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078278"
         },
-        "pending": {
-          "quint": "変異 user-code-under-the-lock は noUserCodeUnderTheLock を破る。手元の確認だけで CI の記録はない",
-          "before_fix": "修正前の index_value.rs は内部の形が違い、再生の driver が組めない。修正前の失敗は index_value_test.rs の回帰試験 5 本（30 秒の見張りで落ちる）で手元で確かめた"
+        "quint": {
+          "target": "bug-1283",
+          "run": "bugUserCodeUnderTheLockTest",
+          "invariant": "noUserCodeUnderTheLock",
+          "detail": "修正前を表す beginBugUnderTheLock は比較関数をロックの中で呼び、noUserCodeUnderTheLock と invariant が破れることを、quint test の run が expect(not(...)) で示して通った",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487643"
+        },
+        "before_fix": {
+          "target": "bug-1283",
+          "replay": "index-reentry-mutants",
+          "detail": "変異 user-code-under-the-lock は、比較関数をロックの中で呼ぶ修正前の形を表し、比較関数に入った段で holdsLock=true を期待する。実装はロックを持たないため、index_mbt_rejects_each_mutant が同じ seed でその段の holdsLock の差で再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078278"
         }
       }
     },
@@ -703,11 +726,30 @@
         "operation": "switch_mbt が switch.qnt の乱択のトレース（seed 0x2a03、50 本、25 段）を再生する。1 つの作業スレッドが switch_on_with・switch_off_with・locked を Switch 自身に対して呼び、その action や locked の閉包の中で、次の段の操作（入れ子の locked、switch_*_with、switch_on・switch_off）を同じ Switch に対して呼ぶ。再生は、入れ子の区間を開いた段と action の中で切り替えた段の数を数え、どちらかが 0 なら落ちる（手元の quint run で同じ seed のトレースはそれぞれ 247 段と 108 段を含む）",
         "observation": "入れ子の操作が戻って応答を返し、on・hasOwner（モニタの保持）・frames・onAtLock がモデルと一致する。action の失敗は入れ子の変更があっても状態を from に戻す",
         "pending": {
-          "quint": "仕様の変異は Rust の再生の側（switch_mbt_rejects_each_mutant）で持ち、仕様の run にはしていない。CI の記録はまだない",
-          "rust": "再生 switch-mutants が 4 つの変異（failure-keeps-the-flip、lock-reads-the-opposite、holder-cannot-change-inside、inner-exit-frees-the-monitor）を、それぞれ食い違う最初の状態で退ける。手元の cargo test で通したが、CI の記録はまだない",
-          "before_fix": "手元でモニタの入り直しを外した版（持ち主の判定を常に偽にし、spin::Mutex と同じく再入で待つ形）で、switch_mbt が入れ子の段の応答の待ちの時間切れで落ちることを確かめた。CI の記録はない"
+          "before_fix": "修正前は、同じスレッドがモニタに入り直すと待ったまま進めない。状態の差で退ける今の負の対照ではこの形を表せず、修正前の実装を CI で流す probe ブランチも作らない。手元でモニタの入り直しを外した版で、switch_mbt が入れ子の段の応答の待ちの時間切れで落ちることだけを確かめた。待ちを表す負の対照は #1371 で作る"
+        },
+        "quint": {
+          "target": "bug-1282",
+          "run": "bugInnerExitFreesTheMonitorTest",
+          "invariant": "heldWhileInside",
+          "detail": "入れ子の区間を出ただけでモニタを手放す releaseBugFreesTheMonitor のあとで、外側の区間が残るのに hasOwner=false になり、heldWhileInside と invariant が破れることを、quint test の run が expect(not(...)) で示して通った",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487643"
+        },
+        "rust": {
+          "target": "bug-1282",
+          "replay": "switch-mutants",
+          "detail": "switch_mbt_rejects_each_mutant が 4 つの変異（failure-keeps-the-flip、lock-reads-the-opposite、holder-cannot-change-inside、inner-exit-frees-the-monitor）のトレースを、seed 0x2a03 で on・onAtLock・hasOwner が最初に食い違う段で退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487906"
+        },
+        "reach": {
+          "seed": "0x2a03",
+          "samples": 50,
+          "steps": 25,
+          "detail": "quint (mbt) の switch_mbt が switch.qnt を seed 0x2a03・50 本・最大 25 段の乱択で本物の Switch に再生し、入れ子の区間を開いた段と action の中で切り替えた段を数えてどちらも 1 以上だった。各段の on・hasOwner・frames・onAtLock がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47568762578/job/145826487906"
         }
-      }
+      },
+      "tracking_issue": 1371
     },
     "bug-1181": {
       "issue": 1181,
@@ -719,11 +761,32 @@
       "evidence": {
         "operation": "debug.lifecycle を有効にした系で、pre_start で子を作る親を作り、メッセージで子をもう1つ作らせ、最後に自分を止めてから子を作るメッセージを送る。無効の系でも親を作り子を作らせる",
         "observation": "有効の系では、親が started のあとに now supervising を出し、メッセージで作った子にも now supervising を1行出す。止めたあとに作った子には出さない。無効の系では出さない",
-        "pending": {
-          "reach": "supervisionOrderTest と supervisionDisabledTest の再生は手元の cargo test で通したが、CI の run の記録はまだない",
-          "quint": "NoSupervise と LogWhileStopping の版で superviseWitness と supervisionInvariant が破れることを手元の quint test で通したが、CI の run の記録はまだない",
-          "rust": "noSuperviseTest は startParentWithChild の段で、logWhileStoppingTest は stopThenSpawn の段で再生が退けることを手元の cargo test で通したが、CI の run の記録はまだない",
-          "before_fix": "修正前の実装は started も now supervising も出さないため、正の run の再生は startParentWithChild の段で失敗する。CI の run の記録はまだない"
+        "reach": {
+          "target": "bug-1181",
+          "fixture_key": "supervisionOrderTest",
+          "detail": "check の death_watch_debug_replays_the_parent_supervise_turn が supervisionOrderTest と supervisionDisabledTest を本物の系で再生し、now supervising が親の started のあと、止めたあとの子には出ないことを含め、各段の Debug がモデルと一致した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47577081226/job/145852767097"
+        },
+        "quint": {
+          "target": "bug-1181",
+          "run": "logWhileStoppingTest",
+          "invariant": "supervisionInvariant",
+          "detail": "止まりかけの親が子の now supervising を出す LogWhileStopping の版で、stopThenSpawn のあとに supervisionInvariant が破れることを、quint test の run が expect(not(...)) で示して通った。NoSupervise の版は noSuperviseTest が superviseWitness の欠けで示した",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47577081226/job/145852767119"
+        },
+        "rust": {
+          "target": "bug-1181",
+          "replay": "death-watch-debug-no-supervise",
+          "fixture_key": "noSuperviseTest",
+          "detail": "startParentWithChild の段で、変異 NoSupervise は now supervising の無い出力を期待する。実装は出すため、death_watch_debug_rejects_a_parent_without_its_supervise_turn が再生を退けた。止まりかけの親が子にも出す LogWhileStopping は、stopThenSpawn の段で death_watch_debug_rejects_a_stopping_parent_that_logs_its_child が同じく退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47577081226/job/145852767097"
+        },
+        "before_fix": {
+          "target": "bug-1181",
+          "replay": "death-watch-debug-no-supervise",
+          "fixture_key": "noSuperviseTest",
+          "detail": "変異 NoSupervise は、親が子の Supervise の番に now supervising を出さない修正前の形を表し、startParentWithChild の段で now supervising の無い出力を期待する。実装は出すため、death_watch_debug_rejects_a_parent_without_its_supervise_turn がその段で再生を退けた",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47577081226/job/145852767097"
         }
       }
     },
