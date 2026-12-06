@@ -13,6 +13,7 @@
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
+
 // The conditions under which a machine logs as a `LoggingFSM`
 // (`FSM.scala:733`, `:963-1009`, #1658), beside the two `FSMActorSpec`
 // cases in `fsm_actor_spec.rs`: only a `LoggingFSM` reads

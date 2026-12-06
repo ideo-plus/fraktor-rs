@@ -13,6 +13,7 @@
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
+
 //! One entry of the rolling event log of a logging finite state machine.
 
 use crate::kernel::message::Message;

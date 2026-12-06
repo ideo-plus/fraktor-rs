@@ -13,6 +13,7 @@
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
+
 //! Unit tests for the text of the timer lines a `LoggingFSM` logs
 //! (`FSM.scala:596-598`): the delay prints as Scala's
 //! `FiniteDuration.toString` does.

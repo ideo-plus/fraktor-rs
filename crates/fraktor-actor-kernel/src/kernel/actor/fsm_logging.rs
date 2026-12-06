@@ -13,6 +13,7 @@
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
+
 //! The `LoggingFSM` part of a finite state machine: the debug log of
 //! events, transitions, and timers, and the rolling event log.
 

@@ -13,6 +13,7 @@
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
+
 //! Unit tests for [`FsmLogReader`](super::FsmLogReader): the order and
 //! the bound of the rolling log `LoggingFSM.getLog` reads
 //! (`FSM.scala:963-1026`), and the lock rules of CLAUDE.md for a log a

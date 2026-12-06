@@ -13,6 +13,7 @@
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
+
 //! The rolling event log of a logging finite state machine.
 
 use alloc::collections::VecDeque;
