@@ -69,6 +69,7 @@ if selected python; then
       uv run python3 "$test"
     fi
   done <<< "$python_tests"
+  uv run python3 scripts/mbt_registry.py check
 fi
 
 if selected ledger; then

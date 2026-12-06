@@ -18,6 +18,7 @@ import bug_pr_mbt  # noqa: E402
 import bug_pr_mbt_github  # noqa: E402
 import bug_pr_mbt_routes  # noqa: E402
 import mbt_registry  # noqa: E402
+from mbt_registry_fixture import READERS, write_registry  # noqa: E402
 
 REPO = "owner/repo"
 SPEC = "crates/demo/specs/demo.qnt"
@@ -89,6 +90,9 @@ class Repository:
         return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
 
     def write(self, path, text):
+        if path in READERS:
+            write_registry(self.root, path, text)
+            return
         destination = self.root / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text if isinstance(text, str) else json.dumps(text, indent=2), encoding="utf-8")
@@ -552,7 +556,7 @@ class BugPullRequestTests(unittest.TestCase):
         self.assertIn("head が", self.indeterminate(github).indeterminate)
 
     def test_an_unreadable_catalog_is_indeterminate(self):
-        self.repo.write(mbt_registry.TARGETS_FILE, "{")
+        self.repo.write(f"{mbt_registry.TARGETS_DIR}/bug-1.json", "{")
         code, output = self.run_pr("MBT #1: bug-1", [issue(1)])
         self.assertEqual(code, 0)
         self.assertIn("を読めない", output)

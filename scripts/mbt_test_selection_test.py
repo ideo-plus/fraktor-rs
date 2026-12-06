@@ -15,7 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import mbt_registry  # noqa: E402
 import mbt_test_selection as selection  # noqa: E402
+from mbt_registry_fixture import write_registry  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent / "mbt_test_selection.py"
 RECEIVE = "crates/fraktor-actor/specs/terminate_from_receive.qnt"
@@ -71,11 +73,11 @@ class CheckTests(unittest.TestCase):
         (self.root / "ledger").mkdir(parents=True)
         self.lists.mkdir()
         self.replays = json.loads(json.dumps(REPLAYS))
-        (self.root / "ledger/mbt-targets.json").write_text(json.dumps(TARGETS))
+        write_registry(self.root, mbt_registry.TARGETS_FILE, TARGETS)
         self.count = 0
 
     def write(self, *records):
-        (self.root / "mbt-replays.json").write_text(json.dumps(self.replays))
+        write_registry(self.root, mbt_registry.REPLAYS_FILE, self.replays)
         for item in records:
             self.count += 1
             (self.lists / f"{self.count}.json").write_text(json.dumps(item))
@@ -99,7 +101,7 @@ class CheckTests(unittest.TestCase):
             "bug-708": {"replay": "normal", "evidence": {"rust": {"target": "bug-708", "replay": "mutant"}}},
             "other": {"replay": "other", "evidence": {"rust": {"target": "bug-708", "replay": "mutant"}}},
         }
-        (self.root / "ledger/mbt-targets.json").write_text(json.dumps({"targets": targets}))
+        write_registry(self.root, mbt_registry.TARGETS_FILE, {"targets": targets})
         self.assertEqual(selection.targets_by_replay(self.root)["mutant"], ["bug-708"])
 
     def test_an_ignored_test_in_the_normal_run_fails(self):

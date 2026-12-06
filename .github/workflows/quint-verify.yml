@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       spec:
-        description: "Run the full verification of this spec only (a path in quint-verify.json); empty runs every spec."
+        description: "Run the full verification of this spec only (the `spec` of a file in quint-verify/); empty runs every spec."
         required: false
         default: ""
 
@@ -109,10 +109,9 @@ jobs:
         with:
           fetch-depth: 0
       # The action reads one manifest; scripts/mbt_registry.py assembles it
-      # from quint-verify.json and quint-verify/ (#1341). Generated outside the
-      # repository, a changed entry no longer shows up in the action's own
-      # diff, so an empty base-ref makes it verify every spec, as a changed
-      # quint-verify.json did before.
+      # from quint-verify/ (#1341, #1417). Generated outside the repository, a
+      # changed entry does not show up in the action's own diff, so an empty
+      # base-ref makes it verify every spec, as a changed quint-verify.json did.
       - name: Assemble the Quint verify manifest
         run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json"
       - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
