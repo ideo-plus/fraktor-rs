@@ -11,9 +11,9 @@
 | `actor-tests` | `actor/ActorSelectionTest.java` | 1 | 1 | 0 | 0 | `crates/fraktor-actor/tests/actor_selection_test.rs` |
 | `actor-tests` | `actor/ActorSystemTest.java` | 3 | 3 | 0 | 0 | `crates/fraktor-actor/tests/actor_system_test.rs` |
 | `actor-typed-tests` | `actor/typed/javadsl/StashBufferTest.java` | 2 | 2 | 0 | 0 | `crates/fraktor-testkit-typed/tests/typed/stash_buffer_test.rs` |
-| `actor-tests` | `actor/ActorCreationTest.java` | 7 | 5 | 2 | 0 | `crates/fraktor-actor/tests/actor_creation_test.rs` |
-| `actor-testkit-typed` | `actor/testkit/typed/javadsl/BehaviorTestKitTest.java` | 18 | 9 | 1 | 8 | `crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_test.rs` |
-| **合計** | **5 ノード** | **31** | **20** | **3** | **8** | |
+| `actor-tests` | `actor/ActorCreationTest.java` | 7 | 7（うち 2 件は `compile_fail` doctest） | 0 | 0 | `crates/fraktor-actor/tests/actor_creation_test.rs`・`crates/fraktor-actor-kernel/src/kernel/actor/props.rs` |
+| `actor-testkit-typed` | `actor/testkit/typed/javadsl/BehaviorTestKitTest.java` | 18 | 9 | 1（オーナー承認・項目2273） | 8 | `crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_test.rs` |
+| **合計** | **5 ノード** | **31** | **22** | **1** | **8** | |
 
 注：`ActorCreationTest.java` の台帳概数 17 は v1.7.1 以前の推定であり、Pekko v2.0.0 の `@Test` 実測は 7 件である。`BehaviorTestKitTest.java` の `@Test` 実測は 18 件（うち 1 件は本体の無い `@Disabled`）である。
 
@@ -44,9 +44,9 @@
 
 | ケース名 | 原典の行 | 移せるか | 扱い |
 |---|---:|---|---|
-| `testWrongAnonymousInPlaceCreator` | 177–195 | 除外申請 | 下記「除外申請」の 1 件目（未除外・オーナー判断待ち） |
+| `testWrongAnonymousInPlaceCreator` | 177–195 | 可（`compile_fail`） | オーナー判断（2026-12-06、項目2273）により `Props::new` の `compile_fail` doctest として移植済みに計上 |
 | `testRightTopLevelNonStaticCreator` | 197–202 | 可 | 移植済み（`actor_creation_test.rs::test_right_top_level_non_static_creator`） |
-| `testWrongAbstractActorClass` | 204–211 | 除外申請 | 下記「除外申請」の 2 件目（未除外・オーナー判断待ち） |
+| `testWrongAbstractActorClass` | 204–211 | 可（`compile_fail`） | オーナー判断（2026-12-06、項目2273）により `Props::new` の `compile_fail` doctest として移植済みに計上 |
 | `testRightPropsUsingLambda` | 222–226 | 可 | 移植済み（`actor_creation_test.rs::test_right_props_using_lambda`） |
 | `testRightPropsUsingCreator` | 228–232 | 可 | 移植済み（`actor_creation_test.rs::test_right_props_using_creator`） |
 | `testPropsUsingCreatorWithoutClass` | 234–238 | 可 | 移植済み（`actor_creation_test.rs::test_props_using_creator_without_class`） |
@@ -62,7 +62,7 @@
 | `allowRetrieveAllLogs` | 225–233 | 未実装待ち | T5（#1336：`context.log()`・`CapturedLogEvent`・`getAllLogEntries`）待ち |
 | `allowClearLogs` | 235–243 | 未実装待ち | T5（#1336：`clearLog`）待ち |
 | `returnEffectsThatHaveTakenPlace` | 245–251 | 可 | 移植済み（`behavior_test_kit_test.rs::return_effects_that_have_taken_place`） |
-| `allowAssertionsUsingPartialFunctions` | 253–255 | 除外申請 | 下記「除外申請」の 3 件目（原典で `@Disabled("Not supported for Java API")`、未除外・オーナー判断待ち） |
+| `allowAssertionsUsingPartialFunctions` | 253–255 | 除外済み | オーナー判断（2026-12-06、項目2273）により `cases.excluded` へ記録（原典で `@Disabled("Not supported for Java API")`） |
 | `spawnChildrenWithNoProps` | 257–267 | 可 | 移植済み（`behavior_test_kit_test.rs::spawn_children_with_no_props`） |
 | `spawnChildrenWithProps` | 269–274 | 未実装待ち | T6（#1337：typed の `Props`）待ち |
 | `spawnAnonChildrenWithNoProps` | 276–286 | 可 | 移植済み（`behavior_test_kit_test.rs::spawn_anon_children_with_no_props`） |

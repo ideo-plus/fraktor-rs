@@ -96,6 +96,92 @@ impl Props {
   /// cloned, which a shared `Arc` gives for free. A recipe inherits the
   /// `Send + Sync` bound of `Message`, so the factory must satisfy it: a
   /// recipe that crosses a shard boundary is created on the receiving thread.
+  ///
+  /// A factory that moves owned values and returns a concrete `Actor` compiles:
+  ///
+  /// ```
+  /// # struct Host;
+  /// # impl fraktor_actor_port::ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn std::any::Any + Send>> {
+  /// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  /// #   }
+  /// #   fn resume(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
+  /// #     std::panic::resume_unwind(payload)
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> { None }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+  /// use fraktor_actor_kernel::kernel::message::Message;
+  ///
+  /// struct OwnedActor(i32);
+  ///
+  /// impl Actor for OwnedActor {
+  ///   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  /// }
+  ///
+  /// let local = 17;
+  /// let _props = Props::new(move || OwnedActor(local));
+  /// ```
+  ///
+  /// A factory that borrows a local value fails the `'static` bound at compile
+  /// time, matching Pekko v2.0.0
+  /// `actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java:177-195`
+  /// (`testWrongAnonymousInPlaceCreator`):
+  ///
+  /// ```compile_fail
+  /// # struct Host;
+  /// # impl fraktor_actor_port::ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn std::any::Any + Send>> {
+  /// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  /// #   }
+  /// #   fn resume(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
+  /// #     std::panic::resume_unwind(payload)
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> { None }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+  /// use fraktor_actor_kernel::kernel::message::Message;
+  ///
+  /// struct LocalActor<'a>(&'a i32);
+  ///
+  /// impl Actor for LocalActor<'_> {
+  ///   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  /// }
+  ///
+  /// let local = 17;
+  /// let _props = Props::new(|| LocalActor(&local));
+  /// ```
+  ///
+  /// A factory must return a concrete `Actor` type rather than a trait object
+  /// (`Box<dyn Actor>`), matching Pekko v2.0.0
+  /// `actor-tests/src/test/java/org/apache/pekko/actor/ActorCreationTest.java:204-211`
+  /// (`testWrongAbstractActorClass`):
+  ///
+  /// ```compile_fail
+  /// # struct Host;
+  /// # impl fraktor_actor_port::ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn std::any::Any + Send>> {
+  /// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  /// #   }
+  /// #   fn resume(&self, payload: Box<dyn std::any::Any + Send>) -> ! {
+  /// #     std::panic::resume_unwind(payload)
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> { None }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+  /// use fraktor_actor_kernel::kernel::message::Message;
+  ///
+  /// struct ConcreteActor;
+  ///
+  /// impl Actor for ConcreteActor {
+  ///   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  /// }
+  ///
+  /// let _props = Props::new(|| -> Box<dyn Actor> { Box::new(ConcreteActor) });
+  /// ```
   pub fn new<F, A>(factory: F) -> Self
   where
     F: Fn() -> A + Send + Sync + 'static,

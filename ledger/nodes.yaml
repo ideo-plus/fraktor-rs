@@ -208,7 +208,7 @@ nodes:
   status: red
   triage:
     kind: adapt
-    reason: '原典 v2.0.0 全18件のうち、T1（#1333）で揃った口を使う9件を移植した。残る8件は未実装の口（T2:#1334 2件、T3:#1335 2件、T5:#1336 2件、T6:#1337 2件）待ち、1件（allowAssertionsUsingPartialFunctions、原典で @Disabled）は除外申請中（docs/design/item-2225-java-api-specs.md）。'
+    reason: '原典 v2.0.0 全18件のうち、T1（#1333）で揃った口を使う9件を移植し、原典で @Disabled の1件（allowAssertionsUsingPartialFunctions）はオーナー判断（2026-12-06、項目2273）で除外した。残る8件は未実装の口（T2:#1334 2件、T3:#1335 2件、T5:#1336 2件、T6:#1337 2件）待ち（docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -220,7 +220,11 @@ nodes:
     total: 18
     ported: 9
     passing: 9
-    excluded: []
+    excluded:
+    - name: allowAssertionsUsingPartialFunctions
+      reason: '区分：原典に中身が無い（@Disabled("Not supported for Java API") でメソッド本体が空）。fraktor の統一 API BehaviorTestKit::expect_effect_matching の部分関数相当の照合 3 件は behavior_test_kit_spec.rs:139-173 で検証済み。'
+      approved_by: 'j5ik2o（オーナー。2026-12-06、項目2273）'
+      approved_at: 2026-12-06
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_test.rs
@@ -870,10 +874,10 @@ nodes:
     module: actor-tests
     class: ActorCreationTest
     test_cases_approx: 17
-  status: red
+  status: green
   triage:
     kind: adapt
-    reason: '原典 v2.0.0 の @Test 全7件のうち、Creator・クロージャによる Props 生成の5件を移植した。残る2件（testWrongAnonymousInPlaceCreator、testWrongAbstractActorClass）は Rust の型境界でコンパイル時に防ぐため除外申請中（docs/design/item-2225-java-api-specs.md）。'
+    reason: '原典 v2.0.0 の @Test 全7件のうち、Creator・クロージャによる Props 生成の5件を actor_creation_test.rs に移し、残る2件（testWrongAnonymousInPlaceCreator、testWrongAbstractActorClass）はオーナー判断（2026-12-06、項目2273）に従い Props::new の compile_fail doctest（crates/fraktor-actor-kernel/src/kernel/actor/props.rs）を代わりの試験として置いて完了（green）とした（台帳の式は #[test] 関数を数えるため2件は alternative つきの excluded に記録。docs/design/item-2225-java-api-specs.md）。'
   needs:
     testkit: []
     premise_flags: []
@@ -884,11 +888,22 @@ nodes:
     total: 7
     ported: 5
     passing: 5
-    excluded: []
+    excluded:
+    - name: testWrongAnonymousInPlaceCreator
+      reason: '区分：型でコンパイル時に防ぐ。非 static なローカル参照を捕捉する工場は Props::new（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:99-105）の Send + Sync + ''static 境界でコンパイルエラーになる。'
+      alternative: 'crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new rustdoc の compile_fail doctest（原典 ActorCreationTest.java:177-195 対応、負の対照で通過版が落ちることを確認済み）'
+      approved_by: 'j5ik2o（オーナー。2026-12-06、項目2273）'
+      approved_at: 2026-12-06
+    - name: testWrongAbstractActorClass
+      reason: '区分：型でコンパイル時に防ぐ。抽象クラスに当たる実体化不能な型は Rust に無く、Box<dyn Actor> を返す工場は Props::new（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:99-105）の具体型 A: Actor + ''static 境界でコンパイルエラーになる。'
+      alternative: 'crates/fraktor-actor-kernel/src/kernel/actor/props.rs の Props::new rustdoc の compile_fail doctest（原典 ActorCreationTest.java:204-211 対応、負の対照で通過版が落ちることを確認済み）'
+      approved_by: 'j5ik2o（オーナー。2026-12-06、項目2273）'
+      approved_at: 2026-12-06
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_creation_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
   name: actor-tests:ActorLifeCycleSpec
   kind: test
