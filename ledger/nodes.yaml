@@ -9396,10 +9396,10 @@ nodes:
     module: actor-typed-tests
     class: StashSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: '原典19件はどれも系に actor を spawn して TestProbe で確かめるので、#1295 では移さない（stub の context に書き換えない、#1273 の ActorContextSpec と同じ扱い）。待つ束は T1 が8件、T1・T5 が1件、T1・T7 が2件、T4 が2件、T4・T5 が4件、T3・T4・T5 が2件（ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
+    reason: '原典19件のうち、T1（#1394）だけを待つ8件を stash_spec.rs に移した（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）。残る11件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件、unhandled と dead letters の probe（#1396）が2件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9408,12 +9408,12 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 0
-    passing: 0
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/stash_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StopSpec.scala
   name: actor-typed-tests:StopSpec

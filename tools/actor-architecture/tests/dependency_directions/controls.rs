@@ -89,13 +89,14 @@ fn adaptor_using_a_kernel_type_without_driving_it_is_rejected() {
 #[test]
 fn typed_crates_can_use_the_kernel_and_the_typed_layer() {
   let fixture = Fixture::new("typed-kernel");
+  fixture.write(BUNDLE, "src/lib.rs", "pub use fraktor_actor_kernel::kernel;\npub fn start() {}\n");
   fixture.manifest(TYPED, &[PORT, KERNEL]);
   fixture.write(TYPED, "src/lib.rs", "pub fn start() { fraktor_actor_kernel::kernel::actor_system::drive(); }\n");
-  fixture.manifest(TESTKIT_TYPED, &[PORT, KERNEL, TYPED]);
+  fixture.manifest(TESTKIT_TYPED, &[PORT, KERNEL, TYPED, BUNDLE]);
   fixture.write(
     TESTKIT_TYPED,
     "src/lib.rs",
-    "pub fn run() {\n  fraktor_actor_typed::start();\n  fraktor_actor_kernel::kernel::actor_system::drive();\n}\n",
+    "pub fn run() {\n  fraktor_actor_typed::start();\n  fraktor_actor_kernel::kernel::actor_system::drive();\n  fraktor_actor::start();\n}\n",
   );
   assert_eq!(fixture.violations(), Vec::<String>::new());
 }
@@ -104,19 +105,24 @@ fn typed_crates_can_use_the_kernel_and_the_typed_layer() {
 fn typed_crates_reaching_an_adaptor_or_the_bundle_are_rejected() {
   let fixture = Fixture::new("typed-adaptor");
   fixture.write(BUNDLE, "src/lib.rs", "pub use fraktor_actor_kernel::kernel;\npub fn start() {}\n");
-  fixture.manifest(TYPED, &[PORT, STD]);
+  fixture.manifest(TYPED, &[PORT, STD, BUNDLE]);
   fixture.write(
     TYPED,
     "src/lib.rs",
-    "pub fn wake(signal: &dyn fraktor_actor_port::WakeSignal) { fraktor_actor_adaptor_std::notify_input(signal); }\n",
+    "pub fn wake(signal: &dyn fraktor_actor_port::WakeSignal) {\n  fraktor_actor_adaptor_std::notify_input(signal);\n  fraktor_actor::start();\n}\n",
   );
-  fixture.manifest(TESTKIT_TYPED, &[PORT, BUNDLE]);
-  fixture.write(TESTKIT_TYPED, "src/lib.rs", "pub fn run() { fraktor_actor::start(); }\n");
+  fixture.manifest(TESTKIT_TYPED, &[PORT, STD]);
+  fixture.write(
+    TESTKIT_TYPED,
+    "src/lib.rs",
+    "pub fn run(signal: &dyn fraktor_actor_port::WakeSignal) { fraktor_actor_adaptor_std::notify_input(signal); }\n",
+  );
   assert_eq!(
     fixture.violations(),
     [
-      "crates/fraktor-actor-typed/src/lib.rs:1: fraktor_actor_adaptor_std::notify_input (forbidden actor crate dependency)",
-      "crates/fraktor-testkit-typed/src/lib.rs:1: fraktor_actor::start (forbidden actor crate dependency)",
+      "crates/fraktor-actor-typed/src/lib.rs:2: fraktor_actor_adaptor_std::notify_input (forbidden actor crate dependency)",
+      "crates/fraktor-actor-typed/src/lib.rs:3: fraktor_actor::start (forbidden actor crate dependency)",
+      "crates/fraktor-testkit-typed/src/lib.rs:1: fraktor_actor_adaptor_std::notify_input (forbidden actor crate dependency)",
     ]
   );
 }
