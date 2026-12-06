@@ -26,6 +26,7 @@ GATE_INPUTS = {
         "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
+        "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",

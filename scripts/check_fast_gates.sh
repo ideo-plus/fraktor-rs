@@ -87,6 +87,7 @@ if selected python; then
   uv run python3 scripts/bug_pr_mbt_test.py
   uv run python3 scripts/bug_pr_shift_left_test.py
   uv run python3 scripts/mbt_registry_test.py
+  uv run python3 scripts/check_thread_fix_commits_test.py
   uv run --with pyyaml python3 scripts/workflow_triggers_test.py
   uv run --with pyyaml python3 scripts/check_workflows_test.py
   uv run --with pyyaml python3 scripts/check_workflows.py
