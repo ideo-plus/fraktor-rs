@@ -47,7 +47,9 @@ impl DebugSettings {
   /// `enabled`.
   ///
   /// Mirrors `Settings.AddLoggingReceive`, which decides whether
-  /// `LoggingReceive` decorates a receive.
+  /// `LoggingReceive` decorates a receive. The decorated receive logs only
+  /// while the event stream's log level admits its level, so the level must
+  /// be set as well (#1556).
   #[must_use]
   pub const fn with_receive(mut self, enabled: bool) -> Self {
     self.receive = enabled;
