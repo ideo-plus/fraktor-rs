@@ -78,12 +78,17 @@ where
   {
     self.logging_fsm = true;
     let reader = FsmLogReader::new(depth);
-    if depth > 0 {
+    // A depth of zero replaces an earlier log with none, so nothing is
+    // copied and the earlier log's handle records no more.
+    self.rolling_log = if depth > 0 {
       let log = reader.clone();
-      self.rolling_log = Some(Box::new(move |state: &S, data: &D, event: &Message| {
+      let record: LogRecorder<S, D> = Box::new(move |state: &S, data: &D, event: &Message| {
         log.record(FsmLogEntry::new(state.clone(), data.clone(), event.clone()));
-      }));
-    }
+      });
+      Some(record)
+    } else {
+      None
+    };
     reader
   }
 

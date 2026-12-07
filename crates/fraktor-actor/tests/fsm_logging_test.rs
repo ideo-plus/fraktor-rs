@@ -195,3 +195,21 @@ fn a_log_of_depth_zero_copies_no_data_and_a_dropped_line_prints_nothing() {
   assert_eq!(DISPLAYS.load(Ordering::SeqCst), displays, "a line the log level drops is not built");
   spec.terminate();
 }
+
+#[test]
+fn setting_the_depth_back_to_zero_stops_the_earlier_log() {
+  let mut spec = spec(LogLevel::Info, false);
+  let fsm = spec.system_mut().actor_of(Props::new(|| {
+    let mut fsm: Fsm<i32, i32> = Fsm::new();
+    let earlier = fsm.with_log_depth(3);
+    let _none = fsm.with_log_depth(0);
+    fsm.start_with(1, 0);
+    fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _: &i32| {
+      Some(FsmState::stay().replying(earlier.get_log().len()))
+    });
+    fsm
+  }));
+  fsm.tell("go", spec.test_actor());
+  spec.expect_msg(&0_usize);
+  spec.terminate();
+}
