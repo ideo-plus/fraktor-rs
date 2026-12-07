@@ -23,11 +23,15 @@ use spin::Mutex;
 
 use crate::adapter::AskSlot;
 
+/// What the task runs once it completes the ask, given the reply reference to
+/// remove.
+type OnTimeout = Box<dyn FnOnce(Option<FunctionRef>) + Send>;
+
 /// Fires once when a typed `ask` reaches its deadline and no reply has
 /// claimed completion yet.
 pub(crate) struct AskTimeoutTask {
   slot: Arc<Mutex<AskSlot>>,
-  on_timeout: Mutex<Option<Box<dyn FnOnce(Option<FunctionRef>) + Send>>>,
+  on_timeout: Mutex<Option<OnTimeout>>,
 }
 
 impl AskTimeoutTask {

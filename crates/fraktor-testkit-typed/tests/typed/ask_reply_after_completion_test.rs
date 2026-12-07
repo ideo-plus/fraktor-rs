@@ -14,7 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 //! A reply to an `ask` that has already completed goes to dead letters, as
 //! Pekko's `PromiseActorRef` sends it once its promise is completed
 //! (`actor/src/main/scala/org/apache/pekko/pattern/AskSupport.scala`,
