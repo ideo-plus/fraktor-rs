@@ -41,7 +41,7 @@ class BuildScriptTest(unittest.TestCase):
         path.chmod(0o755)
 
     def build(self, *args, env=None):
-        environ = {k: v for k, v in os.environ.items() if k not in ("HEAVY_QUEUE_HELD", "GITHUB_ACTIONS")}
+        environ = {k: v for k, v in os.environ.items() if k not in ("HEAVY_QUEUE_HELD", "GITHUB_ACTIONS", "AENEAS_DIR")}
         environ["PATH"] = f"{self.bin}:{environ['PATH']}"
         environ.update(env or {})
         return subprocess.run(["bash", str(self.lean / "scripts" / "build.sh"), *args],
