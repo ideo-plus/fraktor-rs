@@ -591,7 +591,7 @@ fn a_function_ref_stops_running_its_handler_after_terminate() {
   test_actor.tell("before", test_actor.clone());
   let before = seen.lock().unwrap().len();
 
-  system.terminate();
+  system.terminate_and_run();
   test_actor.tell("after", test_actor.clone());
 
   assert_eq!(before, 1, "the handler did not run before the terminate");

@@ -109,7 +109,7 @@ pub struct ActorSystem {
   when_terminated: TerminationFuture,
   pub(super) boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
-  scheduler: Arc<LightArrayRevolverScheduler>,
+  pub(super) scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
@@ -311,7 +311,7 @@ impl ActorSystem {
     // as Pekko's `systemActorOf` for the listener does not (#256).
     // A logging filter factory that started the unsubscriber leaves the
     // listener's watch behind a debug publication, which this drain sends.
-    system.drain_executor();
+    system.drain_executor(|executor| executor.run_until_idle());
     system
   }
 
@@ -865,17 +865,17 @@ impl ActorSystem {
   /// delivers (#938).
   pub fn run_until_idle(&mut self) {
     self.scheduler.fire_due_tasks();
-    self.drain_executor();
+    self.drain_executor(|executor| executor.run_until_idle());
   }
 
-  /// Runs the executor until idle, publishing each unsubscriber debug
-  /// event a drain leaves waiting.
-  fn drain_executor(&self) {
+  /// Runs the executor with `run` until idle, publishing each unsubscriber
+  /// debug event a drain leaves waiting.
+  pub(super) fn drain_executor(&self, run: fn(&Executor)) {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
     let drain = |executor: &Executor| {
-      executor.run_until_idle();
+      run(executor);
       executor.take_unsubscriber_debug()
     };
     let mut pending = Executor::lend(&self.executor, drain);
@@ -1081,7 +1081,7 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
-        Executor::lend(&self.executor, |executor| executor.run_end_until_idle());
+        self.drain_executor(|executor| executor.run_end_until_idle());
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());

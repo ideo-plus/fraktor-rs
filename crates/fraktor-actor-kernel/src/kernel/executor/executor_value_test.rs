@@ -10100,7 +10100,10 @@ mod issue_689_declared_holder {
   #[test]
   fn the_declared_holder_is_cleared_when_the_call_terminates_the_system() {
     let gate = gate();
-    Executor::with_permit(&gate, gate.take_permit(), Some(7), |executor| executor.begin_termination());
+    Executor::with_permit(&gate, gate.take_permit(), Some(7), |executor| {
+      executor.begin_termination();
+      executor.run_until_idle();
+    });
     assert!(gate.executor().is_terminated());
     assert!(!gate.is_held_by(Some(7)));
     assert!(gate.try_take_permit().is_some());

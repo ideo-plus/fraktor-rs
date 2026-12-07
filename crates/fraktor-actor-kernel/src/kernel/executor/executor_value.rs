@@ -7554,7 +7554,13 @@ impl SharedTables {
     loop {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      let Some(task) = self.manual.pop() else {
+      // With no work left, the end of the system moves on; a stage it
+      // starts can give the drive more work.
+      let next = self.manual.pop().or_else(|| {
+        self.advance_termination();
+        self.manual.pop()
+      });
+      let Some(task) = next else {
         if polled {
           continue;
         }
@@ -7573,7 +7579,13 @@ impl SharedTables {
     loop {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      let Some(task) = self.manual.pop_any() else {
+      // With no work left, the end of the system moves on; a stage it
+      // starts can give the drive more work.
+      let next = self.manual.pop_any().or_else(|| {
+        self.advance_termination();
+        self.manual.pop_any()
+      });
+      let Some(task) = next else {
         if polled {
           continue;
         }
@@ -8309,13 +8321,7 @@ impl SharedTables {
     if self.is_terminated() {
       return;
     }
-    let now = self.inner.with(|s| {
-      s.lifecycle.reserve();
-      s.can_settle_termination()
-    });
-    if now {
-      self.advance_end(true);
-    }
+    self.inner.with(|s| s.lifecycle.request_end());
   }
 
   /// Reserves the end of the system once a guardian has stopped: it starts
@@ -8345,7 +8351,10 @@ impl SharedTables {
   /// callback; `start_now` starts it without waiting for the queued work, as
   /// a call made there does.
   fn advance_end(&self, start_now: bool) {
-    if self.is_terminated() {
+    // A run nested in an actor's `receive` or in a termination callback
+    // leaves the end to the run that holds them, as no stage may stop what
+    // the caller still runs.
+    if self.is_terminated() || !self.inner.with(|s| s.can_settle_termination()) {
       return;
     }
     let started = self.inner.with(|s| {
@@ -8353,7 +8362,8 @@ impl SharedTables {
         return None;
       }
       if s.lifecycle.end().is_none() {
-        if !s.lifecycle.is_reserved() || !s.can_settle_termination() || !(start_now || self.manual.is_empty()) {
+        let reserved_ready = s.lifecycle.is_reserved() && (start_now || self.manual.is_empty());
+        if !s.lifecycle.is_end_requested() && !reserved_ready {
           return None;
         }
         s.lifecycle.clear_reservation();
@@ -8391,6 +8401,12 @@ impl SharedTables {
         self.inner.with(|s| s.lifecycle.enter_stage());
       }
       if !self.end_stage_complete(end.stage) {
+        // With no work left the branch must still stop what has not been
+        // asked to: a reference made after the stage began, or an actor
+        // whose stop a recreation took back.
+        if self.manual.is_empty() {
+          self.stop_again(end.stage);
+        }
         break;
       }
       self.leave_end_stage(end.stage, end.order);
@@ -8446,6 +8462,28 @@ impl SharedTables {
       | EndStage::Finish => self.inner.with(|s| s.lifecycle.ready_to_finish()),
       | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) => {},
     }
+  }
+
+  /// Asks the branch of `stage` again to stop what it holds that is not
+  /// stopping yet. An actor that waits for its children is left alone.
+  fn stop_again(&self, stage: EndStage) {
+    let guardian = match stage {
+      | EndStage::UserBranch => self.user_guardian().clone(),
+      | EndStage::SystemBranch(_) => self.system_guardian.clone(),
+      | EndStage::RootBranch => self.root_guardian.clone(),
+      | _ => return,
+    };
+    let actors: Vec<ActorRef> = self.inner.with(|s| {
+      s.actors
+        .values()
+        .filter(|entry| Self::path_under(&entry.self_ref.path(), &guardian))
+        .map(|entry| entry.self_ref.clone())
+        .collect()
+    });
+    for actor in actors.iter().filter(|actor| !self.is_terminating(actor)) {
+      self.stop(actor);
+    }
+    self.stop_function_refs_of(&guardian);
   }
 
   /// Returns whether `stage` is complete: its branch has stopped, the
@@ -8845,6 +8883,7 @@ impl SharedTables {
       true
     } else if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| {
       self.begin_termination();
+      self.advance_end(true);
       self.run_end_until_idle();
     }) {
       crate::kernel::execution_host::ignore_unwind(|| drop(payload));

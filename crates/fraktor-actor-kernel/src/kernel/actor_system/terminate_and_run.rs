@@ -15,7 +15,6 @@
 // This file has been modified from the Apache Pekko original.
 
 use crate::kernel::actor_system::{ActorSystem, TerminationFuture};
-use crate::kernel::executor::Executor;
 
 impl ActorSystem {
   /// Starts the end of the system and drives it on the calling context until
@@ -23,13 +22,15 @@ impl ActorSystem {
   ///
   /// An extension of the original: [`terminate`](Self::terminate) only starts
   /// the end, as Pekko's does, and this also does the driving that Pekko's
-  /// dispatcher threads would do. The returned future is complete unless a
-  /// termination hook still waits for an answer that has not arrived. A
+  /// dispatcher threads would do, the work of the dispatcher pools included.
+  /// It returns when no work is left, so the returned future is not complete
+  /// while something waits for an answer that has not arrived: a termination
+  /// hook, or a task of an earlier phase of the coordinated shutdown. A
   /// caller that does not use it sees no change.
   pub fn terminate_and_run(&mut self) -> TerminationFuture {
     let end = self.terminate();
-    self.run_until_idle();
-    Executor::lend(&self.executor, |executor| executor.run_end_until_idle());
+    self.scheduler.fire_due_tasks();
+    self.drain_executor(|executor| executor.run_end_until_idle());
     end
   }
 }

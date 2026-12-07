@@ -90,6 +90,7 @@ pub(super) struct SystemLifecycle {
   system_guardian_phase: SystemGuardianPhase,
   termination_order: TerminationOrder,
   termination_reserved: bool,
+  end_requested: bool,
   terminating_system: bool,
   fatal_delivery: FatalDelivery,
   pending_termination_completion: bool,
@@ -115,6 +116,7 @@ impl SystemLifecycle {
       system_guardian_phase: SystemGuardianPhase::Active,
       termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
+      end_requested: false,
       terminating_system: false,
       fatal_delivery: FatalDelivery::Idle,
       pending_termination_completion: false,
@@ -222,9 +224,21 @@ impl SystemLifecycle {
     self.termination_reserved = true;
   }
 
+  /// Records an explicit request to end the system, which the next drive
+  /// starts without waiting for the work queued before it.
+  pub(super) const fn request_end(&mut self) {
+    self.end_requested = true;
+  }
+
+  /// Returns whether an explicit request to end the system waits to start.
+  pub(super) const fn is_end_requested(&self) -> bool {
+    self.end_requested
+  }
+
   /// Drops a reserved end.
   pub(super) const fn clear_reservation(&mut self) {
     self.termination_reserved = false;
+    self.end_requested = false;
   }
 
   /// Returns whether the ordinary end is being driven right now.

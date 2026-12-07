@@ -116,7 +116,7 @@ fn the_standard_out_logger_returns_while_the_system_shuts_down() {
   if std::env::var_os(CHILD_ENV).is_some() {
     let mut system = ActorSystem::new("StdoutAfterTermination", Arc::new(ChannelBoundary::new()));
     let stream = system.event_stream();
-    drop(system.terminate());
+    drop(system.terminate_and_run());
     stream.publish(Warning::new("test".to_string(), 0, AFTER_TERMINATION));
     return;
   }

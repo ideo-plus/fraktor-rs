@@ -153,10 +153,14 @@ fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
     |executor| executor.stop_user_guardian(),
     |executor| executor.mark_guardian_down(executor.user_guardian()),
     |executor| executor.mark_guardian_down(&executor.root_guardian),
-    |executor| executor.begin_termination(),
+    |executor| {
+      executor.begin_termination();
+      executor.advance_termination();
+    },
     |executor| {
       executor.inner.with(|state| state.lifecycle.order_system_first());
       executor.begin_termination();
+      executor.advance_termination();
     },
     |executor| {
       executor.fatal.store(true, Ordering::Release);
