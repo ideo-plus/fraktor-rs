@@ -48,6 +48,7 @@ const START_LOGGERS_ASK: &str = "startLoggersAskFromATemporaryReplyTest";
 const SILENT_LOGGER: &str = "silentLoggerIsNotStartedTest";
 const WRONG_LOGGER: &str = "wrongLoggerIsNotStartedTest";
 const ANSWERING_LOGGER: &str = "answeringLoggerStartsTest";
+const START_LOGGERS_DEBUG: &str = "startLoggersPublishesDebugTest";
 
 struct Parent;
 struct Child;
@@ -177,6 +178,13 @@ enum LoggerLevel {
   At { level: Level },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(tag = "tag")]
+enum StartDebug {
+  LoggerStarted,
+  DefaultLoggersStarted,
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Observation {
@@ -186,6 +194,7 @@ struct Observation {
   asked_from: BTreeSet<Asker>,
   start: Outcome,
   warned: bool,
+  start_debugs: BTreeSet<StartDebug>,
 }
 
 type Mutant = RunMutant<'static, Observation>;
@@ -198,11 +207,13 @@ struct World {
   asks: mpsc::Receiver<Option<ActorRef>>,
   answer: Arc<spin::Mutex<Answer>>,
   warnings: mpsc::Receiver<()>,
+  debugs: mpsc::Receiver<StartDebug>,
   delivered: Vec<Recipient>,
   senders: BTreeSet<Sender>,
   asked_from: BTreeSet<Asker>,
   start: Outcome,
   warned: bool,
+  start_debugs: BTreeSet<StartDebug>,
 }
 
 impl World {
@@ -240,6 +251,24 @@ impl World {
       }
     });
     stream.subscribe(Some(warning_recorder), EventClass::of::<Warning>());
+    let expected_source = format!("EventStream({})", system.dead_letters().path().root().address());
+    let (debug_tx, debugs) = mpsc::channel();
+    let debug_recorder = system.function_ref("start_debugs", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(debug) = message.downcast_ref::<Debug>() {
+        if debug.log_source() == expected_source {
+          match debug.message() {
+            | "logger Logger started" => {
+              debug_tx.send(StartDebug::LoggerStarted).expect("the replay is still recording debugs")
+            },
+            | "Default Loggers started" => {
+              debug_tx.send(StartDebug::DefaultLoggersStarted).expect("the replay is still recording debugs")
+            },
+            | _ => {},
+          }
+        }
+      }
+    });
+    stream.subscribe(Some(debug_recorder), EventClass::of::<Debug>());
     Self {
       system,
       stream,
@@ -248,11 +277,13 @@ impl World {
       asks,
       answer,
       warnings,
+      debugs,
       delivered: Vec::new(),
       senders: BTreeSet::new(),
       asked_from: BTreeSet::new(),
       start: Outcome::NoStart,
       warned: false,
+      start_debugs: BTreeSet::new(),
     }
   }
 
@@ -298,6 +329,7 @@ impl World {
     }
     self.delivered.sort_unstable();
     self.warned = self.warnings.try_iter().count() > 0;
+    self.start_debugs = self.debugs.try_iter().collect();
     self.asked_from.clear();
     let logger = &self.recipients[Recipient::Logger as usize];
     for from in self.asks.try_iter().collect::<Vec<_>>() {
@@ -344,6 +376,7 @@ impl State<SubscriptionDriver> for Observation {
       asked_from: world.asked_from.clone(),
       start: world.start,
       warned: world.warned,
+      start_debugs: world.start_debugs.clone(),
     })
   }
 }
@@ -412,6 +445,12 @@ fn a_logger_that_answers_starts() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
+fn start_default_loggers_publishes_start_debug_events() {
+  replay(START_LOGGERS_DEBUG);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn event_stream_subscriptions_reject_each_mutant() {
   assert_rejects_run_mutants(
     SPEC,
@@ -463,6 +502,17 @@ fn event_stream_subscriptions_reject_each_mutant() {
         run: SILENT_LOGGER,
         at: "StartSilentLogger",
         differs: |model, rust| model.start == Outcome::Started && rust.start == Outcome::NotStarted,
+      },
+      Mutant {
+        name: "start-without-debug",
+        from: "startDebugs: Set(LoggerStarted, DefaultLoggersStarted)",
+        to: "startDebugs: Set()",
+        run: START_LOGGERS_DEBUG,
+        at: "StartLoggers",
+        differs: |model, rust| {
+          model.start_debugs.is_empty()
+            && rust.start_debugs == BTreeSet::from([StartDebug::LoggerStarted, StartDebug::DefaultLoggersStarted])
+        },
       },
     ],
     SubscriptionDriver::default,

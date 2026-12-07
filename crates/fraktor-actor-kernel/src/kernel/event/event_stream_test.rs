@@ -717,3 +717,59 @@ fn start_default_loggers_times_out_once_the_system_is_idle_without_a_blocking_wa
     )]
   );
 }
+
+/// Pekko's `addLogger` publishes `Debug(logName, this.getClass, "logger " + name + " started")`
+/// (`event/Logging.scala:240`) and `startDefaultLoggers` publishes
+/// `Debug(logName, this.getClass, "Default Loggers started")` (`event/Logging.scala:177`) (#2026).
+#[test]
+fn start_default_loggers_publishes_logger_started_and_default_loggers_started_debug() {
+  let mut world = LoggerStartWorld::new("DebugLoggerStart");
+  let (debugs_to, debugs) = mpsc::channel();
+  let recorder = world.system.function_ref("debugs", move |_: Option<&ActorRef>, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      debugs_to.send((String::from(debug.log_source()), debug.log_class(), String::from(debug.message()))).ok();
+    }
+  });
+  world.stream.subscribe(Some(recorder), LogLevel::Debug.event_class());
+  let answering = world.logger(Some("LoggerInitialized"));
+  let name = String::from(answering.path().name());
+
+  world.stream.start_default_loggers(core::slice::from_ref(&answering), LogLevel::Info).expect("the logger starts");
+  world.system.run_until_idle();
+
+  let source = world.log_source();
+  let seen: Vec<(String, i32, String)> = debugs.try_iter().collect();
+  assert_eq!(
+    seen,
+    vec![
+      (source.clone(), super::DEBUG_LOG_CLASS, format!("logger {name} started")),
+      (source, super::DEBUG_LOG_CLASS, String::from("Default Loggers started")),
+    ]
+  );
+}
+
+/// When the second logger fails to start, `addLogger` has already published
+/// `logger <first> started`, and `Default Loggers started` is not published
+/// (`event/Logging.scala:177, 240`) (#2026).
+#[test]
+fn start_default_loggers_does_not_publish_default_loggers_started_on_failure() {
+  let mut world = LoggerStartWorld::new("DebugLoggerPartialStart");
+  let (debugs_to, debugs) = mpsc::channel();
+  let recorder = world.system.function_ref("debugs", move |_: Option<&ActorRef>, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      debugs_to.send((String::from(debug.log_source()), String::from(debug.message()))).ok();
+    }
+  });
+  world.stream.subscribe(Some(recorder), LogLevel::Debug.event_class());
+  let answering = world.logger(Some("LoggerInitialized"));
+  let wrong = world.logger(Some("bad"));
+  let first_name = String::from(answering.path().name());
+
+  let started = world.stream.start_default_loggers(&[answering, wrong], LogLevel::Info);
+  world.system.run_until_idle();
+
+  assert!(started.is_err());
+  let source = world.log_source();
+  let seen: Vec<(String, String)> = debugs.try_iter().collect();
+  assert_eq!(seen, vec![(source, format!("logger {first_name} started"))]);
+}
