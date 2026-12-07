@@ -17,10 +17,14 @@
 use core::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent, LogLevel};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings, Props, Terminated};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorIdentity, DebugSettings, Identify, Props, Terminated,
+};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -633,4 +637,44 @@ fn parent_logs_started_before_now_supervising_a_child_from_pre_start() {
     .map(|event| event.message.split(' ').next().unwrap().to_string())
     .collect();
   assert_eq!(from_parent, vec!["started".to_string(), "now".to_string()]);
+}
+
+/// Pekko's `ActorCell.publish` drops what the event stream throws
+/// (ActorCell.scala:747-750), so a synchronously called `Debug` subscriber
+/// that fails on each lifecycle record of an actor - `started`, `now watched
+/// by`, `stopping`, `stopped` - fails neither that actor's start and stop nor
+/// the system: the watcher learns of the stop and a later actor still
+/// answers (#1515).
+#[test]
+fn a_failing_debug_subscriber_fails_neither_the_lifecycle_nor_the_system() {
+  const TIMEOUT: Duration = Duration::from_secs(3);
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
+    "lifecycleFailingSubscriber",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+    Arc::new(UnwindCatcher),
+  );
+  system.event_stream().set_log_level(LogLevel::Debug);
+  let mut probe = fraktor_testkit::test_kit::TestProbe::new(&mut system);
+  let source = system.dead_letters().path().parent().with_child("user").with_child("target").to_string();
+  let failing_source = source.clone();
+  let failing = system.function_ref("failingDebugSubscriber", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == failing_source) {
+      panic!("the Debug subscriber fails");
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(failing), EventClass::of::<Debug>()));
+
+  let target = system.actor_of_named(Props::new(|| LeafActor), "target").expect("the target starts");
+  assert_eq!(target.path().to_string(), source);
+  probe.watch(&target);
+  system.stop(&target);
+  let terminated = probe.expect_msg_terminated_within(TIMEOUT);
+  assert_eq!(terminated.target(), &target);
+
+  let later = system.actor_of(Props::new(|| LeafActor));
+  later.tell(Identify::new(1_i32), probe.ref_handle());
+  let answer = probe.fish_for_message(TIMEOUT, |message| message.is::<ActorIdentity>());
+  assert_eq!(answer.downcast_ref::<ActorIdentity>().and_then(ActorIdentity::actor_ref), Some(&later));
 }

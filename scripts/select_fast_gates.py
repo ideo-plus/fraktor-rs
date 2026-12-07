@@ -22,7 +22,7 @@ GATE_INPUTS = {
         "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", ".takt/*",
         ".github/workflows/*",
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
-        "scripts/check_pr.sh", "scripts/check_pr_queue*.py", "scripts/select_rust_scope*.py",
+        "scripts/check_pr.sh", "scripts/check_pr_entry_test.py", "scripts/select_rust_scope*.py",
         "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
@@ -31,6 +31,7 @@ GATE_INPUTS = {
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
+        "scripts/check_test_files_run*.py", "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
@@ -94,6 +95,7 @@ PYTHON_TESTS = (
         "ledger/*", ".takt/*", ".github/workflows/*", ".gitignore", "crates/*",
         "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
     )),
+    PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
     PythonTest("ledger/tools/retired_lineage_test.py", yaml=True),
     PythonTest("ledger/tools/reverify_against_test.py", yaml=True),
     PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),
@@ -114,14 +116,13 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
     )),
-    PythonTest("scripts/check_pr_queue_test.py", yaml=False, inputs=(
-        "scripts/check_pr_queue*.py",
-    )),
+    PythonTest("scripts/check_pr_entry_test.py", yaml=False),
     PythonTest("scripts/select_rust_scope_test.py", yaml=False),
     PythonTest("scripts/compare_test_runs_test.py", yaml=False),
     PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
     PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(
-        "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py", "scripts/mbt_test_selection.py",
+        "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py", "scripts/mbt_registry_fixture.py",
+        "scripts/mbt_test_selection.py",
     )),
     PythonTest("scripts/bug_pr_shift_left_test.py", yaml=False),
     PythonTest("scripts/mbt_registry_test.py", yaml=False),
@@ -129,6 +130,13 @@ PYTHON_TESTS = (
     PythonTest("scripts/workflow_triggers_test.py", yaml=True),
     PythonTest("scripts/check_workflows_test.py", yaml=True),
     PythonTest("scripts/check_workflows.py", yaml=True),
+    PythonTest("scripts/actor_internal_hook_test.py", yaml=False, inputs=(
+        "scripts/actor_internal_hook_test.py", "crates/*", "Cargo.toml", "Cargo.lock",
+    )),
+    PythonTest("tools/license-headers/license_headers_cli_test.py", yaml=False),
+    PythonTest("tools/opencode-router/opencode_router_test.py", yaml=False, inputs=("tools/opencode-router/*",)),
+    PythonTest("scripts/check_test_files_run_test.py", yaml=False),
+    PythonTest("scripts/check_test_files_run.py", yaml=False),
 )
 
 

@@ -10,11 +10,19 @@
 # At most the number in ~/.config/heavy-queue/slots (default 3) of heavy runs
 # proceed at once on the machine; the rest wait in order and print their
 # position. Changing that file changes the limit for the runs already waiting.
-# FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. The queue
-# (scripts/check_pr_queue.py, installed on the machine as heavy-queue) is shared
-# with the other heavy jobs on the machine, and a run waits while a
-# `heavy-queue run --exclusive` measurement runs.
-# `python3 scripts/check_pr_queue.py status` lists the running and waiting runs.
+# FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. A run waits through
+# the machine's `heavy-queue run` (j5ik2o/heavy-queue, installed by its
+# scripts/install.sh), so the queue is shared with the other heavy jobs on the
+# machine and judged by its resident decider; a run waits while a
+# `heavy-queue run --exclusive` measurement runs. Without heavy-queue on PATH it
+# stops and says where to get it (#1657).
+# `heavy-queue status` lists the running and waiting runs.
+#
+# Where heavy-queue-remote-check is on PATH, the run goes to a throwaway
+# container on a Spark host instead, and only committed history is sent; it
+# falls back to the Mac's queue (with FRAKTOR_CHECK_PR_LOCAL=1) for uncommitted
+# files, an unreachable or busy host, low memory, or a run cut short (#1626).
+# FRAKTOR_CHECK_PR_LOCAL=1 bash scripts/check_pr.sh runs on the Mac directly.
 #
 # Usage:
 #   bash scripts/check_pr.sh [--all]
@@ -36,6 +44,13 @@ done
 if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   python3 scripts/local_rust_pause_guard.py
 
+  # A machine with heavy-queue-remote-check (j5ik2o/heavy-queue, remote-check/)
+  # runs this script for HEAD in a throwaway container on a Spark host. When it
+  # cannot, it comes back here with FRAKTOR_CHECK_PR_LOCAL=1 (#1626).
+  if [ -z "${FRAKTOR_CHECK_PR_LOCAL:-}" ] && command -v heavy-queue-remote-check >/dev/null 2>&1; then
+    exec heavy-queue-remote-check --repo "$repo_root" "$@"
+  fi
+
   if ! command -v cargo >/dev/null 2>&1; then
     echo "error: 'cargo' is required for Rust gates. Install Rust (rustup) and rerun: bash scripts/check_pr.sh" >&2
     exit 2
@@ -47,7 +62,11 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   fi
 
   export FRAKTOR_CHECK_PR_QUEUED=1
-  exec python3 scripts/check_pr_queue.py run -- bash "$repo_root/scripts/check_pr.sh" "$@"
+  if command -v heavy-queue >/dev/null 2>&1; then
+    exec heavy-queue run -- bash "$repo_root/scripts/check_pr.sh" "$@"
+  fi
+  echo "error: heavy-queue is not on PATH. Install it from j5ik2o/heavy-queue (bash scripts/install.sh there) and rerun: bash scripts/check_pr.sh" >&2
+  exit 2
 fi
 
 python3 scripts/local_rust_pause_guard.py
@@ -159,13 +178,6 @@ syn_checker() {
       printf '%s\n' "$output" >&2
       exit 1
     fi
-  done
-
-  # lock-callback is off by default while main still has violations (#1266).
-  # Its violations are listed as warnings and do not fail the gates.
-  stage "syn checker warnings (lock-callback, not a gate)"
-  for dir in "${crate_dirs[@]}"; do
-    cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
   done
 }
 

@@ -1,4 +1,5 @@
 mod fn_context;
+mod lowering;
 mod scan;
 mod user_call;
 
@@ -25,12 +26,6 @@ pub(crate) struct LockCallback;
 impl Rule for LockCallback {
   fn id(&self) -> &'static str {
     "lock-callback"
-  }
-
-  /// Off until the violations on main are fixed (#1266). CI runs it as a
-  /// warning with `--rules lock-callback`.
-  fn default_enabled(&self) -> bool {
-    false
   }
 
   fn check(&self, file: &SourceFile, _cx: &CheckContext<'_>, sink: &mut Sink) {

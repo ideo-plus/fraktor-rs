@@ -114,7 +114,7 @@ impl UserCode {
     };
     // The probe's own guard is dropped before the ack, so the driver never
     // sees it as the caller's lock.
-    let holds_lock = index.table.try_lock().is_none();
+    let holds_lock = index.table.try_with(|_| ()).is_none();
     self.ack(Ack::InUserCode { holds_lock });
     while let Some(cmd) = self.recv() {
       match cmd {
@@ -264,7 +264,7 @@ impl State<IndexDriver> for IndexState {
     // The worker is parked between steps; with the fix it never holds the
     // lock then. Reading through `try_lock` keeps a held lock from hanging
     // the replay.
-    let Some(table) = driver.index.table.try_lock().map(|current| Arc::clone(&current)) else {
+    let Some(table) = driver.index.table.try_with(|current| Arc::clone(current)) else {
       return Err(std::io::Error::other("the index's lock is held between steps").into());
     };
     Ok(Self {

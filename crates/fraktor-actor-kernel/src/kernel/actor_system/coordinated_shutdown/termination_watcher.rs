@@ -31,7 +31,8 @@ use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::scheduler::{Cancellable, FnSchedulerTask};
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell};
+use fraktor_actor_port::sync::LockFactory;
 
 /// One task's wait for the end of an actor.
 #[derive(Default)]
@@ -41,18 +42,20 @@ struct Waiting {
   timer: Option<Arc<dyn Cancellable>>,
 }
 
-type Waiter = Arc<spin::Mutex<Waiting>>;
+type Waiter = Arc<LockCell<Waiting>>;
 
 /// Ends `waiter` with `outcome` unless it has ended, and wakes its task
 /// after the lock is released. Returns whether `outcome` was kept.
 fn settle(waiter: &Waiter, outcome: Result<(), TimeoutException>) -> bool {
-  let (waker, timer) = {
-    let mut waiting = waiter.lock();
+  let taken = waiter.with(|waiting| {
     if waiting.outcome.is_some() {
-      return false;
+      return None;
     }
     waiting.outcome = Some(outcome);
-    (waiting.waker.take(), waiting.timer.take())
+    Some((waiting.waker.take(), waiting.timer.take()))
+  });
+  let Some((waker, timer)) = taken else {
+    return false;
   };
   if let Some(timer) = timer {
     timer.cancel();
@@ -75,13 +78,14 @@ fn arm_timeout(system: &WeakActorSystem, actor: &ActorRef, timeout: Duration, wa
     settle(&expired, Err(TimeoutException::new(message.clone())));
   }));
   if let Ok(timer) = system.scheduler().schedule_once(timeout, task, system.default_task_executor()) {
-    let mut waiting = waiter.lock();
-    if waiting.outcome.is_none() {
-      waiting.timer = Some(timer);
-      return;
+    let refused =
+      waiter.with(|waiting| if waiting.outcome.is_none() { Err(waiting.timer.replace(timer)) } else { Ok(timer) });
+    match refused {
+      | Ok(timer) => {
+        timer.cancel();
+      },
+      | Err(replaced) => drop(replaced),
     }
-    drop(waiting);
-    timer.cancel();
   }
 }
 
@@ -111,8 +115,8 @@ impl Watched {
 const REMOTE_WATCHER_NAME: &str = "coordinatedShutdownTerminationWatcher";
 
 /// Ends the tasks waiting for `actor`, after the table's lock is released.
-fn actor_ended(watched: &spin::Mutex<Watched>, actor: &ActorRef) {
-  let waiters = watched.lock().ended(actor);
+fn actor_ended(watched: &LockCell<Watched>, actor: &ActorRef) {
+  let waiters = watched.with(|watched| watched.ended(actor));
   for waiter in &waiters {
     settle(waiter, Ok(()));
   }
@@ -132,17 +136,19 @@ fn actor_ended(watched: &spin::Mutex<Watched>, actor: &ActorRef) {
 /// it, by a function reference under `/system` that receives its
 /// `Terminated`.
 pub(crate) struct TerminationWatcher {
-  watched: Arc<spin::Mutex<Watched>>,
-  listening: spin::Mutex<bool>,
-  remote_watcher: spin::Mutex<Option<ActorRef>>,
+  locks: &'static dyn LockFactory,
+  watched: Arc<LockCell<Watched>>,
+  listening: LockCell<bool>,
+  remote_watcher: LockCell<Option<ActorRef>>,
 }
 
 impl TerminationWatcher {
-  pub(crate) fn new() -> Self {
+  pub(crate) fn new(locks: &'static dyn LockFactory) -> Self {
     Self {
-      watched: Arc::new(spin::Mutex::new(Watched::default())),
-      listening: spin::Mutex::new(false),
-      remote_watcher: spin::Mutex::new(None),
+      locks,
+      watched: Arc::new(LockCell::new(locks.new_lock(), "TerminationWatcher::watched", Watched::default())),
+      listening: LockCell::new(locks.new_lock(), "TerminationWatcher::listening", false),
+      remote_watcher: LockCell::new(locks.new_lock(), "TerminationWatcher::remote_watcher", None),
     }
   }
 
@@ -155,9 +161,9 @@ impl TerminationWatcher {
     timeout: Duration,
   ) -> impl Future<Output = Result<(), Box<dyn Error + Send + Sync>>> + Send + 'static {
     self.listen(system);
-    let waiter: Waiter = Arc::new(spin::Mutex::new(Waiting::default()));
-    let seen = {
-      let mut watched = self.watched.lock();
+    let waiter: Waiter =
+      Arc::new(LockCell::new(self.locks.new_lock(), "TerminationWatcher::waiter", Waiting::default()));
+    let seen = self.watched.with(|watched| {
       let seen = watched.terminated.contains(actor);
       if !seen {
         match watched.waiting.iter_mut().find(|(waited, _)| waited == actor) {
@@ -166,7 +172,7 @@ impl TerminationWatcher {
         }
       }
       seen
-    };
+    });
     if seen {
       settle(&waiter, Ok(()));
     } else {
@@ -185,13 +191,15 @@ impl TerminationWatcher {
       }
     }
     poll_fn(move |context| {
-      let mut waiting = waiter.lock();
-      match waiting.outcome.take() {
+      let waker = context.waker().clone();
+      let (outcome, unused) = waiter.with(|waiting| match waiting.outcome.take() {
+        | Some(outcome) => (Some(outcome), Some(waker)),
+        | None => (None, waiting.waker.replace(waker)),
+      });
+      drop(unused);
+      match outcome {
         | Some(outcome) => Poll::Ready(outcome.map_err(|timeout| Box::new(timeout) as Box<dyn Error + Send + Sync>)),
-        | None => {
-          waiting.waker = Some(context.waker().clone());
-          Poll::Pending
-        },
+        | None => Poll::Pending,
       }
     })
   }
@@ -199,7 +207,7 @@ impl TerminationWatcher {
   /// Returns the function reference that watches the actors of other
   /// systems, creating it on the first use.
   fn remote_watcher(&self, system: &WeakActorSystem) -> ActorRef {
-    if let Some(watcher) = self.remote_watcher.lock().clone() {
+    if let Some(watcher) = self.remote_watcher.with(|watcher| watcher.clone()) {
       return watcher;
     }
     let watched = Arc::clone(&self.watched);
@@ -208,17 +216,18 @@ impl TerminationWatcher {
         actor_ended(&watched, terminated.target());
       }
     });
-    self.remote_watcher.lock().get_or_insert(watcher).clone()
+    let (kept, unused) = self.remote_watcher.with(|slot| match slot {
+      | Some(kept) => (kept.clone(), Some(watcher)),
+      | None => (slot.insert(watcher).clone(), None),
+    });
+    drop(unused);
+    kept
   }
 
   /// Registers the termination callback on the first use.
   fn listen(&self, system: &WeakActorSystem) {
-    {
-      let mut listening = self.listening.lock();
-      if *listening {
-        return;
-      }
-      *listening = true;
+    if self.listening.with(|listening| core::mem::replace(listening, true)) {
+      return;
     }
     let watched = Arc::clone(&self.watched);
     system.on_termination(move |actor: &ActorRef| actor_ended(&watched, actor));

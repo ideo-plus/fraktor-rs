@@ -213,3 +213,51 @@ fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
   assert!(matches!(result, Ok(true)), "looking at the ask gets its expiry, not the panic");
   assert_eq!(received.lock().unwrap().len(), 1, "the panic did not stop the next recipient's expiry");
 }
+
+/// Ends the ask held by `future` with `outcome` straight through its reply
+/// address, as a reply or a stop that looked at the deadline before it passed
+/// and records its outcome after.
+fn end_after_the_deadline(future: &super::AskHandle, outcome: super::ReplyOutcome) {
+  let reply = future.reply.clone().expect("the ask has a reply address");
+  assert!(reply.finish(outcome), "the ask was pending");
+}
+
+fn timed_out(future: &super::AskHandle) -> bool {
+  matches!(future.slot.lock().outcome, Some(super::AskOutcome::TimedOut(_)))
+}
+
+#[test]
+fn a_reply_recorded_after_the_deadline_ends_the_ask_as_timed_out() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  advance_manual_clock(TIMEOUT);
+
+  end_after_the_deadline(&future, super::ReplyOutcome::Reply(Message::new("late")));
+
+  assert!(timed_out(&future), "the reply came after the deadline");
+}
+
+#[test]
+fn a_stop_recorded_after_the_deadline_ends_the_ask_as_timed_out() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  advance_manual_clock(TIMEOUT);
+
+  end_after_the_deadline(&future, super::ReplyOutcome::Stopped);
+
+  assert!(timed_out(&future), "the stop came after the deadline");
+}
+
+#[test]
+fn a_reply_recorded_before_the_deadline_keeps_the_reply() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = ask_held(&responder);
+  advance_manual_clock(TIMEOUT - Duration::from_nanos(1));
+
+  end_after_the_deadline(&future, super::ReplyOutcome::Reply(Message::new("in time")));
+
+  assert!(matches!(future.slot.lock().outcome, Some(super::AskOutcome::Reply { .. })), "the reply came in time");
+}

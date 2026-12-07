@@ -52,6 +52,10 @@ impl ShardBoundary for TokioBoundary {
     std::process::exit(-1)
   }
 
+  fn user_name(&self) -> Option<String> {
+    fraktor_actor_adaptor_std::user_name()
+  }
+
   fn monotonic_time(&self) -> Option<Duration> {
     Some(self.wait_clock.monotonic())
   }

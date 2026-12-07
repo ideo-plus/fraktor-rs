@@ -39,6 +39,13 @@ on:
         default: ""
 
 env:
+  # The factor the test kits dilate their waits by (#1586), Pekko's
+  # pekko.test.timefactor. Tests are written with times that pass locally at
+  # the default of 1. The GitHub and self-hosted runners ran the tests of
+  # `cargo test` in the same 145 s on 2026-12-06, so both get the same factor.
+  # Pekko v2.0.0's CI sets 2 and leaves its timing tests out; fraktor runs
+  # them, so they must hold at this factor too.
+  FRAKTOR_TEST_TIME_FACTOR: "3"
   MBT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.syn-check-base }}
 
 jobs:
@@ -280,24 +287,6 @@ jobs:
           for dir in crates/*/; do
             cargo run --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}"
           done
-      # lock-callback is off by default while main still has violations
-      # (#1266, tools/syn-check/notes/lock-callback.md). It runs here as a
-      # warning: the violations go to the job summary and the step never
-      # fails the job.
-      - name: syn checker warnings (lock-callback)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          {
-            echo '### syn-check lock-callback（警告、#1266）'
-            echo
-            echo '```text'
-            for dir in crates/*/; do
-              cargo run --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --rules lock-callback --format text "${dir%/}" || true
-            done
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
       # Lists the `pub` items this PR adds, in the job summary, so that the
       # items of PRs merged in parallel can be checked for overlap (#279).
       # It only reports: it never fails the job. The checkout is the test
@@ -312,7 +301,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
           uv run python3 scripts/pub_api_diff.py --base "$BASE_SHA" --head HEAD --summary "$GITHUB_STEP_SUMMARY"
-      # Every replay of mbt-replays.json that names this job must be selected
+      # Every replay of mbt-replays/ that names this job must be selected
       # by its step, from the lists the wrapped cargo test commands left (#922).
       - name: MBT replays are selected
         if: ${{ !cancelled() }}
@@ -512,7 +501,7 @@ jobs:
       # the check of the replays at the end of the job (#922).
       - name: kernel unit tests with the blocking waits (#950)
         run: python3 scripts/mbt_test_selection.py --job kernel-no-std run --step "kernel unit tests with the blocking waits (#950)" -- cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api
-      # Every replay of mbt-replays.json that names this job must be selected
+      # Every replay of mbt-replays/ that names this job must be selected
       # by its step, from the lists the wrapped cargo test commands left (#922).
       - name: MBT replays are selected
         if: ${{ !cancelled() }}

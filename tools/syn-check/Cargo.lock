@@ -104,7 +104,12 @@ dependencies = [
  "quote",
  "serde_json",
  "syn 2.0.119",
+ "syn-check-judge",
 ]
+
+[[package]]
+name = "syn-check-judge"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

@@ -1,0 +1,102 @@
+import SynCheck.Judge
+open Aeneas Aeneas.Std Result
+
+/-! What each function of the translated engine computes, written as plain functions on lists.
+`Refine` proves that the engine computes these for every rule; `Properties` proves what they
+mean for the rule `LOCK_CALLBACK`. -/
+
+namespace syn_check_judge.model
+open syn_check_judge replaced_drop
+
+def sameTrait : Trait → Trait → Bool
+  | .Fn, .Fn | .FnMut, .FnMut | .FnOnce, .FnOnce => true
+  | _, _ => false
+
+def sameKind : BindingKind → BindingKind → Bool
+  | .Guard, .Guard | .BorrowedGuard, .BorrowedGuard | .ClosureLiteral, .ClosureLiteral
+  | .SectionPlace, .SectionPlace | .Value, .Value => true
+  | _, _ => false
+
+def closure (rule : Rule) (t : Trait) : Bool := rule.closure_traits.val.any (sameTrait · t)
+
+def guardKind (rule : Rule) (k : BindingKind) : Bool := rule.guard_kinds.val.any (sameKind · k)
+
+def boundsHaveClosure (rule : Rule) (bs : List Trait) : Bool := bs.any (closure rule)
+
+def genericMatches (rule : Rule) (n : U32) (g : Generic) : Bool :=
+  decide (g.«name» = n) && boundsHaveClosure rule g.bounds.val
+
+def genericIsClosure (rule : Rule) (gs : List Generic) (n : U32) : Bool :=
+  gs.any (genericMatches rule n)
+
+def nodeIsForeign (rule : Rule) (cx : Context) : TyNode → Bool
+  | .TraitObject => rule.trait_objects
+  | .Ident n => genericIsClosure rule cx.generics.val n
+  | .Bound t => closure rule t
+  | .Other => false
+
+def tyHoldsForeign (rule : Rule) (cx : Context) (ty : List TyNode) : Bool :=
+  ty.any (nodeIsForeign rule cx)
+
+def declMatches (rule : Rule) (cx : Context) (n : U32) (d : FieldDecl) : Bool :=
+  decide (d.«name» = n) && tyHoldsForeign rule cx d.ty.val
+
+def fieldHoldsForeign (rule : Rule) (cx : Context) (n : U32) : Bool :=
+  cx.fields.val.any (declMatches rule cx n)
+
+def firstForeign (rule : Rule) (cx : Context) (fs : List U32) : Option U32 :=
+  fs.find? (fieldHoldsForeign rule cx)
+
+def foreignStep (rule : Rule) (cx : Context) : Step → Option U32
+  | .Field n => if fieldHoldsForeign rule cx n then some n else none
+  | _ => none
+
+def foreignOnTheWay (rule : Rule) (cx : Context) (steps : List Step) : Option U32 :=
+  steps.findSome? (foreignStep rule cx)
+
+def parenOrGroup : Step → Bool
+  | .Paren | .Group => true
+  | _ => false
+
+def rootNotOther : Root → Bool
+  | .Other => false
+  | _ => true
+
+def bare (p : Place) : Bool := p.steps.val.all parenOrGroup && rootNotOther p.root
+
+def placeStep : Step → Bool
+  | .Field _ | .Unnamed | .Index | .Deref | .Paren => true
+  | _ => false
+
+instance : Inhabited Binding := ⟨{ «name» := none, kind := .Value, fields := alloc.vec.Vec.new U32 }⟩
+
+/-- The last of the first `i` bindings named `n`. Callers pass `i ≤ bs.length` (the engine passes
+the length itself); past the end, `bs[i]!` reads the default binding, which has no name. -/
+def innermost (bs : List Binding) (n : U32) : Nat → Option Nat
+  | 0 => none
+  | i + 1 => if bs[i]!.«name» = some n then some i else innermost bs n i
+
+def rootBinding (rule : Rule) (cx : Context) : Root → Option Nat
+  | .Ident n =>
+    match innermost cx.bindings.val n cx.bindings.length with
+    | some b => if guardKind rule cx.bindings.val[b]!.kind then some b else none
+    | none => none
+  | _ => none
+
+def writtenBinding (rule : Rule) (cx : Context) (p : Place) : Option Nat :=
+  if bare p then none
+  else if p.steps.val.all placeStep then rootBinding rule cx p.root
+  else none
+
+def foreignThroughGuard (rule : Rule) (cx : Context) (p : Place) : Option U32 :=
+  match writtenBinding rule cx p with
+  | none => none
+  | some b => firstForeign rule cx cx.bindings.val[b]!.fields.val
+
+def judge (rule : Rule) (cx : Context) (a : Assign) : Option U32 :=
+  if rule.only_while_live && !a.live then none
+  else match foreignOnTheWay rule cx a.place.steps.val with
+    | some n => some n
+    | none => if rule.through_bound_guards then foreignThroughGuard rule cx a.place else none
+
+end syn_check_judge.model

@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-actor/specs/switch.qnt",
+  "source": "crates/fraktor-actor-kernel/src/kernel/switch/switch_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::switch::switch_value::tests::switch_mbt_test::switch_mbt"
+}

@@ -40,6 +40,7 @@ use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::setup::Setup;
 
 use super::ActorSystem;
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::tests::ChannelBoundary;
 
 /// The stage 4b red unit tests (design of #234, section 11.13.12).
@@ -884,7 +885,7 @@ impl Actor for PanicsOnRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     panic!("simulated failure of postRestart");
   }
 }
@@ -1006,7 +1007,7 @@ impl Actor for CountsPostStopAndPanicsOnRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     panic!("simulated failure of postRestart");
   }
 
@@ -1224,7 +1225,7 @@ impl Actor for CountsLifecycleHooks {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -1632,7 +1633,7 @@ impl Actor for ReportsItsOwnLiveness {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("post_restart", context.is_terminated(&me)));
   }
@@ -1662,7 +1663,7 @@ impl Actor for StartsLiveChild {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("post_restart", context.is_terminated(&me)));
   }
@@ -1869,7 +1870,7 @@ impl Actor for CountsSupervisorRestarts {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -2111,7 +2112,7 @@ impl Actor for StartsKidUnderPanickingDecider {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -2178,7 +2179,7 @@ impl Actor for RecordsRestartOrder {
     self.order.lock().unwrap().push(self.label);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.order.lock().unwrap().push("restarted");
   }
 }
@@ -2374,7 +2375,7 @@ impl Actor for KeepsChildrenOnRestart {
   ) {
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -2630,7 +2631,7 @@ impl Actor for CountsRestarts {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -3309,4 +3310,27 @@ fn a_death_during_a_release_of_held_deaths_waits_behind_them() {
   assert!(first_last.is_some() && second_first.is_some() && third_terminated.is_some(), "records: {records:?}");
   assert!(first_last < second_first, "the second death was handed over inside the first one's handling: {records:?}");
   assert!(second_first < third_terminated, "the later death overtook a held one: {records:?}");
+}
+
+#[test]
+fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
+  use crate::kernel::actor::logging::{Info, LogEvent, LogLevel};
+  use crate::kernel::event::EventClass;
+
+  let mut system = system("LogConfiguration");
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let logs = Arc::clone(&seen);
+  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+    logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()));
+
+  system.log_configuration();
+  system.run_until_idle();
+
+  let logs = seen.lock().unwrap();
+  assert_eq!(logs.len(), 1);
+  assert_eq!(logs[0].level(), LogLevel::Info);
+  assert_eq!(logs[0].log_source(), "org.apache.pekko.actor.ActorSystemImpl(LogConfiguration)");
+  assert_eq!(logs[0].message(), system.settings().to_string());
 }

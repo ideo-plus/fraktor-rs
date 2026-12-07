@@ -44,7 +44,8 @@ use crate::kernel::extension::Extension;
 use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, Scheduler, TaskExecutor};
-use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::sync::{Arc, LockCell, Weak};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "coordinated_shutdown_value_test.rs"]
@@ -90,21 +91,22 @@ impl CoordinatedShutdown {
     scheduler: Arc<dyn Scheduler>,
     executor: Arc<dyn TaskExecutor>,
     log: ShutdownLog,
+    locks: &'static dyn LockFactory,
   ) -> Self {
     let shared = Arc::new_cyclic(|this| Shared {
       this: this.clone(),
       settings,
-      registry: Arc::new(TaskRegistry::new()),
-      reason: spin::Mutex::new(None),
-      completion: CoordinatedShutdownFuture::new(),
-      driver: spin::Mutex::new(Driver::default()),
+      registry: Arc::new(TaskRegistry::new(locks)),
+      reason: LockCell::new(locks.new_lock(), "CoordinatedShutdown::reason", None),
+      completion: CoordinatedShutdownFuture::new(locks),
+      driver: LockCell::new(locks.new_lock(), "CoordinatedShutdown::driver", Driver::default()),
       scheduler,
       executor,
       log,
       terminates_system: AtomicBool::new(false),
-      termination_panic: spin::Mutex::new(None),
-      system: spin::Mutex::new(None),
-      termination_watcher: TerminationWatcher::new(),
+      termination_panic: LockCell::new(locks.new_lock(), "CoordinatedShutdown::termination_panic", None),
+      system: LockCell::new(locks.new_lock(), "CoordinatedShutdown::system", None),
+      termination_watcher: TerminationWatcher::new(locks),
     });
     Self { shared }
   }
@@ -133,11 +135,12 @@ impl CoordinatedShutdown {
   /// run has taken its inputs, as the call that terminated the system did
   /// before the shutdown ran it.
   pub(crate) fn init(&self, system: WeakActorSystem, when_terminated: TerminationFuture) {
-    *self.shared.system.lock() = Some(system.clone());
+    let replaced = self.shared.system.with(|slot| slot.replace(system.clone()));
+    drop(replaced);
     let shared = self.shared.this.clone();
     let added = self.add_task(PHASE_ACTOR_SYSTEM_TERMINATE, "terminate-system", move || {
       let terminating = shared.upgrade().is_some_and(|shared| {
-        let reason = shared.reason.lock().clone();
+        let reason = shared.reason.with(|reason| reason.clone());
         shared.settings.terminate_actor_system(reason.as_deref())
       });
       // The system ends when the task is first polled, after every task of
@@ -149,7 +152,8 @@ impl CoordinatedShutdown {
         }
         if let Err(payload) = catch_unwind(|| system.final_terminate()) {
           if let Some(shared) = shared.upgrade() {
-            *shared.termination_panic.lock() = Some(payload);
+            let replaced = shared.termination_panic.with(|slot| slot.replace(payload));
+            drop(replaced);
           }
         }
         when_terminated.await.map(drop).map_err(|failure| Box::new(failure) as Box<dyn Error + Send + Sync>)
@@ -245,7 +249,7 @@ impl CoordinatedShutdown {
     let phase_name = String::from(phase);
     self.add_task(phase, task_name, move || {
       let shared = shared.upgrade().expect("the shutdown runs its own task");
-      let system = shared.system.lock().clone().expect("the shutdown was created by its system");
+      let system = shared.system.with(|system| system.clone()).expect("the shutdown was created by its system");
       if let Some(message) = stop_message {
         actor.tell(message, system.dead_letters());
       }
@@ -259,7 +263,7 @@ impl CoordinatedShutdown {
   ///
   /// Mirrors `CoordinatedShutdown.shutdownReason` (`CoordinatedShutdown.scala:682`).
   pub fn shutdown_reason(&self) -> Option<Arc<dyn Reason>> {
-    self.shared.reason.lock().clone()
+    self.shared.reason.with(|reason| reason.clone())
   }
 
   /// Runs the tasks of all phases.
@@ -285,15 +289,14 @@ impl CoordinatedShutdown {
   /// whose shutdown is dropped before it ends does not complete.
   pub fn run_from<R: Reason>(&self, reason: R, from_phase: Option<&str>) -> CoordinatedShutdownFuture {
     let reason: Arc<dyn Reason> = Arc::new(reason);
-    let first = {
-      let mut started = self.shared.reason.lock();
+    let (first, replaced) = self.shared.reason.with(|started| {
       if started.is_none() {
-        *started = Some(Arc::clone(&reason));
-        true
+        (true, started.replace(Arc::clone(&reason)))
       } else {
-        false
+        (false, None)
       }
-    };
+    });
+    drop(replaced);
     if first {
       self.shared.log(LogLevel::Info, format!("Running CoordinatedShutdown with reason [{reason:?}]"));
       let ordered = self.shared.settings.ordered_phases();
@@ -301,7 +304,7 @@ impl CoordinatedShutdown {
         | None => ordered.iter().cloned().collect(),
         | Some(from) => ordered.iter().skip_while(|phase| *phase != from).cloned().collect(),
       };
-      self.shared.driver.lock().remaining = remaining;
+      self.shared.driver.with(|driver| driver.remaining = remaining);
       self.shared.submit(Input::Open);
     }
     self.shared.completion.clone()
@@ -377,14 +380,14 @@ struct ActivePhase {
 /// panic in a task, a future, the scheduler or the log does not leave the
 /// inputs queued for a driver that is gone.
 struct DrivingGuard<'a> {
-  driver: &'a spin::Mutex<Driver>,
+  driver: &'a LockCell<Driver>,
   armed: bool,
 }
 
 impl Drop for DrivingGuard<'_> {
   fn drop(&mut self) {
     if self.armed {
-      self.driver.lock().driving = false;
+      self.driver.with(|driver| driver.driving = false);
     }
   }
 }
@@ -491,16 +494,16 @@ struct Shared {
   this: Weak<Shared>,
   settings: CoordinatedShutdownSettings,
   registry: Arc<TaskRegistry>,
-  reason: spin::Mutex<Option<Arc<dyn Reason>>>,
+  reason: LockCell<Option<Arc<dyn Reason>>>,
   completion: CoordinatedShutdownFuture,
-  driver: spin::Mutex<Driver>,
+  driver: LockCell<Driver>,
   scheduler: Arc<dyn Scheduler>,
   executor: Arc<dyn TaskExecutor>,
   log: ShutdownLog,
   terminates_system: AtomicBool,
   /// The unwind of the system's end, kept for the call that drives the run.
-  termination_panic: spin::Mutex<Option<fraktor_actor_port::PanicPayload>>,
-  system: spin::Mutex<Option<WeakActorSystem>>,
+  termination_panic: LockCell<Option<fraktor_actor_port::PanicPayload>>,
+  system: LockCell<Option<WeakActorSystem>>,
   termination_watcher: TerminationWatcher,
 }
 
@@ -515,9 +518,8 @@ impl Shared {
   /// cancel or run again; what they cause is queued for the same loop.
   fn submit(&self, input: Input) {
     let closed = matches!(input, Input::Deadline { .. })
-      && self.system.lock().clone().is_some_and(|system| system.scheduler_is_closed());
-    {
-      let mut driver = self.driver.lock();
+      && self.system.with(|system| system.clone()).is_some_and(|system| system.scheduler_is_closed());
+    let driven_elsewhere = self.driver.with(|driver| {
       if let Input::Deadline { epoch } = input {
         let early = closed
           && driver
@@ -525,35 +527,36 @@ impl Shared {
             .as_ref()
             .is_some_and(|active| active.epoch == epoch && active.name == PHASE_ACTOR_SYSTEM_TERMINATE);
         if early {
-          return;
+          return true;
         }
         if let Some(active) = driver.phase.as_mut().filter(|active| active.epoch == epoch) {
           active.expired = true;
         }
       }
       driver.inputs.push_back(input);
-      if driver.driving {
-        return;
-      }
-      driver.driving = true;
+      core::mem::replace(&mut driver.driving, true)
+    });
+    if driven_elsewhere {
+      return;
     }
     let mut guard = DrivingGuard { driver: &self.driver, armed: true };
     loop {
-      let next = {
-        let mut driver = self.driver.lock();
+      let next = self.driver.with(|driver| {
         let next = driver.inputs.pop_front();
         if next.is_none() {
           driver.driving = false;
-          guard.armed = false;
         }
         next
-      };
+      });
+      if next.is_none() {
+        guard.armed = false;
+      }
       match next {
         | Some(Input::Open) => self.open_phases(),
         | Some(Input::Poll { epoch, index }) => self.poll_task(epoch, index),
         | Some(Input::Deadline { epoch }) => self.expire(epoch),
         | None => {
-          let unwound = self.termination_panic.lock().take();
+          let unwound = self.termination_panic.with(Option::take);
           if let Some(payload) = unwound {
             resume_panic(payload);
           }
@@ -567,12 +570,15 @@ impl Shared {
   /// and ends the run when none is left (`loop`, `CoordinatedShutdown.scala:722-768`).
   fn open_phases(&self) {
     loop {
-      let next = {
-        let mut driver = self.driver.lock();
+      let next = self.driver.with(|driver| {
         if driver.ended || driver.phase.is_some() {
-          return;
+          None
+        } else {
+          Some(driver.remaining.pop_front())
         }
-        driver.remaining.pop_front()
+      });
+      let Some(next) = next else {
+        return;
       };
       let Some(name) = next else {
         self.finish(Ok(()));
@@ -595,8 +601,7 @@ impl Shared {
       let Some(tasks) = tasks else {
         continue;
       };
-      let epoch = {
-        let mut driver = self.driver.lock();
+      let epoch = self.driver.with(|driver| {
         driver.epoch += 1;
         let epoch = driver.epoch;
         driver.phase = Some(ActivePhase {
@@ -609,11 +614,11 @@ impl Shared {
           deadline: None,
         });
         epoch
-      };
+      });
       // The timeout is scheduled before the tasks start, so that a phase
       // whose task function panics still ends at its timeout.
       self.arm_deadline(epoch, phase.timeout());
-      if !self.driver.lock().is_current(epoch) {
+      if !self.driver.with(|driver| driver.is_current(epoch)) {
         return;
       }
       for (index, task) in tasks.iter().enumerate() {
@@ -624,25 +629,25 @@ impl Shared {
           | Ok(future) => (future, false),
           | Err(payload) => (Box::pin(ready(Err(TaskPanicked::boxed(payload)))), true),
         };
-        let mut driver = self.driver.lock();
-        driver.started.insert(
-          (epoch, index),
-          StartedTask {
-            name: String::from(task.name()),
-            phase: name.clone(),
-            recover: phase.recover(),
-            thrown,
-            future: Some(future),
-          },
-        );
-        if let Some(active) = driver.phase.as_mut().filter(|active| active.epoch == epoch) {
-          active.outstanding += 1;
-        }
-        driver.inputs.push_back(Input::Poll { epoch, index });
+        let started = StartedTask {
+          name: String::from(task.name()),
+          phase: name.clone(),
+          recover: phase.recover(),
+          thrown,
+          future: Some(future),
+        };
+        self.driver.with(|driver| {
+          driver.started.insert((epoch, index), started);
+          if let Some(active) = driver.phase.as_mut().filter(|active| active.epoch == epoch) {
+            active.outstanding += 1;
+          }
+          driver.inputs.push_back(Input::Poll { epoch, index });
+        });
       }
       drop(tasks);
-      let waiting =
-        self.driver.lock().phase.as_ref().is_some_and(|active| active.epoch == epoch && active.outstanding > 0);
+      let waiting = self
+        .driver
+        .with(|driver| driver.phase.as_ref().is_some_and(|active| active.epoch == epoch && active.outstanding > 0));
       if waiting {
         return;
       }
@@ -665,13 +670,10 @@ impl Shared {
     }));
     match self.scheduler.schedule_once(timeout, task, Arc::clone(&self.executor)) {
       | Ok(handle) => {
-        let stale = {
-          let mut driver = self.driver.lock();
-          match driver.phase.as_mut() {
-            | Some(active) if active.epoch == epoch => active.deadline.replace(handle),
-            | _ => Some(handle),
-          }
-        };
+        let stale = self.driver.with(|driver| match driver.phase.as_mut() {
+          | Some(active) if active.epoch == epoch => active.deadline.replace(handle),
+          | _ => Some(handle),
+        });
         if let Some(stale) = stale {
           stale.cancel();
         }
@@ -683,7 +685,7 @@ impl Shared {
 
   /// Polls the task at `index` of the phase opened as `epoch`.
   fn poll_task(&self, epoch: u64, index: usize) {
-    let taken = self.driver.lock().started.get_mut(&(epoch, index)).and_then(|task| task.future.take());
+    let taken = self.driver.with(|driver| driver.started.get_mut(&(epoch, index)).and_then(|task| task.future.take()));
     let Some(mut future) = taken else {
       return;
     };
@@ -695,28 +697,25 @@ impl Shared {
     drop(waker);
     match polled {
       | Poll::Pending => {
-        let unused = {
-          let mut driver = self.driver.lock();
-          match driver.started.get_mut(&(epoch, index)) {
-            | Some(task) => {
-              task.future = Some(future);
-              None
-            },
-            | None => Some(future),
-          }
-        };
+        let unused = self.driver.with(|driver| match driver.started.get_mut(&(epoch, index)) {
+          | Some(task) => {
+            task.future = Some(future);
+            None
+          },
+          | None => Some(future),
+        });
         drop(unused);
       },
       | Poll::Ready(result) => {
-        let (ended, verdict) = {
-          let mut driver = self.driver.lock();
+        let succeeded = result.is_ok();
+        let (ended, verdict) = self.driver.with(|driver| {
           let ended = driver.started.remove(&(epoch, index));
           let verdict = match &ended {
-            | Some(task) => driver.count_end(epoch, task.recover, result.is_ok()),
+            | Some(task) => driver.count_end(epoch, task.recover, succeeded),
             | None => Verdict::Ignored,
           };
           (ended, verdict)
-        };
+        });
         drop(future);
         if let (Some(task), Err(error)) = (&ended, &result) {
           if task.recover && task.thrown {
@@ -747,13 +746,10 @@ impl Shared {
   /// logs a warning and the next phase opens, and one that does not ends
   /// the run with a `TimeoutException` (`CoordinatedShutdown.scala:745-757`).
   fn expire(&self, epoch: u64) {
-    let expired = {
-      let driver = self.driver.lock();
-      match driver.phase.as_ref() {
-        | Some(active) if driver.is_current(epoch) => Some((active.name.clone(), active.recover, active.timeout)),
-        | _ => None,
-      }
-    };
+    let expired = self.driver.with(|driver| match driver.phase.as_ref() {
+      | Some(active) if driver.is_current(epoch) => Some((active.name.clone(), active.recover, active.timeout)),
+      | _ => None,
+    });
     let Some((name, recover, timeout)) = expired else {
       return;
     };
@@ -769,14 +765,7 @@ impl Shared {
 
   /// Leaves the phase opened as `epoch` and cancels its timeout.
   fn close_phase(&self, epoch: u64) {
-    let closed = {
-      let mut driver = self.driver.lock();
-      if driver.is_current(epoch) {
-        driver.phase.take()
-      } else {
-        None
-      }
-    };
+    let closed = self.driver.with(|driver| if driver.is_current(epoch) { driver.phase.take() } else { None });
     if let Some(deadline) = closed.and_then(|phase| phase.deadline) {
       deadline.cancel();
     }
@@ -784,12 +773,11 @@ impl Shared {
 
   /// Ends the run with `outcome`. Tasks that have started keep running.
   fn finish(&self, outcome: RunOutcome) {
-    let closed = {
-      let mut driver = self.driver.lock();
+    let closed = self.driver.with(|driver| {
       driver.ended = true;
       driver.remaining.clear();
       driver.phase.take()
-    };
+    });
     if let Some(deadline) = closed.and_then(|phase| phase.deadline) {
       deadline.cancel();
     }

@@ -17,10 +17,10 @@
 //! An atomic wrapper around a swappable [`Cancellable`] handle.
 
 use portable_atomic::{AtomicBool, Ordering};
-use spin::Mutex;
 
 use super::Cancellable;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "atomic_cancellable_test.rs"]
@@ -43,30 +43,32 @@ struct SlotState {
 /// [`cancel`]: Cancellable::cancel
 /// [`swap`]: Self::swap
 pub struct AtomicCancellable {
-  slot: Mutex<SlotState>,
+  slot: LockCell<SlotState>,
   cancelled: AtomicBool,
 }
 
 impl AtomicCancellable {
   /// Creates an active wrapper holding `initial`.
   pub fn new(initial: Arc<dyn Cancellable>) -> Self {
-    Self { slot: Mutex::new(SlotState { current: Some(initial), swapped: false }), cancelled: AtomicBool::new(false) }
+    let slot = SlotState { current: Some(initial), swapped: false };
+    Self {
+      slot: LockCell::new(SpinLockFactory.new_lock(), "AtomicCancellable::slot", slot),
+      cancelled: AtomicBool::new(false),
+    }
   }
 
   /// Replaces the active inner handle with `next`, or immediately cancels
   /// `next` if this wrapper has already been cancelled.
   pub fn swap(&self, next: Arc<dyn Cancellable>) {
-    let mut replaced = None;
-    let cancel_incoming = {
-      let mut guard = self.slot.lock();
+    let (replaced, cancel_incoming) = self.slot.with(|guard| {
       if let Some(current) = guard.current.as_mut() {
-        replaced = Some(core::mem::replace(current, next));
+        let replaced = core::mem::replace(current, next);
         guard.swapped = true;
-        None
+        (Some(replaced), None)
       } else {
-        Some(next)
+        (None, Some(next))
       }
-    };
+    });
     drop(replaced);
     if let Some(incoming) = cancel_incoming {
       incoming.cancel();
@@ -76,22 +78,15 @@ impl AtomicCancellable {
   /// Installs the first scheduled handle only if no subsequent iteration has
   /// already swapped in a newer handle; cancels `next` if already cancelled.
   pub(crate) fn swap_if_unswapped(&self, next: Arc<dyn Cancellable>) {
-    let mut replaced = None;
-    let cancel_incoming = {
-      let mut guard = self.slot.lock();
-      if guard.current.is_none() {
-        Some(next)
-      } else if !guard.swapped {
-        if let Some(current) = guard.current.as_mut() {
-          replaced = Some(core::mem::replace(current, next));
-          guard.swapped = true;
-        }
-        None
-      } else {
-        replaced = Some(next);
-        None
-      }
-    };
+    let (replaced, cancel_incoming) = self.slot.with(|guard| match guard.current.as_mut() {
+      | None => (None, Some(next)),
+      | Some(current) if !guard.swapped => {
+        let replaced = core::mem::replace(current, next);
+        guard.swapped = true;
+        (Some(replaced), None)
+      },
+      | Some(_) => (Some(next), None),
+    });
     drop(replaced);
     if let Some(incoming) = cancel_incoming {
       incoming.cancel();
@@ -101,14 +96,14 @@ impl AtomicCancellable {
 
 impl Cancellable for AtomicCancellable {
   fn cancel(&self) -> bool {
-    let previous = {
-      let mut guard = self.slot.lock();
+    let cancelled = &self.cancelled;
+    let previous = self.slot.with(|guard| {
       let taken = guard.current.take();
       if taken.is_some() {
-        self.cancelled.store(true, Ordering::Release);
+        cancelled.store(true, Ordering::Release);
       }
       taken
-    };
+    });
     previous.is_some_and(|inner| inner.cancel())
   }
 

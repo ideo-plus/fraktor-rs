@@ -40,6 +40,7 @@ use super::boundary_gate::BoundaryGate;
 use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
+use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
 use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
@@ -58,6 +59,8 @@ use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(feature = "test-support")]
 use crate::kernel::dispatch::AcquireCell;
+use crate::kernel::dispatch::CauseOrigin;
+use crate::kernel::dispatch::InitializationWrapper;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
@@ -667,7 +670,7 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
   ) {
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {}
 
   /// Mirrors `DeadLetterListener.postStop`, which unsubscribes itself
   /// (`DeadLetterListener.scala:69-70`).
@@ -733,6 +736,8 @@ enum DeferredPool {
 /// What the user guardian needs to prepare the first routees of an
 /// attached pool.
 struct PoolPlan {
+  /// The guardian that starts the head, which a refused routee fails.
+  guardian: ActorRef,
   endpoint: Arc<RoutedEndpoint>,
   props: Props,
   head_dispatcher: String,
@@ -3125,12 +3130,34 @@ impl SharedTables {
   }
 
   /// Publishes a debug event that names `source` as its source.
+  ///
+  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750), which drops what
+  /// the event stream throws: a subscriber called on the spot that fails
+  /// fails neither `source` nor the system, and the subscribers after it miss
+  /// the event, as `EventBus.publish` stops at the one that threw. Without a
+  /// failure catcher the kernel cannot catch, and the failure unwinds as any
+  /// actor's does.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
-    let stream = self.inner.with(|s| s.event_stream.clone());
+    let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
     if let Some(stream) = stream {
-      stream.publish(debug.clone());
+      match catcher {
+        | Some(catcher) => {
+          let mut event = Some(debug.clone());
+          let outcome = catcher.run(&mut || {
+            if let Some(event) = event.take() {
+              stream.publish(event);
+            }
+          });
+          // The failure is dropped outside every lock, its payload under the
+          // catcher, so a value whose `Drop` panics does not unwind either.
+          if let RunOutcome::Failed { payload: Some(payload), .. } = outcome {
+            Self::drop_caught(payload, catcher.as_ref());
+          }
+        },
+        | None => stream.publish(debug.clone()),
+      }
     }
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {
@@ -4013,7 +4040,7 @@ impl SharedTables {
   /// flushes through another actor of the system finishes inside a synchronous
   /// `terminate`. When nothing is left to run it returns, and the phase stays
   /// terminating: a later `TerminationHookDone` or `Terminated` drives the rest.
-  fn drive_termination_hooks(&self) {
+  fn drive_termination_hooks(&self) -> bool {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
@@ -4021,34 +4048,12 @@ impl SharedTables {
         if polled {
           continue;
         }
-        return;
+        return false;
       };
       self.run_task(task, None);
     }
     self.inner.with(|s| s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped));
-  }
-
-  /// Runs the rest after the hooks: stops the default loggers, then the system
-  /// branch, the root branch, and closes every route.
-  fn finish_system_guardian(&self) {
-    let stream = self.inner.with(|s| {
-      s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
-      s.event_stream.clone()
-    });
-    let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
-    for logger in loggers {
-      self.stop(&logger);
-    }
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
-    let system = self.system_guardian.clone();
-    self.drive_branch(&system);
-    self.tell_guardian(&system);
-    self.deliver_pending_notices();
-    self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-    let root = self.root_guardian.clone();
-    self.drive_branch(&root);
-    self.tell_guardian(&root);
-    self.finish_termination();
+    true
   }
 
   /// Takes the stopped phase once the last hook is gone, for a notice that
@@ -4111,20 +4116,21 @@ impl SharedTables {
     Ok(child)
   }
 
-  /// Handles a top-level child's `Supervise` in the user guardian's turn
-  /// (Pekko's `ActorCell.supervise`): a guardian that is down leaves the
-  /// child unstarted, and any other starts it. A guardian that has not begun
-  /// to stop logs `now supervising` there.
-  fn supervise_top_level(&self, child: &ActorRef) {
-    if self.is_terminated() || self.guardian_is_down(self.user_guardian()) {
+  /// Handles a child's `Supervise` in `guardian`'s turn (Pekko's
+  /// `ActorCell.supervise`): a guardian that is down leaves the child
+  /// unstarted, and any other starts it. A guardian that has not begun to
+  /// stop logs `now supervising` there.
+  fn supervise_attached(&self, guardian: &ActorRef, child: &ActorRef) {
+    if self.is_terminated() || self.guardian_is_down(guardian) {
       self.abort_unstarted_child(child.key());
       return;
     }
     self.point_child(child.key());
     // A pool whose routee was refused failed the guardian inside the turn,
     // as Pekko's `handleSupervise` throws before the log.
-    if !self.inner.with(|s| s.lifecycle.is_user_guardian_stopping()) && !self.guardian_is_down(self.user_guardian()) {
-      self.publish_now_supervising(self.user_guardian(), child);
+    let stopping = guardian == self.user_guardian() && self.inner.with(|s| s.lifecycle.is_user_guardian_stopping());
+    if !stopping && !self.guardian_is_down(guardian) {
+      self.publish_now_supervising(guardian, child);
     }
   }
 
@@ -4405,6 +4411,7 @@ impl SharedTables {
       self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
     };
     let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
+    let parent_for_plan = parent.clone();
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = if creation_failure.is_some() {
@@ -4453,6 +4460,7 @@ impl SharedTables {
     }
     let pool = match plan_props {
       | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
+        guardian: parent_for_plan.unwrap_or_else(|| self.user_guardian().clone()),
         endpoint: routed,
         props,
         head_dispatcher: head_dispatcher.to_string(),
@@ -4976,7 +4984,7 @@ impl SharedTables {
       | Some(entry) => (true, entry.is_terminating(), entry.children.has_name(name)),
       | None => (false, false, false),
     });
-    if !has_entry && origin != SpawnOrigin::External {
+    if !has_entry && !origin.is_deferred() {
       return Err(IllegalStateException::terminating().into());
     }
     if self.is_terminated() || parent_terminating {
@@ -4989,7 +4997,7 @@ impl SharedTables {
     }
     let path = parent.path().with_child(name);
     let props = self.deployed_props(props, &path);
-    if origin != SpawnOrigin::External {
+    if !origin.is_deferred() {
       self.verify_configuration(&props, &path)?;
     }
     self.require_restart_clock(&strategy);
@@ -5055,16 +5063,31 @@ impl SharedTables {
         }
       }
     }
+    // A guardian without a cell attaches the child as `attachChild` does
+    // (`async = true`, `dungeon/Children.scala:63-66`): the handle returns at
+    // once and the guardian starts the child in its own turn.
+    let attached_to = if self.builtin_user_guardian() == Some(parent) || parent == &self.system_guardian {
+      Some(parent.clone())
+    } else {
+      None
+    };
+    let origin = if attached_to.is_some() { SpawnOrigin::Attach } else { SpawnOrigin::External };
     let child = match name {
       | Some(name) => {
         let path = parent.path().with_child(name);
         let props = self.deployed_props(props, &path);
         self.verify_configuration(&props, &path)?;
-        self.spawn_named_child_under(parent, props, name, strategy, SpawnOrigin::External)?
+        self.spawn_named_child_under(parent, props, name, strategy, origin)?
       },
-      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?,
+      | None => self.try_spawn_child_with_origin(parent, props, None, strategy, origin)?,
     };
-    if parent.mailbox_endpoint().is_some() {
+    if let Some(guardian) = attached_to {
+      if guardian == self.system_guardian {
+        self.manual.enqueue_system_supervise(ManualTask::SystemGuardianSupervise(child.clone()), guardian.key());
+      } else {
+        self.manual.enqueue_user_supervise(ManualTask::UserGuardianSupervise(child.clone()));
+      }
+    } else if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
     } else {
       self.point_child(child.key());
@@ -5625,8 +5648,9 @@ impl SharedTables {
       match pool {
         | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
         | Some(DeferredPool::OnSupervise(plan)) => {
+          let guardian = plan.guardian.clone();
           if let Err(error) = self.start_planned_pool(&child, *plan) {
-            self.fail_user_guardian_for_routees(&child, error);
+            self.fail_guardian_for_routees(&guardian, &child, error);
             return;
           }
         },
@@ -5637,26 +5661,26 @@ impl SharedTables {
     }
   }
 
-  /// Prepares and starts the first routees of an attached pool in the user
+  /// Prepares and starts the first routees of an attached pool in its
   /// guardian's turn, with the deployment for each routee's path applied.
   fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
-    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count } = plan;
+    let PoolPlan { endpoint, props, head_dispatcher, routee_props, count, .. } = plan;
     let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
     self.start_pool_routees(head, PoolRoutees { endpoint, routees });
     Ok(())
   }
 
-  /// Fails the user guardian for a routee of an attached pool that was
-  /// refused: Pekko's `RoutedActorCell.start` throws outside the
-  /// `catchFailures` of `point`, so the guardian's `systemInvoke` fails and
-  /// the root guardian stops it (`RepointableActorRef.scala:112-131`,
+  /// Fails `guardian` for a routee of an attached pool that was refused:
+  /// Pekko's `RoutedActorCell.start` throws outside the `catchFailures` of
+  /// `point`, so the guardian's `systemInvoke` fails and the root guardian
+  /// stops it (`RepointableActorRef.scala:112-131`,
   /// `ActorRefProvider.scala:525-529`). The head never started, so it is
   /// released as unstarted before the guardian stops.
-  fn fail_user_guardian_for_routees(&self, head: &ActorRef, error: ConfigurationException) {
+  fn fail_guardian_for_routees(&self, guardian: &ActorRef, head: &ActorRef, error: ConfigurationException) {
     self.abort_unstarted_child(head.key());
     let message = error.to_string();
     let cause = ErrorCause::from_payload(Box::new(error));
-    self.guardian_failed(self.user_guardian(), CONFIGURATION_CAUSE, Some(&message), Some(cause));
+    self.guardian_failed(guardian, CONFIGURATION_CAUSE, Some(&message), Some(cause));
   }
 
   /// Releases a child whose parent stopped before processing `Supervise`.
@@ -5808,6 +5832,8 @@ impl SharedTables {
     let frame = self.enter_frame(&self_ref);
     let dead_letters = self.dead_letters();
     let mut creation_failure = cell.take_creation_failure();
+    let wrapper =
+      if creation_failure.is_some() { InitializationWrapper::CellCreation } else { InitializationWrapper::Creation };
     let outcome = {
       let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack, &mut local);
       let mut create = || match creation_failure.take() {
@@ -5847,7 +5873,7 @@ impl SharedTables {
               cause_type: core::any::type_name::<ActorInitializationException>(),
               cause_payload: None,
               original_actor: None,
-              initialization_path: Some(Arc::new(self_ref.path())),
+              initialization_path: Some(Arc::new(CauseOrigin::new(self_ref.path(), wrapper))),
               restart_cause: None,
               escalation: false,
             };
@@ -5870,7 +5896,7 @@ impl SharedTables {
           cause_type: core::any::type_name::<ActorInitializationException>(),
           cause_payload: payload.map(ErrorCause::from_payload),
           original_actor: None,
-          initialization_path: Some(Arc::new(self_ref.path())),
+          initialization_path: Some(Arc::new(CauseOrigin::new(self_ref.path(), wrapper))),
           restart_cause: None,
           escalation: false,
         };
@@ -6732,22 +6758,27 @@ impl SharedTables {
   }
 
   /// Keeps `payload` as the failure to raise when the outermost call
-  /// returns, unless an earlier failure is kept already.
-  ///
-  /// A later value is dropped under `catcher`, outside every lock, so its
-  /// own `Drop` cannot unwind through the stop. A `Drop` that panics yields
-  /// a new value, which is dropped the same way up to three times; the last
-  /// one is let go without running its `Drop`.
+  /// returns, unless an earlier failure is kept already. A later value is
+  /// dropped by [`Self::drop_caught`], outside every lock, so its own `Drop`
+  /// cannot unwind through the stop.
   fn keep_termination_callback_failure(&self, payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
-    let Some(mut later) = self.inner.with(|s| match s.termination_callback_failure {
+    let later = self.inner.with(|s| match s.termination_callback_failure {
       | Some(_) => Some(payload),
       | None => {
         s.termination_callback_failure.get_or_insert(payload);
         None
       },
-    }) else {
-      return;
-    };
+    });
+    if let Some(later) = later {
+      Self::drop_caught(later, catcher);
+    }
+  }
+
+  /// Drops a caught failure's `payload` under `catcher`. A `Drop` that
+  /// panics yields a new value, which is dropped the same way up to three
+  /// times; the last one is let go without running its `Drop`.
+  fn drop_caught(payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
+    let mut later = payload;
     for _ in 0..3 {
       let mut slot = Some(later);
       match catcher.run(&mut || drop(slot.take())) {
@@ -7430,7 +7461,13 @@ impl SharedTables {
         false
       },
       | ManualTask::UserGuardianSupervise(child) => {
-        self.supervise_top_level(&child);
+        let guardian = self.user_guardian().clone();
+        self.supervise_attached(&guardian, &child);
+        false
+      },
+      | ManualTask::SystemGuardianSupervise(child) => {
+        let guardian = self.system_guardian.clone();
+        self.supervise_attached(&guardian, &child);
         false
       },
       | ManualTask::ResumeDebug(work) => {
@@ -7970,17 +8007,54 @@ impl SharedTables {
       return;
     }
     let fatal = FatalOnUnwind::new(self);
-    if phase == SystemGuardianPhase::Active {
-      if let Some(listener) = listener {
-        // Unsubscribe before the branches run, so the messages the stop
-        // dead-letters below neither log nor make new dead letters, and then
-        // stop the listener itself (Pekko unsubscribes in its `postStop`).
-        if let Some(stream) = stream {
-          stream.unsubscribe_all(Some(listener.clone()));
+    let first = match phase {
+      | SystemGuardianPhase::Active => {
+        if let Some(listener) = listener {
+          // Unsubscribe before the branches run, so the messages the stop
+          // dead-letters below neither log nor make new dead letters, and then
+          // stop the listener itself (Pekko unsubscribes in its `postStop`).
+          if let Some(stream) = stream {
+            stream.unsubscribe_all(Some(listener.clone()));
+          }
+          self.stop(&listener);
         }
-        self.stop(&listener);
+        EndStage::first(order)
+      },
+      | SystemGuardianPhase::Terminating => EndStage::Hooks,
+      | SystemGuardianPhase::Stopped => EndStage::SystemBranch(SystemDown::AfterHooks),
+    };
+    self.run_end_stages(first, order);
+    self.inner.with(|s| s.lifecycle.end_terminating());
+    fatal.disarm();
+  }
+
+  /// Runs the stages of the end from `first` until the system has closed, or
+  /// until the termination hooks wait for an answer that a later
+  /// `TerminationHookDone` or `Terminated` brings.
+  fn run_end_stages(&self, first: EndStage, order: TerminationOrder) {
+    let mut stage = first;
+    loop {
+      self.enter_end_stage(stage);
+      if !self.drive_end_stage(stage) {
+        return;
       }
-      if order == TerminationOrder::SystemFirst {
+      self.leave_end_stage(stage, order);
+      match stage.next(order) {
+        | Some(next) => stage = next,
+        | None => return,
+      }
+    }
+  }
+
+  /// Starts `stage`: a branch is asked to stop, and the system closes at
+  /// the last stage.
+  fn enter_end_stage(&self, stage: EndStage) {
+    match stage {
+      | EndStage::UserBranch => {
+        self.close_user_guardian_watch();
+        self.stop_branch(&self.user_guardian().clone());
+      },
+      | EndStage::SystemBranch(SystemDown::First) => {
         let loggers = self
           .inner
           .with(|s| {
@@ -7994,39 +8068,55 @@ impl SharedTables {
         for logger in loggers {
           self.stop(&logger);
         }
-        let system = self.system_guardian.clone();
-        self.drive_branch(&system);
-        self.tell_guardian(&system);
-        self.deliver_pending_notices();
-        self.close_user_guardian_watch();
-        let user = self.user_guardian().clone();
-        self.drive_branch(&user);
-        self.tell_guardian(&user);
-        self.deliver_pending_notices();
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::SystemBranch(SystemDown::AfterHooks) => {
+        let stream = self.inner.with(|s| {
+          s.lifecycle.set_system_guardian_phase(SystemGuardianPhase::Stopped);
+          s.event_stream.clone()
+        });
+        let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
+        for logger in loggers {
+          self.stop(&logger);
+        }
+        self.inner.with(|s| s.lifecycle.mark_down(Guardian::System));
+        self.stop_branch(&self.system_guardian.clone());
+      },
+      | EndStage::RootBranch => {
         self.inner.with(|s| s.lifecycle.mark_down(Guardian::Root));
-        let root = self.root_guardian.clone();
-        self.drive_branch(&root);
-        self.tell_guardian(&root);
-        self.finish_termination();
-        self.inner.with(|s| s.lifecycle.end_terminating());
-        fatal.disarm();
-        return;
-      }
-      self.close_user_guardian_watch();
-      let user = self.user_guardian().clone();
-      self.drive_branch(&user);
-      self.tell_guardian(&user);
-      self.deliver_pending_notices();
-      self.begin_system_guardian_terminating();
+        self.stop_branch(&self.root_guardian.clone());
+      },
+      | EndStage::Finish => self.finish_termination(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Terminating {
-      self.drive_termination_hooks();
+  }
+
+  /// Drives the manual work until `stage` is complete, and returns whether
+  /// the end goes on. Only the termination hooks make it wait: with no work
+  /// left and a hook still to answer, the system guardian stays
+  /// terminating.
+  fn drive_end_stage(&self, stage: EndStage) -> bool {
+    match stage {
+      | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.drive_branch(&self.root_guardian.clone()),
+      | EndStage::UserNotices | EndStage::SystemNotices(_) => self.deliver_pending_notices(),
+      | EndStage::Hooks => return self.drive_termination_hooks(),
+      | EndStage::Finish => {},
     }
-    if self.inner.with(|s| s.lifecycle.system_guardian_phase()) == SystemGuardianPhase::Stopped {
-      self.finish_system_guardian();
+    true
+  }
+
+  /// Ends `stage`: a branch that has stopped tells its guardian's watchers,
+  /// and the ordinary end hands `/user`'s end to the system guardian.
+  fn leave_end_stage(&self, stage: EndStage, order: TerminationOrder) {
+    match stage {
+      | EndStage::UserBranch => self.tell_guardian(&self.user_guardian().clone()),
+      | EndStage::SystemBranch(_) => self.tell_guardian(&self.system_guardian.clone()),
+      | EndStage::RootBranch => self.tell_guardian(&self.root_guardian.clone()),
+      | EndStage::UserNotices if order == TerminationOrder::UserFirst => self.begin_system_guardian_terminating(),
+      | EndStage::UserNotices | EndStage::Hooks | EndStage::SystemNotices(_) | EndStage::Finish => {},
     }
-    self.inner.with(|s| s.lifecycle.end_terminating());
-    fatal.disarm();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -8108,9 +8198,10 @@ impl SharedTables {
     })
   }
 
-  /// Drives the manual work until the branch below `guardian` has finished.
+  /// Drives the manual work until the branch below `guardian` has finished,
+  /// asking it to stop again whenever the work runs out. It gives up after
+  /// four idle rounds.
   fn drive_branch(&self, guardian: &ActorRef) {
-    self.stop_branch(guardian);
     let mut idle_rounds = 0;
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
@@ -9248,7 +9339,7 @@ impl SharedTables {
       cause.cause_name,
       cause.message.text(),
       cause.cause_payload.clone(),
-      cause.actor_path.as_deref(),
+      (cause.origin_path(), cause.initialization_wrapper()),
     );
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.inner.with(|s| s.catcher.clone());
@@ -9364,12 +9455,13 @@ impl SharedTables {
     let mut stack = BehaviorStack::new();
     let frame = self.enter_frame(&target);
     let dead_letters = self.dead_letters();
+    let reason = Self::restart_reason(&target, &cause);
     let restarted = {
       let mut context = ActorContext::new(&target, dead_letters, self, &mut stack, &mut local);
       match catcher {
-        | Some(catcher) => catcher.run(&mut || cell.restart(&mut context)),
+        | Some(catcher) => catcher.run(&mut || cell.restart(&mut context, &reason)),
         | None => {
-          cell.restart(&mut context);
+          cell.restart(&mut context, &reason);
           RunOutcome::Completed
         },
       }
@@ -9443,12 +9535,12 @@ impl SharedTables {
     cause_name: &str,
     message: Option<&str>,
     cause_payload: Option<ErrorCause>,
-    initialization_path: Option<&ActorPath>,
+    (initialization_path, wrapper): (Option<&ActorPath>, InitializationWrapper),
   ) -> Error {
     let mut event = if cause_name == ACTOR_INITIALIZATION_CAUSE {
       let target_path = target.path();
       let origin = initialization_path.unwrap_or(&target_path);
-      let cause_message = Self::initialization_cause_message(origin, message);
+      let cause_message = wrapper.cause_message(origin, message);
       Error::with_cause_and_message(
         cause_name.to_string(),
         cause_message,
@@ -9479,7 +9571,8 @@ impl SharedTables {
     message: Option<&str>,
     cause_payload: Option<ErrorCause>,
   ) {
-    let event = Self::failure_reason(target, cause_name, message, cause_payload, None);
+    let event =
+      Self::failure_reason(target, cause_name, message, cause_payload, (None, InitializationWrapper::Creation));
     self.publish_failure_event(event);
   }
 
@@ -9505,7 +9598,7 @@ impl SharedTables {
       failure.cause_name,
       failure.message.as_deref(),
       failure.cause_payload.clone(),
-      failure.initialization_path.as_deref(),
+      (failure.initialization_origin(), failure.initialization_wrapper()),
     );
     self.publish_failure_event(event);
   }
@@ -9542,10 +9635,10 @@ impl SharedTables {
     match failure.kind {
       | FailureKind::Initialization => {
         let child = failure.child.path();
-        let origin = failure.initialization_path.as_deref().or(failure.original_actor.as_ref()).unwrap_or(&child);
+        let origin = failure.initialization_origin().or(failure.original_actor.as_ref()).unwrap_or(&child);
         FailureCause::from_chain(alloc::vec![CauseLink::wrapping(
           FailureKind::Initialization,
-          Self::initialization_cause_message(origin, failure.message.as_deref()),
+          failure.initialization_wrapper().cause_message(origin, failure.message.as_deref()),
           origin.clone(),
           thrown(FailureKind::MessageHandling),
         )])
@@ -9583,16 +9676,16 @@ impl SharedTables {
         |kind| FailureCause::thrown(kind, current.message.text().map(String::from), current.cause_payload.clone());
       let link = match current.cause_name {
         | ACTOR_INITIALIZATION_CAUSE => {
-          let origin = current.actor_path.as_deref().unwrap_or(fallback_path);
+          let origin = current.origin_path().unwrap_or(fallback_path);
           CauseLink::wrapping(
             FailureKind::Initialization,
-            Self::initialization_cause_message(origin, current.message.text()),
+            current.initialization_wrapper().cause_message(origin, current.message.text()),
             origin.clone(),
             thrown(FailureKind::MessageHandling),
           )
         },
         | POST_RESTART_CAUSE => {
-          let actor_path = current.actor_path.as_deref().unwrap_or(fallback_path);
+          let actor_path = current.origin_path().unwrap_or(fallback_path);
           let original_type = rest.first().map_or(current.cause_type, |head| {
             if head.cause_name == POST_RESTART_CAUSE {
               head.cause_name
@@ -9639,6 +9732,15 @@ impl SharedTables {
     }
   }
 
+  /// Returns the cause a restart of `target` answered, as the value Pekko's
+  /// `finishRecreate` hands to `postRestart(cause)`: the same value the
+  /// parent's decider saw, with the causes a failed restart wraps after it.
+  fn restart_reason(target: &ActorRef, cause: &RestartCause) -> FailureCause {
+    let mut chain = Vec::new();
+    Self::push_restart_causes(&mut chain, &target.path(), cause);
+    FailureCause::from_chain(chain)
+  }
+
   /// Returns the cause of a `Kill`, whose value is the
   /// [`ActorKilledException`] Pekko throws for it.
   fn killed_cause(message: Option<&str>, value: Option<ErrorCause>) -> FailureCause {
@@ -9656,22 +9758,14 @@ impl SharedTables {
       | FailureKind::PostRestart => Self::post_restart_cause_message(failure),
       | kind => {
         let child = failure.child.path();
-        let origin = failure.initialization_path.as_deref().or(failure.original_actor.as_ref()).unwrap_or(&child);
+        let origin = failure.initialization_origin().or(failure.original_actor.as_ref()).unwrap_or(&child);
         if kind == FailureKind::Initialization {
-          Self::initialization_cause_message(origin, failure.message.as_deref())
+          failure.initialization_wrapper().cause_message(origin, failure.message.as_deref())
         } else {
           alloc::format!("{origin}: {}", Self::log_text(failure.message.as_deref()))
         }
       },
     }
-  }
-
-  /// Returns the text of Pekko's `ActorInitializationException`, whose root
-  /// cause message is `No message available` when `getMessage` is `null`
-  /// (`actor/ActorCell.scala:695`).
-  fn initialization_cause_message(origin: &ActorPath, message: Option<&str>) -> String {
-    let root = message.unwrap_or("No message available");
-    alloc::format!("{origin}: exception during creation, root cause message: [{root}]")
   }
 
   fn post_restart_cause_message(failure: &Failure) -> String {
@@ -9699,8 +9793,8 @@ impl SharedTables {
       | None => alloc::format!("changing {action} into Create after null"),
       | Some(cause) if cause.cause_name == ACTOR_INITIALIZATION_CAUSE => {
         let cell_path = cell.self_ref().path();
-        let origin = cause.actor_path.as_deref().unwrap_or(&cell_path);
-        let cause_message = Self::initialization_cause_message(origin, cause.message.text());
+        let origin = cause.origin_path().unwrap_or(&cell_path);
+        let cause_message = cause.initialization_wrapper().cause_message(origin, cause.message.text());
         alloc::format!("changing {action} into Create after {}: {cause_message}", cause.cause_name)
       },
       | Some(cause) => alloc::format!("changing {action} into Create after {cause}"),

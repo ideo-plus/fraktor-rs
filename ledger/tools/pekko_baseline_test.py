@@ -329,6 +329,8 @@ def test_issue_414_unlisted_v200_specs_registered_in_ledger() -> None:
         ),
     }
 
+    # #1386 ported three of the five cases of DispatchFailureReportingSpec.
+    dispatch_id = "actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala"
     missing = [node_id for node_id in expected if node_id not in by_id]
     assert not missing, f"Issue #414 nodes missing from ledger/nodes.yaml: {missing}"
 
@@ -339,7 +341,8 @@ def test_issue_414_unlisted_v200_specs_registered_in_ledger() -> None:
         if node.get("status") == "green":
             assert node.get("verified_against") == "v2.0.0", (node_id, node.get("verified_against"))
         else:
-            assert node.get("status") == "unported", (node_id, node.get("status"))
+            expected_status = "red" if node_id == dispatch_id else "unported"
+            assert node.get("status") == expected_status, (node_id, node.get("status"))
             assert "verified_against" not in node, (node_id, node.get("verified_against"))
         assert node.get("pekko", {}).get("test_cases_approx") == expected_cases, (
             node_id,
@@ -350,7 +353,6 @@ def test_issue_414_unlisted_v200_specs_registered_in_ledger() -> None:
             node.get("needs", {}).get("testkit"),
         )
 
-    dispatch_id = "actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala"
     lines = text.splitlines()
     span = node_span(lines, dispatch_id)
     assert span is not None, f"raw node block not found for {dispatch_id}"
