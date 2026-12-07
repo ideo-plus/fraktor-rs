@@ -11,11 +11,12 @@
 ## 結論
 
 1. **crate は actor と同じ形にそろえ、domain の crate を足す。** `fraktor-stream-kernel-domain`（判定と値。no_std・依存なし）、`fraktor-stream-port`、`fraktor-stream-kernel`、`fraktor-stream-adaptor-std`、`fraktor-stream-adaptor-tokio`、バンドル `fraktor-stream`、`fraktor-stream-testkit`、`fraktor-stream-typed` である。依存は一方向で、kernel は adaptor を知らない（§1）。crate は中身が入る段で作り、依存の向きの表は段1で、まだ無い crate の名前も含めて入れる（元帥の判断3）。
-2. **中心は「1つの島を1つの actor が単一スレッドで回す」形をそのまま写す。** 島の中の GraphInterpreter は接続と stage を添字で持ち、`Arc` もロックも使わない。`Arc` が要るのは島の外から入る口（非同期の callback、KillSwitch、Hub、キュー）だけで、そこでもロックの中から callback を呼ばない（§2）。
+2. **中心は「1つの島を1つの actor が単一スレッドで回す」形をそのまま写す。** 島の中の GraphInterpreter は接続と stage を添字で持ち、`Arc` もロックも使わない。`Arc` が要るのは島の外から入る口（非同期の callback、`Sink.asPublisher` の仮の publisher、KillSwitch、Hub、キュー）と、島をまたぐ失敗の値だけで、そこでもロックの中から callback を呼ばない（§2）。
 3. **島の境目の要求の規約（Publisher・Subscriber・Subscription の形）は、公開の相互運用と切り離して段1から内部に持つ。** 原典の島の境目（`impl/PhasedFusingActorMaterializer.scala:795-829`）と `TestSource`・`TestSink`（`stream-testkit/.../StreamTestKit.scala:1133-1150`）がこの規約の上にあるからである。Reactive Streams の crate との公開の相互運用は決めずに案だけにする（§3.2）。
 4. **段の中の利用者の関数の失敗は、既定は原典と同じ `map(f)` の形で、std では panic を捕まえて decider に渡す。** 失敗を `Result` で返す `try_map` などは、既定を変えない拡張として足す（元帥の判断2、§2.3）。
-5. **最初に通す1本は `SourceSpec` の「Single Source must produce element」（`stream-tests/.../scaladsl/SourceSpec.scala:56-64`）。** `request(1)` の前に何も届かず、1件の後に完了が届くことを見る。その前に、その範囲の SRS・EARS・Gherkin、Quint、MBT の再生、Lean にかける判定、それらを見る検査をそろえる（§5）。
-6. **量。** 原典の Spec・Test は 300 ファイル、台本で拾えたケースは 3,044（棚卸し §1.1）。段1〜12 に 2,673、決めずに案だけ出す Java の DSL・JVM 固有・Reactive Streams の相互運用・TCK に 371 を割り当てた（§5.2）。起動に要る actor の未移植の機能は 4 件（棚卸し §3.1）。
+5. **順方向で起こしても、条件は Pekko 互換と原典の Spec の移植である（オーナー 2026-12-07）。** 各段は、その範囲の原典の Spec を先に RED で移し、実装で通す。段の完了は、そのケースが移植されて通ること（か、オーナーが承認した除外）で決まる。SRS・EARS・Gherkin・Quint は原典のケースに結び、移植の代わりにしない（§4.1、§5）。
+6. **最初に通す1本は `SourceSpec` の「Single Source must produce element」（`stream-tests/.../scaladsl/SourceSpec.scala:56-64`）。** `request(1)` の前に何も届かず、1件の後に完了が届くことを見る。その前に、その範囲の SRS・EARS・Gherkin、Quint、MBT の再生、Lean にかける判定、それらを見る検査をそろえる（§5）。
+7. **量。** 原典の Spec・Test は 300 ファイル、棚卸しの台本で拾えたケースは 3,044（棚卸し §1.1）。段1〜12 に 2,673、決めずに案だけ出す Java の DSL・JVM 固有・Reactive Streams の相互運用・TCK に 371 を割り当てた（§5.2）。既存の台本 `ledger_scala_cases.py` が読めない 148 ファイル（1,754 ケース）は「数え未確認」として段ごとに分けて書いた（#1846 で直す）。起動に要る actor の未移植の機能は 4 件（棚卸し §3.1）。
 
 ---
 
@@ -31,6 +32,7 @@
 | 実装の入口 | 段ごとに、SRS・EARS・Gherkin、Quint、MBT の再生、Lean にかける判定、それらを見る検査がそろってから実装する | オーナー 2026-12-07（中将 msg_31ecb006516b） |
 | 台帳と Quint の結び | 結びを手で書くのは領域ごとの `specs/requirements/<domain>/links.yaml` だけで、`ledger/nodes.yaml` のノードの id とケースの名前が親。`nodes.yaml` には Quint の欄も要約も足さない。要約（どの `.qnt`、結べたケースの数、穴の数）は検証機がその場で計算して、日次の issue と報告に出す。台帳の行の PR は中将が Neon の下書きから出し、この文書の PR は台帳を触らない | 元帥（中将 msg_0944e9422ada）、中将 msg_d0aed6be378b |
 | 段0 | ケースの数え方の直しは #1846（別の担当）。段0の入口の条件として引く | 中将 msg_0944e9422ada |
+| 互換と Spec の移植 | 順方向で起こしても、条件は Pekko 互換と原典の Spec の移植。SRS・EARS・Gherkin は原典 v2.0.0 の試験と文書が約束する振る舞いから起こし、原典に無い振る舞いを要求にしない。各 EARS に原典の `file:line` を付ける。互換の上の拡張（`try_map` など）は、既定が原典と同じ根拠を付け、拡張と分かる印を付けて別に書く。Gherkin と Quint は原典の Spec の移植の代わりにならない。段の完了は原典のケースが移植されて通ること（か、オーナーが承認した除外）。見積もりは原典のケースの数で出す | オーナー 2026-12-07（中将 msg_6b28ba5d7151） |
 
 ---
 
@@ -66,6 +68,15 @@ fraktor-stream-typed ──> fraktor-stream-kernel, fraktor-actor-typed
 - **testkit が `fraktor-testkit` に依存する理由。** 原典の `TestPublisher`・`TestSubscriber` は actor の `TestProbe` の上に作られている（`stream-testkit/.../StreamTestKit.scala:91`、`:404`）。
 - **バンドルは段1では作らない。** 段1で利用者が組み立てるのは `fraktor-actor` の std の系と `fraktor-stream-kernel` だけで、つなぐ物が無い。中身の無い crate を置かない（判断3）。
 
+**原典の Spec の置き場。** kernel はバンドルにも testkit にも dev の依存を持てない（`scripts/check_crate_dependencies.py` の `ALLOWED` と `DEV_ONLY`。actor の kernel と同じ決まり）。だから置き場は2つに分ける。
+
+| 置き場 | 移す Spec | 理由 |
+|:---|:---|:---|
+| `crates/fraktor-stream-kernel` の試験 | 系を使わない Spec（段2の interpreter の Spec。原典は `GraphInterpreterSpecKit` で actor も materializer も使わない） | no_std の kernel の公開の面だけで回る |
+| `crates/fraktor-stream-testkit/tests/<領域>/` | 系と materializer を使う Spec（段1の `SourceSpec` の1件と testkit の Spec、段3以降の大半） | testkit は `fraktor-testkit` を通して std の系（バンドル `fraktor-actor`）を持つ。typed の Spec を `fraktor-testkit-typed/tests/typed` に置いた前例（`actor-typed-plan.md` §3.3）と同じ形 |
+
+どちらに置くかは Spec ごとに段の issue で決め、台帳の `rust.test_file` に書く。
+
 ### 1.2 domain の crate（判断1：案A）
 
 `fraktor-stream-kernel-domain` は `fraktor-actor-kernel-domain`（#1760）と同じ作りにする。no_std、`publish = false`、依存なし、利用者に見せない。kernel は判定を呼ぶ殻で、ロック・時間で変わる状態・並行・入出力は kernel に残す。
@@ -78,7 +89,7 @@ fraktor-stream-typed ──> fraktor-stream-kernel, fraktor-actor-typed
 | 入力のバッファの大きさの検査（2 のべき、初期 ≦ 最大、0 より大） | `ActorMaterializer.scala:259-265`、`impl/fusing/ActorGraphInterpreter.scala:161-162` | 確かめていない |
 | 取り消しの戦略の解決（`CompleteStage`・`FailStage`・`PropagateFailure`・`AfterDelay` から、完了か失敗かを決める） | `stage/GraphStage.scala:932-955` | 確かめていない |
 | stage の終わりの判定（全ポートが閉じ、keepGoing でない） | `impl/fusing/GraphInterpreter.scala:253`（`shutdownCounter`）、`:836-858` | 確かめていない |
-| 監督の指示の型（`Stop`・`Resume`・`Restart`）。decider そのものは利用者の関数なので入れない | `Supervision.scala:20-45` | — |
+| 監督の指示の型（`Stop`・`Resume`・`Restart`）。decider そのものは利用者の関数なので入れない | `Supervision.scala:20-90` | — |
 
 | domain に入れないもの | 理由 |
 |:---|:---|
@@ -91,7 +102,7 @@ Lean にかけるのは上の表の「入れる」の行だけで、Charon・Aen
 
 ### 1.3 kernel の中のモジュール
 
-責務ごとにまとめ、1階層に並べない。1型1ファイル、モジュール名は snake_case、`syn-check` の allow は使わない。
+責務ごとにまとめ、1階層に並べない。1型1ファイル、モジュール名は snake_case、`syn-check` の allow は使わない。ファイルの置き方は actor の kernel と同じ `src/kernel.rs` と `src/kernel/**` にする。`syn-check` の `cfg-std-forbid` は `kernel` のモジュールのパスで対象を決め（`tools/syn-check/src/rules/cfg_std_forbid.rs:33`）、`kernel/sync.rs` だけを除くので、stream の kernel も `kernel/sync.rs` に自分の `Arc`・`Weak` の別名を持ち、ほかのファイルは `alloc::sync::Arc` を直に使わない。src hygiene の kernel の決まり（`scripts/check_src_hygiene.py`）も同じパスで当たる。
 
 | モジュール | 中身 | 原典 |
 |:---|:---|:---|
@@ -99,8 +110,8 @@ Lean にかけるのは上の表の「入れる」の行だけで、Charon・Aen
 | `graph` | `Graph`、走査の組み立て（`TraversalBuilder`・`Traversal`）、materialized value の演算、`Keep` | `Graph.scala`、`impl/TraversalBuilder.scala`、`scaladsl/Materialization.scala` |
 | `stage` | `GraphStage`、`GraphStageLogic`、`InHandler`・`OutHandler`、`AsyncCallback`、タイマー、`StageActor` | `stage/GraphStage.scala` |
 | `interpreter` | `GraphInterpreter`、接続、イベントの列、chasing、`GraphInterpreterShell` | `impl/fusing/GraphInterpreter.scala`、`impl/fusing/ActorGraphInterpreter.scala:681-940` |
-| `boundary` | 島の境目の内部の規約（Publisher・Subscriber・Subscription の形）と、入出力の境目の stage | `impl/fusing/ActorGraphInterpreter.scala:89-620`、`impl/ReactiveStreamsCompliance.scala` |
-| `materializer` | `Materializer`、`SystemMaterializer`、島の追跡、`ActorGraphInterpreter`（島の actor）、`MaterializerGuardian` | `Materializer.scala`、`SystemMaterializer.scala`、`impl/PhasedFusingActorMaterializer.scala`、`impl/MaterializerGuardian.scala` |
+| `boundary` | 島の境目の内部の規約（Publisher・Subscriber・Subscription の形）、入出力の境目の stage、島の外の publisher（`VirtualPublisher`）と購読の期限 | `impl/fusing/ActorGraphInterpreter.scala:89-620`、`impl/ReactiveStreamsCompliance.scala`、`impl/StreamLayout.scala:131-536`、`impl/StreamSubscriptionTimeout.scala` |
+| `materializer` | `Materializer`、`SystemMaterializer`、島の追跡と phase（graph の stage の島、`SinkModulePhase`・`SourceModulePhase`）、`ActorGraphInterpreter`（島の actor）、`MaterializerGuardian` | `Materializer.scala`、`SystemMaterializer.scala`、`impl/PhasedFusingActorMaterializer.scala`、`impl/MaterializerGuardian.scala` |
 | `attributes` | `Attributes`、`ActorAttributes`、必須の属性 | `Attributes.scala` |
 | `supervision` | decider と既定の decider | `Supervision.scala` |
 | `dsl` | `Source`・`Flow`・`Sink`・`RunnableGraph`・`BidiFlow`・`GraphDSL`・`SubFlow` | `scaladsl/` |
@@ -207,9 +218,16 @@ Rust の形：
 
 N2 は crate の中の DSL を2か所に分けるので、利用者向けのまとめ（再エクスポートを含む、リリース前の別作業）の決め方とも関わる。どちらの案でも、std での既定の振る舞いは原典と同じである。
 
+**失敗の値 `StreamError`。** 原典の失敗は `Throwable` で、同じ例外の実体が複数の下流へ届き（fan-out の `fail`）、島をまたぎ（`OnError`）、試験は同じ実体かを見る（`expectError(ex)`、`StreamTestKit.scala:624`）。Rust では `StreamError` を、`Arc<dyn core::error::Error + Send + Sync>` を包む値型にする。
+
+- 複数の下流と島の境目へ渡すので `Clone + Send + Sync` にする。`Arc` は島（スレッド）をまたぐ値なので、`Arc` の条件に合う。
+- 同じ実体かは `Arc::ptr_eq` で見る。原典の型ごとの例外（`StreamDetachedException`、`AbruptTerminationException` など）は、それぞれ `Error` を実装する型にして包む。
+- 利用者の失敗の型は `try_*` の `Err` の値をそのまま包む。
+- std で捕まえた panic の中身（`Box<dyn Any + Send>`）は `Sync` でも `Clone` でもないので、文字列の中身を読み出した `Error` の型に写して包む。panic の中身の実体そのものは下流へ渡らない。原典の試験で、投げた例外の実体を下流で見るケース（`expectError(ex)`）は、`try_*` の `Err` で移す。
+
 ### 2.4 非同期の callback
 
-原典：`getAsyncCallback`（`stage/GraphStage.scala:1433`）が返す callback は、materialize の前に届いた事象をため、開始したら順に流す（状態は `NoPendingEvents`・`Pending`・`Initialized`・`Completed`、`:1440-1530` の `ConcurrentAsyncCallback`）。`invoke`（`:1507`）は島の actor に `AsyncInput` を送り（`impl/fusing/ActorGraphInterpreter.scala:624`）、actor の中で `runAsyncInput`（`impl/fusing/GraphInterpreter.scala:583-608`）が handler を呼ぶ。`invokeWithFeedback`（`stage/GraphStage.scala:1483`）は、stage が止まった後は失敗した future を返す。
+原典：`getAsyncCallback`（`stage/GraphStage.scala:1433`）が返す callback は、materialize の前に届いた事象をため、開始したら順に流す（状態は `NoPendingEvents`・`Pending`・`Initialized`・`Completed`、`:1462-1530` の `ConcurrentAsyncCallback`）。`invoke`（`:1507`）は島の actor に `AsyncInput` を送り（`impl/fusing/ActorGraphInterpreter.scala:624`）、actor の中で `runAsyncInput`（`impl/fusing/GraphInterpreter.scala:583-608`）が handler を呼ぶ。`invokeWithFeedback`（`stage/GraphStage.scala:1483`）は、stage が止まった後は失敗した future を返す。
 
 Rust の形：
 
@@ -233,6 +251,7 @@ Rust の形：
 - 境目の規約（`Publisher::subscribe`、`Subscriber::on_subscribe`・`on_next`・`on_error`・`on_complete`、`Subscription::request`・`cancel`）は、kernel の `boundary` に内部の trait として置く。原典の規則の検査（`impl/ReactiveStreamsCompliance.scala`、要素が null でない、要求が 1 以上）もここに写す。null は `Option::None` に当たり、型で起こり得ない検査は型で済ませる。
 - 内部の trait の実装は島の actor への `tell` で、ロックを使わない。
 - 段1はこの規約を内部で持つだけで、外の Reactive Streams の crate とは相互運用しない（§3.2）。
+- **島の外の publisher と subscriber。** `Sink.asPublisher(false)` は graph の stage ではなく `SinkModule` で（`impl/Sinks.scala:88-109` の `PublisherSink`）、materialize で `VirtualPublisher`（`impl/StreamLayout.scala:473`）を作って利用者に返す。島の出口の publisher は、島がそろったときに `SinkModulePhase.takePublisher`（`impl/PhasedFusingActorMaterializer.scala:931-962`）でこの仮の publisher に登録される。利用者のスレッドの `subscribe` と、島の側の登録は、どちらが先でも同じ結果になる（原典は `AtomicReference` の状態の機械）。さらに `StreamSubscriptionTimeout`（`impl/Sinks.scala:99-103`）で、期限までに購読されなければ打ち切る。`TestSink.probe` も `SinkModule`（`stream-testkit/.../StreamTestKit.scala:1143-1150`）で、同じ phase を通る。だから段1は、graph の stage の島に加えて、module の phase（`SinkModulePhase`、`SourceModulePhase`、`:899-962`）と、スレッドをまたぐ仮の publisher の状態の機械を写す。仮の publisher の状態は `Arc` と stream の閉区間のロックで持ち、登録と購読の知らせはロックの外で送る。
 
 ### 2.7 materializer と materialized value
 
@@ -267,7 +286,7 @@ Rust の形：`Attributes` は `Vec<AttributeEntry>` の値型で、`Clone` で�
 
 ### 2.11 監督
 
-原典：`Supervision.Directive` は `Stop`・`Resume`・`Restart`（`Supervision.scala:20-45`）、`Decider` は例外から指示への関数で、既定は `stoppingDecider`。属性 `SupervisionStrategy`（`Attributes.scala:831`）で stage ごとに変えられ、stage が自分で decider を読む（`impl/fusing/Ops.scala:69-80` ほか）。
+原典：`Supervision.Directive` は `Stop`・`Resume`・`Restart`（`Supervision.scala:20-90`）、`Decider` は例外から指示への関数で、既定は `stoppingDecider`。属性 `SupervisionStrategy`（`Attributes.scala:831`）で stage ごとに変えられ、stage が自分で decider を読む（`impl/fusing/Ops.scala:69-80` ほか）。
 
 Rust の形：指示の型は domain に置き、decider は §2.10 の `Arc` の関数にする。`Restart` で stage の状態を作り直すのは stage の側の仕事で、原典と同じく stage ごとに書く。
 
@@ -346,7 +365,11 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 
 ### 4.1 鎖と順
 
-オーナーの決め（2026-12-07）で、実装の前に段ごとに次をそろえる。actor はコードから要求へさかのぼったが、stream は原典 v2.0.0 の試験と文書が約束する振る舞いから順方向に起こす。
+オーナーの決め（2026-12-07）で、実装の前に段ごとに次をそろえる。actor はコードから要求へさかのぼったが、stream は原典 v2.0.0 の試験と文書が約束する振る舞いから順方向に起こす。順方向でも、条件は Pekko 互換と原典の Spec の移植である（オーナー 2026-12-07「StreamはSRSから順方向で進めてるとしてもPekko互換であること、PekkoのSpecを移植することが条件」）。
+
+- 要求は原典の試験と文書が約束する振る舞いから起こし、原典に無い振る舞いを要求にしない。各 EARS に原典の `file:line` を付ける。
+- 互換の上の拡張（`try_map` など）の要求は、既定が原典と同じ根拠を付け、拡張と分かる印（EARS の `optional` の定型など、試行の決めに合わせる）を付けて別に書く。
+- 親は台帳 `ledger/nodes.yaml` の stream の原典のケースの行で、EARS・Gherkin・Quint はそこに結ぶ。Gherkin と Quint は原典の Spec の移植の代わりにならない。
 
 1. **SRS・EARS・Gherkin。** 置き場と書き方は試行（#1826）に合わせる：`specs/requirements/<domain>/` に `srs.yaml`・`ears.yaml`・`scenarios.feature`・`links.yaml`・`pekko-snapshot.json`。領域の名前は `.qnt` の名前と同じにする。EARS は1文1要求に分ける。順方向で起こしたものも、人が原典と照合するまでは未承認として扱う。状態の名前と `reviewed` への切り替え（人だけが行う）は試行の決めに合わせる。
 2. **Quint。** `.qnt` は原典のコードと試験だけを読んで書く。不変条件と遷移を、`links.yaml` を通して台帳の原典のケースに結ぶ。
@@ -360,8 +383,9 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 
 | `.qnt` | 書くこと | 不変条件の候補 | 原典 | 段 |
 |:---|:---|:---|:---|:---|
-| `port_protocol.qnt` | 1つの接続の pull・push・complete・fail・cancel と、事象の届く順 | pull の前に push が届かない。要求は高々1。cancel の後に push が届かない。complete の前の push は complete より先に届く。fail の前の push は失敗より先に届く（`impl/fusing/GraphInterpreter.scala:688-697`）。終わりの知らせは1回だけ | `impl/fusing/GraphInterpreter.scala:46-60`、`:646-700`、`:884-932`、`stage/GraphStage.scala:735-893` | 段1 |
+| `port_protocol.qnt` | 1つの接続の pull・push・complete・fail・cancel と、事象の届く順 | pull の前に push が届かない。要求は高々1。cancel の後に push が届かない。complete の前の push は complete より先に届く。fail の前の push は失敗より先に届く（`impl/fusing/GraphInterpreter.scala:683-692`）。終わりの知らせは1回だけ | `impl/fusing/GraphInterpreter.scala:46-60`、`:646-700`、`:884-932`、`stage/GraphStage.scala:735-893` | 段1 |
 | `stage_lifecycle.qnt` | stage の `preStart`・`postStop`・`completeStage`・`failStage`・`cancelStage`・keepGoing | `preStart` は1回で最初、`postStop` は1回で最後。全ポートが閉じて keepGoing でなければ止まる。`completeStage` は入力を取り消し出力を完了する | `stage/GraphStage.scala:904-1000`、`impl/fusing/GraphInterpreter.scala:752-866` | 段1（最初の1本の範囲）、段2で広げる |
+| `virtual_publisher.qnt` | `Sink.asPublisher` の仮の publisher：利用者の購読と、島の出口の登録の順、購読の期限 | どちらが先でも購読者は1回だけ `on_subscribe` を受ける。2人目の購読者は拒まれる。期限の後の購読は失敗を受ける | `impl/StreamLayout.scala:473-536`、`impl/Sinks.scala:88-109`、`impl/StreamSubscriptionTimeout.scala` | 段1 |
 | `boundary_demand.qnt` | 島の境目の要求の数、入力のバッファ、`Long.MaxValue` の飽和 | バッファはあふれない。要求の合計は届いた数とバッファの空きを超えない。飽和の後も要求は減らない。取り消しの後に `on_next` を送らない | `impl/fusing/ActorGraphInterpreter.scala:153-260`、`:426-620`、`impl/ReactiveStreamsCompliance.scala` | 段1 |
 | `async_callback.qnt` | materialize の前にためた事象と、開始・止まった後 | ためた事象は開始の後に送った順で1回ずつ届く。止まった後の `invoke_with_feedback` は失敗する | `stage/GraphStage.scala:1433-1530` | 段6 |
 | `stage_timers.qnt` | 世代の番号つきのタイマー | 取り消したタイマーと古い世代の知らせは `onTimer` に届かない | `stage/GraphStage.scala:1952-2102` | 段6 |
@@ -400,7 +424,7 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 | 要求の鎖 | `tools/requirements-trace/requirements_trace.py`（#1826）の `Requirements trace (changed)` と毎日の定時 | EARS の定型、シナリオと EARS と Quint の記号の結び、原典のケースがどれかに結ばれていること、EARS ごとの負の対照 |
 | Quint | 必須の `Fraktor CI Gate` の `quint (specs)`（`scripts/quint-check-specs.sh`）と `Quint Verify Gate`（`quint-verify/<qnt 名>.json` の登録） | 型、run、不変条件 |
 | MBT | `check` の `cargo test`、`scripts/quint_run_fixtures.py --check` | 再生と負の対照 |
-| Lean | Lean Verify（#1760 の後の段で入る仕組み） | domain の crate の定理 |
+| Lean | `.github/workflows/lean-verify.yml` の job「Lean proofs」（必須ではない。Charon・Aeneas で訳し、`tools/lean-verification/` の証明を `lake build` で流し、失敗と `sorry` の残りで落ちる）。stream の domain の crate を対象に足すのは段1 | domain の crate の定理。Quint の不変条件と Lean の定理の対応表はまだ無い（`docs/design/verification-chain.md` の表） |
 | 台帳 | `ledger/tools/ledger_node_check.py`、`report_ledger_1to1.py` | ケースの数と移植の状態 |
 | 依存の向き | `scripts/check_crate_dependencies.py`、#930 の ArchUnitRust | §1.5 |
 
@@ -432,28 +456,30 @@ c.expectComplete()
 
 ### 5.2 段の表
 
-ケースの数は棚卸しの台本（`stream_inventory.py specs`、静的に拾えた数）の Spec ごとの数を、この文書の段に振り分けた。振り分けの台本と出力は §6.4。数は原典 v2.0.0 の `9fbd2283b1` のもの。
+量は原典の Spec のケースの数で見積もる（オーナー 2026-12-07）。ケースの数は棚卸しの台本（`stream_inventory.py specs`、静的に拾えた数）の Spec ごとの数を、この文書の段に振り分けた。振り分けの結果は §6.4。数は原典 v2.0.0 の `9fbd2283b1` のもの。「数え未確認」は、既存の台本 `ledger_scala_cases.py` が読めない（`accounted=False`）148 ファイルで、棚卸しの台本の数を #1846 の直しで確かめるまで未確認とする。ループやヘルパで作るケースと、親の Spec を継ぐケースは静的な数に入らない（棚卸し §5.2 の1）。
 
-| 段 | 範囲 | Spec のファイル・ケース | 依存する actor の未移植の機能 | 先に入る段 | issue |
-|:---|:---|---:|:---|:---|:---|
-| 0 | ケースの数え方の直し（`ledger_scala_cases.py` が Scala 266 のうち 148 を読めない、棚卸し §1.2）と、stream のノードの台帳への同期（中将の PR） | — | 0 | — | #1846（別の担当） |
-| 1 | 最初の1本：domain・kernel の核（shape・stage・interpreter・境目・単一の島の materializer）、`Source.single`・`Sink.asPublisher`、stream-testkit | 4・25（testkit）＋1（`SourceSpec` の1件。数は段4に含む） | 1（internal dispatcher、#256） | 0 | #ISSUE_S1 |
-| 2 | interpreter（`impl/fusing` の Spec と `GraphStageLogicSpec`） | 11・130 | 0 | 1 | #ISSUE_S2 |
-| 3 | materializer・Attributes・materialized value・fusing と非同期の境界 | 19・285 | 2（`ClassicActorSystemProvider`、#256） | 2 | #ISSUE_S3 |
-| 4 | 直列の演算子と監督・取り消しの戦略、基本の Source・Sink | 57・543 | 0 | 3 | #ISSUE_S4 |
-| 5 | グラフの DSL・合流と分岐（`Graph*`・`Zip`・`Merge`・`Broadcast`・`BidiFlow`） | 42・382 | 0 | 4 | #ISSUE_S5 |
-| 6 | 非同期と時間（`mapAsync`・`Future`・`lazy`・`unfold`・タイマー・`throttle`・`delay`・`Restart`・`RetryFlow`・`WithContext`） | 34・543 | 1（BackoffSupervisor・RetrySupport、#1748） | 4 | #ISSUE_S6 |
-| 7 | 子の流れ（`groupBy`・`splitWhen`・`flatMapConcat`・`flatMapMerge`・`prefixAndTail`） | 12・163 | 0 | 5・6 | #ISSUE_S7 |
-| 8 | 流れの制御（KillSwitch・Hub・キュー・`FlowMonitor`・`watchTermination`） | 8・160 | 0 | 6 | #ISSUE_S8 |
-| 9 | actor との相互運用（`Source.actorRef`・`Sink.actorRef`・`ask`・`watch`・`StageActor`・ログ） | 9・81 | 0 | 6 | #ISSUE_S9 |
-| 10 | io（framing・圧縮・ファイル・`InputStream`・TCP・TLS）。stream-port・adaptor・バンドルを作る | 27・291 | 2（`IO(Tcp)` #1390、blocking-io dispatcher #256） | 4・6 | #ISSUE_S10 |
-| 11 | StreamRefs | 1・27 | 1（`SerializationExtension`、#1185。ほかに remote） | 9 | #ISSUE_S11 |
-| 12 | stream-typed（`ActorFlow`・`ActorSource`・`ActorSink`・`PubSub`） | 5・43 | 3（`ClassicActorSystemProvider`、typed と classic の公開の adapter、`extended.ask`。#1776） | 9 | #ISSUE_S12 |
-| — | 決めずに案だけ（§3.2）：Java の DSL 34・314、JVM 固有 8・49、Reactive Streams の相互運用 5・8、TCK 24・0 | 71・371 | — | — | 伺い |
-| 計 | | 300・3,044 | | | |
+| 段 | 範囲 | Spec のファイル・ケース | うち数え未確認（ファイル・ケース） | 依存する actor の未移植の機能 | 先に入る段 | issue |
+|:---|:---|---:|---:|:---|:---|:---|
+| 0 | ケースの数え方の直し（`ledger_scala_cases.py` が Scala 266 のうち 148 を読めない、棚卸し §1.2）と、stream のノードの台帳への同期（中将の PR） | — | — | 0 | — | #1846（別の担当） |
+| 1 | 最初の1本：domain・kernel の核（shape・stage・interpreter・境目の規約・単一の島の materializer・module の phase と仮の publisher）、`Source.single`・`Sink.asPublisher`、stream-testkit | 4・25（testkit）＋1（`SourceSpec` の1件。数は段4に含む） | 1・3 | 1（internal dispatcher、#256） | 0 | #ISSUE_S1 |
+| 2 | interpreter（`impl/fusing` の Spec と `GraphStageLogicSpec`） | 11・130 | 9・95 | 0 | 1 | #ISSUE_S2 |
+| 3 | materializer・Attributes・materialized value・fusing と非同期の境界 | 19・285 | 10・202 | 2（`ClassicActorSystemProvider`、#256） | 2 | #ISSUE_S3 |
+| 4 | 直列の演算子と監督・取り消しの戦略、基本の Source・Sink | 57・543 | 37・358 | 0 | 3 | #ISSUE_S4 |
+| 5 | グラフの DSL・合流と分岐（`Graph*`・`Zip`・`Merge`・`Broadcast`・`BidiFlow`） | 42・382 | 32・303 | 0 | 4 | #ISSUE_S5 |
+| 6 | 非同期と時間（`mapAsync`・`Future`・`lazy`・`unfold`・タイマー・`throttle`・`delay`・`Restart`・`RetryFlow`・`WithContext`） | 34・543 | 17・290 | 1（BackoffSupervisor・RetrySupport、#1748） | 4 | #ISSUE_S6 |
+| 7 | 子の流れ（`groupBy`・`splitWhen`・`flatMapConcat`・`flatMapMerge`・`prefixAndTail`） | 12・163 | 12・163 | 0 | 5・6 | #ISSUE_S7 |
+| 8 | 流れの制御（KillSwitch・Hub・キュー・`FlowMonitor`・`watchTermination`） | 8・160 | 2・42 | 0 | 6 | #ISSUE_S8 |
+| 9 | actor との相互運用（`Source.actorRef`・`Sink.actorRef`・`ask`・`watch`・`StageActor`・ログ） | 9・81 | 5・45 | 0 | 6 | #ISSUE_S9 |
+| 10 | io（framing・圧縮・ファイル・`InputStream`・TCP・TLS）。stream-port・adaptor・バンドルを作る | 27・291 | 13・181 | 2（`IO(Tcp)` #1390、blocking-io dispatcher #256） | 4・6 | #ISSUE_S10 |
+| 11 | StreamRefs | 1・27 | 1・27 | 1（`SerializationExtension`、#1185。ほかに remote） | 9 | #ISSUE_S11 |
+| 12 | stream-typed（`ActorFlow`・`ActorSource`・`ActorSink`・`PubSub`） | 5・43 | 5・43 | 3（`ClassicActorSystemProvider`、typed と classic の公開の adapter、`extended.ask`。#1776） | 9 | #ISSUE_S12 |
+| — | 決めずに案だけ（§3.2）：Java の DSL 34・314、JVM 固有 8・49、Reactive Streams の相互運用 5・8、TCK 24・0 | 71・371 | 4・5（Java は Scala の台本の対象外） | — | — | 伺い |
+| 計 | | 300・3,044 | 148・1,754 | | | |
 
 - 未移植の actor の機能は棚卸し §3.1 の 8 項目を段に割り当てた。段1の #256 は、`SystemMaterializer` の guardian を internal dispatcher で動かす原典の振る舞い（`SystemMaterializer.scala:65-71`）のためである。
-- 段1〜段12の各段の入口の条件は、(a) 先に入る段、(b) 依存する actor の機能、(c) §4.1 の鎖のその段の範囲（SRS・EARS・Gherkin、Quint、MBT の形、Lean にかける判定、§4.6 の検査）がそろっていること、の3つである。製品のコードはその後に書き、原典の試験を RED で先に移す。
+- 段1〜段12の各段の入口の条件は、(a) 先に入る段、(b) 依存する actor の機能、(c) §4.1 の鎖のその段の範囲（SRS・EARS・Gherkin、Quint、MBT の形、Lean にかける判定、§4.6 の検査）がそろっていること、の3つである。
+- 各段は、その範囲の原典の Spec（台帳の stream の行）を先に RED で移し、実装で通す。Gherkin と Quint は移植の代わりにならない。
+- 段の完了の条件は、その範囲の原典の Spec のケースが移植されて通ること、か、オーナーが承認した除外である。原典との差を観測するケースと `#[ignore]` の残るケースは移植済みに数えない。
 - 段10の TCP を std と tokio のどちらで作るか、TLS の実装の選び方は、段10の前に試して決める。
 
 ### 5.3 actor の側の issue
