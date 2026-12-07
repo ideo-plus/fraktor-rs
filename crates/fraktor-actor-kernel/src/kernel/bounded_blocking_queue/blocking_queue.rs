@@ -59,6 +59,7 @@ pub struct BoundedBlockingQueue<E, B> {
   backing: ReentrantCell<B>,
   not_empty: Box<dyn QueueCondition>,
   not_full: Box<dyn QueueCondition>,
+  same_reference: Option<fn(&E, &E) -> bool>,
   elements: PhantomData<fn(E) -> E>,
 }
 
@@ -118,8 +119,26 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
       backing: ReentrantCell::new(locks.new_lock(), "BoundedBlockingQueue::backing", backing),
       not_empty,
       not_full,
+      same_reference: None,
       elements: PhantomData,
     }
+  }
+
+  /// Gives the queue the identity of its elements: `same_reference` says
+  /// whether two elements are the same object, as Java's `eq` does (for an
+  /// `Arc` element, `Arc::ptr_eq`). The iterator's `remove` then removes the
+  /// element that is the same object as the one `next` returned, as Pekko's
+  /// does (`BoundedBlockingQueue.scala:265-276`), also when that object was
+  /// taken out and put in again after the iterator was made (#1953).
+  ///
+  /// Without it, a value has no identity but its insert: the iterator's
+  /// `remove` removes the element `next` returned only while that insert is
+  /// in the queue, and an object put in again is another insert
+  /// (docs/pekko-differences.md).
+  #[must_use]
+  pub fn with_identity(mut self, same_reference: fn(&E, &E) -> bool) -> Self {
+    self.same_reference = Some(same_reference);
+    self
   }
 
   /// Returns the most elements the queue holds.
@@ -496,11 +515,17 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
     taken
   }
 
-  /// Removes `target` itself, by its serial, and wakes a caller waiting for
-  /// room when the queue still held it: the body of the iterator's `remove`.
+  /// Removes `target` itself, by the queue's identity or else by its serial,
+  /// and wakes a caller waiting for room when the queue still held it: the
+  /// body of the iterator's `remove`.
   pub(super) fn remove_iterated(&self, target: &Tagged<E>) {
+    let same_reference = self.same_reference;
     let held = self.hold();
-    if held.borrow().remove_first(&mut |tagged| tagged.is_same_as(target)) {
+    let removed = held.borrow().remove_first(&mut |tagged| match same_reference {
+      | Some(same) => same(tagged.element(), target.element()),
+      | None => tagged.is_same_as(target),
+    });
+    if removed {
       self.not_full.signal();
     }
   }
