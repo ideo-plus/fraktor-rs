@@ -385,7 +385,10 @@ fn first_difference(model: &Seen, shared: &Shared) -> Option<Difference> {
     });
   }
   if model.c_post != script.child_post_restart {
-    return Some(Difference::ChildPostRestart { model: model.c_post.clone(), system: script.child_post_restart.clone() });
+    return Some(Difference::ChildPostRestart {
+      model: model.c_post.clone(),
+      system: script.child_post_restart.clone(),
+    });
   }
   if model.c_pre_replies != script.child_pre_replies {
     return Some(Difference::ChildPreRestartReplies {

@@ -1,3 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
 //! Replays the runs of `crates/fraktor-actor/specs/restart_window.qnt` (#1542)
 //! from the fixture `crates/fraktor-actor/tests/restart_window_traces.json`
 //! (written by scripts/quint_run_fixtures.py) on [`RestartHistory`], the
@@ -193,11 +209,23 @@ fn restart_window_replays_the_runs() {
 #[test]
 fn restart_window_rejects_each_broken_mode() {
   for (mode, json) in [
-    ("StrictWindowBoundary", include_str!("../../../../fraktor-actor/tests/restart_window_strict_window_boundary_traces.json")),
+    (
+      "StrictWindowBoundary",
+      include_str!("../../../../fraktor-actor/tests/restart_window_strict_window_boundary_traces.json"),
+    ),
     ("NoWindowReset", include_str!("../../../../fraktor-actor/tests/restart_window_no_window_reset_traces.json")),
-    ("WindowOnlyUnlimited", include_str!("../../../../fraktor-actor/tests/restart_window_window_only_unlimited_traces.json")),
-    ("ZeroRetriesAllowsOne", include_str!("../../../../fraktor-actor/tests/restart_window_zero_retries_allows_one_traces.json")),
-    ("ResetWithoutWindow", include_str!("../../../../fraktor-actor/tests/restart_window_reset_without_window_traces.json")),
+    (
+      "WindowOnlyUnlimited",
+      include_str!("../../../../fraktor-actor/tests/restart_window_window_only_unlimited_traces.json"),
+    ),
+    (
+      "ZeroRetriesAllowsOne",
+      include_str!("../../../../fraktor-actor/tests/restart_window_zero_retries_allows_one_traces.json"),
+    ),
+    (
+      "ResetWithoutWindow",
+      include_str!("../../../../fraktor-actor/tests/restart_window_reset_without_window_traces.json"),
+    ),
   ] {
     let runs = runs(json);
     assert_eq!(runs.len(), 1, "{mode}: the fixture holds the mode's run");

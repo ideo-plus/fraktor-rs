@@ -105,3 +105,35 @@
 3. **イベントストリーム配送詳細**: `actor_termination.qnt` の `postStop` 失敗ログは「Error ログが記録された回数」を抽象カウンタで表しており、`EventStream` の購読・フィルタリング・フォーマット内容はモデル外。
 4. **UID 衝突の規模**: `death_watch.qnt` では子 `"c"` の再生成を UID 1 → 2 の 1 回に上限化しており、3 回以上の連続再生成や複数同時同名衝突は扱わない。
 5. **動的ツリー深さ**: `actor_termination.qnt` のツリーは 3 段固定（`p -> c1 -> g`, `p -> c2`）であり、4 段以上の任意深さツリーは構造上省略している。
+
+---
+
+## 8. 見直しと MBT への接続（claude / claude-opus-5-5）
+
+### restart_window.qnt
+
+- **本番の関数との対応**：fraktor の `RestartHistory::request_permission`（`crates/fraktor-actor-kernel/src/kernel/supervision/restart_history.rs`）は、原典の `ChildRestartStats.requestRestartPermission` の4つの枝を写す。仕様の `expectedPermission` と枝ごとに一致する。
+- **検査の大きさ**：Neon の形では、Apalache の 12 手で約100秒かかり、登録の上限（60秒）を超えた。重さの元は、すべての失敗を `history`（リスト）に残し、不変条件で毎回全部を調べていたことである。不変条件はすべての状態で調べられるので、最後の失敗だけを調べても、各失敗を一度ずつ調べることになる。そこで `history` を最後の1件（`hasLast`・`last`）に替えた。12 手は約10秒、20 手は約34秒で、登録（12手60秒・20手90秒）の半分に収まる。
+- **Rust の再生**：`crates/fraktor-actor-kernel/src/kernel/supervision/restart_window_mbt_test.rs`（`restart_history` の試験の下）が、run の上限と窓で `RestartHistory` を作る。`tick` で時計を秒単位で進め、`crash` で許可を尋ねる。各段で、数・窓の始まり・生死・再起動と停止の数を比べる。正の run 7本が通る。壊れたモード5つは、それぞれを正の run 1本の `initWith` に当てた変異として、どれも `crash` の段で退ける。
+
+### failure_cause.qnt
+
+- 再生の子は、原典の Ticket669Spec と同じく `pre_restart` と `post_stop_with_context` で `sender()` に返す。失敗するメッセージは、値ごとの送り手（モデルの `cFailingSender` と同じ番号）から送る。フックが返した送り手の番号を、`cPreReplies`・`cPostStopReplies` と比べる。失敗するメッセージの無いフック（`post_restart` の失敗のあとの停止など）は、モデルと同じく記録しない。送り手を失ったフックは、返信の欠けとして現れる。
+- 正の run を2本（`preRestartRepliesToFailingSenderTest`・`postStopRepliesToFailingSenderTest`）、壊れたモードを2つ（`ClearsSenderBeforePreRestart`・`ClearsSenderBeforePostStop`）足した。どちらのモードも、フックの段で、モデルの 0 と本物の 1 の食い違いとして退ける。
+
+### actor_termination.qnt
+
+- 正の run を3本足した：`threeLevelMiddleKillRestartsChildChainTest`、`recreateSameNameChildInHandleChildTerminatedTest`、`postStopFailureLogsErrorAndCompletesTerminateTest`。
+- 再生の直し：外の watcher が受けた `Terminated` を、名前の今の参照で名前に戻していた。そのため、同じ名前で作り直すと、前の個体の知らせを数えられなかった。そこで、作ったすべての参照を個体の番号と一緒に持つようにした。
+- `runSysPostStopFail` を足した：スクリプトが `post_stop` を panic させる。系が発行した Error を数え、モデルの `postStopFailures`・`postStopErrorsLogged` と比べる。
+- 負の対照：既存の `NoSurvivorRecreate` を3段の run にも当てた（`g` の段で食い違う）。`SpawnWhileTerminating` は自分の run（`c2` の spawn で食い違う）で退ける。`PostStopFailureUnlogged`（Error の数で食い違う）と `PostStopFailureAbortsTerminate`（`p` が閉じない）は、`postStop` の正の run に当てて退ける。
+
+### death_watch.qnt
+
+- Neon の `uidClashPreRestartWitnessTest` と `ignoreUidOnDwnTest` は、古い子の知らせが `w` に届く前に、入力（watch の付け替え）を挟む。death_watch の再生は、入力のたびに待つものを処理するので、この順を作れない。
+- そこで、executor が取る順の run `uidClashRecreatedChildIsWatchedAfreshTest` を足して再生した。`p` が再起動し、古い子の知らせを何も watch していない状態で受け、同じ名前で子を作り直して、新しい子を watch する。再生は `recreateChild` を `Executor::spawn_child` で行う。
+- `IgnoreUidOnDWN` を Rust の再生で退けるには、知らせを待たせたまま入力を入れる段が要る。この作業は #1715 で追う（`actor_termination` の再生の `Pace::Stepped` と同じ形）。
+
+### 登録
+
+`mbt-replays/` に `restart-window.json`・`restart-window-mutants.json`・`death-watch.json`・`death-watch-mutants.json` を足した。`death_watch.qnt` は今まで再生が未登録だった。`actor-termination`・`failure-cause` は既存の登録のまま。`quint-verify/restart_window.json`（Neon）は時間の見直しのうえでそのまま使う。bug ではないので `ledger/mbt-targets/` は足さない。
