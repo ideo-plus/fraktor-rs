@@ -17,9 +17,11 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/event/LoggerSpec.scala
 //
-// The original holds 11 cases. The port keeps seven:
+// The original holds 11 cases. The port keeps ten:
 //   * "An actor system configured with multiple loggers must use several
 //     loggers"
+//   * "A normally configured actor system must log messages to standard
+//     output"
 //   * "A normally configured actor system must drain logger queue on
 //     system.terminate"
 //   * "An actor system configured with the logging turned off must not log
@@ -28,29 +30,28 @@
 //   * "Ticket 3080 must format currentTimeMillis to a valid UTC String"
 //   * "currentTimeMillisToUTCString must add trailing zeros"
 //   * "currentTimeMillisToUTCString must not add trailing zeros"
+//   * "StdOutLogger must format timestamp to with system default TimeZone"
+//   * "StdOutLogger must include the cause message in the log message even
+//     exceptions with no stack trace"
 // "Ticket 3671 must log message with given MDC values" builds `ActorWithMdc`
 // with `Props::diagnostic`, the port's `DiagnosticActorLogging` mixin: the
 // actor names its `mdc(currentMessage)`, and the library installs it on the
 // actor's adapter before each message and clears it afterwards. `requestId` and
 // `currentMsgLength` are the integers 1 to 4 and 22, as in the original, and an
 // `MdcValue` keeps them apart from their text.
-// The other four are not ported here. Three claim the standard output of
-// `StdOutLogger`, whose every line carries the event's wall-clock time and
-// thread, which the port's log events do not carry yet: "log messages to
-// standard output" and the two `StdOutLogger` cases. Ticket 3165 claims the
-// serialization of a `LogEvent`, which waits for the serialization port
-// (#1185).
+// The eleventh, Ticket 3165, claims the serialization of a `LogEvent`, which
+// waits for the serialization port (#1185).
 //
-// Three differences need a note:
+// Four differences need a note:
 //   * The original names its loggers and level in configuration text. The port
 //     passes the same choices to `start_default_loggers`, as
 //     `event_stream_spec.rs` does.
 //   * `system.log` is `LogPublisher::new` on the system's stream, which is the
 //     adapter Pekko's `system.log` is.
-//   * `Console.withOut` captures what the loggers print. The port's
-//     `TestLogger` prints each event it receives into a `ConsoleOut`, as
-//     `StdOutLogger.print` does, so "not log messages to standard output"
-//     reads that the logger printed nothing.
+//   * `Console.withOut` captures what the loggers print. The kernel has no
+//     standard output, so a `StdOutLogger` is given its `println`; the
+//     port's `ConsoleOut` is a `StdOutLogger` whose `println` keeps the line,
+//     and `TestLogger` prints each event it receives through it.
 //   * `Console.out` is a shared line buffer. `SlowLogger` writes to it as
 //     `DefaultLogger` prints, and the system's `EventSink` writes to it as the
 //     `StandardOutLogger` that `LoggerMailbox.cleanUp` prints to. The manual
@@ -61,10 +62,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use fraktor_actor_kernel::kernel::actor::logging::{
   Debug, Error, EventSink, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized, Mdc,
-  MdcValue, Warning,
+  MdcValue, StdOutLogger, Warning,
 };
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
@@ -127,7 +128,7 @@ impl Actor for TestLogger {
     let Some(event) = as_log_event(&message) else {
       return;
     };
-    self.out.print(event);
+    StdOutLogger::print(&self.out, event);
     if let Some(target) = self.target.clone() {
       if event.mdc().is_empty() {
         context.tell(&target, event.message().to_string());
@@ -244,18 +245,20 @@ fn ticket_3671_must_log_message_with_given_mdc_values() {
 struct ConsoleOut(Arc<Mutex<Vec<String>>>);
 
 impl ConsoleOut {
-  fn print(&self, event: &dyn LogEvent) {
-    self.0.lock().unwrap().push(event.message().to_string());
-  }
-
   fn lines(&self) -> Vec<String> {
     self.0.lock().unwrap().clone()
   }
 }
 
+impl StdOutLogger for ConsoleOut {
+  fn println(&self, line: &str) {
+    self.0.lock().unwrap().push(line.to_owned());
+  }
+}
+
 impl EventSink for ConsoleOut {
   fn publish(&self, event: &dyn LogEvent) {
-    self.print(event);
+    StdOutLogger::print(self, event);
   }
 
   fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
@@ -274,7 +277,7 @@ impl Actor for SlowLogger {
       return;
     }
     if let Some(event) = as_log_event(&message) {
-      self.out.print(event);
+      StdOutLogger::print(&self.out, event);
     }
   }
 }
@@ -320,18 +323,66 @@ fn a_normally_configured_actor_system_must_drain_logger_queue_on_system_terminat
   assert!(lines.last().is_some_and(|line| line.contains("msg3")), "{lines:?}");
 }
 
-#[test]
-fn an_actor_system_configured_with_the_logging_turned_off_must_not_log_messages_to_standard_output() {
+/// Starts a system whose `TestLogger` listens at `level`, logs an error
+/// through `system.log`, and returns what the logger printed.
+///
+/// Mirrors `createSystemAndLogToBuffer`.
+fn create_system_and_log_to_buffer(name: &str, level: LogLevel, should_log: bool) -> ConsoleOut {
   let out = ConsoleOut::default();
-  let mut spec = FraktorSpec::new("noLogging");
-  let stream = start_test_loggers(&mut spec, &[1], LogLevel::Off, &out);
+  let mut spec = FraktorSpec::new(name);
+  let stream = start_test_loggers(&mut spec, &[1], level, &out);
   let mut probe = TestProbe::new(spec.system_mut());
   set_target(&stream, &mut probe, 1);
 
   system_log(&stream).log::<&str>(LogLevel::Error, "Danger! Danger!", &[]);
-  probe.expect_no_message(Duration::from_millis(500));
+  if should_log {
+    probe.fish_for_message(Duration::from_secs(3), |message| {
+      message.downcast_ref::<String>().is_some_and(|text| text == "Danger! Danger!")
+    });
+  } else {
+    probe.expect_no_message(Duration::from_millis(500));
+  }
   spec.terminate();
+  out
+}
+
+#[test]
+fn a_normally_configured_actor_system_must_log_messages_to_standard_output() {
+  let out = create_system_and_log_to_buffer("defaultLogger", LogLevel::Debug, true);
+  assert!(!out.lines().is_empty());
+}
+
+#[test]
+fn an_actor_system_configured_with_the_logging_turned_off_must_not_log_messages_to_standard_output() {
+  let out = create_system_and_log_to_buffer("noLogging", LogLevel::Off, false);
   assert_eq!(out.lines(), Vec::<String>::new());
+}
+
+#[test]
+fn std_out_logger_must_format_timestamp_to_with_system_default_time_zone() {
+  let log = ConsoleOut::default();
+  let event = Info::new(String::from("test"), 0, "test");
+  let millis = event.timestamp().expect("the standard library host has a wall clock");
+  // This was the format in Akka 2.4 and earlier.
+  let expected = Local.timestamp_millis_opt(millis).unwrap().format("%m/%d/%Y %H:%M:%S%.3f").to_string();
+  assert_eq!(log.timestamp(&event), expected);
+}
+
+#[test]
+fn std_out_logger_must_include_the_cause_message_in_the_log_message_even_exceptions_with_no_stack_trace() {
+  struct MyCause(&'static str);
+
+  impl std::fmt::Debug for MyCause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(formatter, "MyCause: {}", self.0)
+    }
+  }
+
+  let log = ConsoleOut::default();
+  let cause_message = "Some details about the exact cause";
+  log.error(&Error::with_cause(MyCause(cause_message), String::from("source"), 0, "message"));
+  let printed = log.lines().concat();
+  assert!(printed.contains(cause_message), "{printed}");
 }
 
 #[test]

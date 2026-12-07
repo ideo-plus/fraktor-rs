@@ -74,16 +74,31 @@ pub(super) fn passed_param(argument: &Expr, cx: &FnContext<'_>) -> Option<String
   cx.is_closure_param(&name).then_some(name)
 }
 
+/// A named field read on the way to a place. `on_self` when it is read
+/// right on `self` (`self.sink` in `self.sink.lock()`), so that its owner is
+/// the struct of the enclosing `impl`.
+#[derive(Clone)]
+pub(super) struct FieldUse {
+  pub(super) name: String,
+  pub(super) on_self: bool,
+}
+
 /// The names of the fields read on the way to `expr`, through method calls,
 /// indexing, `?`, `&`, `*` and parentheses.
 pub(super) fn fields_on_the_way(expr: &Expr) -> Vec<String> {
+  field_uses_on_the_way(expr).into_iter().map(|field| field.name).collect()
+}
+
+/// [`fields_on_the_way`], with whether each field is read right on `self`.
+pub(super) fn field_uses_on_the_way(expr: &Expr) -> Vec<FieldUse> {
   let mut fields = Vec::new();
   let mut current = expr;
   loop {
     current = match current {
       | Expr::Field(field) => {
         if let Member::Named(name) = &field.member {
-          fields.push(name.to_string());
+          let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
+          fields.push(FieldUse { name: name.to_string(), on_self });
         }
         &field.base
       },
