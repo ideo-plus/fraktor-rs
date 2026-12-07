@@ -37,6 +37,7 @@ use std::{
   panic::{self, AssertUnwindSafe},
 };
 
+use fraktor_actor_kernel::kernel::actor::InvalidMessageException;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal},
@@ -372,4 +373,20 @@ fn an_actor_context_must_not_have_problems_stopping_already_stopped_child() {
   probe.expect_message(Event::Pong);
   actor.tell(Command::StopRef(child.to_nothing()));
   probe.expect_message(Event::Pong);
+}
+
+// An ActorContext must "not allow null messages" (ActorContextSpec.scala:662-669).
+//
+// Pekko's `actor ! null` throws before delivery. A Rust message cannot be
+// null, so the test sends `None` through `try_tell`, which refuses it with
+// the same exception.
+#[test]
+fn an_actor_context_must_not_allow_null_messages() {
+  for decoration in DECORATIONS {
+    let kit = decoration.test_kit();
+    let actor: ActorRef<String> = kit.spawn(decoration.decorate(Behaviors::empty()));
+    let error = actor.try_tell(None).expect_err("a None message is refused");
+    assert_eq!(error, InvalidMessageException::null_message());
+    assert_eq!(error.to_string(), "[null] is not an allowed message");
+  }
 }

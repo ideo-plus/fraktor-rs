@@ -61,13 +61,13 @@
 
 どのケースも、TransformMessagesScala（T1）か RestarterScala（T4）の変種でも回る。一時的に足りない変種があるケースは移植済みに数えない決まりなので、23本の試験はすべて台帳の `rust.tests_not_counted`（kind: deferred）に置き、`ported` は 0 にした。理由は #1311 と `docs/pekko-differences.md` の一時的な行に書いた。変種が揃ったら、`tests_not_counted` を外す。
 
-残る1件の Lifecycle must "must react to PreStart"（`BehaviorSpec.scala:207-209`）は、原典の本体が ScalaTest の `pending` だけで、確かめる中身が無い。typed に `PreStart` の signal も無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。
+残る1件の Lifecycle must "must react to PreStart"（`BehaviorSpec.scala:207-209`）は、原典の本体が ScalaTest の `pending` だけで、確かめる中身が無い。typed に `PreStart` の signal も無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。その後 #1663 で、オーナーの原則（2026-12-06「null の扱いは JVM 固有として外さず、`Option::None` に置き換えて移す」）に従って除外を外し、typed の `ActorRef::try_tell(None)` が同じ文面の `InvalidMessageException` で拒むことを確かめる試験として移した（`an_actor_context_must_not_allow_null_messages`）。
 
 ## ActorContextSpec
 
 22件のうち、compile だけを確かめる "be usable from Behavior.interpretMessage" を `actor_context_spec.rs` に移した。原典は `lazy val` を作るだけで動かさないので、移した試験も behavior を作るだけで動かさない。
 
-"not allow null messages"（`ActorContextSpec.scala:662-669`）は、JVM の null を送ると `InvalidMessageException` になることを確かめる。Rust の参照と値に null は無く、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。
+"not allow null messages"（`ActorContextSpec.scala:662-669`）は、JVM の null を送ると `InvalidMessageException` になることを確かめる。Rust の参照と値に null は無く、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。その後 #1663 で、オーナーの原則（2026-12-06「null の扱いは JVM 固有として外さず、`Option::None` に置き換えて移す」）に従って除外を外し、typed の `ActorRef::try_tell(None)` が同じ文面の `InvalidMessageException` で拒むことを確かめる試験として移した（`an_actor_context_must_not_allow_null_messages`）。
 
 残る20件は、どれも系に actor を spawn して `TestProbe` で確かめる。`BehaviorTestKit` に書き換えると、試すのが本物の `ActorContext` ではなく stub の context になってしまうので、書き換えない。待つ束は次のとおりである（計画 §4.2）。
 
