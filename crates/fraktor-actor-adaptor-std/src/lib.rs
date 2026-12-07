@@ -7,7 +7,7 @@
 //! the kernel; the crate that assembles the actor system (`fraktor-actor`)
 //! wires them in (#931 S6b, #946).
 
-#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used, clippy::expect_used))]
 
 extern crate alloc;
 

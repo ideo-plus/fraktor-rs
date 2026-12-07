@@ -17,8 +17,6 @@
 //! The move to the next state, the notices that report it, and the stop
 //! that ends the machine.
 
-#![cfg_attr(not(test), deny(clippy::expect_used))]
-
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -1,7 +1,7 @@
 //! Actor core for fraktor-rs.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used, clippy::expect_used))]
 
 extern crate alloc;
 // The kernel's unit tests run on a host with std even when the crate is built

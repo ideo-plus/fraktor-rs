@@ -21,7 +21,7 @@
 //! through an [`actor_ref::ActorRef`] that only accepts that type.
 
 #![no_std]
-#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used, clippy::expect_used))]
 
 extern crate alloc;
 

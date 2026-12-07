@@ -7,7 +7,7 @@
 //! dev-dependency, so the product defines no test-only host.
 
 #![no_std]
-#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used, clippy::expect_used))]
 
 extern crate alloc;
 #[cfg(test)]

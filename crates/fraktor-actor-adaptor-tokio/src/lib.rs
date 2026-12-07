@@ -27,7 +27,7 @@
 //! `tokio::task::spawn_blocking`, never from a worker thread of the runtime.
 //! They need no runtime to run.
 
-#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used, clippy::expect_used))]
 
 mod boundary;
 mod dispatch;

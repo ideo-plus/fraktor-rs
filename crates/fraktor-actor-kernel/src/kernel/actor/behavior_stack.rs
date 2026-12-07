@@ -16,8 +16,6 @@
 
 //! The stack of behaviours an actor installs with `become`.
 
-#![cfg_attr(not(test), deny(clippy::expect_used))]
-
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::kernel::{actor::ActorContext, message::Message};

@@ -24,5 +24,6 @@
 //! users never name it, and the kernel names its items by their path here.
 
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used, clippy::expect_used))]
 
 pub mod supervision;
