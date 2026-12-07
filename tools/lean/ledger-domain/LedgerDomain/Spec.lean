@@ -71,7 +71,7 @@ def NotBuiltDone (n : node_facts.NodeFacts) : Prop :=
   ∃ c t total, n.cases = some c ∧ c.not_built = record_list.RecordList.List t
     ∧ c.total = count.Count.Value total ∧ total.val = t.len.val ∧ 0 < t.len.val
     ∧ c.ported = count.Count.Value 0#i64 ∧ c.passing = count.Count.Value 0#i64
-    ∧ t.rollup_invalid = 0#u32 ∧ t.duplicate_names = false
+    ∧ t.invalid = 0#u32 ∧ t.duplicate_names = false
     ∧ excludedFalsy c ∧ n.triage = some ⟨true, true⟩
 
 theorem clean_eq : rollup_problems.RollupProblems.clean = ok
@@ -131,7 +131,7 @@ def ExcludedClean (c : case_facts.CaseFacts) : Prop :=
   match c.excluded with
   | .Missing => True
   | .NotList _ => False
-  | .List e => e.rollup_invalid = 0#u32 ∧ e.duplicate_names = false ∧ c.cross_duplicate = false
+  | .List e => e.invalid = 0#u32 ∧ e.duplicate_names = false ∧ c.cross_duplicate = false
 
 /-- What a green node that lists not_built records must record to be done. -/
 def MixedDone (c : case_facts.CaseFacts) (t : record_tally.RecordTally) : Prop :=
@@ -139,7 +139,7 @@ def MixedDone (c : case_facts.CaseFacts) (t : record_tally.RecordTally) : Prop :
     ∧ c.passing = count.Count.Value passing ∧ ported = passing
     ∧ 0 ≤ total.val ∧ 0 ≤ passing.val
     ∧ total.val = passing.val + listed c.excluded + t.len.val
-    ∧ t.rollup_invalid = 0#u32 ∧ t.duplicate_names = false ∧ ExcludedClean c
+    ∧ t.invalid = 0#u32 ∧ t.duplicate_names = false ∧ ExcludedClean c
 
 attribute [local step] IScalar.cast_inBounds_spec
 
@@ -170,7 +170,7 @@ theorem excluded_not_list_spec (l : record_list.RecordList) :
 
 @[step]
 theorem excluded_invalid_spec (l : record_list.RecordList) :
-    rollup_problems.excluded_invalid l ⦃ i => ∀ e, l = .List e → i = e.rollup_invalid ⦄ := by
+    rollup_problems.excluded_invalid l ⦃ i => ∀ e, l = .List e → i = e.invalid ⦄ := by
   unfold rollup_problems.excluded_invalid
   rcases l <;> simp
 
@@ -221,9 +221,9 @@ def MixedFacts (c : case_facts.CaseFacts) (t : record_tally.RecordTally) : Prop 
   intCounts c ≠ none
   ∧ (∀ total po pa, intCounts c = some (total, po, pa) →
       po = pa ∧ 0 ≤ total.val ∧ 0 ≤ pa.val ∧ total.val = pa.val + listed c.excluded + t.len.val)
-  ∧ t.rollup_invalid = 0#u32 ∧ t.duplicate_names = false
+  ∧ t.invalid = 0#u32 ∧ t.duplicate_names = false
   ∧ (∀ x, c.excluded ≠ .NotList x)
-  ∧ (∀ e, c.excluded = .List e → e.rollup_invalid = 0#u32 ∧ e.duplicate_names = false
+  ∧ (∀ e, c.excluded = .List e → e.invalid = 0#u32 ∧ e.duplicate_names = false
       ∧ c.cross_duplicate = false)
 
 theorem MixedFacts.done {c : case_facts.CaseFacts} {t : record_tally.RecordTally} (h : MixedFacts c t) :

@@ -8,4 +8,5 @@ open ledger_domain
 #print axioms goal_complete_iff
 #print axioms green_done_counts
 #print axioms green_with_mismatched_counts_is_not_done
+#print axioms record_rules_agree
 #print axioms padded_not_built_name

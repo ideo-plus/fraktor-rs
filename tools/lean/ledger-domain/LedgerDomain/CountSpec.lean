@@ -14,7 +14,7 @@ attribute [local step] UScalar.hcast_inBounds_spec
 def approvedOpt : record_list.RecordList → Option U32
   | .Missing => some 0#u32
   | .NotList _ => none
-  | .List t => if t.strict_invalid = 0#u32 ∧ t.duplicate_names = false then some t.len else none
+  | .List t => if t.invalid = 0#u32 ∧ t.duplicate_names = false then some t.len else none
 
 @[step]
 theorem strictly_approved_count_spec (l : record_list.RecordList) :
@@ -22,7 +22,7 @@ theorem strictly_approved_count_spec (l : record_list.RecordList) :
   unfold record_list.RecordList.strictly_approved_count approvedOpt
   rcases l with _ | _ | t <;> simp
   unfold record_tally.RecordTally.strictly_approved
-  by_cases h : t.strict_invalid = 0#u32 <;> cases t.duplicate_names <;> simp [h]
+  by_cases h : t.invalid = 0#u32 <;> cases t.duplicate_names <;> simp [h]
 
 @[step]
 theorem or_zero_spec (o : Option U32) :

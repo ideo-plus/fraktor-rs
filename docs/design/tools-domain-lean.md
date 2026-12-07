@@ -34,7 +34,7 @@ heavy-queue（別の担当）と syn-check の lock-callback（#1591、別の担
 ## 作ったもの
 
 - `tools/ledger-domain`：Rust の crate。標準ライブラリだけで、workspace の外に置いた。
-  - `src/domain`：純粋な型と規則。`NodeFacts`（status・triage・cases・ignore の付いた数える試験の数）、`Count`（欠け・整数でない・値）、`RecordList`・`RecordTally`（記録の件数と、rollup と ledger_node_check のそれぞれが退ける件数）、`RollupProblems::of` と `is_done`、`CountProblems::of`、`GoalTally`。ファイルもプロセスも読まない。混在ノードの判定は、欄ごとに小さな関数（`mixed_sum_mismatch` など）に分け、Lean の仕様を関数ごとに書けるようにした。
+  - `src/domain`：純粋な型と規則。`NodeFacts`（status・triage・cases・ignore の付いた数える試験の数）、`Count`（欠け・整数でない・値）、`RecordList`・`RecordTally`（記録の件数と、`excluded_approvals.is_valid_case_record` が退ける件数。#1611 から rollup と ledger_node_check はこの1つの件数を読む）、`RollupProblems::of` と `is_done`、`CountProblems::of`、`GoalTally`。ファイルもプロセスも読まない。混在ノードの判定は、欄ごとに小さな関数（`mixed_sum_mismatch` など）に分け、Lean の仕様を関数ごとに書けるようにした。
   - `src/adaptor/case_line.rs`：1行1ノードの記述を読み、記録ごとの旗を数えて `NodeFacts` にする境界。台帳の YAML を読むアダプタは、Python を置き換えるときに足す。
   - `src/main.rs`：記述の行を読み、判定を出す。
   - `differential.py`：seed つきの乱数でノードを作り、同じ記述から Python の dict と、ignore の付いた試験を持つ Rust の試験のファイルを作って、今の Python の関数（`rollup.not_built_problems`・`rollup.ignore_problems`・`rollup.is_done`・`ledger_node_check._check_counts`・`check_needs.green_goals`）を呼び、Rust の判定と比べる。問題の種類ごとの件数まで比べ、1回も出ない種類があれば落ちる。
@@ -91,7 +91,7 @@ heavy-queue（別の担当）と syn-check の lock-callback（#1591、別の担
 
 1. **ゴールの関門は件数を読まない（#1610、直した）。** `rollup.is_done` は、not_built を持たない green のノードの件数を見ていなかった。直しで `ledger_case_fields.green_count_problems`（`_check_counts` の green の検査と同じ関数）を `rollup.is_done` と `check_needs` が使うようにした。模型も同じ規則にし、`green_done_counts` で示した。ported 3・passing 0・total 3 のノードが done にならないことを `green_with_mismatched_counts_is_not_done` で示した。
 2. **2段の数え方を静的な検査が持たない（#1609、直した）。** #1635（87cf7019e）で、台帳の式・`check_node`・`rollup.is_done`・`check_needs` が ignore の付いた数える試験を読むようにした。模型も同じ規則にし、`green_done_has_no_ignored_tests` と `green_counts_clean` で示した。
-3. **除外と作らないの記録の要件が2つの検査で違う（#1611）。** `rollup.py` は作らない記録の名前に前後の空白を許さず（`is_case_name`）、`ledger_case_fields._approved_names` は名前を strip して受け入れる。名前が `" a"` の作らない記録を1つ持つ green のノードは、台帳の検査の件数の規則を満たすのに、ゴールの関門は done と数えない（`padded_not_built_name`）。逆向き（理由の無い承認済みの除外を rollup が受け入れる）は、#1610 で `rollup.is_done` が承認の検査（`_approved_names`）も使うようになって閉じた。乱数の突き合わせが両方の向きを seed ごとに 400〜500 件ずつ生成している。
+3. **除外と作らないの記録の要件が2つの検査で違った（#1611、直した）。** `rollup.py` は作らない記録の名前に前後の空白を許さず（`is_case_name`）、`ledger_case_fields._approved_names` は名前を strip して受け入れていた。名前が `" a"` の作らない記録を1つ持つ green のノードは、台帳の検査の件数の規則を満たすのに、ゴールの関門は done と数えなかった。逆向きの、理由の無い承認済みの除外は、rollup の記録の検査（`mixed_not_built_problems` と `case_counts`）が受け入れていた（`rollup.is_done` は #1610 から `_approved_names` も使うので done にはならなかった）。直しで、記録の要件を `excluded_approvals.is_valid_case_record` の1つにし（name は前後に空白を持たない文字列、除外は reason、作らないは reason と alternative、人による承認記録）、rollup・`_approved_names`・`count_excluded` と `count_not_built`・引き継ぎの検査（`lineage`）がどれもこれを使うようにした。模型も `RecordTally` の退ける件数を1つにし、`record_rules_agree` で、関門の記録の条件と `_approved_count` の承認が同じことを示した。`padded_not_built_name` は、空白つきの名前の作らない記録を両方が退けることを示す。突き合わせ（`differential.py`）は、2つの向きの食い違いが1件でもあれば落ちる。
 
 ## 確かめたこと
 

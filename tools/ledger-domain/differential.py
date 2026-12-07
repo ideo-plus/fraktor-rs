@@ -7,7 +7,8 @@ compares their verdicts.
 The Python side builds each node as the dict the ledger loader would give and
 calls rollup.not_built_problems, rollup.is_done, ledger_node_check._check_counts
 and check_needs.green_goals. The Rust side reads the same lines through
-`ledger-domain-verdicts`. Exits 1 on the first disagreement.
+`ledger-domain-verdicts`. Exits 1 on the first disagreement, and when the goal
+gate (rollup) and the ledger check (_check_counts) reject different records (#1611).
 """
 import argparse
 import collections
@@ -281,6 +282,11 @@ def main():
     print(f"  fewest hits per problem code: {sorted(hits.items(), key=lambda kv: kv[1])[:4]}")
     if missing:
         print(f"  no generated node reaches: {missing}")
+        return 1
+    # The goal gate and the ledger check judge a record by one rule (#1611).
+    gaps = {k: summary[k] for k in ("rollup_only_rejects_not_built", "counts_only_rejects_excluded") if summary[k]}
+    if gaps:
+        print(f"  the goal gate and the ledger check judge records differently: {gaps}")
         return 1
     return 0
 
