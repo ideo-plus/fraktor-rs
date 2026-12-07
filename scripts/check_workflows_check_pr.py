@@ -154,9 +154,20 @@ def run_steps(workflow: dict) -> list[dict]:
     return [step for step in job.get("steps") or [] if isinstance(step.get("run"), str)]
 
 
+def env_rustflags(scopes: Iterable[dict]) -> str:
+    """RUSTFLAGS as the workflow, the job and the step set it, the later one winning (an empty value too)."""
+    rustflags = ""
+    for scope in scopes:
+        env = scope.get("env") or {}
+        if "RUSTFLAGS" in env:
+            rustflags = str(env["RUSTFLAGS"] if env["RUSTFLAGS"] is not None else "")
+    return rustflags
+
+
 def ci_commands(workflow: dict) -> list[Command]:
+    job = ((workflow.get("jobs") or {}).get(CHECK_JOB)) or {}
     return [
-        (str((step.get("env") or {}).get("RUSTFLAGS", "")) if rustflags is None else rustflags, command)
+        (env_rustflags((workflow, job, step)) if rustflags is None else rustflags, command)
         for step in run_steps(workflow)
         for rustflags, command in cargo_commands(step["run"])
     ]

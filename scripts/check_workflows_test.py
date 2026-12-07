@@ -246,6 +246,17 @@ class CheckPrTest(unittest.TestCase):
         self.assertEqual(len(messages), 4, messages)
         self.assertFalse([message for message in messages if "fraktor-actor-typed" in message], messages)
 
+    def test_rustflags_of_the_job_and_the_workflow_count(self):
+        job = self.ci.replace("      CHECK_TIMEOUT_MINUTES: 54\n", "      CHECK_TIMEOUT_MINUTES: 54\n      RUSTFLAGS: -D warnings\n", 1)
+        workflow = self.ci.replace("\nenv:\n", "\nenv:\n  RUSTFLAGS: -D warnings\n", 1)
+        self.assertNotEqual(job, self.ci)
+        self.assertNotEqual(workflow, self.ci)
+        for ci in (job, workflow):
+            with self.subTest(ci=ci[:40]):
+                messages = self.messages(ci=ci)
+                self.assertTrue(messages)
+                self.assertTrue(all("RUSTFLAGS='-D warnings'" in message for message in messages), messages)
+
     def test_a_step_added_to_the_job_without_an_entry_does_not_pass(self):
         ci = self.ci.replace("      - name: cargo fmt\n", "      - name: cargo doc\n        run: cargo doc --workspace\n      - name: cargo fmt\n")
         messages = self.messages(ci=ci)
