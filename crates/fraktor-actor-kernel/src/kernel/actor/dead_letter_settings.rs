@@ -66,7 +66,7 @@ impl DeadLetterSettings {
   /// suspend duration of 5 minutes.
   pub fn defaults() -> Self {
     Self {
-      limit: DeadLetterLogLimit::Count(NonZeroU32::new(10).expect("10 is not zero")),
+      limit: DeadLetterLogLimit::Count(NonZeroU32::MIN.saturating_add(9)),
       suspend_duration: Some(Duration::from_secs(5 * 60)),
     }
   }

@@ -80,7 +80,9 @@ impl GlobPattern {
           } else if let Some((star_p, star_rest)) = star {
             // Let the most recent `*` consume one more character and try
             // again from there.
-            let first = star_rest.chars().next().expect("the star resume point is within the input");
+            let Some(first) = star_rest.chars().next() else {
+              return false;
+            };
             let new_rest = &star_rest[first.len_utf8()..];
             star = Some((star_p, new_rest));
             rest = new_rest;
