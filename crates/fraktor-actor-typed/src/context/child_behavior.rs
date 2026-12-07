@@ -24,6 +24,7 @@ use fraktor_actor_kernel::kernel::{actor::Props, actor_ref::ActorRef as ClassicA
 use crate::{
   adapter::{ActorAdapter, CarriedMessage},
   behavior::Behavior,
+  context::{ErasedActorContext, ErasedContextView},
 };
 
 /// The behavior of a child to spawn, with its message type erased.
@@ -46,6 +47,7 @@ pub struct ChildBehavior {
   describe: fn(&dyn Any, &mut fmt::Formatter<'_>) -> fmt::Result,
   classic_props: fn(&dyn Any) -> Props,
   tell_classic: fn(&ClassicActorRef, Box<dyn Any + Send>, ClassicActorRef),
+  start: fn(&dyn Any, &mut dyn ErasedActorContext) -> Box<dyn Any + Send>,
 }
 
 impl ChildBehavior {
@@ -57,12 +59,28 @@ impl ChildBehavior {
       describe: describe::<U>,
       classic_props: classic_props::<U>,
       tell_classic: tell_classic::<U>,
+      start: start::<U>,
     }
   }
 
   /// Returns the behavior, when its messages are of type `U`.
   pub fn downcast<U: 'static>(&self) -> Option<Behavior<U>> {
     self.behavior.downcast_ref::<Behavior<U>>().cloned()
+  }
+
+  /// Starts the behavior in `context`, as an actor that runs it starts it,
+  /// and returns the started `Behavior<U>` boxed.
+  ///
+  /// Mirrors the start in the constructor of `BehaviorTestKitImpl`
+  /// (`Behavior.validateAsInitial(Behavior.start(initialBehavior, context))`),
+  /// which Pekko's `StubbedActorContext.spawn` makes for each child.
+  ///
+  /// # Panics
+  ///
+  /// Panics with the behavior's own panic when it fails to start, and when
+  /// the started behavior is `same` or `unhandled`.
+  pub fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
+    (self.start)(self.behavior.as_ref(), context)
   }
 
   /// Returns the kernel recipe of the actor that runs this behavior.
@@ -91,6 +109,16 @@ fn tell_classic<U: Send + 'static>(target: &ClassicActorRef, message: Box<dyn An
   }
 }
 
+fn start<U: Send + 'static>(behavior: &dyn Any, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
+  match behavior.downcast_ref::<Behavior<U>>() {
+    | Some(behavior) => {
+      let mut view = ErasedContextView::<U>::new(context);
+      Box::new(behavior.clone().start(&mut view).validate_as_initial())
+    },
+    | None => unreachable!("a child behavior keeps the behavior it was created with"),
+  }
+}
+
 fn same_instance<U: 'static>(left: &dyn Any, right: &dyn Any) -> bool {
   match (left.downcast_ref::<Behavior<U>>(), right.downcast_ref::<Behavior<U>>()) {
     | (Some(left), Some(right)) => left.is_instance(right),
@@ -113,6 +141,7 @@ impl Clone for ChildBehavior {
       describe: self.describe,
       classic_props: self.classic_props,
       tell_classic: self.tell_classic,
+      start: self.start,
     }
   }
 }
