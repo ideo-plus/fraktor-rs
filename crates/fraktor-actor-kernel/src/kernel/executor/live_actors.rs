@@ -329,9 +329,11 @@ impl ActorTree {
     self.state.with(|state| {
       let parent = match state.by_path.get(&parent_key) {
         | Some(parent) => Some(parent.clone()),
-        | None => {
-          state.children.get(&grandparent_key).and_then(|list| single_child(list, parent_name)).map(|entry| entry.actor.clone())
-        },
+        | None => state
+          .children
+          .get(&grandparent_key)
+          .and_then(|list| single_child(list, parent_name))
+          .map(|entry| entry.actor.clone()),
       };
       parent.filter(|parent| state.is_current(actor) || parent.created_before(actor))
     })

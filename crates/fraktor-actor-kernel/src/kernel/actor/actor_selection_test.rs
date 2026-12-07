@@ -518,7 +518,10 @@ fn spawn_family(generations: &mut Generations, seen: &Arc<spin::Mutex<Vec<ActorR
   let parent_seen = Arc::clone(seen);
   let parent = generations
     .system
-    .actor_of_named(Props::new(move || SelfRecorder { seen: Arc::clone(&parent_seen), child: Some(child.clone()) }), "p")
+    .actor_of_named(
+      Props::new(move || SelfRecorder { seen: Arc::clone(&parent_seen), child: Some(child.clone()) }),
+      "p",
+    )
     .expect("the parent starts");
   generations.system.run_until_idle();
   let child = generations.system.resolve_actor_ref(&parent.path().with_child("c"));
