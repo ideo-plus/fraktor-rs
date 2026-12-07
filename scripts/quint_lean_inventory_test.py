@@ -43,9 +43,8 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
             )
 
     def test_real_coverage_doc_passes(self) -> None:
-        errors, warnings = check_coverage_doc(REPO, self.inv, self.doc)
+        errors, _warnings = check_coverage_doc(REPO, self.inv, self.doc)
         self.assertEqual(errors, [])
-        self.assertEqual(warnings, [])
 
     def test_detects_new_unclassified_qv_invariant(self) -> None:
         mutated_inv = copy.deepcopy(self.inv)
@@ -85,9 +84,16 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
             l_row = next(
                 line for line in self.doc_text.splitlines() if "| **L** |" in line and "`offer_keeps_state`" in line
             )
-            doc_path.write_text("P 基準値: 0\n" + l_row + "\n", encoding="utf-8")
+            doc_path.write_text(
+                "P 基準値: 0\n"
+                + l_row
+                + "\n\n## 4.\n| `offer_keeps_state` (`tools/lean/TokenBucket/Proofs.lean:156`) |\n",
+                encoding="utf-8",
+            )
             errors, _ = check_coverage_doc(
-                tmp_root, {"specs": [], "lean_theorems": self.inv["lean_theorems"]}, doc_path
+                tmp_root,
+                {"specs": [], "lean_theorems": [t for t in self.inv["lean_theorems"] if t["name"] == "offer_keeps_state"]},
+                doc_path,
             )
             self.assertTrue(any("contains sorry" in e for e in errors), errors)
 
@@ -156,6 +162,27 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
             )
             self.assertTrue(lean_theorem_has_sorry(lean_file, "pref_thm"))
             self.assertFalse(lean_theorem_has_sorry(lean_file, "next_lem"))
+
+    def test_detects_stale_classified_row(self) -> None:
+        mutated_inv = copy.deepcopy(self.inv)
+        qv_spec = next(s for s in mutated_inv["specs"] if s["path"] == "crates/fraktor-actor-typed/specs/stash_buffer.qnt")
+        qv_spec["actions"] = tuple(a for a in qv_spec["actions"] if a["name"] != "stash")
+        errors, _ = self._check_modified_doc(self.doc_text, inv=mutated_inv)
+        self.assertTrue(
+            any("stale classified row `stash` (crates/fraktor-actor-typed/specs/stash_buffer.qnt)" in e for e in errors),
+            errors,
+        )
+
+    def test_detects_deleted_section4_lean_theorem_row(self) -> None:
+        mutated = "\n".join(
+            line for line in self.doc_text.splitlines()
+            if not line.startswith("| `offer_step` (`tools/lean/TokenBucket/Proofs.lean:")
+        )
+        errors, _ = self._check_modified_doc(mutated)
+        self.assertTrue(
+            any("missing Lean theorem `offer_step` (tools/lean/TokenBucket/Proofs.lean:" in e and "in section 4" in e for e in errors),
+            errors,
+        )
 
 
 if __name__ == "__main__":

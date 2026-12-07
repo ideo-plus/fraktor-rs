@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from quint_lean_coverage_check import check_coverage_doc  # noqa: E402
+from quint_lean_coverage_check import check_coverage_doc, strip_lean_comments  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_RE = re.compile(r"^module\s+(\w+)")
@@ -280,7 +280,8 @@ def scan_lean_theorems(root: Path) -> list[LeanTheorem]:
     for rel in sorted(git_ls_files(root, "tools/lean/*.lean")):
         parts = Path(rel).parts
         suite = parts[2] if len(parts) > 3 else Path(rel).stem
-        for idx, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1):
+        cleaned = strip_lean_comments((root / rel).read_text(encoding="utf-8"))
+        for idx, line in enumerate(cleaned.splitlines(), 1):
             match = LEAN_THM_RE.match(line)
             if match:
                 theorems.append(LeanTheorem(rel, idx, match.group(1), match.group(2), suite))

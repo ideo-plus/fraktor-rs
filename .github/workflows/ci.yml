@@ -149,6 +149,8 @@ jobs:
       # via the same script contributors run locally (`check:aislop` stays its own step
       # so prepare_pekko_source_test.py verifies its placement after `npm ci`).
       - name: Fast gates (python, ledger, license, hygiene)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
         run: npm run check:aislop

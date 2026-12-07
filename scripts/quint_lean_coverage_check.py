@@ -28,6 +28,7 @@ LEAN_THM_RE = re.compile(rf"^\s*{LEAN_PREFIX}(?:theorem|lemma)\s+([A-Za-z_][\w'.
 SORRY_RE = re.compile(r"\bsorry\b")
 IDENT_ONLY_RE = re.compile(r"^[A-Za-z_][\w'.]*$")
 ITEM_CELL_RE = re.compile(r"^`([A-Za-z_]\w*)`\s*\(`([^:`]+):\d+`\)")
+SEC4_LEAN_REF_RE = re.compile(r"`([A-Za-z_][\w'.]*)`\s*\(`(tools/lean/[^:`]+\.lean):\d+`\)")
 ISSUE_URL_RE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b")
 P_BASELINE_RE = re.compile(r"P\s*基準値\s*[:：]\s*(\d+)")
 EMPTY_REASONS = frozenset({"", "-", "—", "なし", "（なし）"})
@@ -167,6 +168,16 @@ def _check_q_row(lineno: int, item_col: str, detail: str) -> tuple[list[str], li
     return errors, refs
 
 
+def _extract_sec4_lean_refs(text: str) -> set[tuple[str, str]]:
+    """Return (path, theorem_name) pairs listed in section 4 of the coverage doc."""
+    sec4_start = text.find("\n## 4.")
+    if sec4_start < 0:
+        return set()
+    sec5_start = text.find("\n## 5.", sec4_start + 1)
+    sec4 = text[sec4_start:] if sec5_start < 0 else text[sec4_start:sec5_start]
+    return {(m.group(2), m.group(1)) for m in SEC4_LEAN_REF_RE.finditer(sec4)}
+
+
 def check_coverage_doc(
     root: Path,
     inv: dict[str, object],
@@ -187,23 +198,36 @@ def check_coverage_doc(
         if m:
             classified[(m.group(2), m.group(1))] = cls
 
+    expected_qv_items: set[tuple[str, str]] = set()
     for s in inv["specs"]:
         if s["path"] not in text:
             errors.append(f"missing .qnt path: {s['path']}")
         if s["quint_verify"]:
             for item in s["invariants"]:
-                if (s["path"], item["name"]) not in classified:
+                key = (s["path"], item["name"])
+                expected_qv_items.add(key)
+                if key not in classified:
                     errors.append(
                         f"unclassified QV invariant `{item['name']}` ({s['path']}:{item['line']})"
                     )
             for act in s["actions"]:
-                if act["role"] == "transition" and (s["path"], act["name"]) not in classified:
-                    errors.append(
-                        f"unclassified QV transition `{act['name']}` ({s['path']}:{act['line']})"
-                    )
+                if act["role"] == "transition":
+                    key = (s["path"], act["name"])
+                    expected_qv_items.add(key)
+                    if key not in classified:
+                        errors.append(
+                            f"unclassified QV transition `{act['name']}` ({s['path']}:{act['line']})"
+                        )
+    if inv["specs"]:
+        for sp, name in sorted(set(classified) - expected_qv_items):
+            errors.append(f"stale classified row `{name}` ({sp})")
+
+    sec4_refs = _extract_sec4_lean_refs(text)
     for thm in inv["lean_theorems"]:
-        if f"`{thm['name']}`" not in text:
-            errors.append(f"missing Lean theorem `{thm['name']}` ({thm['path']}:{thm['line']})")
+        if (thm["path"], thm["name"]) not in sec4_refs:
+            errors.append(
+                f"missing Lean theorem `{thm['name']}` ({thm['path']}:{thm['line']}) in section 4"
+            )
 
     theorems_by_file: dict[str, set[str]] = {}
     for thm in inv["lean_theorems"]:
