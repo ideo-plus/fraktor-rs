@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ledger_case_check
 from ledger_ignored_cases import ignored_counted_tests
-from ledger_rust_cases import parse_rust_tests, parse_scala_cases
+from ledger_rust_cases import parse_rust_tests, read_scala_cases
 
 
 def category_overlap_errors(cases, prefix):
@@ -70,12 +70,12 @@ def original_case_total(node_id, pekko_root, source_verified, prefix, errors):
                                    "cannot be fully accounted for")
             return None, None
         return total, {("java", index) for index in range(total)}
-    cases, accounted = parse_scala_cases(original_path)
-    if cases is None or not accounted:
+    read = read_scala_cases(original_path)
+    if read.unreadable is not None:
         errors.append(prefix + f"original source {node_id} uses a grammar that "
-                               "cannot be fully accounted for")
+                               f"cannot be fully accounted for ({read.unreadable})")
         return None, None
-    return len(cases), cases
+    return len(read.cases), read.cases
 
 
 def computed_ported(node, repo_root):
