@@ -625,7 +625,14 @@ impl AskHandle {
         // Another thread may be ending the ask as timed out and not have
         // recorded it yet; a deadline before this wait's limit still decides.
         let due = state.due().filter(|_| state.deadline.instant().is_some_and(|deadline| deadline <= outer));
-        return Err(due.map_or(AskFailure::WaitTimedOut, AskFailure::AskTimedOut));
+        drop(state);
+        let Some(cause) = due else {
+          return Err(AskFailure::WaitTimedOut);
+        };
+        // End the ask before answering that it timed out, so that its reply
+        // address leaves `/temp` and its holds now, not at the next look.
+        self.expire_if_due();
+        return self.slot.lock().result_for_wait(outer).unwrap_or(Err(AskFailure::AskTimedOut(cause)));
       }
       state.register(&waker);
       let sleep = WaitDeadline::At(state.wait_deadline(outer));
