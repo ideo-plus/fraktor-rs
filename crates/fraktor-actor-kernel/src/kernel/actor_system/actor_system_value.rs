@@ -412,6 +412,15 @@ impl ActorSystem {
     ActorPath::from_root(root)
   }
 
+  /// Returns the random uid the system drew when it started.
+  ///
+  /// Mirrors `ActorSystem.uid` (`provider.systemUid`), which Pekko marks
+  /// internal; the port makes it public so that a logger in another crate can
+  /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
+  pub fn uid(&self) -> i64 {
+    self.executor.executor().system_uid()
+  }
+
   /// Returns the name the system was created with.
   pub fn name(&self) -> &str {
     &self.name

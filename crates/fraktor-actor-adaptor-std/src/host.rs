@@ -17,9 +17,11 @@
 //! The execution host of a build on the standard library.
 
 use alloc::boxed::Box;
+use core::hash::{BuildHasher, Hasher};
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use std::collections::hash_map::RandomState;
 use std::io::{self, Write};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -74,6 +76,13 @@ impl ExecutionHost for StdExecutionHost {
 
   fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {
     Some(Box::new(CondvarSignal::new()))
+  }
+
+  fn random_u64(&self) -> Option<u64> {
+    // Each `RandomState` takes keys that the standard library seeds from the
+    // operating system once per thread and steps for every new state, so the
+    // hash of nothing differs between states and between processes.
+    Some(RandomState::new().build_hasher().finish())
   }
 
   fn write_standard_out(&self, line: &str) {

@@ -19,7 +19,7 @@ Pekko v2.0.0 の `pekko-slf4j`（`Slf4jLogger`・`Slf4jLoggingFilter`）に当�
 | cause（`Throwable`） | フィールド `cause` に `<名前>: <本文>`。本文の無い原因は名前だけ。`NoCause` は出さない |
 | MDC の `pekkoSource`・`sourceActorSystem`・`pekkoAddress` | 同じ名前のフィールド。`pekkoAddress` は根のパスのアドレス（`pekko://<系の名前>`）で、原典の `provider.addressString` と同じ値 |
 | MDC の `sourceThread`・`pekkoTimestamp` | まだ出さない。#304 の壁時計とスレッド名の口が main に入った後の PR で足す |
-| MDC の `pekkoUid` | 出さない。fraktor の系は uid を持たない（#1238） |
+| MDC の `pekkoUid` | 系の uid（`ActorSystem::uid`、#1238）を出す |
 | marker の属性を MDC に入れる | 出さない。`LogMarker` が属性を持たない（#1354） |
 | 事象の MDC を `String.valueOf` で MDC に入れる | 項目ごとのフィールド。文字列の値（`String` と `&'static str`、`Option<String>`・`Option<&'static str>` の `Some`）はその文字列、原典の `null` に当たる `Option<String>`・`Option<&'static str>` の `None` は `null`、ほかの値は `Debug` の文字列。`MdcValue` は値の型を消して持つので、logger が見分けられるのはこの2つの `Option` だけで、`Option<i32>` などほかの `Option` は `Debug` の文字列（`None`・`Some(3)`）になる。原典と同じく後から入れるので、`pekkoSource` などと同じ名前の項目はそれを上書きする |
 | `InitializeLogger` に `LoggerInitialized` を返し、`Slf4jLogger started` を出す | 同じ。文面は `TracingLogger started` |
@@ -58,7 +58,7 @@ MDC の項目が `message`・`marker`・`cause` という名前のときは、�
 | log info with marker | 134 | 移植済み |
 | support null marker | 194 | 移植済み。null の marker は marker の無い事象として移す |
 | include actorSystem name in sourceActorSystem | 252 | 移植済み |
-| log error with stackTrace | 105 | 試験はあるが未移植に数える。`sourceThread`（#304）と `pekkoUid`（#1238）を待つ。スタックの行は下の伺い (b) |
+| log error with stackTrace | 105 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ（`pekkoUid` は #1238 で照合した）。スタックの行は下の伺い (b) |
 | log info with parameters | 121 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
 | put custom MDC values when specified | 179 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
 | log info with marker and properties | 143 | 未移植。`LogMarker` に属性が無い（#1354） |

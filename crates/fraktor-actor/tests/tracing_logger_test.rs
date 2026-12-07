@@ -94,7 +94,10 @@ fn a_str_value_in_the_diagnostic_context_is_its_text() {
   let event = capture.events(pick).remove(0);
   assert_eq!(event.level, Level::INFO);
   assert_eq!(event.target, SOURCE);
-  assert_eq!(event.names(), ["message", "count", "pekkoAddress", "pekkoSource", "sourceActorSystem", "user"]);
+  assert_eq!(
+    event.names(),
+    ["message", "count", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem", "user"]
+  );
   assert_eq!(event.field("user"), Some("alice"));
   assert_eq!(event.field("count"), Some("3"));
   spec.terminate();

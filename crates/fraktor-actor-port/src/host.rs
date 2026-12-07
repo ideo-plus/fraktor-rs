@@ -85,6 +85,17 @@ pub trait ExecutionHost: Send + Sync {
   /// still being published. The default writes nothing, for a host without
   /// a standard output.
   fn write_standard_out(&self, _line: &str) {}
+
+  /// Draws a random number that differs from one process to the next.
+  ///
+  /// The kernel gives each actor system a uid from it, as Pekko's
+  /// `LocalActorRefProvider.systemUid` takes
+  /// `ThreadLocalRandom.current.nextLong()`. `None` when the host has no
+  /// source of randomness; the kernel then numbers the systems of the process
+  /// with a fixed sequence instead.
+  fn random_u64(&self) -> Option<u64> {
+    None
+  }
 }
 
 extern "Rust" {

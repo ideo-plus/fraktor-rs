@@ -74,6 +74,11 @@ pub(crate) fn context_id() -> Option<usize> {
   execution_host().context_id()
 }
 
+/// Draws a random number from the host, when it has a source of randomness.
+pub(crate) fn random_u64() -> Option<u64> {
+  execution_host().random_u64()
+}
+
 /// Writes `line` to the standard output of the host, when it has one.
 pub(crate) fn write_standard_out(line: &str) {
   execution_host().write_standard_out(line);
