@@ -549,7 +549,7 @@ type TerminationFunction = Box<dyn Fn(&ActorRef) + Send>;
 /// out and calls it outside every lock, so a callback that stops another
 /// reference on the same call stack queues that notice instead of waiting
 /// for its own slot.
-type TerminationCallback = Arc<spin::Mutex<Option<TerminationFunction>>>;
+type TerminationCallback = Arc<LockCell<Option<TerminationFunction>>>;
 
 /// One callback that the executor runs once when the system terminates.
 type SystemTerminationCallback = Box<dyn FnOnce() + Send + 'static>;
@@ -2190,7 +2190,8 @@ impl SharedTables {
   where
     F: Fn(&ActorRef) + Send + 'static,
   {
-    let wrapped: TerminationCallback = Arc::new(spin::Mutex::new(Some(Box::new(callback))));
+    let wrapped: TerminationCallback =
+      Arc::new(LockCell::new(SpinLockFactory.new_lock(), "TerminationCallback::slot", Some(Box::new(callback))));
     self.inner.with(|s| s.termination_callbacks.push(wrapped));
   }
 
@@ -6884,7 +6885,7 @@ impl SharedTables {
       next
     }) {
       for callback in &callbacks {
-        let Some(function) = callback.lock().take() else {
+        let Some(function) = callback.with(Option::take) else {
           continue;
         };
         let loan = TerminationCallbackLoan { slot: callback, function: Some(function) };
@@ -10364,8 +10365,8 @@ struct TerminationCallbackLoan<'a> {
 
 impl Drop for TerminationCallbackLoan<'_> {
   fn drop(&mut self) {
-    let mut slot = self.slot.lock();
-    core::mem::swap(&mut *slot, &mut self.function);
+    let function = &mut self.function;
+    self.slot.with(|slot| core::mem::swap(slot, function));
   }
 }
 
