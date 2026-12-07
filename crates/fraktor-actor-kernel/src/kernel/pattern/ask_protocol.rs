@@ -381,10 +381,13 @@ impl ReplySink for AskSink {
     if let Some(temp) = temp {
       temp.release();
     }
-    wake_all(wakers);
+    // The armed deadline holds the reply address strongly: stop it before any
+    // user code runs, so that a waker that panics does not leave the closed
+    // address held until the deadline.
     if let Some(armed) = deadline_timer {
       armed.stop();
     }
+    wake_all(wakers);
     notify();
     for PipedRecipient { recipient, sender } in pending {
       if timed_out {
