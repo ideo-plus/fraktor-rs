@@ -117,6 +117,10 @@ impl Props {
   /// #   fn context_id(&self) -> Option<usize> {
   /// #     None
   /// #   }
+  /// #
+  /// #   fn random_u64(&self) -> u64 {
+  /// #     0x5eed
+  /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
@@ -155,6 +159,10 @@ impl Props {
   /// #   fn context_id(&self) -> Option<usize> {
   /// #     None
   /// #   }
+  /// #
+  /// #   fn random_u64(&self) -> u64 {
+  /// #     0x5eed
+  /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
@@ -191,6 +199,10 @@ impl Props {
   /// #   }
   /// #   fn context_id(&self) -> Option<usize> {
   /// #     None
+  /// #   }
+  /// #
+  /// #   fn random_u64(&self) -> u64 {
+  /// #     0x5eed
   /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);

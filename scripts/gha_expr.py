@@ -8,6 +8,7 @@ Covers literals, property paths, `!`, `&&`, `||`, comparisons, parentheses,
 
 from __future__ import annotations
 
+import json
 import math
 import re
 
@@ -79,7 +80,7 @@ def format_text(template: str, *args) -> str:
     return re.sub(r"\{(\d+)\}", lambda m: "" if args[int(m.group(1))] is None else str(args[int(m.group(1))]), template)
 
 
-FUNCTIONS = {"contains": contains, "format": format_text}
+FUNCTIONS = {"contains": contains, "format": format_text, "fromJSON": json.loads}
 
 
 class Parser:
