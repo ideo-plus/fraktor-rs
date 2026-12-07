@@ -43,6 +43,7 @@ mod lock_release_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
+#[cfg(feature = "blocking-api")]
 mod temporary_reply_mbt_test;
 mod tick_duration_warning_test;
 mod unnamed_child_names_test;
