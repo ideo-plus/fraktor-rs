@@ -27,6 +27,12 @@ the negative control.
 
 The check job warns when it takes more than half of its limit (#1543), from
 an env value that must equal its timeout-minutes.
+
+Each merge group cancels the unfinished merge group runs whose branch is gone
+and that were created before it (#1815). It leaves alone a run whose branch
+exists, a later run, a run of another event and a finished run, cancels
+nothing when the branches cannot be read, and reads each branch again before
+cancelling.
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_quint_parts import SPEC_PARTS, choose  # noqa: E402
 from gha_expr import evaluate  # noqa: E402
+from merge_group_sweep import GitHub, Run, runs_to_cancel, sweep  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -764,6 +771,100 @@ class CheckTimeLimit(unittest.TestCase):
         self.assertEqual(steps[0]["name"], "Record the job's start")
         self.assertEqual(steps[-1]["name"], "Run time against the limit")
         self.assertIn("elapsed * 2 > limit", steps[-1]["run"])
+
+
+def queue_run(run_id: int, branch: str, created_at: str, event: str = "merge_group", status: str = "in_progress") -> Run:
+    return Run(run_id, "Main PR CI", event, status, branch, f"sha{run_id}", created_at)
+
+
+GONE = "gh-readonly-queue/main/pr-1-aaa"
+LIVE = "gh-readonly-queue/main/pr-2-bbb"
+OWN = queue_run(9, "gh-readonly-queue/main/pr-3-ccc", "2026-12-07T08:00:00Z")
+
+
+class FakeGitHub(GitHub):
+    def __init__(self, runs, live, recheck=None, merged=(), fail_refs=False):
+        super().__init__("o/r")
+        self.runs, self.live, self.recheck, self.merged_shas, self.fail_refs = runs, live, recheck, merged, fail_refs
+        self.cancelled = []
+
+    def run(self, run_id):
+        return OWN
+
+    def queue_branches(self, prefix="gh-readonly-queue/"):
+        if self.fail_refs:
+            raise subprocess.CalledProcessError(1, "gh")
+        live = self.recheck if self.recheck is not None and prefix != "gh-readonly-queue/" else self.live
+        return {branch for branch in live if branch.startswith(prefix)}
+
+    def unfinished_merge_group_runs(self):
+        return self.runs
+
+    def merged(self, sha, default_branch):
+        return sha in self.merged_shas
+
+    def cancel(self, run_id):
+        self.cancelled.append(run_id)
+
+
+class MergeGroupSweep(unittest.TestCase):
+    live = {LIVE, OWN.head_branch}
+
+    def cancelled(self, *runs):
+        return [run.id for run in runs_to_cancel(list(runs), self.live, OWN)]
+
+    def test_an_older_unfinished_run_of_a_gone_group_is_cancelled(self):
+        self.assertEqual(self.cancelled(queue_run(1, GONE, "2026-12-07T07:50:00Z"), queue_run(2, GONE, "2026-12-07T07:50:00Z", status="queued")), [1, 2])
+
+    def test_runs_that_may_still_count_are_left_alone(self):
+        self.assertEqual(self.cancelled(
+            queue_run(1, LIVE, "2026-12-07T07:50:00Z"),
+            queue_run(2, GONE, "2026-12-07T08:00:01Z"),
+            queue_run(3, GONE, "2026-12-07T07:50:00Z", event="pull_request"),
+            queue_run(4, GONE, "2026-12-07T07:50:00Z", status="completed"),
+            OWN,
+        ), [])
+
+    def test_before_the_guards_every_one_of_them_was_cancelled(self):
+        def unguarded(runs, live, own):
+            return [run for run in runs if run.head_branch not in live]
+
+        runs = [queue_run(2, GONE, "2026-12-07T08:00:01Z"), queue_run(3, GONE, "2026-12-07T07:50:00Z", event="pull_request"), queue_run(4, GONE, "2026-12-07T07:50:00Z", status="completed")]
+        self.assertEqual(len(unguarded(runs, self.live, OWN)), 3)
+
+    def test_an_empty_list_or_one_without_the_own_branch_cancels_nothing(self):
+        stale = queue_run(1, GONE, "2026-12-07T07:50:00Z")
+        self.assertEqual(runs_to_cancel([stale], set(), OWN), [])
+        self.assertEqual(runs_to_cancel([stale], {LIVE}, OWN), [])
+
+    def test_unreadable_branches_cancel_nothing(self):
+        github = FakeGitHub([queue_run(1, GONE, "2026-12-07T07:50:00Z")], self.live, fail_refs=True)
+        lines = sweep(github, "9", "main")
+        self.assertEqual(github.cancelled, [])
+        self.assertIn("何も止めない", lines[0])
+
+    def test_a_branch_back_on_the_second_read_is_left_alone(self):
+        github = FakeGitHub([queue_run(1, GONE, "2026-12-07T07:50:00Z")], self.live, recheck={GONE})
+        lines = sweep(github, "9", "main")
+        self.assertEqual(github.cancelled, [])
+        self.assertIn("止めない", lines[-1])
+
+    def test_the_summary_tells_merged_groups_from_dropped_ones(self):
+        merged = queue_run(1, GONE, "2026-12-07T07:50:00Z")
+        dropped = queue_run(2, "gh-readonly-queue/main/pr-5-eee", "2026-12-07T07:51:00Z")
+        github = FakeGitHub([merged, dropped], self.live, recheck=set(), merged={merged.head_sha})
+        lines = sweep(github, "9", "main")
+        self.assertEqual(github.cancelled, [1, 2])
+        self.assertIn(f"| 1 | Main PR CI | `{GONE}` | マージ済みのグループ | 止めた |", lines)
+        self.assertIn("| 2 | Main PR CI | `gh-readonly-queue/main/pr-5-eee` | 消えたグループ | 止めた |", lines)
+
+    def test_the_workflow_runs_only_on_merge_groups_and_may_cancel_runs(self):
+        workflow = load("merge-group-sweep.yml")
+        self.assertEqual(list(workflow["on"]), ["merge_group"])
+        self.assertEqual(workflow["permissions"], {})
+        job = workflow["jobs"]["sweep"]
+        self.assertEqual(job["permissions"], {"actions": "write", "contents": "read"})
+        self.assertIn("scripts/merge_group_sweep.py", job["steps"][-1]["run"])
 
 
 if __name__ == "__main__":
