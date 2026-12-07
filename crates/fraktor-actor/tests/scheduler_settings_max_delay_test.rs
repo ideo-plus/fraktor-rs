@@ -140,7 +140,7 @@ impl World {
     system.set_clock(Arc::new(clock.clone()));
     let errors: Log = Arc::new(Mutex::new(Vec::new()));
     let captured = errors.clone();
-    let listener = system.function_ref("error-listener", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("error-listener", move |_: Option<&ActorRef>, message: Message| {
       if let Some(error) = message.downcast_ref::<LogError>() {
         captured.lock().unwrap().push(error.message().to_string());
       }
@@ -148,7 +148,7 @@ impl World {
     system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>());
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     let replies = log.clone();
-    let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {
+    let tester = system.function_ref("tester", move |_: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(format!("reply:{text}"));
       }

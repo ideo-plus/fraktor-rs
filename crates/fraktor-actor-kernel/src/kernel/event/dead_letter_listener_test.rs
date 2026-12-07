@@ -137,7 +137,7 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
   let mut system = ActorSystem::new("DeadLetterLogClasses", Arc::new(ChannelBoundary::new()));
   let seen = Arc::new(Mutex::new(Vec::new()));
   let logs = seen.clone();
-  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("info", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
   });
   let stream = system.event_stream();

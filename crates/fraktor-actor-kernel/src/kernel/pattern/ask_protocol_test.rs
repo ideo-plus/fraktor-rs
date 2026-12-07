@@ -35,8 +35,8 @@ struct AskSender {
 }
 
 impl AskSender {
-  fn set(&self, sender: &ActorRef) {
-    *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender.clone());
+  fn set(&self, sender: Option<&ActorRef>) {
+    *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = sender.cloned();
   }
 
   fn take(&self) -> ActorRef {
@@ -58,8 +58,9 @@ fn dropping_unanswered_watched_ask_releases_the_reply_slot() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
-  let watcher = system.function_ref("watcher", |_: &ActorRef, _: Message| {});
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
+  let watcher = system.function_ref("watcher", |_: Option<&ActorRef>, _: Message| {});
 
   let future = ask(&responder, AskDeadline::Unspecified);
   let weak_slot = Arc::downgrade(&future.slot);
@@ -91,7 +92,7 @@ fn recorder(system: &mut ActorSystem, slot: &Arc<super::AskSlot>) -> (ActorRef, 
   let slot = Arc::downgrade(slot);
   let received = Arc::new(Mutex::new(Vec::new()));
   let recorded = received.clone();
-  let recipient = system.function_ref("recipient", move |_sender: &ActorRef, message: Message| {
+  let recipient = system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| {
     let free = slot.upgrade().is_none_or(|slot| slot.try_lock().is_some());
     recorded.lock().unwrap().push((message, free));
   });
@@ -108,7 +109,7 @@ fn is_timed_out_failure(message: &Message) -> bool {
 #[test]
 fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
@@ -124,7 +125,7 @@ fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
 #[test]
 fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(recipient);
@@ -142,7 +143,7 @@ fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
 #[test]
 fn the_deadline_of_a_dropped_piped_ask_holds_its_slot_until_it_runs() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
@@ -162,7 +163,8 @@ fn a_reply_stops_the_deadline_and_releases_the_slot() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
   let future = ask_held(&responder);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
@@ -185,7 +187,7 @@ fn a_reply_stops_the_deadline_and_releases_the_slot() {
 #[test]
 fn waits_that_end_leave_no_wakers_behind() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask(&responder, AskDeadline::Unspecified);
 
   for _ in 0..100 {
@@ -199,9 +201,10 @@ fn waits_that_end_leave_no_wakers_behind() {
 #[test]
 fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
-  let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("piped recipient failure"));
+  let panicking =
+    system.function_ref("panicking", |_: Option<&ActorRef>, _: Message| panic!("piped recipient failure"));
   let (recipient, received) = recorder(&mut system, &future.slot);
   future.pipe_to(panicking);
   future.pipe_to(recipient);
@@ -229,7 +232,7 @@ fn timed_out(future: &super::AskHandle) -> bool {
 #[test]
 fn a_reply_recorded_after_the_deadline_ends_the_ask_as_timed_out() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   advance_manual_clock(TIMEOUT);
 
@@ -241,7 +244,7 @@ fn a_reply_recorded_after_the_deadline_ends_the_ask_as_timed_out() {
 #[test]
 fn a_stop_recorded_after_the_deadline_ends_the_ask_as_timed_out() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   advance_manual_clock(TIMEOUT);
 
@@ -253,7 +256,7 @@ fn a_stop_recorded_after_the_deadline_ends_the_ask_as_timed_out() {
 #[test]
 fn a_reply_recorded_before_the_deadline_keeps_the_reply() {
   let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   advance_manual_clock(TIMEOUT - Duration::from_nanos(1));
 

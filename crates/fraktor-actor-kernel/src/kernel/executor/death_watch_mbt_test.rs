@@ -278,7 +278,7 @@ impl World {
     let dead_letters = Arc::new(std::sync::Mutex::new(Vec::new()));
     let collector = executor.function_ref("deathWatchDeadLetters", {
       let dead_letters = dead_letters.clone();
-      move |_: &ActorRef, message: Message| dead_letters.lock().unwrap().push(dead_letter_kind(&message))
+      move |_: Option<&ActorRef>, message: Message| dead_letters.lock().unwrap().push(dead_letter_kind(&message))
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
     bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());

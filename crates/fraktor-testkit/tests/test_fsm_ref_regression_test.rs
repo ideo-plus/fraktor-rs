@@ -694,7 +694,7 @@ fn a_function_reference_reads_the_machine() {
   settle(&mut spec, &fsm);
   let log: Log = Log::default();
   let (reader_fsm, reader_log) = (fsm.clone(), log.clone());
-  let reader = spec.system_mut().function_ref("reader", move |_: &ActorRef, _message: Message| {
+  let reader = spec.system_mut().function_ref("reader", move |_: Option<&ActorRef>, _message: Message| {
     reader_log.lock().unwrap().push(read_timer(&reader_fsm));
   });
   reader.tell("read", spec.system().dead_letters());
@@ -1703,7 +1703,7 @@ fn invalid_and_duplicate_names_return_invalid_name_error() {
 fn subscribe_dead_letters(system: &mut ActorSystem) -> Log {
   let dead: Log = Log::default();
   let sink = Arc::clone(&dead);
-  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(letter) = message.downcast_ref::<DeadLetter>() {
       sink.lock().unwrap().push(letter.sender().path().name().to_string());
     }
@@ -1724,7 +1724,7 @@ fn issue368_r7_set_state_with_stop_reason_returns_and_stops_without_transition()
     let mut world = ClockWorld::new();
     let transitions = Arc::new(Mutex::new(Vec::<Transition<u8>>::new()));
     let sink = Arc::clone(&transitions);
-    let listener = world.system.function_ref("r7-listener", move |_: &ActorRef, message: Message| {
+    let listener = world.system.function_ref("r7-listener", move |_: Option<&ActorRef>, message: Message| {
       if let Some(transition) = message.downcast_ref::<Transition<u8>>() {
         sink.lock().unwrap().push(transition.clone());
       }
@@ -1824,11 +1824,12 @@ fn stop_fsm_with_pending_state_timers() -> StoppedFsmStateTimers {
 
   let dead_letters: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let sink = dead_letters.clone();
-  let collector = spec.system_mut().function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
-    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
-      sink.lock().unwrap().push(letter.clone());
-    }
-  });
+  let collector =
+    spec.system_mut().function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        sink.lock().unwrap().push(letter.clone());
+      }
+    });
   spec.system_mut().event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
   let fsm = TestFsmRef::new(spec.system_mut(), || {

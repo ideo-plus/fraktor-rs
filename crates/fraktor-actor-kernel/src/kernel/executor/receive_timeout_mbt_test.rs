@@ -399,18 +399,19 @@ impl Default for ReceiveTimeoutDriver {
     let dropped = Arc::new(Mutex::new(Vec::new()));
     let observed_drops = dropped.clone();
     let dl_ref = executor.dead_letters();
-    let collector = executor.function_ref("mbtReceiveTimeoutDeadLetters", move |_: &ActorRef, message: Message| {
-      let Some(dl) = message.downcast_ref::<DeadLetter>() else {
-        return;
-      };
-      if let Some(timeout) = dl.message().downcast_ref::<ReceiveTimeout>() {
-        observed_drops.lock().push(DroppedTimeout {
-          timeout: timeout.timeout(),
-          recipient: dl.recipient().key(),
-          sender: dl.sender().key(),
-        });
-      }
-    });
+    let collector =
+      executor.function_ref("mbtReceiveTimeoutDeadLetters", move |_: Option<&ActorRef>, message: Message| {
+        let Some(dl) = message.downcast_ref::<DeadLetter>() else {
+          return;
+        };
+        if let Some(timeout) = dl.message().downcast_ref::<ReceiveTimeout>() {
+          observed_drops.lock().push(DroppedTimeout {
+            timeout: timeout.timeout(),
+            recipient: dl.recipient().key(),
+            sender: dl.sender().key(),
+          });
+        }
+      });
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let delivered = Arc::new(AtomicI64::new(0));

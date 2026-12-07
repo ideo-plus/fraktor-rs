@@ -57,6 +57,15 @@ pub(crate) struct FunctionBoundary {
 }
 
 impl FunctionBoundary {
+  /// Wraps the function of a function reference, which takes its sender as
+  /// an `Option` as Pekko's `FunctionRef` takes a sender that may be `null`.
+  pub(crate) fn function_handler<H>(handler: H) -> Handler
+  where
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
+  {
+    Arc::new(move |sender: &ActorRef, message: Message| handler(Some(sender), message))
+  }
+
   pub(crate) fn new(handler: Handler) -> Self {
     Self { handler, open: AtomicBool::new(true), dead_letters: None, name_recipient: false, arrivals: None }
   }

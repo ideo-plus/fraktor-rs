@@ -260,7 +260,7 @@ fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
   let mut system = ActorSystem::with_setup("BoundedCapacityNames", Arc::new(ChannelBoundary::new()), setup);
   let refused = Arc::new(Mutex::new(Vec::new()));
   let seen = Arc::clone(&refused);
-  let listener = system.function_ref("refused", move |_: &ActorRef, message: Message| {
+  let listener = system.function_ref("refused", move |_: Option<&ActorRef>, message: Message| {
     if let Some(probe) =
       message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<Probe>())
     {
@@ -1394,7 +1394,7 @@ fn collect_errors(system: &mut ActorSystem) -> Arc<std::sync::Mutex<Vec<ErrorEve
   let errors = Arc::new(std::sync::Mutex::new(Vec::<ErrorEvent>::new()));
   let collector = system.function_ref("errors", {
     let errors = Arc::clone(&errors);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<ErrorEvent>() {
         errors.lock().unwrap().push(event.clone());
       }
@@ -1503,7 +1503,7 @@ fn system_actor_is_supervised_in_the_system_guardians_turn() {
   let supervising = Arc::new(Mutex::new(Vec::new()));
   let listener = system.function_ref("supervising", {
     let supervising = Arc::clone(&supervising);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.message().starts_with("now supervising") {
           supervising.lock().unwrap().push(event.message().to_string());
@@ -1863,7 +1863,7 @@ fn kept_messages_the_built_queue_has_no_room_for_go_to_dead_letters() {
   let letters = Arc::new(Mutex::new(Vec::new()));
   let listener = system.function_ref("letters", {
     let letters = Arc::clone(&letters);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         if let Some(number) = letter.message().downcast_ref::<u32>() {
           letters.lock().unwrap().push(*number);
@@ -1929,7 +1929,7 @@ fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
   let letters = Arc::new(Mutex::new(Vec::new()));
   let listener = system.function_ref("letters", {
     let letters = Arc::clone(&letters);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         if let Some(number) = letter.message().downcast_ref::<u32>() {
           letters.lock().unwrap().push(*number);
@@ -1969,7 +1969,7 @@ fn a_send_from_a_dead_letter_subscriber_during_the_move_goes_on_after_it() {
   let listener = system.function_ref("letters", {
     let letters = Arc::clone(&letters);
     let target = Arc::clone(&target);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       let Some(number) =
         message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<u32>().copied())
       else {

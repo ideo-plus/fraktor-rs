@@ -166,7 +166,7 @@ fn synthetic_unhandled_notifications_keep_zero_for_unclassified_refs() {
   let sender = spec.system().dead_letters();
   let observer = spec.test_actor();
   let function = spec.system_mut().function_ref("capture-ask", move |reply_to, _| {
-    observer.tell(reply_to.clone(), observer.clone());
+    observer.tell(reply_to.cloned().expect("an ask carries its replier"), observer.clone());
   });
   let _ask = function.ask("capture");
   let reply_to: ActorRef = spec.expect_msg_type();

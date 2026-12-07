@@ -103,7 +103,7 @@ impl World {
       .rev()
       .map(|(rank, name)| {
         let received = Arc::clone(&received);
-        system.function_ref(name, move |_: &ActorRef, message: Message| {
+        system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
           if message.is::<i64>() {
             received.lock().push(rank as i64);
           }

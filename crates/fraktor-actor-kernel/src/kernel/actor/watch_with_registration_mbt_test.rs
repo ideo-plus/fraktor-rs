@@ -125,7 +125,7 @@ impl Fixture {
     let mut system = ActorSystem::new("WatchWithRegistrationMBT", Arc::new(ChannelBoundary::new()));
     let failures = Arc::new(Mutex::new(0));
     let counted = failures.clone();
-    let listener = system.function_ref("not-overwritten", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("not-overwritten", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Error>().is_some_and(|error| LogEvent::message(error).contains(NOT_OVERWRITTEN)) {
         *counted.lock() += 1;
       }

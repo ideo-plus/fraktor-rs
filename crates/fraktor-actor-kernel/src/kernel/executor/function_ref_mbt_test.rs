@@ -268,12 +268,14 @@ impl FunctionRefDriver {
 
     let dead_messages = Arc::new(AtomicI64::new(0));
     let dead_counter = Arc::clone(&dead_messages);
-    let collector = executor.function_ref("mbtFunctionRefDeadLetters", move |_: &ActorRef, message: Message| {
-      if message.is::<Payload>() || message.downcast_ref::<DeadLetter>().is_some_and(|dl| dl.message().is::<Payload>())
-      {
-        dead_counter.fetch_add(1, Ordering::SeqCst);
-      }
-    });
+    let collector =
+      executor.function_ref("mbtFunctionRefDeadLetters", move |_: Option<&ActorRef>, message: Message| {
+        if message.is::<Payload>()
+          || message.downcast_ref::<DeadLetter>().is_some_and(|dl| dl.message().is::<Payload>())
+        {
+          dead_counter.fetch_add(1, Ordering::SeqCst);
+        }
+      });
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let ref_ids = Arc::new(spin::Mutex::new(RefIds::new()));
@@ -596,9 +598,9 @@ impl Driver for FunctionRefDriver {
         let ref_ids = Arc::clone(&self.ref_ids);
         let terminated = Arc::clone(&self.terminated);
         let forwarded = Arc::clone(&self.forwarded);
-        let fref = self.executor().add_function_ref(&parent_ref, move |sender: &ActorRef, message: Message| {
+        let fref = self.executor().add_function_ref(&parent_ref, move |sender: Option<&ActorRef>, message: Message| {
           if let Some(term) = message.downcast_ref::<Terminated>() {
-            assert_eq!(sender, term.target(), "Terminated sender must be the ended FunctionRef itself");
+            assert_eq!(sender, Some(term.target()), "Terminated sender must be the ended FunctionRef itself");
             let target_id = lookup_ref_id(&ref_ids.lock(), term.target());
             terminated.lock().record((new_id, target_id));
           } else if message.is::<Payload>() {

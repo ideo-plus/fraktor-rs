@@ -698,7 +698,7 @@ impl ActorSystem {
   /// it with the same cause.
   pub fn function_ref<H>(&mut self, name: &str, handler: H) -> ActorRef
   where
-    H: Fn(&ActorRef, crate::kernel::message::Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, crate::kernel::message::Message) + Send + Sync + 'static,
   {
     Executor::lend(&self.executor, |executor| executor.function_ref(name, handler))
   }

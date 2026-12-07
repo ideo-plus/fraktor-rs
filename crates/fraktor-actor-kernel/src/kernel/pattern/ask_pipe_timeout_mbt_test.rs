@@ -103,8 +103,8 @@ impl Fixture {
     let mut system = ActorSystem::new("AskPipeTimeoutMBT", Arc::new(ChannelBoundary::new()));
     let replier = Arc::new(Mutex::new(None));
     let captured = replier.clone();
-    let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| {
-      *captured.lock() = Some(sender.clone());
+    let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| {
+      *captured.lock() = sender.cloned();
     });
     let deadline = manual_deadline(TIMEOUT, &responder, type_name::<&str>());
     let future = AskFuture::new(
@@ -113,7 +113,7 @@ impl Fixture {
     let result = Arc::new(Mutex::new(Vec::new()));
     let recorded = result.clone();
     future.pipe_to(
-      system.function_ref("result", move |_sender: &ActorRef, message: Message| recorded.lock().push(message)),
+      system.function_ref("result", move |_sender: Option<&ActorRef>, message: Message| recorded.lock().push(message)),
     );
     system.run_until_idle();
     Self { system, replier, responder, future, result, first: Recipient::default(), second: Recipient::default() }
@@ -124,7 +124,7 @@ impl Fixture {
     let received = recipient.received.clone();
     let name = if second { "second" } else { "first" };
     let target =
-      self.system.function_ref(name, move |_sender: &ActorRef, message: Message| received.lock().push(message));
+      self.system.function_ref(name, move |_sender: Option<&ActorRef>, message: Message| received.lock().push(message));
     recipient.piped = true;
     self.future.pipe_to(target);
   }

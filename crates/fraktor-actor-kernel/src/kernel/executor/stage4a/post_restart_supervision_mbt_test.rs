@@ -377,7 +377,7 @@ fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
   let mut system = with_catcher(run);
   let shared: Shared = Arc::new(std::sync::Mutex::new(Script::of(run, steps)));
   let creations = Arc::new(AtomicUsize::new(0));
-  let parent = system.function_ref("parent", |_: &ActorRef, _: Message| {});
+  let parent = system.function_ref("parent", |_: Option<&ActorRef>, _: Message| {});
   let child = spawn_child(&system, &parent, &shared, &creations);
   system.run_until_idle();
 

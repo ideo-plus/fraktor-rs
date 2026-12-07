@@ -310,7 +310,7 @@ impl EventStream {
     let bus = self.bus.clone();
     let debug = self.debug;
     let name = format!("{UNSUBSCRIBER_NAME}-{}", UNSUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed));
-    self.system.unsubscriber_ref(&name, &self.bus.downgrade(), move |_sender: &ActorRef, message: Message| {
+    self.system.unsubscriber_ref(&name, &self.bus.downgrade(), move |_sender: Option<&ActorRef>, message: Message| {
       let Some(terminated) = message.downcast_ref::<Terminated>() else {
         return;
       };
@@ -523,22 +523,23 @@ impl EventStream {
       return;
     }
     let bus = self.bus.downgrade();
-    let forwarder = self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: &ActorRef, message: Message| {
-      let Some(unhandled) = message.downcast_ref::<crate::kernel::actor::UnhandledMessage>() else {
-        return;
-      };
-      let source = unhandled.recipient().path().to_string();
-      let message = unhandled.message();
-      let message_text = match message.downcast_ref::<&'static str>() {
-        | Some(text) => (*text).to_string(),
-        | None => match message.downcast_ref::<String>() {
-          | Some(text) => text.clone(),
-          | None => format!("{message:?}"),
-        },
-      };
-      let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
-      bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
-    });
+    let forwarder =
+      self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: Option<&ActorRef>, message: Message| {
+        let Some(unhandled) = message.downcast_ref::<crate::kernel::actor::UnhandledMessage>() else {
+          return;
+        };
+        let source = unhandled.recipient().path().to_string();
+        let message = unhandled.message();
+        let message_text = match message.downcast_ref::<&'static str>() {
+          | Some(text) => (*text).to_string(),
+          | None => match message.downcast_ref::<String>() {
+            | Some(text) => text.clone(),
+            | None => format!("{message:?}"),
+          },
+        };
+        let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
+        bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
+      });
     self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>());
   }
 

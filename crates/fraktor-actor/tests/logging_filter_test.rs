@@ -39,7 +39,7 @@ type Seen = Arc<Mutex<Vec<String>>>;
 fn record_info_and_warning(spec: &mut FraktorSpec) -> Seen {
   let seen: Seen = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = spec.system_mut().function_ref("log-recorder", move |_sender: &ActorRef, message: Message| {
+  let listener = spec.system_mut().function_ref("log-recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(info) = message.downcast_ref::<Info>() {
       sink.lock().unwrap().push(format!("info:{}", info.message()));
     } else if let Some(warning) = message.downcast_ref::<Warning>() {

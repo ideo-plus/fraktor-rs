@@ -56,7 +56,7 @@ impl Replay {
     let refused_log = Arc::clone(&refused);
     let dead_letters = system.dead_letters();
     let target = watchee.clone();
-    let listener = system.function_ref("refused-notices", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("refused-notices", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|letter| {
         letter.recipient() == &dead_letters
           && letter.message().downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &target)
