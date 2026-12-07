@@ -137,7 +137,8 @@ def count_excluded(ledger_path: str, node_id: str) -> int | None:
     （YYYY-MM-DD の暦日。引用なしの表記は `ledger_loader` が文字列として読む）を直下に持つ。
     承認記録が欠落・空欄・null・不正な日付・不正な型の要素が 1 件でもあれば None を返し、
     件数式（passed + excluded == original_cases）が成り立っても already_green にしない
-    （既存の name/reason だけの要素も未承認として扱う）。同じケース名の要素が
+    （既存の name/reason だけの要素も未承認として扱う）。要素の判定は is_valid_case_record
+    で、reason の無い要素と、name の前後に空白のある要素も None にする。同じケース名の要素が
     重複していれば None を返す（同じケースを二重に数えない）。
 
     台帳を YAML として読み、対象ノードの `cases.excluded` だけを検査する。同じノードの
@@ -162,9 +163,8 @@ def count_excluded(ledger_path: str, node_id: str) -> int | None:
         return None
     if not excluded:
         return 0
-    for item in excluded:
-        if not isinstance(item, dict) or not is_approved_by_human(item):
-            return None
+    if not all(is_valid_case_record(item, "excluded") for item in excluded):
+        return None
     if _has_duplicate_names(excluded):
         return None
     return len(excluded)
@@ -178,7 +178,8 @@ def count_not_built(ledger_path: str, node_id: str) -> int | None:
     （`approved_by` と `approved_at`）を直下に持つ。承認記録が欠落・不正な要素、
     文字列欄が欠けた要素が 1 件でもあれば None を返し、件数式
     （passed + excluded + not_built == original_cases）が成り立っても already_green に
-    しない（未承認の作らない区分を green の根拠にしない）。同じケース名の要素が
+    しない（未承認の作らない区分を green の根拠にしない）。要素の判定は is_valid_case_record
+    で、name の前後に空白のある要素も None にする。同じケース名の要素が
     重複していれば None を返す（同じケースを二重に数えない）。
 
     `count_excluded` との違いは、欄そのものが無いノードの扱いだけである。作らない区分の
@@ -197,12 +198,8 @@ def count_not_built(ledger_path: str, node_id: str) -> int | None:
         return 0
     if not isinstance(not_built, list):
         return None
-    for item in not_built:
-        if not isinstance(item, dict) or not is_approved_by_human(item):
-            return None
-        if not all(isinstance(item.get(k), str) and item.get(k).strip()
-                   for k in ("name", "reason", "alternative")):
-            return None
+    if not all(is_valid_case_record(item, "not_built") for item in not_built):
+        return None
     if _has_duplicate_names(not_built):
         return None
     return len(not_built)
@@ -226,3 +223,27 @@ def is_approved_by_human(item: dict) -> bool:
     except ValueError:
         return False
     return True
+
+
+# 除外と作らないの要素が、name のほかに空白以外の文字列で持つ欄。
+CASE_RECORD_TEXT_KEYS = {"excluded": ("reason",), "not_built": ("reason", "alternative")}
+
+
+def is_case_name(value) -> bool:
+    """ケース名は空白以外の文字列で、前後に空白を持たない（重複の判定をすり抜けさせない）。"""
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
+def is_valid_case_record(item, kind: str) -> bool:
+    """除外（kind="excluded"）か作らない（kind="not_built"）の1要素が記録の要件を満たすか（#1611）。
+
+    要件は、マッピングで、name が is_case_name を満たし、CASE_RECORD_TEXT_KEYS の欄
+    （除外は reason、作らないは reason と alternative）が空白以外の文字列で、人による
+    承認記録（is_approved_by_human）を持つこと。ゴールの関門（rollup）、台帳の検査
+    （ledger_case_fields._approved_names）、already_green の件数（count_excluded と
+    count_not_built）、引き継ぎの検査（lineage）は、どれもこの関数で要素を判定する。
+    """
+    return (isinstance(item, dict) and is_case_name(item.get("name"))
+            and all(isinstance(item.get(k), str) and bool(item[k].strip())
+                    for k in CASE_RECORD_TEXT_KEYS[kind])
+            and is_approved_by_human(item))
