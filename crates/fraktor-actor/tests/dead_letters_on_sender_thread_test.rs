@@ -83,7 +83,7 @@ fn payload_of(message: &Message) -> String {
 fn subscribe_collector(system: &mut ActorSystem) -> Log {
   let log: Log = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&log);
-  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
     let seen = if let Some(letter) = message.downcast_ref::<DeadLetter>() {
       Seen {
         kind: "DeadLetter",
@@ -124,7 +124,7 @@ fn stopped_actor(system: &mut ActorSystem) -> ActorRef {
 fn a_message_to_a_stopped_actor_reaches_the_dead_letter_subscriber_before_tell_returns() {
   let mut system = ActorSystem::new("DeadLettersOnSenderSameThread", Arc::new(ChannelBoundary::new()));
   let target = stopped_actor(&mut system);
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
   let log = subscribe_collector(&mut system);
 
   target.tell("lost", sender.clone());
@@ -144,7 +144,7 @@ fn a_suppressed_message_to_a_stopped_actor_is_published_before_tell_returns() {
   let mut system = ActorSystem::new("DeadLettersOnSenderSuppressed", Arc::new(ChannelBoundary::new()));
   system.register_dead_letter_suppression::<Suppressed>();
   let target = stopped_actor(&mut system);
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
   let dead_letters = system.dead_letters();
   let log = subscribe_collector(&mut system);
 
@@ -163,7 +163,7 @@ fn a_suppressed_message_to_a_stopped_actor_is_published_before_tell_returns() {
 fn a_message_sent_from_another_thread_reaches_the_subscriber_on_that_thread() {
   let mut system = ActorSystem::new("DeadLettersOnSenderOtherThread", Arc::new(ChannelBoundary::new()));
   let target = stopped_actor(&mut system);
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
   let log = subscribe_collector(&mut system);
 
   let (sending_thread, seen_when_tell_returned) = {

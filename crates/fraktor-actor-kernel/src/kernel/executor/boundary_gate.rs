@@ -65,6 +65,11 @@ impl BoundaryGate {
     }
   }
 
+  /// Creates a gate that is already closed, dropping every post.
+  pub(crate) fn closed() -> Self {
+    Self::new(Arc::new(AtomicBool::new(true)))
+  }
+
   /// The gate, knowing the slot that will hold its system's tables.
   pub(crate) fn with_owner(mut self, owner: Arc<spin::Once<Weak<SharedTables>>>) -> Self {
     self.owner = Some(owner);

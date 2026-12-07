@@ -124,7 +124,7 @@ impl World {
     let mut system = ActorSystem::new("EventStreamLoggingMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
     let (logged_to, logged) = mpsc::channel();
-    let logger = system.function_ref("logger", move |_: &ActorRef, message: Message| {
+    let logger = system.function_ref("logger", move |_: Option<&ActorRef>, message: Message| {
       let level = if message.is::<Error>() {
         1
       } else if message.is::<Warning>() {
@@ -139,12 +139,12 @@ impl World {
       logged_to.send(level).ok();
     });
     let (debugs_to, debugs) = mpsc::channel();
-    let observer = system.function_ref("debugObserver", move |_: &ActorRef, message: Message| {
+    let observer = system.function_ref("debugObserver", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<Debug>() {
         debugs_to.send(()).ok();
       }
     });
-    let recipient = system.function_ref("unhandledRecipient", |_: &ActorRef, _: Message| {});
+    let recipient = system.function_ref("unhandledRecipient", |_: Option<&ActorRef>, _: Message| {});
     stream.subscribe(Some(observer), EventClass::of::<Debug>());
     stream.start_default_loggers(&[logger], start);
     let guard: &'static ReentrantGuard = Box::leak(Box::new(stream.logging_guard.clone()));

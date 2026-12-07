@@ -407,7 +407,7 @@ impl ListenerLifecycle {
     let stopped_recipient = subscriber.clone();
     let info = Arc::new(ObservedInfo::default());
     let observed = info.clone();
-    let probe = system.function_ref("infoProbe", move |_: &ActorRef, message: Message| {
+    let probe = system.function_ref("infoProbe", move |_: Option<&ActorRef>, message: Message| {
       let text = message.downcast_ref::<Info>().expect("Info subscription").message();
       if !text.contains(" dead letters encountered") {
         return;

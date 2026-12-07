@@ -21,25 +21,24 @@
 // pattern in logback-test.xml. The port starts `TracingLogger` as the
 // system's logger and checks the `tracing` events a global subscriber
 // receives: the level, the target (logback's `logger=`) and the fields
-// (logback's `%X{...}`, `msg=` and `marker=`). It keeps seven cases:
+// (logback's `%X{...}`, `msg=` and `marker=`). It keeps eight cases:
 //   * "log error with stackTrace"
 //   * "log info with parameters"
 //   * "log info with marker"
+//   * "log info with marker and properties"
 //   * "put custom MDC values when specified"
 //   * "support null marker"
 //   * "Support null values in custom MDC"
 //   * "include actorSystem name in sourceActorSystem"
 // Pekko's `null` marker is an event without a marker here, and its `null`
 // MDC value is `None`, which the logger writes as `null` as `String.valueOf`
-// does. The first, second, fourth and sixth also match `sourceThread` in the
+// does. The first, second, fifth and seventh also match `sourceThread` in the
 // original; the log events carry no thread yet, so that part waits for the
 // thread name of #304. The first also matches the stack trace lines of the cause, which a
 // Rust cause does not have; the cause is matched as `<name>: <message>`, the
 // line a `Throwable` starts with.
 //
-// The other seven are not ported here (docs/design/issue-1219-tracing-logger.md):
-//   * "log info with marker and properties": `LogMarker` has no properties
-//     (#1354).
+// The other six are not ported here (docs/design/issue-1219-tracing-logger.md):
 //   * "log info with slf4j marker", "log info with slf4j marker and MDC":
 //     SLF4J's `Marker`, which holds child markers, has no counterpart.
 //   * The four cases on `Logging(system, ...)` and `Logging(eventStream, ...)`
@@ -65,7 +64,9 @@ use fraktor_actor::adaptor::TracingLogger;
 use fraktor_actor_kernel::kernel::actor::logging::{
   LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, Mdc, MdcValue,
 };
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DiagnosticActorLogging, Props,
+};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventStream;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -195,10 +196,30 @@ fn slf4j_logger_must_log_info_with_marker() {
   let (mut spec, stream, capture) = start(SYSTEM);
 
   LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarker/user/logProducer", LogClass::new(0))
-    .info(LogMarker::Security, "security-wise interesting message");
+    .info(LogMarker::security(), "security-wise interesting message");
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
   assert_eq!(event.field("marker"), Some("SECURITY"));
+  // `Security` has no properties, so the event has no field besides these.
+  assert_eq!(event.names(), ["message", "marker", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]);
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_log_info_with_marker_and_properties() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMarkerProperties";
+  let (mut spec, stream, capture) = start(SYSTEM);
+  let mut properties = Mdc::new();
+  properties.insert(String::from("p1"), MdcValue::from(1_i32));
+  properties.insert(String::from("p2"), MdcValue::from("B"));
+
+  LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarkerProperties/user/logProducer", LogClass::new(0))
+    .info(LogMarker::with_properties("testMarker", properties), "interesting message");
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "interesting message"));
+  assert_eq!(event.field("marker"), Some("testMarker"));
+  assert_eq!(event.field("p1"), Some("1"));
+  assert_eq!(event.field("p2"), Some("B"));
   spec.terminate();
 }
 
@@ -264,5 +285,29 @@ fn slf4j_logger_must_support_null_values_in_custom_mdc() {
   assert_eq!(event.level, Level::INFO);
   assert_eq!(event.target, type_name::<LogProducer>());
   assert_eq!(event.field("ticketDesc"), Some("null"));
+  spec.terminate();
+}
+
+// The marker of a dead letter (#1354): `DeadLetterListener` publishes an `Info`
+// with the marker `pekkoDeadLetter` and its property `pekkoMessageClass`
+// (`ActorLogMarker.deadLetter`), and `Slf4jLogger.scala:137-143` puts every
+// property of the marker in the MDC, so the property is a field next to
+// `marker`. Not a case of the original.
+#[derive(Clone)]
+struct MarkerPropertyDeadLetterPayload;
+
+#[test]
+fn slf4j_logger_must_emit_marker_properties_as_fields() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMarkerProps";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None));
+
+  let dead_letters = spec.system().dead_letters();
+  dead_letters.tell(MarkerPropertyDeadLetterPayload, dead_letters.clone());
+
+  let event = await_event(&mut spec, capture, |event| {
+    event.field("sourceActorSystem") == Some(SYSTEM) && event.field("marker") == Some("pekkoDeadLetter")
+  });
+  assert_eq!(event.field("pekkoMessageClass"), Some(type_name::<MarkerPropertyDeadLetterPayload>()));
   spec.terminate();
 }

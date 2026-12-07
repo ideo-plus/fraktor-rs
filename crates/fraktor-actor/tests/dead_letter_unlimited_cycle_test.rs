@@ -241,7 +241,7 @@ fn count_limit_with_stopped_info_subscriber_converges_within_budget() {
   let (mut system, trampoline) = system_with_limit("CountLimitGuard", limit);
   let seen = Arc::new(Mutex::new(Vec::new()));
   let logs = seen.clone();
-  let observer = system.function_ref("info-observer", move |_: &ActorRef, message: Message| {
+  let observer = system.function_ref("info-observer", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
   let stream = system.event_stream();
@@ -273,7 +273,7 @@ fn unlimited_delivers_dead_letter_info_to_live_subscriber() {
   let (mut system, trampoline) = system_with_limit("UnlimitedLiveSubscriber", DeadLetterLogLimit::Unlimited);
   let seen = Arc::new(Mutex::new(Vec::new()));
   let logs = seen.clone();
-  let observer = system.function_ref("live-info", move |_: &ActorRef, message: Message| {
+  let observer = system.function_ref("live-info", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
   let stream = system.event_stream();

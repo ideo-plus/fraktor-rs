@@ -51,7 +51,7 @@ fn new_system(name: &str) -> ActorSystem {
 fn subscribe_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<Error>>> {
   let seen: Arc<Mutex<Vec<Error>>> = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = system.function_ref("errors", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("errors", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       sink.lock().unwrap().push(error.clone());
     }

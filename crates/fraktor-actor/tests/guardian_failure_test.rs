@@ -620,7 +620,7 @@ fn watch_guardians_from_outside(system: &mut ActorSystem, log: &Log) -> ActorSys
   let mut outside = ActorSystem::new("Outside", Arc::new(ChannelBoundary::new()));
   let recorded = Arc::clone(log);
   let labels = guardians.clone();
-  let watcher = outside.function_ref("recorder", move |_: &ActorRef, message: Message| {
+  let watcher = outside.function_ref("recorder", move |_: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let label = labels.iter().find(|(target, _)| target == terminated.target()).map_or("unknown", |(_, label)| label);
       recorded.lock().unwrap().push(format!("terminated:{label}"));
@@ -634,7 +634,7 @@ fn watch_guardians_from_outside(system: &mut ActorSystem, log: &Log) -> ActorSys
 
 fn start_system_branch(world: &mut World) {
   let log = Arc::clone(&world.log);
-  let holder = world.system.function_ref("holder", move |_: &ActorRef, _: Message| {
+  let holder = world.system.function_ref("holder", move |_: Option<&ActorRef>, _: Message| {
     log.lock().unwrap().push("handler:holder".to_string());
   });
   world
@@ -958,7 +958,7 @@ fn stop_user_guardian_notifies_watchers_after_children() {
   let log = Arc::clone(&world.log);
   let child_ref = child.clone();
   let user_ref = user.clone();
-  let observer = world.system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+  let observer = world.system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if *terminated.target() == child_ref {
         log.lock().unwrap().push("terminated:child".to_string());

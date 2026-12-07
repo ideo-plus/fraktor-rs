@@ -118,8 +118,9 @@ impl World {
     let mut system = ActorSystem::new("EventStreamInitMbt", boundary.clone());
     let weak = system.downgrade();
     let unsubscribers =
-      [1, 2, 3].map(|t| system.function_ref(&format!("unsubscriber-{t}"), |_: &ActorRef, _: Message| {}));
-    let subscribers = [1, 2].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: &ActorRef, _: Message| {}));
+      [1, 2, 3].map(|t| system.function_ref(&format!("unsubscriber-{t}"), |_: Option<&ActorRef>, _: Message| {}));
+    let subscribers =
+      [1, 2].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: Option<&ActorRef>, _: Message| {}));
     let system = if has_boundary {
       Some(system)
     } else {

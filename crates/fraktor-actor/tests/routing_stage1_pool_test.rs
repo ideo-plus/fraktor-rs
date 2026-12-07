@@ -493,10 +493,14 @@ fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
 
   let replies = Arc::new(Mutex::new(Vec::new()));
   let reply_sink = Arc::clone(&replies);
-  let probe = system.function_ref("identify-router-head-probe", move |sender: &ActorRef, message: Message| {
+  let probe = system.function_ref("identify-router-head-probe", move |sender: Option<&ActorRef>, message: Message| {
     if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
       let id = *identity.correlation_id().downcast_ref::<u32>().expect("correlation id is u32");
-      reply_sink.lock().unwrap().push((sender.clone(), id, identity.actor_ref().cloned()));
+      reply_sink.lock().unwrap().push((
+        sender.cloned().expect("an ActorIdentity carries its sender"),
+        id,
+        identity.actor_ref().cloned(),
+      ));
     }
   });
 
@@ -521,7 +525,7 @@ fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_message
 
   let dead_letter_count = Arc::new(Mutex::new(0_usize));
   let dead_letter_sink = Arc::clone(&dead_letter_count);
-  let collector = system.function_ref("bounded-head-dead-letters", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("bounded-head-dead-letters", move |_: Option<&ActorRef>, message: Message| {
     if message.is::<DeadLetter>() {
       *dead_letter_sink.lock().unwrap() += 1;
     }
@@ -530,10 +534,14 @@ fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_message
 
   let replies = Arc::new(Mutex::new(Vec::new()));
   let reply_sink = Arc::clone(&replies);
-  let probe = system.function_ref("bounded-head-identify-probe", move |sender: &ActorRef, message: Message| {
+  let probe = system.function_ref("bounded-head-identify-probe", move |sender: Option<&ActorRef>, message: Message| {
     if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
       let id = *identity.correlation_id().downcast_ref::<u32>().expect("correlation id is u32");
-      reply_sink.lock().unwrap().push((sender.clone(), id, identity.actor_ref().cloned()));
+      reply_sink.lock().unwrap().push((
+        sender.cloned().expect("an ActorIdentity carries its sender"),
+        id,
+        identity.actor_ref().cloned(),
+      ));
     }
   });
 

@@ -309,7 +309,7 @@ impl Actor for Leaf {
 
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let log = self.log.clone();
-    let reference = context.add_function_ref(move |_: &ActorRef, _: Message| log.push("handler"));
+    let reference = context.add_function_ref(move |_: Option<&ActorRef>, _: Message| log.push("handler"));
     *self.reference.lock().expect("the slot") = Some(reference);
   }
 
@@ -457,7 +457,7 @@ impl World {
     let recorder = outside.function_ref("recorder", {
       let log = log.clone();
       let labels = labels.clone();
-      move |_: &ActorRef, message: Message| {
+      move |_: Option<&ActorRef>, message: Message| {
         if let Some(terminated) = message.downcast_ref::<Terminated>() {
           let label = labels.iter().find(|(target, _)| target == terminated.target()).map_or("unknown", |(_, l)| l);
           log.push(label);

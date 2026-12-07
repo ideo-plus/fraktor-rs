@@ -61,7 +61,7 @@ impl EnvelopeProbe {
     let path = ActorPath::from_string(&format!("pekko://{SYSTEM_NAME}/user/missing")).expect("a local path");
     let recipient = system.resolve_actor_ref(&path);
     let (observed, messages) = mpsc::channel();
-    let subscriber = system.function_ref("envelope-probe", move |_: &ActorRef, message: Message| {
+    let subscriber = system.function_ref("envelope-probe", move |_: Option<&ActorRef>, message: Message| {
       let letter = message.downcast_ref::<DeadLetter>().expect("a dead letter");
       let payload = letter.message().downcast_ref::<&'static str>().expect("a string payload");
       observed.send(*payload).expect("the probe is listening");
@@ -415,7 +415,7 @@ mod bounded_blocking_queue {
   use std::time::Duration;
 
   use fraktor_actor_adaptor_std::{CondvarQueueCondition, CondvarQueueConditionFactory};
-  use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BackingQueue, BoundedBlockingQueue, DrainTarget};
+  use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BackingQueue, BoundedBlockingQueue, DrainTarget, Tagged};
   use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
   use fraktor_actor_port::{ConditionTicket, QueueCondition};
 
@@ -443,34 +443,34 @@ mod bounded_blocking_queue {
   #[derive(Clone)]
   struct TestBackingQueue {
     events: Events,
-    elements: Arc<Mutex<VecDeque<String>>>,
+    elements: Arc<Mutex<VecDeque<Tagged<String>>>>,
   }
 
   impl TestBackingQueue {
-    fn elements(&self) -> MutexGuard<'_, VecDeque<String>> {
+    fn elements(&self) -> MutexGuard<'_, VecDeque<Tagged<String>>> {
       self.elements.lock().expect("the backing list")
     }
 
     // The original's `backingQueue.offer(..)` from the test.
     fn offer_directly(&self, element: &str) {
       let mut handle = self.clone();
-      assert!(BackingQueue::offer(&mut handle, String::from(element)));
+      assert!(BackingQueue::offer(&mut handle, Tagged::new(String::from(element))));
     }
   }
 
-  impl BackingQueue<String> for TestBackingQueue {
-    fn offer(&mut self, element: String) -> bool {
-      record(&self.events, QueueEvent::Offer(element.clone()));
+  impl BackingQueue<Tagged<String>> for TestBackingQueue {
+    fn offer(&mut self, element: Tagged<String>) -> bool {
+      record(&self.events, QueueEvent::Offer(element.element().clone()));
       self.elements().push_back(element);
       true
     }
 
-    fn poll(&mut self) -> Option<String> {
+    fn poll(&mut self) -> Option<Tagged<String>> {
       record(&self.events, QueueEvent::Poll);
       self.elements().pop_front()
     }
 
-    fn peek(&self) -> Option<String> {
+    fn peek(&self) -> Option<Tagged<String>> {
       self.elements().front().cloned()
     }
 
@@ -483,23 +483,19 @@ mod bounded_blocking_queue {
       self.elements().clear();
     }
 
-    fn remove(&mut self, target: &String) -> bool {
-      BackingQueue::remove(&mut *self.elements(), target)
+    fn remove_first(&mut self, matches: &mut dyn FnMut(&Tagged<String>) -> bool) -> bool {
+      BackingQueue::remove_first(&mut *self.elements(), matches)
     }
 
-    fn contains(&self, target: &String) -> bool {
-      self.elements().contains(target)
+    fn any(&self, matches: &mut dyn FnMut(&Tagged<String>) -> bool) -> bool {
+      BackingQueue::any(&*self.elements(), matches)
     }
 
-    fn remove_all(&mut self, items: &[String]) -> bool {
-      BackingQueue::remove_all(&mut *self.elements(), items)
+    fn retain_where(&mut self, keep: &mut dyn FnMut(&Tagged<String>) -> bool) -> bool {
+      BackingQueue::retain_where(&mut *self.elements(), keep)
     }
 
-    fn retain_all(&mut self, items: &[String]) -> bool {
-      BackingQueue::retain_all(&mut *self.elements(), items)
-    }
-
-    fn to_vec(&self) -> Vec<String> {
+    fn to_vec(&self) -> Vec<Tagged<String>> {
       self.elements().iter().cloned().collect()
     }
 
@@ -512,7 +508,7 @@ mod bounded_blocking_queue {
   // `queue.drainTo(backingQueue)`.
   impl DrainTarget<String> for TestBackingQueue {
     fn add(&mut self, element: String) {
-      assert!(BackingQueue::offer(self, element));
+      assert!(BackingQueue::offer(self, Tagged::new(element)));
     }
 
     fn storage_address(&self) -> *const () {
@@ -523,20 +519,20 @@ mod bounded_blocking_queue {
   // A backing queue with a limit of its own, the original's
   // `new LinkedBlockingQueue(1)`.
   struct LimitedBackingQueue {
-    elements: VecDeque<String>,
+    elements: VecDeque<Tagged<String>>,
     limit: usize,
   }
 
-  impl BackingQueue<String> for LimitedBackingQueue {
-    fn offer(&mut self, element: String) -> bool {
+  impl BackingQueue<Tagged<String>> for LimitedBackingQueue {
+    fn offer(&mut self, element: Tagged<String>) -> bool {
       self.elements.len() < self.limit && BackingQueue::offer(&mut self.elements, element)
     }
 
-    fn poll(&mut self) -> Option<String> {
+    fn poll(&mut self) -> Option<Tagged<String>> {
       self.elements.pop_front()
     }
 
-    fn peek(&self) -> Option<String> {
+    fn peek(&self) -> Option<Tagged<String>> {
       self.elements.front().cloned()
     }
 
@@ -548,23 +544,19 @@ mod bounded_blocking_queue {
       self.elements.clear();
     }
 
-    fn remove(&mut self, target: &String) -> bool {
-      BackingQueue::remove(&mut self.elements, target)
+    fn remove_first(&mut self, matches: &mut dyn FnMut(&Tagged<String>) -> bool) -> bool {
+      BackingQueue::remove_first(&mut self.elements, matches)
     }
 
-    fn contains(&self, target: &String) -> bool {
-      self.elements.contains(target)
+    fn any(&self, matches: &mut dyn FnMut(&Tagged<String>) -> bool) -> bool {
+      BackingQueue::any(&self.elements, matches)
     }
 
-    fn remove_all(&mut self, items: &[String]) -> bool {
-      BackingQueue::remove_all(&mut self.elements, items)
+    fn retain_where(&mut self, keep: &mut dyn FnMut(&Tagged<String>) -> bool) -> bool {
+      BackingQueue::retain_where(&mut self.elements, keep)
     }
 
-    fn retain_all(&mut self, items: &[String]) -> bool {
-      BackingQueue::retain_all(&mut self.elements, items)
-    }
-
-    fn to_vec(&self) -> Vec<String> {
+    fn to_vec(&self) -> Vec<Tagged<String>> {
       self.elements.iter().cloned().collect()
     }
 
@@ -808,7 +800,7 @@ mod bounded_blocking_queue {
   #[test]
   #[should_panic(expected = "Backing Queue may not be null")]
   fn constructor_does_not_accept_a_none_backing_queue() {
-    drop(BoundedBlockingQueue::<String, VecDeque<String>>::new(
+    drop(BoundedBlockingQueue::<String, VecDeque<Tagged<String>>>::new(
       10,
       None,
       &SpinLockFactory,
@@ -821,7 +813,7 @@ mod bounded_blocking_queue {
   #[should_panic(expected = "the backing queue must be empty")]
   fn constructor_does_not_accept_a_non_empty_backing_queue() {
     let mut list = VecDeque::new();
-    list.push_back(hello());
+    list.push_back(Tagged::new(hello()));
     drop(BoundedBlockingQueue::new(10, Some(list), &SpinLockFactory, &CondvarQueueConditionFactory));
   }
 
@@ -1080,7 +1072,7 @@ mod bounded_blocking_queue {
     let context = new_bounded_blocking_queue(1);
     context.backing.offer_directly("Hello");
     assert_eq!(context.queue.peek(), Some(hello()));
-    assert!(context.backing.elements().contains(&hello()));
+    assert!(context.backing.elements().iter().any(|tagged| tagged.element() == &hello()));
   }
 
   // drainTo must: not accept a null argument

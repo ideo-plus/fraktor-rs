@@ -64,7 +64,7 @@ struct ChurnActor;
 
 impl Actor for ChurnActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
-    let fref = context.add_function_ref(|_: &ActorRef, _: Message| {});
+    let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
     context.remove_function_ref(&fref);
   }
 }
@@ -81,7 +81,7 @@ fn repeated_function_ref_create_and_stop_does_not_grow_retained_memory() {
   system.run_until_idle();
 
   for _ in 0..WARMUP {
-    let fref = system.function_ref("ephemeral", |_: &ActorRef, _: Message| {});
+    let fref = system.function_ref("ephemeral", |_: Option<&ActorRef>, _: Message| {});
     system.stop(&fref);
     drop(fref);
     churn.tell((), sender.clone());
@@ -90,7 +90,7 @@ fn repeated_function_ref_create_and_stop_does_not_grow_retained_memory() {
 
   let before = live_bytes();
   for _ in 0..ITERATIONS {
-    let fref = system.function_ref("ephemeral", |_: &ActorRef, _: Message| {});
+    let fref = system.function_ref("ephemeral", |_: Option<&ActorRef>, _: Message| {});
     system.stop(&fref);
     drop(fref);
     churn.tell((), sender.clone());
