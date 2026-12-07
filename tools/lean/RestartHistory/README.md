@@ -26,7 +26,7 @@
 
 ## 流し方
 
-`tools/lean` の lake の project の `RestartHistory` ライブラリで、ほかの証明と Aeneas の release・Mathlib を共有する（置き方は `syn-check/README.md` と同じ）。Lean の実行は `tools/lean/scripts/build.sh` から流し、どの口も `heavy-queue run --exclusive --` に並ぶ（#1697）。
+`tools/lean` の lake の project の `RestartHistory` ライブラリで、ほかの証明と Aeneas の release・Mathlib を共有する（置き方は `syn-check/README.md` と同じ）。Lean の実行は `tools/lean/scripts/build.sh` から流し、どの口も `heavy-queue run --kind lean --` に並ぶ（Lean は Mac 全体で同時1本、#1697・#1938）。
 
 ```sh
 cd tools/lean
