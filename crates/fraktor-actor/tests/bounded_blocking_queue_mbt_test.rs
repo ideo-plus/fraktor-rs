@@ -611,8 +611,57 @@ fn bounded_blocking_queue_replays_the_runs() {
   }
 }
 
+// The step at which a mutant's run first leaves the positive run of the same
+// name: the first settled step whose action or state the positive run does
+// not have there, settled. The queue follows the positive run, so the replay
+// of the mutant departs exactly there.
+fn first_divergence(mutant: &[Row], positive: &[Row]) -> usize {
+  mutant
+    .iter()
+    .enumerate()
+    .find(|(index, row)| {
+      row.settled()
+        && !positive
+          .get(*index)
+          .is_some_and(|kept| kept.action == row.action && kept.settled() && kept.expected() == row.expected())
+    })
+    .map(|(index, _)| index)
+    .expect("a mutant's run leaves the positive run")
+}
+
+// Checks that the replay of a mutant's run departs at the step the mutant
+// first changes, and, where the positive run is settled at that step, shows
+// the positive run's state there.
+fn assert_departs_where_the_mutant_does(
+  mutant: &str,
+  run: &str,
+  rows: &[Row],
+  positive: &[(&'static str, Vec<Row>)],
+  outcome: Result<(), Departure>,
+) {
+  let kept = &positive.iter().find(|(name, _)| *name == run).expect("the positive run of the same name").1;
+  let expected_index = first_divergence(rows, kept);
+  match outcome {
+    | Err(Departure::State { index, action, observed, .. }) => {
+      assert_eq!(
+        (index, action.as_str()),
+        (expected_index, rows[expected_index].action.as_str()),
+        "{mutant} {run}: departs at another step"
+      );
+      if let Some(kept_row) =
+        kept.get(index).filter(|kept_row| kept_row.action == rows[index].action && kept_row.settled())
+      {
+        assert_eq!(*observed, kept_row.expected(), "{mutant} {run}: the queue does not show the positive run's state");
+      }
+    },
+    | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure}"),
+    | Ok(()) => panic!("{mutant} {run}: the queue follows the mutant"),
+  }
+}
+
 #[test]
 fn bounded_blocking_queue_rejects_each_mutant() {
+  let positive = runs(include_str!("bounded_blocking_queue_traces.json"));
   for (mutant, json) in [
     ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
     ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
@@ -624,11 +673,8 @@ fn bounded_blocking_queue_rejects_each_mutant() {
     for (run, rows) in runs {
       // The queue wakes the waiter, or makes it check the size again, where
       // the mutant does not: the state departs, and the threads settle.
-      match replay(&rows) {
-        | Err(Departure::State { .. }) => {},
-        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure}"),
-        | Ok(()) => panic!("{mutant} {run}: the queue follows the mutant"),
-      }
+      let outcome = replay(&rows);
+      assert_departs_where_the_mutant_does(mutant, run, &rows, &positive, outcome);
     }
   }
 }
@@ -646,6 +692,7 @@ fn bounded_priority_queue_replays_the_runs_through_the_mailbox_protocol() {
 
 #[test]
 fn bounded_priority_queue_rejects_each_mutant_through_the_mailbox_protocol() {
+  let positive = runs(include_str!("bounded_blocking_queue_traces.json"));
   for (mutant, json) in [
     ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
     ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
@@ -654,11 +701,8 @@ fn bounded_priority_queue_rejects_each_mutant_through_the_mailbox_protocol() {
     let runs = mailbox_runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs the mailbox replays");
     for (run, rows) in runs {
-      match replay_on(&rows, MailboxWorld::new()) {
-        | Err(Departure::State { .. }) => {},
-        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure}"),
-        | Ok(()) => panic!("{mutant} {run}: the mailbox's queue follows the mutant"),
-      }
+      let outcome = replay_on(&rows, MailboxWorld::new());
+      assert_departs_where_the_mutant_does(mutant, run, &rows, &positive, outcome);
     }
   }
 }
