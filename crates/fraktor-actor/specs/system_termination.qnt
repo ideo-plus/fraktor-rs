@@ -68,6 +68,10 @@ module system_termination {
   var region: str
   // An end that `terminate()` reserved from inside the `receive`.
   var reserved: bool
+  // #1927: whether `leaf` has a pending deferred reply from
+  // `stop_and_reply_after_termination`, and the sender observed when flushed.
+  var deferredReplyPending: bool
+  var deferredReplySender: str
   val closed = log.indices().exists(i => log[i] == "closeRef")
   val hookRan = log.indices().exists(i => log[i] == "postStop")
   val userFinished = log.indices().exists(i => log[i] == "user")
@@ -77,15 +81,19 @@ module system_termination {
   action keepRegistrations = registrations' = registrations
   action keepEnd = all { callbacks' = callbacks, callbacksRan' = callbacksRan, outcome' = outcome }
   action keepRegion = all { region' = region, reserved' = reserved }
+  action keepDeferred = all {
+    deferredReplyPending' = deferredReplyPending, deferredReplySender' = deferredReplySender,
+  }
   action init = all {
     requested' = Idle, log' = [], hooks' = Set(), registrations' = Set(), dead' = Set(), sgPhase' = "active",
     callbacks' = [], callbacksRan' = false, outcome' = "", region' = "none", reserved' = false,
+    deferredReplyPending' = false, deferredReplySender' = "",
   }
   // A failure of the root guardian or of /system stops /system at once,
   // without telling its hooks.
   action request(r: Request): bool = all {
     requested == Idle, r != Idle, region == "none", not(reserved),
-    requested' = r, log' = log, dead' = dead, keepRegistrations, keepEnd, keepRegion,
+    requested' = r, log' = log, dead' = dead, keepRegistrations, keepEnd, keepRegion, keepDeferred,
     hooks' = if (failure(r)) Set() else hooks,
     sgPhase' = if (failure(r)) "stopped" else sgPhase,
   }
@@ -95,24 +103,25 @@ module system_termination {
     // An ordinary tell invokes the handler synchronously while the ref is open.
     log' = if (closed) log.append("postStop") else log.append("postStop").append("handler"),
     requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead, keepRegistrations, keepEnd, keepRegion,
+    keepDeferred,
   }
   action closeRef = all {
     requested != Idle, hookRan, not(closed),
     log' = log.append("closeRef"), requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead,
-    keepRegistrations, keepEnd, keepRegion,
+    keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
   action registerHook(h: str): bool = all {
     sgPhase == "active",
     allHooks.contains(h), not(dead.contains(h)),
     registrations' = registrations.union(Set(h)),
     hooks' = hooks.union(Set(h)), dead' = dead,
-    sgPhase' = sgPhase, requested' = requested, log' = log, keepEnd, keepRegion,
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepEnd, keepRegion, keepDeferred,
   }
   action hookDieBeforeUser(h: str): bool = all {
     sgPhase == "active",
     hooks.contains(h),
     hooks' = hooks.exclude(Set(h)), dead' = dead.union(Set(h)),
-    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd, keepRegion,
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
   action enterSgTerminating = all {
     requested == System,
@@ -120,12 +129,13 @@ module system_termination {
     sgPhase == "active",
     sgPhase' = if (hooks.size() == 0) "stopped" else "terminating",
     hooks' = hooks, requested' = requested, log' = log, dead' = dead, keepRegistrations, keepEnd, keepRegion,
+    keepDeferred,
   }
   action hookFinish(h: str): bool = all {
     sgPhase == "terminating",
     hooks.contains(h),
     hooks' = hooks.exclude(Set(h)), dead' = dead,
-    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd, keepRegion,
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
   // A hook that stops while the system guardian waits for it counts as done:
   // `terminating` takes its `Terminated` as it takes `TerminationHookDone`
@@ -134,7 +144,7 @@ module system_termination {
     sgPhase == "terminating",
     hooks.contains(h),
     hooks' = hooks.exclude(Set(h)), dead' = dead.union(Set(h)),
-    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd, keepRegion,
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
   // ActorSystem.stop of a child of /system sends it StopChild. The system
   // guardian handles StopChild only in `receive`; while it waits for the hooks
@@ -143,13 +153,14 @@ module system_termination {
   action stopSystemChild = all {
     sgPhase == "terminating",
     hooks' = hooks, sgPhase' = sgPhase, requested' = requested, log' = log, dead' = dead,
-    keepRegistrations, keepEnd, keepRegion,
+    keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
   action completeSgHooks = all {
     sgPhase == "terminating",
     hooks.size() == 0,
     sgPhase' = "stopped",
     hooks' = hooks, requested' = requested, log' = log, dead' = dead, keepRegistrations, keepEnd, keepRegion,
+    keepDeferred,
   }
   action finish(e: str): bool = all {
     requested != Idle, requested != Individual or e == "leaf",
@@ -159,7 +170,7 @@ module system_termination {
     predecessors(requested, e).forall(p => log.indices().exists(i => log[i] == p)),
     log' = log.append(e), requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
     dead' = if (e == "systemChild") allHooks else dead,
-    keepRegistrations, keepEnd, keepRegion,
+    keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
   // `registerOnTermination`: refused once the callbacks have run. The
   // refused callback is dropped before the refusal returns.
@@ -169,7 +180,7 @@ module system_termination {
     callbacks' = if (callbacksRan) callbacks else callbacks.append(c),
     log' = if (callbacksRan) log.append(disposal.get(c)).append(refusal.get(c)) else log,
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
+    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion, keepDeferred,
   }
   action registerCallback(c: str): bool = all { region == "none", register(c) }
   // The callbacks run once the root has ended, the last registered first.
@@ -179,20 +190,20 @@ module system_termination {
     log' = log.concat(callbacks.foldl([], (reversed, c) => [c].concat(reversed))),
     callbacksRan' = true, region' = "callbacks", reserved' = reserved,
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacks' = callbacks, outcome' = outcome, keepRegistrations,
+    callbacks' = callbacks, outcome' = outcome, keepRegistrations, keepDeferred,
   }
   action callbacksReturn = all {
     region == "callbacks",
     region' = "none", reserved' = reserved,
     requested' = requested, log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    keepRegistrations, keepEnd,
+    keepRegistrations, keepEnd, keepDeferred,
   }
   action completeWhenTerminated = all {
     callbacksRan, outcome == "", region == "none",
     outcome' = if (requested == RootFailure) "failed" else "ok",
     log' = log.append("whenTerminated"),
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacks' = callbacks, callbacksRan' = callbacksRan, keepRegistrations, keepRegion,
+    callbacks' = callbacks, callbacksRan' = callbacksRan, keepRegistrations, keepRegion, keepDeferred,
   }
   // A drive delivers a message to the leaf while nothing has ended. Its
   // `receive` runs while the drive holds the permit.
@@ -200,20 +211,21 @@ module system_termination {
     region == "none", requested == Idle, not(reserved), not(logged(log, "receive")),
     region' = "receive", reserved' = reserved, log' = log.append("receive"),
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd,
+    keepDeferred,
   }
   // `terminate()` from the `receive` reserves the end and returns.
   action reenterTerminate = all {
     region == "receive", not(reserved),
     reserved' = true, region' = region,
     requested' = requested, log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    keepRegistrations, keepEnd,
+    keepRegistrations, keepEnd, keepDeferred,
   }
   // Before #708: `terminate()` from the `receive` ends the system on the
   // spot, while the `receive` still runs. It is not a `step`.
   action reenterTerminateBugAtOnce = all {
     region == "receive", not(reserved),
     requested' = System, region' = region, reserved' = reserved,
-    log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd,
+    log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd, keepDeferred,
   }
   // `registerOnTermination` from the `receive` or from a callback.
   action reenterRegister(c: str): bool = all { region != "none", register(c) }
@@ -222,7 +234,7 @@ module system_termination {
     region == "callbacks", allCallbacks.contains(c), not(callbacks.indices().exists(i => callbacks[i] == c)),
     callbacks' = callbacks.append(c),
     log' = log, requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
+    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion, keepDeferred,
   }
   // Before #1414: the refused callback is dropped while the system holds its
   // executor, so a `Drop` that calls the system back never returns and the
@@ -231,21 +243,57 @@ module system_termination {
     region == "none", callbacksRan, allCallbacks.contains(c), not(logged(log, refusal.get(c))),
     callbacks' = callbacks, log' = log.append(refusal.get(c)),
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion,
+    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations, keepRegion, keepDeferred,
   }
   action release = all {
     region == "receive",
     region' = "none", reserved' = reserved, log' = log.append("receiveReturns"),
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd,
+    keepDeferred,
   }
   // The drive takes the reserved end once the `receive` has returned.
   action settleReserved = all {
     region == "none", reserved, requested == Idle,
     requested' = System, reserved' = false, region' = region,
-    log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd,
+    log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd, keepDeferred,
+  }
+  // #1927: `leaf` handles a message by calling
+  // `stop_and_reply_after_termination(receiver, "done")`.
+  action requestDeferredReply = all {
+    requested == Idle, region == "none", not(reserved),
+    not(deferredReplyPending), deferredReplySender == "",
+    requested' = Individual,
+    deferredReplyPending' = true, deferredReplySender' = deferredReplySender,
+    log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    keepRegistrations, keepEnd, keepRegion,
+  }
+  // Flushes the deferred reply once `leaf` has finished terminating.
+  // Mirrors `future pipeTo replyTo` inside the actor (`Actor.scala:518`,
+  // `PipeToSupport.scala:31`): the recipient observes `leaf` as `sender()`.
+  action flushDeferredReply = all {
+    deferredReplyPending,
+    logged(log, "leaf"),
+    deferredReplyPending' = false,
+    deferredReplySender' = "leaf",
+    log' = log.append("deferredReply:leaf"),
+    requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    keepRegistrations, keepEnd, keepRegion,
+  }
+  // Before #1927: `flush_deferred_replies` passed `reply_to` itself as the
+  // sender, so the recipient observed itself instead of the stopped actor.
+  // It is not a `step`.
+  action flushDeferredReplyBugRecipientAsSender = all {
+    deferredReplyPending,
+    logged(log, "leaf"),
+    deferredReplyPending' = false,
+    deferredReplySender' = "receiver",
+    log' = log.append("deferredReply:receiver"),
+    requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    keepRegistrations, keepEnd, keepRegion,
   }
   action step = any {
     request(Individual), request(System), request(SystemFailure), request(RootFailure),
+    requestDeferredReply, flushDeferredReply,
     postStop, closeRef, enterSgTerminating, stopSystemChild, completeSgHooks,
     runCallbacks, callbacksReturn, completeWhenTerminated,
     drive, reenterTerminate, release, settleReserved,
@@ -270,6 +318,12 @@ module system_termination {
   // time the caller sees the refusal (#1414).
   val refusedCallbackDropped =
     allCallbacks.forall(c => logged(log, refusal.get(c)) implies before(log, disposal.get(c), refusal.get(c)))
+  // #1927: a deferred reply from `stop_and_reply_after_termination` names the
+  // stopped actor (`leaf`) as its sender, never the recipient (`receiver`).
+  val InvDeferredReplySenderIsStoppedActor: bool =
+    deferredReplySender != "" implies (
+      deferredReplySender == "leaf" and logged(log, "leaf")
+    )
   // The part of `invariant` about a call back from the `receive`, in the
   // operators `quint verify` takes (#1288). The callbacks run only after
   // thirteen steps, deeper than `quint verify` ends in time, so
@@ -278,6 +332,7 @@ module system_termination {
     regions.contains(region),
     reserved implies requested == Idle,
     endAfterTheReceive,
+    InvDeferredReplySenderIsStoppedActor,
   }
   val invariant = all {
     receiveReentryInvariant,
@@ -422,4 +477,18 @@ module system_termination {
     .then(finish("systemChild")).then(finish("system"))
     .then(finish("root")).then(runCallbacks).then(callbacksReturn).then(completeWhenTerminated)
     .then(registerCallbackBugDroppedInTheLock("cbC")).expect(not(refusedCallbackDropped) and not(invariant))
+  // #1927: `stop_and_reply_after_termination` sends its reply after `leaf`
+  // terminates and names `leaf` (not the recipient) as `sender()`.
+  run deferredReplySenderTest = init
+    .then(requestDeferredReply).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(flushDeferredReply)
+    .expect(invariant and InvDeferredReplySenderIsStoppedActor
+      and deferredReplySender == "leaf"
+      and log == ["postStop", "handler", "closeRef", "leaf", "deferredReply:leaf"])
+  // Before #1927: `flush_deferred_replies` named the recipient itself as
+  // `sender()`, violating `InvDeferredReplySenderIsStoppedActor`.
+  run deferredReplyRecipientAsSenderTest = init
+    .then(requestDeferredReply).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(flushDeferredReplyBugRecipientAsSender)
+    .expect(not(InvDeferredReplySenderIsStoppedActor) and not(invariant))
 }
