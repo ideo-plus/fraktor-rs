@@ -130,16 +130,34 @@ fn the_system_stream_starts_at_the_configured_level() {
   spec.terminate();
 }
 
-/// A stream made directly has no level until one is set, and its filter
-/// passes every level then. Pekko's starts at `OffLevel` and passes none
-/// (#1616).
+/// Pekko's `LoggingBus` starts at `OffLevel`, so the filter of a stream made
+/// directly passes no level until one is set (`Logging.scala:53`,
+/// `1621-1630`, #1616).
 #[test]
-fn a_stream_made_directly_without_a_level_publishes_every_level() {
+fn a_stream_made_directly_publishes_no_level_until_one_is_set() {
   let mut spec = FraktorSpec::new("LoggingFilterNoLevel");
+  let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&seen);
+  let listener = spec.system_mut().function_ref("direct-recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(warning) = message.downcast_ref::<Warning>() {
+      sink.lock().unwrap().push(format!("warning:{}", warning.message()));
+    }
+  });
   let stream = EventStream::new(spec.system().downgrade(), false);
+  assert!(stream.subscribe(Some(listener), EventClass::of::<Warning>()));
   let log = publisher(&stream);
 
-  assert!(log.is_debug_enabled());
+  assert!(!log.is_error_enabled());
+  assert!(!log.is_warning_enabled());
+  assert!(!log.is_info_enabled());
+  assert!(!log.is_debug_enabled());
+  log.log::<&str>(LogLevel::Warning, "before a level", &[]);
+  stream.set_log_level(LogLevel::Warning);
+  assert!(log.is_warning_enabled());
+  assert!(!log.is_info_enabled());
+  log.log::<&str>(LogLevel::Warning, "after a level", &[]);
+
+  assert_eq!(await_seen(&mut spec, &seen, "warning:after a level"), ["warning:after a level"]);
   spec.terminate();
 }
 
