@@ -47,9 +47,9 @@ use crate::kernel::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/terminated_system_operations.qnt";
 const SEED: &str = "0x1646";
-/// The runs the real system follows. The runs it does not follow yet wait in
-/// `terminated_system_operations_bugs_test` for their bugs (#1799).
-const RUNS: [&str; 11] = [
+/// Every run of `terminated_system_operations.qnt`; the real system follows
+/// all of them.
+const RUNS: [&str; 12] = [
   "tellsBeforeTerminationTest",
   "asksBeforeTerminationTest",
   "askSelectionAfterTerminationIsRefusedTest",
@@ -61,6 +61,7 @@ const RUNS: [&str; 11] = [
   "tellDeadLettersAfterTerminationPublishesTest",
   "tellSelectionAfterTerminationPublishesTest",
   "askRefAfterTerminationFailsAtOnceTest",
+  "resolveOneAfterTerminationIsRefusedTest",
 ];
 const MARKERS: [&str; 4] = ["tell-stopped", "tell-dead-letters", "tell-selection", "question"];
 /// Long enough that no ask reaches its deadline while a run replays.
@@ -277,7 +278,7 @@ impl State<TerminatedOperationsDriver> for SystemState {
 
 /// Replays each of `runs` and returns the ones the real system does not
 /// follow, with the reason.
-pub(super) fn replay(runs: &[&str]) -> Vec<String> {
+fn replay(runs: &[&str]) -> Vec<String> {
   let mut failures = Vec::new();
   for run in runs {
     let config = TestRunner {
