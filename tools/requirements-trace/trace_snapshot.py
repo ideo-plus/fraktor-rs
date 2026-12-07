@@ -63,9 +63,10 @@ def write(repo: Path, targets: list[Context], pekko: Path, out) -> int:
     for ctx in targets:
         snapshot, missing = build(ctx, pekko)
         for path in missing:
-            out.write(f"{ctx.domain.name}: 原典に {path} が無い\n")
+            out.write(f"{ctx.domain.name}: 原典に {path} が無い。pekko-snapshot.json を書き換えない\n")
             status = 1
-        snapshot_path(repo, ctx).write_text(dump(snapshot), encoding="utf-8")
+        if not missing:
+            snapshot_path(repo, ctx).write_text(dump(snapshot), encoding="utf-8")
     return status
 
 

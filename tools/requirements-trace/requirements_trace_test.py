@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 
 import requirements_trace as rt  # noqa: E402
 import trace_snapshot  # noqa: E402
-from trace_model import Tree  # noqa: E402
+from trace_model import Tree, parse_feature  # noqa: E402
 from trace_rules import review_hash  # noqa: E402
 
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -218,9 +218,32 @@ class FindingsTests(unittest.TestCase):
         self.fx.links["source_cases"].append({"node": SPEC_PATH, "case": "uses the JVM", "excluded": {"reason": "Java"}})
         self.fx.save()
         self.assertFails("source-case")
-        self.fx.links["source_cases"][-1]["excluded"]["approval"] = "docs/pekko-differences.md の JVM の行"
+        self.fx.links["source_cases"][-1]["excluded"]["approval"] = "docs/pekko-differences.md"
         self.fx.save()
+        self.assertFails("source-case")
+        self.fx.write("docs/pekko-differences.md", "| uses the JVM | Java 固有 | 承認 |\n")
         self.assertEqual(self.fx.rules(), set())
+
+    def test_an_excluded_row_naming_the_ledger_needs_the_ledger_row(self):
+        self.fx.ledger["nodes"][0]["cases"]["excluded"] = []
+        self.fx.links["source_cases"].append({"node": SPEC_PATH, "case": "uses the JVM",
+                                              "excluded": {"reason": "Java", "approval": "ledger/nodes.yaml"}})
+        self.fx.save()
+        self.assertFails("source-case")
+
+    def test_a_duplicated_ears_id_fails(self):
+        self.fx.ears["requirements"].append(dict(self.fx.ears["requirements"][0]))
+        self.fx.save()
+        self.assertFails("id")
+
+    def test_a_domain_without_links_is_still_checked(self):
+        (self.fx.root / "specs/requirements/mini/links.yaml").unlink()
+        self.assertFails("load")
+
+    def test_a_step_table_cell_is_part_of_the_scenario(self):
+        table = FEATURE.replace("前提 n が 0 である", "前提 n が次の値である\n      | n |\n      | 0 |")
+        changed = table.replace("| 0 |", "| 1 |")
+        self.assertNotEqual(parse_feature(table)[0][0].steps, parse_feature(changed)[0][0].steps)
 
     def test_counts_split_bound_excluded_other_and_holes(self):
         out = io.StringIO()
@@ -331,6 +354,20 @@ class SnapshotTests(unittest.TestCase):
             fx.save()
             self.assertEqual(trace_snapshot.verify(fx.root, rt.contexts(Tree(fx.root)), fx.pekko, io.StringIO()), 1)
 
+    def test_write_keeps_the_snapshot_when_a_source_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(Path(tmp))
+            snapshot = fx.root / "specs/requirements/mini/pekko-snapshot.json"
+            before = snapshot.read_text(encoding="utf-8")
+            git(fx.pekko, "rm", "-q", SPEC_PATH)
+            git(fx.pekko, "commit", "-qm", "drop")
+            fx.links["pekko"]["commit"] = git(fx.pekko, "rev-parse", "HEAD").strip()
+            fx.save()
+            out = io.StringIO()
+            self.assertEqual(trace_snapshot.write(fx.root, rt.contexts(Tree(fx.root)), fx.pekko, out), 1)
+            self.assertIn(SPEC_PATH, out.getvalue())
+            self.assertEqual(snapshot.read_text(encoding="utf-8"), before)
+
     def test_cases_are_read_with_their_lines(self):
         self.assertEqual(trace_snapshot.spec_cases(PEKKO_SPEC),
                          [{"line": 3, "name": "never goes negative"}, {"line": 6, "name": "logs the bump"},
@@ -361,6 +398,15 @@ class ChangedTests(unittest.TestCase):
 
     def test_an_untraced_run_this_change_adds_fails(self):
         self.fx.edit("crates/x/specs/mini.qnt", "  run brokenTest", "  run extraTest = init\n  run brokenTest")
+        self.assertEqual(self.changed(), 1)
+
+    def test_a_new_break_on_a_key_the_base_already_flags_fails(self):
+        self.fx.links["gaps"][0]["issue"] = None
+        self.fx.save()
+        git(self.fx.root, "commit", "-qam", "main has a gap without an issue")
+        self.base = git(self.fx.root, "rev-parse", "HEAD").strip()
+        self.fx.links["gaps"][0]["ears_ids"] = ["EARS-MN-009"]
+        self.fx.save()
         self.assertEqual(self.changed(), 1)
 
     def test_a_finding_already_on_the_base_does_not_fail_a_bystander(self):

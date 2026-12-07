@@ -34,8 +34,13 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+      # prepare_pekko_source.sh は npm ci も流すので使わない。原典だけを基準のタグで取り、commit を確かめる。
       - name: Pekko source
-        run: bash tools/pekko-source/prepare_pekko_source.sh
+        shell: bash
+        run: |
+          . tools/pekko-source/pekko-baseline.env
+          git clone --quiet --depth 1 --branch "$PEKKO_BASELINE_TAG" https://github.com/apache/pekko pekko
+          test "$(git -C pekko rev-parse HEAD)" = "$PEKKO_BASELINE_COMMIT"
       - name: Check every domain and publish the issue
         env:
           GH_TOKEN: ${{ github.token }}

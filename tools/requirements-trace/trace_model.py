@@ -39,7 +39,7 @@ class Tree:
         base = self.root / REQUIREMENTS
         if not base.is_dir():
             return []
-        return sorted(p.name for p in base.iterdir() if (p / "links.yaml").is_file())
+        return sorted(p.name for p in base.iterdir() if any((p / f).is_file() for f in DOMAIN_FILES))
 
 
 class GitTree(Tree):
@@ -57,13 +57,15 @@ class GitTree(Tree):
     def domains(self) -> list[str]:
         listed = subprocess.run(["git", "-C", str(self.root), "ls-tree", "-r", "--name-only", self.rev,
                                  "--", REQUIREMENTS], capture_output=True, text=True).stdout
-        found = {p.split("/")[2] for p in listed.splitlines() if p.endswith("/links.yaml") and p.count("/") == 3}
+        found = {p.split("/")[2] for p in listed.splitlines()
+                 if p.count("/") == 3 and p.rsplit("/", 1)[1] in DOMAIN_FILES}
         return sorted(found)
 
 
 @dataclass(frozen=True)
 class Finding:
-    """検証機の指摘。(rule, domain, key) が同じものは同じ指摘として base と head で突き合わせる。"""
+    """検証機の指摘。(rule, domain, key, message) が同じものは同じ指摘として base と head で突き合わせる。
+    同じ対象の別の切れ目（理由が無い → spec が無い）を、base にある指摘で隠さないため message も含める。"""
 
     rule: str
     domain: str
@@ -71,8 +73,8 @@ class Finding:
     message: str
 
     @property
-    def identity(self) -> tuple[str, str, str]:
-        return (self.rule, self.domain, self.key)
+    def identity(self) -> tuple[str, str, str, str]:
+        return (self.rule, self.domain, self.key, self.message)
 
     def render(self) -> str:
         return f"[{self.rule}] {self.domain}: {self.key}: {self.message}"
@@ -137,6 +139,16 @@ class Scenario:
         return [t[1:] for t in self.tags if t.startswith(f"@{prefix}")]
 
 
+def _step_text(step: dict) -> str:
+    """手順の本文と、付いた表と DocString の中身（行番号と parser の ID は含めない）。"""
+    parts = [f"{step['keyword'].strip()} {step['text']}"]
+    for row in (step.get("dataTable") or {}).get("rows", []):
+        parts.append("| " + " | ".join(c["value"] for c in row.get("cells", [])) + " |")
+    if step.get("docString"):
+        parts.append(step["docString"].get("content", ""))
+    return "\n".join(parts)
+
+
 def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
     """Gherkin を公式の parser で読む。返すのはシナリオ、言語、構文の誤り。"""
     try:
@@ -152,7 +164,7 @@ def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
         tags = [t["name"] for t in node.get("tags", [])]
         ids = [t[1:] for t in tags if t.startswith("@SCN-")]
         scenarios.append(Scenario(ids[0] if len(ids) == 1 else None, node["name"], node["location"]["line"],
-                                  tags, [f"{s['keyword'].strip()} {s['text']}" for s in node.get("steps", [])]))
+                                  tags, [_step_text(s) for s in node.get("steps", [])]))
     return scenarios, feature.get("language"), None
 
 

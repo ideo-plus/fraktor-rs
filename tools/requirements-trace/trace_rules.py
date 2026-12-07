@@ -62,6 +62,10 @@ def check_load(ctx: Context) -> Iterator[Finding]:
 
 def check_ids(ctx: Context) -> Iterator[Finding]:
     code = ctx.domain.code
+    for layer, loaded in (("SRS", ctx.domain.srs), ("EARS", ctx.domain.ears)):
+        ids = [r.get("id") for r in loaded.get("requirements") or [] if isinstance(r, dict)]
+        for item_id in sorted({i for i in ids if i is not None and ids.count(i) > 1}):
+            yield ctx.finding("id", item_id, f"{layer} の ID が {ids.count(item_id)} 行にある（後の行が前の行を隠す）")
     for layer, items in (("SRS", ctx.srs), ("EARS", ctx.ears)):
         for item_id in items:
             if not re.fullmatch(rf"{layer}-{re.escape(code)}-\d{{3}}", item_id):

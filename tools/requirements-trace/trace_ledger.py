@@ -82,9 +82,20 @@ def _check_entry(ctx: Context, entry: dict, nodes: dict[str, dict]) -> Iterator[
             yield ctx.finding("source-case", key, f"GAP {gap} が gaps に無い")
     excluded = entry.get("excluded")
     if excluded and not (isinstance(excluded, dict) and excluded.get("reason")
-                         and str(excluded.get("approval", "")).startswith(APPROVAL_PLACES)):
-        yield ctx.finding("source-case", key, "外した行に理由と承認の場所（ledger/nodes.yaml か "
-                          "docs/pekko-differences.md）が無い")
+                         and _approved(ctx, nodes.get(node_id) or {}, name, str(excluded.get("approval", "")))):
+        yield ctx.finding("source-case", key, "外した行に理由が無いか、承認の記録が無い（ledger/nodes.yaml の "
+                          "cases.excluded に approved_by つきの同じケースの行か、docs/pekko-differences.md に"
+                          "そのケースの名前を書いた行が要る）")
+
+
+def _approved(ctx: Context, node: dict, case: str, approval: str) -> bool:
+    """承認の場所に、そのケースを承認した記録が実在するか。場所の名前だけでは通さない。"""
+    ledger, differences = APPROVAL_PLACES
+    if approval == ledger:
+        return case in _ledger_excluded(node)
+    if approval == differences:
+        return case in (ctx.tree.read(differences) or "")
+    return False
 
 
 @dataclass

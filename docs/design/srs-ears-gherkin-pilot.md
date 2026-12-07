@@ -54,7 +54,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 - `ledger.nodes`：この領域が全部のケースを受け持つ台帳（`ledger/nodes.yaml`）のノードの id。台帳を 2 つに割らない（元帥 2026-12-07）。原典のケースは (台帳のノードの id, ケースの名前) で名指しし、requirements の側で別の名前に書き直さない。台帳のノードは原典のファイルのパスを id に持ち、ケースの数（`cases.total`）と、オーナーが承認して外したケース（`cases.excluded`）を持つ。ケースの一覧そのものは原典から読む（スナップショットの `cases`）。
 - `scenarios`：シナリオごとの `quint_runs`（または `quint_excluded_reason`）、`quint_invariants`、`quint_actions`、`mbt_replays`（または `mbt_excluded_reason`）、`rust_tests`（`<path>.rs::<関数名>`）、`pekko_sources`（`<path>:<行>-<行>`）。
 - `negative_control_runs`：壊した版（`FaultMode`）で不変条件が破れる run。Gherkin のシナリオにはせず、ここで EARS に直接結び、破れる不変条件（`breaks`）を持つ（中将の決定 1）。Gherkin に残すのは受け入れの具体例、つまり正の例と、EARS の「望ましくない振る舞い」の例だけにして、人が読む量を減らす。Quint の run は、シナリオか `negative_control_runs` のどちらかから必ずたどれる。
-- `source_cases`：原典のケースごとの結び（`node` と `case`）。`scenarios`（EARS へ）、`gaps`（issue つきの穴）、`other_domain`、`excluded`（理由と承認の場所。`ledger/nodes.yaml` の `cases.excluded` か `docs/pekko-differences.md` の行）のどれかを持つ。台帳の `cases.excluded` にあるケースは、ここに書かなくても外した行として数える。外してよいのは、オーナーが承認した除外（Java・Scala 固有で、目的を Rust で達成しているもの）と承認済みの環境の違いだけである。
+- `source_cases`：原典のケースごとの結び（`node` と `case`）。`scenarios`（EARS へ）、`gaps`（issue つきの穴）、`other_domain`、`excluded`（理由と承認の場所。`approval` に `ledger/nodes.yaml` と書けば同じケースの `cases.excluded` の `approved_by` つきの行が、`docs/pekko-differences.md` と書けばそのケースの名前を書いた行が要る。場所の名前だけでは通さない）のどれかを持つ。台帳の `cases.excluded` にあるケースは、ここに書かなくても外した行として数える。外してよいのは、オーナーが承認した除外（Java・Scala 固有で、目的を Rust で達成しているもの）と承認済みの環境の違いだけである。
 - `other_domain`：別の `.qnt` に分かれた振る舞い。`domain`・`spec`・`reason` を持つ（中将の決定 2）。その領域の `specs/requirements/<domain>/` がまだ無ければ「置き場待ち」として通し、検査の出力に一覧で出す。
 - `gaps`：今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。原典のケースから指すか、`ears_ids` でその EARS を破る負の対照が無いことを示す（4 節の `ears-negative-control`）。
 
@@ -76,7 +76,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 | `quint-symbol`・`negative-control` | 名指しした run・不変条件・action が `.qnt` に無い、負の対照に `breaks` や EARS が無い | (e) |
 | `rust-test`・`mbt` | Rust の試験の関数が無い、再生の登録が無いか別の仕様、結んだ run を再生が外している | (e) |
 | `pekko-ref` | 原典の `file:line` がスナップショットに無いか行の範囲の外 | (e) |
-| `source-case` | 台帳のノードのケースが EARS にも外した行にも GAP にもほかの領域にも結ばれていない、名前が原典に無い、外した行に承認の場所が無い | 原典からの向き |
+| `source-case` | 台帳のノードのケースが EARS にも外した行にも GAP にもほかの領域にも結ばれていない、名前が原典に無い、外した行に承認の記録が無い | 原典からの向き |
 | `ledger` | 受け持つノードが台帳に無い、台帳のケースの数が原典と違う | 台帳 |
 | `ears-negative-control` | EARS に、それを破る負の対照の run も、`ears_ids` で指す GAP も無い | 不変条件の強さ（案 A） |
 | `gap` | GAP に issue が無い、どのケースからも `ears_ids` からも指されない | GAP |
@@ -115,7 +115,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 | `Requirements trace (changed)`（`.github/workflows/requirements-trace.yml`） | `pull_request`（`specs/requirements/**`・`crates/**`・`mbt-replays/**`・`ledger/nodes.yaml`・検証機を変えたとき）と `merge_group` | base と head の指摘の差。この変更が足した切れ目だけ | その PR の検査が赤 |
 | `Requirements trace daily`（`.github/workflows/requirements-trace-daily.yml`） | 毎日 10:00 JST と手動 | 全領域、スナップショットと原典の実物、除外の消し忘れ、閉じた GAP の issue | 題の決まった issue を 1 件だけ起こすか更新する。0 件になれば閉じる |
 
-- **PR ごとの base**。`pull_request` ではテストのマージコミットの第 1 親、`merge_group` ではこの PR の squash のコミットの第 1 親（前に並んだ PR まで入った木）を使う（`ledger/tools/spec_port_gaps_guard.py` の `first_parent`）。base と head の両方に同じ規則を当て、(規則、領域、鍵) が head にだけあるものを、この変更が足した切れ目とする。main にほかの PR が残した切れ目は base にもあるので、関係の無い PR を落とさない。
+- **PR ごとの base**。`pull_request` ではテストのマージコミットの第 1 親、`merge_group` ではこの PR の squash のコミットの第 1 親（前に並んだ PR まで入った木）を使う（`ledger/tools/spec_port_gaps_guard.py` の `first_parent`）。base と head の両方に同じ規則を当て、(規則、領域、鍵、文) が head にだけあるものを、この変更が足した切れ目とする。文まで含めるのは、base で指摘のある同じ鍵に、この変更が別の切れ目を足したときに隠さないためである。main にほかの PR が残した切れ目は base にもあるので、関係の無い PR を落とさない。
 - **必須でなくても赤は止める**。必須でない検査の赤や取り消しも statusCheckRollup を FAILURE にし、auto-merge がキューに入れないことがある（#1139 の記録）。そのため、関係の無い PR では走らせないか（paths）、緑にする（差だけを見る）。待ちの run は workflow の段の concurrency で畳み、取り消しの check run を残さない（#1252）。
 - **一度きりの除外**。検証機は `specs/requirements/trace-exclusions.yaml` に書いた PR の番号を、`pull_request`（`PR_NUMBER`）と `merge_group`（`head_ref` の `pr-<N>-`）の両方で落とさない。毎日の定時の検査は、その PR が閉じていたら消し忘れとして issue に出す。除外を書くのは決まりの例外なので、書く前に中将を通して元帥に伺う（中将 2026-12-07）。この PR では書いていない。#1824（death_watch.qnt に action 1・不変条件 1・run 8 を足した）は、この PR より先に main に入ったので、`links.yaml` はマージの後の main の `.qnt` で作り直した。#1824 の前の版の `links.yaml` を当てると、足された 10 個（action 1・不変条件 1・run 8）がさかのぼれないものとして出た。
 - **トレーサビリティの表**は生成物で、リポジトリに置かない。`requirements_trace.py render --domain <domain>` で出し、毎日の定時の run の要約にも出す。
