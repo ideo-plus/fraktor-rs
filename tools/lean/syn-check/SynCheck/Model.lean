@@ -30,14 +30,15 @@ def genericMatches (rule : Rule) (n : U32) (g : Generic) : Bool :=
 def genericIsClosure (rule : Rule) (gs : List Generic) (n : U32) : Bool :=
   gs.any (genericMatches rule n)
 
-def nodeIsForeign (rule : Rule) (cx : Context) : TyNode → Bool
+/-- `own` are the type parameters of the struct that declares the field. -/
+def nodeIsForeign (rule : Rule) (cx : Context) (own : List Generic) : TyNode → Bool
   | .TraitObject => rule.trait_objects
-  | .Ident n => genericIsClosure rule cx.generics.val n
+  | .Ident n => genericIsClosure rule cx.generics.val n || genericIsClosure rule own n
   | .Bound t => closure rule t
   | .Other => false
 
-def tyHoldsForeign (rule : Rule) (cx : Context) (ty : List TyNode) : Bool :=
-  ty.any (nodeIsForeign rule cx)
+def tyHoldsForeign (rule : Rule) (cx : Context) (own : List Generic) (ty : List TyNode) : Bool :=
+  ty.any (nodeIsForeign rule cx own)
 
 def ownerMatches (rule : Rule) (owner : Option U32) (declared : U32) : Bool :=
   match owner with
@@ -45,7 +46,8 @@ def ownerMatches (rule : Rule) (owner : Option U32) (declared : U32) : Bool :=
   | some o => !rule.match_owner || decide (o = declared)
 
 def declMatches (rule : Rule) (cx : Context) (f : FieldRef) (d : FieldDecl) : Bool :=
-  decide (d.«name» = f.«name») && ownerMatches rule f.owner d.owner && tyHoldsForeign rule cx d.ty.val
+  decide (d.«name» = f.«name») && ownerMatches rule f.owner d.owner &&
+    tyHoldsForeign rule cx d.generics.val d.ty.val
 
 def fieldHoldsForeign (rule : Rule) (cx : Context) (f : FieldRef) : Bool :=
   cx.fields.val.any (declMatches rule cx f)
@@ -71,8 +73,8 @@ def rootNotOther : Root → Bool
 def bare (p : Place) : Bool := p.steps.val.all parenOrGroup && rootNotOther p.root
 
 def placeStep : Step → Bool
-  | .Field _ | .Unnamed | .Index | .Deref | .Paren => true
-  | _ => false
+  | .OtherUnary => false
+  | _ => true
 
 instance : Inhabited Binding := ⟨{ «name» := none, kind := .Value, fields := alloc.vec.Vec.new FieldRef }⟩
 

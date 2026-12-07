@@ -26,13 +26,15 @@ MUTANTS = {
                             "guard_kinds: [BindingKind::Guard, BindingKind::BorrowedGuard, BindingKind::Value]"),
     "rebind-reported": ("    | Root::Ident(_) | Root::Path => true,\n    | Root::Other => false,",
                         "    | Root::Ident(_) => false,\n    | Root::Path => true,\n    | Root::Other => false,"),
-    "through-method-call": ("      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {},",
-                            "      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren | Step::MethodCall => {},"),
+    "no-method-call": ("      | Step::OtherUnary => return None,", "      | Step::OtherUnary | Step::MethodCall => return None,"),
+    "negation-as-place": ("      | Step::OtherUnary => return None,\n      | _ => {},", "      | _ => {},"),
     "first-field-only": ("        if field_holds_foreign(rule, cx, field) {\n          return Some(field.name);\n        }",
                          "        if field_holds_foreign(rule, cx, field) {\n          return Some(field.name);\n        }\n        return None;"),
     "data-no-owner": ("  match_owner: true,", "  match_owner: false,"),
     "owner-ignored": ("    | Some(owner) => !rule.match_owner || owner == declared,", "    | Some(_) => true,"),
     "generic-name-ignored": ("  generic.name == name && bounds_have_closure", "  bounds_have_closure"),
+    "own-generics-ignored": ("generic_is_closure(rule, &cx.generics, name) || generic_is_closure(rule, own, name)",
+                             "generic_is_closure(rule, &cx.generics, name)"),
 }
 
 def run(name, old, new):
