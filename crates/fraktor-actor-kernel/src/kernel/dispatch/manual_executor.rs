@@ -353,6 +353,12 @@ impl<C: MailboxCell> ManualExecutor<C> {
     self.pop_where(Some(None))
   }
 
+  /// Takes the first runnable task, also one an executor of the pools runs,
+  /// for a caller that must finish the work itself, as a termination does.
+  pub(crate) fn pop_any(self: &Arc<Self>) -> Option<ReadyTask<C>> {
+    self.pop_where(None)
+  }
+
   /// Takes the first runnable task of the executor `slot` of the pools, for a
   /// ticket of that executor.
   pub(crate) fn pop_for(self: &Arc<Self>, slot: usize) -> Option<ReadyTask<C>> {

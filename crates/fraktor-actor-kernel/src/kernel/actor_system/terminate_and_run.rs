@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use crate::kernel::actor_system::{ActorSystem, TerminationFuture};
+use crate::kernel::executor::Executor;
 
 impl ActorSystem {
   /// Starts the end of the system and drives it on the calling context until
@@ -28,6 +29,7 @@ impl ActorSystem {
   pub fn terminate_and_run(&mut self) -> TerminationFuture {
     let end = self.terminate();
     self.run_until_idle();
+    Executor::lend(&self.executor, |executor| executor.run_end_until_idle());
     end
   }
 }

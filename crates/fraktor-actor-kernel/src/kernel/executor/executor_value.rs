@@ -7567,6 +7567,25 @@ impl SharedTables {
     }
   }
 
+  /// Runs every task that is left, also one an executor of the pools runs,
+  /// until nothing is left, as a caller that must finish the end itself does.
+  pub(crate) fn run_end_until_idle(&self) {
+    loop {
+      self.fire_due_timers();
+      let polled = self.take_one_from_boundary();
+      let Some(task) = self.manual.pop_any() else {
+        if polled {
+          continue;
+        }
+        return;
+      };
+      self.run_task(task, None);
+      if self.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+        return;
+      }
+    }
+  }
+
   /// Takes the unsubscriber debug event waiting to be published, if one is waiting.
   pub(crate) fn take_unsubscriber_debug(&self) -> Option<PendingUnsubscriberDebug> {
     self.inner.with(|s| s.pending_unsubscriber_debug.take())
@@ -8366,8 +8385,10 @@ impl SharedTables {
     }
     while let Some(end) = self.inner.with(|s| s.lifecycle.end()) {
       if !end.entered {
-        self.inner.with(|s| s.lifecycle.enter_stage());
+        // The stage counts as begun only once its entry has run, so an entry
+        // that unwinds is run again by the next drive.
         self.enter_end_stage(end.stage);
+        self.inner.with(|s| s.lifecycle.enter_stage());
       }
       if !self.end_stage_complete(end.stage) {
         break;
@@ -8824,7 +8845,7 @@ impl SharedTables {
       true
     } else if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| {
       self.begin_termination();
-      self.run_until_idle();
+      self.run_end_until_idle();
     }) {
       crate::kernel::execution_host::ignore_unwind(|| drop(payload));
       !self.is_terminated()

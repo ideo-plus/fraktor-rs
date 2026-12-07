@@ -1081,7 +1081,7 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
-        Executor::lend(&self.executor, |executor| executor.run_until_idle());
+        Executor::lend(&self.executor, |executor| executor.run_end_until_idle());
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());
