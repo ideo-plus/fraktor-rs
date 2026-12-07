@@ -200,9 +200,10 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the executor of the system's default dispatcher.
   ///
   /// Mirrors `ActorSystem.executionContext` (`ActorSystem.scala:111`),
-  /// which is `classicSystem.dispatcher`. A failure is reported as Pekko's
-  /// `reportFailure` does. Unlike Pekko's dispatcher, the executor runs a
-  /// task on the caller for now (#1913, `docs/pekko-differences.md`).
+  /// which is `classicSystem.dispatcher`. Unlike Pekko's dispatcher, the
+  /// executor runs a task on the caller for now, so a panicking task unwinds
+  /// to the caller instead of being reported as an `Error` (#1913,
+  /// `docs/pekko-differences.md`).
   pub fn execution_context(&self) -> Arc<dyn TaskExecutor> {
     self.classic.default_task_executor()
   }
