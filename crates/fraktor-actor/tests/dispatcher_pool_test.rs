@@ -18,6 +18,7 @@
 //! stage 5a of #234).
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,7 +26,7 @@ use std::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
-use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
@@ -35,6 +36,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -479,4 +481,102 @@ fn the_bootstrap_context_takes_the_default_dispatcher_over_its_registered_execut
   let echo = system.actor_of(thread_name_echo(&names));
   echo.tell("what's the name?", system.dead_letters());
   assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
+}
+
+/// An executor that refuses every ticket once `refuse` is set.
+struct Refusing {
+  inner: Box<dyn DispatcherExecutor>,
+  refuse: Arc<AtomicBool>,
+}
+
+impl DispatcherExecutor for Refusing {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    if self.refuse.load(Ordering::SeqCst) {
+      return Err(RejectedExecution::new(task));
+    }
+    self.inner.execute(task)
+  }
+
+  fn shutdown(&self) {
+    self.inner.shutdown();
+  }
+}
+
+struct RefusingFactory {
+  refuse: Arc<AtomicBool>,
+}
+
+impl DispatcherExecutorFactory for RefusingFactory {
+  fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    let inner = ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()).create(name);
+    Box::new(Refusing { inner, refuse: Arc::clone(&self.refuse) })
+  }
+
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.create(name)
+  }
+}
+
+/// Counts the refusals it is told of, and holds the first until it is let
+/// go.
+struct HoldingSink {
+  refusals: AtomicUsize,
+  first: Mutex<mpsc::Sender<()>>,
+  release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl EventSink for HoldingSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.message() != "registerForExecution was rejected twice!" {
+      return;
+    }
+    if self.refusals.fetch_add(1, Ordering::SeqCst) == 0 {
+      self.first.lock().unwrap().send(()).unwrap();
+      self.release.lock().unwrap().recv_timeout(WAIT).expect("the test lets the first report go");
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+    self
+  }
+}
+
+/// A refusal met on another thread while one is being reported is reported
+/// too, after it: only a refusal met while the report itself is delivered,
+/// on the same thread, is not reported again (#1564).
+#[test]
+fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
+  let refuse = Arc::new(AtomicBool::new(false));
+  let dispatchers = Dispatchers::with_defaults()
+    .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
+    .with_executor("refusing", Arc::new(RefusingFactory { refuse: Arc::clone(&refuse) }), Throughput::new(5));
+  let mut system = pooled_system("PoolRefusalReports", dispatchers);
+  let (first_tx, first) = mpsc::channel();
+  let (release, release_rx) = mpsc::channel();
+  let sink = Arc::new(HoldingSink {
+    refusals: AtomicUsize::new(0),
+    first: Mutex::new(first_tx),
+    release: Mutex::new(release_rx),
+  });
+  system.set_event_sink(sink.clone());
+  let (names, named) = mpsc::channel();
+  let one = system.actor_of(thread_name_echo(&names).with_dispatcher("refusing"));
+  let two = system.actor_of(thread_name_echo(&names).with_dispatcher("refusing"));
+  for actor in [&one, &two] {
+    actor.tell("started?", system.dead_letters());
+    named.recv_timeout(WAIT).expect("the actor runs before the executor refuses");
+  }
+  refuse.store(true, Ordering::SeqCst);
+  let sender = system.dead_letters();
+  let reporting = std::thread::spawn({
+    let sender = sender.clone();
+    move || one.tell("refused", sender)
+  });
+  first.recv_timeout(WAIT).expect("the first refusal is being reported");
+  let other = std::thread::spawn(move || two.tell("refused too", sender));
+  std::thread::sleep(Duration::from_millis(300));
+  release.send(()).unwrap();
+  reporting.join().unwrap();
+  other.join().unwrap();
+  assert_eq!(sink.refusals.load(Ordering::SeqCst), 2, "both refusals are reported");
 }
