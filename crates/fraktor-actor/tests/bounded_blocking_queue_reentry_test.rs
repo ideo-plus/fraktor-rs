@@ -98,17 +98,18 @@ fn a_drain_target_offers_to_the_queue_it_drains() {
   assert_eq!(target.items, ["a", "b", "z"]);
 }
 
-// A drain target that is slow, to look at the queue from another thread
-// while the drain runs.
-struct SlowTarget {
+// A drain target that stops inside `add` until the test lets it go, to look
+// at the queue from another thread while the drain runs.
+struct HeldTarget {
   entered: mpsc::Sender<()>,
+  go_on: mpsc::Receiver<()>,
   items: Vec<&'static str>,
 }
 
-impl DrainTarget<&'static str> for SlowTarget {
+impl DrainTarget<&'static str> for HeldTarget {
   fn add(&mut self, element: &'static str) {
     self.entered.send(()).ok();
-    thread::sleep(Duration::from_millis(100));
+    self.go_on.recv_timeout(PATIENCE).expect("the test lets the drain go on");
     self.items.push(element);
   }
 
@@ -117,21 +118,34 @@ impl DrainTarget<&'static str> for SlowTarget {
   }
 }
 
+const PATIENCE: Duration = Duration::from_secs(5);
+// How long the reader is given to show that it waits.
+const WINDOW: Duration = Duration::from_millis(100);
+
 #[test]
 fn another_thread_waits_for_a_drain_to_end() {
   let source = Arc::new(queue(2));
   source.put("a");
   source.put("b");
   let (entered, started) = mpsc::channel();
+  let (go_on_tx, go_on) = mpsc::channel();
   let draining = Arc::clone(&source);
   let drainer = thread::spawn(move || {
-    let mut target = SlowTarget { entered, items: Vec::new() };
+    let mut target = HeldTarget { entered, go_on, items: Vec::new() };
     draining.drain_to(Some(&mut target))
   });
-  started.recv().expect("the drain started");
-  let size = source.len();
+  started.recv_timeout(PATIENCE).expect("the drain is inside its first add");
+  let (size_tx, size_rx) = mpsc::channel();
+  let reading = Arc::clone(&source);
+  let reader = thread::spawn(move || size_tx.send(reading.len()).expect("the test reads the size"));
+  assert!(size_rx.recv_timeout(WINDOW).is_err(), "the size read waits while the drain holds the queue");
+  go_on_tx.send(()).expect("the drain goes on");
+  started.recv_timeout(PATIENCE).expect("the drain is inside its second add");
+  assert!(size_rx.recv_timeout(WINDOW).is_err(), "the size read still waits");
+  go_on_tx.send(()).expect("the drain goes on");
   assert_eq!(drainer.join().expect("the drain"), 2);
-  assert_eq!(size, 0, "the size read waits until the drain ends, as with Pekko's lock");
+  assert_eq!(size_rx.recv_timeout(PATIENCE).expect("the size read ends after the drain"), 0);
+  reader.join().expect("the reader");
 }
 
 thread_local! {
