@@ -134,6 +134,8 @@ fn independent_stream_without_unsubscriber_stops_delivering_after_drop() {
   let mut spec = FraktorSpec::new("LogPublisherOwnership");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = EventStream::new(spec.system().downgrade(), false);
+  // A stream made directly passes no level until one is set (#1616).
+  stream.set_log_level(LogLevel::Debug);
   for class in [EventClass::of::<Debug>(), EventClass::of::<Error>()] {
     assert!(stream.subscribe(Some(probe.ref_handle()), class));
   }
