@@ -132,6 +132,28 @@ impl<T: Send + 'static> TestInbox<T> {
     !self.queue.is_empty()
   }
 
+  /// Returns a handle to the underlying erased queue.
+  pub(crate) fn queue(&self) -> MessageQueue {
+    self.queue.clone()
+  }
+
+  /// Takes the oldest raw erased item out of the inbox.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the inbox is empty.
+  pub(crate) fn receive_raw(&self) -> Box<dyn Any + Send> {
+    match self.queue.pop() {
+      | Some(item) => item,
+      | None => panic!("polling on an empty inbox: {}", self.actor_ref.path()),
+    }
+  }
+
+  /// Unboxes a raw item into `T`.
+  pub(crate) fn unbox_raw(message: Box<dyn Any + Send>) -> T {
+    Self::unbox(message)
+  }
+
   fn poll(&self) -> Option<T> {
     self.queue.pop().map(Self::unbox)
   }

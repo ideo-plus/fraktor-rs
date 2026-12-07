@@ -315,7 +315,6 @@ struct CookiesForYou {
 // 1. BehaviorTestKitSpec.scala:328
 // BehaviorTestkit's spawnMessageAdapter must "create adapters without name and record effects".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_spawn_message_adapter_must_create_adapters_without_name_and_record_effects() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   testkit.run(Command::SpawnAdapter);
@@ -326,7 +325,6 @@ fn behavior_test_kit_spawn_message_adapter_must_create_adapters_without_name_and
 // 2. BehaviorTestKitSpec.scala:335
 // BehaviorTestkit's spawnMessageAdapter must "create adapters with name and record effects".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_spawn_message_adapter_must_create_adapters_with_name_and_record_effects() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   testkit.run(Command::SpawnAdapterWithName("adapter".to_owned()));
@@ -337,7 +335,6 @@ fn behavior_test_kit_spawn_message_adapter_must_create_adapters_with_name_and_re
 // 3. BehaviorTestKitSpec.scala:344
 // BehaviorTestkit's messageAdapter must "create message adapters and record effects".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_message_adapter_must_create_message_adapters_and_record_effects() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   testkit.run(Command::CreateMessageAdapterString(Arc::new(|_: String| Command::SpawnChildren(1)), None));
@@ -350,7 +347,6 @@ fn behavior_test_kit_message_adapter_must_create_message_adapters_and_record_eff
 // 4. BehaviorTestKitSpec.scala:350
 // BehaviorTestkit's messageAdapter must "create message adapter and receive messages via the newly created adapter".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_message_adapter_must_create_message_adapter_and_receive_messages_via_newly_created_adapter() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let reply_to = TestInbox::<ActorRef<usize>>::named("replyTo");
@@ -381,18 +377,16 @@ fn behavior_test_kit_message_adapter_must_create_message_adapter_and_receive_mes
 // 5. BehaviorTestKitSpec.scala:369
 // BehaviorTestkit's run can "run behaviors with messages without canonicalization".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_run_can_run_behaviors_with_messages_without_canonicalization() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   testkit.run(Command::SpawnAdapterWithName("adapter".to_owned()));
-  assert_ne!(testkit.current_behavior(), &Behaviors::same());
-  assert_eq!(testkit.returned_behavior(), &Behaviors::same());
+  assert!(!testkit.current_behavior().is_same());
+  assert!(testkit.returned_behavior().is_same());
 }
 
 // 6. BehaviorTestKitSpec.scala:567
 // BehaviorTestKit's ask must "reify the ask for inspection".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_reify_the_ask_for_inspection() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -430,7 +424,6 @@ fn behavior_test_kit_ask_must_reify_the_ask_for_inspection() {
 // 7. BehaviorTestKitSpec.scala:591 (also relies on T5 #1336 log_entries / clear_log)
 // BehaviorTestKit's ask must "allow the ask to be completed with success".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_allow_the_ask_to_be_completed_with_success() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -458,7 +451,6 @@ fn behavior_test_kit_ask_must_allow_the_ask_to_be_completed_with_success() {
 // 8. BehaviorTestKitSpec.scala:619 (also relies on T5 #1336 log_entries / clear_log)
 // BehaviorTestKit's ask must "allow the ask to be manually timed out".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_allow_the_ask_to_be_manually_timed_out() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -489,7 +481,6 @@ fn behavior_test_kit_ask_must_allow_the_ask_to_be_manually_timed_out() {
 // 9. BehaviorTestKitSpec.scala:646 (also relies on T5 #1336 log_entries)
 // BehaviorTestKit's ask must "not allow a completed ask to be completed or timed out again".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_not_allow_a_completed_ask_to_be_completed_or_timed_out_again() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -525,7 +516,6 @@ fn behavior_test_kit_ask_must_not_allow_a_completed_ask_to_be_completed_or_timed
 // 10. BehaviorTestKitSpec.scala:679 (also relies on T5 #1336 log_entries / clear_log)
 // BehaviorTestKit's ask must "not allow a timed-out ask to be completed or timed out again".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_not_allow_a_timed_out_ask_to_be_completed_or_timed_out_again() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
