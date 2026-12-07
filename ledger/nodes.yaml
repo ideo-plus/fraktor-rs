@@ -3023,7 +3023,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち14件を移植した。actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）は #1268 で移した。lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）と、スレッド名の4件（fork-join・thread-pool・default・pinned）は、#256 で ActorSystem::lookup_dispatcher と dispatcher の実行器（プールの系）を入れて移した。未移植：スレッド名の balancing は #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
+    reason: "原典22件のうち16件を移植した。actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）は #1268 で移した。lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）と、スレッド名の4件（fork-join・thread-pool・default・pinned）は、#256 で ActorSystem::lookup_dispatcher と dispatcher の実行器（プールの系）を入れて移した。スレッド名の balancing（#1753）と use pool-dispatcher router of deployment config（#1754）は、既定 executor 継承と deployment pool-dispatcher 解決を入れて移した。未移植：use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -3032,8 +3032,8 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 14
-    passing: 14
+    ported: 16
+    passing: 16
     excluded:
     - name: "get config for dispatcher"
       reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
@@ -3074,6 +3074,9 @@ nodes:
     - test: a_lookup_of_a_missing_dispatcher_is_refused
       kind: auxiliary
       reason: "#256 の負の対照。無い dispatcher と先の無い別名の lookup は断られ、別の dispatcher は既定の dispatcher と等しくならないことを示す（lookup の5件が引いた dispatcher を比べていることの裏付け）。"
+    - test: deployment_without_pool_dispatcher_does_not_configure_pool_dispatcher
+      kind: auxiliary
+      reason: "#1754 の負の対照。pool_dispatcher_given が false の deployment 節では pool-dispatcher が構成されず、true の固定パス・ワイルドカードパスだけ構成されることを示す。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DnsClientSpec.scala
   name: actor-tests:DnsClientSpec

@@ -1,0 +1,21 @@
+{
+  "issue": 1753,
+  "behavior": "executor を明示していない設定済み balancing-dispatcher が既定の実行器を継承し、初回使用時に <system>-<dispatcher-id> の専用プールを遅延生成して 2 回目以降は再利用する",
+  "spec": "crates/fraktor-actor/specs/dispatcher_fallback_executor.qnt",
+  "module": "dispatcher_fallback_executor",
+  "run": "balancingInheritsDefaultExecutorTest",
+  "replay": "dispatcher-fallback-executor",
+  "evidence": {
+    "operation": "既定の実行器だけを持つ系で balancing-dispatcher 上のアクターを 2 回続けて生成してメッセージを送る",
+    "observation": "初回生成で専用プール slot 2 が作られ <system>-myapp.balancing-dispatcher-<N> で実行され、2 回目は同じ slot 2 を再利用する",
+    "reach": {
+      "fixture_key": "balancingInheritsDefaultExecutorTest",
+      "detail": "dispatcher_fallback_executor_replays_the_selected_runs が本物の ActorSystem と TrackingFactory で slot 割り当て・再利用・スレッド名接頭辞をモデルと照合した",
+      "url": "https://github.com/ideo-plus/fraktor-rs/issues/1753"
+    },
+    "pending": {
+      "quint": "Quint の変異検出の CI URL はマージ後の棚卸しで埋める（docs/design/qnt-gap-check.md）",
+      "rust": "負の対照（dispatcher-fallback-executor-no-fallback-for-balancing）の CI URL はマージ後の棚卸しで埋める（docs/design/qnt-gap-check.md）"
+    }
+  }
+}

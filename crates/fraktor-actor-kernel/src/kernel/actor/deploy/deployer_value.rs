@@ -173,6 +173,24 @@ impl Deployer {
     self.lookup(&refs)
   }
 
+  /// Returns whether `dispatcher_id` names a deployment `pool-dispatcher`
+  /// (`pekko.actor.deployment.<path>.pool-dispatcher`) whose section sets
+  /// `pool_dispatcher_given` (#1754).
+  ///
+  /// Mirrors `Dispatchers.hasDispatcher` finding a `pool-dispatcher` section
+  /// under `pekko.actor.deployment` in the configuration tree.
+  pub(crate) fn has_pool_dispatcher(&self, dispatcher_id: &str) -> bool {
+    let Some(path) =
+      dispatcher_id.strip_prefix("pekko.actor.deployment.").and_then(|rest| rest.strip_suffix(".pool-dispatcher"))
+    else {
+      return false;
+    };
+    if !path.starts_with('/') || path.len() <= 1 {
+      return false;
+    }
+    self.lookup_path(path).is_some_and(|deploy| deploy.section.pool_dispatcher_given)
+  }
+
   /// Returns a copy of the deployment found for `path`, looked up with
   /// `lookup(path.elements.drop(1))` as `LocalActorRefProvider.actorOf` does.
   /// [`Deploy::applied_props`] then overrides the creation's `Props`: in the
