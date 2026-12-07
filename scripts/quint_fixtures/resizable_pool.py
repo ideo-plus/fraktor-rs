@@ -19,6 +19,7 @@ RUNS = (
     "refusedResizeLeavesTheFlagTest",
     "refusedInitialResizeTest",
     "resizerThrowingAtStartTest",
+    "heldMessageAtStartReachesRouteeTest",
 )
 
 
@@ -56,6 +57,13 @@ FIXTURE = actor_fixture("resizable_pool",
             (("action initRefusedAtStart = initRefusedWith(Fixed)",
               "action initRefusedAtStart = initRefusedWith(KeepsRefusedPool)"),),
             ("refusedInitialResizeTest", "resizerThrowingAtStartTest"),
+        ),
+        # A normal message sent during the initial resize is routed before the routees exist.
+        Mutant(
+            "routes_while_starting",
+            (("action initSendingAtStart = initSendingAtStartWith(Fixed)",
+              "action initSendingAtStart = initSendingAtStartWith(RoutesWhileStarting)"),),
+            ("heldMessageAtStartReachesRouteeTest",),
         ),
     ),
 )

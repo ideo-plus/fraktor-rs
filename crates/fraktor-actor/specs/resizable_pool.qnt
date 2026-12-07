@@ -43,6 +43,10 @@
 //   section's resizer, so its initial resize grows the section's
 //   nr-of-instances (1 by default) to the lower bound
 //   (ActorRefProvider.scala:728-731, ResizerSpec.scala:144-158, #1771).
+// - While a pool starts its routees and runs its initial resize, normal
+//   messages sent to it are held until start returns and then routed in
+//   order, as the original's UnstartedCell queues them until replaceWith
+//   (RepointableActorRef.scala:112-133).
 //
 // The resizer is the replay's: it resizes every second message, and asks for
 // the lower bound when the pool is below it, one more routee below the upper
@@ -60,10 +64,12 @@
 //   ClearsRefusedFlag : a refused Resize clears the flag.
 //   KeepsRefusedPool : a pool whose initial resize is refused runs with the
 //                      routees it made.
+//   RoutesWhileStarting : a normal message sent during the initial resize is
+//                      routed before the routees exist and misses them.
 module resizable_pool {
   type Mode =
     Fixed | ManagementCounts | FlagNeverCleared | NoClamp | StopsWhenEmpty | NoInitialResize | SectionResizerDropped
-    | ClearsRefusedFlag | KeepsRefusedPool
+    | ClearsRefusedFlag | KeepsRefusedPool | RoutesWhileStarting
 
   pure val lowerBound = 2
   pure val upperBound = 4
@@ -101,6 +107,10 @@ module resizable_pool {
     resizeRefused: bool,
     // Whether the initial resize could not create a routee.
     refusedAtStart: bool,
+    // The normal messages delivered to a routee.
+    delivered: int,
+    // The normal messages sent to a live pool with no routees.
+    sentWhileEmpty: int,
     mode: Mode,
   }
 
@@ -116,7 +126,8 @@ module resizable_pool {
       if (mode == NoInitialResize or not(hasResizer(mode))) instances else instances + resize(instances)
     {
       counter: 1, inProgress: false, pending: false, routees: initial, headAlive: true,
-      sent: 0, emptied: false, resizeRefused: false, refusedAtStart: false, mode: mode,
+      sent: 0, emptied: false, resizeRefused: false, refusedAtStart: false,
+      delivered: 0, sentWhileEmpty: 0, mode: mode,
     }
   }
 
@@ -153,6 +164,20 @@ module resizable_pool {
   // A pool whose resizer throws in the initial resize.
   action initThrowingResizer = initRefusedAtStart
 
+  // A child pool created synchronously whose initial resize sends one normal
+  // message to the pool before returning the routees to add.
+  action initSendingAtStartWith(mode: Mode): bool = all {
+    pool' = {
+      ...started(mode),
+      counter: 2,
+      sent: 1,
+      delivered: if (mode == RoutesWhileStarting) 0 else 1,
+    },
+    lastAction' = "initSendingAtStart",
+  }
+  action initSendingAtStart = initSendingAtStartWith(Fixed)
+  action initRoutesWhileStarting = initSendingAtStartWith(RoutesWhileStarting)
+
   // A message that is not a management message reaches the pool.
   // A message to a stopped head goes to dead letters and changes nothing.
   action send = all {
@@ -164,6 +189,8 @@ module resizable_pool {
       sent: pool.sent + 1,
       inProgress: pool.inProgress or triggers,
       pending: pool.pending or triggers,
+      delivered: if (pool.routees > 0) pool.delivered + 1 else pool.delivered,
+      sentWhileEmpty: if (pool.routees == 0) pool.sentWhileEmpty + 1 else pool.sentWhileEmpty,
     },
     lastAction' = "send",
   }
@@ -181,6 +208,8 @@ module resizable_pool {
       sent: pool.sent + 1,
       inProgress: pool.inProgress or (triggers and pool.mode != ClearsRefusedFlag),
       resizeRefused: pool.resizeRefused or triggers,
+      delivered: if (pool.routees > 0) pool.delivered + 1 else pool.delivered,
+      sentWhileEmpty: if (pool.routees == 0) pool.sentWhileEmpty + 1 else pool.sentWhileEmpty,
     },
     lastAction' = "sendWhileHeadFull",
   }
@@ -244,6 +273,7 @@ module resizable_pool {
   val headStaysAlive = pool.headAlive or pool.refusedAtStart
   val startsAtLowerBound = pool.emptied or pool.refusedAtStart or pool.routees >= lowerBound
   val refusedPoolIsNotCreated = pool.refusedAtStart implies (not(pool.headAlive) and pool.routees == 0)
+  val messagesDeliveredWhenRoutable = pool.delivered + pool.sentWhileEmpty == pool.sent
 
   val invariant = all {
     counterCountsNormalMessages,
@@ -252,6 +282,7 @@ module resizable_pool {
     headStaysAlive,
     startsAtLowerBound,
     refusedPoolIsNotCreated,
+    messagesDeliveredWhenRoutable,
   }
 
   run resizeEveryOtherMessageTest =
@@ -321,6 +352,11 @@ module resizable_pool {
   run resizerThrowingAtStartTest =
     initThrowingResizer.expect(invariant and not(pool.headAlive) and pool.routees == 0)
 
+  run heldMessageAtStartReachesRouteeTest =
+    initSendingAtStart.expect(invariant and pool.routees == 2 and pool.delivered == 1)
+      .then(send).expect(invariant and pool.pending and pool.delivered == 2)
+      .then(drain).expect(invariant and pool.routees == 3 and pool.delivered == 2)
+
   run bugManagementCountsTest =
     initManagementCounts
       .then(sendManagement).expect(not(invariant) and not(counterCountsNormalMessages))
@@ -352,4 +388,7 @@ module resizable_pool {
 
   run bugKeepsRefusedPoolTest =
     initKeepsRefusedPool.expect(not(invariant) and not(refusedPoolIsNotCreated))
+
+  run bugRoutesWhileStartingTest =
+    initRoutesWhileStarting.expect(not(invariant) and not(messagesDeliveredWhenRoutable) and pool.delivered == 0)
 }
