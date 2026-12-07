@@ -26,7 +26,7 @@ use std::sync::Mutex;
 
 use super::CoordinatedShutdownFuture;
 use crate::kernel::routing::TimeoutException;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, SpinLockFactory};
 
 /// Polls the completion again when it is woken, as an executor that polls
 /// on the waking thread does.
@@ -49,7 +49,7 @@ impl Wake for RepollingWaker {
 
 #[test]
 fn the_first_result_is_kept_and_read_by_every_handle() {
-  let completion = CoordinatedShutdownFuture::new();
+  let completion = CoordinatedShutdownFuture::new(&SpinLockFactory);
   let other = completion.clone();
   assert!(!other.is_completed());
 
@@ -61,7 +61,7 @@ fn the_first_result_is_kept_and_read_by_every_handle() {
 
 #[test]
 fn a_waiter_is_woken_after_the_lock_is_released() {
-  let completion = CoordinatedShutdownFuture::new();
+  let completion = CoordinatedShutdownFuture::new(&SpinLockFactory);
   let repolling = Arc::new(RepollingWaker { future: Mutex::new(Some(completion.clone())), ready: AtomicUsize::new(0) });
   let waker = Waker::from(Arc::clone(&repolling));
   let mut waiting = completion.clone();

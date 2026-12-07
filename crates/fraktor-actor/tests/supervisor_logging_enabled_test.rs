@@ -27,6 +27,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy,
 };
@@ -92,7 +93,7 @@ impl Actor for Supervisor {
     self.log.lock().unwrap().push(format!("{}:pre_restart", self.name));
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(format!("{}:post_restart", self.name));
   }
 
@@ -127,7 +128,7 @@ impl Actor for Worker {
     self.record("pre_restart");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.record("post_restart");
   }
 

@@ -27,6 +27,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{GetRoutees, Routee, Routees};
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, FailureKind, SupervisorStrategy};
 
 fn new_system() -> ActorSystem {
@@ -304,7 +305,7 @@ fn normal_restart_reinvokes_constructor_and_recreates_child() {
   }
 
   impl Actor for RestartableParent {
-    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.post_restart_calls.fetch_add(1, Ordering::SeqCst);
       self.pre_start(context);
     }

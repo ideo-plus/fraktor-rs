@@ -123,6 +123,7 @@ impl From<Level> for LogLevel {
 impl From<LogLevel> for Level {
   fn from(level: LogLevel) -> Self {
     match level {
+      | LogLevel::Off => unreachable!("the model sets no OFF level"),
       | LogLevel::Error => Self::Error,
       | LogLevel::Warning => Self::Warning,
       | LogLevel::Info => Self::Info,

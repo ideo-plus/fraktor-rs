@@ -28,6 +28,7 @@ use core::hash::Hasher;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_ref::UidSelector;
 use crate::kernel::actor_ref::UNDEFINED_UID;
 use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
@@ -81,8 +82,8 @@ fn parse_elements(path: &ActorPath) -> Vec<SelectionPathElement> {
     .collect()
 }
 
-/// Splits a `name#uid` element into the name and the uid, an element without
-/// `#` naming any incarnation.
+/// Splits a `name#uid` element into the name and the uid it asks for, an
+/// element without `#` asking for any incarnation.
 ///
 /// Mirrors `ActorCell.splitNameAndUid`.
 ///
@@ -90,11 +91,11 @@ fn parse_elements(path: &ActorPath) -> Vec<SelectionPathElement> {
 ///
 /// Panics when the text after `#` is not an `i32`, where the original's
 /// `Integer.valueOf` throws a `NumberFormatException` out of the `tell`.
-fn split_name_and_uid(element: &str) -> (&str, i32) {
+fn split_name_and_uid(element: &str) -> (&str, UidSelector) {
   match element.split_once('#') {
-    | None => (element, UNDEFINED_UID),
+    | None => (element, UidSelector::ANY),
     | Some((name, uid)) => match uid.parse() {
-      | Ok(uid) => (name, uid),
+      | Ok(uid) => (name, UidSelector::from_raw(uid)),
       | Err(_) => panic!("For input string: \"{uid}\""),
     },
   }

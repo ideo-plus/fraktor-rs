@@ -17,7 +17,11 @@
 //! Actor reference handle types.
 
 mod actor_ref_value;
+mod actor_uid;
 mod endpoint;
+mod parent_cell;
+mod single_child;
+mod uid_selector;
 mod weak_actor_ref;
 
 pub(crate) use actor_ref_value::next_actor_id;
@@ -26,9 +30,13 @@ pub(crate) use actor_ref_value::next_actor_uid;
 pub use actor_ref_value::ActorRef;
 pub(crate) use actor_ref_value::ActorRefKind;
 pub(crate) use actor_ref_value::UNDEFINED_UID;
+pub(crate) use actor_uid::ActorUid;
 pub(crate) use endpoint::DeadLettersEndpoint;
 pub(crate) use endpoint::Endpoint;
 pub(crate) use endpoint::GatedBoundary;
 pub(crate) use endpoint::RoutedBoundary;
 pub(crate) use endpoint::SystemRoute;
+pub(crate) use parent_cell::ParentCell;
+pub(crate) use single_child::SingleChild;
+pub(crate) use uid_selector::UidSelector;
 pub use weak_actor_ref::WeakActorRef;

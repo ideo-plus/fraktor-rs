@@ -51,6 +51,12 @@ impl<S: ReplySink> TemporaryReply<S> {
     Self { watchers: LockCell::new(SpinLockFactory.new_lock(), "TemporaryReply::watchers", Some(Vec::new())), sink }
   }
 
+  /// Where the address hands its outcome.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn sink(&self) -> &S {
+    &self.sink
+  }
+
   /// Ends the address with `outcome`, unless it has ended already. Returns
   /// whether this call ended it.
   pub(crate) fn finish(&self, outcome: ReplyOutcome) -> bool {
@@ -82,7 +88,11 @@ impl<S: ReplySink> TemporaryReply<S> {
     match message {
       | SystemMessage::Watch { watchee, watcher } if watchee == recipient && watcher != recipient => {
         if !reply.is_some_and(|reply| reply.add_watcher(&watchee, &watcher)) {
-          watchee.notify_temporary_reply_termination(&watcher);
+          let mut notice = || watchee.notify_temporary_reply_termination(&watcher);
+          match reply {
+            | Some(reply) => reply.sink.guard(&mut notice),
+            | None => notice(),
+          }
         }
       },
       | SystemMessage::Unwatch { watchee, watcher } if watchee == recipient && watcher != recipient => {

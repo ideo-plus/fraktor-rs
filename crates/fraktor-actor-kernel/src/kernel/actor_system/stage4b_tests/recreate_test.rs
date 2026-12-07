@@ -18,6 +18,7 @@
 //! uses.
 
 use super::*;
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::{actor_system::FatalErrorSettings, setup::ActorSystemSetup};
 use alloc::{string::String, vec::Vec};
 
@@ -55,7 +56,7 @@ impl Actor for FailsTwice {
     self.log.lock().unwrap().push(String::from("p:pre_restart"));
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("p:post_restart"));
   }
 
@@ -167,7 +168,7 @@ impl Actor for WaitsInItsRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
   }
 
@@ -248,7 +249,7 @@ struct StartsChildAfterRestart {
 }
 
 impl Actor for StartsChildAfterRestart {
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
     let child = context.actor_of(worker("born", &self.log), "born").expect("the new instance takes `born`");
     child.tell("ping", context.self_ref());
@@ -344,7 +345,7 @@ impl Actor for StartsChildFromTheHook {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
   }
 
@@ -502,7 +503,7 @@ impl Actor for StaleFailedHookParent {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("p:post_restart"));
   }
 
