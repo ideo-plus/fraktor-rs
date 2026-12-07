@@ -144,14 +144,25 @@ module death_watch_debug {
   }
 
   // The running parent stops itself and then starts a child in the same
-  // message: Terminate is ahead of the Supervise on its system queue.
+  // message: Terminate is ahead of the Supervise on its system queue, and the
+  // newly created child makes the parent wait for children before finishing
+  // its stop (`stopping` then `stopped`), without logging `now supervising`.
   action stopThenSpawn = all {
     supervision.parentStarted,
     not(supervision.parentStopping),
     not(supervision.parentStopped),
     val base = clearStepFlags(supervision)
-    val spawned = { ...base, parentStopping: true, hasChild: false, queued: 1 }
-    supervision' = { ...spawned, queued: 0, emitted: supervise(spawned) },
+    val stopLines = if (supervision.debug and supervision.mode != MissingLifecycleLog) [Stopping, Stopped] else []
+    val spawned = {
+      ...base,
+      parentStopping: true,
+      parentStopped: true,
+      hasChild: false,
+      stoppedInStep: true,
+      stoppedWithChildInStep: true,
+      queued: 1,
+    }
+    supervision' = { ...spawned, queued: 0, emitted: stopLines.concat(supervise(spawned)) },
     registration' = registration,
   }
 
@@ -249,7 +260,7 @@ module death_watch_debug {
     initSupervision
       .then(startParentWithChild).expect(supervision.emitted == [Started, NowSupervising])
       .then(spawnFromMessage).expect(supervision.emitted == [NowSupervising])
-      .then(stopThenSpawn).expect(supervision.emitted == [])
+      .then(stopThenSpawn).expect(supervision.emitted == [Stopping, Stopped] and invariant)
 
   run supervisionDisabledTest =
     initSupervisionDisabled

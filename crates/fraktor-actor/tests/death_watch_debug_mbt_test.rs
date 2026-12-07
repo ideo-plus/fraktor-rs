@@ -194,18 +194,18 @@ impl Actor for Spawner {
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {}
 }
 
-fn parent_line(message: &str, include_lifecycle: bool) -> Option<ParentLine> {
+fn parent_line(message: &str) -> Option<ParentLine> {
   if message.starts_with("started (") {
     Some(ParentLine::Started)
   } else if message.starts_with("now supervising ") {
     Some(ParentLine::NowSupervising)
-  } else if include_lifecycle && message == "restarting" {
+  } else if message == "restarting" {
     Some(ParentLine::Restarting)
-  } else if include_lifecycle && message == "restarted" {
+  } else if message == "restarted" {
     Some(ParentLine::Restarted)
-  } else if include_lifecycle && message == "stopping" {
+  } else if message == "stopping" {
     Some(ParentLine::Stopping)
-  } else if include_lifecycle && message == "stopped" {
+  } else if message == "stopped" {
     Some(ParentLine::Stopped)
   } else {
     None
@@ -219,7 +219,7 @@ struct SupervisionDifference {
   actual: Vec<ParentLine>,
 }
 
-fn replay_supervision(steps: &[Step], include_lifecycle: bool) -> Result<(), SupervisionDifference> {
+fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
   let mut system = lifecycle_system(steps[0].supervision.debug);
   let seen = Arc::new(Mutex::new(Vec::new()));
   let source = Arc::new(Mutex::new(String::new()));
@@ -229,7 +229,7 @@ fn replay_supervision(steps: &[Step], include_lifecycle: bool) -> Result<(), Sup
     move |_: &ActorRef, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.log_source() == *source.lock().unwrap() {
-          seen.lock().unwrap().extend(parent_line(event.message(), include_lifecycle));
+          seen.lock().unwrap().extend(parent_line(event.message()));
         }
       }
     }
@@ -284,20 +284,21 @@ fn replay_supervision(steps: &[Step], include_lifecycle: bool) -> Result<(), Sup
 #[test]
 fn death_watch_debug_replays_the_parent_supervise_turn() {
   let traces: Traces = itf::from_str(include_str!("death_watch_debug_traces.json")).unwrap();
-  for trace in [traces.supervision_order_test, traces.supervision_disabled_test] {
+  for trace in [
+    traces.supervision_order_test,
+    traces.supervision_disabled_test,
+    traces.lifecycle_restart_and_stop_test,
+    traces.lifecycle_stop_without_child_test,
+  ] {
     assert!(!trace.is_empty());
-    replay_supervision(&trace, false).unwrap();
-  }
-  for trace in [traces.lifecycle_restart_and_stop_test, traces.lifecycle_stop_without_child_test] {
-    assert!(!trace.is_empty());
-    replay_supervision(&trace, true).unwrap();
+    replay_supervision(&trace).unwrap();
   }
 }
 
 #[test]
 fn death_watch_debug_rejects_a_parent_without_its_supervise_turn() {
   let traces: Traces = itf::from_str(include_str!("death_watch_debug_no_supervise_traces.json")).unwrap();
-  let difference = replay_supervision(&traces.no_supervise_test, false).unwrap_err();
+  let difference = replay_supervision(&traces.no_supervise_test).unwrap_err();
   assert_eq!(difference.action, "startParentWithChild");
   assert_eq!(difference.model, vec![ParentLine::Started]);
   assert_eq!(difference.actual, vec![ParentLine::Started, ParentLine::NowSupervising]);
@@ -306,16 +307,16 @@ fn death_watch_debug_rejects_a_parent_without_its_supervise_turn() {
 #[test]
 fn death_watch_debug_rejects_a_stopping_parent_that_logs_its_child() {
   let traces: Traces = itf::from_str(include_str!("death_watch_debug_log_while_stopping_traces.json")).unwrap();
-  let difference = replay_supervision(&traces.log_while_stopping_test, false).unwrap_err();
+  let difference = replay_supervision(&traces.log_while_stopping_test).unwrap_err();
   assert_eq!(difference.action, "stopThenSpawn");
-  assert_eq!(difference.model, vec![ParentLine::NowSupervising]);
-  assert!(difference.actual.is_empty());
+  assert_eq!(difference.model, vec![ParentLine::Stopping, ParentLine::Stopped, ParentLine::NowSupervising]);
+  assert_eq!(difference.actual, vec![ParentLine::Stopping, ParentLine::Stopped]);
 }
 
 #[test]
 fn death_watch_debug_rejects_missing_lifecycle_logs() {
   let traces: Traces = itf::from_str(include_str!("death_watch_debug_missing_lifecycle_log_traces.json")).unwrap();
-  let difference = replay_supervision(&traces.missing_lifecycle_log_test, true).unwrap_err();
+  let difference = replay_supervision(&traces.missing_lifecycle_log_test).unwrap_err();
   assert_eq!(difference.action, "startParentWithChild");
   assert_eq!(difference.model, vec![ParentLine::NowSupervising]);
   assert_eq!(difference.actual, vec![ParentLine::Started, ParentLine::NowSupervising]);
