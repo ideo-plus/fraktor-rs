@@ -245,7 +245,7 @@ impl EventStreamLoggingDriver {
     let Some(call) = self.calls.get_mut(&c).and_then(Vec::pop) else {
       return Ok(());
     };
-    self.world()?.stream.setup.lock().log_level = Some(call.target);
+    self.world()?.stream.setup.with(|setup| setup.log_level = Some(call.target));
     drop(call);
     Ok(())
   }

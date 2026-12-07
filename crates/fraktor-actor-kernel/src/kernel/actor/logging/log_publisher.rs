@@ -31,7 +31,8 @@ use crate::kernel::event::EventStream;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::executor::ACTOR_LOG_CLASS;
-use crate::kernel::sync::{lock, Arc};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 /// Publishes a formatted log event on an event stream.
 ///
@@ -69,7 +70,7 @@ pub struct LogPublisher {
   /// The context of an actor's publisher, which the actor's `LoggingReceive`
   /// reads when it logs; `None` until the publisher is bound to an actor. Only
   /// the bound publisher itself writes it: a clone does not share it.
-  actor_mdc: Option<Arc<spin::Mutex<Mdc>>>,
+  actor_mdc: Option<Arc<LockCell<Mdc>>>,
   filter: Option<Arc<dyn LoggingFilter>>,
 }
 
@@ -154,13 +155,14 @@ impl LogPublisher {
     self.log_class = LogClass::new(ACTOR_LOG_CLASS);
     self.actor_log_class = Some(actor_log_class);
     if self.actor_mdc.is_none() {
-      self.actor_mdc = Some(Arc::new(spin::Mutex::new(self.mdc.clone())));
+      self.actor_mdc =
+        Some(Arc::new(LockCell::new(SpinLockFactory.new_lock(), "LogPublisher::actor_mdc", self.mdc.clone())));
     }
   }
 
   /// Returns the context this publisher shares with its actor's
   /// `LoggingReceive`, once it is bound to the actor.
-  pub(crate) fn actor_mdc(&self) -> Option<Arc<spin::Mutex<Mdc>>> {
+  pub(crate) fn actor_mdc(&self) -> Option<Arc<LockCell<Mdc>>> {
     self.actor_mdc.clone()
   }
 
@@ -191,7 +193,10 @@ impl LogPublisher {
   fn share_mdc(&self) {
     if let Some(actor_mdc) = &self.actor_mdc {
       let current = self.mdc.clone();
-      *lock(actor_mdc) = current;
+      let replaced = actor_mdc
+        .try_with(|shared| core::mem::replace(shared, current))
+        .unwrap_or_else(|| panic!("already borrowed: re-entrant or concurrent use"));
+      drop(replaced);
     }
   }
 
