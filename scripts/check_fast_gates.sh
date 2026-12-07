@@ -83,6 +83,7 @@ if selected ledger; then
   uv run python3 ledger/tools/pekko_baseline.py check-refs
   uv run --with pyyaml python3 ledger/tools/relocate_nodes.py check
   uv run --with pyyaml python3 ledger/tools/report_ledger_1to1.py check
+  uv run python3 ledger/tools/spec_port_gaps_guard.py
   uv run --with pyyaml python3 scripts/check_pekko_differences.py
 fi
 

@@ -254,6 +254,7 @@ impl PushWaitDriver {
         (Phase::Done, None)
       },
       | Offer::Full(refused) => (Phase::Gap, Some(refused)),
+      | Offer::Repointed(_) => return Err(mismatch("a bounded mailbox has no unstarted queue".to_string()).into()),
     };
     let sender = self.sender(who)?;
     sender.phase = next;
