@@ -22,6 +22,10 @@ use crate::kernel::address::Address;
 use crate::kernel::message::Message;
 use crate::kernel::routing::{Routee, RoutingLogic, ScatterGatherRoutees};
 
+#[cfg(test)]
+#[path = "scatter_gather_first_completed_routing_logic_test.rs"]
+mod tests;
+
 /// Asks all routees and pipes the first completed result to the original sender.
 ///
 /// Mirrors `org.apache.pekko.routing.ScatterGatherFirstCompletedRoutingLogic`.
