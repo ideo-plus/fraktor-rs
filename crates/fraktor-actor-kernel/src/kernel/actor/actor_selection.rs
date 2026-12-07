@@ -215,22 +215,19 @@ impl ActorSelection {
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
   {
-    let compiled_strings: Vec<String> = elements
+    let elements: Vec<String> = elements
       .into_iter()
       .map(|element| String::from(element.as_ref()))
       .filter(|element| !element.is_empty())
       .collect();
-    let path = ActorPath::new(anchor.path().root().clone(), compiled_strings);
-    match anchor.selection_tables() {
-      | Some(tables) => {
-        Self::new(tables.boundary(), tables.boundary_gate(), tables.dead_letters(), anchor, path, tables.tree_weak())
-      },
+    match anchor.system_tables() {
+      | Some(tables) => tables.anchored_selection(anchor, elements),
       | None => Self::new(
         Arc::from(Box::new(NoOpBoundary) as Box<dyn ShardBoundary>),
         BoundaryGate::closed(),
         anchor.clone(),
-        anchor,
-        path,
+        anchor.clone(),
+        ActorPath::new(anchor.path().root().clone(), elements),
         Weak::new(),
       ),
     }

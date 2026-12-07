@@ -89,19 +89,6 @@ impl ActorRefKind {
 /// alone.
 pub(crate) const UNDEFINED_UID: i32 = 0;
 
-/// The slot of the shared tables of the system that created a handle, set
-/// once the system's tables exist.
-type OwnerTables = Arc<spin::Once<Weak<SharedTables>>>;
-
-/// The path of a handle and the tables of the system that created it, kept
-/// behind one pointer so that a handle stays as small as one without them.
-type ActorRefPathSlot = Arc<(ActorPath, Option<OwnerTables>)>;
-
-fn pack_path(path: Arc<ActorPath>) -> ActorRefPathSlot {
-  let owned = Arc::try_unwrap(path).unwrap_or_else(|shared| (*shared).clone());
-  Arc::new((owned, None))
-}
-
 /// A handle that lets a caller address one actor.
 ///
 /// Mirrors `org.apache.pekko.actor.ActorRef`. It carries an identifier, a
@@ -115,7 +102,7 @@ pub struct ActorRef {
   id: u64,
   generation: u32,
   uid: ActorUid,
-  path: ActorRefPathSlot,
+  path: Arc<ActorPath>,
   endpoint: Endpoint,
   owner_executor: Option<ExecutorId>,
   detached: bool,
@@ -132,7 +119,7 @@ impl ActorRef {
       id,
       generation,
       uid: ActorUid::UNDEFINED,
-      path: pack_path(path),
+      path,
       endpoint,
       owner_executor: None,
       detached: false,
@@ -197,7 +184,8 @@ impl ActorRef {
   pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
     if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
       let gate = self.endpoint.gate().cloned();
-      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate }));
+      self.endpoint =
+        Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate, owner: None }));
     }
     self
   }
@@ -208,7 +196,7 @@ impl ActorRef {
       id,
       generation: 0,
       uid: ActorUid::new(next_actor_uid()),
-      path: pack_path(path),
+      path,
       endpoint: Endpoint::Mailbox(mailbox),
       owner_executor: None,
       detached: false,
@@ -222,7 +210,7 @@ impl ActorRef {
       id,
       generation: 0,
       uid: ActorUid::new(next_actor_uid()),
-      path: pack_path(path),
+      path,
       endpoint: Endpoint::Routed(routed),
       owner_executor: None,
       detached: false,
@@ -250,6 +238,21 @@ impl ActorRef {
     self
   }
 
+  /// Returns this handle with `tables` recorded as the system that created it,
+  /// for a handle with a system-message route, such as a function reference.
+  pub(crate) fn with_owner_tables(mut self, tables: Weak<SharedTables>) -> Self {
+    if let Endpoint::RoutedBoundary(routed) = &self.endpoint {
+      let routed = RoutedBoundary {
+        boundary: Arc::clone(&routed.boundary),
+        system_route: Arc::clone(&routed.system_route),
+        gate: routed.gate.clone(),
+        owner: Some(tables),
+      };
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(routed));
+    }
+    self
+  }
+
   /// Returns this handle with `owner` recorded as the executor that created
   /// it as a function reference.
   pub(crate) fn with_owner_executor(mut self, owner: ExecutorId) -> Self {
@@ -261,24 +264,6 @@ impl ActorRef {
   /// reference, when recorded at creation.
   pub(crate) fn owner_executor(&self) -> Option<ExecutorId> {
     self.owner_executor
-  }
-
-  /// Returns this handle with `owner_tables` recorded as the slot of the
-  /// shared tables of the system that created it, the provider Pekko's
-  /// `InternalActorRef` carries.
-  pub(crate) fn with_owner_tables(mut self, owner_tables: OwnerTables) -> Self {
-    if let Some(inner) = Arc::get_mut(&mut self.path) {
-      inner.1 = Some(owner_tables);
-    } else {
-      self.path = Arc::new((self.path.0.clone(), Some(owner_tables)));
-    }
-    self
-  }
-
-  /// Returns the shared tables of the system that created this handle while
-  /// that system lives, for a selection anchored at it.
-  pub(crate) fn selection_tables(&self) -> Option<Arc<SharedTables>> {
-    self.path.1.as_ref().and_then(|slot| slot.get()).or_else(|| self.dead_letters_owner()).and_then(Weak::upgrade)
   }
 
   /// Returns this handle with `uid` recorded as the incarnation it names.
@@ -343,12 +328,12 @@ impl ActorRef {
   /// The order is not an [`Ord`] because it disagrees with the equality of
   /// handles, which compares the handle identity rather than the path.
   pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
-    self.path.0.compare_to(&other.path.0).then_with(|| self.uid.get().cmp(&other.uid.get()))
+    self.path.compare_to(&other.path).then_with(|| self.uid.get().cmp(&other.uid.get()))
   }
 
   /// Returns the path of the actor.
   pub fn path(&self) -> ActorPath {
-    self.path.0.clone()
+    (*self.path).clone()
   }
 
   /// Returns whether this handle's mailbox is already closed, as a stopped
@@ -557,7 +542,7 @@ impl ActorRef {
 
   /// Returns whether the actor's path is `path`, without copying it.
   pub(crate) fn has_path(&self, path: &ActorPath) -> bool {
-    self.path.0 == *path
+    *self.path == *path
   }
 
   /// Returns the key of the identity of the actor: its identifier and
@@ -624,6 +609,17 @@ impl ActorRef {
     self.detached
   }
 
+  /// Returns this handle with its system messages dropped, so a `Watch` on
+  /// it never answers that it has stopped, while its messages keep their
+  /// delivery.
+  ///
+  /// Mirrors Pekko's `MinimalActorRef`, whose `sendSystemMessage` does
+  /// nothing (`ActorRef.scala:475, 489`): a reference outside every system,
+  /// such as the standard out logger, is never watched to its end.
+  pub(crate) fn minimal(self) -> Self {
+    Self { detached: true, ..self }
+  }
+
   /// Returns a handle with this actor's identity that posts into a delivery
   /// entity that swallows everything.
   ///
@@ -640,7 +636,7 @@ impl ActorRef {
       id: self.id,
       generation: self.generation,
       uid: self.uid,
-      path: Arc::new((self.path.0.clone(), None)),
+      path: Arc::clone(&self.path),
       endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
       owner_executor: None,
       detached: true,
@@ -676,6 +672,24 @@ impl ActorRef {
   /// Returns whether this handle and `other` send to the same place.
   pub(crate) fn shares_endpoint_with(&self, other: &ActorRef) -> bool {
     self.endpoint.same_as(&other.endpoint)
+  }
+
+  /// Returns the tables of the system this handle sends into, while it
+  /// exists: through its mailbox, the dead letters of its system, or the gate
+  /// of the boundary its system was created with. A handle to its own
+  /// boundary, such as a function reference or a temporary replier, has none.
+  pub(crate) fn system_tables(&self) -> Option<Arc<SharedTables>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor()?.system_tables(),
+      | Endpoint::GatedBoundary(gated) => gated.gate.system_tables(),
+      | Endpoint::RoutedBoundary(routed) => match &routed.gate {
+        | Some(gate) => gate.system_tables(),
+        | None => routed.owner.as_ref()?.upgrade(),
+      },
+      | Endpoint::DeadLetters(dead_letters) => dead_letters.owner.get()?.upgrade(),
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor()?.system_tables(),
+      | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
+    }
   }
 
   /// Returns the contexts whose blocking waits may drive the system this
@@ -813,12 +827,12 @@ impl fmt::Display for ActorRef {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     #[cfg(feature = "test-support")]
     if self.kind == ActorRefKind::TestActor {
-      return write!(formatter, "TestActor[{}]", self.path.0);
+      return write!(formatter, "TestActor[{}]", self.path);
     }
     if self.uid.get() == UNDEFINED_UID {
-      write!(formatter, "Actor[{}]", self.path.0)
+      write!(formatter, "Actor[{}]", self.path)
     } else {
-      write!(formatter, "Actor[{}#{}]", self.path.0, self.uid.get())
+      write!(formatter, "Actor[{}#{}]", self.path, self.uid.get())
     }
   }
 }

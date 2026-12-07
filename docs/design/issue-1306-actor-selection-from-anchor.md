@@ -21,11 +21,9 @@
 
 ### 2.2 anchor から系の表を引く
 
-原典の anchor（`InternalActorRef`）は自分の provider を持つ。fraktor の `ActorRef` には系の `SharedTables` への弱参照の入れ物（`Option<Arc<spin::Once<Weak<SharedTables>>>>`）を持たせ、`ActorRef::selection_tables()` で引く。入れ物はパスと同じ `Arc` に入れる。`ActorRef` に欄を足すと、`ActorRef` を2つ持つ `SystemMessage` が clippy の `result_large_err` の上限を超えるため。
+原典の anchor（`InternalActorRef`）は自分の provider を持つ。fraktor では #1681 が入れた `ActorRef::system_tables()` で、anchor の行き先（mailbox の executor、boundary の gate、dead letters の持ち主、router の head）から系の `SharedTables` を弱参照で引き、`SharedTables::anchored_selection` で選択を作る。系の文字列のパスの選択と同じ作り方なので、boundary・gate・dead letters・木の弱参照は系のものになる。
 
-- 付ける場所: 3つの guardian、`install_actor`（セルを持つアクター、router の head と routee を含む）、user guardian のセル、2つの function ref、空の参照（`empty_ref` と未解決の選択の受け手）。dead letters は `DeadLettersEndpoint` が持つ `owner` を使う。
-- `Weak` だけを持つので `Arc` の循環はできない。系が落ちた後は `upgrade()` が `None` になる。
-- `PartialEq`・`Hash` は今までどおり `(id, generation)` だけを見る。
+- `ActorRef` にも `SharedTables` にも状態は足さない。選択が持つのは弱参照だけなので、系の寿命を延ばさない。
 - 表が引けないとき（系が終わった、表を持たない参照）は、何もしない boundary と閉じた gate で作る。等価・ハッシュ・表示・`to_serialization_format` は原典どおりに動き、空のパスの送信は anchor に直接届く。
 
 ### 2.3 止まった anchor の `..`

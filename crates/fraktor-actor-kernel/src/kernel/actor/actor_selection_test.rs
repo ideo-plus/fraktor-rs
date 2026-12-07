@@ -445,13 +445,13 @@ fn from_path_and_from_elements_normalize_slashes_and_empty_segments() {
 fn from_path_does_not_keep_system_tables_alive_after_drop() {
   let (c2, selection, weak_tables) = {
     let fixture = Fixture::new();
-    let weak = Arc::downgrade(&fixture.c2.selection_tables().expect("actor ref carries owner tables"));
+    let weak = Arc::downgrade(&fixture.c2.system_tables().expect("an actor reaches its system"));
     let selection = ActorSelection::from_path(fixture.c2.clone(), "../*/hello");
     (fixture.c2, selection, weak)
   };
 
   assert!(weak_tables.upgrade().is_none(), "holding ActorRef and ActorSelection must not leak SharedTables");
-  assert!(c2.selection_tables().is_none());
+  assert!(c2.system_tables().is_none());
   assert_eq!(selection.to_serialization_format(), "pekko://ActorSelectionSpec/user/c2/../*/hello");
 
   let rebuilt = ActorSelection::from_path(c2.clone(), "/../*/hello");
