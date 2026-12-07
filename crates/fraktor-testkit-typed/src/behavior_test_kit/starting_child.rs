@@ -23,6 +23,7 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{ActorContext, ChildBehavior, ErasedActorContext},
+  logging::ActorLogger,
 };
 
 use crate::behavior_test_kit::{
@@ -117,5 +118,13 @@ impl ErasedActorContext for StartingChild {
 
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
     self.context.record_watched_with(other, message);
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    self.context.log()
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    self.context.set_logger_name(name);
   }
 }

@@ -20,7 +20,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
-use crate::{actor_ref::ActorRef, context::ChildBehavior};
+use crate::{actor_ref::ActorRef, context::ChildBehavior, logging::ActorLogger};
 
 /// The context of an actor whose message type the context does not know.
 ///
@@ -70,4 +70,13 @@ pub trait ErasedActorContext {
 
   /// Watches `other`, to be sent the boxed `message` when it stops.
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>);
+
+  /// Returns the logger of the actor, as
+  /// [`ActorContext::log`](crate::context::ActorContext::log) does.
+  fn log(&self) -> &dyn ActorLogger;
+
+  /// Replaces the logger name of the actor, as
+  /// [`ActorContext::set_logger_name`](crate::context::ActorContext::set_logger_name)
+  /// does.
+  fn set_logger_name(&mut self, name: &str);
 }
