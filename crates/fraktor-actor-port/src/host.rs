@@ -87,6 +87,14 @@ pub trait ExecutionHost: Send + Sync {
   /// a standard output.
   fn write_standard_out(&self, _line: &str) {}
 
+  /// Writes `line` and a line break to the standard error of the process,
+  /// as one write that other writers cannot split.
+  ///
+  /// Mirrors Pekko's `System.err.println` in `LoggingBus.startDefaultLoggers`
+  /// (`event/Logging.scala:183-184`) when a logger fails to start. The
+  /// default writes nothing, for a host without a standard error stream.
+  fn write_standard_err(&self, _line: &str) {}
+
   /// Draws a random number that differs from one process to the next.
   ///
   /// The kernel draws each actor system's uid from it when the system is

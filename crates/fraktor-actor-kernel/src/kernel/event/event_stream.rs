@@ -55,6 +55,7 @@ use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
+use crate::kernel::execution_host;
 use crate::kernel::executor::BoundaryGate;
 #[cfg(not(feature = "blocking-api"))]
 use crate::kernel::executor::FunctionBoundary;
@@ -456,7 +457,11 @@ impl EventStream {
     let loggers: Vec<ActorRef> = loggers.iter().filter(|logger| **logger != stdout).cloned().collect();
     let loggers = loggers.as_slice();
     for logger in loggers {
-      self.add_logger(logger, level)?;
+      if let Err((detail, error)) = self.add_logger(logger, level) {
+        execution_host::write_standard_err("error while starting up loggers");
+        execution_host::write_standard_err(&detail);
+        return Err(error);
+      }
     }
     {
       let _entered = self.logging_guard.enter(self.context());
@@ -467,6 +472,7 @@ impl EventStream {
       });
       drop(replaced);
     }
+    self.publish(Debug::new(self.log_name(), DEBUG_LOG_CLASS, "Default Loggers started"));
     if !keeps_stdout {
       self.unsubscribe_all(Some(stdout));
     }
@@ -475,7 +481,7 @@ impl EventStream {
 
   /// Asks `logger` to initialize and subscribes it to `level` and every more
   /// severe level, as Pekko's `addLogger` does (`event/Logging.scala:216-243`).
-  fn add_logger(&self, logger: &ActorRef, level: LogLevel) -> Result<(), ConfigurationException> {
+  fn add_logger(&self, logger: &ActorRef, level: LogLevel) -> Result<(), (String, ConfigurationException)> {
     let timeout = self.setup.with(|setup| setup.logger_startup_timeout);
     let path = logger.path();
     let name = path.name();
@@ -508,7 +514,8 @@ impl EventStream {
           | Err(Some(failure)) => failure,
           | _ => String::from("[TIMEOUT]"),
         };
-        return Err(ConfigurationException::new(format!("Could not start logger due to [{failure}]")));
+        let error = ConfigurationException::new(format!("Could not start logger due to [{failure}]"));
+        return Err((failure, error));
       },
     }
     for candidate in LOG_LEVELS {
@@ -518,6 +525,7 @@ impl EventStream {
         self.unsubscribe(Some(logger.clone()), candidate.event_class());
       }
     }
+    self.publish(Debug::new(self.log_name(), DEBUG_LOG_CLASS, &format!("logger {name} started")));
     Ok(())
   }
 
@@ -889,13 +897,14 @@ fn finite_duration(duration: core::time::Duration) -> String {
   }
 }
 
-/// Builds the `ConfigurationException` wrapping a `LoggerInitializationException`
-/// when `name` did not answer `LoggerInitialized` (`event/Logging.scala:183, 236-238`).
-fn logger_init_failure(name: &str, sent: &str) -> ConfigurationException {
+/// Builds the stderr detail line and `ConfigurationException` wrapping a
+/// `LoggerInitializationException` when `name` did not answer
+/// `LoggerInitialized` (`event/Logging.scala:183-185, 236-238`).
+fn logger_init_failure(name: &str, sent: &str) -> (String, ConfigurationException) {
   let failure = LoggerInitializationException::new(format!(
     "Logger {name} did not respond with LoggerInitialized, sent instead {sent}"
   ));
-  let message =
-    format!("Could not start logger due to [{}: {failure}]", LoggerInitializationException::PEKKO_CLASS_NAME);
-  ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(failure)))
+  let detail = format!("{}: {failure}", LoggerInitializationException::PEKKO_CLASS_NAME);
+  let message = format!("Could not start logger due to [{detail}]");
+  (detail, ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(failure))))
 }

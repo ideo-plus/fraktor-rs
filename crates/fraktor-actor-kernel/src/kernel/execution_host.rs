@@ -83,3 +83,8 @@ pub(crate) fn random_u64() -> u64 {
 pub(crate) fn write_standard_out(line: &str) {
   execution_host().write_standard_out(line);
 }
+
+/// Writes `line` to the standard error of the host, when it has one.
+pub(crate) fn write_standard_err(line: &str) {
+  execution_host().write_standard_err(line);
+}
