@@ -37,7 +37,7 @@ use fraktor_actor_adaptor_std::CondvarQueueCondition;
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::bounded_blocking_queue::BoundedBlockingQueue;
+use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BoundedBlockingQueue, Tagged};
 use fraktor_actor_kernel::kernel::dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
@@ -116,7 +116,7 @@ impl QueueCondition for Shared {
   }
 }
 
-type Queue = BoundedBlockingQueue<i64, VecDeque<i64>>;
+type Queue = BoundedBlockingQueue<i64, VecDeque<Tagged<i64>>>;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

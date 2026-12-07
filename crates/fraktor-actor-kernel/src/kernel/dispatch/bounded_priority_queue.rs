@@ -23,7 +23,7 @@ use core::{cmp::Ordering, time::Duration};
 use fraktor_actor_port::{sync::LockFactory, QueueConditionFactory};
 
 use crate::kernel::{
-  bounded_blocking_queue::{BoundedBlockingQueue, PriorityBackingQueue},
+  bounded_blocking_queue::{BoundedBlockingQueue, PriorityBackingQueue, Tagged},
   dispatch::{ClassifiedEnvelope, MessagePriority, MessageQueue},
   message::{Envelope, Message},
 };
@@ -47,7 +47,7 @@ use crate::kernel::{
 pub struct BoundedPriorityQueue {
   priority: Box<dyn Fn(&Message) -> MessagePriority + Send + Sync>,
   push_time_out: Duration,
-  queue: BoundedBlockingQueue<PrioritizedEnvelope, PriorityBackingQueue<PrioritizedEnvelope>>,
+  queue: BoundedBlockingQueue<PrioritizedEnvelope, PriorityBackingQueue<Tagged<PrioritizedEnvelope>>>,
 }
 
 /// An envelope ordered by its priority alone, the element of the backing

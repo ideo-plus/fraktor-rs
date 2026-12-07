@@ -116,13 +116,10 @@ impl<E: Ord> BackingQueue<E> for PriorityBackingQueue<E> {
     self.entries.clear();
   }
 
-  fn remove(&mut self, target: &E) -> bool
-  where
-    E: PartialEq,
-  {
+  fn remove_first(&mut self, matches: &mut dyn FnMut(&E) -> bool) -> bool {
     let mut found = false;
     self.rebuild(|element| {
-      if !found && element == target {
+      if !found && matches(element) {
         found = true;
         return false;
       }
@@ -130,25 +127,12 @@ impl<E: Ord> BackingQueue<E> for PriorityBackingQueue<E> {
     })
   }
 
-  fn contains(&self, target: &E) -> bool
-  where
-    E: PartialEq,
-  {
-    self.entries.iter().any(|Reverse(ranked)| ranked.element == *target)
+  fn any(&self, matches: &mut dyn FnMut(&E) -> bool) -> bool {
+    self.entries.iter().any(|Reverse(ranked)| matches(&ranked.element))
   }
 
-  fn remove_all(&mut self, items: &[E]) -> bool
-  where
-    E: PartialEq,
-  {
-    self.rebuild(|element| !items.contains(element))
-  }
-
-  fn retain_all(&mut self, items: &[E]) -> bool
-  where
-    E: PartialEq,
-  {
-    self.rebuild(|element| items.contains(element))
+  fn retain_where(&mut self, keep: &mut dyn FnMut(&E) -> bool) -> bool {
+    self.rebuild(|element| keep(element))
   }
 
   /// Returns copies of the elements in the order `poll` takes them.
