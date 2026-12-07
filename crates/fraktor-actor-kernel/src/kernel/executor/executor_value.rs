@@ -3511,8 +3511,15 @@ impl SharedTables {
   }
 
   /// Returns `props` as the deployment for `path` overrides them.
+  ///
+  /// The deployment is applied after the executor's lock is released, since
+  /// a consistent-hashing section over another router panics as Pekko's
+  /// `withFallback` throws.
   fn deployed_props(&self, props: Props, path: &ActorPath) -> Props {
-    self.inner.with(|s| s.deployer.deployed_props(path, props))
+    match self.inner.with(|s| s.deployer.deployment_for(path)) {
+      | Some(deploy) => deploy.applied_props(props),
+      | None => props,
+    }
   }
 
   /// Installs the dispatcher and mailbox definitions that spawn-time

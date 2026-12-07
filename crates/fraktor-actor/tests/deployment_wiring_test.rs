@@ -19,14 +19,15 @@
 //! (Pekko v2.0.0 `ActorRefProvider.scala:691-708`).
 
 use core::time::Duration;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
-    deploy::{Deployer, DeploymentSection},
+    deploy::{Deployer, DeploymentSection, GroupKind, NumberOfInstances, RouterSelection},
     dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind},
-    Actor, ActorContext, ActorCreationError, PoolKind, Props, RouterConfig,
+    Actor, ActorContext, ActorCreationError, FromConfig, GroupRouterConfig, PoolKind, Props, RouterConfig,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
@@ -268,4 +269,80 @@ fn a_pool_started_from_outside_its_parent_is_refused_before_it_is_registered() {
   let error = spawn_outside(&system, &parent, props.clone().with_router(pool(1))).unwrap_err();
   assert!(matches!(error, ActorCreationError::Configuration(_)), "{error}");
   assert!(spawn_outside(&system, &parent, props).is_ok(), "the refused pool left its name taken");
+}
+
+// `ConsistentHashingPool.withFallback` and `ConsistentHashingGroup.withFallback`
+// (`ConsistentHashing.scala:357-361, 427-431`) accept only `FromConfig`,
+// `NoRouter` or the same consistent-hashing router and throw
+// `IllegalArgumentException("Expected ConsistentHashingPool, got [...]")`
+// otherwise. `LocalActorRefProvider.actorOf` reduces the routers outside the
+// `try` that wraps failures into `ConfigurationException`
+// (`ActorRefProvider.scala:728-731`), so the creation itself throws.
+fn consistent_hashing(router: RouterSelection) -> DeploymentSection {
+  DeploymentSection {
+    router,
+    nr_of_instances: NumberOfInstances::Value(2),
+    routees_paths: vec!["/user/a".to_string()],
+    ..DeploymentSection::default()
+  }
+}
+
+fn creation_panic(system: &mut ActorSystem, props: Props, name: &str) -> Option<String> {
+  let outcome = catch_unwind(AssertUnwindSafe(|| system.try_actor_of(props, Some(name))));
+  match outcome {
+    | Ok(_) => None,
+    | Err(payload) => Some(
+      payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+        .unwrap_or_default(),
+    ),
+  }
+}
+
+#[test]
+fn a_consistent_hashing_section_refuses_another_kind_of_router() {
+  let mut system = system(&[
+    ("/pool", consistent_hashing(RouterSelection::ConsistentHashingPool)),
+    ("/group", consistent_hashing(RouterSelection::ConsistentHashingGroup)),
+  ]);
+
+  let pool = creation_panic(&mut system, Props::empty().with_router(pool(2)), "pool");
+  let group = creation_panic(
+    &mut system,
+    Props::empty().with_group_router(GroupRouterConfig {
+      kind: GroupKind::RoundRobin,
+      paths: vec!["/user/a".into()],
+      router_dispatcher: None,
+    }),
+    "group",
+  );
+
+  assert!(
+    pool.as_deref().is_some_and(|message| message.starts_with("Expected ConsistentHashingPool, got [")),
+    "{pool:?}"
+  );
+  assert!(
+    group.as_deref().is_some_and(|message| message.starts_with("Expected ConsistentHashingGroup, got [")),
+    "{group:?}"
+  );
+  let (props, _) = recorder();
+  assert!(system.try_actor_of(props, Some("after")).is_ok(), "the system still creates actors");
+}
+
+#[test]
+fn a_consistent_hashing_section_takes_from_config_and_the_same_router() {
+  let mut system = system(&[
+    ("/from-config", consistent_hashing(RouterSelection::ConsistentHashingPool)),
+    ("/same", consistent_hashing(RouterSelection::ConsistentHashingPool)),
+  ]);
+  let same = RouterConfig {
+    pool: PoolKind::ConsistentHashing { virtual_nodes_factor: 0 },
+    nr_of_instances: 2,
+    router_dispatcher: None,
+  };
+
+  assert_eq!(creation_panic(&mut system, Props::empty().with_from_config(FromConfig::default()), "from-config"), None);
+  assert_eq!(creation_panic(&mut system, Props::empty().with_router(same), "same"), None);
 }
