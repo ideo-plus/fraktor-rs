@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from quint_lean_coverage_check import (
@@ -167,50 +168,52 @@ def _added_items_in_range(
     return added
 
 
-def _doc_coverage_sets(doc_path: Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+@dataclass(frozen=True)
+class CoverageSets:
+    qv: set[tuple[str, str]]
+    lean: set[tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class DiffUnit:
+    old_rev: str
+    new_rev: str | None
+    context_text: str
+    exclude_pr: int | None
+    label: str
+
+
+def _doc_coverage_sets(doc_path: Path) -> CoverageSets:
     if not doc_path.is_file():
-        return set(), set()
+        return CoverageSets(set(), set())
     text = doc_path.read_text(encoding="utf-8")
     qv_set: set[tuple[str, str]] = set()
     for _ln, item_col, _cls, _detail in _extract_detail_rows(text):
         m = ITEM_CELL_RE.match(item_col)
         if m:
             qv_set.add((m.group(2), m.group(1)))
-    return qv_set, _extract_sec4_lean_refs(text)
+    return CoverageSets(qv_set, _extract_sec4_lean_refs(text))
 
 
-def _check_unit(
-    repo: Path,
-    old_rev: str,
-    new_rev: str | None,
-    context_text: str,
-    exclude_pr: int | None,
-    qv_covered: set[tuple[str, str]],
-    lean_covered: set[tuple[str, str]],
-    label: str,
-) -> list[str]:
-    added = _added_items_in_range(repo, old_rev, new_rev)
+def _check_unit(repo: Path, unit: DiffUnit, covered: CoverageSets) -> list[str]:
+    added = _added_items_in_range(repo, unit.old_rev, unit.new_rev)
     if not added:
         return []
-    context_has_issue = _has_issue_ref(context_text, exclude_pr=exclude_pr)
+    context_has_issue = _has_issue_ref(unit.context_text, exclude_pr=unit.exclude_pr)
     file_issue_cache: dict[str, bool] = {}
     errors: list[str] = []
     for kind, path, name in added:
-        covered_in_doc = (
-            (path, name) in lean_covered
-            if kind == "lean_theorem"
-            else (path, name) in qv_covered
-        )
-        if covered_in_doc or context_has_issue:
+        in_doc = (path, name) in (covered.lean if kind == "lean_theorem" else covered.qv)
+        if in_doc or context_has_issue:
             continue
         if path not in file_issue_cache:
             file_issue_cache[path] = _has_issue_ref(
-                _read_at(repo, new_rev, path) or "", exclude_pr=exclude_pr
+                _read_at(repo, unit.new_rev, path) or "", exclude_pr=unit.exclude_pr
             )
         if file_issue_cache[path]:
             continue
         errors.append(
-            f"{label}: newly added {kind} `{name}` ({path}) has neither a row in coverage doc nor a tracking issue (#N)"
+            f"{unit.label}: newly added {kind} `{name}` ({path}) has neither a row in coverage doc nor a tracking issue (#N)"
         )
     return errors
 
@@ -225,7 +228,7 @@ def check_pr_scope(
     pr_text: str = "",
 ) -> tuple[list[str], int]:
     """Return (errors, checked_added_count) for items added by this PR or merge_group."""
-    qv_covered, lean_covered = _doc_coverage_sets(doc_path)
+    covered = _doc_coverage_sets(doc_path)
     if event == "merge_group":
         commits = [
             c
@@ -240,16 +243,12 @@ def check_pr_scope(
             msg = _strip_squash_pr_suffix(raw_msg)
             added = _added_items_in_range(repo, prev, commit)
             total_added += len(added)
-            errors.extend(
-                _check_unit(repo, prev, commit, msg, None, qv_covered, lean_covered, f"commit {commit[:9]}")
-            )
+            unit = DiffUnit(prev, commit, msg, None, f"commit {commit[:9]}")
+            errors.extend(_check_unit(repo, unit, covered))
             prev = commit
         return errors, total_added
 
     commit_msgs = git(repo, "log", "--format=%B", f"{base}..HEAD", check=False).stdout
-    context_text = f"{commit_msgs}\n{pr_text}"
     added = _added_items_in_range(repo, base, None)
-    errors = _check_unit(
-        repo, base, None, context_text, pr_number, qv_covered, lean_covered, f"PR diff ({base[:9]}..HEAD)"
-    )
-    return errors, len(added)
+    unit = DiffUnit(base, None, f"{commit_msgs}\n{pr_text}", pr_number, f"PR diff ({base[:9]}..HEAD)")
+    return _check_unit(repo, unit, covered), len(added)

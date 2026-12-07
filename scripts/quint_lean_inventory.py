@@ -378,6 +378,41 @@ def format_markdown(inv: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _run_check(args: argparse.Namespace) -> int:
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    head_ref, same_repo, pr_num, pr_text = pull_request_context(os.environ.get("GITHUB_EVENT_PATH"))
+    base = resolve_base(ROOT, args.base, event) if not args.full else None
+    run_full = args.full or (base is not None and is_refresh_pr(ROOT, base, event, head_ref, same_repo))
+    if run_full:
+        inv = build_inventory(ROOT)
+        errors, warnings = check_coverage_doc(ROOT, inv, args.check, check_closed=args.check_closed)
+        for warn in warnings:
+            sys.stderr.write(f"WARNING: {warn}\n")
+        if errors:
+            for err in errors:
+                sys.stderr.write(f"ERROR: {err}\n")
+            return 1
+        s = inv["summary"]
+        sys.stdout.write(
+            f"OK: {args.check} covers all {s['total_qnt_files']} .qnt files, "
+            f"{s['qv_invariants']} QV invariants, {s['qv_actions_transition']} QV transitions, "
+            f"and {s['lean_theorems_total']} Lean theorems.\n"
+        )
+        return 0
+    assert base is not None
+    errors, checked = check_pr_scope(
+        ROOT, base, args.check, event=event, pr_number=pr_num, pr_text=pr_text
+    )
+    if errors:
+        for err in errors:
+            sys.stderr.write(f"ERROR: {err}\n")
+        return 1
+    sys.stdout.write(
+        f"OK (PR scope {base[:12]}..HEAD): {checked} newly added Quint/Lean item(s) covered by table or issue.\n"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("json", "md"), default="md", help="Output format")
@@ -395,40 +430,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.check is not None:
-        event = os.environ.get("GITHUB_EVENT_NAME")
-        head_ref, same_repo, pr_num, pr_text = pull_request_context(os.environ.get("GITHUB_EVENT_PATH"))
-        base = resolve_base(ROOT, args.base, event) if not args.full else None
-        run_full = args.full or (base is not None and is_refresh_pr(ROOT, base, event, head_ref, same_repo))
-        if run_full:
-            inv = build_inventory(ROOT)
-            errors, warnings = check_coverage_doc(
-                ROOT, inv, args.check, check_closed=args.check_closed
-            )
-            for warn in warnings:
-                sys.stderr.write(f"WARNING: {warn}\n")
-            if errors:
-                for err in errors:
-                    sys.stderr.write(f"ERROR: {err}\n")
-                return 1
-            s = inv["summary"]
-            sys.stdout.write(
-                f"OK: {args.check} covers all {s['total_qnt_files']} .qnt files, "
-                f"{s['qv_invariants']} QV invariants, {s['qv_actions_transition']} QV transitions, "
-                f"and {s['lean_theorems_total']} Lean theorems.\n"
-            )
-            return 0
-        assert base is not None
-        errors, checked = check_pr_scope(
-            ROOT, base, args.check, event=event, pr_number=pr_num, pr_text=pr_text
-        )
-        if errors:
-            for err in errors:
-                sys.stderr.write(f"ERROR: {err}\n")
-            return 1
-        sys.stdout.write(
-            f"OK (PR scope {base[:12]}..HEAD): {checked} newly added Quint/Lean item(s) covered by table or issue.\n"
-        )
-        return 0
+        return _run_check(args)
     inv = build_inventory(ROOT)
     out = json.dumps(inv, indent=2, ensure_ascii=False) + "\n" if args.format == "json" else format_markdown(inv)
     sys.stdout.write(out)
