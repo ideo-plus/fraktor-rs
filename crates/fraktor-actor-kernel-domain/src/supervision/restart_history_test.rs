@@ -16,6 +16,8 @@
 
 //! Unit tests for [`RestartHistory`](super::RestartHistory).
 
+mod restart_window_mbt_test;
+
 use core::time::Duration;
 
 use crate::supervision::RestartHistory;

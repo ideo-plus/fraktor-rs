@@ -118,6 +118,17 @@ class CrateDependenciesTest(unittest.TestCase):
             ["fraktor-actor-adaptor-std depends on fraktor-actor-kernel-domain (normal)"],
         )
 
+    def test_a_package_the_tables_do_not_list_cannot_use_the_kernel_domain(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        for kind in (None, "dev", "build"):
+            with self.subTest(kind=kind):
+                metadata = workspace(adaptor)
+                testkit = next(p for p in metadata["packages"] if p["name"] == "fraktor-testkit")
+                testkit["dependencies"].append({"name": "fraktor-actor-kernel-domain", "kind": kind})
+                self.assertEqual(
+                    violations(metadata), [f"fraktor-testkit depends on fraktor-actor-kernel-domain ({kind or 'normal'})"]
+                )
+
     def test_the_kernel_source_copy_may_use_the_kernel_domain(self) -> None:
         metadata = {
             "packages": [

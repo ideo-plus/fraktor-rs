@@ -52,6 +52,9 @@ DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
 FACADE_FREE = {PORT, KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
 DEPENDENCY_FREE = {KERNEL_DOMAIN}
+# Only the kernel's side may use the kernel's domain crate (#1760), also among the packages the
+# tables above do not list (the classic test kit, the tools).
+DOMAIN_USERS = {KERNEL, KERNEL_TESTS}
 
 
 def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[str]:
@@ -60,6 +63,12 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
     for package in metadata["packages"]:
         name = package["name"]
         if name not in allowed:
+            if name not in DOMAIN_USERS:
+                found.extend(
+                    f"{name} depends on {KERNEL_DOMAIN} ({dependency.get('kind') or 'normal'})"
+                    for dependency in package["dependencies"]
+                    if dependency["name"] == KERNEL_DOMAIN
+                )
             continue
         for dependency in package["dependencies"]:
             target = dependency["name"]
