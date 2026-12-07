@@ -8401,13 +8401,19 @@ impl SharedTables {
         self.inner.with(|s| s.lifecycle.enter_stage());
       }
       if !self.end_stage_complete(end.stage) {
-        // With no work left the branch must still stop what has not been
-        // asked to: a reference made after the stage began, or an actor
-        // whose stop a recreation took back.
-        if self.manual.is_empty() {
-          self.stop_again(end.stage);
+        let idle = self.manual.is_empty();
+        // A notice that waits in a suspended mailbox cannot be delivered,
+        // so with no work left it does not hold back the branches after it.
+        let undeliverable = idle && matches!(end.stage, EndStage::UserNotices | EndStage::SystemNotices(_));
+        if !undeliverable {
+          // With no work left the branch must still stop what has not been
+          // asked to: a reference made after the stage began, or an actor
+          // whose stop a recreation took back.
+          if idle {
+            self.stop_again(end.stage);
+          }
+          break;
         }
-        break;
       }
       self.leave_end_stage(end.stage, end.order);
       match end.stage.next(end.order) {
@@ -8483,7 +8489,7 @@ impl SharedTables {
     for actor in actors.iter().filter(|actor| !self.is_terminating(actor)) {
       self.stop(actor);
     }
-    self.stop_function_refs_of(&guardian);
+    self.stop_branch_references(&guardian);
   }
 
   /// Returns whether `stage` is complete: its branch has stopped, the
@@ -8565,6 +8571,12 @@ impl SharedTables {
     for actor in &actors {
       self.stop(actor);
     }
+    self.stop_branch_references(guardian);
+  }
+
+  /// Asks every function reference below `guardian`, and the children of
+  /// those that wait for them, to stop.
+  fn stop_branch_references(&self, guardian: &ActorRef) {
     self.stop_function_refs_of(guardian);
     let (references, waiting): (Vec<ActorRef>, Vec<ActorRef>) = self.inner.with(|s| {
       let references =
@@ -8581,8 +8593,9 @@ impl SharedTables {
       self.stop(reference);
     }
     for reference in &waiting {
-      for child in self.children_of(reference) {
-        self.stop(&child);
+      // A child that already waits for its own children has been asked.
+      for child in self.children_of(reference).iter().filter(|child| !self.is_terminating(child)) {
+        self.stop(child);
       }
     }
   }
