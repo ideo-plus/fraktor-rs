@@ -416,7 +416,7 @@ class EvidencePolicyTests(unittest.TestCase):
         git(self.root, "checkout", "-q", "-b", "topic", stale_base)
         self.write("README_TOPIC.txt", "topic change\n")
         topic_head = self.snapshot()
-        git(self.root, "checkout", "-q", "main")
+        git(self.root, "checkout", "-q", main_with_gap)
         git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
             "-c", "commit.gpgsign=false", "merge", "--no-ff", "-qm", "test merge", topic_head)
         # Without --prefer-merge-parent against stale_base, bug-430 looks newly added and fails
