@@ -34,7 +34,7 @@ fn deliveries_of_a_nested_report_on(context: Option<usize>) -> usize {
   let deliveries = Arc::new(AtomicUsize::new(0));
   let subscriber = {
     let (deliveries, stream) = (Arc::clone(&deliveries), stream.clone());
-    system.function_ref("reentrant", move |_: &ActorRef, _: Message| {
+    system.function_ref("reentrant", move |_: Option<&ActorRef>, _: Message| {
       if deliveries.fetch_add(1, Ordering::SeqCst) == 0 {
         DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "nested"));
       }

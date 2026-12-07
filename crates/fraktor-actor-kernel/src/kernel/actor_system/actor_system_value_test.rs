@@ -582,7 +582,7 @@ fn a_function_ref_stops_running_its_handler_after_terminate() {
   let seen = Arc::new(Mutex::new(Vec::new()));
   let observer = Arc::clone(&seen);
   let mut system = system("PekkoCustomSpec");
-  let test_actor = system.function_ref("testActor", move |_sender: &ActorRef, message: Message| {
+  let test_actor = system.function_ref("testActor", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       observer.lock().unwrap().push(*text);
     }
@@ -604,7 +604,7 @@ fn function_ref_after_terminate_is_rejected() {
   let mut system = system("PekkoCustomSpec");
   system.terminate();
 
-  system.function_ref("testActor", |_sender: &ActorRef, _message: Message| {});
+  system.function_ref("testActor", |_sender: Option<&ActorRef>, _message: Message| {});
 }
 
 #[test]
@@ -630,7 +630,7 @@ fn weak_function_ref_after_terminate_is_rejected() {
   let weak = system.downgrade();
   system.terminate();
 
-  weak.function_ref("late", |_sender: &ActorRef, _message: Message| {});
+  weak.function_ref("late", |_sender: Option<&ActorRef>, _message: Message| {});
 }
 
 #[test]
@@ -638,12 +638,12 @@ fn watching_a_live_function_ref_sends_no_terminated() {
   let observed = Arc::new(Mutex::new(Vec::<Terminated>::new()));
   let recorder = Arc::clone(&observed);
   let mut system = system("PekkoCustomSpec");
-  let watcher = system.function_ref("watcher", move |_sender: &ActorRef, message: Message| {
+  let watcher = system.function_ref("watcher", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       recorder.lock().unwrap().push(terminated.clone());
     }
   });
-  let target = system.function_ref("target", |_sender: &ActorRef, _message: Message| {});
+  let target = system.function_ref("target", |_sender: Option<&ActorRef>, _message: Message| {});
 
   system.watch(&watcher, &target);
   system.run_until_idle();
@@ -765,13 +765,13 @@ fn stopping_a_watched_function_ref_tells_its_watcher_and_stops_its_handler() {
   let handled = Arc::new(AtomicUsize::new(0));
   let recorder = Arc::clone(&observed);
   let mut system = system("PekkoCustomSpec");
-  let watcher = system.function_ref("watcher", move |_sender: &ActorRef, message: Message| {
+  let watcher = system.function_ref("watcher", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       recorder.lock().unwrap().push(terminated.clone());
     }
   });
   let counted = Arc::clone(&handled);
-  let target = system.function_ref("target", move |_sender: &ActorRef, _message: Message| {
+  let target = system.function_ref("target", move |_sender: Option<&ActorRef>, _message: Message| {
     counted.fetch_add(1, Ordering::SeqCst);
   });
 
@@ -800,7 +800,7 @@ fn stopping_a_function_ref_stops_its_child_first_and_tells_both_watchers() {
   let target_seen = Arc::new(Mutex::new(Vec::<Terminated>::new()));
   let mut system = system("PekkoCustomSpec");
 
-  let target = system.function_ref("target", |_sender: &ActorRef, _message: Message| {});
+  let target = system.function_ref("target", |_sender: Option<&ActorRef>, _message: Message| {});
   let child = system.downgrade().spawn_child(
     &target,
     Props::new({
@@ -1786,7 +1786,7 @@ fn a_panicking_child_terminated_hook_leaves_the_parent_alive_and_logs_once() {
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let observer = system.function_ref("observer", {
     let replies = Arc::clone(&replies);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(*text);
       }
@@ -1912,7 +1912,7 @@ fn a_panicking_decider_on_a_message_failure_restarts_the_supervisor_and_keeps_th
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let observer = system.function_ref("observer", {
     let replies = Arc::clone(&replies);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(*text);
       }
@@ -2332,7 +2332,7 @@ fn a_behavior_installed_by_pre_restart_does_not_survive_recreation() {
   let mut system = with_catcher("PekkoCustomSpec");
   let observer = system.function_ref("observer", {
     let replies = Arc::clone(&replies);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(*text);
       }
@@ -2998,14 +2998,14 @@ fn guardian_non_cell_watch_and_function_ref_watch_wait_for_termination() {
   let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
   let watcher_count = counts.clone();
   let watched = guardian.clone();
-  let watcher = system.function_ref("watcher", move |_: &ActorRef, msg: Message| {
+  let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, msg: Message| {
     if msg.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &watched) {
       watcher_count[0].fetch_add(1, Ordering::Relaxed);
     }
   });
   let terminated_count = counts.clone();
   let target = guardian.clone();
-  let function = FunctionRef::new(system.function_ref("function", move |_: &ActorRef, msg: Message| {
+  let function = FunctionRef::new(system.function_ref("function", move |_: Option<&ActorRef>, msg: Message| {
     if msg.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &target) {
       terminated_count[1].fetch_add(1, Ordering::Relaxed);
     }
@@ -3125,12 +3125,12 @@ fn subscription_debug_texts(setup: ActorSystemSetup) -> Vec<String> {
   let seen = Arc::new(Mutex::new(Vec::new()));
   let observer = Arc::clone(&seen);
   let mut system = ActorSystem::with_setup("EventStreamDebug", Arc::new(ChannelBoundary::new()), setup);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       observer.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let other = system.function_ref("other", |_sender: &ActorRef, _message: Message| {});
+  let other = system.function_ref("other", |_sender: Option<&ActorRef>, _message: Message| {});
   let stream = system.event_stream();
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
   assert!(stream.subscribe(Some(recorder), debug_channel));
@@ -3175,12 +3175,12 @@ fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register
   let stream = crate::kernel::event::EventStream::new(system.downgrade(), true);
   let records = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&records);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       recorded.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let subscriber = system.function_ref("subscriber", |_sender: &ActorRef, _message: Message| {});
+  let subscriber = system.function_ref("subscriber", |_sender: Option<&ActorRef>, _message: Message| {});
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
   assert!(stream.subscribe(Some(recorder), debug_channel));
   assert!(stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u8>()));
@@ -3218,15 +3218,15 @@ fn a_panic_on_one_held_death_leaves_the_later_held_deaths_for_the_next_driver() 
   let stream = system.event_stream();
   let records = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&records);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       recorded.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
-  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
+  let first = system.function_ref("first", |_sender: Option<&ActorRef>, _message: Message| {});
+  let second = system.function_ref("second", |_sender: Option<&ActorRef>, _message: Message| {});
   let trigger = alloc::format!("unsubscribe {} ", first.path());
-  let panicker = system.function_ref("panicker", move |_sender: &ActorRef, message: Message| {
+  let panicker = system.function_ref("panicker", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       if debug.message().starts_with(&trigger) {
         panic!("debug recipient fails");
@@ -3268,21 +3268,21 @@ fn a_death_during_a_release_of_held_deaths_waits_behind_them() {
   let stream = system.event_stream();
   let records = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&records);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       recorded.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
-  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
-  let third = system.function_ref("third", |_sender: &ActorRef, _message: Message| {});
+  let first = system.function_ref("first", |_sender: Option<&ActorRef>, _message: Message| {});
+  let second = system.function_ref("second", |_sender: Option<&ActorRef>, _message: Message| {});
+  let third = system.function_ref("third", |_sender: Option<&ActorRef>, _message: Message| {});
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
   assert!(stream.subscribe(Some(recorder), debug_channel));
   assert!(stream.subscribe(Some(third.clone()), crate::kernel::event::EventClass::of::<u16>()));
   let weak = system.downgrade();
   let trigger = alloc::format!("unsubscribe {} ", first.path());
   let stopped = third.clone();
-  let stopper = system.function_ref("stopper", move |_sender: &ActorRef, message: Message| {
+  let stopper = system.function_ref("stopper", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       if debug.message().starts_with(&trigger) {
         weak.stop(&stopped);
@@ -3322,7 +3322,7 @@ fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
   let mut system = system("LogConfiguration");
   let seen = Arc::new(Mutex::new(Vec::new()));
   let logs = Arc::clone(&seen);
-  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("info", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
   });
   assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()));

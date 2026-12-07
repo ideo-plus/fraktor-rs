@@ -22,6 +22,11 @@
 // notices one end causes (`endNotices`), not over those answers.
 // `runLog` and `endLog` record handler runs and ref ends with a
 // logical clock, so `noForwardAfterRemoval` can compare the two.
+// A send comes from a sender or from noSender. `noneSeen` counts the
+// runs whose function received no sender, and `deadFromDeadLetters` the
+// dead letters, of sends to an ended ref, whose sender is the system's
+// dead letters; the ghosts `noSenderRuns` and `noSenderDead` count the
+// sends from noSender that must give each (#1720).
 // Refs end one at a time in registration order (increasing id), as
 // the executor ends them: a watcher is told about a ref's end only
 // if the watcher itself has not ended earlier in the same sequence
@@ -46,7 +51,7 @@ module function_ref {
   type Action = Init | AddRef({ parent: int }) | RemoveRef({ r: int })
     | StopActor({ a: int }) | WatchByActor({ r: int }) | WatchByRef({ w: int, r: int })
     | WatchByRefDelivery({ w: int, r: int }) | UnwatchByRef({ w: int, r: int })
-    | SendTo({ r: int }) | BeginStop({ a: int }) | StopNextRef | CallbackFails | FinishStop | Escape
+    | SendTo({ r: int, fromNoSender: bool }) | BeginStop({ a: int }) | StopNextRef | CallbackFails | FinishStop | Escape
 
   // Both simulation and named runs replay this action and its arguments.
   var lastAction: Action
@@ -70,6 +75,14 @@ module function_ref {
   var stopper: int
   var failed: bool
   var escaped: bool
+  // The sends whose function received no sender (`None`), and the dead
+  // letters of sends to an ended reference whose sender is the system's
+  // dead letters. The ghosts count the sends from noSender that must give
+  // each of them.
+  var noneSeen: int
+  var deadFromDeadLetters: int
+  var noSenderRuns: int
+  var noSenderDead: int
 
   pure val Probe = 999
 
@@ -98,6 +111,18 @@ module function_ref {
     stopper' = -1,
     failed' = false,
     escaped' = false,
+    noneSeen' = 0,
+    deadFromDeadLetters' = 0,
+    noSenderRuns' = 0,
+    noSenderDead' = 0,
+  }
+
+  // The senders the functions and dead letters received, left as they are.
+  action keepSenderVars = all {
+    noneSeen' = noneSeen,
+    deadFromDeadLetters' = deadFromDeadLetters,
+    noSenderRuns' = noSenderRuns,
+    noSenderDead' = noSenderDead,
   }
 
   // The variables of the stepped stop, left as they are.
@@ -110,6 +135,7 @@ module function_ref {
 
   // Every variable of the references and actors, left as they are.
   action keepRefVars = all {
+    keepSenderVars,
     registered' = registered,
     parentOf' = parentOf,
     ownedKeys' = ownedKeys,
@@ -145,6 +171,7 @@ module function_ref {
   // registrations of and by them, keeps the `watching` pairs whose
   // target ended (F3), and clears the watching pairs they held.
   action endRefs(refs: Set[int], remainingKeys: Set[(int, int)]): bool = all {
+    keepSenderVars,
     registered' = registered.filter(x => not(refs.contains(x))),
     ownedKeys' = remainingKeys,
     terminatedList' = refs.fold(terminatedList, (acc, r) => acc.concat(noticesForSeq(deliveryWatchers, watching, refs, r))),
@@ -169,6 +196,7 @@ module function_ref {
     stopper == -1,
     aliveActors.contains(parent),
     lastAction' = AddRef({ parent: parent }),
+    keepSenderVars,
     registered' = registered.union(Set(nextRef)),
     parentOf' = parentOf.union(Set((nextRef, parent))),
     ownedKeys' = ownedKeys.union(Set((nextRef, parent))),
@@ -221,6 +249,7 @@ module function_ref {
     val refs = registered.filter(r => stoppedActors.contains(parentOfRef(parentOf, r)))
     all {
       lastAction' = StopActor({ a: a }),
+      keepSenderVars,
       registered' = registered.filter(x => not(refs.contains(x))),
       ownedKeys' = ownedKeys.filter(p => not(refs.contains(p._1))),
       terminatedList' = refs.fold(terminatedList, (acc, r) => acc.concat(noticesForSeq(deliveryWatchers, watching, refs, r))),
@@ -252,6 +281,7 @@ module function_ref {
     keepStopVars,
     aliveActors.contains(a),
     lastAction' = StopActor({ a: a }),
+    keepSenderVars,
     aliveActors' = aliveActors.filter(x => x != a),
     registered' = registered,
     parentOf' = parentOf,
@@ -275,6 +305,7 @@ module function_ref {
     stopper == -1,
     registered.contains(r),
     lastAction' = WatchByActor({ r: r }),
+    keepSenderVars,
     deliveryWatchers' = deliveryWatchers.union(Set((Probe, r))),
     registered' = registered,
     parentOf' = parentOf,
@@ -311,6 +342,7 @@ module function_ref {
     registered.contains(w),
     registered.contains(r),
     lastAction' = WatchByRefDelivery({ w: w, r: r }),
+    keepSenderVars,
     deliveryWatchers' = deliveryWatchers.union(Set((w, r))),
     registered' = registered,
     parentOf' = parentOf,
@@ -342,6 +374,7 @@ module function_ref {
     stopper == -1,
     registered.contains(w),
     lastAction' = WatchByRef({ w: w, r: r }),
+    keepSenderVars,
     watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,
     terminatedList' = if (registered.contains(r)) terminatedList else terminatedList.append((w, r)),
     endNotices' = endNotices,
@@ -370,6 +403,7 @@ module function_ref {
     keepStopVars,
     stopper == -1,
     lastAction' = UnwatchByRef({ w: w, r: r }),
+    keepSenderVars,
     watching' = watching.filter(p => p != (w, r)),
     mustStayWatching' = mustStayWatching.filter(p => p != (w, r)),
     registered' = registered,
@@ -396,14 +430,22 @@ module function_ref {
   // A message sent to a ref runs its function only while the ref is
   // registered; a message to an ended ref goes to dead letters. Both
   // outcomes are recorded with the current clock, so the invariant
-  // can compare a run against the ref's end.
-  action sendTo(r: int): bool = all {
+  // can compare a run against the ref's end. A send from noSender hands
+  // the function no sender, as Pekko's `FunctionRef.!` hands on the `null`
+  // sender (`ActorRef.scala:868-873`); its dead letter comes from the
+  // system's dead letters, as `DeadLetterActorRef.!` puts `deadLetters` in
+  // place of the `null` sender (`ActorRef.scala:656-661`, #1720).
+  action sendToWith(r: int, fromNoSender: bool, seesNone: bool, deadFromSystem: bool): bool = all {
     keepStopVars,
     stopper == -1,
-    lastAction' = SendTo({ r: r }),
+    lastAction' = SendTo({ r: r, fromNoSender: fromNoSender }),
     forwarded' = if (registered.contains(r)) forwarded + 1 else forwarded,
     deadMessages' = if (registered.contains(r)) deadMessages else deadMessages + 1,
     runLog' = if (registered.contains(r)) runLog.append((clock, r)) else runLog,
+    noneSeen' = if (registered.contains(r) and seesNone) noneSeen + 1 else noneSeen,
+    deadFromDeadLetters' = if (not(registered.contains(r)) and deadFromSystem) deadFromDeadLetters + 1 else deadFromDeadLetters,
+    noSenderRuns' = if (registered.contains(r) and fromNoSender) noSenderRuns + 1 else noSenderRuns,
+    noSenderDead' = if (not(registered.contains(r)) and fromNoSender) noSenderDead + 1 else noSenderDead,
     endLog' = endLog,
     clock' = clock + 1,
     registered' = registered,
@@ -419,16 +461,25 @@ module function_ref {
     nextRef' = nextRef,
   }
 
+  action sendTo(r: int, fromNoSender: bool): bool = sendToWith(r, fromNoSender, fromNoSender, fromNoSender)
+
+  // The defect of #1720: a send from noSender hands the function a stand-in
+  // reference that drops what it is sent, and the dead letter of a send to
+  // an ended reference names that stand-in instead of the dead letters.
+  action sendToBugNoSenderAsAStandIn(r: int, fromNoSender: bool): bool = sendToWith(r, fromNoSender, false, false)
+
   action sendToStep = {
     nondet r = 0.to(nextRef - 1).oneOf()
-    sendTo(r)
+    nondet fromNoSender = Set(true, false).oneOf()
+    sendTo(r, fromNoSender)
   }
 
   // The defect that runs the function of a ref that already ended.
   action sendToBugRunsEnded(r: int): bool = all {
     keepStopVars,
     stopper == -1,
-    lastAction' = SendTo({ r: r }),
+    lastAction' = SendTo({ r: r, fromNoSender: false }),
+    keepSenderVars,
     forwarded' = forwarded + 1,
     deadMessages' = deadMessages,
     runLog' = runLog.append((clock, r)),
@@ -454,6 +505,7 @@ module function_ref {
     val notices = noticesForSeq(deliveryWatchers, watching, Set(r), r)
     all {
       lastAction' = RemoveRef({ r: r }),
+      keepSenderVars,
       registered' = registered.filter(x => x != r),
       ownedKeys' = ownedKeys.filter(p => p._1 != r),
       terminatedList' = terminatedList.concat(notices).concat(notices),
@@ -479,6 +531,7 @@ module function_ref {
     keepStopVars,
     registered.contains(r),
     lastAction' = RemoveRef({ r: r }),
+    keepSenderVars,
     registered' = registered.filter(x => x != r),
     ownedKeys' = ownedKeys.filter(p => p._1 != r),
     terminatedList' = terminatedList.concat(noticesForSeq(deliveryWatchers, watching, Set(r), r)),
@@ -561,6 +614,7 @@ module function_ref {
     stopper != -1,
     pending.length() == 0,
     lastAction' = FinishStop,
+    keepSenderVars,
     aliveActors' = aliveActors.exclude(Set(stopper)),
     stopper' = -1,
     pending' = pending,
@@ -637,10 +691,15 @@ module function_ref {
   val refEndsOnce = endLog.foldl(Set(), (s, e) => s.union(Set(e._2))).size() == endLog.length()
   // A failure of a callback leaves only after the stop it ran in has ended.
   val escapedOnlyAfterTheStopEnds = not(escaped) or stopper == -1
+  // A function receives no sender exactly for the sends from noSender (#1720).
+  val noSenderReachesTheFunctionAsNone = noneSeen == noSenderRuns
+  // A dead letter of a send from noSender comes from the dead letters (#1720).
+  val noSenderDeadLetterComesFromDeadLetters = deadFromDeadLetters == noSenderDead
   val invariant =
     terminatedExactlyOnce and terminatedOnlyAfterEnd and noForwardAfterRemoval
       and watchSurvivesUntilUnwatchOrSelfStop and noOrphanRefs
       and ownedKeysMatchLiveRefs and refEndsOnce and escapedOnlyAfterTheStopEnds
+      and noSenderReachesTheFunctionAsNone and noSenderDeadLetterComesFromDeadLetters
 
   run removalNotifiesWatchersExactlyOnceTest =
     init
@@ -713,10 +772,10 @@ module function_ref {
   run sendToRunsOnlyWhileRegisteredTest =
     init
       .then(addRef(2))
-      .then(sendTo(0))
+      .then(sendTo(0, false))
       .expect(forwarded == 1 and deadMessages == 0)
       .then(removeRef(0))
-      .then(sendTo(0))
+      .then(sendTo(0, false))
       .expect(forwarded == 1 and deadMessages == 1 and noForwardAfterRemoval)
 
   run bugSendToEndedRefTest =
@@ -725,6 +784,36 @@ module function_ref {
       .then(removeRef(0))
       .then(sendToBugRunsEnded(0))
       .expect(not(noForwardAfterRemoval))
+
+  run noSenderReachesTheFunctionAsNoneTest =
+    init
+      .then(addRef(2))
+      .then(sendTo(0, true))
+      .expect(forwarded == 1 and noneSeen == 1)
+      .then(sendTo(0, false))
+      .expect(forwarded == 2 and noneSeen == 1 and invariant)
+
+  run aNoSenderDeadLetterComesFromDeadLettersTest =
+    init
+      .then(addRef(2))
+      .then(removeRef(0))
+      .then(sendTo(0, true))
+      .expect(deadMessages == 1 and deadFromDeadLetters == 1)
+      .then(sendTo(0, false))
+      .expect(deadMessages == 2 and deadFromDeadLetters == 1 and invariant)
+
+  run bugNoSenderReachesTheFunctionAsAStandInTest =
+    init
+      .then(addRef(2))
+      .then(sendToBugNoSenderAsAStandIn(0, true))
+      .expect(not(noSenderReachesTheFunctionAsNone))
+
+  run bugANoSenderDeadLetterNamesAStandInTest =
+    init
+      .then(addRef(2))
+      .then(removeRef(0))
+      .then(sendToBugNoSenderAsAStandIn(0, true))
+      .expect(not(noSenderDeadLetterComesFromDeadLetters))
 
   run parentStopSkipsWatchersThatAlreadyEndedTest =
     init

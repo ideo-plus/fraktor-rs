@@ -137,7 +137,7 @@ impl Fixture {
     let replies: Arc<Mutex<Vec<Message>>> = Arc::default();
     let record_reply = {
       let replies = replies.clone();
-      move |_: &ActorRef, message: Message| replies.lock().push(message)
+      move |_: Option<&ActorRef>, message: Message| replies.lock().push(message)
     };
     // With a routee in another system, the asker is placed there too, so it
     // outlives the gathering system and can hear its termination.

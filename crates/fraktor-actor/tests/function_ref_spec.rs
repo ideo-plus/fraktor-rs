@@ -66,8 +66,9 @@ impl Actor for Super {
     if let Some(get) = message.downcast_ref::<GetForwarder>() {
       let reply_to = get.0.clone();
       let target = reply_to.clone();
-      let fref = context.add_function_ref(move |sender, msg| {
-        target.tell(Forwarded(msg, sender.clone()), sender.clone());
+      let fref = context.add_function_ref(move |sender: Option<&ActorRef>, msg| {
+        let sender = sender.cloned().expect("every message to the reference carries a sender");
+        target.tell(Forwarded(msg, sender.clone()), sender);
       });
       context.tell(&reply_to, fref);
     } else if let Some(drop) = message.downcast_ref::<DropForwarder>() {
@@ -253,8 +254,9 @@ impl Actor for PostStopCreator {
   fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
     let probe = self.probe.clone();
     let target = probe.clone();
-    let fref = context.add_function_ref(move |sender, msg| {
-      target.tell(Forwarded(msg, sender.clone()), sender.clone());
+    let fref = context.add_function_ref(move |sender: Option<&ActorRef>, msg| {
+      let sender = sender.cloned().expect("every message to the reference carries a sender");
+      target.tell(Forwarded(msg, sender.clone()), sender);
     });
     *self.created.lock().expect("created slot") = Some(fref.clone());
     context.tell(&probe, fref);

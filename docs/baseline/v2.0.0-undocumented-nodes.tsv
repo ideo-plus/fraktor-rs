@@ -14,6 +14,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/ActorConfigurationVerification
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorPathSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/AddressSpec.scala	no-report

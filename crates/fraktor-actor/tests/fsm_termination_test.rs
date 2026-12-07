@@ -121,7 +121,7 @@ impl World {
     let log = Log::default();
     system.set_event_sink(Arc::new(ErrorSink { log: log.clone() }));
     let replies = log.clone();
-    let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {
+    let tester = system.function_ref("tester", move |_: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(format!("reply {text}"));
       } else if let Some(current) = message.downcast_ref::<CurrentState<u8>>() {

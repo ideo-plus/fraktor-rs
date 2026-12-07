@@ -109,7 +109,7 @@ impl Fixture {
     let mut system = ActorSystem::new("AskStartMBT", Arc::new(ChannelBoundary::new()));
     let dead_letters = Arc::new(Mutex::new(0));
     let counted = dead_letters.clone();
-    let listener = system.function_ref("dead-letters", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("dead-letters", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some_and(|letter| letter.message().downcast_ref() == Some(&QUESTION)) {
         *counted.lock() += 1;
       }

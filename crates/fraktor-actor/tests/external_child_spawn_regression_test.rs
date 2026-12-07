@@ -166,7 +166,7 @@ fn parent_terminate_before_supervise_aborts_unstarted_child_without_deadlock() {
   let drained = Arc::new(Mutex::new(Vec::new()));
   let observed = Arc::clone(&drained);
   let stopped = watchee.clone();
-  let listener = system.function_ref("drained-notices", move |_: &ActorRef, message: Message| {
+  let listener = system.function_ref("drained-notices", move |_: Option<&ActorRef>, message: Message| {
     let Some(letter) = message.downcast_ref::<SuppressedDeadLetter>() else {
       return;
     };

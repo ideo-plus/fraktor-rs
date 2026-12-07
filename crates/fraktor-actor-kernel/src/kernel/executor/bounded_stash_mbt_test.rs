@@ -145,15 +145,16 @@ impl BoundedStashDriver {
     executor.set_dead_letter_bus(dead_letter_bus.downgrade());
     let dead = Arc::new(spin::Mutex::new(Vec::new()));
     let dead_inbox = Arc::clone(&dead);
-    let collector = executor.function_ref("mbtBoundedStashDeadLetters", move |_: &ActorRef, message: Message| {
-      if let Some(dl) = message.downcast_ref::<DeadLetter>() {
-        if let Some(id) = dl.message().downcast_ref::<i64>() {
-          dead_inbox.lock().push(*id);
+    let collector =
+      executor.function_ref("mbtBoundedStashDeadLetters", move |_: Option<&ActorRef>, message: Message| {
+        if let Some(dl) = message.downcast_ref::<DeadLetter>() {
+          if let Some(id) = dl.message().downcast_ref::<i64>() {
+            dead_inbox.lock().push(*id);
+          }
+        } else if message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|dl| dl.message().is::<Terminated>()) {
+          dead_inbox.lock().push(TERMINATED_ID);
         }
-      } else if message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|dl| dl.message().is::<Terminated>()) {
-        dead_inbox.lock().push(TERMINATED_ID);
-      }
-    });
+      });
     dead_letter_bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
 

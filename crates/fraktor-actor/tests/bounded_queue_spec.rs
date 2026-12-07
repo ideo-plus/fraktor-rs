@@ -61,7 +61,7 @@ impl EnvelopeProbe {
     let path = ActorPath::from_string(&format!("pekko://{SYSTEM_NAME}/user/missing")).expect("a local path");
     let recipient = system.resolve_actor_ref(&path);
     let (observed, messages) = mpsc::channel();
-    let subscriber = system.function_ref("envelope-probe", move |_: &ActorRef, message: Message| {
+    let subscriber = system.function_ref("envelope-probe", move |_: Option<&ActorRef>, message: Message| {
       let letter = message.downcast_ref::<DeadLetter>().expect("a dead letter");
       let payload = letter.message().downcast_ref::<&'static str>().expect("a string payload");
       observed.send(*payload).expect("the probe is listening");

@@ -2497,12 +2497,15 @@ impl SharedTables {
 
   pub(crate) fn function_ref<H>(&self, name: &str, handler: H) -> ActorRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let path = self.root.with_child("system").with_child(name);
     let dead_letters = self.dead_letters();
-    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
+    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(
+      FunctionBoundary::function_handler(handler),
+      dead_letters,
+    ));
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
@@ -4576,7 +4579,7 @@ impl SharedTables {
   /// Creates a selection of `elements` below `anchor`, dropping the empty
   /// elements as `ActorSelection.apply(anchorRef, elements)` does, so a
   /// trailing `/` selects and compares as the path without it.
-  fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
+  pub(crate) fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
     elements.retain(|element| !element.is_empty());
     ActorSelection::new(
       self.boundary.clone(),
@@ -6979,13 +6982,16 @@ impl SharedTables {
   /// for each message it receives.
   pub(crate) fn add_function_ref<H>(&self, parent: &ActorRef, handler: H) -> FunctionRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let name = self.next_function_ref_name(parent);
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
-    let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
+    let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(
+      FunctionBoundary::function_handler(handler),
+      dead_letters,
+    ));
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)

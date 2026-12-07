@@ -162,7 +162,7 @@ fn routing_matches_the_model_for_random_sequences() {
 
     let collected = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = collected.clone();
-    let collector = spec.system_mut().function_ref("collector", move |_: &ActorRef, message: Message| {
+    let collector = spec.system_mut().function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = AnyDeadLetter::from_message(&message) {
         sink.lock().expect("the collector lock is not poisoned").push(describe(&event));
       }
@@ -338,7 +338,7 @@ fn suppressed_event_for_a_stopped_subscriber_does_not_circulate() {
 
   let collected = Arc::new(Mutex::new(Vec::<String>::new()));
   let sink = collected.clone();
-  let collector = spec.system_mut().function_ref("collector", move |_: &ActorRef, message: Message| {
+  let collector = spec.system_mut().function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(event) = AnyDeadLetter::from_message(&message) {
       sink.lock().expect("the collector lock is not poisoned").push(describe(&event));
     }
@@ -377,7 +377,7 @@ fn selection_message_is_not_overtaken_by_a_later_direct_send() {
 
   let collected = Arc::new(Mutex::new(Vec::<String>::new()));
   let sink = collected.clone();
-  let collector = spec.system_mut().function_ref("collector", move |_: &ActorRef, message: Message| {
+  let collector = spec.system_mut().function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(event) = AnyDeadLetter::from_message(&message) {
       sink.lock().expect("the collector lock is not poisoned").push(describe(&event));
     }
@@ -522,7 +522,7 @@ fn telling_the_dead_letters_handle_after_terminate_publishes_nothing() {
   let published = Arc::new(AtomicUsize::new(0));
   let counter = spec.system_mut().function_ref("counter", {
     let published = Arc::clone(&published);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some() {
         published.fetch_add(1, Ordering::SeqCst);
       }

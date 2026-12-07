@@ -199,7 +199,7 @@ fn post_restart_events(executor: &Executor, handle: &Arc<GatedExecutor>) -> Arc<
   );
   let errors = Arc::new(Mutex::new(Vec::new()));
   let collected = errors.clone();
-  let listener = executor.function_ref("restartError", move |_: &ActorRef, message: Message| {
+  let listener = executor.function_ref("restartError", move |_: Option<&ActorRef>, message: Message| {
     if let Some(event) = message.downcast_ref::<Error>() {
       collected.lock().unwrap().push(event.clone());
     }
