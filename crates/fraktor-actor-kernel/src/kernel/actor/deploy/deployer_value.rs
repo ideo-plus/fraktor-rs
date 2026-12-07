@@ -230,14 +230,24 @@ fn read_count(section: &DeploymentSection) -> Result<i32, DeployError> {
 
 /// Builds the resizer of a section, for the kinds that read it.
 ///
+/// Mirrors `Resizer.fromConfig`, which refuses a section that enables
+/// both resizers.
+///
 /// # Errors
 ///
 /// Returns [`DeployError::InvalidResizer`] when the values fail the
-/// constructor's validation.
+/// constructor's validation, [`DeployError::ResizerInitialization`] when
+/// both resizers are enabled, and
+/// [`DeployError::UnsupportedOptimalSizeExploringResizer`] when only the
+/// optimal-size-exploring resizer is.
 fn read_resizer(section: &DeploymentSection) -> Result<Option<DefaultResizer>, DeployError> {
-  match &section.resizer {
-    | None => Ok(None),
-    | Some(ResizerSection {
+  match (&section.resizer, section.optimal_size_exploring_resizer_enabled) {
+    | (Some(_), true) => Err(DeployError::ResizerInitialization {
+      reason: String::from("cannot enable both resizer and optimal-size-exploring-resizer"),
+    }),
+    | (None, true) => Err(DeployError::UnsupportedOptimalSizeExploringResizer),
+    | (None, false) => Ok(None),
+    | (Some(ResizerSection {
       lower_bound,
       upper_bound,
       pressure_threshold,
@@ -245,7 +255,7 @@ fn read_resizer(section: &DeploymentSection) -> Result<Option<DefaultResizer>, D
       backoff_threshold,
       backoff_rate,
       messages_per_resize,
-    }) => DefaultResizer::new(
+    }), false) => DefaultResizer::new(
       *lower_bound,
       *upper_bound,
       *pressure_threshold,

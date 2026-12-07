@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+
+// A pool router with a resizer (#1357).
+//
+// Pekko v2.0.0:
+// - ResizablePoolCell.preSuperStart runs the initial resize, after the
+//   nrOfInstances routees and before the head starts, with message counter 0
+//   (routing/Resizer.scala:295-300, routing/RoutedActorCell.scala:114-128).
+// - ResizablePoolCell.sendMessage takes the next counter only for a message
+//   that is not a management message, and sends Resize to the head before the
+//   message when the resizer says it is time and no resize is in progress
+//   (compareAndSet) (routing/Resizer.scala:302-309).
+// - ResizablePoolActor handles Resize by resizing when a resize is in
+//   progress and then clears the flag (routing/Resizer.scala:311-325, 356-358).
+// - ResizablePoolActor clamps AdjustPoolSize to the resizer's bounds
+//   (routing/Resizer.scala:359-372).
+// - A pool with a resizer does not stop when its routees are gone
+//   (Pool.stopRouterWhenAllRouteesRemoved = resizer.isEmpty,
+//   routing/RouterConfig.scala:249).
+//
+// The resizer is the replay's: it resizes every second message, and asks for
+// the lower bound when the pool is below it, one more routee below the upper
+// bound, and nothing at the upper bound. Its clamp is DefaultResizer's.
+//
+// The modes other than Fixed break one of the original's rules:
+//   ManagementCounts : a management message takes a counter too.
+//   FlagNeverCleared : handling Resize leaves the flag set.
+//   NoClamp          : AdjustPoolSize ignores the bounds (the pool without a
+//                      resizer: grows freely, shrinks to one).
+//   StopsWhenEmpty   : the head stops when its routees are gone.
+//   NoInitialResize  : the pool starts without the initial resize.
+module resizable_pool {
+  type Mode = Fixed | ManagementCounts | FlagNeverCleared | NoClamp | StopsWhenEmpty | NoInitialResize
+
+  pure val lowerBound = 2
+  pure val upperBound = 4
+  pure val messagesPerResize = 2
+  pure val adjustment = 3
+  pure val maxMessages = 8
+
+  pure def isTimeForResize(counter: int): bool = counter % messagesPerResize == 0
+
+  pure def resize(routees: int): int =
+    if (routees < lowerBound) lowerBound - routees
+    else if (routees < upperBound) 1
+    else 0
+
+  pure def clamp(proposed: int): int =
+    if (proposed < lowerBound) lowerBound else if (proposed > upperBound) upperBound else proposed
+
+  type Pool = {
+    // resizeCounter: the next message counter.
+    counter: int,
+    // resizeInProgress.
+    inProgress: bool,
+    // Whether a Resize waits in the head's mailbox.
+    pending: bool,
+    // The routees the head keeps.
+    routees: int,
+    headAlive: bool,
+    // The normal messages sent so far.
+    sent: int,
+    // Whether every routee stopped and no resize has run since.
+    emptied: bool,
+    mode: Mode,
+  }
+
+  var pool: Pool
+  var lastAction: str
+
+  pure def started(mode: Mode): Pool = {
+    val initial = if (mode == NoInitialResize) 0 else resize(0)
+    {
+      counter: 1, inProgress: false, pending: false, routees: initial, headAlive: true,
+      sent: 0, emptied: false, mode: mode,
+    }
+  }
+
+  action initWith(mode: Mode): bool = all { pool' = started(mode), lastAction' = "init" }
+  action init = initWith(Fixed)
+  action initManagementCounts = initWith(ManagementCounts)
+  action initFlagNeverCleared = initWith(FlagNeverCleared)
+  action initNoClamp = initWith(NoClamp)
+  action initStopsWhenEmpty = initWith(StopsWhenEmpty)
+  action initNoInitialResize = initWith(NoInitialResize)
+
+  // A message that is not a management message reaches the pool.
+  // A message to a stopped head goes to dead letters and changes nothing.
+  action send = all {
+    pool.sent < maxMessages,
+    val triggers = isTimeForResize(pool.counter) and not(pool.inProgress)
+    pool' = if (not(pool.headAlive)) pool else {
+      ...pool,
+      counter: pool.counter + 1,
+      sent: pool.sent + 1,
+      inProgress: pool.inProgress or triggers,
+      pending: pool.pending or triggers,
+    },
+    lastAction' = "send",
+  }
+
+  // A management message reaches the pool.
+  action sendManagement = all {
+    pool.sent < maxMessages,
+    pool' = if (not(pool.headAlive)) pool
+      else { ...pool, counter: if (pool.mode == ManagementCounts) pool.counter + 1 else pool.counter },
+    lastAction' = "sendManagement",
+  }
+
+  // The head handles everything in its mailbox: the Resize, if one waits.
+  action drain = all {
+    val resized = pool.pending and pool.inProgress
+    val routees = if (resized) pool.routees + resize(pool.routees) else pool.routees
+    pool' = if (not(pool.headAlive)) pool else {
+      ...pool,
+      routees: routees,
+      pending: false,
+      inProgress: if (pool.mode == FlagNeverCleared) pool.inProgress else false,
+      emptied: pool.emptied and routees == 0,
+    },
+    lastAction' = "drain",
+  }
+
+  pure def adjusted(state: Pool, change: int): int =
+    if (state.mode == NoClamp) {
+      if (change > 0) state.routees + change
+      else if (state.routees > 1) {
+        val kept = state.routees + change
+        if (kept < 1) 1 else kept
+      } else state.routees
+    } else clamp(state.routees + change)
+
+  action adjustWith(change: int, name: str): bool = all {
+    pool.headAlive,
+    not(pool.pending),
+    val routees = adjusted(pool, change)
+    pool' = { ...pool, routees: routees, emptied: pool.emptied and routees == 0 },
+    lastAction' = name,
+  }
+
+  action adjustUp = adjustWith(adjustment, "adjustUp")
+  action adjustDown = adjustWith(-adjustment, "adjustDown")
+
+  // Every routee stops.
+  action stopAll = all {
+    pool.headAlive,
+    not(pool.pending),
+    pool.routees > 0,
+    pool' = { ...pool, routees: 0, emptied: true, headAlive: pool.mode != StopsWhenEmpty },
+    lastAction' = "stopAll",
+  }
+
+  action step = any { send, sendManagement, drain, adjustUp, adjustDown, stopAll }
+
+  val counterCountsNormalMessages = pool.counter == 1 + pool.sent
+  val flagMatchesPendingResize = pool.inProgress == pool.pending
+  val withinUpperBound = pool.routees <= upperBound
+  val headStaysAlive = pool.headAlive
+  val startsAtLowerBound = pool.emptied or pool.routees >= lowerBound
+
+  val invariant = all {
+    counterCountsNormalMessages,
+    flagMatchesPendingResize,
+    withinUpperBound,
+    headStaysAlive,
+    startsAtLowerBound,
+  }
+
+  run resizeEveryOtherMessageTest =
+    init.expect(invariant and pool.routees == 2)
+      .then(send).expect(invariant and not(pool.pending))
+      .then(send).expect(invariant and pool.pending)
+      .then(drain).expect(invariant and pool.routees == 3)
+      .then(sendManagement).expect(invariant and pool.counter == 3)
+      .then(send).expect(invariant and not(pool.pending))
+      .then(drain).expect(invariant and pool.routees == 3)
+      .then(send).expect(invariant and pool.pending)
+      .then(drain).expect(invariant and pool.routees == 4)
+
+  run coalescedResizesTest =
+    init
+      .then(send)
+      .then(send).expect(invariant and pool.pending)
+      .then(send)
+      .then(send).expect(invariant and pool.counter == 5 and pool.pending)
+      .then(drain).expect(invariant and pool.routees == 3)
+      .then(send)
+      .then(send).expect(invariant and pool.pending)
+      .then(drain).expect(invariant and pool.routees == 4)
+
+  run clampAdjustPoolSizeTest =
+    init
+      .then(adjustUp).expect(invariant and pool.routees == 4)
+      .then(adjustDown).expect(invariant and pool.routees == 2)
+
+  run notTerminateWhenEmptyTest =
+    init
+      .then(stopAll).expect(invariant and pool.routees == 0 and pool.headAlive)
+      .then(send)
+      .then(send).expect(invariant and pool.pending)
+      .then(drain).expect(invariant and pool.routees == 2 and not(pool.emptied))
+
+  run allActionsReachableTest =
+    init
+      .then(sendManagement)
+      .then(send)
+      .then(send)
+      .then(drain)
+      .then(adjustUp)
+      .then(adjustDown)
+      .then(stopAll)
+      .then(send)
+      .then(send)
+      .then(drain).expect(invariant and pool.routees == 2 and lastAction == "drain")
+
+  run bugManagementCountsTest =
+    initManagementCounts
+      .then(sendManagement).expect(not(invariant) and not(counterCountsNormalMessages))
+
+  run bugFlagNeverClearedTest =
+    initFlagNeverCleared
+      .then(send)
+      .then(send)
+      .then(drain).expect(not(invariant) and not(flagMatchesPendingResize))
+
+  run bugNoClampTest =
+    initNoClamp
+      .then(adjustUp).expect(not(invariant) and pool.routees == 5)
+
+  run bugStopsWhenEmptyTest =
+    initStopsWhenEmpty
+      .then(stopAll).expect(not(invariant) and not(pool.headAlive))
+
+  run bugNoInitialResizeTest =
+    initNoInitialResize.expect(not(invariant) and pool.routees == 0)
+}

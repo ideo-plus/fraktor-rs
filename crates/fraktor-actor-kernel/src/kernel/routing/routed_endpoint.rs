@@ -36,6 +36,9 @@ use crate::kernel::routing::AddRoutee;
 use crate::kernel::routing::AdjustPoolSize;
 use crate::kernel::routing::GetRoutees;
 use crate::kernel::routing::RemoveRoutee;
+use crate::kernel::routing::Resize;
+use crate::kernel::routing::ResizablePool;
+use crate::kernel::routing::Resizer;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
 use crate::kernel::sync::Arc;
@@ -57,6 +60,7 @@ pub(crate) struct RoutedEndpoint {
   buffer_until_idle: AtomicBool,
   router: Mutex<Arc<Router>>,
   dead_letters: ActorRef,
+  resizable: Option<ResizablePool>,
 }
 
 impl RoutedEndpoint {
@@ -72,13 +76,28 @@ impl RoutedEndpoint {
       || message.is::<AddRoutee>()
       || message.is::<RemoveRoutee>()
       || message.is::<AdjustPoolSize>()
+      || message.is::<Resize>()
   }
 
   /// Creates a new `RoutedEndpoint` backed by `head_mailbox`, `router`, and
   /// `dead_letters`.
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
     let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
-    Self { head_mailbox, buffer_until_idle, router: Mutex::new(Arc::new(router)), dead_letters }
+    Self { head_mailbox, buffer_until_idle, router: Mutex::new(Arc::new(router)), dead_letters, resizable: None }
+  }
+
+  /// Returns this endpoint for a pool resized by `resizer`.
+  ///
+  /// Mirrors a `ResizablePoolCell` in place of a `RoutedActorCell`.
+  #[must_use]
+  pub(crate) fn with_resizer(mut self, resizer: Arc<dyn Resizer>) -> Self {
+    self.resizable = Some(ResizablePool::new(resizer));
+    self
+  }
+
+  /// Returns the resize state, for a pool with a resizer.
+  pub(crate) fn resizable(&self) -> Option<&ResizablePool> {
+    self.resizable.as_ref()
   }
 
   /// Returns the mailbox of the router head actor.
@@ -152,6 +171,7 @@ impl RoutedEndpoint {
     let result = if Self::is_management_message(envelope.message()) {
       Mailbox::send(&self.head_mailbox, envelope).map(|()| None)
     } else {
+      self.send_resize_if_time(recipient);
       Mailbox::send_for_routing(&self.head_mailbox, &self.buffer_until_idle, envelope)
     };
     match result {
@@ -161,6 +181,25 @@ impl RoutedEndpoint {
       },
       | Ok(None) => {},
       | Err(refused) => self.head_mailbox.route_refused(refused.with_recipient(recipient.clone())),
+    }
+  }
+
+  /// Sends `Resize` to the head, before the message that takes the counter,
+  /// when the pool's resizer says it is time and no resize is in progress.
+  ///
+  /// Mirrors `ResizablePoolCell.sendMessage`; the pool itself is the
+  /// sender. The resizer runs on the sender's thread, outside the router's
+  /// lock.
+  fn send_resize_if_time(&self, recipient: &ActorRef) {
+    let Some(pool) = &self.resizable else {
+      return;
+    };
+    if !pool.starts_resize() {
+      return;
+    }
+    let resize = Envelope::without_recipient(Message::new(Resize), recipient.clone());
+    if let Err(refused) = Mailbox::send(&self.head_mailbox, resize) {
+      self.head_mailbox.route_refused(refused.with_recipient(recipient.clone()));
     }
   }
 

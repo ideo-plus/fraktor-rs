@@ -53,6 +53,11 @@ pub struct DeploymentSection {
   /// resizer: the original turns the resizer on whenever a section
   /// holds any of it, even with `enabled = off` written out.
   pub resizer: Option<ResizerSection>,
+  /// The `optimal-size-exploring-resizer.enabled` of the section; the
+  /// default is off. The port does not build that resizer yet (#1693):
+  /// a pool section that enables it is refused, alone or together with
+  /// `resizer`, which the original refuses too.
+  pub optimal_size_exploring_resizer_enabled: bool,
   /// Whether the section names a `pool-dispatcher`; the original's
   /// `config.hasPath("pool-dispatcher")`.
   pub pool_dispatcher_given: bool,
@@ -79,6 +84,7 @@ impl Default for DeploymentSection {
       dispatcher: String::new(),
       mailbox: String::new(),
       resizer: None,
+      optimal_size_exploring_resizer_enabled: false,
       pool_dispatcher_given: false,
       routees_paths: Vec::new(),
       tail_chopping_interval: Duration::from_millis(10),

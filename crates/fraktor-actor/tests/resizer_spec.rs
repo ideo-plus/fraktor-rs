@@ -22,9 +22,32 @@
 //! resizer of a pool section in `DeployedRouter::Pool`; the sections are
 //! round robin pools, as the original's `/router1` is.
 
-use fraktor_actor_kernel::kernel::actor::deploy::{
-  DefaultResizer, DeployedRouter, Deployer, DeploymentSection, ResizerSection, RouterSelection,
+use std::sync::Arc;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    deploy::{
+      DefaultResizer, DeployError, DeployedRouter, Deployer, DeploymentSection, ResizerSection, RouterSelection,
+    },
+    Actor, ActorContext, Props,
+  },
+  actor_system::ActorSystem,
+  message::Message,
+  routing::Routee,
 };
+
+struct TestActor;
+
+impl Actor for TestActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// `DefaultResizer(lowerBound, upperBound, ...)` with the original's
+/// defaults for every value not named.
+fn resizer(lower_bound: u32, upper_bound: u32) -> DefaultResizer {
+  DefaultResizer::new(lower_bound, upper_bound, 1, 0.2, 0.3, 0.1, 10).expect("the values are valid")
+}
 
 fn resizer_from_config(resizer: Option<ResizerSection>) -> Option<DefaultResizer> {
   let section = DeploymentSection { router: RouterSelection::RoundRobinPool, resizer, ..DeploymentSection::default() };
@@ -49,7 +72,82 @@ fn load_default_resizer_from_config_when_resizer_is_enabled() {
   assert_eq!((resizer.lower_bound(), resizer.upper_bound()), (2, 3));
 }
 
+// The original reads a `DefaultOptimalSizeExploringResizer`, which the port
+// does not build yet.
+#[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1693"]
+fn load_metrics_based_resizer_from_config_when_optimal_size_exploring_resizer_is_enabled() {
+  let section = DeploymentSection {
+    router: RouterSelection::RoundRobinPool,
+    optimal_size_exploring_resizer_enabled: true,
+    ..DeploymentSection::default()
+  };
+  let deployer = Deployer::from_sections([("/router".to_string(), section)])
+    .expect("an optimal-size-exploring resizer section is valid");
+  match deployer.lookup_path("/router").expect("the section is deployed").router.clone() {
+    | DeployedRouter::Pool { resizer, .. } => assert!(resizer.is_some(), "the resizer is enabled"),
+    | other => panic!("a pool section deploys a pool, not {other:?}"),
+  }
+}
+
+#[test]
+fn throws_exception_when_both_resizer_and_optimal_size_exploring_resizer_is_enabled() {
+  let section = DeploymentSection {
+    router: RouterSelection::RoundRobinPool,
+    resizer: Some(ResizerSection::default()),
+    optimal_size_exploring_resizer_enabled: true,
+    ..DeploymentSection::default()
+  };
+  let error = Deployer::from_sections([("/router".to_string(), section)]).expect_err("both resizers are refused");
+  assert_eq!(
+    error,
+    DeployError::ResizerInitialization {
+      reason: "cannot enable both resizer and optimal-size-exploring-resizer".to_string()
+    }
+  );
+}
+
 #[test]
 fn return_none_if_neither_resizer_is_enabled_which_is_default() {
   assert_eq!(resizer_from_config(None), None);
+}
+
+// --- "DefaultResizer" ---
+#[test]
+fn use_settings_to_evaluate_capacity() {
+  let resizer = resizer(2, 3);
+
+  assert_eq!(resizer.capacity(&[]), 2);
+
+  let mut system = ActorSystem::new("ResizerSpec", Arc::new(ChannelBoundary::new()));
+  let current = [
+    Routee::ActorRef(system.actor_of(Props::new(|| TestActor))),
+    Routee::ActorRef(system.actor_of(Props::new(|| TestActor))),
+  ];
+  system.run_until_idle();
+  assert_eq!(resizer.capacity(&current), 0);
+}
+
+#[test]
+fn use_settings_to_evaluate_ramp_up() {
+  // DefaultResizer(lowerBound = 2, upperBound = 10, rampupRate = 0.2)
+  let resizer = resizer(2, 10);
+
+  assert_eq!(resizer.rampup(9, 10), 0);
+  assert_eq!(resizer.rampup(5, 5), 1);
+  assert_eq!(resizer.rampup(6, 6), 2);
+}
+
+#[test]
+fn use_settings_to_evaluate_backoff() {
+  // DefaultResizer(lowerBound = 2, upperBound = 10, backoffThreshold = 0.3, backoffRate = 0.1)
+  let resizer = resizer(2, 10);
+
+  assert_eq!(resizer.backoff(10, 10), 0);
+  assert_eq!(resizer.backoff(4, 10), 0);
+  assert_eq!(resizer.backoff(3, 10), 0);
+  assert_eq!(resizer.backoff(2, 10), -1);
+  assert_eq!(resizer.backoff(0, 10), -1);
+  assert_eq!(resizer.backoff(1, 9), -1);
+  assert_eq!(resizer.backoff(0, 9), -1);
 }

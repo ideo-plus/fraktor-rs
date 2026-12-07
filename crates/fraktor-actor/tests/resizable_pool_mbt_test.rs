@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+
+//! Replays the named runs of `specs/resizable_pool.qnt` on a round robin pool
+//! of no routees whose resizer is the spec's (#1357).
+
+use core::time::Duration;
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::{
+  actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Terminated},
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  message::Message,
+  routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
+};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Pool {
+  routees: usize,
+  head_alive: bool,
+}
+
+#[derive(Deserialize)]
+struct Step {
+  action: String,
+  pool: Pool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Traces {
+  resize_every_other_message_test: Vec<Step>,
+  coalesced_resizes_test: Vec<Step>,
+  clamp_adjust_pool_size_test: Vec<Step>,
+  not_terminate_when_empty_test: Vec<Step>,
+  all_actions_reachable_test: Vec<Step>,
+}
+
+#[derive(Debug)]
+struct Difference {
+  action: String,
+  model: Pool,
+  actual: Pool,
+}
+
+/// The spec's resizer: every second message; up to the lower bound 2 when
+/// below it, one more below the upper bound 4, nothing at it.
+struct StepResizer;
+
+impl Resizer for StepResizer {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    message_counter % 2 == 0
+  }
+
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    let routees = i32::try_from(current_routees.len()).unwrap();
+    if routees < 2 {
+      2 - routees
+    } else if routees < 4 {
+      1
+    } else {
+      0
+    }
+  }
+
+  fn clamp(&self, proposed_size: i32) -> i32 {
+    proposed_size.clamp(2, 4)
+  }
+}
+
+struct TestActor;
+
+impl Actor for TestActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+struct Watcher {
+  target: ActorRef,
+  terminated: Arc<Mutex<bool>>,
+}
+
+impl Actor for Watcher {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.watch(&self.target);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Terminated>().is_some() {
+      *self.terminated.lock().unwrap() = true;
+    }
+  }
+}
+
+fn routees(system: &mut ActorSystem, router: &ActorRef) -> Vec<ActorRef> {
+  let reply = router.ask(GetRoutees);
+  system.run_until_idle();
+  let Ok(reply) = reply.try_await_result(Duration::from_secs(1)) else {
+    return Vec::new();
+  };
+  let routees = reply.downcast_ref::<Routees>().expect("the reply is Routees").routees();
+  routees
+    .iter()
+    .map(|routee| match routee {
+      | Routee::ActorRef(actor_ref) => actor_ref.clone(),
+      | other => panic!("a pool routes to its children: {other:?}"),
+    })
+    .collect()
+}
+
+fn replay(steps: &[Step]) -> Result<(), Difference> {
+  let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+  let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(StepResizer);
+  let router = system.actor_of(Props::new(|| TestActor).with_router(pool));
+  let terminated = Arc::new(Mutex::new(false));
+  let _watcher = system.actor_of(Props::new({
+    let target = router.clone();
+    let terminated = Arc::clone(&terminated);
+    move || Watcher { target: target.clone(), terminated: Arc::clone(&terminated) }
+  }));
+  system.run_until_idle();
+
+  for step in steps {
+    let dead_letters = system.dead_letters();
+    let observed = match step.action.as_str() {
+      | "init" => true,
+      | "send" => {
+        router.tell(1_u32, dead_letters);
+        false
+      },
+      | "sendManagement" => {
+        router.tell(GetRoutees, dead_letters);
+        false
+      },
+      | "drain" => true,
+      | "adjustUp" => {
+        router.tell(AdjustPoolSize::new(3), dead_letters);
+        true
+      },
+      | "adjustDown" => {
+        router.tell(AdjustPoolSize::new(-3), dead_letters);
+        true
+      },
+      | "stopAll" => {
+        for routee in routees(&mut system, &router) {
+          system.stop(&routee);
+        }
+        true
+      },
+      | action => panic!("unrecognized pool action {action}"),
+    };
+    if !observed {
+      continue;
+    }
+    system.run_until_idle();
+    let head_alive = !*terminated.lock().unwrap();
+    let routees = if head_alive { routees(&mut system, &router).len() } else { 0 };
+    let actual = Pool { routees, head_alive };
+    let model = Pool { routees: step.pool.routees, head_alive: step.pool.head_alive };
+    if actual != model {
+      return Err(Difference { action: step.action.clone(), model, actual });
+    }
+  }
+  Ok(())
+}
+
+fn traces(fixture: &str) -> Traces {
+  itf::from_str(fixture).unwrap()
+}
+
+#[test]
+fn resizable_pool_replays_the_runs() {
+  let traces = traces(include_str!("resizable_pool_traces.json"));
+  for run in [
+    &traces.resize_every_other_message_test,
+    &traces.coalesced_resizes_test,
+    &traces.clamp_adjust_pool_size_test,
+    &traces.not_terminate_when_empty_test,
+    &traces.all_actions_reachable_test,
+  ] {
+    assert!(!run.is_empty());
+    replay(run).unwrap();
+  }
+}
+
+#[test]
+fn resizable_pool_rejects_a_management_message_that_takes_a_counter() {
+  let traces = traces(include_str!("resizable_pool_management_counts_traces.json"));
+  let difference = replay(&traces.resize_every_other_message_test).unwrap_err();
+  assert_eq!(difference.action, "drain");
+  assert_eq!((difference.model.routees, difference.actual.routees), (4, 3));
+}
+
+#[test]
+fn resizable_pool_rejects_a_flag_left_set() {
+  let traces = traces(include_str!("resizable_pool_flag_never_cleared_traces.json"));
+  let difference = replay(&traces.coalesced_resizes_test).unwrap_err();
+  assert_eq!(difference.action, "drain");
+  assert_eq!((difference.model.routees, difference.actual.routees), (3, 4));
+}
+
+#[test]
+fn resizable_pool_rejects_an_unclamped_adjust_pool_size() {
+  let traces = traces(include_str!("resizable_pool_no_clamp_traces.json"));
+  let difference = replay(&traces.clamp_adjust_pool_size_test).unwrap_err();
+  assert_eq!(difference.action, "adjustUp");
+  assert_eq!((difference.model.routees, difference.actual.routees), (5, 4));
+}
+
+#[test]
+fn resizable_pool_rejects_a_head_that_stops_when_empty() {
+  let traces = traces(include_str!("resizable_pool_stops_when_empty_traces.json"));
+  let difference = replay(&traces.not_terminate_when_empty_test).unwrap_err();
+  assert_eq!(difference.action, "stopAll");
+  assert_eq!((difference.model.head_alive, difference.actual.head_alive), (false, true));
+}
+
+#[test]
+fn resizable_pool_rejects_a_pool_without_the_initial_resize() {
+  let traces = traces(include_str!("resizable_pool_no_initial_resize_traces.json"));
+  let difference = replay(&traces.resize_every_other_message_test).unwrap_err();
+  assert_eq!(difference.action, "init");
+  assert_eq!((difference.model.routees, difference.actual.routees), (0, 2));
+}

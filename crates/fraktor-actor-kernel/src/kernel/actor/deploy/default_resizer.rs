@@ -17,14 +17,20 @@
 //! The default resizer, as a value.
 
 use super::deploy_error::DeployError;
+use crate::kernel::routing::{Resizer, Routee};
+
+#[cfg(test)]
+#[path = "default_resizer_test.rs"]
+mod tests;
 
 /// The resizer that grows and shrinks a pool, as a value.
 ///
-/// Mirrors `org.apache.pekko.routing.DefaultResizer`. The dynamic
-/// behaviour (when to resize, by how much) is not built in this port;
-/// the value and the constructor's validation are. The fields are
-/// not public, so a value of this type has always passed that
-/// validation; unverified input stays in `ResizerSection`.
+/// Mirrors `org.apache.pekko.routing.DefaultResizer`: it resizes every
+/// `messages_per_resize` messages, grows the pool by `rampup_rate` when
+/// every routee is busy, shrinks it by `backoff_rate` when fewer than
+/// `backoff_threshold` of them are, and keeps it between the bounds. The
+/// fields are not public, so a value of this type has always passed the
+/// constructor's validation; unverified input stays in `ResizerSection`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct DefaultResizer {
   lower_bound: u32,
@@ -158,4 +164,165 @@ impl DefaultResizer {
       messages_per_resize: 10,
     }
   }
+}
+
+impl DefaultResizer {
+  /// Returns the change of the pool size this resizer asks for: positive
+  /// adds routees, negative removes them.
+  ///
+  /// Mirrors `DefaultResizer.capacity`: the change [`Self::filter`]
+  /// proposes for the current pressure, corrected so that the pool ends
+  /// between the bounds.
+  #[must_use]
+  pub fn capacity(&self, routees: &[Routee]) -> i32 {
+    let current_size = len_as_int(routees.len());
+    let press = self.pressure(routees);
+    let delta = self.filter(press, current_size);
+    let proposed = current_size.wrapping_add(delta);
+    let lower = bound_as_int(self.lower_bound);
+    let upper = bound_as_int(self.upper_bound);
+    if proposed < lower {
+      delta.wrapping_add(lower.wrapping_sub(proposed))
+    } else if proposed > upper {
+      delta.wrapping_sub(proposed.wrapping_sub(upper))
+    } else {
+      delta
+    }
+  }
+
+  /// Returns the number of busy routees, between 0 and the number of
+  /// routees.
+  ///
+  /// Mirrors `DefaultResizer.pressure`. For a started actor, a routee is
+  /// busy when, for a pressure threshold of 1, its mailbox is scheduled
+  /// and holds messages; below 1, its mailbox is scheduled and it is
+  /// processing a message; above 1, its mailbox holds at least the
+  /// threshold of messages. For an actor that has not started yet (the
+  /// original's cell that is not an `ActorCell`), it is busy, for 1, when
+  /// its mailbox holds messages; below 1, always; above 1, as for a started
+  /// one. A routee that is not an actor with a mailbox is never busy.
+  #[must_use]
+  pub fn pressure(&self, routees: &[Routee]) -> i32 {
+    let busy = routees.iter().filter(|routee| self.is_busy(routee)).count();
+    len_as_int(busy)
+  }
+
+  /// Returns the change of the capacity proposed for `pressure` busy
+  /// routees out of `capacity`.
+  ///
+  /// Mirrors `DefaultResizer.filter`: [`Self::rampup`] plus
+  /// [`Self::backoff`].
+  #[must_use]
+  pub fn filter(&self, pressure: i32, capacity: i32) -> i32 {
+    self.rampup(pressure, capacity).wrapping_add(self.backoff(pressure, capacity))
+  }
+
+  /// Returns the increase of the capacity proposed for `pressure` busy
+  /// routees out of `capacity`: none unless every routee is busy, and then
+  /// `rampup_rate` of the capacity, rounded up.
+  ///
+  /// Mirrors `DefaultResizer.rampup`.
+  #[must_use]
+  pub fn rampup(&self, pressure: i32, capacity: i32) -> i32 {
+    if pressure < capacity { 0 } else { ceil_to_int(self.rampup_rate * f64::from(capacity)) }
+  }
+
+  /// Returns the decrease of the capacity (a negative number or 0)
+  /// proposed for `pressure` busy routees out of `capacity`: when fewer
+  /// than `backoff_threshold` of the routees are busy, `backoff_rate` of
+  /// the capacity, rounded toward the larger decrease.
+  ///
+  /// Mirrors `DefaultResizer.backoff`. A threshold or a rate of 0 or less
+  /// never backs off.
+  #[must_use]
+  pub fn backoff(&self, pressure: i32, capacity: i32) -> i32 {
+    if self.backoff_threshold > 0.0
+      && self.backoff_rate > 0.0
+      && capacity > 0
+      && f64::from(pressure) / f64::from(capacity) < self.backoff_threshold
+    {
+      floor_to_int(-1.0 * self.backoff_rate * f64::from(capacity))
+    } else {
+      0
+    }
+  }
+
+  fn is_busy(&self, routee: &Routee) -> bool {
+    let Routee::ActorRef(actor_ref) = routee else {
+      return false;
+    };
+    let Some(mailbox) = actor_ref.mailbox_endpoint() else {
+      return false;
+    };
+    let threshold = self.pressure_threshold;
+    if mailbox.is_started() {
+      match threshold {
+        | 1 => mailbox.is_scheduled() && mailbox.has_messages(),
+        | i if i < 1 => mailbox.is_processing_message(),
+        | _ => reaches_threshold(mailbox.number_of_messages(), threshold),
+      }
+    } else {
+      match threshold {
+        | 1 => mailbox.has_messages(),
+        | i if i < 1 => true,
+        | _ => reaches_threshold(mailbox.number_of_messages(), threshold),
+      }
+    }
+  }
+}
+
+impl Resizer for DefaultResizer {
+  /// Mirrors `DefaultResizer.isTimeForResize`: every `messages_per_resize`
+  /// messages, starting with the initial resize.
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    message_counter % u64::from(self.messages_per_resize) == 0
+  }
+
+  /// Mirrors `DefaultResizer.resize`, which is [`DefaultResizer::capacity`].
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    self.capacity(current_routees)
+  }
+
+  /// Mirrors `DefaultResizer.clamp`: the proposed size kept between the
+  /// lower and the upper bound.
+  fn clamp(&self, proposed_size: i32) -> i32 {
+    bound_as_int(self.lower_bound).max(proposed_size.min(bound_as_int(self.upper_bound)))
+  }
+}
+
+/// A count as the original's `Int`, which never holds more routees than
+/// `Int.MaxValue`.
+fn len_as_int(len: usize) -> i32 {
+  i32::try_from(len).unwrap_or(i32::MAX)
+}
+
+/// A bound as the original's `Int`. The original refuses a negative bound,
+/// so a bound is at most `Int.MaxValue`.
+fn bound_as_int(bound: u32) -> i32 {
+  i32::try_from(bound).unwrap_or(i32::MAX)
+}
+
+/// Whether `count` messages reach a threshold above 1, as the original
+/// compares `numberOfMessages >= threshold` in `Int`.
+fn reaches_threshold(count: usize, threshold: i32) -> bool {
+  len_as_int(count) >= threshold
+}
+
+/// `math.ceil(value).toInt`: rounds up, then converts as the JVM does
+/// (`NaN` to 0, out of range to the nearest bound). `core` has no `ceil`.
+fn ceil_to_int(value: f64) -> i32 {
+  let truncated = value as i64;
+  let rounded = if (truncated as f64) < value { truncated.saturating_add(1) } else { truncated };
+  saturate_to_int(rounded)
+}
+
+/// `math.floor(value).toInt`: rounds down, then converts as the JVM does.
+fn floor_to_int(value: f64) -> i32 {
+  let truncated = value as i64;
+  let rounded = if (truncated as f64) > value { truncated.saturating_sub(1) } else { truncated };
+  saturate_to_int(rounded)
+}
+
+fn saturate_to_int(value: i64) -> i32 {
+  i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }
