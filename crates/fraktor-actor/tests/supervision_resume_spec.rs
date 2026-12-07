@@ -17,7 +17,7 @@
 use core::any::Any;
 use core::time::Duration;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
@@ -185,13 +185,19 @@ impl EventSink for RecordingSink {
   }
 }
 
+/// A boundary that reports no time. Once armed, after the system's own start
+/// has read the clock for its uptime, a read panics and is counted.
 struct ClocklessBoundary {
   transport: ChannelBoundary,
   clock_reads: Arc<AtomicUsize>,
+  armed: Arc<AtomicBool>,
 }
 
 impl ShardBoundary for ClocklessBoundary {
   fn monotonic_time(&self) -> Option<Duration> {
+    if !self.armed.load(Ordering::SeqCst) {
+      return None;
+    }
     self.clock_reads.fetch_add(1, Ordering::SeqCst);
     panic!("Directive::Resume must not read the monotonic clock");
   }
@@ -458,9 +464,14 @@ fn resume_does_not_consume_restart_budget_or_read_clock() {
   system.terminate();
 
   let clock_reads = Arc::new(AtomicUsize::new(0));
-  let boundary =
-    Arc::new(ClocklessBoundary { transport: ChannelBoundary::new(), clock_reads: Arc::clone(&clock_reads) });
+  let armed = Arc::new(AtomicBool::new(false));
+  let boundary = Arc::new(ClocklessBoundary {
+    transport: ChannelBoundary::new(),
+    clock_reads: Arc::clone(&clock_reads),
+    armed: Arc::clone(&armed),
+  });
   let mut clockless_system = ActorSystem::with_failure_catcher(SPEC_SYSTEM_NAME, boundary, Arc::new(UnwindCatcher));
+  armed.store(true, Ordering::SeqCst);
   attach_wait_driver(&clockless_system);
 
   let windowed =

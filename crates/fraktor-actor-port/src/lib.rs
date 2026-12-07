@@ -25,6 +25,7 @@ pub mod scheduler;
 pub mod supervision;
 pub mod sync;
 mod task_spawner;
+mod thread_factory;
 mod time;
 mod wake_signal_factory;
 
@@ -38,5 +39,6 @@ pub use dispatcher_executor_factory::DispatcherExecutorFactory;
 pub use host::{execution_host, ExecutionHost, PanicPayload};
 pub use rejected_execution::RejectedExecution;
 pub use task_spawner::TaskSpawner;
+pub use thread_factory::ThreadFactory;
 pub use time::Clock;
 pub use wake_signal_factory::WakeSignalFactory;

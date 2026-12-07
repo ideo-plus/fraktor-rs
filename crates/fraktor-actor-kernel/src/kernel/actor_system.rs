@@ -28,6 +28,7 @@ mod configuration;
 pub mod coordinated_shutdown;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
+mod platform;
 mod rejected_execution_exception;
 mod settings;
 #[cfg(feature = "blocking-api")]

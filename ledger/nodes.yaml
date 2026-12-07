@@ -7033,7 +7033,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典12件のうち7件（L74, L92, L103, L126, L141, L172, L180）を actor_system_spec.rs へ移植し、7件すべて通る。L172（null のメッセージ）は Rust では None の送信を ActorSystem::try_tell が InvalidMessageException で拒む形で移した（#1663）。残る5件は未移植のまま総数に含める：L137 は原典で pending、L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662 で追う。'
+    reason: '原典12件のうち11件（L74, L92, L103, L126, L141, L147, L155, L165, L172, L180, L187）を actor_system_spec.rs へ移植し、11件すべて通る。L172（null のメッセージ）は Rust では None の送信を ActorSystem::try_tell が InvalidMessageException で拒む形で移した（#1663）。L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662 で移した。L187 は原典がメッセージキューのクラス名を見るところを、容量5の bounded mailbox が6通目を dead letters に回す振る舞いで確かめる。残る L137 は原典で pending のため未移植のまま総数に含める。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
@@ -7042,8 +7042,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 7
-    passing: 7
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-testkit-typed
