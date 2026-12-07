@@ -22,13 +22,12 @@ requirements:
   - id: EARS-DW-003
     parent: SRS-DW-002
     pattern: event_driven
-    text: 監視者が監視解除を行ったとき、システムは監視登録および未配送の終了通知予約を取り消し、その後の通常処理で取り消された終了通知を配送しないようにしなければならない。
+    text: 監視者が監視を解除したとき、システムはその後に届く終了の知らせから監視者への終了通知を作らないようにしなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:68-94
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:68-80
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:200-216
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:168-192
-      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:267-290
   - id: EARS-DW-004
     parent: SRS-DW-002
     pattern: state_driven
@@ -48,12 +47,11 @@ requirements:
   - id: EARS-DW-006
     parent: SRS-DW-003
     pattern: event_driven
-    text: 被監視アクターが停止を完了したとき、システムは停止の時点で監視していた各監視者へ終了通知を送らなければならない。
+    text: 被監視アクターが停止を完了したとき、システムは停止の時点で監視していたすべての監視者へ終了の知らせを送らなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:134-164
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:247-276
-      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:134-142
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:153-166
   - id: EARS-DW-007
     parent: SRS-DW-004
@@ -127,6 +125,22 @@ requirements:
     parent: SRS-DW-003
     pattern: event_driven
     text: 被監視アクターが停止を完了したとき、システムは各監視者への終了通知を1監視サイクルにつき1回までに抑えなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:134-164
+      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:134-142
+  - id: EARS-DW-016
+    parent: SRS-DW-002
+    pattern: event_driven
+    text: 監視者が監視を解除したとき、システムは既に通常のキューに積まれた終了通知を処理の時に捨てなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:68-94
+      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:267-290
+  - id: EARS-DW-017
+    parent: SRS-DW-003
+    pattern: event_driven
+    text: 被監視アクターが停止を完了したとき、システムは各監視者が終了通知を受け取るまで届けなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:134-164
