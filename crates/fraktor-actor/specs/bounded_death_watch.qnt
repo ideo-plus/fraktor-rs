@@ -13,6 +13,7 @@ module bounded_death_watch {
     input: str,
     watching: bool,
     stopped: bool,
+    unwatched: bool,
     mailbox: Mailbox,
     saved: Saved,
     queuedNotices: int,
@@ -34,7 +35,7 @@ module bounded_death_watch {
     received.select(message => message == value).length() > 0
 
   action init = state' = {
-    input: "ready", watching: false, stopped: false, mailbox: Empty,
+    input: "ready", watching: false, stopped: false, unwatched: false, mailbox: Empty,
     saved: Missing, queuedNotices: 0, refused: 0, received: [],
   }
 
@@ -63,7 +64,7 @@ module bounded_death_watch {
   action unwatch = all {
     canRewatch,
     state.saved != Missing,
-    state' = { ...state, input: "unwatch", saved: Missing },
+    state' = { ...state, input: "unwatch", saved: Missing, unwatched: true },
   }
 
   action queueNotice = all {
@@ -98,13 +99,59 @@ module bounded_death_watch {
     state' = { ...state, input: "idle" },
   }
 
+  // Negative-control bug actions (#1897).
+  action queueNoticeBugOverwritesOld = all {
+    canRewatch,
+    state' = {
+      ...state, input: "queue_notice", mailbox: Notice,
+      saved: FirstValue("new"), queuedNotices: 1,
+    },
+  }
+
+  action unwatchBugKeepsOld = all {
+    canRewatch,
+    state.saved != Missing,
+    state' = { ...state, input: "unwatch", unwatched: true },
+  }
+
+  action refuseBugUnreported = all {
+    state.watching,
+    state.mailbox == Empty,
+    state' = {
+      ...state, input: "refuse", watching: false, stopped: true,
+      mailbox: Filler, saved: FirstValue("old"), refused: 0,
+    },
+  }
+
+  action callingThreadBugNoticeBeforeDirect = all {
+    canRewatch,
+    state' = {
+      ...state, input: "calling_thread", saved: Missing,
+      received: state.received.concat(noticeMessages(saveFirst(state.saved, "new"))).append("direct"),
+    },
+  }
+
   action step = any { watchOld, refuse, drainFiller, unwatch, queueNotice, consumeNotice, callingThread, idle }
+
+  val refusalRecorded = state.stopped implies state.refused == 1
+  val retainsOldUnlessUnwatched = not(state.unwatched) implies all {
+    state.mailbox == Notice implies state.saved == FirstValue("old"),
+    not(containsMessage(state.received, "new")),
+  }
+  val unwatchClearsOld = state.unwatched implies all {
+    state.saved != FirstValue("old"),
+    not(containsMessage(state.received, "old")),
+  }
+  val callingThreadOrderAndValue = containsMessage(state.received, "direct") implies
+    (if (state.unwatched) state.received == ["filler", "direct", "new"] else state.received == ["filler", "direct", "old"])
 
   val invariant = all {
     state.queuedNotices == (if (state.mailbox == Notice) 1 else 0),
     state.mailbox == Notice implies state.saved != Missing,
-    containsMessage(state.received, "direct") implies
-      (state.received == ["filler", "direct", "old"] or state.received == ["filler", "direct", "new"]),
+    refusalRecorded,
+    retainsOldUnlessUnwatched,
+    unwatchClearsOld,
+    callingThreadOrderAndValue,
   }
 
   val sawRefusal = state.refused == 1
@@ -121,4 +168,16 @@ module bounded_death_watch {
 
   run callingThreadDeliversTest = init.then(watchOld).then(refuse).then(drainFiller)
     .then(callingThread).expect(invariant and state.received == ["filler", "direct", "old"])
+
+  run bugOverwriteOldValueTest = init.then(watchOld).then(refuse).then(drainFiller)
+    .then(queueNoticeBugOverwritesOld).expect(not(retainsOldUnlessUnwatched) and not(invariant))
+
+  run bugUnwatchKeepsOldTest = init.then(watchOld).then(refuse).then(drainFiller)
+    .then(unwatchBugKeepsOld).expect(not(unwatchClearsOld) and not(invariant))
+
+  run bugRefusalUnreportedTest = init.then(watchOld).then(refuseBugUnreported)
+    .expect(not(refusalRecorded) and not(invariant))
+
+  run bugNoticeBeforeDirectTest = init.then(watchOld).then(refuse).then(drainFiller)
+    .then(callingThreadBugNoticeBeforeDirect).expect(not(callingThreadOrderAndValue) and not(invariant))
 }
