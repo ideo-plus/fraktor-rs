@@ -228,7 +228,11 @@ fn carried_traits(
         for (index, param) in alias.params.iter().enumerate() {
           let carried = match (arguments.get(index), &param.default) {
             | (Some(Some(argument)), _) => carried_traits(argument, by_param, aliases, depth),
-            | (None, Some(default)) => carried_traits(default, &in_alias, aliases, depth + 1),
+            // A default is read in the alias, where only earlier parameters are
+            // in scope, and without expanding aliases in it: defaults that name
+            // aliases with defaults of their own would otherwise branch at
+            // every level (`type R<A = R, B = R> = (A, B)`).
+            | (None, Some(default)) => carried_traits(default, &in_alias, aliases, MAX_ALIAS_DEPTH),
             | _ => BTreeSet::new(),
           };
           in_alias.insert(param.name.clone(), carried);

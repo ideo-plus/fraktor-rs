@@ -147,6 +147,16 @@ fn a_default_stops_only_at_its_own_parameter() {
   assert_eq!(lines("alias_default_cached_first.rs"), vec![15, 19]);
 }
 
+/// 既定の型は型引数ごとに一度だけ読む。どの既定の型も自分を引数なしで指す `Permuted`（10 個）と、既定の型が
+/// 自分を引数を1つずつ増やして指す `Wide`（25 個）は、どちらも型引数の数に比例する手間で終わり、`dyn` を
+/// 持たないので報告しない。
+#[test]
+fn defaults_are_read_once_per_parameter() {
+  let started = std::time::Instant::now();
+  assert_eq!(lines("alias_default_blowup.rs"), Vec::<usize>::new());
+  assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {

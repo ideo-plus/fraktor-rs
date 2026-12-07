@@ -249,6 +249,8 @@ struct AliasParts {
   /// The parameters, by alias and position, whose omitted arguments are being
   /// read from their defaults.
   defaulting: BTreeSet<(String, usize)>,
+  /// The parts of the defaults read so far, by alias and position.
+  defaults: BTreeMap<(String, usize), Vec<Part>>,
 }
 
 /// The parts of `ty`. `params` are the type parameters of the alias whose body
@@ -296,13 +298,11 @@ fn parts(
           | (Some(Some(argument)), _) => parts(argument, self.params, self.hidden, self.cx, self.aliases, self.names),
           // A default is written in the alias, where earlier parameters are in
           // scope; their arguments take their places.
-          // A default that leads back to the same parameter of the same alias
-          // (`type R<T = R> = T`) stops there. Only such a cycle stops: the
-          // other parameters of the alias still read their defaults, so an
-          // expansion met inside a default is complete and may be kept.
-          | (None, Some(default)) if self.aliases.defaulting.insert((name.to_string(), index)) => {
-            let written = parts(default, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
-            self.aliases.defaulting.remove(&(name.to_string(), index));
+          | (None, Some(default)) => {
+            let Some(written) = self.default_parts(name, index, alias, default) else {
+              arguments.push(Vec::new());
+              continue;
+            };
             let mut filled = Vec::new();
             for part in written {
               match part {
@@ -332,6 +332,27 @@ fn parts(
         }
       }
       Some(expanded)
+    }
+
+    /// The parts of the default of the `index`-th parameter of the alias
+    /// `name`, as written in the alias: they do not depend on the use, so they
+    /// are read once per parameter. A default that leads back to the same
+    /// parameter of the same alias (`type R<T = R> = T`) stops there with
+    /// `None`. Only such a cycle stops: the other parameters still read their
+    /// defaults, so an expansion met inside a default is complete unless it is
+    /// on that cycle, and a type on a cycle of defaults is not a valid type.
+    fn default_parts(&mut self, name: &str, index: usize, alias: &Alias, default: &Type) -> Option<Vec<Part>> {
+      let key = (name.to_string(), index);
+      if let Some(known) = self.aliases.defaults.get(&key) {
+        return Some(known.clone());
+      }
+      if !self.aliases.defaulting.insert(key.clone()) {
+        return None;
+      }
+      let written = parts(default, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
+      self.aliases.defaulting.remove(&key);
+      self.aliases.defaults.insert(key, written.clone());
+      Some(written)
     }
 
     fn push(&mut self, part: Part) {
