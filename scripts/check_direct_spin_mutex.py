@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 KERNEL_SRC = "crates/fraktor-actor-kernel/src"
@@ -61,9 +62,11 @@ FIX = (
     "移せない理由があるときは、一覧（" + EXCLUSIONS_REL + "）に足すのにオーナーの許可が要る。"
 )
 
-TOKEN = re.compile(r"(spin::)?\b(MutexGuard|Mutex)\b")
-STRING = re.compile(r'"(?:\\.|[^"\\])*"')
-SPIN_IMPORT = re.compile(r"\buse\s+spin::(?:Mutex\b|MutexGuard\b|\{[^}]*\bMutex)")
+MUTEX_NAMES = ("Mutex", "MutexGuard")
+# A path through `spin` to one of its mutex types: `spin::Mutex`, `spin::mutex::Mutex`, `::spin::MutexGuard`.
+SPIN_PATH = re.compile(r"(?<![\w:])(?:::)?spin(?:::\w+)*::(MutexGuard|Mutex)\b")
+USE = re.compile(r"\buse\s+([^;]*);", re.S)
+IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
 
 
 def is_test_path(path: str) -> bool:
@@ -76,33 +79,145 @@ def is_test_path(path: str) -> bool:
     )
 
 
-def code_lines(text: str) -> list[str]:
-    """The lines of `text` without string literals and `//` comments, stripped."""
-    lines = []
-    for line in text.splitlines():
-        line = STRING.sub('""', line)
-        cut = line.find("//")
-        if cut >= 0:
-            line = line[:cut]
-        lines.append(line.strip())
+def strip_code(text: str) -> str:
+    """`text` with comments, string and char literals blanked out; line breaks are kept.
+
+    Handles `//` and nested `/* */` comments, `"..."` and raw `r#"..."#` strings that span
+    lines, byte strings, and char literals, telling a char literal from a lifetime.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            depth = 0
+            while i < n:
+                if text.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                    if depth == 0:
+                        break
+                else:
+                    out.append("\n" if text[i] == "\n" else "")
+                    i += 1
+            out.append(" ")
+        elif (raw := re.match(r'b?r(#*)"', text[i:])) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            closing = '"' + raw.group(1)
+            j = text.find(closing, i + raw.end())
+            j = n if j < 0 else j + len(closing)
+            out.append('""' + "\n" * text.count("\n", i, j))
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append('""' + "\n" * text.count("\n", i, j))
+            i = j
+        elif c == "'" and (lit := re.match(r"'(?:\\.[^']*|[^'\\])'", text[i:])):
+            out.append("' '")
+            i += lit.end()
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def spin_names(code: str) -> set[str]:
+    """The names a file's `use` declarations bring in from `spin` for its mutex types."""
+    names: set[str] = set()
+    for match in USE.finditer(code):
+        tree = re.sub(r"\s*(::|\{|\}|,)\s*", r"\1", " ".join(match.group(1).split()))
+        tree = tree.removeprefix("::")
+        if tree.startswith("spin::"):
+            names |= _names_in(tree[len("spin::"):])
+    return names
+
+
+def _names_in(tree: str) -> set[str]:
+    """The names a use tree under `spin` brings in for `Mutex` or `MutexGuard`, aliases included."""
+    if tree.startswith("{") and tree.endswith("}"):
+        names: set[str] = set()
+        for part in _split_top(tree[1:-1]):
+            names |= _names_in(part)
+        return names
+    if tree == "*":
+        return set(MUTEX_NAMES)
+    if "::" in tree:
+        return _names_in(tree.split("::", 1)[1])
+    leaf = re.fullmatch(r"(\w+)(?: as (\w+))?", tree)
+    if leaf and leaf.group(1) in MUTEX_NAMES:
+        alias = leaf.group(2) or leaf.group(1)
+        return set() if alias == "_" else {alias}
+    return set()
+
+
+def _split_top(group: str) -> list[str]:
+    parts, depth, current = [], 0, ""
+    for ch in group:
+        if ch == "," and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        depth += ch == "{"
+        depth -= ch == "}"
+        current += ch
+    parts.append(current)
+    return [part for part in parts if part]
+
+
+def use_lines(code: str) -> set[int]:
+    """The indices of the lines a `use` declaration of `code` spans."""
+    lines: set[int] = set()
+    for match in USE.finditer(code):
+        first = code.count("\n", 0, match.start())
+        last = code.count("\n", 0, match.end())
+        lines.update(range(first, last + 1))
     return lines
 
 
-def count_line(line: str, imports_spin: bool) -> int:
-    count = 0
-    for match in TOKEN.finditer(line):
-        if match.group(1):
-            count += 1
-        elif imports_spin and not line[: match.start()].endswith("::"):
-            count += 1
+def code_lines(text: str) -> list[str]:
+    """The lines of `text` without comments and literals, stripped."""
+    return [line.strip() for line in strip_code(text).split("\n")]
+
+
+def count_line(line: str, names: set[str], in_use: bool) -> int:
+    """Mentions of a spin mutex in `line`: paths through `spin`, and, outside a `use`
+    declaration, the bare names imported from it."""
+    count = len(SPIN_PATH.findall(line))
+    if names and not in_use:
+        for match in IDENT.finditer(line):
+            if match.group(0) in names and not line[: match.start()].endswith("::"):
+                count += 1
     return count
 
 
-def count_text(text: str, excluded: set[str]) -> int:
-    """Mentions of a direct spin mutex in `text`, skipping the lines in `excluded`."""
-    lines = code_lines(text)
-    imports_spin = any(SPIN_IMPORT.search(line) for line in lines)
-    return sum(count_line(line, imports_spin) for line in lines if line and line not in excluded)
+def count_text(text: str, excluded: Counter[str] | None = None) -> int:
+    """Mentions of a direct spin mutex in `text`.
+
+    Each line in `excluded` is skipped as many times as it is listed there, and no more: a
+    second copy of an excluded line counts.
+    """
+    remaining = Counter(excluded or {})
+    code = strip_code(text)
+    names = spin_names(code)
+    in_use = use_lines(code)
+    total = 0
+    for index, raw in enumerate(code.split("\n")):
+        line = raw.strip()
+        if not line:
+            continue
+        if remaining[line] > 0:
+            remaining[line] -= 1
+            continue
+        total += count_line(line, names, index in in_use)
+    return total
 
 
 def entry_digest(entry: dict) -> str:
@@ -114,10 +229,10 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def check_exclusions(root: Path, exclusions: dict, approved: frozenset[str]) -> tuple[list[str], dict[str, set[str]]]:
+def check_exclusions(root: Path, exclusions: dict, approved: frozenset[str]) -> tuple[list[str], dict[str, Counter[str]]]:
     """Returns the errors of the exclusion list and the excluded lines per file."""
     errors: list[str] = []
-    excluded: dict[str, set[str]] = {}
+    excluded: dict[str, Counter[str]] = {}
     seen: set[str] = set()
     for entry in exclusions.get("entries", []):
         name = entry.get("id", "<no id>")
@@ -139,7 +254,7 @@ def check_exclusions(root: Path, exclusions: dict, approved: frozenset[str]) -> 
                     "Remove the location (or the entry) from the list."
                 )
                 continue
-            excluded.setdefault(file, set()).add(line)
+            excluded.setdefault(file, Counter())[line] += 1
     return errors, excluded
 
 
@@ -202,13 +317,13 @@ def check(root: Path, base: str | None, approved: frozenset[str]) -> tuple[list[
 
     counts: dict[str, int] = {}
     for file in kernel_files(root):
-        count = count_text((root / file).read_text(encoding="utf-8"), excluded.get(file, set()))
+        count = count_text((root / file).read_text(encoding="utf-8"), excluded.get(file))
         if count:
             counts[file] = count
         allowed = baseline.get(file, 0)
         if base is not None:
             at_base = show(root, base, file)
-            base_count = count_text(at_base, excluded.get(file, set())) if at_base is not None else 0
+            base_count = count_text(at_base, excluded.get(file)) if at_base is not None else 0
             allowed = min(allowed, base_count)
         if count > allowed:
             errors.append(f"{file}: {count} direct spin::Mutex mention(s), {allowed} allowed. {FIX}")

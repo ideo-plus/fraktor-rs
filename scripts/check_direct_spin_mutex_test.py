@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -78,7 +79,8 @@ class CountTest(unittest.TestCase):
             "struct A { a: Mutex<u8>, b: spin::Mutex<u8> }",
             "fn f(g: MutexGuard<'_, u8>) {}",
         ])
-        self.assertEqual(gate.count_text(text, set()), 5)
+        # The grouped `use` names no path through `spin` and is not counted; its names are, where used.
+        self.assertEqual(gate.count_text(text), 3)
 
     def test_ignores_other_mutexes_comments_and_strings(self) -> None:
         text = "\n".join([
@@ -88,11 +90,41 @@ class CountTest(unittest.TestCase):
             '/// a doc that names spin::Mutex',
             'const S: &str = "spin::Mutex";',
         ])
-        self.assertEqual(gate.count_text(text, set()), 0)
+        self.assertEqual(gate.count_text(text), 0)
 
     def test_skips_the_excluded_lines(self) -> None:
         text = "a: spin::Mutex<u8>,\nb: spin::Mutex<u8>,"
-        self.assertEqual(gate.count_text(text, {"a: spin::Mutex<u8>,"}), 1)
+        self.assertEqual(gate.count_text(text, Counter({"a: spin::Mutex<u8>,": 1})), 1)
+
+    def test_a_second_copy_of_an_excluded_line_counts(self) -> None:
+        text = "a: spin::Mutex<u8>,\na: spin::Mutex<u8>,"
+        self.assertEqual(gate.count_text(text, Counter({"a: spin::Mutex<u8>,": 1})), 1)
+
+    def test_counts_the_names_a_glob_import_brings_in(self) -> None:
+        self.assertEqual(gate.count_text("use spin::*;\nstruct A { a: Mutex<u8> }\nfn f() { Mutex::new(0); }"), 2)
+
+    def test_counts_the_names_of_a_split_import_with_aliases(self) -> None:
+        text = "use spin::{\n  Mutex,\n  MutexGuard as Held,\n};\nstruct A { a: Mutex<u8>, b: Held<'_, u8> }"
+        self.assertEqual(gate.count_text(text), 2)
+
+    def test_counts_paths_through_spin_modules(self) -> None:
+        text = "use spin::mutex::Mutex;\nstruct A { a: Mutex<u8>, b: spin::mutex::Mutex<u8>, c: ::spin::MutexGuard<'_, u8> }"
+        self.assertEqual(gate.count_text(text), 4)
+
+    def test_a_bare_name_counts_only_when_it_came_from_spin(self) -> None:
+        text = "use spin::MutexGuard;\nuse critical_section::Mutex;\nstruct A { a: Mutex<u8>, b: MutexGuard<'_, u8> }"
+        self.assertEqual(gate.count_text(text), 2)
+
+    def test_ignores_block_comments_and_strings_across_lines(self) -> None:
+        text = "\n".join([
+            "/* spin::Mutex",
+            "   /* nested spin::Mutex */ spin::Mutex */",
+            'const S: &str = "a',
+            'spin::Mutex";',
+            'const R: &str = r#"spin::Mutex"#;',
+            "fn f<'a>(x: &'a u8) -> char { '\"' }",
+        ])
+        self.assertEqual(gate.count_text(text), 0)
 
     def test_test_files_are_not_kernel_code(self) -> None:
         for path in ("a/b_test.rs", "a/stage4b_tests.rs", "a/tests.rs", "a/tests/x.rs"):
