@@ -6,8 +6,8 @@
 ## 1. 位置づけと対象範囲
 
 - Lean 4 の証明はリポジトリの `tools/lean/` にまとめる。証明の対象ファイルまたは証明自体を変更した PR で、非必須ジョブとして検証を回す（Mathlib はキャッシュを利用する）。新しい Rust 対象を証明に追加する場合は、CI で確実に検査されるよう次の 3 点を同じ PR で登録する。
-  1. 新しい Rust 対象のファイルを `.github/workflows/lean-verify.yml` の `paths` に追加する
-  2. 同 workflow の Charon・Aeneas 抽出対象と生成先に新しい対象を追加する
+  1. 新しい Rust 対象のファイル（および Charon/Aeneas の抽出に含まれる依存ファイル）を `.github/workflows/lean-verify.yml` の `paths` に追加する
+  2. 同 workflow の Charon・Aeneas 抽出対象と生成先に新しい対象を追加し、再生成した Lean ファイルを `lake build` 前に証明側へコピーする（または証明が直接参照する場所へ生成する）
   3. `tools/lean/lakefile.lean` の `@[default_target]` が取り込むライブラリへ新しい証明モジュールを登録する
   - 出どころ：オーナー決定（2026-12-07、項目2276）、`.github/workflows/lean-verify.yml`、`tools/lean/lakefile.lean`
 - **対象にするもの**：判定のドメインモデル（値オブジェクト・規則を Rust の純粋な型と関数にしたもの）。`tools/` や `scripts/` の判定ロジックもドメインモデルを導入して証明対象にしてよい。
