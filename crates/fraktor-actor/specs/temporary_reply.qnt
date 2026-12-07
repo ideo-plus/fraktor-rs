@@ -23,6 +23,11 @@
 // close runs no ask timeout (LightArrayRevolverScheduler.scala L188-210), so a
 // pending address loses its deadline and stays pending past it, and a later
 // reply still completes it (#1452).
+// A reply to an ask's address once the ask has ended goes to dead letters,
+// one each, as PromiseActorRef.! sends it (AskSupport.scala L615-630, #2030).
+// askDeadLetters counts them. A scatter-gather's address sends a late reply
+// to dead letters through ScatterGatherReply.post, which this model does not
+// count.
 module temporary_reply {
   type Kind = Ask | Gather
 
@@ -49,7 +54,8 @@ module temporary_reply {
     watching: bool,
     notices: int,
     systemTerminated: bool,
-    deadlineSystemTerminated: bool
+    deadlineSystemTerminated: bool,
+    askDeadLetters: int
   }
 
   var s: ReplyState
@@ -58,7 +64,7 @@ module temporary_reply {
 
   pure val ask = {
     kind: Ask, layout: Local, now: 0, deadline: 0, timerKey: 0, outcome: Pending, replies: 0,
-    watching: false, notices: 0, systemTerminated: false, deadlineSystemTerminated: false
+    watching: false, notices: 0, systemTerminated: false, deadlineSystemTerminated: false, askDeadLetters: 0
   }
 
   pure val gather = { ...ask, kind: Gather, now: 10, deadline: 15, timerKey: 1 }
@@ -122,8 +128,12 @@ module temporary_reply {
     transition(updated, Advance({ reading: reading })),
   }
 
+  // A reply that finds an ask's address ended is one dead letter.
+  pure def lateReply(r: ReplyState): ReplyState =
+    if (r.kind == Ask) { ...r, askDeadLetters: r.askDeadLetters + 1 } else r
+
   action reply: bool =
-    transition(if (s.outcome == Pending) complete(s, Replied) else s, Reply)
+    transition(if (s.outcome == Pending) complete(s, Replied) else lateReply(s), Reply)
 
   action replyAt(reading: int): bool = all {
     s.kind == Gather,
@@ -246,15 +256,27 @@ module temporary_reply {
     s.deadlineSystemTerminated == (before.deadlineSystemTerminated or lastAction == TerminateDeadlineSystem),
   }
 
-  val invariant: bool = timerInvariant and transitionInvariant and noticeInvariant and systemInvariant
+  // Each reply that finds an ask's address ended is one dead letter, and
+  // nothing else is.
+  val askDeadLetterInvariant: bool =
+    s.askDeadLetters == before.askDeadLetters
+      + (if (lastAction == Reply and before.kind == Ask and before.outcome != Pending) 1 else 0)
+
+  val invariant: bool =
+    timerInvariant and transitionInvariant and noticeInvariant and systemInvariant and askDeadLetterInvariant
 
   // The ask's reply address.
 
   run askStopFromSystemTest = begin(ask, StartAsk)
     .then(watch).expect(s.watching and s.notices == 0)
     .then(stopFromSystem).expect(s.outcome == Stopped and s.replies == 1 and s.notices == 1 and invariant)
-    .then(reply).expect(s.outcome == Stopped and s.replies == 1 and s.notices == 1 and invariant)
+    .then(reply).expect(s.outcome == Stopped and s.replies == 1 and s.notices == 1 and s.askDeadLetters == 1 and invariant)
     .then(stopFromContext).expect(s.outcome == Stopped and s.replies == 1 and s.notices == 1 and invariant)
+
+  run askReplyAfterReplyTest = begin(ask, StartAsk)
+    .then(reply).expect(s.outcome == Replied and s.askDeadLetters == 0 and invariant)
+    .then(reply).expect(s.outcome == Replied and s.replies == 1 and s.askDeadLetters == 1 and invariant)
+    .then(reply).expect(s.askDeadLetters == 2 and invariant)
 
   run askStopFromContextTest = begin(ask, StartAsk)
     .then(watch)

@@ -721,17 +721,34 @@ impl ActorRef {
   ) -> (AskHandle, Option<R>) {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = Arc::new(TemporaryReply::new(AskSink { slot: slot.clone() }));
+    // The dead letters of the asked actor's system, where Pekko's
+    // `PromiseActorRef.!` sends what reaches the address once its promise is
+    // complete (`pattern/AskSupport.scala` L615-630, `provider.deadLetters`).
+    let dead_letters = self.system_tables().map(|system| system.dead_letters());
     let handler = {
       let reply = reply.clone();
-      move |_sender: &ActorRef, message: Message| {
+      let dead_letters = dead_letters.clone();
+      move |sender: &ActorRef, message: Message| {
         expire_if_due(&reply);
-        reply.finish(ReplyOutcome::Reply(message));
+        // A message that finds the ask complete while the address is still
+        // open goes to dead letters as it is (`alreadyCompleted`, L626-628).
+        if let Err(ReplyOutcome::Reply(message)) = reply.try_finish(ReplyOutcome::Reply(message)) {
+          if let Some(dead_letters) = &dead_letters {
+            dead_letters.send_message(message, sender.clone());
+          }
+        }
       }
     };
     let name = alloc::format!("{prefix}${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
     let root = self.path().root().clone();
     let path = Arc::new(ActorPath::from_root(root).with_child("temp").with_child(&name));
-    let fn_boundary = Arc::new(FunctionBoundary::new(Arc::new(handler)));
+    // Once the ask has ended its address is closed, and a message to it goes
+    // to dead letters naming the address, as a message to a stopped
+    // `PromiseActorRef` does (L616-618).
+    let fn_boundary = Arc::new(match dead_letters {
+      | Some(dead_letters) => FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters),
+      | None => FunctionBoundary::new(Arc::new(handler)),
+    });
     let route_reply = reply.clone();
     let system_route: SystemRoute = Arc::new(move |message, recipient| match message {
       | SystemMessage::Terminate => {
