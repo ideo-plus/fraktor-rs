@@ -81,7 +81,7 @@ impl From<String> for TimerKey { ... }
      self.schedule_once_erased(delay, &target.to_nothing(), Box::new(message))
    }
    ```
-- kernel 側 `ActorContextAdapter` では `#1335` の「やらないこと（#257 待ち）」に従い `unimplemented!("typed timers and schedule_once in kernel ActorContextAdapter await #257")` とする。
+- kernel 側 `ActorContextAdapter` では `#1335` の「やらないこと（#257 待ち）」に従い panic とし、実際の系での実装は #1967 で追う（差の一覧の一時的の行）。
 
 ---
 

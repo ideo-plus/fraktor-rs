@@ -178,7 +178,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   where
     T: Clone + Send + Sync,
   {
-    panic!("ActorContextAdapter::timer_scheduler awaits #257")
+    panic!("ActorContextAdapter::timer_scheduler is not implemented on the actor system yet (#1967)")
   }
 
   fn schedule_once_erased(
@@ -187,6 +187,6 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     _target: &ActorRef<Infallible>,
     _message: Arc<dyn Any + Send + Sync>,
   ) -> Arc<dyn Cancellable> {
-    panic!("ActorContextAdapter::schedule_once awaits #257")
+    panic!("ActorContextAdapter::schedule_once is not implemented on the actor system yet (#1967)")
   }
 }

@@ -228,24 +228,37 @@ fn actor_context_timers_replays_the_selected_runs() {
   }
 }
 
-#[test]
-fn actor_context_timers_rejects_single_timer_staying_active() {
-  let runs = runs(include_str!("actor_context_timers_single_timer_stays_active_traces.json"));
-  for (name, rows) in runs {
-    assert!(
-      replay(&rows).is_err(),
-      "mutant run {name} (single_timer_stays_active) must diverge from real BehaviorTestKit"
-    );
+/// Replays each run of a mutant and requires it to diverge first at the step
+/// the mutant changes, so a diverging step elsewhere does not count.
+fn assert_rejected_at(json: &str, mutant: &str, expected: &[(&str, &str)]) {
+  let runs = runs(json);
+  let names: Vec<&str> = expected.iter().map(|(run, _)| *run).collect();
+  assert_eq!(runs.keys().map(String::as_str).collect::<Vec<_>>(), names);
+  for (run, step) in expected {
+    match replay(&runs[*run]) {
+      | Ok(()) => panic!("mutant run {run} ({mutant}) must diverge from the real BehaviorTestKit"),
+      | Err(diverged) => assert_eq!(diverged.step, *step, "mutant run {run} ({mutant}) diverged elsewhere"),
+    }
   }
 }
 
 #[test]
+fn actor_context_timers_rejects_single_timer_staying_active() {
+  // A single timer is no longer active once it has sent; the mutant keeps it.
+  assert_rejected_at(
+    include_str!("actor_context_timers_single_timer_stays_active_traces.json"),
+    "single_timer_stays_active",
+    &[("singleTimerDeactivatesOnSendTest", "step 2 (sendTimer(\"k1\"))")],
+  );
+}
+
+#[test]
 fn actor_context_timers_rejects_cancelling_inactive_emitting_effect() {
-  let runs = runs(include_str!("actor_context_timers_cancel_inactive_emits_effect_traces.json"));
-  for (name, rows) in runs {
-    assert!(
-      replay(&rows).is_err(),
-      "mutant run {name} (cancel_inactive_emits_effect) must diverge from real BehaviorTestKit"
-    );
-  }
+  // Cancelling a key with no active timer records nothing; the mutant records a
+  // `TimerCancelled`.
+  assert_rejected_at(
+    include_str!("actor_context_timers_cancel_inactive_emits_effect_traces.json"),
+    "cancel_inactive_emits_effect",
+    &[("cancelInactiveIsNoopTest", "step 1 (cancelTimer(\"k1\"))")],
+  );
 }

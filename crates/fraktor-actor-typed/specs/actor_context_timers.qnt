@@ -12,7 +12,7 @@
 // - Every action (`startTimer`, `sendTimer`, `cancelTimer`, `cancelAllTimers`,
 //   `scheduleOnce`) is exercised by the `run` tests and reachable from `init`.
 // - What is NOT modeled here: real wall-clock scheduling in
-//   `ActorContextAdapter` (tracked by #257) and arbitrary key hash collisions.
+//   `ActorContextAdapter` (tracked by #1967) and arbitrary key hash collisions.
 module actor_context_timers {
   pure val Keys = Set("k1", "k2")
   // 0 = inactive, 1 = single, 2 = fixedDelay, 3 = fixedRate
