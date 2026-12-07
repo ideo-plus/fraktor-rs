@@ -78,8 +78,11 @@ fn expected_minimum() -> (Duration, &'static str) {
   }
 }
 
+// Pekko prints the warning through the `StandardOutLogger` while the system
+// is created (`ActorSystem.scala:985-996`), so no subscriber or sink of the
+// event stream receives it.
 #[test]
-fn a_raised_tick_warns_once_when_the_event_stream_is_installed() {
+fn a_raised_tick_warning_reaches_no_event_stream_or_sink() {
   let settings = SchedulerSettings::new(Duration::from_nanos(1)).with_error_on_tick_duration_verification_failed(false);
   let executor = executor_with(settings);
   let (minimum, warning) = expected_minimum();
@@ -94,7 +97,7 @@ fn a_raised_tick_warns_once_when_the_event_stream_is_installed() {
   install_event_stream(&executor, &handle);
   install_event_stream(&executor, &handle);
 
-  assert_eq!(*sink.warnings.lock().unwrap(), vec![warning.to_string()]);
+  assert!(sink.warnings.lock().unwrap().iter().all(|message| message != warning), "{:?}", sink.warnings);
 }
 
 #[test]

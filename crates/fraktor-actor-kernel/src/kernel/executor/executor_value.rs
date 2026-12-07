@@ -70,7 +70,7 @@ use crate::kernel::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
-    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, StandardOutLogger, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
     DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -124,6 +124,10 @@ static NEXT_SPAWN: AtomicU64 = AtomicU64::new(0);
 static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
 
 /// The cause name Pekko reports when `Kill` ends an actor.
+/// The log source of the system's own log lines without the system's name:
+/// Pekko's `getClass.getName` of `ActorSystemImpl` (`ActorSystem.scala:992-993`).
+const SYSTEM_LOG_SOURCE_PREFIX: &str = "org.apache.pekko.actor.ActorSystemImpl";
+
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
 
 /// The cause name Pekko reports when an actor leaves `Terminated` unhandled.
@@ -1117,7 +1121,6 @@ struct ExecutorState {
   scheduler_tick_duration: Duration,
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
-  tick_duration_warning: Option<String>,
   debug: DebugSettings,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
@@ -1458,6 +1461,14 @@ impl Executor {
     user_guardian_provided: bool,
   ) -> Self {
     let (scheduler_settings, tick_duration_warning) = scheduler_settings.verified();
+    if let Some(warning) = tick_duration_warning {
+      // Pekko's scheduler logs the adjusted tick while the system is being
+      // created, before any logger starts, so only the `StandardOutLogger`
+      // that `startStdoutLogger` subscribed first prints it
+      // (`ActorSystem.scala:985-996`, `LightArrayRevolverScheduler.scala:62-87`).
+      let source = format!("{SYSTEM_LOG_SOURCE_PREFIX}({})", root.root().name());
+      StandardOutLogger::print(&Warning::new(source, 0, &warning));
+    }
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let owner: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
@@ -1539,7 +1550,6 @@ impl Executor {
       dispatch_settings: DispatchSettings::default(),
       deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
-      tick_duration_warning,
       debug: DebugSettings::defaults(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
@@ -3210,12 +3220,8 @@ impl SharedTables {
   /// Installs the event stream the system publishes its own events to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
     self.dispatcher_task_executor.set_event_stream(stream.clone());
-    let (previous, tick_duration_warning) =
-      self.inner.with(|s| (s.event_stream.replace(stream), s.tick_duration_warning.take()));
+    let previous = self.inner.with(|s| s.event_stream.replace(stream));
     drop(previous);
-    if let Some(warning) = tick_duration_warning {
-      self.publish_warning(&self.root_guardian, &warning);
-    }
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
