@@ -4963,6 +4963,16 @@ impl SharedTables {
   }
 
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) -> Result<(), ConfigurationException> {
+    let endpoint = Arc::clone(&pool.endpoint);
+    endpoint.hold_until_started(head);
+    let started = self.start_held_pool_routees(head, pool);
+    endpoint.started();
+    started
+  }
+
+  /// Starts the first routees of `pool` and runs its initial resize, while
+  /// its endpoint holds what is sent to the pool.
+  fn start_held_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) -> Result<(), ConfigurationException> {
     let mut initial_routees = Vec::with_capacity(pool.routees.len());
     for PreparedRoutee { path, props, mailbox: (capacities, mailbox) } in pool.routees {
       let routee_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));

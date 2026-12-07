@@ -60,6 +60,9 @@ pub(crate) struct RoutedEndpoint {
   router: LockCell<Arc<Router>>,
   dead_letters: ActorRef,
   resizable: Option<ResizablePool>,
+  /// The pool and the normal messages sent to it while it starts its
+  /// routees, with their senders, or `None` once it has started.
+  starting: LockCell<Option<(ActorRef, Vec<(Message, ActorRef)>)>>,
 }
 
 impl RoutedEndpoint {
@@ -83,7 +86,8 @@ impl RoutedEndpoint {
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
     let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
     let router = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::router", Arc::new(router));
-    Self { head_mailbox, buffer_until_idle, router, dead_letters, resizable: None }
+    let starting = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::starting", None);
+    Self { head_mailbox, buffer_until_idle, router, dead_letters, resizable: None, starting }
   }
 
   /// Returns this endpoint for a pool resized by `resizer`.
@@ -190,6 +194,58 @@ impl RoutedEndpoint {
   /// A running router sends management messages to the head and routes normal
   /// messages directly after releasing the router lock.
   pub(crate) fn send_message(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
+    let (message, sender) = if Self::is_management_message(&message) {
+      (message, sender)
+    } else {
+      let unheld = self.starting.with(|starting| match starting {
+        | Some((_, held)) => {
+          held.push((message, sender));
+          None
+        },
+        | None => Some((message, sender)),
+      });
+      let Some(unheld) = unheld else {
+        return;
+      };
+      unheld
+    };
+    self.send_started(recipient, message, sender);
+  }
+
+  /// Holds the normal messages sent from now until [`started`](Self::started),
+  /// while the pool starts its routees and runs its initial resize.
+  ///
+  /// Mirrors the `UnstartedCell` that queues what is sent to a router until
+  /// `RoutedActorCell.start` has returned, `preSuperStart` included, and
+  /// `replaceWith` hands the queue to the started cell
+  /// (`RepointableActorRef.scala:112-133`).
+  pub(crate) fn hold_until_started(&self, pool: &ActorRef) {
+    let held = (pool.clone(), Vec::new());
+    let previous = self.starting.with(|starting| starting.replace(held));
+    drop(previous);
+  }
+
+  /// Sends on, in their order, the messages held since
+  /// [`hold_until_started`](Self::hold_until_started), and stops holding.
+  /// The messages are sent outside the lock; one sent meanwhile is held and
+  /// sent after them.
+  pub(crate) fn started(&self) {
+    loop {
+      let (batch, finished) = self.starting.with(|starting| match starting {
+        | Some((pool, held)) if !held.is_empty() => (Some((pool.clone(), core::mem::take(held))), None),
+        | _ => (None, starting.take()),
+      });
+      drop(finished);
+      let Some((pool, batch)) = batch else {
+        return;
+      };
+      for (message, sender) in batch {
+        self.send_started(&pool, message, sender);
+      }
+    }
+  }
+
+  fn send_started(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
     let envelope = Envelope::without_recipient(message, sender);
     let result = if Self::is_management_message(envelope.message()) {
       Mailbox::send(&self.head_mailbox, envelope).map(|()| None)

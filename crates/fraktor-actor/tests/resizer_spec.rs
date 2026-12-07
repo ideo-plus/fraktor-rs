@@ -41,8 +41,9 @@ use fraktor_actor_kernel::kernel::{
     },
     Actor, ActorContext, ActorCreationError, FromConfig, PoolKind, Props, RouterConfig,
   },
+  actor_path::ActorPath,
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
+  actor_system::{ActorSystem, WeakActorSystem},
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
   setup::ActorSystemSetup,
@@ -476,4 +477,61 @@ fn a_pool_whose_resizer_throws_in_the_initial_resize_is_refused() {
     RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: false })
   });
   assert!(outcome.contains("configuration problem while creating"), "{outcome}");
+}
+
+/// A resizer that, in the initial resize, sends its own pool `latch` before
+/// asking for two routees.
+struct SendingResizer {
+  system: WeakActorSystem,
+  latch: Latch,
+}
+
+impl Resizer for SendingResizer {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    message_counter == 0
+  }
+
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    let path = ActorPath::from_string("pekko://ResizerSpec/user/parent/router").expect("a valid path");
+    let pool = self.system.resolve_actor_ref(&path);
+    pool.tell(self.latch.clone(), pool.clone());
+    2 - i32::try_from(current_routees.len()).expect("a small pool")
+  }
+}
+
+/// Creates the pool of [`SendingResizer`] with `context.actor_of`.
+struct SendingParent {
+  latch: Latch,
+}
+
+impl Actor for SendingParent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let resizer = SendingResizer { system: context.system(), latch: self.latch.clone() };
+    let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
+    context.actor_of(Props::new(|| TestActor).with_router(pool), "router").expect("the pool is created");
+  }
+}
+
+// The original's router is an `UnstartedCell` until `RoutedActorCell.start`,
+// `preSuperStart` included, has returned, and what is sent to it meanwhile is
+// queued and routed once the started cell replaces it
+// (`RepointableActorRef.scala:112-133`). A message the initial resize sends
+// to its pool therefore reaches a routee the resize made.
+#[test]
+fn a_message_sent_to_a_child_pool_in_its_initial_resize_reaches_a_routee() {
+  let mut system = system();
+  let latch = Latch::default();
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let latch = latch.clone();
+        move || SendingParent { latch: latch.clone() }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  parent.tell(1_u32, system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(latch.count(), 1, "the message the resize sent reached a routee");
 }

@@ -5297,6 +5297,9 @@ nodes:
     - test: a_pool_whose_resizer_throws_in_the_initial_resize_is_refused
       kind: auxiliary
       reason: "#1357 で追加した、初期の resize で isTimeForResize か resize が投げる利用者の resizer を持つ Pool が、ConfigurationException で生成を断られることを確かめる補助試験（ResizablePoolCell.preSuperStart・ActorRefProvider.scala:745-762）。"
+    - test: a_message_sent_to_a_child_pool_in_its_initial_resize_reaches_a_routee
+      kind: auxiliary
+      reason: "#1357 で追加した、context.actor_of で作る Pool の初期の resize の間にその Pool へ送った通常のメッセージが、捨てられずに resize の後の routee に届くことを確かめる補助試験（RepointableActorRef.point の UnstartedCell の待ち行列）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala
   name: actor-tests:ResolvConfParserSpec
