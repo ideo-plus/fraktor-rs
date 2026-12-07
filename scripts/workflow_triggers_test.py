@@ -757,6 +757,17 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
             git("add", ".")
             git("commit", "-q", "-m", "rust")
             self.assertIn("specs=false", run("--event", "pull_request", "--base-ref", "main"))
+            # A spec whose name git quotes in --name-only output (a double
+            # quote, a newline) still counts; the quoted name ends in `"`.
+            git("checkout", "-q", "-b", "quoted", "main~1")
+            Path(repo, 'q"uote.qnt').write_text("module q {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "quoted spec")
+            quoted = subprocess.run(["git", "-c", "core.quotepath=false", "diff", "--name-only", "HEAD^1", "HEAD"],
+                                    cwd=repo, check=True, capture_output=True, text=True).stdout
+            self.assertTrue(quoted.strip().endswith('.qnt"'), quoted)
+            self.assertIn("specs=true", run("--event", "pull_request", "--base-ref", "main"))
+            git("checkout", "-q", "plain")
             # Without the group's base the merge group runs every part.
             self.assertIn("specs=true", run("--event", "merge_group"))
             # A merge group of two PRs: the base is two commits back, so the

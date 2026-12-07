@@ -64,10 +64,10 @@ def choose(event: str, base_ref: str, paths: list[str]) -> list[dict]:
 
 def git_diff(base: str) -> list[str]:
     out = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, "HEAD"],
+        ["git", "diff", "-z", "--name-only", "--no-renames", base, "HEAD"],
         check=True, capture_output=True, text=True,
     ).stdout
-    return [line for line in out.splitlines() if line]
+    return [path for path in out.split("\0") if path]
 
 
 def changed_paths(merge_group_base: str) -> list[str] | None:
