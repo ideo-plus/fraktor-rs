@@ -94,6 +94,10 @@ def test_a_triple_quoted_string_outside_a_name_is_read() -> None:
     assert read == ({("A must", "x"), ("A must", "y")}, None), read
     interpolated = _spec('    "x" in { conf(s"""a = ${value("k")} b = ${1 + 2}""") }\n    "y" in {}\n')
     assert _read(interpolated) == ({("A must", "x"), ("A must", "y")}, None), _read(interpolated)
+    braces = _spec('    "x" in { val s = s"""${"{"}""" }\n    "y" in {}\n')
+    assert _read(braces) == ({("A must", "x"), ("A must", "y")}, None), _read(braces)
+    unprefixed = _spec('    "x" in { val pattern = """${""" }\n    "y" in {}\n')
+    assert _read(unprefixed) == ({("A must", "x"), ("A must", "y")}, None), _read(unprefixed)
 
 
 def test_a_triple_quote_in_a_comment_or_a_plain_string_is_not_a_delimiter() -> None:

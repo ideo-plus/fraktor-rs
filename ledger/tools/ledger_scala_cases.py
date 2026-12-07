@@ -109,21 +109,38 @@ def _skip_blank_and_comments(text, i):
 def _open_interpolation(text, start, end):
     """Whether an interpolated expression `${` opened in text[start:end] is still open at end.
 
-    Then the `\"\"\"` at end is a string inside the expression, not the close of the outer string.
+    Then the `\"\"\"` at end is a string inside the expression, not the close of the outer
+    string. Braces inside the expression's own string and character literals are not counted.
     """
     i = start
     while True:
         i = text.find("${", i, end)
         if i < 0:
             return False
-        depth = 0
-        for j in range(i + 1, end):
+        depth, j = 0, i + 1
+        while j < end:
+            if text[j] == '"':
+                j = _plain_string_end(text, j, end)
+                continue
+            char = _CHAR_LITERAL.match(text, j, end)
+            if char:
+                j = char.end()
+                continue
             depth += {"{": 1, "}": -1}.get(text[j], 0)
+            j += 1
             if depth == 0:
-                i = j + 1
                 break
-        else:
+        if depth > 0:
             return True
+        i = j
+
+
+def _plain_string_end(text, i, end):
+    """The index just past the plain string literal that opens at text[i] (bounded by end)."""
+    j = i + 1
+    while j < end and text[j] not in '"\n':
+        j += 2 if text[j] == "\\" else 1
+    return min(j + 1, end)
 
 
 def _blank_triple_quoted(text):
@@ -150,7 +167,8 @@ def _blank_triple_quoted(text):
                 return text, f"line {text.count(chr(10), 0, i) + 1}: a triple-quoted string that is not closed"
             while text.startswith('"', close + 3):
                 close += 1
-            if _open_interpolation(text, i + 3, close):
+            interpolated = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            if interpolated and _open_interpolation(text, i + 3, close):
                 return text, (f"line {text.count(chr(10), 0, i) + 1}: "
                               "a triple-quoted string inside an interpolated expression")
             if _AFTER_TRIPLE.match(text, _skip_blank_and_comments(text, close + 3)):
@@ -160,10 +178,7 @@ def _blank_triple_quoted(text):
             i = close + 3
             continue
         elif text[i] == '"':
-            end = i + 1
-            while end < len(text) and text[end] not in '"\n':
-                end += 2 if text[end] == "\\" else 1
-            end = min(end + 1, len(text))
+            end = _plain_string_end(text, i, len(text))
         elif char := _CHAR_LITERAL.match(text, i):
             end = char.end()
         else:
