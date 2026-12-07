@@ -712,10 +712,7 @@ mod bounded_blocking_queue {
       let events = self.events();
       let mut remaining = events.iter();
       for wanted in expected {
-        assert!(
-          remaining.any(|event| event == wanted),
-          "{events:?} did not contain all of {expected:?} in sequence"
-        );
+        assert!(remaining.any(|event| event == wanted), "{events:?} did not contain all of {expected:?} in sequence");
       }
     }
   }
@@ -872,7 +869,11 @@ mod bounded_blocking_queue {
     take.assert_not_completed();
     context.queue.put(String::from("a"));
     assert_eq!(take.result(), "a");
-    context.assert_events_in_sequence(&[QueueEvent::AwaitNotEmpty, QueueEvent::Offer(String::from("a")), QueueEvent::Poll]);
+    context.assert_events_in_sequence(&[
+      QueueEvent::AwaitNotEmpty,
+      QueueEvent::Offer(String::from("a")),
+      QueueEvent::Poll,
+    ]);
   }
 
   // take must: check the backing queue size before polling

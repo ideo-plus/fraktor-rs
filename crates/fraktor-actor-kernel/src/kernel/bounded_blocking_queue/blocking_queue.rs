@@ -199,7 +199,8 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
     let mut held = self.hold();
     loop {
       if !held.get().is_empty() {
-        let element = held.get_mut().poll().expect("requirement failed: a backing queue that is not empty gives an element");
+        let element =
+          held.get_mut().poll().expect("requirement failed: a backing queue that is not empty gives an element");
         self.not_full.signal();
         return element;
       }
