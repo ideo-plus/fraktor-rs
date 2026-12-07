@@ -33,12 +33,16 @@ jobs:
     timeout-minutes: 15
     outputs:
       changed: ${{ steps.render.outputs.changed }}
-      main: ${{ steps.render.outputs.main }}
+      main: ${{ steps.pin.outputs.main }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           persist-credentials: false
+      # 原典の準備（npm ci の install script）より前に、作り直す main のコミットを記録する。
+      - name: Pin the main commit
+        id: pin
+        run: echo "main=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v6
       - name: Pekko source
         run: bash tools/pekko-source/prepare_pekko_source.sh
@@ -47,7 +51,6 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          echo "main=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           {
             echo "## 原典の Spec の移植の不足（#1263・#1416）"
             echo
