@@ -310,6 +310,37 @@ class ShardBalancingTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(out.read_text())["specs"], [entry])
 
+    def manifest(self, *extra):
+        out = self.root / "out/manifest.json"
+        self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(out), *extra]), 0)
+        return {e["spec"]: e for e in json.loads(out.read_text())["specs"]}
+
+    def test_the_cutoff_stops_a_spec_no_sooner_than_it_and_keeps_longer_guidelines(self):
+        for stem, timeout in (("fast", 60), ("slow", 300), ("unset", None)):
+            entry = self._entry(stem, 60, 90)
+            entry["timeout_sec"] = timeout
+            write(self.root, f"{mbt_registry.QUINT_DIR}/{stem}.json", entry)
+        cut = self.manifest("--cutoff-sec", "120")
+        self.assertEqual({spec.split("/")[-1]: e["timeout_sec"] for spec, e in cut.items()},
+                         {"fast.qnt": 120, "slow.qnt": 300, "unset.qnt": 120})
+        registered = self.manifest()
+        self.assertEqual(registered["crates/c/specs/fast.qnt"]["timeout_sec"], 60)
+        for spec, entry in cut.items():
+            self.assertEqual({k: v for k, v in entry.items() if k != "timeout_sec"},
+                             {k: v for k, v in registered[spec].items() if k != "timeout_sec"})
+
+    def test_the_cutoff_keeps_the_shards(self):
+        for index in range(6):
+            write(self.root, f"{mbt_registry.QUINT_DIR}/s{index}.json", self._entry(f"s{index}", 60 * (index + 1), 90))
+        for shard in range(4):
+            extra = ["--shard", str(shard), "--shards", "4"]
+            self.assertEqual(sorted(self.manifest(*extra)), sorted(self.manifest(*extra, "--cutoff-sec", "120")))
+
+    def test_a_cutoff_below_one_second_fails(self):
+        write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", self._entry("s", 60, 90))
+        out = self.root / "out/manifest.json"
+        self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(out), "--cutoff-sec", "0"]), 1)
+
     def test_invalid_shard_arguments_fail(self):
         write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", self._entry("s", 60, 90))
         out = self.root / "out/manifest.json"
