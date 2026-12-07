@@ -67,6 +67,9 @@ UNREADABLE = [
     ("a triple-quoted string inside an interpolated expression",
      _spec('    "x" in { val s = s"""${\n      """ignored\n      "fake" in {}\n      ignored"""\n    }"""; () }\n'
            '    "y" in {}\n'), "line 3:"),
+    ("a triple-quoted string inside an expression of an interpolator ending in $",
+     _spec('    "x" in { val s = s$"""${\n      """ignored\n      "fake" in {}\n      ignored"""\n    }"""; () }\n'
+           '    "y" in {}\n'), "line 3:"),
     ("two cases on one line", _spec('    "x" in {}; "y" in {}\n'), "line 3:"),
     ("a case declared twice", _spec('    "x" in {}\n    "x" in {}\n'), "a case declared twice"),
     ("a TCK verification that inherits its cases",

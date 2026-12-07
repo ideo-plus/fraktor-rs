@@ -167,7 +167,7 @@ def _blank_triple_quoted(text):
                 return text, f"line {text.count(chr(10), 0, i) + 1}: a triple-quoted string that is not closed"
             while text.startswith('"', close + 3):
                 close += 1
-            interpolated = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            interpolated = i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_$")
             if interpolated and _open_interpolation(text, i + 3, close):
                 return text, (f"line {text.count(chr(10), 0, i) + 1}: "
                               "a triple-quoted string inside an interpolated expression")
