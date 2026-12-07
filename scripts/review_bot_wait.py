@@ -197,12 +197,23 @@ def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
 
 
 def held_since(statuses: list[dict], runs: list[CheckRun]) -> datetime | None:
-    """When the head's hold began, if its latest Check unresolved comments is pending: its push, or the hold."""
-    latest = next((status for status in statuses if status.get("context") == CONTEXT), None)
-    if not latest or latest.get("state") != "pending":
+    """When the head's hold began, if its latest Check unresolved comments is pending.
+
+    That is the push, or without a started check run the first of the pending
+    statuses posted in a row (newest first, as the API lists them), so posting
+    the hold again does not move the limit.
+    """
+    holds = []
+    for status in statuses:
+        if status.get("context") != CONTEXT:
+            continue
+        if status.get("state") != "pending":
+            break
+        holds.append(datetime.fromisoformat(status["created_at"].replace("Z", "+00:00")))
+    if not holds:
         return None
     started = [run.started_at for run in runs if run.started_at is not None]
-    return min(started) if started else datetime.fromisoformat(latest["created_at"].replace("Z", "+00:00"))
+    return min(started) if started else min(holds)
 
 
 def held_too_long(statuses: list[dict], runs: list[CheckRun], limit: timedelta, now: datetime) -> bool:
@@ -217,11 +228,8 @@ def held_within_limit(statuses: list[dict], runs: list[CheckRun], limit: timedel
 
 def select(args: argparse.Namespace, now: datetime) -> int:
     """The PRs a schedule refreshes: those held past the limit (`held`), or all but those still held (`unheld`)."""
-    prs = json.loads(gh("pr", "list", "--repo", args.repo, "--base", "main", "--state", "open", "--limit", "257",
-                        "--json", "number,headRefOid"))
-    if len(prs) > 256:
-        print("::error::More than 256 open main PRs exceed the Actions matrix limit.")
-        return 1
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{args.repo}/pulls?state=open&base=main&per_page=100"))
+    prs = [{"number": pr["number"], "headRefOid": pr["head"]["sha"]} for page in pages for pr in page]
     limit = timedelta(minutes=args.limit_minutes)
     keep = held_too_long if args.which == "held" else (lambda *a: not held_within_limit(*a))
     numbers = []
@@ -231,6 +239,9 @@ def select(args: argparse.Namespace, now: datetime) -> int:
         if keep(statuses, check_runs(args.repo, sha), limit, now):
             numbers.append(str(pr["number"]))
     print(f"PRs to refresh ({args.which}): {', '.join(numbers) or 'none'}")
+    if len(numbers) > 256:
+        print("::error::More than 256 PRs to refresh exceed the Actions matrix limit.")
+        return 1
     write_output("numbers", json.dumps(numbers, separators=(",", ":")))
     return 0
 

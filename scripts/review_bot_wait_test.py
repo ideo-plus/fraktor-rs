@@ -152,6 +152,47 @@ class NoCheckRunYet(unittest.TestCase):
         self.assertTrue(held_too_long(pending, [], LIMIT, at("14:06:41")))
 
 
+class RepostedHold(unittest.TestCase):
+    """CodeRabbit on #1965: posting the hold again on the same head must not move the limit."""
+
+    def test_the_first_of_the_pending_statuses_in_a_row_dates_the_hold(self):
+        statuses = [{"context": review_bot_wait.CONTEXT, "state": "pending", "created_at": "2026-12-07T13:50:00Z"},
+                    {"context": "other", "state": "success", "created_at": "2026-12-07T13:40:00Z"},
+                    {"context": review_bot_wait.CONTEXT, "state": "pending", "created_at": "2026-12-07T13:00:00Z"},
+                    {"context": review_bot_wait.CONTEXT, "state": "success", "created_at": "2026-12-07T12:00:00Z"}]
+        self.assertTrue(held_too_long(statuses, [], LIMIT, at("14:10:00")))
+        self.assertFalse(review_bot_wait.held_within_limit(statuses, [], LIMIT, at("14:10:00")))
+
+
+class Select(unittest.TestCase):
+    """CodeRabbit on #1965: every open PR is read, and the matrix limit counts the selected ones."""
+
+    def run_select(self, count, held):
+        def fake_gh(*args):
+            path = args[-1]
+            if "/pulls?" in path:
+                prs = [{"number": n, "head": {"sha": f"{n:040x}"}} for n in range(1, count + 1)]
+                return json.dumps([prs[i:i + 100] for i in range(0, len(prs), 100)])
+            if "/statuses" in path:
+                n = int(path.split("/commits/")[1].split("/")[0], 16)
+                state = "pending" if n in held else "success"
+                return json.dumps([{"context": review_bot_wait.CONTEXT, "state": state, "created_at": "2026-12-07T12:00:00Z"}])
+            return json.dumps([{"check_runs": []}])
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out"
+            with mock.patch.object(review_bot_wait, "gh", fake_gh), \
+                    mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
+                args = review_bot_wait.main.__globals__["argparse"].Namespace(repo="o/r", limit_minutes=60, which="held")
+                code = review_bot_wait.select(args, at("14:00:00"))
+            return code, (output.read_text(encoding="utf-8") if output.exists() else "")
+
+    def test_a_held_pr_past_the_257th_is_selected(self):
+        code, written = self.run_select(300, {299})
+        self.assertEqual(code, 0)
+        self.assertIn('numbers=["299"]', written)
+
+
 class Fallback(unittest.TestCase):
     pending = [{"context": review_bot_wait.CONTEXT, "state": "pending", "created_at": "2026-12-07T13:20:00Z"}]
 
