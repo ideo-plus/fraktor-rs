@@ -37,3 +37,26 @@
 ## 登録
 
 - `quint-verify/fsm_transition.json`（既存・1 件 1 ファイル）を継続使用（`spec`・`main`・`invariant` 変更なし）。
+
+## 見直しと MBT への接続（claude / claude-opus-5-5）
+
+- **恒真でないか**：追加の不変条件のうち `nextStateDataClearedAfterTransition` と `unstashedDeliveredInNewState` は、正しい手では常に成り立ち、バグの action（`tickBugLeaksNextData`・`unstashBugOldState`）でだけ破れる。そのため、quint test の負の対照の run に加え、Rust の再生でも、この2つの action を `tick`・`unstashAndGoto` に差し替えた変異を退けることを確かめた（下記）。
+- **本番の関数との対応**：fraktor の `Fsm` は、遷移の次のデータを `on_transition_with_data` の引数として渡し、遷移のあとは持たない。`ActorContext::stash`・`unstash_all` は、退避したメッセージを mailbox の先頭へ戻す。
+- **仕様の直し（#1546 の見直し）**：再生では、退避から戻したメッセージを `run_one` で1通ずつ渡し、listener の停止の知らせを `run_until_idle` で処理する。そのため、知らせと戻したメッセージが同時に待つと、知らせの処理が戻したメッセージまで渡してしまう。そこで、両方が同時に待つ経路をモデルから外した。戻したメッセージが待つ間は、`stopListener` と、止まった listener への `subscribe` を取らない。知らせが待つ間は、`unstashAndGoto` を取らない。原典では、知らせ（system message）は戻したメッセージより先に処理されるので、外した経路の振る舞いは原典の順と食い違わない。
+- **検査の大きさ**：Apalache は 5 手で約9秒、8 手で約18秒（`quint-verify/fsm_transition.json` の上限 60 秒・90 秒の半分を下回る）。quint-connect の乱択（seed 0x194、200 本×30 手）では、`stashWork` が195本、`unstashAndGoto` が118本、`deliverUnstashed` が69本の trace に現れる。
+
+### Rust の再生
+
+既存の `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition_mbt_test.rs`（quint-connect）を広げた。機械のデータを `Arc<i32>` にし、遷移で他方の数に替える。`Work(n)` は状態0で退避して `stay`、状態1で受けた番号と状態を記録する。`"go"` は `unstash_all` して状態1へ移る。次の値を比べる。
+
+- `on_transition_with_data` が最後に見た前後のデータ
+- 次のデータが遷移のあとも残るか（次のデータの強い参照が、機械の今のデータのほかにもあるか）
+- 状態1で受けた退避メッセージの列
+- 状態0で受けたことがあるか
+
+変異は既存の2つに次の2つを足した。
+
+- `next-state-data-leaks`（`tick` を `tickBugLeaksNextData` に）
+- `unstash-in-old-state`（`unstashAndGoto` を `unstashBugOldState` に）
+
+登録は `mbt-replays/fsm-transition.json`・`fsm-transition-mutants.json`（CI の quint ジョブの quint-connect MBT）。

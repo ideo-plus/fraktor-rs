@@ -64,6 +64,9 @@ module fsm_transition {
   }
 
   action subscribe(l: int): bool = all {
+    // Watching a stopped listener again enqueues its notice: not while an
+    // unstashed message waits (see `stopListener`).
+    not(gone.contains(l)) or mailbox.length() == 0,
     listeners' = listeners.union(Set(l)),
     if (gone.contains(l)) all {
       // Already stopped and its notice processed: watching it again
@@ -120,8 +123,16 @@ module fsm_transition {
     lastAction' = Unsubscribe,
   }
 
+  // A listener stops only while no unstashed message waits, and the machine
+  // unstashes only while no stop notice waits (see `unstashAndGoto` and
+  // `subscribe`): the replay delivers an unstashed message alone with
+  // `run_one`, and processes a notice with `run_until_idle`, which would
+  // deliver the unstashed messages too. Pekko handles the notice, a system
+  // message, before them anyway; the model only leaves out the schedules
+  // where both wait (#1546).
   action stopListener(l: int): bool = all {
     listeners.contains(l),
+    mailbox.length() == 0,
     pending' = pending.union(Set(l)),
     state' = state,
     stateData' = stateData,
@@ -252,6 +263,7 @@ module fsm_transition {
   action unstashAndGoto = all {
     state == 0,
     stash.length() > 0,
+    pending == Set(),
     lastFrom' = 0,
     lastTo' = 1,
     state' = 1,
