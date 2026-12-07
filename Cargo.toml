@@ -4,6 +4,7 @@ members = [
     "crates/fraktor-actor-adaptor-std",
     "crates/fraktor-actor-adaptor-tokio",
     "crates/fraktor-actor-kernel",
+    "crates/fraktor-actor-kernel-domain",
     "crates/fraktor-actor-port",
     "crates/fraktor-actor-typed",
     "crates/fraktor-testkit",

@@ -366,6 +366,87 @@ class EvidencePolicyTests(unittest.TestCase):
                     self.assertIn("libtest のフィルタで外れる", result.stdout)
                     self.assertIn(f"`{missing}`。`cargo test --features std`", gate_result.stderr)
 
+    def test_pr_time_pending_evidence_passes_and_rejects_regression_or_missing_structure(self):
+        target = self.targets["bug-430"]
+        orig = json.loads(json.dumps(target["evidence"]))
+        target["evidence"] = {
+            "operation": target["evidence"]["operation"],
+            "observation": target["evidence"]["observation"],
+            "pending": {
+                "reach": "CI URL はマージ後に埋める",
+                "quint": "CI URL はマージ後に埋める",
+                "rust": "CI URL はマージ後に埋める",
+                "before_fix": "CI URL はマージ後に埋める",
+            },
+        }
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # Missing operation/observation still fails even with pending, and detail marks 未充足
+        op = target["evidence"].pop("operation")
+        missing_op = self.report("--enforce")
+        self.assertEqual(missing_op.returncode, 1)
+        self.assertNotIn("（未測）", missing_op.stdout)
+        target["evidence"]["operation"] = op
+
+        # Missing .qnt structure still fails even with pending, and detail marks 未充足
+        saved_run = target["run"]
+        target["run"] = "noSuchRunTest"
+        missing_run = self.report("--enforce")
+        self.assertEqual(missing_run.returncode, 1)
+        self.assertNotIn("（未測）", missing_run.stdout)
+        target["run"] = saved_run
+
+        # Once required evidence URLs are filled without tracking_issue, pending before_fix must fail
+        self.write_targets()
+        self.base = self.snapshot()
+        target["evidence"]["reach"] = orig["reach"]
+        target["evidence"]["quint"] = orig["quint"]
+        target["evidence"]["rust"] = orig["rust"]
+        target["evidence"]["pending"] = {"before_fix": "まだ未測"}
+        filled = self.report("--enforce")
+        self.assertEqual(filled.returncode, 1, filled.stdout + filled.stderr)
+        self.assertIn("修正前の失敗の証跡か、未測の理由と追跡先が必要", filled.stdout)
+
+    def test_regressing_recorded_ci_url_to_pending_fails(self):
+        self.write_targets()
+        self.base = self.snapshot()
+        target = self.targets["bug-430"]
+        target["evidence"].pop("reach")
+        target["evidence"]["pending"] = {"reach": "URL を消して pending に戻す後退"}
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_prefer_merge_parent_uses_first_parent_on_test_merge(self):
+        # Simulate a stale event base SHA while main advanced with a tracked gap target
+        stale_base = self.base
+        target = self.targets["bug-430"]
+        target["evidence"].pop("reach")
+        target["tracking_issue"] = 923
+        self.write_targets()
+        main_with_gap = self.snapshot()
+        git(self.root, "checkout", "-q", "-b", "topic", stale_base)
+        self.write("README_TOPIC.txt", "topic change\n")
+        topic_head = self.snapshot()
+        git(self.root, "checkout", "-q", main_with_gap)
+        git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "merge", "--no-ff", "-qm", "test merge", topic_head)
+        # Without --prefer-merge-parent against stale_base, bug-430 looks newly added and fails
+        stale = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/report_qnt_gaps.py"),
+             "--root", str(self.root), "--base", stale_base, "--enforce"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
+        # With --prefer-merge-parent, HEAD^1 (main_with_gap) is used and tracked baseline gap passes
+        merged = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/report_qnt_gaps.py"),
+             "--root", str(self.root), "--base", stale_base, "--prefer-merge-parent", "--enforce"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        self.assertIn(main_with_gap, merged.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
