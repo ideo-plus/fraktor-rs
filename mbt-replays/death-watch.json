@@ -12,7 +12,6 @@
     "allActionsWitnessTest": "入力を、配送とその処理のあいだに挟む run。executor は一度に処理するので、この順を作れない（quint test が検査する）",
     "closedWatchAsNormalTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "deliverDwnAfterUnwatchTest": "壊れたモードかつ配送の前に unwatch を挟む run（quint test が検査する）",
-    "deliverExternalDwnWhileTerminatedQueuedTest": "壊れたモードかつ配送と処理のあいだに外部 DWN を挟む run（quint test が検査する）",
     "doubleDwnTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "dwnAsDeadLetterTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "ignoreDwnIfNotWatchingTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
