@@ -106,6 +106,9 @@ class OtherTargetTest(unittest.TestCase):
         for observed in (link_common.MISSING, link_common.DUPLICATE, link_common.LINKS_CONFLICT,
                          link_common.LINK_FAILED, link_common.BUILD_FAILED):
             self.assertEqual(check.link_outcome(observed), observed)
+        # Cursor Bugbot on #1999: a link error with a detail after its kind did not link.
+        also = f"{link_common.LINK_FAILED}: also names __fraktor_actor_port_deadline_timer_v0_2_0"
+        self.assertEqual(check.link_outcome(also), also)
 
     def test_the_other_target_is_linked_only(self):
         scenario = link_common.Scenario("x", (), ("example1",), "std", kind="deadline")

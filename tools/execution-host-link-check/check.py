@@ -199,8 +199,12 @@ NOT_LINKED = (MISSING, DUPLICATE, LINKS_CONFLICT, LINK_FAILED, BUILD_FAILED)
 
 
 def link_outcome(observed: str) -> str:
-    """What the link came to, from a row's observed value: anything that ran, or ran wrongly, linked."""
-    return observed if observed in NOT_LINKED else LINKED
+    """What the link came to, from a row's observed value: anything that ran, or ran wrongly, linked.
+
+    A link error can carry a detail after its kind (`link failed without naming
+    the symbol: also names ...`), so the kind is matched at the start.
+    """
+    return observed if observed.startswith(NOT_LINKED) else LINKED
 
 
 def other_target(scenario: Scenario, target: str) -> Scenario:
