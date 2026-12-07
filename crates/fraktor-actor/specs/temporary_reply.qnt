@@ -26,6 +26,11 @@
 module temporary_reply {
   type Kind = Ask | Gather
 
+  // Where the routee lives: with the pool (Local), in another system with the
+  // watcher and the asker (RemoteRoutee), or alone in another system
+  // (RemoteDeadline).
+  type Layout = Local | RemoteRoutee | RemoteDeadline
+
   type Outcome = Pending | Replied | TimedOut | NoRoutees | Stopped
 
   type Action =
@@ -35,6 +40,7 @@ module temporary_reply {
 
   type ReplyState = {
     kind: Kind,
+    layout: Layout,
     now: int,
     deadline: int,
     timerKey: int,
@@ -51,11 +57,15 @@ module temporary_reply {
   var lastAction: Action
 
   pure val ask = {
-    kind: Ask, now: 0, deadline: 0, timerKey: 0, outcome: Pending, replies: 0,
+    kind: Ask, layout: Local, now: 0, deadline: 0, timerKey: 0, outcome: Pending, replies: 0,
     watching: false, notices: 0, systemTerminated: false, deadlineSystemTerminated: false
   }
 
   pure val gather = { ...ask, kind: Gather, now: 10, deadline: 15, timerKey: 1 }
+
+  pure val remoteRoutee = { ...gather, layout: RemoteRoutee }
+
+  pure val remoteDeadline = { ...gather, layout: RemoteDeadline }
 
   pure val noRoutees = { ...gather, deadline: 0, timerKey: 0, outcome: NoRoutees, replies: 1 }
 
@@ -68,6 +78,8 @@ module temporary_reply {
   action init: bool = any {
     begin(ask, StartAsk),
     begin(gather, Start),
+    begin(remoteRoutee, StartRemoteRoutee),
+    begin(remoteDeadline, StartRemoteDeadline),
   }
 
   action transition(updated: ReplyState, label: Action): bool = all {
@@ -130,17 +142,19 @@ module temporary_reply {
 
   action unwatch: bool = transition({ ...s, watching: false }, Unwatch)
 
-  // The gathering system terminates. The deadline lives on the routee's
+  // The gathering system terminates while the routee, the watcher and the
+  // asker live on in another system. The deadline lives on the routee's
   // system, so the reply address stays as it is.
   action terminate: bool = all {
-    s.kind == Gather,
+    s.layout == RemoteRoutee,
     transition({ ...s, systemTerminated: true }, Terminate),
   }
 
-  // The routee's system, which keeps the deadline, terminates. Its scheduler
-  // drops the deadline without running it, so a pending address stays pending.
+  // The routee's system, which keeps the deadline, terminates while the
+  // watcher and the asker live on in the gathering system. Its scheduler drops
+  // the deadline without running it, so a pending address stays pending.
   action terminateDeadlineSystem: bool = all {
-    s.kind == Gather,
+    s.layout == RemoteDeadline,
     val updated = if (armed(s)) { ...s, deadline: 0, timerKey: 0 } else s
     transition({ ...updated, deadlineSystemTerminated: true }, TerminateDeadlineSystem),
   }
@@ -189,8 +203,8 @@ module temporary_reply {
     | Start => s == gather
     | StartSeveral => s == noRoutees
     | StartNoRoutee => s == noRoutees
-    | StartRemoteRoutee => s == gather
-    | StartRemoteDeadline => s == gather
+    | StartRemoteRoutee => s == remoteRoutee
+    | StartRemoteDeadline => s == remoteDeadline
     | ReplaceClock(_) => all {
         s.timerKey == before.timerKey,
         s.outcome == before.outcome,
@@ -227,6 +241,7 @@ module temporary_reply {
 
   val systemInvariant: bool = all {
     s.kind == before.kind,
+    s.layout == before.layout,
     s.systemTerminated == (before.systemTerminated or lastAction == Terminate),
     s.deadlineSystemTerminated == (before.deadlineSystemTerminated or lastAction == TerminateDeadlineSystem),
   }
@@ -311,31 +326,31 @@ module temporary_reply {
     .then(unwatch).expect(not(s.watching))
     .then(reply).expect(s.outcome == Replied and s.notices == 0 and invariant)
 
-  run terminateLeavesDeadlineTest = begin(gather, StartRemoteRoutee)
+  run terminateLeavesDeadlineTest = begin(remoteRoutee, StartRemoteRoutee)
     .then(watch).expect(s.watching and s.notices == 0)
     .then(terminate).expect(s.outcome == Pending and s.timerKey == 1 and s.replies == 0 and s.notices == 0 and invariant)
     .then(advance(14)).expect(s.outcome == Pending and invariant)
     .then(advance(15)).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
     .then(watch).expect(s.notices == 2 and invariant)
 
-  run terminateThenReplyTest = begin(gather, StartRemoteRoutee)
+  run terminateThenReplyTest = begin(remoteRoutee, StartRemoteRoutee)
     .then(terminate).expect(s.outcome == Pending and invariant)
     .then(reply).expect(s.outcome == Replied and s.replies == 1 and s.notices == 0 and invariant)
     .then(watch).expect(s.notices == 1 and invariant)
 
-  run terminateAfterReplyTest = begin(gather, StartRemoteRoutee)
+  run terminateAfterReplyTest = begin(remoteRoutee, StartRemoteRoutee)
     .then(watch)
     .then(reply).expect(s.outcome == Replied and s.notices == 1)
     .then(terminate).expect(s.outcome == Replied and s.notices == 1 and invariant)
 
-  run deadlineSystemEndsPendingTest = begin(gather, StartRemoteDeadline)
+  run deadlineSystemEndsPendingTest = begin(remoteDeadline, StartRemoteDeadline)
     .then(watch).expect(s.watching and s.notices == 0)
     .then(terminateDeadlineSystem).expect(s.outcome == Pending and s.timerKey == 0 and s.deadline == 0 and invariant)
     .then(advance(20)).expect(s.outcome == Pending and s.replies == 0 and s.notices == 0 and invariant)
     .then(reply).expect(s.outcome == Replied and s.replies == 1 and s.notices == 1 and invariant)
     .then(watch).expect(s.notices == 2 and invariant)
 
-  run deadlineSystemAfterExpiryTest = begin(gather, StartRemoteDeadline)
+  run deadlineSystemAfterExpiryTest = begin(remoteDeadline, StartRemoteDeadline)
     .then(watch)
     .then(advance(15)).expect(s.outcome == TimedOut and s.notices == 1)
     .then(terminateDeadlineSystem).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
@@ -348,7 +363,7 @@ module temporary_reply {
     .then(stopFromSystem).expect(s.replies == 1 and s.notices == 1 and invariant)
     .then(watch).expect(s.notices == 2 and invariant)
 
-  run stopFromContextTest = begin(gather, StartRemoteRoutee)
+  run stopFromContextTest = begin(remoteRoutee, StartRemoteRoutee)
     .then(watch)
     .then(stopFromContext).expect(s.outcome == Stopped and s.timerKey == 0 and s.replies == 1 and s.notices == 1 and invariant)
     .then(reply)

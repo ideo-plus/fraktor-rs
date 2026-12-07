@@ -95,6 +95,14 @@ enum Kind {
   Gather,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag")]
+enum Layout {
+  Local,
+  RemoteRoutee,
+  RemoteDeadline,
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "tag")]
 enum Outcome {
@@ -109,6 +117,7 @@ enum Outcome {
 #[serde(rename_all = "camelCase")]
 struct ReplyState {
   kind: Kind,
+  layout: Layout,
   now: u64,
   deadline: u64,
   timer_key: u64,
@@ -214,6 +223,7 @@ impl AskFixture {
     let notices = checked_notices(&self.notices, Some(&self.replier))?;
     Ok(ReplyState {
       kind: Kind::Ask,
+      layout: Layout::Local,
       now: 0,
       deadline: 0,
       timer_key: 0,
@@ -258,6 +268,7 @@ enum InitialRoutees {
 }
 
 struct GatherFixture {
+  layout: Layout,
   system: ActorSystem,
   /// The system of the routee, when it lives in another system.
   routee_system: Option<ActorSystem>,
@@ -338,7 +349,12 @@ impl GatherFixture {
       return Err(IllegalStateException::new("gather did not start a routee ask and timer".into()).into());
     }
     let watcher = watcher.or_else(|| ask.as_ref().map(|(routee, _)| (routee.clone(), remote)));
-    Ok(Self { system, routee_system, shared, clock, ask, watcher, initial_key, replies, notices })
+    let layout = match initial_routees {
+      | InitialRoutees::Remote => Layout::RemoteRoutee,
+      | InitialRoutees::RemoteDeadline => Layout::RemoteDeadline,
+      | _ => Layout::Local,
+    };
+    Ok(Self { layout, system, routee_system, shared, clock, ask, watcher, initial_key, replies, notices })
   }
 
   fn ask(&self) -> Result<&(ActorRef, ActorRef)> {
@@ -451,6 +467,7 @@ impl GatherFixture {
     };
     Ok(ReplyState {
       kind: Kind::Gather,
+      layout: self.layout,
       now: self.shared.now_opt().ok_or_else(|| IllegalStateException::new("clock is missing".into()))?.as_secs(),
       deadline,
       timer_key,
@@ -603,7 +620,7 @@ fn temporary_reply_rejects_each_mutant() {
   assert_rejects_run_mutants(SPEC, SEED, &mutants(), ReplyDriver::default);
 }
 
-fn mutants() -> [Mutant; 13] {
+fn mutants() -> [Mutant; 14] {
   [
     // Watching an address that has ended gives no notice.
     Mutant {
@@ -685,6 +702,15 @@ fn mutants() -> [Mutant; 13] {
       to: "transition(if (s.outcome == Pending) { ...complete(s, Replied), notices: s.notices } else s, Reply)",
       run: "watchReplyTest",
       at: "Reply",
+      differs: |model, rust| model.notices != rust.notices,
+    },
+    // One entry alone, the expiry, ends the address without telling its watcher.
+    Mutant {
+      name: "expiry-skips-watcher-notice",
+      from: "if (armed(s) and reading >= s.deadline) complete(moved, TimedOut) else moved",
+      to: "if (armed(s) and reading >= s.deadline) { ...complete(moved, TimedOut), notices: s.notices } else moved",
+      run: "watchTimeoutTest",
+      at: "Advance",
       differs: |model, rust| model.notices != rust.notices,
     },
     // #705, the address before #1452: terminating the gathering system ends
