@@ -6,6 +6,11 @@ The replayed tree is crates/fraktor-actor/tests/ask_spec.rs as #1328 left it
 (41f159ea9): six tests ignored for #1299, #1300 and #1301. #1346 closed the
 three issues and removed the six ignores; the tree before it, read against
 the issues it closes, is the negative control of the `pr` rule.
+
+The second replayed change is #1770 (3fa0910b0) as it added
+crates/fraktor-testkit-typed/tests/typed/stash_spec.rs:583, an ignore for
+#1713 that #1806 had closed hours before the merge (#1923). Read against
+#1713 as CLOSED it fails the `pr` and `merge-group` rules; as OPEN it passes.
 """
 
 from __future__ import annotations
@@ -42,6 +47,20 @@ fn timeout_message_names_the_target() {}
 fn replay_matches_quint() {}
 """
 ASK_SPEC_1346 = re.sub(r'#\[ignore = "#\d+: [^"]*"\]\n', "", ASK_SPEC_1328)
+
+
+STASH_SPEC_BEFORE_1770 = """\
+#[test]
+fn unstashing_must_signal_post_stop_to_the_new_behavior_on_failure() {}
+"""
+STASH_SPEC_1770 = STASH_SPEC_BEFORE_1770 + """
+#[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1713"]
+fn unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure() {
+  let kit = ActorTestKit::new("StashSpec");
+}
+"""
+STASH_SPEC = "crates/fraktor-testkit-typed/tests/typed/stash_spec.rs"
 
 
 def reasons(text: str) -> list[str | None]:
@@ -133,8 +152,8 @@ class GitRepo:
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(self, text: str, message: str) -> str:
-        path = self.root / "crates" / "fraktor-actor" / "tests" / "ask_spec.rs"
+    def commit(self, text: str, message: str, path: str = "crates/fraktor-actor/tests/ask_spec.rs") -> str:
+        path = self.root / path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         self.git("add", "-A")
@@ -172,6 +191,7 @@ class PullRequestRuleTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_1346_without_removing_the_ignores_fails_and_as_merged_passes(self):
+        self.repo.commit(ASK_SPEC_1346, "base")
         before = self.repo.commit(ASK_SPEC_1328, "#1328")
         after = self.repo.commit(ASK_SPEC_1346, "#1346")
 
@@ -180,15 +200,29 @@ class PullRequestRuleTests(unittest.TestCase):
             self.assertEqual(variables["number"], 1346)
             return pull_request(1346, [1299, 1300, 1301])
 
-        code, out = run(["--root", self.tmp.name, "--tree", before, "pr", "--repo", REPO, "--number", "1346"], graphql=graphql)
+        def graphql_response(_query, _variables):
+            return {"data": {"repository": {"n1299": {"state": "OPEN"}, "n1300": {"state": "OPEN"}, "n1301": {"state": "OPEN"}}}}
+
+        code, out = run(
+            ["--root", self.tmp.name, "--tree", before, "pr", "--repo", REPO, "--number", "1346"],
+            graphql=graphql, graphql_response=graphql_response,
+        )
         self.assertEqual(code, 1, out)
         self.assertEqual(out.count("この PR（#1346）が閉じる"), 3, out)
-        code, out = run(["--root", self.tmp.name, "--tree", after, "pr", "--repo", REPO, "--number", "1346"], graphql=graphql)
+        code, out = run(
+            ["--root", self.tmp.name, "--tree", after, "pr", "--repo", REPO, "--number", "1346"],
+            graphql=graphql, graphql_response=graphql_response,
+        )
         self.assertEqual(code, 0, out)
 
     def test_an_ignore_for_an_issue_the_pr_does_not_close_passes(self):
+        self.repo.commit(ASK_SPEC_1346, "base")
         self.repo.commit(ASK_SPEC_1328, "#1328")
-        code, out = run(["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1328"], graphql=lambda _q, _v: pull_request(1328, [1271]))
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1328"],
+            graphql=lambda _q, _v: pull_request(1328, [1271]),
+            graphql_response=lambda _q, _v: {"data": {"repository": {"n1299": {"state": "OPEN"}, "n1300": {"state": "OPEN"}, "n1301": {"state": "OPEN"}}}},
+        )
         self.assertEqual(code, 0, out)
 
     def test_a_merge_group_takes_the_closing_issues_of_every_pr_in_it(self):
@@ -224,6 +258,88 @@ class PullRequestRuleTests(unittest.TestCase):
             code, out = run(["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1"], graphql=graphql)
         finally:
             checker.ATTEMPTS = attempts
+        self.assertEqual(code, 2, out)
+
+
+class ClosedIssueInChangeTests(unittest.TestCase):
+    """#1923: an ignore the change adds names an issue that is already closed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = GitRepo(Path(self.tmp.name))
+        self.repo.commit(ASK_SPEC_1328, "main")
+        self.base = self.repo.commit(STASH_SPEC_BEFORE_1770, "before #1770", STASH_SPEC)
+        self.head = self.repo.commit(STASH_SPEC_1770, "#1770", STASH_SPEC)
+        self.queried: list[str] = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def states(self, state_1713: str):
+        def graphql_response(query, _variables):
+            self.queried.append(query)
+            return {"data": {"repository": {"n1713": {"state": state_1713}}}}
+        return graphql_response
+
+    def run_pr(self, state_1713: str) -> tuple[int, str]:
+        return run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1770"],
+            graphql=lambda _q, _v: pull_request(1770, [1395]),
+            graphql_response=self.states(state_1713),
+        )
+
+    def test_the_ignore_1770_added_for_the_closed_1713_fails_the_pr(self):
+        code, out = self.run_pr("CLOSED")
+        self.assertEqual(code, 1, out)
+        self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
+
+    def test_the_same_ignore_for_an_open_issue_passes(self):
+        code, out = self.run_pr("OPEN")
+        self.assertEqual(code, 0, out)
+
+    def test_ignores_the_change_does_not_add_are_not_read(self):
+        # ask_spec.rs cites #1299-#1301 but is untouched: GitHub is read for #1713 alone.
+        self.run_pr("OPEN")
+        self.assertEqual(len(self.queried), 1)
+        self.assertIn("n1713:", self.queried[0])
+        self.assertNotIn("n1299:", self.queried[0])
+
+    def test_a_change_that_adds_no_cited_ignore_reads_no_state(self):
+        self.repo.commit(STASH_SPEC_1770 + "\n// unrelated\n", "later", STASH_SPEC)
+
+        def graphql_response(_query, _variables):
+            raise AssertionError("no added ignore names an issue")
+
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1"],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=graphql_response,
+        )
+        self.assertEqual(code, 0, out)
+
+    def test_the_merge_group_reads_the_change_from_its_base(self):
+        entries = {"repository": {"mergeQueue": {"entries": {
+            "totalCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"headCommit": {"oid": self.head}, "pullRequest": {"number": 1770}}],
+        }}}}
+
+        def graphql(query, variables):
+            return entries if "mergeQueue" in query else pull_request(variables["number"], [1395])
+
+        code, out = run(
+            ["--root", self.tmp.name, "merge-group", "--repo", REPO, "--base", self.base, "--head", self.head,
+             "--head-ref", f"refs/heads/gh-readonly-queue/main/pr-1770-{self.head}"],
+            graphql=graphql,
+            graphql_response=self.states("CLOSED"),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
+
+    def test_an_unreadable_diff_base_is_status_2(self):
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1770", "--diff-base", "0" * 40],
+            graphql=lambda _q, _v: pull_request(1770, []),
+        )
         self.assertEqual(code, 2, out)
 
 

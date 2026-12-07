@@ -130,6 +130,9 @@ jobs:
       # reads the closing issues of each PR in it; the step above fetched the
       # group's commits. An issue closed outside a PR is left to the nightly
       # run of ignored-tests.yml, so closing one by hand never stops every PR.
+      # An ignore the change adds must name an open issue too (#1923): the
+      # pull request run reads the change from the test merge's first parent,
+      # which the depth-2 fetch makes readable in the shallow checkout.
       - name: Ignored tests name no issue this PR closes (#1557)
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
         shell: bash
@@ -144,6 +147,7 @@ jobs:
           if [[ "$EVENT" == merge_group ]]; then
             args=(merge-group --repo "$GITHUB_REPOSITORY" --base "$GROUP_BASE" --head "$GROUP_HEAD" --head-ref "$GROUP_REF")
           else
+            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
             args=(pr --repo "$GITHUB_REPOSITORY" --number "$PR_NUMBER")
           fi
           python3 scripts/check_ignored_tests.py --annotate "${args[@]}"

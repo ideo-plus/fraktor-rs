@@ -13,6 +13,13 @@ for the run that can judge it without stopping unrelated PRs:
 the PR closes, by a closing keyword or a link made in the PR's sidebar. A PR that fixes the bug an ignore waits for removes the ignore
 in the same PR, so the test sees the fix. The issues are the PR's closing
 issues as GitHub reads them now; a merge group takes those of every PR in it.
+An ignore on a line the change adds must also name an open issue, by the
+``closed`` rule: another PR may close the issue between this PR's run and its
+merge (#1770 added an ignore for #1713, closed hours before, #1923). Only the
+added lines are judged, so an issue closed by hand stops no unrelated PR, and
+GitHub is read for states only when an added ignore names an issue. The
+change is ``--diff-base``..the checked tree (``pr``: the tree's first parent,
+the base of the PR's test merge) or ``--base``..``--head`` (``merge-group``).
 
 ``closed`` (the nightly run): no ignore names an issue or PR that is closed,
 or a number that does not exist. Issues close outside PRs too, so this rule
@@ -323,6 +330,38 @@ def merge_group_closing(root: Path, graphql, repository: str, base: str, head: s
     return issues
 
 
+HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
+
+
+def added_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
+    """The lines of each `.rs` file in `head` that the change from `base` adds."""
+    try:
+        diff = git(root, "diff", "--no-color", "--no-ext-diff", "--unified=0", base, head, "--", "*.rs")
+    except subprocess.CalledProcessError as error:
+        raise Indeterminate(f"{base}..{head} の差分を読めない: {error.stderr.strip() if error.stderr else error}") from error
+    added: dict[str, set[int]] = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif path and (hunk := HUNK.match(line)):
+            start, count = int(hunk[1]), int(hunk[2] or 1)
+            added.setdefault(path, set()).update(range(start, start + count))
+    return added
+
+
+def added_ignores(ignores: list[Ignore], added: dict[str, set[int]]) -> list[Ignore]:
+    return [ignore for ignore in ignores if ignore.line in added.get(ignore.path, ())]
+
+
+def closed_in_change(ignores: list[Ignore], repository: str, added: dict[str, set[int]], graphql_response) -> list[Violation]:
+    touched = added_ignores(ignores, added)
+    numbers = {issue for ignore in touched for issue in ignore.issues(repository)}
+    if not numbers:
+        return []
+    return closed_references(touched, repository, issue_states(graphql_response, repository, numbers))
+
+
 def gh_graphql_response(query, variables):
     """Return the whole GraphQL response: a number with no issue or PR is a NOT_FOUND error beside the data."""
     command = ["gh", "api", "graphql", "-f", f"query={query}"]
@@ -383,6 +422,7 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
     pr = commands.add_parser("pr")
     pr.add_argument("--repo", required=True)
     pr.add_argument("--number", type=int, required=True)
+    pr.add_argument("--diff-base", help="the commit the change is read from (default: the first parent of the checked tree)")
     group = commands.add_parser("merge-group")
     group.add_argument("--repo", required=True)
     group.add_argument("--base", required=True)
@@ -398,9 +438,14 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
         if args.command == "pr":
             issues = pull_request_closing(graphql, args.repo, args.number)
             violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
+            head = args.tree or "HEAD"
+            added = added_lines(args.root, args.diff_base or f"{head}^1", head)
+            violations += closed_in_change(ignores, args.repo, added, graphql_response)
         elif args.command == "merge-group":
             issues = merge_group_closing(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
             violations += cited(ignores, args.repo, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら #[ignore] を外す")
+            added = added_lines(args.root, args.base, args.head)
+            violations += closed_in_change(ignores, args.repo, added, graphql_response)
         elif args.command == "closed":
             numbers = {issue for ignore in ignores for issue in ignore.issues(args.repo)}
             violations += closed_references(ignores, args.repo, issue_states(graphql_response, args.repo, numbers))
