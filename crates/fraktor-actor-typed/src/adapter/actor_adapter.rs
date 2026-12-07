@@ -98,12 +98,6 @@ impl<T: Send + 'static> ActorAdapter<T> {
     }
   }
 
-  /// Forgets the behavior an unstash kept once the input it was handling
-  /// returns, so that a panic a behavior caught does not outlive it.
-  fn forget_behavior_on_failure(&mut self) {
-    self.on_failure = None;
-  }
-
   fn terminated(classic: &ClassicActorContext<'_>, terminated: &ClassicTerminated) -> Signal {
     let actor_ref: ActorRef<Infallible> =
       ActorRef::new(Arc::new(ClassicRef::new(terminated.target().clone(), classic.dead_letters())));
@@ -118,7 +112,6 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       let mut context = ActorContextAdapter::new(classic, &initial, &mut self.on_failure);
       self.behavior = initial.clone().start(&mut context).validate_as_initial();
     }
-    self.forget_behavior_on_failure();
     if !self.behavior.is_alive() {
       classic.stop(&classic.self_ref());
     }
@@ -135,7 +128,6 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
     }
-    self.forget_behavior_on_failure();
   }
 
   /// Sends `PreRestart` to the behavior, and leaves the children alone.
