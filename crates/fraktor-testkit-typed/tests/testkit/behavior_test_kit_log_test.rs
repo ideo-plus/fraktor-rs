@@ -132,6 +132,8 @@ fn actor_context_adapter_log_is_noop_in_running_system() {
 
   let actor = kit.spawn(Behaviors::receive(move |context, message: &'static str| {
     context.set_logger_name("kernel.typed.actor");
+    assert!(!context.log().is_enabled(LogLevel::Error));
+    assert!(!context.log().is_enabled(LogLevel::Debug));
     context.log().info(message);
     reply_to.tell(message);
     Behaviors::same()

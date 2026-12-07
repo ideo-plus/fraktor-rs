@@ -33,4 +33,8 @@ impl NoopActorLogger {
 
 impl ActorLogger for NoopActorLogger {
   fn log(&self, _level: LogLevel, _message: &str, _cause: Option<FailureCause>, _marker: Option<&str>) {}
+
+  fn is_enabled(&self, _level: LogLevel) -> bool {
+    false
+  }
 }
