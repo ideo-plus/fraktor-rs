@@ -4,7 +4,7 @@
 # fast gates の ledger/tools/spec_port_gaps_guard.py が落とす）。
 #
 # - render（読むだけ）：原典を準備して一覧を作り直し、差があれば一覧を artifact に出す。
-# - publish（書き込む）：main をもう一度 checkout し（原典の準備も npm ci もしない）、artifact の一覧だけを置いて、
+# - publish（書き込む）：render が使った main のコミットをもう一度 checkout し（原典の準備も npm ci もしない）、artifact の一覧だけを置いて、
 #   題が spec_port_gaps_guard.REFRESH_TITLE の 1 コミットにし、run ごとに新しいブランチ
 #   chore/spec-port-gaps-refresh-<run id>-<試行> へ push する。前の run のブランチは消す（開いた作り直しの PR も閉じる）。
 #   既にあるブランチは更新しない（GITHUB_TOKEN の push は workflow を起こさないので、PR を開いたブランチを
@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       changed: ${{ steps.render.outputs.changed }}
+      main: ${{ steps.render.outputs.main }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +47,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          echo "main=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           {
             echo "## 原典の Spec の移植の不足（#1263・#1416）"
             echo
@@ -82,7 +84,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          # render が作り直した main のコミットの上に置く。その後に main が一覧を変えていれば、PR は消すのでなく競合する。
+          ref: ${{ needs.render.outputs.main }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         if: needs.render.outputs.changed == 'true'
