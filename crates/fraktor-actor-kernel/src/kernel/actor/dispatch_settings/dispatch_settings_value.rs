@@ -56,6 +56,9 @@ static BUILTIN_MAILBOX_KINDS: &[(&str, MailboxKind)] = &[
   (LOGGER_QUEUE, MailboxKind::Logger),
 ];
 
+/// The original's `Mailboxes.BoundedCapacityPrefix`.
+const BOUNDED_CAPACITY_PREFIX: &str = "bounded-capacity:";
+
 /// The original's `MaxDispatcherAliasDepth`.
 const MAX_ALIAS_DEPTH: usize = 20;
 
@@ -181,11 +184,27 @@ impl DispatchSettings {
   }
 
   pub(crate) fn mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
+    if Self::bounded_capacity(name).is_some() {
+      return Self::builtin_mailbox_kind(BOUNDED_QUEUE);
+    }
     self.mailbox_kinds.get(name).or_else(|| Self::builtin_mailbox_kind(name))
   }
 
   fn builtin_mailbox_kind(name: &str) -> Option<&'static MailboxKind> {
     BUILTIN_MAILBOX_KINDS.iter().find_map(|(id, kind)| (*id == name).then_some(kind))
+  }
+
+  /// The capacity of a `bounded-capacity:N` name, read as the original's
+  /// `id.split(':')(1).toInt`: the second `:`-separated part must be an
+  /// `i32`. A negative one is refused as `BoundedMailbox` does, and zero as
+  /// the bounded queue does when the mailbox is created.
+  fn bounded_capacity(name: &str) -> Option<CapacityLimit> {
+    if !name.starts_with(BOUNDED_CAPACITY_PREFIX) {
+      return None;
+    }
+    let capacity = name.split(':').nth(1)?.parse::<i32>().ok()?;
+    let capacity = usize::try_from(capacity).ok().filter(|capacity| *capacity > 0)?;
+    Some(CapacityLimit::from_count(capacity))
   }
 
   pub(crate) fn dispatcher_mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
@@ -386,7 +405,16 @@ impl DispatchSettings {
   /// built-in with no capacity of its own inherits the `default-mailbox`
   /// capacity, which defaults to 1000. Mailboxes do not follow aliases.
   /// An undefined name resolves to `Ok(None)`.
+  ///
+  /// A `bounded-capacity:N` name is a bounded mailbox of capacity `N` that
+  /// refuses a message at once when full, whatever the settings define, as
+  /// `Mailboxes.lookupConfigurator` makes `BoundedMailbox(N, Duration.Zero)`
+  /// from the name alone (`Mailboxes.scala:220-226`). A name whose capacity is
+  /// not a positive `i32` is undefined.
   pub fn resolve_mailbox(&self, name: &str) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
+    if let Some(capacity) = Self::bounded_capacity(name) {
+      return Ok(Some(MailboxDefinition::new(Some(capacity), None)));
+    }
     let definition = self.mailboxes.get(name).copied();
     let Some(builtin_kind) = Self::builtin_mailbox_kind(name) else {
       return Ok(definition);
