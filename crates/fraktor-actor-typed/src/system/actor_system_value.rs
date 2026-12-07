@@ -21,7 +21,7 @@
 use alloc::sync::Arc;
 
 use fraktor_actor_kernel::kernel::{
-  actor::ActorCreationError,
+  actor::{ActorCreationError, InvalidMessageException},
   actor_path::ActorPath,
   actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   executor::ShardBoundary,
@@ -88,6 +88,21 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Mirrors `ActorSystem.tell`: the system is the reference of its guardian.
   pub fn tell(&self, message: T) {
     self.guardian.tell(message);
+  }
+
+  /// Sends the message in `message` to the user guardian, or refuses `None`
+  /// before delivery.
+  ///
+  /// Mirrors the `null` guard of `ActorSystemAdapter.tell`
+  /// (`ActorSystemAdapter.scala:70-73`), with `None` in place of Pekko's
+  /// `null`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`InvalidMessageException::null_message`] when `message` is
+  /// `None`, and sends nothing.
+  pub fn try_tell(&self, message: Option<T>) -> Result<(), InvalidMessageException> {
+    self.guardian.try_tell(message)
   }
 
   /// Returns the reference of the user guardian.
