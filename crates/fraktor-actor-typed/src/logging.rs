@@ -7,19 +7,19 @@
 //
 // This file is part of the Apache Pekko project, which was derived from Akka.
 //
-// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+// Copyright (C) 2017-2022 Lightbend Inc. <https://www.lightbend.com>
 //
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
 
-/// How a scatter-gather timeout leaves the executor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScatterGatherTimeoutEnd {
-  /// The deadline passed: the reply address answers with an ask timeout.
-  Expired,
-  /// The system stopped first: the reply address ends without an answer, as
-  /// Pekko's `PromiseActorRef` tells its watchers when it stops.
-  Closed,
-}
+//! Logging surface exposed by typed actor contexts.
+
+mod actor_logger;
+mod log_level;
+mod noop_actor_logger;
+
+pub use actor_logger::ActorLogger;
+pub use log_level::LogLevel;
+pub(crate) use noop_actor_logger::NoopActorLogger;

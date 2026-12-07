@@ -39,18 +39,21 @@
 //! Replayed are the runs from `init` that end with nothing left to deliver
 //! (`closedWatchWitnessTest`, `parentT4WitnessTest`,
 //! `parentNotWatchingWitnessTest`, `crossSystemWatchWitnessTest`,
-//! `preRestartWitnessTest`, and `uidClashRecreatedChildIsWatchedAfreshTest`,
-//! where `p` creates `c` again under its old name after its restart and the
-//! replay drives that as `Executor::spawn_child`, #1542). `allActionsWitnessTest` is not replayed: it lets
+//! `preRestartWitnessTest`, `uidClashRecreatedChildIsWatchedAfreshTest`
+//! (where `p` creates `c` again under its old name after its restart and the
+//! replay drives that as `Executor::spawn_child`, #1542),
+//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`, and
+//! `externalWatcherNotifiedOnStopTest`). `allActionsWitnessTest` is not replayed: it lets
 //! an input in between a delivery and the handling of what it queued, which
 //! the executor does in one run.
 //!
 //! The negative controls replay runs of the model's broken modes, which the
 //! executors must reject at the state after the action each control names,
 //! on the difference it names (#969): `parentNotWatchingWitnessTest` with
-//! `init` in the mode `IgnoreDWNIfNotWatching`, and the spec's own runs of
-//! the modes before #449 (`foreignWatchAnsweredAsClosedTest`) and before #400
-//! (`preRestartKeepsWatchTest`).
+//! `init` in the mode `IgnoreDWNIfNotWatching`, the spec's own runs of
+//! the modes before #449 (`foreignWatchAnsweredAsClosedTest`), before #400
+//! (`preRestartKeepsWatchTest`), before #1166 (`dropExternalWatchersOnStopTest`),
+//! and before #1309 (`externalDwnWhenNotWatchingTest`).
 
 use alloc::{
   boxed::Box,
@@ -107,8 +110,13 @@ struct Traces {
   cross_system_watch_witness_test: Vec<Step>,
   pre_restart_witness_test: Vec<Step>,
   uid_clash_recreated_child_is_watched_afresh_test: Vec<Step>,
+  external_dwn_ignored_when_not_watching_test: Vec<Step>,
+  unwatch_rewatch_witness_test: Vec<Step>,
+  external_watcher_notified_on_stop_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
+  drop_external_watchers_on_stop_test: Vec<Step>,
+  external_dwn_when_not_watching_test: Vec<Step>,
 }
 
 impl Traces {
@@ -124,8 +132,13 @@ impl Traces {
       ("crossSystemWatchWitnessTest", self.cross_system_watch_witness_test),
       ("preRestartWitnessTest", self.pre_restart_witness_test),
       ("uidClashRecreatedChildIsWatchedAfreshTest", self.uid_clash_recreated_child_is_watched_afresh_test),
+      ("externalDwnIgnoredWhenNotWatchingTest", self.external_dwn_ignored_when_not_watching_test),
+      ("unwatchRewatchWitnessTest", self.unwatch_rewatch_witness_test),
+      ("externalWatcherNotifiedOnStopTest", self.external_watcher_notified_on_stop_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
+      ("dropExternalWatchersOnStopTest", self.drop_external_watchers_on_stop_test),
+      ("externalDwnWhenNotWatchingTest", self.external_dwn_when_not_watching_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -322,6 +335,9 @@ impl World {
       | "unwatch" => self.executor_of(args[0]).unwatch(self.actor(args[0]), self.actor(args[1])),
       | "beginStop" => self.executor_of(args[0]).stop(self.actor(args[0])),
       | "restart" => self.actor(args[0]).tell(FAIL, self.actor("d").clone()),
+      | "injectExternalDWN" => {
+        self.actor(args[0]).send_death_watch_notification(self.actor(args[1]), true, false);
+      },
       // `p` creates `c` again under its old name (#1542, UidClashTest): a new
       // incarnation, which the model numbers with a new UID.
       | "recreateChild" => {
@@ -372,7 +388,9 @@ impl World {
 }
 
 fn is_input(action: &str) -> bool {
-  ["watch(", "unwatch(", "beginStop(", "restart(", "recreateChild"].iter().any(|input| action.starts_with(input))
+  ["watch(", "unwatch(", "beginStop(", "restart(", "recreateChild", "injectExternalDWN("]
+    .iter()
+    .any(|input| action.starts_with(input))
 }
 
 /// Replays one run and returns the first point where the executors and the
@@ -397,7 +415,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
 #[test]
 fn death_watch_runs_replay_on_the_executor() {
   let runs = Traces::load(include_str!("../../../../fraktor-actor/tests/death_watch_traces.json")).runs();
-  assert_eq!(runs.len(), 6, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 9, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|divergence| panic!("{}", divergence.describe()));
   }
@@ -461,6 +479,22 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
       traces: include_str!("../../../../fraktor-actor/tests/death_watch_no_unwatch_traces.json"),
       at: r#"receiveTerminated("p")"#,
       differs: |model, executor| model.received("p", "c") && !executor.received("p", "c"),
+    },
+    // Before #1166 finishStop omitted DWN to external watchers; the executor
+    // delivers Terminated("c") to external watcher "w".
+    Control {
+      name: "drop_external_watchers_on_stop",
+      traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_external_watchers_on_stop_traces.json"),
+      at: r#"deliverDWN("w")"#,
+      differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
+    },
+    // Direct external DWN to a non-watching actor must not enqueue Terminated
+    // (#1309, #1792); the executor ignores it.
+    Control {
+      name: "external_dwn_when_not_watching",
+      traces: include_str!("../../../../fraktor-actor/tests/death_watch_external_dwn_when_not_watching_traces.json"),
+      at: r#"receiveTerminated("w")"#,
+      differs: |model, executor| model.received("w", "x") && !executor.received("w", "x"),
     },
   ];
   assert_all_rejected(controls.iter().map(Control::verdict));

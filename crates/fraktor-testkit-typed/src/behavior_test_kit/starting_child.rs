@@ -23,9 +23,11 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{ActorContext, ChildBehavior, ErasedActorContext},
+  logging::ActorLogger,
 };
 
 use crate::behavior_test_kit::{
+  actor_thread_guard::ActorThreadGuard,
   behavior_test_kit_value::BehaviorTestKit,
   message_queue::MessageQueue,
   stubbed_actor_context::StubbedActorContext,
@@ -76,6 +78,12 @@ impl StartingChild {
     let dead_letters = TestInbox::over(path, uid, queue);
     BehaviorTestKit::resumed(initial, current, self.context.into_typed(self_inbox, dead_letters))
   }
+
+  /// Marks the calling thread as the one the child runs on until the guard
+  /// is dropped.
+  pub(crate) fn enter_actor_thread(&self) -> ActorThreadGuard {
+    self.context.enter_actor_thread()
+  }
 }
 
 impl ErasedActorContext for StartingChild {
@@ -117,5 +125,13 @@ impl ErasedActorContext for StartingChild {
 
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
     self.context.record_watched_with(other, message);
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    self.context.log()
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    self.context.set_logger_name(name);
   }
 }
