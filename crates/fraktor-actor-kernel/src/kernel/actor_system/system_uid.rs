@@ -16,19 +16,11 @@
 
 //! The uid an actor system draws at startup.
 
-use portable_atomic::{AtomicU64, Ordering};
-
 use crate::kernel::execution_host;
 
 #[cfg(test)]
 #[path = "system_uid_test.rs"]
 mod tests;
-
-const SPLITMIX_INCREMENT: u64 = 0x9E37_79B9_7F4A_7C15;
-
-/// The sequence the systems of a process are numbered from when the host has
-/// no source of randomness.
-static NEXT_FALLBACK: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
 
 /// The random uid of one actor system.
 ///
@@ -40,17 +32,10 @@ static NEXT_FALLBACK: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
 pub(crate) struct SystemUid(i64);
 
 impl SystemUid {
-  /// Draws a uid from the host's randomness, or, on a host without one, from
-  /// a SplitMix64 sequence, which gives each system of the process its own
-  /// uid.
+  /// Draws a uid from the host's source of randomness
+  /// ([`ExecutionHost::random_u64`](fraktor_actor_port::ExecutionHost::random_u64)).
   pub(crate) fn draw() -> Self {
-    let bits = execution_host::random_u64().unwrap_or_else(|| {
-      let mut z = NEXT_FALLBACK.fetch_add(SPLITMIX_INCREMENT, Ordering::Relaxed).wrapping_add(SPLITMIX_INCREMENT);
-      z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-      z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-      z ^ (z >> 31)
-    });
-    Self(i64::from_ne_bytes(bits.to_ne_bytes()))
+    Self(i64::from_ne_bytes(execution_host::random_u64().to_ne_bytes()))
   }
 
   /// Returns the uid as Pekko's `Long`.

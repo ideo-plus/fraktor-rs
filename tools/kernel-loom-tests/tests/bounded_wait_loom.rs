@@ -56,6 +56,10 @@ impl ExecutionHost for LoomHost {
     None
   }
 
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
+
   fn wait_time(&self) -> Option<Duration> {
     Some(Duration::ZERO)
   }

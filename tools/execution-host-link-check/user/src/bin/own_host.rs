@@ -28,6 +28,10 @@ impl ExecutionHost for OwnHost {
   fn context_id(&self) -> Option<usize> {
     Some(7)
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 fraktor_actor_port::define_execution_host!(OwnHost);

@@ -40,6 +40,10 @@ impl super::ExecutionHost for BareHost {
   fn context_id(&self) -> Option<usize> {
     None
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 #[test]

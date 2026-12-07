@@ -88,14 +88,11 @@ pub trait ExecutionHost: Send + Sync {
 
   /// Draws a random number that differs from one process to the next.
   ///
-  /// The kernel gives each actor system a uid from it, as Pekko's
-  /// `LocalActorRefProvider.systemUid` takes
-  /// `ThreadLocalRandom.current.nextLong()`. `None` when the host has no
-  /// source of randomness; the kernel then numbers the systems of the process
-  /// with a fixed sequence instead.
-  fn random_u64(&self) -> Option<u64> {
-    None
-  }
+  /// The kernel draws each actor system's uid from it when the system is
+  /// created, as Pekko's `LocalActorRefProvider.systemUid` takes
+  /// `ThreadLocalRandom.current.nextLong()`. Every host provides one: the
+  /// adaptor of the platform reads the platform's source of randomness.
+  fn random_u64(&self) -> u64;
 }
 
 extern "Rust" {
@@ -196,6 +193,11 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
 ///   fn context_id(&self) -> Option<usize> {
 ///     None
 ///   }
+///
+///   fn random_u64(&self) -> u64 {
+///     // A real host reads the platform's source of randomness here.
+///     0x5eed
+///   }
 /// }
 ///
 /// fraktor_actor_port::define_execution_host!(Host);
@@ -231,6 +233,10 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
 /// #
 /// #   fn context_id(&self) -> Option<usize> {
 /// #     None
+/// #   }
+/// #
+/// #   fn random_u64(&self) -> u64 {
+/// #     0x5eed
 /// #   }
 /// # }
 /// #

@@ -74,8 +74,8 @@ pub(crate) fn context_id() -> Option<usize> {
   execution_host().context_id()
 }
 
-/// Draws a random number from the host, when it has a source of randomness.
-pub(crate) fn random_u64() -> Option<u64> {
+/// Draws a random number from the host's source of randomness.
+pub(crate) fn random_u64() -> u64 {
   execution_host().random_u64()
 }
 

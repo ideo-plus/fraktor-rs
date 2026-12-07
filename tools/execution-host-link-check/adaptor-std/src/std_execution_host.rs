@@ -34,6 +34,10 @@ impl ExecutionHost for StdExecutionHost {
   fn context_id(&self) -> Option<usize> {
     Some(CONTEXT.with(|id| *id))
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 #[cfg(feature = "execution-host")]

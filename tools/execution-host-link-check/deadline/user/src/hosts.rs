@@ -32,6 +32,10 @@ mod host_only_in_binary {
     fn context_id(&self) -> Option<usize> {
       Some(1002)
     }
+
+    fn random_u64(&self) -> u64 {
+      0x5eed
+    }
   }
 
   port::define_execution_host!(HostOnlyInBinary);
@@ -67,6 +71,10 @@ mod own_with_deadlines_in_binary {
 
     fn context_id(&self) -> Option<usize> {
       Some(1004)
+    }
+
+    fn random_u64(&self) -> u64 {
+      0x5eed
     }
   }
 

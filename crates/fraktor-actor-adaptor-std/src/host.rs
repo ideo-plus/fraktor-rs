@@ -78,11 +78,11 @@ impl ExecutionHost for StdExecutionHost {
     Some(Box::new(CondvarSignal::new()))
   }
 
-  fn random_u64(&self) -> Option<u64> {
+  fn random_u64(&self) -> u64 {
     // Each `RandomState` takes keys that the standard library seeds from the
     // operating system once per thread and steps for every new state, so the
     // hash of nothing differs between states and between processes.
-    Some(RandomState::new().build_hasher().finish())
+    RandomState::new().build_hasher().finish()
   }
 
   fn write_standard_out(&self, line: &str) {

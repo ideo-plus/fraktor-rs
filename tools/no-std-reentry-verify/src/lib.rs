@@ -31,11 +31,8 @@
 #![no_std]
 
 extern crate alloc;
-// The bundle defines the execution host the binary links, and nothing else
-// here names it.
-extern crate fraktor_actor as _;
-
 pub mod compat;
+mod test_host;
 
 use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::time::Duration;

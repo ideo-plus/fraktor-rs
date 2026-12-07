@@ -25,6 +25,10 @@ impl ExecutionHost for HostOnly {
   fn context_id(&self) -> Option<usize> {
     Some(HOST_ONLY_CONTEXT)
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 port::define_execution_host!(HostOnly);
