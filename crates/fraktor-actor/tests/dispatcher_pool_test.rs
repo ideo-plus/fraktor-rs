@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -351,7 +352,7 @@ impl Actor for FailsOnce {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.lock().unwrap().send(()).unwrap();
   }
 }
