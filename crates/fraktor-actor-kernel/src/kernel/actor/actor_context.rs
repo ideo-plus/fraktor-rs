@@ -435,7 +435,7 @@ impl<'a> ActorContext<'a> {
   /// the generated path segment includes `-{name}`.
   pub fn add_function_ref_with_name<H>(&mut self, name: &str, handler: H) -> FunctionRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     let parent = self.self_ref();
     self.shared.add_function_ref_with_name(&parent, name, handler)

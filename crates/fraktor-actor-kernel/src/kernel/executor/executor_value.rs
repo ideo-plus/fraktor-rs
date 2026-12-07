@@ -6974,7 +6974,7 @@ impl SharedTables {
   /// suffix, running `handler` for each message it receives.
   pub(crate) fn add_function_ref_with_name<H>(&self, parent: &ActorRef, name_suffix: &str, handler: H) -> FunctionRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let base = self.next_function_ref_name(parent);
