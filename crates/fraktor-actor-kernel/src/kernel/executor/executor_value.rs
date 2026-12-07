@@ -3701,6 +3701,7 @@ impl SharedTables {
 
   /// Returns the kind of the dispatcher `id` selects, following an alias to
   /// the dispatcher it names, or `None` when it selects none.
+  #[cfg(feature = "test-support")]
   fn dispatcher_kind_in(state: &ExecutorState, id: Option<&str>) -> Option<DispatcherKind> {
     match Self::lookup_dispatcher_in(state, id) {
       | DispatcherLookup::Configured(terminal) => state.dispatchers.kind_of(terminal),
