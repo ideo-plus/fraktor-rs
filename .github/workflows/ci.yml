@@ -677,7 +677,8 @@ jobs:
     # merge group has no cache of its own), and saving the cache took up to
     # 0.4 more, so the job came to about 5.5 minutes and its 5-minute limit
     # cancelled a merge group (#1971, run 47850391499). The macOS row has
-    # three times that.
+    # three times that. A run from a branch with no cache took 4.8 minutes
+    # (run 47854422843), under half of it.
     timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 17 || 5 }}
     steps:
       # The scenarios run build scripts; none of them needs the token.
