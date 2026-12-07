@@ -223,3 +223,33 @@ fn stash_buffer_rejects_a_clear_that_misses_the_call() {
     }
   }
 }
+
+// The broken buffer of this fixture drops a message that does not fit
+// without counting the overflow. The real buffer rejects it, so the replay
+// must part at the stash into the full buffer.
+#[test]
+fn stash_buffer_rejects_a_buffer_that_drops_the_overflow() {
+  for (run, rows) in runs(include_str!("stash_buffer_drops_the_overflow_traces.json")) {
+    match replay(&rows).map_err(|diverged| *diverged) {
+      | Err(Diverged { step, model, buffer })
+        if step == "stash" && model.overflows == 0 && buffer.overflows == 1 && buffer.buffer == [1, 2, 3] => {},
+      | Ok(()) => panic!("{run}: the buffer follows the stash that drops the overflow"),
+      | Err(diverged) => panic!("{run}: the replay must part where the model drops the overflow: {diverged:?}"),
+    }
+  }
+}
+
+// The broken buffer of this fixture takes a message in a call without
+// handing it to the behavior. The real buffer delivers it, so the replay must
+// part at the call.
+#[test]
+fn stash_buffer_rejects_a_call_that_loses_what_it_takes() {
+  for (run, rows) in runs(include_str!("stash_buffer_loses_what_it_takes_traces.json")) {
+    match replay(&rows).map_err(|diverged| *diverged) {
+      | Err(Diverged { step, model, buffer })
+        if step.starts_with("call(") && model.delivered.is_empty() && buffer.delivered == [1] => {},
+      | Ok(()) => panic!("{run}: the buffer follows the call that loses what it takes"),
+      | Err(diverged) => panic!("{run}: the replay must part where the model loses the taken message: {diverged:?}"),
+    }
+  }
+}

@@ -141,6 +141,25 @@ module stash_buffer {
 
   action step = any { stash, clear, unstash }
 
+  // Broken buffers the invariant must reject (#1805). They are not steps.
+  // A full buffer that drops the message without the
+  // `StashOverflowException` (StashBufferImpl.scala:74-77).
+  action stashBugDropsOverflow = all {
+    buffer.length() == Capacity,
+    keep({ ...current, nextId: nextId + 1 }),
+    delivered' = delivered,
+    keepCall,
+  }
+
+  // A call that takes the head without handing it to the behavior
+  // (StashBufferImpl.scala:178-180, 202-208).
+  action callBugLosesTaken = all {
+    buffer.length() > 0,
+    keep({ ...current, buffer: buffer.tail() }),
+    delivered' = delivered,
+    keepCall,
+  }
+
   pure def increasing(ids: List[int]): bool =
     ids.indices().forall(i => i == 0 or ids[i - 1] < ids[i])
 
@@ -148,7 +167,11 @@ module stash_buffer {
   val firstInFirstOut = increasing(delivered) and increasing(buffer)
   val callTakesAtMostItsStartSize = taken <= startSize
   val clearedNeverDelivered = delivered.foldl(true, (ok, id) => ok and not(cleared.contains(id)))
+  // Every id handed out (1 .. nextId - 1) is counted once: in the buffer,
+  // delivered, cleared, or rejected as an overflow.
+  val messagesConserved = buffer.length() + delivered.length() + cleared.size() + overflows == nextId - 1
   val invariant = withinCapacity and firstInFirstOut and callTakesAtMostItsStartSize and clearedNeverDelivered
+    and messagesConserved
 
   // StashBufferSpec "be able to stash while unstashing": the message the
   // behavior stashes again goes to the tail and stays for the next call.
@@ -197,4 +220,18 @@ module stash_buffer {
       .then(call(1, []))
       .then(clear)
       .expect(delivered == [1] and buffer == [] and cleared == Set(2, 3))
+
+  // #1805: a full buffer that drops the message without an overflow loses it.
+  run bugOverflowNotRecordedTest =
+    init
+      .then(stash).then(stash).then(stash)
+      .then(stashBugDropsOverflow)
+      .expect(buffer == [1, 2, 3] and overflows == 0 and not(messagesConserved) and not(invariant))
+
+  // #1805: a call that takes a message without delivering it loses it.
+  run bugUnstashLosesTakenTest =
+    init
+      .then(stash).then(stash)
+      .then(callBugLosesTaken)
+      .expect(buffer == [2] and delivered == [] and not(messagesConserved) and not(invariant))
 }
