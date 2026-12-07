@@ -387,7 +387,7 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 | `stage_lifecycle.qnt` | stage の `preStart`・`postStop`・`completeStage`・`failStage`・`cancelStage`・keepGoing | `preStart` は1回で最初、`postStop` は1回で最後。全ポートが閉じて keepGoing でなければ止まる。`completeStage` は入力を取り消し出力を完了する | `stage/GraphStage.scala:904-1000`、`impl/fusing/GraphInterpreter.scala:752-866` | 段1（最初の1本の範囲）、段2で広げる |
 | `virtual_publisher.qnt` | `Sink.asPublisher` の仮の publisher：利用者の購読と、島の出口の登録の順、購読の期限 | どちらが先でも購読者は1回だけ `on_subscribe` を受ける。2人目の購読者は拒まれる。期限の後の購読は失敗を受ける | `impl/StreamLayout.scala:473-536`、`impl/Sinks.scala:88-109`、`impl/StreamSubscriptionTimeout.scala` | 段1 |
 | `boundary_demand.qnt` | 島の境目の要求の数、入力のバッファ、`Long.MaxValue` の飽和 | バッファはあふれない。要求の合計は届いた数とバッファの空きを超えない。飽和の後も要求は減らない。取り消しの後に `on_next` を送らない | `impl/fusing/ActorGraphInterpreter.scala:153-260`、`:426-620`、`impl/ReactiveStreamsCompliance.scala` | 段1 |
-| `async_callback.qnt` | materialize の前にためた事象と、開始・止まった後 | ためた事象は開始の後に送った順で1回ずつ届き、開始の途中にほかのスレッドが送った事象より先に届く。止まった後の `invoke_with_feedback` は失敗する | `stage/GraphStage.scala:1433-1530` | 段6 |
+| `async_callback.qnt` | materialize の前にためた事象と、開始・止まった後 | 送る順：ためた事象は開始の後に、ためた順で1回ずつ島の actor の mailbox に入り、開始の途中にほかのスレッドが送った事象より先に入る。handler を呼ぶこと：stage が止まった後に処理する事象は handler に届かない（`impl/fusing/GraphInterpreter.scala:584`）。届かなかった事象の `invoke_with_feedback` は `StreamDetachedException` に当たる `Err` で終わる（`stage/GraphStage.scala:1483-1506`） | `stage/GraphStage.scala:1433-1530` | 段6 |
 | `stage_timers.qnt` | 世代の番号つきのタイマー | 取り消したタイマーと古い世代の知らせは `onTimer` に届かない | `stage/GraphStage.scala:1952-2102` | 段6 |
 | `supervision.qnt` | decider の指示ごとの stage の振る舞い | `Resume` は失敗した要素を捨てて次の要求に進む。`Restart` は状態を作り直す。`Stop` は stage を失敗させる | `impl/fusing/Ops.scala:69-260`、`Supervision.scala` | 段4 |
 | `materialization.qnt` | 走査と島の切り方、materialized value の合成 | 島の数は `async` の数で決まる。`Keep` の合成の順が組み立ての順と同じ | `impl/TraversalBuilder.scala`、`impl/PhasedFusingActorMaterializer.scala:175-430` | 段3 |
@@ -431,7 +431,9 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 段の入口と完了で見るものを分ける。対象のコードは段の中で初めて書くので、コードに対する再生と証明は入口には置けない。
 
 - **入口**：その段の領域の SRS・EARS・Gherkin、`.qnt`（`quint (specs)` と `Quint Verify Gate` が緑）、`links.yaml` の結び（`requirements_trace.py` の穴が issue つきの GAP だけ）、MBT の再生の形（再生の登録と、どの run をどの Rust の試験で再生するかの表）、Lean にかける判定の一覧と定理の文、移す原典の Spec の一覧がそろっている。
-- **完了**：原典の Spec のケースが移植されて通る（か、オーナーが承認した除外）。Rust の MBT の再生と負の対照が通る。domain の crate の判定が Lean Verify で証明される。台帳と依存の向きの検査が緑。
+  - 入口で足す再生の登録（`mbt-replays/<再生 ID>.json`）は、Rust の試験がまだ無いので、その段の issue を `selection_tracking_issue` に書いて足す。`scripts/mbt_test_selection.py` はこの行を既知の未充足として報告し、job を落とさない。
+  - 試験を書いて CI のコマンドに選ばれるようになったら、同じ PR で `selection_tracking_issue` を外す（`mbt_test_selection.py` が「選ばれたので外せる」と報告する）。外さないまま段を閉じない。
+- **完了**：原典の Spec のケースが移植されて通る（か、オーナーが承認した除外）。`selection_tracking_issue` の残る再生の登録が無い。Rust の MBT の再生と負の対照が通る。domain の crate の判定が Lean Verify で証明される。台帳と依存の向きの検査が緑。
 
 ### 4.7 stream-testkit を段1に入れる
 
