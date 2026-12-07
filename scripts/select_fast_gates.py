@@ -25,7 +25,7 @@ GATE_INPUTS = {
         "scripts/check_pr.sh", "scripts/check_pr_entry_test.py", "scripts/check_pr_formal_gate_test.py",
         "scripts/select_formal_targets.py", "scripts/lean_regenerate_check.py", "scripts/quint_full_frame.py",
         "scripts/select_rust_scope*.py",
-        "scripts/select_check_pr_jobs*.py",
+        "scripts/select_check_pr_jobs*.py", "scripts/check_pr_scope_test.py",
         "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
@@ -128,6 +128,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_pr_formal_gate_test.py", yaml=False),
     PythonTest("scripts/select_rust_scope_test.py", yaml=False),
     PythonTest("scripts/select_check_pr_jobs_test.py", yaml=False),
+    PythonTest("scripts/check_pr_scope_test.py", yaml=False),
     PythonTest("scripts/compare_test_runs_test.py", yaml=False),
     PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
     PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(
