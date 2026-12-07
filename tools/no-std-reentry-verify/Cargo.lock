@@ -243,12 +243,17 @@ name = "fraktor-actor-kernel"
 version = "0.0.0"
 dependencies = [
  "critical-section",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "linkme",
  "portable-atomic",
  "portable-atomic-util",
  "spin",
 ]
+
+[[package]]
+name = "fraktor-actor-kernel-domain"
+version = "0.0.0"
 
 [[package]]
 name = "fraktor-actor-port"
