@@ -1,4 +1,4 @@
-"""Break RestartHistory::request_permission or the translated Spec one way at a time and check
+"""Break RestartHistory::request_permission (crate fraktor-actor-kernel-domain) or the translated Spec one way at a time and check
 that the proofs no longer build (#1687).
 
 usage: heavy-queue run -- python3 mutants.py [name ...]   (run from tools/lean/RestartHistory)
@@ -16,9 +16,9 @@ import os, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 LEAN = os.path.dirname(HERE)
 REPO = os.path.dirname(os.path.dirname(LEAN))
-SUPERVISION = os.path.join(REPO, "crates/fraktor-actor-kernel/src/kernel/supervision")
+SUPERVISION = os.path.join(REPO, "crates/fraktor-actor-kernel-domain/src/supervision")
 HISTORY = os.path.join(SUPERVISION, "restart_history.rs")
-LIMIT = os.path.join(SUPERVISION, "restart_limit.rs")
+LIMIT = os.path.join(SUPERVISION, "retry_limit.rs")
 SPEC = "Spec"
 
 MUTANTS = {
@@ -99,7 +99,9 @@ def run(name, target, old, new):
     shutil.rmtree(work, ignore_errors=True)
     if b.returncode == 0:
         return "SURVIVED"
-    proof = [l for l in errors if l.startswith("error: RestartHistory/Proofs.lean:")]
+    # An import that cannot be read (a file-descriptor limit, a missing package) is the
+    # environment, not a proof that caught the mutant.
+    proof = [l for l in errors if l.startswith("error: RestartHistory/Proofs.lean:") and "failed to open file" not in l]
     if not proof:
         # An error in the generated or model files means the mutant broke the translation, not
         # that a proof caught it.

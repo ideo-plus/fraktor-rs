@@ -20,6 +20,8 @@
 
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::supervision::RetryLimit;
+
 use crate::kernel::{
   actor::ActorContext,
   actor_ref::ActorRef,
@@ -306,16 +308,17 @@ impl SupervisorStrategy {
   }
 
   /// Returns the per-child restart limit and time window a strategy checks
-  /// against a child's [`RestartHistory`](crate::kernel::supervision).
+  /// against a child's [`RestartHistory`](fraktor_actor_kernel_domain::supervision::RestartHistory).
   ///
   /// Both all-for-one and one-for-one check the history when either the
   /// maximum or the window is finite. With neither, restarts leave the history
   /// unchanged. A finite window with an omitted maximum allows one restart.
   /// The reported window is truncated to whole milliseconds and capped at
   /// 2_147_483_647 ms (`i32::MAX`).
-  pub(crate) fn restart_permission(&self) -> Option<(RestartLimit, Option<Duration>)> {
+  pub(crate) fn restart_permission(&self) -> Option<(RetryLimit, Option<Duration>)> {
     match self.policy {
       | Policy::AllForOne { max_retries, window } | Policy::OneForOne { max_retries, window, .. } => {
+        let max_retries = max_retries.retry_limit();
         match window.duration() {
           | Some(duration) => Some((max_retries.for_window(), Some(duration))),
           | None if max_retries.is_unlimited() => None,
@@ -331,7 +334,7 @@ impl SupervisorStrategy {
   /// An unlimited one-for-one policy grants requests without consuming a
   /// restart allowance. A later strategy can apply a limit to the same child.
   pub(crate) fn records_plain_restart(&self) -> bool {
-    !matches!(self.policy, Policy::OneForOne { max_retries, .. } if max_retries.is_unlimited())
+    !matches!(self.policy, Policy::OneForOne { max_retries, .. } if max_retries.retry_limit().is_unlimited())
   }
 
   /// Returns this strategy with a decider that chooses per failing child.
@@ -394,7 +397,7 @@ impl SupervisorStrategy {
   ///
   /// `failure` is the kind of failure the child raised. Restart limits and time
   /// windows are enforced afterwards through [`Self::restart_permission`] and
-  /// [`RestartHistory::request_permission`](crate::kernel::supervision::RestartHistory::request_permission),
+  /// [`RestartHistory::request_permission`](fraktor_actor_kernel_domain::supervision::RestartHistory::request_permission),
   /// matching Pekko's split between `decider` and `processFailure`.
   pub(crate) fn decide(&self, failure: FailureKind) -> Directive {
     match self.policy {

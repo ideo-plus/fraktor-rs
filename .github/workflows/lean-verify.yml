@@ -13,8 +13,7 @@ on:
       - crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs
       - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
-      - crates/fraktor-actor-kernel/src/kernel/supervision/restart_history.rs
-      - crates/fraktor-actor-kernel/src/kernel/supervision/restart_limit.rs
+      - crates/fraktor-actor-kernel-domain/**
       - crates/fraktor-actor-port/src/time.rs
       - tools/lean/**
       - tools/syn-check/judge/**
@@ -93,11 +92,17 @@ jobs:
           "$charon" cargo --preset=aeneas \
             --start-from=crate::kernel::token_bucket::token_bucket_value::TokenBucket::offer \
             --rustc-arg=--cap-lints=warn --dest-file "$out/TokenBucket.llbc" -- -p fraktor-actor-kernel
-          "$charon" cargo --preset=aeneas \
-            --start-from=crate::kernel::supervision::restart_history::RestartHistory::request_permission \
-            --rustc-arg=--cap-lints=warn --dest-file "$out/RestartHistory.llbc" -- -p fraktor-actor-kernel
           "$charon" cargo --preset=aeneas --start-from="$CHILD_SELECTION_START" --rustc-arg=--cap-lints=warn \
             --dest-file "$out/ChildSelection.llbc" -- -p fraktor-actor-kernel
+
+      # The kernel's domain crate (#1760), translated whole: a judgment that
+      # Aeneas cannot translate fails here, which keeps the crate's boundary.
+      - name: Charon (kernel domain)
+        working-directory: crates/fraktor-actor-kernel-domain
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas --rustc-arg=--cap-lints=warn \
+            --dest-file "$GITHUB_WORKSPACE/out/RestartHistory.llbc" -- --lib
 
       # The judge of syn-check's lock-callback (a) (#1591): rules as data and
       # the engine that reads them, proved in tools/lean/syn-check.

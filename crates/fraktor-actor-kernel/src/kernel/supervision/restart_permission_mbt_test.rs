@@ -30,10 +30,9 @@ use core::time::Duration;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use crate::kernel::{
-  supervision::{RestartHistory, RestartLimit},
-  tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant},
-};
+use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
+
+use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/restart_permission.qnt";
 const SEED: &str = "0x1687";
@@ -71,12 +70,12 @@ fn nanos(value: i64) -> Result<Duration> {
 
 impl State<RestartPermissionDriver> for RestartPermissionState {
   fn from_driver(driver: &RestartPermissionDriver) -> Result<Self> {
-    let window_start = match driver.history.window_start {
+    let window_start = match driver.history.window_start() {
       | Some(start) => i64::try_from(start.as_nanos())?,
       | None => 0,
     };
     Ok(Self {
-      count: i64::from(driver.history.count),
+      count: i64::from(driver.history.count()),
       window_start,
       now: driver.now,
       requested: driver.requested,
@@ -95,7 +94,7 @@ impl Driver for RestartPermissionDriver {
       | "requestStep" => {
         let retries = pick_i64(step, "retries")?;
         let window = pick_i64(step, "window")?;
-        let limit = if retries < 0 { RestartLimit::unlimited() } else { RestartLimit::new(u32::try_from(retries)?) };
+        let limit = if retries < 0 { RetryLimit::unlimited() } else { RetryLimit::new(u32::try_from(retries)?) };
         let window = if window < 0 { None } else { Some(nanos(window)?) };
         self.last_permitted = self.history.request_permission(limit, window, nanos(self.now)?);
         self.requested = true;

@@ -244,6 +244,7 @@ name = "fraktor-actor-kernel"
 version = "0.0.0"
 dependencies = [
  "critical-section",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "itf",
  "linkme",

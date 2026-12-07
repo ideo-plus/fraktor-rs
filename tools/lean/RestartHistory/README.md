@@ -1,6 +1,6 @@
 # 監督の再起動の許可を Lean で証明する（#1687）
 
-`RestartHistory::request_permission`（`crates/fraktor-actor-kernel/src/kernel/supervision/restart_history.rs`）が、Quint の模型 `crates/fraktor-actor/specs/restart_permission.qnt` の `requestWith("none", ...)` と同じ答えを返し、同じ状態に進むことを証明する。模型は Pekko v2.0.0 の `FaultHandling.scala:47-86`（`ChildRestartStats.requestRestartPermission`）の行を名指しして書いてあり、Quint Verify と Rust の再生（`restart_permission_mbt_test.rs`）で確かめている。Rust のコードは kernel に置いたまま、Charon の `--start-from` で抜く（置き場の案A）。
+`RestartHistory::request_permission`（`crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs`）が、Quint の模型 `crates/fraktor-actor/specs/restart_permission.qnt` の `requestWith("none", ...)` と同じ答えを返し、同じ状態に進むことを証明する。模型は Pekko v2.0.0 の `FaultHandling.scala:47-86`（`ChildRestartStats.requestRestartPermission`）の行を名指しして書いてあり、Quint Verify と Rust の再生（`restart_permission_mbt_test.rs`）で確かめている。Rust のコードは、判定だけを集めた依存の無い crate `fraktor-actor-kernel-domain` にあり（#1760、オーナーの決定）、Charon は crate 全体を `--lib` で訳す。kernel は判定を呼ぶだけで、上限の公開の型 `RestartLimit` は kernel に残り、domain の `RetryLimit` を持つ。
 
 ## 中身
 
@@ -39,7 +39,7 @@ cd RestartHistory && heavy-queue run -- python3 mutants.py
 
 ## 壊したコードと Spec
 
-`python3 mutants.py` が、下の 9 通りをそれぞれ訳し直して `lake build` する。`Proofs.lean` の証明の誤りだけを KILLED と数え、heartbeat の打ち切りは TIMEOUT、生成物や模型の誤りは BUILD-FAILED と分けて出す。9 通りとも KILLED になる。何も変えない対照（`control`）は通る。
+`python3 mutants.py` が、下の 9 通りをそれぞれ訳し直して（コードの変異は `crates/fraktor-actor-kernel-domain` のファイルを壊す） `lake build` する。`Proofs.lean` の証明の誤りだけを KILLED と数え、heartbeat の打ち切りは TIMEOUT、生成物や模型の誤りは BUILD-FAILED と分けて出す。9 通りとも KILLED になる。何も変えない対照（`control`）は通る。
 
 | 名前 | 壊し方 | 原典の行 |
 |---|---|---|

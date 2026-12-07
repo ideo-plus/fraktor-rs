@@ -18,28 +18,19 @@
 
 use core::time::Duration;
 
-use crate::kernel::supervision::RestartHistory;
-use crate::kernel::supervision::RestartLimit;
-
-mod restart_permission_mbt_test;
-
-impl RestartHistory {
-  /// Returns the number of restart requests recorded in the current window.
-  pub(crate) fn count(&self) -> u32 {
-    self.count
-  }
-}
+use crate::supervision::RestartHistory;
+use crate::supervision::RetryLimit;
 
 // Mirrors `ChildRestartStats.requestRestartPermission` for `(Some(retries), None)`:
 // every request counts and is allowed until the count passes the limit.
 #[test]
 fn a_bounded_count_allows_up_to_the_limit_without_a_window() {
   let mut history = RestartHistory::new();
-  assert!(history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert!(history.request_permission(RetryLimit::new(2), None, Duration::ZERO));
   assert_eq!(history.count(), 1);
-  assert!(history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert!(history.request_permission(RetryLimit::new(2), None, Duration::ZERO));
   assert_eq!(history.count(), 2);
-  assert!(!history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert!(!history.request_permission(RetryLimit::new(2), None, Duration::ZERO));
   assert_eq!(history.count(), 3);
 }
 
@@ -48,7 +39,7 @@ fn a_bounded_count_allows_up_to_the_limit_without_a_window() {
 #[test]
 fn a_zero_limit_denies_at_once() {
   let mut history = RestartHistory::new();
-  assert!(!history.request_permission(RestartLimit::new(0), None, Duration::ZERO));
+  assert!(!history.request_permission(RetryLimit::new(0), None, Duration::ZERO));
   assert_eq!(history.count(), 0);
 }
 
@@ -58,8 +49,8 @@ fn a_zero_limit_denies_at_once() {
 fn the_window_boundary_is_inclusive() {
   let window = Duration::from_secs(10);
   let mut history = RestartHistory::new();
-  assert!(history.request_permission(RestartLimit::new(1), Some(window), Duration::ZERO));
-  assert!(!history.request_permission(RestartLimit::new(1), Some(window), window));
+  assert!(history.request_permission(RetryLimit::new(1), Some(window), Duration::ZERO));
+  assert!(!history.request_permission(RetryLimit::new(1), Some(window), window));
 }
 
 // Once the window has passed, Pekko closes it and opens a new one with a count
@@ -68,9 +59,9 @@ fn the_window_boundary_is_inclusive() {
 fn an_expired_window_reopens_and_allows() {
   let window = Duration::from_secs(10);
   let mut history = RestartHistory::new();
-  assert!(history.request_permission(RestartLimit::new(1), Some(window), Duration::ZERO));
-  assert!(!history.request_permission(RestartLimit::new(1), Some(window), window));
-  assert!(history.request_permission(RestartLimit::new(1), Some(window), window + Duration::from_secs(1)));
+  assert!(history.request_permission(RetryLimit::new(1), Some(window), Duration::ZERO));
+  assert!(!history.request_permission(RetryLimit::new(1), Some(window), window));
+  assert!(history.request_permission(RetryLimit::new(1), Some(window), window + Duration::from_secs(1)));
 }
 
 // Mirrors `(None, _) => true`: omitting both the retry limit and the window
@@ -79,11 +70,11 @@ fn an_expired_window_reopens_and_allows() {
 fn an_omitted_limit_without_a_window_permits_without_recording() {
   let mut history = RestartHistory::new();
   for _ in 0..3 {
-    assert!(history.request_permission(RestartLimit::unlimited(), None, Duration::ZERO));
+    assert!(history.request_permission(RetryLimit::unlimited(), None, Duration::ZERO));
     assert_eq!(history.count(), 0);
   }
-  assert!(history.request_permission(RestartLimit::new(1), None, Duration::ZERO));
-  assert!(!history.request_permission(RestartLimit::new(1), None, Duration::ZERO));
+  assert!(history.request_permission(RetryLimit::new(1), None, Duration::ZERO));
+  assert!(!history.request_permission(RetryLimit::new(1), None, Duration::ZERO));
 }
 
 // Mirrors `(None, Some(window)) => retriesInWindowOkay(1, window)`: omitting
@@ -92,7 +83,7 @@ fn an_omitted_limit_without_a_window_permits_without_recording() {
 fn an_omitted_limit_with_a_finite_window_allows_one_restart_per_window() {
   let window = Duration::from_secs(10);
   let mut history = RestartHistory::new();
-  assert!(history.request_permission(RestartLimit::unlimited(), Some(window), Duration::ZERO));
-  assert!(!history.request_permission(RestartLimit::unlimited(), Some(window), window));
-  assert!(history.request_permission(RestartLimit::unlimited(), Some(window), window + Duration::from_secs(1)));
+  assert!(history.request_permission(RetryLimit::unlimited(), Some(window), Duration::ZERO));
+  assert!(!history.request_permission(RetryLimit::unlimited(), Some(window), window));
+  assert!(history.request_permission(RetryLimit::unlimited(), Some(window), window + Duration::from_secs(1)));
 }

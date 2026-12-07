@@ -24,3 +24,5 @@
 //! users never name it, and the kernel names its items by their path here.
 
 #![no_std]
+
+pub mod supervision;

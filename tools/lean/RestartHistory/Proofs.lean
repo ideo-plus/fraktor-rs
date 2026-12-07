@@ -1,6 +1,6 @@
 /-
 Proofs about `RestartHistory::request_permission`
-(`crates/fraktor-actor-kernel/src/kernel/supervision/restart_history.rs`, #1687), against the
+(`crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs`, #1687), against the
 Spec translated from `crates/fraktor-actor/specs/restart_permission.qnt`:
 
 | `restart_permission.qnt`                 | theorem                           |
@@ -25,7 +25,7 @@ import RestartHistory.Spec
 
 namespace RestartHistory.Proofs
 
-open Aeneas Aeneas.Std Result fraktor_actor_kernel
+open Aeneas Aeneas.Std Result fraktor_actor_kernel_domain
 
 /-! ## The `Duration` models in nanoseconds -/
 
@@ -108,7 +108,7 @@ private theorem int_sub_not_le {a b c : Nat} (h : ¬ a - b ≤ c) : ¬ ((a : Int
 /-! ## The state of `RestartHistory` read as Pekko's `ChildRestartStats` -/
 
 /-- `None` is Pekko's `0` for "no window is open" (`FaultHandling.scala:73`). -/
-def abs (h : kernel.supervision.restart_history.RestartHistory) : Spec.Stats :=
+def abs (h : supervision.restart_history.RestartHistory) : Spec.Stats :=
   { maxNrOfRetriesCount := h.count.val
     restartTimeWindowStartNanos := match h.window_start with
       | none => 0
@@ -116,10 +116,10 @@ def abs (h : kernel.supervision.restart_history.RestartHistory) : Spec.Stats :=
 
 /-- A window start that fraktor keeps is never the zero instant, so it never reads as Pekko's
 "no window". It holds when `now` is never zero, since the start is always a former `now`. -/
-def StartNonZero (h : kernel.supervision.restart_history.RestartHistory) : Prop :=
+def StartNonZero (h : supervision.restart_history.RestartHistory) : Prop :=
   ∀ d, h.window_start = some d → d.toNanos ≠ 0
 
-open kernel.supervision.restart_history kernel.supervision.restart_limit in
+open supervision.restart_history supervision.retry_limit in
 /- Informal: the count goes up by one (it is below the `u32` maximum), the start is the stored
 one or `now`, the saturating difference of nanoseconds is at most the window exactly when Pekko's
 signed difference is (a negative difference is inside both), and the two branches write the same
@@ -139,7 +139,7 @@ theorem retries_in_window_okay_refines (count : Std.U32) (start : Option core.ti
     obtain ⟨d, hd, hdv⟩ := saturating_sub_toNanos now now
     step*
     simp only [hd, bind_ok, partial_cmp_le, hdv, Nat.sub_self, Nat.zero_le, decide_true,
-      ↓reduceIte, RestartLimit.permits, WP.spec_ok]
+      ↓reduceIte, RetryLimit.permits, WP.spec_ok]
     constructor
     · simp only [abs, Spec.retriesInWindowOkay, ↓reduceIte, Int.sub_self, Int.natCast_nonneg,
         Prod.mk.injEq, UScalar.le_equiv, hsat, and_true]
@@ -154,7 +154,7 @@ theorem retries_in_window_okay_refines (count : Std.U32) (start : Option core.ti
     simp only [hd, bind_ok, partial_cmp_le, hdv]
     by_cases hin : now.toNanos - st.toNanos ≤ w.toNanos
     · have hin' := int_sub_le hin
-      simp only [hin, decide_true, ↓reduceIte, RestartLimit.permits, bind_ok, WP.spec_ok]
+      simp only [hin, decide_true, ↓reduceIte, RetryLimit.permits, bind_ok, WP.spec_ok]
       constructor
       · simp only [abs, Spec.retriesInWindowOkay, hst, ↓reduceIte, hin', Prod.mk.injEq,
           UScalar.le_equiv, hsat, and_true]
@@ -174,11 +174,11 @@ theorem retries_in_window_okay_refines (count : Std.U32) (start : Option core.ti
 
 /-! ## `request_permission` is the model's `requestWith("none", ...)` -/
 
-open kernel.supervision.restart_history kernel.supervision.restart_limit in
+open supervision.restart_history supervision.retry_limit in
 /- Informal: a limit of zero answers no and keeps the history; no limit and no window answer
 yes and keep it; a limit without a window counts and compares; a window defaults an omitted
 limit to one and goes to `retries_in_window_okay_refines`. -/
-theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
+theorem request_permission_refines (h : RestartHistory) (limit : RetryLimit)
     (window : Option core.time.Duration) (now : core.time.Duration)
     (hc : h.count.val < UScalar.max .U32) (hn : now.toNanos ≠ 0) (hs : StartNonZero h) :
     RestartHistory.request_permission h limit window now ⦃ r =>
@@ -192,15 +192,15 @@ theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
   | none =>
     cases window with
     | none =>
-      simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
-        RestartLimit.is_unlimited, core.option.Option.is_none]
+      simp only [RetryLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+        RetryLimit.is_unlimited, core.option.Option.is_none]
       step*
       all_goals first
         | exact ⟨rfl, hs⟩
         | (exfalso; simp_all)
     | some w =>
-      simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
-        RestartLimit.for_window, RestartLimit.new]
+      simp only [RetryLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+        RetryLimit.for_window, RetryLimit.new]
       step*
       simp only [Spec.requestRestartPermission, Option.map_none, Option.map_some]
       -- The limit the code defaults to is taken from the goal, not written here, so a code that
@@ -215,7 +215,7 @@ theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
     · have hlt : m.val < 1 := by scalar_tac
       have hm0 : m = 0#u32 := by scalar_tac
       subst hm0
-      simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq]
+      simp only [RetryLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq]
       step*
       cases window <;> exact ⟨rfl, hs⟩
     · have hm1 : ¬ m.val < 1 := by scalar_tac
@@ -223,9 +223,9 @@ theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
       cases window with
       | none =>
         have hsat := saturating_add_one count hc
-        simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
-          RestartLimit.is_unlimited, core.option.Option.is_none, RestartHistory.record_plain,
-          RestartLimit.permits]
+        simp only [RetryLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+          RetryLimit.is_unlimited, core.option.Option.is_none, RestartHistory.record_plain,
+          RetryLimit.permits]
         step*
         all_goals first
           | (exfalso; simp_all; done)
@@ -233,8 +233,8 @@ theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
               ↓reduceIte, abs, Prod.mk.injEq, UScalar.le_equiv, hsat]
              exact ⟨⟨decide_eq_decide.mpr Iff.rfl, trivial⟩, hs⟩)
       | some w =>
-        simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
-          RestartLimit.for_window, RestartLimit.new]
+        simp only [RetryLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+          RetryLimit.for_window, RetryLimit.new]
         step*
         simp only [Spec.requestRestartPermission, Option.map_some, hm1, ↓reduceIte]
         exact retries_in_window_okay_refines count start m w now hc hn hs
