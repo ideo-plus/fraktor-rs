@@ -225,7 +225,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     };
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
-      effects: self.effects.into_iter().map(|effect| effect.map_message(&typed)).collect(),
+      effects: self.effects.into_iter().map(|effect| effect.map_message(typed)).collect(),
       self_inbox,
       dead_letters,
       current: None,
