@@ -305,6 +305,16 @@ impl ActorRef {
     self.kind == ActorRefKind::DeadLetters
   }
 
+  /// Returns whether this handle stands for no actor at all: dead letters
+  /// or a local path that resolved to no actor.
+  ///
+  /// Mirrors Pekko's `EmptyLocalActorRef`, which `DeadLetterActorRef`
+  /// extends: a handle without a cell, whose `specialHandle` takes a
+  /// selection below it as a dead letter.
+  pub(crate) fn is_empty_local(&self) -> bool {
+    matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
+  }
+
   /// Returns whether this handle names no running actor: dead letters, a
   /// local path that resolved to no actor, an actor that has stopped, or a
   /// function reference that has stopped.
@@ -552,6 +562,12 @@ impl ActorRef {
   /// generation.
   pub(crate) fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
+  }
+
+  /// Returns whether this handle was created before `other`: handles draw
+  /// their identifiers in the order they are created.
+  pub(crate) fn created_before(&self, other: &ActorRef) -> bool {
+    self.id < other.id
   }
 
   /// Returns the key of this actor as a watch target: its identity and the
