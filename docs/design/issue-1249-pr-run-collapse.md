@@ -1,6 +1,6 @@
 # #1249 PR 側の workflow の重複起動を定義で防ぐ
 
-同じ PR、同じ workflow の run は、実行中1本と待ち1本を超えない。これを `.github/workflows` の定義だけで保つ。`j5ik2o/ci` は変えない。
+PR ごとの concurrency の group に入る run は、group ごとに実行中1本と待ち1本を超えない。これを `.github/workflows` の定義だけで保つ。`j5ik2o/ci` は変えない。group の分け方は下の方針に書く（RTR の手動の run は、方針7のとおり、PR と入力の組ごとの group に入る）。
 
 ## 前提（2026-12-05 の実測）
 
@@ -23,7 +23,7 @@
    - Bug PR MBT の `edited` のうち、タイトルだけの編集とボットによる本文の編集も、同じようにジョブを作らない。base の変更は、差分が変わるので判定し直す。
    - ジョブを作らない run を PR の group に入れると、評価すべき待ちを押し出してしまう。だから group を分ける。
    - #1251 で、さらに減らした。RTR は `pull_request_review_comment` を購読しない。ボットによるレビューの編集と、本文の無いボットのレビュー（既存のスレッドへの返信）も、ジョブを作らない。Bug PR MBT は `edited` を購読しない。
-4. merge_group、schedule、workflow_dispatch の run は、それぞれ別の group に入れ、畳まない。
+4. merge_group と schedule の run、それと pr_number を付けない workflow_dispatch の run（RTR の refresh-all など）は、それぞれ別の group に入れ、畳まない。pr_number を付けた RTR の手動の run は、方針7のとおりに畳む。
 5. RTR のジョブの段のキュー（`review-thread-writer-pr-N`、`queue: max`）は残す。PR の status に書く event と手動の評価が、順に動く。
 6. merge group の評価は、PR の head に書かない（`publish_status: "false"`）（#1723）。結果はジョブの成否として、`merge-group-status` が merge group の head に出す。PR の head に書かないので、writer のキューに入らず、前に並んだ event や手動の評価を待たない。
    - 2026-12-07、キューの先頭 #1674 の評価が、手動の評価の後ろで 00:27 から 02:14 UTC まで待った。その手動の評価は、GitHub のランナーを113分取れずにいた。そのあいだマージキュー全体が止まった。
