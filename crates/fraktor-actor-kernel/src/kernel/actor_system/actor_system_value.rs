@@ -234,8 +234,7 @@ impl ActorSystem {
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
-    // Pekko ActorSystemImpl (ActorSystem.scala:984):
-    // `new EventStream(this, DebugEventStream)`.
+    // Pekko ActorSystemImpl (ActorSystem.scala:984): `new EventStream(this, DebugEventStream)`.
     let event_stream = EventStream::new(system, debug.event_stream());
     Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
     // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` on the
@@ -245,6 +244,7 @@ impl ActorSystem {
       .copied()
       .unwrap_or_else(crate::kernel::actor::LoggingSettings::defaults);
     event_stream.set_log_level(logging.log_level());
+    event_stream.apply_logging_filter_setup(&setup);
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
     }
@@ -304,7 +304,9 @@ impl ActorSystem {
     // the manual dispatcher. Consume it before the system is published, as
     // Pekko has its listener started by the time `ActorSystem` returns:
     // a freshly built system must leave no ready work behind.
-    Executor::lend(&system.executor, |executor| executor.run_until_idle());
+    // A logging filter factory that started the unsubscriber leaves the
+    // listener's watch behind a debug publication, which this drain sends.
+    system.drain_executor();
     system
   }
 
@@ -842,6 +844,12 @@ impl ActorSystem {
   /// delivers (#938).
   pub fn run_until_idle(&mut self) {
     self.scheduler.fire_due_tasks();
+    self.drain_executor();
+  }
+
+  /// Runs the executor until idle, publishing each unsubscriber debug
+  /// event a drain leaves waiting.
+  fn drain_executor(&self) {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.

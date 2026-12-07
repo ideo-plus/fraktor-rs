@@ -5,7 +5,7 @@ use syn_check_judge::replaced_drop::{BindingKind, LOCK_CALLBACK};
 use super::{
   fn_context::FnContext,
   lowering::{self, ScopeBinding},
-  user_call,
+  user_call::{self, FieldUse},
 };
 use crate::{position::Position, sink::Sink};
 
@@ -52,7 +52,7 @@ struct Binding {
   kind: BindingKind,
   /// For a guard, the fields read on the way to the lock it took
   /// (`event_sink` in `let slot = self.event_sink.lock();`).
-  fields: Vec<String>,
+  fields: Vec<FieldUse>,
 }
 
 impl<'c, 's> Scan<'c, 's> {
@@ -191,7 +191,7 @@ impl<'c, 's> Scan<'c, 's> {
       .iter()
       .map(|binding| ScopeBinding { name: binding.name.as_deref(), kind: binding.kind, fields: &binding.fields })
       .collect();
-    lowering::replaced_drop(place, live, &bindings, self.cx.generics(), self.cx.fields())
+    lowering::replaced_drop(place, live, &bindings, self.cx)
       .map(|field| format!("代入で置き換えた `{field}` の古い値の `Drop`（取り出してガードの外で落とす）"))
   }
 
@@ -382,7 +382,7 @@ impl<'c, 's> Scan<'c, 's> {
   /// argument is the place the lock guards, reached through the fields of
   /// the receiver, and its body runs inside the section.
   fn section(&mut self, call: &ExprMethodCall, locked: bool) -> bool {
-    let fields = user_call::fields_on_the_way(&call.receiver);
+    let fields = user_call::field_uses_on_the_way(&call.receiver);
     let mut made = false;
     for argument in &call.args {
       let Expr::Closure(closure) = user_call::strip_parens(argument) else {
@@ -479,7 +479,7 @@ impl<'c, 's> Scan<'c, 's> {
 /// the blocks, `if` branches and `match` arms that yield the guard and the
 /// unwrapping around them
 /// (`let slot = if a { self.x.lock() } else { self.y.lock() };`).
-fn guard_source_fields(expr: &Expr) -> Vec<String> {
+fn guard_source_fields(expr: &Expr) -> Vec<FieldUse> {
   match expr {
     | Expr::Block(block) => tail(&block.block).map(guard_source_fields).unwrap_or_default(),
     | Expr::Unsafe(block) => tail(&block.block).map(guard_source_fields).unwrap_or_default(),
@@ -497,7 +497,7 @@ fn guard_source_fields(expr: &Expr) -> Vec<String> {
     },
     | Expr::Try(expr_try) => guard_source_fields(&expr_try.expr),
     | Expr::Await(expr_await) => guard_source_fields(&expr_await.base),
-    | _ => user_call::fields_on_the_way(expr),
+    | _ => user_call::field_uses_on_the_way(expr),
   }
 }
 

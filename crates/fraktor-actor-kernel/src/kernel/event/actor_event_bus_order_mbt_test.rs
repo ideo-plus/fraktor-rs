@@ -26,16 +26,26 @@
 //!
 //! - `subscribe(s, c)` and `bugSubscribe(s, c)`: `subscribe` of subscriber `s`
 //!   to classifier `c`.
-//! - `unsubscribe(s, c)`: `unsubscribe` of subscriber `s` from classifier `c`.
+//! - `unsubscribe(s, c)` and `bugUnsubscribeKeepsWatch(s, c)`: `unsubscribe` of
+//!   subscriber `s` from classifier `c`.
 //! - `stop(s)` and `bugStopKeepsClassifier(s)`: the system stops subscriber `s`
 //!   and runs until idle, so the bus's termination callback sees it.
 //!
-//! The compared state is read from the order in which the subscribers receive
-//! one event published to each classifier `c`: `members` holds `(c, s)` for
-//! each recipient `s` and `before` holds `(c, x, y)` when `x` receives before
-//! `y`. The negative control replays the spec's broken `bugSubscribe`, which
-//! appends in subscription order; the bus keeps the order, so the replay stops
-//! on `before`.
+//! The compared state is read from the bus's table after each step:
+//! `members` holds `(c, s)` for each subscriber `s` the set of classifier `c`
+//! holds and `before` holds `(c, x, y)` when the set puts `x` before `y`. Each
+//! step also publishes one event to each classifier and fails unless the
+//! running subscribers of the set receive it in the set's order; a stopped
+//! subscriber the set still holds (#1641) gets it as a dead letter.
+//!
+//! The negative controls replay the spec's broken steps. `bugSubscribe`
+//! appends in subscription order (#1554); the bus keeps the order, so the
+//! replay stops on `before`. `bugStopKeepsClassifier` keeps the set of a
+//! stopped subscriber as a classifier (#1596); the bus drops it, so the replay
+//! stops on `members`. `bugUnsubscribeKeepsWatch` keeps the watch until the
+//! last pair goes (#1641); the bus unwatches at the first removed pair, so a
+//! later `stop` keeps the subscriber's other pairs and the replay stops on
+//! `members`.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet},
@@ -132,6 +142,43 @@ impl World {
     Ok(())
   }
 
+  /// Returns, for each classifier, the ranks of the subscribers its set holds
+  /// in the bus's order, after checking that one event published to it
+  /// reaches the running ones in that order. A stopped subscriber the set
+  /// still holds gets the event as a dead letter, so it is not among the
+  /// recipients.
+  fn tables(&mut self) -> Result<BTreeMap<i64, Vec<i64>>> {
+    let walks = self.walks();
+    let mut tables = BTreeMap::new();
+    for (index, c) in CLASSIFIERS.iter().enumerate() {
+      let held = self.bus.subscriptions.subscribers_of(&self.classifiers[index]);
+      let mut ranks = Vec::new();
+      let mut running = Vec::new();
+      for subscriber in &held {
+        let rank = self
+          .subscribers
+          .iter()
+          .position(|known| known == subscriber)
+          .ok_or_else(|| std::io::Error::other(format!("unknown subscriber {subscriber}")))? as i64;
+        ranks.push(rank);
+        if !self.system.is_actor_terminated(subscriber) {
+          running.push(rank);
+        }
+      }
+      if walks[c] != running {
+        return Err(
+          std::io::Error::other(format!(
+            "classifier {c} delivered to {:?}, not to its running subscribers {running:?} in order",
+            walks[c]
+          ))
+          .into(),
+        );
+      }
+      tables.insert(*c, ranks);
+    }
+    Ok(tables)
+  }
+
   fn walks(&mut self) -> BTreeMap<i64, Vec<i64>> {
     CLASSIFIERS
       .iter()
@@ -186,7 +233,7 @@ impl Driver for ActorEventBusOrderDriver {
         let (subscriber, classifier) = world.pair(pick_i64(step, "s")?, pick_i64(step, "c")?)?;
         world.bus.subscribe(subscriber, classifier);
       },
-      | "unsubscribe" => {
+      | "unsubscribe" | "bugUnsubscribeKeepsWatch" => {
         let world = self.world()?;
         let (subscriber, classifier) = world.pair(pick_i64(step, "s")?, pick_i64(step, "c")?)?;
         world.bus.unsubscribe(&subscriber, &classifier);
@@ -196,7 +243,7 @@ impl Driver for ActorEventBusOrderDriver {
         return Err(std::io::Error::other(format!("unexpected actor event bus order action `{other}`")).into())
       },
     }
-    self.walks = self.world()?.walks();
+    self.walks = self.world()?.tables()?;
     Ok(())
   }
 }
@@ -302,6 +349,30 @@ fn rust_rejects_traces_that_keep_the_stopped_subscriber_as_a_classifier() {
     "stepBugStopKeepsClassifier",
     ActorEventBusOrderDriver::default(),
     Some("bugStopKeepsClassifier"),
+    |model, rust| model.members != rust.members,
+    |observed| run_test(observed, config),
+  )]);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_traces_that_keep_the_watch_until_the_last_pair() {
+  let config = Config {
+    test_name: String::from("actor_event_bus_order_stepBugUnsubscribeKeepsWatch"),
+    gen_config: RunConfig {
+      spec: String::from(SPEC),
+      main: None,
+      init: None,
+      step: Some(String::from("stepBugUnsubscribeKeepsWatch")),
+      max_samples: Some(SAMPLES),
+      max_steps: Some(STEPS),
+      seed: String::from(SEED),
+    },
+  };
+  assert_all_rejected([rejected_as_named(
+    "stepBugUnsubscribeKeepsWatch",
+    ActorEventBusOrderDriver::default(),
+    Some("stop"),
     |model, rust| model.members != rust.members,
     |observed| run_test(observed, config),
   )]);
