@@ -1,0 +1,3 @@
+{
+"failInNestedUnstashTest":[{"action":"init","frames":[],"handlers":[],"postStop":0},{"action":"unstash","frames":[2],"handlers":[],"postStop":0},{"action":"handle","frames":[2],"handlers":[2],"postStop":0},{"action":"unstash","frames":[2,3],"handlers":[2],"postStop":0},{"action":"handle","frames":[2,3],"handlers":[2,3],"postStop":0},{"action":"crash","frames":[],"handlers":[2,3],"postStop":3}]
+}

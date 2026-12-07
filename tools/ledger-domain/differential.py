@@ -192,6 +192,11 @@ def to_node(line):
         for key in ("excluded", "not_built"):
             if fields[key] != "absent":
                 cases[key] = to_list(fields[key])
+        # The carried cases live in the main test file, so none is an external counted test.
+        carried = int(fields["carried"])
+        if carried:
+            cases["carried"] = [{"name": f"carried {i}", "rust_test": node["rust"]["test_file"]}
+                                for i in range(carried)]
         node["cases"] = cases
     computed = None if fields["computed"] == "none" else int(fields["computed"])
     return node, computed, fields["unstarted"] == "1", int(fields["carried"])

@@ -103,7 +103,10 @@ module constructor_children {
     | _ => all { false, phase' = phase, obs' = obs }
   }
 
-  action step = any { reserve, complete, ping, crash, stop }
+  // A stopped parent stays as it is.
+  action idle = all { phase == Stopped, phase' = phase, obs' = obs }
+
+  action step = any { reserve, complete, ping, crash, stop, idle }
 
   val constructorCanRegisterChild = 1.to(3).forall(attempt => {
     val started = obs.lifecycle.select(event => event == Factory(attempt))
