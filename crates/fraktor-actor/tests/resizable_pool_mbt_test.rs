@@ -14,7 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 //! Replays the named runs of `specs/resizable_pool.qnt` on a round robin pool
 //! of no routees whose resizer is the spec's (#1357).
 

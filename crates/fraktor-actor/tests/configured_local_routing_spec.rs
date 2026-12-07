@@ -383,6 +383,6 @@ fn from_config_carries_a_resizer_and_a_supervisor_strategy() {
   let from_config = FromConfig::default()
     .with_resizer(resizer.clone())
     .with_supervisor_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop));
-  assert_eq!(from_config.resizer(), Some(&resizer));
+  assert_eq!(from_config.resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()), Some(&resizer));
   assert!(from_config.supervisor_strategy().is_some());
 }

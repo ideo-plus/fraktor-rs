@@ -19,10 +19,12 @@
 use alloc::{format, string::String};
 
 use crate::kernel::{
-  actor::{deploy::DefaultResizer, PoolKind, Props},
+  actor::{PoolKind, Props},
   actor_path::ActorPath,
   dispatch::DEFAULT_DISPATCHER_ID,
+  routing::Resizer,
   supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
+  sync::Arc,
 };
 
 #[cfg(test)]
@@ -41,8 +43,8 @@ mod tests;
 /// pool `withDispatcher` sets.
 ///
 /// Broadcast, RoundRobin, Random, SmallestMailbox, and ScatterGatherFirstCompleted
-/// pools create child routees when the router starts. The resizer is carried
-/// as the original carries it; resizing the pool is #1357.
+/// pools create child routees when the router starts. A pool with a resizer
+/// grows and shrinks as the resizer asks (`ResizablePoolCell`).
 #[derive(Clone, Debug)]
 pub struct RouterConfig {
   /// The routing strategy for the pool.
@@ -51,7 +53,7 @@ pub struct RouterConfig {
   pub nr_of_instances: usize,
   /// The dispatcher of the router head, when one is named.
   pub router_dispatcher: Option<String>,
-  resizer: Option<DefaultResizer>,
+  resizer: Option<Arc<dyn Resizer>>,
   supervisor_strategy: Option<SupervisorStrategy>,
   use_pool_dispatcher: bool,
 }
@@ -86,8 +88,8 @@ impl RouterConfig {
   ///
   /// Mirrors the pools' `withResizer`.
   #[must_use]
-  pub fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
-    self.resizer = Some(resizer);
+  pub fn with_resizer(mut self, resizer: impl Resizer) -> Self {
+    self.resizer = Some(<dyn Resizer>::shared(resizer));
     self
   }
 
@@ -117,7 +119,12 @@ impl RouterConfig {
   /// Returns the resizer, when one is set.
   ///
   /// Mirrors `Pool.resizer`.
-  pub fn resizer(&self) -> Option<&DefaultResizer> {
+  pub fn resizer(&self) -> Option<&dyn Resizer> {
+    self.resizer.as_deref()
+  }
+
+  /// Returns the resizer as the pool's endpoint shares it.
+  pub(crate) fn shared_resizer(&self) -> Option<&Arc<dyn Resizer>> {
     self.resizer.as_ref()
   }
 
@@ -145,7 +152,7 @@ impl RouterConfig {
   /// when this one has none. Every other value stays this configuration's.
   #[must_use]
   pub fn override_unset_config(&self, other: &RouterConfig) -> RouterConfig {
-    self.override_unset(other.supervisor_strategy(), other.resizer())
+    self.override_unset(other.supervisor_strategy(), other.shared_resizer())
   }
 
   /// Returns the strategy the head supervises its routees with: the one
@@ -182,7 +189,7 @@ impl RouterConfig {
   pub(crate) fn override_unset(
     &self,
     strategy: Option<&SupervisorStrategy>,
-    resizer: Option<&DefaultResizer>,
+    resizer: Option<&Arc<dyn Resizer>>,
   ) -> RouterConfig {
     let mut merged = self.clone();
     if merged.supervisor_strategy.is_none() {
@@ -203,7 +210,7 @@ impl PartialEq for RouterConfig {
     self.pool == other.pool
       && self.nr_of_instances == other.nr_of_instances
       && self.router_dispatcher == other.router_dispatcher
-      && self.resizer == other.resizer
+      && <dyn Resizer>::options_equal_as_pekko(self.resizer(), other.resizer())
       && self.use_pool_dispatcher == other.use_pool_dispatcher
       && self.routee_supervisor_strategy().equals_as_pekko(&other.routee_supervisor_strategy())
   }

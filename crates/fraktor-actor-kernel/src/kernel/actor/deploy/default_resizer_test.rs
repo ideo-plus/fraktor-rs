@@ -14,7 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 use spin::Mutex;
 
 use super::DefaultResizer;

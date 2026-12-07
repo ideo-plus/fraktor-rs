@@ -21,8 +21,17 @@
 //! section. The port reads it through the `Deployer`, which keeps the
 //! resizer of a pool section in `DeployedRouter::Pool`; the sections are
 //! round robin pools, as the original's `/router1` is.
+//!
+//! The original's pools run on threads and its routees sleep to stay busy;
+//! the port drives the system by hand, so a routee is busy while the
+//! messages sent to it wait for the next `run_until_idle`, and the head
+//! handles `Resize` before the routees run.
 
-use std::sync::Arc;
+use core::time::Duration;
+use std::sync::{
+  atomic::{AtomicUsize, Ordering},
+  Arc,
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
@@ -30,17 +39,73 @@ use fraktor_actor_kernel::kernel::{
     deploy::{
       DefaultResizer, DeployError, DeployedRouter, Deployer, DeploymentSection, ResizerSection, RouterSelection,
     },
-    Actor, ActorContext, Props,
+    Actor, ActorContext, FromConfig, PoolKind, Props, RouterConfig,
   },
+  actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
-  routing::Routee,
+  routing::{AdjustPoolSize, GetRoutees, Routee, Routees},
+  setup::ActorSystemSetup,
 };
 
+/// The original's `TestLatch`, counted up instead of down.
+#[derive(Clone, Default)]
+struct Latch(Arc<AtomicUsize>);
+
+impl Latch {
+  fn count(&self) -> usize {
+    self.0.load(Ordering::SeqCst)
+  }
+}
+
+/// The original's `TestActor`, which counts down the latches it receives.
 struct TestActor;
 
 impl Actor for TestActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(latch) = message.downcast_ref::<Latch>() {
+      latch.0.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+}
+
+/// Counts the messages the routees handled, as the original's routees answer
+/// `"done"` to each.
+struct Worker {
+  done: Arc<AtomicUsize>,
+}
+
+impl Actor for Worker {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.done.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+fn system() -> ActorSystem {
+  ActorSystem::new("ResizerSpec", Arc::new(ChannelBoundary::new()))
+}
+
+fn round_robin(resizer: DefaultResizer) -> RouterConfig {
+  RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer)
+}
+
+fn routee_size(system: &mut ActorSystem, router: &ActorRef) -> usize {
+  let ask = router.ask(GetRoutees);
+  system.run_until_idle();
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().len()
+}
+
+/// The pool of the clamp cases after the two latches the original awaits.
+fn clamp_pool(system: &mut ActorSystem) -> ActorRef {
+  let resizer = DefaultResizer::new(2, 5, 1, 0.2, 0.3, 0.1, 100).unwrap();
+  let router = system.actor_of(Props::new(|| TestActor).with_router(round_robin(resizer)));
+  let latch = Latch::default();
+  router.tell(latch.clone(), system.dead_letters());
+  router.tell(latch.clone(), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(latch.count(), 2);
+  router
 }
 
 /// `DefaultResizer(lowerBound, upperBound, ...)` with the original's
@@ -119,7 +184,7 @@ fn use_settings_to_evaluate_capacity() {
 
   assert_eq!(resizer.capacity(&[]), 2);
 
-  let mut system = ActorSystem::new("ResizerSpec", Arc::new(ChannelBoundary::new()));
+  let mut system = system();
   let current = [
     Routee::ActorRef(system.actor_of(Props::new(|| TestActor))),
     Routee::ActorRef(system.actor_of(Props::new(|| TestActor))),
@@ -150,4 +215,150 @@ fn use_settings_to_evaluate_backoff() {
   assert_eq!(resizer.backoff(0, 10), -1);
   assert_eq!(resizer.backoff(1, 9), -1);
   assert_eq!(resizer.backoff(0, 9), -1);
+}
+
+#[test]
+fn be_possible_to_define_programmatically() {
+  let mut system = system();
+  let router = system.actor_of(Props::new(|| TestActor).with_router(round_robin(resizer(2, 3))));
+  let latch = Latch::default();
+  for _ in 0..3 {
+    router.tell(latch.clone(), system.dead_letters());
+  }
+  system.run_until_idle();
+  assert_eq!(latch.count(), 3);
+
+  // messagesPerResize is 10 so there is no risk of additional resize
+  assert_eq!(routee_size(&mut system, &router), 2);
+}
+
+#[test]
+fn be_possible_to_define_in_configuration() {
+  let section = DeploymentSection {
+    router: RouterSelection::RoundRobinPool,
+    resizer: Some(ResizerSection { lower_bound: 2, upper_bound: 3, ..ResizerSection::default() }),
+    ..DeploymentSection::default()
+  };
+  let deployer = Deployer::from_sections([("/router1".to_string(), section)]).expect("the section is valid");
+  let mut system = ActorSystem::with_setup(
+    "ResizerSpec",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  );
+  let router =
+    system.actor_of_named(Props::new(|| TestActor).with_from_config(FromConfig::default()), "router1").unwrap();
+  let latch = Latch::default();
+  for _ in 0..3 {
+    router.tell(latch.clone(), system.dead_letters());
+  }
+  system.run_until_idle();
+  assert_eq!(latch.count(), 3);
+
+  assert_eq!(routee_size(&mut system, &router), 2);
+}
+
+// The original keeps routees busy by sleeping in them; here a routee is busy
+// while what was sent to it waits, and the head resizes before the routees
+// run. Each `loop` of the original is one burst of messages and one run.
+#[test]
+fn grow_as_needed_under_pressure() {
+  // make sure the pool starts at the expected lower limit and grows to the upper as needed
+  let resizer = DefaultResizer::new(3, 5, 1, 0.1, 0.0, 0.0, 1).unwrap();
+  let mut system = system();
+  let done = Arc::new(AtomicUsize::new(0));
+  let router = system.actor_of(
+    Props::new({
+      let done = Arc::clone(&done);
+      move || Worker { done: Arc::clone(&done) }
+    })
+    .with_router(round_robin(resizer.clone())),
+  );
+
+  // first message should create the minimum number of routees
+  router.tell("echo", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(done.load(Ordering::SeqCst), 1);
+  assert_eq!(routee_size(&mut system, &router), 3);
+
+  let burst = |system: &mut ActorSystem, messages: usize| {
+    let before = done.load(Ordering::SeqCst);
+    for _ in 0..messages {
+      router.tell(1_u32, system.dead_letters());
+    }
+    system.run_until_idle();
+    assert_eq!(done.load(Ordering::SeqCst), before + messages);
+  };
+
+  // 2 more should go through without triggering more
+  burst(&mut system, 2);
+  assert_eq!(routee_size(&mut system, &router), 3);
+
+  // a whole bunch should max it out
+  for _ in 0..3 {
+    burst(&mut system, 20);
+  }
+  assert_eq!(routee_size(&mut system, &router), 5);
+}
+
+#[test]
+fn backoff() {
+  let resizer = DefaultResizer::new(2, 5, 1, 1.0, 0.40, 1.0, 2).unwrap();
+  let mut system = system();
+  let done = Arc::new(AtomicUsize::new(0));
+  let router = system.actor_of(
+    Props::new({
+      let done = Arc::clone(&done);
+      move || Worker { done: Arc::clone(&done) }
+    })
+    .with_router(round_robin(resizer)),
+  );
+  system.run_until_idle();
+  // One message first, so that the burst's first message takes an even
+  // counter and its `Resize` reaches the head before the routees run.
+  router.tell(0_i32, system.dead_letters());
+  system.run_until_idle();
+
+  // put some pressure on the router
+  for _ in 0..15 {
+    router.tell(150_i32, system.dead_letters());
+  }
+  system.run_until_idle();
+
+  let z = routee_size(&mut system, &router);
+  assert!(z > 2, "the pool grew under pressure: {z}");
+
+  // let it cool down
+  let mut cooled = false;
+  for _ in 0..10 {
+    router.tell(0_i32, system.dead_letters()); // trigger resize
+    system.run_until_idle();
+    if routee_size(&mut system, &router) < z {
+      cooled = true;
+      break;
+    }
+  }
+  assert!(cooled, "the pool shrinks once its routees are idle");
+}
+
+#[test]
+fn clamp_adjust_pool_size_growth_to_upper_bound() {
+  let mut system = system();
+  let router = clamp_pool(&mut system);
+  assert_eq!(routee_size(&mut system, &router), 2);
+
+  router.tell(AdjustPoolSize::new(10), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &router), 5);
+}
+
+#[test]
+fn clamp_adjust_pool_size_shrink_to_lower_bound() {
+  let mut system = system();
+  let router = clamp_pool(&mut system);
+  assert_eq!(routee_size(&mut system, &router), 2);
+
+  router.tell(AdjustPoolSize::new(2), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &router), 4);
+
+  router.tell(AdjustPoolSize::new(-10), system.dead_letters());
+  assert_eq!(routee_size(&mut system, &router), 2);
 }

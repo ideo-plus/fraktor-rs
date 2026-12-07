@@ -14,10 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 //! The resizer a pool router consults to grow and shrink its pool.
 
-use crate::kernel::routing::Routee;
+use core::any::Any;
+use core::fmt;
+
+use crate::kernel::{actor::deploy::DefaultResizer, routing::Routee, sync::Arc};
 
 /// Decides when and by how much a pool router changes its number of routees.
 ///
@@ -25,7 +27,7 @@ use crate::kernel::routing::Routee;
 /// asks it, for every message that is not a management message, whether it
 /// is time to resize; when it is and no resize is in progress, the head
 /// resizes the pool by the number [`Resizer::resize`] returns.
-pub trait Resizer: Send + Sync {
+pub trait Resizer: Any + Send + Sync {
   /// Returns whether it is time to resize.
   ///
   /// Mirrors `Resizer.isTimeForResize`. The counter is 0 for the initial
@@ -48,5 +50,51 @@ pub trait Resizer: Send + Sync {
   /// bounds. The default only keeps the size at least 1.
   fn clamp(&self, proposed_size: i32) -> i32 {
     proposed_size.max(1)
+  }
+}
+
+impl dyn Resizer {
+  /// Returns this resizer as a `T`, when it is one.
+  ///
+  /// Stands for the original's type pattern (`case r: DefaultResizer`).
+  #[must_use]
+  pub fn downcast_ref<T: Resizer>(&self) -> Option<&T> {
+    (self as &dyn Any).downcast_ref::<T>()
+  }
+
+  /// Returns whether two resizers are equal as the original's are: a
+  /// [`DefaultResizer`], a case class, by its values; any other resizer
+  /// only to itself.
+  pub(crate) fn equals_as_pekko(&self, other: &dyn Resizer) -> bool {
+    match (self.downcast_ref::<DefaultResizer>(), other.downcast_ref::<DefaultResizer>()) {
+      | (Some(mine), Some(theirs)) => mine == theirs,
+      | _ => core::ptr::addr_eq(self, other),
+    }
+  }
+
+  /// Returns whether two optional resizers are equal as the original's
+  /// `Option[Resizer]` are.
+  pub(crate) fn options_equal_as_pekko(mine: Option<&dyn Resizer>, theirs: Option<&dyn Resizer>) -> bool {
+    match (mine, theirs) {
+      | (None, None) => true,
+      | (Some(mine), Some(theirs)) => mine.equals_as_pekko(theirs),
+      | _ => false,
+    }
+  }
+
+  /// Shares `resizer` as the router configurations hold it.
+  pub(crate) fn shared(resizer: impl Resizer) -> Arc<dyn Resizer> {
+    Arc::from(alloc::boxed::Box::new(resizer) as alloc::boxed::Box<dyn Resizer>)
+  }
+}
+
+impl fmt::Debug for dyn Resizer {
+  /// Shows a [`DefaultResizer`] with its values and any other resizer by
+  /// its type's name.
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self.downcast_ref::<DefaultResizer>() {
+      | Some(resizer) => resizer.fmt(formatter),
+      | None => formatter.write_str("Resizer"),
+    }
   }
 }

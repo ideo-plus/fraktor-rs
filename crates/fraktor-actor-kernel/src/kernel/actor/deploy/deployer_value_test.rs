@@ -26,8 +26,8 @@ use core::time::Duration;
 
 use super::split_deployment_path;
 use crate::kernel::actor::deploy::{
-  Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, GroupKind, NumberOfInstances, ResizerSection,
-  RouterSelection, Scope,
+  DefaultResizer, Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, GroupKind, NumberOfInstances,
+  ResizerSection, RouterSelection, Scope,
 };
 use crate::kernel::actor::{FromConfig, PoolKind, Props, RouterConfig};
 use crate::kernel::supervision::{Directive, SupervisorStrategy};
@@ -234,7 +234,7 @@ fn a_section_pool_keeps_its_pool_dispatcher_and_takes_the_unset_values_of_the_pr
   assert_eq!(router.pool, PoolKind::Random);
   assert_eq!(router.nr_of_instances, 4);
   assert!(router.use_pool_dispatcher());
-  assert_eq!(router.resizer(), Some(&resizer));
+  assert_eq!(router.resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()), Some(&resizer));
   assert!(router.supervisor_strategy().expect("the strategy is taken").equals_as_pekko(&stopping()));
 }
 
@@ -246,7 +246,10 @@ fn a_section_pool_keeps_its_own_resizer() {
 
   let routed = config_pool(Some(own.clone())).routed_props(props);
 
-  assert_eq!(routed.router().expect("routed").resizer(), Some(&own));
+  assert_eq!(
+    routed.router().expect("routed").resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()),
+    Some(&own)
+  );
 }
 
 // `FromConfig` is a pool, so the section takes its unset values too (`RouterConfig.scala:305-345`).
@@ -259,6 +262,6 @@ fn a_section_pool_takes_the_unset_values_of_from_config() {
   let routed = config_pool(None).routed_props(props);
 
   let router = routed.router().expect("the section pool is the router");
-  assert_eq!(router.resizer(), Some(&resizer));
+  assert_eq!(router.resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()), Some(&resizer));
   assert!(router.supervisor_strategy().expect("the strategy is taken").equals_as_pekko(&stopping()));
 }

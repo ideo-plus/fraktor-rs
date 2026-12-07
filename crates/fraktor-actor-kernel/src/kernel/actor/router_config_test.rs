@@ -45,7 +45,7 @@ fn a_pool_without_settings_takes_the_strategy_and_the_resizer_of_the_other_pool(
   assert_eq!(merged.nr_of_instances, 4);
   assert_eq!(merged.router_dispatcher, None);
   assert!(merged.use_pool_dispatcher());
-  assert_eq!(merged.resizer(), Some(&resizer(2)));
+  assert_eq!(merged.resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()), Some(&resizer(2)));
   assert!(merged.supervisor_strategy().expect("the strategy is taken").equals_as_pekko(&stopping()));
 }
 
@@ -57,7 +57,7 @@ fn a_pool_keeps_the_strategy_and_the_resizer_it_sets() {
 
   let merged = section.override_unset_config(&other);
 
-  assert_eq!(merged.resizer(), Some(&resizer(1)));
+  assert_eq!(merged.resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()), Some(&resizer(1)));
   assert!(merged.supervisor_strategy().expect("the strategy is kept").equals_as_pekko(&own));
 }
 

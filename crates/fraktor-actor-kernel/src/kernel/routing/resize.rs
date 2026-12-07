@@ -14,7 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 //! The message that asks the head of a resizable pool to resize.
 
 /// Asks the head of a pool with a resizer to resize the pool.

@@ -247,15 +247,18 @@ fn read_resizer(section: &DeploymentSection) -> Result<Option<DefaultResizer>, D
     }),
     | (None, true) => Err(DeployError::UnsupportedOptimalSizeExploringResizer),
     | (None, false) => Ok(None),
-    | (Some(ResizerSection {
-      lower_bound,
-      upper_bound,
-      pressure_threshold,
-      rampup_rate,
-      backoff_threshold,
-      backoff_rate,
-      messages_per_resize,
-    }), false) => DefaultResizer::new(
+    | (
+      Some(ResizerSection {
+        lower_bound,
+        upper_bound,
+        pressure_threshold,
+        rampup_rate,
+        backoff_threshold,
+        backoff_rate,
+        messages_per_resize,
+      }),
+      false,
+    ) => DefaultResizer::new(
       *lower_bound,
       *upper_bound,
       *pressure_threshold,

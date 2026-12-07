@@ -94,7 +94,7 @@ impl Deploy {
         let routed = if let Some(pool) = props.router() {
           section.override_unset_config(pool)
         } else if let Some(from_config) = props.router_from_config() {
-          section.override_unset(from_config.supervisor_strategy(), from_config.resizer())
+          section.override_unset(from_config.supervisor_strategy(), from_config.shared_resizer())
         } else {
           section
         };

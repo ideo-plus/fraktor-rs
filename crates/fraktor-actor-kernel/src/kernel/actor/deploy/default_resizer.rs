@@ -224,7 +224,11 @@ impl DefaultResizer {
   /// Mirrors `DefaultResizer.rampup`.
   #[must_use]
   pub fn rampup(&self, pressure: i32, capacity: i32) -> i32 {
-    if pressure < capacity { 0 } else { ceil_to_int(self.rampup_rate * f64::from(capacity)) }
+    if pressure < capacity {
+      0
+    } else {
+      ceil_to_int(self.rampup_rate * f64::from(capacity))
+    }
   }
 
   /// Returns the decrease of the capacity (a negative number or 0)
@@ -241,7 +245,7 @@ impl DefaultResizer {
       && capacity > 0
       && f64::from(pressure) / f64::from(capacity) < self.backoff_threshold
     {
-      floor_to_int(-1.0 * self.backoff_rate * f64::from(capacity))
+      floor_to_int(-self.backoff_rate * f64::from(capacity))
     } else {
       0
     }
@@ -275,7 +279,7 @@ impl Resizer for DefaultResizer {
   /// Mirrors `DefaultResizer.isTimeForResize`: every `messages_per_resize`
   /// messages, starting with the initial resize.
   fn is_time_for_resize(&self, message_counter: u64) -> bool {
-    message_counter % u64::from(self.messages_per_resize) == 0
+    message_counter.is_multiple_of(u64::from(self.messages_per_resize))
   }
 
   /// Mirrors `DefaultResizer.resize`, which is [`DefaultResizer::capacity`].

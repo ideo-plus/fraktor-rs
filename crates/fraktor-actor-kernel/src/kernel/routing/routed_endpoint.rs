@@ -36,8 +36,8 @@ use crate::kernel::routing::AddRoutee;
 use crate::kernel::routing::AdjustPoolSize;
 use crate::kernel::routing::GetRoutees;
 use crate::kernel::routing::RemoveRoutee;
-use crate::kernel::routing::Resize;
 use crate::kernel::routing::ResizablePool;
+use crate::kernel::routing::Resize;
 use crate::kernel::routing::Resizer;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
@@ -143,6 +143,28 @@ impl RoutedEndpoint {
     empty
   }
 
+  /// Removes every entry equal to one of `abandon` from the router.
+  ///
+  /// Mirrors the router update of `RoutedActorCell.removeRoutees`
+  /// (`filterNot` for each routee removed).
+  pub(crate) fn remove_routees(&self, abandon: &[Routee]) {
+    let guard = self.router.lock();
+    let kept = guard.routees().iter().filter(|routee| !abandon.contains(routee)).cloned().collect();
+    let updated = guard.with_routees(kept);
+    Self::replace(guard, updated);
+  }
+
+  /// Returns the routees a pool gives up when its size changes by a
+  /// negative `change`: the last ones, all of them when `change` is larger
+  /// than the pool.
+  ///
+  /// Mirrors `currentRoutees.drop(currentRoutees.length + change)`.
+  pub(crate) fn abandoned(current: &[Routee], change: i32) -> &[Routee] {
+    let kept = i64::try_from(current.len()).unwrap_or(i64::MAX).saturating_add(i64::from(change));
+    let start = usize::try_from(kept).unwrap_or(0).min(current.len());
+    &current[start..]
+  }
+
   /// Returns the router as it is now.
   fn current(&self) -> Arc<Router> {
     Arc::clone(&self.router.lock())
@@ -171,11 +193,11 @@ impl RoutedEndpoint {
     let result = if Self::is_management_message(envelope.message()) {
       Mailbox::send(&self.head_mailbox, envelope).map(|()| None)
     } else {
-      self.send_resize_if_time(recipient);
       Mailbox::send_for_routing(&self.head_mailbox, &self.buffer_until_idle, envelope)
     };
     match result {
       | Ok(Some(envelope)) => {
+        self.send_resize_if_time(recipient);
         let (message, sender) = envelope.into_message();
         self.route_message(message, sender);
       },
@@ -184,11 +206,13 @@ impl RoutedEndpoint {
     }
   }
 
-  /// Sends `Resize` to the head, before the message that takes the counter,
-  /// when the pool's resizer says it is time and no resize is in progress.
+  /// Sends `Resize` to the head, before the message that takes the counter
+  /// is routed, when the pool's resizer says it is time and no resize is in
+  /// progress.
   ///
   /// Mirrors `ResizablePoolCell.sendMessage`; the pool itself is the
-  /// sender. The resizer runs on the sender's thread, outside the router's
+  /// sender. A message the head still buffers takes its counter when the
+  /// head routes it (`route_buffered_message`). The resizer runs on the sender's thread, outside the router's
   /// lock.
   fn send_resize_if_time(&self, recipient: &ActorRef) {
     let Some(pool) = &self.resizable else {
@@ -201,6 +225,14 @@ impl RoutedEndpoint {
     if let Err(refused) = Mailbox::send(&self.head_mailbox, resize) {
       self.head_mailbox.route_refused(refused.with_recipient(recipient.clone()));
     }
+  }
+
+  /// Routes a normal message the head buffered before it started, taking its
+  /// resize counter now, as the original's queued message reaches
+  /// `ResizablePoolCell.sendMessage` when the unstarted cell is replaced.
+  pub(crate) fn route_buffered_message(&self, pool: &ActorRef, message: Message, sender: ActorRef) {
+    self.send_resize_if_time(pool);
+    self.route_message(message, sender);
   }
 
   /// Routes a normal message, including one buffered before the head started.

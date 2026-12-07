@@ -5188,7 +5188,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典13件のうち、Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）を移植した（#1267）。原典は節の Config から Resizer.fromConfig で読むが、移植は Deployer が round-robin-pool の節から作る DeployedRouter::Pool の resizer で見る。未移植：DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件（be possible to define programmatically・be possible to define in configuration・grow as needed under pressure・backoff・clamp AdjustPoolSize growth to upperBound・clamp AdjustPoolSize shrink to lowerBound）、optimal-size-exploring-resizer の2件（load MetricsBasedResizer・throws exception when both）は、resizer の振る舞いが無く #1357 待ち（Pool に resizer を持たせる #1217 のあと）"
+    reason: "原典13件のうち12件を移植した。Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）は #1267。DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件、throws exception when both resizer and optimal-size-exploring-resizer is enabled は #1357。原典は節の Config から Resizer.fromConfig で読むが、移植は Deployer が round-robin-pool の節から作る DeployedRouter::Pool の resizer で見て、両方 enabled の節は Deployer が DeployError::ResizerInitialization で拒む。原典は routee を Thread.sleep で忙しくし時間で待つが、移植は手で回す系で、送ったメッセージが次の run_until_idle まで待つ間を忙しいとみなし、head が routee より先に Resize を扱う。TestLatch は受けた数で見る。load MetricsBasedResizer from config when optimal-size-exploring-resizer is enabled は DefaultOptimalSizeExploringResizer が無く #[ignore] で残す（#1693）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'event-filter', 'test-latch', 'within', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -5197,8 +5197,8 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 2
-    passing: 2
+    ported: 12
+    passing: 12
     excluded: []
   rust:
     crate: fraktor-actor
@@ -5348,7 +5348,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。default to all-for-one-always-escalate strategy を移植した（#1355）。原典の restarter が testActor へ送る例外は、文面を probe の受信列へ記録する。原典の EventFilter はログを読まない。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。default to all-for-one-always-escalate strategy を移植した（#1355）。原典の restarter が testActor へ送る例外は、文面を probe の受信列へ記録する。原典の EventFilter はログを読まない。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured を移植した（#1357）。原典の匿名の Resizer は試験の中の Resizer の実装で、TestLatch は resize の回数で見る。expectNoMessage(2.seconds) は run_until_idle の後に probe が Terminated を受けていないことで見る"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5357,8 +5357,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 8
-    passing: 8
+    ported: 10
+    passing: 10
     excluded: []
   rust:
     crate: fraktor-actor

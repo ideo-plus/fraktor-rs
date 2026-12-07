@@ -98,7 +98,7 @@ use crate::kernel::{
   },
   message::{Envelope, Message},
   routing::{
-    AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee,
+    AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee, Resize,
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
@@ -717,6 +717,8 @@ impl RouterHeadMode {
 struct PoolRoutees {
   endpoint: Arc<RoutedEndpoint>,
   routees: Vec<PreparedRoutee>,
+  /// The recipe of the routees the initial resize adds.
+  routee_props: Box<Props>,
 }
 
 /// The first routees of a pool whose head waits for its parent's `Supervise`.
@@ -762,6 +764,48 @@ fn stop_if_child(context: &mut ActorContext<'_>, routee: &Routee) {
   }
 }
 
+/// Stops the head once its routees are gone, unless the pool has a resizer.
+///
+/// Mirrors `RouterActor.stopIfAllRouteesRemoved` with
+/// `Pool.stopRouterWhenAllRouteesRemoved`, which is `resizer.isEmpty`.
+fn stop_if_all_routees_removed(context: &mut ActorContext<'_>, routed: &RoutedEndpoint, empty: bool) {
+  if empty && routed.resizable().is_none() {
+    let self_ref = context.self_ref();
+    context.stop(&self_ref);
+  }
+}
+
+/// Adds `change` new routees to a resizable pool, or removes the last
+/// `-change` of them and stops those that are its children.
+///
+/// Mirrors the body of `ResizablePoolCell.resize` and of
+/// `ResizablePoolActor`'s `AdjustPoolSize`: `addRoutees` with new routees,
+/// or `removeRoutees(abandon, stopChild = true)`.
+fn change_pool_size(context: &mut ActorContext<'_>, routed: &RoutedEndpoint, routee_props: &Props, change: i32) {
+  if change > 0 {
+    let added = (0..change)
+      .map(|_| {
+        let child = context.spawn_pool_routee(Props::clone(routee_props));
+        context.watch(&child);
+        Routee::ActorRef(child)
+      })
+      .collect();
+    routed.add_routees(added);
+  } else if change < 0 {
+    let current = routed.routees();
+    let abandon = RoutedEndpoint::abandoned(&current, change);
+    routed.remove_routees(abandon);
+    for routee in abandon {
+      if let Routee::ActorRef(actor_ref) = routee {
+        context.unwatch(actor_ref);
+      }
+    }
+    for routee in abandon {
+      stop_if_child(context, routee);
+    }
+  }
+}
+
 /// The head actor of a pool or group router.
 ///
 /// Mirrors `org.apache.pekko.routing.RouterActor` and `RouterPoolActor`:
@@ -797,19 +841,29 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         }
         let empty = routed.remove_routee(&routee);
         stop_if_child(context, &routee);
-        if empty {
-          let self_ref = context.self_ref();
-          context.stop(&self_ref);
-        }
+        stop_if_all_routees_removed(context, routed, empty);
         return;
       }
       if let Some(terminated) = message.downcast_ref::<Terminated>() {
         let removed = Routee::ActorRef(terminated.target().clone());
-        if routed.remove_routee(&removed) {
-          let self_ref = context.self_ref();
-          context.stop(&self_ref);
-        }
+        let empty = routed.remove_routee(&removed);
+        stop_if_all_routees_removed(context, routed, empty);
         return;
+      }
+      if let (Some(pool), RouterHeadMode::Pool { routee_props, .. }) = (routed.resizable(), &self.mode) {
+        if message.is::<Resize>() {
+          pool.resize_in_progress(|resizer| {
+            let requested = resizer.resize(&routed.routees());
+            change_pool_size(context, routed, routee_props, requested);
+          });
+          return;
+        }
+        if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
+          let current_size = i32::try_from(routed.routees().len()).unwrap_or(i32::MAX);
+          let clamped = pool.resizer().clamp(current_size.wrapping_add(adjust.change()));
+          change_pool_size(context, routed, routee_props, clamped.wrapping_sub(current_size));
+          return;
+        }
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
         if let RouterHeadMode::Pool { routee_props, .. } = &self.mode {
@@ -845,7 +899,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         }
       }
       if !RoutedEndpoint::is_management_message(&message) {
-        routed.route_message(message, context.sender());
+        routed.route_buffered_message(&context.self_ref(), message, context.sender());
         return;
       }
     }
@@ -4409,9 +4463,13 @@ impl SharedTables {
       self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
     };
     let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
+    let prepared_routee_props = routee_props.clone();
     let parent_for_plan = parent.clone();
-    let routed =
-      Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+    let endpoint = RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters());
+    let routed = Arc::new(match router_config.shared_resizer() {
+      | Some(resizer) => endpoint.with_resizer(Arc::clone(resizer)),
+      | None => endpoint,
+    });
     let head_props = if creation_failure.is_some() {
       Self::failed_router_head_props(&props, head_dispatcher)
     } else {
@@ -4468,7 +4526,9 @@ impl SharedTables {
         routee_props,
         count: router_config.nr_of_instances,
       })),
-      | None => DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees }),
+      | None => {
+        DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees, routee_props: Box::new(prepared_routee_props) })
+      },
     };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
@@ -4546,12 +4606,50 @@ impl SharedTables {
         capacities,
       );
       let Ok(routee_ref) = result else {
-        break;
+        pool.endpoint.set_routees(initial_routees);
+        return;
       };
       self.watch(head, &routee_ref);
       initial_routees.push(Routee::ActorRef(routee_ref));
     }
     pool.endpoint.set_routees(initial_routees);
+    self.initial_resize(head, &pool.endpoint, &pool.routee_props);
+  }
+
+  /// Runs the initial resize of a pool with a resizer, after its first
+  /// routees and before it starts.
+  ///
+  /// Mirrors `ResizablePoolCell.preSuperStart`, which calls
+  /// `resize(initial = true)` from `RoutedActorCell.start` once the
+  /// `nrOfInstances` routees are added. The resizer runs outside every lock.
+  fn initial_resize(&self, head: &ActorRef, endpoint: &RoutedEndpoint, routee_props: &Props) {
+    let Some(pool) = endpoint.resizable() else {
+      return;
+    };
+    if !pool.take_initial_resize() {
+      return;
+    }
+    let current = endpoint.routees();
+    let requested = pool.resizer().resize(&current);
+    if requested > 0 {
+      let added = (0..requested)
+        .map(|_| {
+          let routee = self.spawn_pool_routee(head, routee_props.clone());
+          self.watch(head, &routee);
+          Routee::ActorRef(routee)
+        })
+        .collect();
+      endpoint.add_routees(added);
+    } else if requested < 0 {
+      let abandon = RoutedEndpoint::abandoned(&current, requested);
+      endpoint.remove_routees(abandon);
+      for routee in abandon {
+        if let Routee::ActorRef(actor_ref) = routee {
+          self.unwatch(head, actor_ref);
+          actor_ref.tell(PoisonPill, head.clone());
+        }
+      }
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -5667,7 +5765,7 @@ impl SharedTables {
   fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
     let PoolPlan { endpoint, props, head_dispatcher, routee_props, count, .. } = plan;
     let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
-    self.start_pool_routees(head, PoolRoutees { endpoint, routees });
+    self.start_pool_routees(head, PoolRoutees { endpoint, routees, routee_props: Box::new(routee_props) });
     Ok(())
   }
 

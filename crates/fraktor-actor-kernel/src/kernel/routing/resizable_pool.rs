@@ -14,7 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 //! The resize state of a pool that carries a resizer.
 
 use portable_atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,13 +32,24 @@ pub(crate) struct ResizablePool {
   resizer: Arc<dyn Resizer>,
   resize_in_progress: AtomicBool,
   resize_counter: AtomicU64,
+  initial_resize_due: AtomicBool,
 }
 
 impl ResizablePool {
-  /// Creates the state of a pool resized by `resizer`, before its initial
-  /// resize.
+  /// Creates the state of a pool resized by `resizer`, taking counter 0 for
+  /// the initial resize at once, so that no message sent before the pool
+  /// starts takes it.
+  ///
+  /// Mirrors `ResizablePoolCell.preSuperStart`, which asks the resizer
+  /// before the pool can receive a message.
   pub(crate) fn new(resizer: Arc<dyn Resizer>) -> Self {
-    Self { resizer, resize_in_progress: AtomicBool::new(false), resize_counter: AtomicU64::new(0) }
+    let initial_resize_due = resizer.is_time_for_resize(0);
+    Self {
+      resizer,
+      resize_in_progress: AtomicBool::new(false),
+      resize_counter: AtomicU64::new(1),
+      initial_resize_due: AtomicBool::new(initial_resize_due),
+    }
   }
 
   /// Returns the resizer.
@@ -47,11 +57,10 @@ impl ResizablePool {
     &*self.resizer
   }
 
-  /// Takes the next counter and returns whether the resizer says it is
-  /// time to resize: the initial resize of `preSuperStart`, which runs
-  /// whatever the flag says.
-  pub(crate) fn is_time_for_initial_resize(&self) -> bool {
-    self.resizer.is_time_for_resize(self.resize_counter.fetch_add(1, Ordering::AcqRel))
+  /// Returns, once, whether the resizer asked for the initial resize, which
+  /// runs whatever the in-progress flag says (`resize(initial = true)`).
+  pub(crate) fn take_initial_resize(&self) -> bool {
+    self.initial_resize_due.swap(false, Ordering::AcqRel)
   }
 
   /// Takes the next counter for a message that is not a management message
