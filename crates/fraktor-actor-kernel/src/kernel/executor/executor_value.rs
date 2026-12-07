@@ -8401,7 +8401,9 @@ impl SharedTables {
         self.inner.with(|s| s.lifecycle.enter_stage());
       }
       if !self.end_stage_complete(end.stage) {
-        let idle = self.manual.is_empty();
+        // The boundary's envelopes are work too: a registration a stopping
+        // actor sends must reach its receiver before the stage moves on.
+        let idle = self.manual.is_empty() && !self.boundary.has_pending();
         // A notice that waits in a suspended mailbox cannot be delivered,
         // so with no work left it does not hold back the branches after it.
         let undeliverable = idle && matches!(end.stage, EndStage::UserNotices | EndStage::SystemNotices(_));
