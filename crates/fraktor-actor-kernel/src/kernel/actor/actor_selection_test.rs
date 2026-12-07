@@ -623,3 +623,39 @@ fn a_selection_from_a_path_that_resolved_to_no_actor_reaches_dead_letters_instea
   assert!(seen.lock().is_empty(), "an actor got a message through a missing anchor: {:?}", seen.lock());
   assert_eq!(*generations.dead.lock(), ["/user/p/missing", "/user/p/missing"]);
 }
+
+// #1952: When a later incarnation `p2` draws its actor id before `p1` spawns
+// child `c`, then `p1` and `c` stop and `p2` reserves `/user/p`, `parent_of(c)`
+// must not return `p2` (Pekko LocalActorRef.getParent returns `c`'s creating
+// parent `p1`, which is stopped).
+#[test]
+fn parent_of_a_stopped_child_does_not_return_a_later_parent_incarnation_with_an_earlier_id() {
+  let system = ActorSystem::new("ParentInterleave", Arc::new(ChannelBoundary::new()));
+  let tree = system.dead_letters().system_tables().expect("system is alive").actor_tree();
+  let user_path = system.dead_letters().path().root().with_child("user");
+  let p_path = user_path.with_child("p");
+  let c_path = p_path.with_child("c");
+  let boundary: Arc<dyn crate::kernel::executor::ShardBoundary> = Arc::from(
+    alloc::boxed::Box::new(crate::kernel::executor::NoOpBoundary)
+      as alloc::boxed::Box<dyn crate::kernel::executor::ShardBoundary>,
+  );
+
+  let p1 = ActorRef::new(100, 1, Arc::new(p_path.clone()), Arc::clone(&boundary));
+  tree.try_insert_cell(&user_path, String::from("p"), p1.clone()).expect("p1 reserves /user/p");
+
+  // Thread 2 draws p2's actor id (101) before p1 spawns c (id 102).
+  let p2 = ActorRef::new(101, 2, Arc::new(p_path.clone()), Arc::clone(&boundary));
+  let c = ActorRef::new(102, 3, Arc::new(c_path), boundary);
+  tree.try_insert_cell(&p_path, String::from("c"), c.clone()).expect("c reserves /user/p/c");
+
+  // c and p1 stop; p2 then reserves /user/p with id 101 < 102.
+  tree.remove_cell(&p_path, &c);
+  tree.remove_cell(&user_path, &p1);
+  tree.try_insert_cell(&user_path, String::from("p"), p2.clone()).expect("p2 reserves /user/p");
+
+  assert_eq!(
+    tree.parent_of(&c),
+    None,
+    "stopped child c resolved .. to later incarnation p2 whose id (101) was drawn before c (102)"
+  );
+}
