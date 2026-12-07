@@ -36,16 +36,23 @@ use crate::{
 ///
 /// Mirrors `ActorContextAdapter`. It borrows the kernel's context for the
 /// one delivery the actor is handling, and answers with the behavior the
-/// actor runs at the start of that delivery.
+/// actor runs at the start of that delivery. It also borrows the actor's
+/// slot for the behavior a failed unstash leaves behind.
 pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   classic: &'a mut ClassicActorContext<'k>,
   current: &'a Behavior<T>,
+  on_failure: &'a mut Option<Behavior<T>>,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
-  /// Wraps `classic` for an actor that runs `current`.
-  pub(crate) fn new(classic: &'a mut ClassicActorContext<'k>, current: &'a Behavior<T>) -> Self {
-    Self { classic, current }
+  /// Wraps `classic` for an actor that runs `current` and keeps the
+  /// behavior of a failed unstash in `on_failure`.
+  pub(crate) fn new(
+    classic: &'a mut ClassicActorContext<'k>,
+    current: &'a Behavior<T>,
+    on_failure: &'a mut Option<Behavior<T>>,
+  ) -> Self {
+    Self { classic, current, on_failure }
   }
 
   /// Returns the typed reference to the actor the kernel names `target`.
@@ -144,5 +151,17 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     T: PartialEq,
   {
     self.classic.watch_with(&Self::to_classic(other), CarriedMessage::new(message));
+  }
+
+  fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
+    if self.on_failure.is_some() {
+      return false;
+    }
+    *self.on_failure = Some(behavior.clone());
+    true
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    *self.on_failure = None;
   }
 }
