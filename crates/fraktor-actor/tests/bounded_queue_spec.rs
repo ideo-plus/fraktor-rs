@@ -588,6 +588,7 @@ mod bounded_blocking_queue {
     signal_event: QueueEvent,
     await_event: QueueEvent,
     manual: Mutex<Option<Manual>>,
+    enrolled: Mutex<usize>,
   }
 
   impl TestCondition {
@@ -598,7 +599,19 @@ mod bounded_blocking_queue {
         signal_event,
         await_event,
         manual: Mutex::new(None),
+        enrolled: Mutex::new(0),
       })
+    }
+
+    // Waits until `count` callers in all have enrolled with the condition, so
+    // that a signal or a step of the clock reaches a caller that waits. The
+    // original sleeps 50 milliseconds for this (`TimingTest`).
+    fn await_enrolled(&self, count: usize) {
+      let deadline = std::time::Instant::now() + Duration::from_secs(3);
+      while *self.enrolled.lock().expect("the enrolment count") < count {
+        assert!(std::time::Instant::now() < deadline, "no caller enrolled with the condition");
+        thread::sleep(Duration::from_millis(1));
+      }
     }
 
     fn manual(&self) -> MutexGuard<'_, Option<Manual>> {
@@ -625,7 +638,9 @@ mod bounded_blocking_queue {
   impl QueueCondition for TestCondition {
     fn enroll(&self) -> ConditionTicket {
       record(&self.events, self.await_event.clone());
-      self.condition.enroll()
+      let ticket = self.condition.enroll();
+      *self.enrolled.lock().expect("the enrolment count") += 1;
+      ticket
     }
 
     fn await_signal(&self, ticket: ConditionTicket) {
@@ -882,6 +897,7 @@ mod bounded_blocking_queue {
     let context = new_bounded_blocking_queue(1);
     let queue = Arc::clone(&context.queue);
     let take = Pending::start(move || queue.take());
+    context.not_empty.await_enrolled(1);
     settle();
     take.assert_not_completed();
     context.not_empty.signal();
@@ -957,6 +973,7 @@ mod bounded_blocking_queue {
     context.not_empty.manual_time_control();
     let queue = Arc::clone(&context.queue);
     let poll = Pending::start(move || queue.poll_timeout(Duration::from_millis(100)));
+    context.not_empty.await_enrolled(1);
     settle();
     poll.assert_not_completed();
     context.not_empty.advance_time(Duration::from_millis(99));
@@ -1282,6 +1299,7 @@ mod bounded_blocking_queue {
     assert!(context.queue.offer(String::from("a")).is_ok());
     let queue = Arc::clone(&context.queue);
     let put = Pending::start(move || queue.put(String::from("b")));
+    context.not_full.await_enrolled(1);
     settle();
     put.assert_not_completed();
     context.not_full.signal();
@@ -1363,6 +1381,7 @@ mod bounded_blocking_queue {
     context.not_full.manual_time_control();
     let queue = Arc::clone(&context.queue);
     let offer = Pending::start(move || queue.offer_timeout(String::from("World"), Duration::from_millis(100)));
+    context.not_full.await_enrolled(1);
     settle();
     offer.assert_not_completed();
     context.not_full.advance_time(Duration::from_millis(99));
@@ -1409,6 +1428,7 @@ mod bounded_blocking_queue {
     context.queue.put(hello());
     let queue = Arc::clone(&context.queue);
     let offer = Pending::start(move || queue.offer_timeout(String::from("World"), Duration::from_secs(1000 * 86_400)));
+    context.not_full.await_enrolled(1);
     settle();
     offer.assert_not_completed();
     context.not_full.signal();
