@@ -338,9 +338,9 @@ class CheckPrJobsTest(unittest.TestCase):
         call = CONDITION_ONE_CALL
         text = CHECK_PR.read_text(encoding="utf-8")
         self.assertIn(call, text)
-        for check_pr in (self.without(call), self.check_pr(text.replace(call, "  # " + call.lstrip()))):
-            with self.subTest(check_pr=check_pr.read_text(encoding="utf-8").count("condition_one_coverage.py")):
-                messages = self.messages(check_pr)
+        for label, variant in (("deleted", text.replace(call, "")), ("commented", text.replace(call, "  # " + call.lstrip()))):
+            with self.subTest(variant=label):
+                messages = self.messages(self.check_pr(variant))
                 self.assertEqual(len(messages), 1, messages)
                 self.assertIn("job `condition-one-coverage` の `scripts/condition_one_coverage.py`", messages[0])
 
