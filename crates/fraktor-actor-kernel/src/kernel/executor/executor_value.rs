@@ -3558,7 +3558,11 @@ impl SharedTables {
     });
     let rejected = Box::new(move || {
       if let Some(gate) = gate.upgrade() {
-        Executor::lend(&gate, |executor| executor.publish_rejected_registration());
+        Executor::lend(&gate, |executor| {
+          if let Some(pool) = executor.manual.pool() {
+            pool.publish_once(|| executor.publish_rejected_registration());
+          }
+        });
       }
     });
     Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned))
@@ -8607,6 +8611,7 @@ impl SharedTables {
   /// left and a hook still to answer, the system guardian stays
   /// terminating.
   fn drive_end_stage(&self, stage: EndStage) -> bool {
+    self.manual.drive_by_hand();
     match stage {
       | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
       | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),

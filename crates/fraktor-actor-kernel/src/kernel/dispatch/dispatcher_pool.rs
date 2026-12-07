@@ -132,11 +132,22 @@ impl DispatcherPool {
   /// Reports a task an executor refused twice, as Pekko publishes
   /// `"registerForExecution was rejected twice!"` (I15).
   pub(crate) fn report_rejection(&self) {
+    (self.rejected)();
+  }
+
+  /// Runs `publish` unless a report of a refusal is being published already
+  /// on this thread.
+  ///
+  /// The caller holds the system's permit, so a report under way on another
+  /// thread has ended before this one starts; one under way here is a
+  /// refusal met while the report itself is delivered, which is not reported
+  /// again (#1564).
+  pub(crate) fn publish_once(&self, publish: impl FnOnce()) {
     if self.reporting.swap(true, Ordering::AcqRel) {
       return;
     }
     let _done = ReportDone(&self.reporting);
-    (self.rejected)();
+    publish();
   }
 
   /// Keeps a ticket of `slot` that found nothing it could run.
