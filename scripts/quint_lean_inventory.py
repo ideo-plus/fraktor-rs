@@ -26,7 +26,8 @@ MODULE_RE = re.compile(r"^module\s+(\w+)")
 DECL_RE = re.compile(
     r"^(pure\s+)?(val|temporal|action|def|run|var|const|type|import|export|assume)\b\s*(\w+)?"
 )
-LEAN_THM_RE = re.compile(r"^\s*(theorem|lemma)\s+([A-Za-z_][\w'.]*)")
+LEAN_PREFIX = r"(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
+LEAN_THM_RE = re.compile(rf"^\s*{LEAN_PREFIX}(theorem|lemma)\s+([A-Za-z_][\w'.]*)")
 IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 CONJ_BLOCK_RE = re.compile(r"^(?:and|all)\s*\{(.*)\}\s*$", re.DOTALL)
 HELPER_PREFIXES = ("keep", "unchanged")

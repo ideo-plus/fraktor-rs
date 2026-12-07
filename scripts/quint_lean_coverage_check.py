@@ -20,8 +20,11 @@ import subprocess
 from pathlib import Path
 
 BACKTICK_RE = re.compile(r"`([^`]+)`")
-LEAN_DECL_RE = re.compile(r"^\s*(?:theorem|lemma|def|structure|inductive|end)\b")
-LEAN_THM_RE = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][\w'.]*)")
+LEAN_PREFIX = r"(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
+LEAN_DECL_RE = re.compile(
+    rf"^\s*{LEAN_PREFIX}(?:theorem|lemma|def|structure|inductive|end)\b"
+)
+LEAN_THM_RE = re.compile(rf"^\s*{LEAN_PREFIX}(?:theorem|lemma)\s+([A-Za-z_][\w'.]*)")
 SORRY_RE = re.compile(r"\bsorry\b")
 IDENT_ONLY_RE = re.compile(r"^[A-Za-z_][\w'.]*$")
 ITEM_CELL_RE = re.compile(r"^`([A-Za-z_]\w*)`\s*\(`([^:`]+):\d+`\)")

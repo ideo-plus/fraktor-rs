@@ -146,6 +146,17 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
             )
             self.assertFalse(lean_theorem_has_sorry(lean_file, "ok_thm"))
 
+    def test_detects_prefixed_lean_theorem_with_sorry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lean_file = Path(tmp) / "Prefixed.lean"
+            lean_file.write_text(
+                "@[simp] private theorem pref_thm : True := by\n  sorry\n"
+                "protected lemma next_lem : True := by\n  trivial\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(lean_theorem_has_sorry(lean_file, "pref_thm"))
+            self.assertFalse(lean_theorem_has_sorry(lean_file, "next_lem"))
+
 
 if __name__ == "__main__":
     unittest.main()
