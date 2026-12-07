@@ -66,6 +66,9 @@ struct FileFacts {
   traits: TraitPaths,
   /// The module the visit is in, as the path of `mod` names from the file.
   module: Vec<String>,
+  /// How many blocks the visit is in. A `use` in a block (a function body)
+  /// names things only in that block, not in the module.
+  in_block: usize,
 }
 
 /// A field and the struct that declares it.
@@ -175,7 +178,15 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_use(&mut self, item: &'ast ItemUse) {
-    self.traits.add_use(&self.module, &item.tree);
+    if self.in_block == 0 {
+      self.traits.add_use(&self.module, &item.tree);
+    }
+  }
+
+  fn visit_block(&mut self, block: &'ast Block) {
+    self.in_block += 1;
+    visit::visit_block(self, block);
+    self.in_block -= 1;
   }
 }
 

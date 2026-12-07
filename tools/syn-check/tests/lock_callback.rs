@@ -176,6 +176,13 @@ fn trait_bounds_are_resolved_to_the_trait_they_name() {
   assert_eq!(lines("trait_identity_closures_first.rs"), vec![35, 50, 71]);
 }
 
+/// 関数の本体の中の `use` は、mod の `use` を置き換えない。`holder` の `Handler` は mod の
+/// `use super::closures::Callback as Handler` を指すので、20 の代入を報告する。
+#[test]
+fn a_use_in_a_function_body_stays_in_the_body() {
+  assert_eq!(lines("trait_identity_local_use.rs"), vec![20]);
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {
