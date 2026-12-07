@@ -22,13 +22,16 @@ use alloc::vec::Vec;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(feature = "blocking-api")]
+use crate::kernel::actor_ref::ActorRef;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::DispatcherPool;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
-use crate::kernel::sync::Arc;
+use crate::kernel::executor::SharedTables;
 use crate::kernel::sync::LockCell;
+use crate::kernel::sync::{Arc, Weak};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::WakeSignal;
 
@@ -51,6 +54,12 @@ pub(crate) struct ManualExecutor<C> {
   /// for a reply from an actor of the system finds them.
   #[cfg(feature = "blocking-api")]
   wait_drivers: Option<Arc<WaitDrivers>>,
+  /// The tables of the system this dispatcher belongs to, set once they exist.
+  owner: Option<Arc<spin::Once<Weak<SharedTables>>>>,
+  /// The dead letters of the system, which a message sent to one of its actors
+  /// without a sender names as its sender.
+  #[cfg(feature = "blocking-api")]
+  dead_letters: Weak<ActorRef>,
   /// The executors of the system's dispatchers, when its mailboxes run on
   /// pools (#256). Their tasks stay in this list, in order, and each is run
   /// by a ticket on its dispatcher's executor; a caller that drives the
@@ -71,6 +80,9 @@ impl<C: MailboxCell> ManualExecutor<C> {
       pending_dwms: AtomicUsize::new(0),
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      owner: None,
+      #[cfg(feature = "blocking-api")]
+      dead_letters: Weak::new(),
       pool: spin::Once::new(),
     }
   }
@@ -95,12 +107,38 @@ impl<C: MailboxCell> ManualExecutor<C> {
     }
   }
 
+  /// The dispatcher, knowing the slot that will hold its system's tables.
+  pub(crate) fn with_owner(mut self, owner: Arc<spin::Once<Weak<SharedTables>>>) -> Self {
+    self.owner = Some(owner);
+    self
+  }
+
+  /// Returns the tables of the system this dispatcher belongs to, while the
+  /// system exists.
+  pub(crate) fn system_tables(&self) -> Option<Arc<SharedTables>> {
+    self.owner.as_ref()?.get()?.upgrade()
+  }
+
   /// The dispatcher, knowing the contexts whose blocking waits may drive its
   /// system.
   #[cfg(feature = "blocking-api")]
   pub(crate) fn with_wait_drivers(mut self, wait_drivers: Arc<WaitDrivers>) -> Self {
     self.wait_drivers = Some(wait_drivers);
     self
+  }
+
+  /// The dispatcher, knowing the dead letters of its system.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
+    self.dead_letters = dead_letters;
+    self
+  }
+
+  /// Returns the dead letters of the dispatcher's system, or `None` once the
+  /// system is gone.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
+    self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
   }
 
   /// Returns the contexts whose blocking waits may drive the dispatcher's

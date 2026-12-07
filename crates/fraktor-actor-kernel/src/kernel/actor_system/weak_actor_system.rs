@@ -89,6 +89,19 @@ impl WeakActorSystem {
     Self { name, executor, boundary, dead_letters, scheduler, default_task_executor }
   }
 
+  /// Returns the random uid the system drew when it started.
+  ///
+  /// Mirrors `ActorSystem.uid` (`provider.systemUid`), which Pekko marks
+  /// internal; the port makes it public so that a logger in another crate can
+  /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system is gone.
+  pub fn uid(&self) -> i64 {
+    self.upgrade().executor().system_uid()
+  }
+
   fn upgrade(&self) -> Arc<GatedExecutor> {
     self.executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }
@@ -239,7 +252,7 @@ impl WeakActorSystem {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
@@ -251,22 +264,9 @@ impl WeakActorSystem {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
-  }
-
-  /// Records `strategy` as the one `target` applies to the children it
-  /// supervises.
-  ///
-  /// For an actor this is what `supervisor_strategy` does at its start;
-  /// the test kit uses it for its test actor, a function reference
-  /// whose children Pekko's `TestActor` places under a stopping
-  /// strategy by delegation.
-  #[cfg(feature = "test-support")]
-  #[doc(hidden)]
-  pub fn register_supervisor_strategy(&self, target: &ActorRef, strategy: SupervisorStrategy) {
-    Executor::lend(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
   }
 
   /// Resolves `path` to a handle, as

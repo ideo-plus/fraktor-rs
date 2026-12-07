@@ -87,11 +87,8 @@ fn classic_ask_exposes_the_two_distinct_concrete_causes() {
   let clock = Arc::new(ManualClock::default());
   system.set_clock(clock.clone());
   let props = |nr_of_instances| {
-    Props::empty().with_router(RouterConfig {
-      pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
-      nr_of_instances,
-      router_dispatcher: None,
-    })
+    Props::empty()
+      .with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within: WITHIN }, nr_of_instances))
   };
   let empty_router = system.actor_of(props(0));
   let nonempty_router = system.actor_of(props(1));
@@ -128,11 +125,9 @@ fn timeout_releases_the_original_sender_and_permits_drop_to_reenter_routing() {
   let mut external = system("ExternalSender");
   let clock = Arc::new(ManualClock::default());
   routing.set_clock(clock.clone());
-  let pool = routing.actor_of(Props::empty().with_router(RouterConfig {
-    pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
-    nr_of_instances: 1,
-    router_dispatcher: None,
-  }));
+  let pool = routing.actor_of(
+    Props::empty().with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within: WITHIN }, 1)),
+  );
   routing.run_until_idle();
   let entered = Arc::new(AtomicBool::new(false));
   let captured = ReenterOnDrop { router: pool.clone(), dead_letters: routing.dead_letters(), entered: entered.clone() };

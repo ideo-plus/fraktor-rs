@@ -69,39 +69,47 @@ struct InstalledClock {
   correction: ClockCorrection,
 }
 
+/// The clock a scheduler reads until one is installed.
 #[derive(Clone)]
-enum SchedulerClock {
+enum ClockBase {
   Standalone(Arc<dyn Clock>),
-  System { boundary: Arc<dyn ShardBoundary>, installed: Arc<LockCell<Option<InstalledClock>>> },
+  System(Arc<dyn ShardBoundary>),
+}
+
+/// The scheduler's clock: an installed clock, with the correction that keeps
+/// the scheduler's time continuous, or else its base.
+#[derive(Clone)]
+struct SchedulerClock {
+  base: ClockBase,
+  installed: Arc<LockCell<Option<InstalledClock>>>,
 }
 
 impl SchedulerClock {
+  fn new(base: ClockBase) -> Self {
+    Self { base, installed: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SchedulerClock::installed", None)) }
+  }
+
   fn sample(&self) -> (Duration, ClockCorrection) {
-    match self {
-      | Self::Standalone(clock) => (clock.monotonic(), ClockCorrection::ZERO),
-      | Self::System { boundary, installed } => {
-        let sample = installed.with(|installed| installed.clone());
-        match sample {
-          | Some(sample) => (sample.clock.monotonic(), sample.correction),
-          | None => (boundary.monotonic_time().unwrap_or(Duration::ZERO), ClockCorrection::ZERO),
-        }
+    let sample = self.installed.with(|installed| installed.clone());
+    match (sample, &self.base) {
+      | (Some(sample), _) => (sample.clock.monotonic(), sample.correction),
+      | (None, ClockBase::Standalone(clock)) => (clock.monotonic(), ClockCorrection::ZERO),
+      | (None, ClockBase::System(boundary)) => {
+        (boundary.monotonic_time().unwrap_or(Duration::ZERO), ClockCorrection::ZERO)
       },
     }
   }
 
   fn replace(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) -> Option<InstalledClock> {
-    let Self::System { installed, .. } = self else {
-      unreachable!("only an actor system replaces its scheduler clock");
-    };
     let shift = ClockCorrection::between(previous_now, installed_now);
-    installed.with(|installed| {
+    self.installed.with(|installed| {
       let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
       installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
     })
   }
 
   fn notify_scheduled(&self) {
-    if let Self::System { boundary, .. } = self {
+    if let ClockBase::System(boundary) = &self.base {
       if let Some(signal) = boundary.wake_signal() {
         signal.notify();
       }
@@ -453,7 +461,9 @@ impl LightArrayRevolverScheduler {
   /// Panics when the tick is below 1 ms, or below 10 ms on Windows, and
   /// [`SchedulerSettings::error_on_tick_duration_verification_failed`] is on.
   pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
-    Self { inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::Standalone(clock), None, false)) }
+    Self {
+      inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::new(ClockBase::Standalone(clock)), None, false)),
+    }
   }
 
   /// Creates a new revolving-wheel scheduler with an optional [`FailureCatcher`]
@@ -465,8 +475,7 @@ impl LightArrayRevolverScheduler {
     boundary: Arc<dyn ShardBoundary>,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
   ) -> Self {
-    let installed = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SchedulerClock::installed", None));
-    let clock = SchedulerClock::System { boundary, installed };
+    let clock = SchedulerClock::new(ClockBase::System(boundary));
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, failure_catcher, true)) }
   }
 

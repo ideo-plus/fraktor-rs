@@ -26,16 +26,22 @@
 //! chosen for the actor changes.
 
 use core::error::Error;
-use std::sync::{Arc, Mutex};
+use std::num::NonZeroUsize;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind};
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorCreationError, ConfigurationException, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::{ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::dispatch::{
+  ControlMessage, DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput,
+  DEFAULT_DISPATCHER_ID,
+};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
@@ -234,4 +240,121 @@ fn without_a_section_the_dispatcher_of_the_code_delivers() {
 #[test]
 fn the_dispatcher_named_in_code_delivers_the_same_as_the_section() {
   assert_eq!(delivered(|props| props.with_dispatcher(MY_DISPATCHER), Some("no-section")), BY_MY_DISPATCHER);
+}
+
+/// The dispatchers of the spec on pools of threads, as Pekko's dispatchers
+/// are (#256): `myapp.mydispatcher` has throughput 17, as in the spec's
+/// configuration, and the pinned dispatcher gives each actor a thread.
+fn pooled_system() -> ActorSystem {
+  let pool = || Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
+  let pooled = dispatchers()
+    .with_executor(DEFAULT_DISPATCHER_ID, pool(), Throughput::new(5))
+    .with_executor(MY_DISPATCHER, pool(), Throughput::new(17))
+    .with_executor(THREAD_POOL_DISPATCHER, pool(), Throughput::new(5))
+    .with_pinned(PINNED_DISPATCHER, pool());
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(settings())
+    .with_setup(pooled);
+  ActorSystem::with_setup("DispatchersSpec", Arc::new(ChannelBoundary::new()), setup)
+}
+
+#[test]
+fn use_defined_properties() {
+  let dispatcher = pooled_system().lookup_dispatcher(MY_DISPATCHER).expect("the dispatcher is configured");
+  assert_eq!(dispatcher.throughput(), Throughput::new(17));
+}
+
+#[test]
+fn use_specific_id() {
+  let dispatcher = pooled_system().lookup_dispatcher(MY_DISPATCHER).expect("the dispatcher is configured");
+  assert_eq!(dispatcher.id(), MY_DISPATCHER);
+}
+
+#[test]
+fn have_only_one_default_dispatcher() {
+  let system = pooled_system();
+  let dispatcher = system.lookup_dispatcher(DEFAULT_DISPATCHER_ID).expect("the default dispatcher is configured");
+  assert_eq!(dispatcher, system.dispatcher());
+}
+
+#[test]
+fn provide_lookup_of_dispatchers_by_id() {
+  let system = pooled_system();
+  let d1 = system.lookup_dispatcher(MY_DISPATCHER).expect("the dispatcher is configured");
+  let d2 = system.lookup_dispatcher(MY_DISPATCHER).expect("the dispatcher is configured");
+  assert_eq!(d1, d2);
+}
+
+#[test]
+fn provide_lookup_of_aliased_dispatchers() {
+  let system = pooled_system();
+  let d1 = system.lookup_dispatcher(MY_DISPATCHER).expect("the dispatcher is configured");
+  let d2 = system.lookup_dispatcher(ALIASED_DISPATCHER).expect("the alias is configured");
+  assert_eq!(d1, d2);
+}
+
+// Negative control for the lookups: a dispatcher the system does not know
+// is refused, and an alias that leads nowhere too.
+#[test]
+fn a_lookup_of_a_missing_dispatcher_is_refused() {
+  let system = pooled_system();
+  assert!(system.lookup_dispatcher(MISSING_DISPATCHER).is_err());
+  assert!(system.lookup_dispatcher(MISSING_ALIASED_DISPATCHER).is_err());
+  assert_ne!(system.lookup_dispatcher(MY_DISPATCHER).ok(), Some(system.dispatcher()));
+}
+
+/// Mirrors `ThreadNameEcho`: answers with the name of the thread it runs on.
+struct ThreadNameEcho {
+  names: Arc<Mutex<mpsc::Sender<String>>>,
+}
+
+impl Actor for ThreadNameEcho {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let name = std::thread::current().name().unwrap_or("").to_string();
+    self.names.lock().unwrap().send(name).unwrap();
+  }
+}
+
+/// Asks an echo on `dispatcher` (the default one for `None`) for its thread
+/// name, and checks it is `DispatchersSpec-<expected>-<n>` as
+/// `dispatcherThreadName` matches it.
+fn assert_thread_name(dispatcher: Option<&str>, expected: &str) {
+  let mut system = pooled_system();
+  let (names, named) = mpsc::channel();
+  let names = Arc::new(Mutex::new(names));
+  let props = Props::new(move || ThreadNameEcho { names: Arc::clone(&names) });
+  let props = match dispatcher {
+    | Some(dispatcher) => props.with_dispatcher(dispatcher),
+    | None => props,
+  };
+  let echo = system.actor_of(props);
+  echo.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(Duration::from_secs(10)).expect("the echo answered");
+  let prefix = format!("DispatchersSpec-{expected}-");
+  let number = name.strip_prefix(&prefix).unwrap_or_else(|| panic!("{name:?} does not start with {prefix:?}"));
+  assert!(
+    !number.is_empty() && !number.starts_with('0') && number.chars().all(|c| c.is_ascii_digit()),
+    "{name:?} does not end with a thread number"
+  );
+}
+
+#[test]
+fn include_system_name_and_dispatcher_id_in_thread_names_for_fork_join_executor() {
+  assert_thread_name(Some(MY_DISPATCHER), MY_DISPATCHER);
+}
+
+#[test]
+fn include_system_name_and_dispatcher_id_in_thread_names_for_thread_pool_executor() {
+  assert_thread_name(Some(THREAD_POOL_DISPATCHER), THREAD_POOL_DISPATCHER);
+}
+
+#[test]
+fn include_system_name_and_dispatcher_id_in_thread_names_for_default_dispatcher() {
+  assert_thread_name(None, DEFAULT_DISPATCHER_ID);
+}
+
+#[test]
+fn include_system_name_and_dispatcher_id_in_thread_names_for_pinned_dispatcher() {
+  assert_thread_name(Some(PINNED_DISPATCHER), PINNED_DISPATCHER);
 }

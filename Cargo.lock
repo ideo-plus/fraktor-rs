@@ -296,6 +296,8 @@ dependencies = [
  "fraktor-actor-kernel",
  "fraktor-actor-port",
  "fraktor-actor-typed",
+ "fraktor-testkit",
+ "regex-lite",
  "serde",
  "serde_json",
 ]

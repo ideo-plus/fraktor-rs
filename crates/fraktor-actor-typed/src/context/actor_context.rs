@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
-use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
+use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior, logging::ActorLogger};
 
 /// What a behavior can ask of the actor that runs it.
 ///
@@ -79,7 +79,8 @@ pub trait ActorContext<T: 'static> {
   /// # Panics
   ///
   /// Panics when `name` is the name of another child, as Pekko throws
-  /// `InvalidActorNameException`.
+  /// `InvalidActorNameException`. The returned reference panics when it is
+  /// told a message that is not of the child's message type.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
 
   /// Stops `child`, a child of this actor.
@@ -108,6 +109,47 @@ pub trait ActorContext<T: 'static> {
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
   where
     T: PartialEq;
+
+  /// Returns the actor-specific logger.
+  ///
+  /// Mirrors `ActorContext.log`. Must only be called from the actor's current
+  /// message or signal processing execution.
+  ///
+  /// `BehaviorTestKit` captures emitted entries, whereas the runtime
+  /// `ActorContextAdapter` currently returns a no-op logger that discards all
+  /// entries (`is_enabled` returns `false`) because kernel logging wiring is
+  /// out of scope for now.
+  fn log(&self) -> &dyn ActorLogger;
+
+  /// Replaces the logger name for this actor.
+  ///
+  /// Mirrors `ActorContext.setLoggerName`.
+  ///
+  /// Both `BehaviorTestKit` and `ActorContextAdapter` currently ignore `name`
+  /// (with `BehaviorTestKit` still enforcing the actor-thread check) because
+  /// kernel logging wiring is out of scope for now.
+  fn set_logger_name(&mut self, name: &str);
+
+  /// Keeps `behavior` as the behavior of the actor should the message a
+  /// stash hands it now fail, unless an unstash further out already keeps
+  /// one, and answers whether it kept it.
+  ///
+  /// Mirrors the behavior Pekko's `UnstashException` carries out of
+  /// `StashBufferImpl.unstash`, which `ActorAdapter` installs before it
+  /// rethrows the cause, so that `PreRestart` and `PostStop` reach the
+  /// behavior that failed. The outermost unstash wraps the failure last, so
+  /// its behavior is the one installed. A typed actor cannot catch the panic
+  /// without `std`, so a stash keeps the behavior before the message and
+  /// calls [`forget_behavior_on_failure`](Self::forget_behavior_on_failure)
+  /// once the message is handled. A context with no actor behind it, such
+  /// as the stubbed one of the test kit, keeps nothing.
+  fn keep_behavior_on_failure(&mut self, _behavior: &Behavior<T>) -> bool {
+    false
+  }
+
+  /// Forgets the behavior [`keep_behavior_on_failure`](Self::keep_behavior_on_failure)
+  /// kept.
+  fn forget_behavior_on_failure(&mut self) {}
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {

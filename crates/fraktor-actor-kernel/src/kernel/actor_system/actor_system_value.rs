@@ -62,6 +62,7 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::supervision::{DescribingCatcher, FailureDescriptions};
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
 #[cfg(feature = "test-support")]
@@ -201,7 +202,7 @@ impl ActorSystem {
     #[cfg(feature = "blocking-api")]
     let _deadline_timer = fraktor_actor_port::deadline_timer();
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
-    let boundary_catcher = boundary.failure_catcher();
+    let boundary_catcher = boundary.failure_catcher().map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
       .get::<crate::kernel::actor::SchedulerSettings>()
@@ -234,16 +235,18 @@ impl ActorSystem {
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
-    // Pekko ActorSystemImpl (ActorSystem.scala:984): `new EventStream(this, DebugEventStream)`.
-    let event_stream = EventStream::new(system, debug.event_stream());
-    Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
-    // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` on the
-    // system's event stream when the system starts (`event/Logging.scala`).
     let logging = setup
       .get::<crate::kernel::actor::LoggingSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::LoggingSettings::defaults);
-    event_stream.set_log_level(logging.log_level());
+    // Pekko ActorSystem.scala:984-985 makes the stream and starts its stdout
+    // logger, so the scheduler's tick warning (:996) is printed.
+    let event_stream = EventStream::new(system, debug.event_stream());
+    event_stream.start_stdout_logger(logging.stdout_log_level());
+    Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
+    // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` and takes
+    // the standard out logger off (`event/Logging.scala:120-178`).
+    event_stream.end_startup_logging(logging.log_level());
     event_stream.apply_logging_filter_setup(&setup);
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
@@ -332,9 +335,16 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
+    let catcher = Self::described(catcher, &setup);
     let system = Self::start(name, boundary, setup, None);
     Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
     system.with_library_extensions()
+  }
+
+  /// Wraps `catcher` so the failures it reports carry the text and the type
+  /// name the setup's [`FailureDescriptions`] give their payloads.
+  fn described(catcher: Arc<dyn FailureCatcher>, setup: &ActorSystemSetup) -> Arc<dyn FailureCatcher> {
+    DescribingCatcher::wrap(catcher, setup.get::<FailureDescriptions>().cloned().unwrap_or_default())
   }
 
   /// Creates a running actor system that reports a failing actor to `catcher`.
@@ -414,6 +424,15 @@ impl ActorSystem {
   fn root_path(name: &str) -> ActorPath {
     let root = RootActorPath::new(Address::new(LOCAL_PROTOCOL, name));
     ActorPath::from_root(root)
+  }
+
+  /// Returns the random uid the system drew when it started.
+  ///
+  /// Mirrors `ActorSystem.uid` (`provider.systemUid`), which Pekko marks
+  /// internal; the port makes it public so that a logger in another crate can
+  /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
+  pub fn uid(&self) -> i64 {
+    self.executor.executor().system_uid()
   }
 
   /// Returns the name the system was created with.
