@@ -9011,6 +9011,13 @@ impl SharedTables {
     Arc::clone(self.termination.wait_drivers())
   }
 
+  /// Returns the actor tree of this system, where an ask to an actor of the
+  /// system registers its reply address under `/temp`.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn temp_container_tree(&self) -> Arc<ActorTree> {
+    Arc::clone(&self.tree)
+  }
+
   /// Returns the gate a handle checks before it posts to the boundary the
   /// system was created with.
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
