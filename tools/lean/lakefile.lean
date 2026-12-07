@@ -31,6 +31,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TokenBucket» {}
 
+@[default_target] lean_lib «RestartHistory» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where

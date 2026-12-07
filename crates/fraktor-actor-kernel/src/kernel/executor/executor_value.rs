@@ -112,11 +112,10 @@ use crate::kernel::{
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
-  },
+  supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
+use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
@@ -3049,6 +3048,23 @@ impl SharedTables {
   }
 
   /// Cancels a named FSM timer of `key`'s actor.
+  /// Returns the names of the named FSM timers of `target`'s actor that the
+  /// executor holds a deadline for, sorted, whichever instance armed them.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn scheduled_fsm_timer_names(&self, target: &ActorRef) -> Vec<String> {
+    let key = target.key();
+    let mut names: Vec<String> = self.inner.with(|s| {
+      s.fsm_timers
+        .keys()
+        .filter(|(owner, _)| *owner == key)
+        .filter_map(|(_, slot)| slot.timer_name().map(String::from))
+        .collect()
+    });
+    names.sort();
+    names.dedup();
+    names
+  }
+
   pub(crate) fn cancel_fsm_named_timer(&self, key: ActorKey, name: &str, instance_id: u64) {
     let removed =
       self.inner.with(|s| s.remove_fsm_timer(key, &FsmTimerSlot::Named { instance_id, name: name.to_string() }));
@@ -3081,24 +3097,26 @@ impl SharedTables {
     within: Duration,
     expire: ScatterGatherTimeout,
   ) -> Option<ScatterGatherTimeoutKey> {
-    let mut expire = Some(expire);
+    let mut expire = expire;
     while !self.routes_closed.load(Ordering::Acquire) {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let deadline = self.clock_now(clock.as_deref())?.saturating_add(within);
-      let armed = self.inner.with(|state| {
+      let armed = self.inner.with(move |state| {
         if state.clock_generation != generation || self.routes_closed.load(Ordering::Acquire) {
-          return None;
+          return Err(expire);
         }
         state.timer_seq += 1;
         let key = ScatterGatherTimeoutKey::new(state.timer_seq);
         state.scatter_gather_timeout_deadlines.insert(key, deadline);
-        let dropped = state
-          .scatter_gather_timeouts
-          .insert((deadline, key), expire.take().expect("the callback has not been registered"));
-        Some((key, dropped))
+        let dropped = state.scatter_gather_timeouts.insert((deadline, key), expire);
+        Ok((key, dropped))
       });
-      let Some((key, dropped)) = armed else {
-        continue;
+      let (key, dropped) = match armed {
+        | Ok(armed) => armed,
+        | Err(refused) => {
+          expire = refused;
+          continue;
+        },
       };
       drop(dropped);
       if let Some(arrivals) = &self.arrivals {
@@ -4284,12 +4302,14 @@ impl SharedTables {
       let catcher = self.inner.with(|s| s.catcher.clone());
       let outcome = match catcher.as_deref() {
         | Some(catcher) => catcher.run(&mut || {
-          let from = guardian.clone();
-          sender.send_message(identity.take().expect("identify reply is sent once"), from);
+          if let Some(identity) = identity.take() {
+            sender.send_message(identity, guardian.clone());
+          }
         }),
         | None => {
-          let from = guardian.clone();
-          sender.send_message(identity.take().expect("identify reply is sent once"), from);
+          if let Some(identity) = identity.take() {
+            sender.send_message(identity, guardian.clone());
+          }
           RunOutcome::Completed
         },
       };
@@ -8424,11 +8444,14 @@ impl SharedTables {
       Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
     let outcome = match catcher {
       | Some(catcher) => catcher.run(&mut || {
-        let from = target.clone();
-        sender.send_message(identity.take().expect("identify reply is sent once"), from);
+        if let Some(identity) = identity.take() {
+          sender.send_message(identity, target.clone());
+        }
       }),
       | None => {
-        sender.send_message(identity.take().expect("identify reply is sent once"), target);
+        if let Some(identity) = identity.take() {
+          sender.send_message(identity, target);
+        }
         RunOutcome::Completed
       },
     };
@@ -9840,7 +9863,7 @@ impl SharedTables {
     }
   }
 
-  fn restart_permission_time(&self, limit: RestartLimit, window: Option<Duration>) -> Duration {
+  fn restart_permission_time(&self, limit: RetryLimit, window: Option<Duration>) -> Duration {
     if window.is_some() && !limit.forbids_restart() {
       self.now()
     } else {
@@ -9853,7 +9876,7 @@ impl SharedTables {
     &self,
     table_parent: Option<&ActorRef>,
     child: &ActorRef,
-    limit: RestartLimit,
+    limit: RetryLimit,
     window: Option<Duration>,
     now: Duration,
   ) -> bool {

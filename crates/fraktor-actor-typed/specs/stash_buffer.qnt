@@ -72,19 +72,25 @@ module stash_buffer {
       clearedCount: store.clearedCount + store.buffer.length(),
     }
 
+  // A reaction is nothing, a stash or a clear, and then, for `stashTwice` and
+  // `clearThenStash`, one more stash. Written as these two steps, not as one
+  // branch per reaction, so Apalache encodes `add` twice instead of once per
+  // branch (#1935).
   pure def react(store: Buffer, reaction: str): Buffer =
-    if (reaction == "stash") add(store)
-    else if (reaction == "stashTwice") add(add(store))
-    else if (reaction == "clear") empty(store)
-    else if (reaction == "clearThenStash") add(empty(store))
-    else store
+    val first =
+      if (reaction == "stash" or reaction == "stashTwice") add(store)
+      else if (reaction == "clear" or reaction == "clearThenStash") empty(store)
+      else store
+    if (reaction == "stashTwice" or reaction == "clearThenStash") add(first) else first
 
   // Takes the head while the call may still take one and the buffer is not
-  // empty, and lets the behavior react to it.
-  pure def takeOne(call: Call, plan: List[str]): Call =
+  // empty, and lets the behavior react to it. A call that stops taking never
+  // takes again, so the `i`-th round takes the `i`-th message and reads the
+  // reaction at the fixed index `i` (#1935).
+  pure def takeOne(call: Call, plan: List[str], i: int): Call =
     if (call.remaining > 0 and call.store.buffer.length() > 0) {
       val first = call.store.buffer.head()
-      val reaction = if (call.taken < plan.length()) plan[call.taken] else "none"
+      val reaction = if (i < plan.length()) plan[i] else "none"
       {
         store: react({ ...call.store, buffer: call.store.buffer.tail() }, reaction),
         delivered: call.delivered.append(first),
@@ -129,7 +135,7 @@ module stash_buffer {
     buffer.length() > 0,
     val count = if (n == 0) buffer.length() else min(n, buffer.length())
     val start = { store: current, delivered: delivered, remaining: count, taken: 0 }
-    val done = range(0, MaxSteps).foldl(start, (c, _) => takeOne(c, plan))
+    val done = range(0, MaxSteps).foldl(start, (c, i) => takeOne(c, plan, i))
     all {
       keep(done.store),
       delivered' = done.delivered,

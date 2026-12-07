@@ -293,14 +293,11 @@ impl FsmTarget {
     let mut fsm = Fsm::new();
     fsm.start_with(TheState, initial);
     // The original starts "T" in its constructor, before `initialize()`.
-    // The port starts it on the `TheState -> TheState` notice that
-    // `initialize()` triggers, the only transition this machine reports
-    // (#1209).
-    fsm.on_transition_with_view(
-      move |_context: &mut ActorContext<'_>, view: &FsmView<TheState>, _from: &TheState, _to: &TheState| {
-        start_fsm_timer(view, "T", Message::new(Tick(initial)), interval, repeat);
-      },
-    );
+    if repeat {
+      fsm.start_timer_with_fixed_delay("T", Message::new(Tick(initial)), interval);
+    } else {
+      fsm.start_single_timer("T", Message::new(Tick(initial)), interval);
+    }
     let tock_monitor = monitor.clone();
     fsm.when(
       TheState,

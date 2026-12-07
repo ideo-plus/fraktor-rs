@@ -24,7 +24,6 @@ mod failure_cause;
 mod failure_descriptions;
 mod failure_kind;
 mod guardian_supervisor_strategy;
-mod restart_history;
 mod restart_limit;
 mod restart_window;
 mod supervisor_strategy;
@@ -39,7 +38,6 @@ pub use failure_descriptions::FailureDescriptions;
 pub use failure_kind::FailureKind;
 pub use guardian_supervisor_strategy::GuardianSupervisorStrategy;
 
-pub(crate) use restart_history::RestartHistory;
 pub use restart_limit::RestartLimit;
 
 pub use restart_window::RestartWindow;

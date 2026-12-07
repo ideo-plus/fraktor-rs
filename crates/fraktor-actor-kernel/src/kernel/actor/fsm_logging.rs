@@ -19,6 +19,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Fsm;
@@ -49,7 +50,10 @@ where
   /// or cancels. The lines are published only while the system's log
   /// level admits the debug level, as `log.debug` is. A machine that is
   /// not made a `LoggingFSM` logs none of them, whatever the setting
-  /// says, as a plain `FSM`'s `debugEvent` is `false`.
+  /// says, as a plain `FSM`'s `debugEvent` is `false`. The setting is read
+  /// once, when the actor starts, as the original reads `debugEvent` when
+  /// the instance is built: a call after the start makes no line appear
+  /// until a new instance starts.
   ///
   /// State names and data are printed through the registrations
   /// [`with_state_display`](Self::with_state_display) and
@@ -57,6 +61,13 @@ where
   /// names without them.
   pub fn enable_logging_fsm(&mut self) {
     self.logging_fsm = true;
+    // Until the actor starts, the timer lines of the constructor are kept,
+    // and dropped then if `pekko.actor.debug.fsm` turns out to be off. A
+    // machine whose actor already started keeps the `debugEvent` its start
+    // read, as the original reads it once, when the instance is built.
+    if !self.started {
+      self.timer_state.with(|timers| timers.debug_event = true);
+    }
   }
 
   /// Makes this machine a `LoggingFSM` whose rolling event log keeps the
@@ -76,7 +87,7 @@ where
   where
     D: Clone + Sync,
   {
-    self.logging_fsm = true;
+    self.enable_logging_fsm();
     let reader = FsmLogReader::new(depth);
     // A depth of zero replaces an earlier log with none, so nothing is
     // copied and the earlier log's handle records no more.
@@ -112,6 +123,7 @@ where
   /// instance is built; the port reads it at the first point the actor
   /// has a context, before the initial transition.
   pub(super) fn resolve_debug_event(&mut self, context: &ActorContext<'_>) {
+    self.started = true;
     let debug_event = self.logging_fsm && context.debug_settings().fsm();
     self.debug_event = debug_event;
     self.refresh_timer_lines(context);
@@ -119,10 +131,20 @@ where
 
   /// Tells the timer table whether to build the timer lines: only while
   /// `debugEvent` is on and the log level admits the debug level, so a
-  /// line `log.debug` would drop is not built.
+  /// line `log.debug` would drop is not built. The lines the constructor
+  /// kept before the actor started are dropped when they are not to be
+  /// published.
   fn refresh_timer_lines(&self, context: &ActorContext<'_>) {
     let enabled = self.debug_event && context.is_debug_enabled();
-    self.timer_state.with(|state| state.debug_event = enabled);
+    let dropped = self.timer_state.with(|timers| {
+      timers.debug_event = enabled;
+      if enabled {
+        Vec::new()
+      } else {
+        core::mem::take(&mut timers.debug_lines)
+      }
+    });
+    drop(dropped);
   }
 
   /// Runs one event through the state functions as `LoggingFSM`'s

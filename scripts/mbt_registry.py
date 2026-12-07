@@ -169,6 +169,9 @@ def load_replays(tree):
     return replays
 
 
+DEFAULT_TIMEOUT_SEC = 60
+
+
 def load_quint(tree):
     """The Quint verify manifest, as ``{"specs": [...]}``. Each spec appears once."""
     document = require_object(legacy(tree, QUINT_FILE, {"specs": []}, QUINT_DIR), QUINT_FILE)
@@ -188,7 +191,21 @@ def _spec_weight(entry):
     """Heuristic weight for balancing Quint verify shards by expected runtime."""
     timeout = entry.get("timeout_sec")
     full_timeout = entry.get("full_timeout_sec")
-    return int(60 if timeout is None else timeout) * 10 + int(90 if full_timeout is None else full_timeout)
+    return int(DEFAULT_TIMEOUT_SEC if timeout is None else timeout) * 10 + int(90 if full_timeout is None else full_timeout)
+
+
+def with_cutoff(specs, cutoff_sec):
+    """The specs with each run stopped no sooner than ``cutoff_sec`` (#1936).
+
+    A spec's registered ``timeout_sec`` is the guideline its author keeps under;
+    the cutoff is when a run is stopped. A busy runner can push a spec past its
+    guideline, so PR and merge group runs stop it at the larger of the two. The
+    specs, invariants and steps are unchanged.
+    """
+    if cutoff_sec < 1:
+        raise ValueError("`--cutoff-sec` は 1 以上でなければならない")
+    return [{**entry, "timeout_sec": max(int(entry.get("timeout_sec") or DEFAULT_TIMEOUT_SEC), cutoff_sec)}
+            for entry in specs]
 
 
 def shard_quint_specs(specs, shard_index, total_shards):
@@ -229,6 +246,8 @@ def main(argv=None):
     manifest_parser.add_argument("--spec", help="keep only this spec, for one job of a per-spec matrix")
     manifest_parser.add_argument("--shard", type=int, help="0-based shard index for balanced PR verification")
     manifest_parser.add_argument("--shards", type=int, help="total number of shards for balanced PR verification")
+    manifest_parser.add_argument("--cutoff-sec", type=int,
+                                 help="stop each spec no sooner than this; its timeout_sec stays the guideline (#1936)")
     commands.add_parser("check")
     args = parser.parse_args(argv)
     try:
@@ -251,6 +270,8 @@ def main(argv=None):
                     raise ValueError(f"`{args.spec}` は Quint の検査に登録されていない")
             elif args.shard is not None:
                 manifest["specs"] = shard_quint_specs(manifest["specs"], args.shard, args.shards)
+            if args.cutoff_sec is not None:
+                manifest["specs"] = with_cutoff(manifest["specs"], args.cutoff_sec)
             write_json(args.output, manifest)
         else:
             tree = WorkTree(args.root)
