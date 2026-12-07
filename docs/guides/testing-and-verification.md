@@ -1,0 +1,66 @@
+# 試験・Spec 移植・Quint / MBT・シフトレフト
+
+原典 Spec の移植、台帳の数え方、Quint と MBT、バグのシフトレフト、ライセンス帰属に関する開発規約をまとめる。
+
+## 1. 原典 Spec 移植で落ちるケースと `#[ignore]`
+
+- 原典の Spec を移植して落ちるケースは、対応する `bug` issue を起票し、`#[ignore = "<開いている bug の issue の URL>"]` を付けて `main` に入れてよい。
+- 理由の無い `#[ignore]`（`cfg_attr` 内の `ignore` を含む）は付けない（`scripts/check_ignored_tests.py` で機械検査される）。
+- その `bug` を直す PR は、**同じ PR 内で**該当の `#[ignore]` を外す（CI の `Ignored tests name no issue this PR closes` で機械検査される）。
+- 台帳上、`#[ignore]` の残るケースは移植済みに数えない。
+  - 出どころ：オーナー（2026-12-06「pekkoのspecを写す。ignoreで。」）、元帥（2026-12-06 `msg_70060250d7c7`、#1557）
+
+## 2. 台帳の数え方
+
+- **2 段の数え方**：
+  - **ケース数（ケース単位）**：原典との差を観測するケースと `#[ignore]` の残るケースだけを、移植済みのケースに数えない。
+  - **ノードの `green`（ノード単位）**：差を観測するケースか `#[ignore]` の残るケースが 1 件でもあるノード、および対象機能そのものに一時的なずれがあるノードは `green` にしない。
+  - 出どころ：元帥（2026-12-06 `msg_fdc7b98eec5f`、#1609・`docs/pekko-differences.md`）
+- **`kind: fixture` の基準**：
+  - 原典 v2.0.0 でケースが 0 件、かつ他テストが継承するだけの土台（基底クラス・trait・ヘルパ）のノードは `kind: fixture` として分母から外してよい（TCK、テスト記述があるもの、CompileOnly・文書・Java API には適用しない）。1 件ずつ確認して根拠を PR に書く。
+  - 出どころ：オーナー承認（2026-11-25、元帥項目366）
+
+## 3. Quint と MBT
+
+構造・運用詳細は [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) および [docs/design/issue-1341-registry-split.md](../design/issue-1341-registry-split.md) を正本とする。
+
+- **バグ修正時の MBT 徹底**：
+  - 状態遷移・順序・ロック・再入・並行に関わる修正や移植では、既存の `crates/*/specs/*.qnt` へ追記するか新規作成し、Rust の再生（`*_mbt_test` または fixture 再生）と負の対照（修正前の振る舞いを表す壊した版を Rust の再生が退けること）を同じ PR に入れる。
+  - 出どころ：オーナー（2026-12-04「バグ修正作業でもmbt徹底してください」「バグ修正したところはmbtも追加してほしい」）
+- **`.qnt` と MBT は 1:1**：
+  - すべての `.qnt` ファイルは、対応する Rust の MBT 再生と 1 対 1 で接続する。
+  - 出どころ：オーナー（2026-12-03「qntファイル分のmbtがすべてないとダメ」、2026-12-04「qntファイルとmbtは1:1にしてください」）
+- **`.qnt` の執筆原則**：
+  - すべての `.qnt` の作成・更新は、Pekko v2.0.0 原典のコードとテストのみを読んで書く（実装側の癖を仕様に持ち込まない）。
+  - 出どころ：開発原則（2026-11-29、元帥承認 2026-12-01 `msg_74bbc5f4cc26`）
+- **Quint の合格条件（4 点）**：
+  - Quint が通ったことだけを合格の根拠にせず、設計文書または PR 本文に次を示す。(a) わざと壊した版（ミュータント）で不変条件が `[violation]` を返すこと（恒真でないこと）、(b) 各 action が実行の中で 1 回以上起きること、(c) 状態・action と本番コードの関数・状態の対応表、(d) 検査の規模（上限と除外・見られない範囲）。
+  - 出どころ：オーナー注意（2026-11-28）、元帥承認（2026-12-01 `msg_74bbc5f4cc26`）
+- **負の対照の照合**：
+  - 負の対照（修正前の振る舞いを表す変異）は、変異ごとに最初に食い違う action とその差を名指して照合する。「どこかで失敗した」だけでは退けたとみなさない。
+  - 出どころ：開発規約（#980、`.takt/workflows/rules/fraktor-coding-rules.md`）
+- **MBT 対象外・MBT 証拠の PR 本文表記**：
+  - PR が閉じる `bug` issue ごとに 1 行で記載する。MBT がある場合は `MBT #<番号>：<対象 ID か run かテスト名>`、文面・値だけの直しで状態を持たない場合（#877 の C 区分）は `MBT 対象外 #<番号>：<理由>` と書き、通常の回帰試験を入れる。
+  - 出どころ：CI 規約（#877、`.github/workflows/bug-pr-mbt.yml`）
+- **登録は 1 件 1 ファイル**：
+  - 新しい登録は `ledger/mbt-targets/<ID>.json`・`mbt-replays/<再生 ID>.json`・`quint-verify/<.qnt 名>.json` に 1 件 1 ファイルで追加する。まとめたファイル（`mbt-targets.json` 等）は廃止済み（#1417）であり追記しない。
+  - 出どころ：設計・実装（2026-12-06、#1341・#1417・#1458、`docs/design/issue-1341-registry-split.md`）
+- **変異テスト（`cargo-mutants`）の位置づけ**：
+  - `cargo-mutants` と `.qnt` の壊した版・手書きの変異は目的に応じて使い分ける。`cargo-mutants` は重いため必須 CI には入れず、PR では差分のみ、全体は手動または定時で実行する。
+  - 出どころ：オーナー（2026-12-05、#1007・#1016）
+
+## 4. バグのシフトレフト
+
+分類・型・検査の詳細は [docs/design/bug-shift-left.md](../design/bug-shift-left.md) および [AGENTS.md](../../AGENTS.md) を正本とする。
+
+- `bug` issue を閉じる PR では、そのバグをいちばん早く捕まえられた段（`設計`／`Spec`／`Quint`／`静的検査`／`試験の強さ`／`レビュー`／`CI・運用`）と、その段に足す検査を検討し、同じ PR に入れるか別 issue に切り出す（直して終わりにしない）。
+- PR 本文に見出し `## 未然に防げなかった理由（シフトレフト）` を設け、閉じる bug ごとに `段 #N:` と、`足す検査 #N:`（PR 差分のファイルパスをバッククォートで囲むか、別 issue 番号）または `足さない理由 #N:` を記載する（`scripts/bug_pr_shift_left.py` で機械検査される）。
+  - 出どころ：オーナー（2026-12-06「バグはその問題だけに閉じるのではなく、シフトレフトすることで未然に防げなかったのかを考えてください」）
+
+## 5. ライセンスヘッダーと原典の帰属
+
+- 新しい `crates/**/*.rs` には `Apache-2.0` の SPDX ヘッダーを付ける（`uv run python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典パス> <path>`）。`MIT` を含む式は書かない。
+- `docs/design/issue-206-file-origin.tsv` は PR ごとに作り直さない・書き足さない（競合時は `main` 側を採る）。変えた `.rs` の原典帰属は fast gates の `tools/license-headers/check_changed_origins.py` が `base` と比較して検査する。
+- 原典の帰属表示は消さない・替えない。
+- push 前に `uv run python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv` を通す。
+  - 出どころ：元帥裁定・CI 導入（2026-12-06、#1316、`AGENTS.md`）
