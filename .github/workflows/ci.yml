@@ -664,11 +664,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        # The macOS row is Apple's ld64 of #999. It runs on the Intel pool of
+        # macOS 15 (same Xcode and linker as macos-15): on 2026-12-07 the
+        # arm64 pool did not give a runner within 16 minutes in 5 of 20 merge
+        # groups, and GitHub cancelled the job (#1971, as #1085 before).
+        # macos-15-intel retires with macos-15 on 2027-11-29.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     # The first three runs took at most 1.0 minute; 5 minutes is a floor
-    # with room for a cold cache (#221).
-    timeout-minutes: 5
+    # with room for a cold cache (#221). The Intel macOS runner is slower: its
+    # check step took 3.7 and 4.7 minutes without a cache on 2026-12-07 (a
+    # merge group has no cache of its own), and saving the cache took up to
+    # 0.4 more, so the job came to about 5.5 minutes and its 5-minute limit
+    # cancelled a merge group (#1971, run 47850391499). The macOS row has
+    # three times that. A run from a branch with no cache took 4.8 minutes
+    # (run 47854422843), under half of it.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 17 || 5 }}
     steps:
       # The scenarios run build scripts; none of them needs the token.
       - uses: actions/checkout@v6
