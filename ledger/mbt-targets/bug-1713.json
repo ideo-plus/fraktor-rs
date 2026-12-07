@@ -12,7 +12,7 @@
       "reach": "stash_unstash_failure_replays_the_selected_runs が4つの run を本物の系のアクターで再生することを手元の cargo test で確かめた。CI の run の記録はまだない",
       "quint": "修正前の形（失敗の後も配達の始めの振る舞いに PostStop を送る）と、いちばん内の振る舞いを覚える形で invariant が破れることを手元の quint run で確かめた。CI の run の記録はまだない",
       "rust": "stash_unstash_failure_rejects_post_stop_to_the_behavior_the_delivery_began_with と stash_unstash_failure_rejects_post_stop_to_the_innermost_behavior が、変異の版を crash の段で退けることを手元の cargo test で確かめた。CI の run の記録はまだない",
-      "before_fix": "修正前の実装で stash_spec の unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure_by_probe が post-stop-2 を待って timeout で落ちることを手元の cargo test で確かめた。CI の run の記録はまだない"
+      "before_fix": "stash_buffer.rs を修正前（振る舞いを預けない）に戻すと、正の再生 stash_unstash_failure_replays_the_selected_runs が crash の段で post_stop 1（配達の始めの振る舞い）を観測して落ち、2つの負の対照も外れることを手元の cargo test で確かめた。CI の run の記録はまだない"
     }
   }
 }
