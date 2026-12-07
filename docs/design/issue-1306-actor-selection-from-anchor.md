@@ -30,7 +30,13 @@
 
 `ActorTree::parent_of` はパスで親を引くので、止まった anchor の親が作り直されていると、後の世代を返していた。原典の `getParent` は作った親を返し、それが止まっていれば dead letters に行く。親は子より先に作られ、参照の識別子は作った順に増えるので、anchor が今の木にいないときは、anchor より後に作られた親を親と認めない（`ActorRef::created_before`）。
 
-### 2.4 残る差
+識別子をパスの予約より前に割り当てるので、多スレッドで作成と停止が重なると、この判定をすり抜けうる。#1952 で直す。
+
+### 2.4 何もいない anchor
+
+`resolve_actor_ref` が何もいないパスに返す空の参照と dead letters は、原典の `EmptyLocalActorRef`（`DeadLetterActorRef` もその子）に当たる。セルを持たないので walk せず、`specialHandle` が選択を DeadLetter にする（Identify なら `ActorIdentity(None)` を返す）。空でないパスの選択は、anchor のパスを受け手にした未解決として dead letters に送る（`ActorRef::is_empty_local`）。
+
+### 2.5 残る差
 
 - 表を持たない参照（ask の返信アドレス、ScatterGather の参照）を anchor にした、空でないパスの選択は落とす。原典は `ActorSelectionMessage` をその参照に渡す（`deliverSelection` の `case _`）。#1919 で直す。
 
