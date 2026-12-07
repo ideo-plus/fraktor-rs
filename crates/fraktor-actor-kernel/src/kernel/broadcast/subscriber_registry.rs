@@ -99,7 +99,7 @@ impl Subscribers {
   /// Mirrors `Listeners.gossip(msg)(implicit sender)` when the caller supplies
   /// a sender other than the broadcaster itself (including `dead_letters` for
   /// Pekko's `Actor.noSender`).
-  pub fn broadcast_with_sender<M>(&self, message: M, sender: ActorRef)
+  pub fn broadcast_with_sender<M>(&self, message: M, sender: &ActorRef)
   where
     M: core::any::Any + Send + Sync,
   {

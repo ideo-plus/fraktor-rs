@@ -100,7 +100,7 @@ impl TestActorQueue {
   ///
   /// Mirrors the `queue.offerFirst(lastMessage)` with which Pekko's
   /// `receiveWhile` returns the message that ended it.
-  pub(crate) fn put_back(&self, received: ReceivedMessage) {
+  pub(crate) fn put_back(&self, received: &ReceivedMessage) {
     let stopped = {
       let mut state = self.lock();
       state.messages.push_front(received.clone());

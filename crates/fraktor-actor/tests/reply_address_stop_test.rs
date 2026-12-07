@@ -126,7 +126,7 @@ impl Fixture {
 fn check_ask_stop(via: StopVia) {
   let mut fixture = Fixture::new();
   let future = fixture.responder.ask("question");
-  future.pipe_to(fixture.asker.clone());
+  future.pipe_to(&fixture.asker);
   let replier = fixture.replier();
   assert!(!future.is_completed());
 

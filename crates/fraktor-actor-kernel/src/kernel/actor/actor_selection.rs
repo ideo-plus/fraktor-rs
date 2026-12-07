@@ -313,13 +313,13 @@ impl ActorSelection {
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
     };
-    self.deliver_selection(&actors, self.anchor().clone(), &self.inner.elements, message, sender, false);
+    self.deliver_selection(&actors, self.anchor(), &self.inner.elements, message, sender, false);
   }
 
   fn deliver_selection(
     &self,
     actors: &ActorTree,
-    anchor: ActorRef,
+    anchor: &ActorRef,
     elements: &[SelectionPathElement],
     message: Message,
     sender: ActorRef,
@@ -382,7 +382,7 @@ impl ActorSelection {
           let remaining = &elements[index + 1..];
           let next_fan_out = wildcard_fan_out || matching.len() > 1;
           for child in matching {
-            self.deliver_selection(actors, child, remaining, message.clone(), sender.clone(), next_fan_out);
+            self.deliver_selection(actors, &child, remaining, message.clone(), sender.clone(), next_fan_out);
           }
           return;
         },

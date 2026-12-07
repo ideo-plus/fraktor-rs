@@ -208,7 +208,7 @@ impl EventStreamInitDriver {
   /// `init_unsubscriber(u_t)` as a whole.
   fn init_unsubscriber(&mut self, t: i64) -> Result {
     let world = self.world()?;
-    if world.stream.init_unsubscriber(world.unsubscriber(t)?) {
+    if world.stream.init_unsubscriber(&world.unsubscriber(t)?) {
       self.winners.insert(t);
     }
     self.take_registrations(false)
@@ -229,7 +229,7 @@ impl EventStreamInitDriver {
     }
     self.winners.insert(t);
     let world = self.world()?;
-    world.stream.register_initial_subscribers(world.unsubscriber(t)?, world.stream.bus.subscribers());
+    world.stream.register_initial_subscribers(&world.unsubscriber(t)?, world.stream.bus.subscribers());
     self.take_registrations(true)
   }
 

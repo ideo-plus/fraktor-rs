@@ -281,11 +281,11 @@ fn stashing_must_support_unstash_all() {
     actor.tell(msg("e"));
     actor.tell(msg("f"));
     actor.tell(Command::GetStashSize(size_probe.actor_ref().clone()));
-    size_probe.expect_message(3);
+    size_probe.expect_message(&3);
 
     actor.tell(Command::UnstashAll);
     actor.tell(Command::GetProcessed(probe.actor_ref().clone()));
-    probe.expect_message(processed(&["a", "b", "c", "d", "e", "f"]));
+    probe.expect_message(&processed(&["a", "b", "c", "d", "e", "f"]));
   });
 }
 
@@ -305,14 +305,14 @@ fn stashing_must_support_unstash_a_few_at_a_time() {
     actor.tell(msg("e"));
     actor.tell(msg("f"));
     actor.tell(Command::GetStashSize(size_probe.actor_ref().clone()));
-    size_probe.expect_message(3);
+    size_probe.expect_message(&3);
 
     actor.tell(Command::Unstash);
     // The original notes that `g` might arrive in the middle of the
     // unstashing, and that `GetProcessed` is stashed until all is unstashed.
     actor.tell(msg("g"));
     actor.tell(Command::GetProcessed(probe.actor_ref().clone()));
-    probe.expect_message(processed(&["a", "b", "c", "d", "e", "f", "g"]));
+    probe.expect_message(&processed(&["a", "b", "c", "d", "e", "f", "g"]));
   });
 }
 
@@ -337,7 +337,7 @@ fn unstashing_must_work_with_initial_behaviors_same() {
   }));
 
   actor.tell(String::from("unstash"));
-  probe.expect_message(String::from("one"));
+  probe.expect_message(&String::from("one"));
 }
 
 #[test]
@@ -368,10 +368,10 @@ fn unstashing_must_work_with_intermediate_behaviors_same() {
   }));
 
   actor.tell(String::from("unstash"));
-  probe.expect_message(String::from("one"));
-  probe.expect_message(String::from("two"));
+  probe.expect_message(&String::from("one"));
+  probe.expect_message(&String::from("two"));
   actor.tell(String::from("three"));
-  probe.expect_message(String::from("three"));
+  probe.expect_message(&String::from("three"));
 }
 
 #[test]
@@ -398,9 +398,9 @@ fn unstashing_must_work_with_behaviors_same_when_switching_behavior_while_unstas
   }));
 
   actor.tell(String::from("unstash"));
-  probe.expect_message(String::from("a"));
-  probe.expect_message(String::from("b1"));
-  probe.expect_message(String::from("b2"));
+  probe.expect_message(&String::from("a"));
+  probe.expect_message(&String::from("b1"));
+  probe.expect_message(&String::from("b2"));
 }
 
 fn expecting_a(stash: StashBuffer<String>, probe: ActorRef<String>) -> Behavior<String> {
@@ -452,7 +452,7 @@ fn unstashing_must_be_possible_in_combination_with_setup() {
   }));
 
   actor.tell(String::from("unstash"));
-  probe.expect_message(String::from("one"));
+  probe.expect_message(&String::from("one"));
 }
 
 #[test]
@@ -495,8 +495,8 @@ fn unstashing_must_work_with_initial_same() {
     })
   }));
   actor.tell(String::from("unstash"));
-  probe.expect_message(String::from("one"));
-  probe.expect_message(String::from("two"));
+  probe.expect_message(&String::from("one"));
+  probe.expect_message(&String::from("two"));
 }
 
 /// The `unstashing(n)` of `UnstashingSpec.stashingBehavior`.
@@ -572,10 +572,10 @@ fn test_post_stop(
   actor.tell(String::from("stash"));
   LoggingTestKit::error_cause::<TestException>().with_message_contains("unstash-fail").expect(kit.system(), || {
     actor.tell(String::from("unstash"));
-    probe.expect_message(String::from("unstashing-0"));
-    probe.expect_message(String::from("unstashing-1"));
-    probe.expect_message(String::from("stash-fail-2"));
-    probe.expect_message(String::from("post-stop-2"));
+    probe.expect_message(&String::from("unstashing-0"));
+    probe.expect_message(&String::from("unstashing-1"));
+    probe.expect_message(&String::from("stash-fail-2"));
+    probe.expect_message(&String::from("post-stop-2"));
   });
 }
 
@@ -628,14 +628,14 @@ fn unstashing_must_deal_with_unhandled_the_same_way_as_normal_unhandled() {
 
   let first_unhandled = unhandled_probe.receive_message();
   assert_eq!(first_unhandled.with_message::<String, _>(|message| message == "unhandled"), Some(true));
-  probe.expect_message(String::from("handled 1"));
-  probe.expect_message(String::from("handled 2"));
+  probe.expect_message(&String::from("handled 1"));
+  probe.expect_message(&String::from("handled 2"));
   let second_unhandled = unhandled_probe.receive_message();
   assert_eq!(second_unhandled.with_message::<String, _>(|message| message == "unhandled"), Some(true));
-  probe.expect_message(String::from("handled 3"));
+  probe.expect_message(&String::from("handled 3"));
 
   actor.tell(String::from("handled"));
-  probe.expect_message(String::from("handled 4"));
+  probe.expect_message(&String::from("handled 4"));
 }
 
 #[test]
@@ -668,7 +668,7 @@ fn unstashing_must_deal_with_stop() {
   }));
 
   actor.tell(String::from("unstash"));
-  probe.expect_message(String::from("one"));
+  probe.expect_message(&String::from("one"));
   let dead_letter = dead_letter_probe.receive_message();
   assert_eq!(dead_letter.with_message::<String, _>(|message| message == "two"), Some(true));
   probe.expect_terminated(&actor);

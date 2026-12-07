@@ -44,7 +44,7 @@ fn stopped_echo(spec: &mut FraktorSpec) -> ActorRef {
 fn system_stream_already_has_an_unsubscriber() {
   let mut spec = FraktorSpec::new("DoubleInit");
   let probe = TestProbe::new(spec.system_mut());
-  assert!(!spec.system().event_stream().init_unsubscriber(probe.ref_handle()));
+  assert!(!spec.system().event_stream().init_unsubscriber(&probe.ref_handle()));
 }
 
 fn info_probe(spec: &mut FraktorSpec) -> TestProbe {
@@ -353,7 +353,7 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
   let empty = EventStream::new(weak.clone(), false);
   let subscribed = EventStream::new(weak, false);
   assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()));
-  let initialized = [empty.init_unsubscriber(unsubscriber.clone()), subscribed.init_unsubscriber(unsubscriber)];
+  let initialized = [empty.init_unsubscriber(&unsubscriber), subscribed.init_unsubscriber(&unsubscriber)];
   assert_eq!(initialized, [false, false]);
 }
 
@@ -786,7 +786,7 @@ impl Actor for InitStream {
   fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) {
     let stream = EventStream::new(context.system(), false);
     stream.subscribe(Some(self.initial.clone()), EventClass::of::<i32>());
-    let initialized = stream.init_unsubscriber(self.observer.clone());
+    let initialized = stream.init_unsubscriber(&self.observer);
     *self.result.lock().unwrap() = Some((stream, initialized));
   }
 }
@@ -938,7 +938,7 @@ fn concurrent_unregister_follows_register() {
   let weak = system.downgrade();
   let stream = EventStream::new(weak.clone(), true);
   let (observer, notices) = termination_recorder(&mut system);
-  assert!(stream.init_unsubscriber(observer));
+  assert!(stream.init_unsubscriber(&observer));
   let target = system.actor_of(echo_actor_props());
   let logs = Arc::new(Mutex::new(Vec::new()));
   let (arrival, resume) = pause_debug(&mut system, &stream, format!("watching {} ", target.path()), logs.clone());
@@ -1350,7 +1350,7 @@ fn init_unsubscriber_publishes_debug_before_watching_initial_subscribers() {
   events.lock().unwrap().clear();
 
   let (u1, u1_terminated) = named_termination_recorder(&mut system, "unsubscriber-1");
-  assert!(stream.init_unsubscriber(u1.clone()));
+  assert!(stream.init_unsubscriber(&u1));
   system.run_until_idle();
 
   let observed = events.lock().unwrap().clone();
@@ -1386,7 +1386,7 @@ fn init_unsubscriber_publishes_debug_before_watching_initial_subscribers() {
 
   events.lock().unwrap().clear();
   let (u2, u2_terminated) = named_termination_recorder(&mut system, "unsubscriber-2");
-  assert!(!stream.init_unsubscriber(u2));
+  assert!(!stream.init_unsubscriber(&u2));
   system.run_until_idle();
   let second_init_events = events.lock().unwrap().clone();
   assert!(
@@ -1418,7 +1418,7 @@ fn init_unsubscriber_with_debug_disabled_emits_no_debug_events_and_watches_subsc
   events.lock().unwrap().clear();
 
   let (u1, u1_terminated) = named_termination_recorder(&mut system, "unsubscriber-1");
-  assert!(stream.init_unsubscriber(u1));
+  assert!(stream.init_unsubscriber(&u1));
   system.run_until_idle();
   assert!(events.lock().unwrap().is_empty());
 
@@ -1433,9 +1433,9 @@ fn init_unsubscriber_on_empty_debug_stream_succeeds_once_without_panicking() {
   let stream = EventStream::new(system.downgrade(), true);
   let (u1, _) = named_termination_recorder(&mut system, "unsubscriber-1");
   let (u2, _) = named_termination_recorder(&mut system, "unsubscriber-2");
-  assert!(stream.init_unsubscriber(u1));
+  assert!(stream.init_unsubscriber(&u1));
   system.run_until_idle();
-  assert!(!stream.init_unsubscriber(u2));
+  assert!(!stream.init_unsubscriber(&u2));
   system.run_until_idle();
 }
 
@@ -1458,7 +1458,7 @@ fn init_unsubscriber_on_dropped_debug_stream_returns_false_and_emits_no_debug() 
   assert!(!events.lock().unwrap().is_empty(), "debug collector must observe publications on the dropped-system stream");
   events.lock().unwrap().clear();
 
-  let initialized = [empty.init_unsubscriber(unsubscriber.clone()), subscribed.init_unsubscriber(unsubscriber)];
+  let initialized = [empty.init_unsubscriber(&unsubscriber), subscribed.init_unsubscriber(&unsubscriber)];
   observer_system.run_until_idle();
   assert_eq!(initialized, [false, false]);
   assert!(events.lock().unwrap().is_empty());
@@ -1491,7 +1491,7 @@ fn concurrent_init_unsubscriber_elects_single_winner_and_reports_losers() {
           let barrier = &barrier;
           scope.spawn(move || {
             barrier.wait();
-            stream.init_unsubscriber(candidate)
+            stream.init_unsubscriber(&candidate)
           })
         })
         .collect();
@@ -1603,12 +1603,12 @@ fn second_init_unsubscriber_publishes_not_using_debug_without_watching() {
   events.lock().unwrap().clear();
 
   let (u1, u1_terminated) = named_termination_recorder(&mut system, "unsubscriber-1");
-  assert!(stream.init_unsubscriber(u1.clone()));
+  assert!(stream.init_unsubscriber(&u1));
   system.run_until_idle();
   events.lock().unwrap().clear();
 
   let (u2, u2_terminated) = named_termination_recorder(&mut system, "unsubscriber-2");
-  assert!(!stream.init_unsubscriber(u2.clone()));
+  assert!(!stream.init_unsubscriber(&u2));
   system.run_until_idle();
 
   let observed = events.lock().unwrap().clone();
@@ -1645,7 +1645,7 @@ fn init_unsubscriber_after_start_unsubscriber_publishes_not_using_debug() {
   events.lock().unwrap().clear();
 
   let (u2, u2_terminated) = named_termination_recorder(&mut system, "unsubscriber-2");
-  assert!(!stream.init_unsubscriber(u2.clone()));
+  assert!(!stream.init_unsubscriber(&u2));
   system.run_until_idle();
 
   let observed = events.lock().unwrap().clone();

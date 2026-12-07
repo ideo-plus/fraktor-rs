@@ -83,7 +83,7 @@ fn burst(system: &mut ActorSystem, actor: &ActorRef, received: &Received) -> Vec
   std::mem::take(&mut *received.lock().unwrap())
 }
 
-fn is_configuration_error(result: Result<ActorRef, ActorCreationError>) -> bool {
+fn is_configuration_error(result: &Result<ActorRef, ActorCreationError>) -> bool {
   matches!(result, Err(ActorCreationError::Configuration(_)))
 }
 
@@ -112,14 +112,16 @@ fn a_deployed_dispatcher_overrides_the_dispatcher_of_the_props() {
   let (props, received) = recorder();
   let actor = system.actor_of_named(props.clone().with_dispatcher("absent"), "via-dispatcher").unwrap();
   assert_eq!(burst(&mut system, &actor, &received), ["first", "second"]);
-  assert!(is_configuration_error(system.actor_of_named(props.clone().with_dispatcher("bounded-dispatcher"), "absent")));
+  assert!(is_configuration_error(
+    &system.actor_of_named(props.clone().with_dispatcher("bounded-dispatcher"), "absent")
+  ));
   assert!(system.actor_of_named(props, "elsewhere").is_ok());
 }
 
 #[test]
 fn a_dispatcher_same_as_parent_is_refused_until_it_can_be_inherited() {
   let mut system = system(&[("/inherit", section("..", ""))]);
-  assert!(is_configuration_error(system.actor_of_named(recorder().0, "inherit")));
+  assert!(is_configuration_error(&system.actor_of_named(recorder().0, "inherit")));
 }
 
 struct Parent {
@@ -133,7 +135,7 @@ impl Actor for Parent {
     let child = if self.named {
       context.actor_of(self.child.clone(), "child").unwrap()
     } else {
-      context.actor_of_with_strategy(self.child.clone(), SupervisorStrategy::default_strategy())
+      context.actor_of_with_strategy(self.child.clone(), &SupervisorStrategy::default_strategy())
     };
     self.report.send(child).unwrap();
   }
@@ -248,7 +250,7 @@ fn a_routee_the_pool_adds_is_deployed_by_its_generated_path() {
 }
 
 fn spawn_outside(system: &ActorSystem, parent: &ActorRef, props: Props) -> Result<ActorRef, ActorCreationError> {
-  system.downgrade().try_spawn_child(parent, props, Some("pool"), SupervisorStrategy::default_strategy())
+  system.downgrade().try_spawn_child(parent, props, Some("pool"), &SupervisorStrategy::default_strategy())
 }
 
 #[test]

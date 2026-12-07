@@ -1918,8 +1918,8 @@ mod fixed_cases {
       }
     }
 
-    fn assert_empty(value: ByteString) {
-      assert_eq!(value, ByteString::empty());
+    fn assert_empty(value: &ByteString) {
+      assert_eq!(*value, ByteString::empty());
       assert!(value.is_empty());
       assert!(value.is_compact());
       assert_eq!(value.as_non_empty_byte_slices().count(), 0);
@@ -1928,9 +1928,9 @@ mod fixed_cases {
     // "return empty for an empty collection" (L507)
     #[test]
     fn returns_empty_for_an_empty_collection() {
-      assert_empty(ByteString::from_iterator([]));
-      assert_empty(ByteString::from_iterator(LinkedList::new()));
-      assert_empty(ByteString::from_iterator(iter::empty()));
+      assert_empty(&ByteString::from_iterator([]));
+      assert_empty(&ByteString::from_iterator(LinkedList::new()));
+      assert_empty(&ByteString::from_iterator(iter::empty()));
     }
 
     // "return the correct bytes for a non-empty collection" (L512)
@@ -1962,7 +1962,7 @@ mod fixed_cases {
       let input = CountingBytes { bytes: &[], traversals: Cell::new(0) };
       let value = ByteString::from_iterator(&input);
       assert_eq!(input.traversals.get(), 1);
-      assert_empty(value);
+      assert_empty(&value);
     }
   }
 

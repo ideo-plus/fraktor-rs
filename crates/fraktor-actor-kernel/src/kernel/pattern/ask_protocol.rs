@@ -626,7 +626,7 @@ impl AskHandle {
 
   /// Sends the result to `recipient` once the ask has one, from no sender,
   /// and arms the deadline that fails a pending one.
-  pub(crate) fn pipe_to(&self, recipient: ActorRef) {
+  pub(crate) fn pipe_to(&self, recipient: &ActorRef) {
     let sender = recipient.no_sender();
     self.expire_if_due();
     let piped = self.slot.lock().pipe(recipient.clone(), sender.clone());
@@ -697,10 +697,10 @@ impl ActorRef {
       },
       | SystemMessage::Watch { .. } => {
         expire_if_due(&route_reply);
-        TemporaryReply::route_system_message(Some(&*route_reply), message, recipient);
+        TemporaryReply::route_system_message(Some(&*route_reply), message, &recipient);
         arm_deadline(&route_reply);
       },
-      | message => TemporaryReply::route_system_message(Some(&*route_reply), message, recipient),
+      | message => TemporaryReply::route_system_message(Some(&*route_reply), message, &recipient),
     });
     slot.lock().boundary = Some(Arc::downgrade(&fn_boundary));
     // The deadline rides on the scheduler of the asked actor's system, as

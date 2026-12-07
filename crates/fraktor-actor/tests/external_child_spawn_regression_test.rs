@@ -114,7 +114,7 @@ fn external_spawn_defers_create_until_parent_processes_supervise() {
       &parent,
       RecordingActor::props("child", &log),
       Some("child"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("external child spawn succeeds");
 
@@ -123,7 +123,7 @@ fn external_spawn_defers_create_until_parent_processes_supervise() {
     &parent,
     RecordingActor::props("dup", &log),
     Some("child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   assert!(matches!(dup, Err(ActorCreationError::InvalidName(_))));
 
@@ -156,7 +156,7 @@ fn parent_terminate_before_supervise_aborts_unstarted_child_without_deadlock() {
       &grandparent,
       RecordingActor::props("parent", &log),
       Some("parent"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("parent spawns");
   system.stop(&watchee);
@@ -183,7 +183,7 @@ fn parent_terminate_before_supervise_aborts_unstarted_child_without_deadlock() {
       &parent,
       RecordingActor::props("child", &log),
       Some("child"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("spawn before parent processes Terminate");
   child.tell("dropped", system.dead_letters());
@@ -217,7 +217,7 @@ fn stopping_a_deferred_child_also_stops_its_constructor_child() {
   });
   let weak = system.downgrade();
   let strategy = SupervisorStrategy::default_strategy();
-  let child = weak.try_spawn_child(&parent, props, Some("child"), strategy.clone()).unwrap();
+  let child = weak.try_spawn_child(&parent, props, Some("child"), &strategy).unwrap();
   child.tell("buffered", system.dead_letters());
   system.stop(&child);
   assert!(log.entries().is_empty());
@@ -231,7 +231,7 @@ fn stopping_a_deferred_child_also_stops_its_constructor_child() {
     log.entries(),
     ["child:constructor", "child:pre_start", "grandchild:pre_start", "grandchild:post_stop", "child:post_stop"]
   );
-  assert!(weak.try_spawn_child(&parent, Props::empty(), Some("child"), strategy).is_ok());
+  assert!(weak.try_spawn_child(&parent, Props::empty(), Some("child"), &strategy).is_ok());
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn parent_recreate_before_supervise_converges_without_deadlock() {
   let restart_all = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart);
   let parent = system
     .downgrade()
-    .try_spawn_child(&grandparent, RecordingActor::failing_props("parent", &log), Some("parent"), restart_all)
+    .try_spawn_child(&grandparent, RecordingActor::failing_props("parent", &log), Some("parent"), &restart_all)
     .expect("parent spawns");
   system.run_until_idle();
 
@@ -264,7 +264,7 @@ fn parent_recreate_before_supervise_converges_without_deadlock() {
       &parent,
       RecordingActor::props("child", &log),
       Some("child"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("external child spawns while parent Recreate is queued");
 
@@ -285,13 +285,13 @@ fn parent_terminate_before_supervise_does_not_start_an_external_pools_routees() 
   let grandparent = system.actor_of(Props::empty());
   let weak = system.downgrade();
   let strategy = SupervisorStrategy::default_strategy();
-  let parent = weak.try_spawn_child(&grandparent, Props::empty(), None, strategy.clone()).unwrap();
+  let parent = weak.try_spawn_child(&grandparent, Props::empty(), None, &strategy).unwrap();
   system.run_until_idle();
 
   let log = Log::default();
   let props = RecordingActor::props("routee", &log).with_router(RouterConfig::new(PoolKind::RoundRobin, 2));
   system.stop(&parent);
-  let router = weak.try_spawn_child(&parent, props, None, strategy).unwrap();
+  let router = weak.try_spawn_child(&parent, props, None, &strategy).unwrap();
   router.tell("buffered", system.dead_letters());
   system.run_until_idle();
 
@@ -316,7 +316,7 @@ fn external_pool_delivers_buffered_messages_before_later_sends() {
   let log = Log::default();
   let props = RecordingActor::props("routee", &log).with_router(RouterConfig::new(PoolKind::RoundRobin, 1));
   let router =
-    system.downgrade().try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy()).unwrap();
+    system.downgrade().try_spawn_child(&parent, props, None, &SupervisorStrategy::default_strategy()).unwrap();
 
   router.tell("first", system.dead_letters());
   parent.tell(router, system.dead_letters());
@@ -341,7 +341,7 @@ fn external_spawn_with_bounded_mailbox_delivers_after_supervise() {
   let child_props = RecordingActor::props("child", &log).with_mailbox("bounded-2");
   let child = system
     .downgrade()
-    .try_spawn_child(&parent, child_props, Some("child"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&parent, child_props, Some("child"), &SupervisorStrategy::default_strategy())
     .expect("bounded child spawns");
 
   child.tell("m1", system.dead_letters());

@@ -314,7 +314,7 @@ impl TestKitBase {
           last_picked = Some(received);
         },
         | None => {
-          self.queue.put_back(received);
+          self.queue.put_back(&received);
           break;
         },
       }
@@ -638,7 +638,7 @@ impl TestKitBase {
   }
 
   /// Starts a child of the test actor.
-  pub(crate) fn child_actor_of(&mut self, props: Props, name: Option<&str>, strategy: SupervisorStrategy) -> ActorRef {
+  pub(crate) fn child_actor_of(&mut self, props: Props, name: Option<&str>, strategy: &SupervisorStrategy) -> ActorRef {
     let parent = self.test_actor();
     self.system.spawn_child(&parent, props, name, strategy)
   }

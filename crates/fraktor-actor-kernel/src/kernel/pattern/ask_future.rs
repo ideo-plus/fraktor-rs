@@ -100,7 +100,7 @@ impl AskFuture {
   /// waits on the ask. Pekko defaults the sender to
   /// `ActorRef.noSender`, so the recipient reads its system's dead letters as
   /// the sender and a reply reaches dead letters.
-  pub fn pipe_to(&self, recipient: ActorRef) {
+  pub fn pipe_to(&self, recipient: &ActorRef) {
     self.handle.pipe_to(recipient);
   }
 }

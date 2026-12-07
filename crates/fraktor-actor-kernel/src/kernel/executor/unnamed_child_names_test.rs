@@ -32,7 +32,7 @@ fn executor() -> Executor {
 
 fn unnamed_child(executor: &SharedTables, parent: &ActorRef) -> String {
   executor
-    .try_spawn_child_from_weak(parent, Props::empty(), None, SupervisorStrategy::default_strategy())
+    .try_spawn_child_from_weak(parent, Props::empty(), None, &SupervisorStrategy::default_strategy())
     .expect("the parent takes an unnamed child")
     .path()
     .name()
@@ -93,7 +93,7 @@ impl Actor for Spawner {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     match message.downcast_ref::<&'static str>() {
       | Some(&"spawn") => {
-        let child = context.actor_of_with_strategy(Props::empty(), SupervisorStrategy::default_strategy());
+        let child = context.actor_of_with_strategy(Props::empty(), &SupervisorStrategy::default_strategy());
         self.0.lock().unwrap().push(child.path().name().to_string());
       },
       | Some(&"fail") => panic!("the spawner fails"),

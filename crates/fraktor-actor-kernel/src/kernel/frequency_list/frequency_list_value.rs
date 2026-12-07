@@ -339,27 +339,27 @@ impl<A: Ord + Clone> FrequencyList<A> {
   /// Raises the frequency of the value, or adds it at frequency one. When the
   /// list already holds an equal value, it keeps the value it holds and only
   /// moves it, as Pekko keeps the existing node.
-  pub fn update(&mut self, value: A) -> &mut Self {
-    match self.nodes.get(&value).copied() {
+  pub fn update(&mut self, value: &A) -> &mut Self {
+    match self.nodes.get(value).copied() {
       | Some(node) => {
-        self.increase_frequency(&value, node);
-        self.stamp(&value);
+        self.increase_frequency(value, node);
+        self.stamp(value);
       },
       | None => {
         let (bucket, bucket_sequence) = self.add_initial_frequency(value.clone());
         self
           .nodes
           .insert(value.clone(), Node { accesses: Accesses::FIRST, bucket, bucket_sequence, overall_sequence: None });
-        self.stamp(&value);
+        self.stamp(value);
       },
     }
     self
   }
 
   /// Removes the value if the list holds it.
-  pub fn remove(&mut self, value: A) -> &mut Self {
-    if let Some(node) = self.nodes.get(&value).copied() {
-      self.remove_node(&value, node);
+  pub fn remove(&mut self, value: &A) -> &mut Self {
+    if let Some(node) = self.nodes.get(value).copied() {
+      self.remove_node(value, node);
     }
     self
   }

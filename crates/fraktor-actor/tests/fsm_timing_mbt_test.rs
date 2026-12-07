@@ -307,19 +307,19 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
 type TransitionCancel = Arc<Mutex<Option<CancelAtDeadline>>>;
 
 fn machine(
-  cell: Cell,
+  cell: &Cell,
   clock: ControlledClock,
   cancel_on_transition: TransitionCancel,
-  senders: Senders,
+  senders: &Senders,
 ) -> Fsm<u8, ()> {
   let mut fsm = Fsm::new();
   fsm.start_with(0, ());
   for (state, timeout) in
     [(0_u8, None), (1, Some(Duration::from_millis(DEFAULT_MS))), (2, Some(Duration::from_millis(DEFAULT_MS)))]
   {
-    let cell = Arc::clone(&cell);
+    let cell = Arc::clone(cell);
     let clock = clock.clone();
-    let senders = Arc::clone(&senders);
+    let senders = Arc::clone(senders);
     fsm.when_with_state_timeout(
       state,
       timeout,
@@ -391,12 +391,7 @@ impl World {
     let senders = Senders::default();
     let machine_senders = Arc::clone(&senders);
     let fsm = TestFsmRef::new(&mut system, move || {
-      machine(
-        Arc::clone(&for_machine),
-        machine_clock.clone(),
-        Arc::clone(&machine_cancel),
-        Arc::clone(&machine_senders),
-      )
+      machine(&for_machine, machine_clock.clone(), Arc::clone(&machine_cancel), &machine_senders)
     });
     let requester_received = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&requester_received);
@@ -743,8 +738,7 @@ fn replay_on_handle(trace: Vec<Step>) -> Result<(), Box<Difference>> {
   let handle: FsmHandle<u8, ()> = FsmHandle::new();
   let (for_machine, attached, machine_clock) = (Arc::clone(&cell), handle.clone(), clock.clone());
   let actor = system.actor_of(Props::new(move || {
-    let mut fsm =
-      machine(Arc::clone(&for_machine), machine_clock.clone(), TransitionCancel::default(), Senders::default());
+    let mut fsm = machine(&for_machine, machine_clock.clone(), TransitionCancel::default(), &Senders::default());
     fsm.attach_handle(attached.clone());
     fsm
   }));

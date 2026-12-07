@@ -81,7 +81,7 @@ fn non_user_guardian_failure_system_then_root_sets_only_the_root_cause() {
       &executor.system_guardian,
       Props::new(|| Guardian),
       Some("stopping"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   let root_child = executor
@@ -89,7 +89,7 @@ fn non_user_guardian_failure_system_then_root_sets_only_the_root_cause() {
       &executor.root_guardian,
       Props::new(|| Guardian),
       Some("root-child"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   executor.run_until_idle();
@@ -278,13 +278,13 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
     let strategy = SupervisorStrategy::all_for_one(3, crate::kernel::supervision::RestartWindow::Unbounded)
       .with_decider(|_, _| Directive::Escalate);
     let child =
-      executor.try_spawn_child_from_weak(guardian, Props::new(|| Guardian), Some("failed"), strategy).unwrap();
+      executor.try_spawn_child_from_weak(guardian, Props::new(|| Guardian), Some("failed"), &strategy).unwrap();
     let sibling = executor
       .try_spawn_child_from_weak(
         guardian,
         Props::new(|| Guardian),
         Some("sibling"),
-        SupervisorStrategy::default_strategy(),
+        &SupervisorStrategy::default_strategy(),
       )
       .unwrap();
     let other_branch = executor.try_spawn_user(Props::new(|| Guardian), Some("other")).unwrap();

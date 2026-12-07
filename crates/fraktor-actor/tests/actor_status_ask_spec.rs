@@ -298,7 +298,7 @@ fn pipe_to_unwraps_status_success_and_forwards_status_failure() {
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let before_success = responder.ask("q-success-before");
-  before_success.pipe_to(recipient.clone());
+  before_success.pipe_to(&recipient);
   let sender = ask_sender.take();
   sender.tell(Status::success("piped-before"), sender.clone());
   let received = sink.take();
@@ -309,13 +309,13 @@ fn pipe_to_unwraps_status_success_and_forwards_status_failure() {
   let sender = ask_sender.take();
   sender.tell(Status::success("piped-after"), sender.clone());
   assert!(after_success.is_completed());
-  after_success.pipe_to(recipient.clone());
+  after_success.pipe_to(&recipient);
   let received = sink.take();
   assert_eq!(received.len(), 1);
   assert_eq!(received[0].downcast_ref::<&str>(), Some(&"piped-after"));
 
   let before_failure = responder.ask("q-failure-before");
-  before_failure.pipe_to(recipient.clone());
+  before_failure.pipe_to(&recipient);
   let sender = ask_sender.take();
   sender.tell(Status::failure(TestFailure("piped-boom-before")), sender.clone());
   let received = sink.take();
@@ -331,7 +331,7 @@ fn pipe_to_unwraps_status_success_and_forwards_status_failure() {
   let sender = ask_sender.take();
   sender.tell(Status::failure(TestFailure("piped-boom-after")), sender.clone());
   assert!(after_failure.is_completed());
-  after_failure.pipe_to(recipient);
+  after_failure.pipe_to(&recipient);
   let received = sink.take();
   assert_eq!(received.len(), 1);
   let status = received[0].downcast_ref::<Status>().expect("pipe_to must forward Status::failure as Status");
@@ -377,7 +377,7 @@ fn pipe_to_sends_status_failure_when_the_ask_expires() {
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100)));
-  ask.pipe_to(recipient);
+  ask.pipe_to(&recipient);
 
   let cause = ask_timeout_of(&sink.take_within(Duration::from_secs(2)));
   assert!(cause.to_string().starts_with("Ask timed out on ["), "unexpected cause: {cause}");
@@ -397,7 +397,7 @@ fn pipe_to_sends_status_failure_when_a_dropped_ask_expires() {
   let recipient =
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
-  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100))).pipe_to(recipient);
+  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100))).pipe_to(&recipient);
 
   ask_timeout_of(&sink.take_within(Duration::from_secs(2)));
   assert!(sink.take_within(Duration::from_millis(200)).is_empty(), "the expiry is piped once");
@@ -420,7 +420,7 @@ fn pipe_to_after_the_ask_expired_sends_status_failure() {
   else {
     panic!("expected AskTimedOut");
   };
-  ask.pipe_to(recipient);
+  ask.pipe_to(&recipient);
 
   assert_eq!(ask_timeout_of(&sink.take()), expected);
 }
@@ -437,7 +437,7 @@ fn pipe_to_an_ask_of_a_terminated_recipient_sends_status_failure() {
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = system.dead_letters().ask_with_timeout("question", Timeout::new(ASK_TIMEOUT));
-  ask.pipe_to(recipient);
+  ask.pipe_to(&recipient);
 
   let cause = ask_timeout_of(&sink.take());
   assert!(cause.to_string().contains("had already been terminated"), "unexpected cause: {cause}");
@@ -458,7 +458,7 @@ fn pipe_to_sends_only_the_reply_when_the_deadline_passes_after_it() {
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_secs(1)));
-  ask.pipe_to(recipient);
+  ask.pipe_to(&recipient);
   let sender = ask_sender.take();
   sender.tell("reply", sender.clone());
 
@@ -476,7 +476,7 @@ fn pipe_to_a_probe_gets_status_failure_when_the_ask_expires() {
   let mut probe = TestProbe::new(spec.system_mut());
   let silent = spec.system_mut().function_ref("silent", |_sender: Option<&ActorRef>, _message: Message| {});
 
-  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(200))).pipe_to(probe.ref_handle());
+  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(200))).pipe_to(&probe.ref_handle());
 
   let message = probe.fish_for_message(Duration::from_secs(2), |_| true);
   ask_timeout_of(&[message]);

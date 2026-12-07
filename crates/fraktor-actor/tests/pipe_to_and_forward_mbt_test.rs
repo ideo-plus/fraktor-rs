@@ -460,7 +460,7 @@ impl World {
   fn pipe_ask_reply(&mut self) {
     let before = self.deliveries();
     let origin = self.actor(ORIGIN_TELL);
-    self.ask.as_ref().expect("the chain was asked").pipe_to(origin);
+    self.ask.as_ref().expect("the chain was asked").pipe_to(&origin);
     self.system.run_until_idle();
     self.last_delivery = self.made_since(before).unwrap_or(EMPTY);
   }

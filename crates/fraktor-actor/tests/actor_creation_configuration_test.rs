@@ -100,14 +100,14 @@ fn assert_configuration(result: Result<ActorRef, ActorCreationError>, id: &str) 
   }
 }
 
-fn assert_invalid_name(result: Result<ActorRef, ActorCreationError>, expected: InvalidActorNameException) {
+fn assert_invalid_name(result: Result<ActorRef, ActorCreationError>, expected: &InvalidActorNameException) {
   match result {
     | Err(error) => {
       assert!(error.is::<InvalidActorNameException>(), "expected InvalidActorNameException, got {error:?}");
       assert!(!error.is::<IllegalStateException>(), "InvalidName must not match IllegalStateException");
       assert!(!error.is::<ConfigurationException>(), "InvalidName must not match ConfigurationException");
       match error {
-        | ActorCreationError::InvalidName(inner) => assert_eq!(inner, expected),
+        | ActorCreationError::InvalidName(inner) => assert_eq!(inner, expected.clone()),
         | other => panic!("expected {expected}, got {other:?}"),
       }
     },
@@ -115,14 +115,14 @@ fn assert_invalid_name(result: Result<ActorRef, ActorCreationError>, expected: I
   }
 }
 
-fn assert_illegal_state(result: Result<ActorRef, ActorCreationError>, expected: IllegalStateException) {
+fn assert_illegal_state(result: Result<ActorRef, ActorCreationError>, expected: &IllegalStateException) {
   match result {
     | Err(error) => {
       assert!(error.is::<IllegalStateException>(), "expected IllegalStateException, got {error:?}");
       assert!(!error.is::<InvalidActorNameException>(), "IllegalState must not match InvalidActorNameException");
       assert!(!error.is::<ConfigurationException>(), "IllegalState must not match ConfigurationException");
       match error {
-        | ActorCreationError::IllegalState(inner) => assert_eq!(inner, expected),
+        | ActorCreationError::IllegalState(inner) => assert_eq!(inner, expected.clone()),
         | other => panic!("expected {expected}, got {other:?}"),
       }
     },
@@ -149,7 +149,7 @@ fn exercise_named_system_entry(spawn: impl Fn(&mut ActorSystem, Props, &str) -> 
     assert_configuration(rejected, id);
     let accepted = accepted.expect("retry with valid Props must create the child");
     assert_eq!(accepted.path().name(), name);
-    assert_invalid_name(duplicate, InvalidActorNameException::name_taken(name));
+    assert_invalid_name(duplicate, &InvalidActorNameException::name_taken(name));
     assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
     assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
 
@@ -174,7 +174,7 @@ fn none_is_invalid_for_actor_of_named_and_requests_a_generated_name_for_try_acto
   let mut system = system();
   assert_invalid_name(
     system.actor_of_named(Props::empty().with_mailbox(UNKNOWN_MAILBOX), None::<&str>),
-    InvalidActorNameException::null_name(),
+    &InvalidActorNameException::null_name(),
   );
   let actor = system.try_actor_of(Props::empty(), None).expect("None generates a name");
   assert!(actor.path().name().starts_with('$'));
@@ -345,7 +345,7 @@ fn cross_table_dispatcher_alias_to_default_is_accepted_at_all_entries() {
     &parent,
     counting_props(&weak_starts).with_dispatcher("alias-default"),
     Some("weak-child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
 
@@ -612,7 +612,7 @@ fn context_actor_of_reports_both_variants_and_allows_same_name_retry() {
     assert_configuration(rejected, id);
     assert!(slot.is_none(), "configuration rejection left a child registered");
     let accepted = accepted.expect("same name is free after configuration rejection");
-    assert_invalid_name(duplicate, InvalidActorNameException::name_taken("candidate"));
+    assert_invalid_name(duplicate, &InvalidActorNameException::name_taken("candidate"));
     assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
     assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
 
@@ -680,7 +680,7 @@ fn context_actor_of_reports_termination_before_invalid_name_and_configuration() 
     weak.stop(&parent);
     weak.run_until_idle();
   });
-  assert_illegal_state(recv.try_recv().unwrap(), IllegalStateException::terminating());
+  assert_illegal_state(recv.try_recv().unwrap(), &IllegalStateException::terminating());
 }
 
 #[test]
@@ -688,10 +688,10 @@ fn actor_creation_error_distinguishes_invalid_name_illegal_state_and_configurati
   let mut system = system();
   system.actor_of_named(Props::empty(), "occupied").unwrap();
 
-  assert_invalid_name(system.actor_of_named(Props::empty(), ""), InvalidActorNameException::empty_name());
+  assert_invalid_name(system.actor_of_named(Props::empty(), ""), &InvalidActorNameException::empty_name());
   assert_invalid_name(
     system.actor_of_named(Props::empty(), "occupied"),
-    InvalidActorNameException::name_taken("occupied"),
+    &InvalidActorNameException::name_taken("occupied"),
   );
   assert_configuration(
     system.actor_of_named(Props::empty().with_dispatcher(UNKNOWN_DISPATCHER), "bad-cfg"),
@@ -706,7 +706,7 @@ fn actor_creation_error_distinguishes_invalid_name_illegal_state_and_configurati
   ] {
     let error = result.as_ref().expect_err("terminated system must refuse creation");
     assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
-    assert_illegal_state(result, IllegalStateException::terminating());
+    assert_illegal_state(result, &IllegalStateException::terminating());
   }
 }
 
@@ -719,9 +719,9 @@ fn exercise_anonymous_context_entry(id: &str, configure: fn(Props, &str) -> Prop
   let good = counting_props(&accepted_starts);
   let rejected = in_context(&mut system, &parent, move |context| {
     let rejected = catch_unwind(AssertUnwindSafe(|| {
-      context.actor_of_with_strategy(invalid.clone(), SupervisorStrategy::default_strategy())
+      context.actor_of_with_strategy(invalid.clone(), &SupervisorStrategy::default_strategy())
     }));
-    context.actor_of_with_strategy(good.clone(), SupervisorStrategy::default_strategy());
+    context.actor_of_with_strategy(good.clone(), &SupervisorStrategy::default_strategy());
     rejected
   });
   assert_panic(rejected, id);
@@ -745,7 +745,8 @@ fn weak_try_spawn_child_checks_configuration() {
     let mut system = system();
     let parent = system.actor_of(Props::empty());
     let weak = system.downgrade();
-    let spawn = |props| weak.try_spawn_child(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+    let spawn =
+      |props| weak.try_spawn_child(&parent, props, Some("candidate"), &SupervisorStrategy::default_strategy());
     let accepted_starts = Arc::new(AtomicUsize::new(0));
     let rejected = spawn(invalid.clone());
     let accepted = spawn(counting_props(&accepted_starts));
@@ -754,7 +755,7 @@ fn weak_try_spawn_child_checks_configuration() {
 
     assert_configuration(rejected, id);
     let accepted = accepted.expect("retry with valid Props must create the child");
-    assert_invalid_name(duplicate, InvalidActorNameException::name_taken("candidate"));
+    assert_invalid_name(duplicate, &InvalidActorNameException::name_taken("candidate"));
     assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
     assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
     system.stop(&accepted);
@@ -769,7 +770,7 @@ fn weak_spawn_child_panics_on_invalid_configuration() {
     let mut system = system();
     let parent = system.actor_of(Props::empty());
     let weak = system.downgrade();
-    let spawn = |props| weak.spawn_child(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+    let spawn = |props| weak.spawn_child(&parent, props, Some("candidate"), &SupervisorStrategy::default_strategy());
     let accepted_starts = Arc::new(AtomicUsize::new(0));
     let rejected = catch_unwind(AssertUnwindSafe(|| spawn(invalid.clone())));
     assert_panic(rejected, id);
@@ -797,12 +798,12 @@ fn both_weak_child_entries_prioritize_a_top_level_name_under_the_user_guardian()
   let props = Props::empty().with_dispatcher(UNKNOWN_DISPATCHER).with_mailbox(UNKNOWN_MAILBOX);
   let expected = InvalidActorNameException::name_taken("occupied");
   assert_invalid_name(
-    weak.try_spawn_child(&guardian, props.clone(), Some("occupied"), SupervisorStrategy::default_strategy()),
-    expected.clone(),
+    weak.try_spawn_child(&guardian, props.clone(), Some("occupied"), &SupervisorStrategy::default_strategy()),
+    &expected,
   );
   assert_panic(
     catch_unwind(AssertUnwindSafe(|| {
-      weak.spawn_child(&guardian, props, Some("occupied"), SupervisorStrategy::default_strategy())
+      weak.spawn_child(&guardian, props, Some("occupied"), &SupervisorStrategy::default_strategy())
     })),
     &expected.to_string(),
   );
@@ -818,17 +819,17 @@ fn explicit_strategy_precedence_depends_on_the_parent_for_each_child_entry() {
       let weak = system.downgrade();
       let parent = if nested {
         let grandparent = system.actor_of(Props::empty());
-        weak.spawn_child(&grandparent, parent_props(governing), Some("parent"), SupervisorStrategy::default_strategy())
+        weak.spawn_child(&grandparent, parent_props(governing), Some("parent"), &SupervisorStrategy::default_strategy())
       } else {
         system.actor_of(parent_props(governing))
       };
       let starts = Arc::new(AtomicUsize::new(0));
       let child_props = counting_props(&starts);
       let child = match spawn {
-        | "weak.try_spawn_child" => weak.try_spawn_child(&parent, child_props, Some("child"), explicit).unwrap(),
-        | "weak.spawn_child" => weak.spawn_child(&parent, child_props, Some("child"), explicit),
+        | "weak.try_spawn_child" => weak.try_spawn_child(&parent, child_props, Some("child"), &explicit).unwrap(),
+        | "weak.spawn_child" => weak.spawn_child(&parent, child_props, Some("child"), &explicit),
         | _ => in_context(&mut system, &parent, move |context| {
-          context.actor_of_with_strategy(child_props.clone(), explicit.clone())
+          context.actor_of_with_strategy(child_props.clone(), &explicit)
         }),
       };
       system.run_until_idle();
@@ -859,9 +860,9 @@ fn weak_child_entries_apply_the_guardian_strategy_and_use_the_explicit_strategy_
       let explicit = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart);
       let props = counting_props(&starts);
       let child = if fallible {
-        weak.try_spawn_child(&parent, props, Some("child"), explicit).unwrap()
+        weak.try_spawn_child(&parent, props, Some("child"), &explicit).unwrap()
       } else {
-        weak.spawn_child(&parent, props, Some("child"), explicit)
+        weak.spawn_child(&parent, props, Some("child"), &explicit)
       };
       system.run_until_idle();
       child.tell(Kill, parent);
@@ -1049,7 +1050,7 @@ fn anonymous_and_weak_child_entries_enforce_router_configuration_rules() {
     let invalid = build_props(&rejected_starts);
     let anon_rejected = in_context(&mut system, &parent, move |context| {
       catch_unwind(AssertUnwindSafe(|| {
-        context.actor_of_with_strategy(invalid.clone(), SupervisorStrategy::default_strategy())
+        context.actor_of_with_strategy(invalid.clone(), &SupervisorStrategy::default_strategy())
       }))
     });
     assert_panic(anon_rejected, diagnostic);
@@ -1061,12 +1062,12 @@ fn anonymous_and_weak_child_entries_enforce_router_configuration_rules() {
       &parent,
       build_props(&weak_try_starts),
       Some("router"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     assert_configuration(weak_try_rejected, diagnostic);
     assert_eq!(weak_try_starts.load(Ordering::SeqCst), 0);
     let weak_try_retry = weak
-      .try_spawn_child(&parent, Props::empty(), Some("router"), SupervisorStrategy::default_strategy())
+      .try_spawn_child(&parent, Props::empty(), Some("router"), &SupervisorStrategy::default_strategy())
       .expect("same name must remain free after weak.try_spawn_child router rejection");
     system.stop(&weak_try_retry);
     system.run_until_idle();
@@ -1074,12 +1075,12 @@ fn anonymous_and_weak_child_entries_enforce_router_configuration_rules() {
     let weak_panic_starts = Arc::new(AtomicUsize::new(0));
     let weak_panic_invalid = build_props(&weak_panic_starts);
     let weak_panic_rejected = catch_unwind(AssertUnwindSafe(|| {
-      weak.spawn_child(&parent, weak_panic_invalid, Some("router"), SupervisorStrategy::default_strategy())
+      weak.spawn_child(&parent, weak_panic_invalid, Some("router"), &SupervisorStrategy::default_strategy())
     }));
     assert_panic(weak_panic_rejected, diagnostic);
     assert_eq!(weak_panic_starts.load(Ordering::SeqCst), 0);
     let weak_panic_retry =
-      weak.spawn_child(&parent, Props::empty(), Some("router"), SupervisorStrategy::default_strategy());
+      weak.spawn_child(&parent, Props::empty(), Some("router"), &SupervisorStrategy::default_strategy());
     assert_eq!(weak_panic_retry.path().name(), "router");
   }
 }
@@ -1102,7 +1103,7 @@ fn context_actor_of_prioritizes_termination_and_name_errors_over_router_configur
     (empty, invalid_syntax, duplicate, config)
   });
 
-  assert_invalid_name(empty, InvalidActorNameException::empty_name());
+  assert_invalid_name(empty, &InvalidActorNameException::empty_name());
   match invalid_syntax {
     | Err(error) => {
       assert!(error.is::<InvalidActorNameException>(), "expected InvalidActorNameException, got {error:?}");
@@ -1112,7 +1113,7 @@ fn context_actor_of_prioritizes_termination_and_name_errors_over_router_configur
     },
     | other => panic!("expected InvalidName for syntax error, got {other:?}"),
   }
-  assert_invalid_name(duplicate, InvalidActorNameException::name_taken("occupied"));
+  assert_invalid_name(duplicate, &InvalidActorNameException::name_taken("occupied"));
   assert_configuration(config, "missing-routee");
 
   let mut spec = FraktorSpec::with_dispatchers("RouterChildTerminationPrecedence", router_dispatcher_configs());
@@ -1132,7 +1133,7 @@ fn context_actor_of_prioritizes_termination_and_name_errors_over_router_configur
     weak.stop(&parent);
     weak.run_until_idle();
   });
-  assert_illegal_state(recv.try_recv().unwrap(), IllegalStateException::terminating());
+  assert_illegal_state(recv.try_recv().unwrap(), &IllegalStateException::terminating());
 }
 
 #[test]
@@ -1223,7 +1224,7 @@ mod test_actor_creation {
 
       assert_configuration(rejected, id);
       let accepted = accepted.expect("retry with valid Props must create the test actor");
-      assert_invalid_name(duplicate, InvalidActorNameException::name_taken("candidate"));
+      assert_invalid_name(duplicate, &InvalidActorNameException::name_taken("candidate"));
       assert_eq!(rejected_handle.dispatcher_kind(), None);
       assert!(!rejected_handle.has_started());
       assert!(accepted_handle.has_started());
@@ -1298,13 +1299,13 @@ mod test_actor_creation {
     let weak = system.downgrade();
     for name in [Some("late"), None] {
       let result = weak.try_spawn_test_actor(Some(&parent), Props::empty(), name, ActorHandle::new());
-      assert_illegal_state(result, IllegalStateException::terminating());
+      assert_illegal_state(result, &IllegalStateException::terminating());
     }
 
     system.terminate();
     for name in [Some("late"), None] {
       let result = weak.try_spawn_test_actor(None, Props::empty(), name, ActorHandle::new());
-      assert_illegal_state(result, IllegalStateException::terminating());
+      assert_illegal_state(result, &IllegalStateException::terminating());
     }
   }
 }
@@ -1485,7 +1486,7 @@ fn weak_handle_child_of_a_guardian_whose_mailbox_throws_fails_its_initialization
       &parent,
       counting_props(&starts).with_mailbox(ERROR_MAILBOX),
       Some("child"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     let attached = attached.expect("the handle returns before the guardian starts the actor");
 
@@ -1610,7 +1611,7 @@ fn weak_handle_child_whose_mailbox_throws_is_refused_with_the_thrown_value_as_ca
     &parent,
     counting_props(&starts).with_mailbox(ERROR_MAILBOX),
     Some("child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
 
   assert_thrown_queue(
@@ -1635,7 +1636,7 @@ fn weak_handle_child_of_a_router_head_whose_mailbox_throws_is_refused_with_the_t
     &head,
     counting_props(&starts).with_mailbox(ERROR_MAILBOX),
     None,
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
 
   let error = match refused {

@@ -285,7 +285,7 @@ fn r2_user_guardian_siblings_exclude_stopped_child_and_are_sorted_across_both_ta
   let user = guardian_ref(&system, "user");
   let a = system.actor_of_named(worker_props(), "a").expect("a starts");
   let b = system.actor_of_named(worker_props(), "b").expect("b starts");
-  let c = system.downgrade().spawn_child(&user, worker_props(), Some("c"), SupervisorStrategy::default_strategy());
+  let c = system.downgrade().spawn_child(&user, worker_props(), Some("c"), &SupervisorStrategy::default_strategy());
   system.run_until_idle();
 
   system.stop(&a);
@@ -693,7 +693,7 @@ fn r7_user_guardian_hook_does_not_fire_for_system_children_or_grandchildren() {
     &sys_guardian,
     worker_props(),
     Some("sys-child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
 

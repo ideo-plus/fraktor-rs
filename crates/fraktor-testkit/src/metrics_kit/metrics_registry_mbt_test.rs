@@ -137,7 +137,7 @@ impl Default for RegistryDriver {
     let output = Arc::new(Mutex::new(OutputState::default()));
     let kit = Arc::new_cyclic(|kit| {
       MetricsKit::with_output(
-        MetricsKitSettings::default(),
+        &MetricsKitSettings::default(),
         Box::new(ReportOutput { kit: kit.clone(), output: Arc::clone(&output) }),
       )
     });

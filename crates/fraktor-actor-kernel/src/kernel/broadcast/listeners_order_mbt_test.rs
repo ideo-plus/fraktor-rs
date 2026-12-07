@@ -101,8 +101,8 @@ impl ListenersOrderDriver {
       .ok_or_else(|| std::io::Error::other(format!("listener `{a}` out of range")).into())
   }
 
-  fn manage(&mut self, message: Message) {
-    assert!(self.subscribers.handle_management(&message), "a management message");
+  fn manage(&mut self, message: &Message) {
+    assert!(self.subscribers.handle_management(message), "a management message");
     let visited = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&visited);
     let listeners = self.listeners.clone();
@@ -131,11 +131,11 @@ impl Driver for ListenersOrderDriver {
       | "init" => *self = Self::default(),
       | "listen" | "bugListen" => {
         let listener = self.listener(pick_i64(step, "a")?)?;
-        self.manage(Message::new(Subscribe::new(listener)));
+        self.manage(&Message::new(Subscribe::new(listener)));
       },
       | "deafen" => {
         let listener = self.listener(pick_i64(step, "a")?)?;
-        self.manage(Message::new(Unsubscribe::new(listener)));
+        self.manage(&Message::new(Unsubscribe::new(listener)));
       },
       | other => return Err(std::io::Error::other(format!("unexpected listeners order action `{other}`")).into()),
     }

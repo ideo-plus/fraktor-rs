@@ -562,7 +562,7 @@ fn a_child_started_with_the_stopping_strategy_stops_and_tells_its_watcher() {
       move || FailingChild { failures: Arc::clone(&failures) }
     }),
     Some("child"),
-    SupervisorStrategy::stopping_strategy(),
+    &SupervisorStrategy::stopping_strategy(),
   );
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
@@ -619,7 +619,7 @@ fn weak_spawn_child_after_terminate_is_rejected() {
     &parent,
     Props::new(|| NoOp),
     Some("late"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 }
 
@@ -694,7 +694,7 @@ fn stopping_a_parent_stops_its_child_first_and_tells_the_child_watcher() {
       move || OrderedSink { order: Arc::clone(&order), label: "child delivered", stopped: "child stopped" }
     }),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 
   let child_watcher = system.actor_of(Props::new({
@@ -808,7 +808,7 @@ fn stopping_a_function_ref_stops_its_child_first_and_tells_both_watchers() {
       move || OrderedSink { order: Arc::clone(&order), label: "child delivered", stopped: "child stopped" }
     }),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 
   let child_watcher = system.actor_of(Props::new({
@@ -935,7 +935,7 @@ fn a_child_whose_post_restart_fails_is_stopped() {
     &parent,
     Props::new(|| PanicsOnRestart),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
@@ -967,7 +967,7 @@ fn a_child_whose_factory_fails_on_restart_is_stopped() {
     &parent,
     fails_first_message_or_panics_on_recreation(Arc::clone(&creations)),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
@@ -1050,7 +1050,7 @@ fn a_child_whose_factory_fails_stops_the_retained_instance_again() {
       }
     }),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
@@ -1091,7 +1091,7 @@ fn a_child_whose_post_restart_fails_stops_the_old_and_new_instances() {
       move || CountsPostStopAndPanicsOnRestart { post_stops: Arc::clone(&post_stops) }
     }),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
@@ -1287,7 +1287,7 @@ fn a_start_failure_is_offered_to_the_decider() {
       move || FailsStartUntil { attempts: Arc::clone(&attempts), failures: 1, received: Arc::clone(&received) }
     }),
     Some("child"),
-    strategy,
+    &strategy,
   );
   system.run_until_idle();
   assert_eq!(attempts.load(Ordering::SeqCst), 2, "the decider was not asked about the start failure");
@@ -1308,7 +1308,7 @@ fn a_name_is_free_again_after_a_child_that_failed_its_start_stopped() {
     &parent,
     Props::new(|| CountsStartupAndPostStop { post_stops: Arc::new(AtomicUsize::new(0)) }),
     Some("bob"),
-    crate::kernel::supervision::SupervisorStrategy::stopping_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::stopping_strategy(),
   );
   system.run_until_idle();
   assert!(system.is_actor_terminated(&failed), "the child that failed its start is still alive");
@@ -1317,7 +1317,7 @@ fn a_name_is_free_again_after_a_child_that_failed_its_start_stopped() {
     &parent,
     Props::new(|| NoOp),
     Some("bob"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 
   assert_eq!(replacement.path().name(), "bob");
@@ -1333,7 +1333,7 @@ fn weak_spawn_child_with_a_live_name_is_refused() {
     &parent,
     Props::new(|| NoOp),
     Some("bob"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   assert!(!system.is_actor_terminated(&first));
 
@@ -1341,7 +1341,7 @@ fn weak_spawn_child_with_a_live_name_is_refused() {
     &parent,
     Props::new(|| NoOp),
     Some("bob"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 }
 
@@ -1656,7 +1656,7 @@ impl Actor for StartsLiveChild {
     let parent = me.clone();
     let _ = context.actor_of_with_strategy(
       Props::new(move || ReportsItsOwnLiveness { seen: Arc::clone(&seen), parent: Some(parent.clone()) }),
-      crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+      &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     );
   }
 
@@ -1930,7 +1930,7 @@ fn a_panicking_decider_on_a_message_failure_restarts_the_supervisor_and_keeps_th
     &supervisor,
     Props::new(|| CountsRestarts { post_restarts: Arc::new(AtomicUsize::new(0)) }),
     Some("kid"),
-    strategy_with_a_panicking_decider(crate::kernel::supervision::FailureKind::MessageHandling),
+    &strategy_with_a_panicking_decider(crate::kernel::supervision::FailureKind::MessageHandling),
   );
 
   child.tell("boom", child.clone());
@@ -2001,7 +2001,7 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
         received: Arc::new(Mutex::new(Vec::new())),
       }),
       Some("kid"),
-      strategy_with_a_panicking_decider(crate::kernel::supervision::FailureKind::Initialization),
+      &strategy_with_a_panicking_decider(crate::kernel::supervision::FailureKind::Initialization),
     );
     system.run_until_idle();
     child
@@ -2031,7 +2031,7 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
     &grandparent,
     Props::new(|| NoOp),
     Some("supervisor"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   assert!(!system.is_actor_terminated(&replacement), "the name of the stopped supervisor was not reusable");
 
@@ -2062,7 +2062,7 @@ fn a_panicking_decider_on_a_kill_stops_the_supervisor_and_tells_the_watcher() {
     &supervisor,
     Props::new(|| NoOp),
     Some("kid"),
-    strategy_with_a_panicking_decider(crate::kernel::supervision::FailureKind::Killed),
+    &strategy_with_a_panicking_decider(crate::kernel::supervision::FailureKind::Killed),
   );
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
@@ -2204,7 +2204,7 @@ fn default_pre_restart_stops_all_children_before_the_parent_post_stop() {
       &parent,
       Props::new(move || RecordsRestartOrder { order: Arc::clone(&order), label }),
       Some(label),
-      crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+      &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     ));
   }
 
@@ -2238,7 +2238,7 @@ fn a_kill_restart_without_a_catcher_stops_children_before_post_stop() {
       move || RecordsRestartOrder { order: Arc::clone(&order), label: "parent" }
     }),
     Some("parent"),
-    crate::kernel::supervision::SupervisorStrategy::one_for_one(3),
+    &crate::kernel::supervision::SupervisorStrategy::one_for_one(3),
   );
   let child = system.downgrade().spawn_child(
     &parent,
@@ -2247,7 +2247,7 @@ fn a_kill_restart_without_a_catcher_stops_children_before_post_stop() {
       move || RecordsRestartOrder { order: Arc::clone(&order), label: "child" }
     }),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 
   parent.tell(Kill, root);
@@ -2293,7 +2293,7 @@ fn default_restart_delivers_child_termination_to_the_restored_parent() {
     &parent,
     Props::new(|| NoOp),
     Some("child"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 
   parent.tell("boom", parent.clone());
@@ -2436,7 +2436,7 @@ fn an_empty_pre_restart_keeps_the_children_but_the_survivors_are_recreated_after
       }
     }),
     Some("healthy"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
   healthy.tell("increment", parent.clone());
   healthy.tell("read", parent.clone());
@@ -2562,7 +2562,7 @@ fn a_weak_named_child_of_a_stopped_parent_is_refused() {
     &parent,
     Props::new(|| NoOp),
     Some("kid"),
-    crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+    &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 }
 
@@ -2584,7 +2584,7 @@ fn a_weak_unnamed_child_of_a_stopped_parent_is_refused() {
         NoOp
       }),
       None,
-      crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+      &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     );
   }));
 
@@ -2826,7 +2826,7 @@ impl Actor for StartsVictimStopperThenFailsOnce {
     let victim = Arc::clone(&self.victim);
     let child = context.actor_of_with_strategy(
       Props::new(move || StopsVictimWhenItsChildStops { victim: Arc::clone(&victim) }),
-      crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+      &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     );
     self.children.lock().unwrap().push(child);
     if attempt == 1 {
@@ -2846,7 +2846,7 @@ struct StopsVictimWhenItsChildStops {
 impl Actor for StopsVictimWhenItsChildStops {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let _ = context
-      .actor_of_with_strategy(Props::new(|| NoOp), crate::kernel::supervision::SupervisorStrategy::default_strategy());
+      .actor_of_with_strategy(Props::new(|| NoOp), &crate::kernel::supervision::SupervisorStrategy::default_strategy());
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
@@ -2886,7 +2886,7 @@ fn a_retried_start_finds_the_cell_again_after_a_child_stop_moves_the_table() {
       }
     }),
     None,
-    crate::kernel::supervision::SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
+    &crate::kernel::supervision::SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
   );
   system.run_until_idle();
 

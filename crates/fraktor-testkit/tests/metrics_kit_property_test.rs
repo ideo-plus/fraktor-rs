@@ -409,7 +409,7 @@ fn assert_kind_conflict<T>(result: Result<T, MetricsError>, context: &str) {
 fn p4_same_kind_shares_state_other_kinds_conflict_and_clear_starts_afresh() {
   for seed in seeds() {
     let mut random = SplitMix64::new(seed);
-    let kit = MetricsKit::new(MetricsKitSettings::default());
+    let kit = MetricsKit::new(&MetricsKitSettings::default());
     let mut model: BTreeMap<String, Entry> = BTreeMap::new();
     for step in 0..60 {
       let parts = random.pick(&KEY_PARTS);
@@ -569,7 +569,7 @@ fn p6_measuring_file_descriptors_registers_exactly_the_three_derived_keys() {
       let prefix = parts.iter().map(|part| sanitize(part)).collect::<Vec<_>>().join(".");
       let context = format!("seed {seed}: parts {parts:?}");
 
-      let kit = MetricsKit::new(MetricsKitSettings::default());
+      let kit = MetricsKit::new(&MetricsKitSettings::default());
       for n in 0..random.below(4) {
         ok(kit.average_gauge(&MetricKey::from_string(&format!("unrelated-{n}"))), seed);
       }
@@ -589,7 +589,7 @@ fn p6_measuring_file_descriptors_registers_exactly_the_three_derived_keys() {
 
 #[test]
 fn p6_the_spec_key_registers_the_original_names() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
 
   ok(kit.measure_file_descriptors(&MetricKey::from_string("metrics-kit").child("file-desc")), 0);
 

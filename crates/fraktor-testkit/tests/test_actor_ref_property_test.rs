@@ -975,7 +975,7 @@ impl ReadDeadlines {
 
   fn queue_start_and_clock_advance(&self) -> TestActorRef {
     self.spec.system().register_not_influence_receive_timeout::<AdvanceClock>();
-    let reference = TestActorRef::from_props(self.spec.system().downgrade(), self.props(TEN_SECONDS));
+    let reference = TestActorRef::from_props(&self.spec.system().downgrade(), self.props(TEN_SECONDS));
     reference.tell(AdvanceClock, self.spec.system().dead_letters());
     assert_eq!(self.starts.load(Ordering::Relaxed), 0);
     assert_eq!(self.clock.monotonic(), Duration::ZERO);
@@ -1096,7 +1096,7 @@ fn i3_read_queued_after_a_failed_start_rearms_the_deadline() {
   let parent = world.restarting_parent();
   world.spec.system().register_not_influence_receive_timeout::<AdvanceClock>();
   let props = world.props_failing_on(TEN_SECONDS, Some(1));
-  let reference = TestActorRef::from_props_with_supervisor(world.spec.system().downgrade(), props, &parent);
+  let reference = TestActorRef::from_props_with_supervisor(&world.spec.system().downgrade(), props, &parent);
   let sender = world.spec.system().dead_letters();
   reference.tell(AdvanceClock, sender.clone());
   // run_one skips system-only turns. Give it a message after the child's

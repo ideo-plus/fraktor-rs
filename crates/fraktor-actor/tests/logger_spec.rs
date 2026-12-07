@@ -304,7 +304,7 @@ fn a_normally_configured_actor_system_must_drain_logger_queue_on_system_terminat
       &system_guardian(spec.system()),
       logger_props,
       Some("log1"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("the system guardian takes a logger");
   let stream = spec.system().event_stream();

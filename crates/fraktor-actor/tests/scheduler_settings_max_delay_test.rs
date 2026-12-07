@@ -162,7 +162,7 @@ impl World {
     let actor = self
       .system
       .downgrade()
-      .try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy())
+      .try_spawn_child(&parent, props, None, &SupervisorStrategy::default_strategy())
       .expect("spawn child");
     self.system.run_until_idle();
     actor

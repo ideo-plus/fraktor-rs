@@ -112,7 +112,7 @@ fn system_function_ref(system: &mut ActorSystem, log: &Log) -> ActorRef {
 fn start_below(system: &ActorSystem, parent: &ActorRef, name: &'static str, log: &Log) -> ActorRef {
   system
     .downgrade()
-    .try_spawn_child(parent, node(name, &[], log), Some(name), SupervisorStrategy::default_strategy())
+    .try_spawn_child(parent, node(name, &[], log), Some(name), &SupervisorStrategy::default_strategy())
     .expect("the live parent takes a child")
 }
 
@@ -991,7 +991,7 @@ fn system_actor_handles_the_user_guardian_notice_before_it_stops() {
   });
   system
     .downgrade()
-    .try_spawn_child(&holder, observer, Some("observer"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&holder, observer, Some("observer"), &SupervisorStrategy::default_strategy())
     .expect("a live function ref takes a child");
   system.run_until_idle();
   assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
@@ -1088,7 +1088,7 @@ fn ask_reply_deferred_until_stop_survives_terminate() {
   let piped = recorder(&mut outside, &log, Vec::new());
   let (parent, child) = start_replier(&mut system, &log);
   let ask = parent.ask("stop");
-  ask.pipe_to(piped);
+  ask.pipe_to(&piped);
   step_until_parent_waits(&mut system, &parent, &child, &log);
   assert!(!ask.is_completed());
 
@@ -1108,7 +1108,7 @@ fn ask_reply_deferred_until_stop_follows_an_individual_stop() {
   let piped = recorder(&mut outside, &log, Vec::new());
   let (parent, child) = start_replier(&mut system, &log);
   let ask = parent.ask("stop");
-  ask.pipe_to(piped);
+  ask.pipe_to(&piped);
   step_until_parent_waits(&mut system, &parent, &child, &log);
   assert!(!ask.is_completed());
 
@@ -1279,7 +1279,7 @@ fn weak_system_stop_top_level_user_and_system_actors_route_via_stop_child() {
       &system_guardian,
       receive_and_stop("sys_a", &log),
       Some("sys_a"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("spawn child under /system");
   system.run_until_idle();
@@ -1419,7 +1419,7 @@ fn system_stop_non_top_level_child_sends_direct_terminate_without_stop_child() {
   let parent = system.actor_of(receive_and_stop("parent", &log));
   let child = system
     .downgrade()
-    .try_spawn_child(&parent, receive_and_stop("child", &log), Some("child"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&parent, receive_and_stop("child", &log), Some("child"), &SupervisorStrategy::default_strategy())
     .expect("spawn child");
   system.run_until_idle();
   assert!(log.entries().is_empty());
@@ -1584,7 +1584,7 @@ fn system_guardian(system: &ActorSystem) -> ActorRef {
 fn spawn_below_with_props(system: &ActorSystem, parent: &ActorRef, name: &'static str, props: Props) -> ActorRef {
   system
     .downgrade()
-    .try_spawn_child(parent, props, Some(name), SupervisorStrategy::default_strategy())
+    .try_spawn_child(parent, props, Some(name), &SupervisorStrategy::default_strategy())
     .expect("a live parent takes a child")
 }
 

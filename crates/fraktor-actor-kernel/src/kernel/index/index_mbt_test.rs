@@ -209,16 +209,16 @@ impl IndexDriver {
   }
 
   /// Records how an outer write went on: into its user code, or finished.
-  fn outer(&mut self, ack: Ack, name: &str) -> Result {
+  fn outer(&mut self, ack: &Ack, name: &str) -> Result {
     match ack {
       | Ack::InUserCode { holds_lock } => {
         self.phase = Phase::InUserCode;
-        self.holds_lock = holds_lock;
+        self.holds_lock = *holds_lock;
       },
       | Ack::Finished(answer) => {
         self.user_code.armed.store(false, AtomicOrdering::SeqCst);
         self.phase = Phase::Idle;
-        self.last_result = answer;
+        self.last_result = *answer;
       },
       | Ack::Read(_) | Ack::Nested(_) => {
         return Err(std::io::Error::other(format!("`{name}` was answered as a nested call")).into());
@@ -293,7 +293,7 @@ impl Driver for IndexDriver {
         let key: u8 = pick_value(step, "key")?;
         self.user_code.armed.store(true, AtomicOrdering::SeqCst);
         let ack = self.exchange(Cmd::Outer(kind, key), "begin")?;
-        self.outer(ack, "begin")
+        self.outer(&ack, "begin")
       },
       | "nestedRead" => {
         let key: u8 = pick_value(step, "key")?;
@@ -317,13 +317,13 @@ impl Driver for IndexDriver {
         if matches!(ack, Ack::InUserCode { .. }) {
           return Err(std::io::Error::other("`finish` called the comparator again").into());
         }
-        self.outer(ack, "finish")
+        self.outer(&ack, "finish")
       },
       // The model says another write was published: the write must take a new
       // snapshot, and call user code again when its key is still present.
       | "retry" => {
         let ack = self.exchange(Cmd::Return { arm_again: true }, "retry")?;
-        self.outer(ack, "retry")
+        self.outer(&ack, "retry")
       },
       | other => Err(std::io::Error::other(format!("unexpected index action `{other}`")).into()),
     }

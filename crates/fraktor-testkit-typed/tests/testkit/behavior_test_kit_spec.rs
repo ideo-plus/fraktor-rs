@@ -339,7 +339,7 @@ fn behavior_test_kit_child_actor_support_must_allow_retrieving_and_killing() {
   session.run("hello".to_owned());
   assert_eq!(h.receive_all(), vec!["hello".to_owned()]);
 
-  testkit.run_ask(|reply_to| Command::KillSession(session_ref.clone(), reply_to)).expect_reply(());
+  testkit.run_ask(|reply_to| Command::KillSession(session_ref.clone(), reply_to)).expect_reply(&());
 
   testkit.expect_effect_matching(|effect| matches!(effect, Effect::Stopped(_)).then_some(()));
 }

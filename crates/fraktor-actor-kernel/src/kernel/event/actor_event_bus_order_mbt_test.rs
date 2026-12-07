@@ -231,7 +231,7 @@ impl Driver for ActorEventBusOrderDriver {
       | "subscribe" | "bugSubscribe" => {
         let world = self.world()?;
         let (subscriber, classifier) = world.pair(pick_i64(step, "s")?, pick_i64(step, "c")?)?;
-        world.bus.subscribe(subscriber, classifier);
+        world.bus.subscribe(&subscriber, &classifier);
       },
       | "unsubscribe" | "bugUnsubscribeKeepsWatch" => {
         let world = self.world()?;
@@ -264,9 +264,9 @@ fn publish_delivers_in_the_order_of_compare_to_not_of_subscription() {
   let mut world = World::new();
   let classifier = world.classifiers[0].clone();
   for rank in [3, 0, 2, 1] {
-    assert!(world.bus.subscribe(world.subscribers[rank].clone(), classifier.clone()));
+    assert!(world.bus.subscribe(&world.subscribers[rank], &classifier));
   }
-  assert!(!world.bus.subscribe(world.subscribers[0].clone(), classifier.clone()), "a held pair is not added twice");
+  assert!(!world.bus.subscribe(&world.subscribers[0], &classifier), "a held pair is not added twice");
   let walks = world.walks();
   assert_eq!(walks[&1], vec![0, 1, 2, 3]);
   assert_eq!(walks[&2], Vec::<i64>::new());
@@ -281,14 +281,14 @@ fn stopping_a_subscriber_that_is_a_classifier_drops_both_sides() {
   let mut world = World::new();
   let (first, as_classifier) = world.pair(0, 2).expect("subscriber 0 and classifier 2");
   let (stopping, other) = world.pair(3, 1).expect("subscriber 3 and classifier 1");
-  assert!(world.bus.subscribe(first.clone(), as_classifier.clone()));
-  assert!(world.bus.subscribe(stopping, other));
+  assert!(world.bus.subscribe(&first, &as_classifier));
+  assert!(world.bus.subscribe(&stopping, &other));
   world.stop(3).expect("subscriber 3 stops");
   let walks = world.walks();
   assert_eq!(walks[&1], Vec::<i64>::new());
   assert_eq!(walks[&2], Vec::<i64>::new(), "the set of the stopped actor as a classifier is gone");
   assert!(!world.bus.unsubscribe(&first, &as_classifier), "the pair is gone, so unsubscribe answers false");
-  assert!(world.bus.subscribe(first, as_classifier), "subscribing again adds a new pair");
+  assert!(world.bus.subscribe(&first, &as_classifier), "subscribing again adds a new pair");
   world.system.terminate();
 }
 

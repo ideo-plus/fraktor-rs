@@ -351,7 +351,7 @@ impl EventBusUnderTest for ActorBusFixture {
   }
 
   fn subscribe(&mut self, subscriber: &ActorRef, classifier: &ActorRef) -> bool {
-    self.bus.subscribe(subscriber.clone(), classifier.clone())
+    self.bus.subscribe(subscriber, classifier)
   }
 
   fn unsubscribe(&mut self, subscriber: &ActorRef, classifier: &ActorRef) -> bool {

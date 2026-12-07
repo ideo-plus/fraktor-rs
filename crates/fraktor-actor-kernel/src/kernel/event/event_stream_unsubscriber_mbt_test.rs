@@ -270,7 +270,7 @@ enum StreamTarget {
 }
 
 impl World {
-  fn new(target: StreamTarget) -> Self {
+  fn new(target: &StreamTarget) -> Self {
     let boundary = Arc::new(HoldingBoundary { inner: ChannelBoundary::new(), held: Mutex::new(Vec::new()) });
     let (mut system, stream, s0, s1) = match target {
       | StreamTarget::Additional => {
@@ -281,7 +281,7 @@ impl World {
         (system, stream, s0, s1)
       },
       | StreamTarget::System(limit) => {
-        let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(limit, None));
+        let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(*limit, None));
         let mut system = ActorSystem::with_setup(SYSTEM_NAME, boundary.clone(), setup);
         let stream = system.event_stream();
         let listener_path =
@@ -403,7 +403,7 @@ impl EventStreamUnsubscriberDriver {
       DeadLetterLogLimit::Off
     };
     self.world = None;
-    self.world = Some(World::new(StreamTarget::System(limit)));
+    self.world = Some(World::new(&StreamTarget::System(limit)));
     Ok(())
   }
 
@@ -486,7 +486,7 @@ impl Driver for EventStreamUnsubscriberDriver {
     match step.action_taken.as_str() {
       | "init" => {
         self.world = None;
-        self.world = Some(World::new(StreamTarget::Additional));
+        self.world = Some(World::new(&StreamTarget::Additional));
         self.outbox = [None, None];
         Ok(())
       },

@@ -111,7 +111,7 @@ fn concurrent_init_unsubscriber_succeeds_for_exactly_one_caller() {
           let barrier = &barrier;
           scope.spawn(move || {
             barrier.wait();
-            stream.init_unsubscriber(candidate)
+            stream.init_unsubscriber(&candidate)
           })
         })
         .collect();

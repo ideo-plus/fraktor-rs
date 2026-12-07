@@ -97,7 +97,7 @@ fn a_second_failure_while_failed_suspends_the_first_perpetrator_too() {
       move || FailsTwice { log: Arc::clone(&log), kids: Arc::clone(&kids) }
     }),
     Some("p"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
   let (c, d) = {
@@ -201,7 +201,7 @@ fn a_child_created_while_the_restart_waits_is_restarted_with_the_survivors() {
       move || WaitsInItsRestart { log: Arc::clone(&log), waited_for: Arc::clone(&waited_for), marker: marker.clone() }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
   log.lock().unwrap().clear();
@@ -286,7 +286,7 @@ fn a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_
       move || StartsChildAfterRestart { log: Arc::clone(&log), born: Arc::clone(&born) }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
   log.lock().unwrap().clear();
@@ -410,7 +410,7 @@ fn a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors(
       }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
   let stopped = children.lock().unwrap().clone();
@@ -547,7 +547,7 @@ fn setup_stale_failed_fixture_logging(
       }
     }),
     Some("p"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
   let (c1, c2, c3) = {

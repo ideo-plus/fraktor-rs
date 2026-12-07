@@ -75,7 +75,7 @@ fn settings(reporters: Vec<MetricsReporterKind>, interval: Duration, verbose: bo
   MetricsKitSettings { reporters, console: ConsoleReporterSettings { scheduled_report_interval: interval, verbose } }
 }
 
-fn captured_kit(settings: MetricsKitSettings) -> (MetricsKit, CapturedOutput) {
+fn captured_kit(settings: &MetricsKitSettings) -> (MetricsKit, CapturedOutput) {
   let output = CapturedOutput::default();
   (MetricsKit::with_output(settings, Box::new(output.clone())), output)
 }
@@ -91,7 +91,7 @@ const PROMPT: Duration = Duration::from_secs(10);
 
 #[test]
 fn timed_with_known_ops_stops_the_timer_when_the_block_panics() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
 
   // The block's own payload, so a panic raised anywhere else does not pass.
   struct BlockPanic;
@@ -184,7 +184,7 @@ fn assert_timer_readings(timer: &KnownOpsInTimespanTimer, elapsed: i64) {
 
 #[test]
 fn a_key_holds_one_kind_and_a_conflict_leaves_the_registry_alone() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("conflict");
   let gauge = ok(kit.average_gauge(&key));
   gauge.add(3);
@@ -212,7 +212,7 @@ fn a_key_holds_one_kind_and_a_conflict_leaves_the_registry_alone() {
 
 #[test]
 fn a_histogram_registers_below_its_key_so_a_gauge_of_the_same_key_does_not_conflict() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("hist");
 
   ok(kit.average_gauge(&key));
@@ -233,7 +233,7 @@ fn a_histogram_registers_below_its_key_so_a_gauge_of_the_same_key_does_not_confl
 /// A kit whose only metric is a gauge holding 3, under the key where the
 /// histogram of `latency` registers.
 fn kit_with_a_gauge_at_the_latency_histogram_key() -> (MetricsKit, AveragingGauge) {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let gauge = ok(kit.average_gauge(&MetricKey::from_string("latency").child("hdr-histogram")));
   gauge.add(3);
   (kit, gauge)
@@ -286,7 +286,7 @@ fn a_histogram_conflict_names_the_requested_kind_and_existing_keeps_the_register
 
 #[test]
 fn getting_a_histogram_again_returns_it_without_checking_the_arguments() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("hist");
   let first = ok(kit.hdr_histogram(&key, 100_000_000, 4, "ns"));
   ok(first.update(7));
@@ -407,7 +407,7 @@ fn assert_metric_already_exists(result: Result<(), MetricsError>, key: &str) {
 
 #[test]
 fn measuring_file_descriptors_stops_at_open_conflict_and_matches_pekko_message() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
   let prefix = key.child("file-descriptors");
   let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
@@ -422,7 +422,7 @@ fn measuring_file_descriptors_stops_at_open_conflict_and_matches_pekko_message()
 
 #[test]
 fn measuring_file_descriptors_keeps_open_when_max_conflicts() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
   let prefix = key.child("file-descriptors");
   let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
@@ -442,7 +442,7 @@ fn measuring_file_descriptors_keeps_open_when_max_conflicts() {
 
 #[test]
 fn measuring_file_descriptors_keeps_open_and_max_when_ratio_conflicts() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
   let prefix = key.child("file-descriptors");
   let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
@@ -470,7 +470,7 @@ fn measuring_file_descriptors_keeps_open_and_max_when_ratio_conflicts() {
 
 #[test]
 fn measuring_file_descriptors_twice_under_one_key_fails_and_keeps_the_first_registration() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
   let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
   ok(kit.measure_file_descriptors(&key));
@@ -485,7 +485,7 @@ fn measuring_file_descriptors_twice_under_one_key_fails_and_keeps_the_first_regi
 
 #[test]
 fn measuring_file_descriptors_after_partial_registration_fails_on_existing_open_gauge() {
-  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let kit = MetricsKit::new(&MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
   let prefix = key.child("file-descriptors");
   let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
@@ -511,7 +511,7 @@ fn measuring_file_descriptors_after_partial_registration_fails_on_existing_open_
 
 #[test]
 fn clear_empties_the_registry_and_report_leaves_it_alone() {
-  let (kit, _output) = captured_kit(MetricsKitSettings::default());
+  let (kit, _output) = captured_kit(&MetricsKitSettings::default());
   ok(kit.average_gauge(&kit_key().child("avg-size")));
   ok(kit.hdr_histogram(&kit_key().child("hist"), 100_000_000, 4, "ns"));
   ok(kit.timed_with_known_ops(&kit_key().child("timer"), 10, || ()));
@@ -542,7 +542,7 @@ fn the_default_settings_are_the_test_reference_conf() {
 
 #[test]
 fn report_metrics_prints_every_registered_key() {
-  let (kit, output) = captured_kit(MetricsKitSettings::default());
+  let (kit, output) = captured_kit(&MetricsKitSettings::default());
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
   ok(ok(kit.hdr_histogram(&kit_key().child("hist"), 100_000_000, 4, "ns")).update(5));
   ok(kit.timed_with_known_ops(&kit_key().child("timer"), 10, || ()));
@@ -557,7 +557,7 @@ fn report_metrics_prints_every_registered_key() {
 
 #[test]
 fn without_reporters_report_metrics_prints_nothing() {
-  let (kit, output) = captured_kit(settings(Vec::new(), Duration::ZERO, false));
+  let (kit, output) = captured_kit(&settings(Vec::new(), Duration::ZERO, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.report_metrics().expect("manual report succeeds");
@@ -569,7 +569,7 @@ fn without_reporters_report_metrics_prints_nothing() {
 #[test]
 fn a_repeated_console_entry_starts_one_reporter() {
   let report = |reporters: Vec<MetricsReporterKind>| {
-    let (kit, output) = captured_kit(settings(reporters, Duration::ZERO, false));
+    let (kit, output) = captured_kit(&settings(reporters, Duration::ZERO, false));
     ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
     kit.report_metrics().expect("manual report succeeds");
     output.text().matches("metrics-kit.avg-size").count()
@@ -585,7 +585,7 @@ fn a_repeated_console_entry_starts_one_reporter() {
 #[test]
 fn verbose_reports_add_the_percentile_distribution() {
   let report = |verbose: bool| {
-    let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::ZERO, verbose));
+    let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], Duration::ZERO, verbose));
     let histogram = ok(kit.hdr_histogram(&kit_key().child("hist"), 100_000_000, 4, "ns"));
     for value in 0..1_000 {
       ok(histogram.update(value * 1_000));
@@ -604,7 +604,7 @@ fn verbose_reports_add_the_percentile_distribution() {
 
 #[test]
 fn scheduled_reports_print_until_shutdown() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::from_millis(20), false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], Duration::from_millis(20), false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   let deadline = Instant::now() + PROMPT;
@@ -621,7 +621,7 @@ fn scheduled_reports_print_until_shutdown() {
 
 #[test]
 fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   let started = Instant::now();
@@ -644,7 +644,7 @@ fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
 
 #[test]
 fn dropping_the_kit_without_shutdown_stops_the_scheduled_reports() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::from_millis(20), false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], Duration::from_millis(20), false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
   let deadline = Instant::now() + PROMPT;
   while output.len() == 0 {
@@ -663,7 +663,7 @@ fn dropping_the_kit_without_shutdown_stops_the_scheduled_reports() {
 
 #[test]
 fn dropping_the_kit_ends_a_long_wait_at_once() {
-  let (kit, _output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, _output) = captured_kit(&settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
 
   let started = Instant::now();
   drop(kit);
@@ -675,7 +675,7 @@ fn dropping_the_kit_ends_a_long_wait_at_once() {
 
 #[test]
 fn shutdown_metrics_prints_final_report_once_when_started() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
   assert_eq!(output.len(), 0, "nothing is printed before the first interval or shutdown");
 
@@ -692,7 +692,7 @@ fn shutdown_metrics_prints_final_report_once_when_started() {
 
 #[test]
 fn shutdown_metrics_prints_nothing_when_interval_is_zero() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::ZERO, false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], Duration::ZERO, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.shutdown_metrics();
@@ -702,7 +702,7 @@ fn shutdown_metrics_prints_nothing_when_interval_is_zero() {
 
 #[test]
 fn shutdown_metrics_prints_nothing_when_console_reporter_is_disabled() {
-  let (kit, output) = captured_kit(settings(Vec::new(), LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(&settings(Vec::new(), LONG_INTERVAL, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.shutdown_metrics();
@@ -712,7 +712,7 @@ fn shutdown_metrics_prints_nothing_when_console_reporter_is_disabled() {
 
 #[test]
 fn second_shutdown_and_drop_do_not_duplicate_final_report() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.shutdown_metrics();
@@ -732,7 +732,7 @@ fn second_shutdown_and_drop_do_not_duplicate_final_report() {
 
 #[test]
 fn concurrent_shutdown_metrics_prints_final_report_once_before_return() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   let kit = Arc::new(kit);
@@ -783,7 +783,7 @@ fn shutdown_metrics_swallows_io_error_from_final_report() {
 
   let write_attempts = Arc::new(AtomicUsize::new(0));
   let kit = MetricsKit::with_output(
-    settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false),
+    &settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false),
     Box::new(BrokenPipeWriter { write_attempts: Arc::clone(&write_attempts) }),
   );
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
@@ -799,7 +799,7 @@ fn shutdown_metrics_swallows_io_error_from_final_report() {
 
 #[test]
 fn dropping_started_kit_without_shutdown_prints_final_report_once() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(&settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
   assert_eq!(output.len(), 0, "nothing is printed before drop");
 

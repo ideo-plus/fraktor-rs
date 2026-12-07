@@ -535,7 +535,7 @@ impl Actor for RestartingParent {
     let probe = self.probe.clone();
     let child = context.actor_of_with_strategy(
       Props::new(move || RestartingChild { probe: probe.clone(), restarting: Arc::clone(&restarting) }),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     self.child = Some(child);
   }

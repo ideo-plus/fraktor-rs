@@ -233,7 +233,7 @@ impl World {
   }
 
   /// Spawns `factory`'s machine under the user guardian with `strategy`.
-  fn spawn<F>(&mut self, factory: F, strategy: SupervisorStrategy) -> ActorRef
+  fn spawn<F>(&mut self, factory: F, strategy: &SupervisorStrategy) -> ActorRef
   where
     F: Fn(Log) -> Fsm<u8, u32> + Send + Sync + 'static,
   {
@@ -247,7 +247,7 @@ impl World {
 
   /// Spawns `props` under the user guardian with `strategy`, for an actor
   /// that is not a bare machine.
-  fn spawn_props(&mut self, props: Props, strategy: SupervisorStrategy) -> ActorRef {
+  fn spawn_props(&mut self, props: Props, strategy: &SupervisorStrategy) -> ActorRef {
     let parent = self.guardian();
     let actor = self.system.downgrade().try_spawn_child(&parent, props, None, strategy).expect("the child spawns");
     self.system.run_until_idle();
@@ -454,7 +454,7 @@ fn case_8_machine(log: Log, rearm: bool) -> Fsm<u8, u32> {
 #[test]
 fn case_8_a_stale_state_timeout_is_dropped_when_the_next_state_arms_nothing() {
   let mut world = World::new();
-  let actor = world.spawn(|log| case_8_machine(log, false), restarting());
+  let actor = world.spawn(|log| case_8_machine(log, false), &restarting());
   world.send(&actor, "go");
 
   world.advance(Duration::from_millis(100));
@@ -470,7 +470,7 @@ fn case_8_a_stale_state_timeout_is_dropped_when_the_next_state_arms_nothing() {
 #[test]
 fn case_8_a_stale_state_timeout_is_dropped_and_the_new_one_fires_once() {
   let mut world = World::new();
-  let actor = world.spawn(|log| case_8_machine(log, true), restarting());
+  let actor = world.spawn(|log| case_8_machine(log, true), &restarting());
   world.send(&actor, "go");
 
   world.advance(Duration::from_millis(100));
@@ -492,7 +492,7 @@ fn case_8_a_stale_state_timeout_is_dropped_and_the_new_one_fires_once() {
 #[test]
 fn the_first_move_into_a_missing_state_cancels_the_timers() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "arm-miss");
   world.send(&actor, "active?");
   assert_eq!(world.lines("t active"), ["t active=false"]);
@@ -507,7 +507,7 @@ fn the_first_move_into_a_missing_state_cancels_the_timers() {
 #[test]
 fn a_second_move_into_a_missing_state_keeps_the_timers() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-miss");
   world.send(&actor, "active?");
@@ -522,7 +522,7 @@ fn a_second_move_into_a_missing_state_keeps_the_timers() {
 #[test]
 fn a_successful_transition_clears_the_stop_reason() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-miss");
   world.send(&actor, "stay");
@@ -540,7 +540,7 @@ fn a_successful_transition_clears_the_stop_reason() {
 #[test]
 fn a_timer_left_by_a_stop_with_the_reason_recorded_fires_once_into_a_dead_letter() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "stop-arm-miss");
   assert!(world.system.is_actor_terminated(&actor));
@@ -555,7 +555,7 @@ fn a_timer_left_by_a_stop_with_the_reason_recorded_fires_once_into_a_dead_letter
 #[test]
 fn a_timer_left_by_system_stop_with_the_reason_recorded_fires_once_into_a_dead_letter() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-miss");
   world.system.stop(&actor);
@@ -572,7 +572,7 @@ fn a_timer_left_by_system_stop_with_the_reason_recorded_fires_once_into_a_dead_l
 #[test]
 fn a_repeating_timer_left_by_a_stop_fires_only_once() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-repeat-miss");
   world.system.stop(&actor);
@@ -590,7 +590,7 @@ fn a_repeating_timer_left_by_a_stop_fires_only_once() {
 #[test]
 fn a_timer_left_by_a_restart_with_the_reason_recorded_reaches_the_new_instance() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-p-pp-miss");
   world.send(&actor, "fail");
@@ -606,7 +606,7 @@ fn a_timer_left_by_a_restart_with_the_reason_recorded_reaches_the_new_instance()
 #[test]
 fn a_new_instance_starting_the_same_name_leaves_the_old_instances_timer() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-p-pp-miss");
   world.send(&actor, "fail");
@@ -621,7 +621,7 @@ fn a_new_instance_starting_the_same_name_leaves_the_old_instances_timer() {
 #[test]
 fn a_new_instance_cancelling_the_same_name_leaves_the_old_instances_timer() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-p-pp-miss");
   world.send(&actor, "fail");
@@ -638,7 +638,7 @@ fn a_new_instance_cancelling_the_same_name_leaves_the_old_instances_timer() {
 #[test]
 fn a_cancel_before_a_panic_takes_effect() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "arm-x-pp");
   world.send(&actor, "cancel-x-panic");
   assert_eq!(world.transitions(), RESTARTED);
@@ -651,7 +651,7 @@ fn a_cancel_before_a_panic_takes_effect() {
 #[test]
 fn a_cancel_before_a_panic_takes_effect_with_the_reason_recorded() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-x-pp-miss");
   world.send(&actor, "cancel-x-panic");
@@ -666,7 +666,7 @@ fn a_cancel_before_a_panic_takes_effect_with_the_reason_recorded() {
 #[test]
 fn a_cancel_before_a_panic_leaves_no_dead_letter_after_the_stop() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, stopping());
+  let actor = world.spawn(reason_machine, &stopping());
   world.send(&actor, "arm-x");
   world.send(&actor, "cancel-x-panic");
   assert!(world.system.is_actor_terminated(&actor));
@@ -682,7 +682,7 @@ fn a_cancel_before_a_panic_leaves_no_dead_letter_after_the_stop() {
 #[test]
 fn a_start_before_a_panic_with_the_reason_recorded_survives_the_restart() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, restarting());
+  let actor = world.spawn(reason_machine, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "start-x-pp-panic");
   assert_eq!(world.transitions(), RESTARTED);
@@ -696,7 +696,7 @@ fn a_start_before_a_panic_with_the_reason_recorded_survives_the_restart() {
 #[test]
 fn a_start_before_a_panic_with_the_reason_recorded_fires_after_the_stop() {
   let mut world = World::new();
-  let actor = world.spawn(reason_machine, stopping());
+  let actor = world.spawn(reason_machine, &stopping());
   world.send(&actor, "miss");
   world.send(&actor, "start-x-panic");
   assert!(world.system.is_actor_terminated(&actor));
@@ -726,7 +726,7 @@ fn a_timer_started_before_a_failed_start_fires_once_into_a_dead_letter() {
       );
       fsm
     },
-    restarting(),
+    &restarting(),
   );
   assert!(world.system.is_actor_terminated(&actor), "the machine started with a state timeout over the limit");
 
@@ -791,7 +791,7 @@ fn failing_restart_props(log: Log) -> Props {
 fn a_timer_started_by_the_new_instance_of_a_failed_restart_does_not_fire() {
   let mut world = World::new();
   let props = failing_restart_props(world.log.clone());
-  let actor = world.spawn_props(props, restarting());
+  let actor = world.spawn_props(props, &restarting());
   world.send(&actor, "fail");
   assert_eq!(world.transitions(), RESTARTED, "the new instance's machine did not start");
   assert!(world.system.is_actor_terminated(&actor), "the failed restart did not stop the actor");
@@ -809,7 +809,7 @@ fn a_timer_started_by_the_new_instance_of_a_failed_restart_does_not_fire() {
 fn a_failed_restart_leaves_only_the_timer_the_old_instance_left_with_the_reason_recorded() {
   let mut world = World::new();
   let props = failing_restart_props(world.log.clone());
-  let actor = world.spawn_props(props, restarting());
+  let actor = world.spawn_props(props, &restarting());
   world.send(&actor, "miss");
   world.send(&actor, "arm-miss");
   world.send(&actor, "fail");
@@ -929,7 +929,7 @@ fn reserved_timer_reports_after_failed_restart(payload: RestartTimerPayload) -> 
       }
       fsm
     },
-    restarting(),
+    &restarting(),
   );
   let timer = observe_restart_timer(&mut world, &actor, payload);
   assert_eq!(world.lines("initial transition"), ["initial transition(1)"]);
@@ -974,7 +974,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
       }
       fsm
     },
-    restarting(),
+    &restarting(),
   );
   let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
   world.send(&actor, "fail");
@@ -1022,7 +1022,7 @@ fn issue301_installed_fsm_wrapper_stops_and_cancels_its_reserved_timer() {
         log: log.clone(),
       }
     }),
-    restarting(),
+    &restarting(),
   );
   let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
 

@@ -55,7 +55,7 @@ fn a_spawned_behavior_receives_what_its_reference_is_sent() {
   let probe = kit.create_test_probe::<String>();
   let actor = kit.spawn(echo(probe.actor_ref().clone()));
   actor.tell(String::from("hello"));
-  probe.expect_message(String::from("hello"));
+  probe.expect_message(&String::from("hello"));
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn post_stop_goes_to_the_behavior_that_returned_stopped() {
     },
   ));
   actor.tell(String::from("stop"));
-  probe.expect_message(String::from("post-stop"));
+  probe.expect_message(&String::from("post-stop"));
   probe.expect_terminated(&actor);
 }
 
@@ -112,7 +112,7 @@ fn expecting_another_message_fails() {
   let probe = kit.create_test_probe::<String>();
   probe.actor_ref().tell(String::from("a"));
   let message = panic_message(|| {
-    probe.expect_message(String::from("b"));
+    probe.expect_message(&String::from("b"));
   });
   assert_eq!(message, "expected \"b\", found \"a\"");
 }
@@ -122,7 +122,7 @@ fn expecting_a_message_that_never_arrives_times_out() {
   let kit = ActorTestKit::new("ActorTestKitTest");
   let probe = kit.create_test_probe::<String>();
   let message = panic_message(|| {
-    probe.expect_message_within(SHORT, String::from("b"));
+    probe.expect_message_within(SHORT, &String::from("b"));
   });
   let max = TestKitSettings::new().dilated(SHORT);
   assert_eq!(message, format!("timeout ({max:?}) during expectMessage while waiting for \"b\""));
@@ -190,7 +190,7 @@ fn a_default_expectation_dilates_its_timeout_once() {
   let kit = ActorTestKit::with_settings("ActorTestKitTest", TestKitSettings::with_time_factor(0.5));
   let probe = kit.create_test_probe::<String>();
   let message = panic_message(|| {
-    probe.expect_message(String::from("b"));
+    probe.expect_message(&String::from("b"));
   });
   assert_eq!(message, "timeout (1.5s) during expectMessage while waiting for \"b\"");
 }
@@ -236,8 +236,8 @@ fn a_restarted_actor_is_sent_pre_restart_instead_of_post_stop() {
     )
     .expect("the system takes the actor");
   actor.tell(String::from("fail"));
-  probe.expect_message(String::from("pre-restart"));
+  probe.expect_message(&String::from("pre-restart"));
   actor.tell(String::from("ping"));
-  probe.expect_message(String::from("pong"));
+  probe.expect_message(&String::from("pong"));
   probe.expect_no_message();
 }

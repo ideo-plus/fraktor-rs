@@ -45,7 +45,7 @@ const UNDERLYING_TERMINATED: &str = "underlying actor is terminated";
 type TerminatedLog = Arc<Mutex<Vec<Result<bool, String>>>>;
 type PanicLog = Arc<Mutex<Vec<Option<String>>>>;
 
-fn panic_text(payload: Box<dyn Any + Send>) -> String {
+fn panic_text(payload: &(dyn Any + Send)) -> String {
   if let Some(text) = payload.downcast_ref::<&'static str>() {
     return (*text).to_string();
   }
@@ -56,7 +56,7 @@ fn panic_text(payload: Box<dyn Any + Send>) -> String {
 }
 
 fn catch_panic_text(call: impl FnOnce()) -> Option<String> {
-  catch_unwind(AssertUnwindSafe(call)).err().map(panic_text)
+  catch_unwind(AssertUnwindSafe(call)).err().map(|payload| panic_text(&*payload))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,7 +100,8 @@ struct TerminatedObserver {
 
 impl Actor for TerminatedObserver {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
-    let check = || catch_unwind(AssertUnwindSafe(|| self.target.is_terminated())).map_err(panic_text);
+    let check =
+      || catch_unwind(AssertUnwindSafe(|| self.target.is_terminated())).map_err(|payload| panic_text(&*payload));
     let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(check).join().unwrap()) } else { check() };
     self.observed.lock().unwrap().push(result);
   }

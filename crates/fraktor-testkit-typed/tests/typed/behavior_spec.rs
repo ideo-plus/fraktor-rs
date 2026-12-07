@@ -213,18 +213,18 @@ struct Setup<'a> {
 }
 
 impl Setup<'_> {
-  fn check_signal(mut self, signal: Signal) -> Self {
-    self.kit.signal(&signal);
+  fn check_signal(mut self, signal: &Signal) -> Self {
+    self.kit.signal(signal);
     assert_eq!(self.init.inbox.receive_all(), vec![Event::ReceivedSignal(signal.clone())], "{}", self.init.variant);
-    self.init.aux.check_signal(&signal, self.init.variant);
+    self.init.aux.check_signal(signal, self.init.variant);
     self
   }
 
-  fn check(mut self, command: Command) -> Self {
+  fn check(mut self, command: &Command) -> Self {
     self.kit.run(command.clone());
     let expected = command.expected_response(self.kit.context_mut());
     assert_eq!(self.init.inbox.receive_all(), expected, "{}", self.init.variant);
-    self.init.aux.check_command(&command, self.init.variant);
+    self.init.aux.check_command(command, self.init.variant);
     self
   }
 }
@@ -239,7 +239,7 @@ fn on_command(
   monitor: &ActorRef<Event>,
   state: State,
   ctx: &mut dyn ActorContext<Command>,
-  message: Command,
+  message: &Command,
   rebuild: fn(ActorRef<Event>, State) -> Behavior<Command>,
 ) -> Behavior<Command> {
   match message {
@@ -274,7 +274,9 @@ fn on_command(
 fn with_signal(monitor: ActorRef<Event>, state: State) -> Behavior<Command> {
   let signal_monitor = monitor.clone();
   Behaviors::receive_with_signal(
-    move |ctx: &mut dyn ActorContext<Command>, message: Command| on_command(&monitor, state, ctx, message, with_signal),
+    move |ctx: &mut dyn ActorContext<Command>, message: Command| {
+      on_command(&monitor, state, ctx, &message, with_signal)
+    },
     move |_ctx: &mut dyn ActorContext<Command>, signal: &Signal| {
       signal_monitor.tell(Event::ReceivedSignal(signal.clone()));
       Behaviors::same()
@@ -284,7 +286,7 @@ fn with_signal(monitor: ActorRef<Event>, state: State) -> Behavior<Command> {
 
 fn without_signal(monitor: ActorRef<Event>, state: State) -> Behavior<Command> {
   Behaviors::receive(move |ctx: &mut dyn ActorContext<Command>, message: Command| {
-    on_command(&monitor, state, ctx, message, without_signal)
+    on_command(&monitor, state, ctx, &message, without_signal)
   })
 }
 
@@ -404,7 +406,7 @@ fn intercept(monitor: ActorRef<Event>) -> (Behavior<Command>, Aux) {
 #[test]
 fn lifecycle_must_react_to_post_stop() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check_signal(Signal::PostStop);
+    init.mk_ctx().check_signal(&Signal::PostStop);
   });
 }
 
@@ -412,7 +414,7 @@ fn lifecycle_must_react_to_post_stop() {
 #[test]
 fn lifecycle_must_react_to_post_stop_after_a_message() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check(Command::GetSelf).check_signal(Signal::PostStop);
+    init.mk_ctx().check(&Command::GetSelf).check_signal(&Signal::PostStop);
   });
 }
 
@@ -420,7 +422,7 @@ fn lifecycle_must_react_to_post_stop_after_a_message() {
 #[test]
 fn lifecycle_must_react_to_pre_restart() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check_signal(Signal::PreRestart);
+    init.mk_ctx().check_signal(&Signal::PreRestart);
   });
 }
 
@@ -428,7 +430,7 @@ fn lifecycle_must_react_to_pre_restart() {
 #[test]
 fn lifecycle_must_react_to_pre_restart_after_a_message() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check(Command::GetSelf).check_signal(Signal::PreRestart);
+    init.mk_ctx().check(&Command::GetSelf).check_signal(&Signal::PreRestart);
   });
 }
 
@@ -436,7 +438,7 @@ fn lifecycle_must_react_to_pre_restart_after_a_message() {
 #[test]
 fn lifecycle_must_react_to_terminated() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check_signal(terminated());
+    init.mk_ctx().check_signal(&terminated());
   });
 }
 
@@ -444,7 +446,7 @@ fn lifecycle_must_react_to_terminated() {
 #[test]
 fn lifecycle_must_react_to_terminated_after_a_message() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check(Command::GetSelf).check_signal(terminated());
+    init.mk_ctx().check(&Command::GetSelf).check_signal(&terminated());
   });
 }
 
@@ -452,7 +454,7 @@ fn lifecycle_must_react_to_terminated_after_a_message() {
 #[test]
 fn lifecycle_must_react_to_a_message_after_terminated() {
   for_each_variant(Suite::Lifecycle, |init| {
-    init.mk_ctx().check_signal(terminated()).check(Command::GetSelf);
+    init.mk_ctx().check_signal(&terminated()).check(&Command::GetSelf);
   });
 }
 
@@ -460,7 +462,7 @@ fn lifecycle_must_react_to_a_message_after_terminated() {
 #[test]
 fn messages_must_react_to_two_messages() {
   for_each_variant(Suite::Messages, |init| {
-    init.mk_ctx().check(Command::Ping).check(Command::Ping);
+    init.mk_ctx().check(&Command::Ping).check(&Command::Ping);
   });
 }
 
@@ -468,7 +470,7 @@ fn messages_must_react_to_two_messages() {
 #[test]
 fn messages_must_react_to_a_message_after_missing_one() {
   for_each_variant(Suite::Messages, |init| {
-    init.mk_ctx().check(Command::Miss).check(Command::Ping);
+    init.mk_ctx().check(&Command::Miss).check(&Command::Ping);
   });
 }
 
@@ -476,7 +478,7 @@ fn messages_must_react_to_a_message_after_missing_one() {
 #[test]
 fn messages_must_react_to_a_message_after_ignoring_one() {
   for_each_variant(Suite::Messages, |init| {
-    init.mk_ctx().check(Command::Ignore).check(Command::Ping);
+    init.mk_ctx().check(&Command::Ignore).check(&Command::Ping);
   });
 }
 
@@ -508,7 +510,7 @@ fn stopping_must_stop() {
 #[test]
 fn becoming_must_be_in_state_a() {
   for_each_variant(Suite::Become, |init| {
-    init.mk_ctx().check(Command::GetState(State::A));
+    init.mk_ctx().check(&Command::GetState(State::A));
   });
 }
 
@@ -516,7 +518,7 @@ fn becoming_must_be_in_state_a() {
 #[test]
 fn becoming_must_switch_to_state_b() {
   for_each_variant(Suite::Become, |init| {
-    init.mk_ctx().check(Command::Swap).check(Command::GetState(State::B));
+    init.mk_ctx().check(&Command::Swap).check(&Command::GetState(State::B));
   });
 }
 
@@ -524,7 +526,7 @@ fn becoming_must_switch_to_state_b() {
 #[test]
 fn becoming_must_switch_back_to_state_a() {
   for_each_variant(Suite::Become, |init| {
-    init.mk_ctx().check(Command::Swap).check(Command::Swap).check(Command::GetState(State::A));
+    init.mk_ctx().check(&Command::Swap).check(&Command::Swap).check(&Command::GetState(State::A));
   });
 }
 
@@ -532,7 +534,7 @@ fn becoming_must_switch_back_to_state_a() {
 #[test]
 fn become_with_lifecycle_must_react_to_post_stop_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check_signal(Signal::PostStop);
+    init.mk_ctx().check(&Command::Swap).check_signal(&Signal::PostStop);
   });
 }
 
@@ -540,7 +542,7 @@ fn become_with_lifecycle_must_react_to_post_stop_after_swap() {
 #[test]
 fn become_with_lifecycle_must_react_to_post_stop_after_a_message_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check(Command::GetSelf).check_signal(Signal::PostStop);
+    init.mk_ctx().check(&Command::Swap).check(&Command::GetSelf).check_signal(&Signal::PostStop);
   });
 }
 
@@ -548,7 +550,7 @@ fn become_with_lifecycle_must_react_to_post_stop_after_a_message_after_swap() {
 #[test]
 fn become_with_lifecycle_must_react_to_pre_restart_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check_signal(Signal::PreRestart);
+    init.mk_ctx().check(&Command::Swap).check_signal(&Signal::PreRestart);
   });
 }
 
@@ -556,7 +558,7 @@ fn become_with_lifecycle_must_react_to_pre_restart_after_swap() {
 #[test]
 fn become_with_lifecycle_must_react_to_pre_restart_after_a_message_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check(Command::GetSelf).check_signal(Signal::PreRestart);
+    init.mk_ctx().check(&Command::Swap).check(&Command::GetSelf).check_signal(&Signal::PreRestart);
   });
 }
 
@@ -564,7 +566,7 @@ fn become_with_lifecycle_must_react_to_pre_restart_after_a_message_after_swap() 
 #[test]
 fn become_with_lifecycle_must_react_to_terminated_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check_signal(terminated());
+    init.mk_ctx().check(&Command::Swap).check_signal(&terminated());
   });
 }
 
@@ -572,7 +574,7 @@ fn become_with_lifecycle_must_react_to_terminated_after_swap() {
 #[test]
 fn become_with_lifecycle_must_react_to_terminated_after_a_message_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check(Command::GetSelf).check_signal(terminated());
+    init.mk_ctx().check(&Command::Swap).check(&Command::GetSelf).check_signal(&terminated());
   });
 }
 
@@ -580,7 +582,7 @@ fn become_with_lifecycle_must_react_to_terminated_after_a_message_after_swap() {
 #[test]
 fn become_with_lifecycle_must_react_to_a_message_after_terminated_after_swap() {
   for_each_variant(Suite::BecomeWithLifecycle, |init| {
-    init.mk_ctx().check(Command::Swap).check_signal(terminated()).check(Command::GetSelf);
+    init.mk_ctx().check(&Command::Swap).check_signal(&terminated()).check(&Command::GetSelf);
   });
 }
 
@@ -588,7 +590,7 @@ fn become_with_lifecycle_must_react_to_a_message_after_terminated_after_swap() {
 #[test]
 fn reuse_must_be_reusable() {
   for_each_variant(Suite::Reuse, |init| {
-    init.mk_ctx().check(Command::GetState(State::A)).check(Command::Swap).check(Command::GetState(State::B));
-    init.mk_ctx().check(Command::GetState(State::A)).check(Command::Swap).check(Command::GetState(State::B));
+    init.mk_ctx().check(&Command::GetState(State::A)).check(&Command::Swap).check(&Command::GetState(State::B));
+    init.mk_ctx().check(&Command::GetState(State::A)).check(&Command::Swap).check(&Command::GetState(State::B));
   });
 }

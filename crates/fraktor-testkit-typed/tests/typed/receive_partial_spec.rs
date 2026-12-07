@@ -46,7 +46,7 @@ fn an_immutable_partial_must_correctly_install_the_receive_message_handler() {
   probe.expect_no_message();
 
   actor.tell(Command::Command2);
-  probe.expect_message(Command::Command2);
+  probe.expect_message(&Command::Command2);
 }
 
 #[test]
@@ -66,5 +66,5 @@ fn an_immutable_partial_must_correctly_install_the_receive_handler() {
   probe.expect_no_message();
 
   actor.tell(Command::Command2);
-  probe.expect_message(Command::Command2);
+  probe.expect_message(&Command::Command2);
 }

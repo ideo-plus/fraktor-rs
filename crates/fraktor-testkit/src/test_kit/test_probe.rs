@@ -111,19 +111,19 @@ impl TestProbe {
   /// Starts a child of the probe's test actor with a generated name and the
   /// stopping strategy, corresponding to Pekko's `childActorOf(props)`.
   pub fn child_actor_of(&mut self, props: Props) -> ActorRef {
-    self.base.child_actor_of(props, None, SupervisorStrategy::stopping_strategy())
+    self.base.child_actor_of(props, None, &SupervisorStrategy::stopping_strategy())
   }
 
   /// Starts a child of the probe's test actor with `name` and the stopping
   /// strategy.
   pub fn child_actor_of_named(&mut self, props: Props, name: &str) -> ActorRef {
-    self.base.child_actor_of(props, Some(name), SupervisorStrategy::stopping_strategy())
+    self.base.child_actor_of(props, Some(name), &SupervisorStrategy::stopping_strategy())
   }
 
   /// Starts a child of the probe's test actor with `strategy`.
   ///
   /// Mirrors `TestKitBase.childActorOf(props, supervisorStrategy)`.
-  pub fn child_actor_of_with_supervisor(&mut self, props: Props, strategy: SupervisorStrategy) -> ActorRef {
+  pub fn child_actor_of_with_supervisor(&mut self, props: Props, strategy: &SupervisorStrategy) -> ActorRef {
     self.base.child_actor_of(props, None, strategy)
   }
 

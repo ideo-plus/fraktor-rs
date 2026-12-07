@@ -139,7 +139,7 @@ fn make_kit(verbose: bool) -> (MetricsKit, Arc<Mutex<Vec<u8>>>) {
     reporters: vec![MetricsReporterKind::Console],
     console: ConsoleReporterSettings { scheduled_report_interval: Duration::ZERO, verbose },
   };
-  let kit = MetricsKit::with_output(settings, Box::new(SharedBuffer { inner: Arc::clone(&buffer) }));
+  let kit = MetricsKit::with_output(&settings, Box::new(SharedBuffer { inner: Arc::clone(&buffer) }));
   (kit, buffer)
 }
 

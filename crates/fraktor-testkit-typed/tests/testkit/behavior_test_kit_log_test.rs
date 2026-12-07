@@ -140,7 +140,7 @@ fn actor_context_adapter_log_is_noop_in_running_system() {
   }));
 
   actor.tell("ok");
-  probe.expect_message("ok");
+  probe.expect_message(&"ok");
 }
 
 // A child of the stubbed context starts on its own actor thread, so its

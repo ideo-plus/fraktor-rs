@@ -290,7 +290,7 @@ impl World {
     *self.script.lock().unwrap() = Answers { p, user };
   }
 
-  fn fail(&mut self, target: ActorRef) {
+  fn fail(&mut self, target: &ActorRef) {
     target.tell("fail", self.system.dead_letters());
     self.system.run_until_idle();
   }
@@ -301,11 +301,12 @@ impl World {
       | Action::FailC(pd, ud) => {
         self.answer(*pd, *ud);
         let c = self.c.lock().unwrap().clone().expect("c was started");
-        self.fail(c);
+        self.fail(&c);
       },
       | Action::FailP(ud) => {
         self.answer(Answer::Restart, *ud);
-        self.fail(self.p.clone());
+        let p = self.p.clone();
+        self.fail(&p);
       },
       | Action::StopP => {
         self.system.stop(&self.p);

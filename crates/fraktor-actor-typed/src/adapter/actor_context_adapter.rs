@@ -116,7 +116,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let props = behavior.classic_props();
     let child = match name {
       | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
-      | None => self.classic.actor_of_with_strategy(props, SupervisorStrategy::stopping_strategy()),
+      | None => self.classic.actor_of_with_strategy(props, &SupervisorStrategy::stopping_strategy()),
     };
     ActorRef::new(Arc::new(ErasedClassicRef::new(child, self.classic.dead_letters(), behavior.tell_classic())))
   }

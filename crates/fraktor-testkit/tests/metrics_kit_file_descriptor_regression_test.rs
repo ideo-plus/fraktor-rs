@@ -138,7 +138,7 @@ fn assert_average(kit: &MetricsKit, name: &str, value: f64) {
   assert_eq!(gauge.value(), value);
 }
 
-fn assert_writer_error<const FLUSH: bool>(error: io::Error, marker: u8) {
+fn assert_writer_error<const FLUSH: bool>(error: &io::Error, marker: u8) {
   assert_eq!(error.kind(), io::ErrorKind::Unsupported);
   assert_eq!(error.to_string(), FAULT_MESSAGE);
   let original = error.get_ref().and_then(|inner| inner.downcast_ref::<WriterError<FLUSH>>());
@@ -171,7 +171,7 @@ fn assert_no_reports_after_shutdown(kit: &MetricsKit, events: &mpsc::Receiver<Ev
 fn direct_and_manual_reports_stop_at_write_failure_and_leave_the_prefix_for_retry() {
   let output = Output::with_fault(FailOnce::WriteAt(7));
   let captured = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   register_average(&kit, "healthy", 42);
   let metrics = kit.registered_metrics();
   let reporter = ConsoleReporter::new(false);
@@ -180,7 +180,7 @@ fn direct_and_manual_reports_stop_at_write_failure_and_leave_the_prefix_for_retr
   let mut direct = Output::with_fault(FailOnce::WriteAt(7));
 
   let error = reporter.report(&metrics, &mut direct).expect_err("write stops reporting");
-  assert_writer_error::<false>(error, 17);
+  assert_writer_error::<false>(&error, 17);
   let capture = direct.capture.lock().expect("direct capture");
   assert_eq!(capture.bytes, whole[..7]);
   assert_eq!(capture.flushes, 0);
@@ -202,7 +202,7 @@ fn direct_and_manual_reports_stop_at_write_failure_and_leave_the_prefix_for_retr
 fn flush_failure_preserves_the_full_report_and_the_original_error() {
   let output = Output::with_fault(FailOnce::Flush);
   let captured = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   register_average(&kit, "healthy", 42);
   let metrics = kit.registered_metrics();
   let reporter = ConsoleReporter::new(false);
@@ -211,7 +211,7 @@ fn flush_failure_preserves_the_full_report_and_the_original_error() {
   let mut direct = Output::with_fault(FailOnce::Flush);
 
   let error = reporter.report(&metrics, &mut direct).expect_err("flush stops reporting");
-  assert_writer_error::<true>(error, 23);
+  assert_writer_error::<true>(&error, 23);
   let capture = direct.capture.lock().expect("direct capture");
   assert_eq!(capture.bytes, whole);
   assert_eq!(capture.flushes, 1);
@@ -227,7 +227,7 @@ fn flush_failure_preserves_the_full_report_and_the_original_error() {
 fn report_and_clear_clears_after_write_failure_and_omits_key_on_next_report() {
   let output = Output::with_fault(FailOnce::WriteAt(0));
   let captured = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   register_average(&kit, "healthy", 42);
 
   kit.report_and_clear_metrics();
@@ -249,7 +249,7 @@ fn report_and_clear_clears_after_write_failure_and_omits_key_on_next_report() {
 fn report_and_clear_clears_after_flush_failure_and_omits_key_on_next_report() {
   let output = Output::with_fault(FailOnce::Flush);
   let captured = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   register_average(&kit, "healthy", 42);
   let mut whole = Vec::new();
   ConsoleReporter::new(false).report(&kit.registered_metrics(), &mut whole).expect("uninterrupted report");
@@ -296,7 +296,7 @@ fn assert_report_and_clear_shares_the_gauge(fault: Option<FailOnce>) {
     ..Output::default()
   };
   let capture = Arc::clone(&output.capture);
-  let kit = Arc::new(MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output)));
+  let kit = Arc::new(MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output)));
   let same = MetricKey::from_string("same");
   let original = kit.average_gauge(&same).expect("original gauge");
   original.add(11);
@@ -344,7 +344,7 @@ fn output_failure_during_clear_removes_explicit_replacement_too() {
     let (writing_tx, writing_rx) = mpsc::channel();
     let (registered_tx, registered_rx) = mpsc::channel();
     let kit = Arc::new(MetricsKit::with_output(
-      MetricsKitSettings::default(),
+      &MetricsKitSettings::default(),
       Box::new(Output {
         on_write: Some(Box::new(move || {
           writing_tx.send(()).expect("first write");
@@ -376,7 +376,7 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
   let (writing_tx, writing_rx) = mpsc::channel();
   let (registered_tx, registered_rx) = mpsc::channel();
   let kit = Arc::new(MetricsKit::with_output(
-    MetricsKitSettings::default(),
+    &MetricsKitSettings::default(),
     Box::new(Output {
       on_write: Some(Box::new(move || {
         writing_tx.send(()).expect("first write");
@@ -412,7 +412,7 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
 fn timer_formatting_failure_stops_after_ops_per_second_and_clear_restores() {
   let output = Output::default();
   let captured = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   let key = MetricKey::from_string("active-zero-ops");
   kit
     .timed_with_known_ops(&key, 0, || {
@@ -447,7 +447,7 @@ fn scheduled_reports_continue_after_write_and_flush_failures() {
     let (events_tx, events_rx) = mpsc::channel();
     let output = Output { events: Some(events_tx), ..Output::with_fault(fault) };
     let captured = Arc::clone(&output.capture);
-    let kit = MetricsKit::with_output(scheduled_settings(), Box::new(output));
+    let kit = MetricsKit::with_output(&scheduled_settings(), Box::new(output));
     register_average(&kit, "scheduled", 42);
 
     assert_eq!(events_rx.recv_timeout(DEADLINE).expect("scheduled failure"), event);
@@ -463,7 +463,7 @@ fn scheduled_reports_continue_after_write_and_flush_failures() {
 fn scheduled_reports_continue_after_timer_formatting_failure() {
   let (output, at_error_line, resume, reports) = pause_at(format!("ops/s = -0.00{NL}"));
   let captured = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(scheduled_settings(), Box::new(output));
+  let kit = MetricsKit::with_output(&scheduled_settings(), Box::new(output));
   let key = MetricKey::from_string("active-zero-ops");
   kit
     .timed_with_known_ops(&key, 0, || {
@@ -494,7 +494,7 @@ mod child {
   const FD_MAX_BANNER: &str = "-- FileDescriptorMetricSet$$anon$2 ---------------------------------------------";
   const FD_RATIO_BANNER: &str = "-- FileDescriptorRatioGauge ----------------------------------------------------";
 
-  fn fd_kit(output: Output, settings: MetricsKitSettings) -> MetricsKit {
+  fn fd_kit(output: Output, settings: &MetricsKitSettings) -> MetricsKit {
     let kit = MetricsKit::with_output(settings, Box::new(output));
     kit.measure_file_descriptors(&MetricKey::from_string("sample")).expect("register FD gauges");
     kit
@@ -561,7 +561,7 @@ mod child {
   #[test]
   fn direct_report_keeps_the_os_error_after_writing_the_failed_gauge_key() {
     in_child("child::direct_report_keeps_the_os_error_after_writing_the_failed_gauge_key", || {
-      let kit = fd_kit(Output::default(), MetricsKitSettings::default());
+      let kit = fd_kit(Output::default(), &MetricsKitSettings::default());
       let metrics = kit.registered_metrics();
       let mut output = Output::default();
       let reporter = ConsoleReporter::new(false);
@@ -578,7 +578,7 @@ mod child {
   #[test]
   fn ratio_only_report_returns_the_open_error_even_with_a_zero_limit() {
     in_child("child::ratio_only_report_returns_the_open_error_even_with_a_zero_limit", || {
-      let kit = fd_kit(Output::default(), MetricsKitSettings::default());
+      let kit = fd_kit(Output::default(), &MetricsKitSettings::default());
       let mut metrics = kit.registered_metrics();
       metrics.retain(|key, _| key == FD_RATIO);
       let mut output = Output::default();
@@ -598,7 +598,7 @@ mod child {
     in_child("child::manual_output_and_clear_use_the_fd_failure_position", || {
       let output = Output::default();
       let captured = Arc::clone(&output.capture);
-      let kit = fd_kit(output, MetricsKitSettings::default());
+      let kit = fd_kit(output, &MetricsKitSettings::default());
       let keys = || kit.registered_metrics().into_keys().collect::<Vec<_>>();
       let restore = RestoreLimit::exhaust();
 
@@ -630,14 +630,14 @@ mod child {
       let prefix = prefix.strip_suffix(NL).expect("the complete key line ends with a newline");
       let output = Output::with_fault(FailOnce::WriteAt(prefix.len()));
       let captured = Arc::clone(&output.capture);
-      let kit = fd_kit(output, MetricsKitSettings::default());
+      let kit = fd_kit(output, &MetricsKitSettings::default());
       let mut direct = Output::with_fault(FailOnce::WriteAt(prefix.len()));
       let _restore = RestoreLimit::exhaust();
 
       let error = ConsoleReporter::new(false)
         .report(&kit.registered_metrics(), &mut direct)
         .expect_err("the writer failed before completing the key line");
-      assert_writer_error::<false>(error, 17);
+      assert_writer_error::<false>(&error, 17);
       assert_same_prefix(&direct.capture.lock().expect("direct capture"), prefix);
 
       kit.report_metrics().expect("manual reporting suppresses the earlier write failure");
@@ -656,7 +656,7 @@ mod child {
       for (offset, expected_prefix) in [(0, ""), (key_prefix.len(), key_prefix)] {
         let output = Output::with_fault(FailOnce::WriteAt(offset));
         let captured = Arc::clone(&output.capture);
-        let kit = fd_kit(output, MetricsKitSettings::default());
+        let kit = fd_kit(output, &MetricsKitSettings::default());
 
         kit.report_and_clear_metrics();
 
@@ -673,7 +673,7 @@ mod child {
       let settings = MetricsKitSettings { reporters: Vec::new(), ..MetricsKitSettings::default() };
       let output = Output::default();
       let captured = Arc::clone(&output.capture);
-      let kit = fd_kit(output, settings);
+      let kit = fd_kit(output, &settings);
       let _restore = RestoreLimit::exhaust();
 
       kit.report_metrics().expect("manual report without a reporter");
@@ -689,7 +689,7 @@ mod child {
       let (output, at_error_line, resume, reports) = pause_at(format!("  {FD_OPEN}{NL}"));
       let captured = Arc::clone(&output.capture);
       let restore = RestoreLimit::exhaust();
-      let kit = fd_kit(output, scheduled_settings());
+      let kit = fd_kit(output, &scheduled_settings());
 
       at_error_line.recv_timeout(DEADLINE).expect("the failed FD key line was written");
       let end_of_failure = {
@@ -753,7 +753,7 @@ fn unsupported_platform_reports_each_gauge_separately() {
 
   let output = Output::default();
   let capture = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   kit.measure_file_descriptors(&MetricKey::from_string("sample")).expect("register FD gauges");
   assert_eq!(
     kit.report_metrics().expect_err("an unsupported count stops the manual report").kind(),

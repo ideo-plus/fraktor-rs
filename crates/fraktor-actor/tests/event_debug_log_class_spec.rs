@@ -112,7 +112,7 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
   let child = spec
     .system()
     .downgrade()
-    .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&parent, Props::empty(), Some("child"), &SupervisorStrategy::default_strategy())
     .unwrap();
   let router = Props::empty().with_router(RouterConfig::new(PoolKind::Broadcast, 2));
   let head = spec.system_mut().actor_of(router);
@@ -304,11 +304,11 @@ fn actor_event_bus_watch_removal_and_termination_debug_keep_class_zero() {
   let registered = format!("registered watch for {path} in bus");
   let unregistered = format!("unregistered watch of {path} in bus");
 
-  assert!(bus.subscribe(target.clone(), classifier.clone()));
+  assert!(bus.subscribe(&target, &classifier));
   expect_zero_class_logs(&mut spec, &[&registered]);
   assert!(bus.unsubscribe(&target, &classifier));
   expect_zero_class_logs(&mut spec, &[&unregistered]);
-  assert!(bus.subscribe(target.clone(), classifier));
+  assert!(bus.subscribe(&target, &classifier));
   expect_zero_class_logs(&mut spec, &[&registered]);
   target.tell(PoisonPill, spec.test_actor());
   expect_zero_class_logs(

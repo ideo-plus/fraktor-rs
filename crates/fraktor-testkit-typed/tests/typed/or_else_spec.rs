@@ -59,7 +59,7 @@ mod composition_with_function {
       | Some(reply_to) => {
         let new_counters = updated(&counters, key);
         reply_to.tell(Pong(new_counters[key]));
-        ping(new_counters)
+        ping(&new_counters)
       },
       | None => Behaviors::unhandled(),
     })
@@ -80,17 +80,17 @@ mod composition_with_function {
     }
   }
 
-  pub(super) fn ping(counters: Counters) -> Behavior<Ping> {
+  pub(super) fn ping(counters: &Counters) -> Behavior<Ping> {
     let ping_handlers = vec![
-      handler(&counters, "ping1", |command| match command {
+      handler(counters, "ping1", |command| match command {
         | Ping::Ping1(reply_to) => Some(reply_to),
         | _ => None,
       }),
-      handler(&counters, "ping2", |command| match command {
+      handler(counters, "ping2", |command| match command {
         | Ping::Ping2(reply_to) => Some(reply_to),
         | _ => None,
       }),
-      handler(&counters, "ping3", |command| match command {
+      handler(counters, "ping3", |command| match command {
         | Ping::Ping3(reply_to) => Some(reply_to),
         | _ => None,
       }),
@@ -115,7 +115,7 @@ mod composition_with_partial_function {
       let reply_to = select(command)?;
       let new_counters = updated(&counters, key);
       reply_to.tell(Pong(new_counters[key]));
-      Some(ping(new_counters))
+      Some(ping(&new_counters))
     })
   }
 
@@ -127,17 +127,17 @@ mod composition_with_partial_function {
     }
   }
 
-  pub(super) fn ping(counters: Counters) -> Behavior<Ping> {
+  pub(super) fn ping(counters: &Counters) -> Behavior<Ping> {
     let ping_handlers = vec![
-      handler(&counters, "ping1", |command| match command {
+      handler(counters, "ping1", |command| match command {
         | Ping::Ping1(reply_to) => Some(reply_to),
         | _ => None,
       }),
-      handler(&counters, "ping2", |command| match command {
+      handler(counters, "ping2", |command| match command {
         | Ping::Ping2(reply_to) => Some(reply_to),
         | _ => None,
       }),
-      handler(&counters, "ping3", |command| match command {
+      handler(counters, "ping3", |command| match command {
         | Ping::Ping3(reply_to) => Some(reply_to),
         | _ => None,
       }),
@@ -266,13 +266,13 @@ fn test_first_matching(behavior: Behavior<Ping>) {
 // Behavior that is composed must "use first matching function".
 #[test]
 fn behavior_that_is_composed_must_use_first_matching_function() {
-  test_first_matching(composition_with_function::ping(Counters::new()));
+  test_first_matching(composition_with_function::ping(&Counters::new()));
 }
 
 // Behavior that is composed must "use first matching partial function".
 #[test]
 fn behavior_that_is_composed_must_use_first_matching_partial_function() {
-  test_first_matching(composition_with_partial_function::ping(Counters::new()));
+  test_first_matching(composition_with_partial_function::ping(&Counters::new()));
 }
 
 // Behavior that is composed must "use first matching behavior via delegating interceptor".

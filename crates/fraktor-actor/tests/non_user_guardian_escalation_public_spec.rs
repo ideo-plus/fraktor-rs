@@ -76,7 +76,7 @@ impl Actor for Probe {
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(command) = message.downcast_ref::<SpawnChild>() {
-      let child = context.actor_of_with_strategy(command.props.clone(), command.strategy.clone());
+      let child = context.actor_of_with_strategy(command.props.clone(), &command.strategy);
       *command.child.lock().unwrap() = Some(child);
     } else if let Some(cause) = message.downcast_ref::<FailureSentinel>() {
       std::panic::panic_any(cause.clone());
@@ -124,7 +124,7 @@ fn exercise(system_branch: bool, relay: bool, initialize: bool) {
 
   let weak = system.downgrade();
   let sibling = weak
-    .try_spawn_child(&guardian, props(&trace, None), Some("sibling"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&guardian, props(&trace, None), Some("sibling"), &SupervisorStrategy::default_strategy())
     .unwrap();
   let unrelated = system.actor_of_named(props(&trace, None), "unrelated").unwrap();
   system.run_until_idle();
@@ -133,7 +133,7 @@ fn exercise(system_branch: bool, relay: bool, initialize: bool) {
   let failing_props = props(&trace, initialize.then(|| cause.clone()));
   let outside = escalate(&trace, "outer");
   let (subject, failing, inner_sibling) = if relay {
-    let parent = weak.try_spawn_child(&guardian, props(&trace, None), Some("relay"), outside).unwrap();
+    let parent = weak.try_spawn_child(&guardian, props(&trace, None), Some("relay"), &outside).unwrap();
     system.run_until_idle();
     let healthy = Arc::new(Mutex::new(None));
     parent.tell(
@@ -155,7 +155,7 @@ fn exercise(system_branch: bool, relay: bool, initialize: bool) {
     let failing = child.lock().unwrap().clone().expect("relay created the failing child");
     (parent, failing, Some(healthy_ref))
   } else {
-    let failing = weak.try_spawn_child(&guardian, failing_props, Some("failing"), outside).unwrap();
+    let failing = weak.try_spawn_child(&guardian, failing_props, Some("failing"), &outside).unwrap();
     system.run_until_idle();
     (failing.clone(), failing, None)
   };
@@ -306,7 +306,7 @@ fn exercise_post_restart(system_branch: bool) {
   let payload = Arc::new(Mutex::new(Some(token.clone())));
   let child = system
     .downgrade()
-    .try_spawn_child(&guardian, Props::new(move || FailsAfterRestart(payload.clone())), Some("child"), strategy)
+    .try_spawn_child(&guardian, Props::new(move || FailsAfterRestart(payload.clone())), Some("child"), &strategy)
     .unwrap();
   system.run_until_idle();
   child.tell("restart", system.dead_letters());

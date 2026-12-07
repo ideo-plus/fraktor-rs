@@ -128,7 +128,7 @@ impl WeakActorSystem {
     parent: &ActorRef,
     props: Props,
     name: Option<&str>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
   ) -> ActorRef {
     match self.try_spawn_child(parent, props, name, strategy) {
       | Ok(child) => child,
@@ -161,7 +161,7 @@ impl WeakActorSystem {
     parent: &ActorRef,
     props: Props,
     name: Option<&str>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
   ) -> Result<ActorRef, ActorCreationError> {
     Executor::lend(&self.upgrade(), |executor| executor.try_spawn_child_from_weak(parent, props, name, strategy))
   }
@@ -252,7 +252,7 @@ impl WeakActorSystem {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
+    reply: &crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
@@ -264,7 +264,7 @@ impl WeakActorSystem {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
+    reply: &crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
   }

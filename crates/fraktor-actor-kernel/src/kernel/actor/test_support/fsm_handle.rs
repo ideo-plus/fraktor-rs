@@ -425,7 +425,7 @@ impl<S, D> FsmHandle<S, D> {
       stop_reason,
       reply: reply.clone(),
     });
-    let request = match system.run_sync_set_state_on_suspended(&actor_ref, request, reply.clone()) {
+    let request = match system.run_sync_set_state_on_suspended(&actor_ref, request, &reply) {
       | Ok(result) => return result,
       | Err(request) => request,
     };
@@ -435,7 +435,7 @@ impl<S, D> FsmHandle<S, D> {
     let acknowledged = ack.clone();
     let predicate = move || acknowledged.load(portable_atomic::Ordering::Acquire);
     drive_until(&predicate);
-    system.run_sync_set_state(&actor_ref, &ack, request, reply)
+    system.run_sync_set_state(&actor_ref, &ack, request, &reply)
   }
 
   /// Records that the machine processed the control message of

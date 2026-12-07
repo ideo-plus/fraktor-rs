@@ -84,9 +84,9 @@ impl<S: ReplySink> TemporaryReply<S> {
   /// held. A `Watch` that reaches an address that has ended is answered at once
   /// (L635-641), and a `DeathWatchNotification` reaches the address as
   /// `Terminated` whatever its state (L634).
-  pub(crate) fn route_system_message(reply: Option<&Self>, message: SystemMessage, recipient: ActorRef) {
+  pub(crate) fn route_system_message(reply: Option<&Self>, message: SystemMessage, recipient: &ActorRef) {
     match message {
-      | SystemMessage::Watch { watchee, watcher } if watchee == recipient && watcher != recipient => {
+      | SystemMessage::Watch { watchee, watcher } if watchee == *recipient && watcher != *recipient => {
         if !reply.is_some_and(|reply| reply.add_watcher(&watchee, &watcher)) {
           let mut notice = || watchee.notify_temporary_reply_termination(&watcher);
           match reply {
@@ -95,7 +95,7 @@ impl<S: ReplySink> TemporaryReply<S> {
           }
         }
       },
-      | SystemMessage::Unwatch { watchee, watcher } if watchee == recipient && watcher != recipient => {
+      | SystemMessage::Unwatch { watchee, watcher } if watchee == *recipient && watcher != *recipient => {
         if let Some(reply) = reply {
           reply.remove_watcher(&watcher);
         }

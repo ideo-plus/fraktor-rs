@@ -719,7 +719,7 @@ impl WaitingDecision {
     let (child, calling_thread_child) = match kind {
       | ChildKind::Plain => {
         let strategy = SupervisorStrategy::one_for_one(10).with_logging_enabled(false);
-        (spec.system().downgrade().spawn_child(&fsm.actor_ref(), Props::new(|| Idle), Some("child"), strategy), None)
+        (spec.system().downgrade().spawn_child(&fsm.actor_ref(), Props::new(|| Idle), Some("child"), &strategy), None)
       },
       | ChildKind::CallingThread => {
         let child = TestFsmRef::with_supervisor(spec.system_mut(), idle_fsm, &fsm.actor_ref());

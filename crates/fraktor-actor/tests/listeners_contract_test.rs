@@ -54,7 +54,7 @@ impl Actor for Broadcaster {
       return;
     }
     if let Some(custom) = message.downcast_ref::<GossipWithSender>() {
-      self.subscribers.broadcast_with_sender(custom.payload, custom.sender.clone());
+      self.subscribers.broadcast_with_sender(custom.payload, &custom.sender);
       return;
     }
     if let Some(text) = message.downcast_ref::<&'static str>() {

@@ -133,7 +133,7 @@ impl World {
     Self { system, log, tester }
   }
 
-  fn spawn(&mut self, factory: fn(Log) -> Fsm<u8, u32>, strategy: SupervisorStrategy) -> ActorRef {
+  fn spawn(&mut self, factory: fn(Log) -> Fsm<u8, u32>, strategy: &SupervisorStrategy) -> ActorRef {
     let log = self.log.clone();
     let props = Props::new(move || factory(log.clone()));
     let path =
@@ -208,7 +208,7 @@ fn restarting() -> SupervisorStrategy {
 #[test]
 fn a_shutdown_stop_from_a_state_function_reaches_the_handler() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "shutdown");
   assert!(world.system.is_actor_terminated(&fsm));
   assert_eq!(world.lines(), [stopped("Shutdown", 1, 0)]);
@@ -219,7 +219,7 @@ fn a_shutdown_stop_from_a_state_function_reaches_the_handler() {
 #[test]
 fn a_plain_stop_reaches_the_handler_with_normal_in_the_state_it_stopped_in() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "bump");
   world.send(&fsm, "go");
   world.send(&fsm, "back");
@@ -232,7 +232,7 @@ fn a_plain_stop_reaches_the_handler_with_normal_in_the_state_it_stopped_in() {
 #[test]
 fn a_failure_stop_logs_the_error_before_the_handler_with_the_new_data() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "fail-with-data");
   assert_eq!(world.lines(), ["error boom", &stopped("Failure(boom)", 1, 77)]);
 }
@@ -242,7 +242,7 @@ fn a_failure_stop_logs_the_error_before_the_handler_with_the_new_data() {
 #[test]
 fn a_stop_replies_first_and_tells_no_listener() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   fsm.tell(SubscribeTransitionCallBack(world.tester.clone()), world.tester.clone());
   world.system.run_until_idle();
   world.send(&fsm, "bye");
@@ -256,7 +256,7 @@ fn a_stop_replies_first_and_tells_no_listener() {
 #[test]
 fn a_missing_state_calls_the_handler_once_and_keeps_the_reason() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "miss");
   assert!(!world.system.is_actor_terminated(&fsm), "the machine keeps running");
   fsm.tell(SubscribeTransitionCallBack(world.tester.clone()), world.tester.clone());
@@ -274,7 +274,7 @@ fn a_missing_state_calls_the_handler_once_and_keeps_the_reason() {
 #[test]
 fn a_stay_after_a_missing_state_rearms_the_handler() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "miss");
   world.send(&fsm, "bump");
   world.stop(&fsm);
@@ -292,7 +292,7 @@ fn a_stay_after_a_missing_state_rearms_the_handler() {
 #[test]
 fn a_stop_from_outside_reaches_the_handler_with_shutdown() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "bump");
   world.stop(&fsm);
   world.stop(&fsm);
@@ -305,7 +305,7 @@ fn a_stop_from_outside_reaches_the_handler_with_shutdown() {
 #[test]
 fn a_restart_calls_the_old_instances_handler_only() {
   let mut world = World::new();
-  let fsm = world.spawn(machine, restarting());
+  let fsm = world.spawn(machine, &restarting());
   world.send(&fsm, "bump");
   world.send(&fsm, "bump");
   world.send(&fsm, "panic");
@@ -327,7 +327,7 @@ fn a_second_handler_replaces_the_first() {
     fsm
   }
   let mut world = World::new();
-  let fsm = world.spawn(replaced, restarting());
+  let fsm = world.spawn(replaced, &restarting());
   world.send(&fsm, "stop");
   assert_eq!(world.lines(), [format!("second {}", stopped("Normal", 1, 0))]);
 }

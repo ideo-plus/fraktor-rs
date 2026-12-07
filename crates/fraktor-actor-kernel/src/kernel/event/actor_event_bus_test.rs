@@ -19,7 +19,7 @@ fn dropping_a_bus_releases_its_shared_state_before_the_subscriber_stops() {
     let classifier = classifier.clone();
     move |_: &u32| classifier.clone()
   });
-  assert!(bus.subscribe(subscriber.clone(), classifier));
+  assert!(bus.subscribe(&subscriber, &classifier));
   let shared = Arc::downgrade(&bus.shared);
   assert!(shared.upgrade().is_some());
   assert!(!system.is_actor_terminated(&subscriber));
@@ -46,7 +46,7 @@ fn an_expired_stream_leaves_the_shared_state_unchanged_on_termination() {
     let classifier = classifier.clone();
     move |_: &u32| classifier.clone()
   });
-  assert!(bus.subscribe(subscriber.clone(), classifier.clone()));
+  assert!(bus.subscribe(&subscriber, &classifier));
   // Retain only the shared state to exercise stream expiration independently
   // of its expiration. The subscription table itself is owned by the bus
   // without a lock (stage 1 of #234), so it cannot be retained on its own;

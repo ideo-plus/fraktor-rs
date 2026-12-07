@@ -162,7 +162,7 @@ fn the_averaging_gauge_reads_one_state_while_threads_add() {
 #[test]
 fn report_and_clear_clears_the_metrics_when_the_output_fails() {
   let kit =
-    MetricsKit::with_output(settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(FailingOutput));
+    MetricsKit::with_output(&settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(FailingOutput));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.report_and_clear_metrics();
@@ -174,7 +174,7 @@ fn report_and_clear_clears_the_metrics_when_the_output_fails() {
 fn report_and_clear_removes_the_metrics_when_the_output_succeeds() {
   let output = CapturedOutput::default();
   let kit =
-    MetricsKit::with_output(settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(output.clone()));
+    MetricsKit::with_output(&settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(output.clone()));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.report_and_clear_metrics();
@@ -194,7 +194,7 @@ fn successful_report_and_clear_removes_metrics_registered_during_flush() {
   let (release, flush_release) = mpsc::channel();
   let writer = PauseFirstFlush { output: output.clone(), first_flush: Some((entered, flush_release)) };
   let kit =
-    Arc::new(MetricsKit::with_output(settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(writer)));
+    Arc::new(MetricsKit::with_output(&settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(writer)));
   let release_writer = release;
   ok(kit.average_gauge(&first_key)).add(11);
 

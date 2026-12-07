@@ -150,7 +150,7 @@ impl Actor for ReplyActor {
         self.reply_to = Some(context.sender());
         let worker_cell = self.worker_cell.clone();
         let worker =
-          TestActorRef::from_props(context.system(), Props::new(move || WorkerActor::new(worker_cell.clone())));
+          TestActorRef::from_props(&context.system(), Props::new(move || WorkerActor::new(worker_cell.clone())));
         let worker_ref = worker.actor_ref();
         worker.tell("work", context.self_ref());
         let _ = worker_ref;
@@ -158,7 +158,7 @@ impl Actor for ReplyActor {
       | Some("complexRequest2") => {
         let worker_cell = self.worker_cell.clone();
         let worker =
-          TestActorRef::from_props(context.system(), Props::new(move || WorkerActor::new(worker_cell.clone())));
+          TestActorRef::from_props(&context.system(), Props::new(move || WorkerActor::new(worker_cell.clone())));
         let worker_ref = worker.actor_ref();
         let sender = context.sender();
         worker.tell(sender, context.self_ref());

@@ -68,7 +68,7 @@ fn g0f_review_f_subscription_of_a_terminated_actor_is_removed() {
   // Subscribe the already-terminated subscriber. The bus accepts the pair as
   // Pekko's `subscribe` does; the removal comes from observing the end of the
   // subscriber, not from refusing the subscription.
-  let added = bus.subscribe(subscriber.clone(), classifier.clone());
+  let added = bus.subscribe(&subscriber, &classifier);
   assert!(added, "the subscription is new");
 
   // The removal already happened inside `subscribe`: the bus reports a

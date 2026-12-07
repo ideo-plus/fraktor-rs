@@ -530,7 +530,7 @@ impl Actor for SpawnFromStop {
   fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
     context.actor_of_with_strategy(
       counting_props(Arc::clone(&self.0), Arc::new(Mutex::new(Vec::new())), false),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
   }
 }

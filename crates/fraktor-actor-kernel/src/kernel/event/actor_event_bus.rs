@@ -145,17 +145,17 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   /// (`ActorClassificationUnsubscriber.scala:44-50`). A subscriber that had
   /// already stopped is unsubscribed at once, the way
   /// `ActorClassificationUnsubscriber` answers `watch` for a stopped actor.
-  pub fn subscribe(&mut self, subscriber: ActorRef, to: ActorRef) -> bool {
+  pub fn subscribe(&mut self, subscriber: &ActorRef, to: &ActorRef) -> bool {
     self.apply_pending_removals();
-    if !self.subscriptions.add(&to, &subscriber) {
+    if !self.subscriptions.add(to, subscriber) {
       return false;
     }
-    let newly_watched = borrow(&self.shared, |shared| shared.watch(&subscriber));
-    if newly_watched && self.system.is_actor_terminated(&subscriber) {
-      self.subscriptions.dissociate(&subscriber);
-      borrow(&self.shared, |shared| shared.unwatch(&subscriber));
+    let newly_watched = borrow(&self.shared, |shared| shared.watch(subscriber));
+    if newly_watched && self.system.is_actor_terminated(subscriber) {
+      self.subscriptions.dissociate(subscriber);
+      borrow(&self.shared, |shared| shared.unwatch(subscriber));
       if self.debug {
-        publish_detach_debug(|event| self.event_stream.publish(event), &self.name, &subscriber);
+        publish_detach_debug(|event| self.event_stream.publish(event), &self.name, subscriber);
       }
     } else if self.debug {
       let registered = format!("registered watch for {} in {}", subscriber.path(), self.name);

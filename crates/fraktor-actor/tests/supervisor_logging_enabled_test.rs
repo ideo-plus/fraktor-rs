@@ -175,7 +175,7 @@ fn setup_system(name: &str, guardian: Option<SupervisorStrategy>) -> (ActorSyste
 }
 
 fn spawn_child_inheriting(system: &ActorSystem, parent: &ActorRef, props: Props, name: &str) -> ActorRef {
-  system.downgrade().spawn_child(parent, props, Some(name), SupervisorStrategy::default_strategy())
+  system.downgrade().spawn_child(parent, props, Some(name), &SupervisorStrategy::default_strategy())
 }
 
 // T1: handle_failed + Restart with logging_enabled = false suppresses Error logs while restarting the child.
@@ -185,7 +185,7 @@ fn logging_disabled_one_for_one_restarts_child_without_publishing_error() {
   let log = new_log();
   let strategy = SupervisorStrategy::one_for_one(3).with_logging_enabled(false);
   let parent = system.actor_of_named(supervisor_props("parent", strategy.clone(), &log), "parent").expect("parent");
-  let child = system.downgrade().spawn_child(&parent, worker_props("child", &log), Some("child"), strategy);
+  let child = system.downgrade().spawn_child(&parent, worker_props("child", &log), Some("child"), &strategy);
   system.run_until_idle();
 
   child.tell("die", system.dead_letters());
@@ -207,13 +207,13 @@ fn logging_disabled_stop_stops_child_without_publishing_error() {
   let stop_parent =
     system.actor_of_named(supervisor_props("stop-parent", stopping.clone(), &log), "stop-parent").expect("stop-parent");
   let stopped_child =
-    system.downgrade().spawn_child(&stop_parent, worker_props("stopped", &log), Some("stopped"), stopping);
+    system.downgrade().spawn_child(&stop_parent, worker_props("stopped", &log), Some("stopped"), &stopping);
 
   let limited = SupervisorStrategy::one_for_one(1).with_logging_enabled(false);
   let limit_parent =
     system.actor_of_named(supervisor_props("limit-parent", limited.clone(), &log), "limit-parent").expect("limit");
   let limited_child =
-    system.downgrade().spawn_child(&limit_parent, worker_props("limited", &log), Some("limited"), limited);
+    system.downgrade().spawn_child(&limit_parent, worker_props("limited", &log), Some("limited"), &limited);
   system.run_until_idle();
 
   stopped_child.tell("die", system.dead_letters());
@@ -303,11 +303,11 @@ fn default_logging_enabled_publishes_error_for_restart_stop_and_guardian() {
   let p_restart =
     system.actor_of_named(supervisor_props("p-restart", one_for_one.clone(), &log), "p-restart").expect("p-restart");
   let c_restart =
-    system.downgrade().spawn_child(&p_restart, worker_props("c-restart", &log), Some("c-restart"), one_for_one);
+    system.downgrade().spawn_child(&p_restart, worker_props("c-restart", &log), Some("c-restart"), &one_for_one);
 
   let stopping = SupervisorStrategy::stopping_strategy();
   let p_stop = system.actor_of_named(supervisor_props("p-stop", stopping.clone(), &log), "p-stop").expect("p-stop");
-  let c_stop = system.downgrade().spawn_child(&p_stop, worker_props("c-stop", &log), Some("c-stop"), stopping);
+  let c_stop = system.downgrade().spawn_child(&p_stop, worker_props("c-stop", &log), Some("c-stop"), &stopping);
 
   let top = system.actor_of_named(worker_props("top", &log), "top").expect("top");
   system.run_until_idle();
@@ -327,7 +327,7 @@ fn logging_disabled_resume_keeps_child_running_without_publishing_warning() {
   let strategy = SupervisorStrategy::one_for_one(1).with_logging_enabled(false).with_decider(|_, _| Directive::Resume);
   let (mut system, recorder) = setup_system("LoggingDisabledResume", Some(strategy.clone()));
   let parent = system.actor_of_named(supervisor_props("parent", strategy.clone(), &log), "parent").expect("parent");
-  let child = system.downgrade().spawn_child(&parent, worker_props("child", &log), Some("child"), strategy);
+  let child = system.downgrade().spawn_child(&parent, worker_props("child", &log), Some("child"), &strategy);
   let top = system.actor_of_named(worker_props("top", &log), "top").expect("top");
   system.run_until_idle();
 
@@ -358,10 +358,10 @@ fn decider_panic_on_normal_parent_does_not_pre_publish_child_failure() {
     &grandparent,
     supervisor_props("parent", panicking_parent_strategy.clone(), &log),
     Some("parent"),
-    grandparent_strategy,
+    &grandparent_strategy,
   );
   let child =
-    system.downgrade().spawn_child(&parent, worker_props("child", &log), Some("child"), panicking_parent_strategy);
+    system.downgrade().spawn_child(&parent, worker_props("child", &log), Some("child"), &panicking_parent_strategy);
   system.run_until_idle();
 
   child.tell("die", system.dead_letters());

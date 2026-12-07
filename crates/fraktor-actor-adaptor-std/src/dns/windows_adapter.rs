@@ -73,7 +73,7 @@ impl WindowsAdapter {
         entries.push(entry);
       }
     }
-    let servers: Vec<SocketAddr> = entries.into_iter().filter_map(server_address).collect();
+    let servers: Vec<SocketAddr> = entries.into_iter().filter_map(|value| server_address(&value)).collect();
     (!servers.is_empty()).then_some(servers)
   }
 }

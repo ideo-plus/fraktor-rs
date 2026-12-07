@@ -100,7 +100,7 @@ fn concurrent_shutdowns_both_wait_for_the_reporter_thread() {
   let mut settings = MetricsKitSettings::default();
   settings.console.scheduled_report_interval = Duration::from_millis(1);
   let kit = Arc::new(MetricsKit::with_output(
-    settings,
+    &settings,
     Box::new(BlockingWriter {
       first_write: Some((entered, writer_release)),
       reporter_exited: Arc::clone(&reporter_exited),

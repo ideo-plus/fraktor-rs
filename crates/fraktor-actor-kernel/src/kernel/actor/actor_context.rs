@@ -160,7 +160,7 @@ impl<'a> ActorContext<'a> {
     }
     let sender = self.sender();
     let recipient = self.self_ref();
-    self.shared.publish_unhandled(message, sender, recipient);
+    self.shared.publish_unhandled(&message, &sender, &recipient);
   }
 
   /// Returns the dead letters handle of the system.
@@ -488,7 +488,7 @@ impl<'a> ActorContext<'a> {
   ///
   /// Children created with [`actor_of`](Self::actor_of) inherit this actor's
   /// supervisor strategy for all failures.
-  pub fn actor_of_with_strategy(&mut self, props: Props, strategy: SupervisorStrategy) -> ActorRef {
+  pub fn actor_of_with_strategy(&mut self, props: Props, strategy: &SupervisorStrategy) -> ActorRef {
     let parent = self.self_ref();
     self.shared.spawn_child(&parent, props, None, strategy)
   }

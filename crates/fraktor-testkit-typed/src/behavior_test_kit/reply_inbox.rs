@@ -53,12 +53,12 @@ impl<R: Send + 'static> ReplyInbox<R> {
   ///
   /// Panics as [`Self::receive_reply`] does, and when the reply is another
   /// one.
-  pub fn expect_reply(&mut self, expected: R)
+  pub fn expect_reply(&mut self, expected: &R)
   where
     R: PartialEq + Debug,
   {
     let reply = self.receive_reply();
-    assert!(reply == expected, "Expected {expected:?} but received {reply:?}");
+    assert!(reply == *expected, "Expected {expected:?} but received {reply:?}");
   }
 
   /// Asserts that no reply was sent.

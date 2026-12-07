@@ -930,7 +930,7 @@ fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
           probe: probe.clone(),
           saw_active_on_retry: Arc::clone(&saw_active_on_retry),
         }),
-        SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
+        &SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
       );
     }
 

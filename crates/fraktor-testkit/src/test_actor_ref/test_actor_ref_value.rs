@@ -55,7 +55,7 @@ trait StartSystem {
   fn waits_for_start(&self) -> bool;
 }
 
-impl StartSystem for &mut ActorSystem {
+impl StartSystem for ActorSystem {
   fn weak_system(&self) -> WeakActorSystem {
     self.downgrade()
   }
@@ -197,11 +197,11 @@ impl TestActorRef {
   /// Panics when the actor fails to start, or when the creation is
   /// refused, as Pekko's creation throws instead of handing out a
   /// reference.
-  pub fn from_props<S>(system: S, props: Props) -> Self
+  pub fn from_props<S>(system: &S, props: Props) -> Self
   where
     S: StartSystem,
   {
-    match Self::start(&system, props, None, None) {
+    match Self::start(system, props, None, None) {
       | Ok(started) => started,
       | Err(error) => panic!("{error}"),
     }
@@ -218,11 +218,11 @@ impl TestActorRef {
   /// # Panics
   ///
   /// Panics when the actor fails to start.
-  pub fn from_props_with_name<S>(system: S, props: Props, name: &str) -> Result<Self, ActorCreationError>
+  pub fn from_props_with_name<S>(system: &S, props: Props, name: &str) -> Result<Self, ActorCreationError>
   where
     S: StartSystem,
   {
-    Self::start(&system, props, None, Some(name))
+    Self::start(system, props, None, Some(name))
   }
 
   /// Starts the actor of `props` as a child of `supervisor`, under a
@@ -234,11 +234,11 @@ impl TestActorRef {
   ///
   /// Panics when the actor fails to start, or when the creation is
   /// refused.
-  pub fn from_props_with_supervisor<S>(system: S, props: Props, supervisor: &ActorRef) -> Self
+  pub fn from_props_with_supervisor<S>(system: &S, props: Props, supervisor: &ActorRef) -> Self
   where
     S: StartSystem,
   {
-    match Self::start(&system, props, Some(supervisor), None) {
+    match Self::start(system, props, Some(supervisor), None) {
       | Ok(started) => started,
       | Err(error) => panic!("{error}"),
     }
@@ -257,7 +257,7 @@ impl TestActorRef {
   ///
   /// Panics when the actor fails to start.
   pub fn from_props_with_supervisor_and_name<S>(
-    system: S,
+    system: &S,
     props: Props,
     supervisor: &ActorRef,
     name: &str,
@@ -265,7 +265,7 @@ impl TestActorRef {
   where
     S: StartSystem,
   {
-    Self::start(&system, props, Some(supervisor), Some(name))
+    Self::start(system, props, Some(supervisor), Some(name))
   }
 
   /// Starts the actor of `props` from inside an actor, under the

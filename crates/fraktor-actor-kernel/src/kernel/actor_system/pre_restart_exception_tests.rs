@@ -152,7 +152,7 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
       }
     }),
     Some("p"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
   let child = system

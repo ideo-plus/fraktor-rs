@@ -363,7 +363,7 @@ fn spawn_parent(system: &ActorSystem, grandparent: &ActorRef, shared: &Shared) {
       move || Parent { shared: shared.clone() }
     }),
     Some("p"),
-    SupervisorStrategy::one_for_one(10).with_decider(decider),
+    &SupervisorStrategy::one_for_one(10).with_decider(decider),
   );
 }
 

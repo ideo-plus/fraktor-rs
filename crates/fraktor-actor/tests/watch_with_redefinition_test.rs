@@ -116,9 +116,9 @@ impl Setup {
     self.spec.intercept(&filter, |spec| watcher.tell(command, spec.test_actor()));
   }
 
-  fn expect_notice_on_stop(mut self, expected: Notice) {
+  fn expect_notice_on_stop(mut self, expected: &Notice) {
     self.target.tell(PoisonPill, self.spec.test_actor());
-    assert_eq!(self.spec.expect_msg_type::<Notice>(), expected);
+    assert_eq!(self.spec.expect_msg_type::<Notice>(), *expected);
     self.spec.terminate();
   }
 }
@@ -137,7 +137,7 @@ fn allow_idempotent_invocations_of_watch() {
   let mut setup = Setup::new();
   setup.command(Command::StartWatching);
   setup.command(Command::StartWatching);
-  setup.expect_notice_on_stop(Notice::Terminated);
+  setup.expect_notice_on_stop(&Notice::Terminated);
 }
 
 // WatchSpec "allow idempotent invocations of watchWith with matching msgs":
@@ -147,7 +147,7 @@ fn allow_idempotent_invocations_of_watch_with_with_matching_msgs() {
   let mut setup = Setup::new();
   setup.command(first());
   setup.command(first());
-  setup.expect_notice_on_stop(Notice::Custom(String::from("first")));
+  setup.expect_notice_on_stop(&Notice::Custom(String::from("first")));
 }
 
 // WatchSpec "allow watch message redefinition using unwatch".
@@ -157,7 +157,7 @@ fn allow_watch_message_redefinition_using_unwatch() {
   setup.command(first());
   setup.command(Command::Unwatch);
   setup.command(second());
-  setup.expect_notice_on_stop(Notice::Custom(String::from("second")));
+  setup.expect_notice_on_stop(&Notice::Custom(String::from("second")));
 }
 
 // WatchSpec "fail when watchWitch is used after watchWith with different
@@ -168,7 +168,7 @@ fn fail_when_watch_with_is_used_after_watch_with_with_different_termination_mess
   let mut setup = Setup::new();
   setup.command(first());
   setup.failing_command(second());
-  setup.expect_notice_on_stop(Notice::Custom(String::from("first")));
+  setup.expect_notice_on_stop(&Notice::Custom(String::from("first")));
 }
 
 // WatchSpec "fail when watch is used after watchWith on same subject".
@@ -177,7 +177,7 @@ fn fail_when_watch_is_used_after_watch_with_on_same_subject() {
   let mut setup = Setup::new();
   setup.command(first());
   setup.failing_command(Command::StartWatching);
-  setup.expect_notice_on_stop(Notice::Custom(String::from("first")));
+  setup.expect_notice_on_stop(&Notice::Custom(String::from("first")));
 }
 
 // WatchSpec "fail when watchWith is used after watch on same subject".
@@ -186,5 +186,5 @@ fn fail_when_watch_with_is_used_after_watch_on_same_subject() {
   let mut setup = Setup::new();
   setup.command(Command::StartWatching);
   setup.failing_command(first());
-  setup.expect_notice_on_stop(Notice::Terminated);
+  setup.expect_notice_on_stop(&Notice::Terminated);
 }

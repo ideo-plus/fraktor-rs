@@ -144,7 +144,7 @@ impl World {
     let machine = self
       .system
       .downgrade()
-      .try_spawn_child(&parent, Props::new(factory), None, SupervisorStrategy::default_strategy())
+      .try_spawn_child(&parent, Props::new(factory), None, &SupervisorStrategy::default_strategy())
       .expect("the machine is spawned under the parent");
     self.system.run_until_idle();
     machine

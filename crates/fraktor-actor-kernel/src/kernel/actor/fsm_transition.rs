@@ -178,7 +178,7 @@ where
     target: Option<S>,
     data: Option<D>,
     replies: Vec<Message>,
-    sender: ActorRef,
+    sender: &ActorRef,
   ) -> bool {
     let Some((current_state, current_data)) = self.current.as_ref() else {
       return false;

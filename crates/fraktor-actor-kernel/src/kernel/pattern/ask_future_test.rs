@@ -103,7 +103,7 @@ fn a_panicking_ask_watcher_does_not_stop_other_notices_or_the_reply_pipe() {
   let recipient =
     system.function_ref("recipient", move |_: Option<&ActorRef>, message: Message| reply_sink.record(message));
   let future = responder.ask("question");
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   let replier = ask_sender.take();
   for watcher in [panicking, watcher] {
     drop(replier.send_system_message(SystemMessage::Watch { watchee: replier.clone(), watcher }));
@@ -164,7 +164,7 @@ fn pipe_to_before_the_reply_sends_the_reply_once_it_arrives() {
 
   let future: AskFuture = responder.ask("question");
 
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
 
   let sender = ask_sender.take();
   sender.tell("answer", sender.clone());
@@ -193,7 +193,7 @@ fn pipe_to_after_the_reply_sends_the_reply_at_once() {
   sender.tell("answer", sender.clone());
   assert!(future.is_completed(), "the reply should have arrived before pipe_to");
 
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
 
   let received = sink.take();
   assert_eq!(received.len(), 1, "the reply should be piped exactly once");
@@ -223,7 +223,7 @@ fn a_reply_to_the_piped_sender_is_dropped_and_the_result_is_unchanged() {
   let sender = ask_sender.take();
   sender.tell("answer", sender.clone());
 
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
 
   assert_eq!(
     responder_sink.take().len(),
@@ -664,11 +664,11 @@ fn a_piped_result_reaches_its_recipient_from_dead_letters() {
   system.run_until_idle();
 
   let piped_later = responder.ask("question");
-  piped_later.pipe_to(recipient.clone());
+  piped_later.pipe_to(&recipient);
   ask_sender.take().tell("answer", responder.clone());
   let piped_at_once = responder.ask("question");
   ask_sender.take().tell("answer", responder);
-  piped_at_once.pipe_to(recipient);
+  piped_at_once.pipe_to(&recipient);
   system.run_until_idle();
 
   assert_eq!(*senders.lock().unwrap(), alloc::vec![system.dead_letters(), system.dead_letters()]);
@@ -748,7 +748,7 @@ fn a_piped_result_reaches_a_function_reference_from_no_sender() {
   });
 
   let piped = responder.ask("question");
-  piped.pipe_to(recipient);
+  piped.pipe_to(&recipient);
   ask_sender.take().tell("answer", responder);
   system.run_until_idle();
 

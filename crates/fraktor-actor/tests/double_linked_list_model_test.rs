@@ -277,7 +277,7 @@ impl Run {
   fn insert_or_return(
     &mut self,
     l: usize,
-    expect: Expect,
+    expect: &Expect,
     at: usize,
     run: impl FnOnce(&mut DoubleLinkedList<Value>, &mut dyn FnMut() -> Value) -> NodeId,
   ) {
@@ -289,7 +289,7 @@ impl Run {
     });
     match expect {
       | Expect::Existing(want) => {
-        assert_eq!(got, want, "P3 returned an existing node; {}", self.context());
+        assert_eq!(got, *want, "P3 returned an existing node; {}", self.context());
         assert_eq!(calls, 0, "P3 made a new value for an existing node; {}", self.context());
       },
       | Expect::New => {
@@ -308,7 +308,7 @@ impl Run {
       | Some((id, value)) if value.0 == key => (Expect::Existing(*id), 0),
       | _ => (Expect::New, if front { 0 } else { model.order.len() }),
     };
-    self.insert_or_return(l, expect, at, |list, new| {
+    self.insert_or_return(l, &expect, at, |list, new| {
       if front {
         list.get_first_or_else_prepend(|v| v.0 == key, new)
       } else {
@@ -325,7 +325,7 @@ impl Run {
       .push(format!("list {l}: get_{}_or_else_insert {id:?} key == {key}", if forward { "next" } else { "previous" }));
     let i = self.models[l].index_of(id);
     let (expect, at) = self.neighbour_expectation(l, i, forward, key);
-    self.insert_or_return(l, expect, at, |list, new| {
+    self.insert_or_return(l, &expect, at, |list, new| {
       if forward {
         list.get_next_or_else_insert(id, |v| v.0 == key, new)
       } else {
@@ -371,7 +371,7 @@ impl Run {
       }
     }
     let (expect, at) = self.neighbour_expectation(l, j, forward, key);
-    self.insert_or_return(l, expect, at, |list, new| {
+    self.insert_or_return(l, &expect, at, |list, new| {
       if forward {
         list.find_next_or_else_insert(id, |v| v.0 <= bound, |v| v.0 == key, new)
       } else {
