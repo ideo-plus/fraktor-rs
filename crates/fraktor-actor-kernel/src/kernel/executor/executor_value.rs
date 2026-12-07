@@ -4750,9 +4750,10 @@ impl SharedTables {
         .with_deferred_start(deferred)
         .with_reservations(Arc::clone(&self.reservations))
         .with_refused_system_route(refused_system_route)
-        .with_dead_letters(self.dead_letters_weak())
         .with_logger_queue(is_logger_queue)
         .with_bounded_deque(has_bounded_deque);
+    #[cfg(feature = "blocking-api")]
+    let mailbox = mailbox.with_dead_letters(self.dead_letters_weak());
     Ok((capacities, Arc::new(mailbox)))
   }
 

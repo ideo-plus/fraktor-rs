@@ -620,6 +620,7 @@ impl ActorRef {
   /// `sender()`, and a reply to it reaches dead letters. A handle without a
   /// system behind it, such as a function reference, or one whose system is
   /// gone, gets a reference that drops whatever it is sent.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.dead_letters(),
