@@ -544,11 +544,14 @@ impl WeakActorSystem {
   ///
   /// An actor on the calling-thread dispatcher that this step reaches - a
   /// `tell` from the handler of the message, or a child the step starts -
-  /// runs on this thread inside the step, until its mailbox is empty, as
-  /// Pekko's `CallingThreadDispatcher.dispatch` runs it on the sender's
-  /// thread (`CallingThreadDispatcher.scala:232-246`). Those messages are
-  /// not the one message of the step: the budget covers the mailbox the
-  /// step takes from the dispatcher (#259).
+  /// runs on this thread inside the step, until its mailbox is empty, when
+  /// that send reserves the actor's mailbox, as Pekko's
+  /// `CallingThreadDispatcher.dispatch` runs it on the sender's thread
+  /// (`CallingThreadDispatcher.scala:232-246`). Those messages are not the
+  /// one message of the step: the budget covers the mailbox the step takes
+  /// from the dispatcher (#259). A send to an actor whose run is reserved
+  /// already, and waits for the system, only adds to its queue; that run
+  /// waits for a later step.
   ///
   /// It keeps running ready mailboxes that only have system messages to
   /// handle until it delivers one message or nothing is ready. Returns

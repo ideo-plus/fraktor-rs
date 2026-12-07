@@ -6911,10 +6911,10 @@ impl SharedTables {
     let siblings = self.children_of(&parent);
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
-    let catcher = self.inner.with(|s| {
-      s.hook_child_creation_refused = false;
-      s.catcher.clone()
-    });
+    // An outer hook on this thread (a calling-thread actor stopped from its
+    // hook ends here, #259) keeps what it recorded: its record is put back.
+    let (outer_refused, catcher) =
+      self.inner.with(|s| (core::mem::replace(&mut s.hook_child_creation_refused, false), s.catcher.clone()));
     let frame = self.enter_frame(&parent);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
@@ -6930,7 +6930,7 @@ impl SharedTables {
     cell.restore_local_state(local);
     drop(frame);
     cell.restore_stack(stack);
-    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
+    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, outer_refused));
     match outcome {
       | RunOutcome::Failed { message, cause_type, payload } => Some((cause_type, cause_type, message, payload)),
       | RunOutcome::Completed if refused => Some((
@@ -6956,12 +6956,14 @@ impl SharedTables {
   /// guardian, which shuts the system down through the guardian failure
   /// path unless the guardian is already down.
   fn run_user_guardian_child_terminated_hook(&self, child: &ActorRef) {
-    let (recorded_sender, strategy, catcher) = self.inner.with(|s| {
+    // An outer hook on this thread keeps what it recorded, as in
+    // `run_child_terminated_hook`.
+    let (outer_refused, recorded_sender, strategy, catcher) = self.inner.with(|s| {
       if !s.guardian_strategy.has_child_terminated() {
-        return (None, None, None);
+        return (false, None, None, None);
       }
-      s.hook_child_creation_refused = false;
-      (s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
+      let outer_refused = core::mem::replace(&mut s.hook_child_creation_refused, false);
+      (outer_refused, s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
     });
     let Some(strategy) = strategy else {
       return;
@@ -6983,7 +6985,7 @@ impl SharedTables {
       }
     };
     drop(frame);
-    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
+    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, outer_refused));
     let (cause_name, message, cause_payload) = match outcome {
       | RunOutcome::Failed { message, cause_type, payload } => {
         (cause_type, message, payload.map(ErrorCause::from_payload))
