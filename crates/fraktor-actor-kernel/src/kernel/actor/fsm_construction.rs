@@ -220,14 +220,26 @@ where
         panic!("{text}");
       }
     }
+    let mut ended_starts = 0;
     if let Some(mark) = mark {
-      // The timers started before `initialize` were ended by it.
-      let ended: Vec<FsmTimerOp> = self.timer_state.with(|timers| timers.pending_ops.drain(..mark).collect());
+      // The timers started before `initialize` were ended by it, so their
+      // starts are dropped. A cancel queued before it stays, in its order:
+      // it takes back a reservation that already reached the executor, as
+      // Pekko's `cancelTimer` cancels it at its call.
+      let ended: Vec<FsmTimerOp> = self.timer_state.with(|timers| {
+        let before: Vec<FsmTimerOp> = timers.pending_ops.drain(..mark).collect();
+        let (starts, kept): (Vec<FsmTimerOp>, Vec<FsmTimerOp>) =
+          before.into_iter().partition(|op| matches!(op, FsmTimerOp::Start { .. }));
+        let after = core::mem::replace(&mut timers.pending_ops, kept);
+        timers.pending_ops.extend(after);
+        starts
+      });
+      ended_starts = ended.len();
       drop(ended);
     }
     let failed = self.report_initial_failure(context);
     if let Some((index, text)) = over_limit {
-      self.keep_pending_before(index - mark.unwrap_or(0));
+      self.keep_pending_before(index - ended_starts);
       self.flush_timer_ops(context);
       panic!("{text}");
     }
@@ -276,6 +288,11 @@ where
     if let Some(message) = message {
       context.publish_error(&message);
     }
+    // `terminate` cancels the state timer: one an earlier initial
+    // transition armed, when `initialize` ran after the start, never
+    // reaches the state with no state function, and its mark already in the
+    // mailbox no longer matches the generation.
+    self.cancel_state_timer_with_context(context);
     let registered_later = core::mem::replace(&mut self.termination_handler, handler_at_initialize);
     if let (Some(handler), Some(reason), Some((state, data))) =
       (self.termination_handler.as_mut(), self.stop_reason.as_ref(), self.current.as_ref())

@@ -176,11 +176,15 @@ fn a_stop_after_a_failed_initialize_leaves_the_later_timers() {
 struct Wrapper {
   fsm: Fsm<i32, i32>,
   initialize_in_pre_start: bool,
+  after_pre_start: Option<fn(&mut Fsm<i32, i32>)>,
 }
 
 impl Actor for Wrapper {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     self.fsm.pre_start(context);
+    if let Some(after) = self.after_pre_start {
+      after(&mut self.fsm);
+    }
     if self.initialize_in_pre_start {
       self.fsm.initialize();
     }
@@ -210,7 +214,7 @@ fn spawn_wrapper(
   let actor = system.actor_of(Props::new(move || {
     let mut fsm = machine(initial, &log);
     fsm.attach_handle(handle.clone());
-    Wrapper { fsm, initialize_in_pre_start }
+    Wrapper { fsm, initialize_in_pre_start, after_pre_start: None }
   }));
   system.run_until_idle();
   actor
@@ -274,5 +278,88 @@ fn enabling_logging_after_the_start_keeps_the_debug_setting() {
   let _actor = system.actor_of(Props::new(move || Late { fsm: machine(1, &Log::default()), seen: answer.clone() }));
   system.run_until_idle();
   assert_eq!(*seen.lock(), Some(false));
+  drop(system.terminate());
+}
+
+fn spawn_with(
+  system: &mut ActorSystem,
+  build: fn(&Log) -> Fsm<i32, i32>,
+  after_pre_start: fn(&mut Fsm<i32, i32>),
+  log: &Log,
+  handle: &FsmHandle<i32, i32>,
+) -> ActorRef {
+  let (log, handle) = (log.clone(), handle.clone());
+  let actor = system.actor_of(Props::new(move || {
+    let mut fsm = build(&log);
+    fsm.attach_handle(handle.clone());
+    Wrapper { fsm, initialize_in_pre_start: false, after_pre_start: Some(after_pre_start) }
+  }));
+  system.run_until_idle();
+  actor
+}
+
+// A cancel queued before a failed `initialize()` after the start still takes
+// back the reservation of a timer that already reached the executor, as
+// Pekko's `cancelTimer` cancels it at its call.
+#[test]
+fn a_cancel_before_a_late_failed_initialize_takes_back_the_reservation() {
+  let mut system = ActorSystem::new("FsmConstruction", Arc::new(ChannelBoundary::new()));
+  let (log, handle) = (Log::default(), FsmHandle::new());
+  let actor = spawn_with(
+    &mut system,
+    |log| {
+      let mut fsm = machine(NOWHERE, log);
+      fsm.start_single_timer("T", Message::new("t"), LONG);
+      fsm
+    },
+    |fsm| {
+      fsm.cancel_timer("T");
+      fsm.initialize();
+    },
+    &log,
+    &handle,
+  );
+  assert_eq!(system.scheduled_fsm_timer_names(&actor), ["T"], "the constructor's start reached the executor");
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(*log.lock(), ["Failure"]);
+  assert!(system.scheduled_fsm_timer_names(&actor).is_empty(), "the cancel took the reservation back");
+  drop(system.terminate());
+}
+
+// A failed `initialize()` after the start ends the state timer the earlier
+// initial transition armed, as Pekko's `terminate` cancels `timeoutFuture`,
+// so its timeout never reaches a state with no state function.
+#[test]
+fn a_late_failed_initialize_ends_the_state_timer() {
+  let mut system = ActorSystem::new("FsmConstruction", Arc::new(ChannelBoundary::new()));
+  let (log, handle) = (Log::default(), FsmHandle::new());
+  let actor = spawn_with(
+    &mut system,
+    |log| {
+      let mut fsm: Fsm<i32, i32> = Fsm::new();
+      fsm.start_with(1, 0);
+      fsm.when_with_state_timeout(
+        1,
+        Some(LONG),
+        |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _: &i32| Some(FsmState::stay()),
+      );
+      let log = log.clone();
+      fsm.on_termination(move |_context, reason, _state, _data| log.lock().push(String::from(reason_name(reason))));
+      fsm.initialize();
+      fsm
+    },
+    |fsm| {
+      fsm.start_with(NOWHERE, 0);
+      fsm.initialize();
+    },
+    &log,
+    &handle,
+  );
+  assert!(handle.is_state_timer_active(), "the initial transition armed the state timer");
+  actor.tell(SubscribeTransitionCallBack(system.dead_letters()), system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(*log.lock(), ["Failure"]);
+  assert!(!handle.is_state_timer_active(), "the failure ended the state timer");
   drop(system.terminate());
 }

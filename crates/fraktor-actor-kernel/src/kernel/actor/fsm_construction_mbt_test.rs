@@ -29,10 +29,9 @@
 //! `message` sends it a subscription, a message every state takes, and
 //! `stop` stops it.
 //!
-//! The compared state: the phase, the handler calls, and the timers the
-//! actor registered with the executor, read from its test handle, which
-//! mirrors only what reached the executor, also after the actor stopped or
-//! failed to start.
+//! The compared state: the phase, the handler calls, and the named timers
+//! the executor holds a deadline for, read from its deadline index, also
+//! after the actor stopped or failed to start.
 
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -162,7 +161,6 @@ impl Actor for Wrapper {
 struct Running {
   system: ActorSystem,
   fsm: ActorRef,
-  handle: FsmHandle<i32, i32>,
 }
 
 #[derive(Default)]
@@ -184,7 +182,7 @@ impl World {
       initialize_in_pre_start,
     }));
     system.run_until_idle();
-    self.running = Some(Running { system, fsm, handle });
+    self.running = Some(Running { system, fsm });
   }
 
   fn stop(&mut self) {
@@ -278,11 +276,10 @@ impl FsmConstructionDriver {
         } else {
           RUNNING
         };
-        // The handle keeps the records of what reached the executor after
-        // the actor stopped or failed to start.
-        let names =
-          TIMER_NAMES.iter().filter(|name| running.handle.is_timer_active(name)).map(|name| String::from(*name));
-        (phase, names.collect())
+        // The executor's deadline index, which keeps a reservation after
+        // the actor stopped or failed to start until it is cancelled.
+        let names = running.system.scheduled_fsm_timer_names(&running.fsm);
+        (phase, names.into_iter().filter(|name| TIMER_NAMES.contains(&name.as_str())).collect())
       },
     };
     FsmConstructionState { phase, registered, calls: world.calls.lock().clone() }

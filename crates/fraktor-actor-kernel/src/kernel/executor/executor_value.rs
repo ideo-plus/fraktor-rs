@@ -2922,6 +2922,23 @@ impl SharedTables {
   }
 
   /// Cancels a named FSM timer of `key`'s actor.
+  /// Returns the names of the named FSM timers of `target`'s actor that the
+  /// executor holds a deadline for, sorted, whichever instance armed them.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn scheduled_fsm_timer_names(&self, target: &ActorRef) -> Vec<String> {
+    let key = target.key();
+    let mut names: Vec<String> = self.inner.with(|s| {
+      s.fsm_timers
+        .keys()
+        .filter(|(owner, _)| *owner == key)
+        .filter_map(|(_, slot)| slot.timer_name().map(String::from))
+        .collect()
+    });
+    names.sort();
+    names.dedup();
+    names
+  }
+
   pub(crate) fn cancel_fsm_named_timer(&self, key: ActorKey, name: &str, instance_id: u64) {
     let removed =
       self.inner.with(|s| s.remove_fsm_timer(key, &FsmTimerSlot::Named { instance_id, name: name.to_string() }));
