@@ -1504,7 +1504,8 @@ impl Executor {
     let termination = TerminationFuture::new();
     let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1522,7 +1523,8 @@ impl Executor {
     let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
     #[cfg(feature = "blocking-api")]
-    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let manual =
+      manual.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
@@ -4977,14 +4979,13 @@ impl SharedTables {
           fallback_closed_system_message(message);
         }
       });
-    Arc::new(
-      mailbox
-        .with_deferred_start(deferred)
-        .with_reservations(Arc::clone(&self.reservations))
-        .with_refused_system_route(refused_system_route)
-        .with_logger_queue(is_logger_queue)
-        .with_bounded_deque(has_bounded_deque),
-    )
+    let mailbox = mailbox
+      .with_deferred_start(deferred)
+      .with_reservations(Arc::clone(&self.reservations))
+      .with_refused_system_route(refused_system_route)
+      .with_logger_queue(is_logger_queue)
+      .with_bounded_deque(has_bounded_deque);
+    Arc::new(mailbox)
   }
 
   /// Builds the mailbox of an actor created through `origin`. An attached
@@ -8795,7 +8796,8 @@ impl SharedTables {
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
     let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_dead_letters(self.dead_letters_weak());
     gate
   }
 

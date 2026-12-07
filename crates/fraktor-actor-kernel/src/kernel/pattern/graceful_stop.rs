@@ -53,8 +53,8 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// in any other way, the temporary reference stops watching `target` then,
 /// and at the timeout at the latest, without waiting for a caller to read
 /// the result.
-/// Pekko sends the stop message from `noSender`; the port sends it from a
-/// no-op reference, as `AskFuture::pipe_to` does.
+/// The stop message goes from `noSender`, so the target reads its system's
+/// dead letters as the sender.
 ///
 /// As Pekko's documentation warns, a `true` result does not mean the parent
 /// has processed the termination: the stop and the release of the target's
@@ -76,8 +76,7 @@ pub(crate) fn graceful_stop_on(
   let deadline = AskDeadline::from_timeout(Timeout::new(timeout), target, stop_message.payload_type_name());
   let (handle, watcher) = target.start_ask_returning(&prefix, deadline, timer, |replier| {
     drop(target.send_system_message(SystemMessage::Watch { watchee: target.clone(), watcher: replier.clone() }));
-    let no_sender = target.replier("graceful-stop", |_sender: &ActorRef, _message: Message| {});
-    target.send_message(stop_message, no_sender);
+    target.send_message(stop_message, target.no_sender());
     replier
   });
   let unwatched = target.clone();
