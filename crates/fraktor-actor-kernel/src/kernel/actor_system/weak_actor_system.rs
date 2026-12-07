@@ -89,6 +89,19 @@ impl WeakActorSystem {
     Self { name, executor, boundary, dead_letters, scheduler, default_task_executor }
   }
 
+  /// Returns the random uid the system drew when it started.
+  ///
+  /// Mirrors `ActorSystem.uid` (`provider.systemUid`), which Pekko marks
+  /// internal; the port makes it public so that a logger in another crate can
+  /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system is gone.
+  pub fn uid(&self) -> i64 {
+    self.upgrade().executor().system_uid()
+  }
+
   fn upgrade(&self) -> Arc<GatedExecutor> {
     self.executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }

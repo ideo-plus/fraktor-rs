@@ -14,8 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-#![deny(clippy::unreachable)]
-
 use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};

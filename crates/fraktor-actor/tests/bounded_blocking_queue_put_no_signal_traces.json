@@ -1,0 +1,3 @@
+{
+"takeBlocksUntilPutTest":[{"action":"init","queue":[],"parkedPutters":[],"wokenPutters":[],"parkedTakers":[],"wokenTakers":[],"received":[],"lastPolled":-1,"lastOfferAccepted":false},{"action":"takeElement","queue":[],"parkedPutters":[],"wokenPutters":[],"parkedTakers":[0],"wokenTakers":[],"received":[],"lastPolled":-1,"lastOfferAccepted":false},{"action":"putElement","queue":[0],"parkedPutters":[],"wokenPutters":[],"parkedTakers":[0],"wokenTakers":[],"received":[],"lastPolled":-1,"lastOfferAccepted":false}]
+}

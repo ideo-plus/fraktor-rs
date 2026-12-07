@@ -829,25 +829,26 @@ fn creates(props: Props, configure: Configure<'_>, name: &str) -> bool {
 /// refusal shows that the configuration fixes the queue, so the first
 /// acceptance is not the deque requirement choosing a queue of its own.
 fn shows(actor: Reporter, configure: Configure<'_>, name: &str, queue_type: QueueType) -> bool {
-  if let QueueType::Deque = queue_type {
-    return if actor.requires_deque {
-      creates((actor.props)(Received::default()), configure, name)
-    } else {
+  match queue_type {
+    | QueueType::Deque if actor.requires_deque => creates((actor.props)(Received::default()), configure, name),
+    | QueueType::Deque => {
       creates(reporting::<Deque>(Received::default()), configure, name)
         && !creates(reporting::<ControlAware>(Received::default()), configure, name)
-    };
+    },
+    | QueueType::Unbounded => delivered_to(actor, configure, name).len() == 3,
+    | QueueType::Bounded => delivered_to(actor, configure, name).len() == SPEC_CAPACITY,
+    | QueueType::ControlAware => delivered_to(actor, configure, name).first() == Some(&"control"),
   }
+}
+
+/// The messages `actor`, configured by `configure` and created under
+/// `name`, receives from [`deliver`], in the order it receives them.
+fn delivered_to(actor: Reporter, configure: Configure<'_>, name: &str) -> Vec<&'static str> {
   let mut system = spec_system();
   let received = Received::default();
   let reporter =
     system.actor_of_named(configure((actor.props)(Arc::clone(&received))), name).expect("the actor is created");
-  let delivered = deliver(&mut system, &reporter, &received);
-  match queue_type {
-    | QueueType::Unbounded => delivered.len() == 3,
-    | QueueType::Bounded => delivered.len() == SPEC_CAPACITY,
-    | QueueType::ControlAware => delivered.first() == Some(&"control"),
-    | QueueType::Deque => unreachable!("observed through the creation"),
-  }
+  deliver(&mut system, &reporter, &received)
 }
 
 /// `checkMailboxQueue` of the original.
