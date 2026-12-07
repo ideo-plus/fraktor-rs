@@ -4800,6 +4800,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/pattern_spec.rs
+    tests_not_counted:
+    - test: graceful_stop_after_system_termination_fails_at_once_as_the_scheduler_has_shut_down
+      kind: auxiliary
+      reason: "#1646 で足した、終了した系への graceful_stop が送らずに ScheduleError::SchedulerShutDown で即座に失敗することを確かめる補助試験。原典の PatternSpec のケースではないので件数に含めない。"
   goal: G0issue1303
   verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/pattern/PatternsTest.java
