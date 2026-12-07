@@ -23,9 +23,11 @@
 // could not read the value.
 //
 // Broken modes, each the shape of a port that does not pass the value:
-//   KindOnly                : a decider reads only the kind of the failure.
-//   PostRestartWithoutCause : postRestart receives no cause.
-//   DropsOriginal           : a PostRestart failure loses its original cause.
+//   KindOnly                     : a decider reads only the kind of the failure.
+//   PostRestartWithoutCause      : postRestart receives no cause.
+//   DropsOriginal                : a PostRestart failure loses its original cause.
+//   ClearsSenderBeforePreRestart : clears currentMessage/sender before preRestart (#1542, Ticket669Spec).
+//   ClearsSenderBeforePostStop   : clears currentMessage/sender before postStop (#1542, Ticket669Spec).
 module failure_cause {
   type Who = G | P | C
   type Kind = Thrown | PostRestart
@@ -34,21 +36,26 @@ module failure_cause {
   type Command = Recreate(Cause) | Terminate
   type Answer = ARestart | AStop | AEscalate | AThrow
   type Mode = Fixed | KindOnly | PostRestartWithoutCause | DropsOriginal
+    | ClearsSenderBeforePreRestart | ClearsSenderBeforePostStop
 
   type Seen = {
     pDecider: List[Cause], gDecider: List[Cause],
     pPre: List[Cause], pPost: List[Cause], cPre: List[Cause], cPost: List[Cause],
+    cPreReplies: List[int], cPostStopReplies: List[int],
   }
   type World = {
     mode: Mode, reports: List[Report],
     pCommands: List[Command], cCommands: List[Command],
-    pAlive: bool, cAlive: bool, nextValue: int, seen: Seen,
+    pAlive: bool, cAlive: bool, nextValue: int, cFailingSender: int, seen: Seen,
   }
   var w: World
 
   pure def initial(mode: Mode): World = {
-    mode: mode, reports: [], pCommands: [], cCommands: [], pAlive: true, cAlive: true, nextValue: 1,
-    seen: { pDecider: [], gDecider: [], pPre: [], pPost: [], cPre: [], cPost: [] },
+    mode: mode, reports: [], pCommands: [], cCommands: [], pAlive: true, cAlive: true, nextValue: 1, cFailingSender: 0,
+    seen: {
+      pDecider: [], gDecider: [], pPre: [], pPost: [], cPre: [], cPost: [],
+      cPreReplies: [], cPostStopReplies: [],
+    },
   }
 
   action initWith(mode: Mode): bool = w' = initial(mode)
@@ -65,10 +72,12 @@ module failure_cause {
   pure def raise(x: World, from: Who, cause: Cause): World =
     { ...x, reports: x.reports.append({ from: from, cause: cause }) }
 
-  // c fails while handling a message, throwing a fresh value.
+  // c fails while handling a message from sender `w.nextValue`, throwing a fresh value.
+  // Pekko dungeon/FaultHandling.scala:101-104, :254 preserves currentMessage (sender)
+  // across preRestart and postStop (Ticket669Spec.scala:25-77).
   action childThrows = all {
     w.cAlive, w.reports == [], w.cCommands == [], w.pCommands == [], w.nextValue <= 3,
-    w' = { ...raise(w, C, thrown(w.nextValue)), nextValue: w.nextValue + 1 },
+    w' = { ...raise(w, C, thrown(w.nextValue)), nextValue: w.nextValue + 1, cFailingSender: w.nextValue },
   }
 
   // p's decider answers for c's failure.
@@ -114,9 +123,14 @@ module failure_cause {
     w.cAlive, w.cCommands.length() > 0,
     match w.cCommands.head() {
       | Recreate(cause) => {
-        val x = { ...w, cCommands: w.cCommands.tail(),
+        val preReplies =
+          if (w.cFailingSender > 0)
+            w.seen.cPreReplies.append(if (w.mode == ClearsSenderBeforePreRestart) 0 else w.cFailingSender)
+          else w.seen.cPreReplies
+        val x = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
           seen: { ...w.seen, cPre: w.seen.cPre.append(cause),
-            cPost: w.seen.cPost.append(asPostRestarted(w.mode, cause)) } }
+            cPost: w.seen.cPost.append(asPostRestarted(w.mode, cause)),
+            cPreReplies: preReplies } }
         val original = if (w.mode == DropsOriginal) 0 else cause.value
         w' = if (ok) x
           else { ...raise(x, C, { kind: PostRestart, value: x.nextValue, original: original }),
@@ -128,7 +142,12 @@ module failure_cause {
 
   action stopChild = all {
     w.cAlive, w.cCommands.length() > 0, w.cCommands.head() == Terminate,
-    w' = { ...w, cAlive: false, cCommands: [] },
+    val postReplies =
+      if (w.cFailingSender > 0)
+        w.seen.cPostStopReplies.append(if (w.mode == ClearsSenderBeforePostStop) 0 else w.cFailingSender)
+      else w.seen.cPostStopReplies
+    w' = { ...w, cAlive: false, cCommands: [], cFailingSender: 0,
+      seen: { ...w.seen, cPostStopReplies: postReplies } },
   }
 
   action stopParent = all {
@@ -150,7 +169,12 @@ module failure_cause {
     val cause = w.seen.pDecider[i]
     cause.kind != PostRestart or w.seen.cPre.indices().exists(j => w.seen.cPre[j].value == cause.original)
   })
-  val invariant = hooksSeeDecidedCauses and postRestartWrapsADecidedCause
+  // #1542 (Ticket669Spec): replies sent to sender() inside preRestart and postStop
+  // reach the sender of the failing message (non-zero), never deadLetters (0).
+  val hooksReplyToFailingSender =
+    w.seen.cPreReplies.indices().forall(i => w.seen.cPreReplies[i] > 0)
+      and w.seen.cPostStopReplies.indices().forall(i => w.seen.cPostStopReplies[i] > 0)
+  val invariant = hooksSeeDecidedCauses and postRestartWrapsADecidedCause and hooksReplyToFailingSender
 
   action step = any {
     childThrows,
@@ -196,4 +220,21 @@ module failure_cause {
     initWith(DropsOriginal).then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
       .then(decideAtP(AStop))
       .expect(not(postRestartWrapsADecidedCause))
+
+  // #1542 (Ticket669Spec.scala:25-77): sender() is preserved during preRestart and postStop.
+  run preRestartRepliesToFailingSenderTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(true))
+      .expect(invariant and w.seen.cPreReplies == [1] and w.cFailingSender == 0)
+
+  run postStopRepliesToFailingSenderTest =
+    init.then(childThrows).then(decideAtP(AStop)).then(stopChild)
+      .expect(invariant and w.seen.cPostStopReplies == [1] and not(w.cAlive) and w.cFailingSender == 0)
+
+  run clearedSenderBeforePreRestartIsDetectedTest =
+    initWith(ClearsSenderBeforePreRestart).then(childThrows).then(decideAtP(ARestart)).then(restartChild(true))
+      .expect(not(hooksReplyToFailingSender) and not(invariant) and w.seen.cPreReplies == [0])
+
+  run clearedSenderBeforePostStopIsDetectedTest =
+    initWith(ClearsSenderBeforePostStop).then(childThrows).then(decideAtP(AStop)).then(stopChild)
+      .expect(not(hooksReplyToFailingSender) and not(invariant) and w.seen.cPostStopReplies == [0])
 }
