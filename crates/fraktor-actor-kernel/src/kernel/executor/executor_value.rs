@@ -1320,6 +1320,7 @@ pub(crate) struct SharedTables {
   id: ExecutorId,
   /// The system's uid, drawn at startup (Pekko's `provider.systemUid`).
   system_uid: crate::kernel::actor_system::SystemUid,
+  owner_tables: Arc<spin::Once<Weak<SharedTables>>>,
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
@@ -1509,14 +1510,17 @@ impl Executor {
       gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
+      .with_owner_tables(Arc::clone(&owner))
       .with_boundary_gate(gate.clone())
       .with_system_route(Arc::clone(&guardian_route));
     let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone())
       .with_kind(ActorRefKind::Child)
+      .with_owner_tables(Arc::clone(&owner))
       .with_boundary_gate(gate.clone())
       .with_system_route(Arc::clone(&guardian_route));
     let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone())
       .with_kind(ActorRefKind::Child)
+      .with_owner_tables(Arc::clone(&owner))
       .with_boundary_gate(gate)
       .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
@@ -1616,6 +1620,7 @@ impl Executor {
     let shared = Arc::new(SharedTables {
       id: ExecutorId::next(),
       system_uid: crate::kernel::actor_system::SystemUid::draw(),
+      owner_tables: Arc::clone(&owner),
       boundary,
       manual,
       tree,
@@ -1669,6 +1674,20 @@ impl SharedTables {
   /// Returns the root guardian's handle.
   pub(crate) fn root_guardian(&self) -> &ActorRef {
     &self.root_guardian
+  }
+
+  /// Returns the shard boundary this executor posts to.
+  pub(crate) fn boundary(&self) -> Arc<dyn ShardBoundary> {
+    Arc::clone(&self.boundary)
+  }
+
+  /// Returns a weak handle to the shared actor tree.
+  pub(crate) fn tree_weak(&self) -> Weak<ActorTree> {
+    Arc::downgrade(&self.tree)
+  }
+
+  fn owner_tables(&self) -> Arc<spin::Once<Weak<SharedTables>>> {
+    Arc::clone(&self.owner_tables)
   }
 
   /// Returns the `/user` handle.
@@ -2393,7 +2412,8 @@ impl SharedTables {
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
     let guardian = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox))
-      .with_kind(ActorRefKind::Child);
+      .with_kind(ActorRefKind::Child)
+      .with_owner_tables(self.owner_tables());
     self.user_guardian.call_once(|| guardian.clone());
     let root_strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
     self
@@ -2478,6 +2498,7 @@ impl SharedTables {
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
+      .with_owner_tables(self.owner_tables())
       .with_system_route(self.non_cell_system_route());
     self.inner.with(|s| s.function_refs.push(reference.clone()));
     self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
@@ -3655,6 +3676,7 @@ impl SharedTables {
     next_actor_ref(path.clone(), self.boundary.clone())
       .with_boundary_gate(self.boundary_gate())
       .with_kind(ActorRefKind::Empty)
+      .with_owner_tables(self.owner_tables())
   }
 
   /// Returns the guardian handle for a guardian `path`, when it is one.
@@ -5064,7 +5086,7 @@ impl SharedTables {
     require_unique_name: bool,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
-    let self_ref = self_ref.with_kind(kind);
+    let self_ref = self_ref.with_kind(kind).with_owner_tables(self.owner_tables());
     let label = path.name().to_string();
     let parent_path = match parent.as_ref() {
       | Some(parent_ref) => parent_ref.path(),
@@ -6874,6 +6896,7 @@ impl SharedTables {
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
+      .with_owner_tables(self.owner_tables())
       .with_system_route(self.non_cell_system_route());
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
@@ -8854,7 +8877,8 @@ impl SharedTables {
     if selection.wildcard_fan_out() {
       return;
     }
-    let empty = next_actor_ref(selection.unresolved_path(), self.boundary.clone());
+    let empty =
+      next_actor_ref(selection.unresolved_path(), self.boundary.clone()).with_owner_tables(self.owner_tables());
     self.dead_letters_shared.route_unresolved(
       selection.message().clone(),
       selection.sender().clone(),

@@ -64,6 +64,11 @@ impl BoundaryGate {
     }
   }
 
+  /// Creates a gate that is already closed, dropping every post.
+  pub(crate) fn closed() -> Self {
+    Self::new(Arc::new(AtomicBool::new(true)))
+  }
+
   /// The gate, knowing the contexts whose blocking waits may drive its
   /// system.
   #[cfg(feature = "blocking-api")]
