@@ -72,6 +72,7 @@ struct DeadLetterListenerState {
   last_not_logged: i64,
   #[serde(rename = "justResumed")]
   just_resumed: bool,
+  lifecycle: ListenerLifecycleState,
 }
 
 struct DeadLetterListenerDriver {
@@ -83,6 +84,7 @@ struct DeadLetterListenerDriver {
   last_log_count: i64,
   last_not_logged: i64,
   just_resumed: bool,
+  lifecycle: Option<ListenerLifecycle>,
 }
 
 impl Default for DeadLetterListenerDriver {
@@ -102,6 +104,7 @@ impl Default for DeadLetterListenerDriver {
       last_log_count: -1,
       last_not_logged: -1,
       just_resumed: false,
+      lifecycle: None,
     }
   }
 }
@@ -150,6 +153,10 @@ fn parse_not_logged_count(line: &str) -> Result<i64> {
 impl State<DeadLetterListenerDriver> for DeadLetterListenerState {
   fn from_driver(driver: &DeadLetterListenerDriver) -> Result<Self> {
     let mode = if driver.listener.suspended_until.is_some() { Mode::Suspended } else { Mode::Logging };
+    let lifecycle = match driver.lifecycle.as_ref() {
+      | Some(lifecycle) => lifecycle.observe(),
+      | None => ListenerLifecycleState::dormant(),
+    };
     Ok(Self {
       mode,
       count: i64::from(driver.listener.count),
@@ -158,6 +165,7 @@ impl State<DeadLetterListenerDriver> for DeadLetterListenerState {
       last_log_count: driver.last_log_count,
       last_not_logged: driver.last_not_logged,
       just_resumed: driver.just_resumed,
+      lifecycle,
     })
   }
 }
@@ -185,6 +193,7 @@ impl Driver for DeadLetterListenerDriver {
         self.last_log_count = -1;
         self.last_not_logged = -1;
         self.just_resumed = false;
+        self.lifecycle = None;
       },
       | "receiveDeadLetter" | "Counted" => {
         let dead = DeadLetter::from_message(Message::new(1_i32), self.recipient.clone(), self.recipient.clone());
@@ -210,6 +219,36 @@ impl Driver for DeadLetterListenerDriver {
         self.now += 1;
         self.just_resumed = false;
       },
+      | "lifecycleStartUnlimited" => {
+        self.lifecycle = Some(ListenerLifecycle::start(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None)));
+      },
+      | "lifecycleStartCounted" => {
+        self.lifecycle = Some(ListenerLifecycle::start(count_one()));
+      },
+      | "lifecycleStopSubscriber" => {
+        self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("StopSubscriber")?;
+      },
+      | "lifecycleSubscribeInfo" => {
+        self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("SubscribeInfo")?;
+      },
+      | "lifecycleSendToStoppedSubscriber" => {
+        self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("SendToStoppedSubscriber")?;
+      },
+      | "lifecycleReachLimit" => {
+        self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("ReachLimit")?;
+      },
+      | "lifecycleReplaceListener" => {
+        self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("ReplaceListener")?;
+      },
+      | "lifecycleDrainStop" => {
+        self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("DrainStop")?;
+      },
+      // Shutdown suppression (DeadLetterListenerShutdownSpec, #1801) is modeled in the spec
+      // while its Rust implementation remains unported.
+      | "shutdownBeginTerminating"
+      | "shutdownBeginNonTerminating"
+      | "shutdownBeginReasonOverrideNonTerminating"
+      | "shutdownReceiveDeadLetter" => {},
       | action => {
         return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
       },
@@ -308,6 +347,20 @@ struct ListenerLifecycleState {
   info_subscribed: bool,
   saw_info: bool,
   cycle_detected: bool,
+}
+
+impl ListenerLifecycleState {
+  const fn dormant() -> Self {
+    Self {
+      starts: 0,
+      replacement_running: false,
+      limit_logs: 0,
+      subscriber_stopped: false,
+      info_subscribed: false,
+      saw_info: false,
+      cycle_detected: false,
+    }
+  }
 }
 
 const INFO_BUDGET: usize = 16;
@@ -430,21 +483,27 @@ impl ListenerLifecycle {
   }
 }
 
+impl ListenerLifecycle {
+  fn observe(&self) -> ListenerLifecycleState {
+    let system = &self.system;
+    let bus = system.event_stream().downgrade().upgrade().expect("live event stream");
+    let logs = self.info.logs.load(Ordering::Relaxed);
+    ListenerLifecycleState {
+      starts: self.starts,
+      replacement_running: self.starts == 2 && !system.is_actor_terminated(&self.listener),
+      limit_logs: self.info.limit_logs.load(Ordering::Relaxed),
+      subscriber_stopped: system.is_actor_terminated(&self.subscriber),
+      info_subscribed: bus.has_subscriptions(&self.subscriber),
+      saw_info: logs > 0,
+      cycle_detected: logs >= INFO_BUDGET,
+    }
+  }
+}
+
 impl State<ListenerLifecycleDriver> for ListenerLifecycleState {
   fn from_driver(driver: &ListenerLifecycleDriver) -> Result<Self> {
     let lifecycle = driver.0.as_ref().expect("lifecycle trace starts a listener");
-    let system = &lifecycle.system;
-    let bus = system.event_stream().downgrade().upgrade().expect("live event stream");
-    let logs = lifecycle.info.logs.load(Ordering::Relaxed);
-    Ok(Self {
-      starts: lifecycle.starts,
-      replacement_running: lifecycle.starts == 2 && !system.is_actor_terminated(&lifecycle.listener),
-      limit_logs: lifecycle.info.limit_logs.load(Ordering::Relaxed),
-      subscriber_stopped: system.is_actor_terminated(&lifecycle.subscriber),
-      info_subscribed: bus.has_subscriptions(&lifecycle.subscriber),
-      saw_info: logs > 0,
-      cycle_detected: logs >= INFO_BUDGET,
-    })
+    Ok(lifecycle.observe())
   }
 }
 
