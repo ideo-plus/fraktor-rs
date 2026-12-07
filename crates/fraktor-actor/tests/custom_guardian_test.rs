@@ -358,3 +358,38 @@ fn a_test_actor_attaches_to_the_provided_guardian_before_the_system_is_driven() 
   assert!(log.entries().contains(&String::from("guardian:pre_start")));
   system.terminate();
 }
+
+struct Idle;
+
+impl Actor for Idle {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn guardian_on_mailbox(mailbox: &str) -> std::thread::Result<ActorSystem> {
+  let props = Props::new(|| Idle).with_mailbox(mailbox);
+  std::panic::catch_unwind(move || {
+    ActorSystem::with_guardian("GuardianMailbox", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty(), props)
+  })
+}
+
+// `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
+// `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`), which
+// throws a `ConfigurationException` for a mailbox that is not configured, so
+// the system is not created. A `bounded-capacity:` name without a positive
+// capacity fails in the same place.
+#[test]
+fn a_guardian_on_a_mailbox_that_is_not_configured_is_refused() {
+  for mailbox in ["no-such-mailbox", "bounded-capacity:0"] {
+    let payload = guardian_on_mailbox(mailbox).err().unwrap_or_else(|| panic!("[{mailbox}] was accepted"));
+    let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(message.contains(&format!("Mailbox Type [{mailbox}] not configured")), "{message}");
+  }
+}
+
+#[test]
+fn a_guardian_on_a_configured_mailbox_is_created() {
+  for mailbox in ["bounded-capacity:5", "pekko.actor.mailbox.bounded-queue-based"] {
+    let mut system = guardian_on_mailbox(mailbox).unwrap_or_else(|_| panic!("[{mailbox}] was refused"));
+    let _terminated = system.terminate();
+  }
+}

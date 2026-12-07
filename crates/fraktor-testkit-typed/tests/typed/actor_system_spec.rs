@@ -26,8 +26,11 @@ use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::InvalidMessageException;
+use fraktor_actor_kernel::kernel::actor::{DeadLetter, InvalidMessageException};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef as ClassicActorRef;
 use fraktor_actor_kernel::kernel::address::Address;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
@@ -204,10 +207,17 @@ fn returns_default_address() {
   sys.classic().downgrade().run_until_idle();
 }
 
+/// What a guardian on some props did with six numbers sent before it ran.
+#[derive(Debug, PartialEq, Eq)]
+struct GuardianOutcome {
+  handled: Vec<u32>,
+  dead_letters: usize,
+}
+
 /// Starts a system whose guardian runs on `props` and records the number it
-/// is sent, sends it six numbers before it runs, and returns what it
-/// recorded.
-fn numbers_handled_by_a_guardian_on(name: &str, props: Props) -> Vec<u32> {
+/// is sent, sends it six numbers before it runs, and returns what it handled
+/// and how many messages went to dead letters meanwhile.
+fn outcome_of_a_guardian_on(name: &str, props: Props) -> GuardianOutcome {
   let handled: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
   let record = Arc::clone(&handled);
   let guardian = Behaviors::receive_message(move |number: u32| {
@@ -215,14 +225,24 @@ fn numbers_handled_by_a_guardian_on(name: &str, props: Props) -> Vec<u32> {
     Behaviors::same()
   });
   let mut sys = ActorSystem::with_props(guardian, &format!("{SUITE}-{name}"), Arc::new(ChannelBoundary::new()), props);
+  let dead_letters = Arc::new(Mutex::new(0_usize));
+  let count = Arc::clone(&dead_letters);
+  let listener =
+    sys.classic().downgrade().function_ref("dead-letters", move |_: &ClassicActorRef, message: Message| {
+      if message.downcast_ref::<DeadLetter>().is_some() {
+        *count.lock().expect("lock dead letters") += 1;
+      }
+    });
+  assert!(sys.classic().event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
   for number in 1..=6 {
     sys.tell(number);
   }
   sys.classic().downgrade().run_until_idle();
+  let dead_letters = *dead_letters.lock().expect("lock dead letters");
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
   let handled = handled.lock().expect("lock handled").clone();
-  handled
+  GuardianOutcome { handled, dead_letters }
 }
 
 // internal/ActorSystemSpec.scala L187-208:
@@ -236,8 +256,11 @@ fn numbers_handled_by_a_guardian_on(name: &str, props: Props) -> Vec<u32> {
 #[test]
 fn uses_a_custom_mailbox_type_for_the_user_guardian() {
   assert_eq!(
-    numbers_handled_by_a_guardian_on("guardian-mailbox", MailboxSelector::bounded(5).into()),
-    vec![1, 2, 3, 4, 5]
+    outcome_of_a_guardian_on("guardian-mailbox", MailboxSelector::bounded(5).into()),
+    GuardianOutcome { handled: vec![1, 2, 3, 4, 5], dead_letters: 1 }
   );
-  assert_eq!(numbers_handled_by_a_guardian_on("guardian-default-mailbox", Props::empty()), vec![1, 2, 3, 4, 5, 6]);
+  assert_eq!(
+    outcome_of_a_guardian_on("guardian-default-mailbox", Props::empty()),
+    GuardianOutcome { handled: vec![1, 2, 3, 4, 5, 6], dead_letters: 0 }
+  );
 }

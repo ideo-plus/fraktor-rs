@@ -2371,6 +2371,13 @@ impl SharedTables {
   /// apart from the construction of the system.
   pub(crate) fn install_user_guardian(&self, props: Props) {
     let path = self.root.with_child("user");
+    // `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
+    // `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`),
+    // which throws for a mailbox that is not configured, so the system is
+    // not created.
+    if let Err(error) = self.verify_configuration(&props, &path) {
+      panic!("{error}");
+    }
     let (capacities, mailbox) =
       match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), true) {
         | Ok(built) => built,
