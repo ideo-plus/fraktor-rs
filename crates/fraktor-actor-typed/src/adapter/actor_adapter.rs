@@ -42,9 +42,9 @@ use crate::{
 /// Pekko's `ComposedStoppingBehavior` does. A typed parent stops a child
 /// that fails: a typed behavior restarts or resumes itself, in its own
 /// actor, under `Behaviors.supervise`. When the actor fails while a stash
-/// hands its behavior a message, `PreRestart` and `PostStop` go to the
-/// behavior that handled that message, as Pekko's `handleUnstashException`
-/// installs it.
+/// hands its behavior a message, in the handling of a message or a signal,
+/// `PreRestart` and `PostStop` go to the behavior that handled that message,
+/// as Pekko's `handleUnstashException` installs it.
 pub(crate) struct ActorAdapter<T: 'static> {
   behavior: Behavior<T>,
   on_failure: Option<Behavior<T>>,
