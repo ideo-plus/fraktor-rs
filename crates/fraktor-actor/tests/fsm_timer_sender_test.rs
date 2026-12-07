@@ -91,7 +91,7 @@ where
 {
   let received: Received<T> = Received::default();
   let sink = received.clone();
-  let actor = system.function_ref(name, move |_: &ActorRef, message: Message| {
+  let actor = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
     if let Some(value) = message.downcast_ref::<T>() {
       sink.lock().unwrap().push(value.clone());
     }
@@ -118,7 +118,7 @@ impl World {
     system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     let requester_received: Received<String> = Received::default();
     let sink = requester_received.clone();
-    let requester = system.function_ref("requester", move |_: &ActorRef, message: Message| {
+    let requester = system.function_ref("requester", move |_: Option<&ActorRef>, message: Message| {
       sink.lock().unwrap().push(message.display_text());
     });
     Self { system, clock, requester, requester_received, dead }

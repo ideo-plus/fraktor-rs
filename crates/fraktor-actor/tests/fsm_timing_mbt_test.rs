@@ -400,7 +400,7 @@ impl World {
     });
     let requester_received = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&requester_received);
-    let requester = system.function_ref("requester", move |_: &ActorRef, message: Message| {
+    let requester = system.function_ref("requester", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<NamedTimerMessage>() {
         counted.fetch_add(1, Ordering::SeqCst);
       }

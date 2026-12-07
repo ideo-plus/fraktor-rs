@@ -647,7 +647,7 @@ fn r6_user_guardian_escalate_preserves_post_restart_cause_wrapper() {
 fn r7_function_ref_parent_escalate_resumes_created_child_and_skips_uncreated_child() {
   let (mut system, sink) = system_with_sink(ActorSystemSetup::empty());
   let log = new_log();
-  let fn_parent = system.function_ref("fn-parent", |_: &ActorRef, _: Message| {});
+  let fn_parent = system.function_ref("fn-parent", |_: Option<&ActorRef>, _: Message| {});
   let escalate = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Escalate);
 
   // Created child: resumes and handles subsequent messages with 0 errors published.
@@ -727,7 +727,7 @@ fn r8_decider_panicked_normal_parent_publishes_only_grandparent_error() {
 fn r8_decider_panicked_inline_function_ref_publishes_only_decider_panic() {
   let (mut system, sink) = system_with_sink(ActorSystemSetup::empty());
   let log = new_log();
-  let fn_parent = system.function_ref("fn-panic-parent", |_: &ActorRef, _: Message| {});
+  let fn_parent = system.function_ref("fn-panic-parent", |_: Option<&ActorRef>, _: Message| {});
   let panicking_strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, _| -> Directive {
     panic!("inline decider panic");
   });

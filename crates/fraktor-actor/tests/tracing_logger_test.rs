@@ -53,7 +53,7 @@ fn a_message_that_is_not_a_log_event_is_unhandled() {
   let mut spec = FraktorSpec::new("TracingLoggerUnhandled");
   let seen: Arc<Mutex<Vec<UnhandledMessage>>> = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = spec.system_mut().function_ref("unhandled", move |_sender: &ActorRef, message: Message| {
+  let listener = spec.system_mut().function_ref("unhandled", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       sink.lock().unwrap().push(unhandled.clone());
     }

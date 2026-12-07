@@ -670,7 +670,7 @@ impl HandleDriver {
     let dead_probes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&dead_probes);
     let system = spec.system_mut();
-    let collector = system.function_ref("probe-dead-letters", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("probe-dead-letters", move |_: Option<&ActorRef>, message: Message| {
       let carried = message
         .downcast_ref::<DeadLetter>()
         .map(DeadLetter::message)

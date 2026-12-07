@@ -50,7 +50,7 @@ fn test_system(name: &str) -> ActorSystem {
 }
 
 fn subscribe_panicking_error(system: &mut ActorSystem, name: &str, needle: &'static str) {
-  let subscriber = system.function_ref(name, move |_: &ActorRef, message: Message| {
+  let subscriber = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<LogError>().is_some_and(|event| event.message().contains(needle)) {
       panic!("synchronous Error subscriber fails on {needle}");
     }
@@ -59,7 +59,7 @@ fn subscribe_panicking_error(system: &mut ActorSystem, name: &str, needle: &'sta
 }
 
 fn subscribe_panicking_warning(system: &mut ActorSystem, name: &str, needle: &'static str) {
-  let subscriber = system.function_ref(name, move |_: &ActorRef, message: Message| {
+  let subscriber = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<Warning>().is_some_and(|event| event.message().contains(needle)) {
       panic!("synchronous Warning subscriber fails on {needle}");
     }
@@ -295,7 +295,7 @@ fn user_guardian_failure_log_subscriber_panic_does_not_abort_shutdown() {
   );
   system.event_stream().set_log_level(LogLevel::Debug);
   let user = system.dead_letters().path().parent().with_child("user").to_string();
-  let subscriber = system.function_ref("panickingGuardianError", move |_: &ActorRef, message: Message| {
+  let subscriber = system.function_ref("panickingGuardianError", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<LogError>().is_some_and(|event| event.log_source() == user) {
       panic!("synchronous Error subscriber fails on the user guardian");
     }

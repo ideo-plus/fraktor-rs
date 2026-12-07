@@ -511,7 +511,7 @@ fn a_failed_named_child_creation_does_not_report_pre_start_success() {
   let notifications = Arc::new(AtomicUsize::new(0));
   let observer = case.system().function_ref("notifications", {
     let notifications = Arc::clone(&notifications);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if text_of(&message) == Some("preStart") {
         notifications.fetch_add(1, Ordering::SeqCst);
       }

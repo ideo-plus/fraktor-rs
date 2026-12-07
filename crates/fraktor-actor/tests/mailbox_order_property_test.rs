@@ -143,7 +143,7 @@ impl World {
       actors: Mutex::new(Vec::new()),
     });
     let sink = Arc::clone(&shared);
-    let collector = system.function_ref("dead-letters", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("dead-letters", move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         let mut record = sink.record.lock().unwrap();
         if let Some(tagged) = letter.message().downcast_ref::<Tagged>() {
@@ -160,7 +160,7 @@ impl World {
         system.actor_of(Props::new(move || Node { index, shared: Arc::clone(&node_shared), seqs: BTreeMap::new() }));
       shared.actors.lock().unwrap().push(actor);
     }
-    let external = (0..senders).map(|_| system.function_ref("sender", |_: &ActorRef, _: Message| {})).collect();
+    let external = (0..senders).map(|_| system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {})).collect();
     Self { system, shared, external, seqs: BTreeMap::new() }
   }
 
