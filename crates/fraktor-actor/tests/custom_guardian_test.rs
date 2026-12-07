@@ -367,22 +367,24 @@ impl Actor for Idle {
 
 fn guardian_on_mailbox(mailbox: &str) -> std::thread::Result<ActorSystem> {
   let props = Props::new(|| Idle).with_mailbox(mailbox);
-  std::panic::catch_unwind(move || {
+  std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
     ActorSystem::with_guardian("GuardianMailbox", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty(), props)
-  })
+  }))
 }
 
 // `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
 // `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`), which
-// throws a `ConfigurationException` for a mailbox that is not configured, so
-// the system is not created. A `bounded-capacity:` name without a positive
-// capacity fails in the same place.
+// throws `ConfigurationException("Mailbox Type [...] not configured")` for a
+// mailbox that is not configured (`Mailboxes.scala:228`), so the system is not
+// created. A `bounded-capacity:` name without a positive capacity also fails
+// the creation in Pekko (the queue refuses a capacity of 0); the port reports
+// it as a mailbox that is not configured, as it does for any actor (#1679).
 #[test]
 fn a_guardian_on_a_mailbox_that_is_not_configured_is_refused() {
   for mailbox in ["no-such-mailbox", "bounded-capacity:0"] {
     let payload = guardian_on_mailbox(mailbox).err().unwrap_or_else(|| panic!("[{mailbox}] was accepted"));
     let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(message.contains(&format!("Mailbox Type [{mailbox}] not configured")), "{message}");
+    assert_eq!(message, format!("Mailbox Type [{mailbox}] not configured"));
   }
 }
 

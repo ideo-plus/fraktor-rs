@@ -34,6 +34,7 @@ mod rejected_execution_exception;
 mod settings;
 #[cfg(feature = "blocking-api")]
 mod signal_waker;
+mod system_platform;
 mod system_uid;
 mod termination_failure;
 mod termination_future;
@@ -54,6 +55,7 @@ pub use rejected_execution_exception::RejectedExecutionException;
 pub use settings::Settings;
 #[cfg(feature = "blocking-api")]
 pub(crate) use signal_waker::SignalWaker;
+pub(crate) use system_platform::SystemPlatform;
 pub(crate) use system_uid::SystemUid;
 pub use termination_failure::TerminationFailure;
 pub use termination_future::TerminationFuture;

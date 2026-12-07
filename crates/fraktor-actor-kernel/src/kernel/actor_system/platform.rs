@@ -36,10 +36,7 @@ impl ActorSystem {
   /// and the uptime stays 0.
   pub fn uptime(&self) -> u64 {
     let now = self.boundary.upgrade().and_then(|boundary| boundary.monotonic_time());
-    match (self.started_at, now) {
-      | (Some(started_at), Some(now)) => now.saturating_sub(started_at).as_secs(),
-      | _ => 0,
-    }
+    self.platform.uptime(now)
   }
 
   /// Returns the factory of the system's threads, when its platform has
@@ -50,6 +47,6 @@ impl ActorSystem {
   /// the shard boundary gave the system when it started; a boundary without
   /// threads gives none.
   pub fn thread_factory(&self) -> Option<Arc<dyn ThreadFactory>> {
-    self.thread_factory.clone()
+    self.platform.thread_factory()
   }
 }

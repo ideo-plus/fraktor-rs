@@ -53,6 +53,7 @@ use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::FatalErrorSettings;
 use crate::kernel::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor_system::RejectedExecutionException;
+use crate::kernel::actor_system::SystemPlatform;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
@@ -69,7 +70,6 @@ use crate::kernel::sync::Weak;
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::DeadLetterTrampoline;
-use fraktor_actor_port::ThreadFactory;
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
@@ -115,8 +115,7 @@ pub struct ActorSystem {
   event_stream: EventStream,
   setup: ActorSystemSetup,
   extensions: BTreeMap<TypeId, ExtensionEntry>,
-  pub(super) started_at: Option<Duration>,
-  pub(super) thread_factory: Option<Arc<dyn ThreadFactory>>,
+  pub(super) platform: SystemPlatform,
 }
 
 impl ActorSystem {
@@ -207,8 +206,6 @@ impl ActorSystem {
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
     let boundary_catcher = boundary.failure_catcher().map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
-    let started_at = boundary.monotonic_time();
-    let thread_factory = boundary.thread_factory(name);
     let scheduler_settings = setup
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
@@ -277,6 +274,7 @@ impl ActorSystem {
       name: name.to_string(),
       executor,
       when_terminated,
+      platform: SystemPlatform::read(&boundary_weak, name),
       boundary: boundary_weak,
       dead_letters,
       scheduler,
@@ -284,8 +282,6 @@ impl ActorSystem {
       event_stream,
       setup,
       extensions: BTreeMap::new(),
-      started_at,
-      thread_factory,
     };
     // Pekko ActorSystemImpl._start (ActorSystem.scala:1099-1101): the
     // listener when log-dead-letters > 0, then the unsubscriber.
