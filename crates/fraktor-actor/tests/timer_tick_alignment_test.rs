@@ -584,7 +584,7 @@ fn observe_short_fixed_rate(bounded: bool, stop_on_first: bool) -> ([u64; 5], us
   let dead = Arc::new(Mutex::new(Vec::new()));
   let listener = system.function_ref("dead-letter-observer", {
     let dead = Arc::clone(&dead);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         dead.lock().unwrap().push(letter.recipient().clone());
       }

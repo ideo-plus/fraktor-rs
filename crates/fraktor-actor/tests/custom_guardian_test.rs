@@ -309,7 +309,7 @@ fn a_watcher_of_the_provided_guardian_is_told_once() {
   let told = Arc::new(Mutex::new(0));
   let watcher = system.function_ref("guardianWatcher", {
     let told = told.clone();
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Terminated>().is_some() {
         *told.lock().expect("told lock") += 1;
       }

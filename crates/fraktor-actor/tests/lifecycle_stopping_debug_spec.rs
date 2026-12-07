@@ -181,7 +181,7 @@ struct FunctionRefOwner {
 impl Actor for FunctionRefOwner {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let handler_calls = Arc::clone(&self.handler_calls);
-    let function_ref = context.add_function_ref(move |_: &ActorRef, _: Message| {
+    let function_ref = context.add_function_ref(move |_: Option<&ActorRef>, _: Message| {
       *handler_calls.lock().unwrap() += 1;
     });
     *self.function_slot.lock().unwrap() = Some(function_ref.as_actor_ref());
@@ -549,7 +549,7 @@ fn stopping_a_function_ref_directly_does_not_publish_stopping_debug() {
   let settings = DebugSettings::defaults().with_lifecycle(true);
   let mut system = new_system("StoppingDebugDirectFunctionRef", Some(setup_with_debug(settings)));
   let (stream_events, sink_events) = attach_debug_observers(&mut system);
-  let function_ref = system.function_ref("direct", |_: &ActorRef, _: Message| {});
+  let function_ref = system.function_ref("direct", |_: Option<&ActorRef>, _: Message| {});
   system.run_until_idle();
 
   system.stop(&function_ref);
@@ -659,7 +659,7 @@ fn a_failing_debug_subscriber_fails_neither_the_lifecycle_nor_the_system() {
   let mut probe = fraktor_testkit::test_kit::TestProbe::new(&mut system);
   let source = system.dead_letters().path().parent().with_child("user").with_child("target").to_string();
   let failing_source = source.clone();
-  let failing = system.function_ref("failingDebugSubscriber", move |_: &ActorRef, message: Message| {
+  let failing = system.function_ref("failingDebugSubscriber", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == failing_source) {
       panic!("the Debug subscriber fails");
     }

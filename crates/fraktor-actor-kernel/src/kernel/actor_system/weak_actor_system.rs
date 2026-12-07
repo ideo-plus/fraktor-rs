@@ -321,7 +321,7 @@ impl WeakActorSystem {
   /// Starts a handle whose shard runs `handler` for each delivered message.
   pub fn function_ref<H>(&self, name: &str, handler: H) -> ActorRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     Executor::lend(&self.upgrade(), |executor| executor.function_ref(name, handler))
   }
@@ -337,7 +337,7 @@ impl WeakActorSystem {
     handler: H,
   ) -> ActorRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     Executor::lend(&self.upgrade(), |executor| {
       let unsubscriber = executor.function_ref(name, handler);

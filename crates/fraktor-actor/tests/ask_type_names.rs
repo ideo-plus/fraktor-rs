@@ -52,7 +52,7 @@ const ACTOR_NOT_FOUND: &str = "fraktor_actor_kernel::kernel::actor::actor_not_fo
 fn the_nine_types_are_built_and_named_after_their_definitions() {
   let mut system = ActorSystem::new("AskTypeNames", Arc::new(ChannelBoundary::new()));
   attach_wait_driver(&system);
-  let silent = system.function_ref("silent", |_: &ActorRef, _: Message| {});
+  let silent = system.function_ref("silent", |_: Option<&ActorRef>, _: Message| {});
 
   let ask: AskFuture = silent.ask("question");
   let wait: AskError = ask.try_await_result(Duration::ZERO).expect_err("nobody answers");

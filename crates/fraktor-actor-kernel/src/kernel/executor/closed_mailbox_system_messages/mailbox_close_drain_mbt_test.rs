@@ -275,7 +275,7 @@ fn replay(setup: &Setup) -> Outcome {
     let (held, target) = (held.clone(), owner.clone());
     let (route, dead_letters) = (executor.dead_letters_shared.clone(), executor.dead_letters());
     let closed_after = setup.closed_after;
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       let event = AnyDeadLetter::from_message(&message).expect("subscribed to both dead letter classes");
       // The model holds the owner's mailbox only. A Resume the owner passes
       // on to its child after the child has closed is the child's dead

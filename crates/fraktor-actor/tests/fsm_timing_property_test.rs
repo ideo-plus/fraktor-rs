@@ -77,7 +77,7 @@ impl World {
     let actor = system.actor_of(Props::new(move || factory(c.clone(), t.clone())));
     let dead = Arc::<AtomicU64>::default();
     let count = dead.clone();
-    let sink = system.function_ref("sink", move |_: &ActorRef, msg: Message| {
+    let sink = system.function_ref("sink", move |_: Option<&ActorRef>, msg: Message| {
       if msg.is::<DeadLetter>() {
         count.fetch_add(1, Ordering::SeqCst);
       }

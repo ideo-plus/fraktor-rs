@@ -105,7 +105,7 @@ impl World {
     let mut system = ActorSystem::with_setup("EventStreamUnsubscribeOrderMbt", Arc::new(ChannelBoundary::new()), setup);
     let stream = system.event_stream();
     let (received_to, received) = mpsc::channel();
-    let subscriber = system.function_ref("subscriber", move |_: &ActorRef, message: Message| {
+    let subscriber = system.function_ref("subscriber", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<u8>() {
         received_to.send(1).ok();
       } else if message.is::<u16>() {
@@ -114,7 +114,7 @@ impl World {
     });
     let records = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&records);
-    let recorder = system.function_ref("recorder", move |_: &ActorRef, message: Message| {
+    let recorder = system.function_ref("recorder", move |_: Option<&ActorRef>, message: Message| {
       if let Some(debug) = message.downcast_ref::<Debug>() {
         recorded.lock().expect("the records are not poisoned").push(debug.message().to_string());
       }
@@ -123,7 +123,7 @@ impl World {
     stream.subscribe(Some(recorder), debug_channel);
     if failing {
       let removal = format!("unsubscribing {} from", subscriber.path());
-      let failing_recipient = system.function_ref("failingRecipient", move |_: &ActorRef, message: Message| {
+      let failing_recipient = system.function_ref("failingRecipient", move |_: Option<&ActorRef>, message: Message| {
         if message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&removal)) {
           panic!("the Debug recipient fails");
         }
