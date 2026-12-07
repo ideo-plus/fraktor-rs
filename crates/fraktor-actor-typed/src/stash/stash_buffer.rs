@@ -229,11 +229,12 @@ impl<T: 'static> StashBuffer<T> {
   /// # Panics
   ///
   /// Panics when `behavior` starts as `unhandled`, and with the panic of a
-  /// behavior that fails. When the actor fails so while it handles a message
-  /// or a signal, it keeps the behavior that handled the unstashed message
-  /// that failed, or the one an unstash further out kept, and sends it
-  /// `PreRestart` or `PostStop`, as Pekko's `UnstashException` does. A
-  /// failure while the actor starts gets neither, as any failure there does.
+  /// behavior that fails. From just before it hands a behavior a message
+  /// until that behavior returns, the call keeps the behavior with the actor,
+  /// unless an unstash further out already keeps one. If the actor instance
+  /// is later sent `PreRestart` or `PostStop`, the kept behavior gets it, as
+  /// Pekko's `UnstashException` carries it. A failure outside that span, such
+  /// as one in the start of a behavior, keeps nothing new.
   /// Panics when the head is lent out to a read of the buffer, such as a
   /// `for_each` that this call runs in; the head then stays in the buffer, as
   /// [`Self::exists`] says.
