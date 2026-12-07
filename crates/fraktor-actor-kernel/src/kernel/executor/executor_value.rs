@@ -61,6 +61,7 @@ use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, Termin
 use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::CauseOrigin;
 use crate::kernel::dispatch::InitializationWrapper;
+use crate::kernel::dispatch::UnstartedQueue;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
@@ -70,7 +71,7 @@ use crate::kernel::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
-    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
     DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -3180,25 +3181,35 @@ impl SharedTables {
     }
   }
 
-  /// Publishes a debug event that names `source` as its source.
-  ///
-  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750), which drops what
-  /// the event stream throws: a subscriber called on the spot that fails
-  /// fails neither `source` nor the system, and the subscribers after it miss
-  /// the event, as `EventBus.publish` stops at the one that threw. Without a
-  /// failure catcher the kernel cannot catch, and the failure unwinds as any
-  /// actor's does.
+  /// Publishes a debug event that names `source` as its source, as an actor
+  /// cell does.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
+    self.publish_as_cell(debug);
+  }
+
+  /// Publishes a log `event` of an actor cell or of a supervisor strategy to
+  /// the system's event stream and to an installed sink.
+  ///
+  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750) and
+  /// `SupervisorStrategy.publish` (FaultHandling.scala:424-427), which drop
+  /// what the event stream throws: a subscriber called on the spot that
+  /// fails fails neither the actor that logs nor the system, and the
+  /// subscribers after it miss the event, as `EventBus.publish` stops at the
+  /// one that threw. Without a failure catcher the kernel cannot catch, and
+  /// the failure unwinds as any actor's does. A log event Pekko publishes
+  /// straight to `system.eventStream` goes through
+  /// [`Self::publish_failure_event`] instead, which drops nothing.
+  fn publish_as_cell<E: LogEvent + Clone + Send + Sync + 'static>(&self, event: E) {
     let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
     if let Some(stream) = stream {
       match catcher {
         | Some(catcher) => {
-          let mut event = Some(debug.clone());
+          let mut pending = Some(event.clone());
           let outcome = catcher.run(&mut || {
-            if let Some(event) = event.take() {
-              stream.publish(event);
+            if let Some(pending) = pending.take() {
+              stream.publish(pending);
             }
           });
           // The failure is dropped outside every lock, its payload under the
@@ -3207,12 +3218,12 @@ impl SharedTables {
             Self::drop_caught(payload, catcher.as_ref());
           }
         },
-        | None => stream.publish(debug.clone()),
+        | None => stream.publish(event.clone()),
       }
     }
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {
-      sink.publish(&debug);
+      sink.publish(&event);
     }
   }
 
@@ -3855,9 +3866,12 @@ impl SharedTables {
       first = first.with_captured_cause(cause);
     }
     self.publish_failure_event(first);
+    // The root guardian's strategy logs `guardian failed` through its
+    // LoggingAdapter and then the `Stop` through `logFailure`
+    // (ActorRefProvider.scala:525-529, FaultHandling.scala:404-427).
     match failure {
       | Some(failure) => self.publish_supervision_failure(guardian, failure),
-      | None => self.publish_child_failure(guardian, cause_name, message, cause_payload),
+      | None => self.publish_cell_failure(guardian, cause_name, message, cause_payload),
     }
   }
 
@@ -4390,21 +4404,16 @@ impl SharedTables {
           Some(problem),
         );
       };
-      let ((capacities, mailbox), creation_failure) =
-        match self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred) {
-          | Ok(built) => (built, None),
-          | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
-          | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
-        };
-      let routed = Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), router, self.dead_letters()));
-      let head_props = if creation_failure.is_some() {
-        Self::failed_router_head_props(&props, head_dispatcher)
-      } else {
-        props.for_router_head(head_dispatcher, {
-          let routed = Arc::clone(&routed);
-          move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
-        })
+      let (capacities, mailbox) = match self.build_spawn_mailbox(Some(head_dispatcher), props.mailbox(), None, origin) {
+        | Ok(built) => built,
+        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
+      let routed = Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), router, self.dead_letters()));
+      let head_props = props.for_router_head(head_dispatcher, {
+        let routed = Arc::clone(&routed);
+        move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
+      });
+      let head_props = Self::head_failing_with_queue(head_props, &mailbox);
       let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
       let head_ref = self.install_actor(
         head_ref,
@@ -4418,10 +4427,6 @@ impl SharedTables {
         require_unique_name,
         capacities,
       )?;
-      if creation_failure.is_some() {
-        Self::hold_creation_failure(&mailbox, creation_failure);
-        return Ok(head_ref);
-      }
       let group_routees = paths
         .iter()
         .map(|path_str| Routee::ActorSelection(self.actor_selection_from_string(&head_ref, path_str)))
@@ -4451,13 +4456,11 @@ impl SharedTables {
         Some(problem),
       );
     };
-    let ((capacities, mailbox), creation_failure) =
-      match self.build_actor_mailbox(Some(head_dispatcher), props.mailbox(), None, deferred) {
-        | Ok(built) => (built, None),
-        | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
-        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
-      };
-    let routees = if creation_failure.is_some() || origin == SpawnOrigin::Attach {
+    let (capacities, mailbox) = match self.build_spawn_mailbox(Some(head_dispatcher), props.mailbox(), None, origin) {
+      | Ok(built) => built,
+      | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
+    };
+    let routees = if origin == SpawnOrigin::Attach {
       Vec::new()
     } else {
       self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
@@ -4470,29 +4473,20 @@ impl SharedTables {
       | Some(resizer) => endpoint.with_resizer(Arc::clone(resizer)),
       | None => endpoint,
     });
-    let head_props = if creation_failure.is_some() {
-      Self::failed_router_head_props(&props, head_dispatcher)
-    } else {
-      props.for_router_head(head_dispatcher, {
-        let routed = Arc::clone(&routed);
-        move || RouterHeadActor {
-          routed: Some(Arc::clone(&routed)),
-          mode: RouterHeadMode::Pool {
-            routee_props: Box::new(routee_props.clone()),
-            strategy: routee_strategy.clone(),
-          },
-        }
-      })
-    };
+    let head_props = props.for_router_head(head_dispatcher, {
+      let routed = Arc::clone(&routed);
+      move || RouterHeadActor {
+        routed: Some(Arc::clone(&routed)),
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
+      }
+    });
+    let head_props = Self::head_failing_with_queue(head_props, &mailbox);
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
     let head_key = head_ref.key();
     // The head's entry takes these numbers when it is registered, so a
     // routee it adds later goes on after the first ones, including those an
     // attached pool creates in the user guardian's turn.
-    let first_routees = match (&plan_props, &creation_failure) {
-      | (Some(_), None) => router_config.nr_of_instances,
-      | _ => routees.len(),
-    };
+    let first_routees = if plan_props.is_some() { router_config.nr_of_instances } else { routees.len() };
     self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
@@ -4513,10 +4507,6 @@ impl SharedTables {
         return Err(error);
       },
     };
-    if creation_failure.is_some() {
-      Self::hold_creation_failure(&mailbox, creation_failure);
-      return Ok(head_ref);
-    }
     let pool = match plan_props {
       | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
         guardian: parent_for_plan.unwrap_or_else(|| self.user_guardian().clone()),
@@ -4680,23 +4670,15 @@ impl SharedTables {
     require_unique_name: bool,
     router_problem: Option<String>,
   ) -> Result<ActorRef, ActorCreationError> {
-    let built =
-      self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), origin.is_deferred());
-    let ((capacities, mailbox), creation_failure) = match built {
-      | Ok(built) => (built, None),
-      | Err(payload) if origin == SpawnOrigin::Attach => (self.build_failed_cell_mailbox(), Some(payload)),
+    let built = self.build_spawn_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), origin);
+    let (capacities, mailbox) = match built {
+      | Ok(built) => built,
       | Err(payload) => {
         let problem = router_problem.unwrap_or_else(|| Self::queue_problem(&path, &props));
         return Err(Self::refuse_queue(problem, payload).into());
       },
     };
-    let props = match (&creation_failure, kind) {
-      | (Some(_), ActorRefKind::RouterHead) => {
-        let dispatcher = props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID).to_string();
-        Self::failed_router_head_props(&props, &dispatcher)
-      },
-      | _ => props,
-    };
+    let props = if kind == ActorRefKind::RouterHead { Self::head_failing_with_queue(props, &mailbox) } else { props };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     let installed = self.install_actor(
       self_ref,
@@ -4710,28 +4692,19 @@ impl SharedTables {
       require_unique_name,
       capacities,
     )?;
-    Self::hold_creation_failure(&mailbox, creation_failure);
     Ok(installed)
   }
 
-  /// Builds the mailbox of an actor whose own queue threw, as
-  /// `initWithFailure` gives the cell an `UnboundedMailbox`
-  /// (`dungeon/Dispatch.scala:117-125`).
-  fn build_failed_cell_mailbox(&self) -> BuiltMailbox {
-    self
-      .build_mailbox_with_capacities((CapacityLimit::Unlimited, CapacityLimit::Unlimited), MailboxKind::Unbounded, true)
-      .unwrap_or_else(|payload| crate::kernel::execution_host::resume_panic(payload))
-  }
-
-  /// The recipe of an attached router head whose queue threw. Pekko's
-  /// `initWithFailure` leaves a plain `ActorCell`, not a `RoutedActorCell`,
-  /// so a restart builds the `RouterActor` there and its constructor throws
-  /// (`routing/RoutedActorCell.scala:158-162`): the head fails its
-  /// initialization again instead of running without routees.
-  fn failed_router_head_props(props: &Props, head_dispatcher: &str) -> Props {
-    props.for_router_head(head_dispatcher, || -> RouterHeadActor {
-      panic!("Router actor can only be used in RoutedActorRef, not in class org.apache.pekko.actor.ActorCell")
-    })
+  /// Makes the recipe of an attached router head fail once its guardian
+  /// found its queue throwing (`Props::failing_router_head_when`).
+  fn head_failing_with_queue(props: Props, mailbox: &Mailbox<ActorCell>) -> Props {
+    match mailbox.unstarted_queue() {
+      | Some(queue) => {
+        let queue = Arc::clone(queue);
+        props.failing_router_head_when(move || queue.has_failed())
+      },
+      | None => props,
+    }
   }
 
   /// Keeps what the queue of an attached actor threw, for its `Create` to
@@ -4782,9 +4755,21 @@ impl SharedTables {
 
   fn build_mailbox_with_capacities(
     &self,
+    capacities: (CapacityLimit, CapacityLimit),
+    kind: MailboxKind,
+    deferred: bool,
+  ) -> Result<BuiltMailbox, PanicPayload> {
+    self.build_mailbox_for(capacities, kind, deferred, false)
+  }
+
+  /// Builds a mailbox of `kind`. The queue of an `attached` actor is built
+  /// later, in its guardian's turn ([`UnstartedQueue`]).
+  fn build_mailbox_for(
+    &self,
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
+    attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -4809,20 +4794,49 @@ impl SharedTables {
       kind,
       MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
     );
-    let queue: Arc<dyn MessageQueue> = match kind {
+    let control = Arc::clone(&self.control_messages);
+    let build = move || Self::new_queue(&kind, bounded_capacity, &control);
+    let (queue, unstarted) = if attached {
+      let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
+      (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
+    } else {
+      (crate::kernel::execution_host::catch_unwind(build)?, None)
+    };
+    let mailbox = Mailbox::for_actor(
+      queue,
+      RunLimits::new(Throughput::new(MANUAL_THROUGHPUT)),
+      &SpinLockFactory,
+      Arc::downgrade(&self.manual),
+      self.dead_letter_route(),
+    );
+    let mailbox = match unstarted {
+      | Some(unstarted) => mailbox.with_unstarted_queue(unstarted),
+      | None => mailbox,
+    };
+    Ok((capacities, self.finish_mailbox(mailbox, deferred, is_logger_queue, has_bounded_deque)))
+  }
+
+  /// Builds the queue a mailbox of `kind` names. A queue factory of the
+  /// user's may throw.
+  fn new_queue(
+    kind: &MailboxKind,
+    bounded_capacity: usize,
+    control: &Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+  ) -> Arc<dyn MessageQueue> {
+    match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
       | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
         Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
       },
       | MailboxKind::UnboundedControlAware => {
-        let table = Arc::clone(&self.control_messages);
+        let table = Arc::clone(control);
         Arc::new(ControlAwareQueue::new(
           move |message| table.lock().contains(&message.payload_type_id()),
           &SpinLockFactory,
         ))
       },
       | MailboxKind::BoundedControlAware => {
-        let table = Arc::clone(&self.control_messages);
+        let table = Arc::clone(control);
         Arc::new(BoundedControlAwareQueue::new(
           bounded_capacity,
           move |message| table.lock().contains(&message.payload_type_id()),
@@ -4830,11 +4844,19 @@ impl SharedTables {
         ))
       },
       | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
-      | MailboxKind::Custom(factory, _) => {
-        crate::kernel::execution_host::catch_unwind(|| factory.create_queue(&SpinLockFactory))?
-      },
-    };
-    let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
+      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
+    }
+  }
+
+  /// Gives a new mailbox the routes and the reservation tracker of this
+  /// system.
+  fn finish_mailbox(
+    &self,
+    mailbox: Mailbox<ActorCell>,
+    deferred: bool,
+    is_logger_queue: bool,
+    has_bounded_deque: bool,
+  ) -> Arc<Mailbox<ActorCell>> {
     let weak_shared = self.self_shared();
     let refused_system_route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
       Arc::new(move |message, recipient| {
@@ -4844,14 +4866,36 @@ impl SharedTables {
           fallback_closed_system_message(message);
         }
       });
-    let mailbox =
-      Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route())
+    Arc::new(
+      mailbox
         .with_deferred_start(deferred)
         .with_reservations(Arc::clone(&self.reservations))
         .with_refused_system_route(refused_system_route)
         .with_logger_queue(is_logger_queue)
-        .with_bounded_deque(has_bounded_deque);
-    Ok((capacities, Arc::new(mailbox)))
+        .with_bounded_deque(has_bounded_deque),
+    )
+  }
+
+  /// Builds the mailbox of an actor created through `origin`. An attached
+  /// actor waits with an unstarted queue, and its guardian builds the queue
+  /// its mailbox type names in its turn, as `newCell` does inside `point`
+  /// (`RepointableActorRef.scala:112-121`).
+  fn build_spawn_mailbox(
+    &self,
+    dispatcher: Option<&str>,
+    mailbox_name: Option<&str>,
+    requirement: Option<&MailboxRequirement>,
+    origin: SpawnOrigin,
+  ) -> Result<BuiltMailbox, PanicPayload> {
+    if origin != SpawnOrigin::Attach {
+      return self.build_actor_mailbox(dispatcher, mailbox_name, requirement, origin.is_deferred());
+    }
+    let (capacities, kind) = self.inner.with(|s| {
+      let (kind, capacities) =
+        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
+      (capacities, kind.into_owned())
+    });
+    self.build_mailbox_for(capacities, kind, true, true)
   }
 
   fn select_actor_mailbox<'a>(
@@ -5744,6 +5788,22 @@ impl SharedTables {
       Some((entry.self_ref.clone(), Arc::clone(&entry.mailbox), entry.deferred_pool.take()))
     });
     if let Some((child, mailbox, pool)) = pending {
+      // The guardian builds the queue before it starts the head's routees,
+      // as `newCell` runs before `cell.start()` (`RepointableActorRef.scala:112-131`).
+      // A queue that throws leaves the actor a plain cell whose `Create`
+      // fails (`initWithFailure`): a router head gets no routees and routes
+      // nothing, so what is sent to it dies with it.
+      let refused = |envelope: Envelope| {
+        let (_, message, sender) = envelope.into_parts();
+        self.route_undeliverable(message, sender, child.clone());
+      };
+      if let Some(failure) = mailbox.build_unstarted_queue(refused) {
+        Self::hold_creation_failure(&mailbox, Some(failure));
+        drop(pool);
+        child.clear_routed_routees();
+        Mailbox::point_and_enqueue_create(&mailbox);
+        return;
+      }
       match pool {
         | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
         | Some(DeferredPool::OnSupervise(plan)) => {
@@ -6349,7 +6409,7 @@ impl SharedTables {
       // the decision above the parent reports that failure, and not
       // this report, a second time.
       let cause_payload = cause_payload.map(ErrorCause::from_payload);
-      self.publish_child_failure(
+      self.publish_cell_failure(
         &self_ref,
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
         Some(HANDLE_CHILD_TERMINATED_FAILED_MESSAGE),
@@ -6491,7 +6551,7 @@ impl SharedTables {
       },
       | RunOutcome::Completed => return,
     };
-    self.publish_child_failure(
+    self.publish_cell_failure(
       &user,
       HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
       Some(HANDLE_CHILD_TERMINATED_FAILED_MESSAGE),
@@ -6517,7 +6577,7 @@ impl SharedTables {
           catcher.run(&mut || cell.post_stop_with_context(&mut context))
         };
         if let RunOutcome::Failed { message, cause_type, payload } = ran {
-          self.publish_child_failure(&self_ref, cause_type, message.as_deref(), payload.map(ErrorCause::from_payload));
+          self.publish_cell_failure(&self_ref, cause_type, message.as_deref(), payload.map(ErrorCause::from_payload));
         }
       },
       | None => {
@@ -9481,7 +9541,9 @@ impl SharedTables {
       if let Some(payload) = payload {
         event = event.with_captured_cause(ErrorCause::from_payload(payload));
       }
-      self.publish_failure_event(event);
+      // `faultRecreate` logs it through `ActorCell.publish`
+      // (dungeon/FaultHandling.scala:105-108).
+      self.publish_as_cell(event);
     }
     cell.set_failed_message(None);
     if !mailbox.is_suspended() {
@@ -9675,13 +9737,34 @@ impl SharedTables {
     self.publish_failure_event(event);
   }
 
+  /// Publishes the failure of `target` the way its cell or its supervisor
+  /// logs it: a failing `postStop` (dungeon/FaultHandling.scala:254-257) or
+  /// `handleChildTerminated` (dungeon/FaultHandling.scala:335-339) through
+  /// `ActorCell.publish`, or a guardian's failure through the `logFailure`
+  /// of the strategy above it (FaultHandling.scala:404-427).
+  fn publish_cell_failure(
+    &self,
+    target: &ActorRef,
+    cause_name: &str,
+    message: Option<&str>,
+    cause_payload: Option<ErrorCause>,
+  ) {
+    let event =
+      Self::failure_reason(target, cause_name, message, cause_payload, (None, InitializationWrapper::Creation));
+    self.publish_as_cell(event);
+  }
+
   /// Publishes the failure a chosen `directive` answers for.
   ///
   /// A resume carries Pekko's warning level, so it is published as a warning;
-  /// a restart and a stop carry the error level.
+  /// a restart and a stop carry the error level. Both go through
+  /// `SupervisorStrategy.publish` (FaultHandling.scala:404-427).
   fn log_supervision_failure(&self, failure: &Failure, directive: LocalDirective) {
     match directive {
-      | LocalDirective::Resume => self.publish_warning(&failure.child, Self::log_text(failure.message.as_deref())),
+      | LocalDirective::Resume => {
+        let text = Self::log_text(failure.message.as_deref());
+        self.publish_as_cell(Warning::new(failure.child.path().to_string(), ACTOR_LOG_CLASS, text));
+      },
       | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(&failure.child, failure),
     }
   }
@@ -9699,7 +9782,7 @@ impl SharedTables {
       failure.cause_payload.clone(),
       (failure.initialization_origin(), failure.initialization_wrapper()),
     );
-    self.publish_failure_event(event);
+    self.publish_as_cell(event);
   }
 
   /// Publishes the failure of `target` as the wrapper Pekko builds for a
@@ -9719,7 +9802,7 @@ impl SharedTables {
     if let Some(cause) = failure.cause_payload.clone() {
       event = event.with_captured_cause(cause);
     }
-    self.publish_failure_event(event);
+    self.publish_as_cell(event);
   }
 
   /// Returns the cause a parent's decider receives for `failure`.
@@ -9903,7 +9986,8 @@ impl SharedTables {
   }
 
   /// Publishes one failure `event` to the system's event stream and to an
-  /// installed sink.
+  /// installed sink, as Pekko's straight `system.eventStream.publish` does:
+  /// a subscriber's failure unwinds to the caller.
   fn publish_failure_event(&self, event: Error) {
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {

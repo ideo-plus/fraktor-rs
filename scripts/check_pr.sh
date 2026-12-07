@@ -11,12 +11,11 @@
 # proceed at once on the machine; the rest wait in order and print their
 # position. Changing that file changes the limit for the runs already waiting.
 # FRAKTOR_CHECK_PR_SLOTS only lowers the limit for this run. A run waits through
-# the machine's `heavy-queue run` (installed by scripts/install_heavy_queue.sh,
-# docs/design/heavy-queue.md), so the queue is shared with the other heavy jobs
-# on the machine and judged by whatever copy the machine has installed; a run
-# waits while a `heavy-queue run --exclusive` measurement runs. Without
-# heavy-queue on PATH it waits through this repository's scripts/check_pr_queue.py
-# instead (#1601).
+# the machine's `heavy-queue run` (j5ik2o/heavy-queue, installed by its
+# scripts/install.sh), so the queue is shared with the other heavy jobs on the
+# machine and judged by its resident decider; a run waits while a
+# `heavy-queue run --exclusive` measurement runs. Without heavy-queue on PATH it
+# stops and says where to get it (#1657).
 # `heavy-queue status` lists the running and waiting runs.
 #
 # Where heavy-queue-remote-check is on PATH, the run goes to a throwaway
@@ -66,8 +65,8 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   if command -v heavy-queue >/dev/null 2>&1; then
     exec heavy-queue run -- bash "$repo_root/scripts/check_pr.sh" "$@"
   fi
-  echo "info: heavy-queue is not on PATH; waiting through scripts/check_pr_queue.py (bash scripts/install_heavy_queue.sh installs it)" >&2
-  exec python3 scripts/check_pr_queue.py run -- bash "$repo_root/scripts/check_pr.sh" "$@"
+  echo "error: heavy-queue is not on PATH. Install it from j5ik2o/heavy-queue (bash scripts/install.sh there) and rerun: bash scripts/check_pr.sh" >&2
+  exit 2
 fi
 
 python3 scripts/local_rust_pause_guard.py

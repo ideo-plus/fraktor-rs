@@ -296,9 +296,11 @@ impl State<ShutdownDriver> for ShutdownState {
         2
       }
     });
-    let active = driver.shutdown.shared.driver.lock().phase.as_ref().map_or(0, |phase| {
-      let index = PHASES.iter().position(|name| *name == phase.name).expect("a phase of the model");
-      i64::try_from(index).expect("three phases") + 1
+    let active = driver.shutdown.shared.driver.with(|state| {
+      state.phase.as_ref().map_or(0, |phase| {
+        let index = PHASES.iter().position(|name| *name == phase.name).expect("a phase of the model");
+        i64::try_from(index).expect("three phases") + 1
+      })
     });
     let result = match driver.run.as_ref().and_then(CoordinatedShutdownFuture::result) {
       | None => RunResult::Open,

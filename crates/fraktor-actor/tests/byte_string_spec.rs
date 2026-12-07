@@ -2081,7 +2081,7 @@ mod fixed_cases {
   mod equality {
     use std::collections::HashSet;
 
-    use super::{copy_of, hash_of, join, sliced, whole, ByteString};
+    use super::{copy_of, hash_of, hash_of_bytes, join, sliced, whole, ByteString};
 
     const SIZES: [usize; 17] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, 128, 1000];
 
@@ -2174,6 +2174,23 @@ mod fixed_cases {
       assert_ne!(None, Some(bs));
     }
 
+    // "hold against other Seq[Byte] implementations" (L2017). `Vector` is
+    // `Vec<u8>` and `List` is `[u8]`. Pekko's hash code agrees with the
+    // `Vector`'s; here the `Hash` value agrees with the `Vec<u8>`'s.
+    #[test]
+    fn holds_against_other_seq_byte_implementations() {
+      for size in SIZES {
+        let bytes = sample(size);
+        for (name, bs) in representations(&bytes) {
+          assert!(bs == bytes, "size {size}, {name}");
+          assert!(bytes == bs, "size {size}, {name}");
+          assert!(bs == bytes[..], "size {size}, {name}");
+          assert!(bytes[..] == bs, "size {size}, {name}");
+          assert_eq!(hash_of(&bs), hash_of_bytes(&bytes), "size {size}, {name}");
+        }
+      }
+    }
+
     // "agree with hashCode for all internal representations" (L1966)
     #[test]
     fn agrees_with_hash_code_for_all_internal_representations() {
@@ -2199,6 +2216,12 @@ mod fixed_cases {
 
   // Original: `hashCode`, here the value of `Hash` under `DefaultHasher`.
   fn hash_of(value: &ByteString) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+  }
+
+  fn hash_of_bytes(value: &Vec<u8>) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
@@ -2396,7 +2419,8 @@ mod fixed_cases {
       assert_eq!(long.last_index_of(b'a'), Some(0));
     }
 
-    // "lastIndexOf from offset" (L820)
+    // "lastIndexOf from offset" (L820). The original's `end` of `-1` has no
+    // `usize`; the `compile_fail` example on `last_index_of_from` stands in for it.
     #[test]
     fn last_index_of_from_offset() {
       for end in [0, 1] {
@@ -2439,7 +2463,8 @@ mod fixed_cases {
       assert_eq!(bs5.last_index_of_from(b'z', 100), None);
     }
 
-    // "lastIndexOf (specialized)" (L885)
+    // "lastIndexOf (specialized)" (L885). The original's `end` of `-1` has no
+    // `usize`; the `compile_fail` example on `last_index_of_from` stands in for it.
     #[test]
     fn last_index_of_specialized() {
       assert_eq!(ByteString::empty().last_index_of(5), None);
@@ -2659,7 +2684,8 @@ mod fixed_cases {
       assert_eq!(ByteString::empty().last_index_of_slice(b"a"), None);
       assert_eq!(sliced(b"abc").last_index_of_slice(b"abc"), Some(0));
       assert_eq!(sliced(b"ab").last_index_of_slice(b"abc"), None);
-      // The original's `end` of `-1` has no `usize`.
+      // The original's `end` of `-1` has no `usize`; the `compile_fail` example
+      // on `last_index_of_slice_from` stands in for it.
       assert_eq!(sliced(b"abb").last_index_of_slice(b"ab"), Some(0));
       assert_eq!(sliced(b"aaaa").last_index_of_slice(b"aa"), Some(2));
       assert_eq!(join([sliced(b"ab"), sliced(b"cd")]).last_index_of_slice(b"bc"), Some(1));
@@ -2861,6 +2887,212 @@ mod fixed_cases {
     }
   }
 
+  // "ByteString.copyToArray with a source offset" must (L1747)
+  mod copy_to_array_with_a_source_offset {
+    use super::{copy_of, join, ByteString};
+
+    fn sample(n: usize) -> Vec<u8> {
+      (0..n).map(|i| ((i * 31 + 7) % 251) as u8).collect()
+    }
+
+    fn representations(bytes: &[u8]) -> Vec<(&'static str, ByteString)> {
+      let full = copy_of(bytes);
+      let mut values = vec![("compact", full.compact()), ("whole", full.clone())];
+      if !bytes.is_empty() {
+        values.push(("sliced", join([copy_of(&[0x7f, 0x7f]), full.clone(), copy_of(&[0x7f])]).drop(2).drop_right(1)));
+        values.push(("per-byte rope", join(bytes.chunks(1).map(copy_of))));
+      }
+      if bytes.len() >= 2 {
+        values.push(("two fragments", join([copy_of(&bytes[..1]), copy_of(&bytes[1..])])));
+      }
+      if bytes.len() >= 4 {
+        let q = bytes.len() / 4;
+        values.push((
+          "four fragments",
+          join([&bytes[..q], &bytes[q..2 * q], &bytes[2 * q..3 * q], &bytes[3 * q..]].map(copy_of)),
+        ));
+      }
+      values
+    }
+
+    // "copy the same bytes as slice(...).copyToArray, for every offset and length" (L1770).
+    // The original's `srcOffset` of `-1` has no `usize`; the `compile_fail`
+    // examples on `copy_to_array_from` stand in for it.
+    #[test]
+    fn copies_the_same_bytes_as_slice_copy_to_array_for_every_offset_and_length() {
+      for n in [0, 1, 2, 3, 8, 16, 17, 64] {
+        let bytes = sample(n);
+        for (name, bs) in representations(&bytes) {
+          for src_offset in 0..=n {
+            for dest_offset in [0, 1, 3] {
+              for len in [0, 1, 3, n, n + 5] {
+                let dest_size = n + 8;
+                let mut actual = vec![0x7f; dest_size];
+                let mut expected = vec![0x7f; dest_size];
+                let expected_copied =
+                  if len == 0 || src_offset >= n { 0 } else { len.min(n - src_offset).min(dest_size - dest_offset) };
+                expected[dest_offset..dest_offset + expected_copied]
+                  .copy_from_slice(&bytes[src_offset..src_offset + expected_copied]);
+                let clue = format!("size {n}, {name}, srcOffset {src_offset}, destOffset {dest_offset}, len {len}");
+                assert_eq!(bs.copy_to_array_from(src_offset, &mut actual, dest_offset, len), expected_copied, "{clue}");
+                assert_eq!(actual, expected, "{clue}");
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // "clamp out of range arguments instead of throwing" (L1793). The original's
+    // negative `srcOffset`, `destOffset` and `len` have no `usize`; the
+    // `compile_fail` examples on `copy_to_array_from` stand in for them.
+    #[test]
+    fn clamps_out_of_range_arguments_instead_of_throwing() {
+      let bs = copy_of(&sample(8));
+      let mut dest = [0u8; 8];
+      assert_eq!(bs.copy_to_array_from(8, &mut dest, 0, 4), 0);
+      assert_eq!(bs.copy_to_array_from(100, &mut dest, 0, 4), 0);
+      assert_eq!(bs.copy_to_array_from(0, &mut dest, 0, 0), 0);
+      assert_eq!(bs.copy_to_array_from(0, &mut dest, 8, 4), 0);
+    }
+
+    // "not write past the end of the destination" (L1805)
+    #[test]
+    fn does_not_write_past_the_end_of_the_destination() {
+      let bs = copy_of(&sample(64));
+      let mut dest = [0x7f_u8; 10];
+      assert_eq!(bs.copy_to_array_from(0, &mut dest, 6, 64), 4);
+      assert_eq!(dest[..6], [0x7f; 6]);
+    }
+
+    // "leave an empty ByteString as a no-op" (L1812)
+    #[test]
+    fn leaves_an_empty_byte_string_as_a_no_op() {
+      let mut dest = [0x7f_u8; 4];
+      assert_eq!(ByteString::empty().copy_to_array_from(0, &mut dest, 0, 4), 0);
+      assert_eq!(dest, [0x7f; 4]);
+    }
+
+    // "copy correctly under repeated access on a fragmented ByteString" (L1822)
+    #[test]
+    fn copies_correctly_under_repeated_access_on_a_fragmented_byte_string() {
+      let bytes = sample(200);
+      let rope = join(bytes.chunks(7).map(copy_of));
+      let forwards: Vec<usize> = (0..200).step_by(3).collect();
+      let backwards: Vec<usize> = forwards.iter().rev().copied().collect();
+      let mut scattered = forwards.clone();
+      scattered.sort_by_key(|&i| (i * 71) % 97);
+      for (order_name, offsets) in [("forwards", forwards), ("backwards", backwards), ("scattered", scattered)] {
+        for len in [1, 5, 20] {
+          for &src_offset in &offsets {
+            let mut actual = vec![0x7f; len];
+            let mut expected = vec![0x7f; len];
+            let copied = len.min(200 - src_offset);
+            expected[..copied].copy_from_slice(&bytes[src_offset..src_offset + copied]);
+            let clue = format!("{order_name}, srcOffset {src_offset}, len {len}");
+            assert_eq!(rope.copy_to_array_from(src_offset, &mut actual, 0, len), copied, "{clue}");
+            assert_eq!(actual, expected, "{clue}");
+          }
+        }
+      }
+    }
+  }
+
+  // "ByteString.decodeString over a range" must (L1845). A negative `from` or
+  // `until` of the original clamps to `0`, the same as `usize`'s `0`. The
+  // expected strings come from `reference_decode_utf8`, the JDK's replacement.
+  mod decode_string_over_a_range {
+    use super::{copy_of, join, ByteString};
+    use crate::reference_decode_utf8;
+
+    fn representations(bytes: &[u8]) -> Vec<(&'static str, ByteString)> {
+      let full = copy_of(bytes);
+      let mut values = vec![("compact", full.compact()), ("whole", full.clone())];
+      if !bytes.is_empty() {
+        values.push(("sliced", join([copy_of(&[0x7f, 0x7f]), full.clone(), copy_of(&[0x7f])]).drop(2).drop_right(1)));
+        values.push(("per-byte rope", join(bytes.chunks(1).map(copy_of))));
+      }
+      if bytes.len() >= 2 {
+        values.push(("two fragments", join([copy_of(&bytes[..1]), copy_of(&bytes[1..])])));
+      }
+      values
+    }
+
+    const TEXTS: [&str; 6] =
+      ["", "a", "hello world", "Content-Type: application/json", "héllo wörld", "\u{e9}\u{e8}\u{ea}"];
+
+    // "decode the same string as slice(...).decodeString" (L1861)
+    #[test]
+    fn decodes_the_same_string_as_slice_decode_string() {
+      for text in TEXTS {
+        let bytes = text.as_bytes();
+        let n = bytes.len();
+        for (name, bs) in representations(bytes) {
+          for from in 0..=n {
+            for until in 0..=n + 1 {
+              let (start, end) = (from, until.min(n));
+              let expected = if start >= end { String::new() } else { reference_decode_utf8(&bytes[start..end]) };
+              let clue = format!("[{text}], {name}, from {from}, until {until}");
+              assert_eq!(bs.decode_string_range(from, until), expected, "{clue}");
+              let sliced_decoded = if start >= end { String::new() } else { bs.slice(start, end).decode_string() };
+              assert_eq!(bs.decode_string_range(from, until), sliced_decoded, "{clue}");
+            }
+          }
+        }
+      }
+    }
+
+    // "return the empty string for an empty or inverted range" (L1880). The
+    // original's `(-5, -1)` is `(0, 0)`.
+    #[test]
+    fn returns_the_empty_string_for_an_empty_or_inverted_range() {
+      let bs = copy_of(b"hello");
+      assert_eq!(bs.decode_string_range(2, 2), "");
+      assert_eq!(bs.decode_string_range(3, 1), "");
+      assert_eq!(bs.decode_string_range(10, 20), "");
+      assert_eq!(bs.decode_string_range(0, 0), "");
+      assert_eq!(ByteString::empty().decode_string_range(0, 1), "");
+    }
+
+    // "clamp a range that runs past the end" (L1889). The original's `(-3, 2)` is
+    // `(0, 2)`.
+    #[test]
+    fn clamps_a_range_that_runs_past_the_end() {
+      let bs = copy_of(b"hello");
+      assert_eq!(bs.decode_string_range(3, 99), "lo");
+      assert_eq!(bs.decode_string_range(0, 2), "he");
+    }
+
+    // "decode a multi-byte character that spans two fragments" (L1895)
+    #[test]
+    fn decodes_a_multi_byte_character_that_spans_two_fragments() {
+      let bytes = "aéb".as_bytes();
+      let split = join([copy_of(&bytes[..2]), copy_of(&bytes[2..])]);
+      assert_eq!(split.decode_string_range(0, bytes.len()), "aéb");
+      assert_eq!(split.decode_string_range(1, 3), "é");
+    }
+
+    // "decode every range of a fragmented ByteString, within and across fragments" (L1907)
+    #[test]
+    fn decodes_every_range_of_a_fragmented_byte_string_within_and_across_fragments() {
+      let text = "Content-Type: application/json; charset=utf-8 \u{e9}\u{e8}\u{ea} \u{4f60}\u{597d}";
+      let bytes = text.as_bytes();
+      let n = bytes.len();
+      for frag_size in [1, 2, 3, 5, 16] {
+        let rope = join(bytes.chunks(frag_size).map(copy_of));
+        for from in 0..=n {
+          for until in from..=n {
+            assert_eq!(
+              rope.decode_string_range(from, until),
+              reference_decode_utf8(&bytes[from..until]),
+              "fragSize {frag_size}, from {from}, until {until}"
+            );
+          }
+        }
+      }
+    }
+  }
+
   // "ByteStrings.byteAtUnchecked" must (L2045). The original reads with
   // `rope(i)`, which is `apply` and here `get(i)`.
   mod byte_strings_byte_at_unchecked {
@@ -2996,6 +3228,295 @@ mod fixed_cases {
     }
   }
 
+  // "A ByteString" must (L2140): reading numbers at an offset. Pekko's
+  // `IndexOutOfBoundsException` is a panic; the offset `-1` is `usize::MAX`.
+  mod read_primitive_values {
+    use std::panic::{self, AssertUnwindSafe};
+
+    use super::{join, shared, sliced, whole, ByteString};
+    use crate::expect_byte_string2;
+
+    // Original: `an[IndexOutOfBoundsException] should be thrownBy ...`. Each read
+    // runs on its own, so one case checks every call.
+    fn assert_panics<T>(read: impl FnOnce() -> T, input: &ByteString, offset: usize) {
+      let result = panic::catch_unwind(AssertUnwindSafe(read));
+      assert!(result.is_err(), "{input} at {offset}: did not panic");
+    }
+
+    fn bs1(bytes: &[u8], offset: usize, len: usize) -> ByteString {
+      ByteString::from_shared_range(shared(bytes), offset, len)
+    }
+
+    // "read short values" (L2541)
+    #[test]
+    fn reads_short_values() {
+      let byte_string1c = whole(&[1, 2, 3, 4]);
+      assert_eq!(byte_string1c.read_short_be(0), 0x0102);
+      assert_eq!(byte_string1c.read_short_le(0), 0x0201);
+      assert_eq!(byte_string1c.read_short_be(2), 0x0304);
+      assert_eq!(byte_string1c.read_short_le(2), 0x0403);
+      let byte_string1 = bs1(&[0, 1, 2, 3, 4, 5], 2, 4);
+      assert_eq!(byte_string1.read_short_be(0), 0x0203);
+      assert_eq!(byte_string1.read_short_le(0), 0x0302);
+      assert_eq!(byte_string1.read_short_be(2), 0x0405);
+      assert_eq!(byte_string1.read_short_le(2), 0x0504);
+      let byte_strings = join([sliced(b"ab"), sliced(b"cd")]);
+      assert_eq!(byte_strings.read_short_be(0), 0x6162);
+      assert_eq!(byte_strings.read_short_le(0), 0x6261);
+      assert_eq!(byte_strings.read_short_be(2), 0x6364);
+      assert_eq!(byte_strings.read_short_le(2), 0x6463);
+    }
+
+    // "read int values" (L2563)
+    #[test]
+    fn reads_int_values() {
+      let byte_string1c = whole(&[1, 2, 3, 4, 5, 6, 7, 8]);
+      let byte_string1 = bs1(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 1, 8);
+      let byte_strings = join([bs1(&[1, 2], 0, 2), bs1(&[3, 4, 5, 6, 7, 8], 0, 6)]);
+      for input in [&byte_string1c, &byte_string1, &byte_strings] {
+        assert_eq!(input.read_int_be(0), 0x01020304, "{input}");
+        assert_eq!(input.read_int_le(0), 0x04030201, "{input}");
+        assert_eq!(input.read_int_be(4), 0x05060708, "{input}");
+        assert_eq!(input.read_int_le(4), 0x08070605, "{input}");
+      }
+    }
+
+    // "read long values" (L2587)
+    #[test]
+    fn reads_long_values() {
+      let data: Vec<u8> = (1..=16).collect();
+      let arr: Vec<u8> = (0..=17).collect();
+      let byte_string1c = whole(&data);
+      let byte_string1 = bs1(&arr, 1, 16);
+      let byte_strings = join([bs1(&[1, 2, 3, 4], 0, 4), bs1(&(5..=16).collect::<Vec<u8>>(), 0, 12)]);
+      for input in [&byte_string1c, &byte_string1, &byte_strings] {
+        assert_eq!(input.read_long_be(0), 0x0102030405060708, "{input}");
+        assert_eq!(input.read_long_le(0), 0x0807060504030201, "{input}");
+        assert_eq!(input.read_long_be(8), 0x090A0B0C0D0E0F10, "{input}");
+        assert_eq!(input.read_long_le(8), 0x100F0E0D0C0B0A09, "{input}");
+      }
+    }
+
+    // "read primitive values across ByteString2 fragment boundaries" (L2611)
+    #[test]
+    fn reads_primitive_values_across_byte_string2_fragment_boundaries() {
+      let byte_string2 = whole(&[1, 2, 3]).concat(&whole(&[4, 5, 6, 7, 8]));
+      expect_byte_string2(&byte_string2);
+      assert_eq!(byte_string2.read_short_be(2), 0x0304);
+      assert_eq!(byte_string2.read_short_le(2), 0x0403);
+      assert_eq!(byte_string2.read_int_be(1), 0x02030405);
+      assert_eq!(byte_string2.read_int_le(1), 0x05040302);
+      assert_eq!(byte_string2.read_long_be(0), 0x0102030405060708);
+      assert_eq!(byte_string2.read_long_le(0), 0x0807060504030201);
+    }
+
+    // "throw IndexOutOfBoundsException for readShortBE/LE with insufficient data" (L2623)
+    #[test]
+    fn rejects_read_short_with_insufficient_data() {
+      let bs1c = whole(&[1]);
+      let bs1_ = bs1(&[0, 1, 2], 1, 1);
+      let bss = join([sliced(b"a"), sliced(b"b")]);
+      for (input, offset) in [(&bs1c, 0), (&bs1_, 0), (&bss, 1)] {
+        for offset in [offset, usize::MAX] {
+          assert_panics(|| input.read_short_be(offset), input, offset);
+          assert_panics(|| input.read_short_le(offset), input, offset);
+        }
+      }
+    }
+
+    // "throw IndexOutOfBoundsException for readIntBE/LE with insufficient data" (L2643)
+    #[test]
+    fn rejects_read_int_with_insufficient_data() {
+      let bs1c = whole(&[1, 2, 3]);
+      let bs1_ = bs1(&[0, 1, 2, 3, 4], 1, 3);
+      let bss = join([sliced(b"abc"), sliced(b"d")]);
+      for (input, offset) in [(&bs1c, 0), (&bs1_, 0), (&bss, 1)] {
+        for offset in [offset, usize::MAX] {
+          assert_panics(|| input.read_int_be(offset), input, offset);
+          assert_panics(|| input.read_int_le(offset), input, offset);
+        }
+      }
+    }
+
+    // "throw IndexOutOfBoundsException for readLongBE/LE with insufficient data" (L2663)
+    #[test]
+    fn rejects_read_long_with_insufficient_data() {
+      let bs1c = whole(&[1, 2, 3, 4, 5, 6, 7]);
+      let bs1_ = bs1(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 1, 7);
+      let bss = join([sliced(b"abcdef"), sliced(b"g")]);
+      for input in [&bs1c, &bs1_, &bss] {
+        for offset in [0, usize::MAX] {
+          assert_panics(|| input.read_long_be(offset), input, offset);
+          assert_panics(|| input.read_long_le(offset), input, offset);
+        }
+      }
+    }
+  }
+
+  // "A ByteStringIterator" must (L3028), "function as expected" when (L3152):
+  // `copyToBuffer`. The length of the destination slice stands for the
+  // remaining capacity of the original's `ByteBuffer`; `flip` and `get` read
+  // the copied part.
+  mod copy_to_buffer {
+    use super::{join, ranged, shared, sliced, whole, ByteString};
+
+    // "copyToBuffer returns the number of bytes written and respects buffer capacity" (L3222)
+    #[test]
+    fn copy_to_buffer_returns_the_number_of_bytes_written_and_respects_buffer_capacity() {
+      let bs1c = whole(&[1, 2, 3, 4, 5]);
+      let mut buf1 = [0u8; 5];
+      assert_eq!(bs1c.copy_to_buffer(&mut buf1), 5);
+      assert_eq!(buf1[0], 1);
+      let mut buf2 = [0u8; 3];
+      assert_eq!(bs1c.copy_to_buffer(&mut buf2), 3);
+      assert_eq!(buf2, [1, 2, 3]);
+      let mut buf3 = [0u8; 0];
+      assert_eq!(bs1c.copy_to_buffer(&mut buf3), 0);
+      let bs1 = ByteString::from_shared_range(shared(&[0, 10, 20, 30, 40, 50]), 1, 4);
+      let mut buf4 = [0u8; 4];
+      assert_eq!(bs1.copy_to_buffer(&mut buf4), 4);
+      assert_eq!(buf4[0], 10);
+      let mut buf5 = [0u8; 2];
+      assert_eq!(bs1.copy_to_buffer(&mut buf5), 2);
+      assert_eq!(buf5, [10, 20]);
+      let bss = join([sliced(b"abc"), sliced(b"def")]);
+      let mut buf6 = [0u8; 6];
+      assert_eq!(bss.copy_to_buffer(&mut buf6), 6);
+      assert_eq!(&buf6, b"abcdef");
+      let mut buf7 = [0u8; 4];
+      assert_eq!(bss.copy_to_buffer(&mut buf7), 4);
+      assert_eq!(&buf7, b"abcd");
+      let bss2 = join([ranged(&[1, 2, 3]), ranged(&[4, 5, 6])]);
+      let mut buf8 = [0u8; 3];
+      assert_eq!(bss2.copy_to_buffer(&mut buf8), 3);
+      assert_eq!(buf8, [1, 2, 3]);
+      assert_eq!(ByteString::empty().copy_to_buffer(&mut [0u8; 10]), 0);
+    }
+
+    // "copyToBuffer(buffer, offset) copies from the given offset for different ByteString types" (L3287)
+    #[test]
+    fn copy_to_buffer_with_offset_copies_from_the_given_offset_for_different_byte_string_types() {
+      let bs1c = whole(&[1, 2, 3, 4, 5]);
+      let mut buf1 = [0u8; 5];
+      assert_eq!(bs1c.copy_to_buffer_from(&mut buf1, 2), 3);
+      assert_eq!(buf1[..3], [3, 4, 5]);
+      assert_eq!(bs1c.copy_to_buffer_from(&mut [0u8; 5], 10), 0);
+      assert_eq!(bs1c.copy_to_buffer_from(&mut [0u8; 5], 0), 5);
+      let bs1 = ByteString::from_shared_range(shared(&[0, 10, 20, 30, 40, 50]), 1, 4);
+      let mut buf4 = [0u8; 4];
+      assert_eq!(bs1.copy_to_buffer_from(&mut buf4, 1), 3);
+      assert_eq!(buf4[..3], [20, 30, 40]);
+      let mut buf5 = [0u8; 4];
+      assert_eq!(bs1.copy_to_buffer_from(&mut buf5, 0), 4);
+      assert_eq!(buf5[0], 10);
+      let bss = join([sliced(b"abc"), sliced(b"def")]);
+      let mut buf6 = [0u8; 10];
+      assert_eq!(bss.copy_to_buffer_from(&mut buf6, 3), 3);
+      assert_eq!(&buf6[..3], b"def");
+      let mut buf7 = [0u8; 10];
+      assert_eq!(bss.copy_to_buffer_from(&mut buf7, 1), 5);
+      assert_eq!(&buf7[..5], b"bcdef");
+      assert_eq!(bss.copy_to_buffer_from(&mut [0u8; 6], 0), 6);
+      assert_eq!(ByteString::empty().copy_to_buffer_from(&mut [0u8; 10], 0), 0);
+      assert_eq!(ByteString::empty().copy_to_buffer_from(&mut [0u8; 10], 5), 0);
+    }
+  }
+
+  // "A ByteString" must (L2140): the two-fragment value against the whole
+  // array, for every read and transform.
+  mod byte_string2_like_byte_string1c {
+    use fraktor_actor_kernel::kernel::byte_iterator::{ByteIterator, ByteOrder};
+
+    use super::{hash_of, whole, ByteString};
+    use crate::expect_byte_string2;
+
+    // Original: `bs.iterator.drop(off)`.
+    fn iterator_from(bs: &ByteString, off: usize) -> ByteIterator {
+      let mut iterator = bs.iterator();
+      for _ in 0..off {
+        iterator.next();
+      }
+      iterator
+    }
+
+    // "ByteString2 must behave exactly like ByteString1C across every read/transform op" (L2901)
+    #[test]
+    fn byte_string2_behaves_exactly_like_byte_string1c_across_every_read_and_transform_op() {
+      const TOTAL: usize = 23;
+      let bytes: Vec<u8> = (0..TOTAL).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+      let reference = whole(&bytes);
+      for split in 1..TOTAL {
+        let bs2 = whole(&bytes[..split]).concat(&whole(&bytes[split..]));
+        expect_byte_string2(&bs2);
+        let clue = format!("split={split}");
+        assert_eq!(bs2.len(), reference.len(), "{clue}");
+        assert_eq!(bs2, reference, "{clue}");
+        assert_eq!(hash_of(&bs2), hash_of(&reference), "{clue}");
+        assert_eq!(bs2.as_byte_slices().map(<[u8]>::len).collect::<Vec<_>>(), [split, TOTAL - split], "{clue}");
+        for i in 0..TOTAL {
+          assert_eq!(bs2.get(i), reference.get(i), "{clue} apply({i})");
+        }
+        assert!(bs2.iterator().eq(reference.iterator()), "{clue} iterator");
+        for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+          for off in 0..=TOTAL - 2 {
+            assert_eq!(iterator_from(&reference, off).get_short(order), iterator_from(&bs2, off).get_short(order));
+          }
+          for off in 0..=TOTAL - 4 {
+            assert_eq!(iterator_from(&reference, off).get_int(order), iterator_from(&bs2, off).get_int(order));
+          }
+          for off in 0..=TOTAL - 8 {
+            assert_eq!(iterator_from(&reference, off).get_long(order), iterator_from(&bs2, off).get_long(order));
+          }
+        }
+        for off in 0..=TOTAL - 2 {
+          assert_eq!(bs2.read_short_be(off), reference.read_short_be(off), "{clue} {off}");
+          assert_eq!(bs2.read_short_le(off), reference.read_short_le(off), "{clue} {off}");
+        }
+        for off in 0..=TOTAL - 4 {
+          assert_eq!(bs2.read_int_be(off), reference.read_int_be(off), "{clue} {off}");
+          assert_eq!(bs2.read_int_le(off), reference.read_int_le(off), "{clue} {off}");
+        }
+        for off in 0..=TOTAL - 8 {
+          assert_eq!(bs2.read_long_be(off), reference.read_long_be(off), "{clue} {off}");
+          assert_eq!(bs2.read_long_le(off), reference.read_long_le(off), "{clue} {off}");
+        }
+        for n in 0..=TOTAL {
+          assert_eq!(bs2.take(n), reference.take(n), "{clue} take({n})");
+          assert_eq!(bs2.drop(n), reference.drop(n), "{clue} drop({n})");
+          assert_eq!(bs2.take_right(n), reference.take_right(n), "{clue} takeRight({n})");
+          assert_eq!(bs2.drop_right(n), reference.drop_right(n), "{clue} dropRight({n})");
+        }
+        for from in 0..=TOTAL {
+          for until in from..=TOTAL {
+            assert_eq!(bs2.slice(from, until), reference.slice(from, until), "{clue} slice({from}, {until})");
+          }
+        }
+        let (mut ref_buf, mut bs2_buf) = ([0u8; TOTAL], [0u8; TOTAL]);
+        assert_eq!(bs2.copy_to_buffer(&mut bs2_buf), reference.copy_to_buffer(&mut ref_buf), "{clue}");
+        assert_eq!(bs2_buf, ref_buf, "{clue}");
+        for start in 0..=TOTAL {
+          for len in 0..=TOTAL - start {
+            let (mut ref_arr, mut bs2_arr) = ([0u8; TOTAL], [0u8; TOTAL]);
+            let n_ref = reference.copy_to_array(&mut ref_arr, start, len);
+            let n_bs2 = bs2.copy_to_array(&mut bs2_arr, start, len);
+            assert_eq!(n_bs2, n_ref, "{clue} copyToArray({start}, {len})");
+            assert_eq!(bs2_arr, ref_arr, "{clue} copyToArray({start}, {len})");
+          }
+        }
+        let mut candidates: Vec<u8> = bytes.clone();
+        candidates.extend([0x80, 0, 0x7f]);
+        for b in candidates {
+          assert_eq!(bs2.index_of(b), reference.index_of(b), "{clue} indexOf({b})");
+          for from in 0..=TOTAL {
+            assert_eq!(bs2.index_of_from(b, from), reference.index_of_from(b, from), "{clue} indexOf({b}, {from})");
+          }
+        }
+        assert_eq!(bs2.compact(), reference, "{clue}");
+        assert!(bs2.compact().is_compact(), "{clue}");
+      }
+    }
+  }
+
   // "A ByteString" must (L2140), the fixed cases after the properties.
   mod a_byte_string_boundaries {
     use super::{join, ranged, shared, sliced, whole, ByteString};
@@ -3113,6 +3634,18 @@ mod fixed_cases {
       assert_eq!(bs2.slice(0, 4).to_vec(), [2, 3, 4, 5]);
       assert_same_instance(&bs2.slice(0, 4), &bs2, "slice(0, 4)");
       assert_eq!(bs2.slice(0, 2).to_vec(), [2, 3]);
+    }
+
+    // "unsafely wrap and unwrap bytes" (L2529). `fromArrayUnsafe` is
+    // `from_shared`; `theSameInstanceAs` is the same array (pointer and length).
+    #[test]
+    fn unsafely_wraps_and_unwraps_bytes() {
+      let bytes = shared(&[7; 100]);
+      let bs = ByteString::from_shared(bytes.clone());
+      let bytes2 = bs.to_array_unsafe();
+      assert_eq!((bytes2.as_ptr(), bytes2.len()), (bytes.as_ptr(), bytes.len()));
+      let combined = bs.concat(&bs);
+      assert_eq!(combined.to_array_unsafe().to_vec(), [&bytes[..], &bytes[..]].concat());
     }
 
     // "ByteString1.apply factory returns canonical empty for non-positive length" (L2829).
@@ -3307,6 +3840,64 @@ mod a_byte_string_iterator {
       });
     }
 
+    // "calling head" (L3038). `head` consumes nothing.
+    #[test]
+    fn calling_head() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling head", |input| {
+        let a = input.byte_string();
+        if a.bytes().is_empty() {
+          return;
+        }
+        let iterator = a.value.iterator();
+        assert_eq!(iterator.head(), a.bytes().first().copied());
+        assert_eq!(iterator.collect::<Vec<u8>>(), a.bytes());
+      });
+    }
+
+    // "calling hasNext" (L3048)
+    #[test]
+    fn calling_has_next() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling hasNext", |input| {
+        let a = input.byte_string();
+        let iterator = a.value.iterator();
+        assert_eq!(iterator.has_next(), !a.bytes().is_empty());
+        assert_eq!(iterator.collect::<Vec<u8>>(), a.bytes());
+      });
+    }
+
+    // "calling span" (L3067)
+    #[test]
+    fn calling_span() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling span", |input| {
+        let (a, b) = (input.byte_string(), input.byte());
+        let (prefix, rest) = a.value.iterator().span(|x| x != b);
+        let split = a.bytes().iter().position(|&x| x == b).unwrap_or(a.len());
+        assert_eq!(
+          (prefix.collect::<Vec<u8>>(), rest.collect::<Vec<u8>>()),
+          (a.bytes()[..split].to_vec(), a.bytes()[split..].to_vec())
+        );
+      });
+    }
+
+    // Scala's `copyToArray(xs, start, len)`: copies `min(len, left, xs.length - start)`.
+    fn vec_copy_to_array(source: &[u8], array: &mut [u8], start: usize, len: usize) {
+      let n = len.min(source.len()).min(array.len().saturating_sub(start));
+      array[start..start + n].copy_from_slice(&source[..n]);
+    }
+
+    // "calling copyToArray" (L3138)
+    #[test]
+    fn calling_copy_to_array() {
+      check("ByteStringIterator behave like a buffered Vector Iterator when calling copyToArray", |input| {
+        let (xs, from, until) = input.byte_string_slice();
+        let mut array = vec![0u8; xs.len()];
+        xs.value.iterator().slice(from, until).copy_to_array(&mut array, from, until);
+        let mut expected = vec![0u8; xs.len()];
+        vec_copy_to_array(&xs.bytes()[from..until], &mut expected, from, until);
+        assert_eq!(array, expected);
+      });
+    }
+
     // "calling take and drop" (L3127)
     #[test]
     fn calling_take_and_drop() {
@@ -3314,6 +3905,250 @@ mod a_byte_string_iterator {
         let (xs, from, until) = input.byte_string_slice();
         like_vec_it(&xs, false, |it| it.skip(from).take(until - from).collect::<Vec<u8>>());
       });
+    }
+  }
+
+  // "function as expected" when (L3152)
+  mod function_as_expected {
+    use super::*;
+
+    // "getting Bytes, using getByte and getBytes" (L3153)
+    #[test]
+    fn getting_bytes_using_get_byte_and_get_bytes() {
+      check("ByteStringIterator function as expected when getting Bytes, using getByte and getBytes", |input| {
+        let (bytes, from, to) = input.byte_string_slice();
+        let mut iterator = bytes.value.iterator();
+        let mut output = vec![0u8; bytes.len()];
+        for slot in &mut output[..from] {
+          *slot = iterator.next().expect("getByte");
+        }
+        iterator.get_bytes_into(&mut output[from..to]).expect("getBytes");
+        for slot in &mut output[to..] {
+          *slot = iterator.next().expect("getByte");
+        }
+        assert_eq!(output, bytes.bytes());
+        assert!(!iterator.has_next());
+      });
+    }
+
+    // "getting Bytes with a given length" (L3166)
+    #[test]
+    fn getting_bytes_with_a_given_length() {
+      check("ByteStringIterator function as expected when getting Bytes with a given length", |input| {
+        let (bytes, _, _) = input.byte_string_slice();
+        let mut iterator = bytes.value.iterator();
+        assert_eq!(iterator.get_bytes(bytes.len()), Some(bytes.bytes().to_vec()));
+        assert!(!iterator.has_next());
+      });
+    }
+
+    // "getting ByteString with a given length" (L3174)
+    #[test]
+    fn getting_byte_string_with_a_given_length() {
+      check("ByteStringIterator function as expected when getting ByteString with a given length", |input| {
+        let (bytes, _, _) = input.byte_string_slice();
+        let mut iterator = bytes.value.iterator();
+        assert_eq!(iterator.get_byte_string(bytes.len()), Some(bytes.value.clone()));
+        assert!(!iterator.has_next());
+      });
+    }
+
+    // "getting Bytes, using the InputStream wrapper" (L3182). The original makes a
+    // new stream from the same iterator each time; the streams share its position.
+    // `read`'s `-1` is `None`.
+    #[test]
+    fn getting_bytes_using_the_input_stream_wrapper() {
+      check("ByteStringIterator function as expected when getting Bytes, using the InputStream wrapper", |input| {
+        let (bytes, from, to) = input.byte_string_slice();
+        let n = bytes.len();
+        let a = from.min(n);
+        let b = a.max(to).min(n);
+        let mut iterator = bytes.value.iterator();
+        let mut output = vec![0u8; n];
+        iterator.as_input_stream().skip(a);
+        let to_read = b - a;
+        let mut n_read = 0;
+        while n_read < to_read {
+          match iterator.as_input_stream().read_range(&mut output, a + n_read, to_read - n_read).expect("range") {
+            | Some(count) => n_read += count,
+            | None => panic!("Unexpected EOF"),
+          }
+        }
+        for slot in &mut output[b..] {
+          *slot = iterator.as_input_stream().read().expect("read");
+        }
+        assert_eq!(output[a..], bytes.bytes()[a..]);
+        assert_eq!(iterator.as_input_stream().read(), None);
+        if !output.is_empty() {
+          assert_eq!(iterator.as_input_stream().read_range(&mut output, 0, 1), Ok(None));
+        }
+      });
+    }
+
+    // "copying chunks to an array" (L3348)
+    #[test]
+    fn copying_chunks_to_an_array() {
+      let mut iterator = copy_of(b"123").concat(&copy_of(b"456")).iterator();
+      let mut array = [0u8; 6];
+      iterator.copy_to_array(&mut array, 0, 2);
+      iterator.copy_to_array(&mut array, 2, 2);
+      iterator.copy_to_array(&mut array, 4, 2);
+      assert_eq!(&array, b"123456");
+    }
+
+    // "calling copyToArray with length passing end of destination" (L3357)
+    #[test]
+    fn calling_copy_to_array_with_length_passing_end_of_destination() {
+      let mut iterator = copy_of(&[1, 2]).concat(&copy_of(&[3])).concat(&copy_of(&[4])).iterator();
+      let mut array = [0u8; 3];
+      iterator.copy_to_array(&mut array, 2, 2);
+      assert_eq!(array, [0, 0, 1]);
+    }
+
+    // "calling copyToBuffer" (L3210)
+    #[test]
+    fn calling_copy_to_buffer() {
+      check("ByteStringIterator function as expected when calling copyToBuffer", |input| {
+        let bytes = input.byte_string();
+        let mut buffer = vec![0u8; bytes.len()];
+        assert_eq!(bytes.value.copy_to_buffer(&mut buffer), bytes.len());
+        assert_eq!(buffer, bytes.bytes());
+      });
+    }
+  }
+
+  // "decode data correctly" when (L3366)
+  mod decode_data_correctly {
+    use fraktor_actor_kernel::kernel::byte_iterator::ByteOrder;
+
+    use super::*;
+
+    // `testShortDecoding` (L238-L251) and the others. The original's reference
+    // comes from `ByteBuffer`; here from `from_be_bytes` and `from_le_bytes`.
+    // Floating point numbers compare by their bits.
+    macro_rules! decoding_test {
+      ($case:literal, $ty:ty, $size:literal, $get:ident, $gets:ident, $order:expr, $bits:expr) => {
+        check(concat!("ByteStringIterator decode data correctly when ", $case), |input| {
+          let (bytes, from, until) = input.byte_string_slice();
+          let order = $order;
+          let data = bytes.bytes();
+          let (n, a, b) = (data.len() / $size, from / $size, until / $size);
+          let reference: Vec<$ty> = data
+            .chunks_exact($size)
+            .map(|chunk| {
+              let raw = chunk.try_into().expect("size");
+              match order {
+                | ByteOrder::BigEndian => <$ty>::from_be_bytes(raw),
+                | ByteOrder::LittleEndian => <$ty>::from_le_bytes(raw),
+              }
+            })
+            .collect();
+          let mut iterator = bytes.value.iterator();
+          let mut decoded: Vec<$ty> = vec![Default::default(); n];
+          for slot in &mut decoded[..a] {
+            *slot = iterator.$get(order).expect("get");
+          }
+          iterator.$gets(&mut decoded[a..b], order).expect("bulk get");
+          for slot in &mut decoded[b..] {
+            *slot = iterator.$get(order).expect("get");
+          }
+          let bits = $bits;
+          assert_eq!(decoded.iter().map(bits).collect::<Vec<_>>(), reference.iter().map(bits).collect::<Vec<_>>());
+          assert_eq!(iterator.collect::<Vec<u8>>(), data[n * $size..]);
+        });
+      };
+    }
+
+    // "decoding Short in big-endian" (L3367)
+    #[test]
+    fn decoding_short_in_big_endian() {
+      decoding_test!("decoding Short in big-endian", i16, 2, get_short, get_shorts, ByteOrder::BigEndian, |v: &i16| *v);
+    }
+    // "decoding Short in little-endian" (L3372)
+    #[test]
+    fn decoding_short_in_little_endian() {
+      decoding_test!(
+        "decoding Short in little-endian",
+        i16,
+        2,
+        get_short,
+        get_shorts,
+        ByteOrder::LittleEndian,
+        |v: &i16| *v
+      );
+    }
+    // "decoding Int in big-endian" (L3377)
+    #[test]
+    fn decoding_int_in_big_endian() {
+      decoding_test!("decoding Int in big-endian", i32, 4, get_int, get_ints, ByteOrder::BigEndian, |v: &i32| *v);
+    }
+    // "decoding Int in little-endian" (L3382)
+    #[test]
+    fn decoding_int_in_little_endian() {
+      decoding_test!("decoding Int in little-endian", i32, 4, get_int, get_ints, ByteOrder::LittleEndian, |v: &i32| *v);
+    }
+    // "decoding Long in big-endian" (L3387)
+    #[test]
+    fn decoding_long_in_big_endian() {
+      decoding_test!("decoding Long in big-endian", i64, 8, get_long, get_longs, ByteOrder::BigEndian, |v: &i64| *v);
+    }
+    // "decoding Long in little-endian" (L3392)
+    #[test]
+    fn decoding_long_in_little_endian() {
+      decoding_test!(
+        "decoding Long in little-endian",
+        i64,
+        8,
+        get_long,
+        get_longs,
+        ByteOrder::LittleEndian,
+        |v: &i64| *v
+      );
+    }
+    // "decoding Float in big-endian" (L3397)
+    #[test]
+    fn decoding_float_in_big_endian() {
+      decoding_test!("decoding Float in big-endian", f32, 4, get_float, get_floats, ByteOrder::BigEndian, |v: &f32| v
+        .to_bits());
+    }
+    // "decoding Float in little-endian" (L3402)
+    #[test]
+    fn decoding_float_in_little_endian() {
+      decoding_test!(
+        "decoding Float in little-endian",
+        f32,
+        4,
+        get_float,
+        get_floats,
+        ByteOrder::LittleEndian,
+        |v: &f32| v.to_bits()
+      );
+    }
+    // "decoding Double in big-endian" (L3407)
+    #[test]
+    fn decoding_double_in_big_endian() {
+      decoding_test!(
+        "decoding Double in big-endian",
+        f64,
+        8,
+        get_double,
+        get_doubles,
+        ByteOrder::BigEndian,
+        |v: &f64| v.to_bits()
+      );
+    }
+    // "decoding Double in little-endian" (L3412)
+    #[test]
+    fn decoding_double_in_little_endian() {
+      decoding_test!(
+        "decoding Double in little-endian",
+        f64,
+        8,
+        get_double,
+        get_doubles,
+        ByteOrder::LittleEndian,
+        |v: &f64| v.to_bits()
+      );
     }
   }
 }
@@ -3353,6 +4188,963 @@ mod a_byte_string_builder {
         let expected = [&array1[..], bs1.bytes(), bs2.bytes(), bs3.bytes(), &array2[..]].concat();
         assert_eq!(builder.result().to_vec(), expected);
       });
+    }
+  }
+
+  // The cases of the builder that write numbers and bytes, and those of "A
+  // ByteString" must (L2140) about the builder's temporary buffer.
+  mod writing {
+    use fraktor_actor_kernel::kernel::{byte_iterator::ByteOrder, byte_string::ByteStringBuilder};
+
+    use super::*;
+
+    fn order_bytes<const N: usize>(be: [u8; N], le: [u8; N], order: ByteOrder) -> [u8; N] {
+      match order {
+        | ByteOrder::BigEndian => be,
+        | ByteOrder::LittleEndian => le,
+      }
+    }
+
+    // `arbSlice` (L84-L90): an array of the current size, and `from` and `to` in it.
+    fn array_slice<T>(input: &mut Gen, mut element: impl FnMut(&mut Gen) -> T) -> (Vec<T>, usize, usize) {
+      let size = input.size;
+      let data: Vec<T> = (0..size).map(|_| element(input)).collect();
+      let from = input.choose(0, data.len());
+      let to = input.choose(from, data.len());
+      (data, from, to)
+    }
+
+    // "correctly handle sizeHint with value smaller than already committed bytes" (L2737).
+    // The original's `sizeHint(-1)` has no `usize`; the `compile_fail` example on
+    // `size_hint` stands in for it.
+    #[test]
+    fn handles_size_hint_with_value_smaller_than_already_committed_bytes() {
+      let mut builder = ByteString::new_builder();
+      builder.put_bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      builder.size_hint(3);
+      builder.size_hint(0);
+      assert_eq!(builder.result().len(), 10);
+    }
+
+    // "ByteStringBuilder.result hands over a mostly used temp buffer without copying" (L2835)
+    #[test]
+    fn result_hands_over_a_mostly_used_temp_buffer_without_copying() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      let data: Vec<u8> = (0..40).collect();
+      builder.put_bytes(&data);
+      let result = builder.result();
+      assert_eq!(result.to_vec(), data);
+      assert!(!result.is_compact());
+    }
+
+    // "ByteStringBuilder.result hands over an exactly filled temp buffer without copying" (L2846)
+    #[test]
+    fn result_hands_over_an_exactly_filled_temp_buffer_without_copying() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      let data: Vec<u8> = (0..64).collect();
+      builder.put_bytes(&data);
+      let result = builder.result();
+      assert_eq!(result.to_vec(), data);
+      assert!(result.is_compact());
+    }
+
+    // "ByteStringBuilder.result copies when only a small part of the temp buffer is used" (L2856)
+    #[test]
+    fn result_copies_when_only_a_small_part_of_the_temp_buffer_is_used() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      let data: Vec<u8> = (0..10).collect();
+      builder.put_bytes(&data);
+      let result = builder.result();
+      assert_eq!(result.to_vec(), data);
+      assert!(result.is_compact());
+      assert_eq!(result.to_array_unsafe().len(), 10);
+    }
+
+    // "ByteStringBuilder.result is not affected by later writes to the builder" (L2868)
+    #[test]
+    fn result_is_not_affected_by_later_writes_to_the_builder() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(64);
+      builder.put_bytes(&[1; 40]);
+      let first = builder.result();
+      builder.clear();
+      builder.put_bytes(&[2; 40]);
+      let second = builder.result();
+      assert_eq!(first.to_vec(), [1; 40]);
+      assert_eq!(second.to_vec(), [2; 40]);
+    }
+
+    // "ByteStringBuilder.result returns the written bytes for any fill level of the temp buffer" (L2881)
+    #[test]
+    fn result_returns_the_written_bytes_for_any_fill_level_of_the_temp_buffer() {
+      for n in 0..=200usize {
+        let mut builder = ByteString::new_builder();
+        builder.size_hint(128);
+        let data: Vec<u8> = (0..n).map(|i| (i % 128) as u8).collect();
+        builder.put_bytes(&data);
+        assert_eq!(builder.result().to_vec(), data, "n={n}");
+      }
+    }
+
+    // "ByteStringBuilder.sizeHint does not shrink existing capacity" (L2891)
+    #[test]
+    fn size_hint_does_not_shrink_existing_capacity() {
+      let mut builder = ByteString::new_builder();
+      builder.size_hint(100);
+      builder.put_byte(42);
+      builder.size_hint(10);
+      builder.size_hint(0);
+      assert_eq!(builder.result().to_vec(), [42]);
+    }
+
+    // "putting Bytes, using putByte and putBytes" (L3439)
+    #[test]
+    fn putting_bytes_using_put_byte_and_put_bytes() {
+      check("ByteStringBuilder function as expected when putting Bytes, using putByte and putBytes", |input| {
+        let (data, from, to) = array_slice(input, Gen::byte);
+        let mut builder = ByteString::new_builder();
+        for &b in &data[..from] {
+          builder.put_byte(b);
+        }
+        builder.put_bytes(&data[from..to]);
+        for &b in &data[to..] {
+          builder.put_byte(b);
+        }
+        assert_eq!(builder.result().to_vec(), data);
+      });
+    }
+
+    // "putting Bytes, using the OutputStream wrapper" (L3451)
+    #[test]
+    fn putting_bytes_using_the_output_stream_wrapper() {
+      check("ByteStringBuilder function as expected when putting Bytes, using the OutputStream wrapper", |input| {
+        let (data, from, to) = array_slice(input, Gen::byte);
+        let mut builder = ByteString::new_builder();
+        for &b in &data[..from] {
+          builder.as_output_stream().write(i32::from(b as i8));
+        }
+        builder.as_output_stream().write_range(&data, from, to - from);
+        for &b in &data[to..] {
+          builder.as_output_stream().write(i32::from(b as i8));
+        }
+        assert_eq!(builder.result().to_vec(), data);
+      });
+    }
+
+    // `testShortEncoding` (L290-L301) and the others. The reference comes from
+    // `to_be_bytes` and `to_le_bytes` where the original uses `ByteBuffer`.
+    macro_rules! encoding_test {
+      ($case:literal, $ty:ty, $element:expr, $put:ident, $puts:ident, $order:expr) => {
+        check(concat!("ByteStringBuilder encode data correctly when ", $case), |input| {
+          let order = $order;
+          let (data, from, to) = array_slice(input, $element);
+          let reference: Vec<u8> =
+            data.iter().flat_map(|v: &$ty| order_bytes(v.to_be_bytes(), v.to_le_bytes(), order)).collect();
+          let mut builder = ByteString::new_builder();
+          for &v in &data[..from] {
+            builder.$put(v, order);
+          }
+          builder.$puts(&data[from..to], order);
+          for &v in &data[to..] {
+            builder.$put(v, order);
+          }
+          assert_eq!(builder.result().to_vec(), reference);
+        });
+      };
+    }
+
+    // "encoding Short in big-endian" (L3465)
+    #[test]
+    fn encoding_short_in_big_endian() {
+      encoding_test!(
+        "encoding Short in big-endian",
+        i16,
+        |g: &mut Gen| g.random.next_u64() as i16,
+        put_short,
+        put_shorts,
+        ByteOrder::BigEndian
+      );
+    }
+    // "encoding Short in little-endian" (L3470)
+    #[test]
+    fn encoding_short_in_little_endian() {
+      encoding_test!(
+        "encoding Short in little-endian",
+        i16,
+        |g: &mut Gen| g.random.next_u64() as i16,
+        put_short,
+        put_shorts,
+        ByteOrder::LittleEndian
+      );
+    }
+    // "encoding Int in big-endian" (L3475)
+    #[test]
+    fn encoding_int_in_big_endian() {
+      encoding_test!(
+        "encoding Int in big-endian",
+        i32,
+        |g: &mut Gen| g.random.next_u64() as i32,
+        put_int,
+        put_ints,
+        ByteOrder::BigEndian
+      );
+    }
+    // "encoding Int in little-endian" (L3480)
+    #[test]
+    fn encoding_int_in_little_endian() {
+      encoding_test!(
+        "encoding Int in little-endian",
+        i32,
+        |g: &mut Gen| g.random.next_u64() as i32,
+        put_int,
+        put_ints,
+        ByteOrder::LittleEndian
+      );
+    }
+    // "encoding Long in big-endian" (L3485)
+    #[test]
+    fn encoding_long_in_big_endian() {
+      encoding_test!(
+        "encoding Long in big-endian",
+        i64,
+        |g: &mut Gen| g.random.next_u64() as i64,
+        put_long,
+        put_longs,
+        ByteOrder::BigEndian
+      );
+    }
+    // "encoding Long in little-endian" (L3490)
+    #[test]
+    fn encoding_long_in_little_endian() {
+      encoding_test!(
+        "encoding Long in little-endian",
+        i64,
+        |g: &mut Gen| g.random.next_u64() as i64,
+        put_long,
+        put_longs,
+        ByteOrder::LittleEndian
+      );
+    }
+    // "encoding Float in big-endian" (L3505)
+    #[test]
+    fn encoding_float_in_big_endian() {
+      encoding_test!(
+        "encoding Float in big-endian",
+        f32,
+        |g: &mut Gen| f32::from_bits(g.random.next_u64() as u32),
+        put_float,
+        put_floats,
+        ByteOrder::BigEndian
+      );
+    }
+    // "encoding Float in little-endian" (L3510)
+    #[test]
+    fn encoding_float_in_little_endian() {
+      encoding_test!(
+        "encoding Float in little-endian",
+        f32,
+        |g: &mut Gen| f32::from_bits(g.random.next_u64() as u32),
+        put_float,
+        put_floats,
+        ByteOrder::LittleEndian
+      );
+    }
+    // "encoding Double in big-endian" (L3515)
+    #[test]
+    fn encoding_double_in_big_endian() {
+      encoding_test!(
+        "encoding Double in big-endian",
+        f64,
+        |g: &mut Gen| f64::from_bits(g.random.next_u64()),
+        put_double,
+        put_doubles,
+        ByteOrder::BigEndian
+      );
+    }
+    // "encoding Double in little-endian" (L3520)
+    #[test]
+    fn encoding_double_in_little_endian() {
+      encoding_test!(
+        "encoding Double in little-endian",
+        f64,
+        |g: &mut Gen| f64::from_bits(g.random.next_u64()),
+        put_double,
+        put_doubles,
+        ByteOrder::LittleEndian
+      );
+    }
+
+    // `testLongPartEncoding` (L329-L344) on `arbitraryLongArrayNumBytes` (L173-L181).
+    fn check_long_part_encoding(input: &mut Gen, order: ByteOrder) {
+      let (data, from, until) = array_slice(input, |g: &mut Gen| g.random.next_u64() as i64);
+      let data = &data[from..until];
+      let n_bytes = input.choose(0, 8);
+      let reference: Vec<u8> = data
+        .iter()
+        .flat_map(|v| {
+          let bytes = order_bytes(v.to_be_bytes(), v.to_le_bytes(), order);
+          match order {
+            | ByteOrder::LittleEndian => bytes[..n_bytes].to_vec(),
+            | ByteOrder::BigEndian => bytes[8 - n_bytes..].to_vec(),
+          }
+        })
+        .collect();
+      let mut builder = ByteString::new_builder();
+      for &v in data {
+        builder.put_long_part(v, n_bytes, order);
+      }
+      assert_eq!(builder.result().to_vec(), reference);
+    }
+
+    // "encoding LongPart in big-endian" (L3495)
+    #[test]
+    fn encoding_long_part_in_big_endian() {
+      check("ByteStringBuilder encode data correctly when encoding LongPart in big-endian", |input| {
+        check_long_part_encoding(input, ByteOrder::BigEndian);
+      });
+    }
+
+    // "encoding LongPart in little-endian" (L3500)
+    #[test]
+    fn encoding_long_part_in_little_endian() {
+      check("ByteStringBuilder encode data correctly when encoding LongPart in little-endian", |input| {
+        check_long_part_encoding(input, ByteOrder::LittleEndian);
+      });
+    }
+
+    // "have correct empty info" when (L3527), "is nonEmpty" (L3533)
+    #[test]
+    fn is_non_empty() {
+      check("ByteStringBuilder have correct empty info when is nonEmpty", |_| {
+        let mut builder = ByteString::new_builder();
+        builder.put_byte(1);
+        assert!(!builder.is_empty());
+      });
+    }
+
+    // The fixed cases of `putInt`, `putLong`, `putFloat`, `putDouble` and `putShort`.
+    // `expected` is the original's `Seq[Byte]`.
+    fn check_put(put: impl FnOnce(&mut ByteStringBuilder), expected: &[u8]) {
+      let mut builder = ByteString::new_builder();
+      put(&mut builder);
+      assert_eq!(builder.result().to_vec(), expected);
+    }
+
+    fn check_put_length(put: impl FnOnce(&mut ByteStringBuilder), len: usize) {
+      let mut builder = ByteString::new_builder();
+      put(&mut builder);
+      assert_eq!(builder.len(), len);
+      assert_eq!(builder.result().len(), len);
+    }
+
+    use ByteOrder::{BigEndian as BE, LittleEndian as LE};
+
+    // "putInt" when (L3541)
+    mod put_int {
+      use super::*;
+
+      // "big-endian" (L3542)
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_int(0x01020304, BE);
+          },
+          &[1, 2, 3, 4],
+        );
+      }
+      // "little-endian" (L3547)
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_int(0x01020304, LE);
+          },
+          &[4, 3, 2, 1],
+        );
+      }
+      // "max value big-endian" (L3552)
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MAX, BE);
+          },
+          &[0x7f, 0xff, 0xff, 0xff],
+        );
+      }
+      // "min value big-endian" (L3557)
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MIN, BE);
+          },
+          &[0x80, 0, 0, 0],
+        );
+      }
+      // "max value little-endian" (L3562)
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MAX, LE);
+          },
+          &[0xff, 0xff, 0xff, 0x7f],
+        );
+      }
+      // "min value little-endian" (L3567)
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_int(i32::MIN, LE);
+          },
+          &[0, 0, 0, 0x80],
+        );
+      }
+      // "result has length 4" (L3572)
+      #[test]
+      fn result_has_length_4() {
+        check_put_length(
+          |b| {
+            b.put_int(42, BE);
+          },
+          4,
+        );
+      }
+      // "multiple puts accumulate correctly" (L3578)
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        check_put(
+          |b| {
+            b.put_int(0x01020304, BE);
+            b.put_int(0x05060708, BE);
+          },
+          &[1, 2, 3, 4, 5, 6, 7, 8],
+        );
+      }
+      // "round-trips with ByteBuffer big-endian" (L3584)
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check("putInt round-trips with ByteBuffer big-endian", |input| {
+          let value = input.random.next_u64() as i32;
+          check_put(
+            |b| {
+              b.put_int(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian" (L3593)
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check("putInt round-trips with ByteBuffer little-endian", |input| {
+          let value = input.random.next_u64() as i32;
+          check_put(
+            |b| {
+              b.put_int(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+
+    // "putLong" when (L3604)
+    mod put_long {
+      use super::*;
+
+      // "big-endian" (L3605)
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_long(0x0102030405060708, BE);
+          },
+          &[1, 2, 3, 4, 5, 6, 7, 8],
+        );
+      }
+      // "little-endian" (L3611)
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_long(0x0102030405060708, LE);
+          },
+          &[8, 7, 6, 5, 4, 3, 2, 1],
+        );
+      }
+      // "max value big-endian" (L3617)
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MAX, BE);
+          },
+          &[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        );
+      }
+      // "min value big-endian" (L3623)
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MIN, BE);
+          },
+          &[0x80, 0, 0, 0, 0, 0, 0, 0],
+        );
+      }
+      // "max value little-endian" (L3629)
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MAX, LE);
+          },
+          &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+        );
+      }
+      // "min value little-endian" (L3635)
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_long(i64::MIN, LE);
+          },
+          &[0, 0, 0, 0, 0, 0, 0, 0x80],
+        );
+      }
+      // "result has length 8" (L3641)
+      #[test]
+      fn result_has_length_8() {
+        check_put_length(
+          |b| {
+            b.put_long(42, BE);
+          },
+          8,
+        );
+      }
+      // "multiple puts accumulate correctly" (L3647)
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        check_put(
+          |b| {
+            b.put_long(0x0102030405060708, BE);
+            b.put_long(0x090A0B0C0D0E0F10, BE);
+          },
+          &(1..=16).collect::<Vec<u8>>(),
+        );
+      }
+      // "round-trips with ByteBuffer big-endian" (L3655)
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check("putLong round-trips with ByteBuffer big-endian", |input| {
+          let value = input.random.next_u64() as i64;
+          check_put(
+            |b| {
+              b.put_long(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian" (L3664)
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check("putLong round-trips with ByteBuffer little-endian", |input| {
+          let value = input.random.next_u64() as i64;
+          check_put(
+            |b| {
+              b.put_long(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+
+    // `putFloat` and `putDouble`: the original builds the reference with `ByteBuffer`,
+    // here with `to_be_bytes` and `to_le_bytes`. Each `mod` holds the 11 cases of
+    // its `when` block in the original's order.
+    // "putFloat" when (L3675): L3676, L3683, L3690, L3697, L3704, L3711, L3718,
+    // L3725, L3731, L3742, L3751
+    mod put_float {
+      use super::*;
+
+      // "big-endian"
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_float(1.0f32, BE);
+          },
+          &<f32>::to_be_bytes(1.0f32),
+        );
+      }
+      // "little-endian"
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_float(1.0f32, LE);
+          },
+          &<f32>::to_le_bytes(1.0f32),
+        );
+      }
+      // "max value big-endian"
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_float(<f32>::MAX, BE);
+          },
+          &<f32>::MAX.to_be_bytes(),
+        );
+      }
+      // "min value big-endian"
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_float(<f32>::MIN, BE);
+          },
+          &<f32>::MIN.to_be_bytes(),
+        );
+      }
+      // "max value little-endian"
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_float(<f32>::MAX, LE);
+          },
+          &<f32>::MAX.to_le_bytes(),
+        );
+      }
+      // "min value little-endian"
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_float(<f32>::MIN, LE);
+          },
+          &<f32>::MIN.to_le_bytes(),
+        );
+      }
+      // "NaN big-endian": the raw bits of NaN, most significant first
+      #[test]
+      fn nan_big_endian() {
+        check_put(
+          |b| {
+            b.put_float(<f32>::NAN, BE);
+          },
+          &<f32>::NAN.to_bits().to_be_bytes(),
+        );
+      }
+      // "result has length N"
+      #[test]
+      fn result_has_length() {
+        check_put_length(
+          |b| {
+            b.put_float(42.0, BE);
+          },
+          4,
+        );
+      }
+      // "multiple puts accumulate correctly"
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        let mut builder = ByteString::new_builder();
+        builder.put_float(1.0f32, BE);
+        builder.put_float(2.0f32, BE);
+        assert_eq!(builder.len(), 2 * 4);
+        assert_eq!(builder.result().to_vec(), [<f32>::to_be_bytes(1.0f32), <f32>::to_be_bytes(2.0f32)].concat());
+      }
+      // "round-trips with ByteBuffer big-endian"
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check(concat!("putFloat", " round-trips with ByteBuffer big-endian"), |input| {
+          let value = <f32>::from_bits(input.random.next_u64() as u32);
+          check_put(
+            |b| {
+              b.put_float(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian"
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check(concat!("putFloat", " round-trips with ByteBuffer little-endian"), |input| {
+          let value = <f32>::from_bits(input.random.next_u64() as u32);
+          check_put(
+            |b| {
+              b.put_float(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+
+    // "putDouble" when (L3762): L3763, L3770, L3777, L3784, L3791, L3798, L3805,
+    // L3814, L3820, L3831, L3840
+    mod put_double {
+      use super::*;
+
+      // "big-endian"
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_double(1.0f64, BE);
+          },
+          &<f64>::to_be_bytes(1.0f64),
+        );
+      }
+      // "little-endian"
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_double(1.0f64, LE);
+          },
+          &<f64>::to_le_bytes(1.0f64),
+        );
+      }
+      // "max value big-endian"
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_double(<f64>::MAX, BE);
+          },
+          &<f64>::MAX.to_be_bytes(),
+        );
+      }
+      // "min value big-endian"
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_double(<f64>::MIN, BE);
+          },
+          &<f64>::MIN.to_be_bytes(),
+        );
+      }
+      // "max value little-endian"
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_double(<f64>::MAX, LE);
+          },
+          &<f64>::MAX.to_le_bytes(),
+        );
+      }
+      // "min value little-endian"
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_double(<f64>::MIN, LE);
+          },
+          &<f64>::MIN.to_le_bytes(),
+        );
+      }
+      // "NaN big-endian": the raw bits of NaN, most significant first
+      #[test]
+      fn nan_big_endian() {
+        check_put(
+          |b| {
+            b.put_double(<f64>::NAN, BE);
+          },
+          &<f64>::NAN.to_bits().to_be_bytes(),
+        );
+      }
+      // "result has length N"
+      #[test]
+      fn result_has_length() {
+        check_put_length(
+          |b| {
+            b.put_double(42.0, BE);
+          },
+          8,
+        );
+      }
+      // "multiple puts accumulate correctly"
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        let mut builder = ByteString::new_builder();
+        builder.put_double(1.0f64, BE);
+        builder.put_double(2.0f64, BE);
+        assert_eq!(builder.len(), 2 * 8);
+        assert_eq!(builder.result().to_vec(), [<f64>::to_be_bytes(1.0f64), <f64>::to_be_bytes(2.0f64)].concat());
+      }
+      // "round-trips with ByteBuffer big-endian"
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check(concat!("putDouble", " round-trips with ByteBuffer big-endian"), |input| {
+          let value = <f64>::from_bits(input.random.next_u64());
+          check_put(
+            |b| {
+              b.put_double(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian"
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check(concat!("putDouble", " round-trips with ByteBuffer little-endian"), |input| {
+          let value = <f64>::from_bits(input.random.next_u64());
+          check_put(
+            |b| {
+              b.put_double(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+
+    // "putShort" when (L3851)
+    mod put_short {
+      use super::*;
+
+      // "big-endian" (L3852)
+      #[test]
+      fn big_endian() {
+        check_put(
+          |b| {
+            b.put_short(0x0102, BE);
+          },
+          &[1, 2],
+        );
+      }
+      // "little-endian" (L3857)
+      #[test]
+      fn little_endian() {
+        check_put(
+          |b| {
+            b.put_short(0x0102, LE);
+          },
+          &[2, 1],
+        );
+      }
+      // "max value big-endian" (L3862)
+      #[test]
+      fn max_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MAX, BE);
+          },
+          &[0x7f, 0xff],
+        );
+      }
+      // "min value big-endian" (L3867)
+      #[test]
+      fn min_value_big_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MIN, BE);
+          },
+          &[0x80, 0],
+        );
+      }
+      // "max value little-endian" (L3872)
+      #[test]
+      fn max_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MAX, LE);
+          },
+          &[0xff, 0x7f],
+        );
+      }
+      // "min value little-endian" (L3877)
+      #[test]
+      fn min_value_little_endian() {
+        check_put(
+          |b| {
+            b.put_short(i16::MIN, LE);
+          },
+          &[0, 0x80],
+        );
+      }
+      // "result has length 2" (L3882)
+      #[test]
+      fn result_has_length_2() {
+        check_put_length(
+          |b| {
+            b.put_short(42, BE);
+          },
+          2,
+        );
+      }
+      // "multiple puts accumulate correctly" (L3888)
+      #[test]
+      fn multiple_puts_accumulate_correctly() {
+        check_put(
+          |b| {
+            b.put_short(0x0102, BE);
+            b.put_short(0x0304, BE);
+          },
+          &[1, 2, 3, 4],
+        );
+      }
+      // "round-trips with ByteBuffer big-endian" (L3894)
+      #[test]
+      fn round_trips_with_byte_buffer_big_endian() {
+        check("putShort round-trips with ByteBuffer big-endian", |input| {
+          let value = input.random.next_u64() as i16;
+          check_put(
+            |b| {
+              b.put_short(value, BE);
+            },
+            &value.to_be_bytes(),
+          );
+        });
+      }
+      // "round-trips with ByteBuffer little-endian" (L3903)
+      #[test]
+      fn round_trips_with_byte_buffer_little_endian() {
+        check("putShort round-trips with ByteBuffer little-endian", |input| {
+          let value = input.random.next_u64() as i16;
+          check_put(
+            |b| {
+              b.put_short(value, LE);
+            },
+            &value.to_le_bytes(),
+          );
+        });
+      }
+    }
+  }
+
+  // Not a case of the original: without `sizeHint` the temporary buffer grows
+  // as Pekko's `ensureTempSize` does, from 16 bytes doubling, and `result`
+  // hands it over, as a part of a larger buffer, only when the bytes fill more
+  // than half of it (`clearTempForResult`).
+  #[test]
+  fn result_hands_over_the_buffer_only_when_more_than_half_of_it_is_used() {
+    for (written, compact) in
+      [(1, true), (5, true), (8, true), (9, false), (16, true), (17, false), (31, false), (32, true), (33, false)]
+    {
+      let mut builder = ByteString::new_builder();
+      for byte in 0..written {
+        builder.put_byte(byte as u8);
+      }
+      let result = builder.result();
+      assert_eq!(result.len(), written);
+      assert_eq!(result.is_compact(), compact, "written={written}");
     }
   }
 
