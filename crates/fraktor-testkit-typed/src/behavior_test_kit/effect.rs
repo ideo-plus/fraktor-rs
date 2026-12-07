@@ -21,7 +21,9 @@ use std::convert::Infallible;
 use fraktor_actor_typed::{actor_ref::ActorRef, timer::TimerKey};
 
 use crate::behavior_test_kit::{
-  scheduled::Scheduled, spawned::Spawned, spawned_anonymous::SpawnedAnonymous, timer_scheduled::TimerScheduled,
+  ask_initiated::AskInitiated, message_adapter::MessageAdapter, scheduled::Scheduled, spawned::Spawned,
+  spawned_adapter::SpawnedAdapter, spawned_anonymous::SpawnedAnonymous, spawned_anonymous_adapter::SpawnedAnonymousAdapter,
+  timer_scheduled::TimerScheduled,
 };
 
 /// Something observable a behavior did through its context, which a
@@ -76,15 +78,35 @@ pub enum Effect<T: 'static> {
   ///
   /// Mirrors `Effect.TimerCancelled`.
   TimerCancelled(TimerKey),
+  /// The behavior spawned a named message adapter.
+  ///
+  /// Mirrors `Effect.SpawnedAdapter`.
+  SpawnedAdapter(SpawnedAdapter),
+  /// The behavior spawned an anonymous message adapter.
+  ///
+  /// Mirrors `Effect.SpawnedAnonymousAdapter`.
+  SpawnedAnonymousAdapter(SpawnedAnonymousAdapter),
+  /// The behavior registered a message adapter.
+  ///
+  /// Mirrors `Effect.MessageAdapter`.
+  MessageAdapter(MessageAdapter<T>),
+  /// The behavior initiated an `ask`.
+  ///
+  /// Mirrors `Effect.AskInitiated`.
+  AskInitiated(AskInitiated<T>),
 }
 
 impl<T: 'static> Effect<T> {
   /// Returns this effect with the message it carries mapped by `map`.
-  pub(crate) fn map_message<U: 'static>(self, map: impl FnOnce(T) -> U) -> Effect<U> {
+  pub(crate) fn map_message<U: 'static>(self, map: impl Fn(T) -> U + Send + Sync + 'static) -> Effect<U> {
     match self {
       | Self::NoEffects => Effect::NoEffects,
       | Self::Spawned(spawned) => Effect::Spawned(spawned),
       | Self::SpawnedAnonymous(spawned) => Effect::SpawnedAnonymous(spawned),
+      | Self::SpawnedAdapter(spawned) => Effect::SpawnedAdapter(spawned),
+      | Self::SpawnedAnonymousAdapter(spawned) => Effect::SpawnedAnonymousAdapter(spawned),
+      | Self::MessageAdapter(adapter) => Effect::MessageAdapter(adapter.map_target(map)),
+      | Self::AskInitiated(ask) => Effect::AskInitiated(ask.map_target(map)),
       | Self::Stopped(name) => Effect::Stopped(name),
       | Self::Watched(other) => Effect::Watched(other),
       | Self::Unwatched(other) => Effect::Unwatched(other),

@@ -23,7 +23,7 @@ struct Record {
   dict:          bool,
   /// The stripped name when the name is a non-blank string.
   stripped_name: Option<&'static str>,
-  /// The name has no surrounding white space (`lineage.is_case_name`).
+  /// The name has no surrounding white space (`excluded_approvals.is_case_name`).
   exact_name:    bool,
   reason:        bool,
   alternative:   bool,
@@ -169,8 +169,7 @@ fn tally(value: &str, records: Option<&[Record]>, kind: Kind) -> RecordList {
   match (value, records) {
     | (_, Some(records)) => RecordList::List(RecordTally {
       len:             records.len() as u32,
-      rollup_invalid:  records.iter().filter(|r| !rollup_valid(r, kind)).count() as u32,
-      strict_invalid:  records.iter().filter(|r| !strict_valid(r, kind)).count() as u32,
+      invalid:         records.iter().filter(|r| !is_valid(r, kind)).count() as u32,
       duplicate_names: has_duplicate(records),
     }),
     | ("absent" | "null", None) => RecordList::Missing,
@@ -179,18 +178,9 @@ fn tally(value: &str, records: Option<&[Record]>, kind: Kind) -> RecordList {
   }
 }
 
-/// `rollup.is_valid_not_built_case`, and for excluded records the test of
-/// `rollup.mixed_not_built_problems` (a mapping with a human approval).
-fn rollup_valid(r: &Record, kind: Kind) -> bool {
-  match kind {
-    | Kind::NotBuilt => r.dict && r.stripped_name.is_some() && r.reason && r.alternative && r.exact_name && r.approved,
-    | Kind::Excluded => r.dict && r.approved,
-  }
-}
-
-/// One record of `ledger_case_fields._approved_names`.
-fn strict_valid(r: &Record, kind: Kind) -> bool {
-  let text = r.dict && r.stripped_name.is_some() && r.reason && r.approved;
+/// `excluded_approvals.is_valid_case_record`.
+fn is_valid(r: &Record, kind: Kind) -> bool {
+  let text = r.dict && r.stripped_name.is_some() && r.exact_name && r.reason && r.approved;
   match kind {
     | Kind::NotBuilt => text && r.alternative,
     | Kind::Excluded => text,

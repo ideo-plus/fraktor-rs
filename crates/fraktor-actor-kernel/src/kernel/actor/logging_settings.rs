@@ -30,6 +30,7 @@ use crate::kernel::actor::logging::LogLevel;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LoggingSettings {
   log_level: LogLevel,
+  stdout_log_level: LogLevel,
 }
 
 impl crate::kernel::setup::Setup for LoggingSettings {}
@@ -42,9 +43,9 @@ impl Default for LoggingSettings {
 
 impl LoggingSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
-  /// `pekko.loglevel = "INFO"`.
+  /// `pekko.loglevel = "INFO"` and `pekko.stdout-loglevel = "WARNING"`.
   pub const fn defaults() -> Self {
-    Self { log_level: LogLevel::Info }
+    Self { log_level: LogLevel::Info, stdout_log_level: LogLevel::Warning }
   }
 
   /// Returns a copy of these settings with `pekko.loglevel` set to `level`.
@@ -59,5 +60,21 @@ impl LoggingSettings {
   /// Returns `pekko.loglevel`.
   pub const fn log_level(&self) -> LogLevel {
     self.log_level
+  }
+
+  /// Returns a copy of these settings with `pekko.stdout-loglevel` set to
+  /// `level`: the level of the logger that prints to the standard output
+  /// while the system starts, before the default loggers are started.
+  ///
+  /// [`LogLevel::Off`] turns that logger off, as `pekko.stdout-loglevel = "OFF"`.
+  #[must_use]
+  pub const fn with_stdout_log_level(mut self, level: LogLevel) -> Self {
+    self.stdout_log_level = level;
+    self
+  }
+
+  /// Returns `pekko.stdout-loglevel`.
+  pub const fn stdout_log_level(&self) -> LogLevel {
+    self.stdout_log_level
   }
 }

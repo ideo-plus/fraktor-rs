@@ -38,6 +38,7 @@ use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
 mod event_stream_logging_mbt_test;
+mod event_stream_stdout_logger_mbt_test;
 mod event_stream_subscriptions_mbt_test;
 mod event_stream_unsubscribe_order_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
@@ -347,4 +348,23 @@ fn unsubscribe_all_unwatches_even_when_a_debug_recipient_fails() {
 
   assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");
   assert!(unwatched(&recorded, &subscriber), "the unsubscriber still watches a subscriber with no subscription");
+}
+
+/// Pekko's `StandardOutLogger` is a `MinimalActorRef`, whose
+/// `sendSystemMessage` does nothing (`ActorRef.scala:475, 489`), so the
+/// unsubscriber's `Watch` never ends it and the channels set up while the
+/// default loggers stop keep reaching it (`event/Logging.scala:183-205`).
+#[test]
+fn the_unsubscriber_keeps_the_standard_out_logger_set_up_while_the_loggers_stop() {
+  use crate::kernel::actor::logging::StandardOutLogger;
+
+  let mut system = ActorSystem::new("StdoutLoggerWatched", Arc::new(ChannelBoundary::new()));
+  let stream = system.event_stream();
+  drop(stream.stop_default_loggers());
+  system.run_until_idle();
+
+  assert!(
+    stream.bus.recipients(LogLevel::Warning.event_class()).contains(&StandardOutLogger::actor_ref()),
+    "the unsubscriber took the standard out logger off as if it had stopped"
+  );
 }

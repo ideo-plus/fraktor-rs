@@ -17,11 +17,15 @@
 //! The context a behavior runs in.
 
 mod actor_context;
+mod ask_request;
 mod child_behavior;
 mod erased_actor_context;
 mod erased_context_view;
+mod sent_ask;
 
-pub use actor_context::ActorContext;
+pub use actor_context::{ActorContext, ErasedMessageAdapter};
+pub use ask_request::{AskRequest, ErasedAskRequestSender, ErasedAskResponseMapper};
 pub use child_behavior::ChildBehavior;
 pub use erased_actor_context::ErasedActorContext;
 pub(crate) use erased_context_view::ErasedContextView;
+pub use sent_ask::SentAsk;

@@ -28,6 +28,7 @@ use fraktor_actor_typed::{
 };
 
 use crate::behavior_test_kit::{
+  adapt_registered::AdaptRegistered,
   captured_log_event::CapturedLogEvent,
   effect::Effect,
   reply_inbox::ReplyInbox,
@@ -104,8 +105,24 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Panics when the inbox is empty, and as [`Self::run`] does.
   pub fn run_one(&mut self) {
-    let message = self.context.self_inbox().receive_message();
-    self.run(message);
+    let raw = self.context.self_inbox().receive_raw();
+    match raw.downcast::<AdaptRegistered>() {
+      | Ok(envelope) => {
+        let (message_type, payload) = envelope.into_parts();
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+          let _guard = self.context.enter_actor_thread();
+          let message = self.context.adapt_registered(message_type, payload);
+          let returned = self.current.interpret_message(&mut self.context, message);
+          let current = returned.clone().canonicalize(&self.current, &mut self.context);
+          (returned, current)
+        }));
+        self.advance(outcome);
+      },
+      | Err(raw) => {
+        let message = TestInbox::<T>::unbox_raw(raw);
+        self.run(message);
+      },
+    }
   }
 
   /// Lets the behavior handle `signal`.

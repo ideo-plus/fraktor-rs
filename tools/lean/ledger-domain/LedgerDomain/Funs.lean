@@ -66,11 +66,11 @@ def domain.count.Count.is_zero (self : domain.count.Count) : Result Bool := do
   | domain.count.Count.Value v => ok (v = 0#i64)
 
 /-- [ledger_domain::domain::record_tally::{ledger_domain::domain::record_tally::RecordTally}::strictly_approved]:
-    Source: 'src/domain/record_tally.rs', lines 18:2-20:3
+    Source: 'src/domain/record_tally.rs', lines 15:2-17:3
     Visibility: public -/
 def domain.record_tally.RecordTally.strictly_approved
   (self : domain.record_tally.RecordTally) : Result Bool := do
-  if self.strict_invalid = 0#u32
+  if self.invalid = 0#u32
   then ok (¬ self.duplicate_names)
   else ok false
 
@@ -598,7 +598,7 @@ def domain.rollup_problems.RollupProblems.of_not_built
             total_not_positive := b3,
             total_differs_from_records := b4,
             excluded_on_not_built_node := b5,
-            invalid_not_built := t.rollup_invalid,
+            invalid_not_built := t.invalid,
             not_built_duplicate := t.duplicate_names
         }
 
@@ -700,7 +700,7 @@ def domain.rollup_problems.excluded_invalid
   match excluded with
   | domain.record_list.RecordList.Missing => ok 0#u32
   | domain.record_list.RecordList.NotList _ => ok 0#u32
-  | domain.record_list.RecordList.List e => ok e.rollup_invalid
+  | domain.record_list.RecordList.List e => ok e.invalid
 
 /-- [ledger_domain::domain::rollup_problems::excluded_not_list]:
     Source: 'src/domain/rollup_problems.rs', lines 168:0-173:1 -/
@@ -739,7 +739,7 @@ def domain.rollup_problems.RollupProblems.of_mixed
         {
           p
             with
-            invalid_not_built := t.rollup_invalid,
+            invalid_not_built := t.invalid,
             not_built_duplicate := t.duplicate_names,
             excluded_not_list := b,
             unapproved_excluded := i,
