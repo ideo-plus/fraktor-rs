@@ -62,6 +62,7 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::supervision::{DescribingCatcher, FailureDescriptions};
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
 #[cfg(feature = "test-support")]
@@ -201,7 +202,7 @@ impl ActorSystem {
     #[cfg(feature = "blocking-api")]
     let _deadline_timer = fraktor_actor_port::deadline_timer();
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
-    let boundary_catcher = boundary.failure_catcher();
+    let boundary_catcher = boundary.failure_catcher().map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
       .get::<crate::kernel::actor::SchedulerSettings>()
@@ -330,9 +331,16 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
+    let catcher = Self::described(catcher, &setup);
     let system = Self::start(name, boundary, setup, None);
     Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
     system.with_library_extensions()
+  }
+
+  /// Wraps `catcher` so the failures it reports carry the text and the type
+  /// name the setup's [`FailureDescriptions`] give their payloads.
+  fn described(catcher: Arc<dyn FailureCatcher>, setup: &ActorSystemSetup) -> Arc<dyn FailureCatcher> {
+    DescribingCatcher::wrap(catcher, setup.get::<FailureDescriptions>().cloned().unwrap_or_default())
   }
 
   /// Creates a running actor system that reports a failing actor to `catcher`.
