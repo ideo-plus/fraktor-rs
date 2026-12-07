@@ -42,10 +42,10 @@ GATE_INPUTS = {
     ),
     "license": ("crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*"),
     "hygiene": (
-        "crates/*", "*.rs", "*.py", "*.mjs", "*.js", "*.cjs", "*.ts", "*.sh",
+        "crates/*", "*.rs", "*.py", "*.mjs", "*.js", "*.cjs", "*.ts", "*.sh", "*.qnt",
         "scripts/check_src_hygiene.py", "scripts/check_ignored_tests.py",
-        "scripts/check_file_line_limits.py", "scripts/src-hygiene-allow-baseline.json",
-        "scripts/aislop-accepted.json",
+        "scripts/check_file_line_limits.py", "scripts/check_quint_invariants.py",
+        "scripts/src-hygiene-allow-baseline.json", "scripts/aislop-accepted.json",
     ),
     "aislop": (
         "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.go", "*.rs",

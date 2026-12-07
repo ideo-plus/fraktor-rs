@@ -93,6 +93,7 @@ if selected hygiene; then
   uv run python3 scripts/check_src_hygiene.py
   uv run python3 scripts/check_ignored_tests.py
   uv run python3 scripts/check_file_line_limits.py
+  uv run python3 scripts/check_quint_invariants.py
 fi
 
 if selected aislop; then
