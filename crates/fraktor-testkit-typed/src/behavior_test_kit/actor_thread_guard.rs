@@ -32,7 +32,7 @@ pub(crate) struct ActorThreadGuard {
 
 impl ActorThreadGuard {
   /// Creates a guard that clears `current_actor_thread` on drop.
-  pub(crate) fn new(current_actor_thread: Arc<Mutex<Option<ThreadId>>>) -> Self {
+  pub(crate) const fn new(current_actor_thread: Arc<Mutex<Option<ThreadId>>>) -> Self {
     Self { current_actor_thread }
   }
 }

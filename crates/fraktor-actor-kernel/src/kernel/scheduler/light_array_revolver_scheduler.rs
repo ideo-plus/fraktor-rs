@@ -50,15 +50,15 @@ struct ClockCorrection(i64);
 impl ClockCorrection {
   const ZERO: Self = Self(0);
 
-  fn between(previous_now: Duration, installed_now: Duration) -> Self {
+  const fn between(previous_now: Duration, installed_now: Duration) -> Self {
     Self((previous_now.as_nanos() as i64).wrapping_sub(installed_now.as_nanos() as i64))
   }
 
-  fn compose(self, shift: Self) -> Self {
+  const fn compose(self, shift: Self) -> Self {
     Self(self.0.wrapping_add(shift.0))
   }
 
-  fn apply(self, now: Duration) -> i64 {
+  const fn apply(self, now: Duration) -> i64 {
     (now.as_nanos() as i64).wrapping_add(self.0)
   }
 }

@@ -51,7 +51,7 @@ struct Crash;
 struct ManualClock(Mutex<Duration>);
 
 impl ManualClock {
-  fn new(initial: Duration) -> Self {
+  const fn new(initial: Duration) -> Self {
     Self(Mutex::new(initial))
   }
 
@@ -66,7 +66,7 @@ impl Clock for ManualClock {
   }
 }
 
-fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
+const fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
   Directive::Restart
 }
 

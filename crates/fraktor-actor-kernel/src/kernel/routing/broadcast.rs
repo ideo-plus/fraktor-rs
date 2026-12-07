@@ -34,12 +34,12 @@ impl Broadcast {
   }
 
   /// Wraps an existing [`Message`] in a broadcast router envelope.
-  pub fn from_message(message: Message) -> Self {
+  pub const fn from_message(message: Message) -> Self {
     Self(message)
   }
 
   /// Returns a reference to the wrapped [`Message`].
-  pub fn message(&self) -> &Message {
+  pub const fn message(&self) -> &Message {
     &self.0
   }
 

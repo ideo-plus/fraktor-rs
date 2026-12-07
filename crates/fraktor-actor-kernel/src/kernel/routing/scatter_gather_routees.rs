@@ -32,7 +32,7 @@ pub(crate) struct ScatterGatherRoutees {
 }
 
 impl ScatterGatherRoutees {
-  pub(crate) fn new(routees: Vec<Routee>, within: Duration) -> Self {
+  pub(crate) const fn new(routees: Vec<Routee>, within: Duration) -> Self {
     Self { routees, within }
   }
 

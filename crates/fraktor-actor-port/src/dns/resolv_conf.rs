@@ -38,7 +38,7 @@ pub struct ResolvConf {
 
 impl ResolvConf {
   /// Creates a configuration from its search list and `ndots`.
-  pub fn new(search: Vec<String>, ndots: i32) -> Self {
+  pub const fn new(search: Vec<String>, ndots: i32) -> Self {
     Self { search, ndots }
   }
 
@@ -48,7 +48,7 @@ impl ResolvConf {
   }
 
   /// Returns the number of dots a name needs before it is tried as absolute.
-  pub fn ndots(&self) -> i32 {
+  pub const fn ndots(&self) -> i32 {
     self.ndots
   }
 }

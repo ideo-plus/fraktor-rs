@@ -124,7 +124,7 @@ impl CounterMatrix {
     }
   }
 
-  fn locate(&self, position: i32) -> (usize, u32) {
+  const fn locate(&self, position: i32) -> (usize, u32) {
     let column = ((position & self.column_mask) as u32 >> self.slot_shift) as usize;
     let slot = ((position & self.slot_mask) as u32) << self.counter_shift;
     (column, slot)

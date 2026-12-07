@@ -41,7 +41,7 @@ pub(crate) struct MailboxRun<C> {
 }
 
 impl<C: MailboxCell> MailboxRun<C> {
-  pub(crate) fn new(mailbox: Arc<Mailbox<C>>) -> Self {
+  pub(crate) const fn new(mailbox: Arc<Mailbox<C>>) -> Self {
     Self { mailbox }
   }
 
@@ -56,7 +56,7 @@ impl<C: MailboxCell> MailboxRun<C> {
   }
 
   /// Returns the mailbox of this run.
-  pub(crate) fn mailbox(&self) -> &Arc<Mailbox<C>> {
+  pub(crate) const fn mailbox(&self) -> &Arc<Mailbox<C>> {
     &self.mailbox
   }
 

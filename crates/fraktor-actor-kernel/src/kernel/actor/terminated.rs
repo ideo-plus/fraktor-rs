@@ -39,22 +39,22 @@ pub struct Terminated {
 }
 
 impl Terminated {
-  pub(crate) fn new(target: ActorRef, existence_confirmed: bool, address_terminated: bool) -> Self {
+  pub(crate) const fn new(target: ActorRef, existence_confirmed: bool, address_terminated: bool) -> Self {
     Self { target, existence_confirmed, address_terminated }
   }
 
   /// Returns the actor that stopped.
-  pub fn target(&self) -> &ActorRef {
+  pub const fn target(&self) -> &ActorRef {
     &self.target
   }
 
   /// Returns whether the watch confirmed that the actor existed.
-  pub fn existence_confirmed(&self) -> bool {
+  pub const fn existence_confirmed(&self) -> bool {
     self.existence_confirmed
   }
 
   /// Returns whether a remote address terminated rather than the actor.
-  pub fn address_terminated(&self) -> bool {
+  pub const fn address_terminated(&self) -> bool {
     self.address_terminated
   }
 }

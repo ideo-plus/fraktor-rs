@@ -40,7 +40,7 @@ pub(crate) struct DiagnosticActorAdapter<A> {
 
 impl<A: DiagnosticActorLogging + 'static> DiagnosticActorAdapter<A> {
   /// Wraps `actor`, whose log is still unbound.
-  pub(crate) fn new(actor: A) -> Self {
+  pub(crate) const fn new(actor: A) -> Self {
     Self { actor }
   }
 

@@ -422,7 +422,7 @@ impl Default for FsmTransitionDriver {
   }
 }
 
-fn empty_observation() -> FsmTransitionState {
+const fn empty_observation() -> FsmTransitionState {
   FsmTransitionState {
     state: 0,
     last_from: 0,

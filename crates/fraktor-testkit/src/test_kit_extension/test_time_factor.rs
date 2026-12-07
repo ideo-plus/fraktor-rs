@@ -34,7 +34,7 @@ impl TestTimeFactor {
       .map_or_else(Self::default, Self)
   }
 
-  pub(super) fn value(self) -> f64 {
+  pub(super) const fn value(self) -> f64 {
     self.0
   }
 

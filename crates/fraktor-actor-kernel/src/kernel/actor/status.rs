@@ -49,7 +49,7 @@ impl Status {
   }
 
   /// Creates a success carrying an already wrapped message.
-  pub fn success_message(message: Message) -> Self {
+  pub const fn success_message(message: Message) -> Self {
     Self { repr: StatusRepr::Success(message) }
   }
 
@@ -60,17 +60,17 @@ impl Status {
   }
 
   /// Returns whether this status reports a value.
-  pub fn is_success(&self) -> bool {
+  pub const fn is_success(&self) -> bool {
     matches!(self.repr, StatusRepr::Success(_))
   }
 
   /// Returns whether this status reports a failure.
-  pub fn is_failure(&self) -> bool {
+  pub const fn is_failure(&self) -> bool {
     matches!(self.repr, StatusRepr::Failure(_))
   }
 
   /// Returns the carried value, if this is a success.
-  pub fn value(&self) -> Option<&Message> {
+  pub const fn value(&self) -> Option<&Message> {
     match &self.repr {
       | StatusRepr::Success(message) => Some(message),
       | StatusRepr::Failure(_) => None,

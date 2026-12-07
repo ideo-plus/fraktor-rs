@@ -96,7 +96,7 @@ impl ProviderSelection {
   ///
   /// Mirrors `ProviderSelection.hasCluster`, which only `Cluster`
   /// answers with `true`.
-  pub fn has_cluster(&self) -> bool {
+  pub const fn has_cluster(&self) -> bool {
     matches!(self, Self::Cluster)
   }
 }

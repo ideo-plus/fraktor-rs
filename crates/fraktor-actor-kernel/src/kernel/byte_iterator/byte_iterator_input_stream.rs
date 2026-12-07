@@ -31,7 +31,7 @@ pub struct ByteIteratorInputStream<'a> {
 }
 
 impl<'a> ByteIteratorInputStream<'a> {
-  pub(super) fn new(bytes: &'a mut ByteIterator) -> Self {
+  pub(super) const fn new(bytes: &'a mut ByteIterator) -> Self {
     Self { bytes }
   }
 

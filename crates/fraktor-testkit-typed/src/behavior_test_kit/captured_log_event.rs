@@ -52,7 +52,7 @@ impl CapturedLogEvent {
   }
 
   /// Returns the severity level of this event.
-  pub fn level(&self) -> LogLevel {
+  pub const fn level(&self) -> LogLevel {
     self.level
   }
 
@@ -62,7 +62,7 @@ impl CapturedLogEvent {
   }
 
   /// Returns the failure cause attached to this event, if any.
-  pub fn cause(&self) -> Option<&FailureCause> {
+  pub const fn cause(&self) -> Option<&FailureCause> {
     self.cause.as_ref()
   }
 

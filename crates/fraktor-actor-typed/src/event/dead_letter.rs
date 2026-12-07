@@ -37,22 +37,22 @@ pub struct DeadLetter {
 
 impl DeadLetter {
   /// Wraps a kernel [`ClassicDeadLetter`].
-  pub fn from_classic(classic: ClassicDeadLetter) -> Self {
+  pub const fn from_classic(classic: ClassicDeadLetter) -> Self {
     Self { classic }
   }
 
   /// Returns the underlying kernel dead letter.
-  pub fn classic(&self) -> &ClassicDeadLetter {
+  pub const fn classic(&self) -> &ClassicDeadLetter {
     &self.classic
   }
 
   /// Returns the sender recorded on the dead letter.
-  pub fn sender(&self) -> &ClassicActorRef {
+  pub const fn sender(&self) -> &ClassicActorRef {
     self.classic.sender()
   }
 
   /// Returns the recipient recorded on the dead letter.
-  pub fn recipient(&self) -> &ClassicActorRef {
+  pub const fn recipient(&self) -> &ClassicActorRef {
     self.classic.recipient()
   }
 

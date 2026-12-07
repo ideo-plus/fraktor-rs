@@ -160,7 +160,7 @@ mod composition_with_interceptor {
   }
 
   impl OrElseInterceptor {
-    fn new(initial_handlers: Vec<Behavior<Ping>>) -> Self {
+    const fn new(initial_handlers: Vec<Behavior<Ping>>) -> Self {
       Self { handlers: Mutex::new(initial_handlers) }
     }
 

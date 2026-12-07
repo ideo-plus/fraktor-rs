@@ -197,7 +197,7 @@ fn panic_message(payload: &Box<dyn Any + Send>) -> String {
 /// The failed instance as Pekko's `underlyingActor` returns it: the state
 /// from before the failing message, the named timer still standing, the
 /// state timer cancelled by the failing message.
-fn failed_instance() -> Reads {
+const fn failed_instance() -> Reads {
   Reads { state_name: 2, state_data: Data { generation: 1, label: "advanced" }, named_timer: true, state_timer: false }
 }
 
@@ -294,7 +294,7 @@ impl Control {
   }
 
   /// The failed instance after it has taken the call.
-  fn held_instance(self) -> ControlReads {
+  const fn held_instance(self) -> ControlReads {
     match self {
       | Control::SetState => ControlReads { reads: Reads { state_name: 1, ..failed_instance() }, other_timer: false },
       | Control::StartSingleTimer => ControlReads { reads: failed_instance(), other_timer: true },
@@ -319,7 +319,7 @@ fn read_after_control(fsm: &TestFsmRef<u8, Data>) -> Result<ControlReads, String
 }
 
 /// The instance a restart builds: its starting state, no timers.
-fn restarted_instance() -> ControlReads {
+const fn restarted_instance() -> ControlReads {
   ControlReads {
     reads: Reads {
       state_name: 1,
@@ -447,7 +447,7 @@ fn control_after_decision(
 
 /// The restarted instance after it has processed the queued `advance`
 /// and then taken the call.
-fn advanced_restarted_instance(control: Control) -> ControlReads {
+const fn advanced_restarted_instance(control: Control) -> ControlReads {
   let advanced = Data { generation: 2, label: "advanced" };
   match control {
     | Control::SetState => ControlReads {
@@ -764,7 +764,7 @@ impl WaitingDecision {
 }
 
 /// The instance a restart builds after it has taken `control`.
-fn restarted_with(control: Control) -> ControlReads {
+const fn restarted_with(control: Control) -> ControlReads {
   let mut reads = restarted_instance();
   reads.other_timer = matches!(control, Control::StartSingleTimer);
   reads
@@ -774,7 +774,7 @@ fn restarted_with(control: Control) -> ControlReads {
 /// waits for the child: during a stop, the failed instance as it stood;
 /// during a restart, the instance `preRestart` has terminated, its named
 /// timer gone.
-fn retained_after(directive: Directive, control: Control) -> ControlReads {
+const fn retained_after(directive: Directive, control: Control) -> ControlReads {
   let named_timer = !matches!(directive, Directive::Restart);
   let mut reads = control.held_instance();
   reads.reads.named_timer = named_timer && !matches!(control, Control::CancelTimer);

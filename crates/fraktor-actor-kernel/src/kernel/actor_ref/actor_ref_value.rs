@@ -70,7 +70,7 @@ pub(crate) enum ActorRefKind {
 impl ActorRefKind {
   /// Returns the log class the unhandled-message forwarder publishes
   /// for a recipient of this kind.
-  pub(crate) fn log_class(self) -> i32 {
+  pub(crate) const fn log_class(self) -> i32 {
     match self {
       | Self::DeadLetters => -1,
       | Self::TopLevel => -2,
@@ -117,7 +117,7 @@ impl ActorRef {
     Self::at_endpoint(id, generation, path, Endpoint::Boundary(boundary))
   }
 
-  fn at_endpoint(id: u64, generation: u32, path: Arc<ActorPath>, endpoint: Endpoint) -> Self {
+  const fn at_endpoint(id: u64, generation: u32, path: Arc<ActorPath>, endpoint: Endpoint) -> Self {
     Self {
       id,
       generation,
@@ -153,7 +153,7 @@ impl ActorRef {
     }
   }
 
-  pub(crate) fn for_dead_letters(id: u64, path: Arc<ActorPath>, endpoint: Arc<DeadLettersEndpoint>) -> Self {
+  pub(crate) const fn for_dead_letters(id: u64, path: Arc<ActorPath>, endpoint: Arc<DeadLettersEndpoint>) -> Self {
     Self::at_endpoint(id, 0, path, Endpoint::DeadLetters(endpoint)).with_kind(ActorRefKind::DeadLetters)
   }
 
@@ -222,7 +222,7 @@ impl ActorRef {
   }
 
   /// Returns this handle with its kind recorded as `kind`.
-  pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
+  pub(crate) const fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
     self
   }
@@ -258,14 +258,14 @@ impl ActorRef {
 
   /// Returns this handle with `owner` recorded as the executor that created
   /// it as a function reference.
-  pub(crate) fn with_owner_executor(mut self, owner: ExecutorId) -> Self {
+  pub(crate) const fn with_owner_executor(mut self, owner: ExecutorId) -> Self {
     self.owner_executor = Some(owner);
     self
   }
 
   /// Returns the identifier of the executor that created this function
   /// reference, when recorded at creation.
-  pub(crate) fn owner_executor(&self) -> Option<ExecutorId> {
+  pub(crate) const fn owner_executor(&self) -> Option<ExecutorId> {
     self.owner_executor
   }
 
@@ -275,7 +275,7 @@ impl ActorRef {
   /// A reference created through [`ActorRef::new`] starts at
   /// [`UNDEFINED_UID`]; the executor sets a fresh one for each function
   /// reference, and [`ActorRef::for_mailbox`] already carries one.
-  pub(crate) fn with_uid(mut self, uid: i32) -> Self {
+  pub(crate) const fn with_uid(mut self, uid: i32) -> Self {
     self.uid = ActorUid::new(uid);
     self
   }
@@ -321,7 +321,7 @@ impl ActorRef {
 
   /// Returns the log class the unhandled-message forwarder publishes
   /// for a message addressed to this handle.
-  pub(crate) fn unhandled_log_class(&self) -> i32 {
+  pub(crate) const fn unhandled_log_class(&self) -> i32 {
     self.kind.log_class()
   }
 
@@ -550,7 +550,7 @@ impl ActorRef {
 
   /// Returns the key of the identity of the actor: its identifier and
   /// generation.
-  pub(crate) fn key(&self) -> (u64, u32) {
+  pub(crate) const fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
   }
 
@@ -602,7 +602,7 @@ impl ActorRef {
     }
   }
 
-  pub(crate) fn is_detached(&self) -> bool {
+  pub(crate) const fn is_detached(&self) -> bool {
     self.detached
   }
 

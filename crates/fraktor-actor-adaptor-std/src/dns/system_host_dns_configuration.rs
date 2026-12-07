@@ -117,7 +117,7 @@ impl SystemHostDnsConfiguration {
   }
 
   // Reads the Windows IP Helper.
-  pub(crate) fn ip_helper() -> Self {
+  pub(crate) const fn ip_helper() -> Self {
     Self { source: HostDnsSource::IpHelper }
   }
 }

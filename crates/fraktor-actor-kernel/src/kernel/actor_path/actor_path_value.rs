@@ -39,12 +39,12 @@ pub struct ActorPath {
 }
 
 impl ActorPath {
-  pub(crate) fn new(root: RootActorPath, elements: Vec<String>) -> Self {
+  pub(crate) const fn new(root: RootActorPath, elements: Vec<String>) -> Self {
     Self { root, elements }
   }
 
   /// Returns the root path of an actor system, with no child elements.
-  pub(crate) fn from_root(root: RootActorPath) -> Self {
+  pub(crate) const fn from_root(root: RootActorPath) -> Self {
     Self::new(root, Vec::new())
   }
 
@@ -121,7 +121,7 @@ impl ActorPath {
   }
 
   /// Returns the root of this path.
-  pub fn root(&self) -> &RootActorPath {
+  pub const fn root(&self) -> &RootActorPath {
     &self.root
   }
 
@@ -244,6 +244,6 @@ fn is_valid_char(c: char) -> bool {
   c.is_ascii_alphanumeric() || VALID_SYMBOLS.contains(c)
 }
 
-fn is_hex_char(c: char) -> bool {
+const fn is_hex_char(c: char) -> bool {
   c.is_ascii_hexdigit()
 }

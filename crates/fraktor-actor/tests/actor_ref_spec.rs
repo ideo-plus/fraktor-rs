@@ -82,7 +82,7 @@ const CONTEXT_STACK_MESSAGE: &str =
   "You cannot create an instance of [InnerActor] explicitly using the constructor (new). \
    You have to use one of the 'actorOf' factory methods to create a new actor. See the documentation.";
 
-fn millis(value: u64) -> Duration {
+const fn millis(value: u64) -> Duration {
   Duration::from_millis(value)
 }
 
@@ -562,11 +562,11 @@ struct SmallCase {
 }
 
 impl SmallCase {
-  fn new(inner_fails: bool, outer_fails: bool) -> Self {
+  const fn new(inner_fails: bool, outer_fails: bool) -> Self {
     Self { inner_fails, outer_fails, inner_created: true }
   }
 
-  fn without_inner(self) -> Self {
+  const fn without_inner(self) -> Self {
     Self { inner_created: false, ..self }
   }
 

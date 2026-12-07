@@ -36,7 +36,7 @@ struct RegisteredSuppressed;
 
 impl DeadLetterSuppression for RegisteredSuppressed {}
 
-fn no_message_window() -> Duration {
+const fn no_message_window() -> Duration {
   Duration::from_millis(100)
 }
 

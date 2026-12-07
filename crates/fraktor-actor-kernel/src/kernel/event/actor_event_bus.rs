@@ -268,7 +268,7 @@ struct Subscriptions {
 }
 
 impl Subscriptions {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { entries: Vec::new() }
   }
 
@@ -344,7 +344,7 @@ struct SharedSubscriptions {
 }
 
 impl SharedSubscriptions {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { watched: Vec::new(), pending_removals: Vec::new() }
   }
 

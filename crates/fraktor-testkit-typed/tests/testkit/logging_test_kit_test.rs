@@ -46,7 +46,7 @@ use fraktor_testkit_typed::{
 };
 
 /// Short waits, so the cases that time out end quickly.
-fn short() -> TestKitSettings {
+const fn short() -> TestKitSettings {
   TestKitSettings::with_time_factor(0.1)
 }
 

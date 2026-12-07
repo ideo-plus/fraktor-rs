@@ -66,7 +66,7 @@ impl ExtensionError {
   }
 
   /// Returns the name of the cause this failure stands for.
-  pub fn cause_name(&self) -> &'static str {
+  pub const fn cause_name(&self) -> &'static str {
     self.cause_name
   }
 

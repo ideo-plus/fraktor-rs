@@ -68,7 +68,7 @@ enum Reason {
 }
 
 impl Reason {
-  fn of(reason: &FsmStopReason) -> Self {
+  const fn of(reason: &FsmStopReason) -> Self {
     match reason {
       | FsmStopReason::Normal => Self::Normal,
       | FsmStopReason::Shutdown => Self::Shutdown,

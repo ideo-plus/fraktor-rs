@@ -42,7 +42,7 @@ impl ScatterGatherRequest {
     }
   }
 
-  pub(crate) fn dead_letters(&self) -> &ActorRef {
+  pub(crate) const fn dead_letters(&self) -> &ActorRef {
     &self.dead_letters
   }
 

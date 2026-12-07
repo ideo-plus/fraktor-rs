@@ -51,7 +51,7 @@ pub(crate) struct BeforeInstallToken {
 impl BeforeInstallToken {
   /// Returns a token for the restart that is about to install its
   /// candidate.
-  pub(crate) fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self { _private: () }
   }
 }
@@ -68,7 +68,7 @@ pub(crate) struct DeliveryToken {
 
 impl DeliveryToken {
   /// Returns a token for the delivery that is about to start or has ended.
-  pub(crate) fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self { _private: () }
   }
 }

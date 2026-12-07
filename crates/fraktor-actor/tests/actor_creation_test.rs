@@ -81,7 +81,7 @@ fn started_class(system: &mut ActorSystem, probe: &mut TestProbe, props: Props) 
   })
 }
 
-fn make_test_actor() -> TestActor {
+const fn make_test_actor() -> TestActor {
   TestActor { magic_number: 17 }
 }
 

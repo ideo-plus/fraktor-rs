@@ -117,12 +117,12 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   }
 
   /// Returns the inbox of the actor's own reference.
-  pub fn self_inbox(&self) -> &TestInbox<T> {
+  pub const fn self_inbox(&self) -> &TestInbox<T> {
     &self.self_inbox
   }
 
   /// Returns the inbox of the messages sent to the dead letters.
-  pub fn dead_letters(&self) -> &TestInbox<T> {
+  pub const fn dead_letters(&self) -> &TestInbox<T> {
     &self.dead_letters
   }
 

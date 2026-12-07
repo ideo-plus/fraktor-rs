@@ -202,7 +202,7 @@ pub(crate) struct FsmTimerState {
 }
 
 impl FsmTimerState {
-  pub(crate) fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self {
       timers: Vec::new(),
       named_timer_gen: 0,
@@ -280,7 +280,7 @@ pub struct FsmView<S> {
 impl<S> FsmView<S> {
   /// Creates a view that shares the machine's live timer table and
   /// judges timer delays against `tick_duration`.
-  pub(crate) fn with_timers(
+  pub(crate) const fn with_timers(
     listener_count: usize,
     state_name: S,
     timers: Arc<LockCell<FsmTimerState>>,
@@ -293,14 +293,14 @@ impl<S> FsmView<S> {
   /// Returns how many listeners the machine currently reports to.
   ///
   /// Mirrors `listeners.size` read inside an FSM subclass.
-  pub fn listener_count(&self) -> usize {
+  pub const fn listener_count(&self) -> usize {
     self.listener_count
   }
 
   /// Returns the name of the state the machine is handling an event in.
   ///
   /// Mirrors `stateName`.
-  pub fn state_name(&self) -> &S {
+  pub const fn state_name(&self) -> &S {
     &self.state_name
   }
 

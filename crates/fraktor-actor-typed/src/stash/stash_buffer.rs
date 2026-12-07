@@ -439,7 +439,7 @@ struct StashLoan<'a, T: 'static> {
 }
 
 impl<T: 'static> StashLoan<'_, T> {
-  fn message(&self) -> Option<&T> {
+  const fn message(&self) -> Option<&T> {
     self.message.as_ref()
   }
 }

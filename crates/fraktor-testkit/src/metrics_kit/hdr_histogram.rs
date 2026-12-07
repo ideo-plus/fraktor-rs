@@ -69,7 +69,7 @@ impl HdrHistogram {
   }
 
   /// The error of a value this histogram cannot store.
-  fn out_of_range(&self, value: i64) -> MetricsError {
+  const fn out_of_range(&self, value: i64) -> MetricsError {
     MetricsError::HistogramValueOutOfRange {
       value,
       lowest_discernible_value: LOWEST_DISCERNIBLE_VALUE,

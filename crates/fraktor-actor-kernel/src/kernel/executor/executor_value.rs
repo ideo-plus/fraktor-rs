@@ -230,7 +230,7 @@ enum SpawnOrigin {
 
 impl SpawnOrigin {
   /// Returns whether the actor waits for its parent's `Supervise` before it starts.
-  fn is_deferred(self) -> bool {
+  const fn is_deferred(self) -> bool {
     matches!(self, Self::External | Self::Attach)
   }
 }
@@ -410,7 +410,7 @@ impl ParentEntry {
   }
 
   /// Returns whether the parent stops (Pekko's `isTerminating`).
-  fn is_terminating(&self) -> bool {
+  const fn is_terminating(&self) -> bool {
     matches!(self.waiting, Some(WaitReason::Termination))
   }
 
@@ -419,7 +419,7 @@ impl ParentEntry {
   /// `WaitingForChildren` is `Creation` and `Recreation` only; an actor
   /// that waits in `Termination` is only suspended
   /// (`dungeon/ChildrenContainer.scala:58-60`).
-  fn waits_for_children(&self) -> bool {
+  const fn waits_for_children(&self) -> bool {
     matches!(self.waiting, Some(WaitReason::Creation | WaitReason::Recreation(_)))
   }
 
@@ -1212,7 +1212,7 @@ enum ExecutorTimer {
 }
 
 impl ExecutorState {
-  fn can_settle_termination(&self) -> bool {
+  const fn can_settle_termination(&self) -> bool {
     self.in_run_depth == 0 && !self.driving_termination_callbacks
   }
 
@@ -1695,7 +1695,7 @@ impl Executor {
 
 impl SharedTables {
   /// Returns the root guardian's handle.
-  pub(crate) fn root_guardian(&self) -> &ActorRef {
+  pub(crate) const fn root_guardian(&self) -> &ActorRef {
     &self.root_guardian
   }
 
@@ -2264,7 +2264,7 @@ impl SharedTables {
   }
 
   /// Returns the uid the system drew at startup.
-  pub(crate) fn system_uid(&self) -> i64 {
+  pub(crate) const fn system_uid(&self) -> i64 {
     self.system_uid.value()
   }
 
@@ -3558,7 +3558,7 @@ impl SharedTables {
 
   /// Returns the dispatcher id a name selects, treating the empty
   /// string as the default id Pekko uses for an unspecified name.
-  fn effective_dispatcher(id: Option<&str>) -> &str {
+  const fn effective_dispatcher(id: Option<&str>) -> &str {
     match id {
       | Some(id) if !id.is_empty() => id,
       | _ => DEFAULT_DISPATCHER_ID,
@@ -3567,7 +3567,7 @@ impl SharedTables {
 
   /// Returns the mailbox id a name selects, treating the empty string
   /// as the default id Pekko uses for an unspecified name.
-  fn effective_mailbox(id: Option<&str>) -> &str {
+  const fn effective_mailbox(id: Option<&str>) -> &str {
     match id {
       | Some(id) if !id.is_empty() => id,
       | _ => DEFAULT_MAILBOX_ID,
@@ -10753,12 +10753,12 @@ struct FatalOnUnwind<'a> {
 }
 
 impl<'a> FatalOnUnwind<'a> {
-  fn new(shared: &'a SharedTables) -> Self {
+  const fn new(shared: &'a SharedTables) -> Self {
     Self { shared, armed: true, delivery: false }
   }
 
   /// Guards a delivery whose panic is escalated before its drive returns.
-  fn delivery(shared: &'a SharedTables) -> Self {
+  const fn delivery(shared: &'a SharedTables) -> Self {
     Self { shared, armed: true, delivery: true }
   }
 

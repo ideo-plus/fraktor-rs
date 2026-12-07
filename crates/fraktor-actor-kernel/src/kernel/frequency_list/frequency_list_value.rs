@@ -101,7 +101,7 @@ struct Accesses(u64);
 impl Accesses {
   const FIRST: Self = Self(1);
 
-  fn next(self) -> Self {
+  const fn next(self) -> Self {
     Self(self.0 + 1)
   }
 }
@@ -113,7 +113,7 @@ struct Age(u64);
 
 impl Age {
   // Pekko's `age = node.frequency.priority` on a least frequent removal.
-  fn of_removed(priority: Priority) -> Self {
+  const fn of_removed(priority: Priority) -> Self {
     Self(priority.0)
   }
 }
@@ -155,15 +155,15 @@ struct FrequencyBuckets<A> {
 }
 
 impl<A> FrequencyBuckets<A> {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { buckets: BTreeMap::new(), first: None, last: None, next_bucket_id: 0 }
   }
 
-  fn first(&self) -> Option<u64> {
+  const fn first(&self) -> Option<u64> {
     self.first
   }
 
-  fn last(&self) -> Option<u64> {
+  const fn last(&self) -> Option<u64> {
     self.last
   }
 

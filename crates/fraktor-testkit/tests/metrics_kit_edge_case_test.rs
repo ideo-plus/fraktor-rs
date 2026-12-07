@@ -71,7 +71,7 @@ fn kit_key() -> MetricKey {
   MetricKey::from_string("metrics-kit")
 }
 
-fn settings(reporters: Vec<MetricsReporterKind>, interval: Duration, verbose: bool) -> MetricsKitSettings {
+const fn settings(reporters: Vec<MetricsReporterKind>, interval: Duration, verbose: bool) -> MetricsKitSettings {
   MetricsKitSettings { reporters, console: ConsoleReporterSettings { scheduled_report_interval: interval, verbose } }
 }
 

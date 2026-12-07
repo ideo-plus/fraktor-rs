@@ -34,7 +34,7 @@ const EXPECTED_MESSAGE: &str = "FOO";
 
 const CUSTOM_SPEC_SYSTEM_NAME: &str = "ForwardActorSpec";
 
-fn five_seconds() -> Duration {
+const fn five_seconds() -> Duration {
   Duration::from_secs(5)
 }
 

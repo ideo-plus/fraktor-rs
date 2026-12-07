@@ -62,7 +62,7 @@ impl RouterConfig {
   /// and the routees on the recipe's dispatcher.
   ///
   /// Mirrors `RoundRobinPool(nrOfInstances)` and its siblings.
-  pub fn new(pool: PoolKind, nr_of_instances: usize) -> Self {
+  pub const fn new(pool: PoolKind, nr_of_instances: usize) -> Self {
     Self {
       pool,
       nr_of_instances,
@@ -86,7 +86,7 @@ impl RouterConfig {
   ///
   /// Mirrors the pools' `withResizer`.
   #[must_use]
-  pub fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
+  pub const fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
     self.resizer = Some(resizer);
     self
   }
@@ -109,7 +109,7 @@ impl RouterConfig {
   /// names no dispatcher then runs on the dispatcher registered as
   /// `pekko.actor.deployment.<path of the router without /user>.pool-dispatcher`.
   #[must_use]
-  pub fn with_pool_dispatcher(mut self, use_pool_dispatcher: bool) -> Self {
+  pub const fn with_pool_dispatcher(mut self, use_pool_dispatcher: bool) -> Self {
     self.use_pool_dispatcher = use_pool_dispatcher;
     self
   }
@@ -117,7 +117,7 @@ impl RouterConfig {
   /// Returns the resizer, when one is set.
   ///
   /// Mirrors `Pool.resizer`.
-  pub fn resizer(&self) -> Option<&DefaultResizer> {
+  pub const fn resizer(&self) -> Option<&DefaultResizer> {
     self.resizer.as_ref()
   }
 
@@ -125,14 +125,14 @@ impl RouterConfig {
   /// `Pool.defaultSupervisorStrategy`, which escalates every failure.
   ///
   /// Mirrors `Pool.supervisorStrategy`.
-  pub fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
+  pub const fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
     self.supervisor_strategy.as_ref()
   }
 
   /// Returns whether the routees run on the pool's own dispatcher.
   ///
   /// Mirrors `Pool.usePoolDispatcher`.
-  pub fn use_pool_dispatcher(&self) -> bool {
+  pub const fn use_pool_dispatcher(&self) -> bool {
     self.use_pool_dispatcher
   }
 

@@ -35,7 +35,7 @@ fn text(value: &str) -> String {
   value.to_owned()
 }
 
-fn identity(message: String) -> String {
+const fn identity(message: String) -> String {
   message
 }
 

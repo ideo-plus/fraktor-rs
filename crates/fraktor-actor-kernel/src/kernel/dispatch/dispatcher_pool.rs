@@ -146,7 +146,7 @@ impl DispatcherPool {
   }
 
   /// Returns the slot of the executor that runs the work of no mailbox.
-  pub(crate) fn default_slot(&self) -> Option<usize> {
+  pub(crate) const fn default_slot(&self) -> Option<usize> {
     self.default_slot
   }
 

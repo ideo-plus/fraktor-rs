@@ -64,7 +64,7 @@ fn restart_on_exception(_child: &ActorRef, cause: &FailureCause) -> Directive {
 }
 
 /// Maps a failure kind to the directive of Pekko's `defaultDecider`.
-fn default_directive(failure: FailureKind) -> Directive {
+const fn default_directive(failure: FailureKind) -> Directive {
   match failure {
     | FailureKind::MessageHandling => Directive::Restart,
     | FailureKind::Initialization | FailureKind::Killed | FailureKind::DeathPact | FailureKind::PostRestart => {
@@ -301,7 +301,7 @@ impl SupervisorStrategy {
   }
 
   /// Returns whether this strategy applies a restart or stop to all siblings.
-  pub(crate) fn is_all_for_one(&self) -> bool {
+  pub(crate) const fn is_all_for_one(&self) -> bool {
     matches!(self.policy, Policy::AllForOne { .. })
   }
 
@@ -330,7 +330,7 @@ impl SupervisorStrategy {
   ///
   /// An unlimited one-for-one policy grants requests without consuming a
   /// restart allowance. A later strategy can apply a limit to the same child.
-  pub(crate) fn records_plain_restart(&self) -> bool {
+  pub(crate) const fn records_plain_restart(&self) -> bool {
     !matches!(self.policy, Policy::OneForOne { max_retries, .. } if max_retries.is_unlimited())
   }
 
@@ -355,7 +355,7 @@ impl SupervisorStrategy {
   /// [`with_decider`](Self::with_decider), rather than being the decision
   /// the policy itself carries (the all-for-one strategy's built-in
   /// restart-on-exception decider is not a caller's).
-  pub(crate) fn has_custom_decider(&self) -> bool {
+  pub(crate) const fn has_custom_decider(&self) -> bool {
     self.decider_custom
   }
 
@@ -380,13 +380,13 @@ impl SupervisorStrategy {
   ///
   /// Mirrors `SupervisorStrategy.loggingEnabled` (default `true`). The
   /// strategy applies the chosen directive regardless of this setting.
-  pub fn with_logging_enabled(mut self, logging_enabled: bool) -> Self {
+  pub const fn with_logging_enabled(mut self, logging_enabled: bool) -> Self {
     self.logging_enabled = logging_enabled;
     self
   }
 
   /// Returns whether failure logging is enabled for this strategy.
-  pub fn is_logging_enabled(&self) -> bool {
+  pub const fn is_logging_enabled(&self) -> bool {
     self.logging_enabled
   }
 

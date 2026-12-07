@@ -274,7 +274,7 @@ struct ActorWithMdc {
 }
 
 impl ActorWithMdc {
-  fn new(adapter: LogPublisher) -> Self {
+  const fn new(adapter: LogPublisher) -> Self {
     Self { adapter }
   }
 }

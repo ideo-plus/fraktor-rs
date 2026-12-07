@@ -21,7 +21,7 @@ pub struct ManualSchedulerTask {
 
 impl ManualSchedulerTask {
   /// Creates a task that cancels registration `id` in `shared`.
-  pub(crate) fn new(shared: Weak<SharedState>, id: RegistrationId) -> Self {
+  pub(crate) const fn new(shared: Weak<SharedState>, id: RegistrationId) -> Self {
     Self { shared, id }
   }
 

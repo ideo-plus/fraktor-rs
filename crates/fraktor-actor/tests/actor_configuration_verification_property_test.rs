@@ -46,7 +46,7 @@ enum DispatcherChoice {
 }
 
 impl DispatcherChoice {
-  fn name(self) -> Option<&'static str> {
+  const fn name(self) -> Option<&'static str> {
     match self {
       | DispatcherChoice::Unspecified => None,
       | DispatcherChoice::Balancing => Some("balancing-dispatcher"),

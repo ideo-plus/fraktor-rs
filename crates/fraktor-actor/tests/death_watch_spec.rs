@@ -41,7 +41,7 @@ use fraktor_testkit::test_kit::TestProbe;
 
 const SPEC_SYSTEM_NAME: &str = "LocalDeathWatchSpec";
 
-fn seconds(value: u64) -> Duration {
+const fn seconds(value: u64) -> Duration {
   Duration::from_secs(value)
 }
 

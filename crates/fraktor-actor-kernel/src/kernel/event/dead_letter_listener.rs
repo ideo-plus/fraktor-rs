@@ -73,7 +73,7 @@ pub struct DeadLetterListener {
 impl DeadLetterListener {
   /// Creates the listener state for `settings`, naming `dead_letters` as
   /// the handle that stands for "no real sender" in the log lines.
-  pub fn new(settings: DeadLetterSettings, dead_letters: ActorRef) -> Self {
+  pub const fn new(settings: DeadLetterSettings, dead_letters: ActorRef) -> Self {
     Self { settings, dead_letters, count: 0, suspended_until: None, stopped: false }
   }
 
@@ -82,7 +82,7 @@ impl DeadLetterListener {
   /// listener stops its own actor. The actor reads this right after
   /// feeding the event that stopped the machine and calls
   /// `context.stop(self)`, as the original does.
-  pub fn is_stopped(&self) -> bool {
+  pub const fn is_stopped(&self) -> bool {
     self.stopped
   }
 
@@ -287,7 +287,7 @@ fn unwrapped(message: &Message) -> (String, String) {
   (payload_name(message), String::new())
 }
 
-fn limit_value(limit: DeadLetterLogLimit) -> u32 {
+const fn limit_value(limit: DeadLetterLogLimit) -> u32 {
   match limit {
     | DeadLetterLogLimit::Count(count) => count.get(),
     | DeadLetterLogLimit::Unlimited => u32::MAX,

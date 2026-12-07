@@ -35,7 +35,7 @@ pub struct DriveControl<S> {
 
 impl<S: AsyncWakeSignal> DriveControl<S> {
   /// Uses the same work signal the system's boundary supplies.
-  pub fn new(work: Arc<S>) -> Self {
+  pub const fn new(work: Arc<S>) -> Self {
     Self { work, shutdown_requested: AtomicBool::new(false) }
   }
 
@@ -104,7 +104,7 @@ struct DrivenSystem<D: FnOnce(ActorSystem)> {
 }
 
 impl<D: FnOnce(ActorSystem)> DrivenSystem<D> {
-  fn new(system: ActorSystem, detached_drop: D) -> Self {
+  const fn new(system: ActorSystem, detached_drop: D) -> Self {
     Self { owned: Some((system, detached_drop)) }
   }
 

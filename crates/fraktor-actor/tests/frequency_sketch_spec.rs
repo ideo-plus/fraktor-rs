@@ -88,11 +88,11 @@ impl JavaRandom {
   const MASK: u64 = (1 << 48) - 1;
   const MULTIPLIER: u64 = 0x5_DEEC_E66D;
 
-  fn new(seed: i64) -> Self {
+  const fn new(seed: i64) -> Self {
     Self { seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK }
   }
 
-  fn next(&mut self, bits: u32) -> i32 {
+  const fn next(&mut self, bits: u32) -> i32 {
     self.seed = (self.seed.wrapping_mul(Self::MULTIPLIER).wrapping_add(Self::ADDEND)) & Self::MASK;
     (self.seed >> (48 - bits)) as i32
   }

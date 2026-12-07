@@ -117,7 +117,7 @@ struct RecordingEventSink {
 }
 
 impl RecordingEventSink {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { events: Mutex::new(Vec::new()) }
   }
 

@@ -76,12 +76,12 @@ impl<C: Clock> TokenBucket<C> {
   }
 
   /// Returns the capacity of the bucket.
-  pub fn capacity(&self) -> i64 {
+  pub const fn capacity(&self) -> i64 {
     self.capacity
   }
 
   /// Returns the time between two tokens, in nanoseconds.
-  pub fn nanos_between_tokens(&self) -> i64 {
+  pub const fn nanos_between_tokens(&self) -> i64 {
     self.nanos_between_tokens
   }
 

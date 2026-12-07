@@ -191,7 +191,7 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, u32>> {
   Some(next.for_max(FsmTimeout::Infinite))
 }
 
-fn over_limit() -> Duration {
+const fn over_limit() -> Duration {
   FSM_TIMER_MAX_DELAY.checked_add(Duration::from_nanos(1)).expect("the limit is finite")
 }
 

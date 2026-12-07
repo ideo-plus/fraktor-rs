@@ -35,11 +35,11 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -47,16 +47,16 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, bound: u64) -> u64 {
+  const fn below(&mut self, bound: u64) -> u64 {
     self.next_u64() % bound
   }
 
-  fn nanos(&mut self) -> u32 {
+  const fn nanos(&mut self) -> u32 {
     (self.next_u64() % 1_000_000_000) as u32
   }
 }
 
-fn boundary_duration(random: &mut SplitMix64) -> Duration {
+const fn boundary_duration(random: &mut SplitMix64) -> Duration {
   const BOUNDARIES: [Duration; 6] = [
     Duration::ZERO,
     Duration::MAX,
@@ -68,22 +68,22 @@ fn boundary_duration(random: &mut SplitMix64) -> Duration {
   BOUNDARIES[(random.next_u64() % BOUNDARIES.len() as u64) as usize]
 }
 
-fn small_duration(random: &mut SplitMix64) -> Duration {
+const fn small_duration(random: &mut SplitMix64) -> Duration {
   Duration::new(random.below(10_000), random.nanos())
 }
 
-fn medium_duration(random: &mut SplitMix64) -> Duration {
+const fn medium_duration(random: &mut SplitMix64) -> Duration {
   Duration::new(random.below(1_000_000_000_000), random.nanos())
 }
 
-fn small_or_medium_duration(random: &mut SplitMix64) -> Duration {
+const fn small_or_medium_duration(random: &mut SplitMix64) -> Duration {
   match random.below(2) {
     | 0 => small_duration(random),
     | _ => medium_duration(random),
   }
 }
 
-fn any_duration(random: &mut SplitMix64) -> Duration {
+const fn any_duration(random: &mut SplitMix64) -> Duration {
   match random.below(4) {
     | 0 => boundary_duration(random),
     | 1 => small_duration(random),

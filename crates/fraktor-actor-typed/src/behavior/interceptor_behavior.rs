@@ -39,7 +39,7 @@ impl<T: 'static> InterceptorBehavior<T> {
     Self { interceptor, nested }
   }
 
-  pub(crate) fn nested(&self) -> &Behavior<T> {
+  pub(crate) const fn nested(&self) -> &Behavior<T> {
     &self.nested
   }
 

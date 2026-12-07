@@ -64,7 +64,7 @@ impl SupervisionSends {
   }
 
   /// Wraps sends that a decision has already put in order.
-  pub(super) fn in_order(sends: Vec<(ActorRef, SystemMessage)>) -> Self {
+  pub(super) const fn in_order(sends: Vec<(ActorRef, SystemMessage)>) -> Self {
     Self { sends }
   }
 

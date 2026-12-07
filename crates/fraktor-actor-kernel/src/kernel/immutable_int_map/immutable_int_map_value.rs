@@ -41,17 +41,17 @@ pub struct ImmutableIntMap {
 
 impl ImmutableIntMap {
   /// Creates an empty map.
-  pub fn empty() -> Self {
+  pub const fn empty() -> Self {
     Self { entries: Vec::new() }
   }
 
   /// Returns the number of entries in the map.
-  pub fn size(&self) -> usize {
+  pub const fn size(&self) -> usize {
     self.entries.len()
   }
 
   /// Returns `true` when the map has no entries.
-  pub fn is_empty(&self) -> bool {
+  pub const fn is_empty(&self) -> bool {
     self.entries.is_empty()
   }
 

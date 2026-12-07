@@ -28,7 +28,7 @@ pub struct ByteStringBuilderOutputStream<'a> {
 }
 
 impl<'a> ByteStringBuilderOutputStream<'a> {
-  pub(super) fn new(builder: &'a mut ByteStringBuilder) -> Self {
+  pub(super) const fn new(builder: &'a mut ByteStringBuilder) -> Self {
     Self { builder }
   }
 

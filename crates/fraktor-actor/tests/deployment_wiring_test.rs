@@ -174,7 +174,7 @@ fn a_router_head_keeps_the_mailbox_of_its_props() {
   assert_eq!(burst(&mut system, &head, &received), BURST);
 }
 
-fn pool(instances: usize) -> RouterConfig {
+const fn pool(instances: usize) -> RouterConfig {
   RouterConfig::new(PoolKind::RoundRobin, instances)
 }
 

@@ -39,7 +39,7 @@ impl<'a, E, B: BackingQueue<E>> BoundedBlockingQueueIterator<'a, E, B> {
   /// Returns whether [`next`](Iterator::next) has another element
   /// (`hasNext`).
   #[must_use]
-  pub fn has_next(&self) -> bool {
+  pub const fn has_next(&self) -> bool {
     self.at < self.elements.len()
   }
 

@@ -41,7 +41,7 @@ use fraktor_actor_kernel::kernel::supervision::{
 const SPEC_SYSTEM_NAME: &str = "RestartLimitZeroNoClock";
 const EMPLOYEE_NAME: &str = "employee";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
@@ -80,7 +80,7 @@ impl ShardBoundary for ClocklessBoundary {
   }
 }
 
-fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
+const fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
   Directive::Restart
 }
 

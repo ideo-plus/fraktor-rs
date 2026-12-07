@@ -30,12 +30,12 @@ pub struct ReceiveTimeout {
 
 impl ReceiveTimeout {
   /// Creates the message that carries `timeout`.
-  pub fn new(timeout: Duration) -> Self {
+  pub const fn new(timeout: Duration) -> Self {
     Self { timeout }
   }
 
   /// The configured duration this message carries.
-  pub fn timeout(&self) -> Duration {
+  pub const fn timeout(&self) -> Duration {
     self.timeout
   }
 }

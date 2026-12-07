@@ -40,7 +40,7 @@ impl EventOrigin {
   }
 
   /// Returns the milliseconds since the Unix epoch the event was made at.
-  pub(crate) fn timestamp(&self) -> Option<i64> {
+  pub(crate) const fn timestamp(&self) -> Option<i64> {
     self.timestamp
   }
 

@@ -36,13 +36,13 @@ pub struct MailboxDefinition {
 
 impl MailboxDefinition {
   /// Creates a definition from its two optional capacities.
-  pub fn new(mailbox_capacity: Option<CapacityLimit>, stash_capacity: Option<CapacityLimit>) -> Self {
+  pub const fn new(mailbox_capacity: Option<CapacityLimit>, stash_capacity: Option<CapacityLimit>) -> Self {
     Self { mailbox_capacity, stash_capacity }
   }
 
   /// Creates a definition with both capacities given as counts, where
   /// zero means unlimited, as a Pekko configuration value would read.
-  pub fn bounded(mailbox_capacity: usize, stash_capacity: usize) -> Self {
+  pub const fn bounded(mailbox_capacity: usize, stash_capacity: usize) -> Self {
     Self {
       mailbox_capacity: Some(CapacityLimit::from_count(mailbox_capacity)),
       stash_capacity: Some(CapacityLimit::from_count(stash_capacity)),

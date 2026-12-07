@@ -70,7 +70,7 @@ const PINNED_DISPATCHER: &str = "pinned-dispatcher";
 
 const TEST_DISPATCHER: &str = "test-dispatcher";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
@@ -374,7 +374,7 @@ impl SupervisorMiscSpecCase {
     }
   }
 
-  fn system(&mut self) -> &mut ActorSystem {
+  const fn system(&mut self) -> &mut ActorSystem {
     self.fraktor_spec.system_mut()
   }
 

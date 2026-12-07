@@ -43,11 +43,11 @@ const CUSTOM_SPEC_SYSTEM_NAME: &str = "PekkoCustomSpec";
 
 // The original `PekkoSpec(Map("pekko.test.timefactor" -> 2.0))`: the spec is
 // built with the test time factor 2.0, so every dilated duration is doubled.
-fn test_time_factor() -> f64 {
+const fn test_time_factor() -> f64 {
   2.0
 }
 
-fn one_second() -> Duration {
+const fn one_second() -> Duration {
   Duration::from_secs(1)
 }
 

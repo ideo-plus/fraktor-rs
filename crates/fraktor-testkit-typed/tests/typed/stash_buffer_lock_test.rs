@@ -109,7 +109,7 @@ fn an_unstashed_message_may_read_its_buffer() {
   home.lock().expect("home").take();
 }
 
-fn send_and_sync<T: Send + Sync>(_: &T) {}
+const fn send_and_sync<T: Send + Sync>(_: &T) {}
 
 #[test]
 fn a_buffer_of_messages_that_are_only_send_is_send_and_sync() {

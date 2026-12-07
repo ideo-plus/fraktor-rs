@@ -68,11 +68,11 @@ struct TransparentTick;
 
 impl NotInfluenceReceiveTimeout for TransparentTick {}
 
-fn millis(value: u64) -> Duration {
+const fn millis(value: u64) -> Duration {
   Duration::from_millis(value)
 }
 
-fn finite(value: Duration) -> ReceiveTimeoutSetting {
+const fn finite(value: Duration) -> ReceiveTimeoutSetting {
   ReceiveTimeoutSetting::Finite(value)
 }
 
@@ -135,7 +135,7 @@ where
   Props::new(move || AnonymousActor { start: start.clone(), handle: handle.clone() })
 }
 
-fn no_start(_context: &mut ActorContext<'_>) {}
+const fn no_start(_context: &mut ActorContext<'_>) {}
 
 fn set_in_start(setting: ReceiveTimeoutSetting) -> impl FnMut(&mut ActorContext<'_>) + Clone + Send + Sync + 'static {
   move |context: &mut ActorContext<'_>| context.set_receive_timeout(setting)

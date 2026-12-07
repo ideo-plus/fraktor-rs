@@ -445,7 +445,7 @@ impl ActorSystem {
   /// Mirrors `system.settings.setup`. The port has no settings layer, so the
   /// system returns its setup directly. A system created with
   /// [`new`](Self::new) returns an empty setup.
-  pub fn setup(&self) -> &ActorSystemSetup {
+  pub const fn setup(&self) -> &ActorSystemSetup {
     &self.setup
   }
 

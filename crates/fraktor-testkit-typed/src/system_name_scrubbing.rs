@@ -46,7 +46,7 @@ fn drop_package_name(name: &str) -> &str {
   }
 }
 
-fn is_java_line_terminator(c: char) -> bool {
+const fn is_java_line_terminator(c: char) -> bool {
   matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
@@ -84,7 +84,7 @@ fn word_run_end(bytes: &[u8], start: usize) -> Option<usize> {
   (len > 0).then_some(start + len)
 }
 
-fn is_java_word_byte(b: u8) -> bool {
+const fn is_java_word_byte(b: u8) -> bool {
   b.is_ascii_alphanumeric() || b == b'_'
 }
 

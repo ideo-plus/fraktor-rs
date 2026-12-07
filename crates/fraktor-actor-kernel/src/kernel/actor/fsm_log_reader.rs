@@ -62,7 +62,7 @@ impl<S, D> FsmLogReader<S, D> {
   /// Returns how many entries the log keeps.
   ///
   /// Mirrors `LoggingFSM.logDepth`.
-  pub fn log_depth(&self) -> usize {
+  pub const fn log_depth(&self) -> usize {
     self.depth
   }
 

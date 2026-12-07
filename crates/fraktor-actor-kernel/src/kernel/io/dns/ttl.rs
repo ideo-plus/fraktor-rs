@@ -40,7 +40,7 @@ impl Ttl {
   ///
   /// Returns [`NonPositiveTtlError`] for a zero duration, as the original's
   /// `fromPositive` does.
-  pub fn from_positive(value: Duration) -> Result<Self, NonPositiveTtlError> {
+  pub const fn from_positive(value: Duration) -> Result<Self, NonPositiveTtlError> {
     if value.is_zero() {
       return Err(NonPositiveTtlError);
     }
@@ -48,7 +48,7 @@ impl Ttl {
   }
 
   /// Returns the TTL duration.
-  pub fn value(&self) -> Duration {
+  pub const fn value(&self) -> Duration {
     self.value
   }
 }

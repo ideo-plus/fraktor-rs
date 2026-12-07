@@ -40,7 +40,7 @@ impl Envelope {
   }
 
   /// Creates an envelope for a mailbox, which is its recipient.
-  pub(crate) fn without_recipient(message: Message, sender: ActorRef) -> Self {
+  pub(crate) const fn without_recipient(message: Message, sender: ActorRef) -> Self {
     Self { recipient: None, message, sender }
   }
 
@@ -49,7 +49,7 @@ impl Envelope {
     Self { recipient: Some(Box::new(recipient)), ..self }
   }
 
-  pub(crate) fn message(&self) -> &Message {
+  pub(crate) const fn message(&self) -> &Message {
     &self.message
   }
 

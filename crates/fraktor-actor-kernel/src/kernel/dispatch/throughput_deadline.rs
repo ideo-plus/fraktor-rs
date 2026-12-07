@@ -41,7 +41,7 @@ impl ThroughputDeadline {
   /// `start`.
   /// A deadline too far to add saturates at `Duration::MAX`, which no clock
   /// reaches.
-  pub(crate) fn from(self, start: Duration) -> Duration {
+  pub(crate) const fn from(self, start: Duration) -> Duration {
     start.saturating_add(self.0)
   }
 }

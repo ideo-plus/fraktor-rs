@@ -73,11 +73,11 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -85,15 +85,15 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, bound: u64) -> u64 {
+  const fn below(&mut self, bound: u64) -> u64 {
     self.next_u64() % bound
   }
 
-  fn chance(&mut self, percent: u64) -> bool {
+  const fn chance(&mut self, percent: u64) -> bool {
     self.below(100) < percent
   }
 
-  fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+  const fn pick<T: Copy>(&mut self, items: &[T]) -> T {
     items[self.below(items.len() as u64) as usize]
   }
 }
@@ -108,7 +108,7 @@ const FINITE_DURATIONS: [Duration; 7] = [
   Duration::from_secs(1),
 ];
 
-fn random_setting(rng: &mut SplitMix64) -> ReceiveTimeoutSetting {
+const fn random_setting(rng: &mut SplitMix64) -> ReceiveTimeoutSetting {
   match rng.below(6) {
     | 0 => ReceiveTimeoutSetting::Undefined,
     | 1 => ReceiveTimeoutSetting::Infinite,
@@ -120,7 +120,7 @@ fn random_settings(rng: &mut SplitMix64, max: u64) -> Vec<ReceiveTimeoutSetting>
   (0..rng.below(max + 1)).map(|_| random_setting(rng)).collect()
 }
 
-fn random_advance(rng: &mut SplitMix64) -> Duration {
+const fn random_advance(rng: &mut SplitMix64) -> Duration {
   match rng.below(4) {
     | 0 => Duration::ZERO,
     | 1 => Duration::from_nanos(1 + rng.below(3)),
@@ -375,7 +375,7 @@ enum Envelope {
 
 impl Envelope {
   // `ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout`.
-  fn influences(&self) -> bool {
+  const fn influences(&self) -> bool {
     !matches!(self, Envelope::Manual(ManualMessage::Transparent(_)))
   }
 }
@@ -426,7 +426,7 @@ impl Model {
     self.data.map_or(0, |data| data.version)
   }
 
-  fn set_receive_timeout(&mut self, timeout: ReceiveTimeoutSetting) {
+  const fn set_receive_timeout(&mut self, timeout: ReceiveTimeoutSetting) {
     match self.data.as_mut() {
       | None => self.data = Some(State { timeout, task: Task::Empty, version: 1 }),
       | Some(data) => {
@@ -673,7 +673,7 @@ fn run_step(harness: &mut Harness, model: &mut Model, step: &Step, seed: u64, in
   assert_same(harness, model, seed, index, step);
 }
 
-fn random_initial(rng: &mut SplitMix64) -> Option<ReceiveTimeoutSetting> {
+const fn random_initial(rng: &mut SplitMix64) -> Option<ReceiveTimeoutSetting> {
   if rng.chance(20) {
     None
   } else {

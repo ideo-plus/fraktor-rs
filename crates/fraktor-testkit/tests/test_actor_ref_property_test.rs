@@ -71,11 +71,11 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -83,15 +83,15 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, bound: u64) -> u64 {
+  const fn below(&mut self, bound: u64) -> u64 {
     self.next_u64() % bound
   }
 
-  fn chance(&mut self, percent: u64) -> bool {
+  const fn chance(&mut self, percent: u64) -> bool {
     self.below(100) < percent
   }
 
-  fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+  const fn pick<T: Copy>(&mut self, items: &[T]) -> T {
     items[self.below(items.len() as u64) as usize]
   }
 }
@@ -177,7 +177,7 @@ enum ParentKind {
   TestActor,
 }
 
-fn random_parent(rng: &mut SplitMix64) -> ParentKind {
+const fn random_parent(rng: &mut SplitMix64) -> ParentKind {
   rng.pick(&[
     ParentKind::Guardian,
     ParentKind::Guardian,
@@ -364,7 +364,7 @@ struct StateActor {
 }
 
 impl StateActor {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { count: 0, sum: 0, counting: true }
   }
 }
@@ -430,7 +430,7 @@ struct P2Model {
 }
 
 impl P2Model {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { count: 0, sum: 0, counting: true, stashed: Vec::new(), queued: std::collections::VecDeque::new() }
   }
 
@@ -465,7 +465,7 @@ impl P2Model {
   }
 }
 
-fn random_p2_step(rng: &mut SplitMix64) -> P2Step {
+const fn random_p2_step(rng: &mut SplitMix64) -> P2Step {
   match rng.below(8) {
     | 0..=2 => P2Step::Text,
     | 3 | 4 => P2Step::Number(rng.below(21) as i64 - 10),

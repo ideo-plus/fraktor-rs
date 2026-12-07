@@ -110,7 +110,7 @@ pub(crate) struct FsmSyncProbe {
 }
 
 impl FsmSyncProbe {
-  pub(crate) fn new(ack: Arc<AtomicBool>) -> Self {
+  pub(crate) const fn new(ack: Arc<AtomicBool>) -> Self {
     Self { ack }
   }
 

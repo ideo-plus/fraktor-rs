@@ -67,7 +67,7 @@ const NOWHERE: i32 = 9;
 
 type Calls = Arc<Mutex<Vec<(i64, i64, i64)>>>;
 
-fn reason_code(reason: &FsmStopReason) -> i64 {
+const fn reason_code(reason: &FsmStopReason) -> i64 {
   match reason {
     | FsmStopReason::Normal => NORMAL,
     | FsmStopReason::Shutdown => SHUTDOWN,

@@ -106,14 +106,14 @@ struct ChildList {
 }
 
 impl ChildList {
-  fn kind_index_mut(&mut self, kind: ChildKind) -> &mut KindIndex {
+  const fn kind_index_mut(&mut self, kind: ChildKind) -> &mut KindIndex {
     match kind {
       | ChildKind::Cell => &mut self.cells,
       | ChildKind::FunctionRef => &mut self.functions,
     }
   }
 
-  fn kind_index(&self, kind: ChildKind) -> &KindIndex {
+  const fn kind_index(&self, kind: ChildKind) -> &KindIndex {
     match kind {
       | ChildKind::Cell => &self.cells,
       | ChildKind::FunctionRef => &self.functions,

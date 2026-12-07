@@ -40,7 +40,7 @@ pub struct WeakActorRef {
 }
 
 impl WeakActorRef {
-  pub(crate) fn new(identity: ActorRef, endpoint: WeakEndpoint) -> Self {
+  pub(crate) const fn new(identity: ActorRef, endpoint: WeakEndpoint) -> Self {
     Self { identity, endpoint }
   }
 

@@ -40,14 +40,14 @@ impl Settings {
   /// Creates the typed settings over `classic_settings`.
   ///
   /// Mirrors `new Settings(settings: classic.ActorSystem.Settings)`.
-  pub fn new(classic_settings: ClassicSettings) -> Self {
+  pub const fn new(classic_settings: ClassicSettings) -> Self {
     Self { classic_settings }
   }
 
   /// Returns the settings of the classic system behind the typed one.
   ///
   /// Mirrors `Settings.classicSettings`.
-  pub fn classic_settings(&self) -> &ClassicSettings {
+  pub const fn classic_settings(&self) -> &ClassicSettings {
     &self.classic_settings
   }
 
@@ -61,7 +61,7 @@ impl Settings {
   /// Returns the setup the system was created with.
   ///
   /// Mirrors `Settings.setup`.
-  pub fn setup(&self) -> &ActorSystemSetup {
+  pub const fn setup(&self) -> &ActorSystemSetup {
     self.classic_settings.setup()
   }
 }

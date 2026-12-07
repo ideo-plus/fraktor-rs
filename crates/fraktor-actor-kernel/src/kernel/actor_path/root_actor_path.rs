@@ -62,7 +62,7 @@ impl RootActorPath {
   }
 
   /// Returns the address of this actor system.
-  pub fn address(&self) -> &Address {
+  pub const fn address(&self) -> &Address {
     &self.address
   }
 

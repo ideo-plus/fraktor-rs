@@ -52,7 +52,7 @@ impl EventClass {
   /// Used when the type is known only at run time, as for the payload an
   /// already-built `Message` carries. A `TypeId` has no type name, so the name
   /// is a fixed placeholder; it takes no part in equality.
-  pub(crate) fn of_type_id(type_id: TypeId) -> Self {
+  pub(crate) const fn of_type_id(type_id: TypeId) -> Self {
     Self { type_id: Some(type_id), name: "core::any::Any" }
   }
 
@@ -60,7 +60,7 @@ impl EventClass {
   ///
   /// Mirrors `classOf[Any]`, the channel a subscriber listens to when it wants
   /// every event of the stream.
-  pub fn any() -> Self {
+  pub const fn any() -> Self {
     Self { type_id: None, name: "core::any::Any" }
   }
 }

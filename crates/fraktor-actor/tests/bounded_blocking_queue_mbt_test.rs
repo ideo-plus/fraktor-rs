@@ -138,7 +138,7 @@ struct Observed {
 }
 
 impl Row {
-  fn settled(&self) -> bool {
+  const fn settled(&self) -> bool {
     self.woken_putters.is_empty() && self.woken_takers.is_empty()
   }
 

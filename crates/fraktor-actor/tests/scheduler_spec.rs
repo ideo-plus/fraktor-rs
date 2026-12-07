@@ -54,11 +54,11 @@ struct ManualClock {
 }
 
 impl ManualClock {
-  fn new(initial: Duration) -> Self {
+  const fn new(initial: Duration) -> Self {
     Self { nanos: AtomicU64::new(initial.as_nanos() as u64) }
   }
 
-  fn from_raw_nanos(initial: u64) -> Self {
+  const fn from_raw_nanos(initial: u64) -> Self {
     Self { nanos: AtomicU64::new(initial) }
   }
 
@@ -146,11 +146,11 @@ fn dispatcher_failures(errors: &Mutex<Vec<RecordedError>>) -> Vec<String> {
 struct Lcg(u64);
 
 impl Lcg {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self(seed)
   }
 
-  fn below(&mut self, bound: u64) -> u64 {
+  const fn below(&mut self, bound: u64) -> u64 {
     self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
     (self.0 >> 33) % bound
   }

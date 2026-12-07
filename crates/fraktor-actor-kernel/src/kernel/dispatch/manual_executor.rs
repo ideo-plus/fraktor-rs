@@ -159,7 +159,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
   }
 
   /// Returns the shard key of the system this dispatcher belongs to.
-  pub(crate) fn key(&self) -> usize {
+  pub(crate) const fn key(&self) -> usize {
     self.key
   }
 
@@ -560,7 +560,7 @@ struct ManualQueue<C> {
 }
 
 impl<C: MailboxCell> ManualQueue<C> {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self {
       tasks: VecDeque::new(),
       user_busy: false,

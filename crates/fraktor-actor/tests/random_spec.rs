@@ -38,7 +38,7 @@ fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
 
-fn random_pool(nr_of_instances: usize) -> RouterConfig {
+const fn random_pool(nr_of_instances: usize) -> RouterConfig {
   RouterConfig::new(PoolKind::Random, nr_of_instances)
 }
 

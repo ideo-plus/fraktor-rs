@@ -34,7 +34,7 @@ use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 const CHILD_ENV: &str = "FRAKTOR_TEST_RUN_STARTUP_STDOUT_CHILD";
 
-fn expected_warning_fragment() -> &'static str {
+const fn expected_warning_fragment() -> &'static str {
   if cfg!(windows) {
     "requirement failed: minimum supported pekko.scheduler.tick-duration on Windows is 10ms, adjusted to 10ms now."
   } else {

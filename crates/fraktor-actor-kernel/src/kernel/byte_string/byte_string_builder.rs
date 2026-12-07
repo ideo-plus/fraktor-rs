@@ -89,7 +89,7 @@ impl ByteStringBuilder {
   /// Returns a stream that writes into this builder.
   ///
   /// Corresponds to Pekko's `asOutputStream`.
-  pub fn as_output_stream(&mut self) -> ByteStringBuilderOutputStream<'_> {
+  pub const fn as_output_stream(&mut self) -> ByteStringBuilderOutputStream<'_> {
     ByteStringBuilderOutputStream::new(self)
   }
 
@@ -257,7 +257,7 @@ impl ByteStringBuilder {
   ///
   /// Corresponds to Pekko's `isEmpty`.
   #[must_use]
-  pub fn is_empty(&self) -> bool {
+  pub const fn is_empty(&self) -> bool {
     self.chunks.is_empty() && self.pending.is_empty()
   }
 

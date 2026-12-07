@@ -88,7 +88,7 @@ fn expect_panic(f: impl FnOnce()) -> Option<String> {
 struct SplitMix64(u64);
 
 impl SplitMix64 {
-  fn next(&mut self) -> u64 {
+  const fn next(&mut self) -> u64 {
     self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.0;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -96,11 +96,11 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, n: usize) -> usize {
+  const fn below(&mut self, n: usize) -> usize {
     (self.next() % n as u64) as usize
   }
 
-  fn chance(&mut self, percent: u64) -> bool {
+  const fn chance(&mut self, percent: u64) -> bool {
     self.next() % 100 < percent
   }
 }
@@ -158,7 +158,7 @@ impl Run {
     format!("seed {:#x}, step {}, last operations: {:?}", self.seed, self.step, &self.log[from..])
   }
 
-  fn fresh_value(&mut self) -> Value {
+  const fn fresh_value(&mut self) -> Value {
     self.serial += 1;
     ((self.rng.below(4)) as u8, self.serial)
   }

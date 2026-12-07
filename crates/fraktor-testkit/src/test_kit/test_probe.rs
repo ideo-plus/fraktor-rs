@@ -94,7 +94,7 @@ impl TestProbe {
   ///
   /// Panics when no message has been taken yet, as Pekko's `lastMessage`
   /// yields `NullMessage` and any use of it fails.
-  pub fn last_message(&self) -> &ReceivedMessage {
+  pub const fn last_message(&self) -> &ReceivedMessage {
     self.base.last_message().expect("no message has been received yet")
   }
 

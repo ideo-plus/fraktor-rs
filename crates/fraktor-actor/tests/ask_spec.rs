@@ -33,11 +33,11 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
-fn five_seconds() -> Timeout {
+const fn five_seconds() -> Timeout {
   Timeout::new(Duration::from_secs(5))
 }
 
-fn half_second() -> Timeout {
+const fn half_second() -> Timeout {
   Timeout::new(Duration::from_millis(500))
 }
 
@@ -58,7 +58,7 @@ fn report_sender_props(probe: ActorRef) -> Props {
 }
 
 /// Whether the ask itself expired.
-fn is_ask_timed_out(outcome: &Result<Message, AskError>) -> bool {
+const fn is_ask_timed_out(outcome: &Result<Message, AskError>) -> bool {
   matches!(outcome, Err(AskError::AskTimedOut(_)))
 }
 

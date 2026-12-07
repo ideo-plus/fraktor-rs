@@ -74,17 +74,17 @@ impl Address {
   }
 
   /// Returns the port, which is present only together with a host.
-  pub fn port(&self) -> Option<u16> {
+  pub const fn port(&self) -> Option<u16> {
     self.port
   }
 
   /// Returns `true` when this address is locally scoped (no host).
-  pub fn has_local_scope(&self) -> bool {
+  pub const fn has_local_scope(&self) -> bool {
     self.host.is_none()
   }
 
   /// Returns `true` when this address has global scope (host is present).
-  pub fn has_global_scope(&self) -> bool {
+  pub const fn has_global_scope(&self) -> bool {
     self.host.is_some()
   }
 

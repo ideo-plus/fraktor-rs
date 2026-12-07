@@ -19,11 +19,11 @@ pub struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  pub fn new(seed: u64) -> Self {
+  pub const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -31,7 +31,7 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  pub fn below(&mut self, bound: u64) -> u64 {
+  pub const fn below(&mut self, bound: u64) -> u64 {
     self.next_u64() % bound
   }
 }

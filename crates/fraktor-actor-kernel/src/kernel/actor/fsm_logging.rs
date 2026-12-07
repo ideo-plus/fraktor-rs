@@ -55,7 +55,7 @@ where
   /// [`with_state_display`](Self::with_state_display) and
   /// [`with_data_display`](Self::with_data_display), and by their type
   /// names without them.
-  pub fn enable_logging_fsm(&mut self) {
+  pub const fn enable_logging_fsm(&mut self) {
     self.logging_fsm = true;
   }
 

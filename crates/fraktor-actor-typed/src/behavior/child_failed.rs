@@ -41,17 +41,17 @@ impl ChildFailed {
   }
 
   /// Returns the termination of the child.
-  pub fn terminated(&self) -> &Terminated {
+  pub const fn terminated(&self) -> &Terminated {
     &self.terminated
   }
 
   /// Returns the child that failed.
-  pub fn actor_ref(&self) -> &ActorRef<Infallible> {
+  pub const fn actor_ref(&self) -> &ActorRef<Infallible> {
     self.terminated.actor_ref()
   }
 
   /// Returns the cause of the failure.
-  pub fn cause(&self) -> &FailureCause {
+  pub const fn cause(&self) -> &FailureCause {
     &self.cause
   }
 }

@@ -39,7 +39,7 @@ impl SystemUid {
   }
 
   /// Returns the uid as Pekko's `Long`.
-  pub(crate) fn value(self) -> i64 {
+  pub(crate) const fn value(self) -> i64 {
     self.0
   }
 }

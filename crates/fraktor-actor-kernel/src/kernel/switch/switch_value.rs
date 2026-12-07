@@ -51,7 +51,7 @@ pub struct Switch {
 impl Switch {
   /// Creates a switch that starts on if `start_as_on` is true, and off
   /// otherwise.
-  pub fn new(start_as_on: bool) -> Self {
+  pub const fn new(start_as_on: bool) -> Self {
     Self { on: AtomicBool::new(start_as_on), monitor: ReentrantMonitor::new() }
   }
 
@@ -192,7 +192,7 @@ impl Switch {
   }
 
   // The state cell, for the locked window.
-  pub(super) fn state(&self) -> &AtomicBool {
+  pub(super) const fn state(&self) -> &AtomicBool {
     &self.on
   }
 

@@ -65,7 +65,7 @@ impl WheelState {
   }
 
   /// Keeps the elapsed time of the shared wheel origin across a clock switch.
-  pub(crate) fn rebase_clock(&mut self, previous_now_nanos: i64, installed_now_nanos: i64) {
+  pub(crate) const fn rebase_clock(&mut self, previous_now_nanos: i64, installed_now_nanos: i64) {
     if let Some(start) = &mut self.start_nanos {
       let elapsed = previous_now_nanos.wrapping_sub(*start);
       *start = installed_now_nanos.wrapping_sub(elapsed);

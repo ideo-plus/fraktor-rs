@@ -41,7 +41,7 @@ struct AnError;
 impl AnError {
   const NAME: &'static str = "AnError";
 
-  fn new() -> Self {
+  const fn new() -> Self {
     Self
   }
 }

@@ -92,7 +92,7 @@ impl<C> MailboxGate<C> {
     }
   }
 
-  fn note_normal_enqueue(&mut self) {
+  const fn note_normal_enqueue(&mut self) {
     if let Some(enqueues) = &mut self.startup_enqueues {
       *enqueues = enqueues.wrapping_add(1);
     }
@@ -229,7 +229,7 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 
   /// Returns the queue of an attached actor that waits for its guardian.
-  pub(crate) fn unstarted_queue(&self) -> Option<&Arc<UnstartedQueue>> {
+  pub(crate) const fn unstarted_queue(&self) -> Option<&Arc<UnstartedQueue>> {
     self.unstarted.as_ref()
   }
 
@@ -259,7 +259,7 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 
   /// Holds incoming messages without scheduling until the parent starts the mailbox.
-  pub(crate) fn with_deferred_start(mut self, deferred: bool) -> Self {
+  pub(crate) const fn with_deferred_start(mut self, deferred: bool) -> Self {
     *self.started.get_mut() = !deferred;
     self
   }
@@ -637,43 +637,43 @@ impl<C: MailboxCell> Mailbox<C> {
 
   /// Marks whether this mailbox is backed by a logger queue whose drained
   /// messages flush to the event sink on close instead of dead letters.
-  pub(crate) fn with_logger_queue(mut self, is_logger_queue: bool) -> Self {
+  pub(crate) const fn with_logger_queue(mut self, is_logger_queue: bool) -> Self {
     self.is_logger_queue = is_logger_queue;
     self
   }
 
   /// Returns whether this mailbox is backed by a logger queue.
-  pub(crate) fn is_logger_queue(&self) -> bool {
+  pub(crate) const fn is_logger_queue(&self) -> bool {
     self.is_logger_queue
   }
 
   /// Marks a queue whose front insertion can overflow.
-  pub(crate) fn with_bounded_deque(mut self, has_bounded_deque: bool) -> Self {
+  pub(crate) const fn with_bounded_deque(mut self, has_bounded_deque: bool) -> Self {
     self.has_bounded_deque = has_bounded_deque;
     self
   }
 
   /// The mailbox, run on the executor `slot` of its system's pools.
-  pub(crate) fn with_pool_slot(mut self, slot: Option<usize>) -> Self {
+  pub(crate) const fn with_pool_slot(mut self, slot: Option<usize>) -> Self {
     self.pool_slot = slot;
     self
   }
 
   /// The mailbox, run on the executor `slot` of its system's pools, which
   /// is its own and is shut down when it closes (`PinnedDispatcher`).
-  pub(crate) fn with_pinned_slot(mut self, slot: usize) -> Self {
+  pub(crate) const fn with_pinned_slot(mut self, slot: usize) -> Self {
     self.pool_slot = Some(slot);
     self.pinned = true;
     self
   }
 
   /// Returns the executor of the system's pools this mailbox runs on.
-  pub(crate) fn pool_slot(&self) -> Option<usize> {
+  pub(crate) const fn pool_slot(&self) -> Option<usize> {
     self.pool_slot
   }
 
   /// Returns whether a front insertion can fail because the queue is full.
-  pub(crate) fn has_bounded_deque(&self) -> bool {
+  pub(crate) const fn has_bounded_deque(&self) -> bool {
     self.has_bounded_deque
   }
 

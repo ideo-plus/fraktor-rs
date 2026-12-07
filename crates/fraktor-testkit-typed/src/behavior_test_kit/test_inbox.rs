@@ -89,7 +89,7 @@ impl<T: Send + 'static> TestInbox<T> {
   /// Returns the reference whose messages this inbox collects.
   ///
   /// Mirrors `TestInbox.ref`.
-  pub fn actor_ref(&self) -> &ActorRef<T> {
+  pub const fn actor_ref(&self) -> &ActorRef<T> {
     &self.actor_ref
   }
 

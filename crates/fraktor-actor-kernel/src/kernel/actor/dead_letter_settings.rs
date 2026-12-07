@@ -58,13 +58,13 @@ impl DeadLetterSettings {
   ///
   /// Without a suspend duration the listener stops itself when it reaches
   /// the limit, as Pekko does when the setting is not a finite duration.
-  pub fn new(limit: DeadLetterLogLimit, suspend_duration: Option<Duration>) -> Self {
+  pub const fn new(limit: DeadLetterLogLimit, suspend_duration: Option<Duration>) -> Self {
     Self { limit, suspend_duration }
   }
 
   /// Returns the settings Pekko's defaults describe: a limit of 10 and a
   /// suspend duration of 5 minutes.
-  pub fn defaults() -> Self {
+  pub const fn defaults() -> Self {
     Self {
       limit: DeadLetterLogLimit::Count(NonZeroU32::new(10).expect("10 is not zero")),
       suspend_duration: Some(Duration::from_secs(5 * 60)),
@@ -72,12 +72,12 @@ impl DeadLetterSettings {
   }
 
   /// Returns the log limit.
-  pub fn limit(&self) -> DeadLetterLogLimit {
+  pub const fn limit(&self) -> DeadLetterLogLimit {
     self.limit
   }
 
   /// Returns the suspend duration, when one is set.
-  pub fn suspend_duration(&self) -> Option<Duration> {
+  pub const fn suspend_duration(&self) -> Option<Duration> {
     self.suspend_duration
   }
 }

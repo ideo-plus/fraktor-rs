@@ -25,17 +25,17 @@ pub struct FileDescriptorMetricSet;
 
 impl FileDescriptorMetricSet {
   /// Creates the set.
-  pub fn new() -> Self {
+  pub const fn new() -> Self {
     Self
   }
 
   /// Returns the gauges with the names the original registers them under,
   /// before the names are sanitized into registry keys.
-  pub fn gauges(&self) -> [(&'static str, FileDescriptorGauge); 3] {
+  pub const fn gauges(&self) -> [(&'static str, FileDescriptorGauge); 3] {
     Self::gauges_from(FileDescriptorReads::OS)
   }
 
-  pub(super) fn gauges_from(reads: FileDescriptorReads) -> [(&'static str, FileDescriptorGauge); 3] {
+  pub(super) const fn gauges_from(reads: FileDescriptorReads) -> [(&'static str, FileDescriptorGauge); 3] {
     [
       ("file-descriptors.open", FileDescriptorGauge::open(reads)),
       ("file-descriptors.max", FileDescriptorGauge::max(reads)),

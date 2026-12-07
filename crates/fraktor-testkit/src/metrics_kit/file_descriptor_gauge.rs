@@ -69,17 +69,17 @@ pub struct FileDescriptorGauge {
 
 impl FileDescriptorGauge {
   /// The gauge of the number of open file descriptors.
-  pub(super) fn open(reads: FileDescriptorReads) -> Self {
+  pub(super) const fn open(reads: FileDescriptorReads) -> Self {
     Self { kind: FileDescriptorKind::Open, reads }
   }
 
   /// The gauge of the file descriptor limit.
-  pub(super) fn max(reads: FileDescriptorReads) -> Self {
+  pub(super) const fn max(reads: FileDescriptorReads) -> Self {
     Self { kind: FileDescriptorKind::Max, reads }
   }
 
   /// The gauge of the ratio of open descriptors to the limit.
-  pub(super) fn ratio(reads: FileDescriptorReads) -> Self {
+  pub(super) const fn ratio(reads: FileDescriptorReads) -> Self {
     Self { kind: FileDescriptorKind::Ratio, reads }
   }
 

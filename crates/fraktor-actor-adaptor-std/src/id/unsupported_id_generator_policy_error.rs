@@ -32,12 +32,12 @@ pub struct UnsupportedIdGeneratorPolicyError {
 }
 
 impl UnsupportedIdGeneratorPolicyError {
-  pub(crate) fn new(policy: IdGeneratorPolicy) -> Self {
+  pub(crate) const fn new(policy: IdGeneratorPolicy) -> Self {
     Self { policy }
   }
 
   /// Returns the rejected policy.
-  pub fn policy(&self) -> IdGeneratorPolicy {
+  pub const fn policy(&self) -> IdGeneratorPolicy {
     self.policy
   }
 }

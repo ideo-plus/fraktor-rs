@@ -96,7 +96,7 @@ impl HostDnsConfiguration for ControlledHost {
   }
 }
 
-fn controlled_host() -> ControlledHost {
+const fn controlled_host() -> ControlledHost {
   ControlledHost
 }
 

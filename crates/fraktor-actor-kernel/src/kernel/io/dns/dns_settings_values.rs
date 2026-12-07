@@ -111,22 +111,22 @@ impl DnsSettingsValues {
   }
 
   /// Returns the resolve timeout.
-  pub fn resolve_timeout(&self) -> Duration {
+  pub const fn resolve_timeout(&self) -> Duration {
     self.resolve_timeout
   }
 
   /// Returns the positive cache policy.
-  pub fn positive_cache_policy(&self) -> CachePolicy {
+  pub const fn positive_cache_policy(&self) -> CachePolicy {
     self.positive_cache_policy
   }
 
   /// Returns the negative cache policy.
-  pub fn negative_cache_policy(&self) -> CachePolicy {
+  pub const fn negative_cache_policy(&self) -> CachePolicy {
     self.negative_cache_policy
   }
 
   /// Returns the resolved ID generator policy.
-  pub fn id_generator_policy(&self) -> IdGeneratorPolicy {
+  pub const fn id_generator_policy(&self) -> IdGeneratorPolicy {
     self.id_generator_policy
   }
 
@@ -136,7 +136,7 @@ impl DnsSettingsValues {
   }
 
   /// Returns the resolved `ndots` threshold.
-  pub fn ndots(&self) -> i32 {
+  pub const fn ndots(&self) -> i32 {
     self.ndots
   }
 }

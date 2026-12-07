@@ -97,7 +97,7 @@ impl EventFilter {
   /// Creates the filter for warning events.
   ///
   /// Mirrors `EventFilter.warning()`.
-  pub fn warning() -> Self {
+  pub const fn warning() -> Self {
     Self {
       level: LogLevel::Warning,
       cause_name: None,
@@ -111,7 +111,7 @@ impl EventFilter {
   /// Creates the filter for info events.
   ///
   /// Mirrors `EventFilter.info()`.
-  pub fn info() -> Self {
+  pub const fn info() -> Self {
     Self {
       level: LogLevel::Info,
       cause_name: None,
@@ -125,7 +125,7 @@ impl EventFilter {
   /// Creates the filter for debug events.
   ///
   /// Mirrors `EventFilter.debug()`.
-  pub fn debug() -> Self {
+  pub const fn debug() -> Self {
     Self {
       level: LogLevel::Debug,
       cause_name: None,
@@ -177,7 +177,7 @@ impl EventFilter {
   ///
   /// `usize::MAX` means the count is not checked, which is the default;
   /// [`with_occurrences`](Self::with_occurrences) narrows it to an exact count.
-  pub fn occurrences(&self) -> usize {
+  pub const fn occurrences(&self) -> usize {
     self.occurrences
   }
 
@@ -322,7 +322,7 @@ impl EventFilter {
   /// port's default is `usize::MAX`, which makes `intercept` check no
   /// count; passing a finite value here makes `intercept` require that
   /// exact number.
-  pub fn with_occurrences(mut self, occurrences: usize) -> Self {
+  pub const fn with_occurrences(mut self, occurrences: usize) -> Self {
     self.occurrences = occurrences;
     self
   }

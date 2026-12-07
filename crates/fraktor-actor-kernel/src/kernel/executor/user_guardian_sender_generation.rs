@@ -23,11 +23,11 @@ impl UserGuardianSenderGeneration {
     Self(0)
   }
 
-  pub(super) fn advance(&mut self) {
+  pub(super) const fn advance(&mut self) {
     self.0 += 1;
   }
 
-  pub(super) fn matches(self, started_with: Self) -> bool {
+  pub(super) const fn matches(self, started_with: Self) -> bool {
     self.0 == started_with.0
   }
 }

@@ -40,7 +40,7 @@ pub(crate) struct RestartHistory {
 
 impl RestartHistory {
   /// Creates an empty history, as a freshly started child has.
-  pub(crate) fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self { count: 0, window_start: None }
   }
 
@@ -49,7 +49,7 @@ impl RestartHistory {
   /// Mirrors the `(Some(retries), None)` branch of
   /// `ChildRestartStats.requestRestartPermission`: the request always counts,
   /// and the caller compares the count against the limit.
-  pub(crate) fn record_plain(&mut self) {
+  pub(crate) const fn record_plain(&mut self) {
     self.count = self.count.saturating_add(1);
   }
 

@@ -124,7 +124,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   }
 
   /// Returns the inbox of the actor's own reference.
-  pub fn self_inbox(&self) -> &TestInbox<T> {
+  pub const fn self_inbox(&self) -> &TestInbox<T> {
     self.context.self_inbox()
   }
 
@@ -138,18 +138,18 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// enforce actor-thread validation (mirroring Pekko's
   /// `StubbedActorContext.checkCurrentActorThread`) and panic when called
   /// outside [`Self::new`]/[`Self::named`], [`Self::run`], or [`Self::signal`].
-  pub fn context_mut(&mut self) -> &mut StubbedActorContext<T> {
+  pub const fn context_mut(&mut self) -> &mut StubbedActorContext<T> {
     &mut self.context
   }
 
   /// Returns the behavior the last message or signal left the actor with.
-  pub fn current_behavior(&self) -> &Behavior<T> {
+  pub const fn current_behavior(&self) -> &Behavior<T> {
     &self.current
   }
 
   /// Returns the behavior the last message or signal returned, before it was
   /// resolved against the current one.
-  pub fn returned_behavior(&self) -> &Behavior<T> {
+  pub const fn returned_behavior(&self) -> &Behavior<T> {
     &self.returned
   }
 
@@ -268,7 +268,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   }
 
   /// Returns whether the actor is still alive.
-  pub fn is_alive(&self) -> bool {
+  pub const fn is_alive(&self) -> bool {
     self.current.is_alive()
   }
 

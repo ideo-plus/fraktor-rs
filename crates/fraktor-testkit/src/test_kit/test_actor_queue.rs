@@ -48,7 +48,7 @@ pub(crate) struct TestActorQueue {
 }
 
 impl TestActorQueue {
-  pub(crate) fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self {
       state: Mutex::new(QueueState { messages: VecDeque::new(), stopped: None, taken_before_stop: false }),
       started: AtomicBool::new(false),

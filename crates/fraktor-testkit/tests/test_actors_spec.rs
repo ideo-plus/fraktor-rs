@@ -42,7 +42,7 @@ impl TestActorsSpecCase {
     Self { fraktor_spec: FraktorSpec::new(CUSTOM_SPEC_SYSTEM_NAME) }
   }
 
-  fn system(&mut self) -> &mut ActorSystem {
+  const fn system(&mut self) -> &mut ActorSystem {
     self.fraktor_spec.system_mut()
   }
 

@@ -49,7 +49,7 @@ use fraktor_testkit::implicit_sender::ImplicitSender;
 
 const SPEC_SYSTEM_NAME: &str = "AllForOneRegression";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 

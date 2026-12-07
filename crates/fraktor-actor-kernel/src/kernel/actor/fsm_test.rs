@@ -52,7 +52,7 @@ use fraktor_actor_port::Clock;
 struct ManualClock(AtomicU64);
 
 impl ManualClock {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self(AtomicU64::new(Duration::from_secs(1).as_nanos() as u64))
   }
 

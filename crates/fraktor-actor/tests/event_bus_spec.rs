@@ -56,7 +56,7 @@ use fraktor_testkit::test_kit::TestProbe;
 // Pekko's `expectMsg` and `expectTerminated` use the test kit's
 // `single-expect-default`; the port spells that wait out explicitly where a
 // bare `TestProbe` or `TestKit` takes a duration.
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
@@ -69,7 +69,7 @@ struct TestActorWrapperActor {
 }
 
 impl TestActorWrapperActor {
-  fn new(test_actor: ActorRef) -> Self {
+  const fn new(test_actor: ActorRef) -> Self {
     Self { test_actor }
   }
 }

@@ -187,7 +187,7 @@ impl LoggingTestKit {
   /// [`UNLIMITED_OCCURRENCES`](Self::UNLIMITED_OCCURRENCES), no count is
   /// checked.
   #[must_use]
-  pub fn with_occurrences(mut self, occurrences: usize) -> Self {
+  pub const fn with_occurrences(mut self, occurrences: usize) -> Self {
     self.occurrences = occurrences;
     self
   }
@@ -196,7 +196,7 @@ impl LoggingTestKit {
   ///
   /// Mirrors `withLogLevel`.
   #[must_use]
-  pub fn with_log_level(mut self, level: LogLevel) -> Self {
+  pub const fn with_log_level(mut self, level: LogLevel) -> Self {
     self.log_level = Some(level);
     self
   }
@@ -312,7 +312,7 @@ impl LoggingTestKit {
   ///
   /// Mirrors `withCheckExcess`.
   #[must_use]
-  pub fn with_check_excess(mut self, check_excess: bool) -> Self {
+  pub const fn with_check_excess(mut self, check_excess: bool) -> Self {
     self.check_excess = check_excess;
     self
   }

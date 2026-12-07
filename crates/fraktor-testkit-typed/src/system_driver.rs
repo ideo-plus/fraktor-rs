@@ -36,7 +36,7 @@ pub(crate) struct SystemDriver {
 
 impl SystemDriver {
   /// Drives `system`.
-  pub(crate) fn new(system: WeakActorSystem) -> Self {
+  pub(crate) const fn new(system: WeakActorSystem) -> Self {
     Self { system }
   }
 

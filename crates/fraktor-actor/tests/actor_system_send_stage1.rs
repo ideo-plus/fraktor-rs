@@ -38,9 +38,9 @@ use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::event::EventStream;
 use fraktor_actor_kernel::kernel::message::Message;
 
-fn assert_send<T: Send>() {}
-fn assert_sync<T: Sync>() {}
-fn assert_send_sync<T: Send + Sync>() {}
+const fn assert_send<T: Send>() {}
+const fn assert_sync<T: Sync>() {}
+const fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn actor_system_handles_are_send_and_sync() {

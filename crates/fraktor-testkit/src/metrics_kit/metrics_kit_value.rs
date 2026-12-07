@@ -194,7 +194,7 @@ impl Drop for ReportLookup<'_> {
 }
 
 /// The kind name of a registered metric, for conflict errors.
-fn kind_name(metric: &Metric) -> &'static str {
+const fn kind_name(metric: &Metric) -> &'static str {
   match metric {
     | Metric::AveragingGauge(_) => "AveragingGauge",
     | Metric::HdrHistogram(_) => "HdrHistogram",

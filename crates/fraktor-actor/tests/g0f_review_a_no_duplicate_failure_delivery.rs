@@ -52,7 +52,7 @@ impl Actor for IgnoringActor {
 #[derive(Clone, Copy)]
 struct AfterFailure;
 
-fn fault_wait() -> Duration {
+const fn fault_wait() -> Duration {
   Duration::from_secs(3)
 }
 

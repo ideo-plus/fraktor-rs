@@ -37,7 +37,7 @@ pub enum SearchDomainsSetting {
 
 impl SearchDomainsSetting {
   /// Returns whether the setting reads the host's `resolv.conf`.
-  pub(crate) fn uses_host(&self) -> bool {
+  pub(crate) const fn uses_host(&self) -> bool {
     matches!(self, Self::Default)
   }
 

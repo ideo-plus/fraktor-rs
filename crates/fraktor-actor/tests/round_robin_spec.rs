@@ -46,7 +46,7 @@ fn system() -> ActorSystem {
   ActorSystem::new("RoundRobinSpec", Arc::new(ChannelBoundary::new()))
 }
 
-fn round_robin_pool(nr_of_instances: usize) -> RouterConfig {
+const fn round_robin_pool(nr_of_instances: usize) -> RouterConfig {
   RouterConfig::new(PoolKind::RoundRobin, nr_of_instances)
 }
 

@@ -38,7 +38,7 @@ pub(crate) struct ListenerState {
 
 impl ListenerState {
   /// Creates the state of a listener without filters.
-  pub(crate) fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self { filters: Mutex::new(Vec::new()) }
   }
 

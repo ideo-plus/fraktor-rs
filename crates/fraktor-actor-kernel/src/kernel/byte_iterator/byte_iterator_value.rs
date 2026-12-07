@@ -60,7 +60,7 @@ impl ByteIterator {
   }
 
   /// Creates an iterator over the bytes of `chunks`, one chunk after another.
-  pub(crate) fn over_chunks(chunks: Vec<ByteChunk>) -> Self {
+  pub(crate) const fn over_chunks(chunks: Vec<ByteChunk>) -> Self {
     Self { chunks, current: 0, offset: 0 }
   }
 
@@ -68,7 +68,7 @@ impl ByteIterator {
   ///
   /// Corresponds to Pekko's `hasNext`.
   #[must_use]
-  pub fn has_next(&self) -> bool {
+  pub const fn has_next(&self) -> bool {
     self.current < self.chunks.len()
   }
 
@@ -158,7 +158,7 @@ impl ByteIterator {
   /// the iterator no longer yields.
   ///
   /// Corresponds to Pekko's `asInputStream`.
-  pub fn as_input_stream(&mut self) -> ByteIteratorInputStream<'_> {
+  pub const fn as_input_stream(&mut self) -> ByteIteratorInputStream<'_> {
     ByteIteratorInputStream::new(self)
   }
 

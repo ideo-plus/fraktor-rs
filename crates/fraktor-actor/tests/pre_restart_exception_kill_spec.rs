@@ -52,7 +52,7 @@ const PRE_RESTART_EXCEPTION: &str = "PreRestartException";
 
 const ACTOR_KILLED_EXCEPTION: &str = "ActorKilledException";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 

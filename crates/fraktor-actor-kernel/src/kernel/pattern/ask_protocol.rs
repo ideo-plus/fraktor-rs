@@ -168,7 +168,7 @@ impl AskDeadline {
     })
   }
 
-  fn instant(&self) -> Option<Duration> {
+  const fn instant(&self) -> Option<Duration> {
     match self {
       | Self::At(deadline, _) => Some(*deadline),
       | Self::Unspecified | Self::BeyondClockRange | Self::Discarded => None,

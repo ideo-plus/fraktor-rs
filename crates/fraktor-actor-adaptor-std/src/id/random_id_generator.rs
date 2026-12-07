@@ -66,7 +66,7 @@ impl RandomIdGenerator {
   /// `EnhancedDoubleHashRandom` has no ported generator, so it returns
   /// [`UnsupportedIdGeneratorPolicyError`] rather than quietly generating ids
   /// with another policy.
-  pub fn new(policy: IdGeneratorPolicy) -> Result<Self, UnsupportedIdGeneratorPolicyError> {
+  pub const fn new(policy: IdGeneratorPolicy) -> Result<Self, UnsupportedIdGeneratorPolicyError> {
     let policy = match policy {
       | IdGeneratorPolicy::ThreadLocalRandom => RandomSource::ThreadLocalRandom,
       | IdGeneratorPolicy::SecureRandom => RandomSource::SecureRandom,
@@ -76,7 +76,7 @@ impl RandomIdGenerator {
   }
 
   /// Returns the policy this generator uses.
-  pub fn policy(&self) -> IdGeneratorPolicy {
+  pub const fn policy(&self) -> IdGeneratorPolicy {
     match self.policy {
       | RandomSource::ThreadLocalRandom => IdGeneratorPolicy::ThreadLocalRandom,
       | RandomSource::SecureRandom => IdGeneratorPolicy::SecureRandom,
@@ -124,7 +124,7 @@ fn next_thread_local_draw() -> u16 {
 }
 
 // The original's `mix32` over the SplitMix output.
-fn mix32(mut value: u64) -> u32 {
+const fn mix32(mut value: u64) -> u32 {
   value = (value ^ (value >> 33)).wrapping_mul(0x62A9_D9ED_7997_05F5);
   ((value ^ (value >> 28)).wrapping_mul(0xCB24_D0A5_C88C_35B3) >> 32) as u32
 }

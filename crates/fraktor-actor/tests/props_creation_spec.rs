@@ -86,7 +86,7 @@ struct OneParamActor {
 }
 
 impl OneParamActor {
-  fn new(param: Option<A>, log: Arc<Mutex<Vec<Observed>>>) -> Self {
+  const fn new(param: Option<A>, log: Arc<Mutex<Vec<Observed>>>) -> Self {
     Self { param, log }
   }
 }
@@ -111,7 +111,7 @@ struct TwoParamActor {
 }
 
 impl TwoParamActor {
-  fn new(first: Option<A>, second: Option<B>, log: Arc<Mutex<Vec<Observed>>>) -> Self {
+  const fn new(first: Option<A>, second: Option<B>, log: Arc<Mutex<Vec<Observed>>>) -> Self {
     Self { first, second, log }
   }
 }

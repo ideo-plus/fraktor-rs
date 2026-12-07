@@ -93,11 +93,11 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -116,7 +116,7 @@ struct Piece {
 }
 
 impl Piece {
-  fn address(&self) -> usize {
+  const fn address(&self) -> usize {
     self.base + self.start
   }
 }
@@ -130,7 +130,7 @@ struct Model {
 }
 
 impl Model {
-  fn empty() -> Self {
+  const fn empty() -> Self {
     Self { bytes: Vec::new(), pieces: Vec::new() }
   }
 
@@ -143,7 +143,7 @@ impl Model {
     Self { bytes: array.to_vec(), pieces }
   }
 
-  fn len(&self) -> usize {
+  const fn len(&self) -> usize {
     self.bytes.len()
   }
 
@@ -197,7 +197,7 @@ impl Model {
     Self { bytes, pieces }
   }
 
-  fn is_compact(&self) -> bool {
+  const fn is_compact(&self) -> bool {
     match self.pieces.as_slice() {
       | [] => true,
       | [piece] => piece.start == 0 && piece.len == piece.array_len,
@@ -220,11 +220,11 @@ struct Sample {
 }
 
 impl Sample {
-  fn empty() -> Self {
+  const fn empty() -> Self {
     Self { value: ByteString::empty(), model: Model::empty(), _arrays: Vec::new() }
   }
 
-  fn len(&self) -> usize {
+  const fn len(&self) -> usize {
     self.model.len()
   }
 
@@ -253,7 +253,7 @@ enum Shape {
 const SHAPES: [Shape; 5] =
   [Shape::Empty, Shape::WholeArray, Shape::PartOfArray, Shape::TwoFragments, Shape::ManyFragments];
 
-fn shape_of(model: &Model) -> Shape {
+const fn shape_of(model: &Model) -> Shape {
   match model.pieces.as_slice() {
     | [] => Shape::Empty,
     | [_] if model.is_compact() => Shape::WholeArray,
@@ -269,22 +269,22 @@ struct Gen {
 }
 
 impl Gen {
-  fn new(seed: u64, iteration: usize) -> Self {
+  const fn new(seed: u64, iteration: usize) -> Self {
     let mut mixer = SplitMix64::new(seed ^ (iteration as u64).wrapping_mul(0xD1B5_4A32_D192_ED03));
     Self { random: SplitMix64::new(mixer.next_u64()), size: iteration % (MAX_SIZE + 1) }
   }
 
   // A value in `0..bound`; `bound` is positive.
-  fn below(&mut self, bound: usize) -> usize {
+  const fn below(&mut self, bound: usize) -> usize {
     (self.random.next_u64() % bound as u64) as usize
   }
 
   // A value in `low..=high`, as ScalaCheck's `Gen.choose`.
-  fn choose(&mut self, low: usize, high: usize) -> usize {
+  const fn choose(&mut self, low: usize, high: usize) -> usize {
     low + self.below(high - low + 1)
   }
 
-  fn byte(&mut self) -> u8 {
+  const fn byte(&mut self) -> u8 {
     self.random.next_u64() as u8
   }
 
@@ -298,7 +298,7 @@ impl Gen {
 
   // An index or a count for a value of length `len`: the original's `Int`,
   // whose negative values act as zero.
-  fn index(&mut self, len: usize) -> usize {
+  const fn index(&mut self, len: usize) -> usize {
     match self.below(6) {
       | 0 => 0,
       | 1 if len > 1 => self.choose(1, len - 1),

@@ -352,7 +352,7 @@ impl HotSwapSpecCase {
     Self { fraktor_spec: FraktorSpec::new(SPEC_SYSTEM_NAME) }
   }
 
-  fn system(&mut self) -> &mut ActorSystem {
+  const fn system(&mut self) -> &mut ActorSystem {
     self.fraktor_spec.system_mut()
   }
 

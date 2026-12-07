@@ -268,7 +268,7 @@ impl Driver {
     Self { spec, clock, period, timeouts: Arc::default(), target: None, reading: false, answer: "none".to_string() }
   }
 
-  fn target(&self) -> &Arc<TestActorRef> {
+  const fn target(&self) -> &Arc<TestActorRef> {
     self.target.as_ref().expect("the model starts the actor first")
   }
 
@@ -562,7 +562,7 @@ impl Actor for Watcher {
 
 /// What the watcher learnt: nothing yet, the end after the handle was
 /// marked, or the end before.
-fn watcher_answer(seen: Option<bool>) -> &'static str {
+const fn watcher_answer(seen: Option<bool>) -> &'static str {
   match seen {
     | None => "not yet",
     | Some(true) => "after the mark",

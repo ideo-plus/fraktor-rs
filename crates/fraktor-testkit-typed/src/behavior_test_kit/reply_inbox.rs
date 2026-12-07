@@ -31,7 +31,7 @@ pub struct ReplyInbox<R> {
 }
 
 impl<R: Send + 'static> ReplyInbox<R> {
-  pub(crate) fn new(inbox: TestInbox<R>) -> Self {
+  pub(crate) const fn new(inbox: TestInbox<R>) -> Self {
     Self { inbox: Some(inbox) }
   }
 

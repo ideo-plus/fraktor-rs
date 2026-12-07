@@ -36,22 +36,22 @@ pub struct UnhandledMessage {
 
 impl UnhandledMessage {
   /// Wraps a kernel [`ClassicUnhandledMessage`].
-  pub fn from_classic(classic: ClassicUnhandledMessage) -> Self {
+  pub const fn from_classic(classic: ClassicUnhandledMessage) -> Self {
     Self { classic }
   }
 
   /// Returns the underlying kernel unhandled message event.
-  pub fn classic(&self) -> &ClassicUnhandledMessage {
+  pub const fn classic(&self) -> &ClassicUnhandledMessage {
     &self.classic
   }
 
   /// Returns the sender recorded on the event.
-  pub fn sender(&self) -> &ClassicActorRef {
+  pub const fn sender(&self) -> &ClassicActorRef {
     self.classic.sender()
   }
 
   /// Returns the recipient that left the message unhandled.
-  pub fn recipient(&self) -> &ClassicActorRef {
+  pub const fn recipient(&self) -> &ClassicActorRef {
     self.classic.recipient()
   }
 

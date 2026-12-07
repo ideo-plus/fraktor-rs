@@ -104,32 +104,32 @@ impl DnsSettingsConfig {
   }
 
   /// Returns the raw `nameservers` setting.
-  pub fn nameservers(&self) -> &NameserversSetting {
+  pub const fn nameservers(&self) -> &NameserversSetting {
     &self.nameservers
   }
 
   /// Returns the `resolve-timeout`.
-  pub fn resolve_timeout(&self) -> Duration {
+  pub const fn resolve_timeout(&self) -> Duration {
     self.resolve_timeout
   }
 
   /// Returns the raw `search-domains` setting.
-  pub fn search_domains(&self) -> &SearchDomainsSetting {
+  pub const fn search_domains(&self) -> &SearchDomainsSetting {
     &self.search_domains
   }
 
   /// Returns the raw `ndots` setting.
-  pub fn ndots(&self) -> NdotsSetting {
+  pub const fn ndots(&self) -> NdotsSetting {
     self.ndots
   }
 
   /// Returns the raw `positive-ttl` setting.
-  pub fn positive_ttl(&self) -> TtlSetting {
+  pub const fn positive_ttl(&self) -> TtlSetting {
     self.positive_ttl
   }
 
   /// Returns the raw `negative-ttl` setting.
-  pub fn negative_ttl(&self) -> TtlSetting {
+  pub const fn negative_ttl(&self) -> TtlSetting {
     self.negative_ttl
   }
 

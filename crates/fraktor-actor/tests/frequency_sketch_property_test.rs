@@ -61,11 +61,11 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -73,15 +73,15 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, bound: usize) -> usize {
+  const fn below(&mut self, bound: usize) -> usize {
     (self.next_u64() % bound as u64) as usize
   }
 
-  fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+  const fn pick<T: Copy>(&mut self, items: &[T]) -> T {
     items[self.below(items.len())]
   }
 
-  fn i32(&mut self) -> i32 {
+  const fn i32(&mut self) -> i32 {
     self.next_u64() as i32
   }
 }
@@ -110,13 +110,13 @@ fn pool(random: &mut SplitMix64) -> Vec<String> {
 // `scala.util.hashing.MurmurHash3.stringHash`, over the UTF-16 code units by
 // index, as the Scala source loops.
 fn reference_string_hash(value: &str, seed: i32) -> i32 {
-  fn mix_last(hash: i32, data: i32) -> i32 {
+  const fn mix_last(hash: i32, data: i32) -> i32 {
     let mut k = data.wrapping_mul(0xCC9E_2D51_u32 as i32);
     k = k.rotate_left(15);
     k = k.wrapping_mul(0x1B87_3593);
     hash ^ k
   }
-  fn mix(hash: i32, data: i32) -> i32 {
+  const fn mix(hash: i32, data: i32) -> i32 {
     let h = mix_last(hash, data).rotate_left(13);
     h.wrapping_mul(5).wrapping_add(0xE654_6B64_u32 as i32)
   }
@@ -154,7 +154,7 @@ fn reference_hash_code(value: &str) -> i32 {
 // The smallest power of two at least `value`, with the original's results
 // outside 1 to 2^30. At `i32::MIN`, the original subtracts one first, which
 // wraps to `i32::MAX` and shifts by 31, so the result is `i32::MIN` itself.
-fn reference_ceiling_power_of_two(value: i32) -> i32 {
+const fn reference_ceiling_power_of_two(value: i32) -> i32 {
   if value == i32::MIN {
     i32::MIN
   } else if value <= 1 {
@@ -225,7 +225,7 @@ impl Sketch {
     }
   }
 
-  fn size(&self) -> i32 {
+  const fn size(&self) -> i32 {
     match self {
       | Self::General(sketch) => sketch.size(),
       | Self::Fast(sketch) => sketch.size(),

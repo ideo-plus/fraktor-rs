@@ -81,7 +81,7 @@ fn deployer() -> Deployer {
   .expect("the spec sections are valid")
 }
 
-fn pool(kind: PoolKind, nr_of_instances: i32) -> DeployedRouter {
+const fn pool(kind: PoolKind, nr_of_instances: i32) -> DeployedRouter {
   DeployedRouter::Pool { kind, nr_of_instances, resizer: None, use_pool_dispatcher: false }
 }
 

@@ -40,15 +40,15 @@ use fraktor_testkit::test_kit::{expected_messages::ClassOf, AutoPilot, AutoPilot
 
 const CUSTOM_SPEC_SYSTEM_NAME: &str = "PekkoCustomSpec";
 
-fn zero() -> Duration {
+const fn zero() -> Duration {
   Duration::ZERO
 }
 
-fn five_seconds() -> Duration {
+const fn five_seconds() -> Duration {
   Duration::from_secs(5)
 }
 
-fn one_second() -> Duration {
+const fn one_second() -> Duration {
   Duration::from_secs(1)
 }
 
@@ -69,7 +69,7 @@ impl TestProbeSpecCase {
     TestProbe::with_name(self.fraktor_spec.system_mut(), name)
   }
 
-  fn system(&mut self) -> &mut ActorSystem {
+  const fn system(&mut self) -> &mut ActorSystem {
     self.fraktor_spec.system_mut()
   }
 

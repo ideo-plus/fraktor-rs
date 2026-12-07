@@ -23,7 +23,7 @@ impl ClockGeneration {
     Self(0)
   }
 
-  pub(super) fn advance(&mut self) {
+  pub(super) const fn advance(&mut self) {
     self.0 = self.0.wrapping_add(1);
   }
 }

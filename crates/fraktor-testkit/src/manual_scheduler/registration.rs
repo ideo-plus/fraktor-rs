@@ -27,7 +27,7 @@ impl Registration {
   }
 
   /// Returns the interval if this registration repeats.
-  pub(crate) fn interval(&self) -> Option<Duration> {
+  pub(crate) const fn interval(&self) -> Option<Duration> {
     self.interval
   }
 

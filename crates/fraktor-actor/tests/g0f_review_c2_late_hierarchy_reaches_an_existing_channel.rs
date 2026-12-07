@@ -42,7 +42,7 @@ struct Parent;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Child;
 
-fn wait() -> Duration {
+const fn wait() -> Duration {
   Duration::from_secs(1)
 }
 

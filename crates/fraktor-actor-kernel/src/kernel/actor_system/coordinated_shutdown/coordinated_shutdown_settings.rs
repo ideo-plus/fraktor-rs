@@ -128,25 +128,25 @@ impl CoordinatedShutdownSettings {
   /// (`reference.conf:1305-1309`): how long `ActorSystem::close` waits for
   /// the system to end.
   #[must_use]
-  pub fn with_close_actor_system_timeout(mut self, timeout: Duration) -> Self {
+  pub const fn with_close_actor_system_timeout(mut self, timeout: Duration) -> Self {
     self.close_actor_system_timeout = timeout;
     self
   }
 
   /// Returns how long `ActorSystem::close` waits for the system to end.
-  pub fn close_actor_system_timeout(&self) -> Duration {
+  pub const fn close_actor_system_timeout(&self) -> Duration {
     self.close_actor_system_timeout
   }
 
   /// Returns whether a shutdown hook of the process runs the coordinated
   /// shutdown (`run-by-jvm-shutdown-hook`).
-  pub fn run_by_shutdown_hook(&self) -> bool {
+  pub const fn run_by_shutdown_hook(&self) -> bool {
     self.run_by_shutdown_hook
   }
 
   /// Returns whether terminating the actor system runs the coordinated
   /// shutdown (`run-by-actor-system-terminate`).
-  pub fn run_by_actor_system_terminate(&self) -> bool {
+  pub const fn run_by_actor_system_terminate(&self) -> bool {
     self.run_by_actor_system_terminate
   }
 

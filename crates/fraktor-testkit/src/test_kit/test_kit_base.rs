@@ -139,7 +139,7 @@ impl TestKitBase {
   }
 
   /// Returns the settings of the test kit.
-  pub(crate) fn settings(&self) -> TestKitSettings {
+  pub(crate) const fn settings(&self) -> TestKitSettings {
     self.settings
   }
 
@@ -153,7 +153,7 @@ impl TestKitBase {
   ///
   /// Mirrors the `lastWasNoMsg = false` that Pekko's `within` performs before
   /// it runs the body.
-  pub(crate) fn reset_last_was_no_msg(&mut self) {
+  pub(crate) const fn reset_last_was_no_msg(&mut self) {
     self.last_was_no_msg = false;
   }
 
@@ -162,7 +162,7 @@ impl TestKitBase {
   /// Mirrors `TestKitBase.lastWasNoMsg`: a `within` scope skips its elapsed
   /// check after `expectNoMessage`, because that call waits out the scope on
   /// purpose.
-  pub(crate) fn last_was_no_msg(&self) -> bool {
+  pub(crate) const fn last_was_no_msg(&self) -> bool {
     self.last_was_no_msg
   }
 
@@ -183,7 +183,7 @@ impl TestKitBase {
   }
 
   /// Returns the last message taken from the queue.
-  pub(crate) fn last_message(&self) -> Option<&ReceivedMessage> {
+  pub(crate) const fn last_message(&self) -> Option<&ReceivedMessage> {
     self.last_message.as_ref()
   }
 

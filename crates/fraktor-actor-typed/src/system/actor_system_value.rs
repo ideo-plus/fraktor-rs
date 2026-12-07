@@ -106,7 +106,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   }
 
   /// Returns the reference of the user guardian.
-  pub fn guardian(&self) -> &ActorRef<T> {
+  pub const fn guardian(&self) -> &ActorRef<T> {
     &self.guardian
   }
 
@@ -169,7 +169,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the kernel system behind this one.
   ///
   /// Mirrors `ActorSystemAdapter.toClassic`.
-  pub fn classic(&self) -> &ClassicActorSystem {
+  pub const fn classic(&self) -> &ClassicActorSystem {
     &self.classic
   }
 }

@@ -117,7 +117,7 @@ impl Fixture {
     Self { spec, c1, c2, c21, id_probe }
   }
 
-  fn timeout(&self) -> Duration {
+  const fn timeout(&self) -> Duration {
     self.spec.test_kit_settings().default_timeout().duration()
   }
 

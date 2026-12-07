@@ -64,7 +64,7 @@ pub(super) fn read_adapters() -> Option<Vec<WindowsAdapter>> {
 // The IP Helper exists only on Windows, where `SystemHostDnsConfiguration::new`
 // reads it; elsewhere it cannot be read.
 #[cfg(not(windows))]
-pub(super) fn read_adapters() -> Option<Vec<WindowsAdapter>> {
+pub(super) const fn read_adapters() -> Option<Vec<WindowsAdapter>> {
   None
 }
 

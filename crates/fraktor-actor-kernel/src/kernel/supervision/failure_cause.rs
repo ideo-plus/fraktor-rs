@@ -74,13 +74,13 @@ pub(crate) struct CauseLink {
 
 impl CauseLink {
   /// Returns the link for a value the actor raised itself.
-  pub(crate) fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
+  pub(crate) const fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
     Self { kind, message, value, actor_path: None, cause: None }
   }
 
   /// Returns the link for the wrapper Pekko raises around `cause` for the
   /// actor at `actor_path`.
-  pub(crate) fn wrapping(kind: FailureKind, message: String, actor_path: ActorPath, cause: FailureCause) -> Self {
+  pub(crate) const fn wrapping(kind: FailureKind, message: String, actor_path: ActorPath, cause: FailureCause) -> Self {
     Self { kind, message: Some(message), value: None, actor_path: Some(actor_path), cause: Some(cause) }
   }
 }

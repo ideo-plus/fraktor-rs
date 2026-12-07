@@ -63,7 +63,7 @@ impl SchedulerSettings {
   /// Returns the settings with [`DEFAULT_TICK_DURATION`](Self::DEFAULT_TICK_DURATION),
   /// [`DEFAULT_TICKS_PER_WHEEL`](Self::DEFAULT_TICKS_PER_WHEEL), and
   /// [`DEFAULT_SHUTDOWN_TIMEOUT`](Self::DEFAULT_SHUTDOWN_TIMEOUT).
-  pub fn defaults() -> Self {
+  pub const fn defaults() -> Self {
     Self {
       tick_duration: Self::DEFAULT_TICK_DURATION,
       ticks_per_wheel: Self::DEFAULT_TICKS_PER_WHEEL,
@@ -77,7 +77,7 @@ impl SchedulerSettings {
   /// The tick is checked when a scheduler is created from these settings, as
   /// Pekko's `LightArrayRevolverScheduler` checks `pekko.scheduler.tick-duration`;
   /// see [`with_error_on_tick_duration_verification_failed`](Self::with_error_on_tick_duration_verification_failed).
-  pub fn new(tick_duration: Duration) -> Self {
+  pub const fn new(tick_duration: Duration) -> Self {
     Self {
       tick_duration,
       ticks_per_wheel: Self::DEFAULT_TICKS_PER_WHEEL,
@@ -92,13 +92,13 @@ impl SchedulerSettings {
   /// Mirrors `pekko.scheduler.error-on-tick-duration-verification-failed`
   /// (default `on`): when on, creating the scheduler panics; when off, the
   /// scheduler warns and ticks every 1 ms, or every 10 ms on Windows.
-  pub fn with_error_on_tick_duration_verification_failed(mut self, error: bool) -> Self {
+  pub const fn with_error_on_tick_duration_verification_failed(mut self, error: bool) -> Self {
     self.error_on_tick_duration_verification_failed = error;
     self
   }
 
   /// Returns whether a tick below the supported minimum fails scheduler creation.
-  pub fn error_on_tick_duration_verification_failed(&self) -> bool {
+  pub const fn error_on_tick_duration_verification_failed(&self) -> bool {
     self.error_on_tick_duration_verification_failed
   }
 
@@ -145,29 +145,29 @@ impl SchedulerSettings {
 
   /// Returns a copy of these settings with `shutdown_timeout` as the shutdown
   /// wait limit.
-  pub fn with_shutdown_timeout(mut self, shutdown_timeout: Duration) -> Self {
+  pub const fn with_shutdown_timeout(mut self, shutdown_timeout: Duration) -> Self {
     self.shutdown_timeout = shutdown_timeout;
     self
   }
 
   /// Returns the tick duration.
-  pub fn tick_duration(&self) -> Duration {
+  pub const fn tick_duration(&self) -> Duration {
     self.tick_duration
   }
 
   /// Returns the number of buckets in the revolving wheel.
-  pub fn ticks_per_wheel(&self) -> u32 {
+  pub const fn ticks_per_wheel(&self) -> u32 {
     self.ticks_per_wheel
   }
 
   /// Returns the shutdown timeout.
-  pub fn shutdown_timeout(&self) -> Duration {
+  pub const fn shutdown_timeout(&self) -> Duration {
     self.shutdown_timeout
   }
 
   /// Returns the longest delay the scheduler arms: the tick duration
   /// times `i32::MAX`, saturating at the largest `Duration`.
-  pub fn max_delay(&self) -> Duration {
+  pub const fn max_delay(&self) -> Duration {
     self.tick_duration.saturating_mul(i32::MAX as u32)
   }
 }

@@ -37,7 +37,7 @@ use fraktor_actor_kernel::kernel::supervision::{
 
 const SPEC_SYSTEM_NAME: &str = "SupervisionResumeSpec";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 

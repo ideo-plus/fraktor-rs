@@ -880,7 +880,7 @@ fn creator(target: &ActorRef, fail: bool) -> Props {
 }
 
 // Original: `RoundRobinPool(1)`
-fn round_robin_pool_1() -> RouterConfig {
+const fn round_robin_pool_1() -> RouterConfig {
   RouterConfig::new(PoolKind::RoundRobin, 1)
 }
 

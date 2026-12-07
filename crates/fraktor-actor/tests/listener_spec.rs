@@ -59,11 +59,11 @@ use fraktor_testkit::test_kit::TestProbe;
 
 const SPEC_SYSTEM_NAME: &str = "ListenerSpec";
 
-fn expect_timeout() -> Duration {
+const fn expect_timeout() -> Duration {
   Duration::from_secs(5)
 }
 
-fn no_delivery_timeout() -> Duration {
+const fn no_delivery_timeout() -> Duration {
   Duration::from_millis(100)
 }
 

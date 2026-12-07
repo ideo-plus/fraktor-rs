@@ -48,7 +48,7 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
   /// Wraps `classic` for an actor that runs `current` and keeps the
   /// behavior of a failed unstash in `on_failure`.
-  pub(crate) fn new(
+  pub(crate) const fn new(
     classic: &'a mut ClassicActorContext<'k>,
     current: &'a Behavior<T>,
     on_failure: &'a mut Option<Behavior<T>>,

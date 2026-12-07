@@ -197,7 +197,7 @@ impl World {
     }
   }
 
-  fn system(&mut self) -> &mut ActorSystem {
+  const fn system(&mut self) -> &mut ActorSystem {
     self.system.as_mut().expect("the system is not dropped")
   }
 

@@ -49,11 +49,11 @@ const SPEC_SYSTEM_NAME: &str = "DeathPactSpec";
 const DEATH_PACT_CAUSE: &str = "DeathPactException";
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
-fn short_no_msg_timeout() -> Duration {
+const fn short_no_msg_timeout() -> Duration {
   Duration::from_millis(150)
 }
 
@@ -97,7 +97,7 @@ fn subscribe_unhandled(system: &mut ActorSystem) -> SeenUnhandled {
 
 /// Compile-time check for the public surface of `DeathPactException` without
 /// calling its `pub(crate)` constructor.
-fn _assert_death_pact_exception_public_api<E>(err: &E)
+const fn _assert_death_pact_exception_public_api<E>(err: &E)
 where
   E: Clone + PartialEq + Eq + Debug + Display + core::error::Error,
 {

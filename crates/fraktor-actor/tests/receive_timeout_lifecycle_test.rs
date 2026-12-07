@@ -86,11 +86,11 @@ impl Clock for ControlledClock {
 type Deliveries = Arc<Mutex<Vec<Duration>>>;
 type Slot = Arc<Mutex<Option<ActorRef>>>;
 
-fn millis(value: u64) -> Duration {
+const fn millis(value: u64) -> Duration {
   Duration::from_millis(value)
 }
 
-fn finite(value: Duration) -> ReceiveTimeoutSetting {
+const fn finite(value: Duration) -> ReceiveTimeoutSetting {
   ReceiveTimeoutSetting::Finite(value)
 }
 

@@ -31,12 +31,12 @@ pub struct ReceivedMessage {
 }
 
 impl ReceivedMessage {
-  pub(crate) fn new(message: Message, sender: ActorRef) -> Self {
+  pub(crate) const fn new(message: Message, sender: ActorRef) -> Self {
     Self { message, sender }
   }
 
   /// Returns the message.
-  pub fn message(&self) -> &Message {
+  pub const fn message(&self) -> &Message {
     &self.message
   }
 
@@ -46,7 +46,7 @@ impl ReceivedMessage {
   }
 
   /// Returns the sender of the message.
-  pub fn sender(&self) -> &ActorRef {
+  pub const fn sender(&self) -> &ActorRef {
     &self.sender
   }
 }

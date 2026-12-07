@@ -70,7 +70,7 @@ impl TaskHolder {
   }
 
   /// Returns whether the held task should run synchronously on scheduler close.
-  pub(crate) fn runs_on_close(&self) -> bool {
+  pub(crate) const fn runs_on_close(&self) -> bool {
     self.runs_on_close
   }
 

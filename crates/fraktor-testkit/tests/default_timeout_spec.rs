@@ -39,7 +39,7 @@ impl DefaultTimeoutSpecCase {
     Self { fraktor_spec: FraktorSpec::new(CUSTOM_SPEC_SYSTEM_NAME) }
   }
 
-  fn system(&self) -> &ActorSystem {
+  const fn system(&self) -> &ActorSystem {
     self.fraktor_spec.system()
   }
 }

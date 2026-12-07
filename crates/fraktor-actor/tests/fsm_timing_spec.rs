@@ -138,7 +138,7 @@ struct SetHandler;
 #[derive(Clone, Copy, Debug)]
 struct Cancel;
 
-fn millis(value: u64) -> Duration {
+const fn millis(value: u64) -> Duration {
   Duration::from_millis(value)
 }
 

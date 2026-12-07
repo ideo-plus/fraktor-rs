@@ -261,7 +261,7 @@ impl GatedExecutor {
 
   /// Returns whether another caller waits for the permit instead of being
   /// refused at once.
-  pub(crate) fn waits(&self) -> bool {
+  pub(crate) const fn waits(&self) -> bool {
     self.waiting.is_some()
   }
 

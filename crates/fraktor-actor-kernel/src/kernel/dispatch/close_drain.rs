@@ -32,7 +32,7 @@ pub(crate) struct CloseDrain<C> {
 
 impl<C> CloseDrain<C> {
   /// What a mailbox that was already closed hands back.
-  pub(crate) fn empty() -> Self {
+  pub(crate) const fn empty() -> Self {
     Self { messages: Vec::new(), system: Vec::new(), cell: None }
   }
 }

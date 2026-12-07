@@ -458,11 +458,11 @@ impl JavaRandom {
   const MASK: u64 = (1 << 48) - 1;
   const MULTIPLIER: u64 = 0x5_DEEC_E66D;
 
-  fn new(seed: i64) -> Self {
+  const fn new(seed: i64) -> Self {
     Self { seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK }
   }
 
-  fn next(&mut self, bits: u32) -> i32 {
+  const fn next(&mut self, bits: u32) -> i32 {
     self.seed = (self.seed.wrapping_mul(Self::MULTIPLIER).wrapping_add(Self::ADDEND)) & Self::MASK;
     (self.seed >> (48 - bits)) as i64 as i32
   }
@@ -482,7 +482,7 @@ impl JavaRandom {
     }
   }
 
-  fn next_boolean(&mut self) -> bool {
+  const fn next_boolean(&mut self) -> bool {
     self.next(1) != 0
   }
 
@@ -580,15 +580,15 @@ impl ByteArrayInputStreamModel {
     rest.len()
   }
 
-  fn available(&self) -> usize {
+  const fn available(&self) -> usize {
     self.count - self.pos
   }
 
-  fn mark(&mut self, _read_ahead_limit: usize) {
+  const fn mark(&mut self, _read_ahead_limit: usize) {
     self.mark = self.pos;
   }
 
-  fn reset(&mut self) {
+  const fn reset(&mut self) {
     self.pos = self.mark;
   }
 }

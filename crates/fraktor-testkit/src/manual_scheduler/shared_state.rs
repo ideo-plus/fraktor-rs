@@ -110,17 +110,17 @@ impl Drop for RunningRegistration<'_> {
 
 impl DueRegistration {
   /// Returns the identifier of this registration.
-  pub(crate) fn id(&self) -> RegistrationId {
+  pub(crate) const fn id(&self) -> RegistrationId {
     self.id
   }
 
   /// Returns the deadline this registration runs at.
-  pub(crate) fn deadline(&self) -> Duration {
+  pub(crate) const fn deadline(&self) -> Duration {
     self.deadline
   }
 
   /// Returns the interval if the registration repeats.
-  pub(crate) fn interval(&self) -> Option<Duration> {
+  pub(crate) const fn interval(&self) -> Option<Duration> {
     self.interval
   }
 }

@@ -71,7 +71,7 @@ impl<S, D> FsmState<S, D> {
   /// is the current state.
   ///
   /// Mirrors `FSM.goto(nextStateName)`, whose state notifies the handlers.
-  pub fn goto(state: S) -> Self {
+  pub const fn goto(state: S) -> Self {
     Self {
       target: Some(state),
       data: None,
@@ -86,7 +86,7 @@ impl<S, D> FsmState<S, D> {
   ///
   /// Mirrors `FSM.stay()`, which is `goto(stateName)` with the notification
   /// switched off.
-  pub fn stay() -> Self {
+  pub const fn stay() -> Self {
     Self {
       target: None,
       data: None,
@@ -153,7 +153,7 @@ impl<S, D> FsmState<S, D> {
   /// `i64::MAX` nanoseconds arms nothing and does not panic, as
   /// Pekko's `SomeMaxFiniteDuration` is the value `forMax` carries
   /// for an effectively disabled timeout.
-  pub fn for_max(mut self, timeout: FsmTimeout) -> Self {
+  pub const fn for_max(mut self, timeout: FsmTimeout) -> Self {
     self.timeout = Some(timeout);
     self
   }
@@ -196,7 +196,7 @@ impl<S, D> FsmState<S, D> {
   }
 
   /// Returns the state this value moves to, if it names one.
-  pub(crate) fn target_ref(&self) -> Option<&S> {
+  pub(crate) const fn target_ref(&self) -> Option<&S> {
     self.target.as_ref()
   }
 

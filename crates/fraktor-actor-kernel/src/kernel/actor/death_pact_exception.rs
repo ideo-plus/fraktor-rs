@@ -44,7 +44,7 @@ impl DeathPactException {
   }
 
   /// Returns the handle of the monitored actor that terminated.
-  pub fn dead(&self) -> &ActorRef {
+  pub const fn dead(&self) -> &ActorRef {
     &self.dead
   }
 

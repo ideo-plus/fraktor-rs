@@ -42,7 +42,7 @@ pub struct ConfigurationException {
 
 impl ConfigurationException {
   /// Creates the error with its message.
-  pub fn new(message: String) -> Self {
+  pub const fn new(message: String) -> Self {
     Self { cause: message, source: None, thrown: None }
   }
 
@@ -52,7 +52,7 @@ impl ConfigurationException {
   }
 
   /// Creates the error with its message and the value a failed creation threw.
-  pub(crate) fn with_thrown(message: String, thrown: ErrorCause) -> Self {
+  pub(crate) const fn with_thrown(message: String, thrown: ErrorCause) -> Self {
     Self { cause: message, source: None, thrown: Some(thrown) }
   }
 

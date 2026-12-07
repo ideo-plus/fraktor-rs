@@ -64,7 +64,7 @@ const SPEC_SYSTEM_NAME: &str = "PreRestartExceptionSpec";
 
 const PRE_RESTART_EXCEPTION: &str = "PreRestartException";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 

@@ -49,7 +49,7 @@ struct SuppressedMsg;
 
 impl DeadLetterSuppression for SuppressedMsg {}
 
-fn no_message_window() -> Duration {
+const fn no_message_window() -> Duration {
   Duration::from_millis(100)
 }
 

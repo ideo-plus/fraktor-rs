@@ -249,7 +249,7 @@ fn every_sequence_of_up_to_eight_steps_keeps_the_order_and_loses_nothing() {
 struct Rng(u64);
 
 impl Rng {
-  fn next(&mut self) -> u64 {
+  const fn next(&mut self) -> u64 {
     self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = self.0;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -257,7 +257,7 @@ impl Rng {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, bound: usize) -> usize {
+  const fn below(&mut self, bound: usize) -> usize {
     (self.next() % bound as u64) as usize
   }
 }

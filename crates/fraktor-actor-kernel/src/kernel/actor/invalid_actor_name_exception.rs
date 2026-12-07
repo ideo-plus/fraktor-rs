@@ -48,7 +48,7 @@ impl InvalidActorNameException {
   /// refusal (a leading `$`, a bad `%` escape, a non-ASCII character, a
   /// forbidden character and its position) is the one message of
   /// `validatePathElement`.
-  pub fn invalid_name(message: String) -> Self {
+  pub const fn invalid_name(message: String) -> Self {
     Self { cause: message }
   }
 

@@ -69,7 +69,7 @@ struct TestClock {
 }
 
 impl TestClock {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { time: AtomicU64::new(0) }
   }
 

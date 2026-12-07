@@ -48,7 +48,7 @@ impl RunLimits {
     self
   }
 
-  pub(crate) fn throughput(&self) -> Throughput {
+  pub(crate) const fn throughput(&self) -> Throughput {
     self.throughput
   }
 

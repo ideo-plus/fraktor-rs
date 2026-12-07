@@ -30,12 +30,12 @@ pub struct Subscribe {
 impl Subscribe {
   /// Creates a message that adds `actor` to the set of the broadcaster it
   /// reaches.
-  pub fn new(actor: ActorRef) -> Self {
+  pub const fn new(actor: ActorRef) -> Self {
     Self { actor }
   }
 
   /// Returns the actor to add.
-  pub fn actor(&self) -> &ActorRef {
+  pub const fn actor(&self) -> &ActorRef {
     &self.actor
   }
 }

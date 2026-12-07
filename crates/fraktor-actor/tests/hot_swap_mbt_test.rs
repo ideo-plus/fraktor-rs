@@ -250,7 +250,7 @@ impl World {
     Self { system, shared, actor: None, turn: None }
   }
 
-  fn actor(&self) -> &ActorRef {
+  const fn actor(&self) -> &ActorRef {
     self.actor.as_ref().expect("the run constructs the actor before it sends")
   }
 

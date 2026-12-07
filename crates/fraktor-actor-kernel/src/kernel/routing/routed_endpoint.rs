@@ -82,7 +82,7 @@ impl RoutedEndpoint {
   }
 
   /// Returns the mailbox of the router head actor.
-  pub(crate) fn head_mailbox(&self) -> &Arc<Mailbox<ActorCell>> {
+  pub(crate) const fn head_mailbox(&self) -> &Arc<Mailbox<ActorCell>> {
     &self.head_mailbox
   }
 

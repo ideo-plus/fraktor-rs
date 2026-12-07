@@ -37,7 +37,7 @@ pub struct IllegalStateException {
 
 impl IllegalStateException {
   /// Creates the error with `message`.
-  pub fn new(message: String) -> Self {
+  pub const fn new(message: String) -> Self {
     Self { cause: message }
   }
 

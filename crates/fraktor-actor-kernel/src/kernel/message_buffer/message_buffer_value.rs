@@ -41,7 +41,7 @@ impl<M, S> Default for MessageBuffer<M, S> {
 impl<M, S> MessageBuffer<M, S> {
   /// Creates an empty buffer.
   #[must_use]
-  pub fn empty() -> Self {
+  pub const fn empty() -> Self {
     Self { entries: VecDeque::new() }
   }
 

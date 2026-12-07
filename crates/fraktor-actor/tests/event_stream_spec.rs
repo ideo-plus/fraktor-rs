@@ -77,15 +77,15 @@ use fraktor_testkit::test_kit::TestProbe;
 
 // Pekko's argument-less expects use `single-expect-default`; the port spells
 // that wait out.
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
-fn one_second() -> Duration {
+const fn one_second() -> Duration {
   Duration::from_secs(1)
 }
 
-fn poll_interval() -> Duration {
+const fn poll_interval() -> Duration {
   Duration::from_millis(100)
 }
 
@@ -114,7 +114,7 @@ struct MyLog {
 }
 
 impl MyLog {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { destination: None }
   }
 }
@@ -154,7 +154,7 @@ struct ForwardToProbe {
 }
 
 impl ForwardToProbe {
-  fn new(target: ActorRef) -> Self {
+  const fn new(target: ActorRef) -> Self {
     Self { target }
   }
 }

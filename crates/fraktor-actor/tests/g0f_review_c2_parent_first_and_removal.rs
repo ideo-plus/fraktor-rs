@@ -48,7 +48,7 @@ struct Leaf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Other;
 
-fn wait() -> Duration {
+const fn wait() -> Duration {
   Duration::from_secs(1)
 }
 

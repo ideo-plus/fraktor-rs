@@ -70,7 +70,7 @@ impl Settings {
   /// Returns the setup the system was created with.
   ///
   /// Mirrors `Settings.setup`.
-  pub fn setup(&self) -> &ActorSystemSetup {
+  pub const fn setup(&self) -> &ActorSystemSetup {
     &self.setup
   }
 

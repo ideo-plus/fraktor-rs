@@ -54,7 +54,7 @@ use fraktor_testkit::test_kit_extension::{TestKitSettings, TestTimeFactor};
 
 const SPEC_SYSTEM_NAME: &str = "Issue121TimeContractSpec";
 
-fn one_second() -> Duration {
+const fn one_second() -> Duration {
   Duration::from_secs(1)
 }
 

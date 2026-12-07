@@ -58,7 +58,7 @@ struct ManualClock {
 }
 
 impl ManualClock {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { nanos: AtomicU64::new(0) }
   }
 

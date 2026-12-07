@@ -95,14 +95,14 @@ impl ActorTestKit {
   /// Returns the system of the test kit.
   ///
   /// Mirrors `ActorTestKit.system`.
-  pub fn system(&self) -> &ActorSystem<TestKitCommand> {
+  pub const fn system(&self) -> &ActorSystem<TestKitCommand> {
     &self.system
   }
 
   /// Returns the settings the test kit waits with.
   ///
   /// Mirrors `ActorTestKit.testKitSettings`.
-  pub fn test_kit_settings(&self) -> TestKitSettings {
+  pub const fn test_kit_settings(&self) -> TestKitSettings {
     self.settings
   }
 

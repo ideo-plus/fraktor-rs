@@ -34,7 +34,7 @@ pub(crate) struct AnyInboxRef {
 }
 
 impl AnyInboxRef {
-  pub(crate) fn new(path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
+  pub(crate) const fn new(path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
     Self { path, uid, queue }
   }
 }

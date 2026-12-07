@@ -57,7 +57,7 @@ impl ArmedFilter {
     self.todo.load(Ordering::Acquire)
   }
 
-  fn unlimited(&self) -> bool {
+  const fn unlimited(&self) -> bool {
     self.kit.occurrences() == LoggingTestKit::UNLIMITED_OCCURRENCES
   }
 

@@ -33,7 +33,7 @@ use fraktor_actor_kernel::kernel::message_buffer::{MessageBuffer, MessageBufferM
 type Buffer = MessageBuffer<&'static str, &'static str>;
 type BufferMap = MessageBufferMap<&'static str, &'static str, &'static str>;
 
-fn empty_buffer() -> Buffer {
+const fn empty_buffer() -> Buffer {
   MessageBuffer::empty()
 }
 

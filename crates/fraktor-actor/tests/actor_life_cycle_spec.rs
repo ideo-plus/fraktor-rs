@@ -49,7 +49,7 @@ use fraktor_testkit::implicit_sender::ImplicitSender;
 
 const SPEC_SYSTEM_NAME: &str = "ActorLifeCycleSpec";
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
@@ -175,7 +175,7 @@ struct Become;
 struct BehaviorStackActor;
 
 impl BehaviorStackActor {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self
   }
 }
@@ -241,7 +241,7 @@ struct TestSupervisor {
 }
 
 impl TestSupervisor {
-  fn new(strategy: SupervisorStrategy) -> Self {
+  const fn new(strategy: SupervisorStrategy) -> Self {
     Self { strategy }
   }
 }
@@ -265,7 +265,7 @@ struct StopBeforeFutureFinishes {
 }
 
 impl StopBeforeFutureFinishes {
-  fn new(latch: Arc<(Mutex<bool>, Condvar)>, worker: Arc<Mutex<Option<JoinHandle<()>>>>) -> Self {
+  const fn new(latch: Arc<(Mutex<bool>, Condvar)>, worker: Arc<Mutex<Option<JoinHandle<()>>>>) -> Self {
     Self { latch, worker }
   }
 }
@@ -303,7 +303,7 @@ impl ActorLifeCycleSpecCase {
     Self { fraktor_spec: FraktorSpec::new(SPEC_SYSTEM_NAME) }
   }
 
-  fn system(&mut self) -> &mut ActorSystem {
+  const fn system(&mut self) -> &mut ActorSystem {
     self.fraktor_spec.system_mut()
   }
 

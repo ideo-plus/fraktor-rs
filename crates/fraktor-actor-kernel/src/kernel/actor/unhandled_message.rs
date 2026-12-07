@@ -39,17 +39,17 @@ impl UnhandledMessage {
   }
 
   /// Returns the message that was not handled.
-  pub fn message(&self) -> &Message {
+  pub const fn message(&self) -> &Message {
     &self.message
   }
 
   /// Returns the actor that sent the message.
-  pub fn sender(&self) -> &ActorRef {
+  pub const fn sender(&self) -> &ActorRef {
     &self.sender
   }
 
   /// Returns the actor that did not handle the message.
-  pub fn recipient(&self) -> &ActorRef {
+  pub const fn recipient(&self) -> &ActorRef {
     &self.recipient
   }
 }

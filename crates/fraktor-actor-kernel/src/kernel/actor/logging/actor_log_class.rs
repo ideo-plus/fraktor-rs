@@ -34,12 +34,12 @@ impl ActorLogClass {
   }
 
   /// Returns the type identity within this program.
-  pub fn type_id(self) -> TypeId {
+  pub const fn type_id(self) -> TypeId {
     self.id
   }
 
   /// Returns the type name for display.
-  pub fn type_name(self) -> &'static str {
+  pub const fn type_name(self) -> &'static str {
     self.name
   }
 }

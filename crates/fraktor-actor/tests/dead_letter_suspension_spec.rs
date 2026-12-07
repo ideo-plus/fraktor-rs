@@ -50,7 +50,7 @@ struct ManualClock {
 }
 
 impl ManualClock {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { now_ms: AtomicU64::new(0) }
   }
 

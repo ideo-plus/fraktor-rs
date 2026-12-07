@@ -48,7 +48,7 @@ impl FromConfig {
   ///
   /// Mirrors `FromConfig.withResizer`.
   #[must_use]
-  pub fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
+  pub const fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
     self.resizer = Some(resizer);
     self
   }
@@ -63,13 +63,13 @@ impl FromConfig {
   }
 
   /// Returns the resizer, when one is set.
-  pub fn resizer(&self) -> Option<&DefaultResizer> {
+  pub const fn resizer(&self) -> Option<&DefaultResizer> {
     self.resizer.as_ref()
   }
 
   /// Returns the strategy set for the routees, or `None` for
   /// `Pool.defaultSupervisorStrategy`.
-  pub fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
+  pub const fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
     self.supervisor_strategy.as_ref()
   }
 }

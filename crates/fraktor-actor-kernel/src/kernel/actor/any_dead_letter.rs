@@ -60,7 +60,7 @@ impl<'a> AnyDeadLetter<'a> {
   }
 
   /// Returns the message the event reports.
-  pub fn message(&self) -> &Message {
+  pub const fn message(&self) -> &Message {
     match self {
       | Self::DeadLetter(event) => event.message(),
       | Self::Suppressed(event) => event.message(),
@@ -72,7 +72,7 @@ impl<'a> AnyDeadLetter<'a> {
   /// Returns the actor that sent the reported message, or `None` for a
   /// [`Dropped`] sent without a sender: Pekko's `AllDeadLetters.sender` is
   /// `null` there.
-  pub fn sender(&self) -> Option<&ActorRef> {
+  pub const fn sender(&self) -> Option<&ActorRef> {
     match self {
       | Self::DeadLetter(event) => Some(event.sender()),
       | Self::Suppressed(event) => Some(event.sender()),
@@ -82,7 +82,7 @@ impl<'a> AnyDeadLetter<'a> {
   }
 
   /// Returns the actor the event names as its recipient.
-  pub fn recipient(&self) -> &ActorRef {
+  pub const fn recipient(&self) -> &ActorRef {
     match self {
       | Self::DeadLetter(event) => event.recipient(),
       | Self::Suppressed(event) => event.recipient(),

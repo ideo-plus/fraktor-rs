@@ -434,7 +434,7 @@ enum Need {
 }
 
 impl Need {
-  fn requirement(&self) -> Option<MailboxRequirement> {
+  const fn requirement(&self) -> Option<MailboxRequirement> {
     match self {
       | Self::None => AnyQueue::REQUIREMENT,
       | Self::Bounded => Bounded::REQUIREMENT,
@@ -690,7 +690,7 @@ impl MessageQueueFactory for McBoundedMailbox {
   }
 }
 
-fn mc_bounded() -> MailboxSemantics {
+const fn mc_bounded() -> MailboxSemantics {
   MailboxSemantics::Custom(Cow::Borrowed(MC_BOUNDED))
 }
 
@@ -782,7 +782,7 @@ fn spec_system() -> ActorSystem {
 
 type Configure<'a> = &'a dyn Fn(Props) -> Props;
 
-fn as_given(props: Props) -> Props {
+const fn as_given(props: Props) -> Props {
   props
 }
 

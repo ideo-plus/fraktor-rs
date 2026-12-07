@@ -36,7 +36,7 @@ impl CapacityLimit {
   /// Turns a configured count into a limit: zero is unlimited, as in
   /// the original's `capacity <= 0` reading, and a positive count is
   /// that bound.
-  pub fn from_count(count: usize) -> Self {
+  pub const fn from_count(count: usize) -> Self {
     match NonZeroUsize::new(count) {
       | Some(bound) => Self::Limited(bound),
       | None => Self::Unlimited,
@@ -44,7 +44,7 @@ impl CapacityLimit {
   }
 
   /// Returns the bound, or `None` when unlimited.
-  pub fn bound(&self) -> Option<usize> {
+  pub const fn bound(&self) -> Option<usize> {
     match self {
       | Self::Unlimited => None,
       | Self::Limited(bound) => Some(bound.get()),
@@ -52,7 +52,7 @@ impl CapacityLimit {
   }
 
   /// Returns whether one more message fits when `current` are held.
-  pub fn allows(&self, current: usize) -> bool {
+  pub const fn allows(&self, current: usize) -> bool {
     match self {
       | Self::Unlimited => true,
       | Self::Limited(bound) => current < bound.get(),

@@ -41,7 +41,7 @@ enum State {
 }
 
 impl State {
-  fn next(self) -> Self {
+  const fn next(self) -> Self {
     match self {
       | Self::A => Self::B,
       | Self::B => Self::A,

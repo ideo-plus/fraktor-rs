@@ -58,22 +58,22 @@ pub(crate) struct ReceiveTimeoutState {
 impl ReceiveTimeoutState {
   /// Creates the state of an actor that sets its timeout for the first
   /// time, at version 1, as `setReceiveTimeout` does in the original.
-  pub(crate) fn new(timeout: ReceiveTimeoutSetting) -> Self {
+  pub(crate) const fn new(timeout: ReceiveTimeoutSetting) -> Self {
     Self { timeout, task: ReceiveTimeoutTask::Empty, version: 1 }
   }
 
   /// The setting the actor asked for last.
-  pub(crate) fn setting(&self) -> ReceiveTimeoutSetting {
+  pub(crate) const fn setting(&self) -> ReceiveTimeoutSetting {
     self.timeout
   }
 
   /// The version of the state, for the comparison across one handling.
-  pub(crate) fn version(&self) -> u32 {
+  pub(crate) const fn version(&self) -> u32 {
     self.version
   }
 
   /// The scheduled firing, when one is still to run.
-  pub(crate) fn scheduled(&self) -> Option<(Duration, Duration)> {
+  pub(crate) const fn scheduled(&self) -> Option<(Duration, Duration)> {
     match self.task {
       | ReceiveTimeoutTask::Scheduled { deadline, timeout } => Some((deadline, timeout)),
       | _ => None,
@@ -82,7 +82,7 @@ impl ReceiveTimeoutState {
 
   /// Records a new setting, as `setReceiveTimeout` does: the setting is
   /// replaced and the version advances; nothing is rescheduled here.
-  pub(crate) fn set_receive_timeout(&mut self, timeout: ReceiveTimeoutSetting) {
+  pub(crate) const fn set_receive_timeout(&mut self, timeout: ReceiveTimeoutSetting) {
     self.timeout = timeout;
     self.version = self.version.wrapping_add(1);
   }
@@ -98,7 +98,7 @@ impl ReceiveTimeoutState {
   /// Clears the scheduled firing without advancing the version, as
   /// `rescheduleReceiveTimeout` cancels `data.task` before it arms the
   /// next one, and only the arm that succeeds advances `version`.
-  pub(crate) fn clear_scheduled(&mut self) {
+  pub(crate) const fn clear_scheduled(&mut self) {
     if let ReceiveTimeoutTask::Scheduled { .. } = self.task {
       self.task = ReceiveTimeoutTask::Empty;
     }
@@ -150,7 +150,7 @@ impl ReceiveTimeoutState {
   /// Moves the scheduled firing to a new deadline, keeping its
   /// timeout. Used when the clock the deadline was measured on is
   /// replaced, so the firing keeps the remaining time it had.
-  pub(crate) fn move_deadline(&mut self, deadline: Duration) {
+  pub(crate) const fn move_deadline(&mut self, deadline: Duration) {
     if let ReceiveTimeoutTask::Scheduled { deadline: at, .. } = &mut self.task {
       *at = deadline;
     }
@@ -158,7 +158,7 @@ impl ReceiveTimeoutState {
 
   /// Marks the scheduled firing as fired: the deadline is gone and its
   /// message is in the mailbox, so one firing puts exactly one message.
-  pub(crate) fn mark_fired(&mut self) {
+  pub(crate) const fn mark_fired(&mut self) {
     self.task = ReceiveTimeoutTask::Fired;
   }
 }

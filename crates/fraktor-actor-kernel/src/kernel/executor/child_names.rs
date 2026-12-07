@@ -67,7 +67,7 @@ impl ChildNames {
     Self::encode(String::from("$$"), number)
   }
 
-  fn take(&mut self) -> u64 {
+  const fn take(&mut self) -> u64 {
     let number = self.next;
     self.next += 1;
     number

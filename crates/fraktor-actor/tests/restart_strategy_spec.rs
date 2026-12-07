@@ -84,7 +84,7 @@ impl Clock for ControlledClock {
 }
 
 // The original's `(List(classOf[Throwable]))` decider: restart every failure.
-fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
+const fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
   Directive::Restart
 }
 

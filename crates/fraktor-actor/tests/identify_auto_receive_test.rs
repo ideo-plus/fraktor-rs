@@ -45,7 +45,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
-fn no_message_window() -> Duration {
+const fn no_message_window() -> Duration {
   Duration::from_millis(100)
 }
 

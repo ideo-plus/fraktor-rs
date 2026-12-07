@@ -128,22 +128,22 @@ pub(crate) enum FileDescriptorReading {
 
 impl FileDescriptorReading {
   /// A failed open reading, holding `error`.
-  pub(crate) fn failed_open(error: io::Error) -> Self {
+  pub(crate) const fn failed_open(error: io::Error) -> Self {
     Self::Failed { banner_name: "FileDescriptorMetricSet$$anon$1", error: Mutex::new(Some(error)) }
   }
 
   /// A failed limit reading, holding `error`.
-  pub(crate) fn failed_max(error: io::Error) -> Self {
+  pub(crate) const fn failed_max(error: io::Error) -> Self {
     Self::Failed { banner_name: "FileDescriptorMetricSet$$anon$2", error: Mutex::new(Some(error)) }
   }
 
   /// A failed ratio reading, holding `error`.
-  pub(crate) fn failed_ratio(error: io::Error) -> Self {
+  pub(crate) const fn failed_ratio(error: io::Error) -> Self {
     Self::Failed { banner_name: "FileDescriptorRatioGauge", error: Mutex::new(Some(error)) }
   }
 
   /// The name the banner of a section headed by this reading uses.
-  fn banner_name(&self) -> &'static str {
+  const fn banner_name(&self) -> &'static str {
     match self {
       | Self::Open(_) => "FileDescriptorMetricSet$$anon$1",
       | Self::Max(_) => "FileDescriptorMetricSet$$anon$2",
@@ -178,19 +178,19 @@ pub(crate) struct ReportFailure {
 }
 
 impl ReportFailure {
-  fn gauge(error: io::Error) -> Self {
+  const fn gauge(error: io::Error) -> Self {
     Self { source: ReportErrorSource::Gauge, error, has_metric_failure: true }
   }
 
-  fn write(error: io::Error) -> Self {
+  const fn write(error: io::Error) -> Self {
     Self { source: ReportErrorSource::Write, error, has_metric_failure: false }
   }
 
-  fn flush(error: io::Error) -> Self {
+  const fn flush(error: io::Error) -> Self {
     Self { source: ReportErrorSource::Flush, error, has_metric_failure: false }
   }
 
-  fn formatting(error: io::Error) -> Self {
+  const fn formatting(error: io::Error) -> Self {
     Self { source: ReportErrorSource::Formatting, error, has_metric_failure: true }
   }
 }
@@ -205,7 +205,7 @@ pub struct ConsoleReporter {
 impl ConsoleReporter {
   /// Creates a reporter. `verbose` adds the percentile distribution of
   /// histograms to the report.
-  pub fn new(verbose: bool) -> Self {
+  pub const fn new(verbose: bool) -> Self {
     Self { verbose }
   }
 

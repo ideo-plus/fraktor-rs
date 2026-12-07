@@ -46,7 +46,7 @@ struct TreeNode {
 }
 
 impl TreeNode {
-  fn new(log: Arc<Mutex<Vec<(String, u32)>>>, identify_log: Arc<Mutex<Vec<(String, u64)>>>) -> Self {
+  const fn new(log: Arc<Mutex<Vec<(String, u32)>>>, identify_log: Arc<Mutex<Vec<(String, u64)>>>) -> Self {
     Self { log, identify_log }
   }
 }

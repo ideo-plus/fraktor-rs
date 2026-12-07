@@ -35,7 +35,7 @@ impl Scope {
   /// Mirrors `Scope.withFallback`: `Local` keeps itself and
   /// `NoScopeGiven` returns the other scope.
   #[must_use]
-  pub fn with_fallback(self, other: Scope) -> Scope {
+  pub const fn with_fallback(self, other: Scope) -> Scope {
     match self {
       | Scope::Local => self,
       | Scope::NoScopeGiven => other,

@@ -73,7 +73,7 @@ const SPEC_CLASS: &str = "org.apache.pekko.event.MarkerLoggingSpec";
 
 // Pekko's argument-less `expectMsgType` uses `single-expect-default`; the port
 // spells that wait out.
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 

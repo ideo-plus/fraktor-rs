@@ -335,7 +335,7 @@ impl Props {
   ///
   /// Mirrors `Props.routerConfig` narrowed to the record this port
   /// keeps.
-  pub fn router(&self) -> Option<&crate::kernel::actor::RouterConfig> {
+  pub const fn router(&self) -> Option<&crate::kernel::actor::RouterConfig> {
     self.router.as_ref()
   }
 
@@ -352,7 +352,7 @@ impl Props {
   }
 
   /// Returns the group router the recipe records, when one was set.
-  pub fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
+  pub const fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
     self.group_router.as_ref()
   }
 
@@ -370,7 +370,7 @@ impl Props {
     self
   }
 
-  pub(crate) fn router_from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
+  pub(crate) const fn router_from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
     self.from_config.as_ref()
   }
 
@@ -447,7 +447,7 @@ impl Props {
     (self.factory)(context)
   }
 
-  pub(crate) fn actor_log_class(&self) -> ActorLogClass {
+  pub(crate) const fn actor_log_class(&self) -> ActorLogClass {
     self.actor_log_class
   }
 }

@@ -78,7 +78,7 @@ impl SegmentLimits {
     Self { per_level: limits.to_vec(), total }
   }
 
-  fn segment_count(&self) -> usize {
+  const fn segment_count(&self) -> usize {
     self.per_level.len()
   }
 
@@ -86,11 +86,11 @@ impl SegmentLimits {
     self.per_level[level]
   }
 
-  fn total(&self) -> usize {
+  const fn total(&self) -> usize {
     self.total
   }
 
-  fn excess_over_total(&self, len: usize) -> usize {
+  const fn excess_over_total(&self, len: usize) -> usize {
     len.saturating_sub(self.total)
   }
 }
@@ -240,7 +240,7 @@ impl<A: Ord + Clone> SegmentedRecencyList<A> {
     self.limits = limits;
   }
 
-  fn take_sequence(&mut self) -> u64 {
+  const fn take_sequence(&mut self) -> u64 {
     let sequence = self.next_sequence;
     self.next_sequence += 1;
     sequence

@@ -82,7 +82,7 @@ pub struct ActorContext<'a> {
 }
 
 impl<'a> ActorContext<'a> {
-  pub(crate) fn new(
+  pub(crate) const fn new(
     self_ref: &'a ActorRef,
     sender: ActorRef,
     shared: &'a SharedTables,
@@ -893,11 +893,11 @@ struct RunningRestore {
 }
 
 impl RunningRestore {
-  fn new(stack: *mut BehaviorStack, running: Running) -> Self {
+  const fn new(stack: *mut BehaviorStack, running: Running) -> Self {
     Self { stack, running: Some(running) }
   }
 
-  fn running(&mut self) -> &mut Running {
+  const fn running(&mut self) -> &mut Running {
     self.running.as_mut().expect("the taken head is held until the delivery ends")
   }
 

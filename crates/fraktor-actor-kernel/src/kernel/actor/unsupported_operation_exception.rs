@@ -36,7 +36,7 @@ pub struct UnsupportedOperationException {
 
 impl UnsupportedOperationException {
   /// Creates the error with `message`.
-  pub fn new(message: String) -> Self {
+  pub const fn new(message: String) -> Self {
     Self { cause: message }
   }
 

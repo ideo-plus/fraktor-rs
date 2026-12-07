@@ -96,26 +96,26 @@ impl<T: 'static> Behavior<T> {
   /// Returns whether an actor with this behavior keeps running.
   ///
   /// Mirrors `Behavior.isAlive`.
-  pub fn is_alive(&self) -> bool {
+  pub const fn is_alive(&self) -> bool {
     !matches!(self.kind, Kind::Stopped)
   }
 
   /// Returns whether this is the `unhandled` behavior.
   ///
   /// Mirrors `Behavior.isUnhandled`.
-  pub fn is_unhandled(&self) -> bool {
+  pub const fn is_unhandled(&self) -> bool {
     matches!(self.kind, Kind::Unhandled)
   }
 
   /// Returns whether this is the `same` behavior.
-  pub fn is_same(&self) -> bool {
+  pub const fn is_same(&self) -> bool {
     matches!(self.kind, Kind::Same)
   }
 
   /// Returns whether this behavior is built by a factory when it starts.
   ///
   /// Mirrors `Behavior.isDeferred`.
-  pub fn is_deferred(&self) -> bool {
+  pub const fn is_deferred(&self) -> bool {
     matches!(self.kind, Kind::Deferred(_))
   }
 

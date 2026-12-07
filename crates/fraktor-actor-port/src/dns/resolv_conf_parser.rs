@@ -155,7 +155,7 @@ fn split_label(line: &str) -> (&str, &str) {
 // Java's `Character.isWhitespace`: `\t`, `\n`, `U+000B`, `U+000C`, `\r`,
 // `U+001C`..=`U+001F`, and the Unicode spaces that `char::is_whitespace` also
 // accepts except `U+00A0`, `U+2007`, `U+202F` and `U+0085`.
-fn is_java_whitespace(character: char) -> bool {
+const fn is_java_whitespace(character: char) -> bool {
   match character {
     | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{1C}'..='\u{1F}' => true,
     | '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}' => false,

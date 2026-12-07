@@ -30,17 +30,17 @@ pub(crate) struct CauseOrigin {
 
 impl CauseOrigin {
   /// The actor at `path`, named by `wrapper`.
-  pub(crate) fn new(path: ActorPath, wrapper: InitializationWrapper) -> Self {
+  pub(crate) const fn new(path: ActorPath, wrapper: InitializationWrapper) -> Self {
     Self { path, wrapper }
   }
 
   /// Returns the path of the actor.
-  pub(crate) fn path(&self) -> &ActorPath {
+  pub(crate) const fn path(&self) -> &ActorPath {
     &self.path
   }
 
   /// Returns the wrapper that names the actor.
-  pub(crate) fn wrapper(&self) -> InitializationWrapper {
+  pub(crate) const fn wrapper(&self) -> InitializationWrapper {
     self.wrapper
   }
 }

@@ -67,7 +67,7 @@ impl KnownOpsInTimespanTimer {
   /// Returns the expected number of operations.
   ///
   /// Mirrors `getCount`.
-  pub fn count(&self) -> i64 {
+  pub const fn count(&self) -> i64 {
     self.expected_ops
   }
 

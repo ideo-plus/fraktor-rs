@@ -30,12 +30,12 @@ pub struct AddRoutee {
 
 impl AddRoutee {
   /// Creates an `AddRoutee` command for `routee`.
-  pub fn new(routee: Routee) -> Self {
+  pub const fn new(routee: Routee) -> Self {
     Self { routee }
   }
 
   /// Returns a reference to the routee to add.
-  pub fn routee(&self) -> &Routee {
+  pub const fn routee(&self) -> &Routee {
     &self.routee
   }
 

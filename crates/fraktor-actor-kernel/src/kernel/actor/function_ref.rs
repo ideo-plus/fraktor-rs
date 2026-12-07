@@ -53,7 +53,7 @@ pub struct FunctionRef {
 }
 
 impl FunctionRef {
-  pub(crate) fn new(inner: ActorRef) -> Self {
+  pub(crate) const fn new(inner: ActorRef) -> Self {
     Self { inner }
   }
 

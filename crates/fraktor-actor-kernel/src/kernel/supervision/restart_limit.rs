@@ -27,22 +27,22 @@ pub struct RestartLimit(Option<u32>);
 impl RestartLimit {
   /// Creates a finite allowance. Every unsigned value is valid; zero denies
   /// the first request and positive values allow that many requests.
-  pub fn new(maximum: u32) -> Self {
+  pub const fn new(maximum: u32) -> Self {
     Self(Some(maximum))
   }
 
   /// Omits the maximum. A strategy with no time window allows every restart.
-  pub fn unlimited() -> Self {
+  pub const fn unlimited() -> Self {
     Self(None)
   }
 
   /// Returns the maximum, or `None` when this allowance omits one.
-  pub(crate) fn maximum(self) -> Option<u32> {
+  pub(crate) const fn maximum(self) -> Option<u32> {
     self.0
   }
 
   /// Returns whether this allowance omits a maximum.
-  pub(crate) fn is_unlimited(self) -> bool {
+  pub(crate) const fn is_unlimited(self) -> bool {
     self.0.is_none()
   }
 
@@ -53,7 +53,7 @@ impl RestartLimit {
 
   /// Returns whether the number of requests is within this allowance. An
   /// omitted maximum permits every count.
-  pub(crate) fn permits(self, requests: u32) -> bool {
+  pub(crate) const fn permits(self, requests: u32) -> bool {
     match self.0 {
       | Some(maximum) => requests <= maximum,
       | None => true,
@@ -63,7 +63,7 @@ impl RestartLimit {
   /// Returns the allowance Pekko's window algorithm applies inside a time
   /// range. Mirrors `retriesInWindowOkay(if (x.isDefined) x.get else 1, window)`:
   /// an omitted maximum becomes a single allowed restart per window.
-  pub(crate) fn for_window(self) -> Self {
+  pub(crate) const fn for_window(self) -> Self {
     match self.0 {
       | Some(maximum) => Self::new(maximum),
       | None => Self::new(1),

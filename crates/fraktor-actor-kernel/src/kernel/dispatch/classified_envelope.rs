@@ -34,12 +34,12 @@ pub struct ClassifiedEnvelope {
 
 impl ClassifiedEnvelope {
   /// Binds `envelope` to the `priority` its queue gave it.
-  pub fn new(envelope: Envelope, priority: MessagePriority) -> Self {
+  pub const fn new(envelope: Envelope, priority: MessagePriority) -> Self {
     Self { envelope, priority }
   }
 
   /// Returns the priority the queue gave the envelope.
-  pub fn priority(&self) -> MessagePriority {
+  pub const fn priority(&self) -> MessagePriority {
     self.priority
   }
 

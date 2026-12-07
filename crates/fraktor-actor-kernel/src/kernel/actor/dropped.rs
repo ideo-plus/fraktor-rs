@@ -45,7 +45,7 @@ impl Dropped {
   }
 
   /// Returns the message that was dropped.
-  pub fn message(&self) -> &Message {
+  pub const fn message(&self) -> &Message {
     &self.message
   }
 
@@ -56,12 +56,12 @@ impl Dropped {
 
   /// Returns the actor that sent the message, or `None` when it was sent
   /// without a sender.
-  pub fn sender(&self) -> Option<&ActorRef> {
+  pub const fn sender(&self) -> Option<&ActorRef> {
     self.sender.as_ref()
   }
 
   /// Returns the actor that dropped the message.
-  pub fn recipient(&self) -> &ActorRef {
+  pub const fn recipient(&self) -> &ActorRef {
     &self.recipient
   }
 }

@@ -31,7 +31,7 @@ pub struct Routees {
 
 impl Routees {
   /// Creates a `Routees` reply containing `routees`.
-  pub fn new(routees: Vec<Routee>) -> Self {
+  pub const fn new(routees: Vec<Routee>) -> Self {
     Self { routees }
   }
 

@@ -32,12 +32,12 @@ pub struct RemoveRoutee {
 
 impl RemoveRoutee {
   /// Creates a `RemoveRoutee` command for `routee`.
-  pub fn new(routee: Routee) -> Self {
+  pub const fn new(routee: Routee) -> Self {
     Self { routee }
   }
 
   /// Returns a reference to the routee to remove.
-  pub fn routee(&self) -> &Routee {
+  pub const fn routee(&self) -> &Routee {
     &self.routee
   }
 

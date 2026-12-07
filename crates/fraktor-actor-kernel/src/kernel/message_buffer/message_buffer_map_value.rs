@@ -44,7 +44,7 @@ impl<I, M, S> Default for MessageBufferMap<I, M, S> {
 impl<I: Ord, M, S> MessageBufferMap<I, M, S> {
   /// Creates an empty map.
   #[must_use]
-  pub fn new() -> Self {
+  pub const fn new() -> Self {
     Self { buffers: BTreeMap::new() }
   }
 

@@ -892,7 +892,7 @@ fn router_config(pool: PoolKind, head: Option<&str>) -> RouterConfig {
   }
 }
 
-fn all_pool_kinds() -> [PoolKind; 5] {
+const fn all_pool_kinds() -> [PoolKind; 5] {
   [
     PoolKind::RoundRobin,
     PoolKind::Broadcast,

@@ -278,7 +278,7 @@ struct Observed {
 }
 
 impl Row {
-  fn expected(&self) -> Observed {
+  const fn expected(&self) -> Observed {
     Observed {
       last_delivery: self.last_delivery,
       dead_letters: self.dead_letters,

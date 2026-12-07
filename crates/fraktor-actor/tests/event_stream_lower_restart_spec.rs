@@ -62,7 +62,7 @@ struct MyLog {
 }
 
 impl MyLog {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { destination: None }
   }
 }
@@ -90,11 +90,11 @@ impl Actor for MyLog {
   }
 }
 
-fn default_timeout() -> Duration {
+const fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
 
-fn one_second() -> Duration {
+const fn one_second() -> Duration {
   Duration::from_secs(1)
 }
 

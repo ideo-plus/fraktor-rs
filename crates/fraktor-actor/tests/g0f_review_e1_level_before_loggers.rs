@@ -46,7 +46,7 @@ struct ForwardingLogger {
 }
 
 impl ForwardingLogger {
-  fn new(destination: ActorRef) -> Self {
+  const fn new(destination: ActorRef) -> Self {
     Self { destination }
   }
 }
@@ -65,7 +65,7 @@ impl Actor for ForwardingLogger {
   }
 }
 
-fn wait() -> Duration {
+const fn wait() -> Duration {
   Duration::from_secs(1)
 }
 

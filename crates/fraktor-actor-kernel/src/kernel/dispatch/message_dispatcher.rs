@@ -35,7 +35,7 @@ pub struct MessageDispatcher {
 }
 
 impl MessageDispatcher {
-  pub(crate) fn new(id: String, throughput: Throughput) -> Self {
+  pub(crate) const fn new(id: String, throughput: Throughput) -> Self {
     Self { id, throughput }
   }
 
@@ -49,7 +49,7 @@ impl MessageDispatcher {
   /// Returns how many messages a mailbox of the dispatcher takes per run.
   ///
   /// Mirrors `MessageDispatcher.throughput`.
-  pub fn throughput(&self) -> Throughput {
+  pub const fn throughput(&self) -> Throughput {
     self.throughput
   }
 }

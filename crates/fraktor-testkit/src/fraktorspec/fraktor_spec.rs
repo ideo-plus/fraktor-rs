@@ -171,23 +171,23 @@ impl FraktorSpec {
   }
 
   /// Returns the actor system owned by this spec.
-  pub fn system(&self) -> &ActorSystem {
+  pub const fn system(&self) -> &ActorSystem {
     self.test_kit.system()
   }
 
   /// Returns the actor system owned by this spec, mutably.
-  pub fn system_mut(&mut self) -> &mut ActorSystem {
+  pub const fn system_mut(&mut self) -> &mut ActorSystem {
     self.test_kit.system_mut()
   }
 
   /// Returns the test kit of this spec, corresponding to the `TestKitBase` that
   /// the spec inherits.
-  pub fn test_kit_mut(&mut self) -> &mut TestKit {
+  pub const fn test_kit_mut(&mut self) -> &mut TestKit {
     &mut self.test_kit
   }
 
   /// Returns the test kit settings of the actor system.
-  pub fn test_kit_settings(&self) -> TestKitSettings {
+  pub const fn test_kit_settings(&self) -> TestKitSettings {
     self.test_kit.test_kit_settings()
   }
 

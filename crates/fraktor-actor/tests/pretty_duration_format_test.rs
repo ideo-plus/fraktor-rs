@@ -27,11 +27,11 @@ use core::{num::NonZeroUsize, time::Duration};
 
 use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 
-fn finite_nanos(nanos: u128) -> PrettyDurationInput {
+const fn finite_nanos(nanos: u128) -> PrettyDurationInput {
   PrettyDurationInput::Finite(Duration::from_nanos(nanos as u64))
 }
 
-fn precision(value: usize) -> NonZeroUsize {
+const fn precision(value: usize) -> NonZeroUsize {
   NonZeroUsize::new(value).expect("precision must be positive")
 }
 

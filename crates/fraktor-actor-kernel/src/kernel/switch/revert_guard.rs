@@ -35,12 +35,12 @@ pub(super) struct RevertGuard<'a> {
 }
 
 impl<'a> RevertGuard<'a> {
-  pub(super) fn new(on: &'a AtomicBool, from: bool) -> Self {
+  pub(super) const fn new(on: &'a AtomicBool, from: bool) -> Self {
     Self { on, from, armed: true }
   }
 
   /// Keeps the change: the state stays as the caller set it.
-  pub(super) fn defuse(&mut self) {
+  pub(super) const fn defuse(&mut self) {
     self.armed = false;
   }
 }

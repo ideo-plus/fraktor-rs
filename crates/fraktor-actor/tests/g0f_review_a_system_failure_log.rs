@@ -44,7 +44,7 @@ impl Actor for IgnoringActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 }
 
-fn fault_wait() -> Duration {
+const fn fault_wait() -> Duration {
   Duration::from_secs(3)
 }
 

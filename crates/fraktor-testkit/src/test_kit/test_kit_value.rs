@@ -70,17 +70,17 @@ impl TestKit {
   }
 
   /// Returns the actor system of the test.
-  pub fn system(&self) -> &ActorSystem {
+  pub const fn system(&self) -> &ActorSystem {
     &self.system
   }
 
   /// Returns the actor system of the test, mutably.
-  pub fn system_mut(&mut self) -> &mut ActorSystem {
+  pub const fn system_mut(&mut self) -> &mut ActorSystem {
     &mut self.system
   }
 
   /// Returns the settings of the test.
-  pub fn test_kit_settings(&self) -> TestKitSettings {
+  pub const fn test_kit_settings(&self) -> TestKitSettings {
     self.base.settings()
   }
 
@@ -126,12 +126,12 @@ impl TestKit {
 
   /// Clears the flag that tells a `within` scope its last wait was a
   /// no-message check.
-  pub(crate) fn reset_last_was_no_msg(&mut self) {
+  pub(crate) const fn reset_last_was_no_msg(&mut self) {
     self.base.reset_last_was_no_msg();
   }
 
   /// Returns whether the last wait was a no-message check.
-  pub(crate) fn last_was_no_msg(&self) -> bool {
+  pub(crate) const fn last_was_no_msg(&self) -> bool {
     self.base.last_was_no_msg()
   }
 
@@ -141,7 +141,7 @@ impl TestKit {
   }
 
   /// Returns the last message the test actor handed to a waiting method.
-  pub fn last_message(&self) -> Option<&ReceivedMessage> {
+  pub const fn last_message(&self) -> Option<&ReceivedMessage> {
     self.base.last_message()
   }
 

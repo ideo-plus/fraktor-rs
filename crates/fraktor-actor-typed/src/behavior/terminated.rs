@@ -36,7 +36,7 @@ impl Terminated {
   }
 
   /// Returns the actor that stopped.
-  pub fn actor_ref(&self) -> &ActorRef<Infallible> {
+  pub const fn actor_ref(&self) -> &ActorRef<Infallible> {
     &self.actor_ref
   }
 }

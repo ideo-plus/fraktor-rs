@@ -260,7 +260,7 @@ struct BusState {
 }
 
 impl BusState {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { channels: Vec::new(), subclass_links: Vec::new(), debug: false, notices_in_flight: 0 }
   }
 

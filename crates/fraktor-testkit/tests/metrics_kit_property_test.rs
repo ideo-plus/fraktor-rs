@@ -38,11 +38,11 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
-  fn new(seed: u64) -> Self {
+  const fn new(seed: u64) -> Self {
     Self { state: seed }
   }
 
-  fn next_u64(&mut self) -> u64 {
+  const fn next_u64(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -50,11 +50,11 @@ impl SplitMix64 {
     z ^ (z >> 31)
   }
 
-  fn below(&mut self, bound: usize) -> usize {
+  const fn below(&mut self, bound: usize) -> usize {
     (self.next_u64() % bound as u64) as usize
   }
 
-  fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+  const fn pick<T: Copy>(&mut self, items: &[T]) -> T {
     items[self.below(items.len())]
   }
 
@@ -85,7 +85,7 @@ fn ok<T>(result: Result<T, MetricsError>, seed: u64) -> T {
   result.unwrap_or_else(|error| panic!("seed {seed}: unexpected metrics error: {error}"))
 }
 
-fn same_f64(left: f64, right: f64) -> bool {
+const fn same_f64(left: f64, right: f64) -> bool {
   (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
 }
 
@@ -247,7 +247,7 @@ impl ReferenceLayout {
     i64::try_from(top).unwrap_or(i64::MAX)
   }
 
-  fn bucket_index(&self, value: u64) -> u32 {
+  const fn bucket_index(&self, value: u64) -> u32 {
     let leading_zero_count_base = 63 - self.sub_bucket_half_count_magnitude;
     leading_zero_count_base - (value | (self.sub_bucket_count - 1)).leading_zeros()
   }
@@ -349,7 +349,7 @@ enum Kind {
   KnownOpsInTimespanTimer,
 }
 
-fn kind_of(metric: &Metric) -> Option<Kind> {
+const fn kind_of(metric: &Metric) -> Option<Kind> {
   if matches!(metric, Metric::AveragingGauge(_)) {
     Some(Kind::AveragingGauge)
   } else if matches!(metric, Metric::HdrHistogram(_)) {
@@ -368,7 +368,7 @@ enum Entry {
 }
 
 impl Entry {
-  fn kind(&self) -> Kind {
+  const fn kind(&self) -> Kind {
     match self {
       | Entry::Gauge(..) => Kind::AveragingGauge,
       | Entry::Histogram(..) => Kind::HdrHistogram,

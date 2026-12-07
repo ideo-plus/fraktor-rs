@@ -55,7 +55,7 @@ pub(crate) enum SelectionPathElement {
 }
 
 impl SelectionPathElement {
-  fn as_str(&self) -> &str {
+  const fn as_str(&self) -> &str {
     match self {
       | Self::Parent => "..",
       | Self::ChildName(name) => name.as_str(),
@@ -136,18 +136,18 @@ impl ActorSelectionMessage {
   }
 
   /// Returns the message the delivery hands on.
-  pub(crate) fn message(&self) -> &Message {
+  pub(crate) const fn message(&self) -> &Message {
     &self.message
   }
 
   /// Returns the actor that sent the message.
-  pub(crate) fn sender(&self) -> &ActorRef {
+  pub(crate) const fn sender(&self) -> &ActorRef {
     &self.sender
   }
 
   /// Returns whether this selection has already fanned out across multiple
   /// wildcard branches.
-  pub(crate) fn wildcard_fan_out(&self) -> bool {
+  pub(crate) const fn wildcard_fan_out(&self) -> bool {
     self.wildcard_fan_out
   }
 }

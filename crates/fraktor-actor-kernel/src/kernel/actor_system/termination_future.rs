@@ -54,7 +54,7 @@ pub(crate) struct TerminationSlot {
 }
 
 impl TerminationSlot {
-  fn new() -> Self {
+  const fn new() -> Self {
     Self { outcome: None, wakers: Vec::new() }
   }
 
@@ -138,7 +138,7 @@ impl TerminationFuture {
 
   /// Returns the contexts whose blocking waits may drive the system.
   #[cfg(feature = "blocking-api")]
-  pub(crate) fn wait_drivers(&self) -> &Arc<WaitDrivers> {
+  pub(crate) const fn wait_drivers(&self) -> &Arc<WaitDrivers> {
     &self.wait_drivers
   }
 }

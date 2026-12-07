@@ -327,7 +327,7 @@ impl DispatchSettings {
     Ok(())
   }
 
-  fn default_mailbox_for(requirement: &MailboxRequirement) -> Option<&'static str> {
+  const fn default_mailbox_for(requirement: &MailboxRequirement) -> Option<&'static str> {
     match requirement {
       | MailboxRequirement::MultipleConsumer | MailboxRequirement::Semantics(MailboxSemantics::Unbounded) => {
         Some(UNBOUNDED_QUEUE)

@@ -128,7 +128,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Returns the reference that sends messages to this probe.
   ///
   /// Mirrors `TestProbe.ref`.
-  pub fn actor_ref(&self) -> &ActorRef<M> {
+  pub const fn actor_ref(&self) -> &ActorRef<M> {
     &self.reference
   }
 

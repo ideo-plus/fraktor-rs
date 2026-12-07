@@ -53,32 +53,32 @@ impl<'a> UriParts<'a> {
   }
 
   /// Returns the URI scheme.
-  pub(crate) fn scheme(&self) -> &'a str {
+  pub(crate) const fn scheme(&self) -> &'a str {
     self.scheme
   }
 
   /// Returns the user information preceding the host, if any.
-  pub(crate) fn user_info(&self) -> Option<&'a str> {
+  pub(crate) const fn user_info(&self) -> Option<&'a str> {
     self.user_info
   }
 
   /// Returns the host authority component.
-  pub(crate) fn host(&self) -> &'a str {
+  pub(crate) const fn host(&self) -> &'a str {
     self.host
   }
 
   /// Returns the port, if the authority carried one.
-  pub(crate) fn port(&self) -> Option<u16> {
+  pub(crate) const fn port(&self) -> Option<u16> {
     self.port
   }
 
   /// Returns the raw path beginning with `/`, or an empty string.
-  pub(crate) fn raw_path(&self) -> &'a str {
+  pub(crate) const fn raw_path(&self) -> &'a str {
     self.raw_path
   }
 
   /// Returns the raw fragment, which is not percent-decoded, if present.
-  pub(crate) fn raw_fragment(&self) -> Option<&'a str> {
+  pub(crate) const fn raw_fragment(&self) -> Option<&'a str> {
     self.raw_fragment
   }
 }
@@ -147,12 +147,12 @@ impl<'a> RelativeUriParts<'a> {
   }
 
   /// Returns the raw path, which is not percent-decoded.
-  pub(crate) fn raw_path(&self) -> &'a str {
+  pub(crate) const fn raw_path(&self) -> &'a str {
     self.raw_path
   }
 
   /// Returns the raw fragment, which is not percent-decoded, if present.
-  pub(crate) fn raw_fragment(&self) -> Option<&'a str> {
+  pub(crate) const fn raw_fragment(&self) -> Option<&'a str> {
     self.raw_fragment
   }
 }
@@ -195,7 +195,7 @@ fn is_user_info(info: &str) -> bool {
   info.bytes().all(is_user_info_byte)
 }
 
-fn is_user_info_byte(byte: u8) -> bool {
+const fn is_user_info_byte(byte: u8) -> bool {
   is_unreserved(byte)
     || byte == b';'
     || byte == b':'
@@ -296,7 +296,7 @@ fn is_raw_path(path: &str) -> bool {
   all_chars_or_escaped(path, |byte| byte == b'/' || is_path_char(byte))
 }
 
-fn is_path_char(byte: u8) -> bool {
+const fn is_path_char(byte: u8) -> bool {
   is_unreserved(byte)
     || byte == b':'
     || byte == b'@'
@@ -317,7 +317,7 @@ fn is_uric(text: &str) -> bool {
   all_chars_or_escaped(text, is_uric_char)
 }
 
-fn is_uric_char(byte: u8) -> bool {
+const fn is_uric_char(byte: u8) -> bool {
   is_unreserved(byte)
     || byte == b';'
     || byte == b'/'
@@ -333,7 +333,7 @@ fn is_uric_char(byte: u8) -> bool {
     || byte == b']'
 }
 
-fn is_unreserved(byte: u8) -> bool {
+const fn is_unreserved(byte: u8) -> bool {
   byte.is_ascii_alphanumeric()
     || byte == b'-'
     || byte == b'_'
@@ -388,7 +388,7 @@ fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
 
 /// Returns whether `c` is in the Unicode categories `Zs`, `Zl` or `Zp`, which
 /// `Character.isSpaceChar` tests. Only the non-ASCII ones reach this check.
-fn is_space_separator(c: char) -> bool {
+const fn is_space_separator(c: char) -> bool {
   matches!(
     c,
     '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'

@@ -94,7 +94,7 @@ pub(crate) struct WatchKey(u64, u32, usize);
 
 impl WatchKey {
   /// Builds the key of one watched actor.
-  pub(crate) fn new(id: u64, generation: u32, endpoint: usize) -> Self {
+  pub(crate) const fn new(id: u64, generation: u32, endpoint: usize) -> Self {
     Self(id, generation, endpoint)
   }
 }
@@ -106,7 +106,7 @@ pub(crate) enum TerminatedNotice {
 }
 
 impl TerminatedNotice {
-  pub(crate) fn is_queued(&self) -> bool {
+  pub(crate) const fn is_queued(&self) -> bool {
     matches!(self, Self::Queued(_))
   }
 
@@ -290,7 +290,7 @@ impl ActorCell {
   /// Returns the handle a test started this actor through, when one is
   /// attached.
   #[cfg(feature = "test-support")]
-  pub(crate) fn handle(&self) -> Option<&ActorHandle> {
+  pub(crate) const fn handle(&self) -> Option<&ActorHandle> {
     self.handle.as_ref()
   }
 
@@ -302,7 +302,7 @@ impl ActorCell {
   }
 
   /// Returns the key of the actor's entry in the executor.
-  pub(crate) fn key(&self) -> (u64, u32) {
+  pub(crate) const fn key(&self) -> (u64, u32) {
     self.self_ref.key()
   }
 
@@ -325,7 +325,7 @@ impl ActorCell {
 
   /// Returns the strategy the actor was started under.
   #[cfg(feature = "test-support")]
-  pub(crate) fn strategy(&self) -> &SupervisorStrategy {
+  pub(crate) const fn strategy(&self) -> &SupervisorStrategy {
     &self.strategy
   }
 
@@ -361,17 +361,17 @@ impl ActorCell {
   }
 
   /// Returns the DeathWatch state of this cell.
-  pub(crate) fn death_watch(&self) -> &DeathWatch {
+  pub(crate) const fn death_watch(&self) -> &DeathWatch {
     &self.local.death_watch
   }
 
   /// Returns the DeathWatch state of this cell to change.
-  pub(crate) fn death_watch_mut(&mut self) -> &mut DeathWatch {
+  pub(crate) const fn death_watch_mut(&mut self) -> &mut DeathWatch {
     &mut self.local.death_watch
   }
 
   /// Returns the stash and mailbox capacity limits of this cell.
-  pub(crate) fn capacities(&self) -> (CapacityLimit, CapacityLimit) {
+  pub(crate) const fn capacities(&self) -> (CapacityLimit, CapacityLimit) {
     self.local.capacities
   }
 
@@ -381,7 +381,7 @@ impl ActorCell {
   }
 
   /// Returns whether this cell has deferred stop-and-reply messages queued.
-  pub(crate) fn has_deferred_replies(&self) -> bool {
+  pub(crate) const fn has_deferred_replies(&self) -> bool {
     !self.local.deferred_replies.is_empty()
   }
 
@@ -407,7 +407,7 @@ impl ActorCell {
   }
 
   /// Returns the perpetrator recorded for this cell's current failure.
-  pub(crate) fn perpetrator(&self) -> Option<&ActorRef> {
+  pub(crate) const fn perpetrator(&self) -> Option<&ActorRef> {
     self.perpetrator.as_ref()
   }
 
@@ -417,7 +417,7 @@ impl ActorCell {
   }
 
   /// Takes the perpetrator recorded for this cell's current failure.
-  pub(crate) fn take_perpetrator(&mut self) -> Option<ActorRef> {
+  pub(crate) const fn take_perpetrator(&mut self) -> Option<ActorRef> {
     self.perpetrator.take()
   }
 
@@ -550,19 +550,19 @@ impl ActorCell {
   /// `post_stop` for the stop a later decision may send. The state is not
   /// cleared by a later successful restart or by the clearing of the
   /// ordinary failure record.
-  pub(crate) fn is_failed_fatally(&self) -> bool {
+  pub(crate) const fn is_failed_fatally(&self) -> bool {
     self.failed_fatally
   }
 
   /// Records that a restart of this cell failed in its recipe or in
   /// `post_restart`.
-  pub(crate) fn mark_failed_fatally(&mut self) {
+  pub(crate) const fn mark_failed_fatally(&mut self) {
     self.failed_fatally = true;
   }
 
   /// Returns whether the start of this cell failed: the mark that there
   /// is no instance, which a retry of the start clears.
-  pub(crate) fn has_failed_start(&self) -> bool {
+  pub(crate) const fn has_failed_start(&self) -> bool {
     self.failed_start
   }
 
@@ -578,7 +578,7 @@ impl ActorCell {
   }
 
   /// Records that the start failed.
-  pub(crate) fn record_start_failure(&mut self) {
+  pub(crate) const fn record_start_failure(&mut self) {
     self.failed_start = true;
   }
 

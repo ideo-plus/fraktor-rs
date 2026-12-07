@@ -40,19 +40,19 @@ impl SpawnedAnonymous {
   }
 
   /// Records that the child `child` runs `behavior`.
-  pub(crate) fn of(behavior: ChildBehavior, child: ActorRef<Infallible>) -> Self {
+  pub(crate) const fn of(behavior: ChildBehavior, child: ActorRef<Infallible>) -> Self {
     Self { behavior, child: Some(child) }
   }
 
   /// Returns the behavior the child runs.
-  pub fn behavior(&self) -> &ChildBehavior {
+  pub const fn behavior(&self) -> &ChildBehavior {
     &self.behavior
   }
 
   /// Returns the reference of the child, when the effect was recorded.
   ///
   /// Mirrors `SpawnedAnonymous.ref`, which is `null` in an expected effect.
-  pub fn child_ref(&self) -> Option<&ActorRef<Infallible>> {
+  pub const fn child_ref(&self) -> Option<&ActorRef<Infallible>> {
     self.child.as_ref()
   }
 }

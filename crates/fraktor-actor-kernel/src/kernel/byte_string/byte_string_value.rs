@@ -115,7 +115,7 @@ impl ByteChunk {
     Self::over(self.bytes.clone(), self.start + start, len)
   }
 
-  pub(crate) fn len(&self) -> usize {
+  pub(crate) const fn len(&self) -> usize {
     self.len
   }
 
@@ -139,7 +139,7 @@ impl ByteString {
   ///
   /// Corresponds to Pekko's `ByteString.empty`.
   #[must_use]
-  pub fn empty() -> Self {
+  pub const fn empty() -> Self {
     Self { chunks: Vec::new() }
   }
 
@@ -187,7 +187,7 @@ impl ByteString {
 
   // Takes over `chunks` without copying or filtering; the caller passes only
   // non-empty chunks, so the byte string keeps its invariant.
-  pub(crate) fn from_chunks(chunks: Vec<ByteChunk>) -> Self {
+  pub(crate) const fn from_chunks(chunks: Vec<ByteChunk>) -> Self {
     Self { chunks }
   }
 
@@ -351,7 +351,7 @@ impl ByteString {
   ///
   /// Corresponds to Pekko's `isEmpty`.
   #[must_use]
-  pub fn is_empty(&self) -> bool {
+  pub const fn is_empty(&self) -> bool {
     self.chunks.is_empty()
   }
 

@@ -101,43 +101,43 @@ impl DefaultResizer {
 
   /// The lower bound of the pool size.
   #[must_use]
-  pub fn lower_bound(&self) -> u32 {
+  pub const fn lower_bound(&self) -> u32 {
     self.lower_bound
   }
 
   /// The upper bound of the pool size.
   #[must_use]
-  pub fn upper_bound(&self) -> u32 {
+  pub const fn upper_bound(&self) -> u32 {
     self.upper_bound
   }
 
   /// The pressure threshold.
   #[must_use]
-  pub fn pressure_threshold(&self) -> i32 {
+  pub const fn pressure_threshold(&self) -> i32 {
     self.pressure_threshold
   }
 
   /// The ramp-up rate.
   #[must_use]
-  pub fn rampup_rate(&self) -> f64 {
+  pub const fn rampup_rate(&self) -> f64 {
     self.rampup_rate
   }
 
   /// The backoff threshold.
   #[must_use]
-  pub fn backoff_threshold(&self) -> f64 {
+  pub const fn backoff_threshold(&self) -> f64 {
     self.backoff_threshold
   }
 
   /// The backoff rate.
   #[must_use]
-  pub fn backoff_rate(&self) -> f64 {
+  pub const fn backoff_rate(&self) -> f64 {
     self.backoff_rate
   }
 
   /// The number of messages between resizes.
   #[must_use]
-  pub fn messages_per_resize(&self) -> u32 {
+  pub const fn messages_per_resize(&self) -> u32 {
     self.messages_per_resize
   }
 
@@ -147,7 +147,7 @@ impl DefaultResizer {
   /// lower 1, upper 10, pressure 1, rampup 0.2, backoff threshold 0.3,
   /// backoff rate 0.1, messages per resize 10.
   #[must_use]
-  pub fn defaults() -> Self {
+  pub const fn defaults() -> Self {
     Self {
       lower_bound: 1,
       upper_bound: 10,
