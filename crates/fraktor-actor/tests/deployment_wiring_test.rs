@@ -287,10 +287,15 @@ fn consistent_hashing(router: RouterSelection) -> DeploymentSection {
   }
 }
 
+/// Creates `props` under `name` and returns the panic's message, or `None`
+/// when the creation returned. A creation that returned must have succeeded.
 fn creation_panic(system: &mut ActorSystem, props: Props, name: &str) -> Option<String> {
   let outcome = catch_unwind(AssertUnwindSafe(|| system.try_actor_of(props, Some(name))));
   match outcome {
-    | Ok(_) => None,
+    | Ok(created) => {
+      assert!(created.is_ok(), "the creation of {name} was refused: {created:?}");
+      None
+    },
     | Err(payload) => Some(
       payload
         .downcast_ref::<String>()
