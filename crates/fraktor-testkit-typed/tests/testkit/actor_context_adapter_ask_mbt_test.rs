@@ -317,21 +317,39 @@ fn actor_context_adapter_ask_replays_the_selected_runs() {
   }
 }
 
-#[test]
-fn actor_context_adapter_ask_rejects_keeping_first_adapter() {
-  let runs = runs(include_str!("actor_context_adapter_ask_keeps_first_adapter_traces.json"));
-  for (name, rows) in runs {
-    assert!(replay(&rows).is_err(), "mutant run {name} (keeps_first_adapter) must diverge from real BehaviorTestKit");
+/// Replays each run of a mutant and requires it to diverge first at the step
+/// the mutant changes, so a diverging step elsewhere does not count.
+fn assert_rejected_at(json: &str, mutant: &str, expected: &[(&str, &str)]) {
+  let runs = runs(json);
+  let names: Vec<&str> = expected.iter().map(|(run, _)| *run).collect();
+  assert_eq!(runs.keys().map(String::as_str).collect::<Vec<_>>(), names);
+  for (run, step) in expected {
+    match replay(&runs[*run]) {
+      | Ok(()) => panic!("mutant run {run} ({mutant}) must diverge from the real BehaviorTestKit"),
+      | Err(diverged) => assert_eq!(diverged.step, *step, "mutant run {run} ({mutant}) diverged elsewhere"),
+    }
   }
 }
 
 #[test]
+fn actor_context_adapter_ask_rejects_keeping_first_adapter() {
+  // Registering `A` again replaces the adapter; the mutant keeps the first one.
+  assert_rejected_at(
+    include_str!("actor_context_adapter_ask_keeps_first_adapter_traces.json"),
+    "keeps_first_adapter",
+    &[("messageAdapterOverwriteTest", "step 3 (registerMessageAdapter(\"A\"))")],
+  );
+}
+
+#[test]
 fn actor_context_adapter_ask_rejects_allowing_double_complete() {
-  let runs = runs(include_str!("actor_context_adapter_ask_allows_double_complete_traces.json"));
-  for (name, rows) in runs {
-    assert!(
-      replay(&rows).is_err(),
-      "mutant run {name} (allows_double_complete) must diverge from real BehaviorTestKit"
-    );
-  }
+  // A second completion of an ask panics; the mutant counts it as completed.
+  assert_rejected_at(
+    include_str!("actor_context_adapter_ask_allows_double_complete_traces.json"),
+    "allows_double_complete",
+    &[
+      ("askRespondAndRejectDoubleCompleteTest", "step 3 (rejectDoubleCompleteAsk(1))"),
+      ("askTimeoutAndZeroTimeoutRejectedTest", "step 4 (rejectDoubleCompleteAsk(1))"),
+    ],
+  );
 }
