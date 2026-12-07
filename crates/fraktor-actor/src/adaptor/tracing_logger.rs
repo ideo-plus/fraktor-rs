@@ -56,10 +56,13 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   and the `Throwable`.
 /// - The fields `pekkoSource`, `sourceActorSystem` and `pekkoAddress`, and one
 ///   field for each entry of the event's diagnostic context, carry what
-///   Pekko puts in SLF4J's MDC under the same names. A context entry named
-///   like one of these three replaces it, as Pekko puts the context last. A
-///   context entry named `message`, `marker` or `cause` is a second field of
-///   that name, since SLF4J keeps the MDC apart from the message. Pekko
+///   Pekko puts in SLF4J's MDC under the same names. Pekko puts the marker's
+///   properties first, these three next and the context last, so each name
+///   has one value: a context entry named like one of these three replaces
+///   it, and one of these three replaces a marker property of its name. A
+///   marker property or context entry named `message`, `marker` or `cause`
+///   is a second field of that name, in the fallback event too, since SLF4J
+///   keeps the MDC apart from the message, the marker and the cause. Pekko
 ///   writes each MDC value with `String.valueOf`; a string value (`String`,
 ///   `&'static str`, or one of them in `Some`) is its text here, the `None`
 ///   of `Option<String>` or `Option<&'static str>` in place of Pekko's `null`
