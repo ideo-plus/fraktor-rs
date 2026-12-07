@@ -1,0 +1,61 @@
+//! The iterator of a bounded blocking queue.
+
+use alloc::vec::Vec;
+
+use super::{backing_queue::BackingQueue, blocking_queue::BoundedBlockingQueue};
+
+/// Iterates over copies of the elements a [`BoundedBlockingQueue`] held when
+/// [`iterator`](BoundedBlockingQueue::iterator) made it, the iterator of
+/// Pekko's `BoundedBlockingQueue`. It does not see later changes to the
+/// queue.
+pub struct BoundedBlockingQueueIterator<'a, E, B> {
+  queue: &'a BoundedBlockingQueue<E, B>,
+  elements: Vec<E>,
+  at: usize,
+  last: Option<usize>,
+}
+
+impl<'a, E, B: BackingQueue<E>> BoundedBlockingQueueIterator<'a, E, B> {
+  pub(super) const fn new(queue: &'a BoundedBlockingQueue<E, B>, elements: Vec<E>) -> Self {
+    Self { queue, elements, at: 0, last: None }
+  }
+
+  /// Returns whether [`next`](Iterator::next) has another element
+  /// (`hasNext`).
+  #[must_use]
+  pub fn has_next(&self) -> bool {
+    self.at < self.elements.len()
+  }
+
+  /// Removes from the queue the element that `next` returned last, if the
+  /// queue still holds an element equal to it, and wakes a caller waiting for
+  /// room when it removed one (`remove`). Pekko removes the element that is
+  /// the same object; Rust elements are values, so this removes the first
+  /// element equal to it.
+  ///
+  /// # Panics
+  ///
+  /// Panics, as Pekko throws `IllegalStateException`, when `next` has not
+  /// returned an element since the iterator was made or since the last
+  /// `remove`.
+  pub fn remove(&mut self)
+  where
+    E: PartialEq,
+  {
+    let Some(last) = self.last.take() else {
+      panic!("IllegalStateException: remove() without a next() before it");
+    };
+    self.queue.remove_iterated(&self.elements[last]);
+  }
+}
+
+impl<E: Clone, B> Iterator for BoundedBlockingQueueIterator<'_, E, B> {
+  type Item = E;
+
+  fn next(&mut self) -> Option<E> {
+    let element = self.elements.get(self.at)?.clone();
+    self.last = Some(self.at);
+    self.at += 1;
+    Some(element)
+  }
+}
