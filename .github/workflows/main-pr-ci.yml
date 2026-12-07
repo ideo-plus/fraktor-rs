@@ -64,10 +64,12 @@ jobs:
           FULL_CHECK: ${{ needs.ci.outputs.full-check }}
           QUINT_SPECS: ${{ needs.ci.outputs.quint-specs }}
         # A PR to main runs only fast static checks in `check` and skips the
-        # heavy secondary jobs (#1722); the merge group run must run the full
-        # check through syn_checker and choose quint's spec and fixture parts,
-        # and CI_RESULT above requires every job to pass before main moves
-        # (#1457, #1722).
+        # heavy secondary jobs (#1722). A merge group run must run the full
+        # check through syn_checker (#1722), and quint's spec and fixture parts
+        # unless the group's change has no Quint input (quint-specs=unchanged,
+        # #1786); the gate says so. CI_RESULT above requires every job that
+        # ran to pass before main moves (#1457). The push to main runs every
+        # part again as the net.
         run: |
           if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
             printf 'Required CI returned workflow=%s, check=%s\n' \
@@ -76,8 +78,16 @@ jobs:
           fi
           printf 'event=%s full-check=%s quint-specs=%s\n' \
             "$EVENT" "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}"
-          if [[ "$EVENT" == merge_group && ( "$FULL_CHECK" != true || "$QUINT_SPECS" != true ) ]]; then
-            printf 'A merge group run must run the full check and quint specs/fixtures: full-check=%s quint-specs=%s\n' \
-              "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}" >&2
+          if [[ "$EVENT" == merge_group && "$FULL_CHECK" != true ]]; then
+            printf 'A merge group run must run the full check: full-check=%s\n' "${FULL_CHECK:-<missing>}" >&2
+            exit 1
+          fi
+          if [[ "$EVENT" == merge_group && "$QUINT_SPECS" == unchanged ]]; then
+            reason='The merge group changes no Quint input, so quint (specs) and (fixtures) did not run; the push to main runs them.'
+            printf '::notice::%s\n' "$reason"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"; fi
+          elif [[ "$EVENT" == merge_group && "$QUINT_SPECS" != true ]]; then
+            printf 'A merge group run must run quint specs and fixtures: quint-specs=%s\n' \
+              "${QUINT_SPECS:-<missing>}" >&2
             exit 1
           fi

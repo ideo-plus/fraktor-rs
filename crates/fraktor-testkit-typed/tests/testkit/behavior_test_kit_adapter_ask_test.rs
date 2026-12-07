@@ -115,3 +115,40 @@ fn spawn_message_adapter_delivers_adapted_message_to_self_inbox() {
   assert_eq!(testkit.log_entries().len(), 1);
   assert_eq!(testkit.log_entries()[0].message(), "adapted:42");
 }
+
+/// Adapters a child makes while it starts (in `setup`) send to the child's own
+/// inbox, which its test kit reads after the start: Pekko's adapters send to the
+/// context's `self` (`ActorContextImpl.scala:316-333`).
+#[test]
+fn adapters_a_child_makes_while_it_starts_reach_the_childs_inbox() {
+  let reply_to = TestInbox::<(ActorRef<u32>, ActorRef<u8>)>::new();
+  let reply_ref = reply_to.actor_ref().clone();
+  let mut testkit = BehaviorTestKit::new(Behaviors::receive(move |context, _msg: String| {
+    let reply_ref = reply_ref.clone();
+    context.spawn(
+      Behaviors::setup(move |context| {
+        let spawned = context.spawn_message_adapter(|n: u32| format!("spawned:{n}"));
+        let registered = context.message_adapter(|n: u8| format!("registered:{n}"));
+        reply_ref.tell((spawned, registered));
+        Behaviors::receive(|context, msg: String| {
+          context.log().info(&msg);
+          Behaviors::same()
+        })
+      }),
+      "child",
+    );
+    Behaviors::same()
+  }));
+
+  testkit.run("spawn".to_owned());
+  let child = testkit.child_inbox_named::<String>("child").actor_ref().clone();
+  let (spawned, registered) = reply_to.receive_message();
+  spawned.tell(1);
+  registered.tell(2);
+
+  let child_kit = testkit.child_test_kit(&child);
+  child_kit.run_one();
+  child_kit.run_one();
+  let logged: Vec<String> = child_kit.log_entries().iter().map(|entry| entry.message().to_owned()).collect();
+  assert_eq!(logged, ["spawned:1", "registered:2"]);
+}

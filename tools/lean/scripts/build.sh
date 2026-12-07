@@ -6,18 +6,19 @@
 #   build.sh charon <args>          .aeneas/charon (or $AENEAS_DIR/charon) in the current directory
 #   build.sh aeneas <args>          .aeneas/aeneas (or $AENEAS_DIR/aeneas) in the current directory
 #   build.sh run <command> <args>   any other Lean command, e.g. `build.sh run python3 syn-check/mutants.py`
-#   build.sh in-ticket              exits 0 inside an exclusive heavy-queue ticket or on GitHub Actions, else 1
+#   build.sh in-ticket              exits 0 inside a lean or exclusive heavy-queue ticket or on GitHub Actions, else 1
 #
-# Every entry goes through `heavy-queue run --exclusive --` (the machine-wide queue,
-# j5ik2o/heavy-queue): one Lean run on the whole Mac at a time, nothing else beside it. Inside an
-# exclusive ticket, or on GitHub Actions, the command runs as it is. LEAN_NUM_THREADS defaults to 4.
+# Every entry goes through `heavy-queue run --kind lean --` (the machine-wide queue,
+# j5ik2o/heavy-queue): one Lean run on the whole Mac at a time, while tickets of other kinds and
+# plain tickets run beside it. Inside a lean ticket or an exclusive one (a measurement), or on
+# GitHub Actions, the command runs as it is. LEAN_NUM_THREADS defaults to 4.
 #
 # There is no exception outside the queue, not even `lake env lean` on one file: after the Mac's
 # kernel panic of 2026-12-07 12:44 JST, the 元帥 removed it. It comes back only when one run's
 # count of open files is measured and shown to stay within a tenth of kern.maxfiles (491,520) even
 # when runs overlap, and the 元帥 accepts that.
 #
-# HeavyQueueGuard.lean and lakefile.lean stop Lean that does not run inside an exclusive ticket.
+# HeavyQueueGuard.lean and lakefile.lean stop Lean that does not run inside a lean or exclusive ticket.
 set -euo pipefail
 unset CDPATH
 
@@ -30,13 +31,14 @@ usage() {
   exit 2
 }
 
-# heavy-queue's exclusive ticket for this process: heavy-queue sets HEAVY_QUEUE_HELD, writes
-# "exclusive": true into the ticket for `run --exclusive`, and removes the ticket and its .started
-# marker when the command ends.
+# heavy-queue's lean or exclusive ticket for this process: heavy-queue sets HEAVY_QUEUE_HELD,
+# writes "kind": "lean" into the ticket for `run --kind lean` and "exclusive": true for
+# `run --exclusive`, and removes the ticket and its .started marker when the command ends.
 in_ticket() {
   [ "${GITHUB_ACTIONS:-}" = true ] && return 0
   local ticket="${HEAVY_QUEUE_HELD:-}"
-  [ -n "$ticket" ] && [ -f "$ticket" ] && [ -f "$ticket.started" ] && grep -q '"exclusive": true' "$ticket"
+  [ -n "$ticket" ] && [ -f "$ticket" ] && [ -f "$ticket.started" ] || return 1
+  grep -q '"kind": "lean"' "$ticket" || grep -q '"exclusive": true' "$ticket"
 }
 
 heavy_queue() {
@@ -50,13 +52,13 @@ heavy_queue() {
   fi
 }
 
-# Run "$@" inside an exclusive ticket: as it is when already inside one, else through heavy-queue.
-# Inside a shared ticket heavy-queue refuses --exclusive and says to put it on the outer run.
+# Run "$@" inside a lean ticket: as it is when already inside a lean or exclusive one, else through
+# heavy-queue. Inside a plain ticket or one of another kind heavy-queue refuses --kind lean (exit 2).
 queued() {
   if in_ticket; then
     exec "$@"
   fi
-  exec "$(heavy_queue)" run --exclusive -- "$@"
+  exec "$(heavy_queue)" run --kind lean -- "$@"
 }
 
 [ $# -ge 1 ] || usage

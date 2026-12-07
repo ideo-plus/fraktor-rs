@@ -112,7 +112,7 @@ struct RecordedError {
 fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<RecordedError>>> {
   let errors = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&errors);
-  let probe = system.function_ref("error-probe", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("error-probe", move |_: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<LogError>() {
       recorded.lock().unwrap().push(RecordedError {
         source: error.log_source().to_string(),
@@ -985,7 +985,7 @@ fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
   let dead_letters = Arc::new(AtomicUsize::new(0));
   let probe = system.function_ref("dead-letter-probe", {
     let dead_letters = Arc::clone(&dead_letters);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some() {
         dead_letters.fetch_add(1, Ordering::AcqRel);
       }

@@ -60,6 +60,11 @@ path = "tests/tracing_logger_callsite_limit_test.rs"
 required-features = ["tracing"]
 
 [[test]]
+name = "tracing_logger_marker_replay_test"
+path = "tests/tracing_logger_marker_replay_test.rs"
+required-features = ["tracing"]
+
+[[test]]
 name = "tracing_logger_test"
 path = "tests/tracing_logger_test.rs"
 required-features = ["tracing"]

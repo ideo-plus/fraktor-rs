@@ -174,8 +174,8 @@ impl World {
       let mut guard = shared.lock().expect("the shared system");
       let system = guard.as_mut().expect("the shared system");
       let worker = system.actor_of(Props::new(|| Idle));
-      let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
-      let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+      let first = system.function_ref("first", |_: Option<&ActorRef>, _: Message| {});
+      let second = system.function_ref("second", |_: Option<&ActorRef>, _: Message| {});
       (system.downgrade(), worker, first, second, system.when_terminated())
     };
     weak.run_until_idle();

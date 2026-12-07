@@ -145,7 +145,7 @@ impl Replay {
     let supervisor = system.actor_of(Props::empty());
     let history = Arc::new(Mutex::new(History::default()));
     let replies = Arc::clone(&history);
-    let probe = system.function_ref("replies", move |_: &ActorRef, message: Message| {
+    let probe = system.function_ref("replies", move |_: Option<&ActorRef>, message: Message| {
       replies.lock().replies.push(*message.downcast_ref::<i64>().expect("the child replies with its attempt"));
     });
     system.run_until_idle();

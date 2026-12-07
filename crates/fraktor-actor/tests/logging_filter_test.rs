@@ -39,7 +39,7 @@ type Seen = Arc<Mutex<Vec<String>>>;
 fn record_info_and_warning(spec: &mut FraktorSpec) -> Seen {
   let seen: Seen = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = spec.system_mut().function_ref("log-recorder", move |_sender: &ActorRef, message: Message| {
+  let listener = spec.system_mut().function_ref("log-recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(info) = message.downcast_ref::<Info>() {
       sink.lock().unwrap().push(format!("info:{}", info.message()));
     } else if let Some(warning) = message.downcast_ref::<Warning>() {
@@ -138,11 +138,12 @@ fn a_stream_made_directly_publishes_no_level_until_one_is_set() {
   let mut spec = FraktorSpec::new("LoggingFilterNoLevel");
   let seen: Seen = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = spec.system_mut().function_ref("direct-recorder", move |_sender: &ActorRef, message: Message| {
-    if let Some(warning) = message.downcast_ref::<Warning>() {
-      sink.lock().unwrap().push(format!("warning:{}", warning.message()));
-    }
-  });
+  let listener =
+    spec.system_mut().function_ref("direct-recorder", move |_sender: Option<&ActorRef>, message: Message| {
+      if let Some(warning) = message.downcast_ref::<Warning>() {
+        sink.lock().unwrap().push(format!("warning:{}", warning.message()));
+      }
+    });
   let stream = EventStream::new(spec.system().downgrade(), false);
   assert!(stream.subscribe(Some(listener), EventClass::of::<Warning>()));
   let log = publisher(&stream);
@@ -168,7 +169,7 @@ fn a_marker_adapter_asks_the_stream_level() {
   let stream = spec.system().event_stream();
   stream.set_log_level(LogLevel::Warning);
   let marked = LogMarkerAdapter::new(stream.clone(), "LoggingFilterTest", LogClass::new(0));
-  marked.info(LogMarker::Security, "below the level");
+  marked.info(LogMarker::security(), "below the level");
   publisher(&stream).log::<&str>(LogLevel::Warning, "the end", &[]);
 
   assert_eq!(await_seen(&mut spec, &seen, "warning:the end"), ["warning:the end"]);

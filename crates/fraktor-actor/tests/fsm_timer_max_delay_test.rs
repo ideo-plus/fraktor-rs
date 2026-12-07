@@ -112,7 +112,7 @@ impl World {
     system.set_clock(Arc::new(clock.clone()));
     let log: Log = Log::default();
     let replies = log.clone();
-    let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {
+    let tester = system.function_ref("tester", move |_: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(format!("tester {text}"));
       }

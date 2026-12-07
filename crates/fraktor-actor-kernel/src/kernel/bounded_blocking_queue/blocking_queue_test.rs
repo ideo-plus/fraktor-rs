@@ -24,7 +24,10 @@ use std::{
 use fraktor_actor_port::{ConditionTicket, QueueCondition};
 
 use super::BoundedBlockingQueue;
-use crate::kernel::{bounded_blocking_queue::DrainTarget, sync::SpinLockFactory};
+use crate::kernel::{
+  bounded_blocking_queue::{DrainTarget, Tagged},
+  sync::SpinLockFactory,
+};
 
 // A condition for calls that never wait.
 struct NeverWaits;
@@ -47,7 +50,7 @@ impl QueueCondition for NeverWaits {
   fn signal_all(&self) {}
 }
 
-type Queue = BoundedBlockingQueue<u32, VecDeque<u32>>;
+type Queue = BoundedBlockingQueue<u32, VecDeque<Tagged<u32>>>;
 
 fn queue(capacity: usize) -> Queue {
   BoundedBlockingQueue::with_conditions(

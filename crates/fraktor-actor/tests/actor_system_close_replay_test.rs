@@ -105,7 +105,7 @@ fn closing(name: &str, limit: Duration) -> Closing {
     .with_setup(CoordinatedShutdownSettings::defaults().with_close_actor_system_timeout(limit));
   let mut system = ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup);
   let system_guardian = system.resolve_actor_ref(&system.dead_letters().path().parent().with_child("system"));
-  let holder = system.function_ref("holder", |_: &ActorRef, _: Message| {});
+  let holder = system.function_ref("holder", |_: Option<&ActorRef>, _: Message| {});
   let (notifier, notified) = mpsc::channel();
   let hook = system
     .downgrade()

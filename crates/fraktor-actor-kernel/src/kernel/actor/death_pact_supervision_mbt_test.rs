@@ -250,7 +250,7 @@ impl World {
     let recorded: Recorded = Arc::new(Mutex::new(Effects::default()));
 
     let sink = recorded.clone();
-    let events = system.function_ref("death-pact-events", move |_: &ActorRef, message: Message| {
+    let events = system.function_ref("death-pact-events", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<UnhandledMessage>() {
         sink.lock().unhandled += 1;
       } else if let Some(error) = message.downcast_ref::<Error>() {

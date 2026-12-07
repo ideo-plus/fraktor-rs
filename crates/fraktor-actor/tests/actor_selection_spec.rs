@@ -17,12 +17,12 @@
 // Ported from Pekko (Apache Pekko, actor-tests):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala
 //   (Pekko v2.0.0)
-// The case map is docs/goals/issue-1269-selection-death-watch-specs.md. The
-// cases that build `ActorSelection(anchorRef, path)` from any anchor are not
-// ported yet (#1306).
+// The case map is docs/goals/issue-1269-selection-death-watch-specs.md.
 
 use core::any::Any;
+use core::hash::{Hash, Hasher};
 use core::time::Duration;
+use std::collections::hash_map::DefaultHasher;
 use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::{
@@ -445,6 +445,24 @@ fn an_actor_context_returns_dead_letters_or_actor_identity_none_for_non_existing
 
 // --- "An ActorSelection must" ---
 
+fn hash_of<T: Hash>(value: &T) -> u64 {
+  let mut hasher = DefaultHasher::new();
+  value.hash(&mut hasher);
+  hasher.finish()
+}
+
+// "send messages directly"
+#[test]
+fn an_actor_selection_sends_messages_directly() {
+  let mut f = Fixture::new();
+  let dead_letters = f.spec.system().dead_letters();
+  ActorSelection::from_path(f.c1.clone(), "").tell(GetSender(f.spec.test_actor()), dead_letters.clone());
+  assert_eq!(f.spec.expect_msg_type::<ActorRef>(), dead_letters);
+  let last_sender = f.spec.test_kit_mut().last_message().expect("a message arrived").sender().clone();
+  assert_eq!(last_sender, f.c1);
+  f.spec.terminate();
+}
+
 // "send messages to string path"
 #[test]
 fn an_actor_selection_sends_messages_to_string_path() {
@@ -477,6 +495,45 @@ fn an_actor_selection_sends_messages_to_actor_path() {
   f.spec.terminate();
 }
 
+// "send messages with correct sender"
+#[test]
+fn an_actor_selection_sends_messages_with_correct_sender() {
+  let mut f = Fixture::new();
+  let test_actor = f.spec.test_actor();
+  let (c1, c2, c21) = (f.c1.clone(), f.c2.clone(), f.c21.clone());
+  ActorSelection::from_path(c21, "../../*").tell(GetSender(test_actor), c1.clone());
+
+  let mut actors = Vec::new();
+  for _ in 0..2 {
+    let seen_sender = f.spec.expect_msg_type::<ActorRef>();
+    assert_eq!(seen_sender, c1);
+    let last_sender = f.spec.test_kit_mut().last_message().expect("a message arrived").sender().clone();
+    actors.push(last_sender);
+  }
+  assert_eq!(actors.len(), 2);
+  assert!(actors.contains(&c1));
+  assert!(actors.contains(&c2));
+  assert_ne!(actors[0], actors[1]);
+  f.spec.test_kit_mut().expect_no_message(Duration::from_millis(200));
+  f.spec.terminate();
+}
+
+// "drop messages which cannot be delivered"
+#[test]
+fn an_actor_selection_drops_messages_which_cannot_be_delivered() {
+  let mut f = Fixture::new();
+  let test_actor = f.spec.test_actor();
+  let (c2, c21) = (f.c2.clone(), f.c21.clone());
+  ActorSelection::from_path(c21.clone(), "../../*/c21").tell(GetSender(test_actor), c2.clone());
+
+  let seen_sender = f.spec.expect_msg_type::<ActorRef>();
+  assert_eq!(seen_sender, c2);
+  let last_sender = f.spec.test_kit_mut().last_message().expect("a message arrived").sender().clone();
+  assert_eq!(last_sender, c21);
+  f.spec.test_kit_mut().expect_no_message(Duration::from_millis(200));
+  f.spec.terminate();
+}
+
 // "resolve one actor with explicit timeout"
 #[test]
 fn an_actor_selection_resolves_one_actor_with_explicit_timeout() {
@@ -505,6 +562,71 @@ fn an_actor_selection_resolves_non_existing_with_failure() {
   let s = f.selection(&f.user_path().with_child("none"));
   let resolved = s.resolve_one(Timeout::new(f.dilated(Duration::from_secs(1)))).try_await_result(f.timeout());
   let _not_found: ActorNotFound = resolved.expect_err("resolving a missing actor fails with ActorNotFound");
+  f.spec.terminate();
+}
+
+// "compare equally"
+#[test]
+fn an_actor_selection_compares_equally() {
+  let mut f = Fixture::new();
+  let (c2, c21) = (f.c2.clone(), f.c21.clone());
+  assert_eq!(
+    ActorSelection::from_path(c21.clone(), "../*/hello"),
+    ActorSelection::from_path(c21.clone(), "../*/hello")
+  );
+  assert_eq!(
+    hash_of(&ActorSelection::from_path(c21.clone(), "../*/hello")),
+    hash_of(&ActorSelection::from_path(c21.clone(), "../*/hello")),
+  );
+  assert_ne!(ActorSelection::from_path(c2.clone(), "../*/hello"), ActorSelection::from_path(c21.clone(), "../*/hello"));
+  assert_ne!(
+    hash_of(&ActorSelection::from_path(c2, "../*/hello")),
+    hash_of(&ActorSelection::from_path(c21.clone(), "../*/hello")),
+  );
+  assert_ne!(ActorSelection::from_path(c21.clone(), "../*/hell"), ActorSelection::from_path(c21.clone(), "../*/hello"));
+  assert_ne!(
+    hash_of(&ActorSelection::from_path(c21.clone(), "../*/hell")),
+    hash_of(&ActorSelection::from_path(c21, "../*/hello")),
+  );
+  f.spec.terminate();
+}
+
+// "print nicely"
+#[test]
+fn an_actor_selection_prints_nicely() {
+  let mut f = Fixture::new();
+  let c21 = f.c21.clone();
+  let expected =
+    format!("ActorSelection[Anchor(pekko://{SPEC_SYSTEM_NAME}/user/c2/c21#{}), Path(/../*/hello)]", c21.uid());
+  assert_eq!(ActorSelection::from_path(c21, "../*/hello").to_string(), expected);
+  f.spec.terminate();
+}
+
+// "have a stringly serializable path"
+#[test]
+fn an_actor_selection_has_a_stringly_serializable_path() {
+  let mut f = Fixture::new();
+  let user = f.user_path();
+  assert_eq!(
+    f.selection(&user.with_child("c2")).to_serialization_format(),
+    format!("pekko://{SPEC_SYSTEM_NAME}/user/c2"),
+  );
+  assert_eq!(
+    f.selection(&user.with_child("c2").with_child("c21")).to_serialization_format(),
+    format!("pekko://{SPEC_SYSTEM_NAME}/user/c2/c21"),
+  );
+  assert_eq!(
+    ActorSelection::from_path(f.c2.clone(), "/").to_serialization_format(),
+    format!("pekko://{SPEC_SYSTEM_NAME}/user/c2"),
+  );
+  assert_eq!(
+    ActorSelection::from_path(f.c2.clone(), "../*/hello").to_serialization_format(),
+    format!("pekko://{SPEC_SYSTEM_NAME}/user/c2/../*/hello"),
+  );
+  assert_eq!(
+    ActorSelection::from_path(f.c2.clone(), "/../*/hello").to_serialization_format(),
+    format!("pekko://{SPEC_SYSTEM_NAME}/user/c2/../*/hello"),
+  );
   f.spec.terminate();
 }
 
