@@ -21,10 +21,17 @@ on:
   # `gh workflow run review-thread-resolution.yml -f pr_number=<n>`.
   pull_request_review:
     types: [submitted, edited, dismissed]
+  # A review bot completing its check run on a PR head starts the evaluation
+  # that waited for it (#1958). GitHub Actions' own check runs start no run.
+  check_run:
+    types: [completed]
   merge_group:
     types: [checks_requested]
   schedule:
     - cron: "17 18 * * *"
+    # Evaluates the PRs still held for the review bots past the 60-minute
+    # limit, e.g. when a bot never completes its check run (#1958).
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       pr_number:
@@ -76,16 +83,64 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  refresh:
+  # The PR checks of a PR to main end within minutes (#1778), before CodeRabbit
+  # and Cursor Bugbot post their threads: 8 to 15 minutes after the push, and
+  # on #1924 CodeRabbit started 35 minutes after it and completed after 52.
+  # Until each bot's check run on the head is completed, or the bot comments
+  # one of the owner's patterns of 2026-12-06 (it will not review), this posts
+  # a pending Check unresolved comments and the state is not evaluated, so
+  # auto-merge does not queue the PR (#1958). A missing check run means the
+  # bot has not started yet within its start window: 60 minutes for
+  # CodeRabbit, which reviewed every head of 2026-12-07; 5 for Cursor Bugbot,
+  # which starts within seconds or skips a later push of a PR. 60 minutes
+  # after the push it stops waiting: a last way out above the longest of
+  # 2026-12-07, not the usual one. The bots are the app slugs below.
+  review-bots:
+    name: Wait for review bots
     if: >-
       ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_review')
         && !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'
-          && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body)) }}
+          && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body))
+        || github.event_name == 'check_run' && contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug)
+          && github.event.check_run.pull_requests[0].base.ref == 'main' }}
+    concurrency:
+      group: review-thread-writer-pr-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+      queue: max
+    permissions:
+      contents: read
+      checks: read
+      statuses: write
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      evaluate: ${{ steps.decide.outputs.evaluate }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/review_bot_wait.py
+          sparse-checkout-cone-mode: false
+      - name: Hold the status while the review bots review the head
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.check_run.head_sha }}
+          DECLINED_MARKS: &ignored_report_authors |
+            coderabbitai	Review limit reached
+            cursor	Bugbot couldn't run - usage limit reached
+            chatgpt-codex-connector	Codex Review Summary
+        run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 decide --pr "$PR_NUMBER" --sha "$HEAD_SHA"
+
+  refresh:
+    needs: review-bots
+    if: ${{ needs.review-bots.outputs.evaluate == 'true' }}
     # Writers to one PR's status take turns: event and manual runs share
     # this queue. The workflow concurrency lets at most one event run and one
     # manual run of a PR in, so the queue stays short.
     concurrency:
-      group: review-thread-writer-pr-${{ github.event.pull_request.number }}
+      group: review-thread-writer-pr-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
       queue: max
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
     permissions: &review_permissions
@@ -95,16 +150,13 @@ jobs:
       issues: read
       pull-requests: read
     with:
-      pr_number: ${{ github.event.pull_request.number }}
+      pr_number: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
       wait_for_other_checks: "true"
       base_branch: main
       required_context: Check unresolved comments
       # Publish the status on Dependabot PRs too, so that a required status does not leave them waiting.
       skip_status_for_dependabot: "false"
-      extra_ignored_auto_report_author_patterns: &ignored_report_authors |
-        coderabbitai	Review limit reached
-        cursor	Bugbot couldn't run - usage limit reached
-        chatgpt-codex-connector	Codex Review Summary
+      extra_ignored_auto_report_author_patterns: *ignored_report_authors
       ci_ref: v1
 
   select-prs:
@@ -112,17 +164,30 @@ jobs:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     permissions:
       pull-requests: read
+      checks: read
+      statuses: read
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       numbers: ${{ steps.list.outputs.numbers }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/review_bot_wait.py
+          sparse-checkout-cone-mode: false
       - name: Read requested PR or list open PRs
         id: list
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_PR: ${{ inputs.pr_number }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
+          if [[ "$SCHEDULE" == '*/10 * * * *' ]]; then
+            python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 select
+            exit 0
+          fi
           if [[ -n "$REQUESTED_PR" && "$REQUESTED_PR" != null ]]; then
             if [[ ! "$REQUESTED_PR" =~ ^[0-9]+$ ]]; then
               echo '::error::pr_number must contain only digits.'

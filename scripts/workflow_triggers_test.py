@@ -200,7 +200,9 @@ class ReviewThreadResolutionTriggers(unittest.TestCase):
     def setUp(self):
         workflow = load("review-thread-resolution.yml")
         self.group = workflow["concurrency"]["group"]
-        self.job_if = workflow["jobs"]["refresh"]["if"]
+        # The PR events are filtered by the job that waits for the review bots;
+        # refresh runs when that job says to evaluate (#1958).
+        self.job_if = workflow["jobs"]["review-bots"]["if"]
         self.triggers = set(workflow["on"])
 
     def test_pushes_and_people_are_evaluated_and_quiet_bot_events_are_not(self):
