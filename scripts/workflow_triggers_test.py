@@ -247,9 +247,10 @@ class ReviewThreadResolutionTriggers(unittest.TestCase):
         self.assertEqual(burst(self.group, self.job_if, self.triggers, events), (2, 2))
 
 
-def manual(pr_number: str) -> dict:
+def manual(pr_number: str, fix_commit_head: str = "", wait_for_other_checks: bool = True) -> dict:
     github = {"event_name": "workflow_dispatch", "event": {}, "run_id": "4000", "run_attempt": "1"}
-    return {"github": github, "inputs": {"pr_number": pr_number}}
+    inputs = {"pr_number": pr_number, "fix_commit_head": fix_commit_head, "wait_for_other_checks": wait_for_other_checks}
+    return {"github": github, "inputs": inputs}
 
 
 def merge_group_queue_problems(workflow: dict) -> list[str]:
@@ -285,11 +286,16 @@ class ReviewThreadResolutionQueues(unittest.TestCase):
 
     def test_manual_runs_of_one_pr_share_a_group_apart_from_events(self):
         first = evaluate(self.group, manual("42"))
-        self.assertEqual(first, "review-thread-manual-pr-42")
+        self.assertTrue(first.startswith("review-thread-manual-pr-42-"), first)
         self.assertEqual(evaluate(self.group, manual("42")), first)
         self.assertNotEqual(evaluate(self.group, manual("43")), first)
         event_name, payload = pr_event("synchronize", "j5ik2o")
         self.assertNotEqual(evaluate(self.group, context(event_name, payload, 4001)), first)
+
+    def test_a_manual_request_with_other_inputs_is_not_replaced(self):
+        plain = evaluate(self.group, manual("42"))
+        self.assertNotEqual(evaluate(self.group, manual("42", fix_commit_head="abc123")), plain)
+        self.assertNotEqual(evaluate(self.group, manual("42", wait_for_other_checks=False)), plain)
 
     def test_refresh_all_runs_are_never_replaced(self):
         for pr_number in ("", "null"):

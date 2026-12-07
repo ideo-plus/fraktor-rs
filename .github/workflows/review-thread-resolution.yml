@@ -46,8 +46,10 @@ on:
 # starts, so the replaced run leaves no check run on the head. The run that
 # stays reads the PR head and its review state when its job starts, so it
 # covers the replaced events (#1249). Manual runs of one PR form a group of
-# their own the same way: one in progress and at most one pending (#1249). A
-# manual run is made on main, so a replaced one leaves nothing on the PR head.
+# their own the same way: one in progress and at most one pending (#1249).
+# Only requests with the same inputs share a group, so a request for another
+# fix-commit head or wait mode is never replaced. A manual run is made on
+# main, so a replaced one leaves nothing on the PR head.
 # Merge group, schedule and refresh-all runs each get a group of their own
 # and are never replaced.
 #
@@ -69,7 +71,7 @@ concurrency:
         && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body))
       && format('review-thread-event-pr-{0}', github.event.pull_request.number)
       || github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && inputs.pr_number != 'null'
-      && format('review-thread-manual-pr-{0}', inputs.pr_number)
+      && format('review-thread-manual-pr-{0}-head-{1}-wait-{2}', inputs.pr_number, inputs.fix_commit_head, inputs.wait_for_other_checks)
       || format('review-thread-run-{0}', github.run_id) }}
   cancel-in-progress: false
 
