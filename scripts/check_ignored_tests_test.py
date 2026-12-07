@@ -335,6 +335,45 @@ class ClosedIssueInChangeTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
 
+    def test_an_added_line_that_looks_like_a_file_header_keeps_the_file(self):
+        # A raw string line `++ marker` shows as `+++ marker` in the diff body.
+        text = 'const MARKER: &str = r"\n++ marker\n";\n' + STASH_SPEC_1770
+        self.repo.commit(text, "header-like body line", STASH_SPEC)
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", self.base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=self.states("CLOSED"),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("#1713 は閉じている（CLOSED）", out)
+
+    def test_an_ignore_added_inside_a_multi_line_cfg_attr_is_read(self):
+        before = STASH_SPEC_BEFORE_1770 + '\n#[test]\n#[cfg_attr(\n  miri,\n  ignore = "miri is slow"\n)]\nfn a() {}\n'
+        after = before.replace('  ignore = "miri is slow"\n', '  ignore = "miri is slow",\n  ignore = "#1713"\n')
+        base = self.repo.commit(before, "cfg_attr", STASH_SPEC)
+        self.repo.commit(after, "cfg_attr ignore", STASH_SPEC)
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=self.states("CLOSED"),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
+
+    def test_without_a_tree_the_change_runs_to_the_working_tree(self):
+        self.repo.commit(STASH_SPEC_BEFORE_1770, "back to before", STASH_SPEC)
+        base = self.repo.git("rev-parse", "HEAD")
+        (Path(self.tmp.name) / STASH_SPEC).write_text(STASH_SPEC_1770, encoding="utf-8")
+        (Path(self.tmp.name) / "crates" / "new_spec.rs").write_text('#[test]\n#[ignore = "#1713"]\nfn b() {}\n', encoding="utf-8")
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=self.states("CLOSED"),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
+        self.assertIn("new_spec.rs:2: #1713 は閉じている（CLOSED）", out)
+
     def test_an_unreadable_diff_base_is_status_2(self):
         code, out = run(
             ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1770", "--diff-base", "0" * 40],

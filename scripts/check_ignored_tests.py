@@ -88,6 +88,12 @@ class Ignore:
     path: str
     line: int
     reason: str | None
+    # The last line of the attribute that holds the ignore, for an attribute
+    # written over several lines, such as a `cfg_attr` (0: the same as `line`).
+    last: int = 0
+
+    def lines(self) -> range:
+        return range(self.line, max(self.line, self.last) + 1)
 
     def issues(self, repository: str = DEFAULT_REPOSITORY) -> tuple[int, ...]:
         if not self.reason:
@@ -240,12 +246,16 @@ def scan_text(path: str, text: str) -> list[Ignore]:
     found = []
     for attribute in ATTRIBUTE.finditer(masked):
         line = text.count("\n", 0, attribute.start()) + 1
+        close = masked.find("]", attribute.end())
+        last = text.count("\n", 0, close) + 1 if close >= 0 else line
         if attribute[1] == "ignore":
-            found.append(Ignore(path, line, reason_at(text, bare, attribute.end())))
+            found.append(Ignore(path, line, reason_at(text, bare, attribute.end()), last))
             continue
         opening = skip_space(masked, attribute.end())
         if masked[opening:opening + 1] == "(":
-            found += [Ignore(path, line, reason) for reason in cfg_attr_reasons(text, masked, bare, opening)]
+            closing = matching_paren(masked, opening)
+            last = text.count("\n", 0, closing) + 1 if closing is not None else line
+            found += [Ignore(path, line, reason, last) for reason in cfg_attr_reasons(text, masked, bare, opening)]
     return found
 
 
@@ -333,25 +343,38 @@ def merge_group_closing(root: Path, graphql, repository: str, base: str, head: s
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 
 
-def added_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
-    """The lines of each `.rs` file in `head` that the change from `base` adds."""
+def added_lines(root: Path, base: str, head: str | None) -> dict[str, set[int]]:
+    """The lines of each `.rs` file in `head` that the change from `base` adds.
+
+    Without `head` the change runs to the working tree the scan reads, with
+    its untracked files, so the two see the same files.
+    """
     try:
-        diff = git(root, "diff", "--no-color", "--no-ext-diff", "--unified=0", base, head, "--", "*.rs")
+        diff = git(root, "diff", "--no-color", "--no-ext-diff", "--unified=0", base, *([head] if head else []), "--", "*.rs")
+        untracked = [] if head else git(root, "ls-files", "--others", "--exclude-standard", "--", "*.rs").splitlines()
     except subprocess.CalledProcessError as error:
-        raise Indeterminate(f"{base}..{head} の差分を読めない: {error.stderr.strip() if error.stderr else error}") from error
+        raise Indeterminate(f"{base}..{head or '作業ツリー'} の差分を読めない: {error.stderr.strip() if error.stderr else error}") from error
     added: dict[str, set[int]] = {}
-    path = None
+    path, in_header = None, False
     for line in diff.splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header and line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
-        elif path and (hunk := HUNK.match(line)):
-            start, count = int(hunk[1]), int(hunk[2] or 1)
-            added.setdefault(path, set()).update(range(start, start + count))
+        elif hunk := HUNK.match(line):
+            in_header = False
+            if path:
+                start, count = int(hunk[1]), int(hunk[2] or 1)
+                added.setdefault(path, set()).update(range(start, start + count))
+    for path in untracked:
+        text = (root / path).read_text(encoding="utf-8")
+        added[path] = set(range(1, text.count("\n") + 2))
     return added
 
 
 def added_ignores(ignores: list[Ignore], added: dict[str, set[int]]) -> list[Ignore]:
-    return [ignore for ignore in ignores if ignore.line in added.get(ignore.path, ())]
+    """The ignores whose attribute has a line the change adds."""
+    return [ignore for ignore in ignores if any(line in added.get(ignore.path, ()) for line in ignore.lines())]
 
 
 def closed_in_change(ignores: list[Ignore], repository: str, added: dict[str, set[int]], graphql_response) -> list[Violation]:
@@ -438,8 +461,8 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
         if args.command == "pr":
             issues = pull_request_closing(graphql, args.repo, args.number)
             violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
-            head = args.tree or "HEAD"
-            added = added_lines(args.root, args.diff_base or f"{head}^1", head)
+            base = args.diff_base or f"{args.tree or 'HEAD'}^1"
+            added = added_lines(args.root, base, args.tree)
             violations += closed_in_change(ignores, args.repo, added, graphql_response)
         elif args.command == "merge-group":
             issues = merge_group_closing(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
