@@ -45,8 +45,11 @@ on:
 # pending. A newer event replaces the pending run before any of its jobs
 # starts, so the replaced run leaves no check run on the head. The run that
 # stays reads the PR head and its review state when its job starts, so it
-# covers the replaced events (#1249). Merge group, schedule and manual runs
-# each get a group of their own and are never replaced.
+# covers the replaced events (#1249). Manual runs of one PR form a group of
+# their own the same way: one in progress and at most one pending (#1249). A
+# manual run is made on main, so a replaced one leaves nothing on the PR head.
+# Merge group, schedule and refresh-all runs each get a group of their own
+# and are never replaced.
 #
 # Review bots send most events, and a bot event starts no job when it does
 # not change the verdict (#1251): a bot's edit of its review, and a bot's
@@ -65,6 +68,8 @@ concurrency:
       && !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'
         && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body))
       && format('review-thread-event-pr-{0}', github.event.pull_request.number)
+      || github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && inputs.pr_number != 'null'
+      && format('review-thread-manual-pr-{0}', inputs.pr_number)
       || format('review-thread-run-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -74,9 +79,9 @@ jobs:
       ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_review')
         && !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'
           && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body)) }}
-    # Writers to one PR's status take turns: event, manual and merge group
-    # runs share this queue. The workflow concurrency lets at most one event
-    # run of a PR in, so the queue stays short.
+    # Writers to one PR's status take turns: event and manual runs share
+    # this queue. The workflow concurrency lets at most one event run and one
+    # manual run of a PR in, so the queue stays short.
     concurrency:
       group: review-thread-writer-pr-${{ github.event.pull_request.number }}
       queue: max
@@ -180,17 +185,21 @@ jobs:
           fi
           echo "number=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
 
+  # The evaluation publishes nothing on the PR head (publish_status "false"):
+  # its verdict reaches the queue through the job result, which
+  # merge-group-status publishes on the merge group head. Writing nothing on
+  # the PR head, it does not join the PR's writer queue, so the queue head no
+  # longer waits for the event and manual refreshes queued before it (#1249).
+  # On 2026-12-07 the head #1674 waited from 00:27 to past 01:43 UTC behind a
+  # manual refresh whose job had not got a runner.
   merge-group-review:
     needs: merge-group-pr
-    # The reusable workflow also publishes on the PR head.
-    concurrency:
-      group: review-thread-writer-pr-${{ needs.merge-group-pr.outputs.number }}
-      queue: max
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
     permissions: *review_permissions
     with:
       pr_number: ${{ needs.merge-group-pr.outputs.number }}
       wait_for_other_checks: "false"
+      publish_status: "false"
       base_branch: main
       required_context: Check unresolved comments
       skip_status_for_dependabot: "false"
