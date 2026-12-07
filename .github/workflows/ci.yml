@@ -17,7 +17,7 @@ on:
         description: Outcome of the last required CI step
         value: ${{ jobs.check.outputs.last-step-result }}
       quint-specs:
-        description: Whether quint-parts chose the spec and fixture parts (true or false)
+        description: Whether quint-parts chose the spec and fixture parts (true, false, or unchanged for a merge group whose change has no Quint input)
         value: ${{ jobs.quint-parts.outputs.specs }}
   # Runs the jobs on a branch without a PR, e.g. to see a test fail before
   # its fix: `gh workflow run ci.yml --ref <branch> -f jobs=check`. Such a
@@ -361,7 +361,9 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-        run: python3 scripts/ci_quint_parts.py --event "$EVENT" --base-ref "$BASE_REF"
+          # A merge group is judged on the whole group's change (#1786).
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: python3 scripts/ci_quint_parts.py --event "$EVENT" --base-ref "$BASE_REF" --merge-group-base "$MERGE_GROUP_BASE"
 
   quint:
     name: quint (${{ matrix.part }})

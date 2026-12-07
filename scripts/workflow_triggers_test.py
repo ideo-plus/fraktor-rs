@@ -43,7 +43,9 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_quint_parts import SPEC_PARTS, choose  # noqa: E402
+import ci_quint_parts  # noqa: E402
+import quint_net_report  # noqa: E402
+from ci_quint_parts import SPEC_PARTS, choose, specs_output  # noqa: E402
 from gha_expr import evaluate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -599,6 +601,13 @@ SPEC_INPUT_PATHS = [
     "package.json",
     "package-lock.json",
     "patches/@informalsystems+quint+0.35.0.patch",
+    ".github/actions/quint-evaluator/action.yml",
+    ".github/workflows/ci.yml",
+    "scripts/ci_quint_parts.py",
+    "mise.toml",
+    ".node-version",
+    ".nvmrc",
+    ".tool-versions",
 ]
 OTHER_PATHS = [
     "crates/fraktor-actor/src/lib.rs",
@@ -647,12 +656,27 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
         self.assertEqual(parts("pull_request", "main", OTHER_PATHS), ["mbt"])
 
     def test_every_kind_of_quint_input_runs_every_part(self):
-        missed = [path for path in SPEC_INPUT_PATHS if parts("pull_request", "main", [path]) != ALL_PARTS]
-        self.assertEqual(missed, [])
+        for event, base_ref in (("pull_request", "main"), ("merge_group", "")):
+            with self.subTest(event=event):
+                missed = [path for path in SPEC_INPUT_PATHS if parts(event, base_ref, [path]) != ALL_PARTS]
+                self.assertEqual(missed, [])
+
+    def test_a_merge_group_without_quint_inputs_runs_only_the_mbt_part(self):
+        self.assertEqual(parts("merge_group", "", OTHER_PATHS), ["mbt"])
+        self.assertEqual(specs_output("merge_group", choose("merge_group", "", OTHER_PATHS)), "unchanged")
+        self.assertEqual(specs_output("pull_request", choose("pull_request", "main", OTHER_PATHS)), "false")
+
+    def test_the_switch_turns_the_merge_group_back_to_every_part(self):
+        self.assertTrue(ci_quint_parts.MERGE_GROUP_SELECTIVE)
+        ci_quint_parts.MERGE_GROUP_SELECTIVE = False
+        try:
+            self.assertEqual(parts("merge_group", "", OTHER_PATHS), ALL_PARTS)
+            self.assertEqual(parts("pull_request", "main", OTHER_PATHS), ["mbt"])
+        finally:
+            ci_quint_parts.MERGE_GROUP_SELECTIVE = True
 
     def test_other_events_run_every_part_whatever_changed(self):
-        for event, base_ref in (("merge_group", ""), ("push", ""), ("workflow_dispatch", ""),
-                                ("pull_request", "j5ik2o/stack")):
+        for event, base_ref in (("push", ""), ("workflow_dispatch", ""), ("pull_request", "j5ik2o/stack")):
             with self.subTest(event=event, base_ref=base_ref):
                 self.assertEqual(parts(event, base_ref, []), ALL_PARTS)
 
@@ -719,7 +743,23 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
             git("add", ".")
             git("commit", "-q", "-m", "rust")
             self.assertIn("specs=false", run("--event", "pull_request", "--base-ref", "main"))
+            # Without the group's base the merge group runs every part.
             self.assertIn("specs=true", run("--event", "merge_group"))
+            # A merge group of two PRs: the base is two commits back, so the
+            # head's first parent alone would miss the spec of the first PR.
+            git("remote", "add", "origin", repo)
+            git("checkout", "-q", "-b", "group", "main")
+            Path(repo, "lib2.rs").write_text("fn g() {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "second PR")
+            base = subprocess.run(["git", "rev-parse", "main~1"], cwd=repo, check=True, capture_output=True,
+                                  text=True).stdout.strip()
+            self.assertIn("specs=true", run("--event", "merge_group", "--merge-group-base", base))
+            head_parent = subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=repo, check=True,
+                                         capture_output=True, text=True).stdout.strip()
+            self.assertIn("specs=unchanged", run("--event", "merge_group", "--merge-group-base", head_parent))
+            # A base that cannot be fetched runs every part.
+            self.assertIn("specs=true", run("--event", "merge_group", "--merge-group-base", "0" * 40))
 
 
 class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
@@ -732,8 +772,18 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def test_a_merge_group_run_passes_with_the_spec_parts(self):
         self.assertTrue(gate_passes(self.script, "merge_group", "true"))
 
+    def test_a_merge_group_without_quint_inputs_passes_with_the_reason(self):
+        env = {**os.environ, "CI_RESULT": "success", "CHECK_RESULT": "success", "EVENT": "merge_group",
+               "QUINT_SPECS": "unchanged", "GITHUB_STEP_SUMMARY": ""}
+        result = subprocess.run(["bash", "-c", self.script], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("changes no Quint input", result.stdout)
+
+    def test_unchanged_does_not_excuse_a_failed_run(self):
+        self.assertFalse(gate_passes(self.script, "merge_group", "unchanged", ci="failure"))
+
     def test_a_merge_group_run_without_the_spec_parts_fails(self):
-        for specs in ("false", ""):
+        for specs in ("false", "", "skipped"):
             with self.subTest(specs=specs):
                 self.assertFalse(gate_passes(self.script, "merge_group", specs))
 
@@ -743,6 +793,44 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
         self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false"))
         self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", ""))
+
+
+class QuintNetReport(unittest.TestCase):
+    """The push net names the failed part, the PR and the switch (#1786)."""
+
+    def test_only_failed_spec_and_fixture_parts_are_reported(self):
+        jobs = [{"name": "quint (specs)", "conclusion": "failure"},
+                {"name": "quint (fixtures)", "conclusion": "success"},
+                {"name": "quint (mbt)", "conclusion": "failure"},
+                {"name": "check", "conclusion": "failure"}]
+        self.assertEqual(quint_net_report.failed_parts(jobs), ["quint (specs)"])
+        self.assertEqual(quint_net_report.failed_parts(jobs[1:]), [])
+
+    def test_the_pr_comes_from_the_squash_title(self):
+        self.assertEqual(quint_net_report.pr_number("ci: x (#1786) (#1790)\n\nbody (#1)"), "1790")
+        self.assertIsNone(quint_net_report.pr_number("no number"))
+
+    def test_the_issue_names_the_switch_line(self):
+        text = (ROOT / quint_net_report.SWITCH_FILE).read_text(encoding="utf-8")
+        line = quint_net_report.switch_line(text)
+        self.assertIsNotNone(line)
+        self.assertEqual(text.splitlines()[line - 1], quint_net_report.SWITCH)
+        issue = quint_net_report.body("a" * 40, "https://run", ["quint (specs)"], "1790", line)
+        self.assertIn(f"{quint_net_report.SWITCH_FILE}` の {line} 行目", issue)
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", issue)
+        self.assertIn("#1790", issue)
+        for heading in ("起票のきっかけ", "再現手順", "期待される動作", "実際の動作", "影響範囲",
+                        "受け入れ条件", "やらないこと", "検証方法・完了の証拠", "制約"):
+            self.assertIn(f"# {heading}\n", issue)
+
+    def test_the_net_runs_after_the_push_run_of_ci(self):
+        workflow = load("quint-net.yml")
+        self.assertEqual(workflow["on"]["workflow_run"], {"workflows": ["CI"], "types": ["completed"],
+                                                          "branches": ["main"]})
+        job = workflow["jobs"]["report"]
+        self.assertIn("github.event.workflow_run.event == 'push'", job["if"])
+        self.assertEqual(job["permissions"]["issues"], "write")
+        self.assertNotIn("issues", {k for k, v in load("ci.yml")["jobs"].get("quint", {}).get("permissions", {}).items()})
 
 
 def check_limit_agrees(job: dict) -> bool:

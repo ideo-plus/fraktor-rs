@@ -14,6 +14,20 @@
 - mbt の部のジョブ ID は `quint` のまま。`mbt-replays/*.json` がジョブ名 `quint` を名指ししている。
 - 試験は `scripts/workflow_triggers_test.py` の `QuintSpecPartsOnPullRequests` と `FraktorCiGateRequiresQuintSpecsInTheMergeGroup`。Gate の試験は main-pr-ci.yml の Gate のステップをそのまま bash で走らせる。#1457 の前の Gate では、specs が走らない merge_group の run が通ってしまう。これを負の対照として残す。
 
+## merge_group でも入力を見る（#1786）
+
+2026-12-07、マージが1時間に1本まで落ちた。merge_group の1グループは、自前のランナーを約43台分×分使っていた（02:00〜05:15 UTC の35グループの中央値。check 16.6分、quint (specs) 8.0、(fixtures) 6.5、(mbt) 5.0）。直近にマージされた40本のうち29本は、Quint の入力に触れていなかった。元帥は、次の条件4つで、merge_group でも入力を見ることを認めた。
+
+1. 入力の範囲は、上の #1457 の範囲に、次の3つを足したもの。
+   - quint の Rust の評価器の版と digest の固定（`.github/actions/quint-evaluator/`）
+   - この判定とそのジョブの定義（`scripts/ci_quint_parts.py`、`.github/workflows/ci.yml`）
+   - Node の版を決めるファイル（`mise.toml`、`.node-version`、`.nvmrc`、`.tool-versions`）
+
+   specs と fixtures は cargo を呼ばず、Rust のコードを読まない。Rust の実装に対する再生は mbt の部の仕事で、mbt は毎回走る。そのため、上の段の「ci.yml と ci_quint_parts.py は入力に含めない」は、この変更で改める。
+2. merge_group では、グループの head と `github.event.merge_group.base_sha` の差分（グループ全体）で判定する。base を取れないときは、3部とも走らせる。
+3. `quint-specs` の出力は true・false・unchanged の3つになる。merge_group で入力が無いときは unchanged になる。Fraktor CI Gate は、unchanged なら、理由を notice と run の要約に出して success にする。それ以外の、specs を選ばない merge_group の run は、今までどおり落とす。必須の名前は変えない。
+4. 網は、main への push の CI（3部とも走る）である。push の run で quint (specs)・(fixtures) が落ちると、`.github/workflows/quint-net.yml` が issue を起こす（`scripts/quint_net_report.py`）。issue には、コミット、元の PR、落ちたジョブ、戻し方を書く。戻し方は、`scripts/ci_quint_parts.py` の `MERGE_GROUP_SELECTIVE = True` を False にする1行で、行番号も書く。この1行で、merge_group は #1786 の前と同じく、毎回3部を流す。
+
 ## 何を解きたいか
 
 ideo-plus の Actions は同時に走るジョブの数に上限がある（Free の org。実測では合計約20本。オーナーは「現状維持で」）。PR の push のたびに起きる run が runner を埋め、マージキューの merge_group の run がその後ろに並んでマージが止まる。GitHub Actions には run の優先度の設定が無い。そこで、PR の push で走るジョブを減らし、merge_group の run の待ちを短くする。守り（main に入る前に必ず全部が1回走る）は弱めない。

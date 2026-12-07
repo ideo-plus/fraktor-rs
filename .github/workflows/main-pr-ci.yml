@@ -60,9 +60,12 @@ jobs:
           CHECK_RESULT: ${{ needs.ci.outputs.check-result }}
           EVENT: ${{ github.event_name }}
           QUINT_SPECS: ${{ needs.ci.outputs.quint-specs }}
-        # A PR to main may leave out quint's spec and fixture parts; the merge
-        # group run must choose them, and CI_RESULT above requires them to pass
-        # before main moves (#1457).
+        # A PR to main may leave out quint's spec and fixture parts (#1457). A
+        # merge group run leaves them out only when the group's change has no
+        # Quint input (quint-specs=unchanged, #1786); the gate says so. Any other
+        # merge group run without them fails, and CI_RESULT above requires the
+        # parts that ran to pass before main moves. The push to main runs them
+        # all again as the net.
         run: |
           if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
             printf 'Required CI returned workflow=%s, check=%s\n' \
@@ -70,7 +73,11 @@ jobs:
             exit 1
           fi
           printf 'event=%s quint-specs=%s\n' "$EVENT" "${QUINT_SPECS:-<missing>}"
-          if [[ "$EVENT" == merge_group && "$QUINT_SPECS" != true ]]; then
+          if [[ "$EVENT" == merge_group && "$QUINT_SPECS" == unchanged ]]; then
+            reason='The merge group changes no Quint input, so quint (specs) and (fixtures) did not run; the push to main runs them.'
+            printf '::notice::%s\n' "$reason"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"; fi
+          elif [[ "$EVENT" == merge_group && "$QUINT_SPECS" != true ]]; then
             printf 'A merge group run must run quint specs and fixtures: quint-specs=%s\n' \
               "${QUINT_SPECS:-<missing>}" >&2
             exit 1

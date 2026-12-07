@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Chooses the parts of ci.yml's quint job (#1457).
 
-A PR to main runs the spec and fixture parts only when it changes what they
-read: a Quint spec, a fixture, an MBT or Quint Verify registration, a script
-of the Quint steps, or the pinned and patched quint. These parts read no Rust source, so
-another PR can fail them only through a seed or through its combination with
-other PRs, and the merge group run catches both. Every other event (merge
-group, push, workflow_dispatch, a PR to another branch) runs every part, and
-Fraktor CI Gate fails a merge group run that did not choose the spec parts.
+A PR to main and a merge group run the spec and fixture parts only when they
+change what those parts read: a Quint spec, a fixture, an MBT or Quint Verify
+registration, a script of the Quint steps, the pinned and patched quint or its
+evaluator, or this choice and its workflow. These parts read no Rust source
+(the Rust replays are the mbt part, which always runs). A PR compares its test
+merge commit with its first parent. A merge group compares its head with the
+group's base, so every PR of the group counts (#1786). A merge group run that
+leaves the parts out reports specs=unchanged, which Fraktor CI Gate accepts
+with the reason; any other merge group run without them fails the gate. Every
+other event (push, workflow_dispatch, a PR to another branch) runs every part,
+and the push to main is the net that runs them after each merge.
 Design: docs/design/merge-queue-heavy-jobs.md.
 """
 
@@ -33,7 +37,15 @@ SPEC_INPUTS = re.compile(
     r"|^(mbt-replays|quint-verify|ledger/mbt-targets)(\.json$|/)"
     r"|^package(-lock)?\.json$"
     r"|^patches/@informalsystems\+quint\+"
+    r"|^\.github/actions/quint-evaluator/"
+    r"|^\.github/workflows/ci\.yml$"
+    r"|^scripts/ci_quint_parts\.py$"
+    r"|^(mise\.toml|\.mise\.toml|\.node-version|\.nvmrc|\.tool-versions)$"
 )
+
+# The switch of #1786. False turns the merge group back to running every part
+# (as before #1786); the issue the push net opens names this line.
+MERGE_GROUP_SELECTIVE = True
 
 
 def touches_spec_inputs(paths: list[str]) -> bool:
@@ -41,8 +53,8 @@ def touches_spec_inputs(paths: list[str]) -> bool:
 
 
 def selective(event: str, base_ref: str) -> bool:
-    """Only a PR to main may leave out the spec parts; the merge queue runs them."""
-    return event == "pull_request" and base_ref == "main"
+    """A PR to main and a merge group may leave out the spec parts."""
+    return event == "merge_group" and MERGE_GROUP_SELECTIVE or event == "pull_request" and base_ref == "main"
 
 
 def choose(event: str, base_ref: str, paths: list[str]) -> list[dict]:
@@ -50,23 +62,55 @@ def choose(event: str, base_ref: str, paths: list[str]) -> list[dict]:
     return [{"part": part, "timeout": timeout} for part, timeout in PARTS if run_specs or part not in SPEC_PARTS]
 
 
-def changed_paths() -> list[str]:
-    """The files a PR's test merge commit changes against its first parent, the base."""
+def git_diff(base: str) -> list[str]:
     out = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"],
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, "HEAD"],
         check=True, capture_output=True, text=True,
     ).stdout
     return [line for line in out.splitlines() if line]
+
+
+def changed_paths(merge_group_base: str) -> list[str] | None:
+    """The files the run changes against its base, or None when they cannot be read.
+
+    A PR's test merge commit is compared with its first parent. A merge group's
+    head is compared with the group's base, which is fetched first: the head's
+    first parent is the previous group's head when the queue holds more PRs.
+    """
+    if not merge_group_base:
+        return git_diff("HEAD^1")
+    try:
+        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", merge_group_base],
+                       check=True, capture_output=True, text=True)
+        return git_diff(merge_group_base)
+    except subprocess.CalledProcessError as error:
+        print(f"::warning::cannot diff against the merge group base {merge_group_base}; "
+              f"running every part: {error.stderr.strip()}", file=sys.stderr)
+        return None
+
+
+def specs_output(event: str, matrix: list[dict]) -> str:
+    if any(entry["part"] in SPEC_PARTS for entry in matrix):
+        return "true"
+    return "unchanged" if event == "merge_group" else "false"
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--event", required=True)
     parser.add_argument("--base-ref", default="")
+    parser.add_argument("--merge-group-base", default="", help="github.event.merge_group.base_sha")
     args = parser.parse_args(argv)
-    paths = changed_paths() if selective(args.event, args.base_ref) else []
-    matrix = choose(args.event, args.base_ref, paths)
-    specs = "true" if any(entry["part"] in SPEC_PARTS for entry in matrix) else "false"
+    if args.event == "merge_group" and MERGE_GROUP_SELECTIVE and not args.merge_group_base:
+        print("::warning::no merge group base was given; running every part", file=sys.stderr)
+        paths = None
+    else:
+        paths = changed_paths(args.merge_group_base) if selective(args.event, args.base_ref) else []
+    if paths is None:
+        matrix = [{"part": part, "timeout": timeout} for part, timeout in PARTS]
+    else:
+        matrix = choose(args.event, args.base_ref, paths)
+    specs = specs_output(args.event, matrix)
     lines = [f"matrix={json.dumps(matrix, separators=(',', ':'))}", f"specs={specs}"]
     print("\n".join(lines))
     output = os.environ.get("GITHUB_OUTPUT")
