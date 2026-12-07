@@ -79,10 +79,11 @@ impl<E: Ord> PriorityBackingQueue<E> {
     Self { entries: BinaryHeap::new(), next_seq: 0, stable: true }
   }
 
+  // `BinaryHeap::retain` keeps every element it has not looked at, and the
+  // heap order, when `keep` panics.
   fn rebuild(&mut self, mut keep: impl FnMut(&E) -> bool) -> bool {
     let before = self.entries.len();
-    let entries = core::mem::take(&mut self.entries);
-    self.entries = entries.into_iter().filter(|Reverse(ranked)| keep(&ranked.element)).collect();
+    self.entries.retain(|Reverse(ranked)| keep(&ranked.element));
     self.entries.len() != before
   }
 }
