@@ -80,7 +80,43 @@ pub unsafe trait RawLock: Send + Sync {
 
 段 2 と段 4 の境は、型を作るのが系か利用者かで決まります。上の割り振りは付録 A の「pub fn ctor」の列と型の公開範囲から付けた見込みで、各段の着手時に生成の経路を確かめます。
 
-段 0 として、付録 A の数えを試験にし、直の `spin::Mutex` が増えたら落とすこともできます。これは他の PR を止める規則なので、入れるかはオーナーの判断です。
+段 0 として、付録 A の数えを試験にし、直の `spin::Mutex` が増えたら落とすこともできます。これは他の PR を止める規則なので、入れるかはオーナーの判断です。オーナーは入れると決めました（2026-12-08）。検査は #1979（PR #1982）です。
+
+### 3.4 移した結果と移さない一覧（2026-12-08）
+
+§3.3 の段は、実際には open の PR と同じファイルに触らない所から、同じ責務の数か所ずつ移しました（coordinator の判断、2026-12-07）。§3.3 の「段」と PR は1対1になっていません。移した PR は次のとおりです。
+
+| まとまり | PR |
+|:---|:---|
+| `CoordinatedShutdown`・`TerminationFuture`・終了の監視役（#1229 の箇所。loom で #1229 の形を退ける負の対照つき） | #1652 |
+| `DeadLettersShared`・`SharedTrampoline`・`TaskHolder`・`Index`・`AtomicCancellable`・`LightArrayRevolverScheduler`・FSM のタイマーの表・`test_support` の共有の状態・`ActorEventBus` | #1637 |
+| `EventStreamBus`・`ReentrantGuard` | #1667 |
+| `EventStream` の `setup`・actor の MDC の共有 | #1809 |
+| `RoutedEndpoint`・`DispatcherTaskExecutor` の `event_stream`・同期の `set_state` の `data` | #1736 |
+| 系の型の表（`control_messages`・`not_influence_receive_timeout`） | #1741 |
+| unsubscriber の debug の受け手の残り | #1745 |
+| アクターの終了の callback の入れ物 | #1755 |
+| 同期の `set_state` の返答 | #1838 |
+| 系の `event_sink` | #1928 |
+| `UnstartedQueue`・`ExecutionContextExecutor` | #1946 |
+| ScatterGather の返答の受け口 | #1961 |
+| `WaitDrivers`・`ReservationTracker` | #1970 |
+
+§3.3 で「移さない」に入れた `wait_drivers`・`reservation_tracker` の `const fn` は、`static` や `const` の文脈で使う呼び手が無かったので、`const fn` をやめて移しました（#1970）。
+
+まだ移していないのは `ask_protocol.rs` と `dispatcher_pool.rs` です。どちらも open の PR（`ask_protocol.rs` は #1721、`dispatcher_pool.rs` は #1843）が同じ行を書き換えているので、そのマージの後に移します。
+
+次の5つは移しません。段0の検査（#1979）は、この5つだけを数えません。一覧に足すにはオーナーの許可が要ります。
+
+| 場所 | 区分 | 理由 | 移す issue |
+|:---|:---|:---|:---|
+| `kernel::sync::lock` | 定義 | 取れなければ `already borrowed` で panic する、直の `spin::Mutex` を受ける関数そのもの。使うのは permit だけ | （permit と一緒） |
+| `SpinRawLock`（`kernel/sync/spin_lock_factory.rs`） | 定義 | `LockCell` が既定で乗る port の `RawLock` の、spin による実装そのもの | — |
+| `GatedExecutor` の permit | まだ移せない | ガードを関数の間で渡し、その間に利用者の work を走らせる実行の許可。§3.2 の閉区間にすると、利用者の work を `LockCell` の区間の中で呼ぶことになり、#1266 の `lock-callback` に当たる | #1737 |
+| `static` の `REPORTING`（`dispatch_failure_reporting.rs`）・`WAITING_HOLDS`（`gated_executor.rs`） | まだ移せない | `LockCell::new` は `Box<dyn RawLock>` を受けるので `const` にできず、`static` の初期化に使えない | #1962 |
+| `FsmControl::SetState` の `data`（`test-support` の公開 enum） | まだ移せない | 公開 enum のフィールドなので、crate の中だけの `LockCell` を出せない | #1963 |
+
+`spin::Once` は mutex ではなく、§3.3 のとおり移しません。`id_allocator.rs` の `critical_section::Mutex` は、64 bit の atomic が無い target のための critical section で、spin の mutex ではないので対象外です。
 
 ## 4. #1294：実行時の検知
 
