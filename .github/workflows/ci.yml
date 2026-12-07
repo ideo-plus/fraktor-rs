@@ -135,7 +135,11 @@ jobs:
       - name: Report Quint and MBT gaps
         shell: bash
         run: |
-          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base | tee -a "$GITHUB_STEP_SUMMARY"
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           git fetch --no-tags --depth=2 origin $(cd scripts && python3 -c 'import report_qnt_gaps_test as t; print(t.REPORT_INTRO, t.PR_820)')
           python3 scripts/report_qnt_gaps_test.py
       - uses: astral-sh/setup-uv@v6
@@ -247,7 +251,8 @@ jobs:
         run: cargo fmt --check
       # The kernel builds without std (#234 stage 0). thumbv7em has 32-bit CAS;
       # thumbv6m, which has none, is added after stage 0b (#243).
-      # The port crate is checked on its own (#931 stage S1, #940), and the
+      # The port crate is checked on its own (#931 stage S1, #940), so is the
+      # kernel's domain crate (#1760), and the
       # bundle without std keeps its public entry points as before. The typed
       # layer builds without std too (#1200).
       # A warning fails the check: an item that only std or test-support code
@@ -259,6 +264,7 @@ jobs:
         run: |
           rustup target add thumbv7em-none-eabihf
           cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf
+          cargo check -p fraktor-actor-kernel-domain --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor-kernel --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor-typed --target thumbv7em-none-eabihf
@@ -367,7 +373,12 @@ jobs:
         if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.base_ref == 'main') && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
-        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job check | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job check | tee -a "$GITHUB_STEP_SUMMARY"
       # The run time against the limit (#1543): past half of it, the margin
       # #221 chose is gone and the limit is due for a new look.
       - name: Run time against the limit
@@ -403,7 +414,7 @@ jobs:
   # the job id `quint`, which the MBT replay registrations name.
   quint-parts:
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') }}
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.choose.outputs.matrix }}
@@ -483,7 +494,12 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'mbt' && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
-        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
       # The integration tests replay named runs from fixtures written by this
       # script (#739); a spec change without a new fixture fails here.
       - name: quint run fixtures match the specs
@@ -512,7 +528,7 @@ jobs:
   # example for a board. It is its own job so the check job keeps its time.
   no-std-reentry:
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'no-std-reentry') }}
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
     steps:
@@ -534,7 +550,12 @@ jobs:
         if: ${{ !cancelled() && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
-        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job no-std-reentry | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job no-std-reentry | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The kernel's unit tests without the std feature (#964). The kernel's source
   # is built as the library of tools/kernel-source-tests, a workspace of its
@@ -542,7 +563,7 @@ jobs:
   # product defines no test-only host (#1021, #931 S10).
   kernel-no-std:
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std') }}
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 20
     steps:
@@ -563,6 +584,16 @@ jobs:
       - name: MBT replays are selected
         if: ${{ !cancelled() }}
         run: python3 scripts/mbt_test_selection.py --job kernel-no-std check
+      - name: Report candidate MBT replay selection
+        if: ${{ !cancelled() && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job kernel-no-std | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The identifier counter of targets without 64-bit atomics (#525, #986).
   # The kernel builds it only on such targets, so the model crate compiles
@@ -642,7 +673,7 @@ jobs:
   # system runs it.
   embedded-link-check:
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check') }}
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # The first three runs, one of them with a cold cache, took at most 1.1
     # minutes; 5 minutes is a floor (#221).
     timeout-minutes: 5
@@ -662,7 +693,7 @@ jobs:
 
   fsm-timer-scan-coverage:
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage') }}
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       RUSTFLAGS: -C instrument-coverage
@@ -690,7 +721,7 @@ jobs:
   # setup and the teardown cancel out of the difference.
   condition-one-coverage:
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'condition-one-coverage') }}
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
     env:

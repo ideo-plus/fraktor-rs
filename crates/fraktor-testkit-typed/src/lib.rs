@@ -18,6 +18,8 @@
 //!
 //! Mirrors Pekko's actor-testkit-typed module.
 
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+
 pub mod actor_test_kit;
 pub mod behavior_test_kit;
 mod system_driver;
