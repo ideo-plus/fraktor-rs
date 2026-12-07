@@ -19,6 +19,7 @@
 use crate::kernel::supervision::RestartLimit;
 
 mod restart_permission_mbt_test;
+mod restart_window_mbt_test;
 
 #[test]
 fn the_domain_allowance_keeps_the_maximum() {

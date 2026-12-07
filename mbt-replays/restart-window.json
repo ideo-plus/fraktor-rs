@@ -7,7 +7,7 @@
   "step": "kernel unit tests with the blocking waits (#950)",
   "generator": "scripts/quint_run_fixtures.py",
   "fixture": "crates/fraktor-actor/tests/restart_window_traces.json",
-  "test": "kernel_crate::kernel::supervision::restart_history::tests::restart_window_mbt_test::restart_window_replays_the_runs",
+  "test": "kernel_crate::kernel::supervision::restart_limit::tests::restart_window_mbt_test::restart_window_replays_the_runs",
   "excluded_runs": {
     "noWindowResetViolatesInvariantTest": "壊れたモードで始める負の対照の run。同じモードは変異の fixture として restart-window-mutants が退ける（quint test が検査する）",
     "resetWithoutWindowViolatesInvariantTest": "壊れたモードで始める負の対照の run。同じモードは変異の fixture として restart-window-mutants が退ける（quint test が検査する）",
