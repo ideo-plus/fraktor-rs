@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for quint_lean_inventory, coverage_check, coverage_guard, and pr_scope."""
+"""Tests for quint_lean_inventory, coverage_check, coverage_guard, pr_scope, and daily_report."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
+from bug_pr_mbt_github import Indeterminate  # noqa: E402
 from quint_lean_coverage_check import check_coverage_doc, lean_theorem_has_sorry, strip_lean_comments  # noqa: E402
 from quint_lean_coverage_guard import (  # noqa: E402
     COVERAGE_DOC,
@@ -23,8 +24,9 @@ from quint_lean_coverage_guard import (  # noqa: E402
     guard_errors,
     is_refresh_pr,
 )
+from quint_lean_daily_report import check_stale_grandfathered, collect_exempt_lines_since  # noqa: E402
 from quint_lean_inventory import LEAN_THM_RE  # noqa: E402
-from quint_lean_pr_scope import check_pr_scope  # noqa: E402
+from quint_lean_pr_scope import PrScopeOptions, check_pr_scope  # noqa: E402
 
 SAMPLE_DOC = """# Sample Coverage
 - 基準値：`P 基準値: 1`
@@ -99,7 +101,12 @@ def _write_and_commit(repo: Path, files: dict[str, str], msg: str) -> str:
 
 
 class QuintLeanCoverageCheckTest(unittest.TestCase):
-    def _make_root(self, tmp: str, doc_text: str = SAMPLE_DOC, lean_body: str = "theorem demo_ok : True := by\n  trivial\n") -> tuple[Path, Path]:
+    def _make_root(
+        self,
+        tmp: str,
+        doc_text: str = SAMPLE_DOC,
+        lean_body: str = "theorem demo_ok : True := by\n  trivial\n",
+    ) -> tuple[Path, Path]:
         root = Path(tmp)
         (root / "crates/demo/src").mkdir(parents=True)
         (root / "crates/demo/src/lib.rs").write_text("pub fn check() {}\n", encoding="utf-8")
@@ -240,91 +247,120 @@ class QuintLeanPrScopeTest(unittest.TestCase):
         )
         return repo, base
 
+    def _add_mine_spec(self, repo: Path, msg: str, *, file_comment: str = "") -> str:
+        qnt_new = (
+            f"{file_comment}"
+            "module mine {\n"
+            "  var y: int\n"
+            "  action init = { y' = 0 }\n"
+            "  action bump = { y' = y + 1 }\n"
+            "  action step = bump\n"
+            "  val myNewInv = y >= 0\n"
+            "  val invariant = all { myNewInv }\n"
+            "}\n"
+        )
+        qv_new = json.dumps({"spec": "crates/a/specs/mine.qnt", "main": "mine", "invariant": "invariant"})
+        return _write_and_commit(repo, {"crates/a/specs/mine.qnt": qnt_new, "quint-verify/mine.json": qv_new}, msg)
+
     def test_ignores_unclassified_item_added_by_other_pr_in_base(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self._seed_repo(Path(tmp))
             _write_and_commit(repo, {"README.md": "unrelated change\n"}, "docs: touch readme")
-            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="pull_request")
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, PrScopeOptions(event="pull_request"))
             self.assertEqual(errors, [])
             self.assertEqual(checked, 0)
 
-    def test_fails_when_own_pr_adds_qv_invariant_without_row_or_issue(self) -> None:
+    def test_fails_when_only_file_body_has_issue_ref(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self._seed_repo(Path(tmp))
-            qnt_new = (
-                "module mine {\n"
-                "  var y: int\n"
-                "  action init = { y' = 0 }\n"
-                "  action bump = { y' = y + 1 }\n"
-                "  action step = bump\n"
-                "  val myNewInv = y >= 0\n"
-                "  val invariant = all { myNewInv }\n"
-                "}\n"
-            )
-            qv_new = json.dumps({"spec": "crates/a/specs/mine.qnt", "main": "mine", "invariant": "invariant"})
-            _write_and_commit(
-                repo,
-                {"crates/a/specs/mine.qnt": qnt_new, "quint-verify/mine.json": qv_new},
-                "feat: add mine spec without issue",
-            )
-            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="pull_request")
+            self._add_mine_spec(repo, "feat: add mine spec (#999)", file_comment="// issue #999\n")
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, PrScopeOptions(event="pull_request"))
             self.assertEqual(checked, 2)
             self.assertTrue(any("myNewInv" in e for e in errors), errors)
             self.assertTrue(any("bump" in e for e in errors), errors)
 
-    def test_passes_when_own_pr_adds_qv_invariant_with_issue_or_row(self) -> None:
+    def test_passes_with_explicit_open_issue_and_exempt_lines(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self._seed_repo(Path(tmp))
-            qnt_new = (
-                "module mine {\n"
-                "  var y: int\n"
-                "  action init = { y' = 0 }\n"
-                "  action step = { y' = y }\n"
-                "  val myNewInv = y >= 0\n"
-                "  val invariant = all { myNewInv }\n"
-                "}\n"
-            )
-            qv_new = json.dumps({"spec": "crates/a/specs/mine.qnt", "main": "mine", "invariant": "invariant"})
-            _write_and_commit(
+            self._add_mine_spec(
                 repo,
-                {"crates/a/specs/mine.qnt": qnt_new, "quint-verify/mine.json": qv_new},
-                "feat: add mine spec (#999)",
-            )
-            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="pull_request", pr_number=1000)
-            self.assertEqual(errors, [])
-            self.assertEqual(checked, 1)
-
-    def test_pull_request_excludes_own_pr_number(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo, base = self._seed_repo(Path(tmp))
-            _write_and_commit(
-                repo,
-                {"tools/lean/New/Proofs.lean": "theorem new_thm : True := by\n  trivial\n"},
-                "test(lean): add proof (#500)",
+                "feat: add mine spec\n\nLean #1703：myNewInv\nLean 対象外：bump（並行順序のため MBT 受け持ち）",
             )
             errors, checked = check_pr_scope(
-                repo, base, repo / COVERAGE_DOC, event="pull_request", pr_number=500, pr_text="Title (#500)"
+                repo,
+                base,
+                repo / COVERAGE_DOC,
+                PrScopeOptions(event="pull_request", issue_state_map={1703: "OPEN"}),
             )
-            self.assertEqual(checked, 1)
-            self.assertTrue(any("new_thm" in e for e in errors), errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(checked, 2)
 
-    def test_merge_group_checks_commits_independently_and_strips_squash_pr_suffix(self) -> None:
+    def test_fails_when_explicit_lean_line_cites_closed_issue(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self._seed_repo(Path(tmp))
-            _write_and_commit(
+            self._add_mine_spec(repo, "feat: add mine\n\nLean #1703：myNewInv, bump")
+            errors, _ = check_pr_scope(
                 repo,
-                {"tools/lean/A/Proofs.lean": "theorem ok_thm : True := by\n  trivial\n"},
-                "test(lean): tracked proof (#100) (#200)",
+                base,
+                repo / COVERAGE_DOC,
+                PrScopeOptions(event="pull_request", issue_state_map={1703: "CLOSED"}),
             )
-            _write_and_commit(
+            self.assertTrue(any("#1703 は閉じている（CLOSED）" in e for e in errors), errors)
+
+    def test_fails_when_explicit_lean_line_has_mismatched_item_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            self._add_mine_spec(repo, "feat: add mine\n\nLean #1703：wrongName")
+            errors, _ = check_pr_scope(
                 repo,
-                {"tools/lean/B/Proofs.lean": "theorem untracked_thm : True := by\n  trivial\n"},
-                "test(lean): untracked proof (#201)",
+                base,
+                repo / COVERAGE_DOC,
+                PrScopeOptions(event="pull_request", issue_state_map={1703: "OPEN"}),
             )
-            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="merge_group")
-            self.assertEqual(checked, 2)
-            self.assertFalse(any("ok_thm" in e for e in errors), errors)
-            self.assertTrue(any("untracked_thm" in e for e in errors), errors)
+            self.assertTrue(any("`wrongName` がこの PR の追加項目に一致しない" in e for e in errors), errors)
+
+    def test_fails_when_exempt_line_has_empty_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            self._add_mine_spec(repo, "feat: add mine\n\nLean 対象外：myNewInv（）\nLean 対象外：bump")
+            errors, _ = check_pr_scope(repo, base, repo / COVERAGE_DOC, PrScopeOptions(event="pull_request"))
+            self.assertTrue(any("対象外理由が空" in e for e in errors), errors)
+            self.assertTrue(any("に理由（`（理由）`）が無い" in e for e in errors), errors)
+
+    def test_passes_for_grandfathered_open_pr_in_pull_request_and_merge_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            self._add_mine_spec(repo, "feat: legacy PR without explicit lines (#1808)")
+            pr_errs, _ = check_pr_scope(
+                repo,
+                base,
+                repo / COVERAGE_DOC,
+                PrScopeOptions(event="pull_request", pr_number=1808, grandfathered=frozenset({1808})),
+            )
+            mg_errs, _ = check_pr_scope(
+                repo,
+                base,
+                repo / COVERAGE_DOC,
+                PrScopeOptions(event="merge_group", grandfathered=frozenset({1808})),
+            )
+            self.assertEqual(pr_errs, [])
+            self.assertEqual(mg_errs, [])
+
+    def test_api_failure_raises_indeterminate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            self._add_mine_spec(repo, "feat: add mine\n\nLean #1703：myNewInv, bump")
+
+            def broken_graphql(_query, _variables):
+                raise Indeterminate("network down")
+
+            with self.assertRaises(Indeterminate):
+                check_pr_scope(
+                    repo,
+                    base,
+                    repo / COVERAGE_DOC,
+                    PrScopeOptions(event="pull_request", check_closed=True, graphql_response=broken_graphql),
+                )
 
 
 class QuintLeanCoverageGuardTest(unittest.TestCase):
@@ -353,6 +389,37 @@ class QuintLeanCoverageGuardTest(unittest.TestCase):
             _write_and_commit(repo, {COVERAGE_DOC: "# v2\n"}, f"{REFRESH_TITLE} (#999)")
             self.assertEqual(guard_errors(repo, base, "merge_group", None, False), [])
             self.assertTrue(is_refresh_pr(repo, base, "merge_group", None, False))
+
+
+class QuintLeanDailyReportTest(unittest.TestCase):
+    def test_stale_grandfathered_fails_when_all_closed_and_passes_when_any_open(self) -> None:
+        errs_open, _ = check_stale_grandfathered(
+            frozenset({1808, 1770}), "ideo-plus/fraktor-rs", state_map={1808: "MERGED", 1770: "OPEN"}
+        )
+        self.assertEqual(errs_open, [])
+        errs_all_closed, _ = check_stale_grandfathered(
+            frozenset({1808, 1770}), "ideo-plus/fraktor-rs", state_map={1808: "MERGED", 1770: "CLOSED"}
+        )
+        self.assertTrue(any("一覧を空にしてください" in e for e in errs_all_closed), errs_all_closed)
+
+    def test_collect_exempt_lines_since_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp))
+            base = _write_and_commit(repo, {"README.md": "init\n"}, "init")
+            _write_and_commit(
+                repo,
+                {COVERAGE_DOC: f"- 基準コミット：`origin/main`（`{base[:9]}`）\n"},
+                "docs: add doc",
+            )
+            _write_and_commit(
+                repo,
+                {"README.md": "change\n"},
+                "feat: add spec (#2000)\n\nLean 対象外：myAction（並行順序のため MBT 受け持ち）",
+            )
+            exempts = collect_exempt_lines_since(repo, repo / COVERAGE_DOC)
+            self.assertEqual(len(exempts), 1)
+            self.assertEqual(exempts[0][2], "myAction")
+            self.assertIn("並行順序", exempts[0][3])
 
 
 if __name__ == "__main__":

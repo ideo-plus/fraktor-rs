@@ -20,9 +20,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bug_pr_mbt_github import Indeterminate  # noqa: E402
+from check_ignored_tests import DEFAULT_REPOSITORY  # noqa: E402
 from quint_lean_coverage_check import check_coverage_doc, strip_lean_comments  # noqa: E402
 from quint_lean_coverage_guard import is_refresh_pr, pull_request_context, resolve_base  # noqa: E402
-from quint_lean_pr_scope import check_pr_scope  # noqa: E402
+from quint_lean_pr_scope import PrScopeOptions, check_pr_scope  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_RE = re.compile(r"^module\s+(\w+)")
@@ -400,15 +402,25 @@ def _run_check(args: argparse.Namespace) -> int:
         )
         return 0
     assert base is not None
-    errors, checked = check_pr_scope(
-        ROOT, base, args.check, event=event, pr_number=pr_num, pr_text=pr_text
-    )
+    repository = os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPOSITORY)
+    try:
+        opts = PrScopeOptions(
+            event=event,
+            pr_number=pr_num,
+            pr_text=pr_text,
+            check_closed=args.check_closed,
+            repository=repository,
+        )
+        errors, checked = check_pr_scope(ROOT, base, args.check, opts)
+    except Indeterminate as error:
+        sys.stderr.write(f"GitHub を読めない: {error}\n")
+        return 2
     if errors:
         for err in errors:
             sys.stderr.write(f"ERROR: {err}\n")
         return 1
     sys.stdout.write(
-        f"OK (PR scope {base[:12]}..HEAD): {checked} newly added Quint/Lean item(s) covered by table or issue.\n"
+        f"OK (PR scope {base[:12]}..HEAD): {checked} newly added Quint/Lean item(s) covered by table, explicit directive, or exemption.\n"
     )
     return 0
 

@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-# Quint→Lean 対応表（docs/design/quint-lean-coverage.md）の全体網羅性と P 基準値ラチェットを
-# main に対して定時検査する（#1701・#1416 と同じ運用形）。
-# 対応表を書き換えてよいのは定時の作り直し PR（ブランチ chore/quint-lean-coverage-refresh-*、
-# 題 chore(lean): Quint→Lean 対応表を作り直す）だけで、通常 PR が対応表を変えると fast gates の
-# scripts/quint_lean_coverage_guard.py が落とす。
+# Quint→Lean 対応表（docs/design/quint-lean-coverage.md）の全体網羅性・P 基準値ラチェット・
+# 一時除外リスト（GRANDFATHERED_OPEN_PRS）の消し忘れを main に対して毎日検査する（#1701）。
+# 落ちた場合は単一の追跡 issue を自動起票・更新し、差分の起点 PR 候補と
+# `Lean 対象外：` の行一覧を毎日可視化する。
 # PR とマージキューには付かない（必須のチェックにしない）。
 name: Quint Lean coverage
 
 on:
   schedule:
-    # Weekly Monday 09:30 JST (Monday 00:30 UTC).
-    - cron: "30 0 * * 1"
+    # Daily 09:30 JST (00:30 UTC).
+    - cron: "30 0 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: quint-lean-coverage
@@ -22,9 +20,12 @@ concurrency:
 
 jobs:
   check:
-    name: Quint Lean coverage full check
+    name: Quint Lean coverage daily check
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,35 +33,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - name: Run full coverage and ratchet check
+      - name: Run daily full coverage, ratchet, and exemption check
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          {
-            echo "## Quint→Lean 対応表の定時全体検査（#1701）"
-            echo
-            echo "- 基準コミット: \`$(git rev-parse --short HEAD)\`"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          uv run python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --full --check-closed > out.txt 2> err.txt || status=$?
-          cat out.txt
-          cat err.txt >&2
-          {
-            echo '```text'
-            cat out.txt err.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" -ne 0 ]; then
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "### 差分の起点 PR 候補" >> "$GITHUB_STEP_SUMMARY"
-            grep -oE '(crates/[^: )]+\.qnt|tools/lean/[^: )]+\.lean)' err.txt | sort -u | while read -r path; do
-              commit=$(git log -n 1 --format='%h %s' -- "$path")
-              echo "- \`${path}\`: ${commit}" >> "$GITHUB_STEP_SUMMARY"
-            done
-            echo "::error::Quint→Lean 対応表の全体検査または P 基準値ラチェットが失敗した。docs/design/quint-lean-coverage.md 第6節の手順で作り直し PR（chore/quint-lean-coverage-refresh-*）と追跡 issue を作成する。"
-          fi
-          rm -f out.txt err.txt
+          uv run python3 scripts/quint_lean_daily_report.py \
+            --check-closed \
+            --upsert-issue \
+            --repo "$GITHUB_REPOSITORY" | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           exit "$status"

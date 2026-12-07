@@ -3,10 +3,17 @@
 """PR-scoped coverage check for newly added Quint Verify items and Lean theorems.
 
 Checks only items added by the current PR (pull_request diff or each PR commit
-in merge_group) so concurrent PRs landing on main never break unrelated PRs.
-Each newly added Quint Verify invariant/transition or Lean theorem must either:
-(1) already appear in docs/design/quint-lean-coverage.md, or
-(2) reference a tracking issue (#N or GitHub issue URL) in the PR/commit or file.
+in merge_group). Every newly added Quint Verify leaf invariant/transition or
+tools/lean/ theorem must be covered by one of:
+(1) an existing row in docs/design/quint-lean-coverage.md,
+(2) an explicit ``Lean #<issue>：<item>`` line in the PR body or commit message
+    referencing an OPEN issue (verified via GitHub GraphQL when check_closed is
+    enabled, failing closed with Indeterminate / exit 2 on API errors, matching
+    scripts/check_ignored_tests.py),
+(3) an explicit ``Lean 対象外：<item>（<reason>）`` line with a non-empty reason,
+(4) the one-time grandfather list of PRs that were already open before #1710.
+
+File-body ``#N`` comments are NOT counted.
 """
 
 from __future__ import annotations
@@ -16,8 +23,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from check_ignored_tests import DEFAULT_REPOSITORY, gh_graphql_response, issue_states
 from quint_lean_coverage_check import (
-    ISSUE_URL_RE,
+    EMPTY_REASONS,
     ITEM_CELL_RE,
     LEAN_THM_RE,
     _extract_detail_rows,
@@ -26,8 +34,42 @@ from quint_lean_coverage_check import (
 )
 from quint_lean_coverage_guard import git
 
-HASH_ISSUE_RE = re.compile(r"(?<![A-Za-z0-9_])#(\d+)\b")
-SQUASH_PR_SUFFIX_RE = re.compile(r"\s*\(#\d+\)\s*$")
+# One-time grandfather list for PRs already open before #1710 (4 of the original
+# 13 — #1508, #1806, #1711, #1807 — are already merged). Cleaned up once the
+# daily workflow reports all listed PRs are closed.
+GRANDFATHERED_OPEN_PRS: frozenset[int] = frozenset(
+    {1681, 1716, 1721, 1729, 1738, 1770, 1808, 1811, 1817}
+)
+
+LIST_MARKER = r"^\s*(?:[-*+]\s+)?"
+LEAN_ISSUE_LINE_RE = re.compile(LIST_MARKER + r"Lean\s+#(\d+)\s*[:：]\s*(.+?)\s*$")
+LEAN_EXEMPT_LINE_RE = re.compile(LIST_MARKER + r"Lean\s*対象外\s*[:：]\s*(.+?)\s*$")
+EXEMPT_PAREN_RE = re.compile(r"^(.+?)\s*[（(]([^）)]*)[）)]\s*$")
+SQUASH_PR_NUM_RE = re.compile(r"\(#(\d+)\)\s*$")
+MERGE_PR_NUM_RE = re.compile(r"Merge pull request #(\d+)\b")
+ITEM_SPLIT_RE = re.compile(r"[,、・\s]+")
+
+
+@dataclass(frozen=True)
+class CoverageSets:
+    qv: set[tuple[str, str]]
+    lean: set[tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class DiffUnit:
+    old_rev: str
+    new_rev: str | None
+    context_text: str
+    pr_number: int | None
+    label: str
+
+
+@dataclass(frozen=True)
+class ExplicitDirectives:
+    issue_claims: tuple[tuple[int, str], ...]
+    exemptions: tuple[tuple[str, str], ...]
+    format_errors: tuple[str, ...]
 
 
 def _read_at(repo: Path, rev: str | None, rel: str) -> str | None:
@@ -46,8 +88,7 @@ def _qv_map_at(repo: Path, rev: str | None) -> dict[str, dict[str, str]]:
             return result
         for cfg in sorted(qv_dir.glob("*.json")):
             data = json.loads(cfg.read_text(encoding="utf-8"))
-            spec = str(data["spec"])
-            result[spec] = {
+            result[str(data["spec"])] = {
                 "main": str(data["main"]),
                 "invariant": str(data["invariant"]),
                 "_file": f"quint-verify/{cfg.name}",
@@ -63,8 +104,7 @@ def _qv_map_at(repo: Path, rev: str | None) -> dict[str, dict[str, str]]:
         if raw is None:
             continue
         data = json.loads(raw)
-        spec = str(data["spec"])
-        result[spec] = {
+        result[str(data["spec"])] = {
             "main": str(data["main"]),
             "invariant": str(data["invariant"]),
             "_file": rel,
@@ -99,25 +139,50 @@ def _lean_theorems_at(repo: Path, rev: str | None, lean_path: str) -> set[str]:
     return {m.group(1) for line in cleaned.splitlines() if (m := LEAN_THM_RE.match(line))}
 
 
-def _has_issue_ref(text: str, *, exclude_pr: int | None = None) -> bool:
-    for m in ISSUE_URL_RE.finditer(text):
-        num = int(m.group(2))
-        if exclude_pr is None or num != exclude_pr:
-            return True
-    for m in HASH_ISSUE_RE.finditer(text):
-        num = int(m.group(1))
-        if exclude_pr is None or num != exclude_pr:
-            return True
-    return False
+def _split_item_names(raw: str) -> list[str]:
+    return [tok.strip("`") for tok in ITEM_SPLIT_RE.split(raw.strip()) if tok.strip("`")]
 
 
-def _strip_squash_pr_suffix(message: str) -> str:
-    """Strip a single trailing `(#PR)` from the commit subject on merge_group."""
-    lines = message.splitlines()
-    if not lines:
-        return message
-    lines[0] = SQUASH_PR_SUFFIX_RE.sub("", lines[0])
-    return "\n".join(lines)
+def parse_explicit_directives(text: str) -> ExplicitDirectives:
+    """Parse ``Lean #<issue>：<items>`` and ``Lean 対象外：<items>（<reason>）`` lines."""
+    issue_claims: list[tuple[int, str]] = []
+    exemptions: list[tuple[str, str]] = []
+    format_errors: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if m := LEAN_ISSUE_LINE_RE.match(line):
+            issue_num = int(m.group(1))
+            names = _split_item_names(m.group(2))
+            if not names:
+                format_errors.append(f"`{line}` に項目名が書かれていない")
+            for name in names:
+                issue_claims.append((issue_num, name))
+        elif m := LEAN_EXEMPT_LINE_RE.match(line):
+            body = m.group(1).strip()
+            pm = EXEMPT_PAREN_RE.match(body)
+            if pm is None:
+                format_errors.append(f"`{line}` に理由（`（理由）`）が無い")
+                continue
+            names = _split_item_names(pm.group(1))
+            reason = pm.group(2).strip()
+            if not names:
+                format_errors.append(f"`{line}` に項目名が書かれていない")
+            if reason in EMPTY_REASONS:
+                format_errors.append(f"`{line}` の対象外理由が空")
+                continue
+            for name in names:
+                exemptions.append((name, reason))
+    return ExplicitDirectives(tuple(issue_claims), tuple(exemptions), tuple(format_errors))
+
+
+def extract_commit_pr_number(message: str) -> int | None:
+    """Extract the PR number from a GitHub squash or merge commit subject."""
+    first = message.splitlines()[0] if message.splitlines() else ""
+    if m := SQUASH_PR_NUM_RE.search(first):
+        return int(m.group(1))
+    if m := MERGE_PR_NUM_RE.search(first):
+        return int(m.group(1))
+    return None
 
 
 def _changed_paths(repo: Path, old_rev: str, new_rev: str | None) -> set[str]:
@@ -168,21 +233,6 @@ def _added_items_in_range(
     return added
 
 
-@dataclass(frozen=True)
-class CoverageSets:
-    qv: set[tuple[str, str]]
-    lean: set[tuple[str, str]]
-
-
-@dataclass(frozen=True)
-class DiffUnit:
-    old_rev: str
-    new_rev: str | None
-    context_text: str
-    exclude_pr: int | None
-    label: str
-
-
 def _doc_coverage_sets(doc_path: Path) -> CoverageSets:
     if not doc_path.is_file():
         return CoverageSets(set(), set())
@@ -195,60 +245,122 @@ def _doc_coverage_sets(doc_path: Path) -> CoverageSets:
     return CoverageSets(qv_set, _extract_sec4_lean_refs(text))
 
 
-def _check_unit(repo: Path, unit: DiffUnit, covered: CoverageSets) -> list[str]:
+def _check_unit(
+    repo: Path,
+    unit: DiffUnit,
+    covered: CoverageSets,
+    *,
+    grandfathered: frozenset[int],
+    issue_state_map: dict[int, str | None] | None,
+) -> tuple[list[str], int]:
     added = _added_items_in_range(repo, unit.old_rev, unit.new_rev)
     if not added:
-        return []
-    context_has_issue = _has_issue_ref(unit.context_text, exclude_pr=unit.exclude_pr)
-    file_issue_cache: dict[str, bool] = {}
-    errors: list[str] = []
+        return [], 0
+    if unit.pr_number is not None and unit.pr_number in grandfathered:
+        return [], len(added)
+
+    directives = parse_explicit_directives(unit.context_text)
+    errors = [f"{unit.label}: {msg}" for msg in directives.format_errors]
+    added_names = {name for _kind, _path, name in added}
+
+    claimed_by_issue: dict[str, list[int]] = {}
+    for issue_num, name in directives.issue_claims:
+        if name not in added_names:
+            errors.append(f"{unit.label}: `Lean #{issue_num}：{name}` の項目名 `{name}` がこの PR の追加項目に一致しない")
+            continue
+        if issue_state_map is not None:
+            state = issue_state_map.get(issue_num)
+            if state is None:
+                errors.append(f"{unit.label}: `Lean #{issue_num}：{name}` の #{issue_num} は存在しない")
+                continue
+            if state != "OPEN":
+                errors.append(f"{unit.label}: `Lean #{issue_num}：{name}` の #{issue_num} は閉じている（{state}）")
+                continue
+        claimed_by_issue.setdefault(name, []).append(issue_num)
+
+    exempt_names: set[str] = set()
+    for name, _reason in directives.exemptions:
+        if name not in added_names:
+            errors.append(f"{unit.label}: `Lean 対象外：{name}` の項目名 `{name}` がこの PR の追加項目に一致しない")
+            continue
+        exempt_names.add(name)
+
     for kind, path, name in added:
         in_doc = (path, name) in (covered.lean if kind == "lean_theorem" else covered.qv)
-        if in_doc or context_has_issue:
-            continue
-        if path not in file_issue_cache:
-            file_issue_cache[path] = _has_issue_ref(
-                _read_at(repo, unit.new_rev, path) or "", exclude_pr=unit.exclude_pr
-            )
-        if file_issue_cache[path]:
+        if in_doc or name in claimed_by_issue or name in exempt_names:
             continue
         errors.append(
-            f"{unit.label}: newly added {kind} `{name}` ({path}) has neither a row in coverage doc nor a tracking issue (#N)"
+            f"{unit.label}: newly added {kind} `{name}` ({path}) needs a coverage-doc row, "
+            f"`Lean #<issue>：{name}`, or `Lean 対象外：{name}（理由）`"
         )
-    return errors
+    return errors, len(added)
 
 
-def check_pr_scope(
-    repo: Path,
-    base: str,
-    doc_path: Path,
-    *,
-    event: str | None = None,
-    pr_number: int | None = None,
-    pr_text: str = "",
-) -> tuple[list[str], int]:
-    """Return (errors, checked_added_count) for items added by this PR or merge_group."""
-    covered = _doc_coverage_sets(doc_path)
+def _collect_units(
+    repo: Path, base: str, event: str | None, pr_number: int | None, pr_text: str
+) -> list[DiffUnit]:
     if event == "merge_group":
         commits = [
             c
             for c in git(repo, "rev-list", "--first-parent", "--reverse", f"{base}..HEAD", check=False).stdout.splitlines()
             if c.strip()
         ]
-        errors: list[str] = []
-        total_added = 0
+        units: list[DiffUnit] = []
         prev = base
         for commit in commits:
             raw_msg = git(repo, "log", "--format=%B", f"{prev}..{commit}", check=False).stdout
-            msg = _strip_squash_pr_suffix(raw_msg)
-            added = _added_items_in_range(repo, prev, commit)
-            total_added += len(added)
-            unit = DiffUnit(prev, commit, msg, None, f"commit {commit[:9]}")
-            errors.extend(_check_unit(repo, unit, covered))
+            units.append(DiffUnit(prev, commit, raw_msg, extract_commit_pr_number(raw_msg), f"commit {commit[:9]}"))
             prev = commit
-        return errors, total_added
-
+        return units
     commit_msgs = git(repo, "log", "--format=%B", f"{base}..HEAD", check=False).stdout
-    added = _added_items_in_range(repo, base, None)
-    unit = DiffUnit(base, None, f"{commit_msgs}\n{pr_text}", pr_number, f"PR diff ({base[:9]}..HEAD)")
-    return _check_unit(repo, unit, covered), len(added)
+    return [DiffUnit(base, None, f"{commit_msgs}\n{pr_text}", pr_number, f"PR diff ({base[:9]}..HEAD)")]
+
+
+@dataclass(frozen=True)
+class PrScopeOptions:
+    event: str | None = None
+    pr_number: int | None = None
+    pr_text: str = ""
+    check_closed: bool = False
+    repository: str = DEFAULT_REPOSITORY
+    issue_state_map: dict[int, str | None] | None = None
+    grandfathered: frozenset[int] = GRANDFATHERED_OPEN_PRS
+    graphql_response: object = gh_graphql_response
+
+
+def check_pr_scope(
+    repo: Path,
+    base: str,
+    doc_path: Path,
+    options: PrScopeOptions | None = None,
+) -> tuple[list[str], int]:
+    """Return (errors, checked_added_count) for items added by this PR or merge_group."""
+    opts = options or PrScopeOptions()
+    covered = _doc_coverage_sets(doc_path)
+    units = _collect_units(repo, base, opts.event, opts.pr_number, opts.pr_text)
+
+    resolved_states = opts.issue_state_map
+    if resolved_states is None and opts.check_closed:
+        needed_issues = {
+            issue_num
+            for u in units
+            if not (u.pr_number is not None and u.pr_number in opts.grandfathered)
+            for issue_num, _name in parse_explicit_directives(u.context_text).issue_claims
+        }
+        resolved_states = (
+            issue_states(opts.graphql_response, opts.repository, needed_issues) if needed_issues else {}
+        )
+
+    errors: list[str] = []
+    total_added = 0
+    for unit in units:
+        u_errs, u_count = _check_unit(
+            repo,
+            unit,
+            covered,
+            grandfathered=opts.grandfathered,
+            issue_state_map=resolved_states,
+        )
+        errors.extend(u_errs)
+        total_added += u_count
+    return errors, total_added

@@ -16,8 +16,9 @@ Verifies:
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
+
+from check_ignored_tests import gh_graphql_response, issue_states
 
 BACKTICK_RE = re.compile(r"`([^`]+)`")
 LEAN_PREFIX = r"(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
@@ -150,15 +151,16 @@ def _extract_detail_rows(text: str) -> list[tuple[int, str, str, str]]:
 
 
 def fetch_closed_issues(issue_refs: set[tuple[str, int]]) -> set[tuple[str, int]]:
-    """Query GitHub via ``gh api`` and return the subset of issues that are not OPEN."""
+    """Query GitHub via GraphQL (same retry/Indeterminate policy as check_ignored_tests)."""
+    by_repo: dict[str, set[int]] = {}
+    for repo, number in issue_refs:
+        by_repo.setdefault(repo, set()).add(number)
     closed: set[tuple[str, int]] = set()
-    for repo, number in sorted(issue_refs):
-        out = subprocess.check_output(
-            ["gh", "api", f"repos/{repo}/issues/{number}", "--jq", ".state"],
-            text=True,
-        ).strip()
-        if out.lower() != "open":
-            closed.add((repo, number))
+    for repo, nums in sorted(by_repo.items()):
+        states = issue_states(gh_graphql_response, repo, nums)
+        for num in nums:
+            if states.get(num) != "OPEN":
+                closed.add((repo, num))
     return closed
 
 

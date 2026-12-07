@@ -1781,46 +1781,51 @@
 
 並行する PR が同じ集計表を書き換えて競合したり、別の PR が `main` へ足した不変条件・遷移・Lean 定理で無関係な PR が `merge_group` で巻き込まれて落ちるのを防ぐため、`#1416`（`ledger/tools/spec_port_gaps_guard.py`・`.github/workflows/spec-port-gaps.yml`）と同じ役割分担を採用する。
 
-### 6.1 役割分担（PR ごとの検査 vs 定時の作り直し PR）
+### 6.1 役割分担（PR ごとの検査 vs 毎日の定時検査・作り直し PR）
 
 | 実行場所 | 実行コマンド / workflow | 検査内容 |
 |---|---|---|
 | 通常 PR（`pull_request` / `merge_group` / 手元） | `scripts/quint_lean_coverage_guard.py`（`check_fast_gates.sh`） | `docs/design/quint-lean-coverage.md` を定時の作り直し PR 以外が変更していないことを検査する（初回導入 PR のように `base` に表が無い場合は許可）。 |
-| 通常 PR（`pull_request` / `merge_group` / 手元） | `scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md`（`check_fast_gates.sh`） | **その PR が新たに足した** Quint Verify 対象の葉不変条件・ドメイン遷移・`tools/lean/` 定理だけに絞り、表の行または追跡 issue（`#N` / GitHub issue URL）があることを検査する。他の PR が `main` へ足した分では落とさない。 |
-| 定時検査・作り直し PR | `.github/workflows/quint-lean-coverage.yml`（毎週月曜 09:30 JST / `workflow_dispatch`）および作り直し PR（ブランチ `chore/quint-lean-coverage-refresh-*`・題 `chore(lean): Quint→Lean 対応表を作り直す`）の `check_fast_gates.sh` | `--full --check-closed` でリポジトリ全体の網羅性（全 `.qnt`・全 QV 葉不変条件・全 QV ドメイン遷移・全 Lean 定理）、`L` 行の定理実在と `sorry` 禁止、`P` 行の Rust パス実在、`M` 行の理由必須、`P`/`?` 行の開いた issue URL、および `P 基準値` ラチェット（超過でエラー、下回りで引き下げ忘れ警告）を検査する。 |
+| 通常 PR（`pull_request` / `merge_group` / 手元） | `scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md`（`check_fast_gates.sh`、CI では `--check-closed` 付き） | **その PR が新たに足した** Quint Verify 対象の葉不変条件・ドメイン遷移・`tools/lean/` 定理だけに絞り、表の行または PR 本文・コミット文の明示行（`Lean #<issue>：<項目名>` または `Lean 対象外：<項目名>（理由）`）があることを検査する。ファイル本文の `#N` は数えず、他の PR が `main` へ足した分では落とさない。 |
+| 毎日の定時検査・作り直し PR | `.github/workflows/quint-lean-coverage.yml`（毎日 09:30 JST / `workflow_dispatch`、権限はこの workflow のみ `issues: write`）および作り直し PR（ブランチ `chore/quint-lean-coverage-refresh-*`・題 `chore(lean): Quint→Lean 対応表を作り直す`） | `scripts/quint_lean_daily_report.py --check-closed --upsert-issue`（または `--full --check-closed`）でリポジトリ全体の網羅性・`L` 行の定理実在と `sorry` 禁止・`P` 行の Rust パス実在・`M` 行の理由必須・`P`/`?` 行の開いた issue URL・`P 基準値` ラチェット・一時除外リスト `GRANDFATHERED_OPEN_PRS` の消し忘れを検査する。落ちたら単一の追跡 issue を自動起票・更新し、差分の起点 PR 候補と `Lean 対象外` の行一覧を毎日載せる。 |
 
-### 6.2 PR ごとの検査が見る範囲（`pull_request`・`merge_group`・手元）
+### 6.2 PR ごとの検査が見る範囲と明示行の書式
 
 実装：`scripts/quint_lean_pr_scope.py`（`base` 解決は `scripts/quint_lean_coverage_guard.py` で `ledger/tools/spec_port_gaps_guard.py` と同一優先順）。
 
 1. **`pull_request`（GitHub Actions）**：
-   - `base` はテストマージコミット `HEAD` の第 1 親（`first_parent`）。
-   - 対象差分は `base..HEAD`（作業ツリー含む）で新たに増えた QV 葉不変条件・QV ドメイン遷移・`tools/lean/**/*.lean` の `theorem`/`lemma`。
-   - 追跡 issue の探索元は `base..HEAD` のコミットメッセージ、`GITHUB_EVENT_PATH` の PR タイトル・本文、および該当 `.qnt` / `.lean` ファイル本文。PR 自身の番号（`pull_request.number`）は除外し、自己 PR 番号だけで通過するのを防ぐ。
+   - `base` はテストマージコミット `HEAD` の第 1 親（`first_parent`）。対象差分は `base..HEAD`（作業ツリー含む）で新たに増えた QV 葉不変条件・QV ドメイン遷移・`tools/lean/**/*.lean` の `theorem`/`lemma`。
+   - 明示行の探索元は `base..HEAD` のコミットメッセージと `GITHUB_EVENT_PATH` の PR 本文・タイトルのみ（`.qnt` / `.lean` ファイル本文の `#N` コメントは数えない）。
 2. **`merge_group`（GitHub Actions）**：
-   - `base` は環境変数 `MBT_BASE_SHA`。
-   - `git rev-list --first-parent --reverse base..HEAD` でキュー内の PR コミットを 1 本ずつ独立に走査し、各コミット `c` の差分（`c^1..c`）について新規追加項目を抽出する。
-   - 各コミットの題の末尾にある GitHub squash 付与の自己 PR 番号 `(#<PR>)` は 1 つ取り除いたうえで、そのコミット自身のメッセージと該当ファイル本文に追跡 issue（または表の行）があるかを見る。別 PR のコミットの issue 番号は流用しない。
-3. **手元（`bash scripts/check_fast_gates.sh`）**：
-   - `base` は `origin/main`（または `main`）との `merge-base`。
-   - `base` から作業ツリー（未コミット変更含む）までの新規追加項目について、`base..HEAD` のコミットメッセージと該当ファイル本文に追跡 issue（または表の行）があるかを見る。
+   - `base` は環境変数 `MBT_BASE_SHA`。`git rev-list --first-parent --reverse base..HEAD` でキュー内の PR コミットを 1 本ずつ独立に走査し、各コミット `c` の差分（`c^1..c`）についてそのコミット自身のメッセージだけで判定する。
+3. **明示行の書式（`MBT #N：` と同形式）**：
+   - `Lean #<issue>：<項目名>`（複数項目は `,`・`、`・空白区切り可）：項目名がこの PR の新規追加項目に一致すること、かつ CI（`--check-closed`）で `#<issue>` が **OPEN** であることを確かめる。issue 状態の取得は `scripts/check_ignored_tests.py` と同一の `issue_states`（GraphQL 50 件バッチ＋3 回リトライ）を使い、GitHub API を読めない場合は `Indeterminate`（終了コード 2）で**落とす（fail-closed）**。
+   - `Lean 対象外：<項目名>（理由）`：項目名が一致し、括弧内の理由が空でないことを確かめる。
+   - 表（`docs/design/quint-lean-coverage.md`）に既に行がある項目はそのまま通る。
+4. **一度きりの一時除外リスト（`GRANDFATHERED_OPEN_PRS`）**：
+   - `#1710` 導入時点で既に open だった PR 9 本（`#1681`, `#1716`, `#1721`, `#1729`, `#1738`, `#1770`, `#1808`, `#1811`, `#1817`。元の 13 本のうち `#1508`, `#1806`, `#1711`, `#1807` はマージ済み）を `scripts/quint_lean_pr_scope.py` に名指しで載せ、`pull_request` / `merge_group` で一度きり通す。
+   - 消し忘れ防止（一覧の PR がすべて閉じたら一覧を空にするよう求めて落とす検査）は毎日の定時 workflow（`scripts/quint_lean_daily_report.py`）だけに置き、PR ごとの検査や `merge_group` には置かない。
 
 ### 6.3 負の対照の試験（`scripts/quint_lean_inventory_test.py`）
 
-- **別 PR の追加で落ちないこと**：`test_ignores_unclassified_item_added_by_other_pr_in_base`（`base` に未記載の QV 不変条件が存在しても、無関係な変更 PR は通過）。
-- **自分の追加に行も issue も無ければ落ちること**：`test_fails_when_own_pr_adds_qv_invariant_without_row_or_issue`・`test_pull_request_excludes_own_pr_number`・`test_merge_group_checks_commits_independently_and_strips_squash_pr_suffix`。
-- **作り直し PR 以外の表編集を止めること**：`QuintLeanCoverageGuardTest`（通常 PR・fork PR・未コミット変更を拒否し、`chore/quint-lean-coverage-refresh-*` と `REFRESH_TITLE` を許可）。
-- **全体検査とラチェットの負の対照**：`QuintLeanCoverageCheckTest`（未分類不変条件・行削除・定理名改変・`sorry` 混入・Rust パス欠落・issue URL 欠落/閉鎖・`M` 理由空欄・`P 基準値` 超過/引き下げ忘れ・陳腐化行）。
+- **別 PR の追加で落ちないこと**：`test_ignores_unclassified_item_added_by_other_pr_in_base`。
+- **ファイル本文の `#N` だけでは通らないこと**：`test_fails_when_only_file_body_has_issue_ref`。
+- **閉じた issue を指す行で落ちること**：`test_fails_when_explicit_lean_line_cites_closed_issue`。
+- **項目名が実物と違う行で落ちること**：`test_fails_when_explicit_lean_line_has_mismatched_item_name`。
+- **対象外の理由が空で落ちること**：`test_fails_when_exempt_line_has_empty_reason`。
+- **一時除外一覧の PR は通ること**：`test_passes_for_grandfathered_open_pr_in_pull_request_and_merge_group`。
+- **API 取得失敗時は `Indeterminate` で落とすこと**：`test_api_failure_raises_indeterminate`。
+- **毎日定時レポートの一時除外消し忘れ検知と `Lean 対象外` 集計**：`QuintLeanDailyReportTest`。
+- **作り直し PR 以外の表編集拒否と全体ラチェット検査**：`QuintLeanCoverageGuardTest`・`QuintLeanCoverageCheckTest`。
 
-### 6.4 定時の作り直し PR が落ちたとき（ラチェット増加時）の突き止め・issue 化手順
+### 6.4 毎日の定時検査・作り直し PR が落ちたとき（ラチェット増加時）の突き止め・issue 化手順
 
-定時 workflow（`.github/workflows/quint-lean-coverage.yml`）または作り直し PR（`chore/quint-lean-coverage-refresh-*`）で `--full --check-closed` が落ちた（未分類項目が増えた、または `P` 件数が `P 基準値` を超えた）場合は、次の手順で原因 PR を突き止めて処理する。
+毎日の定時 workflow（`.github/workflows/quint-lean-coverage.yml`）が落ちると、単一の追跡 issue（題：`ci(lean): Quint→Lean 対応表の定時検査で差分・ラチェット超過を検出`）が自動起票または更新され、エラー一覧・差分の起点 PR 候補・一時除外リストの状態・`Lean 対象外` の行一覧が本文へ記録される。
 
-1. **失敗項目と対象ファイルを一覧化する**：
+1. **失敗項目と対象ファイルを手元で再確認する**：
    ```bash
-   python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --full --check-closed
+   python3 scripts/quint_lean_daily_report.py --check-closed
    ```
-   定時 workflow の Step Summary 末尾「差分の起点 PR 候補」にも対象ファイルごとの最新コミットが出る。
 2. **どの PR が足したかを `git log` で突き止める**：
    - 不変条件・遷移名や Lean 定理名で検索する：
      ```bash
@@ -1835,5 +1840,6 @@
    - 新規項目が `M`（並行・順序・寿命）なら理由を書いて `M` 行として表へ足す（`P` 件数は増えない）。
    - 新規項目が `L`（Lean 証明済み）なら定理名と `.qnt` 由来確認を書いて `L` 行へ移し、`P` が減った分だけ `P 基準値` を下げる。
    - 新規項目が `P`（純粋判定で Lean 未証明）で `P 基準値` を超えた場合は、該当する束の追跡 issue（J2 `#1702` / J5 `#1703` / J4 `#1704` / J1 `#1705` / J7 `#1706` / その他 `#1707`）に追記するか、新規の束なら `.github/ISSUE_TEMPLATE/` のテンプレートで enhancement issue（マイルストーン「基盤：crate 構造・CI・検証の仕組み」、本文に起点 PR・対象 `.qnt`・抽出先 Rust 関数を明記）を起票する。
+   - 一時除外リスト `GRANDFATHERED_OPEN_PRS` がすべて閉じたと報告された場合は、`scripts/quint_lean_pr_scope.py` の同集合を空にする。
 4. **作り直し PR を更新して通す**：
-   - ブランチ `chore/quint-lean-coverage-refresh-<run_id>-<attempt>`、コミット題 `chore(lean): Quint→Lean 対応表を作り直す` で `docs/design/quint-lean-coverage.md`（分類行・集計表・必要なら承認済み `P 基準値` 更新と起票 issue のリンク）をコミットし、`python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --full --check-closed` が通ることを確かめてマージする。
+   - ブランチ `chore/quint-lean-coverage-refresh-<run_id>-<attempt>`、コミット題 `chore(lean): Quint→Lean 対応表を作り直す` で `docs/design/quint-lean-coverage.md` を更新し、`python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --full --check-closed` が通ることを確かめてマージする。
