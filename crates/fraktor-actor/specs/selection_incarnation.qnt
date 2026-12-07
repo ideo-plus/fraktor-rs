@@ -21,6 +21,9 @@
 // `context.actorSelection` does, `""` sends to `k` itself, and `".."` from
 // the child of `k` goes to the parent that created it (`getParent`). Each
 // reaches incarnation `k` only while `k` lives and dead letters after.
+// Anchored at `/user/anchor/missing`, a path that resolved to no actor (an
+// `EmptyLocalActorRef`), `".."` does not walk: the empty reference takes it
+// as a dead letter (`ActorRef.scala` `EmptyLocalActorRef.specialHandle`).
 //
 // `delivered` is where the last send went: 0 for dead letters, `k` for the
 // anchor or the child of incarnation `k`, -1 when the last action sent
@@ -135,6 +138,9 @@ module selection_incarnation {
     sendTo(if (k == live) k else 0, k, "sendToParent"),
   }
 
+  // `ActorSelection(<resolved /user/anchor/missing>, "..")`.
+  action sendUpFromMissing = sendTo(0, 0, "sendUpFromMissing")
+
   action bugSendHeld = all {
     held > 0,
     sendTo(live, 0, "bugSendHeld"),
@@ -145,6 +151,8 @@ module selection_incarnation {
     sendTo(live, k, "bugSendByUid"),
   }
 
+  action bugSendUpFromMissing = sendTo(live, 0, "bugSendUpFromMissing")
+
   action bugSendToParent(k: int): bool = all {
     k > 0,
     k <= created,
@@ -153,22 +161,27 @@ module selection_incarnation {
 
   action step = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), sendToParent(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
   }
 
   action stepBugHeld = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, makeSelectionFromRef(k), bugSendHeld, sendByUid(k), sendDirect(k), sendToParent(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), bugSendHeld, sendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
   }
 
   action stepBugUid = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, bugSendByUid(k), sendDirect(k), sendToParent(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, bugSendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
+  }
+
+  action stepBugMissing = {
+    nondet k = 1.to(MAX_INCARNATIONS).oneOf()
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), sendToParent(k), bugSendUpFromMissing }
   }
 
   action stepBugParent = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), bugSendToParent(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), bugSendToParent(k), sendUpFromMissing }
   }
 
   // A send reaches no incarnation but the live one.
@@ -182,8 +195,13 @@ module selection_incarnation {
   // incarnation, never reaches another incarnation.
   val uidReachesItsOwnIncarnation = named > 0 and delivered > 0 implies delivered == named
 
+  // A selection anchored at a path that resolved to no actor reaches no one.
+  val missingAnchorReachesNoOne =
+    (lastAction == "sendUpFromMissing" or lastAction == "bugSendUpFromMissing") implies delivered <= 0
+
   val invariant = all {
     onlyTheLiveIncarnationReceives,
+    missingAnchorReachesNoOne,
     heldReachesItsOwnAnchor,
     uidReachesItsOwnIncarnation,
     live <= created,
@@ -243,6 +261,8 @@ module selection_incarnation {
       .expect(delivered == 0 and invariant)
       .then(sendToParent(2))
       .expect(delivered == 2 and invariant)
+      .then(sendUpFromMissing)
+      .expect(delivered == 0 and invariant)
 
   // Negative controls: the broken walk reaches the later incarnation.
   run bugHeldReachesTheLaterIncarnationTest =
@@ -269,4 +289,10 @@ module selection_incarnation {
       .then(spawn)
       .then(bugSendToParent(1))
       .expect(delivered == 2 and live == 2 and not(uidReachesItsOwnIncarnation))
+
+  run bugMissingAnchorReachesTheLiveIncarnationTest =
+    init
+      .then(spawn)
+      .then(bugSendUpFromMissing)
+      .expect(delivered == 1 and not(missingAnchorReachesNoOne))
 }

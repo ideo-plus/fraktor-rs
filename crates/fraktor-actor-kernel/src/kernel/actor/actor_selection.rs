@@ -304,6 +304,10 @@ impl ActorSelection {
       self.anchor().send_message(message, sender);
       return;
     }
+    if self.anchor().is_empty_local() {
+      self.post_unresolved(self.anchor().path(), Vec::new(), message, sender, false);
+      return;
+    }
     let Some(actors) = self.inner.actors.upgrade() else {
       let root_path = ActorPath::from_root(self.inner.path.root().clone());
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);

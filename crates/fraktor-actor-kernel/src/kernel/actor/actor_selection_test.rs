@@ -608,3 +608,17 @@ fn the_first_actor_of_a_fresh_system_keeps_the_user_guardian_as_its_parent_after
   let parent = tree.parent_of(&first).expect("the user guardian was created before the first actor");
   assert_eq!(parent.path(), first.path().parent());
 }
+
+#[test]
+fn a_selection_from_a_path_that_resolved_to_no_actor_reaches_dead_letters_instead_of_walking() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, _child) = spawn_family(&mut generations, &seen);
+  let missing = generations.system.resolve_actor_ref(&parent.path().with_child("missing"));
+
+  generations.send(&ActorSelection::from_path(missing.clone(), ".."), &parent);
+  generations.send(&ActorSelection::from_path(missing, "../c"), &parent);
+
+  assert!(seen.lock().is_empty(), "an actor got a message through a missing anchor: {:?}", seen.lock());
+  assert_eq!(*generations.dead.lock(), ["/user/p/missing", "/user/p/missing"]);
+}

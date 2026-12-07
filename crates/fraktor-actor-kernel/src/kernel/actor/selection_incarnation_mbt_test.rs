@@ -33,6 +33,8 @@
 //! - `sendDirect(k)`: a message to `ActorSelection::from_path(<handle of k>, "")`.
 //! - `sendToParent(k)` and `bugSendToParent(k)`: a message to
 //!   `ActorSelection::from_path(<handle of the child of k>, "..")`.
+//! - `sendUpFromMissing` and `bugSendUpFromMissing`: a message to
+//!   `ActorSelection::from_path(<resolved /user/anchor/missing>, "..")`.
 //!
 //! After each step the system runs until idle. `delivered` is read from what
 //! the system did with the last message: the incarnation whose anchor or
@@ -236,6 +238,12 @@ impl World {
     Ok(())
   }
 
+  fn send_up_from_missing(&mut self) {
+    let root = self.system.dead_letters().path().parent();
+    let missing = self.system.resolve_actor_ref(&root.with_child("user").with_child("anchor").with_child("missing"));
+    self.send(&ActorSelection::from_path(missing, ".."), 0);
+  }
+
   fn of_incarnation(handles: &[ActorRef], incarnation: i64) -> Result<ActorRef> {
     let index = usize::try_from(incarnation - 1)?;
     Ok(handles.get(index).cloned().ok_or_else(|| std::io::Error::other("no such incarnation"))?)
@@ -322,6 +330,10 @@ impl Driver for SelectionIncarnationDriver {
         let incarnation = pick_i64(step, "k")?;
         self.world()?.send_direct(incarnation)
       },
+      | "sendUpFromMissing" | "bugSendUpFromMissing" => {
+        self.world()?.send_up_from_missing();
+        Ok(())
+      },
       | "sendToParent" | "bugSendToParent" => {
         let incarnation = pick_i64(step, "k")?;
         self.world()?.send_to_parent(incarnation)
@@ -363,7 +375,7 @@ fn bug_config(step: &str) -> Config<RunConfig> {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_deliver_to_a_later_incarnation() {
-  assert_all_rejected(["stepBugHeld", "stepBugUid", "stepBugParent"].map(|step| {
+  assert_all_rejected(["stepBugHeld", "stepBugUid", "stepBugParent", "stepBugMissing"].map(|step| {
     rejected_as_named(
       step,
       SelectionIncarnationDriver::default(),
