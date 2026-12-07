@@ -161,7 +161,7 @@ impl Row {
 enum Departure {
   // The threads did not settle: one neither returned nor waits.
   Unsettled { index: usize, action: String },
-  State { index: usize, action: String, expected: Observed, observed: Observed },
+  State { index: usize, action: String, expected: Box<Observed>, observed: Box<Observed> },
 }
 
 impl fmt::Display for Departure {
@@ -313,7 +313,12 @@ fn replay(rows: &[Row]) -> Result<(), Departure> {
     }
     let observed = world.observe();
     if observed != row.expected() {
-      return Err(Departure::State { index, action: row.action.clone(), expected: row.expected(), observed });
+      return Err(Departure::State {
+        index,
+        action: row.action.clone(),
+        expected: Box::new(row.expected()),
+        observed: Box::new(observed),
+      });
     }
   }
   Ok(())
