@@ -56,6 +56,7 @@ mod fsm_termination_mbt_test;
 mod fsm_timeout;
 mod fsm_timer_flush;
 mod fsm_timer_mark;
+mod fsm_transform_helper;
 mod fsm_transition;
 #[cfg(all(test, feature = "test-support"))]
 mod fsm_transition_mbt_test;
@@ -148,6 +149,7 @@ pub use fsm_stop_reason::FsmStopReason;
 pub use fsm_timeout::FsmTimeout;
 pub(crate) use fsm_timer_mark::FsmTimerMark;
 pub(crate) use fsm_timer_mark::FsmTimerMode;
+pub use fsm_transform_helper::FsmTransformHelper;
 pub use fsm_view::FsmView;
 pub use fsm_view::FSM_TIMER_MAX_DELAY;
 pub use function_ref::FunctionRef;
