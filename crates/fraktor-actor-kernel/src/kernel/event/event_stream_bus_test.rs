@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -12,6 +13,13 @@ use crate::kernel::message::Envelope;
 
 struct QueueBoundary {
   queue: Mutex<VecDeque<Envelope>>,
+}
+
+impl EventStreamBus {
+  /// Returns the subscribers an event of `class` reaches, in order.
+  pub(crate) fn recipients(&self, class: EventClass) -> Vec<ActorRef> {
+    self.state.with(|state| state.recipients_of(class))
+  }
 }
 
 impl QueueBoundary {
