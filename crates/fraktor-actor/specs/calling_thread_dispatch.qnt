@@ -494,6 +494,15 @@ module calling_thread_dispatch {
       .then(finishRun("T2"))
       .expect(processed == List(2, 4) and invariant)
 
+  // A value names one send: once T1's send of 2 is handled, no thread sends
+  // 2 again, so `pendingStillQueued` never takes another send's 2 for T1's.
+  run aValueIsSentOnceTest =
+    init
+      .then(send("T1", 2))
+      .then(process("T1"))
+      .then(send("T2", 2))
+      .fail()
+
   run bugAlwaysSubmitTest =
     initWith(AlwaysSubmit)
       .then(send("T1", 2))
