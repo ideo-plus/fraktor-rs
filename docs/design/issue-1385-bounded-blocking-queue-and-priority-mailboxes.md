@@ -39,26 +39,41 @@ kernel は `QueueCondition` の port にだけ依存し、`Condvar` は adaptor-
 
 ## 3. ロックと待ち
 
-### 3.1 ロックの中で利用者のコードを走らせない（I16）
+### 3.1 再入できるロック（#1767）
 
-原典は、背後のキューの呼び出しと要素の等しさ（`equals`）を、`ReentrantLock` を持ったまま行う。fraktor の kernel では、`LockCell::with` の閉包の中で利用者のコードを走らせない（`docs/design/issue-234-multithread-executor.md` の I16。例外なし）。背後のキュー `B` と要素の `PartialEq` は利用者のコードなので、`with` の中では呼べない。
+原典は、背後のキューの呼び出しと要素の等しさ（`equals`）を、`ReentrantLock` を持ったまま行う。ロックを持つ呼び手は、同じキューをもう一度呼べる（たとえば `drainTo` の排出先の `add` が、元のキューの `size()` を読む）。fraktor の kernel では、`LockCell::with` の閉包の中で利用者のコードを走らせない（`docs/design/issue-234-multithread-executor.md` の I16。例外なし）。
 
-そこで、背後のキューを「貸し出す」形にした。`LockCell<Option<B>>` の中身を取り出した呼び手だけが、ロックの外で背後のキューを操作し、終わったら戻す（`Holding` の `Drop`。panic で巻き戻るときも戻す）。取り出せなかった呼び手は、戻るまで待つ。この貸し出しがキューのロックに当たる。`with` の中で行うのは値の出し入れだけで、I16 を例外なしで守る。アクターのセルを取り出してから `receive` を回す形（I16 の文書）と同じ考え方である。
+そこで、再入できるロック `kernel::sync::ReentrantCell` を足した（元帥の決め、2026-12-07。オーナーの 11/26 の決め「Rust で同じにできるなら写す」による）。
 
-- 原典と同じく、背後のキュー・要素の等しさ・2 つの condition は、キューを借りている呼び手だけが、原典がロックの下で呼ぶのと同じ順で呼ぶ。Spec が記録する呼び出しの順（`getSize`・`offer`・`poll`・`signal`・`await`）は原典と同じになる。
-- 原典のロックは再入できるが、この貸し出しは再入できない。キューを借りている呼び手が、背後のキュー・要素の等しさ・排出先の中から同じキューを呼ぶと、実行の host が呼び手を見分けられるときは `OwnerRecord` で見分けて panic する（`LockCell` の再入の panic と同じ扱い）。見分けられない host では戻らない（`LockCell` と同じ）。
-- 待っている呼び手は空回りで待つ（`hint::spin_loop`）。借りている呼び手は condition で眠る前に必ず返すので、空回りが続くのは背後のキューの 1 回の操作のあいだだけである。`SpinLockFactory` の `LockCell` と同じ性質である。
+- 中の `LockCell` には、誰が持つか（呼び手の文脈）と何段持つかだけを入れる。`with` の中では、この 2 つの数を動かすだけで、I16 を例外なしで守る。
+- 値（背後のキュー）は `UnsafeCell` に置き、ロックを持つ呼び手が `Entered::borrow` で 1 回の呼び出しのあいだだけ借りる。借用中の旗があり、借用が生きているうちにもう一度借りると panic する。
+- 呼び手は `ExecutionHost::context_id`（port の既存の口）で見分ける。同じ呼び手なら段を足してすぐ入り、ほかの呼び手は空くまで待つ（空回り）。
+- `Condition.await` と同じく、待つ前に全部の段を手放し（`suspend`）、起きたら同じ段を取り戻す（`resume`）。待ちが巻き戻るときも、外側の呼び出しの段は取り戻す。
+- `unsafe`（`UnsafeCell` の参照と `Send`・`Sync` の実装）は、このモジュールの 3 か所だけで、それぞれに SAFETY を書いた。kernel のほかの所には足していない。
+
+この形で、原典と同じく次のことができる。
+
+- 排出先の `add` から元のキューの `len()`・`offer()` などを呼ぶ（`bounded_blocking_queue_reentry_test.rs`）。
+- 別のスレッドは、`drainTo` が終わるまで待つ（原典のロックと同じ。同じ試験）。
+- 背後のキュー・要素の等しさ・2 つの condition は、原典がロックの下で呼ぶのと同じ順で呼ぶ。Spec が記録する呼び出しの順（`getSize`・`offer`・`poll`・`signal`・`await`）は原典と同じになる。
+
+原典と違う所は 2 つあり、どちらも `docs/pekko-differences.md` に載せた。
+
+- **背後のキューの 1 回の呼び出しの中からの再入。** 背後のキュー自身の処理や要素の `equals` から同じキューを呼ぶと、借用の旗で panic する。原典では、背後のキューを反復している呼び出し（`removeAll`・`retainAll`・反復子の `remove`）の中で同じキューを変えると、`java.util` の反復子が `ConcurrentModificationException` を投げ得る。Rust では同じ背後のキューへの可変の参照を 2 つ同時に持てない。
+- **呼び手を見分けない host。** `context_id` が `None` の host（std を外したバンドルの `NoopExecutionHost`）では、同じ呼び手かを判定できず、再び入ると自分を待って戻らない。オーナーの決めで「環境の違い」とした（2026-12-07、元帥の項目2336。前例 #730・#737）。no_std の host も `context_id` を返せば原典どおりになる。
+
+確かめたこと：`reentrant_cell_test.rs` の 6 件（同じ呼び手の再入、借用中の旗、別のスレッドの待ち、全部の段を手放す待ちと取り戻し、巻き戻りでの段の取り戻し、見分けない文脈）と `blocking_queue_test.rs` の 2 件（排出先からの再入、2 スレッドの交互の操作）を Miri（`-Zmiri-many-seeds=0..8`）で流し、未定義動作は出なかった。loom は使っていない。loom はその原子型とスレッドで書いた型しか探索できず、`ReentrantCell` が載る `LockCell` の `RawLock`（port の spin）と `portable_atomic` を loom のものに替える口が無いためである。
 
 ### 3.2 `Condition.await` を 2 つに分けた理由
 
 Java の `await` は、ロックを離すことと待ち始めることを 1 手で行う。kernel のロックは閉じた区間を渡す形なので、区間の途中でロックを離せない。そこで `QueueCondition` は待ちを 2 つに分ける。
 
-1. キューを借りたまま `enroll` で待ち手に加わり、名札（`ConditionTicket`）を受け取る。
-2. キューを返してから、名札で `await_signal`（`await`）か `await_signal_for`（`awaitNanos`。残り時間を返す）で待つ。
+1. キューのロックを持ったまま `enroll` で待ち手に加わり、名札（`ConditionTicket`）を受け取る。
+2. ロックを全部の段で手放してから、名札で `await_signal`（`await`）か `await_signal_for`（`awaitNanos`。残り時間を返す）で待つ。
 
-`signal` と `signal_all` も、キューを借りたまま呼ぶ（原典がロックの下で呼ぶのと同じ）。1 と 2 のあいだに来た通知は、加わっている名札に届き、2 はすぐに戻る。通知は失われない。`CondvarQueueCondition` の単体試験 `a_signal_between_enroll_and_await_is_not_lost` がこれを確かめる。通知は、先に加わった待ち手から届く（Java の `ReentrantLock` の condition と同じ）。期限の切れた待ち手は待ち手から抜け、後の通知は次の待ち手に届く。
+`signal` と `signal_all` も、ロックを持ったまま呼ぶ（原典がロックの下で呼ぶのと同じ）。1 と 2 のあいだに来た通知は、加わっている名札に届き、2 はすぐに戻る。通知は失われない。`CondvarQueueCondition` の単体試験 `a_signal_between_enroll_and_await_is_not_lost` がこれを確かめる。通知は、先に加わった待ち手から届く（Java の `ReentrantLock` の condition と同じ）。期限の切れた待ち手は待ち手から抜け、後の通知は次の待ち手に届く。
 
-時計は condition が持つ。`await_signal_for` は原典の `awaitNanos` と同じく残り時間を返すので、kernel は時計を読まない。Spec の `manualTimeControl`・`advanceTime` は、試験の condition が自分の時計で答える形で写せた。
+時計は condition が持つ。`await_signal_for` は原典の `awaitNanos` と同じく残り時間を返す。原典の `awaitNanos` はロックを取り戻すまでの時間も数えるので、kernel はロックを取り戻すあいだの時間だけを host の待ちの時計（`ExecutionHost::wait_time`）で測って残りから引く。Spec の `manualTimeControl`・`advanceTime` は、試験の condition が自分の時計で答える形で写せた。
 
 ## 4. 例外の写し方
 
@@ -102,7 +117,7 @@ Java の `await` は、ロックを離すことと待ち始めることを 1 手
 |---|---|---|
 | 失敗を `Result<_, BoundedBlockingQueueError>` で返す | panic にした | 共通の決まり（回復できない例外は panic） |
 | `QueueCondition::wait_unbounded(&mut spin::MutexGuard)` | `enroll` と `await_signal`・`await_signal_for` に分けた | port は依存を持たず、kernel のロックは閉じた区間で、ガードを渡せない（§3.2） |
-| 背後のキューと要素の等しさをロックの中で呼ぶ | 貸し出しの形にした | I16（§3.1） |
+| 背後のキューと要素の等しさをロックの中で呼ぶ | 再入できるロック `ReentrantCell` にした（最初の PR の版は貸し出しの形で、再入できなかった） | I16 と原典の再入の両方を守る（§3.1） |
 | `drain_to_queue_self()` という専用の口 | `&BoundedBlockingQueue` を `DrainTarget` にし、自分を排出先として渡せる形にした | 原典の `drainTo(queue)` をそのまま書けるように |
 | ケースの本文（時間の比べ、記録の順の確かめの欠け、要素・容量の違い） | 原典の本文から書き直した | 原典に合わせる |
 | 優先度つきメールボックスの `enqueue` を `offer_timeout` で待たせる | PR 2 で、`enqueue_classified` は待たずに入れ、待ちは `wait_for_room` で行う | メールボックスは門の中で待ってはならない（`MessageQueue::wait_for_room` の文書） |
