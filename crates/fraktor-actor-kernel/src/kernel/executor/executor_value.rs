@@ -955,7 +955,7 @@ pub(crate) struct UnsubscriberFollowUp {
 /// executor's lane for the unsubscriber and the publication itself:
 /// emptying it from the executor's side (the system stops) ends a
 /// publication that is still being sent, without waiting for it.
-type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
+type DebugRecipients = Arc<LockCell<alloc::vec::IntoIter<ActorRef>>>;
 
 /// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
 type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
@@ -1024,7 +1024,7 @@ impl Drop for PublicationGuard {
       return;
     };
     if let Some(manual) = work.manual.upgrade() {
-      if work.recipients.lock().len() == 0 {
+      if work.recipients.with(|recipients| recipients.len() == 0) {
         manual.prepend(ManualTask::CompleteDebug(work.unsubscriber));
       } else {
         manual.prepend(ManualTask::ResumeDebug(work));
@@ -1053,7 +1053,7 @@ impl PendingUnsubscriberDebug {
     let mut guard = PublicationGuard(Some(self));
     if let Some(work) = guard.0.as_ref() {
       loop {
-        let recipient = work.recipients.lock().next();
+        let recipient = work.recipients.with(Iterator::next);
         let Some(recipient) = recipient else {
           break;
         };
@@ -8315,7 +8315,8 @@ impl SharedTables {
     });
     let mut unsent = Vec::with_capacity(lanes.len());
     for lane in &mut lanes {
-      unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
+      unsent
+        .push(lane.recipients.with(|recipients| core::mem::replace(recipients, alloc::vec::Vec::new().into_iter())));
     }
     self.scheduler.close();
     for reference in &fn_refs {
@@ -8700,7 +8701,11 @@ impl SharedTables {
 
   /// Holds one unsubscriber debug event for publication once the borrow ends.
   fn hold_unsubscriber_debug(&self, bus: EventStreamBus, text: String, follow_up: UnsubscriberFollowUp) {
-    let recipients: DebugRecipients = Arc::new(spin::Mutex::new(bus.debug_recipients().into_iter()));
+    let recipients: DebugRecipients = Arc::new(LockCell::new(
+      SpinLockFactory.new_lock(),
+      "PendingUnsubscriberDebug::recipients",
+      bus.debug_recipients().into_iter(),
+    ));
     let unsubscriber = follow_up.unsubscriber.clone();
     let pending = PendingUnsubscriberDebug {
       manual: Arc::downgrade(&self.manual),
