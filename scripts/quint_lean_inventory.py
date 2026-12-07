@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from quint_lean_coverage_check import check_coverage_doc, strip_lean_comments  # noqa: E402
+from quint_lean_coverage_guard import is_refresh_pr, pull_request_context, resolve_base  # noqa: E402
+from quint_lean_pr_scope import check_pr_scope  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_RE = re.compile(r"^module\s+(\w+)")
@@ -128,9 +131,8 @@ def strip_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
-def parse_qnt_file(path: Path) -> list[QntModule]:
-    """Parse module-level declarations in a .qnt file."""
-    raw = path.read_text(encoding="utf-8")
+def parse_qnt_text(raw: str) -> list[QntModule]:
+    """Parse module-level declarations in .qnt source text."""
     clean = strip_comments_and_strings(raw)
     modules: list[tuple[str, int, list[tuple[str, str, int, list[str], str]]]] = []
     cur_mod: tuple[str, int, list[tuple[str, str, int, list[str], str]]] | None = None
@@ -154,7 +156,7 @@ def parse_qnt_file(path: Path) -> list[QntModule]:
                 kind = ("pure " if decl_match.group(1) else "") + decl_match.group(2)
                 cur_decl = (kind, decl_match.group(3) or "", idx, [cline], rline.strip())
                 cur_mod[2].append(cur_decl)
-            elif cur_decl is not None:
+            elif cur_decl is not None and stripped != "}":
                 cur_decl[3].append(cline)
         elif depth > 1 and cur_decl is not None:
             cur_decl[3].append(cline)
@@ -170,6 +172,11 @@ def parse_qnt_file(path: Path) -> list[QntModule]:
         )
         for mname, mline, decls in modules
     ]
+
+
+def parse_qnt_file(path: Path) -> list[QntModule]:
+    """Parse module-level declarations in a .qnt file."""
+    return parse_qnt_text(path.read_text(encoding="utf-8"))
 
 
 def _split_top_level_commas(text: str) -> list[str]:
@@ -376,29 +383,53 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=("json", "md"), default="md", help="Output format")
     parser.add_argument("--check", type=Path, default=None, help="Verify coverage Markdown file")
     parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Run whole-repo inventory and P-baseline ratchet check (used by scheduled refresh PRs)",
+    )
+    parser.add_argument("--base", default=None, help="Base commit for PR-scoped diff check")
+    parser.add_argument(
         "--check-closed",
         action="store_true",
-        help="Also query GitHub via gh api to fail on closed issues in P/? rows",
+        help="Also query GitHub via gh api to fail on closed issues in P/? rows (full check)",
     )
     args = parser.parse_args(argv)
-    inv = build_inventory(ROOT)
     if args.check is not None:
-        errors, warnings = check_coverage_doc(
-            ROOT, inv, args.check, check_closed=args.check_closed
+        event = os.environ.get("GITHUB_EVENT_NAME")
+        head_ref, same_repo, pr_num, pr_text = pull_request_context(os.environ.get("GITHUB_EVENT_PATH"))
+        base = resolve_base(ROOT, args.base, event) if not args.full else None
+        run_full = args.full or (base is not None and is_refresh_pr(ROOT, base, event, head_ref, same_repo))
+        if run_full:
+            inv = build_inventory(ROOT)
+            errors, warnings = check_coverage_doc(
+                ROOT, inv, args.check, check_closed=args.check_closed
+            )
+            for warn in warnings:
+                sys.stderr.write(f"WARNING: {warn}\n")
+            if errors:
+                for err in errors:
+                    sys.stderr.write(f"ERROR: {err}\n")
+                return 1
+            s = inv["summary"]
+            sys.stdout.write(
+                f"OK: {args.check} covers all {s['total_qnt_files']} .qnt files, "
+                f"{s['qv_invariants']} QV invariants, {s['qv_actions_transition']} QV transitions, "
+                f"and {s['lean_theorems_total']} Lean theorems.\n"
+            )
+            return 0
+        assert base is not None
+        errors, checked = check_pr_scope(
+            ROOT, base, args.check, event=event, pr_number=pr_num, pr_text=pr_text
         )
-        for warn in warnings:
-            sys.stderr.write(f"WARNING: {warn}\n")
         if errors:
             for err in errors:
                 sys.stderr.write(f"ERROR: {err}\n")
             return 1
-        s = inv["summary"]
         sys.stdout.write(
-            f"OK: {args.check} covers all {s['total_qnt_files']} .qnt files, "
-            f"{s['qv_invariants']} QV invariants, {s['qv_actions_transition']} QV transitions, "
-            f"and {s['lean_theorems_total']} Lean theorems.\n"
+            f"OK (PR scope {base[:12]}..HEAD): {checked} newly added Quint/Lean item(s) covered by table or issue.\n"
         )
         return 0
+    inv = build_inventory(ROOT)
     out = json.dumps(inv, indent=2, ensure_ascii=False) + "\n" if args.format == "json" else format_markdown(inv)
     sys.stdout.write(out)
     return 0

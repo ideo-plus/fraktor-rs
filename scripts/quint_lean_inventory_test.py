@@ -1,229 +1,358 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for scripts/quint_lean_inventory.py and quint_lean_coverage_check.py."""
+"""Tests for quint_lean_inventory, coverage_check, coverage_guard, and pr_scope."""
 
 from __future__ import annotations
 
 import copy
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
-REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 from quint_lean_coverage_check import check_coverage_doc, lean_theorem_has_sorry, strip_lean_comments  # noqa: E402
-from quint_lean_inventory import LEAN_THM_RE, build_inventory  # noqa: E402
+from quint_lean_coverage_guard import (  # noqa: E402
+    COVERAGE_DOC,
+    REFRESH_BRANCH_PREFIX,
+    REFRESH_TITLE,
+    guard_errors,
+    is_refresh_pr,
+)
+from quint_lean_inventory import LEAN_THM_RE  # noqa: E402
+from quint_lean_pr_scope import check_pr_scope  # noqa: E402
+
+SAMPLE_DOC = """# Sample Coverage
+- 基準値：`P 基準値: 1`
+
+## 3.
+### 3.1 `crates/demo/specs/sample.qnt`
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題 |
+|---|---|---|---|
+| `invL` (`crates/demo/specs/sample.qnt:10`) | **L** | `tools/lean/Demo/Proofs.lean:1` (`demo_ok`) | `theorem demo_ok` |
+| `invP` (`crates/demo/specs/sample.qnt:11`) | **P** | `crates/demo/src/lib.rs` (`check`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem inv_p` |
+| `invM` (`crates/demo/specs/sample.qnt:12`) | **M** | 並行順序のため Quint + MBT 受け持ち | `theorem inv_m` |
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare | 翻訳した Lean 命題 |
+|---|---|---|---|---|
+| `doStep` (`crates/demo/specs/sample.qnt:15`) | **M** | 並行順序のため Quint + MBT 受け持ち | 不可 | `theorem do_step` |
+
+## 4.
+| `demo_ok` (`tools/lean/Demo/Proofs.lean:1`) | `Demo` | 由来 |
+
+## 5.
+"""
+
+SAMPLE_INV = {
+    "specs": [
+        {
+            "path": "crates/demo/specs/sample.qnt",
+            "scope": "crates-spec",
+            "quint_verify": True,
+            "quint_verify_main": "sample",
+            "quint_verify_invariant": "invariant",
+            "modules": ("sample",),
+            "invariants": (
+                {"module": "sample", "name": "invL", "line": 10, "kind": "val", "summary": ""},
+                {"module": "sample", "name": "invP", "line": 11, "kind": "val", "summary": ""},
+                {"module": "sample", "name": "invM", "line": 12, "kind": "val", "summary": ""},
+            ),
+            "temporals": (),
+            "actions": (
+                {"module": "sample", "name": "doStep", "line": 15, "role": "transition", "signature": ""},
+            ),
+        }
+    ],
+    "lean_theorems": [
+        {"path": "tools/lean/Demo/Proofs.lean", "line": 1, "kind": "theorem", "name": "demo_ok", "suite": "Demo"}
+    ],
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    res = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    return res.stdout.strip()
+
+
+def _init_repo(tmp: Path) -> Path:
+    repo = tmp / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    return repo
+
+
+def _write_and_commit(repo: Path, files: dict[str, str], msg: str) -> str:
+    for rel, content in files.items():
+        dst = repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
+    _git(repo, "add", *files.keys())
+    _git(repo, "commit", "-q", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
 
 
 class QuintLeanCoverageCheckTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.inv = build_inventory(REPO)
-        cls.doc = REPO / "docs/design/quint-lean-coverage.md"
-        cls.doc_text = cls.doc.read_text(encoding="utf-8")
+    def _make_root(self, tmp: str, doc_text: str = SAMPLE_DOC, lean_body: str = "theorem demo_ok : True := by\n  trivial\n") -> tuple[Path, Path]:
+        root = Path(tmp)
+        (root / "crates/demo/src").mkdir(parents=True)
+        (root / "crates/demo/src/lib.rs").write_text("pub fn check() {}\n", encoding="utf-8")
+        (root / "tools/lean/Demo").mkdir(parents=True)
+        (root / "tools/lean/Demo/Proofs.lean").write_text(lean_body, encoding="utf-8")
+        doc = root / "coverage.md"
+        doc.write_text(doc_text, encoding="utf-8")
+        return root, doc
 
-    def _check_modified_doc(
-        self,
-        text: str,
-        *,
-        inv: dict[str, object] | None = None,
-        closed_issues: set[tuple[str, int]] | None = None,
-    ) -> tuple[list[str], list[str]]:
+    def test_valid_coverage_doc_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            doc_path = Path(tmp) / "coverage.md"
-            doc_path.write_text(text, encoding="utf-8")
-            return check_coverage_doc(
-                REPO,
-                self.inv if inv is None else inv,
-                doc_path,
-                closed_issues=closed_issues,
-            )
-
-    def test_real_coverage_doc_passes(self) -> None:
-        errors, _warnings = check_coverage_doc(REPO, self.inv, self.doc)
-        self.assertEqual(errors, [])
+            root, doc = self._make_root(tmp)
+            errors, warnings = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertEqual(errors, [])
+            self.assertEqual(warnings, [])
 
     def test_detects_new_unclassified_qv_invariant(self) -> None:
-        mutated_inv = copy.deepcopy(self.inv)
-        qv_spec = next(s for s in mutated_inv["specs"] if s["quint_verify"])
-        qv_spec["invariants"] = (
-            *qv_spec["invariants"],
-            {"module": qv_spec["quint_verify_main"], "name": "brandNewInv", "line": 999, "kind": "val", "summary": ""},
+        mutated_inv = copy.deepcopy(SAMPLE_INV)
+        mutated_inv["specs"][0]["invariants"] = (
+            *mutated_inv["specs"][0]["invariants"],
+            {"module": "sample", "name": "brandNewInv", "line": 99, "kind": "val", "summary": ""},
         )
-        errors, _ = self._check_modified_doc(self.doc_text, inv=mutated_inv)
-        self.assertTrue(any("unclassified QV invariant `brandNewInv`" in e for e in errors), errors)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp)
+            errors, _ = check_coverage_doc(root, mutated_inv, doc)
+            self.assertTrue(any("unclassified QV invariant `brandNewInv`" in e for e in errors), errors)
 
     def test_detects_deleted_invariant_row(self) -> None:
-        mutated = "\n".join(
-            line for line in self.doc_text.splitlines() if "`availableWithinCapacity`" not in line
-        )
-        errors, _ = self._check_modified_doc(mutated)
-        self.assertTrue(any("unclassified QV invariant `availableWithinCapacity`" in e for e in errors), errors)
+        mutated = "\n".join(line for line in SAMPLE_DOC.splitlines() if "`invL`" not in line)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp, doc_text=mutated)
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertTrue(any("unclassified QV invariant `invL`" in e for e in errors), errors)
 
     def test_detects_missing_lean_theorem_in_l_row(self) -> None:
-        mutated = self.doc_text.replace("`offer_keeps_state`", "`offer_keeps_state_renamed`", 1)
-        errors, _ = self._check_modified_doc(mutated)
-        self.assertTrue(any("L row theorem `offer_keeps_state_renamed` not found" in e for e in errors), errors)
+        mutated = SAMPLE_DOC.replace("(`demo_ok`)", "(`demo_renamed`)", 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp, doc_text=mutated)
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertTrue(any("L row theorem `demo_renamed` not found" in e for e in errors), errors)
 
     def test_detects_sorry_in_l_row_theorem(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            lean_rel = Path("tools/lean/TokenBucket/Proofs.lean")
-            lean_dst = tmp_root / lean_rel
-            lean_dst.parent.mkdir(parents=True, exist_ok=True)
-            lean_src = (REPO / lean_rel).read_text(encoding="utf-8")
-            lean_dst.write_text(
-                lean_src.replace("  unfold TokenBucket.offer TokenBucket.current_time", "  sorry"),
-                encoding="utf-8",
-            )
-            self.assertTrue(lean_theorem_has_sorry(lean_dst, "offer_keeps_state"))
-            doc_path = tmp_root / "coverage.md"
-            l_row = next(
-                line for line in self.doc_text.splitlines() if "| **L** |" in line and "`offer_keeps_state`" in line
-            )
-            doc_path.write_text(
-                "P 基準値: 0\n"
-                + l_row
-                + "\n\n## 4.\n| `offer_keeps_state` (`tools/lean/TokenBucket/Proofs.lean:156`) |\n",
-                encoding="utf-8",
-            )
-            errors, _ = check_coverage_doc(
-                tmp_root,
-                {"specs": [], "lean_theorems": [t for t in self.inv["lean_theorems"] if t["name"] == "offer_keeps_state"]},
-                doc_path,
-            )
+            root, doc = self._make_root(tmp, lean_body="theorem demo_ok : True := by\n  sorry\n")
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
             self.assertTrue(any("contains sorry" in e for e in errors), errors)
 
     def test_detects_missing_rust_path_in_p_row(self) -> None:
-        mutated = self.doc_text.replace(
-            "`crates/fraktor-actor-typed/src/stash/stash_buffer.rs`",
-            "`crates/fraktor-actor-typed/src/stash/does_not_exist.rs`",
-        )
-        errors, _ = self._check_modified_doc(mutated)
-        self.assertTrue(
-            any("P row Rust path missing: crates/fraktor-actor-typed/src/stash/does_not_exist.rs" in e for e in errors),
-            errors,
-        )
+        mutated = SAMPLE_DOC.replace("crates/demo/src/lib.rs", "crates/demo/src/missing.rs")
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp, doc_text=mutated)
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertTrue(any("P row Rust path missing: crates/demo/src/missing.rs" in e for e in errors), errors)
 
-    def test_detects_missing_issue_url_in_p_row(self) -> None:
-        mutated = self.doc_text.replace("https://github.com/ideo-plus/fraktor-rs/issues/1703", "", 1)
-        errors, _ = self._check_modified_doc(mutated)
-        self.assertTrue(any("P row has no GitHub issue URL" in e for e in errors), errors)
+    def test_detects_missing_and_closed_issue_in_p_row(self) -> None:
+        no_url = SAMPLE_DOC.replace("https://github.com/ideo-plus/fraktor-rs/issues/1703", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp, doc_text=no_url)
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertTrue(any("P row has no GitHub issue URL" in e for e in errors), errors)
 
-    def test_detects_closed_issue_in_p_row(self) -> None:
-        errors, _ = self._check_modified_doc(
-            self.doc_text, closed_issues={("ideo-plus/fraktor-rs", 1703)}
-        )
-        self.assertTrue(
-            any("P row cites closed issue https://github.com/ideo-plus/fraktor-rs/issues/1703" in e for e in errors),
-            errors,
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp)
+            errors, _ = check_coverage_doc(
+                root, SAMPLE_INV, doc, closed_issues={("ideo-plus/fraktor-rs", 1703)}
+            )
+            self.assertTrue(any("P row cites closed issue" in e for e in errors), errors)
 
     def test_detects_empty_reason_in_m_row(self) -> None:
-        lines = self.doc_text.splitlines()
-        for idx, line in enumerate(lines):
-            cols = [c.strip() for c in line.strip().strip("|").split("|")]
-            if len(cols) >= 4 and cols[1] == "**M**":
-                cols[2] = ""
-                lines[idx] = "| " + " | ".join(cols) + " |"
-                break
-        errors, _ = self._check_modified_doc("\n".join(lines))
-        self.assertTrue(any("M row has empty reason" in e for e in errors), errors)
+        mutated = SAMPLE_DOC.replace("並行順序のため Quint + MBT 受け持ち", "", 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp, doc_text=mutated)
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertTrue(any("M row has empty reason" in e for e in errors), errors)
 
     def test_detects_p_count_above_baseline_and_warns_below(self) -> None:
-        import re
-
-        match = re.search(r"P 基準値:\s*(\d+)", self.doc_text)
-        self.assertIsNotNone(match)
-        assert match is not None
-        base = int(match.group(1))
-
-        above = self.doc_text.replace(f"P 基準値: {base}", f"P 基準値: {base - 1}", 1)
-        errors, _ = self._check_modified_doc(above)
-        self.assertTrue(any(f"P count ({base}) exceeds baseline ({base - 1})" in e for e in errors), errors)
-
-        below = self.doc_text.replace(f"P 基準値: {base}", f"P 基準値: {base + 1}", 1)
-        errors2, warnings2 = self._check_modified_doc(below)
-        self.assertEqual(errors2, [])
-        self.assertTrue(any(f"P count ({base}) is below baseline ({base + 1})" in w for w in warnings2), warnings2)
-
-    def test_ignores_sorry_inside_lean_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            lean_file = Path(tmp) / "Clean.lean"
-            lean_file.write_text(
-                "theorem ok_thm : True := by\n  -- sorry\n  /- sorry -/\n  trivial\n",
-                encoding="utf-8",
-            )
-            self.assertFalse(lean_theorem_has_sorry(lean_file, "ok_thm"))
+            root, doc = self._make_root(tmp, doc_text=SAMPLE_DOC.replace("P 基準値: 1", "P 基準値: 0"))
+            errors, _ = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertTrue(any("P count (1) exceeds baseline (0)" in e for e in errors), errors)
 
-    def test_detects_prefixed_lean_theorem_with_sorry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            lean_file = Path(tmp) / "Prefixed.lean"
-            lean_file.write_text(
-                "@[simp] private theorem pref_thm : True := by\n  sorry\n"
-                "protected lemma next_lem : True := by\n  trivial\n",
-                encoding="utf-8",
-            )
+            root, doc = self._make_root(tmp, doc_text=SAMPLE_DOC.replace("P 基準値: 1", "P 基準値: 2"))
+            errors2, warnings2 = check_coverage_doc(root, SAMPLE_INV, doc)
+            self.assertEqual(errors2, [])
+            self.assertTrue(any("P count (1) is below baseline (2)" in w for w in warnings2), warnings2)
+
+    def test_detects_stale_classified_row(self) -> None:
+        mutated_inv = copy.deepcopy(SAMPLE_INV)
+        mutated_inv["specs"][0]["actions"] = ()
+        with tempfile.TemporaryDirectory() as tmp:
+            root, doc = self._make_root(tmp)
+            errors, _ = check_coverage_doc(root, mutated_inv, doc)
+            self.assertTrue(any("stale classified row `doStep`" in e for e in errors), errors)
+
+    def test_lean_scanner_comments_strings_and_interpolated_braces(self) -> None:
+        lean_src = (
+            '@[simp] private theorem pref_thm : True := by\n'
+            '  let _ := "-- not a comment"\n'
+            '  let _ := s!"head {if True then sorry else ()} tail"\n'
+            '  trivial\n'
+            'protected lemma next_lem : True := by\n'
+            '  -- sorry\n'
+            '  /- sorry -/\n'
+            '  let _ := "sorry"\n'
+            '  trivial\n'
+        )
+        self.assertIsNotNone(LEAN_THM_RE.match("@[simp] private theorem pref_thm : True := by"))
+        self.assertNotIn("sorry", strip_lean_comments('let _ := "sorry"\n-- sorry\n'))
+        with tempfile.TemporaryDirectory() as tmp:
+            lean_file = Path(tmp) / "Scan.lean"
+            lean_file.write_text(lean_src, encoding="utf-8")
             self.assertTrue(lean_theorem_has_sorry(lean_file, "pref_thm"))
             self.assertFalse(lean_theorem_has_sorry(lean_file, "next_lem"))
 
-    def test_detects_stale_classified_row(self) -> None:
-        mutated_inv = copy.deepcopy(self.inv)
-        qv_spec = next(s for s in mutated_inv["specs"] if s["path"] == "crates/fraktor-actor-typed/specs/stash_buffer.qnt")
-        qv_spec["actions"] = tuple(a for a in qv_spec["actions"] if a["name"] != "stash")
-        errors, _ = self._check_modified_doc(self.doc_text, inv=mutated_inv)
-        self.assertTrue(
-            any("stale classified row `stash` (crates/fraktor-actor-typed/specs/stash_buffer.qnt)" in e for e in errors),
-            errors,
-        )
 
-    def test_detects_deleted_section4_lean_theorem_row(self) -> None:
-        mutated = "\n".join(
-            line for line in self.doc_text.splitlines()
-            if not line.startswith("| `offer_step` (`tools/lean/TokenBucket/Proofs.lean:")
+class QuintLeanPrScopeTest(unittest.TestCase):
+    def _seed_repo(self, tmp: Path) -> tuple[Path, str]:
+        repo = _init_repo(tmp)
+        qnt_base = (
+            "module other {\n"
+            "  var x: int\n"
+            "  action init = { x' = 0 }\n"
+            "  action step = { x' = x }\n"
+            "  val otherUnclassified = x >= 0\n"
+            "  val invariant = all { otherUnclassified }\n"
+            "}\n"
         )
-        errors, _ = self._check_modified_doc(mutated)
-        self.assertTrue(
-            any("missing Lean theorem `offer_step` (tools/lean/TokenBucket/Proofs.lean:" in e and "in section 4" in e for e in errors),
-            errors,
+        qv_base = json.dumps({"spec": "crates/a/specs/other.qnt", "main": "other", "invariant": "invariant"})
+        base = _write_and_commit(
+            repo,
+            {
+                COVERAGE_DOC: "# Empty table\n## 4.\n",
+                "crates/a/specs/other.qnt": qnt_base,
+                "quint-verify/other.json": qv_base,
+            },
+            "base commit with unclassified item from another PR (#10)",
         )
+        return repo, base
 
-    def test_keeps_theorem_after_string_with_comment_marker(self) -> None:
-        src = (
-            'def quote : Char := \'"\'\n'
-            '-- Document the "/-" marker.\n'
-            'def marker : String := "/-"\n'
-            'theorem after_marker : True := by\n'
-            '  let s : String := "/- sorry -/"\n'
-            '  trivial\n'
-        )
-        cleaned = strip_lean_comments(src)
-        found = [m.group(2) for line in cleaned.splitlines() if (m := LEAN_THM_RE.match(line))]
-        self.assertEqual(found, ["after_marker"])
+    def test_ignores_unclassified_item_added_by_other_pr_in_base(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            lean_file = Path(tmp) / "Literals.lean"
-            lean_file.write_text(src, encoding="utf-8")
-            self.assertFalse(lean_theorem_has_sorry(lean_file, "after_marker"))
+            repo, base = self._seed_repo(Path(tmp))
+            _write_and_commit(repo, {"README.md": "unrelated change\n"}, "docs: touch readme")
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="pull_request")
+            self.assertEqual(errors, [])
+            self.assertEqual(checked, 0)
 
-    def test_preserves_string_gap_newline_and_detects_interpolated_sorry(self) -> None:
-        gap_src = 'def label := "a\\\n  b"\ntheorem after_gap : True := by trivial\n'
-        cleaned_lines = strip_lean_comments(gap_src).splitlines()
-        self.assertEqual(len(cleaned_lines), 3)
-        self.assertIsNotNone(LEAN_THM_RE.match(cleaned_lines[2]))
-
-        interp_src = 'theorem unchecked : True := by\n  let marker := s!"{(/- } -/ (sorry : Nat))}"\n  trivial\n'
+    def test_fails_when_own_pr_adds_qv_invariant_without_row_or_issue(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            lean_file = Path(tmp) / "Interp.lean"
-            lean_file.write_text(interp_src, encoding="utf-8")
-            self.assertTrue(lean_theorem_has_sorry(lean_file, "unchecked"))
+            repo, base = self._seed_repo(Path(tmp))
+            qnt_new = (
+                "module mine {\n"
+                "  var y: int\n"
+                "  action init = { y' = 0 }\n"
+                "  action bump = { y' = y + 1 }\n"
+                "  action step = bump\n"
+                "  val myNewInv = y >= 0\n"
+                "  val invariant = all { myNewInv }\n"
+                "}\n"
+            )
+            qv_new = json.dumps({"spec": "crates/a/specs/mine.qnt", "main": "mine", "invariant": "invariant"})
+            _write_and_commit(
+                repo,
+                {"crates/a/specs/mine.qnt": qnt_new, "quint-verify/mine.json": qv_new},
+                "feat: add mine spec without issue",
+            )
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="pull_request")
+            self.assertEqual(checked, 2)
+            self.assertTrue(any("myNewInv" in e for e in errors), errors)
+            self.assertTrue(any("bump" in e for e in errors), errors)
 
-        open_brace_src = 'def label := s!"{(/- { -/ (0 : Nat))}"\ntheorem after_label : True := by trivial\n'
-        cleaned = strip_lean_comments(open_brace_src)
-        found = [m.group(2) for line in cleaned.splitlines() if (m := LEAN_THM_RE.match(line))]
-        self.assertEqual(found, ["after_label"])
+    def test_passes_when_own_pr_adds_qv_invariant_with_issue_or_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            qnt_new = (
+                "module mine {\n"
+                "  var y: int\n"
+                "  action init = { y' = 0 }\n"
+                "  action step = { y' = y }\n"
+                "  val myNewInv = y >= 0\n"
+                "  val invariant = all { myNewInv }\n"
+                "}\n"
+            )
+            qv_new = json.dumps({"spec": "crates/a/specs/mine.qnt", "main": "mine", "invariant": "invariant"})
+            _write_and_commit(
+                repo,
+                {"crates/a/specs/mine.qnt": qnt_new, "quint-verify/mine.json": qv_new},
+                "feat: add mine spec (#999)",
+            )
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="pull_request", pr_number=1000)
+            self.assertEqual(errors, [])
+            self.assertEqual(checked, 1)
+
+    def test_pull_request_excludes_own_pr_number(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            _write_and_commit(
+                repo,
+                {"tools/lean/New/Proofs.lean": "theorem new_thm : True := by\n  trivial\n"},
+                "test(lean): add proof (#500)",
+            )
+            errors, checked = check_pr_scope(
+                repo, base, repo / COVERAGE_DOC, event="pull_request", pr_number=500, pr_text="Title (#500)"
+            )
+            self.assertEqual(checked, 1)
+            self.assertTrue(any("new_thm" in e for e in errors), errors)
+
+    def test_merge_group_checks_commits_independently_and_strips_squash_pr_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            _write_and_commit(
+                repo,
+                {"tools/lean/A/Proofs.lean": "theorem ok_thm : True := by\n  trivial\n"},
+                "test(lean): tracked proof (#100) (#200)",
+            )
+            _write_and_commit(
+                repo,
+                {"tools/lean/B/Proofs.lean": "theorem untracked_thm : True := by\n  trivial\n"},
+                "test(lean): untracked proof (#201)",
+            )
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, event="merge_group")
+            self.assertEqual(checked, 2)
+            self.assertFalse(any("ok_thm" in e for e in errors), errors)
+            self.assertTrue(any("untracked_thm" in e for e in errors), errors)
+
+
+class QuintLeanCoverageGuardTest(unittest.TestCase):
+    def test_allows_introducing_pr_when_doc_absent_in_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp))
+            base = _write_and_commit(repo, {"README.md": "init\n"}, "init")
+            _write_and_commit(repo, {COVERAGE_DOC: "# New\n"}, "docs: introduce coverage doc (#1701)")
+            self.assertEqual(guard_errors(repo, base, "pull_request", "docs/quint-lean-coverage", True), [])
+            self.assertEqual(guard_errors(repo, base, "merge_group", None, False), [])
+
+    def test_blocks_non_refresh_and_allows_refresh_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp))
+            base = _write_and_commit(repo, {COVERAGE_DOC: "# v1\n"}, "init")
+            _write_and_commit(repo, {COVERAGE_DOC: "# v2\n"}, "docs: manual edit")
+            self.assertTrue(guard_errors(repo, base, "pull_request", "feat/other", True))
+            self.assertTrue(guard_errors(repo, base, "pull_request", f"{REFRESH_BRANCH_PREFIX}1-1", False))
+            self.assertEqual(guard_errors(repo, base, "pull_request", f"{REFRESH_BRANCH_PREFIX}1-1", True), [])
+            self.assertTrue(is_refresh_pr(repo, base, "pull_request", f"{REFRESH_BRANCH_PREFIX}1-1", True))
+            self.assertTrue(guard_errors(repo, base, "merge_group", None, False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp))
+            base = _write_and_commit(repo, {COVERAGE_DOC: "# v1\n"}, "init")
+            _write_and_commit(repo, {COVERAGE_DOC: "# v2\n"}, f"{REFRESH_TITLE} (#999)")
+            self.assertEqual(guard_errors(repo, base, "merge_group", None, False), [])
+            self.assertTrue(is_refresh_pr(repo, base, "merge_group", None, False))
 
 
 if __name__ == "__main__":
