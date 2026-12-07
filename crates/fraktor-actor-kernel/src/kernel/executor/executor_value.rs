@@ -3378,7 +3378,7 @@ impl SharedTables {
   /// The default dispatcher is the one an actor that names none runs on: the
   /// default id, or what an alias of it in the system's `DispatchSettings`
   /// leads to. The context is registered for that dispatcher (#1630), unless
-  /// it has an executor of its own.
+  /// it is an alias's target with an executor of its own.
   ///
   /// # Panics
   ///
@@ -3395,11 +3395,13 @@ impl SharedTables {
     let pinned =
       dispatchers.executor_registrations().iter().any(|registration| registration.pinned && registration.id == default);
     assert!(!pinned, "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the pinned dispatcher [{default}]");
-    // A dispatcher with an executor of its own keeps it, as Pekko gives the
-    // default execution context only to a dispatcher whose executor is the
-    // `default-executor` (`AbstractDispatcher.scala`,
-    // `DefaultExecutorServiceConfigurator`).
-    let has_executor = dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
+    // The dispatcher an alias of the default one leads to keeps an executor
+    // of its own, as Pekko gives the default execution context only to a
+    // dispatcher whose executor is the `default-executor`
+    // (`DefaultExecutorServiceConfigurator`). The default id itself takes the
+    // context over what `Dispatchers` registers for it, as before.
+    let has_executor = default != DEFAULT_DISPATCHER_ID
+      && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
     let context = setup
       .get::<crate::kernel::setup::BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())

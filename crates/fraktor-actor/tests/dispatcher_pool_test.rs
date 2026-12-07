@@ -464,3 +464,19 @@ fn a_dispatcher_with_its_own_executor_keeps_it_under_a_bootstrap_context() {
   let name = named.recv_timeout(WAIT).expect("the actor ran on the worker's executor");
   assert!(name.starts_with("PoolAliasedOwnExecutor-worker-"), "ran on {name:?}");
 }
+
+/// With no alias, the `BootstrapSetup`'s execution context runs the default
+/// dispatcher even when `Dispatchers` registers an executor for it, as
+/// before #1630.
+#[test]
+fn the_bootstrap_context_takes_the_default_dispatcher_over_its_registered_executor() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolBootstrapOverRegistered", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
+}
