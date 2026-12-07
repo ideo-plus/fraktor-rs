@@ -642,10 +642,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scripts/issue-263/irq-model
+      # Each apt-get call is bounded and retried (#2011): a hung mirror once
+      # took this step to the job's limit and cancelled a merge group.
       - name: armv5te linker and qemu-user
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user
+          bash scripts/ci_apt_install.sh gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user
           rustup target add armv5te-unknown-linux-gnueabi
       - name: armv5te has no 64-bit atomics
         run: |
