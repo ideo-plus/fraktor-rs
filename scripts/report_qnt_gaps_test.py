@@ -381,15 +381,19 @@ class EvidencePolicyTests(unittest.TestCase):
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-        # Missing operation/observation still fails even with pending
+        # Missing operation/observation still fails even with pending, and detail marks 未充足
         op = target["evidence"].pop("operation")
-        self.assertEqual(self.report("--enforce").returncode, 1)
+        missing_op = self.report("--enforce")
+        self.assertEqual(missing_op.returncode, 1)
+        self.assertNotIn("（未測）", missing_op.stdout)
         target["evidence"]["operation"] = op
 
-        # Missing .qnt structure still fails even with pending
+        # Missing .qnt structure still fails even with pending, and detail marks 未充足
         saved_run = target["run"]
         target["run"] = "noSuchRunTest"
-        self.assertEqual(self.report("--enforce").returncode, 1)
+        missing_run = self.report("--enforce")
+        self.assertEqual(missing_run.returncode, 1)
+        self.assertNotIn("（未測）", missing_run.stdout)
         target["run"] = saved_run
 
     def test_regressing_recorded_ci_url_to_pending_fails(self):

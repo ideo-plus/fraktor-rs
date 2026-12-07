@@ -227,6 +227,19 @@ class BugPullRequestTests(unittest.TestCase):
         self.assert_missing(self.verdict("MBT #1：日本語の説明だけで対象がない"), "対象一覧にない")
         self.assert_missing(self.verdict("MBT #1：bug-2（別の issue の対象）"), "#2 の対象で #1 の対象ではない")
 
+    def test_shared_replay_id_does_not_fail_when_sibling_target_is_unchanged(self):
+        sibling = dict(TARGETS["targets"]["bug-1"], run="bTest", fixture_key="bTest")
+        self.repo.write(f"{mbt_registry.TARGETS_DIR}/bug-1-sibling.json", sibling)
+        self.base = self.repo.commit("add sibling target sharing replay a")
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        for body in (
+            "MBT #1：bug-1（`aTest`、再生 `a`）",
+            "MBT #1：a",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(self.verdict(body).passed, body)
+        self.assert_missing(self.verdict("MBT #1：bug-1-sibling（再生 `a`）"), "経路の内容の追加・変更がない")
+
     def test_a_comment_only_change_does_not_satisfy(self):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = /* checked */ init.then(step) // one step")
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); // aTest')

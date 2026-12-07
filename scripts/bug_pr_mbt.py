@@ -135,18 +135,21 @@ def base_route_of(route, base_row, renames, base):
     return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
 
 
-def route_matches(name, route, test_paths):
-    """Return True when `name` identifies `route` by target, run, module::run, replay or test."""
+def route_match_kind(name, route, test_paths):
+    """Return 'specific' for target/run/module::run, 'broad' for replay/test, or None."""
     stem = name[:-5] if name.endswith(".json") else name
     qualified_run = f"{route.module}::{route.run}" if route.run else None
-    if stem in (route.target, route.run, qualified_run, route.replay):
-        return True
+    if stem in (route.target, route.run, qualified_run):
+        return "specific"
+    if stem == route.replay:
+        return "broad"
     test_name = rust_test_path(name)
-    return bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name
+    if bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name:
+        return "broad"
+    return None
 
 
 def judge_claim(issue, names, base, head, routes, base_routes):
-    details, failed = [], False
     renames = renamed_paths(base, head)
     test_paths = {route.target: rust_test_path(route.test) for route in routes.values() if route.test}
     source_counts = Counter(route.source for route in routes.values() if route.source and route.test)
@@ -156,17 +159,22 @@ def judge_claim(issue, names, base, head, routes, base_routes):
         for route in routes.values()
     }
     shared_tests = Counter(key for key in replay_keys.values() if key is not None)
-    own_routes, other_issues = [], set()
-    seen_targets = set()
+    specific_routes, broad_routes, other_issues = [], [], set()
+    seen_specific, seen_broad = set(), set()
     for name in names:
-        candidates = [route for route in routes.values() if route_matches(name, route, test_paths)]
-        for route in candidates:
-            if route.issue == issue:
-                if route.target not in seen_targets:
-                    seen_targets.add(route.target)
-                    own_routes.append(route)
-            else:
+        for route in routes.values():
+            kind = route_match_kind(name, route, test_paths)
+            if kind is None:
+                continue
+            if route.issue != issue:
                 other_issues.add(f"#{route.issue}")
+            elif kind == "specific" and route.target not in seen_specific:
+                seen_specific.add(route.target)
+                specific_routes.append(route)
+            elif kind == "broad" and route.target not in seen_broad:
+                seen_broad.add(route.target)
+                broad_routes.append(route)
+    own_routes = specific_routes or broad_routes
     if not own_routes:
         label = " ".join(names[:3]) + (" ..." if len(names) > 3 else "")
         if other_issues:
@@ -174,16 +182,22 @@ def judge_claim(issue, names, base, head, routes, base_routes):
         else:
             where = "対象一覧にない"
         return IssueVerdict(issue, "missing", (f"`{label}` は{where}",))
+    passed_details, failed_details = [], []
     for route in own_routes:
         shared = shared_tests[replay_keys[route.target]] > 1
         base_route = base_route_of(route, base_routes.get(route.target), renames, base)
         evidence, problem = route_evidence(base, head, route, base_route, shared)
         if problem or not evidence:
-            details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
-            failed = True
+            failed_details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
         else:
-            details.append(f"`{route.target}`: {'、'.join(evidence)} を変更")
-    return IssueVerdict(issue, "missing" if failed else "ok", tuple(details))
+            passed_details.append(f"`{route.target}`: {'、'.join(evidence)} を変更")
+    if specific_routes:
+        if failed_details:
+            return IssueVerdict(issue, "missing", tuple(passed_details + failed_details))
+        return IssueVerdict(issue, "ok", tuple(passed_details))
+    if passed_details:
+        return IssueVerdict(issue, "ok", tuple(passed_details))
+    return IssueVerdict(issue, "missing", tuple(failed_details))
 
 
 def judge(number, bug_issues, body, base, head):

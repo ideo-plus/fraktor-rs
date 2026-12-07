@@ -219,17 +219,18 @@ def mutant_replay_gap(root, replays, spec, record):
     return replay_gap(root, replays, spec, replay_id, key)
 
 
-def evidence_rows(target, record_gaps):
+def evidence_rows(name, check):
+    target = check.target
     evidence = target.evidence
     lines = [f"{label} `{evidence[key]}`" for key, label in (("operation", "操作"), ("observation", "観測結果"))
              if has_text(evidence, key)]
     reasons = evidence.get("pending", {})
     for kind, label in EVIDENCE_LABELS.items():
         record = evidence.get(kind, {})
-        gap = record_gaps[kind]
+        gap = check.evidence_gaps[kind]
         pending = reasons.get(kind)
         if gap is not None:
-            state = "未測" if pending and not has_text(record, "url") else "未充足"
+            state = "未測" if pending_kind(name, check, kind) else "未充足"
             lines.append(f"{label}（{state}）{gap}" + (f"。{pending}" if pending else ""))
         else:
             via = f"負の対照 `{record['replay']}` で示す。" if kind == "before_fix" and "replay" in record else ""
@@ -278,7 +279,7 @@ def target_sections(checks):
         gap = check.structure_gap
         section = check.section if gap else "照合済みの対象"
         sections[section].append(f"{detail}。{gap}" if gap else detail)
-        sections["対象ごとの到達と負の対照"].append(f"{detail}\n{evidence_rows(check.target, check.evidence_gaps)}")
+        sections["対象ごとの到達と負の対照"].append(f"{detail}\n{evidence_rows(name, check)}")
     return sections
 
 
