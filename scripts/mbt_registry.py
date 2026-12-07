@@ -186,7 +186,9 @@ def load_quint(tree):
 
 def _spec_weight(entry):
     """Heuristic weight for balancing Quint verify shards by expected runtime."""
-    return int(entry.get("timeout_sec", 60)) * 10 + int(entry.get("full_timeout_sec", 90))
+    timeout = entry.get("timeout_sec")
+    full_timeout = entry.get("full_timeout_sec")
+    return int(60 if timeout is None else timeout) * 10 + int(90 if full_timeout is None else full_timeout)
 
 
 def shard_quint_specs(specs, shard_index, total_shards):

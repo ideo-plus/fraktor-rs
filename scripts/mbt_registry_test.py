@@ -298,6 +298,18 @@ class ShardBalancingTests(unittest.TestCase):
         self.assertEqual(sorted(seen), sorted(e["spec"] for e in entries))
         self.assertEqual(len(set(heavy_shards.values())), 4)
 
+    def test_shards_handle_null_timeouts(self):
+        entry = self._entry("nullable", 60, 90)
+        entry["full_timeout_sec"] = None
+        entry["timeout_sec"] = None
+        write(self.root, f"{mbt_registry.QUINT_DIR}/nullable.json", entry)
+        out = self.root / "out/shard-0.json"
+        self.assertEqual(
+            mbt_registry.main(["--root", str(self.root), "quint-manifest", str(out), "--shard", "0", "--shards", "4"]),
+            0,
+        )
+        self.assertEqual(json.loads(out.read_text())["specs"], [entry])
+
     def test_invalid_shard_arguments_fail(self):
         write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", self._entry("s", 60, 90))
         out = self.root / "out/manifest.json"
