@@ -13,13 +13,14 @@ for the run that can judge it without stopping unrelated PRs:
 the PR closes, by a closing keyword or a link made in the PR's sidebar. A PR that fixes the bug an ignore waits for removes the ignore
 in the same PR, so the test sees the fix. The issues are the PR's closing
 issues as GitHub reads them now; a merge group takes those of every PR in it.
-An ignore on a line the change adds must also name an open issue, by the
-``closed`` rule: another PR may close the issue between this PR's run and its
-merge (#1770 added an ignore for #1713, closed hours before, #1923). Only the
-added lines are judged, so an issue closed by hand stops no unrelated PR, and
-GitHub is read for states only when an added ignore names an issue. The
-change is ``--diff-base``..the checked tree (``pr``: the tree's first parent,
-the base of the PR's test merge) or ``--base``..``--head`` (``merge-group``).
+An ignore the change adds must also name an open issue, by the ``closed``
+rule: another PR may close the issue between this PR's run and its merge
+(#1770 added an ignore for #1713, closed hours before, #1923). Only ignores
+the changed files did not have at the base are judged, so an issue closed by
+hand stops no unrelated PR, and GitHub is read for states only when such an
+ignore names an issue. The change is ``--diff-base``..the checked tree
+(``pr``: the tree's first parent, the base of the PR's test merge) or
+``--base``..``--head`` (``merge-group``).
 
 ``closed`` (the nightly run): no ignore names an issue or PR that is closed,
 or a number that does not exist. Issues close outside PRs too, so this rule
@@ -40,10 +41,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -170,49 +171,50 @@ def merge_group_closing(root: Path, graphql, repository: str, base: str, head: s
     return issues
 
 
-HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
-
-
-def added_lines(root: Path, base: str, head: str | None) -> dict[str, set[int]]:
-    """The lines of each `.rs` file in `head` that the change from `base` adds.
+def changed_paths(root: Path, base: str, head: str | None) -> list[str]:
+    """The `.rs` files the change from `base` to `head` adds or modifies.
 
     Without `head` the change runs to the working tree the scan reads, with
     its untracked files, so the two see the same files.
     """
     try:
-        diff = git(root, "diff", "--no-color", "--no-ext-diff", "--unified=0", base, *([head] if head else []), "--", "*.rs")
-        untracked = [] if head else git(root, "ls-files", "--others", "--exclude-standard", "--", "*.rs").splitlines()
+        paths = git(root, "diff", "--name-only", "--diff-filter=AMR", "--no-renames", base, *([head] if head else []), "--", "*.rs")
+        untracked = "" if head else git(root, "ls-files", "--others", "--exclude-standard", "--", "*.rs")
     except subprocess.CalledProcessError as error:
         raise Indeterminate(f"{base}..{head or '作業ツリー'} の差分を読めない: {error.stderr.strip() if error.stderr else error}") from error
-    added: dict[str, set[int]] = {}
-    path, in_header = None, False
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):
-            path, in_header = None, True
-        elif in_header and line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
-        elif hunk := HUNK.match(line):
-            in_header = False
-            if path:
-                start, count = int(hunk[1]), int(hunk[2] or 1)
-                added.setdefault(path, set()).update(range(start, start + count))
-    for path in untracked:
-        text = (root / path).read_text(encoding="utf-8")
-        added[path] = set(range(1, text.count("\n") + 2))
-    return added
+    return sorted(set(paths.splitlines()) | set(untracked.splitlines()))
 
 
-def added_ignores(ignores: list[Ignore], added: dict[str, set[int]]) -> list[Ignore]:
-    """The ignores with a line of the `ignore` or its reason that the change adds."""
-    return [ignore for ignore in ignores if any(line in added.get(ignore.path, ()) for line in ignore.lines())]
+def base_ignores(root: Path, base: str, path: str) -> list[Ignore]:
+    try:
+        return scan_text(path, git(root, "show", f"{base}:{path}"))
+    except subprocess.CalledProcessError:
+        return []
 
 
-def closed_in_change(ignores: list[Ignore], repository: str, added: dict[str, set[int]], graphql_response) -> list[Violation]:
-    touched = added_ignores(ignores, added)
-    numbers = {issue for ignore in touched for issue in ignore.issues(repository)}
+def new_ignores(ignores: list[Ignore], root: Path, base: str, head: str | None) -> list[Ignore]:
+    """The ignores of the changed files that `base` did not have.
+
+    An ignore is its reason and whether a `cfg_attr` applies it. One moved,
+    reformatted or with comments added beside it is the same ignore; one
+    with a new reason, or turned from conditional to unconditional, is new.
+    """
+    found = []
+    for path in changed_paths(root, base, head):
+        before = Counter(ignore.key() for ignore in base_ignores(root, base, path))
+        for ignore in (ignore for ignore in ignores if ignore.path == path):
+            if before[ignore.key()]:
+                before[ignore.key()] -= 1
+            else:
+                found.append(ignore)
+    return found
+
+
+def closed_in_change(ignores: list[Ignore], repository: str, graphql_response) -> list[Violation]:
+    numbers = {issue for ignore in ignores for issue in ignore.issues(repository)}
     if not numbers:
         return []
-    return closed_references(touched, repository, issue_states(graphql_response, repository, numbers))
+    return closed_references(ignores, repository, issue_states(graphql_response, repository, numbers))
 
 
 def gh_graphql_response(query, variables):
@@ -292,13 +294,11 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
             issues = pull_request_closing(graphql, args.repo, args.number)
             violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
             base = args.diff_base or f"{args.tree or 'HEAD'}^1"
-            added = added_lines(args.root, base, args.tree)
-            violations += closed_in_change(ignores, args.repo, added, graphql_response)
+            violations += closed_in_change(new_ignores(ignores, args.root, base, args.tree), args.repo, graphql_response)
         elif args.command == "merge-group":
             issues = merge_group_closing(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
             violations += cited(ignores, args.repo, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら #[ignore] を外す")
-            added = added_lines(args.root, args.base, args.head)
-            violations += closed_in_change(ignores, args.repo, added, graphql_response)
+            violations += closed_in_change(new_ignores(ignores, args.root, args.base, args.head), args.repo, graphql_response)
         elif args.command == "closed":
             numbers = {issue for ignore in ignores for issue in ignore.issues(args.repo)}
             violations += closed_references(ignores, args.repo, issue_states(graphql_response, args.repo, numbers))

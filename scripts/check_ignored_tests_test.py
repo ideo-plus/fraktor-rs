@@ -139,6 +139,7 @@ class ScanTests(unittest.TestCase):
             " not https://github.com/apache/pekko/issues/1302, abc#7 or &#8",
         )
         self.assertEqual(ignore.issues(REPO), (1299, 1300, 1301))
+        self.assertEqual(checker.Ignore("a.rs", 1, "https://GitHub.com/ideo-plus/fraktor-rs/issues/1713").issues(REPO), (1713,))
         self.assertEqual(checker.Ignore("a.rs", 1, None).issues(REPO), ())
 
 
@@ -381,6 +382,34 @@ class ClosedIssueInChangeTests(unittest.TestCase):
         after = before.replace("#[\n", "#[\n  // waits for the fix\n")
         base = self.repo.commit(before, "multi-line ignore", STASH_SPEC)
         self.repo.commit(after, "comment in ignore", STASH_SPEC)
+
+        def graphql_response(_query, _variables):
+            raise AssertionError("the ignore for #1713 was there before the change")
+
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=graphql_response,
+        )
+        self.assertEqual(code, 0, out)
+
+    def test_a_conditional_ignore_turned_unconditional_is_new(self):
+        before = STASH_SPEC_BEFORE_1770 + '\n#[test]\n#[cfg_attr(\n  miri,\n  ignore = "#1713"\n)]\nfn a() {}\n'
+        after = before.replace('#[cfg_attr(\n  miri,\n  ignore = "#1713"\n)]', '#[\n  ignore = "#1713"\n]')
+        base = self.repo.commit(before, "conditional", STASH_SPEC)
+        self.repo.commit(after, "unconditional", STASH_SPEC)
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=self.states("CLOSED"),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
+
+    def test_a_moved_ignore_is_not_new(self):
+        moved = '// moved below a comment\n' + STASH_SPEC_1770
+        base = self.repo.git("rev-parse", "HEAD")
+        self.repo.commit(moved, "move", STASH_SPEC)
 
         def graphql_response(_query, _variables):
             raise AssertionError("the ignore for #1713 was there before the change")

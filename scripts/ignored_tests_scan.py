@@ -24,22 +24,19 @@ SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", "'": "
 RAW_STRING_START = re.compile(r"(?<![\w])[bc]?r(#*)\"")
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
 LOCAL_REF = re.compile(r"(?<![\w/&])#(\d+)\b")
-URL_REF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b")
+URL_REF = re.compile(r"(?i:github\.com)/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b")
 
 @dataclass(frozen=True)
 class Ignore:
     path: str
     line: int
     reason: str | None
-    # The lines of the `ignore` with its reason, which a change adds to add or
-    # rename the reason. In a `cfg_attr` over several lines they are not the
-    # attribute's first line, `line` (0: the same as `line`).
-    last: int = 0
-    first: int = 0
+    # Whether a `cfg_attr` applies the ignore, so only some builds skip the test.
+    conditional: bool = False
 
-    def lines(self) -> range:
-        first = self.first or self.line
-        return range(first, max(first, self.last) + 1)
+    def key(self) -> tuple[str | None, bool]:
+        """What makes two ignores of a file the same ignore, wherever they stand."""
+        return self.reason, self.conditional
 
     def issues(self, repository: str = DEFAULT_REPOSITORY) -> tuple[int, ...]:
         if not self.reason:
@@ -130,18 +127,13 @@ def unescape(body: str) -> str:
 
 def reason_at(text: str, bare: str, position: int) -> str | None:
     """The reason after `ignore` at `position`: `= "..."`, with comments around `=` skipped and escapes decoded."""
-    return reason_span(text, bare, position)[0]
-
-
-def reason_span(text: str, bare: str, position: int) -> tuple[str | None, int]:
-    """The reason after `ignore` at `position`, and the offset where the `ignore` with its reason ends."""
     position = skip_space(bare, position)
     if bare[position:position + 1] != "=":
-        return None, position
+        return None
     match = STRING_LITERAL.match(text, skip_space(bare, position + 1))
     if match is None:
-        return None, position
-    return (unescape(match[1]) if match[1] is not None else match[3]), match.end()
+        return None
+    return unescape(match[1]) if match[1] is not None else match[3]
 
 
 def items(masked: str, start: int, end: int) -> list[int]:
@@ -159,45 +151,32 @@ def items(masked: str, start: int, end: int) -> list[int]:
 
 def cfg_attr_reasons(text: str, masked: str, bare: str, opening: int) -> list[str | None]:
     """The reasons of the `ignore` attributes a `cfg_attr(predicate, attr, ...)` applies, nested ones too."""
-    return [reason for reason, _start, _end in cfg_attr_ignores(text, masked, bare, opening)]
-
-
-def cfg_attr_ignores(text: str, masked: str, bare: str, opening: int) -> list[tuple[str | None, int, int]]:
-    """Each `ignore` a `cfg_attr(...)` applies: its reason, and the offsets where the `ignore` and its reason start and end."""
     closing = matching_paren(masked, opening)
     if closing is None:
         return []
-    found = []
+    reasons = []
     for start in items(masked, opening + 1, closing)[1:]:
         name = ATTRIBUTE_NAME.match(masked, start)
         if name is None:
             continue
         if name[1] == "ignore":
-            reason, end = reason_span(text, bare, name.end())
-            found.append((reason, name.start(1), end))
+            reasons.append(reason_at(text, bare, name.end()))
         elif name[1] == "cfg_attr":
             inner = skip_space(masked, name.end())
             if masked[inner:inner + 1] == "(":
-                found += cfg_attr_ignores(text, masked, bare, inner)
-    return found
+                reasons += cfg_attr_reasons(text, masked, bare, inner)
+    return reasons
 
 
 def scan_text(path: str, text: str) -> list[Ignore]:
     masked, bare = mask(text), mask(text, strings=False)
     found = []
-    def line_of(offset: int) -> int:
-        return text.count("\n", 0, offset) + 1
-
     for attribute in ATTRIBUTE.finditer(masked):
-        line = line_of(attribute.start())
+        line = text.count("\n", 0, attribute.start()) + 1
         if attribute[1] == "ignore":
-            reason, end = reason_span(text, bare, attribute.end())
-            found.append(Ignore(path, line, reason, line_of(end), line_of(attribute.start(1))))
+            found.append(Ignore(path, line, reason_at(text, bare, attribute.end())))
             continue
         opening = skip_space(masked, attribute.end())
         if masked[opening:opening + 1] == "(":
-            found += [
-                Ignore(path, line, reason, line_of(end), line_of(start))
-                for reason, start, end in cfg_attr_ignores(text, masked, bare, opening)
-            ]
+            found += [Ignore(path, line, reason, conditional=True) for reason in cfg_attr_reasons(text, masked, bare, opening)]
     return found
