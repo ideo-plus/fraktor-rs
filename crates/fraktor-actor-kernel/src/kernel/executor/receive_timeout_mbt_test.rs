@@ -765,6 +765,13 @@ fn receive_timeout_zero_fsm_mbt() {
   replay_scenario("fsmWithZeroTimeoutsTest");
 }
 
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_schedule_mbt() {
+  replay_scenario("setTimeoutMatchesTheSettingTest");
+  replay_scenario("influencingReschedulesTest");
+}
+
 const CHILD_TERMINATED: &str = "action childTerminated(change: bool, s: Setting): bool = {";
 const CHILD_TERMINATED_MUTANT: &str =
   "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  \
@@ -798,6 +805,26 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     run: "notInfluencingDoesNotRearmFiredTest",
     at: "ProcessNotInfluencing",
     differs: |model, rust| (model.task, rust.task) == (Task::Scheduled, Task::Fired) && model.epoch == rust.epoch + 1,
+  },
+  RunMutant {
+    name: "influencing-keeps-the-deadline",
+    from: "action processInfluencing: bool = {",
+    to: "action processInfluencing: bool = processInfluencingBugKeeps\n  \
+         action processInfluencingFixed: bool = {",
+    run: "influencingReschedulesTest",
+    at: "ProcessInfluencing",
+    differs: |model, rust| {
+      (model.task, rust.task) == (Task::Scheduled, Task::Scheduled) && model.epoch + 1 == rust.epoch
+    },
+  },
+  RunMutant {
+    name: "set-timeout-skips-scheduling",
+    from: "action setTimeout(s: Setting): bool = {",
+    to: "action setTimeout(s: Setting): bool = setTimeoutBugSkips(s)\n  \
+         action setTimeoutFixed(s: Setting): bool = {",
+    run: "setTimeoutMatchesTheSettingTest",
+    at: "SetTimeout",
+    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled) && model.epoch + 1 == rust.epoch,
   },
   RunMutant {
     name: "hook-checks-rearm",

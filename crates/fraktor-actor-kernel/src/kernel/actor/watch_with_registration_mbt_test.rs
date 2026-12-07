@@ -37,7 +37,9 @@ use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
+use crate::kernel::tests::{
+  assert_all_rejected, assert_rejects_run_mutants, rejected_as_named, ChannelBoundary, RunMutant,
+};
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/watch_with_registration.qnt";
 const SEED: &str = "0x1468";
@@ -213,22 +215,25 @@ impl State<WatchWithDriver> for WatchState {
   }
 }
 
+fn run_config(run: &str) -> TestRunner<TestConfig> {
+  TestRunner {
+    test_name: run.to_string(),
+    gen_config: TestConfig {
+      spec: SPEC.to_string(),
+      main: None,
+      test: run.to_string(),
+      max_samples: Some(1),
+      seed: SEED.to_string(),
+    },
+  }
+}
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn a_second_watch_keeps_an_equal_registration_and_fails_on_another_mbt() {
   let mut failures = Vec::new();
   for run in RUNS {
-    let config = TestRunner {
-      test_name: run.to_string(),
-      gen_config: TestConfig {
-        spec: SPEC.to_string(),
-        main: None,
-        test: run.to_string(),
-        max_samples: Some(1),
-        seed: SEED.to_string(),
-      },
-    };
-    if let Err(error) = run_test(WatchWithDriver::default(), config) {
+    if let Err(error) = run_test(WatchWithDriver::default(), run_config(run)) {
       failures.push(format!("{run}: {error:#}"));
     }
   }
@@ -261,4 +266,14 @@ fn a_second_watch_rejects_each_mutant_of_its_comparison() {
     },
   ];
   assert_rejects_run_mutants(SPEC, SEED, &mutants, WatchWithDriver::default);
+  // #1798: the spec's own negative control, the #1468 comparison as a run
+  // whose last state breaks the invariant.
+  let control = "bugAcceptsAnotherValueTest";
+  assert_all_rejected([rejected_as_named(
+    control,
+    WatchWithDriver::default(),
+    Some("WatchWithSecond"),
+    differs,
+    |observed| run_test(observed, run_config(control)),
+  )]);
 }

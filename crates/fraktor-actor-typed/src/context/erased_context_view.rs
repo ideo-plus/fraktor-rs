@@ -23,6 +23,7 @@ use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{ActorContext, ChildBehavior, ErasedActorContext},
+  logging::ActorLogger,
 };
 
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
@@ -88,5 +89,13 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     U: PartialEq,
   {
     self.erased.watch_ref_with(other, Box::new(message));
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    self.erased.log()
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    self.erased.set_logger_name(name);
   }
 }
