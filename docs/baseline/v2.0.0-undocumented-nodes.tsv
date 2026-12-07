@@ -38,6 +38,8 @@ actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/dispatch/PriorityDispatcherSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/dispatch/StablePriorityDispatcherSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/LogSourceSpec.scala	no-report

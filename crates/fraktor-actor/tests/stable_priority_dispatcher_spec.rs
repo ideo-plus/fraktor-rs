@@ -124,8 +124,9 @@ impl Actor for Parent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let shuffled = self.shuffled.clone();
     let reply = Arc::clone(&self.reply);
-    let props = Props::new(move || Accumulator { shuffled: shuffled.clone(), acc: Vec::new(), reply: Arc::clone(&reply) })
-      .with_dispatcher(self.dispatcher);
+    let props =
+      Props::new(move || Accumulator { shuffled: shuffled.clone(), acc: Vec::new(), reply: Arc::clone(&reply) })
+        .with_dispatcher(self.dispatcher);
     context.actor_of(props, "child").expect("the priority dispatcher is configured");
   }
 
