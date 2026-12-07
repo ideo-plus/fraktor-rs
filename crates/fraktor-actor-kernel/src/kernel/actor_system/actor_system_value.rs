@@ -901,13 +901,7 @@ impl ActorSystem {
   /// actor and then returns, whatever the throughput of its dispatcher is.
   /// Use `run_until_idle` to drive the system the way a dispatcher does.
   ///
-  /// An actor on the calling-thread dispatcher that this step reaches - a
-  /// `tell` from the handler of the message, or a child the step starts -
-  /// runs on this thread inside the step, until its mailbox is empty, as
-  /// Pekko's `CallingThreadDispatcher.dispatch` runs it on the sender's
-  /// thread (`CallingThreadDispatcher.scala:232-246`). Those messages are
-  /// not the one message of the step: the budget covers the mailbox the
-  /// step takes from the dispatcher (#259).
+  /// Calling-thread actors run inside the step: [`WeakActorSystem::run_one`].
   ///
   /// It keeps running ready mailboxes that only have system messages to
   /// handle until it delivers one message or nothing is ready. Returns
