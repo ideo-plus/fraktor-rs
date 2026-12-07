@@ -42,20 +42,17 @@ use crate::kernel::pattern::{AskError, AskFuture};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::scheduler::{InlineTaskExecutor, ScheduleError};
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::ChannelBoundary;
+use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
 use crate::kernel::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/terminated_system_operations.qnt";
 const SEED: &str = "0x1646";
-const RUNS: [&str; 12] = [
+/// The runs the real system follows. The runs it does not follow yet wait in
+/// `terminated_system_operations_bugs_test` for their bugs (#2017, #1799).
+const RUNS: [&str; 7] = [
   "tellsBeforeTerminationTest",
-  "tellStoppedAfterTerminationPublishesTest",
-  "tellDeadLettersAfterTerminationPublishesTest",
-  "tellSelectionAfterTerminationPublishesTest",
   "asksBeforeTerminationTest",
-  "askRefAfterTerminationFailsAtOnceTest",
   "askSelectionAfterTerminationIsRefusedTest",
-  "resolveOneAfterTerminationIsRefusedTest",
   "startsBeforeTerminationAreAcceptedTest",
   "registerOnTerminationAfterTerminationIsRejectedTest",
   "actorOfAfterTerminationIsRejectedTest",
@@ -243,7 +240,7 @@ struct SystemState {
 }
 
 #[derive(Default)]
-struct TerminatedOperationsDriver(Option<Fixture>);
+pub(super) struct TerminatedOperationsDriver(Option<Fixture>);
 
 impl Driver for TerminatedOperationsDriver {
   type State = SystemState;
@@ -273,11 +270,11 @@ impl State<TerminatedOperationsDriver> for SystemState {
   }
 }
 
-#[test]
-#[ignore = "requires quint CLI on PATH; run via quint job"]
-fn operations_on_a_terminated_system_follow_pekko_mbt() {
+/// Replays each of `runs` and returns the ones the real system does not
+/// follow, with the reason.
+pub(super) fn replay(runs: &[&str]) -> Vec<String> {
   let mut failures = Vec::new();
-  for run in RUNS {
+  for run in runs {
     let config = TestRunner {
       test_name: run.to_string(),
       gen_config: TestConfig {
@@ -292,5 +289,51 @@ fn operations_on_a_terminated_system_follow_pekko_mbt() {
       failures.push(format!("{run}: {error:#}"));
     }
   }
+  failures
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn operations_on_a_terminated_system_follow_pekko_mbt() {
+  let failures = replay(&RUNS);
   assert!(failures.is_empty(), "the real system does not follow these runs:\n{}", failures.join("\n"));
+}
+
+// Negative controls (#853): each mutant is the system before #1299 or #1646,
+// or one that accepts work after its termination, and the real system rejects
+// the run it changes on the outcome.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_terminated_system_rejects_each_mutant_of_its_operations() {
+  let differs: fn(&SystemState, &SystemState) -> bool = |model, rust| model.outcome != rust.outcome;
+  let mutants: [RunMutant<'_, SystemState>; 3] = [
+    // #1299: an ask to a recipient of a terminated system waits for its deadline.
+    RunMutant {
+      name: "ask-ref-after-termination-waits",
+      from: "{ if (terminated) (RecipientTerminated, 1) else (Pending, 0) }",
+      to: "{ if (terminated) (Pending, 1) else (Pending, 0) }",
+      run: "askRefAfterTerminationFailsAtOnceTest",
+      at: "AskRef",
+      differs,
+    },
+    // #1646: a selection ask after its system terminated waits for its deadline.
+    RunMutant {
+      name: "ask-selection-after-termination-waits",
+      from: "else if (op == AskSelection) { if (terminated) (Refused, 0) else (Pending, 0) }",
+      to: "else if (op == AskSelection) { if (terminated) (Pending, 0) else (Pending, 0) }",
+      run: "askSelectionAfterTerminationIsRefusedTest",
+      at: "AskSelection",
+      differs,
+    },
+    // A terminated system that still accepts a termination callback.
+    RunMutant {
+      name: "register-on-termination-after-termination-accepted",
+      from: "else if (terminated) (Rejected, 0)",
+      to: "else if (terminated) (Accepted, 0)",
+      run: "registerOnTerminationAfterTerminationIsRejectedTest",
+      at: "RegisterOnTermination",
+      differs,
+    },
+  ];
+  assert_rejects_run_mutants(SPEC, SEED, &mutants, TerminatedOperationsDriver::default);
 }
