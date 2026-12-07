@@ -53,9 +53,9 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 - `pekko`：原典のタグと commit。`coverage_specs` に挙げた Spec のケースは全部 `source_cases` に結ぶ。
 - `scenarios`：シナリオごとの `quint_runs`（または `quint_excluded_reason`）、`quint_invariants`、`quint_actions`、`mbt_replays`（または `mbt_excluded_reason`）、`rust_tests`（`<path>.rs::<関数名>`）、`pekko_sources`（`<path>:<行>-<行>`）。
 - `negative_control_runs`：壊した版（`FaultMode`）で不変条件が破れる run。Gherkin のシナリオにはせず、ここで EARS に直接結び、破れる不変条件（`breaks`）を持つ（中将の決定 1）。Gherkin に残すのは受け入れの具体例、つまり正の例と、EARS の「望ましくない振る舞い」の例だけにして、人が読む量を減らす。Quint の run は、シナリオか `negative_control_runs` のどちらかから必ずたどれる。
-- `source_cases`：原典の Spec のケースごとの結び。`scenarios`、`out_of_scope`（理由）、`gaps`、`other_domain` のどれかを持つ。シナリオに結んだケースは、そのケースの期待を破る負の対照（`negative_controls`）か、結べない理由の GAP を持つ（4 節の `case-negative-control`）。
+- `source_cases`：原典の Spec のケースごとの結び。`scenarios`、`out_of_scope`（理由）、`gaps`、`other_domain` のどれかを持つ。
 - `other_domain`：別の `.qnt` に分かれた振る舞い。`domain`・`spec`・`reason` を持つ（中将の決定 2）。その領域の `specs/requirements/<domain>/` がまだ無ければ「置き場待ち」として通し、検査の出力に一覧で出す。
-- `gaps`：原典のケースに今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。
+- `gaps`：今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。原典のケースから指すか、`ears_ids` でその EARS を破る負の対照が無いことを示す（4 節の `ears-negative-control`）。
 
 `MBT` の再生の名前は `mbt-replays/*.json` の `test` が正なので、`links.yaml` には再生の登録のパスだけを書く。検証機は、その登録の `spec` が対象の `.qnt` であることと、結んだ run が `excluded_runs` に無いことを見る。
 
@@ -76,8 +76,8 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 | `rust-test`・`mbt` | Rust の試験の関数が無い、再生の登録が無いか別の仕様、結んだ run を再生が外している | (e) |
 | `pekko-ref` | 原典の `file:line` がスナップショットに無いか行の範囲の外 | (e) |
 | `source-case` | 原典の Spec のケースに結びが無い、名前が違う | 原典からの向き |
-| `case-negative-control` | シナリオに結んだケースに、負の対照も GAP も無い | 不変条件の強さ（案 A） |
-| `gap` | GAP に issue が無い、どのケースからも指されない | GAP |
+| `ears-negative-control` | EARS に、それを破る負の対照の run も、`ears_ids` で指す GAP も無い | 不変条件の強さ（案 A） |
+| `gap` | GAP に issue が無い、どのケースからも `ears_ids` からも指されない | GAP |
 | `other-domain` | ほかの領域への結びに理由か `.qnt` が無い | 中将の決定 2 |
 | `review` | 状態が 2 つのどれでもない、`reviewed` なのに `reviewed_by`・`reviewed_at` が空、`reviewed` の後に中身が変わった | 状態 |
 
@@ -87,7 +87,9 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 
 リバースは Quint から起こすので、「Quint から要求にさかのぼれない」は作った時点で 0 件になる。漏れは原典からの向きで見つかる。`coverage_specs` に挙げた Spec（death_watch では `DeathWatchSpec.scala` と `UidClashTest.scala`）のケースを、スナップショットから全部挙げる。そのどれもが、シナリオ（EARS）か、理由つきの対象外か、GAP（issue つき）か、ほかの領域に結ばれていることを検査する。
 
-結びがあるだけでは、不変条件が弱い漏れは見つからない（6 節の Fail First）。そこで、シナリオに結んだケースには、そのケースの期待を破る負の対照の run を求める（案 A、`case-negative-control`）。結べなければ GAP にする。元帥の決まり「bug を .qnt に持ち込み不変条件が破れるか確かめる」を、ケースごとの構造で持つ形である。どの負の対照がそのケースの期待を破るのかは人の判断で、reviewed に切り替えるときに見る。
+結びがあるだけでは、不変条件が弱い漏れは見つからない（8 節の Fail First）。そこで、EARS ごとに、その要求を破る負の対照の run を求める（案 A、`ears-negative-control`）。結べなければ、`ears_ids` でその EARS を指す GAP（issue つき）にする。元帥の決まり「bug を .qnt に持ち込み不変条件が破れるか確かめる」を、要求ごとの構造で持つ形である。
+
+単位を原典のケースでなく EARS にしたのは、1 つのケースが複数の要求を確かめるからである（中将 2026-12-07）。`DeathWatchSpec.scala:134` は「停止したら各監視者へ必ず届く」と「1 回まで」の 2 つを確かめる。ケースを単位にすると、「1 回まで」を破る `doubleDwnTest` があるだけで通り、「必ず届く」の漏れ（#1797）が隠れた。そのため EARS も 1 文 1 要求に分ける（`EARS-DW-006` と `EARS-DW-015`）。どの負の対照がその EARS を破るのかは人の判断で、reviewed に切り替えるときに見る。
 
 ## 5. 状態と reviewed への切り替え
 
@@ -96,7 +98,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 - `reverse-draft`：Quint と原典から起こした初期の状態。
 - `reviewed`：人が原典 Pekko v2.0.0 と照合し、粒度・観察できること・根拠を認めた状態。
 
-`reviewed` に切り替えるのは、オーナーか、オーナーが指名した人だけである。エージェントは切り替えない。切り替える人は次を見る。原典の `file:line` が v2.0.0 の実物で意図と合うか（v1.7.1 の行の混入が無いか）。EARS が内部の都合でなく外から観察できる振る舞いを述べているか。シナリオに結んだ負の対照が本当にそのケースの期待を破るか。漏れが GAP か別の領域として残っているか。
+`reviewed` に切り替えるのは、オーナーか、オーナーが指名した人だけである。エージェントは切り替えない。切り替える人は次を見る。原典の `file:line` が v2.0.0 の実物で意図と合うか（v1.7.1 の行の混入が無いか）。EARS が内部の都合でなく外から観察できる振る舞いを述べているか。EARS に結んだ負の対照が本当にその要求を破るか。漏れが GAP か別の領域として残っているか。
 
 記録は項目に `status: reviewed`、`reviewed_by`（GitHub の ID）、`reviewed_at`（日付か PR）、`reviewed_hash` を書く。シナリオは `@status:reviewed` のタグにし、記録の 3 つは `links.yaml` の結びに書く。`reviewed_hash` は、状態と記録の欄を除いた中身の SHA-256 の先頭 16 桁で、検証機の `review` の指摘が今の値を出す。`reviewed` の後に中身を変えるとハッシュが合わなくなって落ちるので、`reverse-draft` に戻して見直しを受ける。
 
@@ -135,31 +137,33 @@ PR ごとの検査はネットワークも原典の checkout も使わない。�
 | 項目 | 件数 |
 |---|---:|
 | SRS | 7（最上位 1、機能のまとまり 6） |
-| EARS | 14（常時 1、事象 9、状態 1、望ましくない振る舞い 3） |
+| EARS | 15（常時 1、事象 10、状態 1、望ましくない振る舞い 3） |
 | Gherkin のシナリオ | 14 |
 | 負の対照の run | 12 |
 | `.qnt` の run／不変条件の項／`step` の action | 20／11／11（さかのぼれないもの 0） |
 | 原典のケース（`DeathWatchSpec` 11、`UidClashTest` 1、`LoggingReceiveSpec` 1） | 13（シナリオ 8、GAP だけ 2、ほかの領域 3） |
-| GAP | 8（issue は既存 5、新規 3：#1835・#1836・#1837） |
+| GAP | 9（issue は既存 5、新規 4：#1835・#1836・#1837・#1840） |
 | 置き場待ちの領域 | 3（`death_pact_supervision`・`death_watch_debug`・`watch_with_registration`） |
 
-ケースごとの負の対照（案 A）の費用：シナリオに結んだケース 8 件のうち、負の対照で埋まったのは 4 件（`:134`・`:144`・`:247`・`UidClashTest:104`）で、結びは 6 本、異なる run は 5 本。どれも既存の `FaultMode` の run で、新しく書いた run は 0 本だった。残りの 4 件（`:153`・`:168`・`:256`・`:267`）は GAP（#1789〜#1792）で埋めた。`:134` は負の対照と GAP（#1797）の両方を持つ。
+EARS ごとの負の対照（案 A）の費用：EARS 15 件のうち 11 件は負の対照の run で埋まった。run は 12 本で、どれも既存の `FaultMode` の run（新しく書いた run は 0）。残りの 4 件は GAP で埋めた（`EARS-DW-003` は #1790・#1791、`EARS-DW-005` は #1792、`EARS-DW-006` は #1789・#1797、`EARS-DW-012` は新規の #1840）。
 
 Neon の下書き（2026-12-07）からは、次を直した。負の対照 12 本を Gherkin から `negative_control_runs` に移した。追跡枠の `SRS-DW-007` を `source_cases` の `other_domain` と GAP に置き換えた。原典の行の範囲のうち、文の途中で切れていた 4 か所（`DeathWatch.scala:100-119`、`ActorRef.scala:643-697`・`665-672`・`705-725`）を、v2.0.0 の実物の関数の範囲に直した。閉じたアクターへの Watch の経路（`Mailboxes.scala:62-63` から `DeadLetterActorRef`）を足した。MBT の試験名は、#931 の分割で古くなったパスを書く代わりに、再生の登録（`mbt-replays/*.json`）を指す形にした。`issue: null` だった GAP 2 件と、ほかの仕様が実は持っていなかった 1 件（`bounded_stash.qnt` は watchWith を持たない）に issue を起こした。
 
 ### Fail First
 
-2026-12-07 に手で見つけた death_watch の漏れ 5 件を、検証機が見つけられるかを、GAP を外した `links.yaml`（Quint からのリバースだけで分かる結び）で確かめた。
+2026-12-07 に手で見つけた death_watch の漏れ 5 件を、検証機が見つけられるかを確かめた。#1824 より前の main の `death_watch.qnt` を使い、GAP の `ears_ids` を外した `links.yaml`（Quint からのリバースだけで分かる結び）に検証機を当てた実測である。
 
-| bug | 原典のケース | 結びがあるかだけ（`source-case`） | ケースごとの負の対照（`case-negative-control`） | 見つけられない分を受け持つもの |
+| bug | 原典のケース | 結びがあるかだけ（`source-case`） | ケースごとの負の対照（最初の案） | EARS ごとの負の対照（`ears-negative-control`） |
 |---|---|---|---|---|
-| #1789 全監視者への通知 | `DeathWatchSpec.scala:153` | 見つけない（SCN-DW-007 に結ばれている） | 見つける | — |
-| #1790 unwatch の後の誤通知 | `:168` | 見つけない | 見つける | — |
-| #1791 取り消した Terminated の配送 | `:267` | 見つけない | 見つける | — |
-| #1792 未監視への外からの DWN | `:256` | 見つけない | 見つける | — |
-| #1797 停止したら必ず届く（到達性） | `:134` | 見つけない | 見つけない（`doubleDwnTest` が「1 回まで」を破るので結びがある） | 到達性は不変条件で書けない。負の対照の選び方の review（5 節）と、Quint の仕様の漏れの確かめ（bug を `.qnt` に持ち込む元帥の決まり）が受け持つ |
+| #1789 全監視者への通知 | `DeathWatchSpec.scala:153` | 見つけない（SCN-DW-007 に結ばれている） | 見つける | 見つける（`EARS-DW-006`） |
+| #1790 unwatch の後の誤通知 | `:168` | 見つけない | 見つける | 見つける（`EARS-DW-003`） |
+| #1791 取り消した Terminated の配送 | `:267` | 見つけない | 見つける | 見つける（`EARS-DW-003`） |
+| #1792 未監視への外からの DWN | `:256` | 見つけない | 見つける | 見つける（`EARS-DW-005`） |
+| #1797 停止したら必ず届く（到達性） | `:134` | 見つけない | 見つけない（`doubleDwnTest` が「1 回まで」を破るので通る） | 見つける（`EARS-DW-006`） |
 
-結びがあるかだけでは 0/5。この試行で同時に見つかったのは、どこにも結べないケース 2 件（`:194`・`:304`、#1835・#1837）だった。ケースごとの負の対照を求める規則で 4/5 になる。この規則は、負の対照を正しいケースに結ぶ人の判断に頼る。たとえば `ignoreDwnIfNotWatchingTest`（親の子の解放だけを見る）を `:256` に結べば #1792 は隠れる。そのため、reviewed への切り替えで負の対照の選び方を見る。
+結びがあるかだけでは 0/5、ケースを単位にした負の対照では 4/5、EARS を単位にすると 5/5。同じ実行で、どこにも結べない原典のケース 2 件（`:194`・`:304`、#1835・#1837）と、負の対照の無い `EARS-DW-012`（#1840）も見つかった。
+
+この規則は、負の対照を正しい EARS に結ぶ人の判断に頼る。たとえば `ignoreDwnIfNotWatchingTest`（親の子の解放だけを見る）を `EARS-DW-005` に結べば #1792 は隠れる。そのため、reviewed への切り替えで負の対照の選び方を見る。到達性（#1797）のように不変条件で書けない要求は、GAP で残し、Quint の仕様の漏れの確かめ（bug を `.qnt` に持ち込む元帥の決まり）が受け持つ。
 
 ## 9. 広げる順
 

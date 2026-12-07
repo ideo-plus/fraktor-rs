@@ -86,15 +86,19 @@ def _check_case_binding(ctx: Context, entry: dict) -> Iterator[Finding]:
     for scenario_id in entry.get("scenarios") or []:
         if scenario_id not in ctx.scenario_links:
             yield ctx.finding("source-case", key, f"シナリオ {scenario_id} が links.yaml に無い")
-    for run in entry.get("negative_controls") or []:
-        if run not in ctx.negative_controls:
-            yield ctx.finding("source-case", key, f"負の対照 {run} が negative_control_runs に無い")
     for gap in entry.get("gaps") or []:
         if gap not in ctx.gaps:
             yield ctx.finding("source-case", key, f"GAP {gap} が gaps に無い")
-    if entry.get("scenarios") and not entry.get("negative_controls") and not entry.get("gaps"):
-        yield ctx.finding("case-negative-control", key,
-                          "シナリオに結んだケースに、その期待を破る負の対照も、結べない理由の GAP も無い")
+
+
+def check_ears_negative_controls(ctx: Context) -> Iterator[Finding]:
+    """EARS ごとに、その要求を破る負の対照の run か、結べない理由の GAP を求める。"""
+    controlled = {e for c in ctx.negative_controls.values() for e in c.get("ears_ids") or []}
+    gapped = {e for g in ctx.gaps.values() for e in g.get("ears_ids") or []}
+    for ears_id in ctx.ears:
+        if ears_id not in controlled | gapped:
+            yield ctx.finding("ears-negative-control", ears_id,
+                              "この EARS を破る負の対照の run も、結べない理由の GAP も無い")
 
 
 def check_gaps(ctx: Context) -> Iterator[Finding]:
@@ -102,8 +106,11 @@ def check_gaps(ctx: Context) -> Iterator[Finding]:
     for gap_id, gap in ctx.gaps.items():
         if not ISSUE.match(str(gap.get("issue") or "")):
             yield ctx.finding("gap", gap_id, "issue（#N）が無い。GAP は追跡の issue を持つ")
-        if gap_id not in cited:
-            yield ctx.finding("gap", gap_id, "どの source_cases からも指されない")
+        if gap_id not in cited and not gap.get("ears_ids"):
+            yield ctx.finding("gap", gap_id, "どの source_cases からも指されず、ears_ids も無い")
+        for ears_id in gap.get("ears_ids") or []:
+            if ears_id not in ctx.ears:
+                yield ctx.finding("gap", gap_id, f"ears_ids の {ears_id} が ears.yaml に無い")
 
 
 def other_domains(ctx: Context) -> Iterator[tuple[str, dict]]:

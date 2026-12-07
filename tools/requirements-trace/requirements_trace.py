@@ -33,7 +33,8 @@ from trace_model import (Finding, GitTree, Tree, load_domain, load_exclusions, l
 REPO = Path(__file__).resolve().parents[2]
 RULES = (trace_rules.check_load, trace_rules.check_ids, trace_rules.check_ears, trace_rules.check_feature,
          trace_rules.check_scenario_links, trace_rules.check_quint, trace_refs.check_pekko_refs,
-         trace_refs.check_source_cases, trace_refs.check_gaps, trace_refs.check_other_domains,
+         trace_refs.check_source_cases, trace_refs.check_ears_negative_controls, trace_refs.check_gaps,
+         trace_refs.check_other_domains,
          trace_refs.check_mbt_and_rust, trace_refs.check_review)
 QUEUE_REF = re.compile(r"gh-readonly-queue/[^/]+/pr-(\d+)-")
 

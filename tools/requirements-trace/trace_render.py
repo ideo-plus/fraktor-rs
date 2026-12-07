@@ -20,12 +20,13 @@ def _scenarios_by_ears(ctx: Context) -> dict[str, list[str]]:
 
 
 def forward(ctx: Context) -> list[str]:
-    rows = ["| SRS | EARS | 定型 | シナリオ | Quint の run | 負の対照 | 状態 |", "|---|---|---|---|---|---|---|"]
+    rows = ["| SRS | EARS | 定型 | シナリオ | Quint の run | 負の対照か GAP | 状態 |", "|---|---|---|---|---|---|---|"]
     by_ears = _scenarios_by_ears(ctx)
     for ears_id, item in sorted(ctx.ears.items()):
         scenarios = by_ears.get(ears_id, [])
         runs = sorted({r for s in scenarios for r in (ctx.scenario_links.get(s) or {}).get("quint_runs") or []})
         controls = sorted(r for r, c in ctx.negative_controls.items() if ears_id in (c.get("ears_ids") or []))
+        controls += sorted(f"{g}（{v.get('issue')}）" for g, v in ctx.gaps.items() if ears_id in (v.get("ears_ids") or []))
         rows.append(f"| {item.get('parent')} | {ears_id} | {item.get('pattern')} | {_cell(scenarios)} | "
                     f"{_cell(runs)} | {_cell(controls)} | {item.get('status')} |")
     return rows
@@ -53,14 +54,14 @@ def backward(ctx: Context) -> list[str]:
 
 
 def cases(ctx: Context) -> list[str]:
-    rows = ["| 原典のケース | シナリオ | 負の対照 | GAP | ほかの領域・対象外 |", "|---|---|---|---|---|"]
+    rows = ["| 原典のケース | シナリオ | GAP | ほかの領域・対象外 |", "|---|---|---|---|"]
     for entry in ctx.domain.links.get("source_cases") or []:
         other = entry.get("other_domain") or {}
         aside = other.get("domain", "") if isinstance(other, dict) else str(other)
         aside = aside or entry.get("out_of_scope") or "—"
         gaps = [f"{g}（{(ctx.gaps.get(g) or {}).get('issue')}）" for g in entry.get("gaps") or []]
         rows.append(f"| `{entry.get('source')}` {entry.get('case')} | {_cell(entry.get('scenarios') or [])} | "
-                    f"{_cell(entry.get('negative_controls') or [])} | {', '.join(gaps) or '—'} | {aside} |")
+                    f"{', '.join(gaps) or '—'} | {aside} |")
     return rows
 
 

@@ -74,8 +74,7 @@ LINKS = {
     "negative_control_runs": {"brokenTest": {"ears_ids": ["EARS-MN-001"], "breaks": ["nonNegative"],
                                              "mbt_excluded_reason": "壊れたモード"}},
     "source_cases": [
-        {"source": f"{SPEC_PATH}:3", "case": "never goes negative", "scenarios": ["SCN-MN-001"],
-         "negative_controls": ["brokenTest"]},
+        {"source": f"{SPEC_PATH}:3", "case": "never goes negative", "scenarios": ["SCN-MN-001"]},
         {"source": f"{SPEC_PATH}:6", "case": "logs the bump", "gaps": ["GAP-MN-001"]}],
     "gaps": [{"id": "GAP-MN-001", "kind": "missing-in-quint", "issue": "#1", "note": "ログは仕様に無い"}],
 }
@@ -189,10 +188,14 @@ class FindingsTests(unittest.TestCase):
         self.fx.save()
         self.assertFails("source-case")
 
-    def test_a_case_without_a_negative_control_or_gap_fails(self):
-        del self.fx.links["source_cases"][0]["negative_controls"]
+    def test_an_ears_without_a_negative_control_or_gap_fails(self):
+        self.fx.links["negative_control_runs"]["brokenTest"]["ears_ids"] = []
         self.fx.save()
-        self.assertFails("case-negative-control")
+        self.assertFails("ears-negative-control")
+        self.fx.links["gaps"].append({"id": "GAP-MN-002", "kind": "invariant-gap", "issue": "#2",
+                                      "ears_ids": ["EARS-MN-001"]})
+        self.fx.save()
+        self.assertNotIn("ears-negative-control", self.fx.rules())
 
     def test_reviewed_without_a_reviewer_fails(self):
         item = self.fx.ears["requirements"][0]

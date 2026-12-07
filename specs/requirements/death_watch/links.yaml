@@ -160,7 +160,7 @@ negative_control_runs:
     breaks: [noticeOnlyAfterStop]
     mbt_excluded_reason: 壊れたモード。Rust 側は death_watch_mbt_test.rs の death_watch_replay_rejects_the_broken_modes_as_named（foreign_watch）が退ける
   keepWatchingWhileStoppingTest: {ears_ids: [EARS-DW-004], breaks: [stoppingWatcherUnwatches], mbt_excluded_reason: 壊れたモード。quint test が破れを見る}
-  doubleDwnTest: {ears_ids: [EARS-DW-006], breaks: [noDuplicateNotice], mbt_excluded_reason: 壊れたモード。quint test が破れを見る}
+  doubleDwnTest: {ears_ids: [EARS-DW-015], breaks: [noDuplicateNotice], mbt_excluded_reason: 壊れたモード。quint test が破れを見る}
   watchersBeforeParentTest: {ears_ids: [EARS-DW-007], breaks: [parentBeforeWatchers], mbt_excluded_reason: 壊れたモード。quint test が破れを見る}
   ignoreDwnIfNotWatchingTest:
     ears_ids: [EARS-DW-008]
@@ -180,25 +180,19 @@ negative_control_runs:
     mbt_excluded_reason: 壊れたモード。再生は #1715 で追う
 
 # 原典の Spec のケース（意図の出どころからの向き）。coverage_specs のケースは全部ここに結ぶ。
-# シナリオに結んだケースは、その期待を破る負の対照か、結べない理由の GAP を持つ。
 source_cases:
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:134
     case: notify with one Terminated message when an Actor is stopped
     scenarios: [SCN-DW-007]
-    negative_controls: [doubleDwnTest]
-    gaps: [GAP-DW-001]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:144
     case: notify with one Terminated message when an Actor is already dead
     scenarios: [SCN-DW-009]
-    negative_controls: [noClosedWatchAnswerTest, closedWatchAsNormalTest]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:153
     case: notify with all monitors with one Terminated message when an Actor is stopped
     scenarios: [SCN-DW-007]
-    gaps: [GAP-DW-002]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:168
     case: notify with _current_ monitors with one Terminated message when an Actor is stopped
     scenarios: [SCN-DW-003]
-    gaps: [GAP-DW-003]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:194
     case: notify with a Terminated message once when an Actor is stopped but not when restarted
     gaps: [GAP-DW-004]
@@ -211,16 +205,13 @@ source_cases:
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:247
     case: be able to watch a child with the same name after the old died
     scenarios: [SCN-DW-014]
-    negative_controls: [ignoreUidOnDwnTest]
     gaps: [GAP-DW-006]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:256
     case: only notify when watching
     scenarios: [SCN-DW-006]
-    gaps: [GAP-DW-007]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:267
     case: discard Terminated when unwatched between sysmsg and processing
     scenarios: [SCN-DW-004]
-    gaps: [GAP-DW-008]
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:292
     case: watch with custom message
     other_domain:
@@ -233,7 +224,6 @@ source_cases:
   - source: actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala:104
     case: not arrive after restart
     scenarios: [SCN-DW-008, SCN-DW-013, SCN-DW-014]
-    negative_controls: [preRestartKeepsWatchTest, ignoreUidOnDwnTest]
   - source: actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala:231
     case: log DeathWatch events if requested
     other_domain:
@@ -241,17 +231,20 @@ source_cases:
       spec: crates/fraktor-actor/specs/death_watch_debug.qnt
       reason: debug.lifecycle の監視の記録は death_watch_debug.qnt が持つ
 
-# 原典のケースに death_watch.qnt で結べない理由。issue で追う。
+# 結べない理由。issue で追う。ears_ids は、その EARS を破る負の対照が無い理由（EARS ごとの負の対照の規則）。
 gaps:
   - id: GAP-DW-001
+    ears_ids: [EARS-DW-006]
     kind: invariant-gap
     issue: "#1797"
     note: 停止したら必ず 1 回 Terminated が届く到達性が不変条件に無い（今の quint verify では temporal を見られない）
   - id: GAP-DW-002
+    ears_ids: [EARS-DW-006]
     kind: invariant-gap
     issue: "#1789"
     note: finishStop が全監視者へ DWN を送ることを縛る不変条件が無く、上限（最大 1 回）しか見ない
   - id: GAP-DW-003
+    ears_ids: [EARS-DW-003]
     kind: invariant-gap
     issue: "#1790"
     note: unwatch で watchCycles が減らないので、unwatch の後に deliverDWN が Terminated を積んでも破れない
@@ -264,10 +257,12 @@ gaps:
     issue: "#1836"
     note: 作り直しは親の再起動を契機に 1 回だけで、新しい世代の Terminated が届く証人が無い
   - id: GAP-DW-007
+    ears_ids: [EARS-DW-005]
     kind: transition-gap
     issue: "#1792"
     note: 監視していない一般のアクターへ外から DWN が届く遷移が step に無く、IgnoreDWNIfNotWatching は親の子の解放だけを見る
   - id: GAP-DW-008
+    ears_ids: [EARS-DW-003]
     kind: invariant-gap
     issue: "#1791"
     note: unwatch で取り消した Terminated を receiveTerminated が捨てずに配送しても不変条件が破れない
@@ -275,3 +270,8 @@ gaps:
     kind: missing-in-quint
     issue: "#1837"
     note: watchWith の終了のメッセージの stash と unstashAll はどの .qnt にも無い（bounded_stash.qnt は watchWith を持たない）
+  - id: GAP-DW-012
+    ears_ids: [EARS-DW-012]
+    kind: negative-control-gap
+    issue: "#1840"
+    note: deadLetters への Watch に返答する壊した版の FaultMode と run が無い
