@@ -86,20 +86,68 @@ def _blank_scala_strings(text):
     return "".join(out)
 
 
-_TRIPLE_QUOTED = re.compile(r'"""(.*?)"""', re.DOTALL)
-_AFTER_TRIPLE = re.compile(r'\s+(?:taggedAs\b|in\b|(?:must|should|when|can)\s*\{)')
+_CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])'")
+_AFTER_TRIPLE = re.compile(r'(?:taggedAs\b|in\b|(?:must|should|when|can)\s*\{)')
+
+
+def _skip_blank_and_comments(text, i):
+    """The index of the first character at or after i that is neither white space nor in a comment."""
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = len(text) if end < 0 else end + 2
+        else:
+            break
+    return i
 
 
 def _blank_triple_quoted(text):
     """Replace each triple-quoted string by an empty one, keeping its line breaks.
 
-    Returns (text, line) where line is the line of a triple-quoted string that a
-    case or heading keyword follows (the parser does not read such a name), else None.
+    One pass tells comments, character literals, plain strings and triple-quoted
+    strings apart, so a triple quote inside a comment or a plain string is not a
+    delimiter. Returns (text, None), or (text, reason) when a triple-quoted string is
+    not closed or a case or heading keyword follows it, comments between them
+    included (the parser does not read such a name).
     """
-    for match in _TRIPLE_QUOTED.finditer(text):
-        if _AFTER_TRIPLE.match(text, match.end()):
-            return text, text.count("\n", 0, match.start()) + 1
-    return _TRIPLE_QUOTED.sub(lambda m: '""' + "\n" * m.group(1).count("\n"), text), None
+    out = []
+    i = 0
+    while i < len(text):
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = len(text) if end < 0 else end + 2
+        elif text.startswith('"""', i):
+            close = text.find('"""', i + 3)
+            if close < 0:
+                return text, f"line {text.count(chr(10), 0, i) + 1}: a triple-quoted string that is not closed"
+            while text.startswith('"', close + 3):
+                close += 1
+            if _AFTER_TRIPLE.match(text, _skip_blank_and_comments(text, close + 3)):
+                return text, (f"line {text.count(chr(10), 0, i) + 1}: "
+                              "a case or heading named by a triple-quoted string")
+            out.append('""' + "\n" * text.count("\n", i, close))
+            i = close + 3
+            continue
+        elif text[i] == '"':
+            end = i + 1
+            while end < len(text) and text[end] not in '"\n':
+                end += 2 if text[end] == "\\" else 1
+            end = min(end + 1, len(text))
+        elif char := _CHAR_LITERAL.match(text, i):
+            end = char.end()
+        else:
+            end = i + 1
+        out.append(text[i:end])
+        i = end
+    return "".join(out), None
 
 
 class ScalaCases(NamedTuple):
@@ -132,9 +180,9 @@ def read_scala_cases(path, *, require_heading=False):
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         return _unreadable(f"the file cannot be read: {error}")
-    text, named_by_triple = _blank_triple_quoted(text)
-    if named_by_triple is not None:
-        return _unreadable(f"line {named_by_triple}: a case or heading named by a triple-quoted string")
+    text, triple_unreadable = _blank_triple_quoted(text)
+    if triple_unreadable is not None:
+        return _unreadable(triple_unreadable)
     found = []
     depth = 0
     stack = []  # (heading, parent_depth)

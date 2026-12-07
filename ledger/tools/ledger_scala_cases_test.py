@@ -62,6 +62,8 @@ UNREADABLE = [
     ("in new Setup", _spec('    "x" in new Setup {\n    }\n'), "line 3:"),
     ("in pending", _spec('    "x" in pending\n'), "line 3:"),
     ("a triple-quoted case name", _spec('    """x""" in {}\n'), "line 3:"),
+    ("a triple-quoted case name with a comment before in", _spec('    """x""" /* note */ in {}\n'), "line 3:"),
+    ("a triple-quoted string that is not closed", _spec('    val c = """x\n'), "line 3:"),
     ("two cases on one line", _spec('    "x" in {}; "y" in {}\n'), "line 3:"),
     ("a case declared twice", _spec('    "x" in {}\n    "x" in {}\n'), "a case declared twice"),
     ("a TCK verification that inherits its cases",
@@ -87,6 +89,14 @@ def test_a_triple_quoted_string_outside_a_name_is_read() -> None:
               '  "A" must {\n    "x" in {}\n    "y" taggedAs TimingTest in {}\n  }\n}\n')
     read = _read(source)
     assert read == ({("A must", "x"), ("A must", "y")}, None), read
+
+
+def test_a_triple_quote_in_a_comment_or_a_plain_string_is_not_a_delimiter() -> None:
+    source = _spec('    // """\n    "a" in {}\n    // """\n    "b" in {}\n'
+                   '    /* """ */\n    "c" in { x should be("\\"\\"\\"") }\n'
+                   "    val q = '\"'\n    \"d\" in {}\n")
+    read = _read(source)
+    assert read == ({("A must", n) for n in "abcd"}, None), read
 
 
 def test_the_counted_constructs_match_the_original_count() -> None:
@@ -130,6 +140,7 @@ def main() -> int:
         test_each_construct_the_parser_does_not_count_is_unreadable,
         test_a_java_original_is_not_read_as_scala,
         test_a_triple_quoted_string_outside_a_name_is_read,
+        test_a_triple_quote_in_a_comment_or_a_plain_string_is_not_a_delimiter,
         test_the_counted_constructs_match_the_original_count,
         test_require_heading_rejects_a_case_outside_a_heading,
         test_the_test_rejects_the_parser_from_before_1846,
