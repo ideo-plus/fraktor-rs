@@ -1,4 +1,5 @@
 mod fn_context;
+mod lowering;
 mod scan;
 mod user_call;
 

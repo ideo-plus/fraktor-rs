@@ -22,6 +22,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use super::TestActorRef;
 use crate::event_filter::EventFilter;
 use crate::fraktorspec::FraktorSpec;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RestartingActor {
@@ -39,7 +40,7 @@ impl Actor for RestartingActor {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.post_restart_called = true;
   }
 

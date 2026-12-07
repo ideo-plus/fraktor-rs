@@ -6,11 +6,16 @@ name: Lean Verify
 on:
   pull_request:
     paths:
+      - crates/fraktor-actor-kernel/src/kernel/actor_ref/actor_uid.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor_ref/parent_cell.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor_ref/single_child.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs
       - crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs
       - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
       - crates/fraktor-actor-port/src/time.rs
       - tools/lean/**
+      - tools/syn-check/judge/**
       - .github/workflows/lean-verify.yml
   workflow_dispatch:
   schedule:
@@ -30,6 +35,7 @@ env:
   AENEAS_SHA256: 6cba7e7f82ac6b013419de71f91c769463ad94729e56fb0f9f784cbd5308174d
   AENEAS_LEAN_BUILD_SHA256: a606103049c98e63c1a11d2833b2dc3550315919f005fea7cb3edf54243ea01f
   LEAN_DIR: tools/lean
+  CHILD_SELECTION_START: crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current
   BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
 
 jobs:
@@ -85,6 +91,17 @@ jobs:
           "$charon" cargo --preset=aeneas \
             --start-from=crate::kernel::token_bucket::token_bucket_value::TokenBucket::offer \
             --rustc-arg=--cap-lints=warn --dest-file "$out/TokenBucket.llbc" -- -p fraktor-actor-kernel
+          "$charon" cargo --preset=aeneas --start-from="$CHILD_SELECTION_START" --rustc-arg=--cap-lints=warn \
+            --dest-file "$out/ChildSelection.llbc" -- -p fraktor-actor-kernel
+
+      # The judge of syn-check's lock-callback (a) (#1591): rules as data and
+      # the engine that reads them, proved in tools/lean/syn-check.
+      - name: Charon (syn-check judge)
+        working-directory: tools/syn-check/judge
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas \
+            --dest-file "$GITHUB_WORKSPACE/out/Judge.llbc" -- --lib
 
       - name: Aeneas
         working-directory: out
@@ -94,6 +111,8 @@ jobs:
           "$aeneas" -backend lean -no-progress-bar -dest gen Generated.llbc
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_round_up RoundUp.llbc
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_token_bucket TokenBucket.llbc
+          "$aeneas" -backend lean -no-progress-bar -loops-to-rec -dest gen_child_selection ChildSelection.llbc
+          "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -dest gen_syn_check Judge.llbc
 
       # The committed Lean records what the proofs were written against. The
       # proofs are checked against the regenerated Lean below, so a change
@@ -105,10 +124,13 @@ jobs:
           set -euo pipefail
           status=0
           diff -u "$LEAN_DIR/FraktorBits/Generated.lean" out/gen/Generated.lean | tee out/generated.diff || status=1
+          diff -u "$LEAN_DIR/ChildSelection/Generated.lean" out/gen_child_selection/ChildSelection.lean \
+            | tee -a out/generated.diff || status=1
           for f in Types Funs TypesExternal_Template FunsExternal_Template; do
             diff -u "$LEAN_DIR/RoundUp/$f.lean" "out/gen_round_up/$f.lean" | tee -a out/generated.diff || status=1
             diff -u "$LEAN_DIR/TokenBucket/$f.lean" "out/gen_token_bucket/$f.lean" | tee -a out/generated.diff || status=1
           done
+          diff -u "$LEAN_DIR/syn-check/SynCheck/Judge.lean" out/gen_syn_check/Judge.lean | tee -a out/generated.diff || status=1
           exit $status
 
       - name: Report a stale committed Lean
@@ -138,10 +160,19 @@ jobs:
         run: |
           set -euo pipefail
           cp "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
+          cp "$GITHUB_WORKSPACE/out/gen_child_selection/ChildSelection.lean" ChildSelection/Generated.lean
           cp "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/
           cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
+          cp "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
           lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
+
+      - name: Axioms of the syn-check judge's theorems
+        working-directory: ${{ env.LEAN_DIR }}
+        run: |
+          set -euo pipefail
+          lake env lean syn-check/Axioms.lean | tee "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"
+          if grep -n "sorryAx" "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"; then exit 1; fi
 
       - name: Hand-written model of round_up against the Rust code
         if: ${{ !cancelled() && steps.drift.outcome != '' }}

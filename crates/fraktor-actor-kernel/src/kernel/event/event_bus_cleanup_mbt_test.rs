@@ -32,7 +32,7 @@ use crate::kernel::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::{EventClass, EventStream},
-  sync::{lock, Arc, Weak},
+  sync::{Arc, LockCell, Weak},
   tests::{assert_rejects_run_mutants, run_mbt, ChannelBoundary, RunMutant},
 };
 
@@ -46,7 +46,7 @@ struct ActorBusFixture {
   _system: ActorSystem,
   classifier: ActorRef,
   subscriber: ActorRef,
-  registration: Weak<spin::Mutex<SharedSubscriptions>>,
+  registration: Weak<LockCell<SharedSubscriptions>>,
 }
 
 impl ActorBusFixture {
@@ -68,7 +68,7 @@ impl ActorBusFixture {
   }
 
   fn registration_alive(&self) -> bool {
-    self.registration.upgrade().is_some_and(|shared| lock(&shared).watched.contains(&self.subscriber))
+    self.registration.upgrade().is_some_and(|shared| shared.with(|shared| shared.watched.contains(&self.subscriber)))
   }
 }
 

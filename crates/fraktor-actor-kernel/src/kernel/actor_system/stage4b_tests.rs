@@ -40,6 +40,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::stage4b_suspend_counts;
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::{
   actor::{
     logging::{EventSink, LogEvent},
@@ -133,7 +134,7 @@ impl Actor for Worker {
     self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
   }
 
@@ -179,7 +180,7 @@ impl Actor for Parent {
     self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
   }
 
@@ -654,7 +655,7 @@ impl Actor for LateStarter {
     self.log.lock().unwrap().push(std::format!("{}:pre_start", self.name));
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
     // The default `post_restart` runs `pre_start`; keep that so the sibling
     // records its second `pre_start`, as the `Create`-then-`Recreate` assembly
@@ -739,7 +740,7 @@ impl Actor for WaitsForItsChild {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("child:post_restart"));
   }
 
@@ -826,7 +827,7 @@ impl Actor for KeepsItsChild {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
   }
 
@@ -895,7 +896,7 @@ impl Actor for CreatesFromPreRestart {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
   }
 
@@ -978,7 +979,7 @@ struct FailsPostRestart {
 }
 
 impl Actor for FailsPostRestart {
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
     panic!("simulated failure of post_restart");
   }

@@ -105,7 +105,7 @@ impl Actor for CountingWorker {
     assert!(message.downcast_ref::<Crash>().is_none(), "Crashing...");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 }

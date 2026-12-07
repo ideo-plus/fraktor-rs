@@ -142,7 +142,7 @@ fn a_watch_that_reaches_an_ended_address_is_not_kept() {
   watch(&reply, &fixture.address, &fixture.watchers[0]);
 
   assert!(reply.watchers.with(|watchers| watchers.is_none()), "the ended address keeps no watcher");
-  assert_eq!(reply.sink.events(), ["stopped"]);
+  assert_eq!(reply.sink.events(), ["stopped", "notice"], "the notice to the late watcher runs under the guard");
 }
 
 /// An address whose route owns `reply`, as the ask's reply address does, and

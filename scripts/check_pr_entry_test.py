@@ -3,9 +3,9 @@
 """Check which queue scripts/check_pr.sh waits through (#1601).
 
 check_pr.sh runs in a copy of the scripts directory, with stand-ins on PATH for
-cargo, rustup and heavy-queue and in the copy for the pause guard and
-scripts/check_pr_queue.py. Each stand-in writes its arguments to a log, so the
-test sees which queue the entry hands itself to, without running any gate.
+cargo, rustup and heavy-queue and in the copy for the pause guard. Each
+stand-in writes its arguments to a log, so the test sees which queue the entry
+hands itself to, without running any gate.
 """
 
 from __future__ import annotations
@@ -35,8 +35,7 @@ class CheckPrEntryTest(unittest.TestCase):
         self.repo = self.root / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPTS / "check_pr.sh", self.repo / "scripts" / "check_pr.sh")
-        for name in ("local_rust_pause_guard.py", "check_pr_queue.py"):
-            self.write(self.repo / "scripts" / name, RECORD_PY)
+        self.write(self.repo / "scripts" / "local_rust_pause_guard.py", RECORD_PY)
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.write(self.bin / "cargo", RECORD)
@@ -49,7 +48,7 @@ class CheckPrEntryTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
 
-    def run_entry(self, *args: str, **extra: str) -> list[str]:
+    def run_entry(self, *args: str, code: int = 0, **extra: str) -> list[str]:
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root),
             "CHECK_PR_ENTRY_LOG": str(self.log), **extra,
@@ -58,7 +57,7 @@ class CheckPrEntryTest(unittest.TestCase):
             ["bash", str(self.repo / "scripts" / "check_pr.sh"), *args], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=30,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, code, result.stderr)
         self.stderr = result.stderr
         return self.log.read_text(encoding="utf-8").splitlines()
 
@@ -66,12 +65,12 @@ class CheckPrEntryTest(unittest.TestCase):
         self.write(self.bin / "heavy-queue", RECORD)
         calls = self.run_entry()
         self.assertEqual(calls[-1], f"heavy-queue run -- bash {self.repo.resolve()}/scripts/check_pr.sh")
-        self.assertNotIn("check_pr_queue.py", "\n".join(calls))
 
-    def test_without_heavy_queue_the_check_waits_through_the_repository_copy(self) -> None:
-        calls = self.run_entry()
-        self.assertEqual(calls[-1], f"check_pr_queue.py run -- bash {self.repo.resolve()}/scripts/check_pr.sh")
+    def test_without_heavy_queue_the_check_stops_and_says_where_to_get_it(self) -> None:
+        calls = self.run_entry(code=2)
+        self.assertEqual([call.split(" ", 1)[0] for call in calls], ["local_rust_pause_guard.py"])
         self.assertIn("heavy-queue is not on PATH", self.stderr)
+        self.assertIn("j5ik2o/heavy-queue", self.stderr)
 
     def test_the_remote_check_takes_the_run_when_it_is_on_path(self) -> None:
         self.write(self.bin / "heavy-queue", RECORD)
