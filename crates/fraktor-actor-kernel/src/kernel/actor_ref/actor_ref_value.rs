@@ -592,7 +592,7 @@ impl ActorRef {
   /// delivery.
   ///
   /// Mirrors Pekko's `MinimalActorRef`, whose `sendSystemMessage` does
-  /// nothing (`ActorRef.scala:475・489`): a reference outside every system,
+  /// nothing (`ActorRef.scala:475, 489`): a reference outside every system,
   /// such as the standard out logger, is never watched to its end.
   pub(crate) fn minimal(self) -> Self {
     Self { detached: true, ..self }

@@ -351,7 +351,7 @@ fn unsubscribe_all_unwatches_even_when_a_debug_recipient_fails() {
 }
 
 /// Pekko's `StandardOutLogger` is a `MinimalActorRef`, whose
-/// `sendSystemMessage` does nothing (`ActorRef.scala:475・489`), so the
+/// `sendSystemMessage` does nothing (`ActorRef.scala:475, 489`), so the
 /// unsubscriber's `Watch` never ends it and the channels set up while the
 /// default loggers stop keep reaching it (`event/Logging.scala:183-205`).
 #[test]
