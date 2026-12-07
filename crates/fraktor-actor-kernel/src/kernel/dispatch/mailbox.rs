@@ -754,14 +754,12 @@ impl<C: MailboxCell> Mailbox<C> {
     self.queue.has_messages()
   }
 
-  /// Returns whether this mailbox is scheduled for a run (Pekko's
-  /// `Mailbox.isScheduled`).
+  /// Returns whether this mailbox is scheduled for a run (Pekko's `Mailbox.isScheduled`).
   pub(crate) fn is_scheduled(&self) -> bool {
     self.status.is_scheduled()
   }
 
-  /// Returns whether this mailbox is currently scheduled and actively invoking
-  /// a normal message (Pekko's `isScheduled && currentMessage != null`).
+  /// Returns whether this mailbox is scheduled and invoking a message (Pekko's `currentMessage`).
   pub(crate) fn is_processing_message(&self) -> bool {
     self.status.is_scheduled() && self.processing.load(Ordering::Acquire)
   }
