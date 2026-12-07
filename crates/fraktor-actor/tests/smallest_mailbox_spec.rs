@@ -134,7 +134,7 @@ fn used_actors(pool: PoolKind) -> BTreeMap<u32, String> {
       let used_actors = Arc::clone(&used_actors);
       move || UsedActorRoutee { used_actors: Arc::clone(&used_actors) }
     })
-    .with_router(RouterConfig { pool, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(pool, 3)),
   );
   system.run_until_idle();
   router.tell(Busy { router: router.clone() }, system.dead_letters());
@@ -184,7 +184,7 @@ fn smallest_mailbox_pool_avoids_currently_processing_routee() {
         forward_targets: Arc::clone(&forward_targets),
       }
     })
-    .with_router(RouterConfig { pool: PoolKind::SmallestMailbox, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::SmallestMailbox, 3)),
   );
   *router_slot.lock().unwrap() = Some(router.clone());
 
@@ -308,11 +308,8 @@ fn empty_smallest_mailbox_pool_routes_to_dead_letters() {
   }));
   assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
 
-  let router = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
-    pool: PoolKind::SmallestMailbox,
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let router =
+    system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig::new(PoolKind::SmallestMailbox, 0)));
 
   router.tell("lost-smallest", system.dead_letters());
   system.run_until_idle();

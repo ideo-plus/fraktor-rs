@@ -163,11 +163,7 @@ impl Input {
       | mailbox => props.with_mailbox(mailbox),
     };
     if self.pool {
-      props.with_router(RouterConfig {
-        pool: PoolKind::RoundRobin,
-        nr_of_instances: self.instances,
-        router_dispatcher: Some(HEAD.into()),
-      })
+      props.with_router(RouterConfig::new(PoolKind::RoundRobin, self.instances).with_router_dispatcher(HEAD))
     } else {
       props.with_group_router(GroupRouterConfig {
         kind: GroupKind::RoundRobin,

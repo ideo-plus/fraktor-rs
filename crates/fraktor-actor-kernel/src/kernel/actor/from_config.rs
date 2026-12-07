@@ -18,19 +18,68 @@
 
 use alloc::string::String;
 
+use crate::kernel::{actor::deploy::DefaultResizer, supervision::SupervisorStrategy};
+
 /// Marks a recipe as a router whose kind, routees, and size come from
 /// the deployment section of the path it is created at.
 ///
-/// Mirrors `org.apache.pekko.routing.FromConfig`, narrowed, as
-/// [`RouterConfig`](crate::kernel::actor::RouterConfig) is, to the
-/// dispatcher of the router head. A creation through
+/// Mirrors `org.apache.pekko.routing.FromConfig`: the dispatcher of the
+/// router head, the resizer and the supervisor strategy. A creation through
 /// [`Props::with_from_config`](crate::kernel::actor::Props::with_from_config)
-/// takes the section's router; with no section, or a `from-code` one, the
+/// takes the section's router, which keeps the resizer and the strategy of
+/// this value when the section sets none, as `overrideUnsetConfig` does with
+/// a `FromConfig`, which is a pool. With no section, or a `from-code` one, the
 /// creation is refused with a `ConfigurationException`.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FromConfig {
   /// The dispatcher of the router head, when one is named. A section
   /// router replaces it with the default dispatcher, as the original's
   /// section routers do not read one.
   pub router_dispatcher: Option<String>,
+  resizer: Option<DefaultResizer>,
+  supervisor_strategy: Option<SupervisorStrategy>,
+}
+
+impl FromConfig {
+  /// Returns a copy of this value with `resizer`.
+  ///
+  /// Mirrors `FromConfig.withResizer`.
+  #[must_use]
+  pub fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
+    self.resizer = Some(resizer);
+    self
+  }
+
+  /// Returns a copy of this value with `strategy` for the routees.
+  ///
+  /// Mirrors `FromConfig.withSupervisorStrategy`.
+  #[must_use]
+  pub fn with_supervisor_strategy(mut self, strategy: SupervisorStrategy) -> Self {
+    self.supervisor_strategy = Some(strategy);
+    self
+  }
+
+  /// Returns the resizer, when one is set.
+  pub fn resizer(&self) -> Option<&DefaultResizer> {
+    self.resizer.as_ref()
+  }
+
+  /// Returns the strategy set for the routees, or `None` for
+  /// `Pool.defaultSupervisorStrategy`.
+  pub fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
+    self.supervisor_strategy.as_ref()
+  }
+}
+
+impl PartialEq for FromConfig {
+  /// Compares the head's dispatcher, the resizer and the strategy, the
+  /// strategies as Pekko's strategies compare.
+  fn eq(&self, other: &Self) -> bool {
+    let strategies = match (&self.supervisor_strategy, &other.supervisor_strategy) {
+      | (None, None) => true,
+      | (Some(mine), Some(theirs)) => mine.equals_as_pekko(theirs),
+      | _ => false,
+    };
+    self.router_dispatcher == other.router_dispatcher && self.resizer == other.resizer && strategies
+  }
 }

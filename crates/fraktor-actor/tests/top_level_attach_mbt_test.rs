@@ -200,7 +200,7 @@ impl Replay {
     let recorder = Arc::clone(&self.seen);
     let props = Props::new(move || Recorder(Arc::clone(&recorder)));
     let props = if refused && below == Below::System { props.with_mailbox(ROUTEE_ERROR_MAILBOX) } else { props };
-    let pool = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+    let pool = RouterConfig::new(PoolKind::RoundRobin, 1);
     self.attach_below(below, props.with_router(pool));
   }
 

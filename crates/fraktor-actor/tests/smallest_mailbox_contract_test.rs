@@ -210,7 +210,7 @@ fn smallest_mailbox_pool_delivers_broadcast_to_all_routees() {
       let seen = Arc::clone(&seen);
       move || BroadcastRecorder { seen: Arc::clone(&seen) }
     })
-    .with_router(RouterConfig { pool: PoolKind::SmallestMailbox, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::SmallestMailbox, 3)),
   );
 
   router.tell(Broadcast::new("hello"), system.dead_letters());

@@ -109,11 +109,9 @@ fn start() -> Fixture {
     Props::new(move || WatchingRoutee { repliers: repliers.clone(), notices: notices.clone() })
   });
 
-  let pool = gather_system.actor_of(Props::empty().with_router(RouterConfig {
-    pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let pool = gather_system.actor_of(
+    Props::empty().with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within: WITHIN }, 0)),
+  );
   let replies = Replies::default();
   let asker = routee_system.function_ref("asker", {
     let replies = replies.clone();

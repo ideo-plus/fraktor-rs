@@ -77,16 +77,29 @@ impl Deploy {
   /// router of `props`. A pool, group or user's router wins whole: its router
   /// head takes the default dispatcher, since the original's
   /// section-built routers read none, and the router of `props` is
-  /// replaced even when it is of the other family. A pool size below
-  /// zero creates no routees, as `RoutedActorCell.start` does.
+  /// replaced even when it is of the other family. A section pool keeps
+  /// its `resizer` and `pool-dispatcher`, and takes the strategy and the
+  /// resizer it leaves unset from the pool or the `FromConfig` of `props`,
+  /// as `overrideUnsetConfig` does (`RouterConfig.scala:116-133`). A pool
+  /// size below zero creates no routees, as `RoutedActorCell.start` does.
   pub(crate) fn routed_props(&self, props: Props) -> Props {
     match &self.router {
       | DeployedRouter::NoRouter => props,
-      | DeployedRouter::Pool { kind, nr_of_instances, .. } => props.with_router(RouterConfig {
-        pool: kind.clone(),
-        nr_of_instances: usize::try_from(*nr_of_instances).unwrap_or(0),
-        router_dispatcher: None,
-      }),
+      | DeployedRouter::Pool { kind, nr_of_instances, resizer, use_pool_dispatcher } => {
+        let mut section = RouterConfig::new(kind.clone(), usize::try_from(*nr_of_instances).unwrap_or(0))
+          .with_pool_dispatcher(*use_pool_dispatcher);
+        if let Some(resizer) = resizer {
+          section = section.with_resizer(resizer.clone());
+        }
+        let routed = if let Some(pool) = props.router() {
+          section.override_unset_config(pool)
+        } else if let Some(from_config) = props.router_from_config() {
+          section.override_unset(from_config.supervisor_strategy(), from_config.resizer())
+        } else {
+          section
+        };
+        props.with_router(routed)
+      },
       | DeployedRouter::Group { kind, paths } => {
         props.with_group_router(GroupRouterConfig { kind: *kind, paths: paths.clone(), router_dispatcher: None })
       },

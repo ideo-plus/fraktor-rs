@@ -289,11 +289,7 @@ fn parent_terminate_before_supervise_does_not_start_an_external_pools_routees() 
   system.run_until_idle();
 
   let log = Log::default();
-  let props = RecordingActor::props("routee", &log).with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 2,
-    router_dispatcher: None,
-  });
+  let props = RecordingActor::props("routee", &log).with_router(RouterConfig::new(PoolKind::RoundRobin, 2));
   system.stop(&parent);
   let router = weak.try_spawn_child(&parent, props, None, strategy).unwrap();
   router.tell("buffered", system.dead_letters());
@@ -318,11 +314,7 @@ fn external_pool_delivers_buffered_messages_before_later_sends() {
   let parent = system.actor_of(Props::new(|| SendToPool));
   system.run_until_idle();
   let log = Log::default();
-  let props = RecordingActor::props("routee", &log).with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 1,
-    router_dispatcher: None,
-  });
+  let props = RecordingActor::props("routee", &log).with_router(RouterConfig::new(PoolKind::RoundRobin, 1));
   let router =
     system.downgrade().try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy()).unwrap();
 

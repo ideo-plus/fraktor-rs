@@ -101,7 +101,7 @@ impl Actor for DeadLetterCollector {
 
 #[test]
 fn props_pool_and_group_router_are_mutually_exclusive() {
-  let pool = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None };
+  let pool = RouterConfig::new(PoolKind::RoundRobin, 2);
   let group =
     GroupRouterConfig { kind: GroupKind::RoundRobin, paths: vec!["/user/w1".into()], router_dispatcher: None };
 
@@ -281,7 +281,7 @@ fn remove_routee_stops_pool_child_but_not_external_actor_ref() {
       let stopped = Arc::clone(&stopped);
       move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 2)),
   );
   let dead_letters = system.dead_letters();
 
@@ -507,11 +507,9 @@ fn group_router_rejects_undefined_head_dispatcher() {
 #[test]
 fn undefined_head_dispatcher_names_default_for_empty_routee_dispatcher() {
   let mut system = new_system("EmptyRouteeUndefinedHead");
-  let pool = Props::empty().with_dispatcher("").with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 2,
-    router_dispatcher: Some("missing-dispatcher".into()),
-  });
+  let pool = Props::empty()
+    .with_dispatcher("")
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 2).with_router_dispatcher("missing-dispatcher"));
   let group = Props::empty().with_dispatcher("").with_group_router(GroupRouterConfig {
     kind: GroupKind::RoundRobin,
     paths: vec!["/user/w1".into()],
@@ -543,7 +541,7 @@ fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
       let stopped = Arc::clone(&stopped);
       move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 0, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 0)),
   );
   let dead_letters = system.dead_letters();
 
@@ -592,7 +590,7 @@ fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
       let stopped = Arc::clone(&stopped);
       move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 1)),
   );
   let dead_letters = system.dead_letters();
 
@@ -652,7 +650,7 @@ fn routee_added_to_a_top_level_pool_takes_a_name_after_the_first_routees() {
       let stopped = Arc::clone(&stopped);
       move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 2)),
   );
   system.run_until_idle();
 

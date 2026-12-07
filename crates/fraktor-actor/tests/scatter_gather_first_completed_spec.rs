@@ -74,11 +74,9 @@ impl World {
   // The guardian starts an attached router in its turn, so each helper runs
   // the system once without moving the clock before the test sends to it.
   fn pool(&mut self, props: Props, size: usize, within: Duration) -> ActorRef {
-    let pool = self.system.actor_of(props.with_router(RouterConfig {
-      pool: PoolKind::ScatterGatherFirstCompleted { within },
-      nr_of_instances: size,
-      router_dispatcher: None,
-    }));
+    let pool = self
+      .system
+      .actor_of(props.with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within }, size)));
     self.system.run_until_idle();
     pool
   }

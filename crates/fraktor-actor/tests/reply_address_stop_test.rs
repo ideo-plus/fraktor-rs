@@ -149,11 +149,9 @@ fn check_scatter_gather_stop(via: StopVia) {
   let clock = Arc::new(ManualClock::default());
   fixture.system.set_clock(clock.clone());
   let within = Duration::from_secs(5);
-  let pool = fixture.system.actor_of(Props::empty().with_router(RouterConfig {
-    pool: PoolKind::ScatterGatherFirstCompleted { within },
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let pool = fixture
+    .system
+    .actor_of(Props::empty().with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within }, 0)));
   pool.tell(AddRoutee::new(Routee::ActorRef(fixture.responder.clone())), fixture.asker.clone());
   fixture.system.run_until_idle();
   pool.tell("question", fixture.asker.clone());
