@@ -86,7 +86,7 @@ where
     // cancel follows for each timer that already reached the executor. The
     // values are dropped after the lock is released.
     let (ended, mark) = self.timer_state.with(|timers| {
-      let ended: Vec<(String, FsmTimerEntry)> = timers.timers.drain(..).collect();
+      let ended: Vec<(String, FsmTimerEntry)> = core::mem::take(&mut timers.timers);
       let mark = timers.pending_ops.len();
       for (name, _) in &ended {
         timers.pending_ops.push(FsmTimerOp::Cancel { name: name.clone() });
