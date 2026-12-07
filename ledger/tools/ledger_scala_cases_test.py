@@ -64,6 +64,9 @@ UNREADABLE = [
     ("a triple-quoted case name", _spec('    """x""" in {}\n'), "line 3:"),
     ("a triple-quoted case name with a comment before in", _spec('    """x""" /* note */ in {}\n'), "line 3:"),
     ("a triple-quoted string that is not closed", _spec('    val c = """x\n'), "line 3:"),
+    ("a triple-quoted string inside an interpolated expression",
+     _spec('    "x" in { val s = s"""${\n      """ignored\n      "fake" in {}\n      ignored"""\n    }"""; () }\n'
+           '    "y" in {}\n'), "line 3:"),
     ("two cases on one line", _spec('    "x" in {}; "y" in {}\n'), "line 3:"),
     ("a case declared twice", _spec('    "x" in {}\n    "x" in {}\n'), "a case declared twice"),
     ("a TCK verification that inherits its cases",
@@ -89,6 +92,8 @@ def test_a_triple_quoted_string_outside_a_name_is_read() -> None:
               '  "A" must {\n    "x" in {}\n    "y" taggedAs TimingTest in {}\n  }\n}\n')
     read = _read(source)
     assert read == ({("A must", "x"), ("A must", "y")}, None), read
+    interpolated = _spec('    "x" in { conf(s"""a = ${value("k")} b = ${1 + 2}""") }\n    "y" in {}\n')
+    assert _read(interpolated) == ({("A must", "x"), ("A must", "y")}, None), _read(interpolated)
 
 
 def test_a_triple_quote_in_a_comment_or_a_plain_string_is_not_a_delimiter() -> None:

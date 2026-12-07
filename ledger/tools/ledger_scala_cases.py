@@ -106,6 +106,26 @@ def _skip_blank_and_comments(text, i):
     return i
 
 
+def _open_interpolation(text, start, end):
+    """Whether an interpolated expression `${` opened in text[start:end] is still open at end.
+
+    Then the `\"\"\"` at end is a string inside the expression, not the close of the outer string.
+    """
+    i = start
+    while True:
+        i = text.find("${", i, end)
+        if i < 0:
+            return False
+        depth = 0
+        for j in range(i + 1, end):
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            if depth == 0:
+                i = j + 1
+                break
+        else:
+            return True
+
+
 def _blank_triple_quoted(text):
     """Replace each triple-quoted string by an empty one, keeping its line breaks.
 
@@ -130,6 +150,9 @@ def _blank_triple_quoted(text):
                 return text, f"line {text.count(chr(10), 0, i) + 1}: a triple-quoted string that is not closed"
             while text.startswith('"', close + 3):
                 close += 1
+            if _open_interpolation(text, i + 3, close):
+                return text, (f"line {text.count(chr(10), 0, i) + 1}: "
+                              "a triple-quoted string inside an interpolated expression")
             if _AFTER_TRIPLE.match(text, _skip_blank_and_comments(text, close + 3)):
                 return text, (f"line {text.count(chr(10), 0, i) + 1}: "
                               "a case or heading named by a triple-quoted string")
