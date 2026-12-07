@@ -192,7 +192,7 @@ def scan_text(path: str, text: str) -> list[Ignore]:
         line = line_of(attribute.start())
         if attribute[1] == "ignore":
             reason, end = reason_span(text, bare, attribute.end())
-            found.append(Ignore(path, line, reason, line_of(end)))
+            found.append(Ignore(path, line, reason, line_of(end), line_of(attribute.start(1))))
             continue
         opening = skip_space(masked, attribute.end())
         if masked[opening:opening + 1] == "(":

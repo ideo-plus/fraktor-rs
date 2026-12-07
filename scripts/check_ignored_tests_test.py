@@ -376,6 +376,22 @@ class ClosedIssueInChangeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, out)
 
+    def test_a_comment_added_inside_a_multi_line_ignore_leaves_it_alone(self):
+        before = STASH_SPEC_BEFORE_1770 + '\n#[test]\n#[\n  ignore = "#1713"\n]\nfn a() {}\n'
+        after = before.replace("#[\n", "#[\n  // waits for the fix\n")
+        base = self.repo.commit(before, "multi-line ignore", STASH_SPEC)
+        self.repo.commit(after, "comment in ignore", STASH_SPEC)
+
+        def graphql_response(_query, _variables):
+            raise AssertionError("the ignore for #1713 was there before the change")
+
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=graphql_response,
+        )
+        self.assertEqual(code, 0, out)
+
     def test_without_a_tree_the_change_runs_to_the_working_tree(self):
         self.repo.commit(STASH_SPEC_BEFORE_1770, "back to before", STASH_SPEC)
         base = self.repo.git("rev-parse", "HEAD")
