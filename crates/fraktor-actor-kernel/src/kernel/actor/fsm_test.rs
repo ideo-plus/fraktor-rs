@@ -225,7 +225,7 @@ fn sync_probe_late_delivery_cannot_authorize_another_request_or_disturb_the_mach
   assert_eq!(handle.send_sentinel(), sequence + 1);
 }
 
-type ReplyWitness = crate::kernel::sync::Weak<spin::Mutex<SyncSetStateReply>>;
+type ReplyWitness = crate::kernel::sync::Weak<crate::kernel::sync::LockCell<SyncSetStateReply>>;
 
 struct SyncReplyActor {
   witness: Arc<spin::Mutex<Option<ReplyWitness>>>,
@@ -241,7 +241,7 @@ impl Actor for SyncReplyActor {
     let request = message.downcast_ref::<SyncSetState<u8, String>>().unwrap();
     *self.witness.lock() = Some(Arc::downgrade(&request.reply));
     if self.fail_after_write {
-      *request.reply.lock() = SyncSetStateReply::Processed(Some(Duration::MAX));
+      request.answer(SyncSetStateReply::Processed(Some(Duration::MAX)));
       panic!("failed after writing the reply");
     }
   }

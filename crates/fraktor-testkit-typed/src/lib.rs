@@ -18,11 +18,18 @@
 //!
 //! Mirrors Pekko's actor-testkit-typed module.
 
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+
 pub mod actor_test_kit;
 pub mod behavior_test_kit;
+mod fishing_outcome;
+pub mod logging_test_kit;
 mod system_driver;
 mod system_name_scrubbing;
+mod test_exception;
 mod test_kit_settings;
 pub mod test_probe;
 
+pub use fishing_outcome::FishingOutcome;
+pub use test_exception::TestException;
 pub use test_kit_settings::TestKitSettings;

@@ -90,7 +90,15 @@ module bounded_death_watch {
     },
   }
 
-  action step = any { watchOld, refuse, drainFiller, unwatch, queueNotice, consumeNotice, callingThread }
+  // A stopped watchee whose notice has been received stays as it is.
+  action idle = all {
+    state.stopped,
+    state.mailbox == Empty,
+    not(canRewatch),
+    state' = { ...state, input: "idle" },
+  }
+
+  action step = any { watchOld, refuse, drainFiller, unwatch, queueNotice, consumeNotice, callingThread, idle }
 
   val invariant = all {
     state.queuedNotices == (if (state.mailbox == Notice) 1 else 0),

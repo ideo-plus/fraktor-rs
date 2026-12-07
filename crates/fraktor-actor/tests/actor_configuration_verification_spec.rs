@@ -52,7 +52,11 @@ fn system_with_dispatchers() -> ActorSystem {
 }
 
 fn router(pool: PoolKind, router_dispatcher: Option<&str>) -> RouterConfig {
-  RouterConfig { pool, nr_of_instances: 5, router_dispatcher: router_dispatcher.map(str::to_string) }
+  {
+    let mut config = RouterConfig::new(pool, 5);
+    config.router_dispatcher = router_dispatcher.map(str::to_string);
+    config
+  }
 }
 
 fn expect_configuration_error(

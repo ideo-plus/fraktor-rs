@@ -16,18 +16,17 @@
 
 作らない区分（not_built）の記録の検査:
   status=not_built のノードは、triage.kind が not_built で triage.reason があり、
-  cases.ported と cases.passing が整数の 0 で、cases.not_built の件数が cases.total に等しく、各要素の
-  name・reason・alternative が空白以外の文字列で、承認記録（approved_by、approved_at）が
-  除外と同じ is_approved_by_human を満たし、ケース名がノード内で重複しないこと。
+  cases.ported と cases.passing が整数の 0 で、cases.not_built の件数が cases.total に等しく、各要素が
+  記録の要件（excluded_approvals.is_valid_case_record：name は前後に空白を持たない文字列、
+  reason・alternative が空白以外の文字列、人による承認記録）を満たし、ケース名がノード内で重複しないこと。
   満たさないノードは一覧に出し、ゴールの完了に数えない。台帳は除外の検査と同じ
   専用ローダ（excluded_approvals.ledger_loader）で読む。
 
 混在ノード（status=green で cases.not_built を持つノード）の検査:
-  移植したケースと作らないケースが 1 つのノードに混ざる場合も、作らない要素は
-  全件作らないノードと同じ記録（name・reason・alternative と人による承認記録）を
-  持ち、ケース名が重複せず、件数が total = passing + 除外の記録件数 + 作らない件数
-  に合うこと。満たさない green ノードは記録不足として一覧に出し、ゴールの完了に
-  数えない。ケースの勘定（case_counts）でも、green ノードの作らない要素は、
+  移植したケースと作らないケースが 1 つのノードに混ざる場合も、作らない要素と除外の要素は
+  台帳の検査（ledger_case_fields._approved_names）と同じ is_valid_case_record を満たし、
+  ケース名が重複せず、件数が total = passing + 除外の記録件数 + 作らない件数に合うこと。満たさない green ノードは記録不足として一覧に出し、ゴールの完了に
+  数えない。ケースの勘定（case_counts）でも、green ノードの除外と作らないの要素は、
   記録の有効な要素だけを有効な件数に数える。
 
 ゴール完了判定:
@@ -42,11 +41,12 @@ from pathlib import Path
 
 import yaml
 
-from excluded_approvals import is_approved_by_human, ledger_loader
-from ledger_ignored_cases import ignored_counted_tests
+from excluded_approvals import is_valid_case_record, ledger_loader
+from ledger_case_fields import green_count_problems
+from ledger_ignored_cases import carried_names, ignored_counted_tests
 # 退役と引き継ぎの検査は lineage.py が持つ。is_text などの小さな判定も共有する。
 from lineage import (  # noqa: F401  (check_needs と pekko_baseline が rollup から使う)
-    is_case_name, is_text, lineage_problems, load_retired, mapping)
+    is_text, lineage_problems, load_retired, mapping)
 
 # ゴールの完了に数える status。check_needs.py も同じ集合を使い、
 # TAKT の triage（fraktor-triage.md、fraktor-port-node.yaml）も同じ status を処理済みとする。
@@ -60,9 +60,6 @@ def ledger_repo_root(ledger: str) -> Path:
     """台帳の rust の欄のパスを解く根。`<根>/ledger/nodes.yaml` ならその根、そうでなければ既定の根。"""
     path = Path(ledger).resolve()
     return path.parent.parent if path.parent.name == "ledger" else REPO_ROOT
-
-# 作らないケースの要素のうち、空白以外の文字列であるべき欄。承認の2欄は is_approved_by_human が検査する。
-NOT_BUILT_TEXT_KEYS = ("name", "reason", "alternative")
 
 
 def load_nodes(path: str) -> list[dict]:
@@ -81,25 +78,16 @@ def is_zero(value) -> bool:
     return type(value) is int and value == 0
 
 
-def is_valid_not_built_case(record) -> bool:
-    """作らないケースの1要素が、3つの文字列欄と人による承認記録を持つかを返す。"""
-    return (isinstance(record, dict)
-            and all(is_text(record.get(k)) for k in NOT_BUILT_TEXT_KEYS)
-            and is_case_name(record.get("name"))
-            and is_approved_by_human(record))
-
-
 def mixed_not_built_problems(node: dict) -> list[str]:
     """status=green のノードが持つ cases.not_built の記録の不足を返す。
 
     混在ノード（移植したケースと作らないケースが混ざる green ノード）専用の検査。
-    cases.not_built の欄が無い・null のノードは対象でない。各要素の記録
-    （name・reason・alternative と人による承認記録）と、除外の各要素の承認記録と、
+    cases.not_built の欄が無い・null のノードは対象でない。作らないと除外の各要素の記録
+    （is_valid_case_record。台帳の検査と同じ要件）と、
     除外と作らないの内外のケース名の重複と、移植した件数と通過した件数の一致と、
     件数の一致（total = passing + 除外の件数 + 作らない件数）を確かめる。除外の
-    件数は承認記録の揃った要素だけではなく記録の件数を数えるが、承認記録が
-    欠けた要素があれば、そのことを不足として別に挙げる（未承認の除外で件数を
-    埋めて完了にしない）。
+    件数は記録の揃った要素だけではなく記録の件数を数えるが、記録の欠けた要素が
+    あれば、そのことを不足として別に挙げる（未承認の除外で件数を埋めて完了にしない）。
     """
     if node.get("status") != "green":
         return []
@@ -113,7 +101,7 @@ def mixed_not_built_problems(node: dict) -> list[str]:
         return ["cases.not_built が配列でない"]
     problems = []
     for index, record in enumerate(records):
-        if not is_valid_not_built_case(record):
+        if not is_valid_case_record(record, "not_built"):
             problems.append(f"cases.not_built[{index}] の name・reason・alternative・承認記録が揃っていない")
     names = [r.get("name").strip() for r in records
              if isinstance(r, dict) and is_text(r.get("name"))]
@@ -128,8 +116,8 @@ def mixed_not_built_problems(node: dict) -> list[str]:
         else:
             excluded_records = excluded
             for index, record in enumerate(excluded_records):
-                if not (isinstance(record, dict) and is_approved_by_human(record)):
-                    problems.append(f"cases.excluded[{index}] の承認記録が揃っていない")
+                if not is_valid_case_record(record, "excluded"):
+                    problems.append(f"cases.excluded[{index}] の name・reason・承認記録が揃っていない")
             ex_names = [r.get("name").strip() for r in excluded_records
                         if isinstance(r, dict) and is_text(r.get("name"))]
             ex_duplicated = sorted({name for name in ex_names if ex_names.count(name) > 1})
@@ -187,7 +175,7 @@ def not_built_problems(node: dict) -> list[str]:
     if cases.get("excluded"):
         problems.append("全件を作らないノードに cases.excluded がある")
     for index, record in enumerate(records):
-        if not is_valid_not_built_case(record):
+        if not is_valid_case_record(record, "not_built"):
             problems.append(f"cases.not_built[{index}] の name・reason・alternative・承認記録が揃っていない")
     names = [r.get("name").strip() for r in records
              if isinstance(r, dict) and is_text(r.get("name"))]
@@ -207,15 +195,26 @@ def ignore_problems(node: dict, repo_root: Path = REPO_ROOT) -> list[str]:
     return [f"#[ignore] の残る数える試験: {test.label}" for test in ignored_counted_tests(node, repo_root)]
 
 
+def count_problems(node: dict) -> list[str]:
+    """green のノードの件数の規則（#1610）。`ledger_node_check._check_counts` の green の検査と同じ関数。
+
+    not_built を持たない green のノードも、件数が合わなければゴールの完了に数えない。
+    """
+    if node.get("status") != "green":
+        return []
+    cases = mapping(node.get("cases"))
+    return green_count_problems(cases, len(carried_names(cases)))
+
+
 def is_done(node: dict, repo_root: Path = REPO_ROOT) -> bool:
     return (node.get("status") in DONE_STATUSES and not not_built_problems(node)
-            and not ignore_problems(node, repo_root))
+            and not count_problems(node) and not ignore_problems(node, repo_root))
 
 
 def case_counts(test_nodes: list[dict]) -> dict:
     """ケースの勘定。除外と作らないは、承認記録の有効な要素の数と、記録された要素の数を分けて出す。
 
-    有効な要素の判定は、除外が is_approved_by_human、作らないが is_valid_not_built_case である。
+    有効な要素の判定は、除外も作らないも is_valid_case_record（台帳の検査と同じ要件）である。
     作らないは、全件作らないノードでは記録の揃ったノード（not_built_problems が空）の要素だけを、
     green の混在ノードでは記録の有効な要素だけを、有効に数える。
     status が not_built のノードの除外は、区分が二重になるので有効に数えない（記録件数には入る）。
@@ -237,7 +236,7 @@ def case_counts(test_nodes: list[dict]) -> dict:
                 carried_names = {c["name"].strip() for c in carried
                                  if isinstance(c, dict) and is_text(c.get("name"))} if isinstance(carried, list) else set()
                 counts["excluded"] += sum(1 for e in excluded
-                                          if isinstance(e, dict) and is_approved_by_human(e)
+                                          if is_valid_case_record(e, "excluded")
                                           and not (is_text(e.get("name")) and e["name"].strip() in carried_names))
         not_built = cases.get("not_built")
         if isinstance(not_built, list):
@@ -245,7 +244,7 @@ def case_counts(test_nodes: list[dict]) -> dict:
             if n.get("status") == "not_built" and not not_built_problems(n):
                 counts["not_built"] += len(not_built)
             elif n.get("status") == "green":
-                counts["not_built"] += sum(1 for r in not_built if is_valid_not_built_case(r))
+                counts["not_built"] += sum(1 for r in not_built if is_valid_case_record(r, "not_built"))
     return counts
 
 
@@ -349,7 +348,7 @@ def main() -> int:
             for n in pending:
                 problems = not_built_problems(n)
                 detail = f"、作らない区分の記録が不足: {'; '.join(problems)}" if problems else ""
-                ignored = ignore_problems(n, repo_root)
+                ignored = ignore_problems(n, repo_root) + count_problems(n)
                 detail += f"、{'; '.join(ignored)}" if ignored else ""
                 print(f"    - {n['id']} ({n.get('status')}{detail})")
             return 1

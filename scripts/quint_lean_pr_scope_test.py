@@ -178,6 +178,26 @@ class QuintLeanPrScopeTest(unittest.TestCase):
             self.assertEqual(pr_errs, [])
             self.assertEqual(mg_errs, [])
 
+    def test_merge_group_picks_up_lean_lines_from_squash_commit_body(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            squash_msg = (
+                "feat(actor): add mine spec (#1659) (#2001)\n\n"
+                "* feat(actor): initial spec (#1659)\n\n"
+                "Lean #1705：myNewInv\n\n"
+                "* fix(actor): follow-up (#1659)\n"
+                "  Lean 対象外：bump（並行順序のため MBT 受け持ち）\n"
+            )
+            self._add_mine_spec(repo, squash_msg)
+            errors, checked = check_pr_scope(
+                repo,
+                base,
+                repo / COVERAGE_DOC,
+                PrScopeOptions(event="merge_group", issue_state_map={1705: "OPEN"}),
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(checked, 2)
+
     def test_api_failure_raises_indeterminate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self._seed_repo(Path(tmp))

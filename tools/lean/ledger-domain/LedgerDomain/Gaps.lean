@@ -1,8 +1,8 @@
 /-
-Rule gaps the ledger tools still have, each shown by a concrete node (#1610,
-#1611). These are theorems about the tools as they are, not properties they should have.
+Concrete nodes for the rule gaps of the ledger tools that #1610 and #1611 closed.
 -/
-import LedgerDomain.CountSpec
+import HeavyQueueGuard
+import LedgerDomain.Done
 open Aeneas Aeneas.Std Result
 
 namespace ledger_domain
@@ -14,60 +14,49 @@ def greenWithoutNotBuilt : node_facts.NodeFacts :=
     some ⟨count.Count.Value 3#i64, count.Count.Value 3#i64, count.Count.Value 0#i64,
       record_list.RecordList.Missing, record_list.RecordList.Missing, false⟩, 0#u32, false, 0#u32⟩
 
-/-- Gap 1 (#1610). `rollup.is_done`, the only check `rollup.py --goal` and
-`goal_complete_gate.py` run, counts a green node as done without reading its
-counts unless it lists not_built cases. `_check_counts` rejects the same node. -/
-theorem rollup_done_but_counts_reject :
-    rollup_problems.is_done greenWithoutNotBuilt ⦃ b => b = true ⦄
-    ∧ count_problems.CountProblems.of greenWithoutNotBuilt (some 3#i64) false
-      ⦃ p => p.green_passing_differs = true ⦄ := by
-  refine ⟨?_, ?_⟩
-  · unfold rollup_problems.is_done rollup_problems.RollupProblems.of
-      rollup_problems.RollupProblems.of_mixed greenWithoutNotBuilt
-    step with counts_as_done_spec as ⟨b0, hb0⟩
-    simp only [hb0.mpr (by simp), ↓reduceIte, clean_eq]
-    step*
-    simp [*, RollupClean] at *
-  unfold count_problems.CountProblems.of greenWithoutNotBuilt
-  simp only
-  step with green_problems_flags as ⟨g, hg⟩
-  step*
-  all_goals (try split)
-  all_goals step*
-  all_goals (try split)
-  all_goals step*
-  all_goals simpa [intCounts] using (hg 3#i64 3#i64 0#i64 rfl).1
+/-- #1610, closed. Before the fix `rollup.is_done` counted this node as done without
+reading its counts; now `green_done_counts` rules it out because passing differs from ported. -/
+theorem green_with_mismatched_counts_is_not_done :
+    rollup_problems.is_done greenWithoutNotBuilt ⦃ b => b = false ⦄ := by
+  apply WP.spec_mono (green_done_counts greenWithoutNotBuilt _ rfl rfl)
+  intro b h
+  cases b
+  · rfl
+  · obtain ⟨_, _, _, hall⟩ := h rfl
+    exact absurd (hall 3#i64 3#i64 0#i64 rfl).1 (by decide)
 
-/-- A mixed green node with one excluded record that has a human approval but
-no reason (`{name: a, approved_by: .., approved_at: ..}`). -/
-def excludedWithoutReason : node_facts.NodeFacts :=
-  ⟨status.Status.Green, none,
-    some ⟨count.Count.Value 1#i64, count.Count.Value 0#i64, count.Count.Value 0#i64,
-      record_list.RecordList.List ⟨1#u32, 0#u32, 1#u32, false⟩,
-      record_list.RecordList.List ⟨0#u32, 0#u32, 0#u32, false⟩, false⟩, 0#u32, false, 0#u32⟩
+/-- #1611, closed. The goal gate (`rollup.py`) and the ledger check
+(`ledger_case_fields._approved_names`) read one count of the records that fail
+`excluded_approvals.is_valid_case_record`, so they cannot judge a list differently: the
+record condition `MixedDone` asks of a list holds exactly when `_approved_count` approves it. -/
+theorem record_rules_agree (t : record_tally.RecordTally) :
+    (t.invalid = 0#u32 ∧ t.duplicate_names = false) ↔ approvedOpt (.List t) = some t.len := by
+  rcases t with ⟨len, invalid, duplicate⟩
+  by_cases h : invalid = 0#u32 <;> cases duplicate <;> simp [approvedOpt, h]
 
-/-- Gap 3 (#1611). `rollup.py` asks an excluded record only for an approval, while
-`ledger_case_fields._approved_names` also asks for a reason. The goal gate
-accepts an excluded case without a reason that the ledger check rejects. -/
-theorem excluded_without_reason :
-    rollup_problems.is_done excludedWithoutReason ⦃ b => b = true ⦄
-    ∧ count_problems.CountProblems.of excludedWithoutReason (some 0#i64) false
-      ⦃ p => p.excluded_unapproved = true ⦄ := by
-  refine ⟨?_, ?_⟩
-  · unfold rollup_problems.is_done rollup_problems.RollupProblems.of
-      rollup_problems.RollupProblems.of_mixed excludedWithoutReason
-    step with counts_as_done_spec as ⟨b0, hb0⟩
-    simp only [hb0.mpr (by simp), ↓reduceIte, clean_eq]
-    step*
-    simp [*, RollupClean, intCounts, listed] at *
-  · unfold count_problems.CountProblems.of excludedWithoutReason
-    simp only
-    step with green_problems_flags as ⟨g, hg⟩
-    step*
-    all_goals (try split)
-    all_goals step*
-    all_goals (try split)
-    all_goals step*
-    all_goals simpa [intCounts, approvedOpt] using (hg 1#i64 0#i64 0#i64 rfl).2
+/-- The not_built record of `paddedNotBuilt`: one record named `" a"`, which
+`is_valid_case_record` rejects for the white space around its name. -/
+def paddedRecords : record_tally.RecordTally := ⟨1#u32, 1#u32, false⟩
+
+def paddedCases : case_facts.CaseFacts :=
+  ⟨count.Count.Value 1#i64, count.Count.Value 0#i64, count.Count.Value 0#i64,
+    record_list.RecordList.Missing, record_list.RecordList.List paddedRecords, false⟩
+
+/-- A green node whose one case is a not_built record named `" a"`. -/
+def paddedNotBuilt : node_facts.NodeFacts :=
+  ⟨status.Status.Green, none, some paddedCases, 0#u32, false, 0#u32⟩
+
+/-- #1611, closed. Before the fix the ledger check stripped the name and approved this record
+while the goal gate rejected it; now both reject it. -/
+theorem padded_not_built_name :
+    approvedOpt paddedCases.not_built = none
+    ∧ rollup_problems.is_done paddedNotBuilt ⦃ b => b = false ⦄ := by
+  refine ⟨rfl, ?_⟩
+  apply WP.spec_mono (mixed_done paddedNotBuilt paddedCases paddedRecords rfl rfl rfl)
+  intro b h
+  cases b
+  · rfl
+  · obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, hi, _⟩, _⟩ := h rfl
+    exact absurd hi (by decide)
 
 end ledger_domain

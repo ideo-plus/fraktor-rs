@@ -34,7 +34,7 @@ heavy-queue（別の担当）と syn-check の lock-callback（#1591、別の担
 ## 作ったもの
 
 - `tools/ledger-domain`：Rust の crate。標準ライブラリだけで、workspace の外に置いた。
-  - `src/domain`：純粋な型と規則。`NodeFacts`（status・triage・cases・ignore の付いた数える試験の数）、`Count`（欠け・整数でない・値）、`RecordList`・`RecordTally`（記録の件数と、rollup と ledger_node_check のそれぞれが退ける件数）、`RollupProblems::of` と `is_done`、`CountProblems::of`、`GoalTally`。ファイルもプロセスも読まない。混在ノードの判定は、欄ごとに小さな関数（`mixed_sum_mismatch` など）に分け、Lean の仕様を関数ごとに書けるようにした。
+  - `src/domain`：純粋な型と規則。`NodeFacts`（status・triage・cases・ignore の付いた数える試験の数）、`Count`（欠け・整数でない・値）、`RecordList`・`RecordTally`（記録の件数と、`excluded_approvals.is_valid_case_record` が退ける件数。#1611 から rollup と ledger_node_check はこの1つの件数を読む）、`RollupProblems::of` と `is_done`、`CountProblems::of`、`GoalTally`。ファイルもプロセスも読まない。混在ノードの判定は、欄ごとに小さな関数（`mixed_sum_mismatch` など）に分け、Lean の仕様を関数ごとに書けるようにした。
   - `src/adaptor/case_line.rs`：1行1ノードの記述を読み、記録ごとの旗を数えて `NodeFacts` にする境界。台帳の YAML を読むアダプタは、Python を置き換えるときに足す。
   - `src/main.rs`：記述の行を読み、判定を出す。
   - `differential.py`：seed つきの乱数でノードを作り、同じ記述から Python の dict と、ignore の付いた試験を持つ Rust の試験のファイルを作って、今の Python の関数（`rollup.not_built_problems`・`rollup.ignore_problems`・`rollup.is_done`・`ledger_node_check._check_counts`・`check_needs.green_goals`）を呼び、Rust の判定と比べる。問題の種類ごとの件数まで比べ、1回も出ない種類があれば落ちる。
@@ -63,6 +63,7 @@ heavy-queue（別の担当）と syn-check の lock-callback（#1591、別の担
 | `not_built_done` | status が not_built のノードが done なら、cases は mapping で、not_built は空でない配列、その記録は全部有効で名前の重複が無く、total はその件数、ported と passing は整数の 0、excluded は偽、triage は not_built で理由がある |
 | `mixed_done` | not_built を配列で持つ green のノードが done なら、3つの件数は整数で負でなく、ported = passing、total = passing + 除外の記録件数 + 作らない件数、記録は全部有効で、除外と作らないに同じ名前が無く、ignore の付いた数える試験が無い |
 | `green_done_has_no_ignored_tests` | done の green のノードは、ignore の付いた数える試験を持たない（#1609 の2段の数え方） |
+| `green_done_counts` | done の green のノードは、not_built の有無によらず `_check_counts` の green の件数の規則を満たす（件数は整数、ported = passing、記録は承認済み、total = ported + その件数、ported は carried の数以上）（#1610） |
 | `green_counts_clean` | green のノードが `_check_counts` と ignore の検査を通るなら、ported = passing = 台帳の式の値、除外と作らないの記録は全部承認済みで重複が無く、total = ported + その件数、ported は `cases.carried` の名前のある項目の数（`check_node` が `_check_counts` に渡す `carried_count`）以上、ignore の付いた数える試験が無い |
 | `goal_complete_iff` | `GoalTally::start` から始めて、ゴールが完了するのは、メンバーが1件以上あり、全部が done で退役と引き継ぎの記録に不足が無いときだけ。件数の飽和（`u32::MAX`）でも未完了の数は 0 に戻らない |
 
@@ -88,19 +89,20 @@ heavy-queue（別の担当）と syn-check の lock-callback（#1591、別の担
 
 `Gaps.lean` に具体のノードで示した。どれも今の道具の振る舞いについての定理で、あるべき性質ではない。今の main の台帳では、どの穴も実際の誤りを生んでいない（下の「確かめたこと」）。
 
-1. **ゴールの関門は件数を読まない（#1610）。** `rollup.is_done` は、not_built を持たない green のノードの件数を見ない。ported 3・passing 0・total 3 のノードを done と数え、`_check_counts` は同じノードを退ける（`rollup_done_but_counts_reject`）。件数の正しさは、台帳を変えた PR で fast gates が流す `pekko_baseline.py check-ledger`（`ledger_case_check.check_nodes`）に頼っている。TAKT の関門が単独で走るときは見ない。
+1. **ゴールの関門は件数を読まない（#1610、直した）。** `rollup.is_done` は、not_built を持たない green のノードの件数を見ていなかった。直しで `ledger_case_fields.green_count_problems`（`_check_counts` の green の検査と同じ関数）を `rollup.is_done` と `check_needs` が使うようにした。模型も同じ規則にし、`green_done_counts` で示した。ported 3・passing 0・total 3 のノードが done にならないことを `green_with_mismatched_counts_is_not_done` で示した。
 2. **2段の数え方を静的な検査が持たない（#1609、直した）。** #1635（87cf7019e）で、台帳の式・`check_node`・`rollup.is_done`・`check_needs` が ignore の付いた数える試験を読むようにした。模型も同じ規則にし、`green_done_has_no_ignored_tests` と `green_counts_clean` で示した。
-3. **除外の記録の要件が2つの検査で違う（#1611）。** `rollup.py` は除外の記録に承認だけを求め、`ledger_case_fields._approved_names` は理由も求める。理由の無い承認済みの除外を持つ混在ノードを、ゴールの関門は done と数え、台帳の検査は退ける（`excluded_without_reason`）。逆向きに、名前の前後に空白のある作らない記録は、`rollup.py`（`is_case_name`）が退け、台帳の検査（名前を strip する）は通す。乱数の突き合わせが両方の向きを seed ごとに 400〜500 件ずつ生成している。
+3. **除外と作らないの記録の要件が2つの検査で違った（#1611、直した）。** `rollup.py` は作らない記録の名前に前後の空白を許さず（`is_case_name`）、`ledger_case_fields._approved_names` は名前を strip して受け入れていた。名前が `" a"` の作らない記録を1つ持つ green のノードは、台帳の検査の件数の規則を満たすのに、ゴールの関門は done と数えなかった。逆向きの、理由の無い承認済みの除外は、rollup の記録の検査（`mixed_not_built_problems` と `case_counts`）が受け入れていた（`rollup.is_done` は #1610 から `_approved_names` も使うので done にはならなかった）。直しで、記録の要件を `excluded_approvals.is_valid_case_record` の1つにし（name は前後に空白を持たない文字列、除外は reason、作らないは reason と alternative、人による承認記録）、rollup・`_approved_names`・`count_excluded` と `count_not_built`・引き継ぎの検査（`lineage`）がどれもこれを使うようにした。模型も `RecordTally` の退ける件数を1つにし、`record_rules_agree` で、関門の記録の条件と `_approved_count` の承認が同じことを示した。`padded_not_built_name` は、退ける記録を1件と数えた `RecordTally`（`invalid = 1`）の作らない記録について、両方の検査が退けることを示す。名前の前後の空白が退ける記録に数えられること自体は、模型の定理ではなく、アダプタ（`case_line.rs` の `is_valid`）と Python を突き合わせる `differential.py` と `ledger/tools/case_record_rules_test.py` が確かめる。突き合わせ（`differential.py`）は、2つの向きの食い違いが1件でもあれば落ちる。
 
 ## 確かめたこと
 
 - 突き合わせ（#1635 の後の main で）：seed 1〜3 で各 22,000 行（ノード 20,000、ゴール 2,000）が一致した。ノードのおよそ2割が done、ゴールのおよそ9% が完了。問題の種類 36 個（rollup 21、`_check_counts` と ignore 15）は、seed ごとにどれも 140 回以上出る。
-- 負の対照：`negative_control.sh` を heavy-queue で流し、5つの変異がどれも Lean の証明と突き合わせ（Python との判定の食い違い）の両方で退けられた。
+- 負の対照：`negative_control.sh` を heavy-queue で流し、6つの変異がどれも Lean の証明と突き合わせ（Python との判定の食い違い）の両方で退けられた。
   - 混在ノードの ported = passing を外す → `mixed_ported_differs_spec`（`Spec.lean:203`）
   - not_built のノードの excluded の検査を外す → `of_not_built_spec`（`Spec.lean:117`）。`is_truthy` が呼ばれなくなって抽出されないので、`is_truthy_spec`（`Spec.lean:89`）も名前が無くて落ちる
   - green の引き継ぎの下限を外す → `green_problems_spec`（`CountSpec.lean:68`）
   - ゴールで退役の不足を見ない → `add_spec`（`Goal.lean:24`）
-  - `is_done` から ignore の検査（#1609）を外す → `green_done_has_no_ignored_tests`（`Done.lean:56`）と `mixed_done`（`Done.lean:41`）。`not_built_done`（`Done.lean:24`）も、証明の手順が `is_done` の形に依るので落ちる
+  - `is_done` から ignore の検査（#1609）を外す → `green_done_has_no_ignored_tests` と `mixed_done`。`not_built_done` も、証明の手順が `is_done` の形に依るので落ちる
+  - `is_done` から green の件数の規則（#1610）を外す → `green_done_counts` と、`is_done` の形に依るほかの定理
   - 生成された Lean そのものが作れない場合は退けたと数えず、突き合わせは Python との食い違い（`differs on:`）だけを退けたと数える
 - 2026-12-07 の main の台帳：ignore の付いた数える試験を持つノードは 0。`check-ledger` は通る。
 - 道具の版：Aeneas `nightly-2026.12.04-bdd300b`（Charon `0.1.332`）、Lean `v4.36.0`、Mathlib は `tools/lean` と同じ rev。

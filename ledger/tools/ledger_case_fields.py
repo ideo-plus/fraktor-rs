@@ -27,30 +27,17 @@ def _is_int(value):
 
 
 def _approved_names(records, kind):
-    """Return (stripped names, True) for valid approved records, else (None, False)."""
+    """Return (names, True) when every record passes is_valid_case_record (#1611) and the
+    names are unique, else (None, False)."""
     import excluded_approvals
 
     if records is None:
         return [], True
     if not isinstance(records, list):
         return None, False
-    names = []
-    for record in records:
-        if not isinstance(record, dict):
-            return None, False
-        name = record.get("name")
-        if not (isinstance(name, str) and name.strip()):
-            return None, False
-        names.append(name.strip())
-        if kind == "excluded":
-            valid = (isinstance(record.get("reason"), str) and bool(record["reason"].strip())
-                     and excluded_approvals.is_approved_by_human(record))
-        else:
-            valid = (all(isinstance(record.get(k), str) and bool(record[k].strip())
-                         for k in ("name", "reason", "alternative"))
-                     and excluded_approvals.is_approved_by_human(record))
-        if not valid:
-            return None, False
+    if not all(excluded_approvals.is_valid_case_record(record, kind) for record in records):
+        return None, False
+    names = [record["name"] for record in records]
     if len(names) != len(set(names)):
         return None, False
     return names, True
@@ -60,6 +47,37 @@ def _approved_count(records, kind):
     """Count records passing the existing approval checks, or None."""
     names, valid = _approved_names(records, kind)
     return len(names) if valid else None
+
+
+def green_count_problems(cases, carried_count, prefix=""):
+    """The count rules a green node must meet, without the ledger equation (#1610).
+
+    `ledger_node_check._check_counts` adds the equation and the type checks;
+    `rollup.is_done` uses these rules alone, so a goal never counts a green node
+    whose counts do not add up.
+    """
+    errors = []
+    total, ported, passing = cases.get("total"), cases.get("ported"), cases.get("passing")
+    if not all(_is_int(v) for v in (total, ported, passing)):
+        errors.append(prefix + "a green node needs integer cases.total, cases.ported and cases.passing")
+        return errors
+    if passing != ported:
+        errors.append(prefix + f"a green node needs cases.passing == cases.ported ({passing} != {ported})")
+    excluded_count = _approved_count(cases.get("excluded"), "excluded")
+    not_built_count = _approved_count(cases.get("not_built"), "not_built")
+    if excluded_count is None:
+        errors.append(prefix + "cases.excluded has an unapproved or duplicate record")
+        excluded_count = 0
+    if not_built_count is None:
+        errors.append(prefix + "cases.not_built has an unapproved or duplicate record")
+        not_built_count = 0
+    if total != ported + excluded_count + not_built_count:
+        errors.append(prefix + f"a green node needs cases.total == ported + approved "
+                               f"excluded + approved not_built ({total} != {ported} + "
+                               f"{excluded_count} + {not_built_count})")
+    if ported < carried_count:
+        errors.append(prefix + f"cases.ported {ported} is below the carried count {carried_count}")
+    return errors
 
 
 def _table_cells(line):

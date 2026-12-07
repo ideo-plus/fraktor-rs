@@ -62,6 +62,8 @@ use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::CauseOrigin;
 use crate::kernel::dispatch::InitializationWrapper;
 use crate::kernel::dispatch::UnstartedQueue;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
@@ -88,14 +90,15 @@ use crate::kernel::{
   address::{ActorPathExtractor, RelativeActorPath},
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
-    Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
-    Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage,
-    Throughput, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
+    DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
+    ManualExecutor, ManualTask, MessageDispatcher, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause,
+    RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
-    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, TerminatedNotice, WatchKey,
+    ScatterGatherTimeoutKey, ShardBoundary, TerminatedNotice, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -105,14 +108,13 @@ use crate::kernel::{
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, RestartWindow,
-    SupervisorStrategy,
+    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
   },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, PanicPayload};
+use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -197,6 +199,10 @@ const HANDLE_CHILD_TERMINATED_FAILED_MESSAGE: &str = "handleChildTerminated fail
 /// The throughput of the dispatcher a test drives by hand, as Pekko's default
 /// (`reference.conf:622`).
 const MANUAL_THROUGHPUT: u32 = 5;
+/// The throughput of the default dispatcher when a `BootstrapSetup` gives
+/// its execution context, as `pekko.actor.default-dispatcher.throughput`
+/// (`reference.conf`).
+const DEFAULT_THROUGHPUT: u32 = 5;
 
 /// How long a wait on a boundary without a wake signal polls the boundary
 /// before it looks at the mailboxes again.
@@ -620,7 +626,7 @@ struct DeadLetterListenerActor {
   clock: Option<Arc<dyn Clock>>,
   boundary: Arc<dyn ShardBoundary>,
   bus: Option<EventStreamBusWeak>,
-  sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
 }
 
 impl DeadLetterListenerActor {
@@ -647,7 +653,7 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
       if let Some(bus) = self.bus.as_ref() {
         bus.publish(info.clone());
       }
-      let current = self.sink.lock().clone();
+      let current = self.sink.with(|sink| sink.clone());
       if let Some(current) = current {
         current.publish(&info);
       }
@@ -696,23 +702,21 @@ struct NonCellWatch {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Box<Props> },
+  Pool { routee_props: Box<Props>, strategy: SupervisorStrategy },
   Group,
 }
 
 impl RouterHeadMode {
   /// Returns the strategy the head applies to its children.
   ///
-  /// A pool escalates every failure of a routee to the router's parent, as
-  /// `RouterPoolActor` does with `Pool.defaultSupervisorStrategy`
-  /// (`OneForOneStrategy() { case _ => Escalate }`). A group has no child
-  /// routees and keeps the actor's default, as `RouterActor` does.
+  /// A pool supervises its routees with the pool's strategy, as
+  /// `RouterPoolActor` does with `Pool.supervisorStrategy`; unset, it is
+  /// `Pool.defaultSupervisorStrategy`, which escalates every failure of a
+  /// routee to the router's parent. A group has no child routees and keeps
+  /// the actor's default, as `RouterActor` does.
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     match self {
-      | Self::Pool { .. } => {
-        SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
-          .with_decider(|_, _| Directive::Escalate)
-      },
+      | Self::Pool { strategy, .. } => strategy.clone(),
       | Self::Group => SupervisorStrategy::default_strategy(),
     }
   }
@@ -816,7 +820,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         return;
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
-        if let RouterHeadMode::Pool { routee_props } = &self.mode {
+        if let RouterHeadMode::Pool { routee_props, .. } = &self.mode {
           let change = adjust.change();
           if change > 0 {
             let add_count = change as usize;
@@ -961,6 +965,16 @@ type DebugRecipients = Arc<LockCell<alloc::vec::IntoIter<ActorRef>>>;
 /// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
 type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
 
+/// The pool of a system's dispatchers, the slot and throughput of each
+/// dispatcher with an executor of its own, and how to make the executor of
+/// each actor of a pinned dispatcher (#256).
+type MadePool =
+  (DispatcherPool, BTreeMap<String, (usize, Throughput)>, BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>);
+
+/// Where a mailbox runs among its system's pools: the slot of its executor,
+/// the throughput of its runs, and whether the executor is its own.
+type PoolPlace = (usize, Throughput, bool);
+
 /// One unsubscriber's debug publication in progress: the watch change
 /// it ends with, the notices of the same unsubscriber that wait
 /// behind it, and the recipients it still owes.
@@ -1086,7 +1100,12 @@ struct SyncFrameEntry {
 }
 
 /// The callback a scatter-gather timeout runs once it leaves the executor.
-type ScatterGatherTimeout = Box<dyn FnOnce(ScatterGatherTimeoutEnd) + Send>;
+type ScatterGatherTimeout = Box<dyn FnOnce() + Send>;
+
+/// The fewest deadlines outside the timer table a system keeps before it
+/// forgets the gone ones.
+#[cfg(feature = "blocking-api")]
+const SYSTEM_BOUND_PRUNE_MIN: usize = 16;
 
 struct ExecutorState {
   actors: BTreeMap<ActorKey, ActorEntry>,
@@ -1145,6 +1164,11 @@ struct ExecutorState {
   /// registered.
   entryless_child_names: BTreeMap<ActorKey, ChildNames>,
   dispatchers: Dispatchers,
+  /// The slot among the pools of each dispatcher that has an executor of
+  /// its own, and the throughput of its runs (#256).
+  pool_slots: BTreeMap<String, (usize, Throughput)>,
+  /// How to make the executor of each actor of a pinned dispatcher (#256).
+  pinned_factories: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
   self_handle: Option<Weak<GatedExecutor>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
@@ -1156,6 +1180,19 @@ struct ExecutorState {
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
+  /// The keys of the scatter-gather deadlines the system's termination
+  /// discarded before they were due, which never run. Cancelling one still
+  /// succeeds, so that a reply or a stop can end its reply address, as Pekko's
+  /// scheduler drops an ask's timeout at close and leaves its
+  /// `PromiseActorRef` pending (`LightArrayRevolverScheduler.scala` L188-210).
+  discarded_scatter_gather_timeouts: BTreeSet<ScatterGatherTimeoutKey>,
+  /// The deadlines outside the timer table that the system's termination
+  /// ends, those of the asks to its actors.
+  #[cfg(feature = "blocking-api")]
+  system_bound_deadlines: Vec<Box<dyn SystemBoundDeadline>>,
+  /// The length at which registering a deadline first forgets the gone ones.
+  #[cfg(feature = "blocking-api")]
+  system_bound_prune_at: usize,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
@@ -1301,19 +1338,21 @@ impl ExecutorState {
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
 pub(crate) struct SharedTables {
   id: ExecutorId,
+  /// The system's uid, drawn at startup (Pekko's `provider.systemUid`).
+  system_uid: crate::kernel::actor_system::SystemUid,
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
   arrivals: Option<Arc<ArrivalNotice>>,
   root: ActorPath,
-  event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
-  control_messages: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+  event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
+  control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
-  not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+  not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
@@ -1484,9 +1523,10 @@ impl Executor {
     // a send is dropped whatever the boundary's own `close` did.
     let routes_closed = Arc::new(AtomicBool::new(false));
     let termination = TerminationFuture::new();
-    let gate = BoundaryGate::new(Arc::clone(&routes_closed));
+    let gate = BoundaryGate::new(Arc::clone(&routes_closed)).with_owner(Arc::clone(&owner));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1503,8 +1543,10 @@ impl Executor {
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
+    let manual = manual.with_owner(Arc::clone(&owner));
     #[cfg(feature = "blocking-api")]
-    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let manual =
+      manual.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
@@ -1513,7 +1555,7 @@ impl Executor {
       Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
-    let event_sink = Arc::new(spin::Mutex::new(None));
+    let event_sink = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SharedTables::event_sink", None));
     let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
     let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
     let state = ExecutorState {
@@ -1562,6 +1604,8 @@ impl Executor {
       waiting_function_refs: Vec::new(),
       entryless_child_names: BTreeMap::new(),
       dispatchers: Dispatchers::with_defaults(),
+      pool_slots: BTreeMap::new(),
+      pinned_factories: BTreeMap::new(),
       self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
@@ -1573,6 +1617,11 @@ impl Executor {
       fsm_state_extra_slots: BTreeMap::new(),
       scatter_gather_timeouts: BTreeMap::new(),
       scatter_gather_timeout_deadlines: BTreeMap::new(),
+      discarded_scatter_gather_timeouts: BTreeSet::new(),
+      #[cfg(feature = "blocking-api")]
+      system_bound_deadlines: Vec::new(),
+      #[cfg(feature = "blocking-api")]
+      system_bound_prune_at: SYSTEM_BOUND_PRUNE_MIN,
       timer_seq: 0,
       #[cfg(feature = "test-support")]
       next_fsm_state_extra: 0,
@@ -1592,19 +1641,28 @@ impl Executor {
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
       id: ExecutorId::next(),
+      system_uid: crate::kernel::actor_system::SystemUid::draw(),
       boundary,
       manual,
       tree,
       arrivals,
       root,
       event_sink,
-      control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
+      control_messages: Arc::new(LockCell::new(
+        SpinLockFactory.new_lock(),
+        "SharedTables::control_messages",
+        BTreeSet::new(),
+      )),
       dead_letters,
       dead_letters_shared,
       scheduler,
       default_task_executor,
       dispatcher_task_executor,
-      not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
+      not_influence_receive_timeout: Arc::new(LockCell::new(
+        SpinLockFactory.new_lock(),
+        "SharedTables::not_influence_receive_timeout",
+        BTreeSet::new(),
+      )),
       routes_closed,
       fatal: AtomicBool::new(false),
       fatal_error_settings,
@@ -2203,6 +2261,11 @@ impl SharedTables {
     drop(previous);
   }
 
+  /// Returns the uid the system drew at startup.
+  pub(crate) fn system_uid(&self) -> i64 {
+    self.system_uid.value()
+  }
+
   /// Returns a non-owning handle to the system this executor runs.
   ///
   /// # Panics
@@ -2441,7 +2504,8 @@ impl SharedTables {
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
-      .with_system_route(self.non_cell_system_route());
+      .with_system_route(self.non_cell_system_route())
+      .with_owner_tables(self.self_shared());
     self.inner.with(|s| s.function_refs.push(reference.clone()));
     self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
     reference
@@ -2471,10 +2535,7 @@ impl SharedTables {
     self.dead_letters_shared.set_event_sink(sink.clone());
     // The replaced sink is dropped after the lock is released, so a sink
     // whose drop reads the system's sink does not spin on this lock.
-    let replaced = {
-      let mut slot = self.event_sink.lock();
-      slot.replace(sink)
-    };
+    let replaced = self.event_sink.with(|slot| slot.replace(sink));
     drop(replaced);
   }
 
@@ -2578,19 +2639,19 @@ impl SharedTables {
   /// Registers a payload type whose messages do not influence the receive
   /// timeout, as `register_dead_letter_suppression` does for its table.
   pub(crate) fn register_not_influence_receive_timeout(&self, id: core::any::TypeId) {
-    self.not_influence_receive_timeout.lock().insert(id);
+    self.not_influence_receive_timeout.with(|table| table.insert(id));
   }
 
   /// Registers a payload type prioritized by control-aware mailboxes.
   pub(crate) fn register_control_message(&self, id: core::any::TypeId) {
-    self.control_messages.lock().insert(id);
+    self.control_messages.with(|table| table.insert(id));
   }
 
   /// Returns whether `message` does not influence the receive timeout.
   pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
     message.is::<Identify>()
       || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-      || self.not_influence_receive_timeout.lock().contains(&message.payload_type_id())
+      || self.not_influence_receive_timeout.with(|table| table.contains(&message.payload_type_id()))
   }
 
   /// Returns a shared predicate checking whether a user message does not
@@ -2600,7 +2661,7 @@ impl SharedTables {
     Arc::new(move |message: &Message| {
       message.is::<Identify>()
         || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-        || registry.lock().contains(&message.payload_type_id())
+        || registry.with(|table| table.contains(&message.payload_type_id()))
     })
   }
 
@@ -2918,30 +2979,86 @@ impl SharedTables {
     None
   }
 
+  /// Registers `deadline` to end with this system. A system that has
+  /// already terminated keeps nothing, and the deadline runs as it would:
+  /// Pekko throws from `scheduleOnce` on a scheduler that has stopped instead
+  /// (#1646).
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn register_system_bound_deadline(&self, deadline: Box<dyn SystemBoundDeadline>) {
+    let forgotten = self.inner.with(|state| {
+      if self.routes_closed.load(Ordering::Acquire) {
+        return alloc::vec![deadline];
+      }
+      let mut forgotten = Vec::new();
+      if state.system_bound_deadlines.len() >= state.system_bound_prune_at {
+        let (gone, kept): (Vec<_>, Vec<_>) =
+          core::mem::take(&mut state.system_bound_deadlines).into_iter().partition(|d| d.is_gone());
+        state.system_bound_deadlines.extend(kept);
+        forgotten = gone;
+        state.system_bound_prune_at = (state.system_bound_deadlines.len() * 2).max(SYSTEM_BOUND_PRUNE_MIN);
+      }
+      state.system_bound_deadlines.push(deadline);
+      forgotten
+    });
+    drop(forgotten);
+  }
+
+  /// Ends the deadlines registered to end with this system, outside the
+  /// executor's lock and under `catcher`, and adds the expiries of the due
+  /// ones to `due` for the caller to run once every deadline is judged.
+  #[cfg(feature = "blocking-api")]
+  fn judge_system_bound_deadlines(
+    &self,
+    mut due: Vec<ScatterGatherTimeout>,
+    catcher: Option<&Arc<dyn FailureCatcher>>,
+  ) -> Vec<ScatterGatherTimeout> {
+    let bound = self.inner.with(|state| core::mem::take(&mut state.system_bound_deadlines));
+    for deadline in &bound {
+      let mut judge = || due.extend(deadline.end_with_system());
+      match catcher {
+        | Some(catcher) => drop(catcher.run(&mut judge)),
+        | None => judge(),
+      }
+    }
+    drop(bound);
+    due
+  }
+
   /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
+  /// A deadline the system's termination discarded is cancelled too.
   pub(crate) fn cancel_scatter_gather_timeout(&self, key: ScatterGatherTimeoutKey) -> bool {
     loop {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let Some(now) = self.clock_now(clock.as_deref()) else {
-        return false;
+        // Without a clock no armed deadline can be judged, but a discarded
+        // one is cancelled all the same.
+        return self.inner.with(|state| state.discarded_scatter_gather_timeouts.remove(&key));
       };
       let removed = self.inner.with(|state| {
+        // Checked in the same section as the armed deadlines, so a
+        // termination that discards the deadline meanwhile is seen here.
+        if state.discarded_scatter_gather_timeouts.remove(&key) {
+          return Ok(Some(None));
+        }
         if state.clock_generation != generation {
           return Err(());
         }
         let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&key) else {
           return Ok(None);
         };
-        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| (deadline, expire)))
+        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| Some((deadline, expire))))
       });
       let Ok(removed) = removed else {
         continue;
       };
-      let Some((deadline, expire)) = removed else {
+      let Some(armed) = removed else {
         return false;
       };
+      let Some((deadline, expire)) = armed else {
+        return true;
+      };
       if deadline <= now {
-        expire(ScatterGatherTimeoutEnd::Expired);
+        expire();
         return false;
       }
       drop(expire);
@@ -2981,7 +3098,7 @@ impl SharedTables {
         | ExecutorTimer::ScatterGather(key) => {
           let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
           if let Some(expire) = expire {
-            expire(ScatterGatherTimeoutEnd::Expired);
+            expire();
           }
         },
       }
@@ -3087,7 +3204,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(warning.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&warning);
     }
@@ -3100,7 +3217,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -3125,7 +3242,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -3133,7 +3250,7 @@ impl SharedTables {
 
   /// Publishes a debug event that names `source` as its source, as an actor
   /// cell does.
-  fn publish_debug(&self, source: &ActorRef, message: &str) {
+  pub(crate) fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
     self.publish_as_cell(debug);
@@ -3171,7 +3288,7 @@ impl SharedTables {
         | None => stream.publish(event.clone()),
       }
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&event);
     }
@@ -3231,20 +3348,138 @@ impl SharedTables {
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
-    self.event_sink.lock().clone()
+    self.event_sink.with(|sink| sink.clone())
+  }
+
+  /// Takes the dispatchers of `setup`, with the default dispatcher run on
+  /// the execution context its `BootstrapSetup` gives, if any (#256).
+  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
+    let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
+    let context =
+      setup.get::<crate::kernel::setup::BootstrapSetup>().and_then(|bootstrap| bootstrap.default_execution_context());
+    if let Some(context) = context {
+      let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
+      dispatchers = dispatchers.with_executor(DEFAULT_DISPATCHER_ID, executor, Throughput::new(DEFAULT_THROUGHPUT));
+    }
+    self.set_dispatchers(dispatchers);
+  }
+
+  /// Returns the dispatcher `id` names, following aliases, with the
+  /// throughput of its mailboxes (`Dispatchers.lookup`).
+  pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
+    self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
+      | DispatcherLookup::Configured(terminal) => {
+        let throughput = s
+          .pool_slots
+          .get(terminal)
+          .map(|(_, throughput)| *throughput)
+          .or_else(|| s.pinned_factories.contains_key(terminal).then(|| Throughput::new(u32::MAX)))
+          .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+        Ok(MessageDispatcher::new(terminal.to_string(), throughput))
+      },
+      | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
+      | DispatcherLookup::Broken(error) => Err(error.to_string()),
+    })
   }
 
   /// Installs the dispatcher registry that creation verifies against.
-  /// Takes the dispatchers of `setup`, if it holds them.
-  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
-    if let Some(dispatchers) = setup.get::<Dispatchers>() {
-      self.set_dispatchers(dispatchers.clone());
+  pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
+    let pool = self.make_pool(&dispatchers);
+    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
+    drop(previous);
+    if let Some((pool, slots, pinned)) = pool {
+      let previous = self
+        .inner
+        .with(|s| (core::mem::replace(&mut s.pool_slots, slots), core::mem::replace(&mut s.pinned_factories, pinned)));
+      drop(previous);
+      self.manual.install_pool(pool);
     }
   }
 
-  pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
-    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
-    drop(previous);
+  /// Makes the executor of each dispatcher of `dispatchers` that registers
+  /// one, its threads named `<system name>-<dispatcher id>` as Pekko's
+  /// `MonitorableThreadFactory` names them, and the pool that hands them
+  /// the system's tasks (#256).
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
+  /// a pool thread that runs a mailbox must be able to wait for the permit.
+  fn make_pool(&self, dispatchers: &Dispatchers) -> Option<MadePool> {
+    let registrations = dispatchers.executor_registrations();
+    if registrations.is_empty() {
+      return None;
+    }
+    let gate = self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
+    assert!(
+      gate.upgrade().is_some_and(|gate| gate.waits()),
+      "a system whose dispatchers have executors needs DispatcherPrerequisites in its setup"
+    );
+    let system = self.root.root().address().system().to_string();
+    let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
+    let mut slots = BTreeMap::new();
+    let pinned = registrations
+      .iter()
+      .filter(|registration| registration.pinned)
+      .map(|registration| (registration.id.clone(), Arc::clone(&registration.factory)))
+      .collect();
+    for registration in registrations.iter().filter(|registration| !registration.pinned) {
+      slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
+      executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
+    }
+    let default_slot = slots.get(DEFAULT_DISPATCHER_ID).map(|(slot, _)| *slot);
+    let ticket_gate = gate.clone();
+    let ticket = Box::new(move |slot: usize| -> Ticket {
+      let gate = ticket_gate.clone();
+      Box::new(move || {
+        if let Some(gate) = gate.upgrade() {
+          let pending = Executor::lend(&gate, |executor| {
+            executor.run_ticket(slot);
+            executor.take_unsubscriber_debug()
+          });
+          if let Some(publication) = pending {
+            publication.publish(Some(&gate));
+          }
+        }
+      })
+    });
+    let rejected = Box::new(move || {
+      if let Some(gate) = gate.upgrade() {
+        Executor::lend(&gate, |executor| executor.publish_rejected_registration());
+      }
+    });
+    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned))
+  }
+
+  /// Runs the first runnable task of the executor `slot` of the pools, on a
+  /// thread of that executor (#256).
+  fn run_ticket(&self, slot: usize) {
+    self.fire_due_timers();
+    match self.manual.pop_for(slot) {
+      | Some(task) => {
+        self.run_task(task, None);
+      },
+      | None => self.manual.park_ticket(slot),
+    }
+  }
+
+  /// Publishes that an executor refused a mailbox twice, as Pekko's
+  /// `Dispatcher.registerForExecution` publishes
+  /// `Error(e, getClass.getName, getClass, "registerForExecution was rejected twice!")`.
+  fn publish_rejected_registration(&self) {
+    let error = Error::new(
+      String::from("org.apache.pekko.dispatch.Dispatcher"),
+      ACTOR_LOG_CLASS,
+      "registerForExecution was rejected twice!",
+    );
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(error.clone());
+    }
+    let sink = self.event_sink.with(|sink| sink.clone());
+    if let Some(sink) = sink {
+      sink.publish(&error);
+    }
   }
 
   /// Resolves `id` against `DispatchSettings` (allowing alias chains to
@@ -4066,7 +4301,7 @@ impl SharedTables {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      let Some(task) = self.manual.pop() else {
+      let Some(task) = self.manual.pop_any() else {
         if polled {
           continue;
         }
@@ -4394,12 +4629,13 @@ impl SharedTables {
 
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-    let routee_props = props.without_router();
+    let routee_props = router_config.enrich_with_pool_dispatcher(props.without_router(), &path);
+    let routee_strategy = router_config.routee_supervisor_strategy();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let problem = Self::router_queue_problem(&path, &props);
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
       });
       return self.try_spawn_at_reporting(
         head_props,
@@ -4419,7 +4655,13 @@ impl SharedTables {
     let routees = if origin == SpawnOrigin::Attach {
       Vec::new()
     } else {
-      self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances)?
+      match self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances) {
+        | Ok(routees) => routees,
+        | Err(error) => {
+          drop(mailbox.close());
+          return Err(error.into());
+        },
+      }
     };
     let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
     let parent_for_plan = parent.clone();
@@ -4429,7 +4671,7 @@ impl SharedTables {
       let routed = Arc::clone(&routed);
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
-        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
       }
     });
     let head_props = Self::head_failing_with_queue(head_props, &mailbox);
@@ -4500,33 +4742,45 @@ impl SharedTables {
     routee_props: &Props,
     count: usize,
   ) -> Result<Vec<PreparedRoutee>, ConfigurationException> {
-    (0_u64..)
-      .take(count)
-      .map(|number| {
-        let path = head_path.with_child(&ChildNames::child_name(number));
-        let deployed = self.deployed_props(routee_props.clone(), &path);
-        self
-          .verify_configuration(&deployed, &path)
-          .and_then(|()| {
-            self
-              .build_actor_mailbox(deployed.dispatcher(), deployed.mailbox(), deployed.mailbox_requirement(), false)
-              .map_err(|payload| Self::refuse_queue(Self::queue_problem(&path, &deployed), payload))
-          })
-          .map(|mailbox| PreparedRoutee { path, props: deployed, mailbox })
-          .map_err(|routee| {
-            ConfigurationException::with_source(
-              alloc::format!(
-                "configuration problem while creating [{head_path}] with router dispatcher [{head_dispatcher}] and \
+    let routees = (0_u64..).take(count).map(|number| {
+      let path = head_path.with_child(&ChildNames::child_name(number));
+      let deployed = self.deployed_props(routee_props.clone(), &path);
+      self
+        .verify_configuration(&deployed, &path)
+        .and_then(|()| {
+          self
+            .build_actor_mailbox(deployed.dispatcher(), deployed.mailbox(), deployed.mailbox_requirement(), false)
+            .map_err(|payload| Self::refuse_queue(Self::queue_problem(&path, &deployed), payload))
+        })
+        .map(|mailbox| PreparedRoutee { path, props: deployed, mailbox })
+        .map_err(|routee| {
+          ConfigurationException::with_source(
+            alloc::format!(
+              "configuration problem while creating [{head_path}] with router dispatcher [{head_dispatcher}] and \
                  mailbox [{}] and routee dispatcher [{}] and mailbox [{}]",
-                Self::effective_mailbox(props.mailbox()),
-                Self::effective_dispatcher(routee_props.dispatcher()),
-                Self::effective_mailbox(routee_props.mailbox()),
-              ),
-              routee,
-            )
-          })
-      })
-      .collect()
+              Self::effective_mailbox(props.mailbox()),
+              Self::effective_dispatcher(routee_props.dispatcher()),
+              Self::effective_mailbox(routee_props.mailbox()),
+            ),
+            routee,
+          )
+        })
+    });
+    let mut prepared = Vec::with_capacity(count);
+    for routee in routees {
+      match routee {
+        | Ok(routee) => prepared.push(routee),
+        | Err(error) => {
+          // A mailbox that never reached the table lets its own executor go
+          // here, as a pinned routee's does when it closes (#256).
+          for routee in prepared {
+            drop(routee.mailbox.1.close());
+          }
+          return Err(error);
+        },
+      }
+    }
+    Ok(prepared)
   }
 
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
@@ -4607,6 +4861,19 @@ impl SharedTables {
     Ok(installed)
   }
 
+  /// Returns where a mailbox of the default dispatcher runs: its executor's
+  /// slot and throughput, or `None` when a caller drives it by hand.
+  /// The default dispatcher is resolved as for an actor that names none, so
+  /// an alias of it leads to the executor of its target.
+  fn default_place(&self) -> Option<(usize, Throughput, bool)> {
+    self.inner.with(|s| match Self::lookup_dispatcher_in(s, None) {
+      | DispatcherLookup::Configured(terminal) => {
+        s.pool_slots.get(terminal).map(|(slot, throughput)| (*slot, *throughput, false))
+      },
+      | _ => None,
+    })
+  }
+
   /// Makes the recipe of an attached router head fail once its guardian
   /// found its queue throwing (`Props::failing_router_head_when`).
   fn head_failing_with_queue(props: Props, mailbox: &Mailbox<ActorCell>) -> Props {
@@ -4642,10 +4909,11 @@ impl SharedTables {
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
-    let (capacities, mailbox) = match self.build_mailbox_with_capacities(capacities, MailboxKind::Unbounded, false) {
-      | Ok(built) => built,
-      | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
-    };
+    let (capacities, mailbox) =
+      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place()) {
+        | Ok(built) => built,
+        | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
+      };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
@@ -4657,31 +4925,59 @@ impl SharedTables {
     requirement: Option<&MailboxRequirement>,
     deferred: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind) = self.inner.with(|s| {
-      let (kind, capacities) =
-        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      (capacities, kind.into_owned())
-    });
-    self.build_mailbox_with_capacities(capacities, kind, deferred)
+    self.build_placed_mailbox(dispatcher, mailbox_name, requirement, deferred, false)
   }
 
-  fn build_mailbox_with_capacities(
+  /// Builds the mailbox of an actor of `dispatcher`, run on that
+  /// dispatcher's executor when it has one: the shared one of a pool, or
+  /// one of its own for a pinned dispatcher (#256).
+  fn build_placed_mailbox(
     &self,
-    capacities: (CapacityLimit, CapacityLimit),
-    kind: MailboxKind,
+    dispatcher: Option<&str>,
+    mailbox_name: Option<&str>,
+    requirement: Option<&MailboxRequirement>,
     deferred: bool,
+    attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    self.build_mailbox_for(capacities, kind, deferred, false)
+    let (capacities, kind, pool, pinned) = self.inner.with(|s| {
+      let (kind, capacities) =
+        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
+      let (pool, pinned) = match Self::lookup_dispatcher_in(s, dispatcher) {
+        | DispatcherLookup::Configured(terminal) => (
+          s.pool_slots.get(terminal).copied(),
+          s.pinned_factories.get(terminal).map(|factory| (terminal.to_string(), Arc::clone(factory))),
+        ),
+        | _ => (None, None),
+      };
+      (capacities, kind.into_owned(), pool, pinned)
+    });
+    let Some((id, factory)) = pinned else {
+      let place = pool.map(|(slot, throughput)| (slot, throughput, false));
+      return self.build_mailbox_for(capacities, kind, deferred, attached, place);
+    };
+    let system = self.root.root().address().system().to_string();
+    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
+    let pool = self.manual.pool().expect("a system with a pinned dispatcher has pools");
+    let slot = pool.add(executor);
+    let place = Some((slot, Throughput::new(u32::MAX), true));
+    let built = self.build_mailbox_for(capacities, kind, deferred, attached, place);
+    if built.is_err() {
+      pool.remove(slot);
+    }
+    built
   }
 
   /// Builds a mailbox of `kind`. The queue of an `attached` actor is built
-  /// later, in its guardian's turn ([`UnstartedQueue`]).
+  /// later, in its guardian's turn ([`UnstartedQueue`]). The mailbox runs on
+  /// the executor `pool` names, with its throughput, or by hand when it
+  /// names none.
   fn build_mailbox_for(
     &self,
     mut capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
     attached: bool,
+    pool: Option<PoolPlace>,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -4716,7 +5012,7 @@ impl SharedTables {
     };
     let mailbox = Mailbox::for_actor(
       queue,
-      RunLimits::new(Throughput::new(MANUAL_THROUGHPUT)),
+      RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput)),
       &SpinLockFactory,
       Arc::downgrade(&self.manual),
       self.dead_letter_route(),
@@ -4724,6 +5020,10 @@ impl SharedTables {
     let mailbox = match unstarted {
       | Some(unstarted) => mailbox.with_unstarted_queue(unstarted),
       | None => mailbox,
+    };
+    let mailbox = match pool {
+      | Some((slot, _, true)) => mailbox.with_pinned_slot(slot),
+      | place => mailbox.with_pool_slot(place.map(|(slot, _, _)| slot)),
     };
     Ok((capacities, self.finish_mailbox(mailbox, deferred, is_logger_queue, has_bounded_deque)))
   }
@@ -4733,7 +5033,7 @@ impl SharedTables {
   fn new_queue(
     kind: &MailboxKind,
     bounded_capacity: usize,
-    control: &Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+    control: &Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   ) -> Arc<dyn MessageQueue> {
     match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
@@ -4743,7 +5043,7 @@ impl SharedTables {
       | MailboxKind::UnboundedControlAware => {
         let table = Arc::clone(control);
         Arc::new(ControlAwareQueue::new(
-          move |message| table.lock().contains(&message.payload_type_id()),
+          move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))
       },
@@ -4751,7 +5051,7 @@ impl SharedTables {
         let table = Arc::clone(control);
         Arc::new(BoundedControlAwareQueue::new(
           bounded_capacity,
-          move |message| table.lock().contains(&message.payload_type_id()),
+          move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))
       },
@@ -4778,14 +5078,13 @@ impl SharedTables {
           fallback_closed_system_message(message);
         }
       });
-    Arc::new(
-      mailbox
-        .with_deferred_start(deferred)
-        .with_reservations(Arc::clone(&self.reservations))
-        .with_refused_system_route(refused_system_route)
-        .with_logger_queue(is_logger_queue)
-        .with_bounded_deque(has_bounded_deque),
-    )
+    let mailbox = mailbox
+      .with_deferred_start(deferred)
+      .with_reservations(Arc::clone(&self.reservations))
+      .with_refused_system_route(refused_system_route)
+      .with_logger_queue(is_logger_queue)
+      .with_bounded_deque(has_bounded_deque);
+    Arc::new(mailbox)
   }
 
   /// Builds the mailbox of an actor created through `origin`. An attached
@@ -4802,12 +5101,7 @@ impl SharedTables {
     if origin != SpawnOrigin::Attach {
       return self.build_actor_mailbox(dispatcher, mailbox_name, requirement, origin.is_deferred());
     }
-    let (capacities, kind) = self.inner.with(|s| {
-      let (kind, capacities) =
-        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      (capacities, kind.into_owned())
-    });
-    self.build_mailbox_for(capacities, kind, true, true)
+    self.build_placed_mailbox(dispatcher, mailbox_name, requirement, true, true)
   }
 
   fn select_actor_mailbox<'a>(
@@ -5486,7 +5780,7 @@ impl SharedTables {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     if self.is_actor_terminated(target) {
       return Err(String::from("underlying actor is terminated"));
@@ -5509,7 +5803,7 @@ impl SharedTables {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     if self.is_actor_terminated(target) {
       return Ok(Err(String::from("underlying actor is terminated")));
@@ -5531,13 +5825,13 @@ impl SharedTables {
     target: &ActorRef,
     sync_frame: SyncFrameGuard<'_>,
     outcome: RunOutcome,
-    reply: &spin::Mutex<SyncSetStateReply>,
+    reply: &LockCell<SyncSetStateReply>,
   ) -> Result<Option<Duration>, String> {
     let frame_stopped = sync_frame.finish();
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message.unwrap_or_default());
     }
-    let reply = reply.lock().clone();
+    let reply = reply.with(|reply| reply.clone());
     match reply {
       | SyncSetStateReply::Failed(message) => Err(message),
       // Pekko's setState with an explicit stop reason returns normally.
@@ -5760,9 +6054,14 @@ impl SharedTables {
       s.actors.get(&child).filter(|entry| !entry.mailbox.is_started())?;
       s.actors.remove(&child)
     });
-    let Some(entry) = entry else {
+    let Some(mut entry) = entry else {
       return;
     };
+    if let Some(DeferredPool::Prepared(pool)) = entry.deferred_pool.take() {
+      for routee in pool.routees {
+        drop(routee.mailbox.1.close());
+      }
+    }
     let child = &entry.self_ref;
     let mut drain = entry.mailbox.close();
     let parent = drain.cell.as_ref().and_then(|cell| cell.parent());
@@ -6655,7 +6954,8 @@ impl SharedTables {
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
-      .with_system_route(self.non_cell_system_route());
+      .with_system_route(self.non_cell_system_route())
+      .with_owner_tables(self.self_shared());
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
       s.function_parents.push((reference.clone(), parent.clone()));
@@ -8277,7 +8577,7 @@ impl SharedTables {
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      match self.manual.pop() {
+      match self.manual.pop_any() {
         | Some(task) => {
           idle_rounds = 0;
           self.run_task(task, None);
@@ -8301,7 +8601,7 @@ impl SharedTables {
     while self.queued_notices.load(Ordering::Relaxed) > 0 || self.manual.pending_dwms() > 0 {
       self.fire_due_timers();
       let polled = self.take_one_from_boundary();
-      match self.manual.pop() {
+      match self.manual.pop_any() {
         | Some(task) => {
           idle_rounds = 0;
           self.run_task(task, None);
@@ -8335,30 +8635,55 @@ impl SharedTables {
     }
   }
 
-  fn stop_all(&self) {
-    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
-    self.routes_closed.store(true, Ordering::SeqCst);
-    // Each pending reply address ends before its timeout state goes: outside
-    // the executor's lock, its ask fails with "Stopped" and its watchers are
-    // told, as Pekko's `PromiseActorRef.stop` does (`pattern/AskSupport.scala`
-    // L654-678). The catcher keeps an asker that panics from cutting the rest
-    // of the termination short.
-    let (timeouts, catcher) = self.inner.with(|state| {
+  /// Ends the deadlines of the reply addresses when the system terminates.
+  /// The scatter-gather deadlines that are due run as they would have at
+  /// their time; the rest are discarded without running, and their reply
+  /// addresses stay pending, as Pekko's scheduler close runs only the tasks
+  /// that are `TaskRunOnClose` and an ask's timeout is not one
+  /// (`LightArrayRevolverScheduler.scala` L188-210, `AskSupport.scala`
+  /// L727-741). The deadlines of the asks that ride on this system end the
+  /// same way. Every deadline is judged before any due one runs, so the time
+  /// an expiry takes does not make a deadline due that was not due at the
+  /// termination. An expiry runs outside the executor's lock, under the
+  /// catcher, so an asker that panics does not cut the termination short.
+  fn end_reply_deadlines_at_termination(&self) {
+    let pending = self.inner.with(|state| !state.scatter_gather_timeouts.is_empty());
+    let now = if pending { self.now_opt() } else { None };
+    let (due, discarded, catcher) = self.inner.with(|state| {
       state.scatter_gather_timeout_deadlines.clear();
-      (core::mem::take(&mut state.scatter_gather_timeouts), state.catcher.clone())
+      let mut due = Vec::new();
+      let mut discarded = Vec::new();
+      for ((deadline, key), expire) in core::mem::take(&mut state.scatter_gather_timeouts) {
+        if now.is_some_and(|now| deadline <= now) {
+          due.push(expire);
+        } else {
+          state.discarded_scatter_gather_timeouts.insert(key);
+          discarded.push(expire);
+        }
+      }
+      (due, discarded, state.catcher.clone())
     });
-    for (_, end) in timeouts {
-      let mut end = Some(end);
-      let mut close = || {
-        if let Some(end) = end.take() {
-          end(ScatterGatherTimeoutEnd::Closed);
+    drop(discarded);
+    #[cfg(feature = "blocking-api")]
+    let due = self.judge_system_bound_deadlines(due, catcher.as_ref());
+    for expire in due {
+      let mut expire = Some(expire);
+      let mut run = || {
+        if let Some(expire) = expire.take() {
+          expire();
         }
       };
       match &catcher {
-        | Some(catcher) => drop(catcher.run(&mut close)),
-        | None => close(),
+        | Some(catcher) => drop(catcher.run(&mut run)),
+        | None => run(),
       }
     }
+  }
+
+  fn stop_all(&self) {
+    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
+    self.routes_closed.store(true, Ordering::SeqCst);
+    self.end_reply_deadlines_at_termination();
     self.close_user_guardian_watch();
     let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
     drop(unsubscriber_deaths);
@@ -8400,6 +8725,9 @@ impl SharedTables {
       held.push(entry.mailbox.close());
     }
     let tasks = self.manual.close();
+    if let Some(pool) = self.manual.pool() {
+      pool.shutdown();
+    }
     drop(pending);
     drop(waiting_fn);
     drop(fn_refs);
@@ -8591,9 +8919,14 @@ impl SharedTables {
   /// Returns the gate a handle checks before it posts to the boundary the
   /// system was created with.
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
-    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
+    let owner = Arc::new(spin::Once::new());
+    if let Some(tables) = self.dead_letters.dead_letters_owner() {
+      owner.call_once(|| tables.clone());
+    }
+    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed)).with_owner(owner);
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_dead_letters(self.dead_letters_weak());
     gate
   }
 
@@ -8810,7 +9143,12 @@ impl SharedTables {
       match mailbox.enqueue(Envelope::without_recipient(message, sender)) {
         | Ok(()) => {
           if let Some(run) = Mailbox::try_schedule(&mailbox) {
-            self.run_mailbox(run, budget);
+            if mailbox.pool_slot().is_some() {
+              // Its dispatcher runs it on a thread of its own (#256).
+              mailbox.hand_over(ManualTask::Run(run));
+            } else {
+              self.run_mailbox(run, budget);
+            }
           }
         },
         | Err(refused) => {
@@ -9910,7 +10248,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(event.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&event);
     }
@@ -9923,7 +10261,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(unhandled);
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       let source = recipient.path().to_string();
       let message_text = match message.downcast_ref::<&'static str>() {

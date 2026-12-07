@@ -2,6 +2,7 @@
 `ledger_node_check._check_counts` and the green check on `#[ignore]` (#1609) on
 the generated model: what a green node that passes must record.
 -/
+import HeavyQueueGuard
 import LedgerDomain.Spec
 open Aeneas Aeneas.Std Result
 
@@ -14,7 +15,7 @@ attribute [local step] UScalar.hcast_inBounds_spec
 def approvedOpt : record_list.RecordList → Option U32
   | .Missing => some 0#u32
   | .NotList _ => none
-  | .List t => if t.strict_invalid = 0#u32 ∧ t.duplicate_names = false then some t.len else none
+  | .List t => if t.invalid = 0#u32 ∧ t.duplicate_names = false then some t.len else none
 
 @[step]
 theorem strictly_approved_count_spec (l : record_list.RecordList) :
@@ -22,7 +23,7 @@ theorem strictly_approved_count_spec (l : record_list.RecordList) :
   unfold record_list.RecordList.strictly_approved_count approvedOpt
   rcases l with _ | _ | t <;> simp
   unfold record_tally.RecordTally.strictly_approved
-  by_cases h : t.strict_invalid = 0#u32 <;> cases t.duplicate_names <;> simp [h]
+  by_cases h : t.invalid = 0#u32 <;> cases t.duplicate_names <;> simp [h]
 
 @[step]
 theorem or_zero_spec (o : Option U32) :
@@ -211,5 +212,32 @@ theorem green_counts_clean (n : node_facts.NodeFacts) (c : case_facts.CaseFacts)
     count_problems.CountProblems.of n computed unstarted ⦃ p => CountClean p → GreenCountsDone n c computed ⦄ :=
   WP.spec_mono (green_count_facts n c computed unstarted hs hc hm)
     (fun _ h hclean => let ⟨hg, hcomp, hneg, hig⟩ := h hclean; hg.done hcomp hneg hig)
+
+@[step]
+theorem green_is_clean_spec (g : count_problems.GreenProblems) :
+    count_problems.GreenProblems.is_clean g ⦃ b => b = true → GreenClean g ⦄ := by
+  unfold count_problems.GreenProblems.is_clean
+  split_ifs <;> simp [GreenClean, *]
+
+/- `rollup.count_problems` (#1610): a green node passes only when the green
+checks of `_check_counts` report nothing. -/
+@[step]
+theorem green_counts_clean_spec (n : node_facts.NodeFacts) :
+    count_problems.CountProblems.green_counts_clean n ⦃ b => b = true →
+      ∀ c, n.status = status.Status.Green → n.cases = some c → GreenFacts c n.carried_cases ⦄ := by
+  unfold count_problems.CountProblems.green_counts_clean
+  split
+  · rename_i hs
+    rcases hc : n.cases with _ | c
+    · simp only [case_facts.CaseFacts.empty, bind_ok]
+      step*
+    · simp only
+      step with green_problems_spec as ⟨g, hg⟩
+      step with green_is_clean_spec as ⟨b, hb⟩
+      rename_i hb1 c' _ hc'
+      simp only [Option.some.injEq] at hc'
+      subst hc'
+      exact hg (hb hb1)
+  all_goals simp [*]
 
 end ledger_domain

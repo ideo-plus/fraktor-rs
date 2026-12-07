@@ -47,7 +47,7 @@ fn system() -> ActorSystem {
 }
 
 fn round_robin_pool(nr_of_instances: usize) -> RouterConfig {
-  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances, router_dispatcher: None }
+  RouterConfig::new(PoolKind::RoundRobin, nr_of_instances)
 }
 
 fn routee_size(system: &mut ActorSystem, router: &ActorRef) -> usize {

@@ -6,11 +6,16 @@
 // before or after the pipe. An ask's future completes once: with the first
 // reply, or with AskTimeoutException at its deadline, which the scheduler runs
 // with nobody waiting (AskSupport.scala L727-745).
+// Terminate ends the system of the asked recipient. The timeout rides on that
+// system's scheduler (AskSupport.scala L379, L725), whose close drops it
+// without running it (LightArrayRevolverScheduler.scala L188-210), so an ask
+// that is pending then never expires, and a later reply still completes it
+// (#1452). The recipients piped to live in another system.
 module ask_pipe_timeout {
   type Outcome = Pending | Replied | TimedOut
-  type Action = Start | PipeFirst | PipeSecond | Reply | Expire
+  type Action = Start | PipeFirst | PipeSecond | Reply | Expire | Terminate
   type Piped = { piped: bool, replies: int, failures: int }
-  type PipeState = { outcome: Outcome, first: Piped, second: Piped }
+  type PipeState = { outcome: Outcome, first: Piped, second: Piped, systemTerminated: bool }
 
   var s: PipeState
   var lastAction: Action
@@ -18,7 +23,7 @@ module ask_pipe_timeout {
   pure val unpiped: Piped = { piped: false, replies: 0, failures: 0 }
 
   action init: bool = all {
-    s' = { outcome: Pending, first: unpiped, second: unpiped },
+    s' = { outcome: Pending, first: unpiped, second: unpiped, systemTerminated: false },
     lastAction' = Start,
   }
 
@@ -43,6 +48,7 @@ module ask_pipe_timeout {
   pure def complete(r: PipeState, outcome: Outcome): PipeState =
     if (r.outcome != Pending) r
     else {
+      ...r,
       outcome: outcome,
       first: if (r.first.piped) deliver(r.first, outcome) else r.first,
       second: if (r.second.piped) deliver(r.second, outcome) else r.second,
@@ -51,8 +57,14 @@ module ask_pipe_timeout {
   action pipeFirst: bool = all { not(s.first.piped), transition({ ...s, first: pipe(s.first, s.outcome) }, PipeFirst) }
   action pipeSecond: bool = all { not(s.second.piped), transition({ ...s, second: pipe(s.second, s.outcome) }, PipeSecond) }
   action reply: bool = transition(complete(s, Replied), Reply)
-  action expire: bool = all { s.outcome != TimedOut, transition(complete(s, TimedOut), Expire) }
-  action step: bool = any { pipeFirst, pipeSecond, reply, expire }
+  // Once the asked recipient's system has terminated, its scheduler no longer
+  // runs the timeout.
+  action expire: bool = all {
+    s.outcome != TimedOut,
+    transition(if (s.systemTerminated) s else complete(s, TimedOut), Expire),
+  }
+  action terminate: bool = all { not(s.systemTerminated), transition({ ...s, systemTerminated: true }, Terminate) }
+  action step: bool = any { pipeFirst, pipeSecond, reply, expire, terminate }
 
   // Each piped recipient gets exactly one message once the ask has completed,
   // and a failure exactly when it timed out.
@@ -83,4 +95,17 @@ module ask_pipe_timeout {
     .then(pipeFirst)
     .then(expire).expect(s.first.failures == 1 and invariant)
     .then(reply).expect(s.outcome == TimedOut and s.first.replies == 0 and s.first.failures == 1 and invariant)
+
+  run terminateThenExpireTest = init
+    .then(pipeFirst)
+    .then(terminate).expect(s.outcome == Pending and s.systemTerminated and invariant)
+    .then(expire).expect(s.outcome == Pending and s.first.failures == 0 and invariant)
+    .then(reply).expect(s.outcome == Replied and s.first.replies == 1 and invariant)
+    .then(pipeSecond).expect(s.second.replies == 1 and s.second.failures == 0 and invariant)
+
+  run expireThenTerminateTest = init
+    .then(pipeFirst)
+    .then(expire).expect(s.outcome == TimedOut and s.first.failures == 1 and invariant)
+    .then(terminate).expect(s.outcome == TimedOut and s.first.failures == 1 and invariant)
+    .then(reply).expect(s.outcome == TimedOut and s.first.replies == 0 and invariant)
 }
