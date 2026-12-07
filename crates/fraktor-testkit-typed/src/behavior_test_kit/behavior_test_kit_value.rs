@@ -28,6 +28,7 @@ use fraktor_actor_typed::{
 };
 
 use crate::behavior_test_kit::{
+  captured_log_event::CapturedLogEvent,
   effect::Effect,
   reply_inbox::ReplyInbox,
   stubbed_actor_context::StubbedActorContext,
@@ -73,7 +74,10 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   }
 
   fn started(initial_behavior: Behavior<T>, mut context: StubbedActorContext<T>) -> Self {
-    let current = initial_behavior.clone().start(&mut context).validate_as_initial();
+    let current = {
+      let _guard = context.enter_actor_thread();
+      initial_behavior.clone().start(&mut context).validate_as_initial()
+    };
     context.set_current_behavior(current.clone());
     Self { context, current, returned: initial_behavior }
   }
@@ -86,6 +90,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// `PostStop`, when it fails.
   pub fn run(&mut self, message: T) {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+      let _guard = self.context.enter_actor_thread();
       let returned = self.current.interpret_message(&mut self.context, message);
       let current = returned.clone().canonicalize(&self.current, &mut self.context);
       (returned, current)
@@ -110,6 +115,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Panics as [`Self::run`] does.
   pub fn signal(&mut self, signal: &Signal) {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+      let _guard = self.context.enter_actor_thread();
       let returned = self.current.interpret_signal(&mut self.context, signal);
       let current = returned.clone().canonicalize(&self.current, &mut self.context);
       (returned, current)
@@ -126,6 +132,12 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Mirrors `BehaviorTestKitImpl.context`, which `BehaviorSpec` uses to let
   /// the current behavior interpret a message outside of [`Self::run`].
+  ///
+  /// Note that [`ActorContext::log`](fraktor_actor_typed::context::ActorContext::log)
+  /// and [`ActorContext::set_logger_name`](fraktor_actor_typed::context::ActorContext::set_logger_name)
+  /// enforce actor-thread validation (mirroring Pekko's
+  /// `StubbedActorContext.checkCurrentActorThread`) and panic when called
+  /// outside [`Self::new`]/[`Self::named`], [`Self::run`], or [`Self::signal`].
   pub fn context_mut(&mut self) -> &mut StubbedActorContext<T> {
     &mut self.context
   }
@@ -260,6 +272,21 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     self.current.is_alive()
   }
 
+  /// Returns all log entries emitted by the behavior, oldest first, without
+  /// clearing them.
+  ///
+  /// Mirrors `BehaviorTestKit.logEntries`.
+  pub fn log_entries(&self) -> Vec<CapturedLogEvent> {
+    self.context.log_entries()
+  }
+
+  /// Clears all captured log entries.
+  ///
+  /// Mirrors `BehaviorTestKit.clearLog`.
+  pub fn clear_log(&self) {
+    self.context.clear_log();
+  }
+
   fn advance(&mut self, outcome: Result<(Behavior<T>, Behavior<T>), Box<dyn Any + Send>>) {
     match outcome {
       | Ok((returned, current)) => {
@@ -270,6 +297,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
       | Err(payload) => {
         let current = self.current.clone();
         let stopped = panic::catch_unwind(AssertUnwindSafe(|| {
+          let _guard = self.context.enter_actor_thread();
           current.interpret_signal(&mut self.context, &Signal::PostStop).canonicalize(&current, &mut self.context)
         }));
         drop(stopped);

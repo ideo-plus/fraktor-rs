@@ -881,7 +881,7 @@ fn creator(target: &ActorRef, fail: bool) -> Props {
 
 // Original: `RoundRobinPool(1)`
 fn round_robin_pool_1() -> RouterConfig {
-  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None }
+  RouterConfig::new(PoolKind::RoundRobin, 1)
 }
 
 // Original: `system.actorOf(props); watch(ref); expectTerminated(ref)` inside

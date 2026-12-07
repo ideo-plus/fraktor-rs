@@ -8138,10 +8138,10 @@ mod actor_creation_configuration {
   fn router_with_dispatcher(head: Option<&str>) -> Props {
     use crate::kernel::actor::{PoolKind, RouterConfig};
 
-    Props::empty().with_router(RouterConfig {
-      pool: PoolKind::RoundRobin,
-      nr_of_instances: 1,
-      router_dispatcher: head.map(str::to_string),
+    Props::empty().with_router({
+      let mut config = RouterConfig::new(PoolKind::RoundRobin, 1);
+      config.router_dispatcher = head.map(str::to_string);
+      config
     })
   }
 
@@ -9692,14 +9692,18 @@ mod stage4c2_tests {
     let shared = executor.shared_arc();
 
     let ack_b = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
-    let reply_b = Arc::new(spin::Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply_b = Arc::new(crate::kernel::sync::LockCell::new(
+      fraktor_actor_port::sync::LockFactory::new_lock(&crate::kernel::sync::SpinLockFactory),
+      "test::reply",
+      SyncSetStateReply::Unprocessed,
+    ));
     let reply_b_for_actor = Arc::clone(&reply_b);
     let actor_b = executor
       .try_spawn_user(
         Props::new(move || {
           let reply_b_for_actor = Arc::clone(&reply_b_for_actor);
           FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
-            *reply_b_for_actor.lock() = SyncSetStateReply::Processed(None);
+            reply_b_for_actor.with(|reply| *reply = SyncSetStateReply::Processed(None));
           })
         }),
         Some("sync-b"),
@@ -9712,7 +9716,11 @@ mod stage4c2_tests {
     let ack_b_for_a = std::sync::Arc::clone(&ack_b);
     let reply_b_for_a = Arc::clone(&reply_b);
     let ack_a = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
-    let reply_a = Arc::new(spin::Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply_a = Arc::new(crate::kernel::sync::LockCell::new(
+      fraktor_actor_port::sync::LockFactory::new_lock(&crate::kernel::sync::SpinLockFactory),
+      "test::reply",
+      SyncSetStateReply::Unprocessed,
+    ));
     let reply_a_for_actor = Arc::clone(&reply_a);
     let actor_a = executor
       .try_spawn_user(
@@ -9735,7 +9743,7 @@ mod stage4c2_tests {
               Arc::clone(&reply_b_for_a),
             );
             assert!(inner.is_ok(), "nested sync_set_state on B must succeed: {inner:?}");
-            *reply_a_for_actor.lock() = SyncSetStateReply::Processed(None);
+            reply_a_for_actor.with(|reply| *reply = SyncSetStateReply::Processed(None));
           })
         }),
         Some("sync-a"),
@@ -9751,7 +9759,7 @@ mod stage4c2_tests {
       "outer sync_set_state must report termination: {result:?}"
     );
     assert!(
-      matches!(*reply_a.lock(), SyncSetStateReply::Processed(None)),
+      reply_a.with(|reply| matches!(reply, SyncSetStateReply::Processed(None))),
       "outer actor A must complete processing before termination is reported"
     );
 
