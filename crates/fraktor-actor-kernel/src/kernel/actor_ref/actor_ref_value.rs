@@ -611,6 +611,31 @@ impl ActorRef {
     }
   }
 
+  /// Returns the sender a message to this handle carries when it is sent
+  /// without one.
+  ///
+  /// Mirrors Pekko's `Actor.noSender`: `Envelope.apply` replaces a missing
+  /// sender with the recipient system's `deadLetters`
+  /// (`AbstractDispatcher.scala:43-51`), so the recipient reads it as its
+  /// `sender()`, and a reply to it reaches dead letters. Actors, routers,
+  /// guardians, dead letters and local paths that resolved to no actor reach
+  /// their system's dead letters. A temporary replier and a handle whose
+  /// system is gone get a reference that drops whatever it is sent. So does a
+  /// function reference for now: Pekko calls its handler with a `null` sender,
+  /// which the handler's `&ActorRef` cannot carry yet (#1720).
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn no_sender(&self) -> ActorRef {
+    let dead_letters = match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.dead_letters()),
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.dead_letters()),
+      | Endpoint::DeadLetters(_) => Some(self.clone()),
+      | Endpoint::GatedBoundary(gated) => gated.gate.dead_letters(),
+      | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::dead_letters),
+      | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
+    };
+    dead_letters.unwrap_or_else(|| self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}))
+  }
+
   /// Returns whether this handle and `other` send to the same place.
   pub(crate) fn shares_endpoint_with(&self, other: &ActorRef) -> bool {
     self.endpoint.same_as(&other.endpoint)

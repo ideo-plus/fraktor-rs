@@ -28,6 +28,11 @@ the negative control.
 The check job warns when it takes more than half of its limit (#1543), from
 an env value that must equal its timeout-minutes.
 
+A push to main runs one CI at a time and a newer push replaces the waiting
+one; a call from main-pr-ci.yml and every other event take a group of their
+own (#1839). In a merge group, Fraktor CI Gate and quint-parts take a
+self-hosted runner (#1839).
+
 Each merge group cancels the unfinished merge group runs whose branch is gone
 and that were created before it (#1815). It leaves alone a run whose branch
 exists, a later run, a run of another event and a finished run, cancels
@@ -630,8 +635,22 @@ def gate_script(workflow: dict) -> str:
     return workflow["jobs"]["gate"]["steps"][0]["run"]
 
 
-def gate_passes(script: str, event: str, specs: str, ci: str = "success") -> bool:
-    env = {**os.environ, "CI_RESULT": ci, "CHECK_RESULT": "success", "EVENT": event, "QUINT_SPECS": specs}
+def gate_passes(
+    script: str,
+    event: str,
+    specs: str,
+    ci: str = "success",
+    full_check: str = "true",
+    check: str = "success",
+) -> bool:
+    env = {
+        **os.environ,
+        "CI_RESULT": ci,
+        "CHECK_RESULT": check,
+        "EVENT": event,
+        "FULL_CHECK": full_check,
+        "QUINT_SPECS": specs,
+    }
     return subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode == 0
 
 
@@ -733,23 +752,141 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def setUp(self):
         self.script = gate_script(load("main-pr-ci.yml"))
 
-    def test_a_pr_passes_without_the_spec_parts(self):
-        self.assertTrue(gate_passes(self.script, "pull_request", "false"))
+    def test_a_pr_passes_without_the_spec_parts_or_full_check(self):
+        self.assertTrue(gate_passes(self.script, "pull_request", "false", full_check="false"))
+        self.assertTrue(gate_passes(self.script, "pull_request", "", full_check="false"))
 
-    def test_a_merge_group_run_passes_with_the_spec_parts(self):
-        self.assertTrue(gate_passes(self.script, "merge_group", "true"))
+    def test_a_pr_fails_when_the_light_check_fails(self):
+        self.assertFalse(gate_passes(self.script, "pull_request", "", full_check="false", check="failure"))
+
+    def test_a_merge_group_run_passes_with_the_spec_parts_and_full_check(self):
+        self.assertTrue(gate_passes(self.script, "merge_group", "true", full_check="true"))
 
     def test_a_merge_group_run_without_the_spec_parts_fails(self):
         for specs in ("false", ""):
             with self.subTest(specs=specs):
-                self.assertFalse(gate_passes(self.script, "merge_group", specs))
+                self.assertFalse(gate_passes(self.script, "merge_group", specs, full_check="true"))
+
+    def test_a_merge_group_run_without_the_full_check_fails(self):
+        for full_check in ("false", ""):
+            with self.subTest(full_check=full_check):
+                self.assertFalse(gate_passes(self.script, "merge_group", "true", full_check=full_check))
 
     def test_a_failed_spec_part_fails_the_gate(self):
-        self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure"))
+        self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure", full_check="true"))
 
     def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
-        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false"))
-        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", ""))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false", full_check="false"))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "", full_check=""))
+
+
+HEAVY_CI_JOBS = (
+    "quint-parts",
+    "quint",
+    "no-std-reentry",
+    "kernel-no-std",
+    "id-allocator",
+    "execution-host-link-check",
+    "embedded-link-check",
+    "fsm-timer-scan-coverage",
+    "condition-one-coverage",
+    "windows",
+)
+
+
+def ci_job_runs(job: dict, event_name: str, base_ref: str = "", jobs_input: str = "all") -> bool:
+    condition = job.get("if")
+    if condition is None:
+        return True
+    ctx = {
+        "github": {"event_name": event_name, "base_ref": base_ref},
+        "inputs": {"jobs": jobs_input},
+    }
+    return bool(evaluate(str(condition), ctx))
+
+
+def check_steps_run(job: dict, event_name: str, base_ref: str = "") -> list[str]:
+    ctx = {
+        "github": {"event_name": event_name, "base_ref": base_ref},
+        "inputs": {},
+        "env": {"MBT_BASE_SHA": "abc"},
+    }
+    ran = []
+    for step in job["steps"]:
+        condition = str(step.get("if", "true"))
+        for call, value in STATUS_FUNCTIONS + (("!false", "true"),):
+            condition = condition.replace(call, value)
+        if "name" in step and evaluate(condition, ctx):
+            ran.append(step["name"])
+    return ran
+
+
+class LightweightPrCiAndFullMergeGroup(unittest.TestCase):
+    """A PR to main runs only lightweight static checks; merge_group runs the full CI (#1722)."""
+
+    def setUp(self):
+        self.ci = load("ci.yml")
+        self.main_pr_ci = load("main-pr-ci.yml")
+
+    def test_a_pr_to_main_skips_heavy_jobs_and_keeps_check(self):
+        jobs = self.ci["jobs"]
+        self.assertTrue(ci_job_runs(jobs["check"], "pull_request", "main"))
+        for name in HEAVY_CI_JOBS:
+            with self.subTest(job=name):
+                self.assertFalse(ci_job_runs(jobs[name], "pull_request", "main"))
+
+    def test_merge_group_push_dispatch_and_non_main_pr_run_all_jobs(self):
+        jobs = self.ci["jobs"]
+        for event_name, base_ref in (
+            ("merge_group", ""),
+            ("push", ""),
+            ("workflow_dispatch", ""),
+            ("pull_request", "j5ik2o/stack"),
+        ):
+            for name in ("check", *HEAVY_CI_JOBS):
+                with self.subTest(event=event_name, base_ref=base_ref, job=name):
+                    self.assertTrue(ci_job_runs(jobs[name], event_name, base_ref))
+
+    def test_a_pr_to_main_runs_only_lightweight_steps_in_check(self):
+        ran = set(check_steps_run(self.ci["jobs"]["check"], "pull_request", "main"))
+        self.assertTrue({
+            "Verify PR test merge parents",
+            "Ignored tests name no issue this PR closes (#1557)",
+            "Report Quint and MBT gaps",
+            "Light static checks (PR to main)",
+            "Run time against the limit",
+        } <= ran)
+        for heavy in (
+            "Fast gates (python, ledger, license, hygiene)",
+            "check:aislop",
+            "cargo test",
+            "cargo clippy",
+            "syn checker",
+            "MBT replays are selected",
+        ):
+            self.assertNotIn(heavy, ran)
+
+    def test_merge_group_runs_all_full_steps_in_check(self):
+        ran = set(check_steps_run(self.ci["jobs"]["check"], "merge_group"))
+        self.assertNotIn("Light static checks (PR to main)", ran)
+        self.assertTrue({
+            "Verify merge group parents",
+            "Ignored tests name no issue this PR closes (#1557)",
+            "Fast gates (python, ledger, license, hygiene)",
+            "check:aislop",
+            "cargo test",
+            "cargo clippy",
+            "cargo fmt",
+            "cargo check (no_std, thumbv7em)",
+            "syn checker",
+            "MBT replays are selected",
+        } <= ran)
+
+    def test_full_check_output_is_wired_to_the_gate(self):
+        outputs = self.ci["on"]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["full-check"]["value"], "${{ jobs.check.outputs.full-check }}")
+        env = self.main_pr_ci["jobs"]["gate"]["steps"][0]["env"]
+        self.assertEqual(env["FULL_CHECK"], "${{ needs.ci.outputs.full-check }}")
 
 
 def check_limit_agrees(job: dict) -> bool:
@@ -771,6 +908,77 @@ class CheckTimeLimit(unittest.TestCase):
         self.assertEqual(steps[0]["name"], "Record the job's start")
         self.assertEqual(steps[-1]["name"], "Run time against the limit")
         self.assertIn("elapsed * 2 > limit", steps[-1]["run"])
+
+
+SELF_HOSTED_LABELS = ["self-hosted", "linux", "ARM64", "fraktor"]
+
+
+def ci_context(event: str, run_id: int = 7, attempt: int = 1, ref: str = "refs/heads/main") -> dict:
+    return {"github": {"event_name": event, "run_id": str(run_id), "run_attempt": str(attempt), "ref": ref,
+                       "event": {"pull_request": {"number": PR}, "merge_group": {"head_sha": "abc"}}}}
+
+
+def ci_group(workflow: dict, context: dict) -> object:
+    concurrency = workflow.get("concurrency")
+    return evaluate(concurrency["group"], context) if concurrency else None
+
+
+def push_runs_take_turns(workflow: dict) -> bool:
+    """Two pushes to main share one group that never cancels the running one."""
+    first, second = ci_group(workflow, ci_context("push", 1)), ci_group(workflow, ci_context("push", 2))
+    return first is not None and first == second and not workflow["concurrency"].get("cancel-in-progress")
+
+
+class PushToMainRunsTheNewestCommit(unittest.TestCase):
+    def setUp(self):
+        self.ci = load("ci.yml")
+
+    def test_pushes_to_main_take_turns_without_cancelling_the_running_one(self):
+        self.assertTrue(push_runs_take_turns(self.ci))
+
+    def test_before_every_push_ran(self):
+        before = dict(self.ci)
+        del before["concurrency"]
+        self.assertFalse(push_runs_take_turns(before))
+
+    def test_a_rerun_of_a_push_run_never_replaces_the_newest_waiting_one(self):
+        self.assertNotEqual(ci_group(self.ci, ci_context("push", 1, attempt=2)), "ci-push-main")
+        self.assertNotEqual(ci_group(self.ci, ci_context("push", 1, attempt=2)),
+                            ci_group(self.ci, ci_context("push", 1, attempt=3)))
+
+    def test_before_a_rerun_joined_the_push_group(self):
+        before = {"concurrency": {"group": self.ci["concurrency"]["group"].replace(" && github.run_attempt == '1'", ""),
+                                  "cancel-in-progress": False}}
+        self.assertNotEqual(before["concurrency"]["group"], self.ci["concurrency"]["group"])
+        self.assertEqual(ci_group(before, ci_context("push", 1, attempt=2)), "ci-push-main")
+
+    def test_called_and_other_runs_never_share_a_group(self):
+        caller = load("main-pr-ci.yml")
+        for event in ("pull_request", "merge_group", "workflow_dispatch"):
+            first, second = ci_group(self.ci, ci_context(event, 1)), ci_group(self.ci, ci_context(event, 2))
+            self.assertNotEqual(first, second, event)
+            self.assertNotEqual(first, ci_group(self.ci, ci_context("push", 1)), event)
+            self.assertNotEqual(first, evaluate(caller["concurrency"]["group"], ci_context(event, 1)), event)
+        rerun = ci_group(self.ci, ci_context("merge_group", 1, attempt=2))
+        self.assertNotEqual(rerun, ci_group(self.ci, ci_context("merge_group", 1)))
+
+
+class MergeGroupGateTakesASelfHostedRunner(unittest.TestCase):
+    def setUp(self):
+        self.runs_on = {"gate": load("main-pr-ci.yml")["jobs"]["gate"]["runs-on"],
+                        "quint-parts": load("ci.yml")["jobs"]["quint-parts"]["runs-on"]}
+
+    def test_a_merge_group_runs_them_self_hosted(self):
+        for job, runs_on in self.runs_on.items():
+            self.assertEqual(evaluate(runs_on, ci_context("merge_group")), SELF_HOSTED_LABELS, job)
+
+    def test_other_events_stay_on_github(self):
+        for job, runs_on in self.runs_on.items():
+            for event in ("pull_request", "push", "workflow_dispatch"):
+                self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", (job, event))
+
+    def test_before_the_merge_group_queued_behind_github(self):
+        self.assertNotEqual(evaluate("ubuntu-latest", ci_context("merge_group")), SELF_HOSTED_LABELS)
 
 
 def queue_run(run_id: int, branch: str, created_at: str, event: str = "merge_group", status: str = "in_progress") -> Run:

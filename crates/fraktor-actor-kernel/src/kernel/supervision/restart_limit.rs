@@ -44,6 +44,11 @@ impl RestartLimit {
     Self(RetryLimit::unlimited())
   }
 
+  /// Returns the maximum, or `None` when this allowance omits one.
+  pub(crate) fn maximum(self) -> Option<u32> {
+    self.0.maximum()
+  }
+
   /// Returns the allowance the domain's judgments read.
   pub(crate) fn retry_limit(self) -> RetryLimit {
     self.0

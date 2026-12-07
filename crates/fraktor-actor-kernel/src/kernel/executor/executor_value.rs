@@ -89,8 +89,9 @@ use crate::kernel::{
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause, RunLimits,
-    RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
+    ManualExecutor, ManualTask, MessageDispatcher, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause,
+    RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -104,9 +105,7 @@ use crate::kernel::{
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
-  },
+  supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
@@ -700,23 +699,21 @@ struct NonCellWatch {
 /// [`AdjustPoolSize`], while group routers address external routees and report
 /// [`AdjustPoolSize`] as unhandled.
 enum RouterHeadMode {
-  Pool { routee_props: Box<Props> },
+  Pool { routee_props: Box<Props>, strategy: SupervisorStrategy },
   Group,
 }
 
 impl RouterHeadMode {
   /// Returns the strategy the head applies to its children.
   ///
-  /// A pool escalates every failure of a routee to the router's parent, as
-  /// `RouterPoolActor` does with `Pool.defaultSupervisorStrategy`
-  /// (`OneForOneStrategy() { case _ => Escalate }`). A group has no child
-  /// routees and keeps the actor's default, as `RouterActor` does.
+  /// A pool supervises its routees with the pool's strategy, as
+  /// `RouterPoolActor` does with `Pool.supervisorStrategy`; unset, it is
+  /// `Pool.defaultSupervisorStrategy`, which escalates every failure of a
+  /// routee to the router's parent. A group has no child routees and keeps
+  /// the actor's default, as `RouterActor` does.
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     match self {
-      | Self::Pool { .. } => {
-        SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
-          .with_decider(|_, _| Directive::Escalate)
-      },
+      | Self::Pool { strategy, .. } => strategy.clone(),
       | Self::Group => SupervisorStrategy::default_strategy(),
     }
   }
@@ -820,7 +817,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         return;
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
-        if let RouterHeadMode::Pool { routee_props } = &self.mode {
+        if let RouterHeadMode::Pool { routee_props, .. } = &self.mode {
           let change = adjust.change();
           if change > 0 {
             let add_count = change as usize;
@@ -1507,7 +1504,8 @@ impl Executor {
     let termination = TerminationFuture::new();
     let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1525,7 +1523,8 @@ impl Executor {
     let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
     #[cfg(feature = "blocking-api")]
-    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let manual =
+      manual.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
@@ -3284,6 +3283,24 @@ impl SharedTables {
     self.set_dispatchers(dispatchers);
   }
 
+  /// Returns the dispatcher `id` names, following aliases, with the
+  /// throughput of its mailboxes (`Dispatchers.lookup`).
+  pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
+    self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
+      | DispatcherLookup::Configured(terminal) => {
+        let throughput = s
+          .pool_slots
+          .get(terminal)
+          .map(|(_, throughput)| *throughput)
+          .or_else(|| s.pinned_factories.contains_key(terminal).then(|| Throughput::new(u32::MAX)))
+          .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+        Ok(MessageDispatcher::new(terminal.to_string(), throughput))
+      },
+      | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
+      | DispatcherLookup::Broken(error) => Err(error.to_string()),
+    })
+  }
+
   /// Installs the dispatcher registry that creation verifies against.
   pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
     let pool = self.make_pool(&dispatchers);
@@ -4531,12 +4548,13 @@ impl SharedTables {
 
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-    let routee_props = props.without_router();
+    let routee_props = router_config.enrich_with_pool_dispatcher(props.without_router(), &path);
+    let routee_strategy = router_config.routee_supervisor_strategy();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let problem = Self::router_queue_problem(&path, &props);
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
-        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
       });
       return self.try_spawn_at_reporting(
         head_props,
@@ -4572,7 +4590,7 @@ impl SharedTables {
       let routed = Arc::clone(&routed);
       move || RouterHeadActor {
         routed: Some(Arc::clone(&routed)),
-        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()) },
+        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
       }
     });
     let head_props = Self::head_failing_with_queue(head_props, &mailbox);
@@ -4979,14 +4997,13 @@ impl SharedTables {
           fallback_closed_system_message(message);
         }
       });
-    Arc::new(
-      mailbox
-        .with_deferred_start(deferred)
-        .with_reservations(Arc::clone(&self.reservations))
-        .with_refused_system_route(refused_system_route)
-        .with_logger_queue(is_logger_queue)
-        .with_bounded_deque(has_bounded_deque),
-    )
+    let mailbox = mailbox
+      .with_deferred_start(deferred)
+      .with_reservations(Arc::clone(&self.reservations))
+      .with_refused_system_route(refused_system_route)
+      .with_logger_queue(is_logger_queue)
+      .with_bounded_deque(has_bounded_deque);
+    Arc::new(mailbox)
   }
 
   /// Builds the mailbox of an actor created through `origin`. An attached
@@ -8797,7 +8814,8 @@ impl SharedTables {
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
     let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_dead_letters(self.dead_letters_weak());
     gate
   }
 
