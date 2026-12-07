@@ -19,7 +19,8 @@
 //! `initFromSection` replays on a pool that `FromConfig` takes from a round
 //! robin deployment section with a `DefaultResizer` of the spec's bounds
 //! (#1771). A run that starts with `initRefusedAtStart` replays on a pool
-//! whose routees a deployment section refuses, and a run with
+//! whose routees a deployment section refuses, one that starts with
+//! `initThrowingResizer` on a pool whose resizer throws, and a run with
 //! `sendWhileHeadFull` on a pool whose head mailbox holds one message.
 
 use core::time::Duration;
@@ -64,6 +65,7 @@ struct Traces {
   section_pool_starts_at_lower_bound_test: Vec<Step>,
   refused_resize_leaves_the_flag_test: Vec<Step>,
   refused_initial_resize_test: Vec<Step>,
+  resizer_throwing_at_start_test: Vec<Step>,
 }
 
 #[derive(Debug)]
@@ -95,6 +97,19 @@ impl Resizer for StepResizer {
 
   fn clamp(&self, proposed_size: i32) -> i32 {
     proposed_size.clamp(2, 4)
+  }
+}
+
+/// A resizer that throws when it resizes, so the pool's initial resize throws.
+struct ThrowingResizer;
+
+impl Resizer for ThrowingResizer {
+  fn is_time_for_resize(&self, _message_counter: u64) -> bool {
+    true
+  }
+
+  fn resize(&self, _current_routees: &[Routee]) -> i32 {
+    panic!("the resizer cannot resize")
   }
 }
 
@@ -198,6 +213,11 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     section_pool()
   } else if steps.first().is_some_and(|step| step.action == "initRefusedAtStart") {
     refusing_pool()
+  } else if steps.first().is_some_and(|step| step.action == "initThrowingResizer") {
+    let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+    let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(ThrowingResizer);
+    let router = system.actor_of_named(Props::new(|| TestActor).with_router(pool), "router").unwrap();
+    (system, router)
   } else if steps.iter().any(|step| step.action == "sendWhileHeadFull") {
     bounded_pool()
   } else {
@@ -217,7 +237,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   for step in steps {
     let dead_letters = system.dead_letters();
     let observed = match step.action.as_str() {
-      | "init" | "initFromSection" | "initRefusedAtStart" => true,
+      | "init" | "initFromSection" | "initRefusedAtStart" | "initThrowingResizer" => true,
       | "send" => {
         router.tell(1_u32, dead_letters);
         false
@@ -279,6 +299,7 @@ fn resizable_pool_replays_the_runs() {
     &traces.section_pool_starts_at_lower_bound_test,
     &traces.refused_resize_leaves_the_flag_test,
     &traces.refused_initial_resize_test,
+    &traces.resizer_throwing_at_start_test,
   ] {
     assert!(!run.is_empty());
     replay(run).unwrap();
@@ -346,5 +367,8 @@ fn resizable_pool_rejects_a_pool_kept_after_its_initial_resize_is_refused() {
   let traces = traces(include_str!("resizable_pool_keeps_refused_pool_traces.json"));
   let difference = replay(&traces.refused_initial_resize_test).unwrap_err();
   assert_eq!(difference.action, "initRefusedAtStart");
+  assert_eq!((difference.model.head_alive, difference.actual.head_alive), (true, false));
+  let difference = replay(&traces.resizer_throwing_at_start_test).unwrap_err();
+  assert_eq!(difference.action, "initThrowingResizer");
   assert_eq!((difference.model.head_alive, difference.actual.head_alive), (true, false));
 }

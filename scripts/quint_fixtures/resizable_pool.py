@@ -18,6 +18,7 @@ RUNS = (
     "sectionPoolStartsAtLowerBoundTest",
     "refusedResizeLeavesTheFlagTest",
     "refusedInitialResizeTest",
+    "resizerThrowingAtStartTest",
 )
 
 
@@ -54,7 +55,7 @@ FIXTURE = actor_fixture("resizable_pool",
             "keeps_refused_pool",
             (("action initRefusedAtStart = initRefusedWith(Fixed)",
               "action initRefusedAtStart = initRefusedWith(KeepsRefusedPool)"),),
-            ("refusedInitialResizeTest",),
+            ("refusedInitialResizeTest", "resizerThrowingAtStartTest"),
         ),
     ),
 )

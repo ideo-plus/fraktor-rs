@@ -37,7 +37,8 @@
 // - The initial resize creates its routees with the head's actorOf, so one
 //   refused by its configuration throws out of RoutedActorCell.start and the
 //   router is not created (routing/RoutedActorCell.scala:114-130,
-//   ActorRefProvider.scala:745-762).
+//   ActorRefProvider.scala:745-762). A resizer that throws in the initial
+//   resize throws out of the same start, with the same outcome.
 // - A pool made from a deployment section through FromConfig keeps the
 //   section's resizer, so its initial resize grows the section's
 //   nr-of-instances (1 by default) to the lower bound
@@ -149,6 +150,8 @@ module resizable_pool {
   }
   action initRefusedAtStart = initRefusedWith(Fixed)
   action initKeepsRefusedPool = initRefusedWith(KeepsRefusedPool)
+  // A pool whose resizer throws in the initial resize.
+  action initThrowingResizer = initRefusedAtStart
 
   // A message that is not a management message reaches the pool.
   // A message to a stopped head goes to dead letters and changes nothing.
@@ -314,6 +317,9 @@ module resizable_pool {
 
   run refusedInitialResizeTest =
     initRefusedAtStart.expect(invariant and not(pool.headAlive) and pool.routees == 0)
+
+  run resizerThrowingAtStartTest =
+    initThrowingResizer.expect(invariant and not(pool.headAlive) and pool.routees == 0)
 
   run bugManagementCountsTest =
     initManagementCounts
