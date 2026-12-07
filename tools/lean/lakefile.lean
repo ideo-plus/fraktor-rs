@@ -22,6 +22,8 @@ lean_lib «HeavyQueueGuard» {}
 
 lean_lib «CoreTime» {}
 
+@[default_target] lean_lib «ChildSelection» {}
+
 @[default_target] lean_lib «FraktorBits» {}
 
 @[default_target] lean_lib «RoundUp» {}
