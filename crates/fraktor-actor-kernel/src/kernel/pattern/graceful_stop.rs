@@ -73,15 +73,13 @@ pub(crate) fn graceful_stop_on(
   timer: AskTimer,
 ) -> GracefulStopFuture {
   let prefix = target.path().name().replace('/', "_");
-  let mut watcher = None;
   let deadline = AskDeadline::from_timeout(Timeout::new(timeout), target, stop_message.payload_type_name());
-  let handle = target.start_ask_with(&prefix, deadline, timer, |replier| {
+  let (handle, watcher) = target.start_ask_returning(&prefix, deadline, timer, |replier| {
     drop(target.send_system_message(SystemMessage::Watch { watchee: target.clone(), watcher: replier.clone() }));
     let no_sender = target.replier("graceful-stop", |_sender: &ActorRef, _message: Message| {});
     target.send_message(stop_message, no_sender);
-    watcher = Some(replier);
+    replier
   });
-  let watcher = watcher.unwrap_or_else(|| unreachable!("start_ask_with hands the temporary reference to the send"));
   let unwatched = target.clone();
   handle.on_settle(Box::new(move |outcome| {
     if !matches!(stopped(&unwatched, outcome), Ok(true)) {

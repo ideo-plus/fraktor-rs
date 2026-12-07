@@ -153,7 +153,7 @@ impl<T: 'static> StashBuffer<T> {
     match taken {
       | Some(message) => {
         let lent = StashLoan { buffer: self, key, message: Some(message) };
-        Some(lent.message().clone())
+        lent.message().cloned()
       },
       | None => panic_lent_out(0),
     }
@@ -189,7 +189,7 @@ impl<T: 'static> StashBuffer<T> {
     keys
       .into_iter()
       .enumerate()
-      .any(|(position, key)| self.lend(key, position).is_some_and(|lent| predicate(lent.message())))
+      .any(|(position, key)| self.lend(key, position).is_some_and(|lent| lent.message().is_some_and(&mut predicate)))
   }
 
   /// Lets `behavior` handle every message the buffer holds now, oldest first,
@@ -436,11 +436,8 @@ struct StashLoan<'a, T: 'static> {
 }
 
 impl<T: 'static> StashLoan<'_, T> {
-  fn message(&self) -> &T {
-    match &self.message {
-      | Some(message) => message,
-      | None => unreachable!("a loan holds its message until it is dropped"),
-    }
+  fn message(&self) -> Option<&T> {
+    self.message.as_ref()
   }
 }
 

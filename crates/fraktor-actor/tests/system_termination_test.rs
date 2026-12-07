@@ -14,8 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-#![deny(clippy::unreachable)]
-
 // Regression tests of #271 (docs/design/issue-271-terminate-hooks.md,
 // section 5): ending the system runs the same stop of each actor as stopping
 // it alone. These are not ports of Pekko cases and are not counted in the

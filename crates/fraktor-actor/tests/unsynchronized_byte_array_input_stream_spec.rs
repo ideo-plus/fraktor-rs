@@ -95,8 +95,6 @@
 //     `ByteString::from_array(data, offset, length).as_input_stream()`, which
 //     clamps the range to the array as the constructor does.
 
-#![deny(clippy::unreachable)]
-
 use fraktor_actor_kernel::kernel::byte_string::{
   ByteString, ByteStringInputStream, EndOfStreamError, IndexOutOfBoundsError,
 };
