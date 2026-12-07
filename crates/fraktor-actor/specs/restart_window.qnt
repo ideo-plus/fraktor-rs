@@ -78,7 +78,11 @@ module restart_window {
     alive: bool,
     restarts: int,
     stops: int,
-    history: List[FailEvent],
+    // The last failure, if any. The invariants are checked in every state,
+    // so checking the last failure checks each one once; keeping only the
+    // last keeps Apalache's check small (#1542).
+    hasLast: bool,
+    last: FailEvent,
   }
 
   var w: World
@@ -288,7 +292,8 @@ module restart_window {
       alive: res.allowed,
       restarts: x.restarts + (if (res.allowed) 1 else 0),
       stops: x.stops + (if (res.allowed) 0 else 1),
-      history: x.history.append(ev),
+      hasLast: true,
+      last: ev,
     }
   }
 
@@ -304,7 +309,11 @@ module restart_window {
       alive: true,
       restarts: 0,
       stops: 0,
-      history: [],
+      hasLast: false,
+      last: {
+        time: 0, prevCount: 0, prevWindowStart: 0, prevWindowStarted: false,
+        decision: Restarted, countAfter: 0, windowStartAfter: 0, windowStartedAfter: false,
+      },
     }
 
   action init = {
@@ -354,17 +363,17 @@ module restart_window {
   // 4. (None, Some(win)) defaults to 1 retry per window (FaultHandling.scala:60, RestartStrategySpec:223).
   val windowOnlyDefaultsToOne = match w.window {
     | Within(win) =>
-      (w.maxRetries == Unlimited) implies w.history.indices().forall(i => {
-        val ev = w.history[i]
+      (w.maxRetries == Unlimited and w.hasLast) implies {
+        val ev = w.last
         val exp = expectedPermission(Unlimited, Within(win), ev.prevCount, ev.prevWindowStart, ev.prevWindowStarted, ev.time)
         (ev.decision == Restarted) == exp.allowed
-      })
+      }
     | NoWindow => true
   }
 
   // 5. Every failure event matches Pekko's ChildRestartStats transition (inclusive <= boundary and window reset).
-  val windowBoundaryAndResetMatchPekko = w.history.indices().forall(i => {
-    val ev = w.history[i]
+  val windowBoundaryAndResetMatchPekko = w.hasLast implies {
+    val ev = w.last
     val exp = expectedPermission(w.maxRetries, w.window, ev.prevCount, ev.prevWindowStart, ev.prevWindowStarted, ev.time)
     and {
       (ev.decision == Restarted) == exp.allowed,
@@ -372,7 +381,7 @@ module restart_window {
       ev.windowStartAfter == exp.windowStart,
       ev.windowStartedAfter == exp.windowStarted,
     }
-  })
+  }
 
   // 6. Once stopped, the child stays dead and stops at most once.
   val deadStaysDead = w.stops <= 1 and (not(w.alive) == (w.stops == 1))
