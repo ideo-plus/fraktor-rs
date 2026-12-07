@@ -236,7 +236,6 @@ fn expect_dead_letter(probe: &mut TestProbe) {
 
 // AskSpec.scala L138
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1648"]
 fn work_when_reply_uses_actor_selection() {
   let mut spec = FraktorSpec::new("AskSpecReplySelection");
   let mut dead_listener = TestProbe::new(spec.system_mut());

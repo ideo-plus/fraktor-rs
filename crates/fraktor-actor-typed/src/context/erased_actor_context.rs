@@ -17,11 +17,14 @@
 //! A context whose messages are erased, for starting a child of an unknown
 //! message type.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
+  time::Duration,
 };
+
+use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 
 use crate::{
   actor_ref::ActorRef,
@@ -86,6 +89,14 @@ pub trait ErasedActorContext {
   /// [`ActorContext::set_logger_name`](crate::context::ActorContext::set_logger_name)
   /// does.
   fn set_logger_name(&mut self, name: &str);
+
+  /// Schedules `message` to be sent to `target` after `delay`.
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable>;
 
   /// Spawns a message adapter child actor with its input and output types erased.
   fn spawn_message_adapter_erased(

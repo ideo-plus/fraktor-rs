@@ -21,6 +21,8 @@ module fsm_termination {
   var alive: bool
   // Each handler call, as (reason, state, data).
   var calls: List[(int, int, int)]
+  // The requested stopping (reason, state, data) for the active recorded reason.
+  var lastStopArg: (int, int, int)
   // Handler calls since the reason was last cleared.
   var sinceClear: int
 
@@ -37,6 +39,7 @@ module fsm_termination {
     reason' = NONE,
     alive' = true,
     calls' = List(),
+    lastStopArg' = (NONE, -1, -1),
     sinceClear' = 0,
   }
 
@@ -45,12 +48,14 @@ module fsm_termination {
     if (reason == NONE) all {
       reason' = r,
       calls' = calls.append((r, s, d)),
+      lastStopArg' = (r, s, d),
       sinceClear' = sinceClear + 1,
       state' = if (keepsRunning) s else -1,
       data' = if (keepsRunning) d else -1,
     } else all {
       reason' = reason,
       calls' = calls,
+      lastStopArg' = lastStopArg,
       sinceClear' = sinceClear,
       state' = if (keepsRunning) state else -1,
       data' = if (keepsRunning) data else -1,
@@ -80,6 +85,7 @@ module fsm_termination {
     reason' = NONE,
     alive' = true,
     calls' = calls,
+    lastStopArg' = (NONE, -1, -1),
     sinceClear' = 0,
   }
 
@@ -91,6 +97,7 @@ module fsm_termination {
     reason' = NONE,
     alive' = true,
     calls' = calls,
+    lastStopArg' = (NONE, -1, -1),
     sinceClear' = 0,
   }
 
@@ -101,6 +108,7 @@ module fsm_termination {
     alive,
     reason' = if (reason == NONE) SHUTDOWN else reason,
     calls' = calls.append((SHUTDOWN, state, data)),
+    lastStopArg' = if (reason == NONE) (SHUTDOWN, state, data) else lastStopArg,
     sinceClear' = sinceClear + 1,
     state' = -1,
     data' = -1,
@@ -113,10 +121,12 @@ module fsm_termination {
     if (reason == NONE) all {
       reason' = FAILURE,
       calls' = calls.append((FAILURE, state, data)),
+      lastStopArg' = (FAILURE, state, STOP_DATA),
       sinceClear' = sinceClear + 1,
     } else all {
       reason' = reason,
       calls' = calls,
+      lastStopArg' = lastStopArg,
       sinceClear' = sinceClear,
     },
     state' = -1,
@@ -132,6 +142,7 @@ module fsm_termination {
     reason' = reason,
     alive' = true,
     calls' = calls,
+    lastStopArg' = lastStopArg,
     sinceClear' = sinceClear,
   }
 
@@ -151,6 +162,10 @@ module fsm_termination {
   // running machine keeps.
   val handlerSawKeptState = (alive and reason != NONE) implies
     (calls.length() > 0 and calls[calls.length() - 1] == (reason, state, data))
+  // Every recorded stop reason was handed to the handler with its stopping
+  // `(reason, state, data)` (including `stop(Failure(cause), newData)`).
+  val handlerSawStoppingArgs = (reason != NONE) implies
+    (calls.length() > 0 and calls[calls.length() - 1] == lastStopArg)
   // Every stopped machine called its handler.
   val stoppedCalledHandler = not(alive) implies calls.length() > 0
   // A stopped machine shows no state.
@@ -158,6 +173,7 @@ module fsm_termination {
 
   val invariant = oncePerReason
     and handlerSawKeptState
+    and handlerSawStoppingArgs
     and stoppedCalledHandler
     and stoppedShowsNothing
 
@@ -190,17 +206,18 @@ module fsm_termination {
     init
       .then(gotoMissing)
       .then(stopExternallyBugIgnoresGuard)
-      .expect(not(oncePerReason))
+      .expect(not(oncePerReason) and not(invariant))
 
   run bugOldDataTest =
     init
       .then(stopWithDataBugOldData)
-      .expect(calls == List((FAILURE, 1, 0)))
+      .expect(calls == List((FAILURE, 1, 0)) and not(handlerSawStoppingArgs) and not(invariant))
 
   run bugKeepsReasonTest =
     init
       .then(gotoMissing)
       .then(bumpBugKeepsReason)
+      .expect(not(handlerSawKeptState) and not(invariant))
       .then(stopExternally)
       .expect(calls == List((FAILURE, 1, 0)))
 }

@@ -1,8 +1,10 @@
 use alloc::vec;
 use std::sync::{mpsc, Arc};
 
+use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventStream;
+use crate::kernel::message::Message;
 use crate::kernel::tests::ChannelBoundary;
 
 use super::ActorEventBus;
@@ -70,4 +72,30 @@ fn an_expired_stream_leaves_the_shared_state_unchanged_on_termination() {
     "stream upgrade failure must not record a pending removal"
   );
   system.terminate();
+}
+
+/// Pekko's `ManagedActorClassification.publish` sends `_ ! event` from the
+/// bus, which is no actor, so the subscribers get `Actor.noSender`
+/// (EventBus.scala:395-398), which a function reference receives as `None`
+/// (#1810).
+#[test]
+fn publish_reaches_a_subscriber_with_no_sender() {
+  let mut system = ActorSystem::new("ActorBusPublishSender", Arc::new(ChannelBoundary::new()));
+  let (senders_to, senders) = mpsc::channel();
+  let subscriber = system.function_ref("subscriber", move |sender: Option<&ActorRef>, message: Message| {
+    if message.downcast_ref::<u32>().is_some() {
+      senders_to.send(sender.cloned()).ok();
+    }
+  });
+  let classifier = system.dead_letters();
+  let mut bus = ActorEventBus::new(system.downgrade(), system.event_stream(), "ActorBusPublishSender.Bus", false, {
+    let classifier = classifier.clone();
+    move |_: &u32| classifier.clone()
+  });
+  assert!(bus.subscribe(subscriber, classifier));
+
+  bus.publish(&7_u32);
+  system.run_until_idle();
+
+  assert_eq!(senders.try_recv().expect("the subscriber receives the event"), None);
 }

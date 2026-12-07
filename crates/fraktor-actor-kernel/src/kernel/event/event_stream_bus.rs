@@ -153,6 +153,10 @@ impl EventStreamBus {
   /// the subscribers of the carried event rather than the subscribers of
   /// `Message`. Every other value is published to the subscribers of its own
   /// class.
+  ///
+  /// Each subscriber receives the event from no sender, as Pekko's
+  /// `EventStream.publish` sends `subscriber ! event` from outside any actor
+  /// (`EventStream.scala:51-54`).
   pub fn publish<E: Any + Send + Sync>(&self, event: E) {
     Self::publish_through(&self.state, event);
   }
@@ -174,7 +178,7 @@ impl EventStreamBus {
     };
     let recipients = state.with(|state| state.recipients_of(class));
     for recipient in recipients {
-      recipient.tell(message.clone(), recipient.clone());
+      recipient.tell(message.clone(), recipient.no_sender());
     }
   }
 

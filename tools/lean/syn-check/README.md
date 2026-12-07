@@ -18,7 +18,7 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 
 ## 定理
 
-`Spec.lean` の言葉で述べる。`Dangerous cx a f` は、代入 `a` がガードの生きている間（`live`）にあり、欄 `f` の宣言のどれかが `dyn`・閉包の trait で縛った型引数・閉包の境界を持ち、`f` が代入の行き先に至る欄の名前か、行き先が書き込むガードの束縛（同じ名前の最も内側の `let` で、ガード・ガードを借りた値・`with` の区間の引数のどれか）が通った欄であること。
+`Spec.lean` の言葉で述べる。`Dangerous cx a f` は、代入 `a` がガードの生きている間（`live`）にあり、欄 `f` の宣言のどれかが `dyn`・閉包の trait で縛った型引数（関数と `impl` の型引数か、欄を宣言した構造体の型引数、#1606）・閉包の境界を持ち、`f` が代入の行き先に至る欄の名前か、行き先が書き込むガードの束縛（同じ名前の最も内側の `let` で、ガード・ガードを借りた値・`with` の区間の引数のどれか）が通った欄であること。束縛からの段は `-`・`!` 以外ならどれでもよい（メソッド呼び出しと `?` も、#1607）。
 
 - `engine_reports_only_dangerous`：エンジンが欄 `f` を返すなら `Dangerous cx a f`（誤検知がない）。
 - `engine_misses_nothing`：`Dangerous cx a f` なら、エンジンはどれかの欄を返す（見逃しがない）。
@@ -29,7 +29,7 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 
 ## 壊したエンジン
 
-`python3 mutants.py` が、下の 10 通りをそれぞれ訳し直して `lake build` する。10 通りとも証明が通らない。何も変えない対照は通る。
+`python3 mutants.py` が、下の 14 通りをそれぞれ訳し直して `lake build` する。14 通りとも証明が通らない。何も変えない対照は通る。
 
 | 名前 | 壊し方 | 落ちる所 |
 |---|---|---|
@@ -40,9 +40,13 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 | `data-no-guard-fields` | データ：束ねたガードが通った欄を見ない | `Properties` |
 | `data-value-as-guard` | データ：`with` の引数の代わりにただの値をガードとみなす | `Properties` |
 | `rebind-reported` | 束縛そのものへの代入を、書き込みとみなす | `Refine` |
-| `through-method-call` | メソッド呼び出しを経た場所も束縛への書き込みとみなす | `Refine` |
+| `no-method-call` | メソッド呼び出しを経た場所を束縛への書き込みとみなさない（#1607 の前） | `Refine` |
+| `negation-as-place` | `-`・`!` を経た式も束縛への書き込みとみなす | `Refine` |
 | `first-field-only` | 行き先の最初の欄だけを見る | `Refine` |
+| `data-no-owner` | データ：`self` の欄を持ち主の構造体で引かない | `Properties` |
+| `owner-ignored` | 持ち主の比べを捨てる | `Refine` |
 | `generic-name-ignored` | 型引数の名前を比べない | `Refine` |
+| `own-generics-ignored` | 欄を宣言した構造体の型引数を見ない（#1606 の前） | `Refine` |
 
 コードを壊すと `Refine`（エンジンが `Model` を計算する）で、データを壊すと `Properties`（データが意味に合う）で落ちる。
 
@@ -72,19 +76,21 @@ scripts/build.sh run python3 syn-check/mutants.py                     # 壊し�
 
 エンジンへ置き換えた後の syn-check と main（b5cb43c87）の syn-check で、`--rules lock-callback` を `crates/` の全 crate と `tests/ui/synthetic/lock-callback` に流し、出力を比べた。lock-callback の違反は置き換えの前も後も 46 件（フィクスチャ 44 件、crates 2 件）で、所要時間の行を除くと差は無い。そのうち (a) の違反は 9 件（フィクスチャ 7 件、`coordinated_shutdown_value.rs:291` と `termination_watcher.rs:80`）。`cargo test`（tools/syn-check）は全件通る。
 
+#1606・#1607 の直しでは結果が変わる。直した syn-check で `crates/` に流すと、main（dddd5a6b3）で 0 件だった lock-callback の違反が 2 件出た（`coordinated_shutdown_future.rs` の `outcome` と `ask_protocol.rs` の `on_settle`。どちらも欄の型が型の別名 `RunOutcome`・`AskSettle` の先の `dyn` だった）。同じ PR で、`outcome` は `get_or_insert`、`on_settle` は `replace` で取り出してガードの外で落とす形に直し、0 件に戻した。フィクスチャは 46 件から 65 件（`type_holes.rs` 10 件、`written_through_method.rs` 4 件、`clone_holes.rs` 5 件。#1848 の `Clone` の判定と #1849 の借りた束縛は変換と走査の側で、エンジンと証明は変えていない）。
+
 ## 証明の途中で見つかった規則の穴
 
 「見逃しがない」は `Spec.lean` の `Dangerous` に対してである。`Dangerous` は、今のコードが見る範囲を4か所でそのまま採っている。関数と `impl` の型引数で境界を引く、名前のある欄だけを見る、ガードへの書き込みとみなす段は `PlaceStep` の5つ、欄は名前だけで引く。下の穴は、この4か所を `Spec.lean` に書くときに見つけた（証明が落ちて見つけたのではない）。見本は `holes/lib.rs.txt` で、main（b5cb43c87）の syn-check と置き換えた後の syn-check のどちらでも、報告は 12 行と 82 行の2件だけだった。
 
 | 穴 | 見本の行 | 今の判定 |
 |---|---|---|
-| 構造体の型引数の境界を見ず、関数と `impl` の型引数の名前で探す。`struct Renamed<F: Fn()>` を `impl<G: Fn()>` で書くと、欄の型 `F` は閉包と分からない | 24 | 見逃す |
-| 名前の無い欄（`self.0`）は名前を持たないので、欄の型を引けない | 33 | 見逃す |
-| 型の別名（`type SharedSink = Arc<dyn EventSink>`）の先を見ない | 46 | 見逃す |
-| 閉包の trait を親に持つ trait（`trait Callback: Fn()`）で縛った型引数を閉包と見ない | 59 | 見逃す |
-| 束ねたガードへメソッド呼び出しを経て書く（`*slot.as_mut().unwrap() = s`）と、ガードが通った欄を見ない | 70 | 見逃す |
+| 構造体の型引数の境界を見ず、関数と `impl` の型引数の名前で探す。`struct Renamed<F: Fn()>` を `impl<G: Fn()>` で書くと、欄の型 `F` は閉包と分からない | 24 | #1606 で直した。`FieldDecl` に構造体の型引数を持たせ、`Spec.lean` の `ForeignNode` も広げた（証明の範囲） |
+| 名前の無い欄（`self.0`）は名前を持たないので、欄の型を引けない | 33 | #1606 で直した。変換が `self.0` を持ち主つきの欄 `0` に下ろす（変換の側。証明の外） |
+| 型の別名（`type SharedSink = Arc<dyn EventSink>`）の先を見ない | 46 | #1606 で直した。変換が同じファイルの別名の先の型を集める（変換の側。証明の外） |
+| 閉包の trait を親に持つ trait（`trait Callback: Fn()`）で縛った型引数を閉包と見ない | 59 | #1606 で直した。変換が同じファイルの trait の親をたどる（変換の側。証明の外） |
+| 束ねたガードへメソッド呼び出しを経て書く（`*slot.as_mut().unwrap() = s`）と、ガードが通った欄を見ない | 71 | #1607 で直した。`PlaceStep` を `-`・`!` 以外のすべての段にし、エンジンと証明を直した（証明の範囲） |
 | 欄を名前だけで引くので、別の構造体の同じ名前の欄（`sink: Mutex<u32>`）でも報告する | 82 | 誤検知。#1608 で直した（`self` の欄は `impl` の対象の構造体で引く） |
 
-1〜4 行目と 6 行目は、小さな構文が持つ情報（構造体の型引数、名前の無い欄、別名の先、trait の親、欄の持ち主）の不足による。5 行目はエンジンの `written_binding` と `Spec.lean` の `PlaceStep` の選び方そのもので、`PlaceStep` に `MethodCall` を足すと `Properties.lean` の `placeStep_iff` が落ちる（試して戻した）。直すなら、規則の意味を広げてからエンジンを直し、証明を通し直す。
+1〜4 行目と 6 行目は、小さな構文が持つ情報（構造体の型引数、名前の無い欄、別名の先、trait の親、欄の持ち主）の不足による。構造体の型引数は宣言の性質なので小さな構文に足し、名前の無い欄・別名・親の trait は、同じファイルの宣言を変換の側で解く（別名と親の trait をエンジンで解くと、たどる再帰の停止を証明することになる）。直した後の syn-check では、見本の 12・24・33・46・59・71 行を報告し、82 行を報告しない。5 行目はエンジンの `written_binding` と `Spec.lean` の `PlaceStep` の選び方そのもので、規則の意味（`PlaceStep`）とモデル（`placeStep`）とエンジンを同じ PR で広げた。
 
 ガードが生きているか（`live`）は、エンジンの外の `scan.rs` が決めて渡す。そこは証明していない。

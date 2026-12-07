@@ -28,6 +28,7 @@ use super::EventStream;
 use crate::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Warning};
 use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
+use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
@@ -367,4 +368,90 @@ fn the_unsubscriber_keeps_the_standard_out_logger_set_up_while_the_loggers_stop(
     stream.bus.recipients(LogLevel::Warning.event_class()).contains(&StandardOutLogger::actor_ref()),
     "the unsubscriber took the standard out logger off as if it had stopped"
   );
+}
+
+struct SenderRecorder {
+  senders: mpsc::Sender<ActorRef>,
+}
+
+impl Actor for SenderRecorder {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<u32>().is_some() {
+      self.senders.send(context.sender()).ok();
+    }
+  }
+}
+
+/// Pekko's `EventStream.publish(event, subscriber)` sends `subscriber ! event`
+/// from the stream, which is no actor, so the sender is `Actor.noSender`
+/// (EventStream.scala:51-54) and the subscriber reads the system's dead
+/// letters as its `sender()` (AbstractDispatcher.scala:43-51) (#1810).
+#[test]
+fn publish_reaches_an_actor_subscriber_from_the_system_dead_letters() {
+  let mut system = ActorSystem::new("PublishSenderActor", Arc::new(ChannelBoundary::new()));
+  let (senders_to, senders) = mpsc::channel();
+  let subscriber = system.actor_of(Props::new(move || SenderRecorder { senders: senders_to.clone() }));
+  let stream = system.event_stream();
+  stream.subscribe(Some(subscriber.clone()), EventClass::of::<u32>());
+  system.run_until_idle();
+
+  stream.publish(7_u32);
+  system.run_until_idle();
+
+  let sender = senders.try_recv().expect("the subscriber receives the event");
+  assert_ne!(sender, subscriber, "the subscriber is not its own sender");
+  assert_eq!(sender, system.dead_letters());
+}
+
+/// A function reference receives Pekko's `null` sender as `None`
+/// (EventStream.scala:51-54, FunctionRef.!) (#1810).
+#[test]
+fn publish_reaches_a_function_reference_subscriber_with_no_sender() {
+  let mut system = ActorSystem::new("PublishSenderFunction", Arc::new(ChannelBoundary::new()));
+  let (senders_to, senders) = mpsc::channel();
+  let subscriber = system.function_ref("subscriber", move |sender: Option<&ActorRef>, message: Message| {
+    if message.downcast_ref::<u32>().is_some() {
+      senders_to.send(sender.cloned()).ok();
+    }
+  });
+  let stream = system.event_stream();
+  stream.subscribe(Some(subscriber), EventClass::of::<u32>());
+
+  stream.publish(7_u32);
+  system.run_until_idle();
+
+  assert_eq!(senders.try_recv().expect("the subscriber receives the event"), None);
+}
+
+/// The unsubscriber's `watching` record goes through the same
+/// `EventStream.publish` (EventStreamUnsubscriber.scala:40-47), so its
+/// recipients get no sender either, as do the stream's own `subscribing`
+/// records (EventStream.scala:62-63) (#1810).
+#[test]
+fn debug_records_of_the_stream_and_its_unsubscriber_reach_their_recipients_with_no_sender() {
+  let setup = ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("DebugRecordSender", Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  let (records_to, records) = mpsc::channel();
+  let recorder = system.function_ref("recorder", move |sender: Option<&ActorRef>, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      records_to.send((String::from(debug.message()), sender.cloned())).ok();
+    }
+  });
+  stream.subscribe(Some(recorder), EventClass::of::<Debug>());
+  system.run_until_idle();
+  records.try_iter().for_each(drop);
+  let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
+
+  stream.subscribe(Some(subscriber.clone()), EventClass::of::<u32>());
+  system.run_until_idle();
+
+  let records: Vec<(String, Option<ActorRef>)> = records.try_iter().collect();
+  let subscribing = format!("subscribing {} to channel", subscriber.path());
+  let watching = format!("watching {}", subscriber.path());
+  assert!(records.iter().any(|(text, _)| text.starts_with(&subscribing)), "no subscribing record in {records:?}");
+  assert!(records.iter().any(|(text, _)| text.starts_with(&watching)), "no watching record in {records:?}");
+  for (text, sender) in &records {
+    assert_eq!(sender, &None, "the record {text:?} carries a sender");
+  }
 }
