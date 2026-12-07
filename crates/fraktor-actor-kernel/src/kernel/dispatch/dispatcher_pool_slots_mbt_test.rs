@@ -76,6 +76,9 @@ fn difference(states: &[State]) -> Option<String> {
       | "parkSecond" => pool.park(pinned[1].expect("the second actor was made")),
       | "removeFirst" => pool.remove(pinned[0].expect("the first actor was made")),
       | "removeSecond" => pool.remove(pinned[1].expect("the second actor was made")),
+      // The pool takes the tickets and the executor out in one step under
+      // one lock, so the model's second step of `remove` is already done.
+      | "dropFirstExecutor" | "dropSecondExecutor" => {},
       | other => panic!("the replay has no action {other}"),
     }
     let (live1, kept1) = observe(&pool, pinned[0]);
