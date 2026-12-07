@@ -1201,6 +1201,11 @@ struct ExecutorState {
   sync_frame_seq: u64,
   #[cfg(feature = "test-support")]
   sync_frames: Vec<SyncFrameEntry>,
+  /// Identifiers drawn ahead for the next actor created at a path, as a
+  /// creation on another thread draws its identifier before it reserves
+  /// the path (#1952).
+  #[cfg(feature = "test-support")]
+  ids_drawn_ahead: Vec<(ActorPath, u64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1630,6 +1635,8 @@ impl Executor {
       sync_frame_seq: 0,
       #[cfg(feature = "test-support")]
       sync_frames: Vec::new(),
+      #[cfg(feature = "test-support")]
+      ids_drawn_ahead: Vec::new(),
     };
     let tree = Arc::new(ActorTree::new(&SpinLockFactory));
     tree.insert_guardian(None, None, root_guardian.clone());
@@ -2420,7 +2427,8 @@ impl SharedTables {
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
     let guardian = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox))
-      .with_kind(ActorRefKind::Child);
+      .with_kind(ActorRefKind::Child)
+      .with_parent(&self.root_guardian);
     self.user_guardian.call_once(|| guardian.clone());
     let root_strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
     self
@@ -2509,7 +2517,8 @@ impl SharedTables {
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
       .with_system_route(self.non_cell_system_route())
-      .with_owner_tables(self.self_shared());
+      .with_owner_tables(self.self_shared())
+      .with_parent(&self.system_guardian);
     self.inner.with(|s| s.function_refs.push(reference.clone()));
     self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
     reference
@@ -2523,6 +2532,23 @@ impl SharedTables {
 
   pub(crate) fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
     self.inner.with(|state| state.catcher.clone())
+  }
+
+  /// Returns the identifier of an actor about to be created at `path`: the
+  /// one drawn ahead for it, or a fresh one.
+  #[cfg(feature = "test-support")]
+  fn spawn_actor_id(inner: &LockCell<ExecutorState>, path: &ActorPath) -> u64 {
+    let drawn = inner.with(|s| {
+      let index = s.ids_drawn_ahead.iter().position(|(at, _)| at == path)?;
+      Some(s.ids_drawn_ahead.remove(index).1)
+    });
+    drawn.unwrap_or_else(next_actor_id)
+  }
+
+  /// Returns the identifier of an actor about to be created at a path.
+  #[cfg(not(feature = "test-support"))]
+  fn spawn_actor_id(_inner: &LockCell<ExecutorState>, _path: &ActorPath) -> u64 {
+    next_actor_id()
   }
 
   /// Removes the failure catcher, so the panics of this system's actors
@@ -4695,7 +4721,8 @@ impl SharedTables {
         move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
       });
       let head_props = Self::head_failing_with_queue(head_props, &mailbox);
-      let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
+      let head_ref =
+        ActorRef::for_routed(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&routed));
       let head_ref = self.install_actor(
         head_ref,
         Arc::clone(&mailbox),
@@ -4764,7 +4791,8 @@ impl SharedTables {
       }
     });
     let head_props = Self::head_failing_with_queue(head_props, &mailbox);
-    let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
+    let head_ref =
+      ActorRef::for_routed(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&routed));
     let head_key = head_ref.key();
     // The head's entry takes these numbers when it is registered, so a
     // routee it adds later goes on after the first ones, including those an
@@ -4875,7 +4903,8 @@ impl SharedTables {
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
     let mut initial_routees = Vec::with_capacity(pool.routees.len());
     for PreparedRoutee { path, props, mailbox: (capacities, mailbox) } in pool.routees {
-      let routee_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
+      let routee_ref =
+        ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
       let result = self.install_actor(
         routee_ref,
         mailbox,
@@ -4934,7 +4963,8 @@ impl SharedTables {
       },
     };
     let props = if kind == ActorRefKind::RouterHead { Self::head_failing_with_queue(props, &mailbox) } else { props };
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
+    let self_ref =
+      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
     let installed = self.install_actor(
       self_ref,
       Arc::clone(&mailbox),
@@ -5003,7 +5033,8 @@ impl SharedTables {
         | Ok(built) => built,
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
+    let self_ref =
+      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
 
@@ -5233,7 +5264,10 @@ impl SharedTables {
     require_unique_name: bool,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
-    let self_ref = self_ref.with_kind(kind);
+    // A top-level actor is created without a parent handle; the user
+    // guardian is the parent that creates it.
+    let creator = parent.as_ref().unwrap_or_else(|| self.user_guardian());
+    let self_ref = self_ref.with_kind(kind).with_parent(creator);
     let label = path.name().to_string();
     let parent_path = match parent.as_ref() {
       | Some(parent_ref) => parent_ref.path(),
@@ -7057,7 +7091,8 @@ impl SharedTables {
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
       .with_system_route(self.non_cell_system_route())
-      .with_owner_tables(self.self_shared());
+      .with_owner_tables(self.self_shared())
+      .with_parent(parent);
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
       s.function_parents.push((reference.clone(), parent.clone()));
