@@ -26,16 +26,18 @@
 
 ## 流し方
 
-`tools/lean` の lake の project の `RestartHistory` ライブラリで、ほかの証明と Aeneas の release・Mathlib を共有する（置き方は `syn-check/README.md` と同じ）。重い処理はすべて heavy-queue で包む。
+`tools/lean` の lake の project の `RestartHistory` ライブラリで、ほかの証明と Aeneas の release・Mathlib を共有する（置き方は `syn-check/README.md` と同じ）。Lean の実行は `tools/lean/scripts/build.sh` から流し、どの口も `heavy-queue run --exclusive --` に並ぶ（#1697）。
 
 ```sh
 cd tools/lean
-heavy-queue run -- bash RestartHistory/extract.sh          # 訳し直し（.extract に出る）
+scripts/build.sh run bash RestartHistory/extract.sh          # 訳し直し（.extract に出る）
 cp RestartHistory/.extract/Types.lean RestartHistory/.extract/Funs.lean RestartHistory/
-heavy-queue run -- lake build RestartHistory
-heavy-queue run -- lake env lean RestartHistory/Axioms.lean
-cd RestartHistory && heavy-queue run -- python3 mutants.py
+scripts/build.sh lake build RestartHistory
+scripts/build.sh lake env lean RestartHistory/Axioms.lean
+scripts/build.sh run python3 RestartHistory/mutants.py
 ```
+
+`extract.sh` と `mutants.py` は直接流しても、自分で `build.sh` を通って列に並ぶ。
 
 ## 壊したコードと Spec
 

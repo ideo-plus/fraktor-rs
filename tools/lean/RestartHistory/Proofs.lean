@@ -1,3 +1,4 @@
+import HeavyQueueGuard
 /-
 Proofs about `RestartHistory::request_permission`
 (`crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs`, #1687), against the

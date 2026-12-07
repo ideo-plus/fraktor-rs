@@ -1,7 +1,8 @@
 """Break RestartHistory::request_permission (crate fraktor-actor-kernel-domain) or the translated Spec one way at a time and check
 that the proofs no longer build (#1687).
 
-usage: heavy-queue run -- python3 mutants.py [name ...]   (run from tools/lean/RestartHistory)
+usage: python3 mutants.py [name ...]   (run from tools/lean/RestartHistory; it enters heavy-queue
+through ../scripts/build.sh, #1697)
 
 A code mutant edits the Rust source in the working tree, translates it with extract.sh, and puts
 the source back before anything else runs, also when the translation fails. A Spec mutant edits
@@ -57,8 +58,12 @@ def project(work):
     """A copy of tools/lean with only what RestartHistory needs."""
     root = os.path.join(work, "lean")
     os.makedirs(root)
-    for name in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "CoreTime.lean", "RestartHistory.lean"):
+    for name in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "CoreTime.lean", "RestartHistory.lean",
+                 "HeavyQueueGuard.lean"):
         shutil.copy(os.path.join(LEAN, name), root)
+    # extract.sh checks its ticket through scripts/build.sh beside it (#1697).
+    os.makedirs(os.path.join(root, "scripts"))
+    shutil.copy(os.path.join(LEAN, "scripts", "build.sh"), os.path.join(root, "scripts"))
     shutil.copytree(HERE, os.path.join(root, "RestartHistory"), ignore=shutil.ignore_patterns(".extract", "__pycache__"))
     packages = os.path.realpath(os.path.join(LEAN, ".lake", "packages"))
     if not os.path.isdir(os.path.join(packages, "mathlib", ".lake", "build")):
@@ -112,5 +117,8 @@ def run(name, target, old, new):
 
 
 if __name__ == "__main__":
+    build = os.path.join(LEAN, "scripts", "build.sh")
+    if subprocess.run([build, "in-ticket"]).returncode != 0:
+        os.execv(build, [build, "run", sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
     for name in sys.argv[1:] or list(MUTANTS):
         print(f"{name}: {run(name, *MUTANTS[name])}", flush=True)
