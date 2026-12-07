@@ -32,6 +32,10 @@
 // - A pool with a resizer does not stop when its routees are gone
 //   (Pool.stopRouterWhenAllRouteesRemoved = resizer.isEmpty,
 //   routing/RouterConfig.scala:249).
+// - A pool made from a deployment section through FromConfig keeps the
+//   section's resizer, so its initial resize grows the section's
+//   nr-of-instances (1 by default) to the lower bound
+//   (ActorRefProvider.scala:728-731, ResizerSpec.scala:144-158, #1771).
 //
 // The resizer is the replay's: it resizes every second message, and asks for
 // the lower bound when the pool is below it, one more routee below the upper
@@ -44,14 +48,19 @@
 //                      resizer: grows freely, shrinks to one).
 //   StopsWhenEmpty   : the head stops when its routees are gone.
 //   NoInitialResize  : the pool starts without the initial resize.
+//   SectionResizerDropped : a pool made from a deployment section loses the
+//                      section's resizer, so it never resizes (#1771).
 module resizable_pool {
-  type Mode = Fixed | ManagementCounts | FlagNeverCleared | NoClamp | StopsWhenEmpty | NoInitialResize
+  type Mode =
+    Fixed | ManagementCounts | FlagNeverCleared | NoClamp | StopsWhenEmpty | NoInitialResize | SectionResizerDropped
 
   pure val lowerBound = 2
   pure val upperBound = 4
   pure val messagesPerResize = 2
   pure val adjustment = 3
   pure val maxMessages = 8
+  // nr-of-instances of a deployment section that does not set it.
+  pure val sectionInstances = 1
 
   pure def isTimeForResize(counter: int): bool = counter % messagesPerResize == 0
 
@@ -83,13 +92,20 @@ module resizable_pool {
   var pool: Pool
   var lastAction: str
 
-  pure def started(mode: Mode): Pool = {
-    val initial = if (mode == NoInitialResize) 0 else resize(0)
+  pure def hasResizer(mode: Mode): bool = mode != SectionResizerDropped
+
+  // The pool after preSuperStart: `instances` routees, then the initial
+  // resize, which a pool without a resizer does not run.
+  pure def startedWith(mode: Mode, instances: int): Pool = {
+    val initial =
+      if (mode == NoInitialResize or not(hasResizer(mode))) instances else instances + resize(instances)
     {
       counter: 1, inProgress: false, pending: false, routees: initial, headAlive: true,
       sent: 0, emptied: false, mode: mode,
     }
   }
+
+  pure def started(mode: Mode): Pool = startedWith(mode, 0)
 
   action initWith(mode: Mode): bool = all { pool' = started(mode), lastAction' = "init" }
   action init = initWith(Fixed)
@@ -99,11 +115,18 @@ module resizable_pool {
   action initStopsWhenEmpty = initWith(StopsWhenEmpty)
   action initNoInitialResize = initWith(NoInitialResize)
 
+  // A pool made through FromConfig from a section with a resizer and no
+  // nr-of-instances.
+  action initSectionWith(mode: Mode): bool =
+    all { pool' = startedWith(mode, sectionInstances), lastAction' = "initFromSection" }
+  action initFromSection = initSectionWith(Fixed)
+  action initSectionResizerDropped = initSectionWith(SectionResizerDropped)
+
   // A message that is not a management message reaches the pool.
   // A message to a stopped head goes to dead letters and changes nothing.
   action send = all {
     pool.sent < maxMessages,
-    val triggers = isTimeForResize(pool.counter) and not(pool.inProgress)
+    val triggers = hasResizer(pool.mode) and isTimeForResize(pool.counter) and not(pool.inProgress)
     pool' = if (not(pool.headAlive)) pool else {
       ...pool,
       counter: pool.counter + 1,
@@ -228,6 +251,11 @@ module resizable_pool {
       .then(send)
       .then(drain).expect(invariant and pool.routees == 2 and lastAction == "drain")
 
+  run sectionPoolStartsAtLowerBoundTest =
+    initFromSection.expect(invariant and pool.routees == lowerBound)
+      .then(send)
+      .then(drain).expect(invariant and pool.routees == lowerBound and not(pool.pending))
+
   run bugManagementCountsTest =
     initManagementCounts
       .then(sendManagement).expect(not(invariant) and not(counterCountsNormalMessages))
@@ -248,4 +276,7 @@ module resizable_pool {
 
   run bugNoInitialResizeTest =
     initNoInitialResize.expect(not(invariant) and pool.routees == 0)
+
+  run bugSectionResizerDroppedTest =
+    initSectionResizerDropped.expect(not(invariant) and pool.routees == sectionInstances)
 }

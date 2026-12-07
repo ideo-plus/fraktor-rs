@@ -1,0 +1,3 @@
+{
+"sectionPoolStartsAtLowerBoundTest":[{"action":"initFromSection","pool":{"counter":{"#bigint":"1"},"emptied":false,"headAlive":true,"inProgress":false,"mode":{"tag":"SectionResizerDropped","value":{"#tup":[]}},"pending":false,"routees":{"#bigint":"1"},"sent":{"#bigint":"0"}}},{"action":"send","pool":{"counter":{"#bigint":"2"},"emptied":false,"headAlive":true,"inProgress":false,"mode":{"tag":"SectionResizerDropped","value":{"#tup":[]}},"pending":false,"routees":{"#bigint":"1"},"sent":{"#bigint":"1"}}},{"action":"drain","pool":{"counter":{"#bigint":"2"},"emptied":false,"headAlive":true,"inProgress":false,"mode":{"tag":"SectionResizerDropped","value":{"#tup":[]}},"pending":false,"routees":{"#bigint":"1"},"sent":{"#bigint":"1"}}}]
+}

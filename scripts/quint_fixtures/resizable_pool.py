@@ -15,6 +15,7 @@ RUNS = (
     "clampAdjustPoolSizeTest",
     "notTerminateWhenEmptyTest",
     "allActionsReachableTest",
+    "sectionPoolStartsAtLowerBoundTest",
 )
 
 
@@ -37,5 +38,12 @@ FIXTURE = actor_fixture("resizable_pool",
         Mutant("stops_when_empty", (started_in("StopsWhenEmpty"),), ("notTerminateWhenEmptyTest",)),
         # The pool starts without the initial resize.
         Mutant("no_initial_resize", (started_in("NoInitialResize"),), ("resizeEveryOtherMessageTest",)),
+        # A pool made from a deployment section loses the section's resizer (#1771).
+        Mutant(
+            "section_resizer_dropped",
+            (("action initFromSection = initSectionWith(Fixed)",
+              "action initFromSection = initSectionWith(SectionResizerDropped)"),),
+            ("sectionPoolStartsAtLowerBoundTest",),
+        ),
     ),
 )

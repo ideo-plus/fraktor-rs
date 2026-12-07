@@ -15,18 +15,25 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Replays the named runs of `specs/resizable_pool.qnt` on a round robin pool
-//! of no routees whose resizer is the spec's (#1357).
+//! of no routees whose resizer is the spec's (#1357). A run that starts with
+//! `initFromSection` replays on a pool that `FromConfig` takes from a round
+//! robin deployment section with a `DefaultResizer` of the spec's bounds
+//! (#1771).
 
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Terminated},
+  actor::{
+    deploy::{Deployer, DeploymentSection, ResizerSection, RouterSelection},
+    Actor, ActorContext, FromConfig, PoolKind, Props, RouterConfig, Terminated,
+  },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
+  setup::ActorSystemSetup,
 };
 use serde::Deserialize;
 
@@ -51,6 +58,7 @@ struct Traces {
   clamp_adjust_pool_size_test: Vec<Step>,
   not_terminate_when_empty_test: Vec<Step>,
   all_actions_reachable_test: Vec<Step>,
+  section_pool_starts_at_lower_bound_test: Vec<Step>,
 }
 
 #[derive(Debug)]
@@ -124,10 +132,41 @@ fn routees(system: &mut ActorSystem, router: &ActorRef) -> Vec<ActorRef> {
     .collect()
 }
 
+// The model's section pool: `FromConfig` resolved by a round robin section with
+// a `DefaultResizer` of the model's bounds and no `nr-of-instances`
+// (`ResizerSpec.scala:144-158`). Its first resize after the initial one is due
+// at the model's second message.
+fn section_pool() -> (ActorSystem, ActorRef) {
+  let section = DeploymentSection {
+    router: RouterSelection::RoundRobinPool,
+    resizer: Some(ResizerSection {
+      lower_bound: 2,
+      upper_bound: 4,
+      messages_per_resize: 2,
+      ..ResizerSection::default()
+    }),
+    ..DeploymentSection::default()
+  };
+  let deployer = Deployer::from_sections([("/router".to_string(), section)]).expect("the section is valid");
+  let mut system = ActorSystem::with_setup(
+    "ResizablePool",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  );
+  let router =
+    system.actor_of_named(Props::new(|| TestActor).with_from_config(FromConfig::default()), "router").unwrap();
+  (system, router)
+}
+
 fn replay(steps: &[Step]) -> Result<(), Difference> {
-  let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
-  let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(StepResizer);
-  let router = system.actor_of(Props::new(|| TestActor).with_router(pool));
+  let (mut system, router) = if steps.first().is_some_and(|step| step.action == "initFromSection") {
+    section_pool()
+  } else {
+    let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+    let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(StepResizer);
+    let router = system.actor_of(Props::new(|| TestActor).with_router(pool));
+    (system, router)
+  };
   let terminated = Arc::new(Mutex::new(false));
   let _watcher = system.actor_of(Props::new({
     let target = router.clone();
@@ -139,7 +178,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   for step in steps {
     let dead_letters = system.dead_letters();
     let observed = match step.action.as_str() {
-      | "init" => true,
+      | "init" | "initFromSection" => true,
       | "send" => {
         router.tell(1_u32, dead_letters);
         false
@@ -193,6 +232,7 @@ fn resizable_pool_replays_the_runs() {
     &traces.clamp_adjust_pool_size_test,
     &traces.not_terminate_when_empty_test,
     &traces.all_actions_reachable_test,
+    &traces.section_pool_starts_at_lower_bound_test,
   ] {
     assert!(!run.is_empty());
     replay(run).unwrap();
@@ -237,4 +277,12 @@ fn resizable_pool_rejects_a_pool_without_the_initial_resize() {
   let difference = replay(&traces.resize_every_other_message_test).unwrap_err();
   assert_eq!(difference.action, "init");
   assert_eq!((difference.model.routees, difference.actual.routees), (0, 2));
+}
+
+#[test]
+fn resizable_pool_rejects_a_section_pool_that_drops_the_resizer() {
+  let traces = traces(include_str!("resizable_pool_section_resizer_dropped_traces.json"));
+  let difference = replay(&traces.section_pool_starts_at_lower_bound_test).unwrap_err();
+  assert_eq!(difference.action, "initFromSection");
+  assert_eq!((difference.model.routees, difference.actual.routees), (1, 2));
 }
