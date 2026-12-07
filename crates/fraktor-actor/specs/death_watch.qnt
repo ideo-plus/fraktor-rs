@@ -169,6 +169,7 @@ module death_watch {
   var terminatedUid: (str, str) -> int
   var deliveredUids: List[int]
   var staleUidDelivered: bool
+  var spuriousTerminatedQueued: bool
 
   pure def emptySetMap: str -> Set[str] =
     Actors.mapBy(_ => Set())
@@ -237,6 +238,7 @@ module death_watch {
     terminatedUid' = zeroPairMap,
     deliveredUids' = List(),
     staleUidDelivered' = false,
+    spuriousTerminatedQueued' = false,
   }
 
   action init = initWith(Ok)
@@ -265,6 +267,7 @@ module death_watch {
     terminatedUid' = terminatedUid,
     deliveredUids' = deliveredUids,
     staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
   }
 
   // Action 1: ActorContext::watch / watch_with (DeathWatch.scala:36-66).
@@ -305,6 +308,7 @@ module death_watch {
     terminatedUid' = terminatedUid,
     deliveredUids' = deliveredUids,
     staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
   }
 
   // Action 2: ActorContext::unwatch (DeathWatch.scala:68-80).
@@ -340,6 +344,7 @@ module death_watch {
       terminatedUid' = terminatedUid,
       deliveredUids' = deliveredUids,
       staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
     }
   }
 
@@ -378,6 +383,7 @@ module death_watch {
           terminatedUid' = terminatedUid,
           deliveredUids' = deliveredUids,
           staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
         }
       | _ => failUnchanged
     }
@@ -414,6 +420,7 @@ module death_watch {
           terminatedUid' = terminatedUid,
           deliveredUids' = deliveredUids,
           staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
         }
       | _ => failUnchanged
     }
@@ -432,6 +439,7 @@ module death_watch {
         val isWatching = watching.get(s).contains(d.actor) and uidMatches
         val enqueueTerminated = (isWatching or faultMode == DeliverDwnWhenNotWatching) and phase.get(s) == Open
         val absorbedWatch = isWatching and (phase.get(s) != Open or terminatedQueued.get(s).contains(d.actor))
+        val spuriousEnqueue = enqueueTerminated and not(watching.get(s).contains(d.actor))
         val staleMatch = watching.get(s).contains(d.actor) and (watchingUid.get((s, d.actor)) != d.uid) and (faultMode == IgnoreUidOnDWN)
         val isParentCleanup = s == "p" and d.actor == "c" and d.notifiesParent and d.uid == actorUid.get("c")
         val skipParentCleanup = faultMode == IgnoreDWNIfNotWatching and not(isWatching)
@@ -478,6 +486,7 @@ module death_watch {
             else terminatedUid,
           deliveredUids' = deliveredUids,
           staleUidDelivered' = (staleUidDelivered or staleMatch),
+          spuriousTerminatedQueued' = (spuriousTerminatedQueued or spuriousEnqueue),
         }
       | _ => failUnchanged
     }
@@ -526,6 +535,7 @@ module death_watch {
             if (queued) deliveredUids.append(term.uid)
             else deliveredUids,
           staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
         }
     }
   }
@@ -564,6 +574,7 @@ module death_watch {
       terminatedUid' = terminatedUid,
       deliveredUids' = deliveredUids,
       staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
     }
   }
 
@@ -641,6 +652,7 @@ module death_watch {
       terminatedUid' = terminatedUid,
       deliveredUids' = deliveredUids,
       staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
     }
   }
 
@@ -691,6 +703,7 @@ module death_watch {
           terminatedUid' = terminatedUid,
           deliveredUids' = deliveredUids,
           staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
         }
       | Unwatch(_) => all {
           sys' = sysPopped,
@@ -717,6 +730,7 @@ module death_watch {
           terminatedUid' = terminatedUid,
           deliveredUids' = deliveredUids,
           staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
         }
       | DWN(_) => all {
           sys' = sysPopped,
@@ -743,6 +757,7 @@ module death_watch {
           terminatedUid' = terminatedUid,
           deliveredUids' = deliveredUids,
           staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
         }
     }
   }
@@ -797,6 +812,7 @@ module death_watch {
       terminatedUid' = terminatedUid,
       deliveredUids' = deliveredUids,
       staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
     }
   }
 
@@ -841,6 +857,7 @@ module death_watch {
     terminatedUid' = terminatedUid,
     deliveredUids' = deliveredUids,
     staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
   }
 
   // Action 12: Direct external DeathWatchNotification injection to an
@@ -875,6 +892,7 @@ module death_watch {
     terminatedUid' = terminatedUid,
     deliveredUids' = deliveredUids,
     staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
   }
   action step = any {
     nondet s = oneOf(Cells)
@@ -940,6 +958,7 @@ module death_watch {
   //    never exceeds effective watch cycles (unwatch/stop/restart cancel
   //    pending cycles; #1790, #1791, #1792).
   val noTerminatedWithoutWatch = and {
+    not(spuriousTerminatedQueued),
     Actors.forall(s => terminatedQueued.get(s).forall(t =>
       watchCycles.get((s, t)) > 0
     )),
@@ -1515,5 +1534,49 @@ module death_watch {
         not(noTerminatedWithoutWatch),
         not(invariant),
         delivered == List(("w", "x", false)),
+      })
+
+  // Witness 11: Direct external DWN while a prior Terminated is already in
+  // terminatedQueued is ignored in Ok mode (DeathWatch.scala:100-119):
+  // normal["w"] keeps only 1 Terminated("x"), spuriousTerminatedQueued stays
+  // false, and receiveTerminated delivers exactly once (#1916).
+  run externalDwnIgnoredWhileTerminatedQueuedTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(injectExternalDWN("w", "x"))
+      .then(deliverDWN("w"))
+      .expect(and {
+        invariant,
+        not(spuriousTerminatedQueued),
+        normal.get("w").length() == 1,
+        terminatedQueued.get("w").contains("x"),
+      })
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        not(spuriousTerminatedQueued),
+        normal.get("w") == List(),
+        delivered == List(("w", "x", false)),
+        deliveredCount.get(("w", "x")) == 1,
+        deadLetters == List(),
+      })
+
+  // 18. DeliverDwnWhenNotWatching while a prior Terminated is already in
+  //     terminatedQueued: a second external DWN while not watching must not
+  //     silently enqueue another Terminated into normal (DeathWatch.scala:104-114).
+  run deliverExternalDwnWhileTerminatedQueuedTest =
+    initWith(DeliverDwnWhenNotWatching)
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(injectExternalDWN("w", "x"))
+      .then(deliverDWN("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(invariant),
+        spuriousTerminatedQueued,
+        normal.get("w").length() == 2,
       })
 }

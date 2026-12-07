@@ -110,7 +110,9 @@ impl ErrorCause {
           return Err(CauseReadBusy);
         };
         let loan = CauseLoan { slot, payload: Some(payload) };
-        let target = loan.value::<T>().expect("the captured value matches the type read at construction");
+        let Some(target) = loan.value::<T>() else {
+          return Ok(None);
+        };
         let result = f(target);
         drop(loan);
         Ok(Some(result))

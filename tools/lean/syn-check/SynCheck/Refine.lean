@@ -134,15 +134,16 @@ theorem generic_is_closure_spec (rule : Rule) (gs : Slice Generic) (n : U32) :
   simpa [genericIsClosure] using this
 
 @[step]
-theorem node_is_foreign_spec (rule : Rule) (cx : Context) (node : TyNode) :
-    replaced_drop.node_is_foreign rule cx node ⦃ r => r = nodeIsForeign rule cx node ⦄ := by
+theorem node_is_foreign_spec (rule : Rule) (cx : Context) (own : Slice Generic) (node : TyNode) :
+    replaced_drop.node_is_foreign rule cx own node ⦃ r => r = nodeIsForeign rule cx own.val node ⦄ := by
   unfold replaced_drop.node_is_foreign
   cases node <;> simp only [nodeIsForeign] <;> step*
-  simp [*]
+  all_goals (subst_vars; simp only [deref_val] at *; simp [*])
 
-theorem ty_holds_foreign_loop_spec (rule : Rule) (cx : Context) (ty : Slice TyNode) (i : Usize) :
-    replaced_drop.ty_holds_foreign_loop rule cx ty i
-      ⦃ r => r = (ty.val.drop i.val).any (nodeIsForeign rule cx) ⦄ := by
+theorem ty_holds_foreign_loop_spec (rule : Rule) (cx : Context) (own : Slice Generic) (ty : Slice TyNode)
+    (i : Usize) :
+    replaced_drop.ty_holds_foreign_loop rule cx own ty i
+      ⦃ r => r = (ty.val.drop i.val).any (nodeIsForeign rule cx own.val) ⦄ := by
   unfold replaced_drop.ty_holds_foreign_loop
   dsimp only
   split
@@ -155,9 +156,9 @@ termination_by ty.length - i.val
 decreasing_by scalar_decr_tac
 
 @[step]
-theorem ty_holds_foreign_spec (rule : Rule) (cx : Context) (ty : Slice TyNode) :
-    replaced_drop.ty_holds_foreign rule cx ty ⦃ r => r = tyHoldsForeign rule cx ty.val ⦄ := by
-  have := ty_holds_foreign_loop_spec rule cx ty 0#usize
+theorem ty_holds_foreign_spec (rule : Rule) (cx : Context) (own : Slice Generic) (ty : Slice TyNode) :
+    replaced_drop.ty_holds_foreign rule cx own ty ⦃ r => r = tyHoldsForeign rule cx own.val ty.val ⦄ := by
+  have := ty_holds_foreign_loop_spec rule cx own ty 0#usize
   simpa [tyHoldsForeign] using this
 
 @[step]

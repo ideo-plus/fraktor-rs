@@ -23,8 +23,8 @@ pub(crate) fn format_g(value: f64, precision: usize) -> String {
   // 1 in their chosen unit, but the code below keeps negative exponents
   // working as well.
   let scientific = format!("{value:e}");
-  let (mantissa, exponent_text) = scientific.split_once('e').expect("LowerExp always writes an exponent");
-  let mut exponent: i32 = exponent_text.parse().expect("the exponent is an integer");
+  let (mantissa, exponent_text) = scientific.split_once('e').unwrap_or((scientific.as_str(), "0"));
+  let mut exponent = decimal_exponent(exponent_text);
   let mut digits: Vec<u8> = mantissa.bytes().filter(|byte| *byte != b'.').collect();
 
   if digits.len() > precision {
@@ -60,7 +60,8 @@ pub(crate) fn format_g(value: f64, precision: usize) -> String {
 /// Renders exactly `precision` significant `digits`, whose first digit has
 /// decimal exponent `exponent`, in Java's `%g` form.
 fn render(digits: &[u8], exponent: i32, precision: usize) -> String {
-  let digits_text = core::str::from_utf8(digits).expect("digits are ASCII");
+  let digits_text_string: String = digits.iter().copied().map(char::from).collect();
+  let digits_text = digits_text_string.as_str();
   if exponent < -4 || exponent >= precision as i32 {
     // Exponential form: one digit, then the rest after a point (unless the
     // precision is 1), then `e`, a sign, and at least two exponent digits.
@@ -101,4 +102,14 @@ fn render(digits: &[u8], exponent: i32, precision: usize) -> String {
     out.push_str(&digits_text[point..]);
     out
   }
+}
+
+/// The value of an exponent that `{:e}` writes: an optional `-`, then
+/// decimal digits.
+fn decimal_exponent(text: &str) -> i32 {
+  let (sign, digits) = match text.strip_prefix('-') {
+    | Some(digits) => (-1, digits),
+    | None => (1, text),
+  };
+  sign * digits.bytes().fold(0_i32, |value, digit| value * 10 + i32::from(digit.wrapping_sub(b'0')))
 }

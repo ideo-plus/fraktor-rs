@@ -169,7 +169,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち25件を behavior_test_kit_spec.rs に書き、withTimers で包まない fixture で回して成功した。spawn・stop・watch の効果を確かめる8件（#1333）、ログ・signal の3件（#1336）、message adapter・run・ask の10件（#1334）の計21件は、withTimers が包むだけでは結果を変えないので数える。効果が無いことを確かめる4件（NoEffects の3件は #1274、return if effects have taken place は #1333）は、fixture を原典どおりに戻せる T3（#1335）まで tests_not_counted に置く。残る10件は typed の口（timers・scheduleOnce は #1335、Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md）。'
+    reason: '原典35件のうち29件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し、timer・scheduleOnce の4件を追加）。残る6件は typed の口（Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,25 +178,13 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 21
-    passing: 21
+    ported: 29
+    passing: 29
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs
     tests_not_counted:
-    - test: behavior_test_kit_must_allow_expecting_no_effects_by_type
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
-    - test: behavior_test_kit_must_allow_expecting_no_effects
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
-    - test: behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_effect
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
-    - test: behavior_test_kit_must_return_if_effects_have_taken_place
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。前半は効果が記録されていないことを確かめ、原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1333-actor-context-spawn-stop-watch.md §5）。"
     - test: stubbed_actor_context_must_start_child_setup_immediately_on_spawn
       kind: auxiliary
       reason: "#1361 で追加した、子の setup が spawn のときに走ることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
@@ -1649,7 +1637,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典19件のうち15件を移植し、15件が通る（#1271 で11件、#1305 後の追加移植で L153・L169・L190・L209 の4件）。L138（work when reply uses actor selection）は /temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）のため #[ignore] 付きで配置しており移植済みには数えない。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
+    reason: "原典19件のうち16件を移植し、16件が通る（#1271 で11件、#1305 後の追加移植で L138・L153・L169・L190・L209 の5件。L138 は #1648 で /temp の解決を直して通した）。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1658,8 +1646,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 15
-    passing: 15
+    ported: 16
+    passing: 16
     excluded:
     - name: "return broken promises on unsupported ActorRefs"
       reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
@@ -1672,10 +1660,6 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/ask_spec.rs
-    tests_not_counted:
-    - test: work_when_reply_uses_actor_selection
-      kind: deferred
-      reason: "AskSpec.scala L138（work when reply uses actor selection）。/temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）で落ちるので #[ignore] を付け、移植済みに数えない。#1648 を直す PR で #[ignore] を外し、数に入れる。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
@@ -1894,10 +1878,10 @@ nodes:
     module: actor-tests
     class: BoundedBlockingQueueSpec
     test_cases_approx: 52
-  status: red
+  status: green
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。反復子の remove の一時的なずれ #1768 は、要素に挿入の通し番号を持たせて原典の参照の同一性に合わせて戻した。同じ参照を入れ直したときの差が一時的なずれ #1953（docs/pekko-differences.md）として残るので、試す機能（反復子の remove）にずれがある間はノードを red とし、#1953 を直す PR で green に戻す。"
+    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。反復子の remove の一時的なずれ #1768 は、要素に挿入の通し番号を持たせて原典の参照の同一性に合わせて戻した。同じ参照を入れ直したときの差 #1953 は、比べ方を渡す口 with_identity で原典と同じにし、渡さないときに残る差はオーナーの承認（2026-12-07）で環境の違いとした（docs/pekko-differences.md）。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1977,6 +1961,7 @@ nodes:
       kind: auxiliary
       reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala
   name: actor-tests:BroadcastSpec
   kind: test

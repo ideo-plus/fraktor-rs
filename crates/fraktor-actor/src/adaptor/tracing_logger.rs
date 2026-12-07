@@ -18,7 +18,6 @@
 
 use std::any::type_name;
 use std::collections::BTreeMap;
-use std::fmt::Write;
 
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{MailboxRequirement, MailboxSemantics};
 use fraktor_actor_kernel::kernel::actor::logging::{
@@ -214,7 +213,7 @@ fn emit<'a>(level: Level, target: &str, mut fields: Vec<(&'a str, String)>, attr
     if !rest.is_empty() {
       rest.push(' ');
     }
-    write!(rest, "{name}={value}").expect("writing to a String cannot fail");
+    rest.push_str(&format!("{name}={value}"));
   }
   let values: [&str; tracing_callsites::FALLBACK_FIELDS.len()] = [&fields[0].1, target, &rest];
   tracing_callsites::fallback(level).dispatch(&values);

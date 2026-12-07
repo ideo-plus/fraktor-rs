@@ -36,7 +36,8 @@ use core::time::Duration;
 
 use serde::Deserialize;
 
-use super::super::RestartHistory;
+use fraktor_actor_kernel_domain::supervision::RestartHistory;
+
 use crate::kernel::supervision::RestartLimit;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -129,7 +130,7 @@ impl Replay {
     if let Some(delta) = action.strip_prefix("tick(").and_then(|rest| rest.strip_suffix(')')) {
       self.now += delta.parse::<u64>().expect("a tick names its seconds");
     } else if action == "crash" {
-      if self.history.request_permission(self.limit, self.window, Duration::from_secs(self.now)) {
+      if self.history.request_permission(self.limit.retry_limit(), self.window, Duration::from_secs(self.now)) {
         self.restarts += 1;
       } else {
         self.alive = false;
@@ -142,8 +143,8 @@ impl Replay {
 
   fn observe(&self) -> Observed {
     Observed {
-      count: self.history.count,
-      window_start: self.history.window_start.map(|start| start.as_secs()),
+      count: self.history.count(),
+      window_start: self.history.window_start().map(|start| start.as_secs()),
       alive: self.alive,
       restarts: self.restarts,
       stops: self.stops,

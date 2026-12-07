@@ -21,6 +21,8 @@ mod actor_name_arg_seal;
 #[cfg(feature = "blocking-api")]
 mod actor_system_blocking;
 mod actor_system_dispatchers;
+#[cfg(feature = "test-support")]
+mod actor_system_fsm_timers;
 mod actor_system_guardians;
 mod actor_system_selection;
 mod actor_system_value;
