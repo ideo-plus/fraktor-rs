@@ -464,7 +464,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 'LoggingTestKit（#1395）で、原典の12件を logging_test_kit_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が2つ残るので green にしない（docs/pekko-differences.md：LoggingEvent にスレッド名と時刻が無い #1219、trace が無い #1719）。'
+    reason: 'LoggingTestKit（#1395）で、原典の12件を logging_test_kit_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が1つ残るので green にしない（docs/pekko-differences.md：trace が無い #1719）。'
   needs:
     testkit: ['actor-test-kit', 'logging-test-kit', 'log-capturing']
     premise_flags: ['current-time-millis']
@@ -701,7 +701,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 'LoggingTestKit（#1395）で、原典の7件を test_appender_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が2つ残るので green にしない（docs/pekko-differences.md：LoggingEvent にスレッド名と時刻が無い #1219、trace が無い #1719）。'
+    reason: 'LoggingTestKit（#1395）で、原典の7件を test_appender_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が1つ残るので green にしない（docs/pekko-differences.md：trace が無い #1719）。'
   needs:
     testkit: ['actor-test-kit', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']

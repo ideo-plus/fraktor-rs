@@ -34,10 +34,9 @@ const SOURCE_KEY: &str = "pekkoSource";
 
 /// One log event, as a [`LoggingTestKit`](super::LoggingTestKit) matches it.
 ///
-/// Mirrors `org.apache.pekko.actor.testkit.typed.LoggingEvent`. Pekko adds
-/// the thread name and the wall-clock time of the event; the port leaves
-/// them out, as the kernel's `LogEvent` does, because no filter reads them.
-/// The cause is kept as the name and the type of the value the failure
+/// Mirrors `org.apache.pekko.actor.testkit.typed.LoggingEvent`. The thread
+/// name and the wall-clock time are `None` when the host cannot tell them,
+/// as the kernel's `LogEvent` answers. The cause is kept as the name and the type of the value the failure
 /// carried, which is what a filter compares where Pekko compares the class
 /// of the `Throwable`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +44,8 @@ pub struct LoggingEvent {
   level: LogLevel,
   message: String,
   logger_name: String,
+  thread_name: Option<String>,
+  time_stamp: Option<i64>,
   marker: Option<String>,
   cause_name: Option<String>,
   cause_type_id: Option<TypeId>,
@@ -62,6 +63,8 @@ impl LoggingEvent {
       level,
       message: message.into(),
       logger_name: logger_name.into(),
+      thread_name: None,
+      time_stamp: None,
       marker: None,
       cause_name: None,
       cause_type_id: None,
@@ -87,6 +90,21 @@ impl LoggingEvent {
   pub fn with_cause_named(mut self, cause_name: impl Into<String>) -> Self {
     self.cause_name = Some(cause_name.into());
     self.cause_type_id = None;
+    self
+  }
+
+  /// Returns this event logged on the thread named `thread_name`.
+  #[must_use]
+  pub fn with_thread_name(mut self, thread_name: impl Into<String>) -> Self {
+    self.thread_name = Some(thread_name.into());
+    self
+  }
+
+  /// Returns this event logged at `time_stamp`, the milliseconds since the
+  /// Unix epoch.
+  #[must_use]
+  pub const fn with_time_stamp(mut self, time_stamp: i64) -> Self {
+    self.time_stamp = Some(time_stamp);
     self
   }
 
@@ -125,6 +143,8 @@ impl LoggingEvent {
       level: event.level(),
       message: event.message().to_owned(),
       logger_name,
+      thread_name: event.thread_name().map(str::to_owned),
+      time_stamp: event.timestamp(),
       marker: event.marker_name().map(str::to_owned),
       cause_name: event.cause_name().map(str::to_owned),
       cause_type_id: event.cause_type_id(),
@@ -171,6 +191,18 @@ impl LoggingEvent {
   /// Returns the name of the logger that logged the event.
   pub fn logger_name(&self) -> &str {
     &self.logger_name
+  }
+
+  /// Returns the name of the thread the event was logged on, when the host
+  /// can tell it.
+  pub fn thread_name(&self) -> Option<&str> {
+    self.thread_name.as_deref()
+  }
+
+  /// Returns the milliseconds since the Unix epoch the event was logged at,
+  /// when the host has a wall clock.
+  pub const fn time_stamp(&self) -> Option<i64> {
+    self.time_stamp
   }
 
   /// Returns the name of the marker of the event, if it has one.

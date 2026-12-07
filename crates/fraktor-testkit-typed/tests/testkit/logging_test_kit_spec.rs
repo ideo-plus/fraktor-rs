@@ -16,11 +16,11 @@
 
 //! Ported from Pekko's `LoggingTestKitSpec` (v2.0.0,
 //! `actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/LoggingEventFilterSpec.scala`).
-//!
-//! The original builds its events with the thread name and the time of the
-//! test; the port's `LoggingEvent` has neither, as no filter reads them.
 
-use std::collections::BTreeMap;
+use std::{
+  collections::BTreeMap,
+  time::{SystemTime, UNIX_EPOCH},
+};
 
 use fraktor_actor_kernel::kernel::actor::logging::LogLevel;
 use fraktor_testkit_typed::logging_test_kit::{LoggingEvent, LoggingTestKit};
@@ -35,24 +35,33 @@ fn logger_name() -> &'static str {
   std::any::type_name::<LoggingEvent>()
 }
 
+/// An event logged now on this thread, as the original builds each one with
+/// `Thread.currentThread().getName` and `System.currentTimeMillis()`.
+fn event(level: LogLevel, message: &str) -> LoggingEvent {
+  let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after the epoch").as_millis();
+  LoggingEvent::new(level, logger_name(), message)
+    .with_thread_name(std::thread::current().name().unwrap_or_default())
+    .with_time_stamp(i64::try_from(now).expect("the time fits"))
+}
+
 fn error_no_cause() -> LoggingEvent {
-  LoggingEvent::new(LogLevel::Error, logger_name(), "this is an error")
+  event(LogLevel::Error, "this is an error")
 }
 
 fn error_with_cause<C: 'static>() -> LoggingEvent {
-  LoggingEvent::new(LogLevel::Error, logger_name(), "this is an error").with_cause::<C>()
+  event(LogLevel::Error, "this is an error").with_cause::<C>()
 }
 
 fn warning_no_cause() -> LoggingEvent {
-  LoggingEvent::new(LogLevel::Warning, logger_name(), "this is a warning")
+  event(LogLevel::Warning, "this is a warning")
 }
 
 fn warning_with_cause<C: 'static>() -> LoggingEvent {
-  LoggingEvent::new(LogLevel::Warning, logger_name(), "this is a warning").with_cause::<C>()
+  event(LogLevel::Warning, "this is a warning").with_cause::<C>()
 }
 
 fn warning_with_source(source: &str) -> LoggingEvent {
-  LoggingEvent::new(LogLevel::Warning, logger_name(), "this is a warning").with_mdc(mdc(&[("pekkoSource", source)]))
+  event(LogLevel::Warning, "this is a warning").with_mdc(mdc(&[("pekkoSource", source)]))
 }
 
 fn mdc(entries: &[(&str, &str)]) -> BTreeMap<String, String> {

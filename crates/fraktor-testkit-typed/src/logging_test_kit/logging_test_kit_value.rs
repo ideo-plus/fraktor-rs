@@ -66,6 +66,7 @@ pub struct LoggingTestKit {
   message_regex: Option<Regex>,
   cause: Option<CauseFilter>,
   hierarchy: CauseHierarchy,
+  typed_causes: Vec<(TypeId, &'static str)>,
   mdc: BTreeMap<String, String>,
   check_excess: bool,
   custom: Option<CustomPredicate>,
@@ -95,6 +96,7 @@ impl LoggingTestKit {
       message_regex: None,
       cause: None,
       hierarchy,
+      typed_causes: vec![(TypeId::of::<TestException>(), type_name::<TestException>())],
       mdc: BTreeMap::new(),
       check_excess: true,
       custom: None,
@@ -281,6 +283,20 @@ impl LoggingTestKit {
     self.hierarchy.declare_subclass(child, parent);
     self
   }
+  /// Returns this test kit knowing that a cause value of the type `C` is a
+  /// subclass of the cause named `parent`.
+  ///
+  /// The kernel names a cause value by its `Debug` text, so the link is kept
+  /// on the type: a named filter then accepts a cause of the type `C` as the
+  /// classic test kit's `declare_cause_subclass` would accept its name.
+  #[must_use]
+  pub fn with_cause_type_subclass<C: Any>(mut self, parent: impl Into<String>) -> Self {
+    self.hierarchy.declare_subclass(type_name::<C>(), parent);
+    if !self.typed_causes.iter().any(|(id, _)| *id == TypeId::of::<C>()) {
+      self.typed_causes.push((TypeId::of::<C>(), type_name::<C>()));
+    }
+    self
+  }
 
   /// Returns this test kit accepting only the events whose diagnostic context
   /// holds every entry of `mdc`.
@@ -329,7 +345,7 @@ impl LoggingTestKit {
       && self.source.as_deref().is_none_or(|source| source == event.source())
       && self.message_contains.as_deref().is_none_or(|text| event.message().contains(text))
       && self.message_regex.as_ref().is_none_or(|regex| regex.is_match(event.message()))
-      && self.cause.as_ref().is_none_or(|cause| cause.accepts(event, &self.hierarchy))
+      && self.cause.as_ref().is_none_or(|cause| cause.accepts(event, &self.hierarchy, &self.typed_causes))
       && self.mdc.iter().all(|(key, value)| event.mdc().get(key) == Some(value))
       && self.custom.as_ref().is_none_or(|test| test(event))
   }

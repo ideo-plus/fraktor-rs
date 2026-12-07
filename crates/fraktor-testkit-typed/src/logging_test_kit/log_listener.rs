@@ -113,15 +113,20 @@ impl LogListener {
 
   /// Disarms `filter`, and stops the listener when it was the last.
   pub(crate) fn disarm(self: &Arc<Self>, filter: &Arc<ArmedFilter>) {
-    let removed = {
+    let (removed_filter, removed_listener) = {
       let mut listeners = Self::listeners();
-      if self.state.remove(filter) {
+      let (removed_filter, empty) = self.state.remove(filter);
+      let removed_listener = if empty {
         listeners.iter().position(|listener| Arc::ptr_eq(listener, self)).map(|position| listeners.remove(position))
       } else {
         None
-      }
+      };
+      (removed_filter, removed_listener)
     };
-    if let Some(removed) = removed {
+    // Both are dropped with no lock held: a predicate may log or start
+    // another `expect` when it is dropped.
+    drop(removed_filter);
+    if let Some(removed) = removed_listener {
       removed.stop();
     }
   }

@@ -45,10 +45,25 @@ pub(crate) enum CauseFilter {
 
 impl CauseFilter {
   /// Returns whether `event` has a cause that this filter accepts.
-  pub(crate) fn accepts(&self, event: &LoggingEvent, hierarchy: &CauseHierarchy) -> bool {
+  ///
+  /// A named filter compares the cause's name and, for a cause whose type is
+  /// in `typed_causes`, that type's name: the kernel names a cause value by
+  /// its `Debug` text, which is not the name its type has in `hierarchy`.
+  pub(crate) fn accepts(
+    &self,
+    event: &LoggingEvent,
+    hierarchy: &CauseHierarchy,
+    typed_causes: &[(TypeId, &'static str)],
+  ) -> bool {
     match self {
       | Self::Type { id, .. } => event.cause_type_id() == Some(*id),
-      | Self::Named(name) => event.cause_name().is_some_and(|actual| hierarchy.is_instance(actual, name)),
+      | Self::Named(name) => {
+        let type_name = event
+          .cause_type_id()
+          .and_then(|id| typed_causes.iter().find(|(typed, _)| *typed == id).map(|(_, type_name)| *type_name));
+        event.cause_name().is_some_and(|actual| hierarchy.is_instance(actual, name))
+          || type_name.is_some_and(|actual| hierarchy.is_instance(actual, name))
+      },
     }
   }
 }

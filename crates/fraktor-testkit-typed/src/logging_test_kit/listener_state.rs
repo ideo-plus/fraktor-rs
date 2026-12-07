@@ -53,20 +53,16 @@ impl ListenerState {
     self.filters().insert(0, filter);
   }
 
-  /// Disarms the first armed `filter`, and returns whether no filter is left.
+  /// Disarms the first armed `filter`, and returns it with whether no filter
+  /// is left.
   ///
-  /// Mirrors `TestAppender.removeTestFilter`.
-  pub(crate) fn remove(&self, filter: &Arc<ArmedFilter>) -> bool {
-    let (removed, empty) = {
-      let mut filters = self.filters();
-      let removed =
-        filters.iter().position(|armed| Arc::ptr_eq(armed, filter)).map(|position| filters.remove(position));
-      (removed, filters.is_empty())
-    };
-    // The filter is dropped with no lock held, as its predicate may run code
-    // when it is dropped.
-    drop(removed);
-    empty
+  /// Mirrors `TestAppender.removeTestFilter`. The caller drops the returned
+  /// filter once it holds no lock, as its predicate may run code when it is
+  /// dropped.
+  pub(crate) fn remove(&self, filter: &Arc<ArmedFilter>) -> (Option<Arc<ArmedFilter>>, bool) {
+    let mut filters = self.filters();
+    let removed = filters.iter().position(|armed| Arc::ptr_eq(armed, filter)).map(|position| filters.remove(position));
+    (removed, filters.is_empty())
   }
 
   /// Handles one message the listener received.

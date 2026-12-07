@@ -304,3 +304,53 @@ fn dead_letters_match_the_logging_of_dead_letters() {
   LoggingTestKit::dead_letters().expect(kit.system(), || actor.tell(String::from("late")));
   kit.shutdown_test_kit();
 }
+
+#[derive(Debug)]
+struct MyFailure;
+
+#[test]
+fn a_cause_name_matches_a_logged_cause_value_of_a_subclass_type() {
+  let mut kit = ActorTestKit::new("LoggingTestKitTypedSubclass");
+  let log = fraktor_actor_kernel::kernel::actor::logging::LogPublisher::new(
+    &kit.system().classic().event_stream(),
+    "src",
+    fraktor_actor_kernel::kernel::actor::logging::LogClass::new(0),
+  );
+  let no_args: &[&str] = &[];
+  LoggingTestKit::error_cause_named("RuntimeException").expect(kit.system(), || {
+    log.error(Arc::new(TestException::new("boom")), "err", no_args);
+  });
+  let mine = LoggingEvent::new(LogLevel::Error, "x", "boom").with_cause::<MyFailure>();
+  assert!(!LoggingTestKit::error_cause_named("IllegalStateException").matches(&mine));
+  assert!(LoggingTestKit::error_cause_named("RuntimeException")
+    .with_cause_type_subclass::<MyFailure>("IllegalStateException")
+    .matches(&mine));
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn a_warning_cause_matches_by_its_type() {
+  let mut kit = ActorTestKit::new("LoggingTestKitWarningCause");
+  let stream = kit.system().classic().event_stream();
+  LoggingTestKit::warn_cause::<TestException>().expect(kit.system(), || {
+    stream.publish(Warning::with_cause(
+      TestException::new("boom"),
+      String::from("src"),
+      0,
+      "careful",
+      Default::default(),
+    ));
+    stream.publish(Warning::with_cause(MyFailure, String::from("src"), 0, "careful", Default::default()));
+    stream.publish(Warning::new(String::from("src"), 0, "careful"));
+  });
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn converts_the_thread_name_and_the_time_of_a_kernel_event() {
+  let warning = Warning::new(String::from("src"), 0, "careful");
+  let event = LoggingEvent::from_log_event(&warning);
+  assert_eq!(event.thread_name(), fraktor_actor_kernel::kernel::actor::logging::LogEvent::thread_name(&warning));
+  assert_eq!(event.time_stamp(), fraktor_actor_kernel::kernel::actor::logging::LogEvent::timestamp(&warning));
+  assert!(event.time_stamp().is_some(), "the std host has a wall clock");
+}
