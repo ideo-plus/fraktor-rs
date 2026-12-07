@@ -66,7 +66,7 @@ struct StepResizer;
 
 impl Resizer for StepResizer {
   fn is_time_for_resize(&self, message_counter: u64) -> bool {
-    message_counter % 2 == 0
+    message_counter.is_multiple_of(2)
   }
 
   fn resize(&self, current_routees: &[Routee]) -> i32 {
