@@ -14,6 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
+//! default one, whose mailbox runs when the test drives the system: Pekko keeps
+//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
+//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+//! calling-thread dispatcher, handles a message on the sender's thread (#259);
+//! the same invariants of that default are not yet modelled or replayed here,
+//! and #1972 rewrites them.
+//!
 //! `TestFsmRef` reads while the machine waits for its parent's decision on
 //! a failure.
 //!
@@ -42,6 +50,7 @@ use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmStopReason, FsmView, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -138,7 +147,7 @@ impl HeldDecision {
     let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let machine_raised = raised.clone();
     let factory = move || failing_fsm(generations.fetch_add(1, Ordering::Relaxed) + 1, machine_raised.clone());
-    let fsm = TestFsmRef::with_supervisor(spec.system_mut(), factory, &parent);
+    let fsm = TestFsmRef::with_supervisor_and_dispatcher(spec.system_mut(), factory, &parent, DEFAULT_DISPATCHER_ID);
     let dead_letters = spec.system().dead_letters();
     fsm.tell("advance", dead_letters.clone());
     spec.system_mut().run_until_idle();
@@ -715,7 +724,7 @@ impl WaitingDecision {
     let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (machine_generations, machine_raised) = (generations.clone(), raised.clone());
     let factory = move || failing_fsm(machine_generations.fetch_add(1, Ordering::Relaxed) + 1, machine_raised.clone());
-    let fsm = TestFsmRef::with_supervisor(spec.system_mut(), factory, &parent);
+    let fsm = TestFsmRef::with_supervisor_and_dispatcher(spec.system_mut(), factory, &parent, DEFAULT_DISPATCHER_ID);
     let (child, calling_thread_child) = match kind {
       | ChildKind::Plain => {
         let strategy = SupervisorStrategy::one_for_one(10).with_logging_enabled(false);

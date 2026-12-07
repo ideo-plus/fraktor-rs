@@ -14,6 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
+//! default one, whose mailbox runs when the test drives the system: Pekko keeps
+//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
+//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+//! calling-thread dispatcher, handles a message on the sender's thread (#259);
+//! the same invariants of that default are not yet modelled or replayed here,
+//! and #1972 rewrites them.
+//!
 //! Replays fixed traces of `specs/test_fsm_ref_decision.qnt` against a real `TestFsmRef`.
 //!
 //! The model says what Pekko's `TestFSMRef` observes while a failed
@@ -43,6 +51,7 @@ use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -139,7 +148,7 @@ impl World {
     let generations = Arc::new(AtomicUsize::new(0));
     let machine_generations = generations.clone();
     let factory = move || failing_fsm(machine_generations.fetch_add(1, Ordering::Relaxed) + 1);
-    let fsm = TestFsmRef::with_supervisor(spec.system_mut(), factory, &parent);
+    let fsm = TestFsmRef::with_supervisor_and_dispatcher(spec.system_mut(), factory, &parent, DEFAULT_DISPATCHER_ID);
     let (child, calling_thread_child) = if calling_thread_child {
       let child = TestFsmRef::with_supervisor(spec.system_mut(), idle_fsm, &fsm.actor_ref());
       (child.actor_ref(), Some(child))

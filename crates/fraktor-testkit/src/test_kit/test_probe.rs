@@ -74,7 +74,7 @@ impl TestProbe {
   }
 
   fn with_settings_and_name(system: &mut ActorSystem, settings: TestKitSettings, name: &str) -> Self {
-    let base = TestKitBase::new(system.downgrade(), settings, Some(name));
+    let base = TestKitBase::new(system, settings, Some(name));
     Self { base }
   }
 

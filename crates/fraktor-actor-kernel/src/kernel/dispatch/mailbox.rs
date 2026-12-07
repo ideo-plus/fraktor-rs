@@ -264,8 +264,7 @@ impl<C: MailboxCell> Mailbox<C> {
     self
   }
 
-  /// Attaches the system-wide reservation tracker to this mailbox at actor
-  /// creation time.
+  /// Attaches the system-wide reservation tracker to this mailbox at actor creation time.
   pub(crate) fn with_reservations(mut self, reservations: Arc<ReservationTracker>) -> Self {
     self.reservations = Some(reservations);
     self
@@ -629,14 +628,12 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 
   /// Takes one from the suspend count, stopping at zero, and returns whether
-  /// the mailbox is no longer suspended. Only the thread that runs the actor
-  /// calls it.
+  /// the mailbox is no longer suspended. Only the actor's running thread calls it.
   pub(crate) fn resume(&self) -> bool {
     self.status.resume()
   }
 
-  /// Marks whether this mailbox is backed by a logger queue whose drained
-  /// messages flush to the event sink on close instead of dead letters.
+  /// Marks a logger queue, whose drained messages flush to the event sink on close.
   pub(crate) fn with_logger_queue(mut self, is_logger_queue: bool) -> Self {
     self.is_logger_queue = is_logger_queue;
     self
@@ -659,12 +656,16 @@ impl<C: MailboxCell> Mailbox<C> {
     self
   }
 
-  /// The mailbox, run on the executor `slot` of its system's pools, which
-  /// is its own and is shut down when it closes (`PinnedDispatcher`).
+  /// The mailbox, on its own executor `slot` of the pools, shut down when it closes (`PinnedDispatcher`).
   pub(crate) fn with_pinned_slot(mut self, slot: usize) -> Self {
     self.pool_slot = Some(slot);
     self.pinned = true;
     self
+  }
+
+  /// Returns whether a run goes on the thread that reserves it (#259).
+  pub(crate) fn runs_on_calling_thread(&self) -> bool {
+    self.limits.runs_on_calling_thread()
   }
 
   /// Returns the executor of the system's pools this mailbox runs on.
@@ -677,10 +678,9 @@ impl<C: MailboxCell> Mailbox<C> {
     self.has_bounded_deque
   }
 
-  /// Closes the mailbox and returns what it held: the normal messages (none
-  /// when the queue is shared), the system messages in order, and the parked
-  /// cell if it was in its slot. The caller routes or drops them outside every
-  /// lock. Closing a closed mailbox returns empty.
+  /// Closes the mailbox and returns what it held: the normal messages (none when the queue is
+  /// shared), the system messages in order, and the parked cell if it was in its slot. The
+  /// caller routes or drops them outside every lock. Closing a closed mailbox returns empty.
   pub(crate) fn close(&self) -> CloseDrain<C> {
     // Draining inside the gate means that nobody sees the mailbox closed
     // with messages or a cell still in its slot, and that a second `close`

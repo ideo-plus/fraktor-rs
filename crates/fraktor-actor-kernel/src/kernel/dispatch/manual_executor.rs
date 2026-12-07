@@ -25,6 +25,7 @@ use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
+use crate::kernel::dispatch::CallingThreadRunner;
 use crate::kernel::dispatch::DispatcherPool;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
@@ -65,6 +66,10 @@ pub(crate) struct ManualExecutor<C> {
   /// by a ticket on its dispatcher's executor; a caller that drives the
   /// system by hand runs only the tasks of no executor.
   pool: spin::Once<DispatcherPool>,
+  /// Runs a run of a calling-thread mailbox on the thread that reserved it,
+  /// or hands it back when that thread cannot hold the system's permit
+  /// (#259).
+  calling_thread: spin::Once<CallingThreadRunner<C>>,
 }
 
 impl<C: MailboxCell> ManualExecutor<C> {
@@ -84,7 +89,13 @@ impl<C: MailboxCell> ManualExecutor<C> {
       #[cfg(feature = "blocking-api")]
       dead_letters: Weak::new(),
       pool: spin::Once::new(),
+      calling_thread: spin::Once::new(),
     }
+  }
+
+  /// Runs the runs of calling-thread mailboxes through `runner` from now on.
+  pub(crate) fn install_calling_thread(&self, runner: CallingThreadRunner<C>) {
+    self.calling_thread.call_once(|| runner);
   }
 
   /// Runs the tasks on the executors of `pool` from now on.
@@ -190,7 +201,26 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// The closed check is inside the lock: a stop closes the mailbox and then
   /// takes its runs under the same lock, so a run reserved before the close
   /// and handed over after it cannot stay behind.
+  ///
+  /// A run of a calling-thread mailbox goes on this thread instead, when it
+  /// can hold the system's permit (`CallingThreadDispatcher.dispatch`,
+  /// `CallingThreadDispatcher.scala:232-246`); a send from inside the
+  /// actor's own run never gets here, because that run holds the mailbox's
+  /// scheduled bit. When another thread holds the permit, the run is queued
+  /// and that thread runs it (#1831).
   pub(crate) fn submit(&self, task: ManualTask<C>) {
+    let task = match (task, self.calling_thread.get()) {
+      // A direct receive (`TestActorRef.receive`) has the cell out on this
+      // thread; its run is queued, and the direct receive schedules the
+      // mailbox again once it puts the cell back.
+      | (ManualTask::Run(run), Some(runner)) if run.mailbox().runs_on_calling_thread() && run.mailbox().has_cell() => {
+        match runner.run(run) {
+          | Some(run) => ManualTask::Run(run),
+          | None => return,
+        }
+      },
+      | (task, _) => task,
+    };
     self.enqueue(task, false);
   }
 

@@ -287,6 +287,7 @@ bounded のキューが満杯で、push の待ち時間だけ待つとき（`Blo
   `None` を見つけ、誤った I1 の panic になるからである。guard がセルを戻すときも、上の `Drop` の決まりに従い、ロックの
   中では戻すだけにする
 - CallingThread（段 7b）は、同じスレッドの再入を、セルを取り出す前に thread-local の「処理中」の印で見分け、後回しにする。
+  （#259 で改めた：再入は、実行中の run が持つメールボックスの scheduled の bit で後回しになり、別の印は要らない。§11.15）
   取り出したあとで見分けると、取り出せないことが I1 の panic と区別できない
 
 **ロックの順序**：
@@ -374,7 +375,7 @@ ref と配送の経路に Arc が入る。所有権モデルのスパイクで�
 | fork-join 相当 | 上と同じ実行器で、スレッドの数を `scaled_pool_size` で決める。work stealing はしない（§1.3） | `ForkJoinExecutorConfigurator.scala` |
 | Pinned | アクターごとに dispatcher を 1 つ作る。throughput は `u32::MAX`、期限なし、スレッドは 1 本 | `PinnedDispatcher.scala` |
 | Balancing | team の全員が 1 本の `MessageQueue` を共有する。`dispatch` は共有のキューに積み、宛先のメールボックスを予約し、だめなら team のほかの 1 人を予約する（teamWork） | `BalancingDispatcher.scala:106-125` |
-| CallingThread | testkit に置く。送った側のスレッドで、そのまま処理する。そのスレッドがすでにそのアクターを処理中なら、終わってから処理する | testkit の `CallingThreadDispatcher.scala` |
+| CallingThread | 送った側のスレッドで、そのまま処理する。そのスレッドがすでにそのアクターを処理中なら、終わってから処理する。配送は段 6 より先に #259 で入れる（§11.15） | testkit の `CallingThreadDispatcher.scala` |
 | Manual（fraktor 独自） | `ManualExecutor`。テストのスレッドが `run_one`／`run_until_idle` で回す。`ActorSystem::new` の既定 | なし（今の G0b の回し方の後継） |
 
 1 回の実行（Pekko `Mailbox.run`、`Mailbox.scala:262`）は次の順に進む。
@@ -747,7 +748,7 @@ API 3 つと単体テスト、8 ファイル）を 2 とする。どの段も、
 | 4 | アクターの間の操作を system message に（3 つに分ける） | 4a：生成と停止（Create、Terminate、子の名前、T1〜T5、閉じるときの dead letters）。4b：失敗と監督（Failed、Suspend、Resume、Recreate、all-for-one）。4c：DeathWatch と終了の通知、stop-and-reply、stash。文脈から `&mut Executor` を外し、自分のセルとシステム全体の共有の表を借りる形にする。共有の表は §3.2 のロックの決まりに従う | 各段で既存のテストのすべてが通る（洗い出しの一覧で決めた直しを含む）。4a で `actor_termination.qnt` を足す。§7.5 の S1〜S4 を測って報告する | 5、5、3 |
 | 5 | std のスレッドプール | `ThreadPoolExecutor`、fork-join 相当の並列度、Pinned、`Dispatchers` の登録表、スレッドの名前、std のロック、`BlockingBoundedQueue`、dispatcher ごとのメールボックスの種類、プールが数える「同時に実行中のメールボックスの最大数」（ConsistencySpec の記録に使う。§8）。`execute` が断られたときの扱い（§3.5）。実装の前に、`mailbox_scheduling.qnt` に `reject` と I15 を足す（再レビュー L4） | §7.3 の P4（stress）。§7.5 の S1〜S7 と P1〜P3 を測って報告する（スレッドをまたぐ `tell`、アクターの数を増やした場合。設計レビュー L1）。ConsistencySpec（#235）、DispatcherActorsSpec、PinnedActorSpec、DispatcherActorSpec が移植できる状態 | 5 |
 | 6 | dispatcher の寿命 | 住人の数、自動停止と作り直し、システムの終了で全部を止める（T6〜T11）、観測口、dispatcher でクロージャを実行する口、外からの suspend／resume、kernel の `Scheduler` の port（停止の猶予を数える。設計レビュー L4） | `dispatcher_lifecycle.qnt`（断られたあとで bit を下ろさない誤りを負の対照に含む）。DispatcherShutdownSpec、DispatcherModelSpec が移植できる状態 | 3 |
-| 7 | Balancing と CallingThread | 7a：Balancing（共有のキュー、teamWork）と `balancing_team.qnt`。7b：testkit の `CallingThreadDispatcher` | BalancingDispatcherSpec、BalancingDispatcherModelSpec、CallingThreadDispatcherModelSpec が移植できる状態 | 3、3 |
+| 7 | Balancing と CallingThread | 7a：Balancing（共有のキュー、teamWork）と `balancing_team.qnt`。7b：testkit の `CallingThreadDispatcher`（配送は段 6 より先に #259 で入れる。§11.15） | BalancingDispatcherSpec、BalancingDispatcherModelSpec、CallingThreadDispatcherModelSpec が移植できる状態 | 3、3 |
 | 8 | 後始末 | 使われなくなった `ShardQueue` と、`ShardBoundary` の役目の整理。文書の更新 | 既存のテストのすべてが通る | 2 |
 
 最初の段（段 1）だけで、既存の挙動を変えずに Send にするところまで進む。試作で、その形の変更が既存のテストを書き換えなしで
@@ -6987,3 +6988,90 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 - Pinned の実行器は、作るときに 1 本のスレッドにする（`DispatcherExecutorFactory::create_pinned`。原典の `PinnedDispatcher` が
   `corePoolSize` と `maxPoolSize` を 1 にするのに当たる）。mailbox ができる前の失敗と、表に載らずに捨てる routee の mailbox でも、
   その実行器を止める
+
+### 11.15 段 7b の配送を段 6 より先に入れる（[Issue #259](https://github.com/ideo-plus/fraktor-rs/issues/259)）
+
+元帥の可否（2026-12-07、可）により、段 7b のうち CallingThread の配送だけを、段 6（#257）より先に入れる。寿命（住人の数、自動停止、作り直し、システムの終了で止める）は #257 に残す。独立レビューの担当は立てない（オーナー 2026-12-03）。代わりに、下の Quint の確かめを書く。仕様は `crates/fraktor-actor/specs/calling_thread_dispatch.qnt`。
+
+#### 配送が寿命に頼らないこと
+
+原典の `CallingThreadDispatcher`（Pekko v2.0.0 `testkit/src/main/scala/org/apache/pekko/testkit/CallingThreadDispatcher.scala`）の寿命の口は、どれも配送に関わらない。
+
+- `shutdown(): Unit = {}`（:172）：何もしない。`shutdownTimeout`（:181）を読む場所も無い。
+- `registerForExecution` は常に `false`（:176-179）：スレッドプールに予約しない。段 6 の住人の数と自動停止は、予約の数を数える仕組みなので、CallingThread では動かない。
+- `register`（:183-191）は `super.register` のあと `runQueue` を呼ぶ。生成の system message を、生成した側のスレッドで処理するだけで、これは下の配送の道そのものである。
+- `unregister`（:193-200）は、スレッドごとのキューの表（`CallingThreadDispatcherQueues`、:53-134）から外す。fraktor はキューをスレッドごとに分けない（下の対応表）ので、外すものが無い。
+
+#### 原典の3つの場面と、fraktor の形
+
+| 場面 | 原典 | fraktor（#259） |
+| --- | --- | --- |
+| 1 送り手のスレッドで処理する | `dispatch`（:232-246）が積み、`suspendSwitch.fold` で止まっていなければ `runQueue`（:258-338）。`process`（:279-306）が system message をすべて処理し（:282）、通常のメッセージを 1 件ずつ、キューが空になるまで処理する（throughput は 0、:174） | CallingThread のメールボックスの `schedule` は、予約に勝ったら、`ManualTask::Run` を積む代わりに、送り手のスレッドで系の実行の許可を取り（外側で持っていれば使い回す）、その場で run を回し尽くす。1 回の run は空になるか止まるまで処理する |
+| 1' 別のスレッドから届いた tell | アクターが別のスレッドで処理中なら、`ctdLock.tryLock(50ms)` で待ってから回す（:310-336）。処理中でなければ、届いたスレッドが自分で回す | 許可が空いていれば、届いたスレッドが自分で回す（原典と同じ）。許可を別のスレッドが持つときは、待たずに `ManualTask::Run` を積んで戻り、許可を持つスレッドが後で回す。待つと、届いたスレッドを join で待つ中継のアクター（#1257）と止め合う。系に入ると #1257 の失敗になる。**この場合だけ原典と違う**（下の「残るずれ」） |
+| 2 処理中の再入 | 同じスレッドがすでに回しているなら（`ctdLock.isHeldByCurrentThread`、:310）積むだけで、上の呼び出しが受信から戻ったあとに処理する（クラスの説明、:140-161） | 実行中の run がメールボックスの scheduled の bit を持つので、再入の送りは予約に負けて積むだけになり、外側の run が受信から戻ったあとに取る。スレッドごとの印は要らない（§3.2 の改め） |
+| 3 suspend 中のアクターへの tell | `suspendSwitch` が入っていれば積むだけ（:236-242）。`resume`（:209-221）が、ほかのスレッドのキューを集め（:214）、再開したスレッドで回す | suspend と resume は system message で届く。suspended のメールボックスは予約されないので、送りは積むだけになる。resume を送ったスレッドが（場面 1 の道で）run を回し、積まれたものを処理する |
+
+スレッドごとのキュー（`CallingThreadMailbox.q`、:356-362、`gatherFromAllOtherQueues`、:117-133）は写さない。fraktor のメールボックスはキューを 1 本持ち、どのスレッドから積んでも同じ run が取る。原典がスレッドごとに分けるのは、スレッドごとに処理を閉じるためで、`gather` はその分かれを resume で 1 本に戻している。1 本のキューでは同じ送り手の順が保たれ、resume で戻すものが無い。
+
+#### この段で写すものと、#257 に残すもの
+
+| 写す（#259） | #257 に残す |
+| --- | --- |
+| 場面 1・1'・2・3 の配送。`register` の生成の処理（場面 1 の道で起きる） | dispatcher の住人の数・自動停止・作り直し・システムの終了で止める口。CallingThread では何もしない（:172・:176-179）ので、#257 が入っても配送の振る舞いは変わらない |
+| testkit の test actor（#1213）と `TestActorRef`・`TestFsmRef` を CallingThread の dispatcher に載せる | `CallingThreadDispatcherModelSpec`（`ActorModelSpec` の共通のケース。dispatcher の stops・registers の数を数える口が要る、§8 の表） |
+
+#### 別のスレッドの CallingThread の run が許可を持つ間の待ち（中将の判断、案A）
+
+送り手のスレッドが許可を取って run を回す間に、ほかのスレッドが系を駆動すると、DispatcherPrerequisites の無い系では `Executor::lend` が「already borrowed」で panic していた（`crates/fraktor-actor/tests/calling_thread_drive_test.rs` が示す）。原典はアクターごとのロック（`ctdLock`、:310-336）を待ち、ほかの仕事を動かすスレッドは失敗しない。
+
+- `Executor::try_lend_calling_thread` が、許可を新しく取る CallingThread の run を `GatedExecutor::enter_calling_thread_run` で印す。印は許可より長く持ち、印が下りたときには許可は返っている。
+- 待ちの無い系の `take_permit` は、印が立っている間だけ、許可が空くまで待つ（`take_refusing_permit`）。待つのは、名前の付いた文脈で、ほかに待たれる許可を持たない呼び出しだけ（W1）。印の run を持つ文脈は、待たれる許可を持つ文脈として `WAITING_HOLDS` に数え、ほかの系で待たずに断られる。同じスレッドの再入と、印の無い同時の使用は、今までどおり「already borrowed」で見つける（`kernel/sync.rs` は変えない）。
+- 止まり合い：許可を持つ側（送り手のスレッドの run）が、待つ側の進みを待つ kernel の道は無い。run の中の系への呼び出しは同じ文脈なので許可を使い回し、ほかの系の印の run とは W1 で互いに断る。利用者の受信が、待つスレッドの次の手を待つ場合は止まり合うが、原典で `ctdLock` を待つスレッドの次の手を待つ場合と同じである。
+- 仕様：`crates/fraktor-actor/specs/execution_permit.qnt` に `ctOwner`（印の run の持ち主）と `callCallingThread` を足し、印の間の呼び出しが待つこと（`callingThreadRunIsWaitedFor`）、印の持ち主が許可の持ち主であること（`ctOwnerHolds`）、待ちの輪が無いこと（既存の `noWaitCycle`・`waiterHoldsNothing` を印の許可に広げた）を不変条件にした。負の対照は、印を見ずに断る版（`refuses-calling-thread-waiter`）と、印の run が許可を待つ者に渡さず空ける版（`calling-thread-run-leaves-it-free`）で、kernel の MBT（`execution_permit_mbt_test.rs`）の再生が退ける。
+- 待ちは系全体の許可を待つので、原典がそのアクターだけを待つのと違う。これは #1831 の行に含める（#1224 で戻す）。
+
+#### 残るずれ（`docs/pekko-differences.md` に書く）
+
+- 場面 1'：許可を別のスレッドが持つ間に届いた tell は、届いたスレッドで処理されず、許可を持つスレッドが後で処理する。原典は届いたスレッドで処理する（:310-336）。系に許可が 1 つしか無い所有権の決め（`docs/decisions/ownership-model-arc-overhead.md`）から来る。#1831 で追い、#259 の実装 PR で行を足す。戻す段は #1224（#234 段5c：系の permit をなくす）。台帳ではその行に当たるノードを移植済みに数えない。
+- `CallingThreadDispatcherModelSpec` は #257 の口が入るまで移さない。台帳ではそのノードを移植済みに数えない。
+
+#### 行103・行186 を閉じる条件
+
+- 行103：`TestFSMRefSpec` の「allow access to state data」（`TestFSMRefSpec.scala:38-40`）が、`tell` の後の `settle` なしで通る（Neon の RED、`crates/fraktor-testkit/tests/test_fsm_ref_spec.rs` の `allows_access_to_state_data`）。
+- 行186：test actor を CallingThread の dispatcher に載せ、`TestProbeSpec` の「reply to futures」（:32-39）・「reply to messages」（:41-48）・「properly send and reply to messages」（:50-57）が `expect_msg_within(0, ..)` のまま、時間切れの settle に頼らずに通る。AutoPilot が `tell` から戻る前に走ることを、送った直後に AutoPilot の副作用を読む試験で確かめる。
+- testkit の dispatcher（`pekko.test.calling-thread-dispatcher`）を定義しない系（`FraktorSpec` を使わない `ActorSystem::new`）では、test actor は既定の dispatcher で動き、時間切れの待ちが系を settle する（#1213 の形）。原典では testkit の `reference.conf` が常にこの dispatcher を定義するので、定義の無い系で `TestKit` を使えない（`Dispatcher [pekko.test.calling-thread-dispatcher] not configured`）。fraktor はこの場合も動く拡張で、定義のある系の振る舞いは原典と同じ。
+- 場面 2・3 は、本物のアクターで、受信の中で自分に送ったメッセージが送ったあとに処理されることと、suspend 中に送ったメッセージが resume を送ったスレッドで処理されることを試験で確かめる。場面 1' は、#1257 の中継のアクターの形で、送り手が失敗せず、許可を持つスレッドの後の run で処理されることを確かめる。
+
+#### Quint の確かめ（`calling_thread_dispatch.qnt`）
+
+1. **壊すと不変条件が破れる。** 設計が避ける誤りを mode にし、`run` で1つずつ破れを示す（`quint test` で 9 件通過）。
+
+   | mode | 誤り | 破れる不変条件 | run |
+   | --- | --- | --- | --- |
+   | `AlwaysSubmit` | 送りが積むだけで、送り手が回せても回さない（#259 の前の振る舞い） | `deferredOnlyWhenPermitTaken` | `bugAlwaysSubmitTest` |
+   | `NestedRun` | 再入の送りが、受信の中でアクターをもう一度回す | `echoAfterItsSender` | `bugNestedRunTest` |
+   | `RunWhileSuspended` | suspend 中の送りがアクターを回す | `nothingWhileSuspended` | `bugRunWhileSuspendedTest` |
+   | `ResumeIdle` | resume が積まれたものを回さない（原典の :217-218 を落とす） | `noStrandedMessages` | `bugResumeIdleTest` |
+   | `SenderEnters` | 許可を持たない送り手が系に入って失敗する（**過去の bug #1257 の持ち込み**） | `senderNeverFails` | `bugSenderEntersTest` |
+
+2. **すべての遷移に届く。** `quint run --mbt --max-steps 12 --n-traces 3000` の `mbt::actionTaken` を数え、`holdPermit`・`releasePermit`・`send`・`drive`・`process`・`finishRun`・`suspend`・`resume`・`idle` がどれも 500 回以上起きた（2026-12-07）。
+3. **状態と action と、本番の関数の対応表。**
+
+   | 仕様 | 本番（#259 で足すもの・使うもの） |
+   | --- | --- |
+   | `outerHolder` | `GatedExecutor` の許可の持ち主（`Executor::lend`・`try_lend`、外側で持つスレッドの使い回し） |
+   | `runner`・`scheduled` | メールボックスの run とセルの取り出し、`MailboxStatus` の scheduled の bit（`Mailbox::try_schedule`） |
+   | `submitted`・`drive` | `ManualTask::Run` を `ManualExecutor::submit` に積むことと、`run_one`・`run_until_idle` がそれを回すこと |
+   | `send` | `ActorRef::send_message` → `Mailbox::send` → `Mailbox::schedule`。CallingThread のときの分かれ道を足す |
+   | `process`・`finishRun` | run の 1 件の `invoke` と、`set_as_idle` |
+   | `suspend`・`resume` | system message の `Suspend`・`Resume`（場面 3） |
+   | `queue`・`processed` | メールボックスのキューと、再生の試験が記録する受信の順 |
+   | `senderFailed` | 送り手のスレッドの panic（#1257 の再生の `senderFailed` と同じ） |
+
+4. **検査の大きさと、見られないもの。** `quint verify --max-steps 8` と `quint run --max-steps 12 --max-samples 3000` で違反なし。スレッドは2本、外から送るのは3通まで。見られないもの：3本以上のスレッド、bounded のキューが満ちる場合、system message の種類ごとの順（`mailbox_scheduling.qnt` が見る）、停止と閉じたメールボックス（`mailbox_close_drain.qnt`）、許可を待つ（#256 の `take_permit`）系の公平さ。
+5. **原典の振る舞いとの対応（仕様の漏れの確かめ）。** 上の「原典の3つの場面」の表の行ごとに、仕様の action と不変条件が1つ以上ある：場面 1 は `send` の回す枝と `syncSendIsProcessed`・`sendRunsOnTheSenderTest`、1' は `holdPermit` と `deferredOnlyWhenPermitTaken`・`sendFromAnotherThreadWhilePermitTakenTest`、2 は `process` の echo と `echoAfterItsSender`・`reentrantSendIsDeferredTest`、3 は `suspend`・`resume` と `nothingWhileSuspended`・`noStrandedMessages`・`suspendedSendRunsOnResumeTest`。
+6. **過去の bug の持ち込み。** #1257（許可を持たない送り手が系に入って失敗する）を `SenderEnters` として持ち込み、`senderNeverFails` が破れる（上の表）。
+
+#### 実装の順と、重なる PR
+
+実装は `executor/executor_value.rs`（run を回す口）と `dispatch/mailbox.rs`（`schedule` の分かれ道）に触る。#1820（#256 段5a-3）と #1741（#1286 の段）が `executor_value.rs` を変えるので、両方のマージ後の main の上で作る。MBT は `calling_thread_dispatch.qnt` の run を本物のアクターと2本のスレッドで再生し、上の5つの mode の負の対照を Rust の再生が退けることを同じ PR に入れる。

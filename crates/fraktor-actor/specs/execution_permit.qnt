@@ -29,6 +29,15 @@
 // frames on the stack. Two threads and two
 // systems are the least that show a refusal and a call through another
 // system, and three frames the least that show both inside one stack.
+//
+// The PR's Quint Verify explores 3 steps (`quint-verify/execution_permit.json`,
+// #259): with the calling-thread run of #259 the state space grew, and 4 steps
+// took 175 s against 47 s before. What only 4 or more steps reach is left to
+// the full verification (5 steps) and to `quint run`: for example a thread
+// whose calling-thread run holds one permit, takes a second on a pool, sleeps
+// in it, and has another thread wait for the first (the counterexample that
+// fixed `canSleep`, `bugSleepIgnoringCallingThreadTest`). The runs
+// `withinThreeSteps*Test` show every action of `step` within 3 steps.
 module execution_permit {
   // Threads and systems are 1 and 2; 0 is "none" for the owner.
   pure val threads = Set(1, 2)
@@ -53,6 +62,12 @@ module execution_permit {
   // A caller that waits for work without holding the permit
   // (`await_envelope`, #256), and its waking.
   pure val SLEPT = 9
+  // A run of a calling-thread mailbox that finds the permit held by another
+  // thread: it takes nothing and leaves the run to that thread (#259, #1831).
+  pure val DEFERRED = 10
+  // The broken version of a call that is refused while a calling-thread run
+  // of another thread holds the permit, instead of waiting for it.
+  pure val CT_REFUSED = 11
 
   var depth: int -> int
   var frameSys: (int, int) -> int
@@ -79,6 +94,13 @@ module execution_permit {
   // The system each thread sleeps in while it waits for work, or 0
   // (`await_envelope`). A sleeping thread does nothing until it wakes.
   var sleeping: int -> int
+  // The thread whose calling-thread run took each system's permit on its
+  // sender's thread, or 0 (#259). While one holds the permit of a system
+  // without a pool, a caller from another thread waits for it as for a
+  // system on a pool, as Pekko's `CallingThreadDispatcher` waits for the
+  // actor's lock (`CallingThreadDispatcher.scala:310-336`); the holder's
+  // permit counts as one others wait for (W1).
+  var ctOwner: int -> int
 
   pure val NOT_HELD = maxDepth
 
@@ -86,7 +108,10 @@ module execution_permit {
 
   // W1 looks at the permits of systems with waiters only: a system without
   // them makes no one wait, so its permit closes no circle of waits.
-  def holdsAWaitedPermit(t: int): bool = systems.exists(s => pooled.contains(s) and held(t, s))
+  def holdsAWaitedPermit(t: int): bool = systems.exists(s => (pooled.contains(s) or ctOwner.get(s) == t) and held(t, s))
+
+  // Whether a caller of `s` that holds no waited permit waits for it.
+  def waitedFor(s: int): bool = pooled.contains(s) or ctOwner.get(s) != 0
 
   def idle(t: int): bool = waiting.get(t) == 0 and sleeping.get(t) == 0
 
@@ -95,6 +120,7 @@ module execution_permit {
     waiting' = threads.mapBy(_ => 0),
     waiters' = systems.mapBy(_ => 0),
     sleeping' = threads.mapBy(_ => 0),
+    ctOwner' = systems.mapBy(_ => 0),
     depth' = threads.mapBy(_ => 0),
     frameSys' = tuples(threads, slots).mapBy(_ => 1),
     frameTake' = tuples(threads, slots).mapBy(_ => false),
@@ -111,7 +137,9 @@ module execution_permit {
 
   action init = initAny
 
-  action keepWaits = all { pooled' = pooled, waiting' = waiting, waiters' = waiters, sleeping' = sleeping }
+  action keepWaits = all {
+    pooled' = pooled, waiting' = waiting, waiters' = waiters, sleeping' = sleeping, ctOwner' = ctOwner,
+  }
 
   // Any systems may run on a pool, for the random runs.
   action initAny = {
@@ -127,13 +155,16 @@ module execution_permit {
 
   // A call into `s` from thread `t` (`Executor::lend`). With `mayWaitHolding`,
   // the broken version, a thread waits even while it holds another permit.
-  action callWith(t: int, s: int, mayWaitHolding: bool): bool = all {
+  // With `ignoresCallingThread`, the broken version, a caller is refused
+  // while a calling-thread run holds the permit of a system without a pool.
+  action callWith(t: int, s: int, mayWaitHolding: bool, ignoresCallingThread: bool): bool = all {
     idle(t),
     depth.get(t) < maxDepth,
     lastThread' = t,
     lastSystem' = s,
     pooled' = pooled,
     sleeping' = sleeping,
+    ctOwner' = ctOwner,
     if (held(t, s)) all {
       push(t, s, false),
       takenAt' = takenAt,
@@ -148,7 +179,16 @@ module execution_permit {
       last' = TAKEN,
       waiting' = waiting,
       waiters' = waiters,
-    } else if (pooled.contains(s) and (mayWaitHolding or not(holdsAWaitedPermit(t)))) all {
+    } else if (ignoresCallingThread and not(pooled.contains(s)) and ctOwner.get(s) != 0 and not(holdsAWaitedPermit(t))) all {
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      last' = CT_REFUSED,
+      waiting' = waiting,
+      waiters' = waiters,
+    } else if (waitedFor(s) and (mayWaitHolding or not(holdsAWaitedPermit(t)))) all {
       // W1: only a thread that holds no permit waits.
       depth' = depth,
       frameSys' = frameSys,
@@ -170,9 +210,47 @@ module execution_permit {
     },
   }
 
-  action call(t: int, s: int): bool = callWith(t, s, false)
+  action call(t: int, s: int): bool = callWith(t, s, false, false)
 
-  action bugCallWaitingWhileHolding(t: int, s: int): bool = callWith(t, s, true)
+  action bugCallWaitingWhileHolding(t: int, s: int): bool = callWith(t, s, true, false)
+
+  action bugCallIgnoringCallingThreadRun(t: int, s: int): bool = callWith(t, s, false, true)
+
+  // A run of a calling-thread mailbox on thread `t`, the sender's thread, for
+  // an actor of `s` (`Executor::try_lend_calling_thread`). It reuses a permit
+  // `t` holds, takes a free one and marks it as its own, and otherwise takes
+  // nothing: the thread that holds the permit runs it later (#1831).
+  action callCallingThread(t: int, s: int): bool = all {
+    idle(t),
+    depth.get(t) < maxDepth,
+    lastThread' = t,
+    lastSystem' = s,
+    pooled' = pooled,
+    sleeping' = sleeping,
+    waiting' = waiting,
+    waiters' = waiters,
+    if (held(t, s)) all {
+      push(t, s, false),
+      takenAt' = takenAt,
+      owner' = owner,
+      ctOwner' = ctOwner,
+      last' = REUSED,
+    } else if (owner.get(s) == 0) all {
+      push(t, s, true),
+      takenAt' = takenAt.set((t, s), depth.get(t)),
+      owner' = owner.set(s, t),
+      ctOwner' = ctOwner.set(s, t),
+      last' = TAKEN,
+    } else all {
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      ctOwner' = ctOwner,
+      last' = DEFERRED,
+    },
+  }
 
   // A thread waits for work in the system of its innermost call
   // (`await_envelope`) when that call took the permit of a system with
@@ -184,10 +262,27 @@ module execution_permit {
     val top = depth.get(t) - 1
     val s = frameSys.get((t, top))
     frameTake.get((t, top)) and pooled.contains(s)
-      and systems.forall(other => (other != s and pooled.contains(other)) implies not(held(t, other)))
+      and systems.forall(other => (other != s and (pooled.contains(other) or ctOwner.get(other) == t))
+        implies not(held(t, other)))
   }
 
   action sleep(t: int): bool = all { canSleep(t), giveBack(t, false, true) }
+
+  // The broken version of `canSleep` from before #259 counts only the
+  // permits of systems on a pool as waited for, so a thread whose
+  // calling-thread run holds a permit gives back another and sleeps, while a
+  // caller waits for the first (`quint verify`'s counterexample, fixed to
+  // match `GatedExecutor::sleep_released`).
+  def canSleepIgnoringCallingThread(t: int): bool = idle(t) and depth.get(t) > 0 and {
+    val top = depth.get(t) - 1
+    val s = frameSys.get((t, top))
+    frameTake.get((t, top)) and pooled.contains(s)
+      and systems.forall(other => (other != s and pooled.contains(other)) implies not(held(t, other)))
+  }
+
+  action bugSleepIgnoringCallingThread(t: int): bool = all {
+    canSleepIgnoringCallingThread(t), giveBack(t, false, true),
+  }
 
   // The broken version sleeps holding the permit.
   action bugSleepHolding(t: int): bool = all {
@@ -202,6 +297,7 @@ module execution_permit {
       waiting' = waiting,
       waiters' = waiters,
       pooled' = pooled,
+      ctOwner' = ctOwner,
       sleeping' = sleeping.set(t, s),
       last' = SLEPT,
       lastThread' = t,
@@ -215,6 +311,7 @@ module execution_permit {
   action wake(t: int): bool = all {
     waiting.get(t) == 0,
     sleeping.get(t) != 0,
+    ctOwner' = ctOwner,
     val s = sleeping.get(t)
     if (held(t, s)) all {
       depth' = depth,
@@ -272,6 +369,9 @@ module execution_permit {
       takenAt' = if (w != 0) takenAt.set((t, s), NOT_HELD).set((w, s), depth.get(w))
         else if (took) takenAt.set((t, s), NOT_HELD) else takenAt,
       owner' = if (took) owner.set(s, w) else owner,
+      // The run that took the permit gives it back; a waiter it is handed
+      // to holds it as an ordinary call.
+      ctOwner' = if (took) ctOwner.set(s, 0) else ctOwner,
       depth' = if (w != 0) depth.set(t, top).set(w, depth.get(w) + 1) else depth.set(t, top),
       frameSys' = if (w != 0) frameSys.set((w, depth.get(w)), s) else frameSys,
       frameTake' = if (w != 0) frameTake.set((w, depth.get(w)), true) else frameTake,
@@ -312,6 +412,7 @@ module execution_permit {
     takenAt' = tuples(threads, systems).mapBy(p =>
       if (p._1 == t) NOT_HELD else if (heirOn(t, p._2) == p._1) depth.get(p._1) else takenAt.get(p)),
     owner' = systems.mapBy(s => if (held(t, s)) heirOn(t, s) else owner.get(s)),
+    ctOwner' = systems.mapBy(s => if (held(t, s)) 0 else ctOwner.get(s)),
     waiting' = threads.mapBy(u => if (handed(t, u)) 0 else waiting.get(u)),
     waiters' = systems.mapBy(s => if (heirOn(t, s) != 0) 0 else waiters.get(s)),
     last' = if (systems.exists(s => heirOn(t, s) != 0)) HANDED else RETURNED,
@@ -379,7 +480,7 @@ module execution_permit {
   action step = {
     nondet t = threads.oneOf()
     nondet s = systems.oneOf()
-    any { call(t, s), leave(t), unwindAll(t), sleep(t), wake(t) }
+    any { call(t, s), callCallingThread(t, s), leave(t), unwindAll(t), sleep(t), wake(t) }
   }
 
   // At most one thread drives a system.
@@ -419,15 +520,23 @@ module execution_permit {
   // A thread is on the list of the system it waits for, once, and only a
   // system on a pool has waiters.
   val waitersMatchWaiting = systems.forall(s => threads.forall(t => (waiting.get(t) == s) == (waiters.get(s) == t)))
-    and systems.forall(s => waiters.get(s) != 0 implies pooled.contains(s))
+    and systems.forall(s => waiters.get(s) != 0 implies waitedFor(s))
 
   // Nobody waits for a permit whose holder sleeps: the holder would wake only
   // for work the waiter may be the one to bring (#256).
   val noWaitOnASleeper = threads.forall(t =>
     waiting.get(t) != 0 implies sleeping.get(owner.get(waiting.get(t))) == 0)
 
+  // A caller is never refused while a calling-thread run of another thread
+  // holds the permit and the caller holds no waited permit (#259).
+  val callingThreadRunIsWaitedFor = last != CT_REFUSED
+
+  // Only a calling-thread run's own thread is recorded as its holder.
+  val ctOwnerHolds = systems.forall(s => ctOwner.get(s) != 0 implies owner.get(s) == ctOwner.get(s))
+
   val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord and deadLettersAnswer
     and waiterHoldsNothing and noWaitCycle and noFreePermitWithWaiters and waitersMatchWaiting and noWaitOnASleeper
+    and callingThreadRunIsWaitedFor and ctOwnerHolds
 
   // The runs of `call`, `leave` and `unwindAll` below have a Rust
   // counterpart in crates/fraktor-actor/tests/system_reentry_test.rs that
@@ -576,4 +685,82 @@ module execution_permit {
   run bugSleepHoldingStallsTheWaiterTest =
     initWith(Set(1)).then(call(1, 1)).then(bugSleepHolding(1))
       .then(call(2, 1)).expect(last == WAITING and not(noWaitOnASleeper))
+
+  // #259: a caller waits while a calling-thread run of another thread holds
+  // the permit of a system without a pool, and takes it when the run gives
+  // it back.
+  run aCallWaitsForACallingThreadRunTest =
+    initRefusing
+      .then(callCallingThread(2, 1))
+      .then(call(1, 1))
+      .then(leave(2))
+      .expect(owner.get(1) == 1 and ctOwner.get(1) == 0 and last == HANDED and invariant)
+
+  // A calling-thread run finds the permit held by another thread: it takes
+  // nothing (#1831).
+  run aCallingThreadRunDefersToTheHolderTest =
+    initRefusing
+      .then(call(1, 1))
+      .then(callCallingThread(2, 1))
+      .expect(owner.get(1) == 1 and last == DEFERRED and invariant)
+
+  // W1: a thread whose calling-thread run holds one permit is refused the
+  // other system's permit, held by the other thread's calling-thread run,
+  // so the two never wait for each other.
+  run callingThreadHoldersAreRefusedTest =
+    initRefusing
+      .then(callCallingThread(1, 1))
+      .then(callCallingThread(2, 2))
+      .then(call(1, 2))
+      .expect(last == REFUSED and invariant)
+
+  // The broken version is refused while the calling-thread run holds the
+  // permit (#259 before the fix).
+  run bugCallIgnoringCallingThreadRunTest =
+    initRefusing
+      .then(callCallingThread(2, 1))
+      .then(bugCallIgnoringCallingThreadRun(1, 1))
+      .expect(not(callingThreadRunIsWaitedFor) and not(invariant))
+
+  // The broken version leaves the permit free when the calling-thread run
+  // ends, and the waiter never takes it.
+  run bugCallingThreadRunLeavesItFreeTest =
+    initRefusing
+      .then(callCallingThread(2, 1))
+      .then(call(1, 1))
+      .then(bugLeaveBarging(2))
+      .expect(not(noFreePermitWithWaiters) and not(invariant))
+
+  // Every action of `step` happens within 3 steps, the depth of the PR's
+  // Quint Verify (#259).
+  run withinThreeStepsCallingThreadTest =
+    initRefusing
+      .then(callCallingThread(2, 1))
+      .then(call(1, 1))
+      .then(leave(2))
+      .expect(last == HANDED and invariant)
+
+  run withinThreeStepsSleepTest =
+    initWith(Set(1))
+      .then(call(1, 1))
+      .then(sleep(1))
+      .then(wake(1))
+      .expect(last == TAKEN and invariant)
+
+  run withinThreeStepsUnwindTest =
+    initRefusing
+      .then(call(1, 1))
+      .then(unwindAll(1))
+      .expect(last == RETURNED and invariant)
+
+  // The counterexample `quint verify` found at 4 steps: with the broken
+  // `canSleep`, a thread sleeps while its calling-thread run holds another
+  // permit, and a caller waits for that permit on a sleeper.
+  run bugSleepIgnoringCallingThreadTest =
+    initWith(Set(2))
+      .then(callCallingThread(2, 1))
+      .then(callCallingThread(2, 2))
+      .then(bugSleepIgnoringCallingThread(2))
+      .then(call(1, 1))
+      .expect(not(noWaitOnASleeper) and not(invariant))
 }

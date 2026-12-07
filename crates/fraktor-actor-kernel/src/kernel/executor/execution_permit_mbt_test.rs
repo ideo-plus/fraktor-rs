@@ -69,6 +69,8 @@ const RETURNED: i64 = 4;
 const WAITING: i64 = 7;
 const HANDED: i64 = 8;
 const SLEPT: i64 = 9;
+const DEFERRED: i64 = 10;
+const CT_REFUSED: i64 = 11;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/execution_permit.qnt";
 const SEED: &str = "0x2a06";
@@ -127,6 +129,7 @@ fn gate(gates: &Gates, system: i64) -> &GatedExecutor {
 
 enum Cmd {
   Call(i64),
+  CallCallingThread(i64),
   PublicationSecondLend(i64),
   Leave,
   UnwindAll,
@@ -140,6 +143,7 @@ enum Ack {
   Entered { reused: bool },
   PublicationLend { lent: bool },
   Refused,
+  Deferred,
   Left,
   Unwound,
   Slept { system: i64 },
@@ -218,6 +222,21 @@ impl Worker<'_> {
         | Cmd::PublicationSecondLend(system) => {
           let lent = Executor::try_lend(gate(self.gates, system), |_| ()).is_some();
           self.ack(Ack::PublicationLend { lent });
+        },
+        | Cmd::CallCallingThread(system) => {
+          let reused = holds_permit(gate(self.gates, system));
+          let ran = Executor::try_lend_calling_thread(gate(self.gates, system), |_| {
+            self.depth.set(self.depth.get() + 1);
+            self.ack(Ack::Entered { reused });
+            let exit = self.serve(Some(system));
+            self.depth.set(self.depth.get() - 1);
+            exit
+          });
+          match ran {
+            | None => self.ack(Ack::Deferred),
+            | Some(Exit::Leave) => self.ack(Ack::Left),
+            | Some(Exit::Stop) => return Exit::Stop,
+          }
         },
         | Cmd::Call(system) => {
           let reused = holds_permit(gate(self.gates, system));
@@ -519,6 +538,7 @@ impl PermitDriver {
       | Ack::Entered { reused: false } | Ack::Woke => Ok(TAKEN),
       | Ack::Entered { reused: true } | Ack::PublicationLend { lent: true } => Ok(REUSED),
       | Ack::Refused | Ack::PublicationLend { lent: false } => Ok(REFUSED),
+      | Ack::Deferred => Ok(DEFERRED),
       | Ack::Left | Ack::Unwound => Ok(RETURNED),
       | Ack::Slept { .. } => Ok(SLEPT),
       | Ack::Held { .. } => Err(std::io::Error::other("a query answered a step").into()),
@@ -568,6 +588,7 @@ impl PermitDriver {
   fn take_hand_overs(&mut self) -> Result<bool> {
     let mut handed = false;
     for system in SYSTEMS {
+      self.settle_calling_thread_waiter(system);
       let waiting = gate(&self.gates, system).waiter_count();
       while self.queues.get(&system).map_or(0, VecDeque::len) > waiting {
         let thread = self.queues.get_mut(&system).and_then(VecDeque::pop_front).expect("a waiter");
@@ -578,6 +599,21 @@ impl PermitDriver {
       }
     }
     Ok(handed)
+  }
+
+  // A caller that waits for a calling-thread run takes the permit by itself
+  // once the run gives it back (#259). Waits until it has, so that the
+  // hand-over is seen in the step that made it.
+  fn settle_calling_thread_waiter(&self, system: i64) {
+    let gate = gate(&self.gates, system);
+    if gate.waits() || gate.calling_thread_run_count() > 0 {
+      return;
+    }
+    let queued = self.queues.get(&system).map_or(0, VecDeque::len);
+    let started = std::time::Instant::now();
+    while queued > 0 && gate.waiter_count() >= queued && started.elapsed() < ACK_TIMEOUT {
+      std::thread::sleep(WAIT_POLL);
+    }
   }
 
   fn replayed(&mut self, outcome: i64) -> Result {
@@ -652,6 +688,12 @@ impl Driver for PermitDriver {
         let outcome = self.request_on(thread, system, Cmd::Call(system), "call")?;
         self.replayed(outcome)?;
       },
+      | "callCallingThread" => {
+        let thread = pick_i64(step, "t")?;
+        let system = pick_i64(step, "s")?;
+        let ack = self.worker(thread)?.request(Cmd::CallCallingThread(system), "callCallingThread")?;
+        self.replayed(Self::outcome(ack)?)?;
+      },
       | "publicationSecondLend" => {
         let thread = pick_i64(step, "t")?;
         let system = pick_i64(step, "s")?;
@@ -711,6 +753,7 @@ fn execution_permit_mbt() {
       (WAITING, "WAITING"),
       (HANDED, "HANDED"),
       (SLEPT, "SLEPT"),
+      (DEFERRED, "DEFERRED"),
     ] {
       assert!(outcomes.get(&outcome).copied().unwrap_or(0) > 0, "the traces never replayed {name}: {outcomes:?}");
     }
@@ -799,8 +842,8 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // A thread waits for a permit while it holds another (W1, #256).
       Mutant {
         name: "waits-while-holding",
-        from: "action call(t: int, s: int): bool = callWith(t, s, false)",
-        to: "action call(t: int, s: int): bool = callWith(t, s, true)",
+        from: "action call(t: int, s: int): bool = callWith(t, s, false, false)",
+        to: "action call(t: int, s: int): bool = callWith(t, s, true, false)",
         differs: |model, rust| model.last == WAITING && rust.last == REFUSED,
       },
       // A permit given back is left free instead of handed to the first
@@ -809,6 +852,31 @@ fn execution_permit_mbt_rejects_each_mutant() {
         name: "leave-barges",
         from: "action leave(t: int): bool = leaveWith(t, false)",
         to: "action leave(t: int): bool = leaveWith(t, true)",
+        differs: |model, rust| model.owner != rust.owner,
+      },
+      // A caller is refused while a calling-thread run of another thread holds
+      // the permit, as before #259's wait.
+      Mutant {
+        name: "refuses-calling-thread-waiter",
+        from: "action call(t: int, s: int): bool = callWith(t, s, false, false)",
+        to: "action call(t: int, s: int): bool = callWith(t, s, false, true)",
+        differs: |model, rust| model.last == CT_REFUSED && rust.last == WAITING,
+      },
+      // A calling-thread run that gives the permit back leaves it free
+      // instead of handing it to the caller that waits for it.
+      Mutant {
+        name: "calling-thread-run-leaves-it-free",
+        from: "val w = if (took and not(barges)) nextOwner(s) else 0",
+        to: "val w = if (took and not(barges) and ctOwner.get(s) != t) nextOwner(s) else 0",
+        differs: |model, rust| model.owner != rust.owner,
+      },
+      // A thread whose calling-thread run holds a permit gives back another
+      // and sleeps, as the model's `canSleep` did before `quint verify`
+      // found the caller that then waits on a sleeper (#259).
+      Mutant {
+        name: "sleeps-ignoring-calling-thread-run",
+        from: "action sleep(t: int): bool = all { canSleep(t), giveBack(t, false, true) }",
+        to: "action sleep(t: int): bool = bugSleepIgnoringCallingThread(t)",
         differs: |model, rust| model.owner != rust.owner,
       },
       // A caller that waits for work sleeps holding the permit, as

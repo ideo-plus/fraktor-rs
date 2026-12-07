@@ -41,6 +41,12 @@ impl GatedExecutor {
   /// Returns how many callers wait for the permit.
   pub(crate) fn waiter_count(&self) -> usize {
     self.waiting.as_ref().map_or(0, |waiting| waiting.state.lock().waiters.len())
+      + self.calling_thread_waiters.load(portable_atomic::Ordering::Acquire)
+  }
+
+  /// Returns how many calling-thread runs hold the permit.
+  pub(crate) fn calling_thread_run_count(&self) -> usize {
+    self.calling_thread_runs.load(portable_atomic::Ordering::Acquire)
   }
 }
 

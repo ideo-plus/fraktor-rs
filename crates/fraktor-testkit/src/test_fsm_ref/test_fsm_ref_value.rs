@@ -94,7 +94,7 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
-    match Self::start(system, factory, None, None) {
+    match Self::start(system, factory, None, None, None) {
       | Ok(started) => started,
       | Err(error) => panic!("{error}"),
     }
@@ -117,7 +117,7 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
-    Self::start(system, factory, None, Some(name))
+    Self::start(system, factory, None, Some(name), None)
   }
 
   /// Starts the machine `factory` builds as a child of `supervisor`, under a
@@ -135,7 +135,7 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
-    match Self::start(system, factory, Some(supervisor), None) {
+    match Self::start(system, factory, Some(supervisor), None, None) {
       | Ok(started) => started,
       | Err(error) => panic!("{error}"),
     }
@@ -164,7 +164,57 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
-    Self::start(system, factory, Some(supervisor), Some(name))
+    Self::start(system, factory, Some(supervisor), Some(name), None)
+  }
+
+  /// Starts the machine `factory` builds below the guardian, on the
+  /// dispatcher `dispatcher` names instead of the calling-thread one.
+  ///
+  /// Mirrors `new TestFSMRef(system, Props(factory).withDispatcher(dispatcher),
+  /// guardian, name)` (`TestFSMRef.scala:44`): Pekko's `TestActorRef` keeps the
+  /// dispatcher a recipe names and puts only a recipe that names none on the
+  /// calling-thread dispatcher (`TestActorRef.scala:58-78`). The port's
+  /// `TestFsmRef` attaches its handle to each machine the factory builds, so it
+  /// takes the factory and the dispatcher's name rather than a recipe.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the dispatcher is not configured or the machine fails to
+  /// start, as Pekko's creation throws then.
+  pub fn with_dispatcher<F>(system: &mut ActorSystem, factory: F, dispatcher: &str) -> Self
+  where
+    F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
+  {
+    match Self::start(system, factory, None, None, Some(dispatcher)) {
+      | Ok(started) => started,
+      | Err(error) => panic!("{error}"),
+    }
+  }
+
+  /// Starts the machine `factory` builds as a child of `supervisor`, on the
+  /// dispatcher `dispatcher` names instead of the calling-thread one.
+  ///
+  /// Mirrors `new TestFSMRef(system, Props(factory).withDispatcher(dispatcher),
+  /// supervisor, name)` (`TestFSMRef.scala:44`, `TestActorRef.scala:58-78`), as
+  /// [`with_dispatcher`](Self::with_dispatcher) does.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the dispatcher is not configured or the machine fails to
+  /// start.
+  pub fn with_supervisor_and_dispatcher<F>(
+    system: &mut ActorSystem,
+    factory: F,
+    supervisor: &ActorRef,
+    dispatcher: &str,
+  ) -> Self
+  where
+    F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
+  {
+    match Self::start(system, factory, Some(supervisor), None, Some(dispatcher)) {
+      | Ok(started) => started,
+      | Err(error) => panic!("{error}"),
+    }
   }
 
   fn start<F>(
@@ -172,6 +222,7 @@ where
     factory: F,
     supervisor: Option<&ActorRef>,
     name: Option<&str>,
+    dispatcher: Option<&str>,
   ) -> Result<Self, ActorCreationError>
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
@@ -190,6 +241,10 @@ where
       machine.attach_handle(attached.clone());
       machine
     });
+    let props = match dispatcher {
+      | Some(dispatcher) => props.with_dispatcher(dispatcher),
+      | None => props,
+    };
     // Pekko's `TestFSMRef` builds on `TestActorRef`, which replaces a
     // recipe that names no dispatcher with the calling-thread one and
     // starts the actor through the test-actor entry, so the parent's
@@ -630,7 +685,7 @@ where
     // so a wait on it still lets the parent decide.
     let sequence = self.handle.allocate_sequence();
     if let Some(actor) = self.handle.actor_ref() {
-      actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());
+      actor.tell(FsmControl::<S, D>::Sentinel { sequence }, self.dead_letters.clone());
     }
     sequence
   }

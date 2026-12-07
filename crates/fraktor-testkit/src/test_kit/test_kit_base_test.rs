@@ -29,7 +29,7 @@ fn a_stopped_test_actor_is_released_once_its_reference_is_dropped() {
   let mut system = ActorSystem::new("TestKitBaseTest", Arc::new(ChannelBoundary::new()));
   let queue = Arc::new(TestActorQueue::new());
   let released = Arc::downgrade(&queue);
-  let reference = spawn_test_actor(&system.downgrade(), "released", queue);
+  let reference = spawn_test_actor(&system.downgrade(), "released", queue, false);
 
   system.downgrade().stop(&reference);
   system.run_until_idle();

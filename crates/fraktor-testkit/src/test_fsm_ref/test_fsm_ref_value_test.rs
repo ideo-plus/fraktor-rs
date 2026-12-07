@@ -165,3 +165,48 @@ fn a_stop_after_receive_preserves_the_callers_result() {
   assert!(system.is_actor_terminated(&fsm.actor_ref()));
   assert_eq!(result, Ok(Some(over)));
 }
+
+/// A machine that counts the events it handles in `seen`.
+fn counting_fsm(seen: Arc<std::sync::atomic::AtomicUsize>) -> Fsm<i32, ()> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(1, ());
+  fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &()| {
+    seen.fetch_add(1, Ordering::SeqCst);
+    Some(FsmState::stay())
+  });
+  fsm
+}
+
+// Pekko's `TestFSMRef` is a `TestActorRef`, which puts a recipe that names no
+// dispatcher on the calling-thread dispatcher (`TestActorRef.scala:58-78`): a
+// `tell` is handled before it returns.
+#[test]
+fn a_machine_without_a_dispatcher_handles_a_tell_before_it_returns() {
+  let mut system = system_with_calling_thread("TestFsmRefDefaultDispatcher");
+  let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let counted = Arc::clone(&seen);
+  let fsm = TestFsmRef::new(&mut system, move || counting_fsm(Arc::clone(&counted)));
+  fsm.tell("event", system.dead_letters());
+  assert_eq!(seen.load(Ordering::SeqCst), 1, "the calling-thread dispatcher handles the tell on the sender's thread");
+  system.terminate();
+}
+
+// A recipe that names a dispatcher keeps it (`TestActorRef.scala:58-78`,
+// `TestFSMRef.scala:44`): on the hand-driven default dispatcher, a `tell`
+// waits for the system to run.
+#[test]
+fn a_machine_with_a_dispatcher_runs_on_it() {
+  let mut system = system_with_calling_thread("TestFsmRefNamedDispatcher");
+  let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let counted = Arc::clone(&seen);
+  let fsm = TestFsmRef::with_dispatcher(
+    &mut system,
+    move || counting_fsm(Arc::clone(&counted)),
+    fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID,
+  );
+  fsm.tell("event", system.dead_letters());
+  assert_eq!(seen.load(Ordering::SeqCst), 0, "the named dispatcher waits for the system to run");
+  system.run_until_idle();
+  assert_eq!(seen.load(Ordering::SeqCst), 1);
+  system.terminate();
+}
