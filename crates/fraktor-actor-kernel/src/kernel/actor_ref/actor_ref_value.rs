@@ -336,6 +336,13 @@ impl ActorRef {
     }
   }
 
+  /// Returns whether this handle stands for the routees of a scatter-gather
+  /// router, which Pekko's `ScatterGatherFirstCompletedRoutees` keeps as a
+  /// routee rather than a reference.
+  pub(crate) fn is_scatter_gather(&self) -> bool {
+    matches!(self.endpoint, Endpoint::ScatterGather(_))
+  }
+
   /// Returns whether this handle names no running actor: dead letters, a
   /// local path that resolved to no actor, an actor that has stopped, or a
   /// function reference that has stopped.

@@ -38,7 +38,7 @@
 
 ### 2.5 セルを持たない参照
 
-セルを持たない参照（ask の返信アドレス、ScatterGather の参照、function reference）を anchor にした、または途中でそれに当たった空でないパスの選択は、原典の `deliverSelection` の `case _` どおり、残りの要素を付けた `ActorSelectionMessage` をその参照に渡す（#1919。`ActorRef::has_cell` で分ける）。仕様は `crates/fraktor-actor/specs/selection_cellless_anchor.qnt`、再生は `selection_cellless_anchor_mbt_test.rs`。
+セルを持たない参照（ask の返信アドレス、function reference）を anchor にした、または途中でそれに当たった空でないパスの選択は、原典の `deliverSelection` の `case _` どおり、残りの要素を付けた `ActorSelectionMessage` をその参照に渡す（#1919。`ActorRef::has_cell` で分ける）。仕様は `crates/fraktor-actor/specs/selection_cellless_anchor.qnt`、再生は `selection_cellless_anchor_mbt_test.rs`。ScatterGather の参照は原典では参照でなく routee（`ScatterGatherFirstCompletedRoutees`）なので、この受け渡しに入れない。
 
 ## 3. 試験と仕様
 

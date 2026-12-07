@@ -313,7 +313,7 @@ impl ActorSelection {
       self.post_unresolved(self.anchor().path(), Vec::new(), message, sender, false);
       return;
     }
-    if !self.anchor().has_cell() {
+    if !self.anchor().has_cell() && !self.anchor().is_scatter_gather() {
       Self::hand_over(self.anchor(), &self.inner.elements, message, sender, false);
       return;
     }
