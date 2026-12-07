@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+// The bundle defines the execution host the kernel links against.
+use fraktor_actor as _;
 use fraktor_actor_adaptor_std::CondvarQueueCondition;
 use fraktor_actor_kernel::kernel::bounded_blocking_queue::BoundedBlockingQueue;
 use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
