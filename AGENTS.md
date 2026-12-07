@@ -2,6 +2,7 @@
 
 このファイルは、TAKT 配下・TAKT 外を問わず本リポジトリで作業する全エージェント向けの単一入口である。
 移植規約の詳細正本は `.takt/facets/knowledge/fraktor-porting-rules.md`、Rust 構造規約の要約は `.takt/workflows/rules/fraktor-coding-rules.md`、チェッカー定義の正本は `tools/syn-check/README.md` にある。
+開発ナレッジ・規約ガイドの索引は `docs/guides/README.md` にあり、移植・設計・型の写し方（`docs/guides/porting-and-design.md`）、試験・Spec・Quint / MBT・シフトレフト（`docs/guides/testing-and-verification.md`）、Lean 4 / Aeneas 証明（`docs/guides/lean-aeneas.md`）、Issue・PR・CI・マージキュー・ローカル検査の作法（`docs/guides/github-workflow.md`）を参照する。
 
 ## PR 前チェック（ローカル＝CI 同一コマンド）
 

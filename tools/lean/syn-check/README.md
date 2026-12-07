@@ -83,7 +83,7 @@ scripts/build.sh run python3 syn-check/mutants.py                     # 壊し�
 | 型の別名（`type SharedSink = Arc<dyn EventSink>`）の先を見ない | 46 | 見逃す |
 | 閉包の trait を親に持つ trait（`trait Callback: Fn()`）で縛った型引数を閉包と見ない | 59 | 見逃す |
 | 束ねたガードへメソッド呼び出しを経て書く（`*slot.as_mut().unwrap() = s`）と、ガードが通った欄を見ない | 70 | 見逃す |
-| 欄を名前だけで引くので、別の構造体の同じ名前の欄（`sink: Mutex<u32>`）でも報告する | 82 | 誤検知 |
+| 欄を名前だけで引くので、別の構造体の同じ名前の欄（`sink: Mutex<u32>`）でも報告する | 82 | 誤検知。#1608 で直した（`self` の欄は `impl` の対象の構造体で引く） |
 
 1〜4 行目と 6 行目は、小さな構文が持つ情報（構造体の型引数、名前の無い欄、別名の先、trait の親、欄の持ち主）の不足による。5 行目はエンジンの `written_binding` と `Spec.lean` の `PlaceStep` の選び方そのもので、`PlaceStep` に `MethodCall` を足すと `Properties.lean` の `placeStep_iff` が落ちる（試して戻した）。直すなら、規則の意味を広げてからエンジンを直し、証明を通し直す。
 

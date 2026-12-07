@@ -17,5 +17,7 @@
 //! The actor system of typed actors.
 
 mod actor_system_value;
+mod settings;
 
 pub use actor_system_value::ActorSystem;
+pub use settings::Settings;

@@ -39,17 +39,22 @@ def nodeIsForeign (rule : Rule) (cx : Context) : TyNode → Bool
 def tyHoldsForeign (rule : Rule) (cx : Context) (ty : List TyNode) : Bool :=
   ty.any (nodeIsForeign rule cx)
 
-def declMatches (rule : Rule) (cx : Context) (n : U32) (d : FieldDecl) : Bool :=
-  decide (d.«name» = n) && tyHoldsForeign rule cx d.ty.val
+def ownerMatches (rule : Rule) (owner : Option U32) (declared : U32) : Bool :=
+  match owner with
+  | none => true
+  | some o => !rule.match_owner || decide (o = declared)
 
-def fieldHoldsForeign (rule : Rule) (cx : Context) (n : U32) : Bool :=
-  cx.fields.val.any (declMatches rule cx n)
+def declMatches (rule : Rule) (cx : Context) (f : FieldRef) (d : FieldDecl) : Bool :=
+  decide (d.«name» = f.«name») && ownerMatches rule f.owner d.owner && tyHoldsForeign rule cx d.ty.val
 
-def firstForeign (rule : Rule) (cx : Context) (fs : List U32) : Option U32 :=
-  fs.find? (fieldHoldsForeign rule cx)
+def fieldHoldsForeign (rule : Rule) (cx : Context) (f : FieldRef) : Bool :=
+  cx.fields.val.any (declMatches rule cx f)
+
+def firstForeign (rule : Rule) (cx : Context) (fs : List FieldRef) : Option U32 :=
+  (fs.find? (fieldHoldsForeign rule cx)).map (·.«name»)
 
 def foreignStep (rule : Rule) (cx : Context) : Step → Option U32
-  | .Field n => if fieldHoldsForeign rule cx n then some n else none
+  | .Field f => if fieldHoldsForeign rule cx f then some f.«name» else none
   | _ => none
 
 def foreignOnTheWay (rule : Rule) (cx : Context) (steps : List Step) : Option U32 :=
@@ -69,7 +74,7 @@ def placeStep : Step → Bool
   | .Field _ | .Unnamed | .Index | .Deref | .Paren => true
   | _ => false
 
-instance : Inhabited Binding := ⟨{ «name» := none, kind := .Value, fields := alloc.vec.Vec.new U32 }⟩
+instance : Inhabited Binding := ⟨{ «name» := none, kind := .Value, fields := alloc.vec.Vec.new FieldRef }⟩
 
 /-- The last of the first `i` bindings named `n`. Callers pass `i ≤ bs.length` (the engine passes
 the length itself); past the end, `bs[i]!` reads the default binding, which has no name. -/

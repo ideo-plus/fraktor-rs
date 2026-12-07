@@ -16,7 +16,11 @@ theorem closure_iff (t : Trait) : closure R t = true ↔ ClosureTrait t := by
 theorem guardKind_iff (k : BindingKind) : guardKind R k = true ↔ GuardBinding k := by
   cases k <;> simp [guardKind, R, LOCK_CALLBACK, sameKind, GuardBinding, Array.make_val]
 
-theorem fieldHoldsForeign_iff (cx : Context) (f : U32) :
+theorem ownerMatches_iff (o : Option U32) (d : U32) :
+    ownerMatches R o d = true ↔ ∀ x, o = some x → d = x := by
+  cases o <;> simp [ownerMatches, R, LOCK_CALLBACK, eq_comm]
+
+theorem fieldHoldsForeign_iff (cx : Context) (f : FieldRef) :
     fieldHoldsForeign R cx f = true ↔ HoldsForeign cx f := by
   have hnode : ∀ node, nodeIsForeign R cx node = true ↔ ForeignNode cx node := by
     intro node
@@ -28,17 +32,18 @@ theorem fieldHoldsForeign_iff (cx : Context) (f : U32) :
     | Bound t => simp [nodeIsForeign, ForeignNode, closure_iff]
     | Other => simp [nodeIsForeign, ForeignNode]
   simp only [fieldHoldsForeign, declMatches, tyHoldsForeign, HoldsForeign, List.any_eq_true,
-    Bool.and_eq_true, decide_eq_true_eq, hnode]
+    Bool.and_eq_true, decide_eq_true_eq, hnode, ownerMatches_iff, and_assoc]
 
 theorem foreignOnTheWay_some (cx : Context) (steps : List Step) (f : U32) :
-    foreignOnTheWay R cx steps = some f → Step.Field f ∈ steps ∧ HoldsForeign cx f := by
+    foreignOnTheWay R cx steps = some f →
+      ∃ fr : FieldRef, fr.«name» = f ∧ Step.Field fr ∈ steps ∧ HoldsForeign cx fr := by
   intro h
   obtain ⟨s, hs, hf⟩ := List.exists_of_findSome?_eq_some h
   cases s with
-  | Field n =>
-    by_cases hn : fieldHoldsForeign R cx n = true
+  | Field fr =>
+    by_cases hn : fieldHoldsForeign R cx fr = true
     · simp only [foreignStep, hn, ite_true, Option.some.injEq] at hf
-      subst hf; exact ⟨hs, (fieldHoldsForeign_iff cx _).1 hn⟩
+      exact ⟨fr, hf, hs, (fieldHoldsForeign_iff cx _).1 hn⟩
     · simp [foreignStep, hn] at hf
   | _ => simp [foreignStep] at hf
 
@@ -56,14 +61,17 @@ theorem foreignOnTheWay_none (cx : Context) (steps : List Step) :
     rw [← fieldHoldsForeign_iff] at this
     simp [this]
 
-theorem firstForeign_some (cx : Context) (fs : List U32) (f : U32) :
-    firstForeign R cx fs = some f → f ∈ fs ∧ HoldsForeign cx f := by
+theorem firstForeign_some (cx : Context) (fs : List FieldRef) (f : U32) :
+    firstForeign R cx fs = some f → ∃ fr ∈ fs, fr.«name» = f ∧ HoldsForeign cx fr := by
   intro h
-  exact ⟨List.mem_of_find?_eq_some h, (fieldHoldsForeign_iff cx f).1 (List.find?_some h)⟩
+  simp only [firstForeign, Option.map_eq_some_iff] at h
+  obtain ⟨fr, hfr, hn⟩ := h
+  exact ⟨fr, List.mem_of_find?_eq_some hfr, hn, (fieldHoldsForeign_iff cx fr).1 (List.find?_some hfr)⟩
 
-theorem firstForeign_none (cx : Context) (fs : List U32) :
+theorem firstForeign_none (cx : Context) (fs : List FieldRef) :
     firstForeign R cx fs = none ↔ ∀ f ∈ fs, ¬ HoldsForeign cx f := by
-  simp only [firstForeign, List.find?_eq_none, ← fieldHoldsForeign_iff, Bool.not_eq_true]
+  simp only [firstForeign, Option.map_eq_none_iff, List.find?_eq_none, ← fieldHoldsForeign_iff,
+    Bool.not_eq_true]
 
 theorem innermost_iff (bs : List Binding) (n : U32) :
     ∀ k, k ≤ bs.length → ∀ j, model.innermost bs n k = some j ↔
@@ -162,8 +170,8 @@ theorem writtenBinding_iff (cx : Context) (p : Place) (j : Nat) :
 
 theorem foreignThroughGuard_some (cx : Context) (p : Place) (f : U32) :
     foreignThroughGuard R cx p = some f →
-      HoldsForeign cx f ∧ ∃ j, WritesThrough cx p j ∧
-        ∃ h : j < cx.bindings.length, f ∈ cx.bindings.val[j].fields.val := by
+      ∃ fr : FieldRef, fr.«name» = f ∧ HoldsForeign cx fr ∧ ∃ j, WritesThrough cx p j ∧
+        ∃ h : j < cx.bindings.length, fr ∈ cx.bindings.val[j].fields.val := by
   unfold foreignThroughGuard
   split
   · intro h; cases h
@@ -172,8 +180,8 @@ theorem foreignThroughGuard_some (cx : Context) (p : Place) (f : U32) :
     have hw := (writtenBinding_iff cx p j).1 hj
     have hjl : j < cx.bindings.val.length := writtenBinding_lt R cx p j hj
     rw [getElem!_pos cx.bindings.val j hjl] at h
-    obtain ⟨hmem, hf⟩ := firstForeign_some cx _ f h
-    exact ⟨hf, j, hw, hjl, hmem⟩
+    obtain ⟨fr, hmem, hn, hf⟩ := firstForeign_some cx _ f h
+    exact ⟨fr, hn, hf, j, hw, hjl, hmem⟩
 
 theorem foreignThroughGuard_none (cx : Context) (p : Place) :
     foreignThroughGuard R cx p = none ↔
@@ -210,19 +218,19 @@ theorem reported_is_dangerous (cx : Context) (a : Assign) (f : U32) :
     cases hn : foreignOnTheWay R cx a.place.steps.val with
     | some n =>
       intro h; cases h
-      obtain ⟨hmem, hf⟩ := foreignOnTheWay_some cx _ _ hn
-      exact ⟨hlive, hf, Or.inl hmem⟩
+      obtain ⟨fr, hn', hmem, hf⟩ := foreignOnTheWay_some cx _ _ hn
+      exact ⟨hlive, fr, hn', hf, Or.inl hmem⟩
     | none =>
       simp only [hg, ite_true]
       intro h
-      obtain ⟨hf, j, hw, hj, hmem⟩ := foreignThroughGuard_some cx _ f h
-      exact ⟨hlive, hf, Or.inr ⟨j, hw, hj, hmem⟩⟩
+      obtain ⟨fr, hn', hf, j, hw, hj, hmem⟩ := foreignThroughGuard_some cx _ f h
+      exact ⟨hlive, fr, hn', hf, Or.inr ⟨j, hw, hj, hmem⟩⟩
   · simp [hlive]
 
 /-- No miss: every dangerous assignment is reported. -/
 theorem dangerous_is_reported (cx : Context) (a : Assign) (f : U32) :
     Dangerous cx a f → ∃ f', model.judge R cx a = some f' := by
-  rintro ⟨hlive, hf, hway⟩
+  rintro ⟨hlive, f, -, hf, hway⟩
   unfold model.judge
   have hl : R.only_while_live = true := by simp [R, LOCK_CALLBACK]
   have hg : R.through_bound_guards = true := by simp [R, LOCK_CALLBACK]
@@ -244,7 +252,7 @@ theorem fixed_is_not_reported (cx : Context) (a : Assign) (hfix : Fixed cx a) :
   | none => rfl
   | some f =>
     exfalso
-    obtain ⟨hlive, hf, hway⟩ := reported_is_dangerous cx a f h
+    obtain ⟨hlive, f, -, hf, hway⟩ := reported_is_dangerous cx a f h
     rcases hfix with hm | hr | ⟨hown, hguard⟩ | ⟨hown, hplain⟩
     · simp [MovedOut, hlive] at hm
     · rcases hway with hmem | ⟨j, hw, -⟩

@@ -82,6 +82,7 @@ Rust のコードやテストを計画、移植、作成、実装、修正、ま
 - MBT・Quint の登録は1件1ファイルで足す（`ledger/mbt-targets/<対象 ID>.json`・`mbt-replays/<再生 ID>.json`・`quint-verify/<.qnt の名前>.json`）。まとめたファイル（`ledger/mbt-targets.json`・`mbt-replays.json`・`quint-verify.json`）は #1417 で消した。戻すと fast gates の `python3 scripts/mbt_registry.py check` が落ちる。形は `docs/design/issue-1341-registry-split.md`
 - 負の対照（修正前の振る舞いを表す変異）は、変異ごとに、最初に食い違う action と、その差を名指して照合する。「どこかで失敗した」だけでは退けたとみなさない（#980 の形）。修正前の実装で再生が落ちることも確かめる
 - 新しい `crates/**/*.rs` には、`Apache-2.0` の SPDX ヘッダーを付ける（`python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典のパス> <path>`）。`MIT` を含む式は書かない。迷うファイルは Pekko 由来の側に倒す。確かめは `python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv`
+- 生成物の一覧を PR で作り直さない（#1416）。`docs/design/issue-206-file-origin.tsv` に行を足さない（`check_changed_origins.py` が落とす）。`docs/baseline/v2.0.0-spec-port-gaps.md` は定時の作り直しの PR だけが変える（`ledger/tools/spec_port_gaps_guard.py` が落とす）。未記載の一覧は `report_ledger_1to1.py list-undocumented` で見るだけで、ファイルに置かない。形は `docs/design/issue-1416-origin-check.md`
 - ファイルを消すコマンドは、`set -euo pipefail` の下で、`T=$(mktemp -d)` で作った場所の中の絶対パスだけに使う（`rm -rf "${T:?}/..."`）。重い検査を並べるときは、同時に4本までにする
 
 **抑制コメント**

@@ -26,7 +26,8 @@ use crate::kernel::dispatch::{DispatchFailureReporting, DEFAULT_DISPATCHER_ID};
 use crate::kernel::event::EventStream;
 use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::supervision::ErrorCause;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "dispatcher_task_executor_test.rs"]
@@ -41,24 +42,25 @@ mod tests;
 /// system's event stream and to an installed sink, the path the system's own
 /// error events take.
 pub(crate) struct DispatcherTaskExecutor {
-  event_stream: spin::Mutex<Option<EventStream>>,
+  event_stream: LockCell<Option<EventStream>>,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
 }
 
 impl DispatcherTaskExecutor {
   /// Creates an executor that publishes to the sink held in `event_sink`.
   pub(crate) fn new(event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>) -> Self {
-    Self { event_stream: spin::Mutex::new(None), event_sink }
+    let event_stream = LockCell::new(SpinLockFactory.new_lock(), "DispatcherTaskExecutor::event_stream", None);
+    Self { event_stream, event_sink }
   }
 
   /// Installs the event stream failures are published to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
-    let previous = self.event_stream.lock().replace(stream);
+    let previous = self.event_stream.with(|slot| slot.replace(stream));
     drop(previous);
   }
 
   fn publish(&self, error: Error) {
-    let stream = self.event_stream.lock().clone();
+    let stream = self.event_stream.with(|stream| stream.clone());
     if let Some(stream) = stream {
       DispatchFailureReporting::report(&stream, error.clone());
     }
