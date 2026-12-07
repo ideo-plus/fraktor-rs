@@ -185,10 +185,21 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
         )
 
     def test_keeps_theorem_after_string_with_comment_marker(self) -> None:
-        src = 'def marker : String := "/-"\ntheorem after_marker : True := by\n  trivial\n'
+        src = (
+            'def quote : Char := \'"\'\n'
+            '-- Document the "/-" marker.\n'
+            'def marker : String := "/-"\n'
+            'theorem after_marker : True := by\n'
+            '  let s : String := "/- sorry -/"\n'
+            '  trivial\n'
+        )
         cleaned = strip_lean_comments(src)
         found = [m.group(2) for line in cleaned.splitlines() if (m := LEAN_THM_RE.match(line))]
         self.assertEqual(found, ["after_marker"])
+        with tempfile.TemporaryDirectory() as tmp:
+            lean_file = Path(tmp) / "Literals.lean"
+            lean_file.write_text(src, encoding="utf-8")
+            self.assertFalse(lean_theorem_has_sorry(lean_file, "after_marker"))
 
 
 if __name__ == "__main__":
