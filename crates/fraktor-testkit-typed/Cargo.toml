@@ -192,6 +192,10 @@ path = "tests/typed/actor_context_log_real_system_test.rs"
 name = "actor_context_log_real_system_mbt_test"
 path = "tests/typed/actor_context_log_real_system_mbt_test.rs"
 
+# Replays crates/fraktor-testkit-typed/specs/failure_description.qnt (#1796).
+[[test]]
+name = "failure_description_mbt_test"
+path = "tests/testkit/failure_description_mbt_test.rs"
 [dev-dependencies]
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 serde = { version = "1.0", features = ["derive"] }
