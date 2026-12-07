@@ -377,6 +377,62 @@ class CheckPrJobsTest(unittest.TestCase):
         calls = check_workflows_check_pr.check_pr_calls(CHECK_PR, scope="fraktor-actor-typed")
         self.assertFalse([call for _, call in calls if any("kernel-source-tests" in word or "irq-model" in word for word in call)])
 
+    def run_id_allocator_with_listed_armv5te(self, check_pr: Path) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            scripts = repo / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "check_pr.sh").write_text(check_pr.read_text(encoding="utf-8"), encoding="utf-8")
+            stubs = {
+                **{name: check_workflows_check_pr.RECORD if name.endswith(".py") else "" for name in check_workflows_check_pr.STUBBED_SCRIPTS},
+                "scripts/select_rust_scope.py": check_workflows_check_pr.SCOPE,
+                "scripts/select_check_pr_jobs.py": check_workflows_check_pr.JOB_SELECTION,
+                "scripts/mbt_test_selection.py": check_workflows_check_pr.MBT_SELECTION,
+                "scripts/check_workflows_check_pr.py": "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n",
+            }
+            for name, text in stubs.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                check_workflows_check_pr.write(repo / name, text)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            check_workflows_check_pr.write(bin_dir / "cargo", check_workflows_check_pr.CARGO)
+            check_workflows_check_pr.write(bin_dir / "git", check_workflows_check_pr.GIT)
+            check_workflows_check_pr.write(bin_dir / "jq", check_workflows_check_pr.JQ)
+            for tool in check_workflows_check_pr.TOOLS:
+                check_workflows_check_pr.write(bin_dir / tool, "#!/bin/sh\n")
+            (bin_dir / "python3").symlink_to(sys.executable)
+            (root / "cargo.log").touch()
+            (root / "scripts.log").touch()
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": temporary, "FRAKTOR_CHECK_PR_QUEUED": "1",
+                "FRAKTOR_CHECK_PR_LOG_DIR": str(root / "logs"), "CHECK_PR_CARGO_LOG": str(root / "cargo.log"),
+                "CHECK_PR_SCOPE": "", "CHECK_PR_ALL_JOBS": "id-allocator", "CHECK_PR_JOBS": "id-allocator",
+                "CHECK_PR_SCRIPT_LOG": str(root / "scripts.log"),
+            }
+            return subprocess.run(
+                ["bash", str(scripts / "check_pr.sh")], cwd=repo, env=env,
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+
+    def test_armv5te_still_in_merge_group_only_warns_instead_of_failing_check_pr(self):
+        result = self.run_id_allocator_with_listed_armv5te(CHECK_PR)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("::warning::", output)
+        self.assertIn("MERGE_GROUP_ONLY", output)
+
+    def test_pre_2042_exit_1_fails_when_armv5te_runs_while_still_in_merge_group_only(self):
+        warning_line = '      echo "::warning::\\`$armv5te\\` ran here; remove it from MERGE_GROUP_ONLY in scripts/check_workflows_check_pr.py" >&2\n'
+        pre_fix = (
+            '      echo "error: \\`$armv5te\\` ran here; remove it from MERGE_GROUP_ONLY in scripts/check_workflows_check_pr.py" >&2\n'
+            "      exit 1\n"
+        )
+        text = CHECK_PR.read_text(encoding="utf-8")
+        self.assertIn(warning_line, text)
+        result = self.run_id_allocator_with_listed_armv5te(self.check_pr(text.replace(warning_line, pre_fix, 1)))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
