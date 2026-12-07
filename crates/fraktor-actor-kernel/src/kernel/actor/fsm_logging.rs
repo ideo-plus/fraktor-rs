@@ -50,7 +50,10 @@ where
   /// or cancels. The lines are published only while the system's log
   /// level admits the debug level, as `log.debug` is. A machine that is
   /// not made a `LoggingFSM` logs none of them, whatever the setting
-  /// says, as a plain `FSM`'s `debugEvent` is `false`.
+  /// says, as a plain `FSM`'s `debugEvent` is `false`. The setting is read
+  /// once, when the actor starts, as the original reads `debugEvent` when
+  /// the instance is built: a call after the start makes no line appear
+  /// until a new instance starts.
   ///
   /// State names and data are printed through the registrations
   /// [`with_state_display`](Self::with_state_display) and
@@ -59,8 +62,12 @@ where
   pub fn enable_logging_fsm(&mut self) {
     self.logging_fsm = true;
     // Until the actor starts, the timer lines of the constructor are kept,
-    // and dropped then if `pekko.actor.debug.fsm` turns out to be off.
-    self.timer_state.with(|timers| timers.debug_event = true);
+    // and dropped then if `pekko.actor.debug.fsm` turns out to be off. A
+    // machine whose actor already started keeps the `debugEvent` its start
+    // read, as the original reads it once, when the instance is built.
+    if !self.started {
+      self.timer_state.with(|timers| timers.debug_event = true);
+    }
   }
 
   /// Makes this machine a `LoggingFSM` whose rolling event log keeps the
@@ -116,6 +123,7 @@ where
   /// instance is built; the port reads it at the first point the actor
   /// has a context, before the initial transition.
   pub(super) fn resolve_debug_event(&mut self, context: &ActorContext<'_>) {
+    self.started = true;
     let debug_event = self.logging_fsm && context.debug_settings().fsm();
     self.debug_event = debug_event;
     self.refresh_timer_lines(context);

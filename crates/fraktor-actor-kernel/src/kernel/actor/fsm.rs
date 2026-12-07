@@ -143,9 +143,11 @@ pub struct Fsm<S, D> {
   pub(super) listeners: Vec<ActorRef>,
   watched_listeners: Vec<ActorRef>,
   pub(super) initialized: bool,
-  initial_transition_done: bool,
+  pub(super) initial_transition_done: bool,
   pub(super) initial_termination: Option<Option<TerminationHandler<S, D>>>,
+  pub(super) initial_failure_mark: Option<usize>,
   pub(super) tick_duration: Option<Duration>,
+  pub(super) started: bool,
   pub(super) timer_state: Arc<LockCell<FsmTimerState>>,
   pub(super) instance_id: u64,
   pub(super) state_generation: u64,
@@ -180,6 +182,8 @@ where
       initialized: false,
       initial_transition_done: false,
       initial_termination: None,
+      initial_failure_mark: None,
+      started: false,
       tick_duration: None,
       timer_state: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "Fsm::timer_state", FsmTimerState::new())),
       instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -920,7 +924,7 @@ where
   /// whose candidate initialization panics is dropped with the timers
   /// it reserved still standing, as a constructor failure in Pekko
   /// leaves them to fire at the stopped actor.
-  fn run_initial_transition(&mut self, context: &mut ActorContext<'_>) {
+  pub(super) fn run_initial_transition(&mut self, context: &mut ActorContext<'_>) {
     if self.initial_transition_done {
       return;
     }
@@ -981,6 +985,10 @@ where
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    // What the machine's own methods left outside a handler (an
+    // `initialize` after the start, a timer started or cancelled) takes
+    // effect before this message, whatever it is.
+    self.run_deferred(context);
     if let Some(subscribe) = message.downcast_ref::<SubscribeTransitionCallBack>() {
       let listener = subscribe.0.clone();
       self.add_listener(context, listener);
@@ -1065,6 +1073,7 @@ where
     // left behind by a machine that recorded one fires once at the
     // stopped actor. The plain `post_stop` cleanup runs as well, so a
     // stop through either hook leaves the same state behind.
+    self.run_deferred(context);
     self.flush_timer_ops(context);
     self.terminate(context, None, None, Termination::Stop(FsmStopReason::Shutdown));
     self.post_stop();

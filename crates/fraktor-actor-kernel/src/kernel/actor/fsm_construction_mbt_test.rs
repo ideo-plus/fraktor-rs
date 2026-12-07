@@ -23,11 +23,16 @@
 //! recipe: the initial state is 1, or a state with no state function when
 //! the recipe initializes into a missing one; `register` adds a
 //! termination handler that records its version; timers run for a minute,
-//! so they never fire within a trace. `stop` stops the actor.
+//! so they never fire within a trace, and `startLong` starts one over the
+//! scheduler's limit. The actor wraps the machine and calls its
+//! `initialize` from its own `pre_start` for `initMissingInPreStart`.
+//! `message` sends it a subscription, a message every state takes, and
+//! `stop` stops it.
 //!
 //! The compared state: the phase, the handler calls, and the timers the
-//! running actor registered with the executor, read from its test handle,
-//! which mirrors only what reached the executor.
+//! actor registered with the executor, read from its test handle, which
+//! mirrors only what reached the executor, also after the actor stopped or
+//! failed to start.
 
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -40,12 +45,15 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use crate::kernel::actor::test_support::FsmHandle;
+use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Fsm;
 use crate::kernel::actor::FsmState;
 use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor::FsmView;
 use crate::kernel::actor::Props;
+use crate::kernel::actor::SubscribeTransitionCallBack;
+use crate::kernel::actor::FSM_TIMER_MAX_DELAY;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
@@ -62,6 +70,7 @@ const MAX_STEPS: usize = 12;
 const BUILDING: i64 = 0;
 const RUNNING: i64 = 1;
 const STOPPED: i64 = 2;
+const FAILED: i64 = 3;
 const NORMAL: i64 = 1;
 const SHUTDOWN: i64 = 2;
 const FAILURE: i64 = 3;
@@ -80,6 +89,8 @@ enum Ctor {
   Register,
   InitPresent,
   InitMissing,
+  StartLong,
+  InitMissingInPreStart,
 }
 
 fn reason_code(reason: &FsmStopReason) -> i64 {
@@ -93,7 +104,8 @@ fn reason_code(reason: &FsmStopReason) -> i64 {
 /// The constructor the recipe describes.
 fn machine(recipe: &[Ctor], calls: &Calls, handle: FsmHandle<i32, i32>) -> Fsm<i32, i32> {
   let mut fsm = Fsm::new();
-  let initial = if recipe.contains(&Ctor::InitMissing) { NOWHERE } else { 1 };
+  let missing = recipe.contains(&Ctor::InitMissing) || recipe.contains(&Ctor::InitMissingInPreStart);
+  let initial = if missing { NOWHERE } else { 1 };
   fsm.start_with(initial, 0);
   fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &i32| {
     Some(FsmState::stay())
@@ -112,10 +124,38 @@ fn machine(recipe: &[Ctor], calls: &Calls, handle: FsmHandle<i32, i32>) -> Fsm<i
         });
       },
       | Ctor::InitPresent | Ctor::InitMissing => fsm.initialize(),
+      | Ctor::StartLong => {
+        fsm.start_single_timer("L", Message::new("L"), FSM_TIMER_MAX_DELAY + Duration::from_millis(10));
+      },
+      | Ctor::InitMissingInPreStart => {},
     }
   }
   fsm.attach_handle(handle);
   fsm
+}
+
+/// The actor that runs the machine, calling its `initialize` from its own
+/// `pre_start` when the recipe leaves it there.
+struct Wrapper {
+  fsm: Fsm<i32, i32>,
+  initialize_in_pre_start: bool,
+}
+
+impl Actor for Wrapper {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.fsm.pre_start(context);
+    if self.initialize_in_pre_start {
+      self.fsm.initialize();
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.fsm.receive(context, message);
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.fsm.post_stop_with_context(context);
+  }
 }
 
 /// The system the actor runs in, once it has started.
@@ -138,7 +178,11 @@ impl World {
     let mut system = ActorSystem::new("FsmConstructionMbt", Arc::new(ChannelBoundary::new()));
     let handle = FsmHandle::new();
     let (recipe, calls, machine_handle) = (self.recipe.clone(), self.calls.clone(), handle.clone());
-    let fsm = system.actor_of(Props::new(move || machine(&recipe, &calls, machine_handle.clone())));
+    let initialize_in_pre_start = recipe.contains(&Ctor::InitMissingInPreStart);
+    let fsm = system.actor_of(Props::new(move || Wrapper {
+      fsm: machine(&recipe, &calls, machine_handle.clone()),
+      initialize_in_pre_start,
+    }));
     system.run_until_idle();
     self.running = Some(Running { system, fsm, handle });
   }
@@ -150,6 +194,14 @@ impl World {
       running.system.run_until_idle();
     }
     self.stopped = true;
+  }
+
+  fn message(&mut self) {
+    if let Some(running) = self.running.as_mut() {
+      let subscriber = running.system.dead_letters();
+      running.fsm.tell(SubscribeTransitionCallBack(subscriber), running.system.dead_letters());
+      running.system.run_until_idle();
+    }
   }
 }
 
@@ -167,6 +219,7 @@ enum Action {
   Init,
   Build(Ctor),
   Start,
+  Message,
   Stop,
 }
 
@@ -180,7 +233,10 @@ impl Action {
       | "register" => Self::Build(Ctor::Register),
       | "initPresent" => Self::Build(Ctor::InitPresent),
       | "initMissing" => Self::Build(Ctor::InitMissing),
+      | "startLong" => Self::Build(Ctor::StartLong),
+      | "initMissingInPreStart" => Self::Build(Ctor::InitMissingInPreStart),
       | "start" => Self::Start,
+      | "message" => Self::Message,
       | "stop" => Self::Stop,
       | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
     })
@@ -205,19 +261,28 @@ impl FsmConstructionDriver {
       | Action::Init => self.world = World::default(),
       | Action::Build(build) => self.world.recipe.push(build),
       | Action::Start => self.world.start(),
+      | Action::Message => self.world.message(),
       | Action::Stop => self.world.stop(),
     }
   }
 
   fn observe(&self) -> FsmConstructionState {
     let world = &self.world;
-    let (phase, registered) = match (&world.running, world.stopped) {
-      | (None, _) => (BUILDING, BTreeSet::new()),
-      | (Some(_), true) => (STOPPED, BTreeSet::new()),
-      | (Some(running), false) => {
+    let (phase, registered) = match &world.running {
+      | None => (BUILDING, BTreeSet::new()),
+      | Some(running) => {
+        let phase = if world.stopped {
+          STOPPED
+        } else if running.system.is_actor_terminated(&running.fsm) {
+          FAILED
+        } else {
+          RUNNING
+        };
+        // The handle keeps the records of what reached the executor after
+        // the actor stopped or failed to start.
         let names =
           TIMER_NAMES.iter().filter(|name| running.handle.is_timer_active(name)).map(|name| String::from(*name));
-        (RUNNING, names.collect())
+        (phase, names.collect())
       },
     };
     FsmConstructionState { phase, registered, calls: world.calls.lock().clone() }
@@ -289,6 +354,57 @@ fn a_failed_initialize_ends_only_the_timers_started_before_it() {
   assert_eq!(observed.registered, BTreeSet::from([String::from("U")]));
 }
 
+// The input of the model's `stopAfterAFailedInitializeKeepsLaterTimersTest`
+// and of its negative control `bugStopEndsLaterTimersTest`.
+#[test]
+fn a_stop_after_a_failed_initialize_keeps_the_later_timers() {
+  use Action::*;
+  let observed = observe_after(&[Build(Ctor::InitMissing), Build(Ctor::StartU), Start, Stop]);
+  assert_eq!(observed.phase, STOPPED);
+  assert_eq!(observed.registered, BTreeSet::from([String::from("U")]));
+}
+
+// The input of the model's `longStartKeepsEarlierTimersTest` and of its
+// negative control `bugLongDropsEarlierTest`.
+#[test]
+fn a_rejected_start_keeps_the_timers_started_before_it() {
+  use Action::*;
+  let observed = observe_after(&[Build(Ctor::StartT), Build(Ctor::StartLong), Start]);
+  assert_eq!(observed.phase, FAILED);
+  assert_eq!(observed.registered, BTreeSet::from([String::from("T")]));
+  assert!(observed.calls.is_empty());
+}
+
+// The input of the model's `failedInitializeBeforeLongStartIsHeardTest`.
+#[test]
+fn a_failed_initialize_before_a_rejected_start_is_heard() {
+  use Action::*;
+  let observed = observe_after(&[
+    Build(Ctor::Register),
+    Build(Ctor::InitMissing),
+    Build(Ctor::StartU),
+    Build(Ctor::StartLong),
+    Start,
+  ]);
+  assert_eq!(observed.phase, FAILED);
+  assert_eq!(observed.registered, BTreeSet::from([String::from("U")]));
+  assert_eq!(observed.calls, [(1, FAILURE)]);
+}
+
+// The input of the model's `initializeInPreStartIsReportedTest` and of its
+// negative control `bugLateInitializeUnreportedTest`.
+#[test]
+fn initialize_in_pre_start_is_reported_at_the_next_message() {
+  use Action::*;
+  let started = observe_after(&[Build(Ctor::Register), Build(Ctor::StartT), Build(Ctor::InitMissingInPreStart), Start]);
+  assert_eq!(started.registered, BTreeSet::from([String::from("T")]));
+  assert!(started.calls.is_empty());
+  let observed =
+    observe_after(&[Build(Ctor::Register), Build(Ctor::StartT), Build(Ctor::InitMissingInPreStart), Start, Message]);
+  assert!(observed.registered.is_empty());
+  assert_eq!(observed.calls, [(1, FAILURE)]);
+}
+
 type Mutant = TraceMutant<'static, FsmConstructionState>;
 
 // Negative controls: each mutant puts the behaviour before #1209 and #1426
@@ -319,6 +435,24 @@ fn fsm_construction_rejects_each_mutant() {
         from: "action initMissing = all {",
         to: "action initMissing = initMissingBugKeepsTimers\n  action initMissingFixed = all {",
         differs: |model, rust| model.registered != rust.registered,
+      },
+      Mutant {
+        name: "rejected-start-drops-earlier-timers",
+        from: "action start = all {",
+        to: "action start = startBugLongDropsEarlier\n  action startFixed = all {",
+        differs: |model, rust| model.registered != rust.registered,
+      },
+      Mutant {
+        name: "stop-after-failed-initialize-ends-later-timers",
+        from: "action stop = all {",
+        to: "action stop = stopBugEndsLaterTimers\n  action stopFixed = all {",
+        differs: |model, rust| model.registered != rust.registered,
+      },
+      Mutant {
+        name: "initialize-in-pre-start-unreported",
+        from: "action message = all {",
+        to: "action message = messageBugLateInitializeUnreported\n  action messageFixed = all {",
+        differs: |model, rust| model.calls != rust.calls,
       },
     ],
     FsmConstructionDriver::default,

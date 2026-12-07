@@ -18,15 +18,20 @@
 //! timers it starts and cancels there, and `initialize`.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use crate::kernel::actor::fsm_timer_mark::FsmTimerMode;
-use crate::kernel::actor::fsm_view::{check_named_delay, check_named_period, note_setting, FsmTimerOp};
+use crate::kernel::actor::fsm_view::{check_named_delay, check_named_period, note_setting, FsmTimerEntry, FsmTimerOp};
 use crate::kernel::actor::scheduler_settings::check_max_delay;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Fsm;
 use crate::kernel::actor::FsmStopReason;
 use crate::kernel::message::Message;
+
+#[cfg(all(test, feature = "test-support"))]
+#[path = "fsm_construction_test.rs"]
+mod tests;
 
 impl<S, D> Fsm<S, D>
 where
@@ -34,22 +39,25 @@ where
   D: Send + 'static,
 {
   /// Verifies the initial state and makes the machine report its move into
-  /// it once the actor starts.
+  /// it.
   ///
   /// Mirrors `FSM.initialize()` (`FSM.scala:690-701`), which runs
-  /// `makeTransition(currentState)` at the call, inside the constructor.
-  /// What the original decides at the call is decided here at the call:
-  /// when the initial state has no state function, the machine records the
-  /// failure `Next state ... does not exist` now, ends the named timers
-  /// started before this call (a timer started after it stands, as in the
-  /// original), and keeps the termination handler registered before this
-  /// call as the one that hears the failure. A handler registered after
-  /// this call never hears it, and since the reason stays recorded, the
-  /// stop that follows does not call it either (`FSM.scala:933-946`).
+  /// `makeTransition(currentState)` at the call, inside the constructor or
+  /// in `preStart` and `postRestart`. What the original decides at the call
+  /// is decided here at the call: when the initial state has no state
+  /// function, the machine records the failure `Next state ... does not
+  /// exist` now, ends the named timers started before this call (a timer
+  /// started after it stands, as in the original), and keeps the
+  /// termination handler registered before this call as the one that hears
+  /// the failure. A handler registered after this call never hears it, and
+  /// since the reason stays recorded, the stop that follows does not call
+  /// it either (`FSM.scala:933-946`).
   ///
-  /// What needs the actor's context runs in `pre_start`, the first point
-  /// the actor has one, before the first message: the error log and the
-  /// handler call of a failed initial state, and, for a present one, the
+  /// What needs the actor's context runs at the first point the machine has
+  /// one: `pre_start` for a call in the constructor, and the next message or
+  /// the stop for a call after the actor started (an actor that wraps the
+  /// machine calls it from its own `pre_start`). That is the error log and
+  /// the handler call of a failed initial state, and, for a present one, the
   /// transition from the initial state to itself, which the transition
   /// handlers and listeners hear.
   ///
@@ -61,6 +69,11 @@ where
   pub fn initialize(&mut self) {
     assert!(self.current.is_some(), "You must call `startWith` before calling `initialize`");
     self.initialized = true;
+    if self.started {
+      // The initial transition runs again at the next point the machine
+      // has a context, as `initialize()` in `preStart` runs it there.
+      self.initial_transition_done = false;
+    }
     let Some((state, _)) = self.current.as_ref() else {
       return;
     };
@@ -68,13 +81,21 @@ where
       return;
     }
     let reason = self.missing_state_reason(state);
-    // Nothing has reached the executor yet, so ending the timers is
-    // emptying the table and the queued operations; the values are
-    // dropped after the lock is released.
-    let ended =
-      self.timer_state.with(|timers| (core::mem::take(&mut timers.timers), core::mem::take(&mut timers.pending_ops)));
+    // `terminate` ends every timer that runs at this call. The table is
+    // emptied now; the operations queued so far are marked as ended, and a
+    // cancel follows for each timer that already reached the executor. The
+    // values are dropped after the lock is released.
+    let (ended, mark) = self.timer_state.with(|timers| {
+      let ended: Vec<(String, FsmTimerEntry)> = timers.timers.drain(..).collect();
+      let mark = timers.pending_ops.len();
+      for (name, _) in &ended {
+        timers.pending_ops.push(FsmTimerOp::Cancel { name: name.clone() });
+      }
+      (ended, mark)
+    });
     drop(ended);
     self.stop_reason = Some(reason);
+    self.initial_failure_mark = Some(mark);
     self.initial_termination = Some(self.termination_handler.take());
   }
 
@@ -85,7 +106,10 @@ where
   /// constructor of an FSM subclass, before or without `initialize()`.
   /// The table answers [`is_timer_active`](Self::is_timer_active) at once;
   /// the timer reaches the executor when the actor starts, in the same
-  /// dispatch as the constructor, so its delay counts from there. Inside a
+  /// dispatch as the constructor, so its delay counts from there. Called
+  /// while the actor runs, from an actor that wraps the machine, it reaches
+  /// the executor at the next message the machine receives, whatever it is,
+  /// or at the stop. Inside a
   /// state function or a transition handler, use the
   /// [`FsmView`](crate::kernel::actor::FsmView) the handler receives,
   /// whose starts reach the executor when the handler returns.
@@ -152,24 +176,96 @@ where
     self.timer_state.with(|state| state.start(name, message, delay, mode, None));
   }
 
-  /// Runs, once the actor has a context, what the constructor left for it:
-  /// the delay check and the executor rows of the timers it started, and
-  /// the error log and the handler call of an initial state `initialize`
-  /// found missing. Returns whether `initialize` found it missing, in
-  /// which case the initial transition does not run.
+  /// Runs what the machine's own methods left for the actor's context when
+  /// it was not at hand: an `initialize` after the start, and the timer
+  /// operations queued outside a handler.
+  pub(super) fn run_deferred(&mut self, context: &mut ActorContext<'_>) {
+    if !self.initial_transition_done {
+      self.run_initial_transition(context);
+    }
+    self.flush_timer_ops(context);
+  }
+
+  /// Runs, once the actor has a context, what the constructor left for it,
+  /// in the order the constructor did it: the executor rows of the timers it
+  /// started, the error log and the handler call of an initial state
+  /// `initialize` found missing, and the delay check. Returns whether
+  /// `initialize` found the state missing, in which case the initial
+  /// transition does not run.
+  ///
+  /// # Panics
+  ///
+  /// Panics with the scheduler's text when the constructor started a timer
+  /// over the limit of the tick, as Pekko's `startTimer` throws at that
+  /// call: the timers started before it reach the executor and the start
+  /// fails, and when `initialize` found the state missing before that call,
+  /// its handler has been called first.
   pub(super) fn start_constructed(&mut self, context: &mut ActorContext<'_>) -> bool {
     let tick_duration = context.scheduler_tick_duration();
     self.tick_duration = Some(tick_duration);
-    let over_limit: Option<String> = self.timer_state.with(|timers| {
-      timers.pending_ops.iter().find_map(|op| match op {
-        | FsmTimerOp::Start { delay, .. } => check_max_delay(tick_duration, *delay).err(),
+    let mark = self.initial_failure_mark.take();
+    let over_limit: Option<(usize, String)> = self.timer_state.with(|timers| {
+      timers.pending_ops.iter().enumerate().find_map(|(index, op)| match op {
+        | FsmTimerOp::Start { delay, .. } => check_max_delay(tick_duration, *delay).err().map(|text| (index, text)),
         | _ => None,
       })
     });
-    if let Some(message) = over_limit {
-      panic!("{message}");
+    if let Some((index, text)) = &over_limit {
+      if mark.is_none_or(|mark| *index < mark) {
+        // The constructor failed before `initialize` ran: no handler hears
+        // it, and the failure that `initialize` recorded never happened.
+        self.initial_termination = None;
+        self.keep_pending_before(*index);
+        self.flush_timer_ops(context);
+        panic!("{text}");
+      }
+    }
+    if let Some(mark) = mark {
+      // The timers started before `initialize` were ended by it.
+      let ended: Vec<FsmTimerOp> = self.timer_state.with(|timers| timers.pending_ops.drain(..mark).collect());
+      drop(ended);
+    }
+    let failed = self.report_initial_failure(context);
+    if let Some((index, text)) = over_limit {
+      self.keep_pending_before(index - mark.unwrap_or(0));
+      self.flush_timer_ops(context);
+      panic!("{text}");
     }
     self.flush_timer_ops(context);
+    failed
+  }
+
+  /// Keeps the first `count` queued operations and drops the rest, with the
+  /// table entries only the dropped starts made, as the calls from a
+  /// rejected start on never happened.
+  fn keep_pending_before(&mut self, count: usize) {
+    let dropped = self.timer_state.with(|timers| {
+      let dropped_ops: Vec<FsmTimerOp> = timers.pending_ops.drain(count..).collect();
+      let kept: Vec<u64> = timers
+        .pending_ops
+        .iter()
+        .filter_map(|op| match op {
+          | FsmTimerOp::Start { generation, .. } => Some(*generation),
+          | _ => None,
+        })
+        .collect();
+      let mut dropped_entries = Vec::new();
+      let mut index = 0;
+      while index < timers.timers.len() {
+        if kept.contains(&timers.timers[index].1.generation) {
+          index += 1;
+        } else {
+          dropped_entries.push(timers.timers.remove(index));
+        }
+      }
+      (dropped_ops, dropped_entries)
+    });
+    drop(dropped);
+  }
+
+  /// Publishes the error and calls the handler `initialize` kept for an
+  /// initial state it found missing, and returns whether it did.
+  fn report_initial_failure(&mut self, context: &mut ActorContext<'_>) -> bool {
     let Some(handler_at_initialize) = self.initial_termination.take() else {
       return false;
     };
