@@ -520,6 +520,9 @@ struct World {
   root: Option<ActorRef>,
   refs: BTreeMap<&'static str, ActorRef>,
   incs: BTreeMap<&'static str, i64>,
+  // Every actor the replay spawned, with the incarnation it was: a name
+  // spawned again keeps the notices of its earlier incarnation apart (#1542).
+  spawned: Vec<(&'static str, i64, ActorRef)>,
   notices: Arc<std::sync::Mutex<Vec<ActorRef>>>,
   pace: Pace,
   // The runs of the model actors' mailboxes, kept aside under `Stepped`.
@@ -567,6 +570,7 @@ impl World {
       root: None,
       refs: BTreeMap::new(),
       incs: BTreeMap::new(),
+      spawned: Vec::new(),
       notices,
       pace,
       held: Vec::new(),
@@ -596,6 +600,7 @@ impl World {
       script.started.remove(name);
       drop(script);
       *self.incs.entry(name).or_default() += 1;
+      self.spawned.push((name, self.incs[name], actor.clone()));
       self.system.watch(&self.recorder, &actor);
       // p watches c1 in the model.
       if name == WATCHED {
@@ -779,9 +784,9 @@ impl World {
       .collect();
     let mut notices = BTreeMap::new();
     for target in self.notices.lock().unwrap().iter() {
-      let name = self.refs.iter().find(|(_, actor)| *actor == target).map(|(name, _)| *name);
-      if let Some(name) = name {
-        *notices.entry((name.to_string(), self.incs[name])).or_insert(0) += 1;
+      let spawned = self.spawned.iter().find(|(_, _, actor)| actor == target);
+      if let Some((name, inc, _)) = spawned {
+        *notices.entry((name.to_string(), *inc)).or_insert(0) += 1;
       }
     }
     Observed {
@@ -890,7 +895,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 21] = [
+const REPLAYED: [&str; 23] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -912,6 +917,8 @@ const REPLAYED: [&str; 21] = [
   "childSuspendAndRecreateGoByNameTest",
   "childTerminateGoesByNameTest",
   "childTerminateOfARetriedStartGoesByNameTest",
+  "threeLevelMiddleKillRestartsChildChainTest",
+  "recreateSameNameChildInHandleChildTerminatedTest",
 ];
 
 #[test]

@@ -30,6 +30,10 @@ RUNS = (
     "childSuspendAndRecreateGoByNameTest",
     "childTerminateGoesByNameTest",
     "childTerminateOfARetriedStartGoesByNameTest",
+    # #1542: SupervisorTreeSpec's middle restart and SupervisorMiscSpec's
+    # child created again under its old name.
+    "threeLevelMiddleKillRestartsChildChainTest",
+    "recreateSameNameChildInHandleChildTerminatedTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = (
