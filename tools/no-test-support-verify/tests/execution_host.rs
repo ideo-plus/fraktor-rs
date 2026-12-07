@@ -26,14 +26,19 @@
 extern crate fraktor_actor as _;
 
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::catch_unwind;
+#[cfg(feature = "std")]
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "std")]
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
-use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::message::Envelope;
+#[cfg(feature = "std")]
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::execution_host;
 
 /// A boundary of its own, carrying envelopes in a queue.
@@ -60,11 +65,14 @@ impl ShardBoundary for QueueBoundary {
   fn close(&self) {}
 }
 
+#[cfg(feature = "std")]
 type Outcome = Arc<Mutex<Option<Result<bool, String>>>>;
 
 /// Calls back into its system from `receive`, and keeps what the call did.
+#[cfg(feature = "std")]
 struct CallBack(Outcome);
 
+#[cfg(feature = "std")]
 impl Actor for CallBack {
   fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
     let outcome = catch_unwind(AssertUnwindSafe(|| context.system().run_one())).map_err(panic_text);
@@ -72,6 +80,7 @@ impl Actor for CallBack {
   }
 }
 
+#[cfg(feature = "std")]
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
   payload
     .downcast_ref::<&str>()
@@ -82,6 +91,7 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
 
 /// What a call back into `system` from an actor's `receive` does: `Ok` with
 /// what `run_one` returned, or `Err` with the text of the refusal.
+#[cfg(feature = "std")]
 fn call_back_from_receive(system: &mut ActorSystem) -> Result<bool, String> {
   let outcome = Outcome::default();
   let slot = Arc::clone(&outcome);
@@ -138,8 +148,6 @@ mod std_host {
 mod no_std_host {
   use super::*;
 
-  const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
-
   /// The binary links the host of a build without the standard library, and
   /// only that one: it catches nothing and names no context.
   #[test]
@@ -149,11 +157,15 @@ mod no_std_host {
     assert!(escaped.is_err());
   }
 
-  /// Without a context named by the host or the boundary, a call back from
-  /// `receive` is refused, as before the port (#689).
+  /// The stand-in host has no source of randomness, so creating a system
+  /// fails as soon as it draws the system's uid (#1238): a build without the
+  /// standard library gets its host, randomness included, from the adaptor
+  /// of its platform. The refusal of a call back from `receive` when no
+  /// context is named (#689) is checked by tools/no-std-reentry-verify, which
+  /// links a host of its own.
   #[test]
-  fn a_call_back_from_receive_is_refused_when_no_context_is_named() {
-    let mut system = ActorSystem::new("NoContext", Arc::new(QueueBoundary::default()));
-    assert_eq!(call_back_from_receive(&mut system), Err(ALREADY_BORROWED.to_string()));
+  #[should_panic(expected = "no source of randomness")]
+  fn creating_a_system_panics_for_want_of_randomness() {
+    drop(ActorSystem::new("NoContext", Arc::new(QueueBoundary::default())));
   }
 }

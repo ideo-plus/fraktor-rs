@@ -23,6 +23,7 @@
 //! and the kernel reaches it through [`execution_host`] (#931, design §2.8).
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use core::any::Any;
 use core::time::Duration;
 
@@ -93,6 +94,28 @@ pub trait ExecutionHost: Send + Sync {
   /// `ThreadLocalRandom.current.nextLong()`. Every host provides one: the
   /// adaptor of the platform reads the platform's source of randomness.
   fn random_u64(&self) -> u64;
+
+  /// Reads the wall clock as milliseconds since the Unix epoch, as Java's
+  /// `System.currentTimeMillis` does. A log event records it when it is made.
+  /// `None` when the host has no wall clock.
+  fn wall_clock_millis(&self) -> Option<i64> {
+    None
+  }
+
+  /// Names the thread of the caller, as Java's
+  /// `Thread.currentThread().getName` does. A log event records it when it is
+  /// made. `None` when the host cannot name the caller's thread.
+  fn current_thread_name(&self) -> Option<String> {
+    None
+  }
+
+  /// Returns the offset, in seconds east of UTC, of the host's own time zone
+  /// at `epoch_millis`, as Java's `ZoneId.systemDefault()` gives it. A log line
+  /// writes its time of day in that zone. `None` when the host has no time
+  /// zone; the line is then written in UTC.
+  fn utc_offset_seconds(&self, _epoch_millis: i64) -> Option<i32> {
+    None
+  }
 }
 
 extern "Rust" {
@@ -103,7 +126,7 @@ extern "Rust" {
   // `define_execution_host!` that defined it (#931 S10, A2, option a): the
   // signature changed with 0.1.0, and so did the name, so a host defined
   // before it never resolves this declaration.
-  #[link_name = "__fraktor_actor_port_execution_host_v0_1_0"]
+  #[link_name = "__fraktor_actor_port_execution_host_v0_2_0"]
   fn linked_execution_host() -> (&'static u8, &'static dyn ExecutionHost);
 }
 
@@ -152,7 +175,7 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
 ///   binary uses an `ActorSystem` with `blocking-api`, even if it never calls
 ///   `ask`: every system's start reads the deadline timer, so with the first
 ///   form the binary fails to link, naming the symbol
-///   `__fraktor_actor_port_deadline_timer_v0_1_0`.
+///   `__fraktor_actor_port_deadline_timer_v0_2_0`.
 ///
 /// `Host` is an expression whose reference lives for `'static`, such as the
 /// value of a unit struct or a `static` item.
@@ -280,7 +303,7 @@ macro_rules! define_execution_host {
     const _: () = {
       static PROVIDER: u8 = 0;
 
-      #[export_name = "__fraktor_actor_port_execution_host_v0_1_0"]
+      #[export_name = "__fraktor_actor_port_execution_host_v0_2_0"]
       fn linked_execution_host() -> (&'static u8, &'static dyn $crate::ExecutionHost) {
         (&PROVIDER, &$host)
       }
@@ -290,7 +313,7 @@ macro_rules! define_execution_host {
   };
   ($host:expr, deadlines) => {
     $crate::define_execution_host!(@provider $host, {
-      #[export_name = "__fraktor_actor_port_deadline_timer_v0_1_0"]
+      #[export_name = "__fraktor_actor_port_deadline_timer_v0_2_0"]
       fn linked_deadline_timer() -> (&'static u8, &'static dyn $crate::DeadlineTimer) {
         (&PROVIDER, &$host)
       }
