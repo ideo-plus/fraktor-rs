@@ -32,3 +32,21 @@ heavy-queue run -- lake build RestartHistory
 heavy-queue run -- lake env lean RestartHistory/Axioms.lean
 cd RestartHistory && heavy-queue run -- python3 mutants.py
 ```
+
+## 壊したコードと Spec
+
+`python3 mutants.py` が、下の 9 通りをそれぞれ訳し直して `lake build` する。9 通りとも証明が通らない。何も変えない対照（`control`）は通る。
+
+| 名前 | 壊し方 | 原典の行 |
+|---|---|---|
+| `boundary-exclusive` | 窓の境界を含めない（`<=` を `<`） | 77 |
+| `no-reset` | 窓を過ぎても数を 1 に戻さない | 82 |
+| `keep-start` | 窓を過ぎても始まりを `now` に替えない | 83 |
+| `plain-no-count` | 窓の無い上限で、拒んだ要求を数えない（#485 の形） | 59 |
+| `zero-allows` | 上限が 1 未満でも拒まない | 58 |
+| `window-unlimited` | 窓があって上限を省いたとき、上限を 1 でなく無限にする | 60 |
+| `unlimited-counts` | 上限も窓も無いときに数える | 61 |
+| `spec-boundary-exclusive` | Spec の側で窓の境界を含めない | 77 |
+| `spec-no-reset` | Spec の側で窓を過ぎても数を 1 に戻さない | 82 |
+
+`window-unlimited` は、証明の失敗ではなく `whnf` の heartbeat の打ち切りで落ちる（上限が `u32::MAX` になり、比較の展開が終わらない）。

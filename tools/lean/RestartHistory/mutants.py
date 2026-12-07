@@ -32,9 +32,10 @@ MUTANTS = {
     # Line 83: an expired window keeps its old start.
     "keep-start": (HISTORY, "      self.count = 1;\n      self.window_start = Some(now);\n",
                    "      self.count = 1;\n"),
-    # Line 59: a request without a window is not counted.
+    # Line 59: a refused request without a window is not counted (the shape of #485).
     "plain-no-count": (HISTORY, "        self.record_plain();\n        limit.permits(self.count)",
-                       "        limit.permits(self.count.saturating_add(1))"),
+                       "        let permitted = limit.permits(self.count.saturating_add(1));\n"
+                       "        if permitted {\n          self.record_plain();\n        }\n        permitted"),
     # Line 58: a limit below one does not deny.
     "zero-allows": (HISTORY, "    if limit.forbids_restart() {", "    if false && limit.forbids_restart() {"),
     # Line 60: an omitted limit with a window allows any number of restarts.

@@ -142,7 +142,8 @@ theorem retries_in_window_okay_refines (count : Std.U32) (start : Option core.ti
       ↓reduceIte, RestartLimit.permits, WP.spec_ok]
     constructor
     · simp only [abs, Spec.retriesInWindowOkay, ↓reduceIte, Int.sub_self, Int.natCast_nonneg,
-        decide_true, Prod.mk.injEq, UScalar.le_equiv, hsat, and_true]
+        Prod.mk.injEq, UScalar.le_equiv, hsat, and_true]
+      rfl
     · intro d' hd'
       simp only [Option.some.injEq] at hd'
       rw [← hd']; exact hn
@@ -151,24 +152,21 @@ theorem retries_in_window_okay_refines (count : Std.U32) (start : Option core.ti
     obtain ⟨d, hd, hdv⟩ := saturating_sub_toNanos now st
     step*
     simp only [hd, bind_ok, partial_cmp_le, hdv]
-    have hspec : Spec.retriesInWindowOkay (abs ⟨count, some st⟩) m.val w.toNanos now.toNanos =
-        if ((now.toNanos : Int) - (st.toNanos : Int)) ≤ (w.toNanos : Int) then
-          (decide (count.val + 1 ≤ m.val), Spec.Stats.mk (count.val + 1) st.toNanos)
-        else (true, Spec.Stats.mk 1 now.toNanos) := by
-      simp only [Spec.retriesInWindowOkay, abs, hst, ↓reduceIte, decide_eq_true_eq]
-    rw [hspec]
     by_cases hin : now.toNanos - st.toNanos ≤ w.toNanos
     · have hin' := int_sub_le hin
-      simp only [hin, hin', decide_true, ↓reduceIte, RestartLimit.permits, bind_ok, WP.spec_ok]
+      simp only [hin, decide_true, ↓reduceIte, RestartLimit.permits, bind_ok, WP.spec_ok]
       constructor
-      · simp only [abs, Prod.mk.injEq, Spec.Stats.mk.injEq, UScalar.le_equiv, hsat, and_self]
+      · simp only [abs, Spec.retriesInWindowOkay, hst, ↓reduceIte, hin', Prod.mk.injEq,
+          UScalar.le_equiv, hsat, and_true]
+        rfl
       · intro d' hd'
         simp only [Option.some.injEq] at hd'
         rw [← hd']; exact hst
     · have hin' := int_sub_not_le hin
-      simp only [hin, hin', decide_false, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+      simp only [hin, decide_false, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
       constructor
-      · simp only [abs, Prod.mk.injEq, Spec.Stats.mk.injEq, true_and]
+      · simp only [abs, Spec.retriesInWindowOkay, hst, ↓reduceIte, hin', Prod.mk.injEq,
+          Spec.Stats.mk.injEq, true_and]
         scalar_tac
       · intro d' hd'
         simp only [Option.some.injEq] at hd'
@@ -192,40 +190,47 @@ theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
   unfold RestartHistory.request_permission
   cases limit with
   | none =>
-    simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
-      bind_ok, Bool.false_eq_true, ↓reduceIte]
     cases window with
     | none =>
-      simp only [RestartLimit.is_unlimited, core.option.Option.is_none, bind_ok, ↓reduceIte,
-        WP.spec_ok, Spec.requestRestartPermission, Option.map_none]
-      exact ⟨rfl, hs⟩
+      simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+        RestartLimit.is_unlimited, core.option.Option.is_none]
+      step*
+      all_goals first
+        | exact ⟨rfl, hs⟩
+        | (exfalso; simp_all)
     | some w =>
-      simp only [RestartLimit.for_window, RestartLimit.new, bind_ok, Option.map_none,
-        Option.map_some, Spec.requestRestartPermission]
+      simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+        RestartLimit.for_window, RestartLimit.new]
+      step*
+      simp only [Spec.requestRestartPermission, Option.map_none, Option.map_some]
       exact retries_in_window_okay_refines count start 1#u32 w now hc hn hs
   | some m =>
-    simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
-      core.cmp.PartialEqU32, core.cmp.impls.PartialEqU32.eq, bind_ok, Option.map_some,
-      Spec.requestRestartPermission]
     by_cases hm : m.val = 0
-    · have hm0 : m = 0#u32 := by scalar_tac
-      simp only [hm0, decide_true, ↓reduceIte, WP.spec_ok]
-      have : (0#u32).val < 1 := by scalar_tac
-      simp only [UScalar.ofNat_val_eq, this, ↓reduceIte]
-      exact ⟨rfl, hs⟩
-    · have hm0 : ¬ m = 0#u32 := by intro e; apply hm; rw [e]; scalar_tac
-      have hm1 : ¬ m.val < 1 := by scalar_tac
-      simp only [hm0, decide_false, Bool.false_eq_true, ↓reduceIte, hm1]
+    · have hlt : m.val < 1 := by scalar_tac
+      have hm0 : m = 0#u32 := by scalar_tac
+      subst hm0
+      simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq]
+      step*
+      cases window <;> exact ⟨rfl, hs⟩
+    · have hm1 : ¬ m.val < 1 := by scalar_tac
+      have hm0 : ¬ m = 0#u32 := by intro e; apply hm; rw [e]; scalar_tac
       cases window with
       | none =>
         have hsat := saturating_add_one count hc
-        simp only [RestartLimit.is_unlimited, core.option.Option.is_none, bind_ok,
-          Bool.false_eq_true, ↓reduceIte, RestartHistory.record_plain, lift,
-          RestartLimit.permits, WP.spec_ok, Option.map_none]
-        refine ⟨?_, hs⟩
-        simp only [abs, Prod.mk.injEq, UScalar.le_equiv, hsat, Spec.Stats.mk.injEq, and_self]
+        simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+          RestartLimit.is_unlimited, core.option.Option.is_none, RestartHistory.record_plain,
+          RestartLimit.permits]
+        step*
+        all_goals first
+          | (exfalso; simp_all; done)
+          | (simp only [lift, bind_ok, WP.spec_ok, Spec.requestRestartPermission, Option.map, hm1,
+              ↓reduceIte, abs, Prod.mk.injEq, UScalar.le_equiv, hsat]
+             exact ⟨⟨decide_eq_decide.mpr Iff.rfl, trivial⟩, hs⟩)
       | some w =>
-        simp only [RestartLimit.for_window, RestartLimit.new, bind_ok, Option.map_some]
+        simp only [RestartLimit.forbids_restart, core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+          RestartLimit.for_window, RestartLimit.new]
+        step*
+        simp only [Spec.requestRestartPermission, Option.map_some, hm1, ↓reduceIte]
         exact retries_in_window_okay_refines count start m w now hc hn hs
 
 /-! ## The model's invariants hold of every request -/

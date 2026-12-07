@@ -61,6 +61,8 @@ module restart_permission {
   var lastPermitted: bool
   var prevCount: int
   var prevStart: int
+  // The clock when the last request was made; `now` moves on after it.
+  var lastNow: int
 
   action init = all {
     maxNrOfRetriesCount' = 0,
@@ -72,6 +74,7 @@ module restart_permission {
     lastPermitted' = false,
     prevCount' = 0,
     prevStart' = 0,
+    lastNow' = 0,
   }
 
   action advanceBy(d: int): bool = all {
@@ -85,6 +88,7 @@ module restart_permission {
     lastPermitted' = lastPermitted,
     prevCount' = prevCount,
     prevStart' = prevStart,
+    lastNow' = lastNow,
   }
 
   // The start of the window this request reads (lines 72-76).
@@ -134,6 +138,7 @@ module restart_permission {
       lastPermitted' = result._1,
       prevCount' = maxNrOfRetriesCount,
       prevStart' = restartTimeWindowStartNanos,
+      lastNow' = now,
     }
   }
 
@@ -175,17 +180,17 @@ module restart_permission {
   // 70-80). A request with no open window is inside the window it opens.
   val insideWindowCounts =
     (requested and lastWindow != NoValue and (lastRetries == NoValue or lastRetries >= 1)
-      and (prevStart == 0 or now - prevStart <= lastWindow)) implies
+      and (prevStart == 0 or lastNow - prevStart <= lastWindow)) implies
       (maxNrOfRetriesCount == prevCount + 1
         and lastPermitted == (maxNrOfRetriesCount <= (if (lastRetries == NoValue) 1 else lastRetries))
-        and restartTimeWindowStartNanos == (if (prevStart == 0) now else prevStart))
+        and restartTimeWindowStartNanos == (if (prevStart == 0) lastNow else prevStart))
 
   // Past the window the request is permitted, and the window opens again at
   // `now` with a count of one (lines 81-84).
   val expiredWindowReopens =
     (requested and lastWindow != NoValue and (lastRetries == NoValue or lastRetries >= 1)
-      and prevStart != 0 and now - prevStart > lastWindow) implies
-      (lastPermitted and maxNrOfRetriesCount == 1 and restartTimeWindowStartNanos == now)
+      and prevStart != 0 and lastNow - prevStart > lastWindow) implies
+      (lastPermitted and maxNrOfRetriesCount == 1 and restartTimeWindowStartNanos == lastNow)
 
   // A stored start is a former `now`, so it is never 0 once a window opened
   // and never in the future (lines 73-75, 83).
