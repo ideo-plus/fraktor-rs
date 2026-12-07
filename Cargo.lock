@@ -256,6 +256,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fraktor-actor-kernel-domain"
+version = "0.0.0"
+
+[[package]]
 name = "fraktor-actor-port"
 version = "0.2.0"
 
