@@ -132,6 +132,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/bug_pr_shift_left_test.py", yaml=False),
     PythonTest("scripts/mbt_registry_test.py", yaml=False),
     PythonTest("scripts/check_thread_fix_commits_test.py", yaml=False),
+    PythonTest("scripts/review_bot_wait_test.py", yaml=False),
     PythonTest("scripts/workflow_triggers_test.py", yaml=True),
     PythonTest("scripts/check_workflows_test.py", yaml=True),
     PythonTest("scripts/check_workflows.py", yaml=True),
