@@ -4669,7 +4669,7 @@ impl SharedTables {
   /// Creates a selection of `elements` below `anchor`, dropping the empty
   /// elements as `ActorSelection.apply(anchorRef, elements)` does, so a
   /// trailing `/` selects and compares as the path without it.
-  fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
+  pub(crate) fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
     elements.retain(|element| !element.is_empty());
     ActorSelection::new(
       self.boundary.clone(),

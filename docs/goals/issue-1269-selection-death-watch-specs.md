@@ -7,7 +7,7 @@
 | `actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala` | `crates/fraktor-actor/tests/actor_selection_spec.rs` | 28 |
 | `actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala` | `crates/fraktor-actor/tests/death_watch_spec.rs` | 11 |
 
-台帳は ActorSelectionSpec が原典28件、移植22件、成功22件です。DeathWatchSpec は原典11件、移植11件、成功11件です（only notify when watching は #1309 で移した）。未移植のケースは、移すのに要る API が無いものだけです。どれも JVM に固有ではないので、除外にはしません。total に数えたまま未移植とし、bug の issue が閉じてケースを移すまで、ノードは red のままにします。 [Issue #1269](https://github.com/ideo-plus/fraktor-rs/issues/1269)
+台帳は ActorSelectionSpec が原典28件、移植28件、成功28件です（残りの6件は #1306 で任意の anchor の `ActorSelection::from_path` / `from_elements` を入れて移した）。DeathWatchSpec は原典11件、移植11件、成功11件です（only notify when watching は #1309 で移した）。 [Issue #1269](https://github.com/ideo-plus/fraktor-rs/issues/1269)
 
 ## 移し方
 
@@ -33,17 +33,17 @@
 | An ActorContext must: select actors by their relative path | `an_actor_context_selects_actors_by_their_relative_path` |
 | An ActorContext must: find system-generated actors | `an_actor_context_finds_system_generated_actors` |
 | An ActorContext must: return deadLetters or ActorIdentity(None), respectively, for non-existing paths | `an_actor_context_returns_dead_letters_or_actor_identity_none_for_non_existing_paths` |
-| An ActorSelection must: send messages directly | 未移植。任意の anchor の `ActorSelection(c1, "")` が無い（[#1306](https://github.com/ideo-plus/fraktor-rs/issues/1306)） |
+| An ActorSelection must: send messages directly | `an_actor_selection_sends_messages_directly`（[#1306](https://github.com/ideo-plus/fraktor-rs/issues/1306)） |
 | An ActorSelection must: send messages to string path | `an_actor_selection_sends_messages_to_string_path` |
 | An ActorSelection must: send messages to actor path | `an_actor_selection_sends_messages_to_actor_path` |
-| An ActorSelection must: send messages with correct sender | 未移植（#1306） |
-| An ActorSelection must: drop messages which cannot be delivered | 未移植（#1306） |
+| An ActorSelection must: send messages with correct sender | `an_actor_selection_sends_messages_with_correct_sender`（#1306） |
+| An ActorSelection must: drop messages which cannot be delivered | `an_actor_selection_drops_messages_which_cannot_be_delivered`（#1306） |
 | An ActorSelection must: resolve one actor with explicit timeout | `an_actor_selection_resolves_one_actor_with_explicit_timeout` |
 | An ActorSelection must: resolve one actor with implicit timeout | `an_actor_selection_resolves_one_actor_with_implicit_timeout`。暗黙の timeout は `DefaultTimeout` の値を渡す |
 | An ActorSelection must: resolve non-existing with Failure | `an_actor_selection_resolves_non_existing_with_failure` |
-| An ActorSelection must: compare equally | 未移植。`##` と任意の anchor が要る（#1306、[#1307](https://github.com/ideo-plus/fraktor-rs/issues/1307)） |
-| An ActorSelection must: print nicely | 未移植（#1306、#1307） |
-| An ActorSelection must: have a stringly serializable path | 未移植（#1306、#1307） |
+| An ActorSelection must: compare equally | `an_actor_selection_compares_equally`（#1306、[#1307](https://github.com/ideo-plus/fraktor-rs/issues/1307)） |
+| An ActorSelection must: print nicely | `an_actor_selection_prints_nicely`（#1306、#1307） |
+| An ActorSelection must: have a stringly serializable path | `an_actor_selection_has_a_stringly_serializable_path`（#1306、#1307） |
 | An ActorSelection must: send ActorSelection targeted to missing actor to deadLetters | `an_actor_selection_sends_selection_targeted_to_missing_actor_to_dead_letters` |
 | An ActorSelection must: deliver a wildcard selection promptly even when the pattern would make a regex backtrack | `an_actor_selection_delivers_a_wildcard_selection_promptly_even_when_the_pattern_would_make_a_regex_backtrack` |
 | An ActorSelection must: identify actors with wildcard selection correctly | `an_actor_selection_identifies_actors_with_wildcard_selection_correctly` |

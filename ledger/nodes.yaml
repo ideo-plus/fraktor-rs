@@ -1192,10 +1192,10 @@ nodes:
     module: actor-tests
     class: ActorSelectionSpec
     test_cases_approx: 28
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典28件のうち22件を移植し、22件が通る（#1269）。文字列のパスでの選択と ActorContext.actorSelection は #1305 で入れ、それが要る13件を移した。残る6件は、任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が要るので未移植のまま数える。send messages directly、send messages with correct sender、drop messages which cannot be delivered、compare equally、print nicely、have a stringly serializable path の6件。#1306 が閉じて残りのケースを移すまで red のままにする。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond', 'receive-while', 'receive-n']
     premise_flags: ['nano-time']
@@ -1204,13 +1204,14 @@ nodes:
     coverage: approx
   cases:
     total: 28
-    ported: 22
-    passing: 22
+    ported: 28
+    passing: 28
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_selection_spec.rs
   goal: G0issue1269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSelectionTest.java
   name: actor-tests:ActorSelectionTest
   kind: test
