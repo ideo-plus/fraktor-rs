@@ -2985,28 +2985,33 @@ impl SharedTables {
   /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
   /// A deadline the system's termination discarded is cancelled too.
   pub(crate) fn cancel_scatter_gather_timeout(&self, key: ScatterGatherTimeoutKey) -> bool {
-    if self.inner.with(|state| state.discarded_scatter_gather_timeouts.remove(&key)) {
-      return true;
-    }
     loop {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let Some(now) = self.clock_now(clock.as_deref()) else {
         return false;
       };
       let removed = self.inner.with(|state| {
+        // Checked in the same section as the armed deadlines, so a
+        // termination that discards the deadline meanwhile is seen here.
+        if state.discarded_scatter_gather_timeouts.remove(&key) {
+          return Ok(Some(None));
+        }
         if state.clock_generation != generation {
           return Err(());
         }
         let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&key) else {
           return Ok(None);
         };
-        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| (deadline, expire)))
+        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| Some((deadline, expire))))
       });
       let Ok(removed) = removed else {
         continue;
       };
-      let Some((deadline, expire)) = removed else {
+      let Some(armed) = removed else {
         return false;
+      };
+      let Some((deadline, expire)) = armed else {
+        return true;
       };
       if deadline <= now {
         expire();

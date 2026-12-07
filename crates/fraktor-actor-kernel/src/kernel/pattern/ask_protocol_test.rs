@@ -310,3 +310,56 @@ fn an_ask_past_its_deadline_at_its_systems_termination_expires() {
   assert!(is_timed_out_failure(&received[0].0), "the expiry is piped as Status::failure");
   drop(observer.terminate());
 }
+
+std::thread_local! {
+  /// The decisions the keeping timer was handed, on this thread.
+  static KEPT: core::cell::RefCell<Vec<TimerDecision>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// A timer whose clock never reaches a deadline and that keeps each decision
+/// for the test to run, so a decision runs while the ask is still before its
+/// deadline.
+const KEEPING: AskTimer = AskTimer { schedule_after: keep, now: before_any_deadline };
+
+fn keep(_delay: Duration, decide: TimerDecision) -> TimerCancel {
+  KEPT.with(|kept| kept.borrow_mut().push(decide));
+  std::boxed::Box::new(|| {})
+}
+
+fn before_any_deadline() -> Duration {
+  Duration::ZERO
+}
+
+#[test]
+fn a_decision_that_runs_after_the_termination_does_not_arm_the_discarded_deadline_again() {
+  let mut system = system();
+  let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let cause = crate::kernel::routing::AskTimeoutException::new(std::string::String::from("timed out"));
+  let future = responder.start_ask_with("responder", AskDeadline::At(TIMEOUT, cause), KEEPING, |replier| {
+    responder.tell("question", replier);
+  });
+  let (recipient, _received) = recorder(&mut observer, &future.slot);
+  future.pipe_to(recipient);
+  let decision = KEPT.with(|kept| kept.borrow_mut().pop()).expect("the pipe arms the deadline");
+
+  // The termination discards the deadline while the decision, about to run,
+  // still holds the ask: the state the race between them leaves.
+  future.slot.lock().deadline = AskDeadline::Discarded;
+  assert!(decision().is_none(), "the discarded deadline does not expire");
+
+  assert!(KEPT.with(|kept| kept.borrow().is_empty()), "the decision does not arm the discarded deadline again");
+  drop(observer.terminate());
+}
+
+#[test]
+fn a_wait_on_an_ask_without_its_deadline_tells_a_reply_after_its_limit_apart() {
+  let mut state = super::AskState::new(AskDeadline::Discarded, NO_DEADLINES);
+  state.outcome = Some(super::AskOutcome::Reply { message: Message::new("late"), received_at: Duration::from_secs(3) });
+
+  assert!(
+    matches!(state.result_for_wait(Duration::from_secs(2)), Some(Err(AskFailure::WaitTimedOut))),
+    "a wait whose limit came before the reply fails"
+  );
+  assert!(matches!(state.result_for_wait(Duration::from_secs(4)), Some(Ok(_))), "a later wait reads the reply");
+}

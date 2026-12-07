@@ -38,6 +38,7 @@
 
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Status, Terminated};
@@ -71,6 +72,8 @@ impl Actor for Silent {
 }
 
 struct AskFixture {
+  /// When the ask started, before its reply address was captured and watched.
+  started: Instant,
   asking: FraktorSpec,
   watching: FraktorSpec,
   pending: AskFuture,
@@ -87,11 +90,12 @@ fn start_ask(name: &str, timeout: Duration) -> AskFixture {
   let reporter = captured.ref_handle();
   let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
 
+  let started = Instant::now();
   let pending = silent.ask_with_timeout("question", Timeout::new(timeout));
   let reply_address = captured.expect_msg_type::<ActorRef>();
   let mut watcher = TestProbe::new(watching.system_mut());
   watcher.watch(&reply_address);
-  AskFixture { asking, watching, pending, reply_address, watcher }
+  AskFixture { started, asking, watching, pending, reply_address, watcher }
 }
 
 impl AskFixture {
@@ -132,13 +136,29 @@ fn an_answered_ask_in_a_running_system_completes_and_tells_the_watcher() {
   fixture.finish();
 }
 
-// Long enough that the setup always ends before the deadline, so the ask is
-// still pending when its system terminates.
+// The deadline of the asks a test terminates the system under. A setup that
+// takes half of it is started again, so the ask is still pending when its
+// system terminates.
 const TERMINATED_ASK: Duration = Duration::from_secs(1);
+const SETUP_ATTEMPTS: usize = 5;
+
+/// Starts setups with `start` until one ends in the first half of the ask's
+/// deadline, measured from `started`.
+fn set_up_in_time<F>(mut start: impl FnMut() -> F, started: impl Fn(&F) -> Instant, finish: impl Fn(F)) -> F {
+  for _ in 0..SETUP_ATTEMPTS {
+    let fixture = start();
+    if started(&fixture).elapsed() < TERMINATED_ASK / 2 {
+      return fixture;
+    }
+    finish(fixture);
+  }
+  panic!("no setup ended within half of the ask's deadline in {SETUP_ATTEMPTS} attempts");
+}
 
 #[test]
 fn an_ask_in_a_terminated_system_stays_pending_past_its_deadline_and_tells_no_watcher() {
-  let mut fixture = start_ask("AskTerminated", TERMINATED_ASK);
+  let mut fixture =
+    set_up_in_time(|| start_ask("AskTerminated", TERMINATED_ASK), |fixture| fixture.started, AskFixture::finish);
 
   fixture.asking.terminate();
   std::thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
@@ -156,14 +176,19 @@ fn an_ask_in_a_terminated_system_stays_pending_past_its_deadline_and_tells_no_wa
 
 #[test]
 fn an_actor_selection_ask_in_a_terminated_system_stays_pending_past_its_deadline() {
-  let mut asking = FraktorSpec::new("SelectionAskTerminatedAsking");
-  let mut captured = TestProbe::new(asking.system_mut());
-  let reporter = captured.ref_handle();
-  let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
-  let selection = asking.system_mut().actor_selection(&silent.path());
-
-  let pending = selection.ask_with_timeout("question", Timeout::new(TERMINATED_ASK));
-  let reply_address = captured.expect_msg_type::<ActorRef>();
+  let start = || {
+    let mut asking = FraktorSpec::new("SelectionAskTerminatedAsking");
+    let mut captured = TestProbe::new(asking.system_mut());
+    let reporter = captured.ref_handle();
+    let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
+    let selection = asking.system_mut().actor_selection(&silent.path());
+    let started = Instant::now();
+    let pending = selection.ask_with_timeout("question", Timeout::new(TERMINATED_ASK));
+    let reply_address = captured.expect_msg_type::<ActorRef>();
+    (started, asking, pending, reply_address)
+  };
+  let (_, mut asking, pending, reply_address) =
+    set_up_in_time(start, |(started, ..)| *started, |(_, mut asking, ..)| asking.terminate());
   asking.terminate();
   std::thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
   assert!(!pending.is_completed(), "the selection's ask stays pending past its deadline");

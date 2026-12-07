@@ -254,7 +254,7 @@ impl AskState {
 
   fn result_for_wait(&self, outer: Duration) -> Option<Result<Message, AskFailure>> {
     let deadline = self.deadline.instant();
-    let unspecified = matches!(self.deadline, AskDeadline::Unspecified | AskDeadline::Discarded);
+    let unspecified = matches!(self.deadline, AskDeadline::Unspecified);
     let outcome = self.outcome.as_ref()?;
     let result = match outcome {
       // A single driver step can overrun both deadlines. Preserve which
@@ -490,7 +490,8 @@ fn schedule_deadline(reply: &Arc<AskReply>, deadline: Duration, timer: AskTimer)
     let (due, previous) = {
       let mut state = reply.sink().slot.lock();
       let due = state.due().is_some();
-      let previous = if !due && state.outcome.is_none() {
+      // A deadline the asked actor's system discarded is not armed again.
+      let previous = if !due && state.outcome.is_none() && state.deadline.instant().is_some() {
         state.deadline_timer.replace(schedule_deadline(&reply, deadline, timer))
       } else {
         None
