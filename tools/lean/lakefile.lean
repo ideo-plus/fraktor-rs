@@ -7,15 +7,16 @@ package «fraktor_lean_verification» where
   -- Built before anything else, so a `lake build` outside heavy-queue stops before any job starts.
   extraDepTargets := #[`heavyQueueGuard]
 
-/-- The check of `HeavyQueueGuard.lean` for `lake build` (#1697): heavy-queue runs this build
-(`HEAVY_QUEUE_HELD` names its ticket and the ticket's `.started` marker), or it is GitHub Actions.
-`FRAKTOR_LEAN_SINGLE_FILE` does not pass here, since `scripts/build.sh single-file` never builds. -/
+/-- The check of `HeavyQueueGuard.lean` for `lake build` (#1697): `heavy-queue run --exclusive`
+runs this build (`HEAVY_QUEUE_HELD` names its ticket, which says `"exclusive": true` and has its
+`.started` marker), or it is GitHub Actions. -/
 target heavyQueueGuard : Unit := do
   if (← IO.getEnv "GITHUB_ACTIONS") == some "true" then return .pure ()
   if let some ticket := ← IO.getEnv "HEAVY_QUEUE_HELD" then
     if (← System.FilePath.pathExists ticket) && (← System.FilePath.pathExists (ticket ++ ".started")) then
-      return .pure ()
-  error "heavy-queue の札の外で lake build を流そうとしました（#1697）。tools/lean/scripts/build.sh lake build … で流してください。"
+      if ((← IO.FS.readFile ticket).splitOn "\"exclusive\": true").length > 1 then
+        return .pure ()
+  error "heavy-queue run --exclusive の札の外で lake build を流そうとしました（#1697）。tools/lean/scripts/build.sh lake build … で流してください。"
 
 lean_lib «HeavyQueueGuard» {}
 

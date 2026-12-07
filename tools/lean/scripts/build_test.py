@@ -1,9 +1,8 @@
 """Tests of tools/lean/scripts/build.sh and check_guard_imports.py (#1697).
 
-build.sh runs from a copy in a scratch tools/lean, with fake `lake`, `heavy-queue` and `sysctl`
-first on PATH, so no test builds Lean or reads the machine's load.
+build.sh runs from a copy in a scratch tools/lean, with fake `lake` and `heavy-queue`
+first on PATH, so no test builds Lean.
 """
-import fcntl
 import json
 import os
 import shutil
@@ -18,7 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 import check_guard_imports  # noqa: E402
 
 RECORDER = """#!/bin/sh
-{{ echo "{name} $*"; echo "single=${{FRAKTOR_LEAN_SINGLE_FILE:-}}"; }} >> "{log}"
+echo "{name} $*" >> "{log}"
 """
 
 
@@ -35,23 +34,15 @@ class BuildScriptTest(unittest.TestCase):
         self.log = self.root / "calls.log"
         for name in ("lake", "heavy-queue"):
             self.fake(name, RECORDER.format(name=name, log=self.log))
-        self.load(1.0)
-        self.queue = self.root / "queue"
-        self.queue.mkdir()
 
     def fake(self, name, body):
         path = self.bin / name
         path.write_text(body)
         path.chmod(0o755)
 
-    def load(self, five_minutes):
-        self.fake("sysctl", f'#!/bin/sh\necho "{{ 1.00 {five_minutes} 3.00 }}"\n')
-
     def build(self, *args, env=None):
-        environ = {k: v for k, v in os.environ.items()
-                   if k not in ("HEAVY_QUEUE_HELD", "GITHUB_ACTIONS", "FRAKTOR_LEAN_SINGLE_FILE")}
+        environ = {k: v for k, v in os.environ.items() if k not in ("HEAVY_QUEUE_HELD", "GITHUB_ACTIONS")}
         environ["PATH"] = f"{self.bin}:{environ['PATH']}"
-        environ["HEAVY_QUEUE_DIR"] = str(self.queue)
         environ.update(env or {})
         return subprocess.run(["bash", str(self.lean / "scripts" / "build.sh"), *args],
                               env=environ, capture_output=True, text=True)
@@ -59,96 +50,55 @@ class BuildScriptTest(unittest.TestCase):
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
-    def ticket(self, started=True):
+    def ticket(self, started=True, exclusive=True):
         ticket = self.root / "1-1.ticket"
-        ticket.write_text("{}")
+        ticket.write_text(json.dumps({"pid": 1, "exclusive": exclusive}))
         if started:
             Path(f"{ticket}.started").write_text("")
         return str(ticket)
 
-    def test_lake_outside_a_ticket_goes_through_heavy_queue(self):
+    def test_lake_outside_a_ticket_goes_through_heavy_queue_exclusive(self):
         self.assertEqual(self.build("lake", "build", "RoundUp").returncode, 0)
-        self.assertEqual(self.calls()[0], "heavy-queue run -- lake build RoundUp")
+        self.assertEqual(self.calls()[0], "heavy-queue run --exclusive -- lake build RoundUp")
 
-    def test_lake_inside_a_ticket_runs_as_it_is(self):
+    def test_one_file_goes_through_heavy_queue_exclusive_too(self):
+        self.build("lake", "env", "lean", "Proof.lean")
+        self.assertEqual(self.calls()[0], "heavy-queue run --exclusive -- lake env lean Proof.lean")
+
+    def test_charon_and_run_go_through_heavy_queue_exclusive(self):
+        self.build("charon", "version")
+        self.build("run", "python3", "mutants.py")
+        self.assertEqual(self.calls()[0], f"heavy-queue run --exclusive -- {self.lean.resolve()}/.aeneas/charon version")
+        self.assertEqual(self.calls()[1], "heavy-queue run --exclusive -- python3 mutants.py")
+
+    def test_lake_inside_an_exclusive_ticket_runs_as_it_is(self):
         self.assertEqual(self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket()}).returncode, 0)
         self.assertEqual(self.calls()[0], "lake build")
 
+    def test_a_shared_ticket_does_not_count(self):
+        self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(exclusive=False)})
+        self.assertEqual(self.calls()[0], "heavy-queue run --exclusive -- lake build")
+
     def test_a_ticket_not_started_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(started=False)})
-        self.assertTrue(self.calls()[0].startswith("heavy-queue run --"))
+        self.assertTrue(self.calls()[0].startswith("heavy-queue run --exclusive --"))
 
     def test_a_named_ticket_that_does_not_exist_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": str(self.root / "gone.ticket")})
-        self.assertTrue(self.calls()[0].startswith("heavy-queue run --"))
+        self.assertTrue(self.calls()[0].startswith("heavy-queue run --exclusive --"))
 
     def test_github_actions_runs_as_it_is(self):
         self.build("lake", "build", env={"GITHUB_ACTIONS": "true"})
         self.assertEqual(self.calls()[0], "lake build")
 
-    def test_single_file_stops_at_a_load_of_35_or_more(self):
-        for load in ("35.00", "54.12"):
-            self.load(load)
-            result = self.build("single-file", str(self.lean / "Proof.lean"))
-            self.assertEqual(result.returncode, 1)
-            self.assertIn(f"load average が {load}", result.stderr)
-            self.assertEqual(self.calls(), [])
-
-    def test_single_file_runs_below_35_without_the_queue(self):
-        self.load("34.99")
+    def test_there_is_no_single_file_exception(self):
         result = self.build("single-file", str(self.lean / "Proof.lean"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lake, single = self.calls()[:2]
-        self.assertEqual(lake, f"lake env lean {self.lean.resolve() / 'Proof.lean'}")
-        self.assertEqual(single, f"single={self.lean.resolve() / '.lake' / 'single-file.lock'}")
-
-    def test_single_file_returns_the_exit_of_lean(self):
-        self.fake("lake", "#!/bin/sh\nexit 3\n")
-        self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 3)
-
-    def queued_ticket(self, exclusive, started):
-        ticket = self.queue / f"{len(list(self.queue.iterdir())) + 1:020d}-7.ticket"
-        ticket.write_text(json.dumps({"pid": 7, "exclusive": exclusive}))
-        if started:
-            Path(f"{ticket}.started").write_text("")
-
-    def test_single_file_stops_while_an_exclusive_ticket_runs(self):
-        self.queued_ticket(exclusive=True, started=True)
-        result = self.build("single-file", str(self.lean / "Proof.lean"))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("--exclusive の札（pid 7", result.stderr)
-        self.assertEqual(self.calls(), [])
-
-    def test_single_file_runs_beside_a_waiting_exclusive_or_a_running_shared_ticket(self):
-        self.queued_ticket(exclusive=True, started=False)
-        self.queued_ticket(exclusive=False, started=True)
-        self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 0)
-
-    def test_single_file_takes_one_file(self):
-        result = self.build("single-file", str(self.lean / "Proof.lean"), str(self.lean / "Proof.lean"))
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.calls(), [])
 
-    def test_single_file_runs_one_at_a_time(self):
-        lock = self.lean / ".lake" / "single-file.lock"
-        lock.parent.mkdir(parents=True)
-        with lock.open("w") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            held.write("4242")
-            held.flush()
-            result = self.build("single-file", str(self.lean / "Proof.lean"))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("pid 4242", result.stderr)
-        self.assertEqual(self.calls(), [])
-
-    def test_a_lock_left_by_a_stopped_run_does_not_block(self):
-        lock = self.lean / ".lake" / "single-file.lock"
-        lock.parent.mkdir(parents=True)
-        lock.write_text("4242")
-        self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 0)
-
     def test_in_ticket(self):
         self.assertEqual(self.build("in-ticket").returncode, 1)
+        self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket(exclusive=False)}).returncode, 1)
         self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket()}).returncode, 0)
 
 
