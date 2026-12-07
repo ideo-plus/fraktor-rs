@@ -56,6 +56,11 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// The stop message goes from `noSender`, so the target reads its system's
 /// dead letters as the sender.
 ///
+/// On a system that has terminated, the stop fails at once with
+/// [`ScheduleError::SchedulerShutDown`](crate::kernel::scheduler::ScheduleError::SchedulerShutDown)
+/// and sends nothing, where Pekko's `scheduleOnce` throws
+/// `IllegalStateException` on the stopped scheduler.
+///
 /// As Pekko's documentation warns, a `true` result does not mean the parent
 /// has processed the termination: the stop and the release of the target's
 /// name to its parent are separate, so creating a child under the same name
@@ -79,6 +84,11 @@ pub(crate) fn graceful_stop_on(
     target.send_message(stop_message, target.no_sender());
     replier
   });
+  // A stop the terminated system refused sent nothing, so there is no watch
+  // to end.
+  let Some(watcher) = watcher else {
+    return GracefulStopFuture::new(handle, target.clone());
+  };
   let unwatched = target.clone();
   handle.on_settle(Box::new(move |outcome| {
     if !matches!(stopped(&unwatched, outcome), Ok(true)) {
