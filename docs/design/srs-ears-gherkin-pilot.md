@@ -58,7 +58,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 - `other_domain`：別の `.qnt` に分かれた振る舞い。`domain`・`spec`・`reason` を持つ（中将の決定 2）。その領域の `specs/requirements/<domain>/` がまだ無ければ「置き場待ち」として通し、検査の出力に一覧で出す。
 - `gaps`：今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。原典のケースから指すか、`ears_ids` でその EARS を破る負の対照が無いことを示す（4 節の `ears-negative-control`）。
 
-`MBT` の再生の名前は `mbt-replays/*.json` の `test` が正なので、`links.yaml` には再生の登録のパスだけを書く。検証機は、その登録の `spec` が対象の `.qnt` であることと、結んだ run が `excluded_runs` に無いことを見る。
+`MBT` の再生の名前は `mbt-replays/*.json` の `test` が正なので、`links.yaml` には再生の登録のパスだけを書く。検証機は、その登録の `spec` が対象の `.qnt` であることと、結んだ run が `excluded_runs` に無いことを見る。1 つのシナリオに再生される run と再生されない run が並ぶとき（`SCN-DW-003`）は、再生されない run の名前を `mbt_excluded_reason` に書けば通る。
 
 ## 4. 検証機の規則
 
@@ -117,7 +117,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 
 - **PR ごとの base**。`pull_request` ではテストのマージコミットの第 1 親、`merge_group` ではこの PR の squash のコミットの第 1 親（前に並んだ PR まで入った木）を使う（`ledger/tools/spec_port_gaps_guard.py` の `first_parent`）。base と head の両方に同じ規則を当て、(規則、領域、鍵) が head にだけあるものを、この変更が足した切れ目とする。main にほかの PR が残した切れ目は base にもあるので、関係の無い PR を落とさない。
 - **必須でなくても赤は止める**。必須でない検査の赤や取り消しも statusCheckRollup を FAILURE にし、auto-merge がキューに入れないことがある（#1139 の記録）。そのため、関係の無い PR では走らせないか（paths）、緑にする（差だけを見る）。待ちの run は workflow の段の concurrency で畳み、取り消しの check run を残さない（#1252）。
-- **一度きりの除外**。検証機は `specs/requirements/trace-exclusions.yaml` に書いた PR の番号を、`pull_request`（`PR_NUMBER`）と `merge_group`（`head_ref` の `pr-<N>-`）の両方で落とさない。毎日の定時の検査は、その PR が閉じていたら消し忘れとして issue に出す。除外を書くのは決まりの例外なので、書く前に中将を通して元帥に伺う（中将 2026-12-07）。この PR では書いていない。#1824（death_watch.qnt に action 1・不変条件 1・run 6 を足す）が先に入れば `links.yaml` をその版に合わせ、後なら 5 ケースは GAP（#1789〜#1792・#1797）のままにして、#1824 のマージの後に負の対照の run に差し替える。
+- **一度きりの除外**。検証機は `specs/requirements/trace-exclusions.yaml` に書いた PR の番号を、`pull_request`（`PR_NUMBER`）と `merge_group`（`head_ref` の `pr-<N>-`）の両方で落とさない。毎日の定時の検査は、その PR が閉じていたら消し忘れとして issue に出す。除外を書くのは決まりの例外なので、書く前に中将を通して元帥に伺う（中将 2026-12-07）。この PR では書いていない。#1824（death_watch.qnt に action 1・不変条件 1・run 8 を足した）は、この PR より先に main に入ったので、`links.yaml` はマージの後の main の `.qnt` で作り直した。#1824 の前の版の `links.yaml` を当てると、足された 10 個（action 1・不変条件 1・run 8）がさかのぼれないものとして出た。
 - **トレーサビリティの表**は生成物で、リポジトリに置かない。`requirements_trace.py render --domain <domain>` で出し、毎日の定時の run の要約にも出す。
 
 ### 原典の file:line（中将の決定 4）
@@ -144,15 +144,15 @@ PR ごとの検査はネットワークも原典の checkout も使わない。�
 |---|---:|
 | SRS | 7（最上位 1、機能のまとまり 6） |
 | EARS | 17（常時 1、事象 12、状態 1、望ましくない振る舞い 3） |
-| Gherkin のシナリオ | 14 |
-| 負の対照の run | 12 |
-| `.qnt` の run／不変条件の項／`step` の action | 20／11／11（さかのぼれないもの 0） |
+| Gherkin のシナリオ | 15 |
+| 負の対照の run | 17 |
+| `.qnt` の run／不変条件の項／`step` の action | 28／12／12（さかのぼれないもの 0。#1824 のマージの後の main） |
 | 台帳のケース（`DeathWatchSpec` 11、`UidClashTest` 1） | 12（結べた 8、外した 0、ほかの領域 2、穴 2） |
 | 受け持たないノードのケースへの結び | 1（`LoggingReceiveSpec` の「log DeathWatch events if requested」を `death_watch_debug` へ） |
-| GAP | 9（issue は既存 5、新規 4：#1835・#1836・#1837・#1840） |
+| GAP | 6（issue は既存 1：#1916、新規 5：#1835・#1836・#1837・#1840・#1922） |
 | 置き場待ちの領域 | 3（`death_pact_supervision`・`death_watch_debug`・`watch_with_registration`） |
 
-EARS ごとの負の対照（案 A）の費用：EARS 17 件のうち 11 件は負の対照の run で埋まった。run は 12 本で、どれも既存の `FaultMode` の run（新しく書いた run は 0）。残りの 6 件は GAP で埋めた（`EARS-DW-003` は #1790、`EARS-DW-016` は #1791、`EARS-DW-005` は #1792、`EARS-DW-006` は #1789、`EARS-DW-017` は #1797、`EARS-DW-012` は新規の #1840）。
+EARS ごとの負の対照（案 A）の費用：EARS 17 件のうち 15 件は負の対照の run で埋まった。run は 17 本で、どれも `.qnt` に既にある `FaultMode` の run である（この PR で新しく書いた run は 0）。そのうち 5 本（`EARS-DW-003`・`005`・`006`・`016` に結んだもの）は #1824 が #1789〜#1792 を閉じるときに足した。残りの 2 件は GAP で埋めた（`EARS-DW-017` は #1922、`EARS-DW-012` は #1840）。`EARS-DW-005` は負の対照を持つが、既に通知が積まれた相手への外からの DWN の積み増しを見逃す残り（#1916）を GAP-DW-013 でも指す。
 
 Neon の下書き（2026-12-07）からは、次を直した。負の対照 12 本を Gherkin から `negative_control_runs` に移した。追跡枠の `SRS-DW-007` を `source_cases` の `other_domain` と GAP に置き換えた。原典の行の範囲のうち、文の途中で切れていた 4 か所（`DeathWatch.scala:100-119`、`ActorRef.scala:643-697`・`665-672`・`705-725`）を、v2.0.0 の実物の関数の範囲に直した。閉じたアクターへの Watch の経路（`Mailboxes.scala:62-63` から `DeadLetterActorRef`）を足した。MBT の試験名は、#931 の分割で古くなったパスを書く代わりに、再生の登録（`mbt-replays/*.json`）を指す形にした。`issue: null` だった GAP 2 件と、ほかの仕様が実は持っていなかった 1 件（`bounded_stash.qnt` は watchWith を持たない）に issue を起こした。
 
@@ -170,7 +170,7 @@ Neon の下書き（2026-12-07）からは、次を直した。負の対照 12 �
 
 結びがあるかだけでは 0/5、ケースを単位にした負の対照では 4/5、EARS を単位にすると 5/5 で、指摘 5 件と bug 5 件が 1 対 1 になる。EARS を分ける前は、`EARS-DW-003` が #1790・#1791 を、`EARS-DW-006` が #1789・#1797 を抱えており、指摘は 3 件だった。同じ実行で、どこにも結べない原典のケース 2 件（`:194`・`:304`、#1835・#1837）と、負の対照の無い `EARS-DW-012`（#1840）も見つかった。
 
-この規則は、負の対照を正しい EARS に結ぶ人の判断に頼る。たとえば `ignoreDwnIfNotWatchingTest`（親の子の解放だけを見る）を `EARS-DW-005` に結べば #1792 は隠れる。そのため、reviewed への切り替えで負の対照の選び方を見る。到達性（#1797）のように不変条件で書けない要求は、GAP で残し、Quint の仕様の漏れの確かめ（bug を `.qnt` に持ち込む元帥の決まり）が受け持つ。
+この規則は、負の対照を正しい EARS に結ぶ人の判断に頼る。たとえば `ignoreDwnIfNotWatchingTest`（親の子の解放だけを見る）を `EARS-DW-005` に結べば #1792 は隠れる。そのため、reviewed への切り替えで負の対照の選び方を見る。到達性（#1797）のように temporal でしか書けない要求は、静止した状態の安全性に言い換えて不変条件にする（#1922）。それまでは GAP で穴として数える。「Rust の試験に委ねる」という結びの種類は、除外に当たるので足さない（中将 2026-12-07）。
 
 ## 9. 広げる順
 

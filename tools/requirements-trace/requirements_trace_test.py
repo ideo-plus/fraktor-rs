@@ -275,6 +275,14 @@ class FindingsTests(unittest.TestCase):
                       '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["brokenTest", "bumpTest"]}')
         self.assertFails("mbt")
 
+    def test_a_replay_excluded_run_named_in_the_link_reason_passes(self):
+        self.fx.write("mbt-replays/mini.json",
+                      '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["brokenTest", "bumpTest"]}')
+        self.fx.links["scenarios"]["SCN-MN-001"]["mbt_excluded_reason"] = "bumpTest は再生できない"
+        self.fx.save()
+        found = rt.findings(Tree(self.fx.root))
+        self.assertNotIn("mbt", {f.rule for f in found}, [f.render() for f in found])
+
     def test_an_id_off_the_domain_code_fails(self):
         self.fx.srs["requirements"][1]["id"] = "SRS-XX-001"
         self.fx.ears["requirements"][0]["parent"] = "SRS-XX-001"
