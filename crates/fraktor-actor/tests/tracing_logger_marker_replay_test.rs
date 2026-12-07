@@ -74,14 +74,18 @@ fn properties(entries: &[(&str, MdcValue)]) -> Mdc {
 
 /// What the backend saw for `event`: the marker's name ("" for none) and the
 /// other fields but the message, in the order the logger wrote them.
-fn emitted(event: &CapturedEvent) -> Emitted {
+fn emitted(event: &CapturedEvent, uid: &str) -> Emitted {
   assert_eq!((event.level, event.target.as_str()), (Level::INFO, SOURCE), "{event:?}");
   let names = event.names();
   let mdc = names
     .iter()
     .zip(&event.fields)
     .filter(|(name, _)| **name != "message" && **name != "marker")
-    .map(|(name, (_, value))| vec![(*name).to_owned(), value.clone()])
+    .map(|(name, (_, value))| {
+      // The spec writes the system's uid, which the system draws at random, as `uid`.
+      let value = if *name == "pekkoUid" && value == uid { "uid" } else { value.as_str() };
+      vec![(*name).to_owned(), value.to_owned()]
+    })
     .collect();
   Emitted { marker: event.field("marker").unwrap_or_default().to_owned(), mdc }
 }
@@ -113,7 +117,8 @@ fn observe() -> &'static [Emitted] {
 
     let ours = |event: &CapturedEvent| event.field("sourceActorSystem") == Some(SYSTEM);
     spec.await_cond(|| capture.events(ours).len() >= 4, Duration::from_secs(5));
-    let seen = capture.events(ours).iter().map(emitted).collect();
+    let uid = spec.system().uid().to_string();
+    let seen = capture.events(ours).iter().map(|event| emitted(event, &uid)).collect();
     spec.terminate();
     seen
   })

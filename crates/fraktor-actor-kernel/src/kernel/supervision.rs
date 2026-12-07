@@ -17,9 +17,11 @@
 //! What a parent does with a child that fails.
 
 mod cause_read_busy;
+mod describing_catcher;
 mod directive;
 mod error_cause;
 mod failure_cause;
+mod failure_descriptions;
 mod failure_kind;
 mod guardian_supervisor_strategy;
 mod restart_history;
@@ -28,10 +30,12 @@ mod restart_window;
 mod supervisor_strategy;
 
 pub use cause_read_busy::CauseReadBusy;
+pub(crate) use describing_catcher::DescribingCatcher;
 pub use directive::Directive;
 pub(crate) use error_cause::ErrorCause;
 pub(crate) use failure_cause::CauseLink;
 pub use failure_cause::FailureCause;
+pub use failure_descriptions::FailureDescriptions;
 pub use failure_kind::FailureKind;
 pub use guardian_supervisor_strategy::GuardianSupervisorStrategy;
 

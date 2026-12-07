@@ -114,8 +114,7 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
     .downgrade()
     .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
     .unwrap();
-  let router =
-    Props::empty().with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
+  let router = Props::empty().with_router(RouterConfig::new(PoolKind::Broadcast, 2));
   let head = spec.system_mut().actor_of(router);
   let test_ref = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
   for (recipient, class) in [(child, -3), (test_ref, -6)] {
@@ -207,6 +206,8 @@ fn subscription_debug_keeps_class_zero_and_explicit_debug_keeps_the_publishers_c
     let debug: Debug = spec.expect_msg_type();
     assert_eq!((debug.log_source(), debug.log_class(), debug.message()), ("EventStream", 0, text.as_str()));
   }
+  // A stream made directly passes no level until one is set (#1616).
+  stream.set_log_level(LogLevel::Debug);
   for class in [i32::MIN, -1, 0, 3, i32::MAX] {
     LogPublisher::new(&stream, "manual", LogClass::new(class)).log::<i32>(LogLevel::Debug, "manual", &[]);
     let debug: Debug = spec.expect_msg_type();

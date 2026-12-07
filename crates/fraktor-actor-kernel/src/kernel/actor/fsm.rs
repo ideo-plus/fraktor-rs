@@ -863,7 +863,7 @@ where
       self.terminate(context, Some(target), data, Termination::Stop(reason));
       let self_ref = context.self_ref();
       context.stop(&self_ref);
-      *request.reply.lock() = SyncSetStateReply::Stopped;
+      request.answer(SyncSetStateReply::Stopped);
       return;
     }
     let missing_reason = self.missing_state_reason(&target);
@@ -887,7 +887,7 @@ where
       if request.timeout.is_none() {
         if let Some(timeout) = selected.filter(|timeout| check_max_delay(tick_duration, *timeout).is_ok()) {
           if let Err(message) = self.arm_state_timer_additional_reporting(context, timeout) {
-            *request.reply.lock() = SyncSetStateReply::Failed(message);
+            request.answer(SyncSetStateReply::Failed(message));
             return;
           }
         }
@@ -902,10 +902,10 @@ where
         | (_, Some(_)) => None,
         | _ => None,
       };
-      *request.reply.lock() = SyncSetStateReply::Processed(over);
+      request.answer(SyncSetStateReply::Processed(over));
     } else {
       self.terminate(context, None, None, Termination::FailedTransition(missing_reason));
-      *request.reply.lock() = SyncSetStateReply::Processed(None);
+      request.answer(SyncSetStateReply::Processed(None));
     }
   }
 }

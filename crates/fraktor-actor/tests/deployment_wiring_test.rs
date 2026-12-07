@@ -175,7 +175,7 @@ fn a_router_head_keeps_the_mailbox_of_its_props() {
 }
 
 fn pool(instances: usize) -> RouterConfig {
-  RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: instances, router_dispatcher: None }
+  RouterConfig::new(PoolKind::RoundRobin, instances)
 }
 
 #[test]
@@ -342,11 +342,7 @@ fn a_consistent_hashing_section_takes_from_config_and_the_same_router() {
     ("/from-config", consistent_hashing(RouterSelection::ConsistentHashingPool)),
     ("/same", consistent_hashing(RouterSelection::ConsistentHashingPool)),
   ]);
-  let same = RouterConfig {
-    pool: PoolKind::ConsistentHashing { virtual_nodes_factor: 0 },
-    nr_of_instances: 2,
-    router_dispatcher: None,
-  };
+  let same = RouterConfig::new(PoolKind::ConsistentHashing { virtual_nodes_factor: 0 }, 2);
 
   assert_eq!(creation_panic(&mut system, Props::empty().with_from_config(FromConfig::default()), "from-config"), None);
   assert_eq!(creation_panic(&mut system, Props::empty().with_router(same), "same"), None);

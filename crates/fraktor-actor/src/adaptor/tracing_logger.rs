@@ -36,6 +36,8 @@ const SOURCE_FIELD: &str = "pekkoSource";
 const ACTOR_SYSTEM_FIELD: &str = "sourceActorSystem";
 /// The field that carries the address of the actor system.
 const ADDRESS_FIELD: &str = "pekkoAddress";
+/// The field that carries the uid of the actor system.
+const UID_FIELD: &str = "pekkoUid";
 
 /// Hands each log event it receives to the current `tracing` subscriber.
 ///
@@ -54,12 +56,12 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   and the `Throwable`.
 /// - Each property of the marker is one field, written as a context value is.
 ///   Pekko puts the properties in the MDC first (`Slf4jLogger.withMdc`), then
-///   the three names below, then the context, so each name has one value: one
-///   of the three names replaces a property of its name, and a context entry
+///   the logger's names below, then the context, so each name has one value:
+///   one of the logger's names replaces a property of its name, and a context entry
 ///   replaces either. A property named `message`, `marker` or `cause` is a
 ///   second field of that name, in the fallback event too, since SLF4J keeps
 ///   the MDC apart from the message, the marker and the cause.
-/// - The fields `pekkoSource`, `sourceActorSystem` and `pekkoAddress`, and one
+/// - The fields `pekkoSource`, `sourceActorSystem`, `pekkoAddress` and `pekkoUid`, and one
 ///   field for each entry of the event's diagnostic context, carry what
 ///   Pekko puts in SLF4J's MDC under the same names. A context entry named
 ///   like one of these three replaces it, as Pekko puts the context last. A
@@ -70,7 +72,9 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   of `Option<String>` or `Option<&'static str>` in place of Pekko's `null`
 ///   is `null`, and any other value, another `Option` included, its `Debug`
 ///   text.
-/// - `pekkoUid` is left out: the system has no uid yet (#1238).
+/// - The field `pekkoUid` carries the system's uid
+///   ([`ActorSystem::uid`](fraktor_actor_kernel::kernel::actor_system::ActorSystem::uid)),
+///   as Pekko puts `ActorSystem.uid` in the MDC.
 ///
 /// `tracing` takes the target and the field names only as `&'static str`, so
 /// the logger leaks the metadata of each new combination of level, logger
@@ -92,6 +96,7 @@ pub struct TracingLogger {
 struct SystemOrigin {
   name: String,
   address: String,
+  uid: String,
 }
 
 impl TracingLogger {
@@ -110,6 +115,7 @@ impl TracingLogger {
     if let Some(system) = &self.system {
       attributes.insert(String::from(ACTOR_SYSTEM_FIELD), system.name.clone());
       attributes.insert(String::from(ADDRESS_FIELD), system.address.clone());
+      attributes.insert(String::from(UID_FIELD), system.uid.clone());
     }
     insert_mdc(&mut attributes, event.mdc());
     let mut fields = vec![("message", String::from(event.message()))];
@@ -134,7 +140,8 @@ impl Actor for TracingLogger {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let path = context.self_ref().path();
     let address = path.root().address();
-    self.system = Some(SystemOrigin { name: String::from(address.system()), address: address.to_string() });
+    let uid = context.system().uid().to_string();
+    self.system = Some(SystemOrigin { name: String::from(address.system()), address: address.to_string(), uid });
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {

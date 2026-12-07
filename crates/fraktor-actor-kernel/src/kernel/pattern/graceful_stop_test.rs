@@ -133,3 +133,34 @@ fn a_stop_answered_by_another_message_unwatches_the_target_at_once() {
   assert_eq!(cancelled(), before + 1, "the settled stop cancels its deadline");
   assert!(matches!(stop.try_await_result(Duration::ZERO), Ok(false)));
 }
+
+// `gracefulStop` sends the stop message with `target.tell(stopMessage,
+// Actor.noSender)` (`GracefulStopSupport.scala:64`), and the target reads
+// `deadLetters` as its sender (`ActorCell.scala:615-619`, `Envelope.apply`).
+#[test]
+fn the_stop_message_reaches_the_target_from_dead_letters() {
+  use crate::kernel::actor::{Actor, ActorContext, Props};
+  use crate::kernel::actor_system::ActorSystem;
+
+  struct StopsOnRecord(Arc<Mutex<Vec<ActorRef>>>);
+
+  impl Actor for StopsOnRecord {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+      self.0.lock().unwrap().push(context.sender());
+      let me = context.self_ref();
+      context.stop(&me);
+    }
+  }
+
+  let mut system = ActorSystem::new("GracefulStopSender", Arc::new(ChannelBoundary::new()));
+  let senders = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&senders);
+  let target = system.actor_of(Props::new(move || StopsOnRecord(Arc::clone(&recorded))));
+  system.run_until_idle();
+
+  let stopped = graceful_stop_with(&target, Duration::from_secs(5), Message::new("stop"));
+  system.run_until_idle();
+
+  assert!(stopped.is_completed());
+  assert_eq!(*senders.lock().unwrap(), alloc::vec![system.dead_letters()]);
+}
