@@ -109,21 +109,21 @@ class FastGatesTest(unittest.TestCase):
             "docs/notes.md": (),
             "crates/a/src/deep/new file.rs": ("license", "hygiene", "aislop"),
             "crates/a/specs/model.qnt": ("hygiene",),
-            "tools/license-headers/header_check.py": ("python", "license", "aislop"),
+            "tools/license-headers/header_check.py": ("python", "license", "hygiene", "aislop"),
             "docs/design/issue-206-known-exceptions.md": ("license",),
             "ledger/nodes.yaml": ("ledger",),
             "docs/baseline/v2.0.0-port-targets.tsv": ("ledger",),
             "tools/pekko-source/pekko-baseline.env": ("python", "ledger"),
-            "tools/merge-gate/merge_queue_gate.py": ("python", "aislop"),
-            "scripts/check_src_hygiene_test.py": ("python", "aislop"),
-            "scripts/bug_pr_mbt.py": ("python", "aislop"),
-            "scripts/gha_expr.py": ("python", "aislop"),
+            "tools/merge-gate/merge_queue_gate.py": ("python", "hygiene", "aislop"),
+            "scripts/check_src_hygiene_test.py": ("python", "hygiene", "aislop"),
+            "scripts/bug_pr_mbt.py": ("python", "hygiene", "aislop"),
+            "scripts/gha_expr.py": ("python", "hygiene", "aislop"),
             "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
             "scripts/check_ignored_tests.py": ("python", "hygiene", "aislop"),
-            "scripts/check_ignored_tests_test.py": ("python", "aislop"),
+            "scripts/check_ignored_tests_test.py": ("python", "hygiene", "aislop"),
             "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
             "examples/demo/main.rs": ("hygiene", "aislop"),
-            "scripts/aislop-accepted.json": ("aislop",),
+            "scripts/aislop-accepted.json": ("hygiene", "aislop"),
         }
         for path, gates in cases.items():
             with self.subTest(path=path):
@@ -134,7 +134,7 @@ class FastGatesTest(unittest.TestCase):
 
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
-        self.assert_gates("python", "aislop")
+        self.assert_gates("python", "hygiene", "aislop")
         calls = self.log.read_text(encoding="utf-8").splitlines()
         for test in ("review_threads_gate_test.py", "merge_queue_gate_test.py"):
             self.assertIn(f"uv run python3 tools/merge-gate/{test}", calls)
@@ -199,7 +199,9 @@ class FastGatesTest(unittest.TestCase):
         (self.repo / "node_modules").rmdir()
         self.assert_gates()
         self.write("scripts/aislop-accepted.json")
-        self.assert_gates(args=("--skip-aislop",))
+        self.assert_gates("hygiene", args=("--skip-aislop",))
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("uv run python3 scripts/check_file_line_limits.py", calls)
 
     def test_all_and_github_actions_run_every_gate(self) -> None:
         self.assert_gates(*GATE_COMMANDS, args=("--all",))
