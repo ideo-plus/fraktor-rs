@@ -3747,13 +3747,19 @@ impl SharedTables {
     }
   }
 
-  /// Returns the kind of the dispatcher `id` selects, following an alias to
-  /// the dispatcher it names, or `None` when it selects none.
+  /// Returns the kind of the dispatcher `id` names. An alias that leads to
+  /// the calling-thread dispatcher is followed to it (#259); any other name
+  /// keeps the kind of the name itself, as before, so that an alias to a
+  /// dispatcher the settings define reads as the default one.
   #[cfg(feature = "test-support")]
   fn dispatcher_kind_in(state: &ExecutorState, id: Option<&str>) -> Option<DispatcherKind> {
-    match Self::lookup_dispatcher_in(state, id) {
+    let resolved = match Self::lookup_dispatcher_in(state, id) {
       | DispatcherLookup::Configured(terminal) => state.dispatchers.kind_of(terminal),
       | _ => None,
+    };
+    match resolved {
+      | Some(DispatcherKind::CallingThread) => resolved,
+      | _ => state.dispatchers.kind_of(Self::effective_dispatcher(id)),
     }
   }
 
