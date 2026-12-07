@@ -749,11 +749,13 @@ module death_watch {
     phase.get("c") == Closed,
     not(childHeld),
     actorUid.get("c") < 2,
-    // The old cell's mailbox is drained before the new child exists: the
-    // executor closes it (`queued_to_dead_letters`) and handles what was left
-    // before the parent learns of the end, so nothing carries over.
+    // The old cell's mailbox does not carry over to the new child: the
+    // executor closes it (`queued_to_dead_letters`) before the parent learns of
+    // the end. Its system messages are routed as a closed cell's
+    // (`routeClosed`) first; its normal messages (Terminated notices it never
+    // received) are discarded below. `deadLetters` records system messages
+    // only, so the discarded ones are not counted there.
     sys.get("c") == List(),
-    normal.get("c") == List(),
     // No watcher still holds the old child's Terminated: terminatedQueued is
     // keyed by name, so a pending one would match the new child's. Keying it
     // by (actor, uid) to lift this is #1735.
@@ -768,7 +770,7 @@ module death_watch {
     watching' = watching,
     terminatedQueued' = terminatedQueued,
     sys' = sys,
-    normal' = normal,
+    normal' = normal.set("c", List()),
     delivered' = delivered,
     deadLetters' = deadLetters,
     closedWatchLog' = closedWatchLog,
