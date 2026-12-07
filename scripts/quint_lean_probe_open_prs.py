@@ -35,12 +35,14 @@ from quint_lean_pr_scope import GRANDFATHERED_OPEN_PRS, PrScopeOptions, check_pr
 DEFAULT_REPO = "ideo-plus/fraktor-rs"
 OVERLAY_FILES = (
     COVERAGE_DOC,
+    "scripts/quint_qnt_parser.py",
     "scripts/quint_lean_inventory.py",
     "scripts/quint_lean_coverage_check.py",
     "scripts/quint_lean_coverage_guard.py",
     "scripts/quint_lean_pr_scope.py",
     "scripts/quint_lean_daily_report.py",
     "scripts/quint_lean_inventory_test.py",
+    "scripts/quint_lean_pr_scope_test.py",
 )
 
 

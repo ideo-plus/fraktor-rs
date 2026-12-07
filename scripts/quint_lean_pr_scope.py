@@ -116,7 +116,7 @@ def _qv_map_at(repo: Path, rev: str | None) -> dict[str, dict[str, str]]:
 def _qv_items_for_spec(
     repo: Path, rev: str | None, spec_path: str, cfg: dict[str, str]
 ) -> tuple[set[str], set[str]]:
-    from quint_lean_inventory import classify_actions, extract_module_invariants, parse_qnt_text
+    from quint_qnt_parser import classify_actions, extract_module_invariants, parse_qnt_text
 
     raw = _read_at(repo, rev, spec_path)
     if raw is None:
