@@ -11,7 +11,8 @@
     "pending": {
       "quint": "restartInPoolTest と grownRestartsAloneTest が修正前の 2 つの形（頭が既定の strategy で routee だけを再起動する、足した routee が自前の既定の strategy を持つ）で invariant が破れることを expect(not(invariant)) で示す。手元の quint test で通したが、CI の記録はまだない",
       "rust": "再生 pool-routee-supervision-restart-in-pool と pool-routee-supervision-grown-restarts-alone が、それぞれ failFirst と failLast の段で修正後の実装との差を見て退ける。手元の cargo test で通したが、CI の記録はまだない",
-      "before_fix": "手元で RouterHeadActor の supervisor_strategy を既定に戻した版では正の再生が failFirst（escalated 0、restarted 1）で、spawn_pool_routee を明示の既定の strategy に戻した版では failLast（escalated 1、restarted 1）で落ちることを確かめた。CI の記録はない"
+      "before_fix": "手元で RouterHeadActor の supervisor_strategy を既定に戻した版では正の再生が failFirst（escalated 0、restarted 1）で、spawn_pool_routee を明示の既定の strategy に戻した版では failLast（escalated 1、restarted 1）で落ちることを確かめた。CI の記録はない",
+      "reach": "正の再生（pool-routee-supervision）の通過はマージ後の CI の URL で埋める（docs/design/qnt-gap-check.md）"
     }
   }
 }
