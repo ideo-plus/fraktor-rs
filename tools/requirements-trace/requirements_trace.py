@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     targets = [c for c in contexts(Tree(REPO)) if args.domain in (None, c.domain.name)]
     if args.command == "snapshot":
-        return trace_snapshot.write(REPO, targets, args.pekko)
+        return trace_snapshot.write(REPO, targets, args.pekko, sys.stdout)
     return trace_snapshot.verify(REPO, targets, args.pekko, sys.stdout)
 
 

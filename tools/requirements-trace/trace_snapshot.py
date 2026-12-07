@@ -58,12 +58,12 @@ def dump(snapshot: dict) -> str:
     return json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
-def write(repo: Path, targets: list[Context], pekko: Path) -> int:
+def write(repo: Path, targets: list[Context], pekko: Path, out) -> int:
     status = 0
     for ctx in targets:
         snapshot, missing = build(ctx, pekko)
         for path in missing:
-            print(f"{ctx.domain.name}: 原典に {path} が無い", flush=True)
+            out.write(f"{ctx.domain.name}: 原典に {path} が無い\n")
             status = 1
         snapshot_path(repo, ctx).write_text(dump(snapshot), encoding="utf-8")
     return status
@@ -77,7 +77,7 @@ def verify(repo: Path, targets: list[Context], pekko: Path, out) -> int:
         committed = snapshot_path(repo, ctx)
         current = committed.read_text(encoding="utf-8") if committed.is_file() else ""
         if missing or dump(snapshot) != current:
-            print(f"{ctx.domain.name}: pekko-snapshot.json が原典 {snapshot['commit']} と違う"
-                  f"（原典に無いファイル: {missing or 'なし'}）", file=out)
+            out.write(f"{ctx.domain.name}: pekko-snapshot.json が原典 {snapshot['commit']} と違う"
+                      f"（原典に無いファイル: {missing or 'なし'}）\n")
             status = 1
     return status

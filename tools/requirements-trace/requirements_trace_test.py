@@ -109,7 +109,7 @@ class Fixture:
         self.write("mbt-replays/mini.json", '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["brokenTest"]}')
         self.write("specs/requirements/mini/scenarios.feature", FEATURE)
         self.save()
-        trace_snapshot.write(root, rt.contexts(Tree(root)), self.pekko)
+        trace_snapshot.write(root, rt.contexts(Tree(root)), self.pekko, io.StringIO())
 
     def write(self, path: str, text: str):
         target = self.root / path
