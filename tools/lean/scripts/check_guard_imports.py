@@ -59,7 +59,9 @@ def tracked_lean_files() -> list[Path]:
     # Untracked files too, so a new proof is checked before it is added.
     out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.lean"],
                          cwd=LEAN, check=True, capture_output=True, text=True)
-    return [LEAN / name for name in sorted(set(out.stdout.splitlines())) if name not in SKIPPED]
+    # A tracked file deleted in the worktree but not yet staged is still listed; skip it.
+    return [LEAN / name for name in sorted(set(out.stdout.splitlines()))
+            if name not in SKIPPED and (LEAN / name).is_file()]
 
 
 def main() -> int:
