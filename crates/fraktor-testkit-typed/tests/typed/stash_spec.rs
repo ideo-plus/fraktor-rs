@@ -36,9 +36,8 @@
 //! "signal PostStop to the latest unstashed behavior on failure" expects the
 //! failure's error through `LoggingTestKit` (#1395); it is written and ignored
 //! while the PostStop does not reach the latest unstashed behavior (#1713) and
-//! the error of a non-string panic has no text (#1714). The other ten cases
-//! wait for supervision (#1397), and the probes of unhandled messages and dead
-//! letters (#1396).
+//! the error of a non-string panic has no text (#1714). The other eight cases
+//! wait for supervision (#1397).
 
 use std::{panic::panic_any, sync::Mutex};
 
@@ -587,4 +586,90 @@ fn unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure(
   let probe = kit.create_test_probe::<String>();
   let actor = kit.spawn(stashing_behavior(probe.actor_ref().clone()));
   test_post_stop(&kit, &probe, &actor);
+}
+
+#[test]
+fn unstashing_must_deal_with_unhandled_the_same_way_as_normal_unhandled() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let unhandled_probe = kit.create_unhandled_message_probe();
+  let reply = probe.actor_ref().clone();
+
+  fn unstashing(reply: ActorRef<String>, n: usize) -> Behavior<String> {
+    Behaviors::receive_message_partial(move |message: String| match message.as_str() {
+      | "unhandled" => Some(Behaviors::unhandled()),
+      | "handled" => {
+        reply.tell(format!("handled {n}"));
+        Some(unstashing(reply.clone(), n + 1))
+      },
+      | _ => None,
+    })
+  }
+
+  let actor = kit.spawn(Behaviors::with_stash(10, move |stash| {
+    stash.stash(String::from("unhandled"));
+    stash.stash(String::from("handled"));
+    stash.stash(String::from("handled"));
+    stash.stash(String::from("unhandled"));
+    stash.stash(String::from("handled"));
+
+    let reply = reply.clone();
+    let stash = stash.clone();
+    Behaviors::receive_partial(move |context, message: String| {
+      if message == "unstash" {
+        Some(stash.unstash_all(context, unstashing(reply.clone(), 1)))
+      } else {
+        None
+      }
+    })
+  }));
+
+  actor.tell(String::from("unstash"));
+
+  let first_unhandled = unhandled_probe.receive_message();
+  assert_eq!(first_unhandled.with_message::<String, _>(|message| message == "unhandled"), Some(true));
+  probe.expect_message(String::from("handled 1"));
+  probe.expect_message(String::from("handled 2"));
+  let second_unhandled = unhandled_probe.receive_message();
+  assert_eq!(second_unhandled.with_message::<String, _>(|message| message == "unhandled"), Some(true));
+  probe.expect_message(String::from("handled 3"));
+
+  actor.tell(String::from("handled"));
+  probe.expect_message(String::from("handled 4"));
+}
+
+#[test]
+fn unstashing_must_deal_with_stop() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let dead_letter_probe = kit.create_dead_letter_probe();
+  let reply = probe.actor_ref().clone();
+
+  let actor = kit.spawn(Behaviors::with_stash(10, move |stash| {
+    stash.stash(String::from("one"));
+    stash.stash(String::from("two"));
+
+    let reply = reply.clone();
+    let stash = stash.clone();
+    Behaviors::receive_partial(move |context, message: String| {
+      if message == "unstash" {
+        let reply = reply.clone();
+        Some(stash.unstash_all(
+          context,
+          Behaviors::receive_message(move |unstashed: String| {
+            reply.tell(unstashed);
+            Behaviors::stopped()
+          }),
+        ))
+      } else {
+        Some(Behaviors::same())
+      }
+    })
+  }));
+
+  actor.tell(String::from("unstash"));
+  probe.expect_message(String::from("one"));
+  let dead_letter = dead_letter_probe.receive_message();
+  assert_eq!(dead_letter.with_message::<String, _>(|message| message == "two"), Some(true));
+  probe.expect_terminated(&actor);
 }

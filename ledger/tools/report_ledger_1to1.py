@@ -2,12 +2,15 @@
 
 対象の報告書は REPORTS に明示する（1 報告書 1 行。増やすときは 1 行足す）。報告書の表は、見出し行に
 決まった列がある表だけを読む（ほかの表とコードブロックの中は読まない）。読めない表があれば飛ばさず
-止まる。規則は RULES の 5 つで、1 つの CI ステップが全部を見る。照合タグの列がある表は、セルの値
+止まる。規則は RULES の 4 つで、1 つの CI ステップが全部を見る。照合タグの列がある表は、セルの値
 （空欄は null）が台帳の値と一致することを見る（空欄と未照合の null は同じものとして比べる）。
 
-list-undocumented は一覧を作り直す（冪等）。category は、`verified_against: v2.0.0` を付けた commit
-が原典を切り替えた commit 以前なら `before-baseline`、以降なら `no-report`（対象の報告書に載って
-いない。`pekko-v2.0.0-migration/` の記録は対象外）。git の履歴から決められない id は `unclassified`。
+list-undocumented は、台帳で v2.0.0 と照合済みで報告書に載らない id（未記載）を標準出力に出す。
+一覧はファイルに書かない（#1416。置くと、ノードを照合する PR が毎回同じ一覧に行を足して競合する）。
+docs/baseline/v2.0.0-undocumented-nodes.tsv は #1747 で消すまで、どの検査も見ないまま古いまま残る。
+category は、`verified_against: v2.0.0` を付けた commit が原典を切り替えた commit 以前なら
+`before-baseline`、以降なら `no-report`（対象の報告書に載っていない。`pekko-v2.0.0-migration/` の記録は
+対象外）。git の履歴から決められない id は `unclassified`。
 
 使い方: `uv run --with pyyaml python3 ledger/tools/report_ledger_1to1.py check` と `... list-undocumented`。
 """
@@ -25,7 +28,6 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_LEDGER = REPO / "ledger" / "nodes.yaml"
-DEFAULT_UNDOCUMENTED = REPO / "docs" / "baseline" / "v2.0.0-undocumented-nodes.tsv"
 
 # 報告書と一覧が扱う原典のタグ。次の切り替えでは、この道具と一覧を履歴として凍結し、
 # 過去のタグを書いてよい道具（pekko_baseline.HISTORY_TOOLS）に移す。
@@ -40,7 +42,6 @@ RULES = {
     2: "同じ id が 2 つ以上の報告書に載っていない",
     3: "報告書の宣言件数と、その表の実データ行数が一致する",
     4: "報告書にあって台帳に無い id が 0 件",
-    5: "未記載の一覧と、台帳と報告書から決まる未記載の集合が一致する",
 }
 
 
@@ -49,7 +50,7 @@ class ReportUnreadable(Exception):
 
 
 class ListUnreadable(Exception):
-    """未記載の一覧（TSV）が機械で読めない。"""
+    """未記載の一覧の category が規則の外にある。"""
 
 
 @dataclass(frozen=True)
@@ -213,33 +214,6 @@ def collect_rows(root: Path) -> dict[str, list[Row]]:
     return {report.path: parse_report(report, root) for report in REPORTS}
 
 
-def read_undocumented(path: Path) -> dict[str, str]:
-    """未記載の一覧を id -> category の辞書にする。"""
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ListUnreadable(f"{path}: 読めない（{exc}）") from exc
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        raise ListUnreadable(f"{path}: 空である")
-    header = tuple(cell.strip() for cell in lines[0].split("\t"))
-    if header != HEADER:
-        raise ListUnreadable(f"{path}: 見出しが {list(HEADER)} でない（{list(header)}）")
-    listed: dict[str, str] = {}
-    for number, line in enumerate(lines[1:], 2):
-        cells = line.split("\t")
-        if len(cells) != len(HEADER):
-            raise ListUnreadable(f"{path}:{number}: 列が {len(cells)} 個である")
-        node_id, category = cells[0].strip(), cells[1].strip()
-        if not node_id or node_id in listed:
-            raise ListUnreadable(f"{path}:{number}: id が空か重複している（{node_id!r}）")
-        if category not in CATEGORIES:
-            raise ListUnreadable(
-                f"{path}:{number}: category が {list(CATEGORIES)} のどれでもない（{category!r}）")
-        listed[node_id] = category
-    return listed
-
-
 def undocumented_set(ledger: dict[str, dict], rows: dict[str, list[Row]]) -> set[str]:
     """台帳で v2.0.0 と照合済みで、どの報告書にも載らない id。"""
     covered = {row.id for report_rows in rows.values() for row in report_rows}
@@ -247,8 +221,8 @@ def undocumented_set(ledger: dict[str, dict], rows: dict[str, list[Row]]) -> set
     return tagged - covered
 
 
-def violations(root: Path, ledger_path: Path, undocumented_path: Path) -> tuple[list[Violation], dict]:
-    """5 つの規則の違反を集める。読めない入力は例外（飛ばさない）。"""
+def violations(root: Path, ledger_path: Path) -> tuple[list[Violation], dict]:
+    """4 つの規則の違反を集める。読めない入力は例外（飛ばさない）。"""
     ledger = load_ledger(Path(ledger_path))
     rows = collect_rows(Path(root))
     found: list[Violation] = []
@@ -280,29 +254,20 @@ def violations(root: Path, ledger_path: Path, undocumented_path: Path) -> tuple[
             found.append(Violation(
                 2, f"{node_id}: {reports} 報告書 {len(where)} 行に載っている（{', '.join(where)}）"))
 
-    # 規則 5: 一覧との集合の一致（追加も削除も）。
-    listed = read_undocumented(Path(undocumented_path))
-    expected = undocumented_set(ledger, rows)
-    for node_id in sorted(set(listed) - expected):
-        found.append(Violation(
-            5, f"{node_id}: 一覧にあるが未記載でない（報告書に載った、または照合タグが {TAG} でない）"))
-    for node_id in sorted(expected - set(listed)):
-        found.append(Violation(5, f"{node_id}: 未記載なのに一覧に無い（一覧を作り直す）"))
-
     summary = {"reports": len(REPORTS), "rows": sum(len(rows[r.path]) for r in REPORTS),
                "tagged": sum(1 for n in ledger.values() if n.get(TAG_FIELD) == TAG),
-               "undocumented": len(expected), "listed": len(listed)}
+               "undocumented": len(undocumented_set(ledger, rows))}
     return found, summary
 
 
 def cmd_check(args) -> int:
     try:
-        found, summary = violations(args.root, args.ledger, args.undocumented)
-    except (ReportUnreadable, ListUnreadable) as exc:
+        found, summary = violations(args.root, args.ledger)
+    except ReportUnreadable as exc:
         print(f"機械で読めない入力がある（飛ばさずに止まる）: {exc}", file=sys.stderr)
         return 1
     print(f"報告書 {summary['reports']} 件 / 表の行 {summary['rows']} 行、台帳の {TAG} "
-          f"{summary['tagged']} 件、一覧 {summary['listed']} 件（未記載 {summary['undocumented']} 件）")
+          f"{summary['tagged']} 件（未記載 {summary['undocumented']} 件）")
     for rule in sorted(RULES):
         items = [violation.message for violation in found if violation.rule == rule]
         print(f"検査{rule} {RULES[rule]}: {'OK' if not items else f'違反 {len(items)} 件'}")
@@ -384,33 +349,32 @@ class Classifier:
         return "before-baseline" if before else "no-report"
 
 
-def list_undocumented(root: Path, ledger_path: Path, undocumented_path: Path,
-                      classify: Callable[[str], str] | None = None, out=None) -> dict[str, str]:
-    """未記載の一覧を id と category で作り直す（冪等）。"""
-    out = out if out is not None else sys.stderr
+def list_undocumented(root: Path, ledger_path: Path, classify: Callable[[str], str] | None = None,
+                      out=None, log=None) -> dict[str, str]:
+    """未記載の一覧を id の順に、id と category の TSV で `out`（既定は標準出力）に書く。"""
+    out = out if out is not None else sys.stdout
+    log = log if log is not None else sys.stderr
     ledger = load_ledger(Path(ledger_path))
     expected = sorted(undocumented_set(ledger, collect_rows(Path(root))))
     if classify is None:
         line_of = tag_lines(Path(ledger_path).read_text(encoding="utf-8"))
-        classifier = Classifier(root, ledger_path, out)
+        classifier = Classifier(root, ledger_path, log)
         classify = lambda node_id: classifier(node_id, line_of.get(node_id))  # noqa: E731
     categories = {node_id: classify(node_id) for node_id in expected}
     bad = sorted({category for category in categories.values() if category not in CATEGORIES})
     if bad:
         raise ListUnreadable(f"category が {list(CATEGORIES)} のどれでもない: {bad}")
     lines = ["\t".join(HEADER)] + [f"{node_id}\t{categories[node_id]}" for node_id in expected]
-    path = Path(undocumented_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out.write("\n".join(lines) + "\n")
     detail = "、".join(
         f"{category} {list(categories.values()).count(category)}" for category in CATEGORIES)
-    print(f"{path}: {len(expected)} 件（{detail}）", file=out)
+    print(f"未記載 {len(expected)} 件（{detail}）", file=log)
     return categories
 
 
 def cmd_list(args) -> int:
     try:
-        list_undocumented(args.root, args.ledger, args.undocumented)
+        list_undocumented(args.root, args.ledger)
     except (ReportUnreadable, ListUnreadable) as exc:
         print(f"一覧を作れない: {exc}", file=sys.stderr)
         return 1
@@ -422,12 +386,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name, func, help_text in (
-            ("check", cmd_check, "報告書・台帳・未記載の一覧が 1 対 1 か検査する（CI）"),
-            ("list-undocumented", cmd_list, "未記載の一覧を作り直す（冪等）")):
+            ("check", cmd_check, "報告書と台帳が 1 対 1 か検査する（CI）"),
+            ("list-undocumented", cmd_list, "未記載の一覧を標準出力に出す")):
         command = sub.add_parser(name, help=help_text)
         command.add_argument("--root", default=str(REPO))
         command.add_argument("--ledger", default=str(DEFAULT_LEDGER))
-        command.add_argument("--undocumented", default=str(DEFAULT_UNDOCUMENTED))
         command.set_defaults(func=func)
     args = parser.parse_args(argv)
     return args.func(args)

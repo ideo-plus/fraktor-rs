@@ -55,6 +55,17 @@ impl<C: MailboxCell> MailboxRun<C> {
     core::ptr::eq(&*self.mailbox, mailbox)
   }
 
+  /// Returns the mailbox of this run.
+  pub(crate) fn mailbox(&self) -> &Arc<Mailbox<C>> {
+    &self.mailbox
+  }
+
+  /// Returns the executor of the system's pools the mailbox of this run
+  /// runs on.
+  pub(crate) fn pool_slot(&self) -> Option<usize> {
+    self.mailbox.pool_slot()
+  }
+
   /// Returns the address of the mailbox of this run, which tells it apart
   /// from every other mailbox while this run holds it alive.
   pub(crate) fn mailbox_address(&self) -> usize {
