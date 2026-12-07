@@ -6999,10 +6999,10 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemSpec
     test_cases_approx: 1
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典3件のうち L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る2件は未移植のまま総数に含める：L32（typed ActorSystem の settings.toString での username 伏せ字）、L50（typed ActorSystem::close）。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -7010,13 +7010,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/typed_actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/ActorSystemSpec.scala
   name: actor-typed-tests:ActorSystemSpec
@@ -7025,10 +7025,10 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち今の typed ActorSystem API で移せる6件（L74, L92, L103, L126, L141, L180）を actor_system_spec.rs へ移植し、6件すべて通る。残る6件は未移植のまま総数に含める：L137 は原典で pending、L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662、L172（null のメッセージ、Rust では None の送信の拒否）は #1663 で追う。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
@@ -7036,13 +7036,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/ActorSystemTest.java
   name: actor-typed-tests:ActorSystemTest
@@ -7051,7 +7051,7 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemTest
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -7063,14 +7063,15 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorThreadSpec.scala
   name: actor-typed-tests:ActorThreadSpec
   kind: test
