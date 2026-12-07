@@ -29,6 +29,7 @@ use fraktor_actor_kernel::kernel::dispatch::DispatcherKind;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::supervision::RunOutcome;
 
+use crate::default_timeout::DefaultTimeout;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
 #[cfg(test)]
@@ -51,8 +52,12 @@ trait StartSystem {
   fn weak_system(&self) -> WeakActorSystem;
   /// Returns the dead letters handle of the system.
   fn dead_letters_ref(&self) -> ActorRef;
-  /// Returns whether the creation waits for the actor to start.
-  fn waits_for_start(&self) -> bool;
+  /// Returns the default timeout to wait for start, or `None` when the
+  /// creation runs inside an actor and cannot wait.
+  fn start_timeout(&self) -> Option<Duration>;
+  /// Returns the user guardian before spawning when available, avoiding a
+  /// post-spawn permit lend that a blocked pooled factory could stall.
+  fn guardian_ref(&self) -> Option<ActorRef>;
 }
 
 impl StartSystem for &mut ActorSystem {
@@ -64,8 +69,12 @@ impl StartSystem for &mut ActorSystem {
     self.dead_letters()
   }
 
-  fn waits_for_start(&self) -> bool {
-    true
+  fn start_timeout(&self) -> Option<Duration> {
+    Some(DefaultTimeout::timeout(self).duration())
+  }
+
+  fn guardian_ref(&self) -> Option<ActorRef> {
+    Some(self.guardian())
   }
 }
 
@@ -78,8 +87,12 @@ impl StartSystem for WeakActorSystem {
     self.dead_letters()
   }
 
-  fn waits_for_start(&self) -> bool {
-    false
+  fn start_timeout(&self) -> Option<Duration> {
+    None
+  }
+
+  fn guardian_ref(&self) -> Option<ActorRef> {
+    None
   }
 }
 
@@ -313,16 +326,20 @@ impl TestActorRef {
     let weak = system.weak_system();
     let dead_letters = system.dead_letters_ref();
     let props = Self::with_calling_thread(props);
+    let supervisor_ref = match supervisor {
+      | Some(supervisor) => Some(supervisor.clone()),
+      | None => system.guardian_ref(),
+    };
     let handle = ActorHandle::new();
     let actor_ref = weak.try_spawn_test_actor(supervisor, props, name, handle.clone())?;
-    let supervisor = match supervisor {
-      | Some(supervisor) => supervisor.clone(),
+    let supervisor = match supervisor_ref {
+      | Some(supervisor) => supervisor,
       | None => weak.resolve_actor_ref(&actor_ref.path().parent()),
     };
     let name = actor_ref.path().name().to_string();
     let started = Self { actor_ref, handle, name, supervisor, system: weak, dead_letters };
-    if system.waits_for_start() {
-      started.wait_for_start();
+    if let Some(timeout) = system.start_timeout() {
+      started.wait_for_start(timeout);
     }
     Ok(started)
   }
@@ -338,17 +355,21 @@ impl TestActorRef {
     }
   }
 
-  /// Drives the system until the actor has started or has stopped, as
-  /// Pekko's calling-thread creation throws a start failure at the
-  /// creation instead of handing out a reference.
+  /// Drives the system until the actor has started or has stopped, or until
+  /// `timeout` elapses, mirroring Pekko's `underlyingActor` start wait with
+  /// `DefaultTimeout` (`TestActorRef.scala:124-133`).
   ///
   /// # Panics
   ///
-  /// Panics when the actor stopped before it started.
-  fn wait_for_start(&self) {
+  /// Panics when the actor stopped before it started or did not start within
+  /// `timeout`.
+  fn wait_for_start(&self, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
     while !self.handle.has_started() && !self.actor_gone() {
-      if !self.system.run_one() {
-        break;
+      assert!(Instant::now() < deadline, "the actor at {} did not start in time", self.actor_ref.path());
+      if !matches!(self.system.try_run_one(), Some(true)) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(1)));
       }
     }
     assert!(!self.actor_gone() || self.handle.has_started(), "the actor at {} failed to start", self.actor_ref.path());

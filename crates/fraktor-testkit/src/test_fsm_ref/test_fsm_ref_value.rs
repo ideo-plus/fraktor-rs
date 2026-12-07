@@ -261,30 +261,29 @@ where
       | Some(_) => props,
       | None => props.with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
     };
+    // Resolve the supervisor before spawning so a pooled factory that blocks
+    // while holding the system's permit cannot stall a post-spawn permit lend.
+    let supervisor_ref = match supervisor {
+      | Some(parent) => parent.clone(),
+      | None => system.guardian(),
+    };
     let actor_handle = ActorHandle::new();
     let actor_ref = weak_system.try_spawn_test_actor(supervisor, props, name, actor_handle)?;
-    let supervisor = match supervisor {
-      | Some(parent) => parent.clone(),
-      | None => weak_system.resolve_actor_ref(&actor_ref.path().parent()),
-    };
-    // A machine on the calling-thread dispatcher has started or stopped by
-    // now: its spawn ran it on this thread. One on a dispatcher the caller
-    // named starts in its own run, here or on the dispatcher's threads, so
-    // the system is driven until the machine has started or stopped, and
-    // otherwise waited for up to the default timeout, as Pekko's
-    // `underlyingActor` asks the actor with `TestKitExtension.DefaultTimeout`
-    // while it has not started (`TestActorRef.scala:124-133`). A machine the
-    // supervisor stopped during its start fails the constructor instead of
-    // handing out a reference whose reads would keep answering with the
-    // starting state.
+    let supervisor = supervisor_ref;
+    // The wait checks startup and termination without taking the system's
+    // permit (mirroring Pekko's `isTerminated` = `mailbox.isClosed` and
+    // `DefaultTimeout` ask in `TestActorRef.scala:124-133`) and drives the
+    // system with `try_run_one`, so a pooled factory that blocks while
+    // holding the permit never prevents the deadline check from firing.
     let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
-    while !handle.has_started() && !system.is_actor_terminated(&actor_ref) {
+    while !handle.has_started() && !actor_ref.is_mailbox_closed() {
       assert!(Instant::now() < deadline, "the machine at {} did not start in time", actor_ref.path());
-      if !system.run_one() {
-        std::thread::sleep(Duration::from_millis(1));
+      if !matches!(system.try_run_one(), Some(true)) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(1)));
       }
     }
-    assert!(!system.is_actor_terminated(&actor_ref), "the machine at {} failed to start", actor_ref.path());
+    assert!(!actor_ref.is_mailbox_closed(), "the machine at {} failed to start", actor_ref.path());
     handle.set_actor_ref(actor_ref.clone());
     let name = actor_ref.path().name().to_string();
     let stop_driver = Arc::new(AtomicBool::new(false));
