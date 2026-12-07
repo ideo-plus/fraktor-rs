@@ -214,3 +214,41 @@ fn setting_the_depth_back_to_zero_stops_the_earlier_log() {
   assert_eq!(recorded, 0, "the earlier log records nothing once the depth is set back to zero");
   spec.terminate();
 }
+
+// The original keeps `oldState` whatever the log level, and `log.debug`
+// judges the level when the transition line is logged: a level raised to
+// `DEBUG` while the event is handled publishes the transition line, not
+// the processing line logged before it.
+#[test]
+fn the_transition_line_is_judged_at_the_level_when_it_is_logged() {
+  let mut spec = spec(LogLevel::Info, true);
+  let mut probe = TestProbe::new(spec.system_mut());
+  assert!(spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
+  let stream = spec.system().event_stream();
+  let fsm = TestFsmRef::new(spec.system_mut(), move || {
+    let stream = stream.clone();
+    let mut fsm: Fsm<i32, i32> = Fsm::new();
+    fsm.enable_logging_fsm();
+    fsm.with_state_display();
+    fsm.start_with(1, 0);
+    fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _: &i32| {
+      stream.set_log_level(LogLevel::Debug);
+      Some(FsmState::goto(2).replying("done"))
+    });
+    fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _: &i32| None);
+    fsm
+  });
+  let name = fsm.actor_ref().path().to_string();
+  fsm.tell("go", spec.test_actor());
+  spec.expect_msg(&"done");
+  let lines: Vec<String> = probe
+    .receive_while(ReceiveWhile::new().max(QUIET).idle(QUIET), |message| {
+      message.downcast_ref::<Debug>().map(|event| (event.log_source().to_string(), event.message().to_string()))
+    })
+    .into_iter()
+    .filter(|(source, _)| source == &name)
+    .map(|(_, line)| line)
+    .collect();
+  assert_eq!(lines, ["transition 1 -> 2"]);
+  spec.terminate();
+}

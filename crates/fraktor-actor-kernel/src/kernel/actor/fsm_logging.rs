@@ -171,7 +171,10 @@ where
       );
       context.log_debug(&line);
     }
-    let before = debug_event.then(|| state.clone());
+    // The state the event arrives in is kept whenever `debugEvent` is on,
+    // as the original's `oldState` is; whether the transition line is
+    // published is judged when it is logged.
+    let before = self.debug_event.then(|| state.clone());
     if let Some(record) = self.rolling_log.as_mut() {
       record(state, data, event);
     }
