@@ -35,7 +35,7 @@ static NEXT_FALLBACK: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
 /// Mirrors `LocalActorRefProvider.systemUid`
 /// (`ActorRefProvider.scala:800-801`), a `Long` drawn with
 /// `ThreadLocalRandom.current.nextLong()` when the system starts, which
-/// `ActorSystem.uid` returns (`ActorSystem.scala:807-810・862-873`).
+/// `ActorSystem.uid` returns (`ActorSystem.scala:807-810, 862-873`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SystemUid(i64);
 
