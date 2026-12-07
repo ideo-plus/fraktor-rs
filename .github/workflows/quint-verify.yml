@@ -81,9 +81,10 @@ jobs:
     name: Quint Verify (PR, shard ${{ matrix.shard }}/4)
     needs: changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.should_run == 'true'
-    # Run shards on self-hosted ARM64 runners for merge_group and same-repo PRs;
-    # fall back to ubuntu-latest for fork PRs.
-    runs-on: ${{ (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # Run shards on self-hosted ARM64 runners: merge_group uses all fraktor
+    # runners, same-repo PRs use fraktor-pr runners (leaving merge_group
+    # runners dedicated), and fork PRs fall back to ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || (github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "linux", "ARM64", "fraktor", "fraktor-pr"]') || 'ubuntu-latest') }}
     strategy:
       fail-fast: false
       matrix:
@@ -121,7 +122,7 @@ jobs:
     # Only a PR from a branch of this repository, whose author can already
     # push here, runs on the self-hosted runners; a PR from a fork runs on
     # GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "linux", "ARM64", "fraktor", "fraktor-pr"]') || 'ubuntu-latest' }}
     timeout-minutes: ${{ fromJSON(needs.changes.outputs.full_minutes) }}
     steps:
       - uses: actions/checkout@v4
@@ -182,7 +183,7 @@ jobs:
       actions: read
     # Runs on the self-hosted runners, as the full job does; a PR from a
     # fork, which cannot reach them, runs on GitHub's.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name != 'pull_request' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || (github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "linux", "ARM64", "fraktor", "fraktor-pr"]') || 'ubuntu-latest') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
