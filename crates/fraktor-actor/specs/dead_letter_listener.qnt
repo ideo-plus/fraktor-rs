@@ -116,7 +116,6 @@ module shutdown_suppression {
   type ShutdownState = {
     logDuringShutdown: bool,
     phase: ShutdownPhase,
-    logged: int,
     suppressed: int,
     lastOutcome: ShutdownOutcome,
   }
@@ -133,7 +132,6 @@ module shutdown_suppression {
     shutdown' = {
       logDuringShutdown: logSetting,
       phase: Running,
-      logged: 0,
       suppressed: 0,
       lastOutcome: Idle,
     }
@@ -155,32 +153,6 @@ module shutdown_suppression {
     shutdown.phase == Running,
     shutdown' = { ...shutdown, phase: ReasonOverrideNonTerminatingShutdown, lastOutcome: Idle },
   }
-
-  action receiveDuringShutdown =
-    if (suppressedDuringShutdown(shutdown.logDuringShutdown, shutdown.phase)) {
-      shutdown' = { ...shutdown, suppressed: shutdown.suppressed + 1, lastOutcome: SuppressedByShutdown }
-    } else {
-      shutdown' = { ...shutdown, logged: shutdown.logged + 1, lastOutcome: Logged }
-    }
-
-  // Negative control (#1801): ignores log-dead-letters-during-shutdown = off while terminating.
-  action receiveDuringShutdownBugLogsWhileTerminating =
-    shutdown' = { ...shutdown, logged: shutdown.logged + 1, lastOutcome: Logged }
-
-  // Negative control (#1801 / Pekko #3256): suppresses whenever any shutdown reason is present,
-  // ignoring non-terminating terminate-actor-system / reason-overrides.
-  action receiveDuringShutdownBugSuppressesNonTerminating =
-    if (not(shutdown.logDuringShutdown) and shutdown.phase != Running) {
-      shutdown' = { ...shutdown, suppressed: shutdown.suppressed + 1, lastOutcome: SuppressedByShutdown }
-    } else {
-      shutdown' = { ...shutdown, logged: shutdown.logged + 1, lastOutcome: Logged }
-    }
-
-  val noLogWhenShutdownSuppressed =
-    suppressedDuringShutdown(shutdown.logDuringShutdown, shutdown.phase) implies shutdown.lastOutcome != Logged
-  val activeShutdownLogsDeadLetters =
-    not(suppressedDuringShutdown(shutdown.logDuringShutdown, shutdown.phase)) implies shutdown.lastOutcome != SuppressedByShutdown
-  val shutdownInvariant = noLogWhenShutdownSuppressed and activeShutdownLogsDeadLetters
 }
 
 // DeadLetterListener (crates/fraktor-actor-kernel/src/kernel/event/dead_letter_listener.rs).
@@ -220,6 +192,7 @@ module dead_letter_listener {
   var resumeNow: int
   var resumeDeadline: int
   var justResumed: bool
+  var loggedAtTerminatingShutdown: int
 
   action initWithShutdown(l: int, d: int, logOnShutdown: bool): bool = all {
     initDormant,
@@ -240,6 +213,7 @@ module dead_letter_listener {
     resumeNow' = -2,
     resumeDeadline' = -2,
     justResumed' = false,
+    loggedAtTerminatingShutdown' = -1,
   }
 
   action initWith(l: int, d: int): bool = initWithShutdown(l, d, false)
@@ -259,23 +233,40 @@ module dead_letter_listener {
     lastKind' = lastKind, lastNotLogged' = lastNotLogged,
     resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
     justResumed' = justResumed,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
   }
 
   // One unsuppressed dead letter of the given kind arrives. The three
   // counted kinds share the counting, so one action serves them; the kind
-  // is kept only as a ghost.
+  // is kept only as a ghost. Pekko DeadLetterListener.scala:169-175 checks
+  // suppressedDuringShutdown in isSuppressed(d) before counting or logging.
   action receiveCounted(kind: Kind): bool = all {
     keepLifecycle,
-    keepShutdown,
     lastKind' = kind,
     limit' = limit,
     duration' = duration,
     now' = now,
-    if (mode == Logging) all {
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    if (suppressedDuringShutdown(shutdown.logDuringShutdown, shutdown.phase)) all {
+      mode' = mode,
+      count' = count,
+      deadline' = deadline,
+      received' = received,
+      base' = base,
+      logged' = logged,
+      lastLogCount' = lastLogCount,
+      loggedAtSuspend' = loggedAtSuspend,
+      lastNotLogged' = lastNotLogged,
+      resumeNow' = resumeNow,
+      resumeDeadline' = resumeDeadline,
+      justResumed' = false,
+      shutdown' = { ...shutdown, suppressed: shutdown.suppressed + 1, lastOutcome: SuppressedByShutdown },
+    } else if (mode == Logging) all {
       received' = received + 1,
       logged' = logged + 1,
       lastLogCount' = count + 1,
       justResumed' = false,
+      shutdown' = { ...shutdown, lastOutcome: Logged },
       if (limit >= 1 and count + 1 == limit) all {
         mode' = Suspended,
         count' = count + 1,
@@ -310,6 +301,7 @@ module dead_letter_listener {
       justResumed' = true,
       lastNotLogged' = count - limit,
       base' = received + 1,
+      shutdown' = { ...shutdown, lastOutcome: Logged },
     } else all {
       received' = received + 1,
       logged' = logged,
@@ -323,6 +315,71 @@ module dead_letter_listener {
       resumeDeadline' = resumeDeadline,
       justResumed' = false,
       base' = base,
+      shutdown' = { ...shutdown, lastOutcome: Idle },
+    },
+  }
+
+  // Negative control (#1801): receiveCounted ignores suppressedDuringShutdown and keeps
+  // shutdown unchanged, logging into `logged` even while terminating with off.
+  action receiveDeadLetterBugLogsWhileTerminating = all {
+    keepLifecycle,
+    keepShutdown,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = mode,
+    count' = count + 1,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    base' = base,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow,
+    resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+  }
+
+  // Negative control (#1801 / Pekko #3256): suppresses whenever any shutdown reason is
+  // present (`phase != Running`), ignoring non-terminating terminate-actor-system / overrides.
+  action receiveDeadLetterBugSuppressesNonTerminating = all {
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    if (not(shutdown.logDuringShutdown) and shutdown.phase != Running) all {
+      mode' = mode,
+      count' = count,
+      deadline' = deadline,
+      received' = received,
+      base' = base,
+      logged' = logged,
+      lastLogCount' = lastLogCount,
+      loggedAtSuspend' = loggedAtSuspend,
+      lastNotLogged' = lastNotLogged,
+      resumeNow' = resumeNow,
+      resumeDeadline' = resumeDeadline,
+      justResumed' = false,
+      shutdown' = { ...shutdown, suppressed: shutdown.suppressed + 1, lastOutcome: SuppressedByShutdown },
+    } else all {
+      received' = received + 1,
+      logged' = logged + 1,
+      lastLogCount' = count + 1,
+      mode' = mode,
+      count' = count + 1,
+      deadline' = deadline,
+      loggedAtSuspend' = loggedAtSuspend,
+      base' = base,
+      lastNotLogged' = lastNotLogged,
+      resumeNow' = resumeNow,
+      resumeDeadline' = resumeDeadline,
+      justResumed' = false,
+      shutdown' = { ...shutdown, lastOutcome: Logged },
     },
   }
 
@@ -343,6 +400,7 @@ module dead_letter_listener {
     resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
     justResumed' = false,
     base' = base,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
   }
 
   action tick = all {
@@ -358,6 +416,7 @@ module dead_letter_listener {
     resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
     justResumed' = false,
     base' = base,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
   }
 
   action lifecycleStartUnlimited = all { lifecycle.starts == 0, startUnlimited, keepCounting, keepShutdown }
@@ -371,12 +430,20 @@ module dead_letter_listener {
   action lifecycleDrainStop = all { lifecycle.starts >= 1, drainStop, keepCounting, keepShutdown }
   action lifecycleDrainStopBugKillsReplacement = all { lifecycle.starts >= 1, drainStopBugKillsReplacement, keepCounting, keepShutdown }
 
-  action shutdownBeginTerminating = all { beginTerminatingShutdown, keepCounting, keepLifecycle }
+  action shutdownBeginTerminating = all {
+    beginTerminatingShutdown,
+    keepLifecycle,
+    mode' = mode, count' = count, now' = now, deadline' = deadline,
+    limit' = limit, duration' = duration,
+    received' = received, base' = base, logged' = logged,
+    lastLogCount' = lastLogCount, loggedAtSuspend' = loggedAtSuspend,
+    lastKind' = lastKind, lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
+    justResumed' = justResumed,
+    loggedAtTerminatingShutdown' = logged,
+  }
   action shutdownBeginNonTerminating = all { beginNonTerminatingShutdown, keepCounting, keepLifecycle }
   action shutdownBeginReasonOverrideNonTerminating = all { beginReasonOverrideNonTerminatingShutdown, keepCounting, keepLifecycle }
-  action shutdownReceiveDeadLetter = all { receiveDuringShutdown, keepCounting, keepLifecycle }
-  action shutdownReceiveDeadLetterBugLogsWhileTerminating = all { receiveDuringShutdownBugLogsWhileTerminating, keepCounting, keepLifecycle }
-  action shutdownReceiveDeadLetterBugSuppressesNonTerminating = all { receiveDuringShutdownBugSuppressesNonTerminating, keepCounting, keepLifecycle }
 
   action step = any {
     receiveDeadLetter, receiveDropped, receiveUnhandled, receiveSuppressed, tick,
@@ -384,7 +451,7 @@ module dead_letter_listener {
     lifecycleStopSubscriber, lifecycleSubscribeInfo, lifecycleSendToStoppedSubscriber,
     lifecycleReachLimit, lifecycleReplaceListener, lifecycleDrainStop,
     shutdownBeginTerminating, shutdownBeginNonTerminating,
-    shutdownBeginReasonOverrideNonTerminating, shutdownReceiveDeadLetter,
+    shutdownBeginReasonOverrideNonTerminating,
   }
 
   // L1: the count is exactly the unsuppressed events received since the
@@ -402,6 +469,17 @@ module dead_letter_listener {
   // L6: the resume line's not-logged count is the pre-reset count minus
   // the limit minus the resume event itself.
   val resumeNotLoggedIsExact = justResumed implies lastNotLogged == lastLogCount - limit - 1
+  // L7: when log-dead-letters-during-shutdown = off and a terminating shutdown is
+  // in progress, the receive path emits no new log line (`logged` does not grow).
+  val noLogWhenShutdownSuppressed =
+    suppressedDuringShutdown(shutdown.logDuringShutdown, shutdown.phase)
+      implies (logged == loggedAtTerminatingShutdown and shutdown.lastOutcome != Logged)
+  // L8: when shutdown logging is on or CoordinatedShutdown is non-terminating,
+  // dead letters are not suppressed by shutdown.
+  val activeShutdownLogsDeadLetters =
+    not(suppressedDuringShutdown(shutdown.logDuringShutdown, shutdown.phase))
+      implies shutdown.lastOutcome != SuppressedByShutdown
+  val shutdownInvariant = noLogWhenShutdownSuppressed and activeShutdownLogsDeadLetters
 
   val invariant = countIsUnsuppressedSeen and noLogWhileSuspended and suspendAtLimit
     and resumeResetsCount and deadlineIsStrict and resumeNotLoggedIsExact
@@ -472,35 +550,37 @@ module dead_letter_listener {
   // log-dead-letters-during-shutdown = off logs while running and suppresses while terminating.
   run shutdownOffSuppressesDuringTerminateTest =
     initWithShutdown(4, 2, false)
-      .then(shutdownReceiveDeadLetter)
-      .then(all { assert(shutdown.logged == 1 and shutdown.suppressed == 0 and invariant), shutdownBeginTerminating })
-      .then(shutdownReceiveDeadLetter)
-      .expect(shutdown.logged == 1 and shutdown.suppressed == 1 and shutdown.lastOutcome == SuppressedByShutdown and invariant)
+      .then(receiveDeadLetter)
+      .then(all { assert(logged == 1 and count == 1 and shutdown.suppressed == 0 and invariant), shutdownBeginTerminating })
+      .then(receiveDeadLetter)
+      .then(receiveDropped)
+      .then(receiveUnhandled)
+      .expect(logged == 1 and count == 1 and shutdown.suppressed == 3 and shutdown.lastOutcome == SuppressedByShutdown and invariant)
 
   // Pekko DeadLetterListenerShutdownSpec.scala:124-135:
   // log-dead-letters-during-shutdown = on keeps logging while terminating.
   run shutdownOnLogsDuringTerminateTest =
     initWithShutdown(4, 2, true)
       .then(shutdownBeginTerminating)
-      .then(shutdownReceiveDeadLetter)
-      .expect(shutdown.logged == 1 and shutdown.suppressed == 0 and shutdown.lastOutcome == Logged and invariant)
+      .then(receiveDeadLetter)
+      .expect(logged == 1 and count == 1 and shutdown.suppressed == 0 and shutdown.lastOutcome == Logged and invariant)
 
   // Pekko DeadLetterListenerShutdownSpec.scala:137-157:
   // Non-terminating CoordinatedShutdown keeps logging even when log-dead-letters-during-shutdown = off.
   run shutdownOffLogsDuringNonTerminatingTest =
     initWithShutdown(4, 2, false)
       .then(shutdownBeginNonTerminating)
-      .then(shutdownReceiveDeadLetter)
-      .expect(shutdown.logged == 1 and shutdown.suppressed == 0 and shutdown.lastOutcome == Logged and invariant)
+      .then(receiveDeadLetter)
+      .expect(logged == 1 and count == 1 and shutdown.suppressed == 0 and shutdown.lastOutcome == Logged and invariant)
 
   // Pekko DeadLetterListenerShutdownSpec.scala:159-182:
   // Per-reason terminate-actor-system = off override keeps logging during and after the run.
   run shutdownOffLogsDuringReasonOverrideTest =
     initWithShutdown(4, 2, false)
       .then(shutdownBeginReasonOverrideNonTerminating)
-      .then(shutdownReceiveDeadLetter)
-      .then(shutdownReceiveDeadLetter)
-      .expect(shutdown.logged == 2 and shutdown.suppressed == 0 and shutdown.lastOutcome == Logged and invariant)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .expect(logged == 2 and count == 2 and shutdown.suppressed == 0 and shutdown.lastOutcome == Logged and invariant)
 
   // Negative control (#1800 / #457): stopped Info subscriber cycle breaks invariant.
   run bugUnlimitedStoppedSubscriberCycleTest =
@@ -520,24 +600,25 @@ module dead_letter_listener {
       .then(lifecycleDrainStopBugKillsReplacement)
       .expect(not(replacementNotKilledByStaleStop) and not(invariant))
 
-  // Negative control (#1801): logging during terminating shutdown when off breaks invariant.
+  // Negative control (#1801): receiveDeadLetter logging during terminating shutdown when off
+  // (even when shutdown.lastOutcome stays Idle) breaks invariant.
   run bugLogsDuringTerminatingShutdownTest =
     initWithShutdown(4, 2, false)
       .then(shutdownBeginTerminating)
-      .then(shutdownReceiveDeadLetterBugLogsWhileTerminating)
-      .expect(not(noLogWhenShutdownSuppressed) and not(invariant))
+      .then(receiveDeadLetterBugLogsWhileTerminating)
+      .expect(logged == 1 and shutdown.lastOutcome == Idle and not(noLogWhenShutdownSuppressed) and not(invariant))
 
   // Negative control (#1801 / Pekko #3256): suppressing during non-terminating shutdown breaks invariant.
   run bugSuppressesNonTerminatingShutdownTest =
     initWithShutdown(4, 2, false)
       .then(shutdownBeginNonTerminating)
-      .then(shutdownReceiveDeadLetterBugSuppressesNonTerminating)
+      .then(receiveDeadLetterBugSuppressesNonTerminating)
       .expect(not(activeShutdownLogsDeadLetters) and not(invariant))
 
   // Negative control (#1801 / Pekko #3256): suppressing under reason-override non-terminating shutdown breaks invariant.
   run bugSuppressesReasonOverrideShutdownTest =
     initWithShutdown(4, 2, false)
       .then(shutdownBeginReasonOverrideNonTerminating)
-      .then(shutdownReceiveDeadLetterBugSuppressesNonTerminating)
+      .then(receiveDeadLetterBugSuppressesNonTerminating)
       .expect(not(activeShutdownLogsDeadLetters) and not(invariant))
 }

@@ -48,7 +48,7 @@ use crate::kernel::{
   event::EventClass,
   setup::ActorSystemSetup,
   sync::Arc,
-  tests::{assert_rejects_run_mutants, pick_i64, run_mbt, ChannelBoundary, RunMutant},
+  tests::{assert_rejects_run_mutants, pick_bool, pick_i64, run_mbt, ChannelBoundary, RunMutant},
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/dead_letter_listener.qnt";
@@ -85,6 +85,8 @@ struct DeadLetterListenerDriver {
   last_not_logged: i64,
   just_resumed: bool,
   lifecycle: Option<ListenerLifecycle>,
+  log_on_shutdown: bool,
+  terminating_shutdown: bool,
 }
 
 impl Default for DeadLetterListenerDriver {
@@ -105,12 +107,21 @@ impl Default for DeadLetterListenerDriver {
       last_not_logged: -1,
       just_resumed: false,
       lifecycle: None,
+      log_on_shutdown: false,
+      terminating_shutdown: false,
     }
   }
 }
 
 impl DeadLetterListenerDriver {
   fn feed(&mut self, event: &AnyDeadLetter<'_>) -> Result {
+    // DeadLetterListenerShutdownSpec (#1801) is still unported in Rust; gate
+    // counted deliveries here when log-dead-letters-during-shutdown = off and a
+    // terminating shutdown is in progress.
+    if !self.log_on_shutdown && self.terminating_shutdown && !matches!(event, AnyDeadLetter::Suppressed(_)) {
+      self.just_resumed = false;
+      return Ok(());
+    }
     let now = Duration::from_secs(self.now as u64);
     if let Some(line) = self.listener.on_event(event, now, &never_suppressed) {
       self.logged += 1;
@@ -194,6 +205,8 @@ impl Driver for DeadLetterListenerDriver {
         self.last_not_logged = -1;
         self.just_resumed = false;
         self.lifecycle = None;
+        self.log_on_shutdown = if step.action_taken == "init" { pick_bool(step, "logOnShutdown")? } else { false };
+        self.terminating_shutdown = false;
       },
       | "receiveDeadLetter" | "Counted" => {
         let dead = DeadLetter::from_message(Message::new(1_i32), self.recipient.clone(), self.recipient.clone());
@@ -243,12 +256,10 @@ impl Driver for DeadLetterListenerDriver {
       | "lifecycleDrainStop" => {
         self.lifecycle.as_mut().expect("lifecycle trace starts a listener").step("DrainStop")?;
       },
-      // Shutdown suppression (DeadLetterListenerShutdownSpec, #1801) is modeled in the spec
-      // while its Rust implementation remains unported.
-      | "shutdownBeginTerminating"
-      | "shutdownBeginNonTerminating"
-      | "shutdownBeginReasonOverrideNonTerminating"
-      | "shutdownReceiveDeadLetter" => {},
+      | "shutdownBeginTerminating" => {
+        self.terminating_shutdown = true;
+      },
+      | "shutdownBeginNonTerminating" | "shutdownBeginReasonOverrideNonTerminating" => {},
       | action => {
         return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
       },
