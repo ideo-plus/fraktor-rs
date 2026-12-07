@@ -134,6 +134,12 @@ impl MessageQueue for BoundedPriorityQueue {
   }
 
   fn wait_for_room(&self, spent: &mut Duration) -> bool {
+    // As `BoundedBlockingQueue.offer(e, timeout)` checks the size before the
+    // time left, room comes before the time-out: a sender whose time is up
+    // still takes room it finds.
+    if self.queue.remaining_capacity() > 0 {
+      return true;
+    }
     let Some(left) = self.push_time_out.checked_sub(*spent).filter(|left| !left.is_zero()) else {
       return false;
     };
