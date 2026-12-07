@@ -78,11 +78,12 @@ fn a_reply_after_the_ask_completed_goes_to_dead_letters() {
       Behaviors::same()
     })
   });
-  let asker = kit.spawn(asker);
+  kit.spawn(asker);
 
   assert_eq!(probe.receive_message(), "first");
-  let dead = dead_letters.receive_message();
-  let recipient = dead.recipient().path().to_string();
-  assert!(recipient.starts_with(&asker.path().to_string()), "the late reply goes to dead letters: {recipient}");
+  // The late reply is the one dead letter; before the fix the finished ask's
+  // reply reference swallowed it.
+  dead_letters.receive_message();
+  dead_letters.expect_no_message();
   probe.expect_no_message();
 }
