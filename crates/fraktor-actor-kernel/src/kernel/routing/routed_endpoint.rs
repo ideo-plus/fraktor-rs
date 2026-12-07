@@ -33,6 +33,7 @@ use crate::kernel::message::Message;
 use crate::kernel::routing::AddRoutee;
 use crate::kernel::routing::AdjustPoolSize;
 use crate::kernel::routing::GetRoutees;
+use crate::kernel::routing::HeldMessages;
 use crate::kernel::routing::RemoveRoutee;
 use crate::kernel::routing::ResizablePool;
 use crate::kernel::routing::Resize;
@@ -62,7 +63,7 @@ pub(crate) struct RoutedEndpoint {
   resizable: Option<ResizablePool>,
   /// The pool and the normal messages sent to it while it starts its
   /// routees, with their senders, or `None` once it has started.
-  starting: LockCell<Option<(ActorRef, Vec<(Message, ActorRef)>)>>,
+  starting: LockCell<Option<HeldMessages>>,
 }
 
 impl RoutedEndpoint {
@@ -198,8 +199,8 @@ impl RoutedEndpoint {
       (message, sender)
     } else {
       let unheld = self.starting.with(|starting| match starting {
-        | Some((_, held)) => {
-          held.push((message, sender));
+        | Some(held) => {
+          held.hold(message, sender);
           None
         },
         | None => Some((message, sender)),
@@ -220,7 +221,7 @@ impl RoutedEndpoint {
   /// `replaceWith` hands the queue to the started cell
   /// (`RepointableActorRef.scala:112-133`).
   pub(crate) fn hold_until_started(&self, pool: &ActorRef) {
-    let held = (pool.clone(), Vec::new());
+    let held = HeldMessages::new(pool.clone());
     let previous = self.starting.with(|starting| starting.replace(held));
     drop(previous);
   }
@@ -232,7 +233,7 @@ impl RoutedEndpoint {
   pub(crate) fn started(&self) {
     loop {
       let (batch, finished) = self.starting.with(|starting| match starting {
-        | Some((pool, held)) if !held.is_empty() => (Some((pool.clone(), core::mem::take(held))), None),
+        | Some(held) if !held.is_empty() => (Some(held.take()), None),
         | _ => (None, starting.take()),
       });
       drop(finished);
