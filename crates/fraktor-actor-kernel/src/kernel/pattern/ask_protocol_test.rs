@@ -264,3 +264,137 @@ fn a_reply_recorded_before_the_deadline_keeps_the_reply() {
 
   assert!(matches!(future.slot.lock().outcome, Some(super::AskOutcome::Reply { .. })), "the reply came in time");
 }
+
+// #1452: the deadline of an ask rides on the scheduler of the asked actor's
+// system, whose close drops it (`LightArrayRevolverScheduler.scala` L188-210,
+// `AskSupport.scala` L379, L725-741). An ask that is pending when that system
+// terminates never expires; one past its deadline expires as at its time.
+
+#[test]
+fn an_ask_pending_at_its_systems_termination_keeps_no_deadline() {
+  let mut system = system();
+  let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
+  let future = ask_held(&responder);
+  let (recipient, received) = recorder(&mut observer, &future.slot);
+  future.pipe_to(recipient);
+  assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
+
+  drop(system.terminate());
+  assert_eq!(armed_decisions(), 0, "the termination stops the ask's deadline");
+
+  advance_manual_clock(TIMEOUT * 2);
+  run_due_decisions();
+  assert!(!future.is_completed(), "the ask stays pending past its deadline");
+  observer.run_until_idle();
+  assert!(received.lock().unwrap().is_empty(), "the piped recipient gets nothing");
+
+  let reply = Arc::downgrade(future.reply.as_ref().expect("the ask has a reply address"));
+  drop(future);
+  assert!(reply.upgrade().is_none(), "the stopped deadline no longer holds the ask");
+  drop(observer.terminate());
+}
+
+#[test]
+fn an_ask_past_its_deadline_at_its_systems_termination_expires() {
+  let mut system = system();
+  let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
+  let future = ask_held(&responder);
+  let (recipient, received) = recorder(&mut observer, &future.slot);
+  future.pipe_to(recipient);
+  advance_manual_clock(TIMEOUT);
+
+  drop(system.terminate());
+  observer.run_until_idle();
+
+  let received = received.lock().unwrap();
+  assert_eq!(received.len(), 1, "the expiry is piped once");
+  assert!(is_timed_out_failure(&received[0].0), "the expiry is piped as Status::failure");
+  drop(observer.terminate());
+}
+
+std::thread_local! {
+  /// The decisions the keeping timer was handed, on this thread.
+  static KEPT: core::cell::RefCell<Vec<TimerDecision>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// A timer whose clock never reaches a deadline and that keeps each decision
+/// for the test to run, so a decision runs while the ask is still before its
+/// deadline.
+const KEEPING: AskTimer = AskTimer { schedule_after: keep, now: before_any_deadline };
+
+fn keep(_delay: Duration, decide: TimerDecision) -> TimerCancel {
+  KEPT.with(|kept| kept.borrow_mut().push(decide));
+  std::boxed::Box::new(|| {})
+}
+
+fn before_any_deadline() -> Duration {
+  Duration::ZERO
+}
+
+#[test]
+fn a_decision_that_runs_after_the_termination_does_not_arm_the_discarded_deadline_again() {
+  let mut system = system();
+  let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
+  let cause = crate::kernel::routing::AskTimeoutException::new(std::string::String::from("timed out"));
+  let future = responder.start_ask_with("responder", AskDeadline::At(TIMEOUT, cause), KEEPING, |replier| {
+    responder.tell("question", replier);
+  });
+  let (recipient, _received) = recorder(&mut observer, &future.slot);
+  future.pipe_to(recipient);
+  let decision = KEPT.with(|kept| kept.borrow_mut().pop()).expect("the pipe arms the deadline");
+
+  // The termination discards the deadline while the decision, about to run,
+  // still holds the ask: the state the race between them leaves.
+  future.slot.lock().deadline = AskDeadline::Discarded;
+  assert!(decision().is_none(), "the discarded deadline does not expire");
+
+  assert!(KEPT.with(|kept| kept.borrow().is_empty()), "the decision does not arm the discarded deadline again");
+  drop(observer.terminate());
+}
+
+#[test]
+fn a_wait_on_an_ask_without_its_deadline_tells_a_reply_after_its_limit_apart() {
+  let mut state = super::AskState::new(AskDeadline::Discarded, NO_DEADLINES);
+  state.outcome = Some(super::AskOutcome::Reply { message: Message::new("late"), received_at: Duration::from_secs(3) });
+
+  assert!(
+    matches!(state.result_for_wait(Duration::from_secs(2)), Some(Err(AskFailure::WaitTimedOut))),
+    "a wait whose limit came before the reply fails"
+  );
+  assert!(matches!(state.result_for_wait(Duration::from_secs(4)), Some(Ok(_))), "a later wait reads the reply");
+}
+
+/// A waker that moves the manual clock on by `by` when woken, as an expiry
+/// that takes time would.
+struct AdvancesClock(Duration);
+
+impl std::task::Wake for AdvancesClock {
+  fn wake(self: std::sync::Arc<Self>) {
+    advance_manual_clock(self.0);
+  }
+}
+
+#[test]
+fn the_time_an_expiry_takes_at_the_termination_does_not_expire_a_later_pending_ask() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
+  let first = ask_held(&responder);
+  let later = {
+    let deadline = manual_deadline(TIMEOUT * 2, &responder, "&str");
+    responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier))
+  };
+  let waker = std::task::Waker::from(std::sync::Arc::new(AdvancesClock(TIMEOUT * 2)));
+  first.slot.lock().register(&waker);
+  advance_manual_clock(TIMEOUT);
+
+  drop(system.terminate());
+
+  assert!(first.is_completed(), "the ask past its deadline at the termination expires");
+  assert!(!later.is_completed(), "the ask pending at the termination stays pending");
+  advance_manual_clock(TIMEOUT * 2);
+  run_due_decisions();
+  assert!(!later.is_completed(), "its deadline was discarded");
+}

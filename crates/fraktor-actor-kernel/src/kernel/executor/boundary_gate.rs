@@ -22,11 +22,9 @@ use portable_atomic::{AtomicBool, Ordering};
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
-use crate::kernel::executor::ShardBoundary;
+use crate::kernel::executor::{ShardBoundary, SharedTables};
 use crate::kernel::message::Envelope;
-use crate::kernel::sync::Arc;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::sync::Weak;
+use crate::kernel::sync::{Arc, Weak};
 
 /// Whether a system still hands envelopes to the shard boundary it was
 /// created with.
@@ -45,6 +43,8 @@ pub(crate) struct BoundaryGate {
   /// resolved to no actor) finds them.
   #[cfg(feature = "blocking-api")]
   wait_drivers: Option<Arc<WaitDrivers>>,
+  /// The tables of the system behind the gate, once they exist.
+  owner: Option<Arc<spin::Once<Weak<SharedTables>>>>,
   /// The dead letters of the gate's system, which a message sent without a
   /// sender to a handle behind the gate names as its sender.
   #[cfg(feature = "blocking-api")]
@@ -59,9 +59,21 @@ impl BoundaryGate {
       closed,
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      owner: None,
       #[cfg(feature = "blocking-api")]
       dead_letters: Weak::new(),
     }
+  }
+
+  /// The gate, knowing the slot that will hold its system's tables.
+  pub(crate) fn with_owner(mut self, owner: Arc<spin::Once<Weak<SharedTables>>>) -> Self {
+    self.owner = Some(owner);
+    self
+  }
+
+  /// Returns the tables of the system behind the gate, while it exists.
+  pub(crate) fn system_tables(&self) -> Option<Arc<SharedTables>> {
+    self.owner.as_ref()?.get()?.upgrade()
   }
 
   /// The gate, knowing the contexts whose blocking waits may drive its
