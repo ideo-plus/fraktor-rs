@@ -305,6 +305,8 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       current: None,
       children: self.children,
       anonymous_children: self.anonymous_children,
+      logger: self.logger,
+      current_actor_thread: self.current_actor_thread,
     }
   }
 }
