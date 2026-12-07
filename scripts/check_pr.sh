@@ -86,11 +86,13 @@ stage_name=""
 stage_started=$SECONDS
 stage_times=()
 skipped=()
-# Every check skipped here still runs in the PR's CI and in merge_group
-# (Main PR CI calls ci.yml, whose check job runs all of them, #1502).
+# Every check skipped here still runs in merge_group (ci.yml's check job and the
+# jobs of #1960). A PR to main runs only light checks since #1778.
 skipped_report="$(mktemp)"
 # The lists of the tests each wrapped cargo test selects, for "MBT replays are selected" (#922, #1960).
 mbt_lists="$(mktemp -d)"
+# The coverage profiles of this run, apart from any other run of the same worktree.
+coverage_profiles="$(mktemp -d)"
 end_stage() {
   if [ -n "$stage_name" ]; then
     stage_times+=("$((SECONDS - stage_started))s  $stage_name")
@@ -120,9 +122,9 @@ report_stages() {
     skipped+=("$line")
   done < "$skipped_report"
   rm -f "$skipped_report"
-  rm -rf "$mbt_lists"
+  rm -rf "$mbt_lists" "$coverage_profiles"
   if [ "${#skipped[@]}" -gt 0 ]; then
-    echo "check_pr: skipped here; the PR's CI and merge_group run them (scope: ${scope-unknown})"
+    echo "check_pr: skipped here; merge_group runs them (scope: ${scope-unknown})"
     for line in "${skipped[@]}"; do
       echo "  $line"
     done
@@ -204,19 +206,17 @@ if in_job condition-one-coverage || in_job fsm-timer-scan-coverage; then
   fi
   rustup component add llvm-tools
   coverage_dir="$repo_root/target/kernel-coverage"
-  # Each run reads fresh profiles, as CI's empty directory gives it.
-  rm -rf "$coverage_dir/condition-one-profiles" "$coverage_dir/fsm-timer-profiles"
   coverage_binary="$(RUSTFLAGS="-C instrument-coverage" CARGO_TARGET_DIR="$coverage_dir" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
     | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable')"
   test -x "$coverage_binary"
 fi
 if in_job condition-one-coverage; then
   stage "[jobs] condition-one-coverage (#985)"
-  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_dir/condition-one-profiles"
+  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_profiles/condition-one"
 fi
 if in_job fsm-timer-scan-coverage; then
   stage "[jobs] fsm-timer-scan-coverage"
-  python3 scripts/fsm_timer_scan_coverage.py --binary "$coverage_binary" --out "$coverage_dir/fsm-timer-profiles"
+  python3 scripts/fsm_timer_scan_coverage.py --binary "$coverage_binary" --out "$coverage_profiles/fsm-timer"
 fi
 
 if in_job id-allocator; then

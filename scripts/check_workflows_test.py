@@ -286,6 +286,9 @@ class CheckPrTest(unittest.TestCase):
         self.assertIn("cargo check -p fraktor-actor-typed --target thumbv7em-none-eabihf", calls)
 
 
+CONDITION_ONE_CALL = '  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_profiles/condition-one"\n'
+
+
 class CheckPrJobsTest(unittest.TestCase):
     """Every job of ci.yml says where it runs before merge_group, and check_pr.sh runs the local ones (#1960)."""
 
@@ -331,14 +334,26 @@ class CheckPrJobsTest(unittest.TestCase):
         self.assertIn("job `fsm-timer-scan-coverage` の `RUSTFLAGS='-C instrument-coverage' cargo test", messages[0])
         self.assertIn("job `condition-one-coverage` の", messages[1])
 
-    def test_a_script_of_a_local_job_must_be_in_check_pr(self):
-        messages = self.messages(self.without(
-            '  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_dir/condition-one-profiles"\n'))
-        self.assertEqual(len(messages), 1, messages)
-        self.assertIn("job `condition-one-coverage` の `scripts/condition_one_coverage.py`", messages[0])
+    def test_a_script_of_a_local_job_must_run_in_check_pr(self):
+        call = CONDITION_ONE_CALL
+        text = CHECK_PR.read_text(encoding="utf-8")
+        self.assertIn(call, text)
+        for check_pr in (self.without(call), self.check_pr(text.replace(call, "  # " + call.lstrip()))):
+            with self.subTest(check_pr=check_pr.read_text(encoding="utf-8").count("condition_one_coverage.py")):
+                messages = self.messages(check_pr)
+                self.assertEqual(len(messages), 1, messages)
+                self.assertIn("job `condition-one-coverage` の `scripts/condition_one_coverage.py`", messages[0])
+
+    def test_the_table_of_jobs_holds_without_a_check_job(self):
+        ci = self.ci.replace("\n  check:\n", "\n  check-all:\n", 1)
+        self.assertNotEqual(ci, self.ci)
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("job `check-all` が", messages[0])
+        self.assertIn("JOBS の `check` に当たる job", messages[1])
 
     def test_a_job_left_to_merge_group_needs_none_of_its_commands_here(self):
-        check_pr = self.without('  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_dir/condition-one-profiles"\n')
+        check_pr = self.without(CONDITION_ONE_CALL)
         moved = {"condition-one-coverage": (check_workflows_check_pr.MERGE_GROUP, "reason")}
         with mock.patch.dict(check_workflows_check_pr.JOBS, moved):
             self.assertEqual(self.messages(check_pr), [])

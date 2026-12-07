@@ -163,7 +163,8 @@ JOB_SELECTION = (
 )
 # `run ... -- <command>` runs the command; `check` passes.
 MBT_SELECTION = (
-    "#!/usr/bin/env python3\nimport subprocess, sys\n"
+    "#!/usr/bin/env python3\nimport os, subprocess, sys\n"
+    "open(os.environ['CHECK_PR_SCRIPT_LOG'], 'a').write(os.path.relpath(sys.argv[0]) + '\\n')\n"
     "if '--' in sys.argv:\n    sys.exit(subprocess.run(sys.argv[sys.argv.index('--') + 1:]).returncode)\n"
 )
 RECORD = (
@@ -287,15 +288,14 @@ REPORT_ONLY = {
 }
 
 
-def script_messages(workflow: dict, check_pr: Path) -> list[str]:
-    """Each python3 script a job other than check runs, when check_pr.sh runs the job, has to be in check_pr.sh."""
-    text = check_pr.read_text(encoding="utf-8")
+def script_messages(workflow: dict, ran: list[str]) -> list[str]:
+    """Each python3 script a job other than check runs, when check_pr.sh runs the job, has to run in check_pr.sh --all."""
     return [
         f"job `{job_id}` の `{script}` を scripts/check_pr.sh が流さない。JOBS では check_pr.sh で流すことになっている"
         for job_id in local_jobs(workflow) if job_id != CHECK_JOB
         for step in run_steps(workflow, job_id)
         for script in dict.fromkeys(PYTHON_SCRIPT.findall(step["run"]))
-        if script not in REPORT_ONLY and script not in text
+        if script not in REPORT_ONLY and script not in ran
     ]
 
 
@@ -393,11 +393,13 @@ def missing_commands(workflow: dict, calls: list[Command]) -> list[tuple[str, st
 def check_pr_violations(path: str, workflow: dict, make: Callable[[str, str], object],
                         check_pr: Path | None = None) -> list:
     """Violations (built by `make(rule, message)`) for each job without a row and each command check_pr.sh --all does not run."""
-    if Path(path).name != "ci.yml" or CHECK_JOB not in (workflow.get("jobs") or {}):
+    if Path(path).name != "ci.yml":
         return []
-    check_pr = check_pr or CHECK_PR
-    calls = check_pr_calls(check_pr, "--all")
-    messages = job_messages(workflow) + step_messages(workflow) + script_messages(workflow, check_pr)
+    if CHECK_JOB not in (workflow.get("jobs") or {}):
+        # The steps, commands and scripts are matched against the check job; the table of jobs still holds.
+        return [make("check-pr", message) for message in job_messages(workflow)]
+    calls, ran = check_pr_run(check_pr or CHECK_PR, "--all")
+    messages = job_messages(workflow) + step_messages(workflow) + script_messages(workflow, ran)
     return [make("check-pr", message) for message in messages] + [
         make("check-pr", (
             f"job `{job_id}` の `{'RUSTFLAGS=' + repr(flags) + ' ' if flags else ''}{' '.join(command)}` を "
