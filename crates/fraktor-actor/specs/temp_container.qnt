@@ -118,7 +118,7 @@ module temp_container {
 
   action selectContainer = unresolved(-2, "selectContainer")
 
-  action stepWith(bugged: bool) = {
+  action stepWith(bugged: bool): bool = {
     nondet k = 1.to(MAX_ASKS).oneOf()
     any {
       ask,
