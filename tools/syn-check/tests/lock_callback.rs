@@ -138,6 +138,15 @@ fn the_clone_holes_of_issue_1848_are_reported() {
   assert!(found[6].1.contains("`action` の古い値の `Drop`"), "{}", found[6].1);
 }
 
+/// 既定の型の展開を止めるのは、同じ別名の同じ型引数へ戻るときだけ。`Pick` の `T` の既定の型 `Cached` の中の
+/// `Pick<u32>` は、`U` の既定の型 `Box<dyn EventSink>` を読む。欄の並びがどちらでも、`Pick`（15）と
+/// `Cached`（19）の両方への代入を報告する。
+#[test]
+fn a_default_stops_only_at_its_own_parameter() {
+  assert_eq!(lines("alias_default_pick_first.rs"), vec![15, 19]);
+  assert_eq!(lines("alias_default_cached_first.rs"), vec![15, 19]);
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {

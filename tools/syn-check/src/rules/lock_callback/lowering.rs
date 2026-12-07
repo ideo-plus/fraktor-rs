@@ -246,8 +246,9 @@ fn same_trait(a: Trait, b: Trait) -> bool {
 #[derive(Default)]
 struct AliasParts {
   parts: BTreeMap<String, Option<Vec<Part>>>,
-  /// The aliases whose omitted arguments are being read from their defaults.
-  defaulting: BTreeSet<String>,
+  /// The parameters, by alias and position, whose omitted arguments are being
+  /// read from their defaults.
+  defaulting: BTreeSet<(String, usize)>,
 }
 
 /// The parts of `ty`. `params` are the type parameters of the alias whose body
@@ -295,11 +296,13 @@ fn parts(
           | (Some(Some(argument)), _) => parts(argument, self.params, self.hidden, self.cx, self.aliases, self.names),
           // A default is written in the alias, where earlier parameters are in
           // scope; their arguments take their places.
-          // A default that leads back to the same alias (`type R<T = R> = T`)
-          // stops there.
-          | (None, Some(default)) if self.aliases.defaulting.insert(name.to_string()) => {
+          // A default that leads back to the same parameter of the same alias
+          // (`type R<T = R> = T`) stops there. Only such a cycle stops: the
+          // other parameters of the alias still read their defaults, so an
+          // expansion met inside a default is complete and may be kept.
+          | (None, Some(default)) if self.aliases.defaulting.insert((name.to_string(), index)) => {
             let written = parts(default, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
-            self.aliases.defaulting.remove(name);
+            self.aliases.defaulting.remove(&(name.to_string(), index));
             let mut filled = Vec::new();
             for part in written {
               match part {
