@@ -45,6 +45,7 @@ use super::executor_id::ExecutorId;
 #[cfg(feature = "test-support")]
 use super::gated_executor::CallingThreadHold;
 use super::gated_executor::{GatedExecutor, Permit};
+use super::internal_task_executor::InternalTaskExecutor;
 use super::supervision_sends::SupervisionSends;
 use super::system_lifecycle::{FatalDelivery, Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
@@ -1414,6 +1415,7 @@ pub(crate) struct SharedTables {
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
+  internal_task_executor: Arc<InternalTaskExecutor>,
   not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
@@ -1620,6 +1622,8 @@ impl Executor {
     let event_sink = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SharedTables::event_sink", None));
     let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
     let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
+    let internal_task_executor =
+      InternalTaskExecutor::new(Arc::downgrade(&manual), Arc::downgrade(&dispatcher_task_executor));
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -1723,6 +1727,7 @@ impl Executor {
       scheduler,
       default_task_executor,
       dispatcher_task_executor,
+      internal_task_executor,
       not_influence_receive_timeout: Arc::new(LockCell::new(
         SpinLockFactory.new_lock(),
         "SharedTables::not_influence_receive_timeout",
@@ -3707,6 +3712,7 @@ impl SharedTables {
           if let Some(publication) = pending {
             publication.publish(Some(&gate));
           }
+          gate.executor().drain_internal_tasks();
         }
       })
     });
@@ -4091,6 +4097,28 @@ impl SharedTables {
   /// Returns a weak handle to the system's default task executor.
   pub(crate) fn default_task_executor_weak(&self) -> Weak<dyn TaskExecutor> {
     Arc::downgrade(&self.default_task_executor)
+  }
+
+  /// Returns the system's internal task executor for non-reentrant
+  /// continuations such as `CoordinatedShutdown`.
+  pub(crate) fn internal_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    Arc::clone(&self.internal_task_executor) as Arc<dyn TaskExecutor>
+  }
+
+  /// Drains queued internal tasks outside the system's permit.
+  pub(crate) fn drain_internal_tasks(&self) {
+    self.internal_task_executor.drain();
+  }
+
+  /// Drains queued internal tasks and waits for any in-flight pool internal
+  /// task to finish, outside the system's permit.
+  pub(crate) fn drain_internal_tasks_and_wait(&self) {
+    self.internal_task_executor.drain_and_wait();
+  }
+
+  /// Returns whether queued internal tasks await draining.
+  pub(crate) fn has_internal_tasks(&self) -> bool {
+    self.internal_task_executor.has_pending()
   }
 
   /// Installs the `pekko.actor.debug` settings of the system.
@@ -8635,6 +8663,7 @@ impl SharedTables {
     let arrived = self.arrivals.as_ref().map_or(0, |arrivals| arrivals.count());
     let has_work = |shared: &Self| {
       shared.manual.has_runnable()
+        || shared.has_internal_tasks()
         || shared.boundary.has_pending()
         || shared.arrivals.as_ref().is_some_and(|arrivals| arrivals.count() != arrived)
     };

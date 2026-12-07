@@ -524,12 +524,18 @@ impl WeakActorSystem {
       executor.run_until_idle();
       executor.take_unsubscriber_debug()
     };
-    let mut pending = Executor::lend(&executor, drain);
-    while let Some(publication) = pending {
-      if !publication.publish(Some(&executor)) {
+    loop {
+      executor.executor().drain_internal_tasks();
+      let mut pending = Executor::lend(&executor, drain);
+      while let Some(publication) = pending {
+        if !publication.publish(Some(&executor)) {
+          return;
+        }
+        pending = Executor::try_lend(&executor, drain).flatten();
+      }
+      if !executor.executor().has_internal_tasks() {
         return;
       }
-      pending = Executor::try_lend(&executor, drain).flatten();
     }
   }
 
@@ -578,6 +584,7 @@ impl WeakActorSystem {
     // `run_until_idle`: the publication of a held debug event can
     // outlive the strong system handle.
     let executor = self.upgrade();
+    executor.executor().drain_internal_tasks();
     let mut delivered = false;
     let mut first = true;
     loop {

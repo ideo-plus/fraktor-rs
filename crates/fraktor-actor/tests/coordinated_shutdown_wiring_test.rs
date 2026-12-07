@@ -23,11 +23,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::{
-  CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings, ShutdownPhaseConfig,
+  CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
 };
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
@@ -158,5 +160,150 @@ fn a_task_waits_for_an_actor_of_another_system_until_it_ends() {
     system.run_until_idle();
   }
   assert!(matches!(result.result(), Some(Ok(()))), "the run ends when the actor has ended: {result:?}");
+  assert!(system.when_terminated().is_completed());
+}
+
+// #1229: Calling a CoordinatedShutdown task's Waker while holding a lock that
+// the task's Future::poll also acquires must not deadlock (Pekko runs task
+// continuations on internalDispatcher, CoordinatedShutdown.scala:717).
+#[test]
+fn coordinated_shutdown_waker_does_not_deadlock_when_woken_under_future_lock() {
+  struct LockHeldWakeFuture {
+    state: Arc<std::sync::Mutex<(bool, Option<core::task::Waker>)>>,
+  }
+
+  impl core::future::Future for LockHeldWakeFuture {
+    type Output = Result<(), Box<dyn core::error::Error + Send + Sync>>;
+
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<Self::Output> {
+      let mut guard = self.state.lock().unwrap();
+      if guard.0 {
+        core::task::Poll::Ready(Ok(()))
+      } else {
+        guard.1 = Some(cx.waker().clone());
+        core::task::Poll::Pending
+      }
+    }
+  }
+
+  let mut system = new_system(CoordinatedShutdownConfig::default());
+  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  let state = Arc::new(std::sync::Mutex::new((false, None)));
+  let task_state = Arc::clone(&state);
+  co.add_task("service-stop", "lock-held-wake", move || {
+    Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
+  })
+  .unwrap();
+
+  let result = co.run(UnknownReason);
+  system.run_until_idle();
+  assert!(!result.is_completed(), "task must still be pending before wake");
+
+  let (tx, rx) = std::sync::mpsc::channel();
+  let notifier_state = Arc::clone(&state);
+  std::thread::spawn(move || {
+    // Intentionally hold the mutex across wake(), which deadlocks if wake()
+    // synchronously polls the future on the notifying thread.
+    let mut guard = notifier_state.lock().unwrap();
+    guard.0 = true;
+    let waker = guard.1.take().expect("first poll registered a waker");
+    waker.wake();
+    drop(guard);
+    let _ = tx.send(());
+  });
+
+  rx.recv_timeout(Duration::from_secs(1))
+    .expect("waking a CoordinatedShutdown task under its own lock timed out (deadlocked on waking thread)");
+  system.run_until_idle();
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert!(system.when_terminated().is_completed());
+}
+
+// #1229: On a pooled system, waking a CoordinatedShutdown task while holding
+// its future's mutex dispatches the continuation to a dispatcher pool thread
+// without deadlocking.
+#[test]
+fn coordinated_shutdown_waker_runs_continuation_on_pool_thread_without_deadlocking_under_lock() {
+  #[derive(Default)]
+  struct PoolWakeState {
+    ready: bool,
+    waker: Option<core::task::Waker>,
+    polled_on: Option<std::thread::ThreadId>,
+  }
+
+  struct PoolLockHeldWakeFuture {
+    state: Arc<std::sync::Mutex<PoolWakeState>>,
+    ready_tx: Option<std::sync::mpsc::Sender<()>>,
+  }
+
+  impl core::future::Future for PoolLockHeldWakeFuture {
+    type Output = Result<(), Box<dyn core::error::Error + Send + Sync>>;
+
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<Self::Output> {
+      let mut guard = self.state.lock().unwrap();
+      if guard.ready {
+        guard.polled_on = Some(std::thread::current().id());
+        core::task::Poll::Ready(Ok(()))
+      } else {
+        guard.waker = Some(cx.waker().clone());
+        drop(guard);
+        if let Some(tx) = self.ready_tx.take() {
+          let _ = tx.send(());
+        }
+        core::task::Poll::Pending
+      }
+    }
+  }
+
+  let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
+  let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("CoordinatedShutdownPool", Arc::new(ChannelBoundary::new()), setup);
+  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+  let state = Arc::new(std::sync::Mutex::new(PoolWakeState::default()));
+  let (polled_tx, polled_rx) = std::sync::mpsc::channel();
+  let task_state = Arc::clone(&state);
+  co.add_task("service-stop", "pool-lock-held-wake", move || {
+    Box::pin(PoolLockHeldWakeFuture { state: Arc::clone(&task_state), ready_tx: Some(polled_tx) })
+  })
+  .unwrap();
+
+  let result = co.run(UnknownReason);
+  polled_rx.recv_timeout(Duration::from_secs(5)).expect("first poll ran on the pool");
+  assert!(!result.is_completed(), "task must still be pending before wake");
+
+  let (tx, rx) = std::sync::mpsc::channel();
+  let notifier_state = Arc::clone(&state);
+  std::thread::spawn(move || {
+    let notifier_thread = std::thread::current().id();
+    let mut guard = notifier_state.lock().unwrap();
+    guard.ready = true;
+    let waker = guard.waker.take().expect("first poll registered a waker");
+    waker.wake();
+    drop(guard);
+    let _ = tx.send(notifier_thread);
+  });
+
+  let notifier_thread =
+    rx.recv_timeout(Duration::from_secs(5)).expect("waking a CoordinatedShutdown task under its own lock timed out");
+
+  let deadline = std::time::Instant::now() + Duration::from_secs(5);
+  let polled_thread = loop {
+    if let Some(id) = state.lock().unwrap().polled_on {
+      break id;
+    }
+    assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not poll continuation after wake");
+    std::thread::sleep(Duration::from_millis(10));
+  };
+  assert_ne!(polled_thread, notifier_thread, "continuation ran off the notifying thread");
+  while !result.is_completed() || !system.when_terminated().is_completed() {
+    assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not finish after wake");
+    system.run_until_idle();
+    std::thread::sleep(Duration::from_millis(5));
+  }
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   assert!(system.when_terminated().is_completed());
 }

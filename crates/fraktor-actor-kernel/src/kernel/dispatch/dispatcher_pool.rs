@@ -20,7 +20,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use fraktor_actor_port::DispatcherExecutor;
+use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -232,6 +232,25 @@ impl DispatcherPool {
     };
     unwinding.slot = None;
     accepted
+  }
+
+  /// Hands `task` directly to the executor of `default_slot`, without taking
+  /// the system's permit first, as Pekko's `internalDispatcher` runs
+  /// `CoordinatedShutdown` continuations (`CoordinatedShutdown.scala:717`).
+  ///
+  /// # Errors
+  ///
+  /// Returns `task` inside [`RejectedExecution`] when no default pool
+  /// executor exists or the executor has shut down.
+  pub(crate) fn execute_default(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    let Some(slot) = self.default_slot else {
+      return Err(RejectedExecution::new(task));
+    };
+    let executor = self.slots.with(|slots| slots.executors.get(&slot).cloned());
+    match executor {
+      | Some(executor) => executor.execute(task),
+      | None => Err(RejectedExecution::new(task)),
+    }
   }
 
   /// Shuts every executor down, for a system that terminates. The tasks
