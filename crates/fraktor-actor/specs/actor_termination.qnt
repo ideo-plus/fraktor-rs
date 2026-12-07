@@ -271,6 +271,7 @@ module actor_termination {
     | StashWhileTerminating | RestartWhileTerminating | NoRestopWhileTerminating
     | IgnoreStaleFailedEnvelope | NoSetFailedOnTerminate | ResumeSiblings | CreationOrderChildren
     | CreationOrderTerminate
+    | SpawnWhileTerminating | PostStopFailureUnlogged | PostStopFailureAbortsTerminate
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -416,6 +417,12 @@ module actor_termination {
     // one parent goes to (a Suspend, a Resume, a Recreate or a Terminate),
     // in the order it sends to them.
     childSends: List[List[str]],
+    // #1542: SupervisorMiscSpec L143 (child spawn while parent terminates)
+    // and ActorLifeCycleSpec L132 (postStop failure Error log & completion).
+    spawnedWhileTerminating: bool,
+    postStopFailures: int,
+    postStopErrorsLogged: int,
+    postStopFailureLeftOpen: bool,
   }
 
   type Budget = { spawns: int, stops: int, fails: int, messages: int, restarts: int }
@@ -558,26 +565,50 @@ module actor_termination {
   // mailbox held, and what the run kept aside, goes to dead letters), then
   // the parent and the watchers. The second notice is a step of its own
   // (tellRest), so another thread may run the parent in between.
-  pure def finishTerminate(md: Mode, x: World, n: str): World = {
+  // #1542 (ActorLifeCycleSpec.scala:132, dungeon/FaultHandling.scala:254-257):
+  // when aroundPostStop throws (postStopOk == false), Pekko catches it, logs
+  // an Error event, and still completes finishTerminate.
+  pure def finishTerminateWith(md: Mode, x: World, n: str, postStopOk: bool): World = {
     val a = act(x, n)
-    val closed = {
-      ...a, phase: Closed, inst: false, postStops: a.postStops + (if (a.inst) 1 else 0), finalStopInstance: if (a.inst) a.instance else 0, queue: [],
-      sys: [], stash: [], replay: 0,
-      toDie: Set(), wait: WNone, failed: "", staleFailed: "", staleFailedInc: 0, resumedWhileTerminating: false,
-      pending: if (md == WatchersFirst) NParent else NWatchers,
+    val postStopThrew = a.inst and not(postStopOk)
+    val failInc = if (postStopThrew) 1 else 0
+    val logInc = if (postStopThrew and md != PostStopFailureUnlogged) 1 else 0
+    if (postStopThrew and md == PostStopFailureAbortsTerminate) {
+      val aborted = { ...a, postStops: a.postStops + 1 }
+      {
+        ...updA(x, n, _ => aborted),
+        g: {
+          ...x.g,
+          postStopFailures: x.g.postStopFailures + failInc,
+          postStopErrorsLogged: x.g.postStopErrorsLogged + logInc,
+          postStopFailureLeftOpen: true,
+        },
+      }
+    } else {
+      val closed = {
+        ...a, phase: Closed, inst: false, postStops: a.postStops + (if (a.inst) 1 else 0), finalStopInstance: if (a.inst) a.instance else 0, queue: [],
+        sys: [], stash: [], replay: 0,
+        toDie: Set(), wait: WNone, failed: "", staleFailed: "", staleFailedInc: 0, resumedWhileTerminating: false,
+        pending: if (md == WatchersFirst) NParent else NWatchers,
+      }
+      val x1 = {
+        ...updA(x, n, _ => closed),
+        g: {
+          ...x.g,
+          deadLettered: x.g.deadLettered + a.queue.length(),
+          sysDead: x.g.sysDead + a.sys.length() + a.stash.length(),
+          postStopFailures: x.g.postStopFailures + failInc,
+          postStopErrorsLogged: x.g.postStopErrorsLogged + logInc,
+        },
+      }
+      if (md == WatchersFirst) tellWatchers(md, x1, n)
+      else if (md == NotifyTwice) tellWatchers(md, tellParent(x1, n), n)
+      else tellParent(x1, n)
     }
-    val x1 = {
-      ...updA(x, n, _ => closed),
-      g: {
-        ...x.g,
-        deadLettered: x.g.deadLettered + a.queue.length(),
-        sysDead: x.g.sysDead + a.sys.length() + a.stash.length(),
-      },
-    }
-    if (md == WatchersFirst) tellWatchers(md, x1, n)
-    else if (md == NotifyTwice) tellWatchers(md, tellParent(x1, n), n)
-    else tellParent(x1, n)
   }
+
+  pure def finishTerminate(md: Mode, x: World, n: str): World =
+    finishTerminateWith(md, x, n, true)
 
   // The /user guardian goes down (Pekko: the root guardian's Stop of /user,
   // or a stop of /user): every top-level actor is told to stop, and from now
@@ -1019,12 +1050,20 @@ module actor_termination {
       not(childrenOf(w, q).contains(n)),
       act(w, n).pending == NNone,
       if (q == ROOT) not(w.guardianDown) or mode == GuardianKeepsSpawning
-      else isOpen(w, q) and Set(WNone, WRecreation).contains(act(w, q).wait),
+      else isOpen(w, q) and (
+        Set(WNone, WRecreation).contains(act(w, q).wait)
+          or (mode == SpawnWhileTerminating and act(w, q).wait == WTermination)
+      ),
       val born = {
         ...fresh(act(w, n).inc + 1), phase: Unborn, sys: range(0, carried).foldl([Create], (acc, _) => acc.append(Suspend)),
         created: SPAWNS - w.b.spawns,
       }
-      setWorld(setChildren({ ...updA(w, n, _ => born), b: { ...w.b, spawns: w.b.spawns - 1 } }, q,
+      val spawnedWhileTerm = q != ROOT and act(w, q).wait == WTermination
+      setWorld(setChildren({
+        ...updA(w, n, _ => born),
+        g: { ...w.g, spawnedWhileTerminating: w.g.spawnedWhileTerminating or spawnedWhileTerm },
+        b: { ...w.b, spawns: w.b.spawns - 1 },
+      }, q,
         childrenOf(w, q).union(Set(n)))),
     }
   }
@@ -1102,6 +1141,26 @@ module actor_termination {
   // A run step with the defaults: a creation succeeds or fails by `ok`, a
   // Failed is decided Restart, and preRestart keeps the children and returns.
   action sysStep(n: str, ok: bool): bool = runSys(n, ok, DRestart, DRestart, false)
+
+  // #1542 (ActorLifeCycleSpec.scala:132, dungeon/FaultHandling.scala:254-257):
+  // Terminate arrives at an actor with an instance and no remaining children,
+  // and aroundPostStop() throws an exception.
+  action runSysPostStopFail(n: str): bool = {
+    val a = act(w, n)
+    all {
+      isOpen(w, n),
+      a.sys.length() > 0,
+      a.sys.head() == Terminate,
+      a.inst,
+      a.children.size() == 0,
+      w.unwinding == "",
+      val st = stateOf(mode, a)
+      val x = updA(w, n, y => { ...y, sys: y.sys.tail() })
+      val handled = finishTerminateWith(mode, x, n, false)
+      val consumed = updA(handled, n, y => { ...y, replay: if (a.replay > 0) less(y.replay) else y.replay })
+      setWorld(unstashIfDown(mode, consumed, n, st)),
+    }
+  }
 
   // One normal message, which the mailbox hands over only when no system
   // message waits and the mailbox is not suspended. It may fail (under the
@@ -1390,6 +1449,11 @@ module actor_termination {
   val childSendsGoByName = w.g.childSends.foldl(true, (ok, order) =>
     ok and order.indices().forall(i => i == 0 or NAME_RANK.get(order[i - 1]) < NAME_RANK.get(order[i])))
 
+  // #1542: SupervisorMiscSpec L143 & ActorLifeCycleSpec L132.
+  val noSpawnWhileTerminating = not(w.g.spawnedWhileTerminating)
+  val postStopFailuresAreLogged = w.g.postStopErrorsLogged == w.g.postStopFailures
+  val postStopFailureStillTerminates = not(w.g.postStopFailureLeftOpen)
+
   val invariant = noCloseBeforeChildren and noLostChildTerminated and namesHeldWhileLive and heldNamesHaveActors
     and noticesAfterTheEnd and noticesOnce and postStopOnce and parentLearnsBeforeWatchers
     and noTerminatedToAStoppingWatcher and createBeforeTerminate and noReceiveWithoutInstance and noReceiveWhileWaiting
@@ -1401,7 +1465,7 @@ module actor_termination {
     and aDownGuardianLeavesNoActor and guardianGoesDownOnce and noDecisionUnderADownGuardian
     and restartWaitsForWhatTheParentStopped and terminationKeepsOnlyFailed and noRestartWhileTerminating
     and undoneStopStaysSuspended and aStopAfterAnUndoEnds and terminatingMarksSelfFailed and fatalExcludesFailed
-    and childSendsGoByName
+    and childSendsGoByName and noSpawnWhileTerminating and postStopFailuresAreLogged and postStopFailureStillTerminates
 
   // ---- initial states and the step ---------------------------------------
 
@@ -1434,6 +1498,7 @@ module actor_termination {
         deepestRestart: 0, asked: Set(), restartWaitedForAnUnaskedChild: false,
         restartedBeforeAnAskedChildEnded: false, restartedWhileTerminating: false, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false,
         sysDead: 0, deadLettered: 0, childSends: [],
+        spawnedWhileTerminating: false, postStopFailures: 0, postStopErrorsLogged: 0, postStopFailureLeftOpen: false,
       },
       b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: restarts },
     },
@@ -1463,7 +1528,8 @@ module actor_termination {
     // A run that threw unwinds before anything else happens.
     if (w.unwinding != "") unwind(w.unwinding, rd)
     else any {
-      spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), receive(n, fails, rd), tellRest(n),
+      spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), runSysPostStopFail(n),
+      receive(n, fails, rd), tellRest(n),
       all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
     }
   }
@@ -2674,4 +2740,110 @@ module actor_termination {
     initWith(CreationOrderTerminate, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c2"))
       .then(sysStep("c2", true)).then(spawn("c1")).then(sysStep("c1", true)).then(stop("p")).then(sysStep("p", true))
       .expect(w.g.childSends == [["c2", "c1"]] and not(childSendsGoByName))
+
+  // ---- runs: #1542 supervision gaps (SupervisorTreeSpec, SupervisorMiscSpec L143, ActorLifeCycleSpec L132) ----
+
+  // #1542 (SupervisorTreeSpec.scala:17-50): 3-level tree p -> c1 -> g.
+  // Killing middle actor c1 suspends c1 and g; p decides Restart; c1 restarts
+  // (keeping g) and finishRecreate sends Recreate to g; g restarts and both
+  // settle unsuspended.
+  run threeLevelMiddleKillRestartsChildChainTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true))
+      .then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("g")).then(sysStep("g", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .expect(act(w, "c1").suspend == 1 and act(w, "g").sys == [Suspend] and invariant)
+      .then(sysStep("g", true))
+      .expect(act(w, "g").suspend == 1 and invariant)
+      .then(sysStep("p", true))
+      .expect(act(w, "c1").sys == [Recreate] and invariant)
+      .then(sysStep("c1", true))
+      .expect(act(w, "c1").restarts == 1 and act(w, "c1").suspend == 0 and act(w, "g").sys == [Recreate] and invariant)
+      .then(sysStep("g", true))
+      .expect(and {
+        invariant,
+        settled,
+        phaseOf("p") == Alive,
+        phaseOf("c1") == Alive,
+        phaseOf("g") == Alive,
+        act(w, "p").restarts == 0,
+        act(w, "c1").restarts == 1,
+        act(w, "g").restarts == 1,
+        act(w, "c1").suspend == 0,
+        act(w, "g").suspend == 0,
+      })
+
+  // #1542 negative control for SupervisorTreeSpec: NoSurvivorRecreate omits
+  // restarting surviving child g when middle c1 restarts, leaving g suspended.
+  run threeLevelMiddleKillNoSurvivorRecreateTest =
+    initWith(NoSurvivorRecreate, false).then(spawn("p")).then(sysStep("p", true))
+      .then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("g")).then(sysStep("g", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(sysStep("g", true))
+      .then(sysStep("p", true))
+      .then(sysStep("c1", true))
+      .expect(settled and act(w, "c1").restarts == 1 and act(w, "g").restarts == 0
+        and act(w, "g").suspend == 1 and not(settledMeansResumed) and not(invariant))
+
+  // #1542 (SupervisorMiscSpec.scala:143-162): after child c1 terminates and p
+  // handles ChildTerm(c1), c1's name is already released so p can immediately
+  // recreate a new child with the same name (inc 2).
+  run recreateSameNameChildInHandleChildTerminatedTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true))
+      .then(spawn("c1")).then(sysStep("c1", true))
+      .then(stop("c1")).then(sysStep("c1", true)).then(tellRest("c1"))
+      .then(sysStep("p", true))
+      .expect(phaseOf("c1") == Free and not(act(w, "p").children.contains("c1")) and invariant)
+      .then(spawn("c1")).then(sysStep("c1", true))
+      .expect(and {
+        invariant,
+        settled,
+        phaseOf("c1") == Alive,
+        act(w, "c1").inc == 2,
+        act(w, "p").children.contains("c1"),
+      })
+
+  // #1542 negative control for SupervisorMiscSpec L143: spawning a child while
+  // the parent is terminating (WTermination) violates noSpawnWhileTerminating.
+  run spawnWhileTerminatingViolatesInvariantTest =
+    initWith(SpawnWhileTerminating, false).then(spawn("p")).then(sysStep("p", true))
+      .then(spawn("c1")).then(sysStep("c1", true))
+      .then(stop("p")).then(sysStep("p", true))
+      .expect(act(w, "p").wait == WTermination and invariant)
+      .then(spawn("c2"))
+      .expect(not(noSpawnWhileTerminating) and not(invariant))
+
+  // #1542 (ActorLifeCycleSpec.scala:132-140, dungeon/FaultHandling.scala:254-257):
+  // when postStop throws, Pekko catches it, logs an Error event, and still
+  // completes finishTerminate (closes mailbox, notifies parent and watchers).
+  run postStopFailureLogsErrorAndCompletesTerminateTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true))
+      .then(stop("p")).then(runSysPostStopFail("p")).then(tellRest("p"))
+      .expect(and {
+        invariant,
+        settled,
+        phaseOf("p") == Free,
+        act(w, "p").postStops == 1,
+        w.g.postStopFailures == 1,
+        w.g.postStopErrorsLogged == 1,
+        not(w.g.postStopFailureLeftOpen),
+      })
+
+  // #1542 negative control for ActorLifeCycleSpec L132: swallowing postStop
+  // exceptions without logging violates postStopFailuresAreLogged.
+  run postStopFailureUnloggedViolatesInvariantTest =
+    initWith(PostStopFailureUnlogged, false).then(spawn("p")).then(sysStep("p", true))
+      .then(stop("p")).then(runSysPostStopFail("p"))
+      .expect(w.g.postStopFailures == 1 and w.g.postStopErrorsLogged == 0
+        and not(postStopFailuresAreLogged) and not(invariant))
+
+  // #1542 negative control for ActorLifeCycleSpec L132: letting postStop
+  // failure abort finishTerminate leaves the actor open and violates
+  // postStopFailureStillTerminates.
+  run postStopFailureAbortsTerminateViolatesInvariantTest =
+    initWith(PostStopFailureAbortsTerminate, false).then(spawn("p")).then(sysStep("p", true))
+      .then(stop("p")).then(runSysPostStopFail("p"))
+      .expect(phaseOf("p") == Alive and w.g.postStopFailureLeftOpen
+        and not(postStopFailureStillTerminates) and not(invariant))
 }

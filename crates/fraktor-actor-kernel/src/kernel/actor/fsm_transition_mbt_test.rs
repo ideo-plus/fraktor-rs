@@ -34,6 +34,14 @@
 //! - `processNotice`: `run_until_idle`, which hands the machine every notice
 //!   that waits.
 //! - `init`: a new system, machine, and pair of listeners.
+//! - `stashWork`: `Work` numbered `n` handed to the machine, which stashes it in state 0
+//!   and stays; `n` counts the stash as the model does.
+//! - `unstashAndGoto`: `"go"` handed to the machine, which calls `unstash_all`
+//!   and goes to state 1, so the stashed messages wait at the head of its
+//!   mailbox.
+//! - `deliverUnstashed`: `run_one`, which hands the machine the oldest of them.
+//!   The model keeps a listener's stop notice and an unstashed message from
+//!   waiting together (#1546), so `run_one` delivers that message alone.
 //!
 //! What the compared state is made of. Observed on the real system:
 //! `state` and the size of `listeners` (the probe's reply), `lastFrom` and
@@ -46,6 +54,15 @@
 //! `tick` and `stay`, as in the model; any other action that delivers or
 //! dead-letters a `Transition` fails the step. `tickLast`, `stayLast`, and the
 //! split of the stopped listeners into `pending` and `gone` are not compared.
+//!
+//! The machine's data is an `Arc<i32>` that a transition replaces with the
+//! other number (#1546). Also observed: the `(previous, next)` data of the
+//! last `on_transition_with_data` call (`transitionPrevData`,
+//! `transitionNextData`), whether the next data outlives its transition
+//! (`nextStateData` is not `NoData`: the next data has a second strong
+//! reference besides the machine's current data), the stashed messages the
+//! machine handled in state 1 (`deliveredWork`), and whether it ever handled
+//! one in state 0 (`deliveredInOldState`).
 
 use alloc::{collections::BTreeSet, format, vec::Vec};
 
@@ -93,6 +110,25 @@ struct Log {
   reported: Vec<(i32, i32)>,
   /// The last `(state, listener count)` the probe answered.
   probe: Option<(i32, usize)>,
+  /// `(previous, next)` data of each `on_transition_with_data` call.
+  data: Vec<(i32, i32)>,
+  /// The next data of the last transition, to see whether it outlives it.
+  next: Option<Weak<i32>>,
+  /// `(n, state)` of each stashed `Work` the machine handled again after
+  /// `unstash_all`: in state 1 as the model wants, or in state 0, the state
+  /// it was stashed in.
+  work: Vec<(i64, i32)>,
+  /// The sends of the `Work` messages the machine has stashed.
+  stashed: BTreeSet<u64>,
+}
+
+/// A message the machine stashes in state 0 and handles in state 1: the
+/// model's number `n`, and `send`, which tells this send apart from every
+/// other (`n` starts again after each unstash).
+#[derive(Clone, Copy)]
+struct Work {
+  n: i64,
+  send: u64,
 }
 
 fn notice_of(message: &Message) -> Option<Notice> {
@@ -118,17 +154,44 @@ impl Drop for DropProbe {
   }
 }
 
-fn machine(log: Arc<Mutex<Log>>, probe: Arc<DropProbe>) -> Fsm<i32, i32> {
+fn machine(log: Arc<Mutex<Log>>, probe: Arc<DropProbe>) -> Fsm<i32, Arc<i32>> {
   let mut fsm = Fsm::new();
+  let reported = log.clone();
   fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &i32, to: &i32| {
     let _held = &probe;
-    log.lock().reported.push((*from, *to));
+    reported.lock().reported.push((*from, *to));
   });
-  fsm.start_with(0, 0);
+  let data = log.clone();
+  fsm.on_transition_with_data(
+    move |_context: &mut ActorContext<'_>, _from: &i32, _to: &i32, previous: &Arc<i32>, next: &Arc<i32>| {
+      let mut log = data.lock();
+      log.data.push((**previous, **next));
+      log.next = Some(Arc::downgrade(next));
+    },
+  );
+  fsm.start_with(0, Arc::new(0));
   for state in [0, 1] {
-    fsm.when(state, move |_context: &mut ActorContext<'_>, view: &FsmView<i32>, event: &Message, _data: &i32| {
+    let log = log.clone();
+    fsm.when(state, move |context: &mut ActorContext<'_>, view: &FsmView<i32>, event: &Message, data: &Arc<i32>| {
+      if let Some(Work { n, send }) = event.downcast_ref::<Work>().copied() {
+        let mut log = log.lock();
+        if state == 1 {
+          log.work.push((n, state));
+        } else {
+          // A send stashed before is back from `unstash_all` in the old state.
+          if !log.stashed.insert(send) {
+            log.work.push((n, state));
+          }
+          context.stash();
+        }
+        return Some(FsmState::stay());
+      }
       match *event.downcast_ref::<&'static str>()? {
-        | "tick" => Some(FsmState::goto(1 - state)),
+        | "tick" => Some(FsmState::goto(1 - state).using(Arc::new(1 - **data))),
+        | "go" if state == 0 => {
+          context.unstash_all();
+          Some(FsmState::goto(1).using(Arc::new(1 - **data)))
+        },
         | "stay" => Some(FsmState::stay()),
         | "probe" => Some(FsmState::stay().replying((*view.state_name(), view.listener_count()))),
         | _ => None,
@@ -234,6 +297,9 @@ enum Action {
   ProcessNotice,
   Tick,
   Stay,
+  StashWork,
+  UnstashAndGoto,
+  DeliverUnstashed,
 }
 
 impl Action {
@@ -246,6 +312,9 @@ impl Action {
       | "processNotice" => Self::ProcessNotice,
       | "tick" => Self::Tick,
       | "stay" => Self::Stay,
+      | "stashWork" => Self::StashWork,
+      | "unstashAndGoto" => Self::UnstashAndGoto,
+      | "deliverUnstashed" => Self::DeliverUnstashed,
       | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
     })
   }
@@ -264,6 +333,17 @@ struct FsmTransitionState {
   live_notified: BTreeSet<i64>,
   sent_to_stopped: BTreeSet<i64>,
   current_sent: BTreeSet<i64>,
+  transition_prev_data: i64,
+  transition_next_data: i64,
+  next_state_data_kept: bool,
+  delivered_work: Vec<i64>,
+  delivered_in_old_state: bool,
+}
+
+/// A variant of the model, read by its tag only.
+#[derive(Deserialize)]
+struct Tagged {
+  tag: alloc::string::String,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +362,16 @@ struct SpecState {
   sent_to_stopped: BTreeSet<i64>,
   #[serde(rename = "currentSent")]
   current_sent: BTreeSet<i64>,
+  #[serde(rename = "transitionPrevData")]
+  transition_prev_data: i64,
+  #[serde(rename = "transitionNextData")]
+  transition_next_data: i64,
+  #[serde(rename = "nextStateData")]
+  next_state_data: Tagged,
+  #[serde(rename = "deliveredWork")]
+  delivered_work: Vec<i64>,
+  #[serde(rename = "deliveredInOldState")]
+  delivered_in_old_state: bool,
 }
 
 impl From<SpecState> for FsmTransitionState {
@@ -295,6 +385,11 @@ impl From<SpecState> for FsmTransitionState {
       live_notified: spec.live_notified,
       sent_to_stopped: spec.sent_to_stopped,
       current_sent: spec.current_sent,
+      transition_prev_data: spec.transition_prev_data,
+      transition_next_data: spec.transition_next_data,
+      next_state_data_kept: spec.next_state_data.tag != "NoData",
+      delivered_work: spec.delivered_work,
+      delivered_in_old_state: spec.delivered_in_old_state,
     }
   }
 }
@@ -305,12 +400,23 @@ struct FsmTransitionDriver {
   read: [(usize, usize); 2],
   /// How many `on_transition` calls were read.
   reported_read: usize,
+  /// How many messages the machine has stashed, which numbers the next one.
+  stashed: i64,
+  /// How many `Work` messages the replay has sent.
+  sends: u64,
   observed: FsmTransitionState,
 }
 
 impl Default for FsmTransitionDriver {
   fn default() -> Self {
-    let mut driver = Self { world: World::new(), read: [(0, 0); 2], reported_read: 0, observed: empty_observation() };
+    let mut driver = Self {
+      world: World::new(),
+      read: [(0, 0); 2],
+      reported_read: 0,
+      stashed: 0,
+      sends: 0,
+      observed: empty_observation(),
+    };
     driver.observe(Action::Init).expect("a new system observes cleanly");
     driver
   }
@@ -326,6 +432,11 @@ fn empty_observation() -> FsmTransitionState {
     live_notified: BTreeSet::new(),
     sent_to_stopped: BTreeSet::new(),
     current_sent: BTreeSet::new(),
+    transition_prev_data: 0,
+    transition_next_data: 0,
+    next_state_data_kept: false,
+    delivered_work: Vec::new(),
+    delivered_in_old_state: false,
   }
 }
 
@@ -337,6 +448,7 @@ impl FsmTransitionDriver {
         self.world = World::new();
         self.read = [(0, 0); 2];
         self.reported_read = 0;
+        self.stashed = 0;
         self.observed = empty_observation();
       },
       | Action::Subscribe(l) => self.world.direct(SubscribeTransitionCallBack(self.world.listener(l)?.clone()), sender),
@@ -350,6 +462,18 @@ impl FsmTransitionDriver {
       | Action::ProcessNotice => self.world.system.run_until_idle(),
       | Action::Tick => self.world.direct("tick", sender),
       | Action::Stay => self.world.direct("stay", sender),
+      | Action::StashWork => {
+        self.stashed += 1;
+        self.sends += 1;
+        self.world.direct(Work { n: self.stashed, send: self.sends }, sender);
+      },
+      | Action::UnstashAndGoto => {
+        self.stashed = 0;
+        self.world.direct("go", sender);
+      },
+      | Action::DeliverUnstashed => {
+        self.world.system.run_one();
+      },
     }
     self.observe(action)
   }
@@ -382,8 +506,18 @@ impl FsmTransitionDriver {
         self.observed.last_to = i64::from(*to);
       }
     }
+    {
+      let log = self.world.log.lock();
+      if let Some((previous, next)) = log.data.last() {
+        self.observed.transition_prev_data = i64::from(*previous);
+        self.observed.transition_next_data = i64::from(*next);
+      }
+      self.observed.next_state_data_kept = log.next.as_ref().is_some_and(|next| next.strong_count() > 1);
+      self.observed.delivered_work = log.work.iter().filter(|(_, state)| *state == 1).map(|(n, _)| *n).collect();
+      self.observed.delivered_in_old_state = log.work.iter().any(|(_, state)| *state == 0);
+    }
     match action {
-      | Action::Tick | Action::Stay => {
+      | Action::Tick | Action::Stay | Action::StashWork | Action::UnstashAndGoto => {
         self.observed.live_notified = live;
         self.observed.sent_to_stopped = dead;
       },
@@ -429,6 +563,11 @@ impl State<FsmTransitionDriver> for FsmTransitionState {
       live_notified: observed.live_notified.clone(),
       sent_to_stopped: observed.sent_to_stopped.clone(),
       current_sent: observed.current_sent.clone(),
+      transition_prev_data: observed.transition_prev_data,
+      transition_next_data: observed.transition_next_data,
+      next_state_data_kept: observed.next_state_data_kept,
+      delivered_work: observed.delivered_work.clone(),
+      delivered_in_old_state: observed.delivered_in_old_state,
     })
   }
 }
@@ -583,6 +722,20 @@ fn fsm_transition_rejects_each_mutant() {
         from: "action processNotice = all {",
         to: "action processNotice = processNoticeBugKeeps\n  action processNoticeFixed = all {",
         differs: |model, rust| model.listener_count != rust.listener_count,
+      },
+      // A transition keeps the next data after it ends (#1546).
+      Mutant {
+        name: "next-state-data-leaks",
+        from: "action tick = all {",
+        to: "action tick = tickBugLeaksNextData\n  action tickFixed = all {",
+        differs: |model, rust| model.next_state_data_kept != rust.next_state_data_kept,
+      },
+      // The unstashed messages are handled in the old state (#1546).
+      Mutant {
+        name: "unstash-in-old-state",
+        from: "action unstashAndGoto = all {",
+        to: "action unstashAndGoto = unstashBugOldState\n  action unstashAndGotoFixed = all {",
+        differs: |model, rust| model.delivered_in_old_state != rust.delivered_in_old_state,
       },
     ],
     FsmTransitionDriver::default,

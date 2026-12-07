@@ -411,6 +411,22 @@ impl Props {
     head
   }
 
+  /// Returns this router head's recipe, which panics as Pekko's
+  /// `RouterActor` constructor throws in a plain `ActorCell` once `failed`
+  /// holds: a head whose queue threw is started by `initWithFailure` as a
+  /// plain cell (`routing/RoutedActorCell.scala:158-162`), so every later
+  /// build of it fails instead of running a head without routees.
+  pub(crate) fn failing_router_head_when(mut self, failed: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    let factory = Arc::clone(&self.factory);
+    self.factory = Arc::new(move |context: &mut ActorContext<'_>| {
+      if failed() {
+        panic!("Router actor can only be used in RoutedActorRef, not in class org.apache.pekko.actor.ActorCell");
+      }
+      factory(context)
+    });
+    self
+  }
+
   /// Returns a copy of this recipe with any router configuration removed, for
   /// spawning individual routees under a router head.
   pub(crate) fn without_router(&self) -> Self {
