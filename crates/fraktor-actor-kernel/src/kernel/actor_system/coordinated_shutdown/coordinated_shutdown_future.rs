@@ -23,7 +23,8 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "coordinated_shutdown_future_test.rs"]
@@ -47,36 +48,36 @@ struct Slot {
 /// not recover, or a `TimeoutException` when such a phase times out.
 #[derive(Clone)]
 pub struct CoordinatedShutdownFuture {
-  slot: Arc<spin::Mutex<Slot>>,
+  slot: Arc<LockCell<Slot>>,
 }
 
 impl CoordinatedShutdownFuture {
-  pub(crate) fn new() -> Self {
-    Self { slot: Arc::new(spin::Mutex::new(Slot { outcome: None, wakers: Vec::new() })) }
+  pub(crate) fn new(locks: &dyn LockFactory) -> Self {
+    let slot = Slot { outcome: None, wakers: Vec::new() };
+    Self { slot: Arc::new(LockCell::new(locks.new_lock(), "CoordinatedShutdownFuture::slot", slot)) }
   }
 
   /// Returns whether the run has ended.
   pub fn is_completed(&self) -> bool {
-    self.slot.lock().outcome.is_some()
+    self.slot.with(|slot| slot.outcome.is_some())
   }
 
   /// Returns the result of the run once it has ended.
   pub fn result(&self) -> Option<RunOutcome> {
-    self.slot.lock().outcome.clone()
+    self.slot.with(|slot| slot.outcome.clone())
   }
 
   /// Keeps `outcome` unless the run has already ended, and wakes the
   /// waiters after the lock is released. Returns whether `outcome` was kept.
   pub(crate) fn complete(&self, outcome: RunOutcome) -> bool {
-    let (kept, wakers) = {
-      let mut slot = self.slot.lock();
+    let (kept, wakers) = self.slot.with(|slot| {
       if slot.outcome.is_some() {
         (Some(outcome), Vec::new())
       } else {
         slot.outcome = Some(outcome);
         (None, core::mem::take(&mut slot.wakers))
       }
-    };
+    });
     let completed = kept.is_none();
     drop(kept);
     for waker in wakers {
@@ -91,20 +92,18 @@ impl Future for CoordinatedShutdownFuture {
 
   fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
     let waker = context.waker().clone();
-    let unused = {
-      let mut slot = self.slot.lock();
+    let (polled, unused) = self.slot.with(|slot| {
       if let Some(outcome) = &slot.outcome {
-        return Poll::Ready(outcome.clone());
-      }
-      if slot.wakers.iter().any(|registered| registered.will_wake(&waker)) {
-        Some(waker)
+        (Poll::Ready(outcome.clone()), Some(waker))
+      } else if slot.wakers.iter().any(|registered| registered.will_wake(&waker)) {
+        (Poll::Pending, Some(waker))
       } else {
         slot.wakers.push(waker);
-        None
+        (Poll::Pending, None)
       }
-    };
+    });
     drop(unused);
-    Poll::Pending
+    polled
   }
 }
 

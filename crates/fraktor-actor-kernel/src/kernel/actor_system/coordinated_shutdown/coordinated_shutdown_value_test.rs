@@ -38,7 +38,7 @@ use crate::kernel::actor_system::coordinated_shutdown::{
 use crate::kernel::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, SpinLockFactory};
 
 type TaskResult = Result<(), Box<dyn Error + Send + Sync>>;
 
@@ -167,7 +167,7 @@ fn shutdown_with(
   let log: ShutdownLog = Arc::new(move |level, message| recorded.lock().unwrap().push((level, message)));
   let scheduler: Arc<dyn Scheduler> = Arc::clone(scheduler) as Arc<dyn Scheduler>;
   let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
-  (CoordinatedShutdown::new(settings, scheduler, executor, log), lines)
+  (CoordinatedShutdown::new(settings, scheduler, executor, log, &SpinLockFactory), lines)
 }
 
 fn shutdown() -> (CoordinatedShutdown, Arc<TestScheduler>) {
@@ -427,6 +427,7 @@ fn a_panic_while_driving_leaves_the_run_drivable() {
     Arc::clone(&scheduler) as Arc<dyn Scheduler>,
     Arc::new(InlineTaskExecutor::new()),
     log,
+    &SpinLockFactory,
   );
   let held = Completion::default();
   let holder = held.clone();
@@ -440,7 +441,7 @@ fn a_panic_while_driving_leaves_the_run_drivable() {
   let panicked = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| shutdown.run(UnknownReason)));
 
   assert!(panicked.is_err(), "the warning of the failed task panicked out of the run");
-  assert!(!shutdown.shared.driver.lock().driving, "the unwound call gave up the driving");
+  assert!(!shutdown.shared.driver.with(|driver| driver.driving), "the unwound call gave up the driving");
   assert_eq!(waiting.returned(), None, "the poll of `waits` was still queued");
   held.complete(Ok(()));
   assert_eq!(waiting.returned(), Some(true), "the next wake drove the poll that was left queued");

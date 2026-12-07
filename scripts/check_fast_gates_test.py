@@ -240,7 +240,6 @@ class FastGatesTest(unittest.TestCase):
                 "ledger/tools/verify_green_test.py", "ledger/tools/pekko_baseline_test.py",
             },
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
-            "scripts/check_pr_queue.py": {"scripts/check_pr_queue_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
             "tools/syn-check/Cargo.toml": {"ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py"},
         }

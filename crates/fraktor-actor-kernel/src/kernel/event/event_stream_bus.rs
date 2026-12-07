@@ -25,13 +25,13 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::any::TypeId;
 
-use spin::Mutex;
-
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "event_stream_bus_test.rs"]
@@ -52,13 +52,13 @@ mod tests;
 /// the debug reporting and the watch on a subscriber's termination.
 #[derive(Clone)]
 pub struct EventStreamBus {
-  state: Arc<Mutex<BusState>>,
+  state: Arc<LockCell<BusState>>,
 }
 
 impl EventStreamBus {
   /// Creates an empty subscription table.
   pub fn new() -> Self {
-    Self { state: Arc::new(Mutex::new(BusState::new())) }
+    Self { state: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStreamBus::state", BusState::new())) }
   }
 
   /// Records whether the stream that owns this table reports the life
@@ -69,30 +69,29 @@ impl EventStreamBus {
   /// flag here when it publishes the `watching` and `unwatching` events
   /// on the unsubscriber's behalf.
   pub(crate) fn set_debug(&self, debug: bool) {
-    self.state.lock().debug = debug;
+    self.state.with(|state| state.debug = debug);
   }
 
   /// Returns whether the owning stream reports subscriber life cycle
   /// events as debug events.
   pub(crate) fn debug_enabled(&self) -> bool {
-    self.state.lock().debug
+    self.state.with(|state| state.debug)
   }
 
   /// Counts a notice the owning stream posted to its unsubscriber.
   pub(crate) fn notice_posted(&self) {
-    self.state.lock().notices_in_flight += 1;
+    self.state.with(|state| state.notices_in_flight += 1);
   }
 
   /// Counts off a notice the executor has handled for the unsubscriber.
   pub(crate) fn notice_taken(&self) {
-    let mut state = self.state.lock();
-    state.notices_in_flight = state.notices_in_flight.saturating_sub(1);
+    self.state.with(|state| state.notices_in_flight = state.notices_in_flight.saturating_sub(1));
   }
 
   /// Returns the notices posted to the unsubscriber that the executor has
   /// not handled yet.
   pub(crate) fn notices_in_flight(&self) -> usize {
-    self.state.lock().notices_in_flight
+    self.state.with(|state| state.notices_in_flight)
   }
 
   /// Records that `child` is a subclass of `parent`.
@@ -101,7 +100,7 @@ impl EventStreamBus {
   /// Pekko reads from `Class.isAssignableFrom`. Declaring the same link twice
   /// changes nothing.
   pub(crate) fn declare_subclass(&self, child: EventClass, parent: EventClass) {
-    self.state.lock().declare_subclass(child, parent);
+    self.state.with(|state| state.declare_subclass(child, parent));
   }
 
   /// Subscribes `subscriber` to `event_class`.
@@ -116,7 +115,7 @@ impl EventStreamBus {
   /// throws `IllegalArgumentException` for a null subscriber.
   pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
     let subscriber = Self::require_subscriber(subscriber);
-    self.state.lock().subscribe(&subscriber, event_class)
+    self.state.with(|state| state.subscribe(&subscriber, event_class))
   }
 
   /// Returns `subscriber`, or panics as Pekko's `EventStream` throws
@@ -132,14 +131,14 @@ impl EventStreamBus {
   /// every known subclass channel, and the call answers whether the table
   /// changed. Removing a channel the subscriber never held answers `false`.
   pub(crate) fn unsubscribe(&self, subscriber: &ActorRef, event_class: EventClass) -> bool {
-    self.state.lock().unsubscribe(subscriber, event_class)
+    self.state.with(|state| state.unsubscribe(subscriber, event_class))
   }
 
   /// Removes every subscription of `subscriber`.
   ///
   /// Mirrors `EventStream.unsubscribe(subscriber)`.
   pub(crate) fn unsubscribe_all(&self, subscriber: &ActorRef) {
-    self.state.lock().unsubscribe_all(subscriber);
+    self.state.with(|state| state.unsubscribe_all(subscriber));
   }
 
   /// Publishes `event` to every subscriber of its class.
@@ -166,14 +165,14 @@ impl EventStreamBus {
   /// only the weak handle from [`EventStreamBus::downgrade`], upgrades it while
   /// delivering, and publishes through the promoted state. The class
   /// resolution and recipient collection are the same as [`EventStreamBus::publish`].
-  fn publish_through<E: Any + Send + Sync>(state: &Mutex<BusState>, event: E) {
+  fn publish_through<E: Any + Send + Sync>(state: &LockCell<BusState>, event: E) {
     let message = Message::new(event);
     let class = if TypeId::of::<E>() == TypeId::of::<Message>() {
       EventClass::of_type_id(message.payload_type_id())
     } else {
       EventClass::of::<E>()
     };
-    let recipients = state.lock().recipients_of(class);
+    let recipients = state.with(|state| state.recipients_of(class));
     for recipient in recipients {
       recipient.tell(message.clone(), recipient.clone());
     }
@@ -182,7 +181,8 @@ impl EventStreamBus {
   /// Returns the subscribers a debug event published on this bus
   /// would reach, in the order publishing would reach them.
   pub(crate) fn debug_recipients(&self) -> alloc::vec::Vec<ActorRef> {
-    self.state.lock().recipients_of(EventClass::of::<crate::kernel::actor::logging::Debug>())
+    let class = EventClass::of::<crate::kernel::actor::logging::Debug>();
+    self.state.with(|state| state.recipients_of(class))
   }
 
   /// Returns a weak handle to the shared state of this table.
@@ -201,7 +201,7 @@ impl EventStreamBus {
   /// Mirrors the check that `EventStreamUnsubscriber` makes before it stops
   /// watching an actor.
   pub(crate) fn has_subscriptions(&self, subscriber: &ActorRef) -> bool {
-    self.state.lock().has_subscriptions(subscriber)
+    self.state.with(|state| state.has_subscriptions(subscriber))
   }
 
   /// Returns every subscriber that holds at least one subscription.
@@ -209,7 +209,7 @@ impl EventStreamBus {
   /// Mirrors the `initiallySubscribed` set that Pekko registers with an
   /// unsubscriber when it starts.
   pub(crate) fn subscribers(&self) -> Vec<ActorRef> {
-    self.state.lock().subscribers()
+    self.state.with(|state| state.subscribers())
   }
 }
 
@@ -228,7 +228,7 @@ impl Default for EventStreamBus {
 /// has nothing to upgrade and silently does nothing.
 #[derive(Clone)]
 pub(crate) struct EventStreamBusWeak {
-  state: Weak<Mutex<BusState>>,
+  state: Weak<LockCell<BusState>>,
 }
 
 impl EventStreamBusWeak {

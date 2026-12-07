@@ -7,6 +7,8 @@ package «fraktor_lean_verification» where
 
 lean_lib «CoreTime» {}
 
+@[default_target] lean_lib «ChildSelection» {}
+
 @[default_target] lean_lib «FraktorBits» {}
 
 @[default_target] lean_lib «RoundUp» {}

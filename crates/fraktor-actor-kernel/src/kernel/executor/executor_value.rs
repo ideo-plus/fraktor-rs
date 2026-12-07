@@ -70,7 +70,7 @@ use crate::kernel::{
       CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
-    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Warning},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
     DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -3129,25 +3129,35 @@ impl SharedTables {
     }
   }
 
-  /// Publishes a debug event that names `source` as its source.
-  ///
-  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750), which drops what
-  /// the event stream throws: a subscriber called on the spot that fails
-  /// fails neither `source` nor the system, and the subscribers after it miss
-  /// the event, as `EventBus.publish` stops at the one that threw. Without a
-  /// failure catcher the kernel cannot catch, and the failure unwinds as any
-  /// actor's does.
+  /// Publishes a debug event that names `source` as its source, as an actor
+  /// cell does.
   fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
+    self.publish_as_cell(debug);
+  }
+
+  /// Publishes a log `event` of an actor cell or of a supervisor strategy to
+  /// the system's event stream and to an installed sink.
+  ///
+  /// Mirrors `ActorCell.publish` (ActorCell.scala:747-750) and
+  /// `SupervisorStrategy.publish` (FaultHandling.scala:424-427), which drop
+  /// what the event stream throws: a subscriber called on the spot that
+  /// fails fails neither the actor that logs nor the system, and the
+  /// subscribers after it miss the event, as `EventBus.publish` stops at the
+  /// one that threw. Without a failure catcher the kernel cannot catch, and
+  /// the failure unwinds as any actor's does. A log event Pekko publishes
+  /// straight to `system.eventStream` goes through
+  /// [`Self::publish_failure_event`] instead, which drops nothing.
+  fn publish_as_cell<E: LogEvent + Clone + Send + Sync + 'static>(&self, event: E) {
     let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
     if let Some(stream) = stream {
       match catcher {
         | Some(catcher) => {
-          let mut event = Some(debug.clone());
+          let mut pending = Some(event.clone());
           let outcome = catcher.run(&mut || {
-            if let Some(event) = event.take() {
-              stream.publish(event);
+            if let Some(pending) = pending.take() {
+              stream.publish(pending);
             }
           });
           // The failure is dropped outside every lock, its payload under the
@@ -3156,12 +3166,12 @@ impl SharedTables {
             Self::drop_caught(payload, catcher.as_ref());
           }
         },
-        | None => stream.publish(debug.clone()),
+        | None => stream.publish(event.clone()),
       }
     }
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {
-      sink.publish(&debug);
+      sink.publish(&event);
     }
   }
 
@@ -3804,9 +3814,12 @@ impl SharedTables {
       first = first.with_captured_cause(cause);
     }
     self.publish_failure_event(first);
+    // The root guardian's strategy logs `guardian failed` through its
+    // LoggingAdapter and then the `Stop` through `logFailure`
+    // (ActorRefProvider.scala:525-529, FaultHandling.scala:404-427).
     match failure {
       | Some(failure) => self.publish_supervision_failure(guardian, failure),
-      | None => self.publish_child_failure(guardian, cause_name, message, cause_payload),
+      | None => self.publish_cell_failure(guardian, cause_name, message, cause_payload),
     }
   }
 
@@ -6250,7 +6263,7 @@ impl SharedTables {
       // the decision above the parent reports that failure, and not
       // this report, a second time.
       let cause_payload = cause_payload.map(ErrorCause::from_payload);
-      self.publish_child_failure(
+      self.publish_cell_failure(
         &self_ref,
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
         Some(HANDLE_CHILD_TERMINATED_FAILED_MESSAGE),
@@ -6392,7 +6405,7 @@ impl SharedTables {
       },
       | RunOutcome::Completed => return,
     };
-    self.publish_child_failure(
+    self.publish_cell_failure(
       &user,
       HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
       Some(HANDLE_CHILD_TERMINATED_FAILED_MESSAGE),
@@ -6418,7 +6431,7 @@ impl SharedTables {
           catcher.run(&mut || cell.post_stop_with_context(&mut context))
         };
         if let RunOutcome::Failed { message, cause_type, payload } = ran {
-          self.publish_child_failure(&self_ref, cause_type, message.as_deref(), payload.map(ErrorCause::from_payload));
+          self.publish_cell_failure(&self_ref, cause_type, message.as_deref(), payload.map(ErrorCause::from_payload));
         }
       },
       | None => {
@@ -9382,7 +9395,9 @@ impl SharedTables {
       if let Some(payload) = payload {
         event = event.with_captured_cause(ErrorCause::from_payload(payload));
       }
-      self.publish_failure_event(event);
+      // `faultRecreate` logs it through `ActorCell.publish`
+      // (dungeon/FaultHandling.scala:105-108).
+      self.publish_as_cell(event);
     }
     cell.set_failed_message(None);
     if !mailbox.is_suspended() {
@@ -9576,13 +9591,34 @@ impl SharedTables {
     self.publish_failure_event(event);
   }
 
+  /// Publishes the failure of `target` the way its cell or its supervisor
+  /// logs it: a failing `postStop` (dungeon/FaultHandling.scala:254-257) or
+  /// `handleChildTerminated` (dungeon/FaultHandling.scala:335-339) through
+  /// `ActorCell.publish`, or a guardian's failure through the `logFailure`
+  /// of the strategy above it (FaultHandling.scala:404-427).
+  fn publish_cell_failure(
+    &self,
+    target: &ActorRef,
+    cause_name: &str,
+    message: Option<&str>,
+    cause_payload: Option<ErrorCause>,
+  ) {
+    let event =
+      Self::failure_reason(target, cause_name, message, cause_payload, (None, InitializationWrapper::Creation));
+    self.publish_as_cell(event);
+  }
+
   /// Publishes the failure a chosen `directive` answers for.
   ///
   /// A resume carries Pekko's warning level, so it is published as a warning;
-  /// a restart and a stop carry the error level.
+  /// a restart and a stop carry the error level. Both go through
+  /// `SupervisorStrategy.publish` (FaultHandling.scala:404-427).
   fn log_supervision_failure(&self, failure: &Failure, directive: LocalDirective) {
     match directive {
-      | LocalDirective::Resume => self.publish_warning(&failure.child, Self::log_text(failure.message.as_deref())),
+      | LocalDirective::Resume => {
+        let text = Self::log_text(failure.message.as_deref());
+        self.publish_as_cell(Warning::new(failure.child.path().to_string(), ACTOR_LOG_CLASS, text));
+      },
       | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(&failure.child, failure),
     }
   }
@@ -9600,7 +9636,7 @@ impl SharedTables {
       failure.cause_payload.clone(),
       (failure.initialization_origin(), failure.initialization_wrapper()),
     );
-    self.publish_failure_event(event);
+    self.publish_as_cell(event);
   }
 
   /// Publishes the failure of `target` as the wrapper Pekko builds for a
@@ -9620,7 +9656,7 @@ impl SharedTables {
     if let Some(cause) = failure.cause_payload.clone() {
       event = event.with_captured_cause(cause);
     }
-    self.publish_failure_event(event);
+    self.publish_as_cell(event);
   }
 
   /// Returns the cause a parent's decider receives for `failure`.
@@ -9804,7 +9840,8 @@ impl SharedTables {
   }
 
   /// Publishes one failure `event` to the system's event stream and to an
-  /// installed sink.
+  /// installed sink, as Pekko's straight `system.eventStream.publish` does:
+  /// a subscriber's failure unwinds to the caller.
   fn publish_failure_event(&self, event: Error) {
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
