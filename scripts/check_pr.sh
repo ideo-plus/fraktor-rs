@@ -187,13 +187,13 @@ syn_checker() {
   done
 }
 
-# The checker of the merge-base judges the crates, as merge_group's
-# `syn checker at the base` does (#1044). Its worktree lives in a temporary
+# The checker of main's tip judges the crates, as merge_group's
+# `syn checker at the base` does with the group's base (#1044). Its worktree lives in a temporary
 # directory and is removed on the way out, failed or not.
 syn_checker_at_base() {
   stage "[rust 6/7] syn checker at the base"
   local base
-  base="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || git merge-base HEAD refs/heads/main)"
+  base="$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null || git rev-parse --verify refs/heads/main)"
   (
     work="$(mktemp -d)"
     trap 'git worktree remove --force "$work/syn-check-base-$base" 2>/dev/null || true; rm -rf "$work"' EXIT

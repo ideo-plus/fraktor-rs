@@ -232,6 +232,20 @@ class CheckPrTest(unittest.TestCase):
         with mock.patch.dict(check_workflows_check_pr.MERGE_GROUP_ONLY, listed):
             self.assertEqual(self.messages(ci=ci), [])
 
+    def test_a_command_split_over_lines_is_read_whole(self):
+        ci = self.ci.replace("          cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings\n",
+                             "          cargo clippy -p fraktor-actor-kernel \\\n            --all-targets --lib -- -D warnings\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("`cargo clippy -p fraktor-actor-kernel --all-targets --lib -- -D warnings`", messages[0])
+
+    def test_rustflags_assigned_before_the_command_count_as_its_flags(self):
+        ci = self.ci.replace("        env:\n          RUSTFLAGS: -D warnings\n", "").replace(
+            "          cargo check -p fraktor-actor-typed --target", '          RUSTFLAGS="-D warnings" cargo check -p fraktor-actor-typed --target')
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 4, messages)
+        self.assertFalse([message for message in messages if "fraktor-actor-typed" in message], messages)
+
     def test_a_step_added_to_the_job_without_an_entry_does_not_pass(self):
         ci = self.ci.replace("      - name: cargo fmt\n", "      - name: cargo doc\n        run: cargo doc --workspace\n      - name: cargo fmt\n")
         messages = self.messages(ci=ci)

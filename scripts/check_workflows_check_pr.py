@@ -115,10 +115,13 @@ def normalize(words: Iterable[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def cargo_commands(script: str) -> list[tuple[str, ...]]:
-    """The cargo commands of a `run` script, each cut at the first shell operator."""
+def cargo_commands(script: str) -> list[tuple[str | None, tuple[str, ...]]]:
+    """The cargo commands of a `run` script, each cut at the first shell operator.
+
+    Each comes with the RUSTFLAGS assigned right before it, or None.
+    """
     found = []
-    for line in script.splitlines():
+    for line in script.replace("\\\n", " ").splitlines():
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = "#"
@@ -130,8 +133,20 @@ def cargo_commands(script: str) -> list[tuple[str, ...]]:
             if word != "cargo":
                 continue
             end = next((i for i in range(start, len(words)) if set(words[i]) <= set("();<>|&")), len(words))
-            found.append(normalize(words[start:end]))
+            found.append((assigned_rustflags(words[:start]), normalize(words[start:end])))
     return found
+
+
+def assigned_rustflags(before: list[str]) -> str | None:
+    """The value of a `RUSTFLAGS=...` among the assignments that directly precede a command."""
+    rustflags = None
+    for word in reversed(before):
+        name, equals, value = word.partition("=")
+        if not equals or not name.isidentifier():
+            break
+        if name == "RUSTFLAGS" and rustflags is None:
+            rustflags = value
+    return rustflags
 
 
 def run_steps(workflow: dict) -> list[dict]:
@@ -141,9 +156,9 @@ def run_steps(workflow: dict) -> list[dict]:
 
 def ci_commands(workflow: dict) -> list[Command]:
     return [
-        (str((step.get("env") or {}).get("RUSTFLAGS", "")), command)
+        (str((step.get("env") or {}).get("RUSTFLAGS", "")) if rustflags is None else rustflags, command)
         for step in run_steps(workflow)
-        for command in cargo_commands(step["run"])
+        for rustflags, command in cargo_commands(step["run"])
     ]
 
 

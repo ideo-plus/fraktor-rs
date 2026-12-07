@@ -32,7 +32,7 @@ from select_fast_gates import git_output, merge_base, tracked_paths  # noqa: E40
 
 ALL = "all"
 SYN_CHECK = "syn-check"
-SYN_CHECK_INPUTS = ("tools/syn-check/*",)
+SYN_CHECK_INPUTS = ("tools/syn-check/*", "scripts/syn_check_at_base.sh")
 # Paths no cargo command of check_pr.sh reads. fnmatchcase matches '/' with '*'.
 # The other tools/ projects are built only by the PR's CI.
 NON_RUST_INPUTS = (
@@ -43,7 +43,8 @@ NON_RUST_INPUTS = (
 # Checked before NON_RUST_INPUTS: check_pr.sh runs these tools and scripts in every non-empty scope.
 FULL_RUN_INPUTS = (
     "tools/actor-architecture/*", "tools/no-std-reentry-verify/*", "tools/no-test-support-verify/*",
-    "scripts/check_crate_dependencies*.py",
+    "scripts/check_crate_dependencies*.py", "scripts/check_execution_host_definers*.py",
+    "scripts/check_kernel_source_tests_manifest*.py",
 )
 
 
