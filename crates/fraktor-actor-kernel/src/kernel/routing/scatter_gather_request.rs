@@ -53,16 +53,15 @@ impl ScatterGatherRequest {
   /// Selects the winning result before running the reply endpoint's completion
   /// callback and delivering the winner to the original sender.
   pub(crate) fn complete_with(&self, message: Message, on_completion: impl FnOnce()) {
-    let mut message = Some(message);
-    let recipient = self.phase.with(|phase| match mem::replace(phase, Phase::Piped) {
-      | Phase::Waiting(recipient) => Some(recipient),
+    let (recipient, message) = self.phase.with(move |phase| match mem::replace(phase, Phase::Piped) {
+      | Phase::Waiting(recipient) => (Some(recipient), Some(message)),
       | Phase::Scattering => {
-        *phase = Phase::CompletedDuringScatter(message.take().expect("the first reply is available"));
-        None
+        *phase = Phase::CompletedDuringScatter(message);
+        (None, None)
       },
       | previous => {
         *phase = previous;
-        None
+        (None, Some(message))
       },
     });
     on_completion();
@@ -72,15 +71,20 @@ impl ScatterGatherRequest {
   }
 
   /// Connects the sender after all of the questions have been sent.
+  ///
+  /// A request answers one sender: a later call finds the request already
+  /// piped and leaves it to the first sender.
   pub(crate) fn pipe_to(&self, recipient: ActorRef) {
-    let mut recipient = Some(recipient);
-    let reply = self.phase.with(|phase| match mem::replace(phase, Phase::Piped) {
-      | Phase::CompletedDuringScatter(message) => Some(message),
+    let (recipient, reply) = self.phase.with(move |phase| match mem::replace(phase, Phase::Piped) {
+      | Phase::CompletedDuringScatter(message) => (Some(recipient), Some(message)),
       | Phase::Scattering => {
-        *phase = Phase::Waiting(recipient.take().expect("pipe_to takes the sender once"));
-        None
+        *phase = Phase::Waiting(recipient);
+        (None, None)
       },
-      | _ => unreachable!("a scatter-gather request is piped only once"),
+      | previous => {
+        *phase = previous;
+        (Some(recipient), None)
+      },
     });
     if let (Some(recipient), Some(message)) = (recipient, reply) {
       recipient.send_message(message, self.dead_letters.clone());

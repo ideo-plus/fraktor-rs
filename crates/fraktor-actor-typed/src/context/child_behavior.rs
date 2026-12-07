@@ -17,7 +17,10 @@
 //! A child behavior whose message type is erased.
 
 use alloc::{boxed::Box, sync::Arc};
-use core::{any::Any, fmt};
+use core::{
+  any::{type_name, Any},
+  fmt,
+};
 
 use fraktor_actor_kernel::kernel::{actor::Props, actor_ref::ActorRef as ClassicActorRef};
 
@@ -45,7 +48,7 @@ pub struct ChildBehavior {
   behavior: Arc<dyn Any + Send + Sync>,
   same_instance: fn(&dyn Any, &dyn Any) -> bool,
   describe: fn(&dyn Any, &mut fmt::Formatter<'_>) -> fmt::Result,
-  classic_props: fn(&dyn Any) -> Props,
+  classic_props: Arc<dyn Fn() -> Props + Send + Sync>,
   tell_classic: fn(&ClassicActorRef, Box<dyn Any + Send>, ClassicActorRef),
   start: fn(&dyn Any, &mut dyn ErasedActorContext) -> Box<dyn Any + Send>,
 }
@@ -53,11 +56,16 @@ pub struct ChildBehavior {
 impl ChildBehavior {
   /// Erases the message type of `behavior`.
   pub fn new<U: Send + 'static>(behavior: Behavior<U>) -> Self {
+    let behavior = Arc::new(behavior);
+    let classic_props = {
+      let behavior = Arc::clone(&behavior);
+      Arc::new(move || ActorAdapter::props(Behavior::clone(&behavior)))
+    };
     Self {
-      behavior: Arc::new(behavior),
+      behavior,
       same_instance: same_instance::<U>,
       describe: describe::<U>,
-      classic_props: classic_props::<U>,
+      classic_props,
       tell_classic: tell_classic::<U>,
       start: start::<U>,
     }
@@ -85,7 +93,7 @@ impl ChildBehavior {
 
   /// Returns the kernel recipe of the actor that runs this behavior.
   pub(crate) fn classic_props(&self) -> Props {
-    (self.classic_props)(self.behavior.as_ref())
+    (self.classic_props)()
   }
 
   /// Returns how to send a message of the erased type to the actor that
@@ -95,17 +103,18 @@ impl ChildBehavior {
   }
 }
 
-fn classic_props<U: Send + 'static>(behavior: &dyn Any) -> Props {
-  match behavior.downcast_ref::<Behavior<U>>() {
-    | Some(behavior) => ActorAdapter::props(behavior.clone()),
-    | None => unreachable!("a child behavior keeps the behavior it was created with"),
-  }
-}
-
+/// Sends `message` to the child's actor.
+///
+/// # Panics
+///
+/// Panics when `message` is not of the child's message type `U`: the
+/// reference [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
+/// returns takes any message, and a caller that restores the child's type
+/// sends only messages of that type.
 fn tell_classic<U: Send + 'static>(target: &ClassicActorRef, message: Box<dyn Any + Send>, sender: ClassicActorRef) {
   match message.downcast::<U>() {
     | Ok(message) => target.tell(CarriedMessage::new(*message), sender),
-    | Err(_) => unreachable!("the reference of a child is typed with the child's message type"),
+    | Err(_) => panic!("a child whose messages are of type {} was sent a message of another type", type_name::<U>()),
   }
 }
 
@@ -139,7 +148,7 @@ impl Clone for ChildBehavior {
       behavior: self.behavior.clone(),
       same_instance: self.same_instance,
       describe: self.describe,
-      classic_props: self.classic_props,
+      classic_props: Arc::clone(&self.classic_props),
       tell_classic: self.tell_classic,
       start: self.start,
     }

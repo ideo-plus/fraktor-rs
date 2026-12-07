@@ -120,14 +120,16 @@ impl From<Level> for LogLevel {
   }
 }
 
-impl From<LogLevel> for Level {
-  fn from(level: LogLevel) -> Self {
+impl TryFrom<LogLevel> for Level {
+  type Error = std::io::Error;
+
+  fn try_from(level: LogLevel) -> core::result::Result<Self, std::io::Error> {
     match level {
-      | LogLevel::Off => unreachable!("the model sets no OFF level"),
-      | LogLevel::Error => Self::Error,
-      | LogLevel::Warning => Self::Warning,
-      | LogLevel::Info => Self::Info,
-      | LogLevel::Debug => Self::Debug,
+      | LogLevel::Off => Err(std::io::Error::other("the model sets no OFF level")),
+      | LogLevel::Error => Ok(Self::Error),
+      | LogLevel::Warning => Ok(Self::Warning),
+      | LogLevel::Info => Ok(Self::Info),
+      | LogLevel::Debug => Ok(Self::Debug),
     }
   }
 }
@@ -222,7 +224,7 @@ impl State<SubscriptionDriver> for Observation {
   fn from_driver(driver: &SubscriptionDriver) -> Result<Self> {
     let world = driver.0.as_ref().expect("the trace initializes the stream");
     let log_level = match world.stream.log_level() {
-      | Some(level) => LoggerLevel::At { level: level.into() },
+      | Some(level) => LoggerLevel::At { level: Level::try_from(level)? },
       | None => LoggerLevel::Unset,
     };
     Ok(Self { log_level, delivered: world.delivered.clone() })
