@@ -3,6 +3,7 @@ Concrete nodes for the rule gaps of the ledger tools: the one #1610 closed, and
 the one #1611 still leaves open. The second is a theorem about the tools as they
 are, not a property they should have.
 -/
+import HeavyQueueGuard
 import LedgerDomain.Done
 open Aeneas Aeneas.Std Result
 
