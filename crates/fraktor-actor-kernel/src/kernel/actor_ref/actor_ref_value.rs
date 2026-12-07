@@ -619,10 +619,10 @@ impl ActorRef {
   /// (`AbstractDispatcher.scala:43-51`), so the recipient reads it as its
   /// `sender()`, and a reply to it reaches dead letters. Actors, routers,
   /// guardians, dead letters and local paths that resolved to no actor reach
-  /// their system's dead letters. A function reference, whose handler Pekko
-  /// calls with a `null` sender that the port's `&ActorRef` cannot carry, a
-  /// temporary replier, and a handle whose system is gone get a reference that
-  /// drops whatever it is sent.
+  /// their system's dead letters. A temporary replier and a handle whose
+  /// system is gone get a reference that drops whatever it is sent. So does a
+  /// function reference for now: Pekko calls its handler with a `null` sender,
+  /// which the handler's `&ActorRef` cannot carry yet (#1720).
   #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
