@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
-use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
+use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior, logging::ActorLogger};
 
 /// What a behavior can ask of the actor that runs it.
 ///
@@ -108,6 +108,17 @@ pub trait ActorContext<T: 'static> {
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
   where
     T: PartialEq;
+
+  /// Returns the actor-specific logger.
+  ///
+  /// Mirrors `ActorContext.log`. Must only be called from the actor's current
+  /// message or signal processing execution.
+  fn log(&self) -> &dyn ActorLogger;
+
+  /// Replaces the logger name for this actor.
+  ///
+  /// Mirrors `ActorContext.setLoggerName`.
+  fn set_logger_name(&mut self, name: &str);
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {

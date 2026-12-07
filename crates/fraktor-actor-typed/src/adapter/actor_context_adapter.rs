@@ -30,6 +30,7 @@ use crate::{
   adapter::{CarriedMessage, ClassicRef, ErasedClassicRef},
   behavior::Behavior,
   context::{ActorContext, ChildBehavior},
+  logging::{ActorLogger, NoopActorLogger},
 };
 
 /// The typed context a behavior sees while its actor handles one input.
@@ -145,4 +146,10 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   {
     self.classic.watch_with(&Self::to_classic(other), CarriedMessage::new(message));
   }
+
+  fn log(&self) -> &dyn ActorLogger {
+    NoopActorLogger::instance()
+  }
+
+  fn set_logger_name(&mut self, _name: &str) {}
 }

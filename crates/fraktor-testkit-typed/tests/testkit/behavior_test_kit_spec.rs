@@ -26,13 +26,17 @@ use std::{
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::{Behavior, Behaviors},
+  behavior::{Behavior, Behaviors, Signal, Terminated},
+  logging::LogLevel,
 };
-use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, Effect, Spawned, SpawnedAnonymous, TestInbox};
+use fraktor_testkit_typed::behavior_test_kit::{
+  BehaviorTestKit, CapturedLogEvent, Effect, Spawned, SpawnedAnonymous, TestInbox,
+};
 
 /// The commands of the original `Parent` that the typed context supports so
-/// far: spawning, stopping and watching children (#1333). The others come with
-/// the context operations they need (#1334 to #1338).
+/// far: spawning, stopping, watching children (#1333) and logging (#1336). The
+/// others come with the context operations they need (#1334, #1335, #1337,
+/// #1338, #1363).
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
   SpawnChild,
@@ -46,53 +50,66 @@ enum Command {
   SpawnSession(ActorRef<ActorRef<String>>, ActorRef<String>),
   /// The original replies with `Done`; `()` plays its part.
   KillSession(ActorRef<String>, ActorRef<()>),
+  Log(String),
 }
 
 /// The original `Parent.init` without `Behaviors.withTimers` (#1335), with the
-/// commands of [`Command`] and without the `Terminated` handler, which only
-/// logs (#1336). The original fails on a command it does not expect, such as
-/// spawning no children.
+/// commands of [`Command`] and the `Terminated` signal handler (#1336). The
+/// original fails on a command it does not expect, such as spawning no
+/// children.
 fn parent_init() -> Behavior<Command> {
-  Behaviors::receive(|context, command: Command| {
-    match command {
-      | Command::SpawnChild => {
-        context.spawn(child_initial(), "child");
+  Behaviors::receive_with_signal(
+    |context, command: Command| {
+      match command {
+        | Command::SpawnChild => {
+          context.spawn(child_initial(), "child");
+        },
+        | Command::SpawnChildren(number_of_children) if number_of_children > 0 => {
+          for index in 0..number_of_children {
+            context.spawn(child_initial(), &format!("child{index}"));
+          }
+        },
+        | Command::SpawnAnonymous(number_of_children) if number_of_children > 0 => {
+          for _ in 0..number_of_children {
+            context.spawn_anonymous(child_initial());
+          }
+        },
+        | Command::StopChild(child) => context.stop(&child),
+        | Command::SpawnAndWatchUnwatch(name) => {
+          let child = context.spawn(child_initial(), &name);
+          context.watch(&child);
+          context.unwatch(&child);
+        },
+        | Command::SpawnAndWatchWith(ref name) => {
+          let child = context.spawn(child_initial(), name);
+          context.watch_with(&child, command.clone());
+        },
+        | Command::SpawnSession(reply_to, session_handler) => {
+          let session = context.spawn_anonymous(Behaviors::receive_message(move |message: String| {
+            session_handler.tell(message);
+            Behaviors::same()
+          }));
+          reply_to.tell(session);
+        },
+        | Command::KillSession(session, reply_to) => {
+          context.stop(&session);
+          reply_to.tell(());
+        },
+        | Command::Log(what) => {
+          context.log().info(&what);
+        },
+        | unexpected => panic!("Unexpected command: {unexpected:?}"),
+      }
+      Behaviors::same()
+    },
+    |context, signal| match signal {
+      | Signal::Terminated(_) => {
+        context.log().debug("Terminated");
+        Behaviors::same()
       },
-      | Command::SpawnChildren(number_of_children) if number_of_children > 0 => {
-        for index in 0..number_of_children {
-          context.spawn(child_initial(), &format!("child{index}"));
-        }
-      },
-      | Command::SpawnAnonymous(number_of_children) if number_of_children > 0 => {
-        for _ in 0..number_of_children {
-          context.spawn_anonymous(child_initial());
-        }
-      },
-      | Command::StopChild(child) => context.stop(&child),
-      | Command::SpawnAndWatchUnwatch(name) => {
-        let child = context.spawn(child_initial(), &name);
-        context.watch(&child);
-        context.unwatch(&child);
-      },
-      | Command::SpawnAndWatchWith(ref name) => {
-        let child = context.spawn(child_initial(), name);
-        context.watch_with(&child, command.clone());
-      },
-      | Command::SpawnSession(reply_to, session_handler) => {
-        let session = context.spawn_anonymous(Behaviors::receive_message(move |message: String| {
-          session_handler.tell(message);
-          Behaviors::same()
-        }));
-        reply_to.tell(session);
-      },
-      | Command::KillSession(session, reply_to) => {
-        context.stop(&session);
-        reply_to.tell(());
-      },
-      | unexpected => panic!("Unexpected command: {unexpected:?}"),
-    }
-    Behaviors::same()
-  })
+      | _ => Behaviors::unhandled(),
+    },
+  )
 }
 
 /// The original `Child.Action`, a sealed trait with no case.
@@ -278,4 +295,36 @@ fn behavior_test_kit_child_actor_support_must_stop_and_restart_a_named_child() {
     | _ => None,
   });
   assert_eq!(child.child_name(), new_child.child_name());
+}
+
+// BehaviorTestKit must "allow retrieving log messages issued by behavior".
+#[test]
+fn behavior_test_kit_must_allow_retrieving_log_messages_issued_by_behavior() {
+  let what = "Hello!";
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::Log(what.to_owned()));
+  assert_eq!(testkit.log_entries(), vec![CapturedLogEvent::new(LogLevel::Info, what)]);
+}
+
+// BehaviorTestKit must "allow clearing log messages issued by behavior".
+#[test]
+fn behavior_test_kit_must_allow_clearing_log_messages_issued_by_behavior() {
+  let what = "Hi!";
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::Log(what.to_owned()));
+  assert_eq!(testkit.log_entries(), vec![CapturedLogEvent::new(LogLevel::Info, what)]);
+  testkit.clear_log();
+  assert!(testkit.log_entries().is_empty());
+}
+
+// BehaviorTestKit's signal must "not throw thread validation errors when context log is accessed".
+#[test]
+fn behavior_test_kit_signal_must_not_throw_thread_validation_errors_when_context_log_is_accessed() {
+  let other = TestInbox::<String>::new();
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    testkit.signal(&Signal::Terminated(Terminated::new(other.actor_ref())));
+  }));
+  assert!(outcome.is_ok(), "signal must not fail thread validation when accessing context.log");
+  assert_eq!(testkit.log_entries(), vec![CapturedLogEvent::new(LogLevel::Debug, "Terminated")]);
 }

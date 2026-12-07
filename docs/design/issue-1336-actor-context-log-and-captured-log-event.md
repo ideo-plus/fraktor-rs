@@ -232,7 +232,6 @@ impl CapturedLogEvent {
 // 1. BehaviorTestKitSpec.scala:272
 // BehaviorTestKit must "allow retrieving log messages issued by behavior".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
 fn behavior_test_kit_must_allow_retrieving_log_messages_issued_by_behavior() {
   let what = "Hello!";
   let mut testkit = BehaviorTestKit::new(parent_init());
@@ -243,7 +242,6 @@ fn behavior_test_kit_must_allow_retrieving_log_messages_issued_by_behavior() {
 // 2. BehaviorTestKitSpec.scala:279
 // BehaviorTestKit must "allow clearing log messages issued by behavior".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
 fn behavior_test_kit_must_allow_clearing_log_messages_issued_by_behavior() {
   let what = "Hi!";
   let mut testkit = BehaviorTestKit::new(parent_init());
@@ -256,12 +254,11 @@ fn behavior_test_kit_must_allow_clearing_log_messages_issued_by_behavior() {
 // 3. BehaviorTestKitSpec.scala:378
 // BehaviorTestKit's signal must "not throw thread validation errors when context log is accessed".
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
 fn behavior_test_kit_signal_must_not_throw_thread_validation_errors_when_context_log_is_accessed() {
   let other = TestInbox::<String>::new();
   let mut testkit = BehaviorTestKit::new(parent_init());
   let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-    testkit.signal(&Signal::Terminated(Terminated::new(other.actor_ref().to_nothing())));
+    testkit.signal(&Signal::Terminated(Terminated::new(other.actor_ref())));
   }));
   assert!(outcome.is_ok(), "signal must not fail thread validation when accessing context.log");
   assert_eq!(testkit.log_entries(), vec![CapturedLogEvent::new(LogLevel::Debug, "Terminated")]);
@@ -273,7 +270,7 @@ fn behavior_test_kit_signal_must_not_throw_thread_validation_errors_when_context
 ```rust
 // 4. BehaviorTestKitSpec.scala:591 (requires T2 #1334 + T5 #1336)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_allow_the_ask_to_be_completed_with_success() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -300,7 +297,7 @@ fn behavior_test_kit_ask_must_allow_the_ask_to_be_completed_with_success() {
 
 // 5. BehaviorTestKitSpec.scala:619 (requires T2 #1334 + T5 #1336)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_allow_the_ask_to_be_manually_timed_out() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -325,7 +322,7 @@ fn behavior_test_kit_ask_must_allow_the_ask_to_be_manually_timed_out() {
 
 // 6. BehaviorTestKitSpec.scala:646 (requires T2 #1334 + T5 #1336)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_not_allow_a_completed_ask_to_be_completed_or_timed_out_again() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();
@@ -359,7 +356,7 @@ fn behavior_test_kit_ask_must_not_allow_a_completed_ask_to_be_completed_or_timed
 
 // 7. BehaviorTestKitSpec.scala:679 (requires T2 #1334 + T5 #1336)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1334"]
 fn behavior_test_kit_ask_must_not_allow_a_timed_out_ask_to_be_completed_or_timed_out_again() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let cd_inbox = TestInbox::<CookieDistributorCommand>::new();

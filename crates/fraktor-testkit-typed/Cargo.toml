@@ -80,6 +80,11 @@ path = "tests/testkit/behavior_test_kit_spec.rs"
 name = "behavior_test_kit_effect_test"
 path = "tests/testkit/behavior_test_kit_effect_test.rs"
 
+# Contract tests for ActorContext::log and CapturedLogEvent (#1336).
+[[test]]
+name = "behavior_test_kit_log_test"
+path = "tests/testkit/behavior_test_kit_log_test.rs"
+
 # The typed actors of a kernel system through ActorTestKit and TestProbe (#1394).
 [[test]]
 name = "actor_test_kit_test"
