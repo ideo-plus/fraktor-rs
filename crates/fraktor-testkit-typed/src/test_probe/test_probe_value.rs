@@ -507,20 +507,20 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// sleeping, as the other waits of the probe do.
   fn await_assert_for<T>(&self, max: Duration, interval: Duration, mut assertion: impl FnMut() -> T) -> T {
     let stop = Instant::now() + max;
-    let mut pause = max.min(interval);
     loop {
       match catch_unwind(AssertUnwindSafe(&mut assertion)) {
         | Ok(value) => return value,
         | Err(failure) => {
           // The original gives up before a sleep that would pass `stop`, as its
           // actors have run on other threads meanwhile. Here they run only
-          // while the probe drives them, so the probe drives them until `stop`
-          // and tries once more before it gives up.
-          if Instant::now() >= stop {
+          // while the probe drives them, so the probe drives them for what is
+          // left before `stop`, at most `interval`, and tries once more before
+          // it gives up.
+          let remaining = stop.saturating_duration_since(Instant::now());
+          if remaining.is_zero() {
             resume_unwind(failure);
           }
-          self.driver.run_until(pause, || false);
-          pause = stop.saturating_duration_since(Instant::now()).min(interval);
+          self.driver.run_until(remaining.min(interval), || false);
         },
       }
     }

@@ -215,3 +215,23 @@ fn a_short_await_assert_delivers_the_messages_of_the_system() {
     assert!(received.load(Ordering::SeqCst), "the actor has not run yet");
   });
 }
+
+#[test]
+fn await_assert_waits_only_for_what_is_left_after_a_slow_attempt() {
+  let kit = ActorTestKit::new("TestProbeValueAwaitAssertSlow");
+  let probe = probe(&kit);
+  let started = Instant::now();
+
+  // Each attempt takes 150ms of the 200ms. The wait after the first one must
+  // be the 50ms left, not the 200ms computed before the attempt: two attempts
+  // and the wait take about 350ms, against 500ms when the wait overruns.
+  let outcome = catch_unwind(AssertUnwindSafe(|| {
+    probe.await_assert(Duration::from_millis(200), Duration::from_millis(400), || {
+      std::thread::sleep(Duration::from_millis(150));
+      panic!("the assertion never holds");
+    })
+  }));
+
+  assert!(outcome.is_err());
+  assert!(started.elapsed() < Duration::from_millis(450), "await_assert took {:?}", started.elapsed());
+}
