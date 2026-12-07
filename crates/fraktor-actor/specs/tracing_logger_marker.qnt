@@ -55,14 +55,17 @@ module tracing_logger_marker {
 
   action step = any { logWithProperties, logSecurity, logOverlappingProperty, logPlainWithContext }
 
+  // `mdc` has `name` with `text`.
+  pure def carries(mdc: str -> str, name: str, text: str): bool = mdc.keys().contains(name) and mdc.get(name) == text
+
   // The logger's three names always carry the logger's values, and every
   // property of a marker that is not one of those names is a field.
   val invariant = emitted.indices().forall(i => all {
-    emitted[i].mdc.get("pekkoSource") == SOURCE,
-    emitted[i].mdc.get("sourceActorSystem") == SYSTEM,
-    emitted[i].mdc.get("pekkoAddress") == ADDRESS,
-    emitted[i].marker == "testMarker" implies (emitted[i].mdc.get("p1") == "1" and emitted[i].mdc.get("p2") == "B"),
-    emitted[i].marker == "overlap" implies emitted[i].mdc.get("p3") == "C",
+    carries(emitted[i].mdc, "pekkoSource", SOURCE),
+    carries(emitted[i].mdc, "sourceActorSystem", SYSTEM),
+    carries(emitted[i].mdc, "pekkoAddress", ADDRESS),
+    emitted[i].marker == "testMarker" implies (carries(emitted[i].mdc, "p1", "1") and carries(emitted[i].mdc, "p2", "B")),
+    emitted[i].marker == "overlap" implies carries(emitted[i].mdc, "p3", "C"),
   })
 
   val logged = Map("pekkoSource" -> SOURCE, "sourceActorSystem" -> SYSTEM, "pekkoAddress" -> ADDRESS)

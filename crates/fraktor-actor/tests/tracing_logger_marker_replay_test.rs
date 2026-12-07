@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use serde::Deserialize;
 use support::{CapturedEvent, TracingCapture};
+use tracing_core::metadata::Level;
 
 /// The names the spec fixes: the log source, and the system the logger reads
 /// its name and address from.
@@ -74,11 +75,13 @@ fn properties(entries: &[(&str, MdcValue)]) -> Mdc {
 /// What the backend saw for `event`: the marker's name ("" for none) and the
 /// other fields but the message, in the order the logger wrote them.
 fn emitted(event: &CapturedEvent) -> Emitted {
-  let mdc = event
-    .fields
+  assert_eq!((event.level, event.target.as_str()), (Level::INFO, SOURCE), "{event:?}");
+  let names = event.names();
+  let mdc = names
     .iter()
-    .filter(|(name, _)| name != "message" && name != "marker")
-    .map(|(name, value)| vec![name.clone(), value.clone()])
+    .zip(&event.fields)
+    .filter(|(name, _)| **name != "message" && **name != "marker")
+    .map(|(name, (_, value))| vec![(*name).to_owned(), value.clone()])
     .collect();
   Emitted { marker: event.field("marker").unwrap_or_default().to_owned(), mdc }
 }
