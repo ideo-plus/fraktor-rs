@@ -32,6 +32,8 @@ GATE_INPUTS = {
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
         "scripts/check_test_files_run*.py", "tools/opencode-router/*", "*_test.py", "*.sh",
+        "scripts/quint_lean_inventory*.py", "scripts/quint_lean_coverage_check.py",
+        "docs/design/quint-lean-coverage.md", "*.qnt", "tools/lean/*.lean",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
@@ -137,6 +139,7 @@ PYTHON_TESTS = (
     PythonTest("tools/opencode-router/opencode_router_test.py", yaml=False, inputs=("tools/opencode-router/*",)),
     PythonTest("scripts/check_test_files_run_test.py", yaml=False),
     PythonTest("scripts/check_test_files_run.py", yaml=False),
+    PythonTest("scripts/quint_lean_inventory_test.py", yaml=False),
 )
 
 
