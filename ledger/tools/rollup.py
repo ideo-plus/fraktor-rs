@@ -43,7 +43,8 @@ from pathlib import Path
 import yaml
 
 from excluded_approvals import is_approved_by_human, ledger_loader
-from ledger_ignored_cases import ignored_counted_tests
+from ledger_case_fields import green_count_problems
+from ledger_ignored_cases import carried_names, ignored_counted_tests
 # 退役と引き継ぎの検査は lineage.py が持つ。is_text などの小さな判定も共有する。
 from lineage import (  # noqa: F401  (check_needs と pekko_baseline が rollup から使う)
     is_case_name, is_text, lineage_problems, load_retired, mapping)
@@ -207,9 +208,20 @@ def ignore_problems(node: dict, repo_root: Path = REPO_ROOT) -> list[str]:
     return [f"#[ignore] の残る数える試験: {test.label}" for test in ignored_counted_tests(node, repo_root)]
 
 
+def count_problems(node: dict) -> list[str]:
+    """green のノードの件数の規則（#1610）。`ledger_node_check._check_counts` の green の検査と同じ関数。
+
+    not_built を持たない green のノードも、件数が合わなければゴールの完了に数えない。
+    """
+    if node.get("status") != "green":
+        return []
+    cases = mapping(node.get("cases"))
+    return green_count_problems(cases, len(carried_names(cases)))
+
+
 def is_done(node: dict, repo_root: Path = REPO_ROOT) -> bool:
     return (node.get("status") in DONE_STATUSES and not not_built_problems(node)
-            and not ignore_problems(node, repo_root))
+            and not count_problems(node) and not ignore_problems(node, repo_root))
 
 
 def case_counts(test_nodes: list[dict]) -> dict:
@@ -349,7 +361,7 @@ def main() -> int:
             for n in pending:
                 problems = not_built_problems(n)
                 detail = f"、作らない区分の記録が不足: {'; '.join(problems)}" if problems else ""
-                ignored = ignore_problems(n, repo_root)
+                ignored = ignore_problems(n, repo_root) + count_problems(n)
                 detail += f"、{'; '.join(ignored)}" if ignored else ""
                 print(f"    - {n['id']} ({n.get('status')}{detail})")
             return 1

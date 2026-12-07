@@ -65,73 +65,6 @@ def domain.count.Count.is_zero (self : domain.count.Count) : Result Bool := do
   | domain.count.Count.NotInteger => ok false
   | domain.count.Count.Value v => ok (v = 0#i64)
 
-/-- [ledger_domain::domain::node_facts::{ledger_domain::domain::node_facts::NodeFacts}::ignored_green_tests]:
-    Source: 'src/domain/node_facts.rs', lines 23:2-28:3
-    Visibility: public -/
-def domain.node_facts.NodeFacts.ignored_green_tests
-  (self : domain.node_facts.NodeFacts) : Result Std.U32 := do
-  match self.status with
-  | domain.status.Status.Green => ok self.ignored_counted
-  | domain.status.Status.NotBuilt => ok 0#u32
-  | domain.status.Status.DoNotPort => ok 0#u32
-  | domain.status.Status.Other => ok 0#u32
-
-/-- [ledger_domain::domain::count_problems::exceeds]:
-    Source: 'src/domain/count_problems.rs', lines 139:0-144:1 -/
-def domain.count_problems.exceeds
-  (larger : domain.count.Count) (smaller : domain.count.Count) :
-  Result Bool
-  := do
-  match larger with
-  | domain.count.Count.Missing => ok false
-  | domain.count.Count.NotInteger => ok false
-  | domain.count.Count.Value a =>
-    match smaller with
-    | domain.count.Count.Missing => ok false
-    | domain.count.Count.NotInteger => ok false
-    | domain.count.Count.Value b => ok (a > b)
-
-/-- [ledger_domain::domain::count_problems::ported_differs_from_equation]:
-    Source: 'src/domain/count_problems.rs', lines 130:0-136:1 -/
-def domain.count_problems.ported_differs_from_equation
-  (ported : domain.count.Count) (computed : Option Std.I64) : Result Bool := do
-  match ported with
-  | domain.count.Count.Missing => ok false
-  | domain.count.Count.NotInteger => ok false
-  | domain.count.Count.Value ported1 =>
-    match computed with
-    | none => ok true
-    | some c => ok (ported1 != c)
-
-/-- [ledger_domain::domain::count_problems::total_equals]:
-    Source: 'src/domain/count_problems.rs', lines 123:0-128:1 -/
-def domain.count_problems.total_equals
-  (total : domain.count.Count) (computed : Option Std.I64) : Result Bool := do
-  match total with
-  | domain.count.Count.Missing => ok false
-  | domain.count.Count.NotInteger => ok false
-  | domain.count.Count.Value total1 =>
-    match computed with
-    | none => ok false
-    | some c => ok (total1 = c)
-
-/-- [ledger_domain::domain::count_problems::ported_required]:
-    Source: 'src/domain/count_problems.rs', lines 116:0-121:1 -/
-def domain.count_problems.ported_required
-  (cases : domain.case_facts.CaseFacts) (computed : Option Std.I64)
-  (unstarted : Bool) :
-  Result Bool
-  := do
-  match cases.ported with
-  | domain.count.Count.Missing =>
-    let b ←
-      if unstarted
-      then ok true
-      else domain.count_problems.total_equals cases.total computed
-    ok (¬ b)
-  | domain.count.Count.NotInteger => ok false
-  | domain.count.Count.Value _ => ok false
-
 /-- [ledger_domain::domain::record_tally::{ledger_domain::domain::record_tally::RecordTally}::strictly_approved]:
     Source: 'src/domain/record_tally.rs', lines 18:2-20:3
     Visibility: public -/
@@ -156,7 +89,7 @@ def domain.record_list.RecordList.strictly_approved_count
     else ok none
 
 /-- [ledger_domain::domain::count_problems::sum_mismatch]:
-    Source: 'src/domain/count_problems.rs', lines 110:0-112:1 -/
+    Source: 'src/domain/count_problems.rs', lines 134:0-136:1 -/
 def domain.count_problems.sum_mismatch
   (total : Std.I64) (ported : Std.I64) (excluded : Std.U32)
   (not_built : Std.U32) :
@@ -171,7 +104,7 @@ def domain.count_problems.sum_mismatch
   ok (i != i5)
 
 /-- [ledger_domain::domain::count_problems::or_zero]:
-    Source: 'src/domain/count_problems.rs', lines 102:0-107:1 -/
+    Source: 'src/domain/count_problems.rs', lines 126:0-131:1 -/
 def domain.count_problems.or_zero
   (count : Option Std.U32) : Result Std.U32 := do
   match count with
@@ -179,7 +112,7 @@ def domain.count_problems.or_zero
   | some n => ok n
 
 /-- [ledger_domain::domain::count_problems::{ledger_domain::domain::count_problems::GreenProblems}::clean]:
-    Source: 'src/domain/count_problems.rs', lines 72:2-81:3 -/
+    Source: 'src/domain/count_problems.rs', lines 96:2-105:3 -/
 def domain.count_problems.GreenProblems.clean
   : Result domain.count_problems.GreenProblems := do
   ok
@@ -193,7 +126,7 @@ def domain.count_problems.GreenProblems.clean
     }
 
 /-- [ledger_domain::domain::count_problems::green_problems]:
-    Source: 'src/domain/count_problems.rs', lines 84:0-100:1 -/
+    Source: 'src/domain/count_problems.rs', lines 108:0-124:1 -/
 def domain.count_problems.green_problems
   (cases : domain.case_facts.CaseFacts) (carried_cases : Std.U32) :
   Result domain.count_problems.GreenProblems
@@ -242,8 +175,111 @@ def domain.count_problems.green_problems
             below_carried := (ported < i2)
           }
 
+/-- [ledger_domain::domain::count_problems::{ledger_domain::domain::count_problems::GreenProblems}::is_clean]:
+    Source: 'src/domain/count_problems.rs', lines 87:2-94:3 -/
+def domain.count_problems.GreenProblems.is_clean
+  (self : domain.count_problems.GreenProblems) : Result Bool := do
+  if self.needs_integers
+  then ok false
+  else
+    if self.passing_differs
+    then ok false
+    else
+      if self.excluded_unapproved
+      then ok false
+      else
+        if self.not_built_unapproved
+        then ok false
+        else if self.sum_mismatch
+             then ok false
+             else ok (¬ self.below_carried)
+
+/-- [ledger_domain::domain::count_problems::{ledger_domain::domain::count_problems::CountProblems}::green_counts_clean]:
+    Source: 'src/domain/count_problems.rs', lines 28:2-39:3
+    Visibility: public -/
+def domain.count_problems.CountProblems.green_counts_clean
+  (node : domain.node_facts.NodeFacts) : Result Bool := do
+  match node.status with
+  | domain.status.Status.Green =>
+    let cases ←
+      match node.cases with
+      | none => domain.case_facts.CaseFacts.empty
+      | some cases1 => ok cases1
+    let gp ← domain.count_problems.green_problems cases node.carried_cases
+    domain.count_problems.GreenProblems.is_clean gp
+  | domain.status.Status.NotBuilt => ok true
+  | domain.status.Status.DoNotPort => ok true
+  | domain.status.Status.Other => ok true
+
+/-- [ledger_domain::domain::node_facts::{ledger_domain::domain::node_facts::NodeFacts}::ignored_green_tests]:
+    Source: 'src/domain/node_facts.rs', lines 23:2-28:3
+    Visibility: public -/
+def domain.node_facts.NodeFacts.ignored_green_tests
+  (self : domain.node_facts.NodeFacts) : Result Std.U32 := do
+  match self.status with
+  | domain.status.Status.Green => ok self.ignored_counted
+  | domain.status.Status.NotBuilt => ok 0#u32
+  | domain.status.Status.DoNotPort => ok 0#u32
+  | domain.status.Status.Other => ok 0#u32
+
+/-- [ledger_domain::domain::count_problems::exceeds]:
+    Source: 'src/domain/count_problems.rs', lines 163:0-168:1 -/
+def domain.count_problems.exceeds
+  (larger : domain.count.Count) (smaller : domain.count.Count) :
+  Result Bool
+  := do
+  match larger with
+  | domain.count.Count.Missing => ok false
+  | domain.count.Count.NotInteger => ok false
+  | domain.count.Count.Value a =>
+    match smaller with
+    | domain.count.Count.Missing => ok false
+    | domain.count.Count.NotInteger => ok false
+    | domain.count.Count.Value b => ok (a > b)
+
+/-- [ledger_domain::domain::count_problems::ported_differs_from_equation]:
+    Source: 'src/domain/count_problems.rs', lines 154:0-160:1 -/
+def domain.count_problems.ported_differs_from_equation
+  (ported : domain.count.Count) (computed : Option Std.I64) : Result Bool := do
+  match ported with
+  | domain.count.Count.Missing => ok false
+  | domain.count.Count.NotInteger => ok false
+  | domain.count.Count.Value ported1 =>
+    match computed with
+    | none => ok true
+    | some c => ok (ported1 != c)
+
+/-- [ledger_domain::domain::count_problems::total_equals]:
+    Source: 'src/domain/count_problems.rs', lines 147:0-152:1 -/
+def domain.count_problems.total_equals
+  (total : domain.count.Count) (computed : Option Std.I64) : Result Bool := do
+  match total with
+  | domain.count.Count.Missing => ok false
+  | domain.count.Count.NotInteger => ok false
+  | domain.count.Count.Value total1 =>
+    match computed with
+    | none => ok false
+    | some c => ok (total1 = c)
+
+/-- [ledger_domain::domain::count_problems::ported_required]:
+    Source: 'src/domain/count_problems.rs', lines 140:0-145:1 -/
+def domain.count_problems.ported_required
+  (cases : domain.case_facts.CaseFacts) (computed : Option Std.I64)
+  (unstarted : Bool) :
+  Result Bool
+  := do
+  match cases.ported with
+  | domain.count.Count.Missing =>
+    let b ←
+      if unstarted
+      then ok true
+      else domain.count_problems.total_equals cases.total computed
+    ok (¬ b)
+  | domain.count.Count.NotInteger => ok false
+  | domain.count.Count.Value _ => ok false
+
 /-- [ledger_domain::domain::count_problems::{ledger_domain::domain::count_problems::CountProblems}::of]:
-    Source: 'src/domain/count_problems.rs', lines 29:2-57:3
+    Source: 'src/domain/count_problems.rs', lines 44:2-72:3
     Visibility: public -/
 def domain.count_problems.CountProblems.of
   (node : domain.node_facts.NodeFacts) (computed : Option Std.I64)
@@ -743,7 +779,7 @@ def domain.status.Status.counts_as_done
   | domain.status.Status.Other => ok false
 
 /-- [ledger_domain::domain::rollup_problems::is_done]:
-    Source: 'src/domain/rollup_problems.rs', lines 238:0-240:1
+    Source: 'src/domain/rollup_problems.rs', lines 238:0-243:1
     Visibility: public -/
 def domain.rollup_problems.is_done
   (node : domain.node_facts.NodeFacts) : Result Bool := do
@@ -754,8 +790,12 @@ def domain.rollup_problems.is_done
     let b1 ← domain.rollup_problems.RollupProblems.is_empty rp
     if b1
     then
-      let i ← domain.node_facts.NodeFacts.ignored_green_tests node
-      ok (i = 0#u32)
+      let b2 ← domain.count_problems.CountProblems.green_counts_clean node
+      if b2
+      then
+        let i ← domain.node_facts.NodeFacts.ignored_green_tests node
+        ok (i = 0#u32)
+      else ok false
     else ok false
   else ok false
 

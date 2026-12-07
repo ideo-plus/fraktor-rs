@@ -6,5 +6,6 @@ open ledger_domain
 #print axioms green_done_has_no_ignored_tests
 #print axioms green_counts_clean
 #print axioms goal_complete_iff
-#print axioms rollup_done_but_counts_reject
-#print axioms excluded_without_reason
+#print axioms green_done_counts
+#print axioms green_with_mismatched_counts_is_not_done
+#print axioms padded_not_built_name

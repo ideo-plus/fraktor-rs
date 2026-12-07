@@ -62,6 +62,37 @@ def _approved_count(records, kind):
     return len(names) if valid else None
 
 
+def green_count_problems(cases, carried_count, prefix=""):
+    """The count rules a green node must meet, without the ledger equation (#1610).
+
+    `ledger_node_check._check_counts` adds the equation and the type checks;
+    `rollup.is_done` uses these rules alone, so a goal never counts a green node
+    whose counts do not add up.
+    """
+    errors = []
+    total, ported, passing = cases.get("total"), cases.get("ported"), cases.get("passing")
+    if not all(_is_int(v) for v in (total, ported, passing)):
+        errors.append(prefix + "a green node needs integer cases.total, cases.ported and cases.passing")
+        return errors
+    if passing != ported:
+        errors.append(prefix + f"a green node needs cases.passing == cases.ported ({passing} != {ported})")
+    excluded_count = _approved_count(cases.get("excluded"), "excluded")
+    not_built_count = _approved_count(cases.get("not_built"), "not_built")
+    if excluded_count is None:
+        errors.append(prefix + "cases.excluded has an unapproved or duplicate record")
+        excluded_count = 0
+    if not_built_count is None:
+        errors.append(prefix + "cases.not_built has an unapproved or duplicate record")
+        not_built_count = 0
+    if total != ported + excluded_count + not_built_count:
+        errors.append(prefix + f"a green node needs cases.total == ported + approved "
+                               f"excluded + approved not_built ({total} != {ported} + "
+                               f"{excluded_count} + {not_built_count})")
+    if ported < carried_count:
+        errors.append(prefix + f"cases.ported {ported} is below the carried count {carried_count}")
+    return errors
+
+
 def _table_cells(line):
     """Split one Markdown table row into cells, honoring escaped pipes."""
     stripped = line.strip()

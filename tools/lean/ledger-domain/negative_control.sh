@@ -26,6 +26,7 @@ mutants=(
   "green-carried|count_problems.rs|below_carried:\\( *\\)ported < (carried_cases as i64),|below_carried:\\1false,"
   "goal-lineage|goal_tally.rs|let pending = if done \\&\\& lineage_ok|let pending = if done"
   "done-ignored|rollup_problems.rs|\\&\\& node.ignored_green_tests() == 0||"
+  "done-counts|rollup_problems.rs|\\&\\& CountProblems::green_counts_clean(node)||"
 )
 
 start=crate::domain::rollup_problems::is_done

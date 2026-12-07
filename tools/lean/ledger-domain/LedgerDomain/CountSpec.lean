@@ -212,4 +212,31 @@ theorem green_counts_clean (n : node_facts.NodeFacts) (c : case_facts.CaseFacts)
   WP.spec_mono (green_count_facts n c computed unstarted hs hc hm)
     (fun _ h hclean => let ⟨hg, hcomp, hneg, hig⟩ := h hclean; hg.done hcomp hneg hig)
 
+@[step]
+theorem green_is_clean_spec (g : count_problems.GreenProblems) :
+    count_problems.GreenProblems.is_clean g ⦃ b => b = true → GreenClean g ⦄ := by
+  unfold count_problems.GreenProblems.is_clean
+  split_ifs <;> simp [GreenClean, *]
+
+/- `rollup.count_problems` (#1610): a green node passes only when the green
+checks of `_check_counts` report nothing. -/
+@[step]
+theorem green_counts_clean_spec (n : node_facts.NodeFacts) :
+    count_problems.CountProblems.green_counts_clean n ⦃ b => b = true →
+      ∀ c, n.status = status.Status.Green → n.cases = some c → GreenFacts c n.carried_cases ⦄ := by
+  unfold count_problems.CountProblems.green_counts_clean
+  split
+  · rename_i hs
+    rcases hc : n.cases with _ | c
+    · simp only [case_facts.CaseFacts.empty, bind_ok]
+      step*
+    · simp only
+      step with green_problems_spec as ⟨g, hg⟩
+      step with green_is_clean_spec as ⟨b, hb⟩
+      rename_i hb1 c' _ hc'
+      simp only [Option.some.injEq] at hc'
+      subst hc'
+      exact hg (hb hb1)
+  all_goals simp [*]
+
 end ledger_domain
