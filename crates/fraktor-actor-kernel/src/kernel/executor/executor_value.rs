@@ -1328,13 +1328,13 @@ pub(crate) struct SharedTables {
   arrivals: Option<Arc<ArrivalNotice>>,
   root: ActorPath,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
-  control_messages: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+  control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
-  not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+  not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
@@ -1622,13 +1622,21 @@ impl Executor {
       arrivals,
       root,
       event_sink,
-      control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
+      control_messages: Arc::new(LockCell::new(
+        SpinLockFactory.new_lock(),
+        "SharedTables::control_messages",
+        BTreeSet::new(),
+      )),
       dead_letters,
       dead_letters_shared,
       scheduler,
       default_task_executor,
       dispatcher_task_executor,
-      not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
+      not_influence_receive_timeout: Arc::new(LockCell::new(
+        SpinLockFactory.new_lock(),
+        "SharedTables::not_influence_receive_timeout",
+        BTreeSet::new(),
+      )),
       routes_closed,
       fatal: AtomicBool::new(false),
       fatal_error_settings,
@@ -2607,19 +2615,19 @@ impl SharedTables {
   /// Registers a payload type whose messages do not influence the receive
   /// timeout, as `register_dead_letter_suppression` does for its table.
   pub(crate) fn register_not_influence_receive_timeout(&self, id: core::any::TypeId) {
-    self.not_influence_receive_timeout.lock().insert(id);
+    self.not_influence_receive_timeout.with(|table| table.insert(id));
   }
 
   /// Registers a payload type prioritized by control-aware mailboxes.
   pub(crate) fn register_control_message(&self, id: core::any::TypeId) {
-    self.control_messages.lock().insert(id);
+    self.control_messages.with(|table| table.insert(id));
   }
 
   /// Returns whether `message` does not influence the receive timeout.
   pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
     message.is::<Identify>()
       || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-      || self.not_influence_receive_timeout.lock().contains(&message.payload_type_id())
+      || self.not_influence_receive_timeout.with(|table| table.contains(&message.payload_type_id()))
   }
 
   /// Returns a shared predicate checking whether a user message does not
@@ -2629,7 +2637,7 @@ impl SharedTables {
     Arc::new(move |message: &Message| {
       message.is::<Identify>()
         || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-        || registry.lock().contains(&message.payload_type_id())
+        || registry.with(|table| table.contains(&message.payload_type_id()))
     })
   }
 
@@ -4926,7 +4934,7 @@ impl SharedTables {
   fn new_queue(
     kind: &MailboxKind,
     bounded_capacity: usize,
-    control: &Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
+    control: &Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   ) -> Arc<dyn MessageQueue> {
     match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
@@ -4936,7 +4944,7 @@ impl SharedTables {
       | MailboxKind::UnboundedControlAware => {
         let table = Arc::clone(control);
         Arc::new(ControlAwareQueue::new(
-          move |message| table.lock().contains(&message.payload_type_id()),
+          move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))
       },
@@ -4944,7 +4952,7 @@ impl SharedTables {
         let table = Arc::clone(control);
         Arc::new(BoundedControlAwareQueue::new(
           bounded_capacity,
-          move |message| table.lock().contains(&message.payload_type_id()),
+          move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))
       },
@@ -5674,7 +5682,7 @@ impl SharedTables {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     if self.is_actor_terminated(target) {
       return Err(String::from("underlying actor is terminated"));
@@ -5697,7 +5705,7 @@ impl SharedTables {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     if self.is_actor_terminated(target) {
       return Ok(Err(String::from("underlying actor is terminated")));
@@ -5719,13 +5727,13 @@ impl SharedTables {
     target: &ActorRef,
     sync_frame: SyncFrameGuard<'_>,
     outcome: RunOutcome,
-    reply: &spin::Mutex<SyncSetStateReply>,
+    reply: &LockCell<SyncSetStateReply>,
   ) -> Result<Option<Duration>, String> {
     let frame_stopped = sync_frame.finish();
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message.unwrap_or_default());
     }
-    let reply = reply.lock().clone();
+    let reply = reply.with(|reply| reply.clone());
     match reply {
       | SyncSetStateReply::Failed(message) => Err(message),
       // Pekko's setState with an explicit stop reason returns normally.

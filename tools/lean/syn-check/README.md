@@ -56,16 +56,17 @@ ln -s <Aeneas の release を展開した場所> .aeneas
 mkdir -p .lake && ln -s <ビルド済みの Mathlib を持つ packages> .lake/packages
 ```
 
-重い処理はすべて heavy-queue で包む。
+Lean の実行は `tools/lean/scripts/build.sh` から流す（#1697）。どの口も `heavy-queue run --exclusive --` に並べ（Mac 全体で同時1本）、`LEAN_NUM_THREADS` を 4 にする。独占の札の外で直接 `lake build` や `lake env lean` を流すと、`lakefile.lean` と `HeavyQueueGuard.lean` の番人が理由と正しい呼び方を出して止める。ファイル1つの検査も例外にしない（2026-12-07 のカーネルパニックを受けた元帥の決め。戻す条件は `scripts/build.sh` の冒頭）。
 
 ```sh
-export LEAN_NUM_THREADS=4
-heavy-queue run -- bash syn-check/extract.sh                          # judge を Lean に訳す（syn-check/.extract/Judge.lean）
+scripts/build.sh run bash syn-check/extract.sh                        # judge を Lean に訳す（syn-check/.extract/Judge.lean）
 cp syn-check/.extract/Judge.lean syn-check/SynCheck/Judge.lean        # 訳し直したときだけ
-heavy-queue run -- lake build SynCheck                                # 証明を確かめる
-heavy-queue run -- lake env lean syn-check/Axioms.lean                # 使う公理
-cd syn-check && heavy-queue run -- python3 mutants.py                 # 壊したエンジンが落ちること
+scripts/build.sh lake build SynCheck                                  # 証明を確かめる
+scripts/build.sh lake env lean syn-check/Axioms.lean                  # 使う公理（ファイル1つでも列に並ぶ）
+scripts/build.sh run python3 syn-check/mutants.py                     # 壊したエンジンが落ちること
 ```
+
+`extract.sh` と `mutants.py` は直接流しても、自分で `build.sh` を通って列に並ぶ。
 
 ## 結果を変えないこと
 
