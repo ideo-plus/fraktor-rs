@@ -17,7 +17,10 @@
 //! The context of a typed actor that runs in a kernel system.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::{any::Any, convert::Infallible};
+use core::{
+  any::{Any, TypeId},
+  convert::Infallible,
+};
 
 use fraktor_actor_kernel::kernel::{
   actor::{ActorContext as ClassicActorContext, DeadLetter},
@@ -29,7 +32,7 @@ use crate::{
   actor_ref::ActorRef,
   adapter::{CarriedMessage, ClassicRef, ErasedClassicRef},
   behavior::Behavior,
-  context::{ActorContext, ChildBehavior},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
   logging::{ActorLogger, NoopActorLogger},
 };
 
@@ -170,5 +173,26 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 
   fn forget_behavior_on_failure(&mut self) {
     *self.on_failure = None;
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    _adapt: ErasedMessageAdapter<T>,
+    _name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    panic!("ActorContextAdapter::spawn_message_adapter is not implemented on the actor system yet (#1942)")
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    _message_type: TypeId,
+    _message_type_name: &'static str,
+    _adapt: ErasedMessageAdapter<T>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    panic!("ActorContextAdapter::message_adapter is not implemented on the actor system yet (#1942)")
+  }
+
+  fn ask_erased(&mut self, _request: AskRequest<T>) {
+    panic!("ActorContextAdapter::ask is not implemented on the actor system yet (#1942)")
   }
 }

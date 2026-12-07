@@ -17,7 +17,7 @@
 //! The actor context of a synchronous test.
 
 use std::{
-  any::{type_name, Any},
+  any::{type_name, Any, TypeId},
   collections::{BTreeMap, VecDeque},
   convert::Infallible,
   sync::{Arc, Mutex, PoisonError},
@@ -30,18 +30,25 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::Behavior,
-  context::{ActorContext, ChildBehavior},
+  behavior::{Behavior, Behaviors},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
   logging::ActorLogger,
 };
 
 use crate::behavior_test_kit::{
   actor_thread_guard::ActorThreadGuard,
+  ask_initiated::AskInitiated,
   behavior_test_kit_value::BehaviorTestKit,
   captured_log_event::CapturedLogEvent,
   effect::Effect,
+  function_ref::FunctionRef,
+  ignore_ref::IgnoreRef,
+  message_adapter::MessageAdapter,
+  registered_adapter_ref::RegisteredAdapterRef,
   spawned::Spawned,
+  spawned_adapter::SpawnedAdapter,
   spawned_anonymous::SpawnedAnonymous,
+  spawned_anonymous_adapter::SpawnedAnonymousAdapter,
   stubbed_child::StubbedChild,
   stubbed_logger::StubbedLogger,
   test_inbox::{next_uid, TestInbox},
@@ -63,6 +70,8 @@ pub struct StubbedActorContext<T: 'static> {
   anonymous_children: u64,
   logger: StubbedLogger,
   current_actor_thread: Arc<Mutex<Option<ThreadId>>>,
+  message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
+  message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
 }
 
 impl<T: Send + 'static> StubbedActorContext<T> {
@@ -94,6 +103,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       anonymous_children: 0,
       logger: StubbedLogger::new(),
       current_actor_thread: Arc::new(Mutex::new(None)),
+      message_adapters: Vec::new(),
+      message_adapter_ref: None,
     }
   }
 
@@ -273,6 +284,31 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     self.anonymous_children += 1;
     name
   }
+
+  /// Adapts a message delivered through the shared `message_adapter` reference
+  /// using the most recently registered adapter for `message_type`.
+  pub(crate) fn adapt_registered(&self, message_type: TypeId, payload: Box<dyn Any + Send>) -> T {
+    match self.message_adapters.iter().find(|(ty, _)| *ty == message_type) {
+      | Some((_, adapt)) => adapt(payload),
+      | None => panic!("can't find a message adaptor for {message_type:?}"),
+    }
+  }
+
+  fn internal_spawn_message_adapter(
+    &mut self,
+    adapt: ErasedMessageAdapter<T>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let child_name = match name {
+      | Some(n) if !n.is_empty() => format!("{}-{n}", self.next_anonymous_name()),
+      | _ => self.next_anonymous_name(),
+    };
+    let path = self.self_inbox.actor_ref().path().with_child(&child_name);
+    let uid = next_uid();
+    let child = StubbedChild::new(ChildBehavior::new(Behaviors::ignore::<Box<dyn Any + Send>>()), path.clone(), uid);
+    self.children.insert(child_name, child);
+    ActorRef::new(Arc::new(FunctionRef::new(path, uid, self.self_inbox.actor_ref().clone(), adapt)))
+  }
 }
 
 impl StubbedActorContext<Box<dyn Any + Send>> {
@@ -288,13 +324,23 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     self_inbox: TestInbox<U>,
     dead_letters: TestInbox<U>,
   ) -> StubbedActorContext<U> {
-    let typed = |message: Box<dyn Any + Send>| match message.downcast::<U>() {
+    let self_ref = self_inbox.actor_ref().clone();
+    let typed = move |message: Box<dyn Any + Send>| match message.downcast::<U>() {
       | Ok(message) => *message,
-      | Err(_) => panic!("{:?} does not take messages of {}", self_inbox.actor_ref(), type_name::<U>()),
+      | Err(_) => panic!("{:?} does not take messages of {}", self_ref, type_name::<U>()),
     };
+    let message_adapters = self
+      .message_adapters
+      .into_iter()
+      .map(|(type_id, adapt)| {
+        let typed = typed.clone();
+        let mapped: ErasedMessageAdapter<U> = Arc::new(move |msg| typed(adapt(msg)));
+        (type_id, mapped)
+      })
+      .collect();
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
-      effects: self.effects.into_iter().map(|effect| effect.map_message(typed)).collect(),
+      effects: self.effects.into_iter().map(|effect| effect.map_message(typed.clone())).collect(),
       self_inbox,
       dead_letters,
       current: None,
@@ -302,6 +348,8 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       anonymous_children: self.anonymous_children,
       logger: self.logger,
       current_actor_thread: self.current_actor_thread,
+      message_adapters,
+      message_adapter_ref: self.message_adapter_ref,
     }
   }
 }
@@ -399,5 +447,52 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn set_logger_name(&mut self, _name: &str) {
     self.check_current_actor_thread();
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<T>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let adapter_ref = self.internal_spawn_message_adapter(adapt, name);
+    let effect = match name {
+      | Some(n) => Effect::SpawnedAdapter(SpawnedAdapter::of(n, adapter_ref.to_nothing())),
+      | None => Effect::SpawnedAnonymousAdapter(SpawnedAnonymousAdapter::of(adapter_ref.to_nothing())),
+    };
+    self.effects.push_back(effect);
+    adapter_ref
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<T>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.message_adapters.retain(|(ty, _)| *ty != message_type);
+    self.message_adapters.insert(0, (message_type, Arc::clone(&adapt)));
+    let adapter_ref = if let Some(existing) = &self.message_adapter_ref {
+      existing.clone()
+    } else {
+      let child_name = format!("{}-adapter", self.next_anonymous_name());
+      let path = self.self_inbox.actor_ref().path().with_child(&child_name);
+      let uid = next_uid();
+      let child = StubbedChild::new(ChildBehavior::new(Behaviors::ignore::<Box<dyn Any + Send>>()), path.clone(), uid);
+      self.children.insert(child_name, child);
+      let created = ActorRef::new(Arc::new(RegisteredAdapterRef::new(path, uid, self.self_inbox.queue())));
+      self.message_adapter_ref = Some(created.clone());
+      created
+    };
+    self.effects.push_back(Effect::MessageAdapter(MessageAdapter::new(message_type, message_type_name, adapt)));
+    adapter_ref
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<T>) {
+    if request.response_timeout().is_zero() {
+      panic!("Timeout length must be positive, question not sent to [{:?}]", request.target());
+    }
+    let ignore_ref = ActorRef::new(Arc::new(IgnoreRef::new(Self::system_root().with_child("ignore"), next_uid())));
+    let effect = AskInitiated::emitted(request, ignore_ref);
+    self.effects.push_back(Effect::AskInitiated(effect));
   }
 }
