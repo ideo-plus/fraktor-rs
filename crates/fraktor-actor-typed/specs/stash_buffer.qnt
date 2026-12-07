@@ -36,12 +36,15 @@ module stash_buffer {
   pure val MaxSteps = Capacity
   pure val Reactions = Set("none", "stash", "stashTwice", "clear", "clearThenStash")
 
-  type Buffer = { buffer: List[int], cleared: Set[int], overflows: int, nextId: int }
+  type Buffer = { buffer: List[int], cleared: Set[int], clearedCount: int, overflows: int, nextId: int }
   type Call = { store: Buffer, delivered: List[int], remaining: int, taken: int }
 
   var buffer: List[int]
   var delivered: List[int]
   var cleared: Set[int]
+  // The size of `cleared`, kept as an integer so the conservation
+  // invariant needs no set cardinality.
+  var clearedCount: int
   var overflows: int
   var nextId: int
   // The inputs of the last call, which the replay passes on: its `n`
@@ -62,7 +65,12 @@ module stash_buffer {
       { ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }
 
   pure def empty(store: Buffer): Buffer =
-    { ...store, buffer: [], cleared: store.cleared.union(store.buffer.foldl(Set(), (ids, id) => ids.union(Set(id)))) }
+    {
+      ...store,
+      buffer: [],
+      cleared: store.cleared.union(store.buffer.foldl(Set(), (ids, id) => ids.union(Set(id)))),
+      clearedCount: store.clearedCount + store.buffer.length(),
+    }
 
   pure def react(store: Buffer, reaction: str): Buffer =
     if (reaction == "stash") add(store)
@@ -92,16 +100,18 @@ module stash_buffer {
   action keep(store: Buffer): bool = all {
     buffer' = store.buffer,
     cleared' = store.cleared,
+    clearedCount' = store.clearedCount,
     overflows' = store.overflows,
     nextId' = store.nextId,
   }
 
-  val current: Buffer = { buffer: buffer, cleared: cleared, overflows: overflows, nextId: nextId }
+  val current: Buffer = { buffer: buffer, cleared: cleared, clearedCount: clearedCount, overflows: overflows, nextId: nextId }
 
   action init = all {
     buffer' = [],
     delivered' = [],
     cleared' = Set(),
+    clearedCount' = 0,
     overflows' = 0,
     nextId' = 1,
     requested' = 0,
@@ -169,7 +179,7 @@ module stash_buffer {
   val clearedNeverDelivered = delivered.foldl(true, (ok, id) => ok and not(cleared.contains(id)))
   // Every id handed out (1 .. nextId - 1) is counted once: in the buffer,
   // delivered, cleared, or rejected as an overflow.
-  val messagesConserved = buffer.length() + delivered.length() + cleared.size() + overflows == nextId - 1
+  val messagesConserved = buffer.length() + delivered.length() + clearedCount + overflows == nextId - 1
   val invariant = withinCapacity and firstInFirstOut and callTakesAtMostItsStartSize and clearedNeverDelivered
     and messagesConserved
 
