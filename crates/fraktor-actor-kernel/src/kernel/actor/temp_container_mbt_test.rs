@@ -161,7 +161,7 @@ impl World {
     Ok(self.ask_at(k)?.address.path().name().to_string())
   }
 
-  fn select(&mut self, path: &str) -> Result {
+  fn select(&mut self, path: &str) {
     let selection = self.system.actor_selection_from_string(path);
     selection.tell("selected", self.system.dead_letters());
     self.system.run_until_idle();
@@ -173,7 +173,6 @@ impl World {
       | ([], 0) => -2,
       | _ => -3,
     };
-    Ok(())
   }
 
   /// Marks the asks that ended since the last look, and returns those that
@@ -225,11 +224,17 @@ impl TempContainerDriver {
     self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
   }
 
+  fn select_path(&mut self, path: &str) -> Result {
+    self.world()?.select(path);
+    Ok(())
+  }
+
   fn select_name(&mut self, step: &Step, path: impl Fn(&str) -> String) -> Result {
     let k = pick_i64(step, "k")?;
     let world = self.world()?;
     let name = world.name_of(k)?;
-    world.select(&path(&name))
+    world.select(&path(&name));
+    Ok(())
   }
 }
 
@@ -263,9 +268,9 @@ impl Driver for TempContainerDriver {
       | "selectName" => self.select_name(step, |name| format!("/temp/{name}")),
       | "selectParent" | "bugSelectParent" => self.select_name(step, |name| format!("/temp/../temp/{name}")),
       | "selectGrandchild" => self.select_name(step, |name| format!("/temp/{name}/missing")),
-      | "selectWildcard" => self.world()?.select("/temp/*"),
-      | "selectMissing" => self.world()?.select("/temp/missing"),
-      | "selectContainer" => self.world()?.select("/temp"),
+      | "selectWildcard" => self.select_path("/temp/*"),
+      | "selectMissing" => self.select_path("/temp/missing"),
+      | "selectContainer" => self.select_path("/temp"),
       | other => Err(std::io::Error::other(format!("unexpected temp container action `{other}`")).into()),
     }
   }
