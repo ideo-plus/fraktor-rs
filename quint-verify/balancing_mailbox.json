@@ -1,9 +1,0 @@
-{
-  "spec": "crates/fraktor-actor/specs/balancing_mailbox.qnt",
-  "main": "balancing_mailbox",
-  "invariant": "invariant",
-  "max_steps": 6,
-  "timeout_sec": 60,
-  "full_max_steps": 10,
-  "full_timeout_sec": 90
-}

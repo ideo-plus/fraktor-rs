@@ -9,33 +9,25 @@ module control_aware_mailbox {
   type Action = Init | EnqueueControl | EnqueueNormal | Dequeue
 
   pure val CAP = 3
-  pure val MAX_ID = 7
+  pure val MAX_ID = 5
 
   var bounded: bool
   var controlQueue: List[int]
   var normalQueue: List[int]
   var nextId: int
-  var dequeued: List[{ kind: MsgKind, id: int }]
-  var deadLetters: List[{ kind: MsgKind, id: int }]
+  // What left the queue, kept small for Apalache: how many messages were
+  // dequeued, the number of the last control and normal message dequeued, and
+  // whether a kind ever left out of its order.
+  var dequeuedCount: int
+  var lastControlOut: int
+  var lastNormalOut: int
+  var fifoBroken: { control: bool, normal: bool }
+  // How many messages went to the dead letters.
+  var deadCount: int
   var hadControlBeforeDequeue: bool
   var lastDequeued: DequeueResult
   var lastOverflowed: bool
   var lastAction: Action
-
-  pure def listToSet(xs: List[int]): Set[int] =
-    xs.foldl(Set(), (acc, x) => acc.union(Set(x)))
-
-  pure def entryIds(xs: List[{ kind: MsgKind, id: int }]): Set[int] =
-    xs.foldl(Set(), (acc, e) => acc.union(Set(e.id)))
-
-  pure def idsOfKind(xs: List[{ kind: MsgKind, id: int }], target: MsgKind): List[int] =
-    xs.foldl(List(), (acc, e) => if (e.kind == target) acc.append(e.id) else acc)
-
-  pure def isStrictlyIncreasing(xs: List[int]): bool =
-    xs.indices().forall(i => i == 0 or xs[i - 1] < xs[i])
-
-  pure def hasNoDuplicates(xs: List[int]): bool =
-    xs.length() == listToSet(xs).size()
 
   pure def totalQueued(cq: List[int], nq: List[int]): int =
     cq.length() + nq.length()
@@ -45,8 +37,11 @@ module control_aware_mailbox {
     controlQueue' = List(),
     normalQueue' = List(),
     nextId' = 1,
-    dequeued' = List(),
-    deadLetters' = List(),
+    dequeuedCount' = 0,
+    lastControlOut' = 0,
+    lastNormalOut' = 0,
+    fifoBroken' = { control: false, normal: false },
+    deadCount' = 0,
     hadControlBeforeDequeue' = false,
     lastDequeued' = NoMsg,
     lastOverflowed' = false,
@@ -58,31 +53,54 @@ module control_aware_mailbox {
     controlQueue' = List(),
     normalQueue' = List(),
     nextId' = 1,
-    dequeued' = List(),
-    deadLetters' = List(),
+    dequeuedCount' = 0,
+    lastControlOut' = 0,
+    lastNormalOut' = 0,
+    fifoBroken' = { control: false, normal: false },
+    deadCount' = 0,
     hadControlBeforeDequeue' = false,
     lastDequeued' = NoMsg,
     lastOverflowed' = false,
     lastAction' = Init,
   }
 
+  // What left the queue stays as it was.
+  action keepOut = all {
+    dequeuedCount' = dequeuedCount,
+    lastControlOut' = lastControlOut,
+    lastNormalOut' = lastNormalOut,
+    fifoBroken' = fifoBroken,
+  }
+
+  // One message leaves the queue: `id` of `kind`.
+  action takeOut(kind: MsgKind, id: int): bool = all {
+    dequeuedCount' = dequeuedCount + 1,
+    lastControlOut' = if (kind == Control) id else lastControlOut,
+    lastNormalOut' = if (kind == Normal) id else lastNormalOut,
+    fifoBroken' = {
+      control: fifoBroken.control or (kind == Control and id <= lastControlOut),
+      normal: fifoBroken.normal or (kind == Normal and id <= lastNormalOut),
+    },
+    lastDequeued' = Got({ kind: kind, id: id }),
+  }
+
   action enqueueControl = all {
     nextId <= MAX_ID,
     bounded' = bounded,
     nextId' = nextId + 1,
-    dequeued' = dequeued,
+    keepOut,
     hadControlBeforeDequeue' = false,
     lastDequeued' = NoMsg,
     lastAction' = EnqueueControl,
     if (not(bounded) or totalQueued(controlQueue, normalQueue) < CAP) all {
       controlQueue' = controlQueue.append(nextId),
       normalQueue' = normalQueue,
-      deadLetters' = deadLetters,
+      deadCount' = deadCount,
       lastOverflowed' = false,
     } else all {
       controlQueue' = controlQueue,
       normalQueue' = normalQueue,
-      deadLetters' = deadLetters.append({ kind: Control, id: nextId }),
+      deadCount' = deadCount + 1,
       lastOverflowed' = true,
     },
   }
@@ -91,19 +109,19 @@ module control_aware_mailbox {
     nextId <= MAX_ID,
     bounded' = bounded,
     nextId' = nextId + 1,
-    dequeued' = dequeued,
+    keepOut,
     hadControlBeforeDequeue' = false,
     lastDequeued' = NoMsg,
     lastAction' = EnqueueNormal,
     if (not(bounded) or totalQueued(controlQueue, normalQueue) < CAP) all {
       controlQueue' = controlQueue,
       normalQueue' = normalQueue.append(nextId),
-      deadLetters' = deadLetters,
+      deadCount' = deadCount,
       lastOverflowed' = false,
     } else all {
       controlQueue' = controlQueue,
       normalQueue' = normalQueue,
-      deadLetters' = deadLetters.append({ kind: Normal, id: nextId }),
+      deadCount' = deadCount + 1,
       lastOverflowed' = true,
     },
   }
@@ -111,24 +129,22 @@ module control_aware_mailbox {
   action dequeue = all {
     bounded' = bounded,
     nextId' = nextId,
-    deadLetters' = deadLetters,
+    deadCount' = deadCount,
     hadControlBeforeDequeue' = controlQueue.length() > 0,
     lastOverflowed' = false,
     lastAction' = Dequeue,
     if (controlQueue.length() > 0) all {
       controlQueue' = controlQueue.tail(),
       normalQueue' = normalQueue,
-      dequeued' = dequeued.append({ kind: Control, id: controlQueue.head() }),
-      lastDequeued' = Got({ kind: Control, id: controlQueue.head() }),
+      takeOut(Control, controlQueue.head()),
     } else if (normalQueue.length() > 0) all {
       controlQueue' = controlQueue,
       normalQueue' = normalQueue.tail(),
-      dequeued' = dequeued.append({ kind: Normal, id: normalQueue.head() }),
-      lastDequeued' = Got({ kind: Normal, id: normalQueue.head() }),
+      takeOut(Normal, normalQueue.head()),
     } else all {
       controlQueue' = controlQueue,
       normalQueue' = normalQueue,
-      dequeued' = dequeued,
+      keepOut,
       lastDequeued' = NoMsg,
     },
   }
@@ -138,12 +154,11 @@ module control_aware_mailbox {
     normalQueue.length() > 0,
     bounded' = bounded,
     nextId' = nextId,
-    deadLetters' = deadLetters,
+    deadCount' = deadCount,
     hadControlBeforeDequeue' = controlQueue.length() > 0,
     controlQueue' = controlQueue,
     normalQueue' = normalQueue.tail(),
-    dequeued' = dequeued.append({ kind: Normal, id: normalQueue.head() }),
-    lastDequeued' = Got({ kind: Normal, id: normalQueue.head() }),
+    takeOut(Normal, normalQueue.head()),
     lastOverflowed' = false,
     lastAction' = Dequeue,
   }
@@ -155,8 +170,8 @@ module control_aware_mailbox {
     nextId' = nextId + 1,
     controlQueue' = controlQueue.append(nextId),
     normalQueue' = normalQueue,
-    dequeued' = dequeued,
-    deadLetters' = deadLetters,
+    keepOut,
+    deadCount' = deadCount,
     hadControlBeforeDequeue' = false,
     lastDequeued' = NoMsg,
     lastOverflowed' = false,
@@ -168,12 +183,11 @@ module control_aware_mailbox {
     controlQueue.length() >= 2,
     bounded' = bounded,
     nextId' = nextId,
-    deadLetters' = deadLetters,
+    deadCount' = deadCount,
     hadControlBeforeDequeue' = true,
     controlQueue' = controlQueue.slice(0, controlQueue.length() - 1),
     normalQueue' = normalQueue,
-    dequeued' = dequeued.append({ kind: Control, id: controlQueue[controlQueue.length() - 1] }),
-    lastDequeued' = Got({ kind: Control, id: controlQueue[controlQueue.length() - 1] }),
+    takeOut(Control, controlQueue[controlQueue.length() - 1]),
     lastOverflowed' = false,
     lastAction' = Dequeue,
   }
@@ -193,30 +207,23 @@ module control_aware_mailbox {
       | NoMsg => false
     }
 
-  val controlFifoPreserved =
-    isStrictlyIncreasing(idsOfKind(dequeued, Control))
+  val controlFifoPreserved = not(fifoBroken.control)
 
-  val normalFifoPreserved =
-    isStrictlyIncreasing(idsOfKind(dequeued, Normal))
+  val normalFifoPreserved = not(fifoBroken.normal)
 
-  val noMessageLostOrDuplicated = {
-    val cqIds = listToSet(controlQueue)
-    val nqIds = listToSet(normalQueue)
-    val dqIds = entryIds(dequeued)
-    val dlIds = entryIds(deadLetters)
-    val produced = if (nextId <= 1) Set() else 1.to(nextId - 1)
-    hasNoDuplicates(controlQueue)
-      and hasNoDuplicates(normalQueue)
-      and dequeued.length() == dqIds.size()
-      and deadLetters.length() == dlIds.size()
-      and cqIds.intersect(nqIds) == Set()
-      and cqIds.intersect(dqIds) == Set()
-      and cqIds.intersect(dlIds) == Set()
-      and nqIds.intersect(dqIds) == Set()
-      and nqIds.intersect(dlIds) == Set()
-      and dqIds.intersect(dlIds) == Set()
-      and cqIds.union(nqIds).union(dqIds).union(dlIds) == produced
-  }
+  // Every message sent is in exactly one place: a queue, dequeued, or the
+  // dead letters. Each queue holds its numbers in the order they were sent
+  // (so none twice) and none from the future, and the counts add up. The
+  // queues are checked by index, not through sets, to keep Apalache's full
+  // check within its limit.
+  pure def ascendingBelow(xs: List[int], bound: int): bool =
+    xs.indices().forall(i => 1 <= xs[i] and xs[i] < bound and (i == 0 or xs[i - 1] < xs[i]))
+
+  val noMessageLostOrDuplicated =
+    ascendingBelow(controlQueue, nextId)
+      and ascendingBelow(normalQueue, nextId)
+      and controlQueue.indices().forall(i => normalQueue.indices().forall(j => controlQueue[i] != normalQueue[j]))
+      and controlQueue.length() + normalQueue.length() + dequeuedCount + deadCount == nextId - 1
 
   val invariant =
     sizeWithinCapacity
@@ -245,12 +252,25 @@ module control_aware_mailbox {
     .then(dequeue)
     .expect(lastDequeued == NoMsg and invariant)
 
+  // Two control messages around a normal one: control messages leave first,
+  // in the order they came (Mailbox.scala:897-916, one FIFO per kind).
+  run controlFifoTest = init
+    .then(enqueueControl)
+    .then(enqueueNormal)
+    .then(enqueueControl)
+    .then(dequeue)
+    .expect(lastDequeued == Got({ kind: Control, id: 1 }) and invariant)
+    .then(dequeue)
+    .expect(lastDequeued == Got({ kind: Control, id: 3 }) and invariant)
+    .then(dequeue)
+    .expect(lastDequeued == Got({ kind: Normal, id: 2 }) and invariant)
+
   run boundedOverflowToDeadLettersTest = init
     .then(enqueueNormal)
     .then(enqueueControl)
     .then(enqueueNormal)
     .then(enqueueControl)
-    .expect(lastOverflowed and deadLetters.length() == 1 and invariant)
+    .expect(lastOverflowed and deadCount == 1 and invariant)
     .then(dequeue)
     .expect(lastDequeued == Got({ kind: Control, id: 2 }) and invariant)
     .then(enqueueControl)

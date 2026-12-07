@@ -25,3 +25,26 @@
 
 - `quint-verify/control_aware_mailbox.json`（1 件 1 ファイル）
 - `quint-verify/balancing_mailbox.json`（1 件 1 ファイル）
+
+## 見直しと MBT への接続（claude / claude-opus-5-5）
+
+### balancing_mailbox.qnt はこの PR に入れない
+
+fraktor には、共有のキューを複数のアクターが消費する実装がまだありません（`DispatcherKind::Balancing` は設定の検査で名前を見るだけ、#258）。オーナーの決め「.qnt と MBT は 1:1」により、再生の相手が無い `balancing_mailbox.qnt` と `quint-verify/balancing_mailbox.json` はこの PR から外しました。Neon のコミット 1c65b6a48 に残っており、#258 の実装の PR で再生と一緒に入れます（#258・#1547 にその旨を書いた）。上の「方針」の2は、その PR で扱います。
+
+### control_aware_mailbox.qnt の見直し（quint-modeling の手順）
+
+- **恒真でないか**：不変条件ごとに、壊した版を変異として作り（下の表）、どれも `quint run --invariant=invariant`（seed 0x1547、5000 本×20 手）で違反することを確かめた。元の仕様は同じ条件で違反しない。
+- **本番の関数との対応**：fraktor の `BoundedControlAwareQueue`・`ControlAwareQueue`（`crates/fraktor-actor-kernel/src/kernel/dispatch/`）は、制御と通常の2本の `VecDeque` を持ち、`dequeue` は制御を先に取り、有界は2本の合計で容量を見て、満杯なら `Err` で返す（その上の mailbox が dead letters に送る）。原典の有界版は `pushTimeOut` だけ待ってから dead letters に送るが、モデルは待ちを持たない。
+- **足した run**：`controlFifoTest`。既存の run は制御メッセージを1通しか積まないので、制御メッセージの中の順を配送で見分けられなかった。
+- **検査の大きさ**：元の形では、Apalache の深い検査（10 手）が約190秒かかり、上限の90秒を超えた。そこで段数を下げる前に状態の持ち方を見直した。取り出した記録と dead letters を、伸びるリストから数と最後の番号に替えた。「失わない・二重にしない」の検査を、集合ではなく添字で書いた。`MAX_ID` を 7 から 5 にした。`1.to(nextId - 1)` は Apalache が受け付けない範囲なので、定数の範囲に替えた。それでも 10 手は約84秒、9 手は約39秒なので、`full_max_steps` を 9 にした。キューをリストでない形で持って 10 手に戻す作業は #1691 で追う。
+
+### Rust の再生
+
+`crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_mailbox_mbt_test.rs`（`message_queue` の試験の下）が、`scripts/quint_fixtures/control_aware_mailbox.py` の fixture を、`init` は容量3の `BoundedControlAwareQueue`、`initUnbounded` は `ControlAwareQueue` で再生する。`Envelope` が kernel の中の型なので、kernel の試験として置いた（CI の kernel-no-std ジョブ）。各段で、取り出したメッセージ、最後の追加が拒まれたか、キューの数を比べる。正の run 4本が通る（バグの action を使う run 3本は外し、理由は `mbt-replays/control-aware-mailbox.json`）。
+
+| 変異 | 当てる run | 退ける段 |
+|:---|:---|:---|
+| `normal_before_control` | `priorityAndFifoTest`、`controlFifoTest` | 制御が待つ中の取り出しで、変異は通常、本物は制御 |
+| `control_exceeds_capacity` | `boundedOverflowToDeadLettersTest` | 満杯での制御の追加で、変異は受け入れ、本物は拒む |
+| `control_lifo` | `controlFifoTest` | 1通目の取り出しで、変異は 3、本物は 1 |
