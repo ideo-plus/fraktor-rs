@@ -37,9 +37,17 @@
 // its subscribers stay watched. A classifier that is not a subscriber is not
 // watched, so its stop changes nothing. Classifier 2 is the actor of
 // subscriber 3 (`SAME_ACTOR`), so subscriber 3's stop reaches both sides.
-// `watched` follows the port: a subscriber is watched from its first
-// subscription until its last pair goes through `unsubscribe` or it is
-// dissociated.
+// `watched` follows the original (Issue #1641): every new pair registers the
+// subscriber and every pair `unsubscribe` removes unregisters it, whatever
+// pairs it still holds (event/EventBus.scala:366-383 and :419-430,
+// event/ActorClassificationUnsubscriber.scala:44-61), so a subscriber is
+// watched from a subscription until its next removed pair or its
+// dissociation. A subscriber that stops while not watched keeps its pairs, as
+// the original does after a partial `unsubscribe`.
+//
+// Broken shape before #1641: the bus stopped watching only when the last pair
+// of the subscriber went, so a subscriber that stopped after a partial
+// `unsubscribe` was dissociated.
 //
 // Broken shape before #1596: the bus dropped only the pairs that name the
 // stopped actor as a subscriber and kept its set as a classifier.
@@ -54,6 +62,7 @@ module actor_event_bus_order {
   var stopped: Set[int]
   var watched: Set[int]
   var lastDissociated: Set[int]
+  var lastUnsubscribed: Set[int]
   var lastAction: str
 
   pure def recipients(m: Set[(int, int)], c: int): Set[int] = m.filter(p => p._1 == c).map(p => p._2)
@@ -73,6 +82,7 @@ module actor_event_bus_order {
     stopped' = Set(),
     watched' = Set(),
     lastDissociated' = Set(),
+    lastUnsubscribed' = Set(),
     lastAction' = "init",
   }
 
@@ -83,9 +93,15 @@ module actor_event_bus_order {
       b.union(held.filter(x => x < s).map(x => (c, x, s))).union(held.filter(x => x > s).map(x => (c, s, x)))
 
   // `subscribe(s, c)`: the classifier's TreeSet keeps `s` at its place. A
-  // subscriber that has stopped is dissociated at once.
+  // subscriber that has stopped is dissociated at once when the pair is new;
+  // a pair the table holds answers `false` and registers nothing.
   action subscribe(s: int, c: int): bool = all {
-    if (stopped.contains(s)) all {
+    if (members.contains((c, s))) all {
+      members' = members,
+      before' = before,
+      watched' = watched,
+      lastDissociated' = Set(),
+    } else if (stopped.contains(s)) all {
       members' = dissociateMembers(members, s),
       before' = dissociateBefore(before, s),
       watched' = watched,
@@ -97,21 +113,31 @@ module actor_event_bus_order {
       lastDissociated' = Set(),
     },
     stopped' = stopped,
+    lastUnsubscribed' = Set(),
     lastAction' = "subscribe",
   }
 
   // `unsubscribe(s, c)`: the classifier's TreeSet drops `s`, if present.
-  action unsubscribe(s: int, c: int): bool = all {
+  // `unsubscribe(s, c)`: a removed pair unwatches `s` whatever pairs it
+  // still holds.
+  action unsubscribeWith(s: int, c: int, lastOnly: bool, label: str): bool = all {
     val rest = members.exclude(Set((c, s)))
+    val unwatches = members.contains((c, s)) and (not(lastOnly) or rest.forall(p => p._2 != s))
     all {
       members' = rest,
-      watched' = if (members.contains((c, s)) and rest.forall(p => p._2 != s)) watched.exclude(Set(s)) else watched,
+      watched' = if (unwatches) watched.exclude(Set(s)) else watched,
+      lastUnsubscribed' = if (members.contains((c, s))) Set(s) else Set(),
     },
     before' = before.filter(p => not(p._1 == c and (p._2 == s or p._3 == s))),
     stopped' = stopped,
     lastDissociated' = Set(),
-    lastAction' = "unsubscribe",
+    lastAction' = label,
   }
+
+  action unsubscribe(s: int, c: int): bool = unsubscribeWith(s, c, false, "unsubscribe")
+
+  // The broken shape of #1641: only the last pair of `s` unwatches it.
+  action bugUnsubscribeKeepsWatch(s: int, c: int): bool = unsubscribeWith(s, c, true, "bugUnsubscribeKeepsWatch")
 
   // `stop(s)`: a watched subscriber is dissociated on both sides; one that is
   // not watched leaves the table as it is.
@@ -129,6 +155,7 @@ module actor_event_bus_order {
       watched' = watched,
       lastDissociated' = Set(),
     },
+    lastUnsubscribed' = Set(),
     lastAction' = label,
   }
 
@@ -145,6 +172,7 @@ module actor_event_bus_order {
     watched' = watched.union(Set(s)),
     stopped' = stopped,
     lastDissociated' = Set(),
+    lastUnsubscribed' = Set(),
     lastAction' = "bugSubscribe",
   }
 
@@ -160,6 +188,12 @@ module actor_event_bus_order {
     any { bugSubscribe(s, c), unsubscribe(s, c) }
   }
 
+  action stepBugUnsubscribeKeepsWatch = {
+    nondet s = SUBSCRIBERS.oneOf()
+    nondet c = CLASSIFIERS.oneOf()
+    any { subscribe(s, c), bugUnsubscribeKeepsWatch(s, c), stop(s) }
+  }
+
   action stepBugStopKeepsClassifier = {
     nondet s = SUBSCRIBERS.oneOf()
     nondet c = CLASSIFIERS.oneOf()
@@ -173,7 +207,11 @@ module actor_event_bus_order {
   val dissociatedOnBothSides =
     lastDissociated.forall(s => members.forall(p => p._2 != s and not(classifiersOf(s).contains(p._1))))
 
-  val invariant = publishFollowsTheOrder and dissociatedOnBothSides
+  // A subscriber that `unsubscribe` removed a pair of in the last step is not
+  // watched.
+  val unsubscribeUnwatches = lastUnsubscribed.forall(s => not(watched.contains(s)))
+
+  val invariant = publishFollowsTheOrder and dissociatedOnBothSides and unsubscribeUnwatches
 
   // Reachability witnesses.
   val sawSubscribe = lastAction == "subscribe"
@@ -181,6 +219,7 @@ module actor_event_bus_order {
   val sawTwoClassifiersInUse = CLASSIFIERS.forall(c => recipients(members, c).size() >= 2)
   val sawStop = lastAction == "stop"
   val sawDissociatedClassifier = lastDissociated.exists(s => classifiersOf(s).size() > 0)
+  val sawStoppedSubscriberKept = members.exists(p => stopped.contains(p._2))
 
   // Positive scenario: subscriptions against the order are delivered in the
   // order, a second subscription adds nothing, and the two classifiers keep
@@ -256,4 +295,28 @@ module actor_event_bus_order {
       .then(subscribe(3, 1))
       .then(bugStopKeepsClassifier(3))
       .expect(members == Set((2, 0)) and not(dissociatedOnBothSides) and not(invariant))
+
+  // #1641: a partial `unsubscribe` unwatches the subscriber, so its stop keeps
+  // the other pair, a second `subscribe` of that pair answers `false`, and
+  // `unsubscribe` of it still removes it.
+  run partialUnsubscribeUnwatchesTest =
+    init
+      .then(subscribe(0, 1))
+      .then(subscribe(0, 2))
+      .then(unsubscribe(0, 1))
+      .expect(members == Set((2, 0)) and watched == Set() and invariant)
+      .then(stop(0))
+      .expect(members == Set((2, 0)) and lastDissociated == Set() and invariant)
+      .then(subscribe(0, 2))
+      .expect(members == Set((2, 0)) and invariant)
+      .then(unsubscribe(0, 2))
+      .expect(members == Set() and invariant)
+
+  // Negative control of #1641: the watch stays until the last pair goes.
+  run bugUnsubscribeKeepsWatchBreaksTheInvariantTest =
+    init
+      .then(subscribe(0, 1))
+      .then(subscribe(0, 2))
+      .then(bugUnsubscribeKeepsWatch(0, 1))
+      .expect(watched == Set(0) and not(unsubscribeUnwatches) and not(invariant))
 }

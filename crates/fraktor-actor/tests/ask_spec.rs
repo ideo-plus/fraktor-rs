@@ -23,8 +23,9 @@
 use core::any::type_name;
 use core::time::Duration;
 
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorIdentity, Identify, Props};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::timeout::Timeout;
@@ -179,6 +180,149 @@ fn work_for_actor_selection() {
 
   let identity = reply.downcast_ref::<ActorIdentity>().expect("an ActorIdentity");
   assert_eq!(identity.actor_ref(), Some(&echo));
+  spec.terminate();
+}
+
+enum ReplySelectionMode {
+  SenderPath,
+  TempWildcard,
+  TempParentRelative,
+  MissingSibling,
+  MissingGrandchild,
+}
+
+struct SelectionReplyActor {
+  mode: ReplySelectionMode,
+}
+
+impl Actor for SelectionReplyActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let text = message.downcast_ref::<&'static str>().copied().unwrap_or_default();
+    let sender_path = context.sender().path();
+    let selection = match self.mode {
+      | ReplySelectionMode::SenderPath => context.actor_selection(&sender_path),
+      | ReplySelectionMode::TempWildcard => context.actor_selection_from_string("/temp/*"),
+      | ReplySelectionMode::TempParentRelative => {
+        let name = sender_path.name().to_string();
+        let parent = sender_path.parent();
+        context.actor_selection(&parent.with_child("..").with_child("temp").with_child(&name))
+      },
+      | ReplySelectionMode::MissingSibling => {
+        let parent = sender_path.parent();
+        context.actor_selection(&parent.with_child("missing"))
+      },
+      | ReplySelectionMode::MissingGrandchild => context.actor_selection(&sender_path.with_child("missing")),
+    };
+    selection.tell(text, context.self_ref());
+  }
+}
+
+fn selection_reply_props(mode: ReplySelectionMode) -> Props {
+  Props::new(move || SelectionReplyActor {
+    mode: match mode {
+      | ReplySelectionMode::SenderPath => ReplySelectionMode::SenderPath,
+      | ReplySelectionMode::TempWildcard => ReplySelectionMode::TempWildcard,
+      | ReplySelectionMode::TempParentRelative => ReplySelectionMode::TempParentRelative,
+      | ReplySelectionMode::MissingSibling => ReplySelectionMode::MissingSibling,
+      | ReplySelectionMode::MissingGrandchild => ReplySelectionMode::MissingGrandchild,
+    },
+  })
+}
+
+fn expect_dead_letter(probe: &mut TestProbe) {
+  let found = probe.fish_for_message(Duration::from_millis(200), |msg| msg.downcast_ref::<DeadLetter>().is_some());
+  assert!(found.downcast_ref::<DeadLetter>().is_some(), "expected a DeadLetter");
+}
+
+// AskSpec.scala L138
+#[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1648"]
+fn work_when_reply_uses_actor_selection() {
+  let mut spec = FraktorSpec::new("AskSpecReplySelection");
+  let mut dead_listener = TestProbe::new(spec.system_mut());
+  let _ = spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let echo = spec
+    .system_mut()
+    .actor_of_named(selection_reply_props(ReplySelectionMode::SenderPath), "select-echo2")
+    .expect("spawn select-echo2");
+
+  let future = echo.ask_with_timeout("hi", five_seconds());
+
+  let reply = future.try_await_result(Duration::from_secs(1)).expect("reply via actor selection");
+  assert_eq!(reply.downcast_ref::<&str>(), Some(&"hi"));
+  dead_listener.expect_no_message(Duration::from_millis(200));
+  spec.terminate();
+}
+
+// AskSpec.scala L153
+#[test]
+fn throw_ask_timeout_exception_on_using_wildcard() {
+  let mut spec = FraktorSpec::new("AskSpecWildcard");
+  let mut dead_listener = TestProbe::new(spec.system_mut());
+  let _ = spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let echo = spec
+    .system_mut()
+    .actor_of_named(selection_reply_props(ReplySelectionMode::TempWildcard), "select-echo3")
+    .expect("spawn select-echo3");
+
+  let future = echo.ask_with_timeout("hi", half_second());
+
+  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  expect_dead_letter(&mut dead_listener);
+  spec.terminate();
+}
+
+// AskSpec.scala L169
+#[test]
+fn throw_ask_timeout_exception_on_using_parent_dots() {
+  let mut spec = FraktorSpec::new("AskSpecParentDots");
+  let mut dead_listener = TestProbe::new(spec.system_mut());
+  let _ = spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let echo = spec
+    .system_mut()
+    .actor_of_named(selection_reply_props(ReplySelectionMode::TempParentRelative), "select-echo4")
+    .expect("spawn select-echo4");
+
+  let future = echo.ask_with_timeout("hi", half_second());
+
+  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  expect_dead_letter(&mut dead_listener);
+  spec.terminate();
+}
+
+// AskSpec.scala L190
+#[test]
+fn send_to_dead_letter_when_child_does_not_exist() {
+  let mut spec = FraktorSpec::new("AskSpecMissingChild");
+  let mut dead_listener = TestProbe::new(spec.system_mut());
+  let _ = spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let echo = spec
+    .system_mut()
+    .actor_of_named(selection_reply_props(ReplySelectionMode::MissingSibling), "select-echo5")
+    .expect("spawn select-echo5");
+
+  let future = echo.ask_with_timeout("hi", half_second());
+
+  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  expect_dead_letter(&mut dead_listener);
+  spec.terminate();
+}
+
+// AskSpec.scala L209
+#[test]
+fn send_dead_letter_when_answering_to_grandchild() {
+  let mut spec = FraktorSpec::new("AskSpecGrandchild");
+  let mut dead_listener = TestProbe::new(spec.system_mut());
+  let _ = spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let echo = spec
+    .system_mut()
+    .actor_of_named(selection_reply_props(ReplySelectionMode::MissingGrandchild), "select-echo6")
+    .expect("spawn select-echo6");
+
+  let future = echo.ask_with_timeout("hi", half_second());
+
+  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  expect_dead_letter(&mut dead_listener);
   spec.terminate();
 }
 

@@ -16,11 +16,14 @@
 
 //! The logger that publishes a formatted log event.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use core::fmt;
 
+use crate::kernel::actor::logging::default_logging_filter::DefaultLoggingFilter;
+use crate::kernel::actor::logging::logging_filter::LoggingFilter;
 use crate::kernel::actor::logging::{
   empty_mdc, ActorLogClass, Debug, Error, Info, LogClass, LogEvent, LogLevel, Mdc, Warning,
 };
@@ -67,6 +70,7 @@ pub struct LogPublisher {
   /// reads when it logs; `None` until the publisher is bound to an actor. Only
   /// the bound publisher itself writes it: a clone does not share it.
   actor_mdc: Option<Arc<spin::Mutex<Mdc>>>,
+  filter: Option<Arc<dyn LoggingFilter>>,
 }
 
 impl Clone for LogPublisher {
@@ -83,6 +87,7 @@ impl Clone for LogPublisher {
       actor_log_class: self.actor_log_class,
       mdc: self.mdc.clone(),
       actor_mdc: None,
+      filter: self.filter.clone(),
     }
   }
 }
@@ -97,7 +102,11 @@ impl LogPublisher {
   /// Borrows the stream to obtain a weak reference to its subscription table.
   /// Calls to [`Self::log`] and [`Self::error`] deliver events while the stream
   /// or another strong owner keeps that table alive.
+  ///
+  /// Mirrors `Logging(bus, logSource)`, whose `BusLogging` asks a
+  /// `DefaultLoggingFilter` over the bus's level, not the system's filter.
   pub fn new(event_stream: &EventStream, log_source: &str, log_class: LogClass) -> Self {
+    let filter: Box<dyn LoggingFilter> = Box::new(DefaultLoggingFilter::new(event_stream));
     Self {
       bus: event_stream.downgrade(),
       log_source: log_source.to_string(),
@@ -105,6 +114,7 @@ impl LogPublisher {
       actor_log_class: None,
       mdc: empty_mdc(),
       actor_mdc: None,
+      filter: Some(Arc::from(filter)),
     }
   }
 
@@ -120,13 +130,16 @@ impl LogPublisher {
       actor_log_class: None,
       mdc: empty_mdc(),
       actor_mdc: None,
+      filter: None,
     }
   }
 
   /// Binds the publisher to `event_stream` with the actor's path and concrete type.
   ///
   /// The numeric class is the one the executor gives the events an actor raises.
-  /// A system without a stream leaves the publisher unbound.
+  /// A system without a stream leaves the publisher unbound. A bound publisher
+  /// asks the system's logging filter, as `Logging(actor)` passes
+  /// `system.logFilter` to its `BusLogging`.
   pub(crate) fn bind_to_actor(
     &mut self,
     event_stream: Option<&EventStream>,
@@ -135,6 +148,7 @@ impl LogPublisher {
   ) {
     if let Some(event_stream) = event_stream {
       self.bus = event_stream.downgrade();
+      self.filter = Some(event_stream.logging_filter());
     }
     self.log_source = log_source.to_string();
     self.log_class = LogClass::new(ACTOR_LOG_CLASS);
@@ -189,10 +203,11 @@ impl LogPublisher {
   /// as written. More arguments append ` WARNING arguments left: <n>` after the
   /// formatted text, where `<n>` is the number of arguments that were not
   /// consumed.
+  ///
+  /// Like Pekko's `LoggingAdapter`, it publishes nothing, and formats nothing,
+  /// when the filter turns `level` down for this source.
   pub fn log<A: fmt::Display>(&self, level: LogLevel, template: &str, args: &[A]) {
-    // `OFF` is never enabled, so nothing is formatted, as
-    // `LoggingAdapter.isEnabled` answers `false` for it before `log` formats.
-    if level == LogLevel::Off {
+    if !self.is_enabled(level) {
       return;
     }
     let message = format_template(template, args);
@@ -230,11 +245,48 @@ impl LogPublisher {
     C: fmt::Debug + fmt::Display + Send + Sync + 'static,
     A: fmt::Display,
   {
+    if !self.is_error_enabled() {
+      return;
+    }
     let message = format_template(template, args);
     let mdc = self.mdc.clone();
     let event = Error::with_shared_cause(cause, self.log_source.clone(), self.log_class.value(), &message)
       .with_diagnostics(mdc, self.actor_log_class);
     self.publish(event);
+  }
+
+  /// Whether an event of `level` from this publisher is published.
+  ///
+  /// Mirrors `LoggingAdapter.isEnabled(level)`, which answers `false` for
+  /// `OffLevel`, the level no event has.
+  pub fn is_enabled(&self, level: LogLevel) -> bool {
+    match level {
+      | LogLevel::Off => false,
+      | LogLevel::Error => self.is_error_enabled(),
+      | LogLevel::Warning => self.is_warning_enabled(),
+      | LogLevel::Info => self.is_info_enabled(),
+      | LogLevel::Debug => self.is_debug_enabled(),
+    }
+  }
+
+  /// Mirrors `LoggingAdapter.isErrorEnabled`.
+  pub fn is_error_enabled(&self) -> bool {
+    self.filter.as_ref().is_none_or(|filter| filter.is_error_enabled(self.actor_log_class, &self.log_source))
+  }
+
+  /// Mirrors `LoggingAdapter.isWarningEnabled`.
+  pub fn is_warning_enabled(&self) -> bool {
+    self.filter.as_ref().is_none_or(|filter| filter.is_warning_enabled(self.actor_log_class, &self.log_source))
+  }
+
+  /// Mirrors `LoggingAdapter.isInfoEnabled`.
+  pub fn is_info_enabled(&self) -> bool {
+    self.filter.as_ref().is_none_or(|filter| filter.is_info_enabled(self.actor_log_class, &self.log_source))
+  }
+
+  /// Mirrors `LoggingAdapter.isDebugEnabled`.
+  pub fn is_debug_enabled(&self) -> bool {
+    self.filter.as_ref().is_none_or(|filter| filter.is_debug_enabled(self.actor_log_class, &self.log_source))
   }
 
   fn publish<E: LogEvent + Send + Sync + 'static>(&self, event: E) {

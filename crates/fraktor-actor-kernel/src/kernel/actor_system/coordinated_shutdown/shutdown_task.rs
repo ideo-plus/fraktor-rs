@@ -24,7 +24,8 @@ use core::pin::Pin;
 
 use crate::kernel::actor_system::coordinated_shutdown::task_registry::TaskRegistry;
 use crate::kernel::scheduler::Cancellable;
-use crate::kernel::sync::Weak;
+use crate::kernel::sync::{LockCell, Weak};
+use fraktor_actor_port::sync::RawLock;
 
 /// The work a task returns: it ends with success or with the error the
 /// phase recovers from or fails with.
@@ -51,13 +52,19 @@ enum TaskState {
 pub(crate) struct ShutdownTask {
   phase: String,
   name: String,
-  state: spin::Mutex<TaskState>,
+  state: LockCell<TaskState>,
   registry: Weak<TaskRegistry>,
 }
 
 impl ShutdownTask {
-  pub(crate) fn new(phase: String, name: String, factory: TaskFactory, registry: Weak<TaskRegistry>) -> Self {
-    Self { phase, name, state: spin::Mutex::new(TaskState::Pending(factory)), registry }
+  pub(crate) fn new(
+    phase: String,
+    name: String,
+    factory: TaskFactory,
+    lock: Box<dyn RawLock>,
+    registry: Weak<TaskRegistry>,
+  ) -> Self {
+    Self { phase, name, state: LockCell::new(lock, "ShutdownTask::state", TaskState::Pending(factory)), registry }
   }
 
   pub(crate) fn phase(&self) -> &str {
@@ -71,15 +78,14 @@ impl ShutdownTask {
   /// Marks the task running and returns its function, unless it was
   /// cancelled or has started already.
   pub(crate) fn start(&self) -> Option<TaskFactory> {
-    let mut state = self.state.lock();
-    match core::mem::replace(&mut *state, TaskState::Running) {
+    self.state.with(|state| match core::mem::replace(state, TaskState::Running) {
       | TaskState::Pending(factory) => Some(factory),
       | TaskState::Cancelled => {
         *state = TaskState::Cancelled;
         None
       },
       | TaskState::Running => None,
-    }
+    })
   }
 }
 
@@ -92,17 +98,14 @@ impl Cancellable for ShutdownTask {
   /// [`Cancellable::cancel`] promises `false`. A task that has started
   /// answers `false`.
   fn cancel(&self) -> bool {
-    let (cancelled, factory) = {
-      let mut state = self.state.lock();
-      match core::mem::replace(&mut *state, TaskState::Cancelled) {
-        | TaskState::Pending(factory) => (true, Some(factory)),
-        | TaskState::Cancelled => (true, None),
-        | TaskState::Running => {
-          *state = TaskState::Running;
-          (false, None)
-        },
-      }
-    };
+    let (cancelled, factory) = self.state.with(|state| match core::mem::replace(state, TaskState::Cancelled) {
+      | TaskState::Pending(factory) => (true, Some(factory)),
+      | TaskState::Cancelled => (true, None),
+      | TaskState::Running => {
+        *state = TaskState::Running;
+        (false, None)
+      },
+    });
     if factory.is_some() {
       if let Some(registry) = self.registry.upgrade() {
         registry.remove(self);
@@ -113,6 +116,6 @@ impl Cancellable for ShutdownTask {
   }
 
   fn is_cancelled(&self) -> bool {
-    matches!(*self.state.lock(), TaskState::Cancelled)
+    self.state.with(|state| matches!(state, TaskState::Cancelled))
   }
 }
