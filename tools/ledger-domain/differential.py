@@ -7,7 +7,8 @@ compares their verdicts.
 The Python side builds each node as the dict the ledger loader would give and
 calls rollup.not_built_problems, rollup.is_done, ledger_node_check._check_counts
 and check_needs.green_goals. The Rust side reads the same lines through
-`ledger-domain-verdicts`. Exits 1 on the first disagreement.
+`ledger-domain-verdicts`. Exits 1 on the first disagreement, and when the goal
+gate (rollup) and the ledger check (_check_counts) reject different records (#1611).
 """
 import argparse
 import collections
@@ -217,6 +218,32 @@ def python_verdict(line, root):
             f"done={int(rollup.is_done(node, root))} counts={codes(errors, COUNT_CODES)}")
 
 
+def record_rule_gaps(line, rollup_codes, count_codes):
+    """The record lists the goal gate and the ledger check judge differently (#1611).
+
+    Only a green node with integer counts and a not_built list is compared: there
+    rollup.mixed_not_built_problems reads each list record by record, and
+    _check_counts reads it through _approved_names. A list either rejects for an
+    invalid record or a repeated name must be rejected by the other too.
+    """
+    fields = dict(token.split("=", 1) for token in line.split())
+    if (fields["status"] != "green" or fields["cases"] != "map" or "green_ints" in count_codes
+            or not fields["not_built"].startswith("list:")):
+        return []
+    gaps = []
+    for kind, rollup_rejects, count_rejects in (
+            ("not_built", {"invalid_not_built", "not_built_duplicate"}, "not_built_unapproved"),
+            ("excluded", {"unapproved_excluded", "excluded_duplicate"}, "excluded_unapproved")):
+        if not fields[kind].startswith("list:"):
+            continue
+        by_rollup, by_counts = bool(rollup_codes & rollup_rejects), count_rejects in count_codes
+        if by_rollup and not by_counts:
+            gaps.append(f"rollup_only_rejects_{kind}")
+        if by_counts and not by_rollup:
+            gaps.append(f"counts_only_rejects_{kind}")
+    return gaps
+
+
 def python_goal(members, nodes, root):
     goal_nodes = [dict(node, goal="G", id=f"m{i}") for i, node in enumerate(nodes)]
     lineage = {f"m{i}": ["x"] for i, (_, ok) in enumerate(members) if not ok}
@@ -259,6 +286,7 @@ def main():
             return 1
     summary = collections.Counter()
     hits = collections.Counter()
+    gaps = collections.Counter()
     for line, want in zip(lines, expected):
         if not line.startswith("node"):
             summary["goal_complete" if want == "complete=1" else "goal_incomplete"] += 1
@@ -270,17 +298,16 @@ def main():
         hits.update(f"counts:{c}" for c in count_codes)
         summary["done" if fields["done"] == "1" else "not_done"] += 1
         summary["counts_clean" if not count_codes else "counts_problem"] += 1
-        green_mixed = " status=green " in f" {line} " and " not_built=list:" in f" {line} "
-        if green_mixed and "invalid_not_built" in rollup_codes and "not_built_unapproved" not in count_codes:
-            summary["rollup_only_rejects_not_built"] += 1
-        if green_mixed and "excluded_unapproved" in count_codes and "unapproved_excluded" not in rollup_codes:
-            summary["counts_only_rejects_excluded"] += 1
+        gaps.update(record_rule_gaps(line[len("node "):], rollup_codes, count_codes))
     missing = [f"rollup:{c}" for _, c in ROLLUP_CODES if not hits[f"rollup:{c}"]] + \
         [f"counts:{c}" for _, c in COUNT_CODES if not hits[f"counts:{c}"]]
     print(f"seed {args.seed}: {len(lines)} lines agree; {dict(sorted(summary.items()))}")
     print(f"  fewest hits per problem code: {sorted(hits.items(), key=lambda kv: kv[1])[:4]}")
     if missing:
         print(f"  no generated node reaches: {missing}")
+        return 1
+    if gaps:
+        print(f"  the goal gate and the ledger check judge records differently (#1611): {dict(sorted(gaps.items()))}")
         return 1
     return 0
 

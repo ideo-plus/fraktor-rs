@@ -21,15 +21,19 @@ use crate::kernel::actor::{ActorKilledException, DeadLetter, IllegalStateExcepti
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
-use crate::kernel::executor::{ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
+use crate::kernel::executor::{ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
 use crate::kernel::sync::{Arc, Weak};
 
-/// Hands a routee's outcome to the shared request of the scatter-gather.
+/// Hands a routee's outcome to the shared request of the scatter-gather, and
+/// lets go of the request once it has.
 struct GatherSink {
-  request: Arc<ScatterGatherRequest>,
+  request: spin::Mutex<Option<Arc<ScatterGatherRequest>>>,
+  /// The dead letters of the request's system, whose failure catcher guards
+  /// the notices.
+  dead_letters: ActorRef,
 }
 
 impl ReplySink for GatherSink {
@@ -39,16 +43,16 @@ impl ReplySink for GatherSink {
       | ReplyOutcome::TimedOut(cause) => Message::new(Status::failure(cause)),
       | ReplyOutcome::Stopped => Message::new(Status::failure(ActorKilledException::new("Stopped"))),
     };
-    self.request.complete_with(message, notify);
+    let request = self.request.lock().take();
+    match request {
+      | Some(request) => request.complete_with(message, notify),
+      | None => notify(),
+    }
   }
 
   fn guard(&self, notice: &mut dyn FnMut()) {
-    let catcher = self
-      .request
-      .dead_letters()
-      .dead_letters_owner()
-      .and_then(Weak::upgrade)
-      .and_then(|system| system.failure_catcher());
+    let catcher =
+      self.dead_letters.dead_letters_owner().and_then(Weak::upgrade).and_then(|system| system.failure_catcher());
     match catcher {
       | Some(catcher) => drop(catcher.run(notice)),
       | None => notice(),
@@ -56,14 +60,16 @@ impl ReplySink for GatherSink {
   }
 }
 
-/// Owned by the deadline until reply, expiry, or stop. The addresses held by
-/// the watch registrations only refer back to it weakly.
+/// The state of a routee's reply address. The address owns it, as a
+/// `PromiseActorRef` owns its promise, so it stays pending after the routee's
+/// system terminates; the deadline holds it too while it is armed. The
+/// addresses held by the watch registrations only refer back to it weakly.
 type PendingReply = TemporaryReply<GatherSink>;
 
 /// A routee's temporary reply address. Its ask completes independently of
 /// other routees' asks, even when the shared request already has a winner.
 pub(crate) struct ScatterGatherReply {
-  pending: Weak<PendingReply>,
+  pending: Arc<PendingReply>,
   system: Weak<SharedTables>,
   timeout_key: ScatterGatherTimeoutKey,
   dead_letters: ActorRef,
@@ -77,21 +83,18 @@ impl ScatterGatherReply {
     target: String,
     message_type: &'static str,
   ) -> Option<ActorRef> {
-    let pending = Arc::new(TemporaryReply::new(GatherSink { request: request.clone() }));
+    let sink =
+      GatherSink { request: spin::Mutex::new(Some(request.clone())), dead_letters: request.dead_letters().clone() };
+    let pending = Arc::new(TemporaryReply::new(sink));
     let expire = {
       let pending = pending.clone();
-      Box::new(move |end: ScatterGatherTimeoutEnd| match end {
-        | ScatterGatherTimeoutEnd::Expired => {
-          let millis = within.as_millis();
-          let cause = AskTimeoutException::new(format!(
-            "Ask timed out on [{target}] after [{millis} ms]. Message of type [{message_type}]. \
-             A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
-          ));
-          pending.finish(ReplyOutcome::TimedOut(cause));
-        },
-        | ScatterGatherTimeoutEnd::Closed => {
-          pending.stop();
-        },
+      Box::new(move || {
+        let millis = within.as_millis();
+        let cause = AskTimeoutException::new(format!(
+          "Ask timed out on [{target}] after [{millis} ms]. Message of type [{message_type}]. \
+           A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
+        ));
+        pending.finish(ReplyOutcome::TimedOut(cause));
       })
     };
     let Some(timeout_key) = system.arm_scatter_gather_timeout(within, expire) else {
@@ -99,15 +102,15 @@ impl ScatterGatherReply {
       request.complete(Message::new(Status::failure(cause)));
       return None;
     };
-    let dead_letters = request.dead_letters().clone();
+    let dead_letters = system.dead_letters();
     let id = next_actor_id();
     let path =
       ActorPath::from_root(dead_letters.path().root().clone()).with_child("temp").with_child(&format!("ask-${id}"));
-    let pending = Arc::downgrade(&pending);
+    let route_pending = Arc::downgrade(&pending);
     let boundary: Box<dyn ShardBoundary> =
-      Box::new(Self { pending: pending.clone(), system: Arc::downgrade(system), timeout_key, dead_letters });
+      Box::new(Self { pending, system: Arc::downgrade(system), timeout_key, dead_letters });
     let route: Box<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
-      Box::new(move |message, recipient| Self::route_system_message(&pending, message, recipient));
+      Box::new(move |message, recipient| Self::route_system_message(&route_pending, message, recipient));
     let route: SystemRoute = Arc::from(route);
     Some(ActorRef::for_temporary_reply(id, Arc::new(path), Arc::from(boundary), route))
   }
@@ -125,11 +128,13 @@ impl ScatterGatherReply {
 
   /// Takes the deadline off the system before a reply or a stop ends the
   /// address. A deadline that is due runs its expiry instead, and the address
-  /// has then ended as timed out.
-  fn disarm(&self) -> Option<Arc<PendingReply>> {
-    let pending = self.pending.upgrade()?;
-    let system = self.system.upgrade()?;
-    system.cancel_scatter_gather_timeout(self.timeout_key).then_some(pending)
+  /// has then ended as timed out. Once the routee's system is gone, its
+  /// deadline can no longer run, and the address ends here.
+  fn disarm(&self) -> Option<&PendingReply> {
+    match self.system.upgrade() {
+      | Some(system) => system.cancel_scatter_gather_timeout(self.timeout_key).then_some(&*self.pending),
+      | None => Some(&*self.pending),
+    }
   }
 }
 
