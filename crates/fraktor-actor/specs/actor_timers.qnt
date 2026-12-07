@@ -554,6 +554,19 @@ module actor_timers {
       .then(stopActor)
       .expect(invariant and w.delivered == List(Scheduled) and w.discarded == 0)
 
+  // Stash.scala:88-90: a restart of a stashing actor puts the stashed (unwrapped) timer
+  // message back at the front of the mailbox, so the new incarnation receives it.
+  run restartUnstashesStashedTimerMessageTest =
+    init
+      .then(enterStashing)
+      .then(startSingle("T", Scheduled))
+      .then(fireTimer("T"))
+      .then(deliverNext)
+      .then(triggerRestart)
+      .then(deliverNext)
+      .then(stopActor)
+      .expect(invariant and w.delivered == List(Scheduled) and w.preRestartLog == List({ timerActive: false, unwrapped: true }))
+
   // --- Negative controls (broken modes must violate `invariant`) ---
 
   run bugIgnoreOwnerViolatesInvariantTest =

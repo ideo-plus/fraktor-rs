@@ -100,7 +100,7 @@
 - メールボックス上限：`MAX_MAILBOX = 4`
 - `quint typecheck`・`quint test --main=actor_timers`（全 18 run：正 11＋負 7）・`quint run --main=actor_timers --invariant=invariant --max-samples=2000 --max-steps=20` を `heavy-queue` で実行して検証。
   - 実行結果：`quint typecheck` 通過、`quint test` 18 passing (426ms)、`quint run` `[ok] No violation found (47ms at 42553 traces/second)`（Trace length: max=21, min=2, average=7.65、再現シード `--seed=0x5a30990dba754950 --backend=rust`）。
-- `quint-verify/actor_timers.json`：`max_steps = 6`（CI 通常、上限 60 秒）、`full_max_steps = 7`（CI full、上限 120 秒）。Apalache 0.62.4 の手元の実測は 6 手 14 秒・7 手 23 秒・8 手 58 秒（CI の PR 枠の 6 手は 16.9 秒）。最初の登録の 10 手は CI の full 枠で 120 秒を超えたので、#1593 の考え方（上限の半分を超えない）で 7 手にした。witness の run の手数は 2〜9 手で、7 手では 11 本のうち 9 本に最後まで届く。alt 1（8 手）と alt 2（9 手）は、旧インカーネーションのタイマーのメッセージを捨てる手までは 7 手以内で届き（alt 1 は 6 手目、alt 2 は 7 手目）、そのあとの新しい Tick の配信と停止に届かない。深さを戻すのは #1678 で行う。
+- `quint-verify/actor_timers.json`：`max_steps = 6`（CI 通常、上限 60 秒）、`full_max_steps = 7`（CI full、上限 120 秒）。Apalache 0.62.4 の手元の実測は 6 手 14 秒・7 手 23 秒・8 手 58 秒（CI の PR 枠の 6 手は 16.9 秒）。最初の登録の 10 手は CI の full 枠で 120 秒を超えたので、#1593 の考え方（上限の半分を超えない）で 7 手にした。witness の run の手数は 2〜9 手で、7 手では 12 本のうち 10 本に最後まで届く。alt 1（8 手）と alt 2（9 手）は、旧インカーネーションのタイマーのメッセージを捨てる手までは 7 手以内で届き（alt 1 は 6 手目、alt 2 は 7 手目）、そのあとの新しい Tick の配信と停止に届かない。深さを戻すのは #1678 で行う。
 
 ### このモデルで見られないもの（抽象化による限界）
 
@@ -117,4 +117,6 @@
 - 再生は本物の `ActorSystem` と、試験が動かす時計で行う。`fireTimer` と `deliverNext` 以外の action は、アクターがメッセージを処理する間に起きる。そこで命令を制御メッセージにし、制御を先に渡すメールボックスで、すでに積まれたタイマーのメッセージより先に処理させる。再起動は、もう1つの制御メッセージで、積まれたタイマーのメッセージより先に終わらせる。Stash を使う run は、Pekko の `Stash` と同じく deque のメールボックスを使う（この run の命令は、積まれたメッセージを追い越す必要がない）。
 - 毎手のあとに、受け取ったペイロード、生きているか、有効なタイマーのキー、`preRestart` と `postStop` が見た値を比べる。
 - 負の対照：壊した版7つそれぞれで `init` を `initWith(<Mode>)` に替えた .qnt の run を再生し、その版が振る舞いを変える手で系が退けることを確かめる。
+- 再起動で Stash が戻ることは、witness の run `restartUnstashesStashedTimerMessageTest`（Stash.scala:88-90）で見る。負の対照は、再起動で stash を捨てる写し（`RestartDropsStash`）で、再起動のあとの配信を除いた run を再生し、系が退けることを確かめる。
+- Stash を使う run の deque のメールボックスでは、制御メッセージも、再起動がメールボックスの先頭に戻した stash を追い越せない。そこで、Stash 中に再起動する run では、アクターがタイマーのメッセージより先に、観測に入らない印のメッセージを stash する。再起動を終わらせる drive は、その印を渡す。
 - 登録：`mbt-replays/actor-timers.json`・`mbt-replays/actor-timers-mutants.json`・`quint-verify/actor_timers.json`。`ledger/mbt-targets/` は bug ごとの行なので、bug が出ていない #1540 では足さない。

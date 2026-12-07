@@ -21,6 +21,7 @@ RUNS = (
     "autoReceivedPoisonPillStopsActorTest",
     "supervisionPassesUnwrappedTimerMsgToPreRestartTest",
     "stashUnstashesUnwrappedTimerMessageTest",
+    "restartUnstashesStashedTimerMessageTest",
 )
 
 
@@ -63,5 +64,12 @@ FIXTURE = actor_fixture("actor_timers",
         broken("BugSkipCancelOnStop", ("stopCancelsActiveTimersTest",)),
         broken("BugPassWrappedOnFail", ("supervisionPassesUnwrappedTimerMsgToPreRestartTest",)),
         broken("BugStashWrappedTimer", ("stashUnstashesUnwrappedTimerMessageTest",)),
+        # A restart that drops the stash instead of putting it back
+        # (Stash.scala:88-90). The new incarnation has nothing to receive, so
+        # the copy leaves out the delivery after the restart.
+        Mutant("RestartDropsStash", (
+            ("      timers: Map(),\n      mailbox: w.stash.concat(w.mailbox),\n", "      timers: Map(),\n"),
+            (".then(triggerRestart)\n      .then(deliverNext)", ".then(triggerRestart)"),
+        ), ("restartUnstashesStashedTimerMessageTest",)),
     ),
 )

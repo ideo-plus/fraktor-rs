@@ -32,7 +32,10 @@
 // - `enterStashing`, `stopStashingAndUnstashAll`: the actor stashes each
 //   payload until it unstashes them all.
 // Pekko's `Stash` needs a deque-based mailbox, so a run that stashes uses one;
-// none of its commands has to pass a queued message.
+// none of its commands has to pass a queued message. A control message could
+// not pass the stash a restart puts back at the front of the mailbox either,
+// so in a run that restarts while it stashes the actor first stashes a marker
+// it ignores, and the drive that finishes the restart hands over the marker.
 // - `fireTimer(k)`: the clock moves past the delay of the timer, so it puts
 //   its message into the mailbox. Only one timer is active at that point.
 // - `deliverNext`: the system hands one message to the actor.
@@ -42,7 +45,7 @@
 // `post_stop` saw.
 //
 // The negative control replays the runs of each broken mode of the spec, the
-// spec started in that mode. The system must reject each at the step where the
+// spec started in that mode, and of a copy whose restart drops the stash. The system must reject each at the step where the
 // mode changes what the actor shows.
 
 use core::time::Duration;
@@ -113,6 +116,11 @@ enum Command {
 
 impl ControlMessage for Command {}
 
+/// A message the actor stashes ahead of the timer messages in a run that
+/// restarts while it stashes, and ignores otherwise.
+#[derive(Clone, Copy, Debug)]
+struct Marker;
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Observed {
   delivered: Vec<String>,
@@ -167,6 +175,10 @@ impl Actor for TimerActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(command) = message.downcast_ref::<Command>() {
       self.command(context, command);
+    } else if message.is::<Marker>() {
+      if self.stashing {
+        context.stash();
+      }
     } else if let Some(payload) = message.downcast_ref::<Payload>() {
       if self.fail_on_payload {
         panic!("the spec's deliverTimerAndFail");
@@ -236,6 +248,7 @@ struct Runs {
   auto_received_poison_pill_stops_actor_test: Option<Vec<Row>>,
   supervision_passes_unwrapped_timer_msg_to_pre_restart_test: Option<Vec<Row>>,
   stash_unstashes_unwrapped_timer_message_test: Option<Vec<Row>>,
+  restart_unstashes_stashed_timer_message_test: Option<Vec<Row>>,
 }
 
 fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
@@ -258,6 +271,7 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
       runs.supervision_passes_unwrapped_timer_msg_to_pre_restart_test,
     ),
     ("stashUnstashesUnwrappedTimerMessageTest", runs.stash_unstashes_unwrapped_timer_message_test),
+    ("restartUnstashesStashedTimerMessageTest", runs.restart_unstashes_stashed_timer_message_test),
   ]
   .into_iter()
   .filter_map(|(name, rows)| rows.map(|rows| (name, rows)))
@@ -292,10 +306,14 @@ struct World {
   clock: ControlledClock,
   actor: ActorRef,
   observed: Arc<Mutex<Observed>>,
+  /// Whether the mailbox is the deque-based one of a run that stashes.
+  deque: bool,
+  /// Whether the run restarts while the actor stashes.
+  marker: bool,
 }
 
 impl World {
-  fn new(mailbox: &str) -> Self {
+  fn new(mailbox: &str, marker: bool) -> Self {
     let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
     let mut system = ActorSystem::with_setup_and_failure_catcher(
       "ActorTimers",
@@ -313,7 +331,7 @@ impl World {
         .with_mailbox(mailbox);
     let actor = system.actor_of(props);
     system.run_until_idle();
-    Self { system, clock, actor, observed }
+    Self { system, clock, actor, observed, deque: mailbox == DEQUE, marker }
   }
 
   /// Sends a command and has the actor handle it.
@@ -360,13 +378,26 @@ impl World {
       },
       | "triggerRestart" => {
         self.command(Command::Throw);
-        self.command(Command::Settle);
+        if self.deque {
+          // A control message cannot pass the stash the restart puts back to
+          // the front of the mailbox; the drive that finishes the restart
+          // hands over the marker stashed ahead of the timer messages.
+          self.system.run_one();
+        } else {
+          self.command(Command::Settle);
+        }
       },
       | "stopActor" => {
         self.command(Command::Stop);
         self.system.run_until_idle();
       },
-      | "enterStashing" => self.command(Command::EnterStashing),
+      | "enterStashing" => {
+        self.command(Command::EnterStashing);
+        if self.marker {
+          self.actor.tell(Marker, self.system.dead_letters());
+          assert!(self.system.run_one(), "the actor stashes the marker");
+        }
+      },
       | "stopStashingAndUnstashAll" => self.command(Command::UnstashAll),
       | other => panic!("unexpected step `{other}`"),
     }
@@ -397,7 +428,8 @@ type Departure = Box<(usize, String, Observed, Observed)>;
 
 fn replay(rows: Vec<Row>) -> Result<(), Departure> {
   let stashes = rows.iter().any(|row| row.action == "enterStashing");
-  let mut world = World::new(if stashes { DEQUE } else { CONTROL_AWARE });
+  let restarts = rows.iter().any(|row| row.action == "triggerRestart");
+  let mut world = World::new(if stashes { DEQUE } else { CONTROL_AWARE }, stashes && restarts);
   for (index, row) in rows.into_iter().enumerate() {
     world.apply(&row.action);
     let observed = world.observe();
@@ -418,7 +450,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Departure> {
 #[test]
 fn actor_timers_replays_the_runs() {
   let runs = runs(include_str!("actor_timers_traces.json"));
-  assert_eq!(runs.len(), 11, "the fixture holds every positive run");
+  assert_eq!(runs.len(), 12, "the fixture holds every positive run");
   for (run, rows) in runs {
     if let Err(departure) = replay(rows) {
       panic!("{run}: {departure:?}");
@@ -437,6 +469,9 @@ fn actor_timers_rejects_each_mutant() {
     ("BugSkipCancelOnStop", include_str!("actor_timers_BugSkipCancelOnStop_traces.json"), "stopActor"),
     ("BugPassWrappedOnFail", include_str!("actor_timers_BugPassWrappedOnFail_traces.json"), "deliverTimerAndFail"),
     ("BugStashWrappedTimer", include_str!("actor_timers_BugStashWrappedTimer_traces.json"), "deliverNext"),
+    // The system hands the stashed message to the new incarnation, which the
+    // copy that drops the stash on a restart never delivers.
+    ("RestartDropsStash", include_str!("actor_timers_RestartDropsStash_traces.json"), "stopActor"),
   ] {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
