@@ -84,6 +84,13 @@ def check_ids(ctx: Context) -> Iterator[Finding]:
     roots = [i for i, r in ctx.srs.items() if r.get("parent") is None]
     if len(roots) != 1:
         yield ctx.finding("srs-parent", "root", f"親の無い SRS（最上位）が1つでない: {roots}")
+    for item_id in ctx.srs:
+        seen, current = [], item_id
+        while current in ctx.srs and current not in seen:
+            seen.append(current)
+            current = ctx.srs[current].get("parent")
+        if current is not None and current in seen:
+            yield ctx.finding("srs-parent", item_id, f"親をたどると循環する: {' → '.join([*seen, current])}")
 
 
 def check_ears(ctx: Context) -> Iterator[Finding]:
@@ -156,6 +163,9 @@ def _named(ctx: Context) -> Iterator[tuple[str, str, str, set[str]]]:
 def check_quint(ctx: Context) -> Iterator[Finding]:
     if ctx.qnt_missing:
         return
+    for root in ctx.symbols.missing_roots:
+        yield ctx.finding("quint-symbol", "root", f"{root} が .qnt に無いか読めない（links.yaml の quint の "
+                          "invariant_root・step_action を見る）。項と枝を挙げられないので、さかのぼれないものを見落とす")
     for where, kind, name, known in _named(ctx):
         if name not in known:
             yield ctx.finding("quint-symbol", f"{where}.{name}", f"{kind} の {name} が .qnt に無い")

@@ -264,6 +264,36 @@ class FindingsTests(unittest.TestCase):
         self.assertIsNone(parse_feature(outline)[2])
         self.assertNotEqual(parse_feature(outline)[0][0].steps, parse_feature(changed)[0][0].steps)
 
+    def test_a_misnamed_step_root_fails(self):
+        self.fx.links["quint"]["step_action"] = "stpe"
+        self.fx.save()
+        self.assertFails("quint-symbol")
+
+    def test_an_untagged_scenario_under_a_rule_fails(self):
+        self.fx.write("specs/requirements/mini/scenarios.feature", FEATURE + """
+  ルール: 規則
+    シナリオ: タグの無いシナリオ
+      前提 n が 0 である
+      ならば n は負でない
+""")
+        self.assertFails("scenario-tags")
+
+    def test_a_requirement_without_an_id_is_a_load_error(self):
+        self.fx.ears["requirements"].append({"parent": "SRS-MN-001", "text": "x"})
+        self.fx.save()
+        self.assertFails("load")
+
+    def test_a_snapshot_that_is_not_a_mapping_is_a_load_error(self):
+        self.fx.write("specs/requirements/mini/pekko-snapshot.json", "[1]\n")
+        self.assertFails("load")
+
+    def test_an_srs_parent_cycle_fails(self):
+        self.fx.srs["requirements"].append({"id": "SRS-MN-002", "parent": "SRS-MN-001", "title": "x",
+                                            "status": "reverse-draft"})
+        self.fx.srs["requirements"][1]["parent"] = "SRS-MN-002"
+        self.fx.save()
+        self.assertFails("srs-parent")
+
     def test_a_duplicated_ears_id_fails(self):
         self.fx.ears["requirements"].append(dict(self.fx.ears["requirements"][0]))
         self.fx.save()

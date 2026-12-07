@@ -7,6 +7,8 @@ base と head の両方で同じ規則を当て、差だけを PR の責任に�
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import json
 import re
 import subprocess
@@ -86,6 +88,7 @@ class QuintSymbols:
     invariants: set[str] = field(default_factory=set)
     actions: set[str] = field(default_factory=set)
     definitions: set[str] = field(default_factory=set)
+    missing_roots: list[str] = field(default_factory=list)
 
 
 _RUN = re.compile(r"^\s*run\s+(\w+)\s*=", re.M)
@@ -117,9 +120,13 @@ def quint_symbols(text: str, invariant_root: str, step_action: str) -> QuintSymb
     invariant = _block_after(text, re.compile(rf"\bval\s+{re.escape(invariant_root)}\s*=\s*and\s*\{{"))
     if invariant is not None:
         symbols.invariants = set(_top_level_heads(invariant))
+    else:
+        symbols.missing_roots.append(f"val {invariant_root} = and {{ … }}")
     step = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}\s*=\s*any\s*\{{"))
     if step is not None:
         symbols.actions = set(_top_level_heads(step))
+    else:
+        symbols.missing_roots.append(f"action {step_action} = any {{ … }}")
     return symbols
 
 
@@ -175,6 +182,15 @@ def _examples_text(node: dict) -> list[str]:
     return lines
 
 
+def _scenario_nodes(children: list[dict]) -> Iterator[dict]:
+    """機能の直下と、`Rule`（ルール）の下のシナリオ。ルールのタグはシナリオに引き継がない。"""
+    for child in children:
+        if child.get("scenario"):
+            yield child["scenario"]
+        elif child.get("rule"):
+            yield from _scenario_nodes(child["rule"].get("children", []))
+
+
 def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
     """Gherkin を公式の parser で読む。返すのはシナリオ、言語、構文の誤り。"""
     try:
@@ -183,10 +199,7 @@ def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
         return [], None, str(error).splitlines()[0]
     feature = document.get("feature") or {}
     scenarios = []
-    for child in feature.get("children", []):
-        node = child.get("scenario")
-        if not node:
-            continue
+    for node in _scenario_nodes(feature.get("children", [])):
         tags = [t["name"] for t in node.get("tags", [])]
         ids = [t[1:] for t in tags if t.startswith("@SCN-")]
         scenarios.append(Scenario(ids[0] if len(ids) == 1 else None, node["name"], node["location"]["line"],
@@ -242,6 +255,10 @@ def _keep_mappings(path: str, loaded: dict, key: str, errors: list[str]) -> None
     if bad:
         errors.append(f"{path} の {key} の {bad} 番目の要素が対応表でない")
         loaded[key] = [item for item in items if isinstance(item, dict)]
+    if key in ("requirements", "gaps"):
+        no_id = [index for index, item in enumerate(loaded[key]) if not item.get("id")]
+        if no_id:
+            errors.append(f"{path} の {key} の {no_id} 番目の要素に id が無い")
 
 
 def load_domain(tree: Tree, name: str) -> Domain:
@@ -258,6 +275,9 @@ def load_domain(tree: Tree, name: str) -> Domain:
         snapshot = json.loads(snapshot_text) if snapshot_text else {}
     except json.JSONDecodeError as error:
         errors.append(f"{base}/pekko-snapshot.json を JSON として読めない: {error}")
+        snapshot = {}
+    if not isinstance(snapshot, dict):
+        errors.append(f"{base}/pekko-snapshot.json の最上位が対応表でない")
         snapshot = {}
     return Domain(name, srs, ears, links, tree.read(f"{base}/scenarios.feature"), snapshot, errors)
 
