@@ -35,8 +35,7 @@
 // original; the log events carry no thread yet, so that part waits for the
 // thread name of #304. The first also matches the stack trace lines of the cause, which a
 // Rust cause does not have; the cause is matched as `<name>: <message>`, the
-// line a `Throwable` starts with. The first also matches `pekkoUid`, which
-// waits for the system's uid (#1238).
+// line a `Throwable` starts with.
 //
 // The other seven are not ported here (docs/design/issue-1219-tracing-logger.md):
 //   * "log info with marker and properties": `LogMarker` has no properties
@@ -166,6 +165,7 @@ fn slf4j_logger_must_log_error_with_stack_trace() {
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "Simulated error"));
   assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecError/user/logProducer"));
   assert_eq!(event.field("pekkoAddress"), Some("pekko://Slf4jLoggerSpecError"));
+  assert_eq!(event.field("pekkoUid"), Some(spec.system().uid().to_string().as_str()));
   assert_eq!(event.level, Level::ERROR);
   assert_eq!(event.target, type_name::<LogProducer>());
   assert_eq!(event.field("cause"), Some("RuntimeException: Simulated error"));
@@ -181,7 +181,7 @@ fn slf4j_logger_must_log_info_with_parameters() {
   producer.tell(WithParameters("test x={} y={}", 3, 17), spec.system().dead_letters());
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "test x=3 y=17"));
-  assert_eq!(event.names(), ["message", "pekkoAddress", "pekkoSource", "sourceActorSystem"]);
+  assert_eq!(event.names(), ["message", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]);
   assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecParameters/user/logProducer"));
   assert_eq!(event.field("pekkoAddress"), Some("pekko://Slf4jLoggerSpecParameters"));
   assert_eq!(event.level, Level::INFO);

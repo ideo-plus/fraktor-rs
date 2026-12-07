@@ -730,10 +730,10 @@ nodes:
     module: actor-testkit-typed
     class: TestProbeSpec
     test_cases_approx: 13
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典13件のうち12件を test_probe_spec.rs へ移植し、12件すべて通る（fishForMessage・fishForMessagePF・期限付き receiveMessages(n, max) は #1665）。残る1件 L57「allow probing for actor stop when actor has not stopped yet」は typed の Behaviors.withTimers を待つ。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message', 'expect-message', 'receive-message', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -742,13 +742,13 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 12
+    passing: 12
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/test_probe_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/TestProbeTest.java
   name: actor-testkit-typed:TestProbeTest
@@ -757,7 +757,7 @@ nodes:
     module: actor-testkit-typed
     class: TestProbeTest
     test_cases_approx: 8
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -768,14 +768,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/test_probe_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/AbstractActorPreRestartFinalSpec.scala
   name: actor-tests:AbstractActorPreRestartFinalSpec
   # v2.0.0 追加（#556）。
@@ -1895,7 +1896,7 @@ nodes:
   status: red
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件のうち、BoundedQueue で即時の投入・取得・排出と全件消去を検証する 8 件、BlockingBoundedQueue で満杯時の送り手の待機・起床・期限切れを検証する 11 件、原典の null を dequeue の None に置き換えて空の印と要素を取り違えないことを検証する 2 件の計 21 件を移植した。残る 41 件の前提と区分は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
+    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。ノードは、試す機能（反復子の remove）に一時的なずれ #1768（docs/pekko-differences.md）がある間 red とし、#1768 を直す PR で green に戻す。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1904,12 +1905,76 @@ nodes:
     coverage: approx
   cases:
     total: 62
-    ported: 21
-    passing: 21
+    ported: 62
+    passing: 62
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/bounded_queue_spec.rs
+    tests_not_counted:
+    - test: offer_rejects_the_message_when_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_accepts_messages_up_to_capacity
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: poll_returns_none_when_empty
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: poll_returns_the_first_message_inserted
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: clear_discards_all_queued_messages
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: drain_removes_all_messages_and_restores_capacity
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: drain_returns_all_messages_in_fifo_order
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: constructor_creates_an_empty_queue
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_queues_the_messages_in_order_when_not_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_blocks_when_the_queue_is_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_blocks_until_the_queue_has_room
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_checks_the_queue_size_again_after_a_wake_up
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: take_returns_the_queued_message_when_not_empty
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: take_wakes_a_sender_waiting_for_room
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_does_not_wait_when_not_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_waits_at_least_the_timeout_when_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_refuses_the_message_once_the_timeout_is_exceeded
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_returns_early_when_the_queue_gets_room
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_checks_the_queue_size_again_after_a_wake_up
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_never_takes_the_empty_marker_for_an_element
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_never_takes_the_empty_marker_for_an_element
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala
   name: actor-tests:BroadcastSpec
@@ -27172,7 +27237,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く3件（log info with marker、support null marker、include actorSystem name in sourceActorSystem）を移植した（#1219）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行（std のバックトレースで移す）と pekkoUid（#1238）、slf4j の Marker の2件（名前と子を持つ marker で移す）は、#1219 の後の PR で移すまで未移植と数える（docs/design/issue-1219-tracing-logger.md）。log info with marker and properties は LogMarker に属性が無く（#1354）、Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
+    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く3件（log info with marker、support null marker、include actorSystem name in sourceActorSystem）を移植した（#1219）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行（std のバックトレースで移す）と、slf4j の Marker の2件（名前と子を持つ marker で移す）は（pekkoUid は #1238 で照合した）、#1219 の後の PR で移すまで未移植と数える（docs/design/issue-1219-tracing-logger.md）。log info with marker and properties は LogMarker に属性が無く（#1354）、Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-cond']
     premise_flags: []

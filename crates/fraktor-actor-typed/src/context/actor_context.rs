@@ -79,7 +79,8 @@ pub trait ActorContext<T: 'static> {
   /// # Panics
   ///
   /// Panics when `name` is the name of another child, as Pekko throws
-  /// `InvalidActorNameException`.
+  /// `InvalidActorNameException`. The returned reference panics when it is
+  /// told a message that is not of the child's message type.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
 
   /// Stops `child`, a child of this actor.
