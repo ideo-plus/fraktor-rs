@@ -20,7 +20,7 @@
 //! dead letters the terminated system publishes are still counted.
 
 use alloc::format;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::any::type_name;
 use core::fmt;
@@ -240,7 +240,7 @@ struct SystemState {
 }
 
 #[derive(Default)]
-pub(super) struct TerminatedOperationsDriver(Option<Fixture>);
+struct TerminatedOperationsDriver(Option<Fixture>);
 
 impl Driver for TerminatedOperationsDriver {
   type State = SystemState;
