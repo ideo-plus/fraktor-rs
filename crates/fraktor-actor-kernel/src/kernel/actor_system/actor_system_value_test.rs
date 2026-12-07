@@ -70,8 +70,9 @@ mod pre_restart_exception_tests;
 mod unsubscriber_turn_order_mbt_test;
 
 /// The replay of `terminated_system_operations.qnt`: each operation on a
-/// running and on a terminated system, as Pekko v2.0.0 does it.
-#[cfg(test)]
+/// running and on a terminated system, as Pekko v2.0.0 does it. The ask
+/// family is built with `blocking-api` only.
+#[cfg(all(test, feature = "blocking-api"))]
 mod terminated_system_operations_mbt_test;
 
 /// A logging filter factory that starts the unsubscriber during the system's
