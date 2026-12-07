@@ -1900,7 +1900,72 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/bounded_queue_spec.rs
+    tests_not_counted:
+    - test: offer_rejects_the_message_when_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_accepts_messages_up_to_capacity
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: poll_returns_none_when_empty
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: poll_returns_the_first_message_inserted
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: clear_discards_all_queued_messages
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: drain_removes_all_messages_and_restores_capacity
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: drain_returns_all_messages_in_fifo_order
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: constructor_creates_an_empty_queue
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_queues_the_messages_in_order_when_not_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_blocks_when_the_queue_is_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_blocks_until_the_queue_has_room
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_checks_the_queue_size_again_after_a_wake_up
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: take_returns_the_queued_message_when_not_empty
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: take_wakes_a_sender_waiting_for_room
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_does_not_wait_when_not_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_waits_at_least_the_timeout_when_full
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_refuses_the_message_once_the_timeout_is_exceeded
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_returns_early_when_the_queue_gets_room
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_with_timeout_checks_the_queue_size_again_after_a_wake_up
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: put_never_takes_the_empty_marker_for_an_element
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
+    - test: offer_never_takes_the_empty_marker_for_an_element
+      kind: auxiliary
+      reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala
   name: actor-tests:BroadcastSpec
   kind: test
