@@ -77,7 +77,7 @@ jobs:
         run: python3 scripts/quint_full_frame.py --base HEAD^1 --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   quint-verify-pr:
-    name: Quint Verify (PR, shard ${{ matrix.shard + 1 }}/4)
+    name: Quint Verify (PR, shard ${{ matrix.shard }}/4)
     needs: changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.should_run == 'true'
     # Run shards on self-hosted ARM64 runners for merge_group and same-repo PRs;
@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [1, 2, 3, 4]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -99,7 +99,7 @@ jobs:
       - name: Assemble the Quint verify manifest
         env:
           SHARD: ${{ matrix.shard }}
-        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" --shard "$SHARD" --shards 4
+        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" --shard "$((SHARD - 1))" --shards 4
       - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
         with:
           manifest: ${{ runner.temp }}/quint-verify.json
