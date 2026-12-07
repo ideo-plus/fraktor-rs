@@ -60,8 +60,7 @@ impl Actor for Parent {
 
   fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     let log = Arc::clone(&self.log);
-    let props =
-      Props::new(move || Child { log: Arc::clone(&log) }).with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
+    let props = Props::new(move || Child { log: Arc::clone(&log) }).with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
     context.actor_of(props, "child").expect("the child starts");
   }
 

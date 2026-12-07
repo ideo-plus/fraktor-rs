@@ -134,9 +134,8 @@ impl Actor for Parent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let processed = Arc::clone(&self.processed);
     let threads = Arc::clone(&self.threads);
-    let props =
-      Props::new(move || Target { processed: Arc::clone(&processed), threads: Arc::clone(&threads) })
-        .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
+    let props = Props::new(move || Target { processed: Arc::clone(&processed), threads: Arc::clone(&threads) })
+      .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
     let target = context.actor_of(props, "target").expect("the target starts");
     *self.target.lock().unwrap() = Some(target);
   }
@@ -269,8 +268,9 @@ impl Replay {
   /// without driving the system, whether its handle saw the start.
   fn spawn(&mut self) {
     let handle = ActorHandle::new();
-    let props = Props::new(|| Target { processed: Arc::new(Mutex::new(Vec::new())), threads: Arc::new(Mutex::new(Vec::new())) })
-      .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
+    let props =
+      Props::new(|| Target { processed: Arc::new(Mutex::new(Vec::new())), threads: Arc::new(Mutex::new(Vec::new())) })
+        .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
     self.spec.system().downgrade().try_spawn_test_actor(None, props, None, handle.clone()).expect("the actor spawns");
     self.observed.spawned = true;
     self.observed.started_without_handle = !handle.has_started();
