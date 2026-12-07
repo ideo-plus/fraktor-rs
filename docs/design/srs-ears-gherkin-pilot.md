@@ -82,6 +82,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 | `gap` | GAP に issue が無い、どのケースからも `ears_ids` からも指されない | GAP |
 | `other-domain` | ほかの領域への結びに理由か `.qnt` が無い | 中将の決定 2 |
 | `review` | 状態が 2 つのどれでもない、`reviewed` なのに `reviewed_by`・`reviewed_at` が空、`reviewed` の後に中身が変わった | 状態 |
+| `internal` | 規則が想定外の形の入力で例外を出した（検査全体と日次の issue の更新を止めず、指摘にする） | 検証機 |
 
 (f)「シナリオに結んだ run が `quint test` で通らない」は、検証機では走らせない。必須の Fraktor CI Gate の `quint (specs)`（`scripts/quint-check-specs.sh`）が、すべての `.qnt` の run を `quint test` で流し、merge group では必ず走る。検証機は結んだ run が `.qnt` に実在することだけを見る（`quint-symbol`）。同じ run を 2 度流す費用を払わずに、(f) を既存の必須の検査に任せる。
 

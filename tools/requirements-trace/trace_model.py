@@ -113,10 +113,12 @@ _COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 
 
 def _strip_comments(text: str) -> str:
-    """`//` と `/* */` のコメントを外す。文字列の中の `//` や `/*` は残す。行の数は変えない。"""
+    """`//` と `/* */` のコメントを外し、文字列を空の文字列にする。行の数は変えない。"""
     def blank(match: re.Match) -> str:
         found = match.group(0)
-        return found if found.startswith('"') else "\n" * found.count("\n")
+        if found.startswith('"'):
+            return '""'  # 中の括弧とカンマを数えないよう、文字列は空にする
+        return "\n" * found.count("\n")
     return _COMMENT_OR_STRING.sub(blank, text)
 
 
@@ -168,11 +170,17 @@ class Scenario:
         return [t[1:] for t in self.tags if t.startswith(f"@{prefix}")]
 
 
+def _row_text(row: dict) -> str:
+    """表の 1 行。セルの中の `\\` と `|` を逃がし、セルの区切りと見分けられるようにする。"""
+    cells = (c["value"].replace("\\", "\\\\").replace("|", "\\|") for c in row.get("cells", []))
+    return "| " + " | ".join(cells) + " |"
+
+
 def _step_text(step: dict) -> str:
     """手順の本文と、付いた表と DocString の中身（行番号と parser の ID は含めない）。"""
     parts = [f"{step['keyword'].strip()} {step['text']}"]
     for row in (step.get("dataTable") or {}).get("rows", []):
-        parts.append("| " + " | ".join(c["value"] for c in row.get("cells", [])) + " |")
+        parts.append(_row_text(row))
     if step.get("docString"):
         parts.append(step["docString"].get("content", ""))
     return "\n".join(parts)
@@ -185,7 +193,7 @@ def _examples_text(node: dict) -> list[str]:
         lines.append(f"{examples.get('keyword', '').strip()} {examples.get('name', '')}".strip())
         rows = [examples["tableHeader"]] if examples.get("tableHeader") else []
         for row in [*rows, *examples.get("tableBody", [])]:
-            lines.append("| " + " | ".join(c["value"] for c in row.get("cells", [])) + " |")
+            lines.append(_row_text(row))
     return lines
 
 
@@ -233,13 +241,26 @@ class Domain:
         return self.links.get("quint") or {}
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """同じ対応表に同じキーが 2 度あれば誤りにする（safe_load は後のものだけを黙って残す）。"""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(None, None, f"キー {key!r} が 2 度ある", key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def _load_yaml(tree: Tree, path: str, errors: list[str]) -> dict:
     text = tree.read(path)
     if text is None:
         errors.append(f"{path} が無い")
         return {}
     try:
-        loaded = yaml.safe_load(text)
+        loaded = yaml.load(text, Loader=UniqueKeyLoader)
     except yaml.YAMLError as error:
         errors.append(f"{path} を YAML として読めない: {error}")
         return {}
@@ -270,6 +291,22 @@ def _keep_mappings(path: str, loaded: dict, key: str, errors: list[str]) -> None
             loaded[key] = [item for index, item in enumerate(loaded[key]) if index not in no_id]
 
 
+def _keep_mapping_values(path: str, loaded: dict, key: str, errors: list[str]) -> None:
+    """`loaded[key]` が対応表で、`scenarios`・`negative_control_runs` では各値も対応表であることを確かめる。"""
+    value = loaded.get(key)
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        errors.append(f"{path} の {key} が対応表でない")
+        loaded[key] = {}
+        return
+    if key in ("scenarios", "negative_control_runs"):
+        bad = sorted(str(k) for k, v in value.items() if not isinstance(v, dict))
+        if bad:
+            errors.append(f"{path} の {key} の {bad} の値が対応表でない")
+            loaded[key] = {k: v for k, v in value.items() if isinstance(v, dict)}
+
+
 def load_domain(tree: Tree, name: str) -> Domain:
     base = f"{REQUIREMENTS}/{name}"
     errors: list[str] = []
@@ -279,6 +316,8 @@ def load_domain(tree: Tree, name: str) -> Domain:
     for path, loaded, key in ((f"{base}/srs.yaml", srs, "requirements"), (f"{base}/ears.yaml", ears, "requirements"),
                               (f"{base}/links.yaml", links, "gaps"), (f"{base}/links.yaml", links, "source_cases")):
         _keep_mappings(path, loaded, key, errors)
+    for key in ("scenarios", "negative_control_runs", "quint", "pekko", "ledger"):
+        _keep_mapping_values(f"{base}/links.yaml", links, key, errors)
     snapshot_text = tree.read(f"{base}/pekko-snapshot.json")
     try:
         snapshot = json.loads(snapshot_text) if snapshot_text else {}
@@ -293,11 +332,11 @@ def load_domain(tree: Tree, name: str) -> Domain:
 
 def load_patterns(tree: Tree) -> dict[str, dict]:
     text = tree.read(EARS_PATTERNS)
-    loaded = yaml.safe_load(text) if text else None
+    loaded = yaml.load(text, Loader=UniqueKeyLoader) if text else None
     return {p["id"]: p for p in (loaded or {}).get("patterns", [])}
 
 
 def load_exclusions(tree: Tree) -> list[dict]:
     text = tree.read(EXCLUSIONS)
-    loaded = yaml.safe_load(text) if text else None
+    loaded = yaml.load(text, Loader=UniqueKeyLoader) if text else None
     return list((loaded or {}).get("exclusions") or [])

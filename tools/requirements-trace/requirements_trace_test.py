@@ -310,6 +310,41 @@ class FindingsTests(unittest.TestCase):
         self.fx.save()
         self.assertFails("scenario-tags")
 
+    def test_brackets_inside_a_string_do_not_end_the_block(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "    nonNegative,\n  }", "    \"}\" == \"}\", nonNegative,\n  }")
+        self.fx.edit("crates/x/specs/mini.qnt", "    bump,\n", "    tagged(\")\"), bump,\n")
+        self.fx.edit("crates/x/specs/mini.qnt", "  val nonNegative", "  action tagged(s: str) = n' = n\n  val nonNegative")
+        self.fx.links["scenarios"]["SCN-MN-001"]["quint_actions"].append("tagged")
+        self.fx.save()
+        self.assertEqual(self.fx.rules(), set())
+
+    def test_a_pipe_inside_a_cell_differs_from_two_cells(self):
+        one = FEATURE.replace("前提 n が 0 である", "前提 n が次の値である\n      | a \\| b |")
+        two = FEATURE.replace("前提 n が 0 である", "前提 n が次の値である\n      | a | b |")
+        self.assertNotEqual(parse_feature(one)[0][0].steps, parse_feature(two)[0][0].steps)
+
+    def test_a_duplicated_yaml_key_is_a_load_error(self):
+        text = (self.fx.root / "specs/requirements/mini/ears.yaml").read_text(encoding="utf-8")
+        self.fx.write("specs/requirements/mini/ears.yaml", text + "requirements: []\n")
+        self.assertFails("load")
+
+    def test_a_scenario_link_that_is_not_a_mapping_is_a_load_error(self):
+        self.fx.links["scenarios"]["SCN-MN-001"] = None
+        self.fx.save()
+        self.assertFails("load")
+        self.assertNotIn("internal", self.fx.rules())
+
+    def test_a_rule_that_throws_becomes_a_finding(self):
+        def broken(ctx):
+            raise KeyError("x")
+            yield
+        rules = rt.RULES
+        rt.RULES = [*rules, broken]
+        try:
+            self.assertFails("internal")
+        finally:
+            rt.RULES = rules
+
     def test_a_duplicated_ears_id_fails(self):
         self.fx.ears["requirements"].append(dict(self.fx.ears["requirements"][0]))
         self.fx.save()

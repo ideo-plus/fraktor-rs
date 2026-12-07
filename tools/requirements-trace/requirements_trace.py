@@ -46,7 +46,7 @@ def contexts(tree: Tree) -> list[trace_rules.Context]:
 
 
 def findings(tree: Tree) -> list[Finding]:
-    found = [f for ctx in contexts(tree) for rule in RULES for f in rule(ctx)]
+    found = [f for ctx in contexts(tree) for rule in RULES for f in _run_rule(rule, ctx)]
     codes: dict[str, list[str]] = {}
     for ctx in contexts(tree):
         codes.setdefault(ctx.domain.code, []).append(ctx.domain.name)
@@ -54,6 +54,15 @@ def findings(tree: Tree) -> list[Finding]:
         if len(names) > 1:
             found += [Finding("domain-code", n, code, f"domain_code {code} を {names} が使う") for n in names]
     return sorted(set(found), key=lambda f: f.identity)
+
+
+def _run_rule(rule, ctx: trace_rules.Context) -> list[Finding]:
+    """規則が想定外の形の入力で例外を出しても、検査全体（日次の issue の更新まで）を止めず、指摘にする。"""
+    try:
+        return list(rule(ctx))
+    except Exception as error:  # 入力の形は人が書く YAML なので、どの規則も何を投げるかを決めきれない
+        return [ctx.finding("internal", rule.__name__, f"規則が {type(error).__name__} で止まった: {error}"
+                            "（入力の形を直すか、検証機に読み込みの誤りとして足す）")]
 
 
 def resolve_base(explicit: str | None) -> str:
