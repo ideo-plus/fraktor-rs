@@ -109,8 +109,15 @@ def _block_after(text: str, header: re.Pattern) -> str | None:
     return None
 
 
+_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+
+
 def _strip_comments(text: str) -> str:
-    return re.sub(r"//[^\n]*", "", text)
+    """`//` と `/* */` のコメントを外す。文字列の中の `//` や `/*` は残す。行の数は変えない。"""
+    def blank(match: re.Match) -> str:
+        found = match.group(0)
+        return found if found.startswith('"') else "\n" * found.count("\n")
+    return _COMMENT_OR_STRING.sub(blank, text)
 
 
 def quint_symbols(text: str, invariant_root: str, step_action: str) -> QuintSymbols:
@@ -256,9 +263,11 @@ def _keep_mappings(path: str, loaded: dict, key: str, errors: list[str]) -> None
         errors.append(f"{path} の {key} の {bad} 番目の要素が対応表でない")
         loaded[key] = [item for item in items if isinstance(item, dict)]
     if key in ("requirements", "gaps"):
-        no_id = [index for index, item in enumerate(loaded[key]) if not item.get("id")]
+        no_id = [index for index, item in enumerate(loaded[key])
+                 if not (isinstance(item.get("id"), str) and item["id"].strip())]
         if no_id:
-            errors.append(f"{path} の {key} の {no_id} 番目の要素に id が無い")
+            errors.append(f"{path} の {key} の {no_id} 番目の要素の id が空でない文字列でない")
+            loaded[key] = [item for index, item in enumerate(loaded[key]) if index not in no_id]
 
 
 def load_domain(tree: Tree, name: str) -> Domain:

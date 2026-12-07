@@ -294,6 +294,22 @@ class FindingsTests(unittest.TestCase):
         self.fx.save()
         self.assertFails("srs-parent")
 
+    def test_a_run_inside_a_block_comment_is_not_read(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "  run brokenTest", "  /*\n  run obsoleteTest = init\n  */\n  run brokenTest")
+        self.assertEqual(self.fx.rules(), set())
+
+    def test_a_requirement_id_that_is_not_a_string_is_a_load_error(self):
+        self.fx.ears["requirements"].append({"id": ["EARS-MN-002"], "parent": "SRS-MN-001"})
+        self.fx.save()
+        self.assertFails("load")
+
+    def test_a_scenario_id_off_the_domain_code_fails(self):
+        self.fx.edit("specs/requirements/mini/scenarios.feature", "@SCN-MN-001", "@SCN-XX-001")
+        self.fx.links["scenarios"] = {"SCN-XX-001": self.fx.links["scenarios"]["SCN-MN-001"]}
+        self.fx.links["source_cases"][0]["scenarios"] = ["SCN-XX-001"]
+        self.fx.save()
+        self.assertFails("scenario-tags")
+
     def test_a_duplicated_ears_id_fails(self):
         self.fx.ears["requirements"].append(dict(self.fx.ears["requirements"][0]))
         self.fx.save()

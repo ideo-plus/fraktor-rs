@@ -121,6 +121,8 @@ def check_feature(ctx: Context) -> Iterator[Finding]:
         key = scenario.scenario_id or f"line {scenario.line}"
         if scenario.scenario_id is None:
             yield ctx.finding("scenario-tags", key, "@SCN-<CODE>-NNN のタグがちょうど1つでない")
+        elif not re.fullmatch(rf"SCN-{re.escape(ctx.domain.code)}-\d{{3}}", scenario.scenario_id):
+            yield ctx.finding("scenario-tags", key, f"ID が SCN-{ctx.domain.code}-NNN の形でない")
         elif scenario.scenario_id in seen:
             yield ctx.finding("scenario-tags", key, "同じ SCN の ID が2つある")
         seen.add(scenario.scenario_id or "")
