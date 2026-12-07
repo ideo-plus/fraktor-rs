@@ -21,11 +21,17 @@ use crate::kernel::actor::{IllegalStateException, Status};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::SharedTables;
 use crate::kernel::message::Message;
-use crate::kernel::routing::{AskTimeoutException, Routee, ScatterGatherReply, ScatterGatherRequest, TimeoutException};
+use crate::kernel::routing::{
+  AskTimeoutException, CustomRoutee, Routee, ScatterGatherReply, ScatterGatherRequest, TimeoutException,
+};
 use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::sync::{Arc, Weak};
 
 /// The routees selected for one scatter-gather delivery.
+///
+/// Mirrors `ScatterGatherFirstCompletedRoutees` (`routing/ScatterGatherFirstCompleted.scala:54-77`),
+/// a routee and not a reference: the router hands it out as a
+/// [`Routee::Custom`], so nothing can address it, select from it or watch it.
 pub(crate) struct ScatterGatherRoutees {
   routees: Vec<Routee>,
   within: Duration,
@@ -36,7 +42,17 @@ impl ScatterGatherRoutees {
     Self { routees, within }
   }
 
-  pub(crate) fn send(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
+  /// Returns the system of the first routee that has one, whose scheduler
+  /// keeps the deadlines and whose dead letters take what nobody receives.
+  fn system(&self) -> Option<Arc<SharedTables>> {
+    self.routees.iter().find_map(|routee| match routee {
+      | Routee::ActorRef(actor) => actor.system_tables(),
+      | Routee::ActorSelection(selection) => selection.anchor().system_tables(),
+      | Routee::Several(_) | Routee::Custom(_) | Routee::NoRoutee => None,
+    })
+  }
+
+  fn send_with_dead_letters(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
     if self.routees.iter().all(|routee| matches!(routee, Routee::Several(_) | Routee::NoRoutee)) {
       sender.tell(Status::failure(TimeoutException::new("Timeout due to no routees")), dead_letters.clone());
       return;
@@ -92,5 +108,17 @@ impl ScatterGatherRoutees {
     {
       routee.send(message.clone(), reply);
     }
+  }
+}
+
+impl CustomRoutee for ScatterGatherRoutees {
+  /// Asks every routee and pipes the first answer to `sender`, as
+  /// `ScatterGatherFirstCompletedRoutees.send` does. The system is that of
+  /// the routees, or of `sender` when no routee has one; with neither,
+  /// `sender` is answered from the reference that stands for no sender.
+  fn send(&self, message: Message, sender: ActorRef) {
+    let system = self.system().or_else(|| sender.system_tables());
+    let dead_letters = system.map_or_else(|| sender.no_sender(), |system| system.dead_letters());
+    self.send_with_dead_letters(message, sender, &dead_letters);
   }
 }

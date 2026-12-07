@@ -106,7 +106,6 @@ impl Router {
   ) {
     match target {
       | Routee::NoRoutee if report_empty => dead_letters.send_message(message, sender),
-      | Routee::ActorRef(actor_ref) => actor_ref.send_to_routee(message, sender, dead_letters),
       | routee => routee.send(message, sender),
     }
   }

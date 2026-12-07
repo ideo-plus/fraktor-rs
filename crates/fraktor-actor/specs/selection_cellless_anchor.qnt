@@ -19,11 +19,10 @@
 // "reply", "function", "parent", "child", "deadLetters", "dropped" when it
 // reached no one, and "none" when the last action sent nothing.
 //
-// Out of scope: the scatter-gather handle (`ActorRef::for_scatter_gather`).
-// Pekko's `ScatterGatherFirstCompletedRoutees` is a `Routee`, not a
-// reference (routing/ScatterGatherFirstCompleted.scala:54-57), so a selection
-// cannot start from it there; this spec and its replay do not cover it
-// (#2033).
+// Out of scope: the routees a scatter-gather router selects. Pekko's
+// `ScatterGatherFirstCompletedRoutees` is a `Routee`, not a reference
+// (routing/ScatterGatherFirstCompleted.scala:54-57), and the port hands it
+// out as a `Routee::Custom` (#2033), so no selection can start from it.
 //
 // Broken shape before the fix: no `case _`. A reply address had no system
 // tables, so its selection was dropped, and a function reference was walked

@@ -16,11 +16,9 @@
 
 use core::time::Duration;
 
-use crate::kernel::actor_path::{ActorPath, RootActorPath};
-use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::address::Address;
 use crate::kernel::message::Message;
 use crate::kernel::routing::{Routee, RoutingLogic, ScatterGatherRoutees};
+use crate::kernel::sync::Arc;
 
 #[cfg(test)]
 #[path = "scatter_gather_first_completed_routing_logic_test.rs"]
@@ -50,7 +48,6 @@ impl ScatterGatherFirstCompletedRoutingLogic {
 
 impl RoutingLogic for ScatterGatherFirstCompletedRoutingLogic {
   fn select(&self, _message: &Message, routees: &[Routee]) -> Routee {
-    let path = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "scatter-gather")));
-    Routee::ActorRef(ActorRef::for_scatter_gather(path, ScatterGatherRoutees::new(routees.to_vec(), self.within)))
+    Routee::Custom(Arc::new(ScatterGatherRoutees::new(routees.to_vec(), self.within)))
   }
 }
