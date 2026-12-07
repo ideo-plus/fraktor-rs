@@ -185,12 +185,6 @@ impl EventStreamBus {
     self.state.with(|state| state.recipients_of(class))
   }
 
-  /// Returns the subscribers an event of `class` reaches, in order.
-  #[cfg(test)]
-  pub(crate) fn recipients(&self, class: EventClass) -> Vec<ActorRef> {
-    self.state.with(|state| state.recipients_of(class))
-  }
-
   /// Returns a weak handle to the shared state of this table.
   ///
   /// A subscriber that the table itself retains must not hold the table by a
