@@ -122,12 +122,22 @@ class TestFilesRunTests(unittest.TestCase):
         (self.root / "scratch_test.py").write_text("", encoding="utf-8")
         self.assertNotIn("scratch_test.py", self.unrun())
 
+    def test_auto_discovery_runs_non_excluded_tests_and_still_checks_other_gate_tests(self):
+        self.write(
+            "scripts/select_fast_gates.py",
+            'OTHER_GATE_TESTS = frozenset({"scripts/report_qnt_gaps_test.py"})\n',
+        )
+        self.write("scripts/new_feature_test.py", "")
+        # new_feature_test.py is auto-discovered, while report_qnt_gaps_test.py is in OTHER_GATE_TESTS
+        # and only partially run by ci.yml (EvidencePolicyTests).
+        self.assertEqual(self.unrun(), {"scripts/report_qnt_gaps_test.py": "一部だけ流れている（EvidencePolicyTests）"})
+
     def test_the_cli_names_the_fix_and_fails(self):
         errors = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
             code = check_test_files_run.main(["--root", str(self.root)])
         self.assertEqual(code, 1)
-        self.assertIn('scripts/select_fast_gates.py の PYTHON_TESTS に `PythonTest("scripts/report_qnt_gaps_test.py", ...)` を足す', errors.getvalue())
+        self.assertIn("scripts/select_fast_gates.py の OTHER_GATE_TESTS から外す", errors.getvalue())
 
 
 if __name__ == "__main__":

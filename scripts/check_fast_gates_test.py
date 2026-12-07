@@ -17,8 +17,9 @@ SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from select_fast_gates import PYTHON_TESTS  # noqa: E402
+from select_fast_gates import SLOW_TEST_INPUTS, discover_python_tests  # noqa: E402
 
+PYTHON_TESTS = discover_python_tests(REPO)
 SLOW_TESTS = [test for test in PYTHON_TESTS if test.inputs is not None]
 RECORDER = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$GATE_LOG"\n'
 GATE_COMMANDS = {
@@ -57,6 +58,9 @@ class FastGatesTest(unittest.TestCase):
         self.write("tools/pekko-source/prepare_pekko_source.sh", RECORDER)
         for name in ("check_fast_gates.sh", "local_rust_pause_guard.py", "select_fast_gates.py"):
             self.write(f"scripts/{name}", (SCRIPTS / name).read_text(encoding="utf-8"))
+        for test in PYTHON_TESTS:
+            if test.path.endswith("_test.py"):
+                self.write(test.path, "import yaml\n" if test.yaml else "")
         self.write("crates/a/src/lib.rs")
         self.write("docs/pekko-differences.md")
         self.write("docs/licensed.md")
@@ -123,9 +127,10 @@ class FastGatesTest(unittest.TestCase):
         }
         for path, gates in cases.items():
             with self.subTest(path=path):
-                changed = self.write(path)
+                self.write(path, "changed input\n")
                 self.assert_gates(*gates)
-                changed.unlink()
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
 
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
@@ -296,7 +301,32 @@ class FastGatesTest(unittest.TestCase):
             [f"python test {test.path}: none of its inputs changed" for test in SLOW_TESTS],
         )
 
+    def test_new_test_file_is_discovered_without_editing_select_fast_gates(self) -> None:
+        self.write("scripts/brand_new_plain_test.py", "import unittest\n")
+        self.write("scripts/brand_new_yaml_test.py", "import yaml\n")
+        result = subprocess.run(
+            ["python3", "scripts/select_fast_gates.py", "--python-tests", "--all"], cwd=self.repo,
+            env=self.env, capture_output=True, text=True, check=True,
+        )
+        lines = result.stdout.splitlines()
+        self.assertIn("plain scripts/brand_new_plain_test.py", lines)
+        self.assertIn("yaml scripts/brand_new_yaml_test.py", lines)
+
+    def test_parallel_branches_adding_tests_do_not_conflict(self) -> None:
+        self.git("switch", "-qc", "branch-a", "main")
+        self.write("scripts/feature_a_test.py", "import unittest\n")
+        self.commit()
+        self.git("switch", "-qc", "branch-b", "main")
+        self.write("scripts/feature_b_test.py", "import unittest\n")
+        self.commit()
+        merged = subprocess.run(
+            ["git", "merge-tree", "--write-tree", "branch-a", "branch-b"],
+            cwd=self.repo, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
     def test_slow_test_inputs_cover_the_modules_they_import(self) -> None:
+        self.assertEqual({test.path for test in SLOW_TESTS}, set(SLOW_TEST_INPUTS))
         for test in SLOW_TESTS:
             with self.subTest(test=test.path):
                 for module in local_import_closure(REPO / test.path):

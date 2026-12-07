@@ -16,6 +16,7 @@ select nothing are allowed). The error names the file and where to add it.
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import shlex
 import subprocess
@@ -27,8 +28,8 @@ RUNNERS = ("*.sh", ".github/workflows/*.yml", ".github/workflows/*.yaml")
 TEST_FILES = "*_test.py"
 REGISTRY = "scripts/select_fast_gates.py"
 REGISTERED = re.compile(r'PythonTest\(\s*"([^"]+)"')
-FIX = (f"{REGISTRY} の PYTHON_TESTS に `PythonTest(\"{{path}}\", ...)` を足す"
-       "（OS ごとの job で流すなら、その job の run に引数なしで足す）")
+FIX = (f"{REGISTRY} の OTHER_GATE_TESTS から外す（fast gates で自動実行される）か、"
+       "対応する workflow / script の run に引数なしで足す")
 
 
 def tracked(root: Path, *patterns: str) -> list[str]:
@@ -112,14 +113,40 @@ def runs_in_full(arguments: list[str]) -> bool:
     return all(argument in FULL_RUN_OPTIONS for argument in arguments)
 
 
+def other_gate_tests(registry_text: str) -> set[str] | None:
+    """Return `OTHER_GATE_TESTS` entries when `select_fast_gates.py` uses auto-discovery."""
+    try:
+        tree = ast.parse(registry_text)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        target = None
+        value = None
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target, value = node.target.id, node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target, value = node.targets[0].id, node.value
+        if target == "OTHER_GATE_TESTS" and value is not None:
+            if isinstance(value, ast.Call) and len(value.args) == 1:
+                value = value.args[0]
+            evaluated = ast.literal_eval(value)
+            return {str(item) for item in evaluated}
+    return None
+
+
 def unrun(root: Path) -> dict[str, str]:
     """Map each test file no runner runs in full to the reason."""
     texts = [(root / runner).read_text(encoding="utf-8") for runner in tracked(root, *RUNNERS)]
     registry = root / REGISTRY
-    registered = set(REGISTERED.findall(registry.read_text(encoding="utf-8"))) if registry.is_file() else set()
+    registry_text = registry.read_text(encoding="utf-8") if registry.is_file() else ""
+    excluded_from_auto = other_gate_tests(registry_text) if registry_text else None
+    registered = set(REGISTERED.findall(registry_text)) if excluded_from_auto is None and registry_text else set()
     problems = {}
     for path in tracked(root, TEST_FILES):
-        if path in registered:
+        if excluded_from_auto is not None:
+            if path not in excluded_from_auto:
+                continue
+        elif path in registered:
             continue
         found = [arguments for text in texts for arguments in invocations(text, path)]
         if not found:

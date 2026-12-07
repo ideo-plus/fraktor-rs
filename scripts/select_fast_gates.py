@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import os
 import subprocess
@@ -69,78 +70,112 @@ class PythonTest:
         )
 
 
-# The python gate runs these in order. Most take a second or less and always run.
-# The slow ones (#1502: 10 s to 2 min each, 366 s of 397 s in all) run only when a
-# path they read changes. Their inputs are the repo files each one was seen to open
-# or import under an audit hook, widened to directories. GitHub Actions and --all
-# run every test.
-PYTHON_TESTS = (
-    PythonTest("ledger/tools/goal_complete_gate_test.py", yaml=True, inputs=(
+# Slow tests (#1502: 10 s to 2 min each) run only when a path they read changes.
+# Their inputs are the repo files each one was seen to open or import under an
+# audit hook, widened to directories. GitHub Actions and --all run every test.
+SLOW_TEST_INPUTS: dict[str, tuple[str, ...]] = {
+    "ledger/tools/goal_complete_gate_test.py": (
         "ledger/tools/*", ".takt/*", "docs/goals/*", "ledger/nodes.yaml", "tools/pekko-source/*",
         "scripts/local_rust_pause_guard.py",
-    )),
+    ),
     # verify_green.py runs the real tools/syn-check through cargo, which the audit hook does not see.
-    PythonTest("ledger/tools/verify_red_test.py", yaml=True, inputs=(
+    "ledger/tools/verify_red_test.py": (
         "ledger/tools/*", ".takt/*", "scripts/local_rust_pause_guard.py", "tools/pekko-source/*",
         "tools/syn-check/*",
-    )),
-    PythonTest("ledger/tools/verify_green_test.py", yaml=True, inputs=(
+    ),
+    "ledger/tools/verify_green_test.py": (
         "ledger/tools/*", ".takt/*", "scripts/local_rust_pause_guard.py", "tools/pekko-source/*",
         "tools/syn-check/*",
         "scripts/aislop-*", "package*.json",
-    )),
-    PythonTest("ledger/tools/verify_green_test_aislop.py", yaml=True),
-    PythonTest("ledger/tools/verify_green_test_crate.py", yaml=True),
-    PythonTest("ledger/tools/pekko_baseline_test.py", yaml=True, inputs=(
+    ),
+    "ledger/tools/pekko_baseline_test.py": (
         "ledger/*", ".takt/*", ".github/workflows/*", ".gitignore", "crates/*",
         "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
-    )),
-    PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
-    PythonTest("ledger/tools/rollup_counts_test.py", yaml=True),
-    PythonTest("ledger/tools/retired_lineage_test.py", yaml=True),
-    PythonTest("ledger/tools/reverify_against_test.py", yaml=True),
-    PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),
-    PythonTest("ledger/tools/report_ledger_1to1_test.py", yaml=True),
-    PythonTest("ledger/tools/spec_port_gaps_test.py", yaml=True),
-    PythonTest("ledger/tools/spec_port_gaps_guard_test.py", yaml=False),
-    PythonTest("tools/license-headers/classify_file_origin_test.py", yaml=True),
-    PythonTest("tools/license-headers/check_changed_origins_test.py", yaml=True),
-    PythonTest("tools/license-headers/license_headers_test.py", yaml=True),
-    PythonTest("tools/pekko-source/prepare_pekko_source_test.py", yaml=True),
-    PythonTest("tools/takt-facets/knowledge_budget_test.py", yaml=True),
-    PythonTest("tools/merge-gate/review_threads_gate_test.py", yaml=False),
-    PythonTest("tools/merge-gate/merge_queue_gate_test.py", yaml=False),
-    PythonTest("scripts/check_src_hygiene_test.py", yaml=False),
-    PythonTest("scripts/check_ignored_tests_test.py", yaml=False),
-    PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
-    PythonTest("scripts/pub_api_diff_test.py", yaml=False),
-    PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
-    PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
+    ),
+    "scripts/check_fast_gates_test.py": (
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
-    )),
-    PythonTest("scripts/check_pr_entry_test.py", yaml=False),
-    PythonTest("scripts/select_rust_scope_test.py", yaml=False),
-    PythonTest("scripts/compare_test_runs_test.py", yaml=False),
-    PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
-    PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(
+    ),
+    "scripts/bug_pr_mbt_test.py": (
         "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py", "scripts/mbt_registry_fixture.py",
         "scripts/mbt_test_selection.py",
-    )),
-    PythonTest("scripts/bug_pr_shift_left_test.py", yaml=False),
-    PythonTest("scripts/mbt_registry_test.py", yaml=False),
-    PythonTest("scripts/check_thread_fix_commits_test.py", yaml=False),
-    PythonTest("scripts/workflow_triggers_test.py", yaml=True),
-    PythonTest("scripts/check_workflows_test.py", yaml=True),
-    PythonTest("scripts/check_workflows.py", yaml=True),
-    PythonTest("scripts/actor_internal_hook_test.py", yaml=False, inputs=(
+    ),
+    "scripts/actor_internal_hook_test.py": (
         "scripts/actor_internal_hook_test.py", "crates/*", "Cargo.toml", "Cargo.lock",
-    )),
-    PythonTest("tools/license-headers/license_headers_cli_test.py", yaml=False),
-    PythonTest("tools/opencode-router/opencode_router_test.py", yaml=False, inputs=("tools/opencode-router/*",)),
-    PythonTest("scripts/check_test_files_run_test.py", yaml=False),
-    PythonTest("tools/lean/scripts/build_test.py", yaml=False),
+    ),
+    "tools/opencode-router/opencode_router_test.py": ("tools/opencode-router/*",),
+}
+
+# `*_test.py` files run in full by other CI jobs (ci.yml / quint-verify.yml / check_pr.sh),
+# checked by scripts/check_test_files_run.py.
+OTHER_GATE_TESTS: frozenset[str] = frozenset({
+    "scripts/check_crate_dependencies_test.py",
+    "scripts/check_execution_host_definers_test.py",
+    "scripts/check_kernel_source_tests_manifest_test.py",
+    "scripts/quint_changes_test.py",
+    "scripts/quint_full_frame_test.py",
+    "scripts/quint_time_margin_test.py",
+    "scripts/report_qnt_gaps_test.py",
+    "tools/embedded-link-check/check_test.py",
+    "tools/execution-host-link-check/check_test.py",
+})
+
+# Non-`*_test.py` checks run as part of the python gate.
+EXTRA_PYTHON_CHECKS: tuple[PythonTest, ...] = (
+    PythonTest("ledger/tools/verify_green_test_aislop.py", yaml=True),
+    PythonTest("ledger/tools/verify_green_test_crate.py", yaml=True),
+    PythonTest("scripts/check_workflows.py", yaml=True),
     PythonTest("scripts/check_test_files_run.py", yaml=False),
 )
+
+
+def imports_yaml(path: Path, root: Path, seen: set[Path] | None = None) -> bool:
+    """Return True when `path` or any local module it imports references `yaml`."""
+    visited = set() if seen is None else seen
+    resolved = path.resolve()
+    if resolved in visited or not resolved.is_file():
+        return False
+    visited.add(resolved)
+    try:
+        tree = ast.parse(resolved.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    local_modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top == "yaml":
+                    return True
+                local_modules.append(top)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            top = node.module.split(".")[0]
+            if top == "yaml":
+                return True
+            local_modules.append(top)
+    search_dirs = (resolved.parent, root / "scripts", root / "ledger" / "tools", root / "tools" / "license-headers")
+    for module in local_modules:
+        for directory in search_dirs:
+            candidate = directory / f"{module}.py"
+            if candidate.is_file() and imports_yaml(candidate, root, visited):
+                return True
+    return False
+
+
+def discover_python_tests(root: Path | None = None) -> tuple[PythonTest, ...]:
+    """Auto-discover tracked and untracked `*_test.py` files for the python gate (#1829)."""
+    repo_root = Path.cwd() if root is None else root
+    git_prefix = ("-C", str(repo_root))
+    tracked = git_output(*git_prefix, "ls-files", "-z", "--", "*_test.py")
+    untracked = git_output(*git_prefix, "ls-files", "-z", "--others", "--exclude-standard", "--", "*_test.py")
+    paths = sorted(
+        path for path in (set(os.fsdecode(tracked + untracked).split("\0")) - {""})
+        if not path.startswith("node_modules/") and path not in OTHER_GATE_TESTS
+    )
+    discovered = [
+        PythonTest(path, yaml=imports_yaml(repo_root / path, repo_root), inputs=SLOW_TEST_INPUTS.get(path))
+        for path in paths
+    ]
+    return (*discovered, *EXTRA_PYTHON_CHECKS)
 
 
 def git_output(*args: str) -> bytes:
@@ -202,27 +237,28 @@ def select_gates(run_all: bool) -> list[str]:
 
 def select_python_tests(run_all: bool) -> tuple[list[PythonTest], list[PythonTest]]:
     """Return the python tests to run and the ones the change does not reach."""
+    tests = list(discover_python_tests())
     if run_all:
-        return list(PYTHON_TESTS), []
+        return tests, []
     try:
         paths = changed_paths(merge_base())
     except (OSError, UnicodeError, subprocess.CalledProcessError):
-        return list(PYTHON_TESTS), []
+        return tests, []
     if "scripts/check_fast_gates.sh" in paths:
-        return list(PYTHON_TESTS), []
-    if unclaimed_python_code(paths):
-        return list(PYTHON_TESTS), []
-    chosen = [test for test in PYTHON_TESTS if test.selected_by(paths)]
-    return chosen, [test for test in PYTHON_TESTS if test not in chosen]
+        return tests, []
+    if unclaimed_python_code(paths, tests):
+        return tests, []
+    chosen = [test for test in tests if test.selected_by(paths)]
+    return chosen, [test for test in tests if test not in chosen]
 
 
-def unclaimed_python_code(paths: set[str]) -> list[str]:
+def unclaimed_python_code(paths: set[str], tests: list[PythonTest]) -> list[str]:
     """Python code of the python gate that no slow test declares as an input.
 
     The inputs were audited, but a slow test may come to read code they miss,
     so such a change runs every test. Data files keep the narrowed selection.
     """
-    declared = [test for test in PYTHON_TESTS if test.inputs is not None]
+    declared = [test for test in tests if test.inputs is not None]
     return [
         path for path in sorted(paths)
         if path.endswith(".py")
@@ -236,7 +272,7 @@ def report_python_gate_skipped() -> None:
     report = os.environ.get("FAST_GATES_SKIPPED_REPORT")
     if report:
         with open(report, "a", encoding="utf-8") as handle:
-            for test in PYTHON_TESTS:
+            for test in discover_python_tests():
                 handle.write(f"python test {test.path}: no input of the python gate changed\n")
 
 
