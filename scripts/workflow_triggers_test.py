@@ -848,7 +848,7 @@ class QuintNetReport(unittest.TestCase):
         # A re-run must not hide the reported attempt, and reports of one commit take turns.
         self.assertEqual(job["steps"][-1]["env"]["RUN_ATTEMPT"], "${{ github.event.workflow_run.run_attempt }}")
         self.assertEqual(job["concurrency"], {"group": "quint-net-${{ github.event.workflow_run.head_sha }}",
-                                              "cancel-in-progress": False})
+                                              "queue": "max"})
         self.assertIn("/attempts/{attempt}/jobs", (ROOT / "scripts/quint_net_report.py").read_text(encoding="utf-8"))
         self.assertNotIn("issues", {k for k, v in load("ci.yml")["jobs"].get("quint", {}).get("permissions", {}).items()})
 

@@ -18,10 +18,12 @@ permissions: {}
 jobs:
   report:
     name: Report a failed Quint part on main
-    # Reports of one commit take turns, so a second one finds the first issue.
+    # Reports of one commit take turns, so a later one finds the first issue.
+    # queue: max keeps every waiting report; a plain group would let a third
+    # report replace a waiting one that saw the failure.
     concurrency:
       group: quint-net-${{ github.event.workflow_run.head_sha }}
-      cancel-in-progress: false
+      queue: max
     if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure' }}
     permissions:
       actions: read
