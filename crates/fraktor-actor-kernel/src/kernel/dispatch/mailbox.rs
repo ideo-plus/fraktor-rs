@@ -24,6 +24,7 @@ use portable_atomic::{AtomicBool, Ordering};
 use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::CloseDrain;
+use crate::kernel::dispatch::SystemBatch;
 use crate::kernel::dispatch::UnstartedQueue;
 #[cfg(feature = "test-support")]
 use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, supervision::SupervisorStrategy};
@@ -941,44 +942,6 @@ impl<C: MailboxCell> Mailbox<C> {
       }
     }
     delivered
-  }
-}
-
-enum SystemBatch {
-  Empty,
-  Single(Option<SystemMessage>),
-  Batch(VecDeque<SystemMessage>),
-}
-
-impl SystemBatch {
-  fn is_empty(&self) -> bool {
-    match self {
-      | Self::Empty => true,
-      | Self::Single(message) => message.is_none(),
-      | Self::Batch(batch) => batch.is_empty(),
-    }
-  }
-
-  fn pop_front(&mut self) -> Option<SystemMessage> {
-    match self {
-      | Self::Empty => None,
-      | Self::Single(message) => message.take(),
-      | Self::Batch(batch) => batch.pop_front(),
-    }
-  }
-
-  fn take_tail(&mut self) -> VecDeque<SystemMessage> {
-    match self {
-      | Self::Empty => VecDeque::new(),
-      | Self::Single(message) => {
-        let mut tail = VecDeque::new();
-        if let Some(message) = message.take() {
-          tail.push_back(message);
-        }
-        tail
-      },
-      | Self::Batch(batch) => mem::take(batch),
-    }
   }
 }
 
