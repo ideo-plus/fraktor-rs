@@ -59,19 +59,23 @@ jobs:
           CI_RESULT: ${{ needs.ci.result }}
           CHECK_RESULT: ${{ needs.ci.outputs.check-result }}
           EVENT: ${{ github.event_name }}
+          FULL_CHECK: ${{ needs.ci.outputs.full-check }}
           QUINT_SPECS: ${{ needs.ci.outputs.quint-specs }}
-        # A PR to main may leave out quint's spec and fixture parts; the merge
-        # group run must choose them, and CI_RESULT above requires them to pass
-        # before main moves (#1457).
+        # A PR to main runs only fast static checks in `check` and skips the
+        # heavy secondary jobs (#1722); the merge group run must run the full
+        # check through syn_checker and choose quint's spec and fixture parts,
+        # and CI_RESULT above requires every job to pass before main moves
+        # (#1457, #1722).
         run: |
           if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
             printf 'Required CI returned workflow=%s, check=%s\n' \
               "${CI_RESULT:-<missing>}" "${CHECK_RESULT:-<missing>}" >&2
             exit 1
           fi
-          printf 'event=%s quint-specs=%s\n' "$EVENT" "${QUINT_SPECS:-<missing>}"
-          if [[ "$EVENT" == merge_group && "$QUINT_SPECS" != true ]]; then
-            printf 'A merge group run must run quint specs and fixtures: quint-specs=%s\n' \
-              "${QUINT_SPECS:-<missing>}" >&2
+          printf 'event=%s full-check=%s quint-specs=%s\n' \
+            "$EVENT" "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}"
+          if [[ "$EVENT" == merge_group && ( "$FULL_CHECK" != true || "$QUINT_SPECS" != true ) ]]; then
+            printf 'A merge group run must run the full check and quint specs/fixtures: full-check=%s quint-specs=%s\n' \
+              "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}" >&2
             exit 1
           fi

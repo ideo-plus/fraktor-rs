@@ -16,6 +16,9 @@ on:
       check-result:
         description: Outcome of the last required CI step
         value: ${{ jobs.check.outputs.last-step-result }}
+      full-check:
+        description: Whether the full check job ran through syn_checker (true or false)
+        value: ${{ jobs.check.outputs.full-check }}
       quint-specs:
         description: Whether quint-parts chose the spec and fixture parts (true or false)
         value: ${{ jobs.quint-parts.outputs.specs }}
@@ -68,7 +71,8 @@ jobs:
     env:
       CHECK_TIMEOUT_MINUTES: 54
     outputs:
-      last-step-result: ${{ steps.syn_checker.outcome }}
+      last-step-result: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') && steps.light_check.outcome || steps.syn_checker.outcome }}
+      full-check: ${{ steps.syn_checker.outcome == 'success' && 'true' || 'false' }}
     steps:
       - name: Record the job's start
         run: echo "CHECK_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -134,53 +138,96 @@ jobs:
           python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base | tee -a "$GITHUB_STEP_SUMMARY"
           git fetch --no-tags --depth=2 origin $(cd scripts && python3 -c 'import report_qnt_gaps_test as t; print(t.REPORT_INTRO, t.PR_820)')
           python3 scripts/report_qnt_gaps_test.py
+      - uses: astral-sh/setup-uv@v6
+      # A PR targeting main has already run scripts/check_pr.sh on Spark before
+      # opening; it runs only fast static and PR-specific checks here, while
+      # merge_group (and push/workflow_dispatch/non-main PRs) run the full
+      # workspace checks and every secondary job (#1722).
+      - name: Light static checks (PR to main)
+        id: light_check
+        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        shell: bash
+        run: |
+          cargo fmt --check
+          if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:|^[[:space:]]*(\*[[:space:]]*)?syn-check:' -- 'crates/*.rs' 'crates/**/*.rs'; then
+            echo '::error::syn-check suppression comments are forbidden (#1044). Fix the structure the rule is about.' >&2
+            exit 1
+          fi
+          python3 scripts/check_crate_dependencies_test.py
+          python3 scripts/check_crate_dependencies.py
+          python3 scripts/check_execution_host_definers.py
+          python3 scripts/check_kernel_source_tests_manifest_test.py
+          python3 scripts/check_kernel_source_tests_manifest.py
+          uv run python3 scripts/mbt_registry.py check
+          uv run python3 scripts/check_src_hygiene.py
+          uv run python3 scripts/check_ignored_tests.py
+          uv run python3 scripts/check_test_files_run.py
+          uv run --with pyyaml python3 scripts/check_workflows.py
+          uv run --with pyyaml python3 scripts/check_workflows_test.py
+          uv run --with pyyaml python3 scripts/workflow_triggers_test.py
+          uv run --with pyyaml python3 scripts/check_pekko_differences.py
+          uv run python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
       - uses: actions/setup-node@v4
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         with:
           node-version: "22"
           cache: npm
       - uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v8
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
       - name: npm ci
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: npm ci
       - name: Pekko source
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: bash tools/pekko-source/prepare_pekko_source.sh
-      - uses: astral-sh/setup-uv@v6
       # Runs python tests, Pekko baseline/differences, license headers, and src hygiene
       # via the same script contributors run locally (`check:aislop` stays its own step
       # so prepare_pekko_source_test.py verifies its placement after `npm ci`).
       - name: Fast gates (python, ledger, license, hygiene)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: npm run check:aislop
       - name: actor Cargo dependency directions (#930)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           python3 scripts/check_crate_dependencies_test.py
           python3 scripts/check_crate_dependencies.py
       - name: actor source dependency directions (#930)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: cargo test --locked --manifest-path tools/actor-architecture/Cargo.toml
       # Each crate that defines the execution host declares `links`, so that
       # Cargo refuses a second one instead of the linker keeping one in
       # silence (#999, design §2.8).
       - name: execution host definers carry links (#999)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           python3 scripts/check_execution_host_definers_test.py
           python3 scripts/check_execution_host_definers.py
       # tools/kernel-source-tests builds the kernel's source with a copy of the
       # bundle's dependencies and features (#1021); the copy must not drift.
       - name: kernel source tests manifest (#1021)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           python3 scripts/check_kernel_source_tests_manifest_test.py
           python3 scripts/check_kernel_source_tests_manifest.py
       # The wrapper lists the tests the command selects before it runs it,
       # for the check of the replays at the end of the job (#922).
       - name: cargo test
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test" -- cargo test --locked --workspace
       - name: cargo test (port contracts with tokio)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test (port contracts with tokio)" -- cargo test --locked -p fraktor-actor --features tokio --test port_contract
       # The tracing logger is built only with the bundle's `tracing` feature (#1219).
       - name: cargo test (tracing logger)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test (tracing logger)" -- cargo test --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test
       - name: cargo clippy
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --locked -p fraktor-actor --features tokio --test port_contract -- -D warnings
@@ -190,11 +237,13 @@ jobs:
       # its own, not only the one the workspace unifies. A warning fails it:
       # an item only one feature reads is built under that feature (#1041).
       - name: cargo clippy (kernel crate alone, #950)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings
           cargo clippy -p fraktor-actor-kernel --all-targets --features test-support -- -D warnings
           cargo clippy -p fraktor-actor-kernel --all-targets --features test-support,blocking-api -- -D warnings
       - name: cargo fmt
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: cargo fmt --check
       # The kernel builds without std (#234 stage 0). thumbv7em has 32-bit CAS;
       # thumbv6m, which has none, is added after stage 0b (#243).
@@ -204,6 +253,7 @@ jobs:
       # A warning fails the check: an item that only std or test-support code
       # reads must be built under the same cfg as its reader (#1041).
       - name: cargo check (no_std, thumbv7em)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -217,6 +267,7 @@ jobs:
       # (#950). Turning it on without std checks that the waits use only the
       # execution host's port, not the standard library.
       - name: cargo check (no_std, thumbv7em, blocking waits)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: cargo check -p fraktor-actor-kernel --features blocking-api --target thumbv7em-none-eabihf
       # The actor-core API must not depend on test-support (#440). The verify
       # crate sits outside the workspace so fraktor-testkit's dev-dependency
@@ -225,6 +276,7 @@ jobs:
       # Built without std, its tests also check that the binary links the
       # execution host of a build without std (#941).
       - name: no-test-support verify (#440)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           if cargo tree --locked -e features -i fraktor-actor --manifest-path tools/no-test-support-verify/Cargo.toml | grep -F '"test-support"'; then
             echo "::error::fraktor-actor is built with test-support in the verify crate" >&2
@@ -248,15 +300,18 @@ jobs:
       # The prototypes of the lock re-entry design: the detector's tests, the
       # compile_fail doc tests of the keys, and their build without std.
       - name: lock discipline trial (#1286, #1293, #1294)
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           cargo test -j2 --locked --manifest-path tools/lock-discipline-trial/Cargo.toml
           cargo check -j2 --locked --manifest-path tools/lock-discipline-trial/Cargo.toml --lib --target thumbv7em-none-eabihf
       # The checker's own tests, the public API lister's among them (#279).
       - name: syn-check tests
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: cargo test --quiet --locked --manifest-path tools/syn-check/Cargo.toml
       # Suppression comments are forbidden (#1044). This does not depend on
       # the checker, so it holds while the checker itself is being changed.
       - name: No syn-check suppression comments
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         shell: bash
         run: |
           # A line of a block comment that spans several lines has no opener, so
@@ -271,6 +326,7 @@ jobs:
       # (#1044). The step sits before `syn checker`, whose outcome is the
       # job's result, so that its failure skips that step.
       - name: syn checker at the base
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         shell: bash
         env:
           BASE_SHA: ${{ inputs.syn-check-base || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
@@ -283,6 +339,7 @@ jobs:
           bash scripts/syn_check_at_base.sh "$base"
       - name: syn checker
         id: syn_checker
+        if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           for dir in crates/*/; do
             cargo run --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}"
@@ -292,7 +349,7 @@ jobs:
       # It only reports: it never fails the job. The checkout is the test
       # merge of base and head, so base..HEAD is what the PR adds.
       - name: PR public API additions
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref != 'main' }}
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -304,10 +361,10 @@ jobs:
       # Every replay of mbt-replays/ that names this job must be selected
       # by its step, from the lists the wrapped cargo test commands left (#922).
       - name: MBT replays are selected
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: python3 scripts/mbt_test_selection.py --job check check
       - name: Report candidate MBT replay selection
-        if: ${{ !cancelled() && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
+        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.base_ref == 'main') && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
         run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job check | tee -a "$GITHUB_STEP_SUMMARY"
@@ -345,7 +402,7 @@ jobs:
   # run and their result is part of the workflow's result. The MBT part keeps
   # the job id `quint`, which the MBT replay registrations name.
   quint-parts:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') }}
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
@@ -366,7 +423,7 @@ jobs:
   quint:
     name: quint (${{ matrix.part }})
     needs: quint-parts
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') }}
     # The merge queue's quint parts run on the ephemeral self-hosted runners
     # (#1469, #1505, #1571; their setup lives in ideo-plus/actions-runner),
     # which takes them out of GitHub's runner limit; everything else stays on
@@ -454,7 +511,7 @@ jobs:
   # the boundary written before `reentry_context_id` and the Cortex-M
   # example for a board. It is its own job so the check job keeps its time.
   no-std-reentry:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'no-std-reentry' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'no-std-reentry') }}
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
@@ -484,7 +541,7 @@ jobs:
   # own, whose unit tests link the test host of tools/kernel-test-host; the
   # product defines no test-only host (#1021, #931 S10).
   kernel-no-std:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std') }}
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 20
@@ -514,7 +571,7 @@ jobs:
   # the section with the next value. It runs on the host and, under
   # qemu-user, on armv5te, which has no 64-bit atomics.
   id-allocator:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'id-allocator' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'id-allocator') }}
     runs-on: ubuntu-latest
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
@@ -550,7 +607,7 @@ jobs:
   # controls of the deadline timer symbol (#931 S10, A2), and real-kernel/
   # the control of the real kernel crate with blocking-api (#950).
   execution-host-link-check:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check') }}
     strategy:
       fail-fast: false
       matrix:
@@ -584,7 +641,7 @@ jobs:
   # registrations in flash. The link uses rust-lld on every host, so one
   # system runs it.
   embedded-link-check:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check') }}
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # The first three runs, one of them with a cold cache, took at most 1.1
     # minutes; 5 minutes is a floor (#221).
@@ -604,7 +661,7 @@ jobs:
           python3 tools/embedded-link-check/check.py
 
   fsm-timer-scan-coverage:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage') }}
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
@@ -632,7 +689,7 @@ jobs:
   # of the clone sites. Each test runs with 1,000 and 2,000 messages, so the
   # setup and the teardown cancel out of the difference.
   condition-one-coverage:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'condition-one-coverage' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'condition-one-coverage') }}
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
@@ -659,7 +716,7 @@ jobs:
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
   windows:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'windows' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'windows') }}
     runs-on: windows-latest
     # About 3x the slowest successful run in the 200 runs up to 2026-12-04
     # 06:00 UTC, 5.4 minutes (#221). The 6 minutes before left no room for the runner's

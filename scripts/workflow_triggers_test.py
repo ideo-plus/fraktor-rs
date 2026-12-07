@@ -543,8 +543,22 @@ def gate_script(workflow: dict) -> str:
     return workflow["jobs"]["gate"]["steps"][0]["run"]
 
 
-def gate_passes(script: str, event: str, specs: str, ci: str = "success") -> bool:
-    env = {**os.environ, "CI_RESULT": ci, "CHECK_RESULT": "success", "EVENT": event, "QUINT_SPECS": specs}
+def gate_passes(
+    script: str,
+    event: str,
+    specs: str,
+    ci: str = "success",
+    full_check: str = "true",
+    check: str = "success",
+) -> bool:
+    env = {
+        **os.environ,
+        "CI_RESULT": ci,
+        "CHECK_RESULT": check,
+        "EVENT": event,
+        "FULL_CHECK": full_check,
+        "QUINT_SPECS": specs,
+    }
     return subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode == 0
 
 
@@ -646,23 +660,141 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def setUp(self):
         self.script = gate_script(load("main-pr-ci.yml"))
 
-    def test_a_pr_passes_without_the_spec_parts(self):
-        self.assertTrue(gate_passes(self.script, "pull_request", "false"))
+    def test_a_pr_passes_without_the_spec_parts_or_full_check(self):
+        self.assertTrue(gate_passes(self.script, "pull_request", "false", full_check="false"))
+        self.assertTrue(gate_passes(self.script, "pull_request", "", full_check="false"))
 
-    def test_a_merge_group_run_passes_with_the_spec_parts(self):
-        self.assertTrue(gate_passes(self.script, "merge_group", "true"))
+    def test_a_pr_fails_when_the_light_check_fails(self):
+        self.assertFalse(gate_passes(self.script, "pull_request", "", full_check="false", check="failure"))
+
+    def test_a_merge_group_run_passes_with_the_spec_parts_and_full_check(self):
+        self.assertTrue(gate_passes(self.script, "merge_group", "true", full_check="true"))
 
     def test_a_merge_group_run_without_the_spec_parts_fails(self):
         for specs in ("false", ""):
             with self.subTest(specs=specs):
-                self.assertFalse(gate_passes(self.script, "merge_group", specs))
+                self.assertFalse(gate_passes(self.script, "merge_group", specs, full_check="true"))
+
+    def test_a_merge_group_run_without_the_full_check_fails(self):
+        for full_check in ("false", ""):
+            with self.subTest(full_check=full_check):
+                self.assertFalse(gate_passes(self.script, "merge_group", "true", full_check=full_check))
 
     def test_a_failed_spec_part_fails_the_gate(self):
-        self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure"))
+        self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure", full_check="true"))
 
     def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
-        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false"))
-        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", ""))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false", full_check="false"))
+        self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "", full_check=""))
+
+
+HEAVY_CI_JOBS = (
+    "quint-parts",
+    "quint",
+    "no-std-reentry",
+    "kernel-no-std",
+    "id-allocator",
+    "execution-host-link-check",
+    "embedded-link-check",
+    "fsm-timer-scan-coverage",
+    "condition-one-coverage",
+    "windows",
+)
+
+
+def ci_job_runs(job: dict, event_name: str, base_ref: str = "", jobs_input: str = "all") -> bool:
+    condition = job.get("if")
+    if condition is None:
+        return True
+    ctx = {
+        "github": {"event_name": event_name, "base_ref": base_ref},
+        "inputs": {"jobs": jobs_input},
+    }
+    return bool(evaluate(str(condition), ctx))
+
+
+def check_steps_run(job: dict, event_name: str, base_ref: str = "") -> list[str]:
+    ctx = {
+        "github": {"event_name": event_name, "base_ref": base_ref},
+        "inputs": {},
+        "env": {"MBT_BASE_SHA": "abc"},
+    }
+    ran = []
+    for step in job["steps"]:
+        condition = str(step.get("if", "true"))
+        for call, value in STATUS_FUNCTIONS + (("!false", "true"),):
+            condition = condition.replace(call, value)
+        if "name" in step and evaluate(condition, ctx):
+            ran.append(step["name"])
+    return ran
+
+
+class LightweightPrCiAndFullMergeGroup(unittest.TestCase):
+    """A PR to main runs only lightweight static checks; merge_group runs the full CI (#1722)."""
+
+    def setUp(self):
+        self.ci = load("ci.yml")
+        self.main_pr_ci = load("main-pr-ci.yml")
+
+    def test_a_pr_to_main_skips_heavy_jobs_and_keeps_check(self):
+        jobs = self.ci["jobs"]
+        self.assertTrue(ci_job_runs(jobs["check"], "pull_request", "main"))
+        for name in HEAVY_CI_JOBS:
+            with self.subTest(job=name):
+                self.assertFalse(ci_job_runs(jobs[name], "pull_request", "main"))
+
+    def test_merge_group_push_dispatch_and_non_main_pr_run_all_jobs(self):
+        jobs = self.ci["jobs"]
+        for event_name, base_ref in (
+            ("merge_group", ""),
+            ("push", ""),
+            ("workflow_dispatch", ""),
+            ("pull_request", "j5ik2o/stack"),
+        ):
+            for name in ("check", *HEAVY_CI_JOBS):
+                with self.subTest(event=event_name, base_ref=base_ref, job=name):
+                    self.assertTrue(ci_job_runs(jobs[name], event_name, base_ref))
+
+    def test_a_pr_to_main_runs_only_lightweight_steps_in_check(self):
+        ran = set(check_steps_run(self.ci["jobs"]["check"], "pull_request", "main"))
+        self.assertTrue({
+            "Verify PR test merge parents",
+            "Ignored tests name no issue this PR closes (#1557)",
+            "Report Quint and MBT gaps",
+            "Light static checks (PR to main)",
+            "Run time against the limit",
+        } <= ran)
+        for heavy in (
+            "Fast gates (python, ledger, license, hygiene)",
+            "check:aislop",
+            "cargo test",
+            "cargo clippy",
+            "syn checker",
+            "MBT replays are selected",
+        ):
+            self.assertNotIn(heavy, ran)
+
+    def test_merge_group_runs_all_full_steps_in_check(self):
+        ran = set(check_steps_run(self.ci["jobs"]["check"], "merge_group"))
+        self.assertNotIn("Light static checks (PR to main)", ran)
+        self.assertTrue({
+            "Verify merge group parents",
+            "Ignored tests name no issue this PR closes (#1557)",
+            "Fast gates (python, ledger, license, hygiene)",
+            "check:aislop",
+            "cargo test",
+            "cargo clippy",
+            "cargo fmt",
+            "cargo check (no_std, thumbv7em)",
+            "syn checker",
+            "MBT replays are selected",
+        } <= ran)
+
+    def test_full_check_output_is_wired_to_the_gate(self):
+        outputs = self.ci["on"]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["full-check"]["value"], "${{ jobs.check.outputs.full-check }}")
+        env = self.main_pr_ci["jobs"]["gate"]["steps"][0]["env"]
+        self.assertEqual(env["FULL_CHECK"], "${{ needs.ci.outputs.full-check }}")
 
 
 def check_limit_agrees(job: dict) -> bool:
