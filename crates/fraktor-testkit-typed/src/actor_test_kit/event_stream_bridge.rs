@@ -23,7 +23,7 @@ use std::sync::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext as ClassicActorContext, Props},
+  actor::{Actor, ActorContext as ClassicActorContext, Props, Terminated},
   message::Message,
 };
 use fraktor_actor_typed::actor_ref::ActorRef;
@@ -59,7 +59,20 @@ where
   C: Clone + Send + Sync + 'static,
   M: Send + 'static,
 {
-  fn receive(&mut self, _: &mut ClassicActorContext<'_>, message: Message) {
+  fn pre_start(&mut self, context: &mut ClassicActorContext<'_>) {
+    if let Some(target_classic) = self.target.classic_ref() {
+      context.watch(&target_classic);
+    }
+  }
+
+  fn receive(&mut self, context: &mut ClassicActorContext<'_>, message: Message) {
+    if message
+      .downcast_ref::<Terminated>()
+      .is_some_and(|terminated| self.target.classic_ref().as_ref() == Some(terminated.target()))
+    {
+      context.stop(&context.self_ref());
+      return;
+    }
     if let Some(event) = message.downcast_ref::<C>() {
       self.target.tell((self.wrap)(event.clone()));
     }

@@ -57,6 +57,12 @@ impl UnhandledMessage {
 
   /// Borrows the payload as `&T` — whether stored directly as `T` or wrapped in
   /// a typed actor's envelope — and invokes `f` with no lock held.
+  ///
+  /// When a regular typed actor returns `Behaviors::unhandled()`,
+  /// `ActorAdapter` has already moved the message into the behavior by value
+  /// and publishes an empty `CarriedMessage`, so this returns `None` even when
+  /// `T` matches. Unhandled messages published from `StashBuffer` still carry
+  /// the value and return `Some`.
   pub fn with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
     let raw = self.classic.message();
     if let Some(direct) = raw.downcast_ref::<T>() {

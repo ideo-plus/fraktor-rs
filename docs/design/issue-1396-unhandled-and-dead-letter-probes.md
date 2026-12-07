@@ -27,7 +27,9 @@
 `crates/fraktor-actor-typed/src/adapter/actor_context_adapter.rs:79-87` では、typed actor が `on_unhandled` / `send_to_dead_letters` を呼ぶとき、メッセージ `T: Send + 'static` を `CarriedMessage<T>`（`Mutex<Option<T>>`、`crates/fraktor-actor-typed/src/adapter/carried_message.rs:34-65`）に包んで kernel の `Message` へ載せる。また kernel の `DeadLetter` / `UnhandledMessage` は `Debug` を実装していないため（kernel は変更しない）、`fraktor-actor-typed::event` に `Clone + Debug` を持つ typed ビュー `DeadLetter` / `UnhandledMessage` を置く。
 
 - `DeadLetter::from_classic` / `UnhandledMessage::from_classic`: kernel のイベントを包む。
-- `with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R>`: 直接の `T` または `CarriedMessage<T>` を `LentMessage::lend` で取り出し、**ロックを保持せずに** `f` へ渡す（`AGENTS.md` の `lock-callback` 規約に準拠）。
+- `with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R>`: 直接の `T` または `CarriedMessage<T>` を `LentMessage::lend` で取り出し、**ロックを保持せずに** `f` へ渡す（`AGENTS.md` の `lock-callback` 規約に準拠）。`LentMessage` は `Some` を取得した場合のみ `Drop` 時に `put_back` する（並行読み取りで `None` を受け取った側が値を消去・panic しないようにする）。
+  - **通常経路での `UnhandledMessage` の制限**: 通常の typed actor が `Behaviors::unhandled()` を返した場合、`ActorAdapter` はメッセージを値渡しで behavior に消費済みのため空の `CarriedMessage::<T>::empty()` を発行する（`actor_adapter.rs:58-61`）。この場合、正しい型 `T` を指定しても `with_message` は `None` を返し `f` を呼ばない（`StashBuffer` 経由の `on_unhandled` は値を保持した `CarriedMessage::new` を発行するため `Some` を返す。stash の 2 テストでは空の箱の経路は通らない）。
+- `EventStreamBridge` は `pre_start` で転送先プローブの classic 参照を `watch` し、`Terminated` を受けたら自身を `stop` して `EventStream` から購読解除される（停止済みプローブへの `DeadLetter` 転送による無限連鎖を防ぐ）。
 
 ### 2.2 `ActorTestKit` と `EventStreamBridge`（`crates/fraktor-testkit-typed/src/actor_test_kit/`）
 
