@@ -35,3 +35,36 @@ def core.time.Duration.as_nanos (d : core.time.Duration) : Result Std.U128 :=
     have h2 := d.nanos_lt
     simp only [core.time.Duration.toNanos, UScalarTy.numBits] at *
     omega))
+
+/-- `Duration::ZERO`. -/
+def core.time.Duration.ZERO : core.time.Duration :=
+  ⟨0#u64, 0#u32, by simp⟩
+
+/-- The derived `PartialEq`: both fields are equal. -/
+def core.time.Duration.Insts.CoreCmpPartialEqDuration.eq (a b : core.time.Duration) : Result Bool :=
+  ok (a.secs = b.secs ∧ a.nanos = b.nanos)
+
+/-- The derived `PartialOrd`: the seconds first, then the nanoseconds. -/
+def core.time.Duration.Insts.CoreCmpPartialOrdDuration.partial_cmp (a b : core.time.Duration) :
+    Result (Option Ordering) :=
+  ok (some (if a.secs.val < b.secs.val then .lt
+    else if b.secs.val < a.secs.val then .gt
+    else if a.nanos.val < b.nanos.val then .lt
+    else if b.nanos.val < a.nanos.val then .gt
+    else .eq))
+
+/-- `Duration::saturating_sub`, as `checked_sub` with `ZERO` for `None`: the seconds are
+subtracted first, and one second is borrowed when the nanoseconds of `b` are larger. -/
+def core.time.Duration.saturating_sub (a b : core.time.Duration) : Result core.time.Duration :=
+  if hs : b.secs.val ≤ a.secs.val then
+    if hn : b.nanos.val ≤ a.nanos.val then
+      ok ⟨UScalar.ofNatCore (a.secs.val - b.secs.val) (by scalar_tac),
+          UScalar.ofNatCore (a.nanos.val - b.nanos.val) (by scalar_tac),
+          by simp only [UScalar.ofNatCore_val_eq]; have := a.nanos_lt; scalar_tac⟩
+    else if h1 : b.secs.val + 1 ≤ a.secs.val then
+      ok ⟨UScalar.ofNatCore (a.secs.val - b.secs.val - 1) (by scalar_tac),
+          UScalar.ofNatCore (a.nanos.val + 1000000000 - b.nanos.val)
+            (by have := b.nanos_lt; scalar_tac),
+          by simp only [UScalar.ofNatCore_val_eq]; scalar_tac⟩
+    else ok core.time.Duration.ZERO
+  else ok core.time.Duration.ZERO

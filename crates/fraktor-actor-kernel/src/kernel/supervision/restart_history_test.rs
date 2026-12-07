@@ -21,6 +21,8 @@ use core::time::Duration;
 use crate::kernel::supervision::RestartHistory;
 use crate::kernel::supervision::RestartLimit;
 
+mod restart_permission_mbt_test;
+
 impl RestartHistory {
   /// Returns the number of restart requests recorded in the current window.
   pub(crate) fn count(&self) -> u32 {

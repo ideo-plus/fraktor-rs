@@ -1,0 +1,9 @@
+{
+  "source": "crates/fraktor-actor-kernel/src/kernel/supervision/restart_permission_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::supervision::restart_history::tests::restart_permission_mbt_test::restart_permission_rejects_each_mutant",
+  "spec": "crates/fraktor-actor/specs/restart_permission.qnt"
+}

@@ -9,6 +9,8 @@ on:
       - crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs
       - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs
+      - crates/fraktor-actor-kernel/src/kernel/supervision/restart_history.rs
+      - crates/fraktor-actor-kernel/src/kernel/supervision/restart_limit.rs
       - crates/fraktor-actor-port/src/time.rs
       - tools/lean/**
       - tools/syn-check/judge/**
@@ -86,6 +88,9 @@ jobs:
           "$charon" cargo --preset=aeneas \
             --start-from=crate::kernel::token_bucket::token_bucket_value::TokenBucket::offer \
             --rustc-arg=--cap-lints=warn --dest-file "$out/TokenBucket.llbc" -- -p fraktor-actor-kernel
+          "$charon" cargo --preset=aeneas \
+            --start-from=crate::kernel::supervision::restart_history::RestartHistory::request_permission \
+            --rustc-arg=--cap-lints=warn --dest-file "$out/RestartHistory.llbc" -- -p fraktor-actor-kernel
 
       # The judge of syn-check's lock-callback (a) (#1591): rules as data and
       # the engine that reads them, proved in tools/lean/syn-check.
@@ -104,6 +109,7 @@ jobs:
           "$aeneas" -backend lean -no-progress-bar -dest gen Generated.llbc
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_round_up RoundUp.llbc
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_token_bucket TokenBucket.llbc
+          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_restart_history RestartHistory.llbc
           "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -dest gen_syn_check Judge.llbc
 
       # The committed Lean records what the proofs were written against. The
@@ -119,6 +125,7 @@ jobs:
           for f in Types Funs TypesExternal_Template FunsExternal_Template; do
             diff -u "$LEAN_DIR/RoundUp/$f.lean" "out/gen_round_up/$f.lean" | tee -a out/generated.diff || status=1
             diff -u "$LEAN_DIR/TokenBucket/$f.lean" "out/gen_token_bucket/$f.lean" | tee -a out/generated.diff || status=1
+            diff -u "$LEAN_DIR/RestartHistory/$f.lean" "out/gen_restart_history/$f.lean" | tee -a out/generated.diff || status=1
           done
           diff -u "$LEAN_DIR/syn-check/SynCheck/Judge.lean" out/gen_syn_check/Judge.lean | tee -a out/generated.diff || status=1
           exit $status
@@ -152,6 +159,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
           cp "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/
           cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
+          cp "$GITHUB_WORKSPACE/out/gen_restart_history/Types.lean" "$GITHUB_WORKSPACE/out/gen_restart_history/Funs.lean" RestartHistory/
           cp "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
           lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
@@ -162,6 +170,23 @@ jobs:
           set -euo pipefail
           lake env lean syn-check/Axioms.lean | tee "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"
           if grep -n "sorryAx" "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"; then exit 1; fi
+
+      # RestartHistory (#1687): the theorems may use only Lean's three standard axioms, so a
+      # Rust item that Aeneas leaves as an axiom cannot slip into a proof.
+      - name: Axioms of the RestartHistory theorems
+        working-directory: ${{ env.LEAN_DIR }}
+        run: |
+          set -euo pipefail
+          lake env lean RestartHistory/Axioms.lean | tee "$GITHUB_WORKSPACE/out/restart_history_axioms.txt"
+          python3 - "$GITHUB_WORKSPACE/out/restart_history_axioms.txt" <<'PY'
+          import re, sys
+          text = open(sys.argv[1]).read()
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          found = re.findall(r"'([^']+)' depends on axioms: \[([^\]]*)\]", text)
+          bad = [(name, a.strip()) for name, axioms in found for a in axioms.split(",") if a.strip() not in allowed]
+          if not found or bad or "sorryAx" in text:
+              sys.exit(f"::error::RestartHistory theorems use other axioms: {bad or text}")
+          PY
 
       - name: Hand-written model of round_up against the Rust code
         if: ${{ !cancelled() && steps.drift.outcome != '' }}

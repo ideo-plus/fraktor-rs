@@ -1,0 +1,107 @@
+"""Break RestartHistory::request_permission or the translated Spec one way at a time and check
+that the proofs no longer build (#1687).
+
+usage: heavy-queue run -- python3 mutants.py [name ...]   (run from tools/lean/RestartHistory)
+
+A code mutant edits the Rust source in the working tree, translates it with extract.sh, and puts
+the source back before anything else runs, also when the translation fails. A Spec mutant edits
+the copy of Spec.lean only. Each mutant is then built with lake in a scratch copy of the
+tools/lean project that reuses the Aeneas release and the built packages.
+A mutant that still builds is printed as SURVIVED, one whose proofs fail as KILLED, and one whose
+build breaks without a proof error as BUILD-FAILED.
+"""
+import os, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LEAN = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(LEAN))
+SUPERVISION = os.path.join(REPO, "crates/fraktor-actor-kernel/src/kernel/supervision")
+HISTORY = os.path.join(SUPERVISION, "restart_history.rs")
+LIMIT = os.path.join(SUPERVISION, "restart_limit.rs")
+SPEC = "Spec"
+
+MUTANTS = {
+    # The control: nothing changes, so it must survive.
+    "control": (HISTORY, "let retries_done = self.count.saturating_add(1);",
+                "let retries_done = self.count.saturating_add(1);"),
+    # Line 77: the boundary of the window does not count.
+    "boundary-exclusive": (HISTORY, "now.saturating_sub(window_start) <= window",
+                           "now.saturating_sub(window_start) < window"),
+    # Lines 81-84: an expired window keeps counting.
+    "no-reset": (HISTORY, "      self.count = 1;\n", "      self.count = retries_done;\n"),
+    # Line 83: an expired window keeps its old start.
+    "keep-start": (HISTORY, "      self.count = 1;\n      self.window_start = Some(now);\n",
+                   "      self.count = 1;\n"),
+    # Line 59: a request without a window is not counted.
+    "plain-no-count": (HISTORY, "        self.record_plain();\n        limit.permits(self.count)",
+                       "        limit.permits(self.count.saturating_add(1))"),
+    # Line 58: a limit below one does not deny.
+    "zero-allows": (HISTORY, "    if limit.forbids_restart() {", "    if false && limit.forbids_restart() {"),
+    # Line 60: an omitted limit with a window allows any number of restarts.
+    "window-unlimited": (LIMIT, "      | None => Self::new(1),", "      | None => Self::new(u32::MAX),"),
+    # Line 61: an omitted limit without a window counts the request.
+    "unlimited-counts": (HISTORY, "      | None if limit.is_unlimited() => true,",
+                         "      | None if limit.is_unlimited() => {\n        self.record_plain();\n        true\n      },"),
+    # The Spec translated from restart_permission.qnt: the boundary does not count.
+    "spec-boundary-exclusive": (SPEC, "if ((now : Int) - (opened : Int)) ≤ (window : Int) then",
+                                "if ((now : Int) - (opened : Int)) < (window : Int) then"),
+    # The Spec: an expired window keeps counting.
+    "spec-no-reset": (SPEC, "(true, { maxNrOfRetriesCount := 1, restartTimeWindowStartNanos := now })",
+                      "(true, { maxNrOfRetriesCount := retriesDone, restartTimeWindowStartNanos := now })"),
+}
+
+
+def project(work):
+    """A copy of tools/lean with only what RestartHistory needs."""
+    root = os.path.join(work, "lean")
+    os.makedirs(root)
+    for name in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "CoreTime.lean", "RestartHistory.lean"):
+        shutil.copy(os.path.join(LEAN, name), root)
+    shutil.copytree(HERE, os.path.join(root, "RestartHistory"), ignore=shutil.ignore_patterns(".extract", "__pycache__"))
+    packages = os.path.realpath(os.path.join(LEAN, ".lake", "packages"))
+    if not os.path.isdir(os.path.join(packages, "mathlib", ".lake", "build")):
+        sys.exit(f"no built Mathlib under {packages}; link .lake/packages first (syn-check/README.md)")
+    os.makedirs(os.path.join(root, ".lake"))
+    os.symlink(packages, os.path.join(root, ".lake", "packages"))
+    os.symlink(os.path.realpath(os.path.join(LEAN, ".aeneas")), os.path.join(root, ".aeneas"))
+    return root
+
+
+def replace_once(path, old, new, name):
+    text = open(path, encoding="utf-8").read()
+    assert text.count(old) == 1, f"{name}: pattern not found once in {path}"
+    open(path, "w", encoding="utf-8").write(text.replace(old, new))
+    return text
+
+
+def run(name, target, old, new):
+    work = tempfile.mkdtemp(prefix=f"mutant-{name}-")
+    root = project(work)
+    if target == SPEC:
+        replace_once(os.path.join(root, "RestartHistory", "Spec.lean"), old, new, name)
+    else:
+        original = replace_once(target, old, new, name)
+        try:
+            ex = subprocess.run(["bash", os.path.join(HERE, "extract.sh")], capture_output=True, text=True,
+                                env=dict(os.environ, OUT=os.path.join(work, "extract")))
+        finally:
+            open(target, "w", encoding="utf-8").write(original)
+        if ex.returncode != 0:
+            return f"EXTRACT-FAILED\n{ex.stdout[-2000:]}"
+        for f in ("Types.lean", "Funs.lean"):
+            shutil.copy(os.path.join(work, "extract", f), os.path.join(root, "RestartHistory", f))
+    env = dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4"))
+    b = subprocess.run(["lake", "build", "RestartHistory"], cwd=root, env=env, capture_output=True, text=True)
+    out = b.stdout + b.stderr
+    errors = [l for l in out.splitlines() if l.startswith("error: RestartHistory/")]
+    shutil.rmtree(work, ignore_errors=True)
+    if b.returncode == 0:
+        return "SURVIVED"
+    if not errors:
+        return "BUILD-FAILED (no proof error; the build itself broke)\n" + out[-500:]
+    return "KILLED " + errors[0]
+
+
+if __name__ == "__main__":
+    for name in sys.argv[1:] or list(MUTANTS):
+        print(f"{name}: {run(name, *MUTANTS[name])}", flush=True)
