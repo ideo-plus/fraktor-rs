@@ -386,11 +386,9 @@ fn a_scatter_gather_whose_routee_system_terminated_stays_pending_past_within_and
     Props::new(move || ReplyAddressWatcher { reply_addresses: reply_addresses.clone(), notices: notices.clone() })
   });
   let routee = routee_system.actor_of(Props::new(move || SilentReportingRoutee { watcher: watcher.clone() }));
-  let pool = gathering.actor_of(Props::empty().with_router(RouterConfig {
-    pool: PoolKind::ScatterGatherFirstCompleted { within: WITHIN },
-    nr_of_instances: 0,
-    router_dispatcher: None,
-  }));
+  let pool = gathering.actor_of(
+    Props::empty().with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within: WITHIN }, 0)),
+  );
   let replies = Shared::<Message>::default();
   let asker = gathering.function_ref("asker", {
     let replies = replies.clone();
