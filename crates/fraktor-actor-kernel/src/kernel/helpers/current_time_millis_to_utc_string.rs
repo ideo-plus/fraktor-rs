@@ -27,7 +27,6 @@
 //! The UTC time of day, as in `Helpers.currentTimeMillisToUTCString`.
 
 use alloc::string::String;
-use core::fmt::Write;
 
 /// Formats `timestamp`, milliseconds since the Unix epoch, as the UTC time
 /// of day `HH:mm:ss.SSSUTC`.
@@ -48,7 +47,7 @@ pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
     if part < 10 {
       text.push('0');
     }
-    write!(text, "{part}{separator}").expect("writing to a String cannot fail");
+    text.push_str(&alloc::format!("{part}{separator}"));
   }
   if ms < 100 {
     text.push('0');
@@ -56,6 +55,6 @@ pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
   if ms < 10 {
     text.push('0');
   }
-  write!(text, "{ms}UTC").expect("writing to a String cannot fail");
+  text.push_str(&alloc::format!("{ms}UTC"));
   text
 }

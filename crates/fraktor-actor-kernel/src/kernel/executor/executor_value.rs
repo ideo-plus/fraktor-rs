@@ -2955,24 +2955,26 @@ impl SharedTables {
     within: Duration,
     expire: ScatterGatherTimeout,
   ) -> Option<ScatterGatherTimeoutKey> {
-    let mut expire = Some(expire);
+    let mut expire = expire;
     while !self.routes_closed.load(Ordering::Acquire) {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let deadline = self.clock_now(clock.as_deref())?.saturating_add(within);
-      let armed = self.inner.with(|state| {
+      let armed = self.inner.with(move |state| {
         if state.clock_generation != generation || self.routes_closed.load(Ordering::Acquire) {
-          return None;
+          return Err(expire);
         }
         state.timer_seq += 1;
         let key = ScatterGatherTimeoutKey::new(state.timer_seq);
         state.scatter_gather_timeout_deadlines.insert(key, deadline);
-        let dropped = state
-          .scatter_gather_timeouts
-          .insert((deadline, key), expire.take().expect("the callback has not been registered"));
-        Some((key, dropped))
+        let dropped = state.scatter_gather_timeouts.insert((deadline, key), expire);
+        Ok((key, dropped))
       });
-      let Some((key, dropped)) = armed else {
-        continue;
+      let (key, dropped) = match armed {
+        | Ok(armed) => armed,
+        | Err(refused) => {
+          expire = refused;
+          continue;
+        },
       };
       drop(dropped);
       if let Some(arrivals) = &self.arrivals {
@@ -4149,12 +4151,14 @@ impl SharedTables {
       let catcher = self.inner.with(|s| s.catcher.clone());
       let outcome = match catcher.as_deref() {
         | Some(catcher) => catcher.run(&mut || {
-          let from = guardian.clone();
-          sender.send_message(identity.take().expect("identify reply is sent once"), from);
+          if let Some(identity) = identity.take() {
+            sender.send_message(identity, guardian.clone());
+          }
         }),
         | None => {
-          let from = guardian.clone();
-          sender.send_message(identity.take().expect("identify reply is sent once"), from);
+          if let Some(identity) = identity.take() {
+            sender.send_message(identity, guardian.clone());
+          }
           RunOutcome::Completed
         },
       };
@@ -8232,11 +8236,14 @@ impl SharedTables {
       Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
     let outcome = match catcher {
       | Some(catcher) => catcher.run(&mut || {
-        let from = target.clone();
-        sender.send_message(identity.take().expect("identify reply is sent once"), from);
+        if let Some(identity) = identity.take() {
+          sender.send_message(identity, target.clone());
+        }
       }),
       | None => {
-        sender.send_message(identity.take().expect("identify reply is sent once"), target);
+        if let Some(identity) = identity.take() {
+          sender.send_message(identity, target);
+        }
         RunOutcome::Completed
       },
     };

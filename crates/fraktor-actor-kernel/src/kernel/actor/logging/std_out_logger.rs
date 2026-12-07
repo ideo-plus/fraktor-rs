@@ -27,7 +27,6 @@
 //! The line format of a logger that prints to standard output.
 
 use alloc::string::String;
-use core::fmt::Write;
 
 use crate::kernel::actor::logging::{Error, LogEvent, LogLevel, Mdc};
 use crate::kernel::helpers;
@@ -108,15 +107,13 @@ fn line(level: &str, timestamp: &str, event: &dyn LogEvent) -> String {
     line.push_str(marker);
     line.push(']');
   }
-  write!(
-    line,
+  line.push_str(&alloc::format!(
     "[{timestamp}] [{}] [{}]{} {}",
     event.thread_name().unwrap_or_default(),
     event.log_source(),
     format_mdc(event.mdc()),
     event.message(),
-  )
-  .expect("writing to a String cannot fail");
+  ));
   line
 }
 
@@ -144,10 +141,9 @@ fn format_mdc(mdc: &Mdc) -> String {
   let mut text = String::new();
   for (key, value) in mdc {
     match value.downcast_ref::<String>() {
-      | Some(value) => write!(text, "[{key}:{value}]"),
-      | None => write!(text, "[{key}:{value:?}]"),
+      | Some(value) => text.push_str(&alloc::format!("[{key}:{value}]")),
+      | None => text.push_str(&alloc::format!("[{key}:{value:?}]")),
     }
-    .expect("writing to a String cannot fail");
   }
   text
 }
