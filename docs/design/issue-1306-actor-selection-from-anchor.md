@@ -21,7 +21,7 @@
 
 ### 2.2 anchor から系の表を引く
 
-原典の anchor（`InternalActorRef`）は自分の provider を持つ。fraktor の `ActorRef` には `owner_tables: Option<Arc<spin::Once<Weak<SharedTables>>>>` を持たせ、`ActorRef::selection_tables()` で系の `SharedTables` を弱参照から引く。
+原典の anchor（`InternalActorRef`）は自分の provider を持つ。fraktor の `ActorRef` には系の `SharedTables` への弱参照の入れ物（`Option<Arc<spin::Once<Weak<SharedTables>>>>`）を持たせ、`ActorRef::selection_tables()` で引く。入れ物はパスと同じ `Arc` に入れる。`ActorRef` に欄を足すと、`ActorRef` を2つ持つ `SystemMessage` が clippy の `result_large_err` の上限を超えるため。
 
 - 付ける場所: 3つの guardian、`install_actor`（セルを持つアクター、router の head と routee を含む）、user guardian のセル、2つの function ref、空の参照（`empty_ref` と未解決の選択の受け手）。dead letters は `DeadLettersEndpoint` が持つ `owner` を使う。
 - `Weak` だけを持つので `Arc` の循環はできない。系が落ちた後は `upgrade()` が `None` になる。
