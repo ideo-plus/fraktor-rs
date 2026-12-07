@@ -88,7 +88,7 @@ fn described(kit: &ActorTestKit, kind: &str) -> bool {
   let logged = Arc::new(Mutex::new(Vec::new()));
   let record = Arc::clone(&logged);
   let system = kit.system().classic().downgrade();
-  let listener = system.function_ref("failures", move |_: &ClassicActorRef, message: Message| {
+  let listener = system.function_ref("failures", move |_: Option<&ClassicActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       record.lock().expect("lock logged").push((error.message().to_owned(), error.cause_name().map(str::to_owned)));
     }
