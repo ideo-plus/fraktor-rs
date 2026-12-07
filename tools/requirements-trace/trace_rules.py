@@ -53,11 +53,18 @@ class Context:
         return Finding(rule, self.domain.name, key, message)
 
 
+QUINT_SPECS = re.compile(r"crates/[^/]+/specs/[^/]+\.qnt")
+
+
 def check_load(ctx: Context) -> Iterator[Finding]:
     for error in ctx.domain.load_errors:
         yield ctx.finding("load", error.split(" ")[0], error)
+    spec = str(ctx.domain.quint.get("spec") or "")
     if ctx.qnt_missing:
-        yield ctx.finding("quint-symbol", "spec", f"quint.spec {ctx.domain.quint.get('spec')!r} が無い")
+        yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} が無い")
+    elif not QUINT_SPECS.fullmatch(spec):
+        yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} は scripts/quint-check-specs.sh が流す "
+                          "crates/*/specs/*.qnt の外にあり、結んだ run を CI の quint test が見ない")
 
 
 def check_ids(ctx: Context) -> Iterator[Finding]:

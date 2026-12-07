@@ -80,7 +80,7 @@ class ClosedReferenceTests(unittest.TestCase):
 
     def test_collect_reports_a_hand_edited_snapshot(self):
         path = self.fx.root / "specs/requirements/mini/pekko-snapshot.json"
-        snapshot = json.loads(path.read_text())
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
         snapshot["files"]["pekko/MiniSpec.scala"]["lines"] = 99
         path.write_text(json.dumps(snapshot))
         problems = trace_daily.collect(self.fx.root, self.fx.pekko, FakeGh())

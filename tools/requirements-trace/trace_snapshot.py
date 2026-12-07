@@ -27,7 +27,8 @@ def spec_cases(text: str) -> list[dict]:
 
 
 def read_pekko(pekko: Path, commit: str, path: str) -> str | None:
-    shown = subprocess.run(["git", "-C", str(pekko), "show", f"{commit}:{path}"], capture_output=True, text=True)
+    shown = subprocess.run(["git", "-C", str(pekko), "show", f"{commit}:{path}"], capture_output=True, text=True,
+                           encoding="utf-8")
     return shown.stdout if shown.returncode == 0 else None
 
 

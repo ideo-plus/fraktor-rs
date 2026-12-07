@@ -54,7 +54,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 - `ledger.nodes`：この領域が全部のケースを受け持つ台帳（`ledger/nodes.yaml`）のノードの id。台帳を 2 つに割らない（元帥 2026-12-07）。原典のケースは (台帳のノードの id, ケースの名前) で名指しし、requirements の側で別の名前に書き直さない。台帳のノードは原典のファイルのパスを id に持ち、ケースの数（`cases.total`）と、オーナーが承認して外したケース（`cases.excluded`）を持つ。ケースの一覧そのものは原典から読む（スナップショットの `cases`）。
 - `scenarios`：シナリオごとの `quint_runs`（または `quint_excluded_reason`）、`quint_invariants`、`quint_actions`、`mbt_replays`（または `mbt_excluded_reason`）、`rust_tests`（`<path>.rs::<関数名>`）、`pekko_sources`（`<path>:<行>-<行>`）。
 - `negative_control_runs`：壊した版（`FaultMode`）で不変条件が破れる run。Gherkin のシナリオにはせず、ここで EARS に直接結び、破れる不変条件（`breaks`）を持つ（中将の決定 1）。Gherkin に残すのは受け入れの具体例、つまり正の例と、EARS の「望ましくない振る舞い」の例だけにして、人が読む量を減らす。Quint の run は、シナリオか `negative_control_runs` のどちらかから必ずたどれる。
-- `source_cases`：原典のケースごとの結び（`node` と `case`）。`scenarios`（EARS へ）、`gaps`（issue つきの穴）、`other_domain`、`excluded`（理由と承認の場所。`approval` に `ledger/nodes.yaml` と書けば同じケースの `cases.excluded` の `approved_by` つきの行が、`docs/pekko-differences.md` と書けばそのケースの名前を書いた行が要る。場所の名前だけでは通さない）のどれかを持つ。台帳の `cases.excluded` にあるケースは、ここに書かなくても外した行として数える。外してよいのは、オーナーが承認した除外（Java・Scala 固有で、目的を Rust で達成しているもの）と承認済みの環境の違いだけである。
+- `source_cases`：原典のケースごとの結び（`node` と `case`）。`scenarios`（EARS へ）、`gaps`（issue で追う結べない理由。`scenarios` を持たないケースでは穴に数える。数え方は 4 節）、`other_domain`、`excluded`（理由と承認の場所。`approval` に `ledger/nodes.yaml` と書けば同じケースの `cases.excluded` の `approved_by` つきの行が、`docs/pekko-differences.md` と書けばそのケースの名前を書いた行が要る。場所の名前だけでは通さない）のどれかを持つ。台帳の `cases.excluded` にあるケースは、ここに書かなくても外した行として数える。外してよいのは、オーナーが承認した除外（Java・Scala 固有で、目的を Rust で達成しているもの）と承認済みの環境の違いだけである。
 - `other_domain`：別の `.qnt` に分かれた振る舞い。`domain`・`spec`・`reason` を持つ（中将の決定 2）。その領域の `specs/requirements/<domain>/` がまだ無ければ「置き場待ち」として通し、検査の出力に一覧で出す。
 - `gaps`：今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。原典のケースから指すか、`ears_ids` でその EARS を破る負の対照が無いことを示す（4 節の `ears-negative-control`）。
 
@@ -73,7 +73,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 | `ears-scenario` | シナリオの無い EARS | (c) |
 | `scenario-links`・`scenario-quint` | feature と links のシナリオが 1:1 でない、Quint にも「Quint 対象外（理由）」にも結ばれないシナリオ | (c) |
 | `quint-untraced` | `.qnt` の run・不変条件の項・`step` の action のうち、どのシナリオにも負の対照にも結ばれないもの（意図の無い振る舞い） | (d) |
-| `quint-symbol`・`negative-control` | 名指しした run・不変条件・action が `.qnt` に無い、負の対照に `breaks` や EARS が無い | (e) |
+| `quint-symbol`・`negative-control` | 名指しした run・不変条件・action が `.qnt` に無い、`quint.spec` が `scripts/quint-check-specs.sh` の流す `crates/*/specs/*.qnt` の外にある、負の対照に `breaks` や EARS が無い | (e) |
 | `rust-test`・`mbt` | Rust の試験の関数が無い、再生の登録が無いか別の仕様、結んだ run を再生が外している | (e) |
 | `pekko-ref` | 原典の `file:line` がスナップショットに無いか行の範囲の外 | (e) |
 | `source-case` | 台帳のノードのケースが EARS にも外した行にも GAP にもほかの領域にも結ばれていない、名前が原典に無い、外した行に承認の記録が無い | 原典からの向き |
@@ -89,7 +89,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 
 リバースは Quint から起こすので、「Quint から要求にさかのぼれない」は作った時点で 0 件になる。漏れは原典からの向きで見つかる。`ledger.nodes` に挙げた台帳のノード（death_watch では `DeathWatchSpec.scala` と `UidClashTest.scala`）のケースを、スナップショットから全部挙げる。そのどれもが、シナリオ（EARS）か、承認つきの外した行か、GAP（issue つき）か、ほかの領域に結ばれていることを検査する。
 
-この結びは、全領域の「Quint の網羅の台帳」（項目2384）の土台になる。対象は、原典 v2.0.0 の試験と文書が約束する振る舞いの全部で、状態や順序に関わらないものも含む。検証機は領域ごとに、原典のケースの数、結べた数、外した数、ほかの領域に任せた数、穴（Quint に結べていない数）を出す（`check --all` と `render`）。移植済みの数え方に「Quint に書かれている」を加えるかは、数が見えてから元帥が決める。今は数えるだけにする。台帳にまだ文書のノードは無いので、文書が約束する振る舞いは、台帳に行ができたときに同じ形で結ぶ。
+この結びは、全領域の「Quint の網羅の台帳」（項目2384）の土台になる。対象は、原典 v2.0.0 の試験と文書が約束する振る舞いの全部で、状態や順序に関わらないものも含む。検証機は領域ごとに、原典のケースの数、結べた数、外した数、ほかの領域に任せた数、穴の数を出す（`check --all` と `render`）。数え方は、ケースごとに次の順で最初に当たったものである。`scenarios` を持てば結べた（同じケースに `gaps` があっても結べたに数え、穴には数えない）。台帳の `cases.excluded` にあるか `excluded` を持てば外した。`other_domain` を持てばほかの領域。どれでもなければ穴（`gaps` だけを持つケースと、どこにも結ばれていないケース。後者は `source-case` の指摘にもなる）。結べたかどうかは結びの有無だけで決め、シナリオの先の Quint の run の中身は見ない（run の実在は `quint-symbol`、要求の強さは `ears-negative-control` が見る）。移植済みの数え方に「Quint に書かれている」を加えるかは、数が見えてから元帥が決める。今は数えるだけにする。台帳にまだ文書のノードは無いので、文書が約束する振る舞いは、台帳に行ができたときに同じ形で結ぶ。
 
 結びがあるだけでは、不変条件が弱い漏れは見つからない（8 節の Fail First）。そこで、EARS ごとに、その要求を破る負の対照の run を求める（案 A、`ears-negative-control`）。結べなければ、`ears_ids` でその EARS を指す GAP（issue つき）にする。元帥の決まり「bug を .qnt に持ち込み不変条件が破れるか確かめる」を、要求ごとの構造で持つ形である。
 
@@ -133,8 +133,8 @@ PR ごとの検査はネットワークも原典の checkout も使わない。�
 3. シナリオが確かめている規則を、外から観察できる振る舞いとして EARS の定型に当てはめる。
 4. EARS を機能のまとまりごとに SRS に束ね、最上位の `SRS-<CODE>-000` にぶら下げる。
 5. 台帳のノード（`ledger.nodes`）のケースを全部挙げ、シナリオと負の対照か、GAP（issue を起こす）か、ほかの領域に結ぶ。
-6. `git -C <pekko> show v2.0.0:<path>` で原典の行を確かめ、`requirements_trace.py snapshot --pekko <pekko>` でスナップショットを作る。
-7. `requirements_trace.py check --all` が 0 件になるまで直す。
+6. `git -C <pekko> show v2.0.0:<path>` で原典の行を確かめ、リポジトリのルートで `uv run --with pyyaml --with gherkin-official==43.1.0 python3 tools/requirements-trace/requirements_trace.py snapshot --pekko <pekko>` を流してスナップショットを作る。
+7. `uv run --with pyyaml --with gherkin-official==43.1.0 python3 tools/requirements-trace/requirements_trace.py check --all` が 0 件になるまで直す。
 
 手元で Quint を流すときは `heavy-queue` で包む。`quint typecheck`・`test`・`run` は `heavy-queue run -- …`、`quint verify`（Apalache）は `heavy-queue run --exclusive -- quint verify …` で 1 本ずつ流す（元帥 2026-12-07）。全体の検証は CI に任せる。
 

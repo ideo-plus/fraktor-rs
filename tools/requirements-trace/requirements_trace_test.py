@@ -106,7 +106,7 @@ class Fixture:
         self.links = copy.deepcopy(LINKS)
         self.links["pekko"]["commit"] = self.commit
         self.srs, self.ears = copy.deepcopy(SRS), copy.deepcopy(EARS)
-        self.write("specs/requirements/ears-patterns.yaml", PATTERNS.read_text())
+        self.write("specs/requirements/ears-patterns.yaml", PATTERNS.read_text(encoding="utf-8"))
         self.ledger = copy.deepcopy(LEDGER)
         self.write("crates/x/specs/mini.qnt", QNT)
         self.write("crates/x/tests/mini_test.rs", "#[test]\nfn bumps() {}\n")
@@ -230,6 +230,39 @@ class FindingsTests(unittest.TestCase):
                                               "excluded": {"reason": "Java", "approval": "ledger/nodes.yaml"}})
         self.fx.save()
         self.assertFails("source-case")
+
+    def test_an_untraced_invariant_on_the_same_line_fails(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "    nonNegative,\n", "    nonNegative, small,\n")
+        self.fx.edit("crates/x/specs/mini.qnt", "  val invariant", "  val small = n < 10\n  val invariant")
+        self.assertFails("quint-untraced")
+
+    def test_actions_on_one_line_are_each_read(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "    bump,\n    reset,\n", "    bump, reset, nondet k = oneOf(Set(1, 2)) bump,\n")
+        self.assertEqual(self.fx.rules(), set())
+        self.fx.edit("crates/x/specs/mini.qnt", "bump, reset,", "bump, reset, init,")
+        self.fx.edit("crates/x/specs/mini.qnt", "  action init =", "  action halt = n' = n\n  action init =")
+        self.fx.edit("crates/x/specs/mini.qnt", "bump, reset, init,", "bump, reset, halt,")
+        self.assertFails("quint-untraced")
+
+    def test_a_spec_outside_the_ci_glob_fails(self):
+        self.fx.write("docs/specs/mini.qnt", QNT)
+        self.fx.links["quint"]["spec"] = "docs/specs/mini.qnt"
+        for replay in ("mbt-replays/mini.json",):
+            self.fx.edit(replay, "crates/x/specs/mini.qnt", "docs/specs/mini.qnt")
+        self.fx.save()
+        self.assertFails("quint-symbol")
+
+    def test_a_requirement_that_is_not_a_mapping_is_a_load_error(self):
+        self.fx.ears["requirements"].append(None)
+        self.fx.save()
+        self.assertFails("load")
+
+    def test_an_examples_cell_is_part_of_the_scenario(self):
+        outline = FEATURE.replace("  シナリオ: 増やしても負にならない", "  シナリオアウトライン: 増やしても負にならない").replace(
+            "ならば n は負でない", "ならば n は <結果>\n\n    例:\n      | 結果 |\n      | 負でない |")
+        changed = outline.replace("| 負でない |", "| 正である |")
+        self.assertIsNone(parse_feature(outline)[2])
+        self.assertNotEqual(parse_feature(outline)[0][0].steps, parse_feature(changed)[0][0].steps)
 
     def test_a_duplicated_ears_id_fails(self):
         self.fx.ears["requirements"].append(dict(self.fx.ears["requirements"][0]))
@@ -429,7 +462,7 @@ class ChangedTests(unittest.TestCase):
 class PatternTableTests(unittest.TestCase):
     def test_each_example_matches_only_its_own_pattern(self):
         import re
-        table = yaml.safe_load(PATTERNS.read_text())["patterns"]
+        table = yaml.safe_load(PATTERNS.read_text(encoding="utf-8"))["patterns"]
         examples = {
             "ubiquitous": "アクターは、常に自分自身を監視しないようにしなければならない。",
             "event_driven": "子が停止したとき、システムは親へ知らせなければならない。",

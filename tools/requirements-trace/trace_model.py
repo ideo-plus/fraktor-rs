@@ -51,7 +51,7 @@ class GitTree(Tree):
 
     def read(self, path: str) -> str | None:
         shown = subprocess.run(["git", "-C", str(self.root), "show", f"{self.rev}:{path}"],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, encoding="utf-8")
         return shown.stdout if shown.returncode == 0 else None
 
     def domains(self) -> list[str]:
@@ -90,7 +90,6 @@ class QuintSymbols:
 
 _RUN = re.compile(r"^\s*run\s+(\w+)\s*=", re.M)
 _DEFINITION = re.compile(r"^\s*(?:pure\s+)?(?:val|def|action|run|temporal)\s+(\w+)", re.M)
-_CALL = re.compile(r"^\s*(\w+)\s*(?:\(|,|$)")
 
 
 def _block_after(text: str, header: re.Pattern) -> str | None:
@@ -117,14 +116,30 @@ def quint_symbols(text: str, invariant_root: str, step_action: str) -> QuintSymb
     symbols = QuintSymbols(runs=set(_RUN.findall(text)), definitions=set(_DEFINITION.findall(text)))
     invariant = _block_after(text, re.compile(rf"\bval\s+{re.escape(invariant_root)}\s*=\s*and\s*\{{"))
     if invariant is not None:
-        symbols.invariants = {m.group(1) for line in invariant.splitlines() if (m := _CALL.match(line))}
+        symbols.invariants = set(_top_level_heads(invariant))
     step = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}\s*=\s*any\s*\{{"))
     if step is not None:
-        for line in step.splitlines():
-            called = re.match(r"^\s*(\w+)\s*(?:\(|,\s*$|$)", line)
-            if called and called.group(1) not in {"nondet", "val"}:
-                symbols.actions.add(called.group(1))
+        symbols.actions = set(_top_level_heads(step))
     return symbols
+
+
+def _top_level_heads(body: str) -> list[str]:
+    """`and { }`・`any { }` の中身を最上位のカンマで項に分け、各項の頭の名前を返す。
+    括弧の中のカンマでは分けない。項の前の `nondet x = …` と `val x = …` の束縛は飛ばす。"""
+    terms, depth, start = [], 0, 0
+    for index, char in enumerate(body):
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(char, 0)
+        if char == "," and depth == 0:
+            terms.append(body[start:index])
+            start = index + 1
+    terms.append(body[start:])
+    heads = []
+    for term in terms:
+        lines = [line.strip() for line in term.splitlines() if line.strip()]
+        lines = [line for line in lines if not re.match(r"(?:nondet|val)\s", line)]
+        if lines and (head := re.match(r"(\w+)", lines[0])):
+            heads.append(head.group(1))
+    return heads
 
 
 @dataclass
@@ -149,6 +164,17 @@ def _step_text(step: dict) -> str:
     return "\n".join(parts)
 
 
+def _examples_text(node: dict) -> list[str]:
+    """シナリオアウトラインの Examples の名前・列名・行の値（行番号と parser の ID は含めない）。"""
+    lines = []
+    for examples in node.get("examples", []):
+        lines.append(f"{examples.get('keyword', '').strip()} {examples.get('name', '')}".strip())
+        rows = [examples["tableHeader"]] if examples.get("tableHeader") else []
+        for row in [*rows, *examples.get("tableBody", [])]:
+            lines.append("| " + " | ".join(c["value"] for c in row.get("cells", [])) + " |")
+    return lines
+
+
 def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
     """Gherkin を公式の parser で読む。返すのはシナリオ、言語、構文の誤り。"""
     try:
@@ -164,7 +190,7 @@ def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
         tags = [t["name"] for t in node.get("tags", [])]
         ids = [t[1:] for t in tags if t.startswith("@SCN-")]
         scenarios.append(Scenario(ids[0] if len(ids) == 1 else None, node["name"], node["location"]["line"],
-                                  tags, [_step_text(s) for s in node.get("steps", [])]))
+                                  tags, [*(_step_text(s) for s in node.get("steps", [])), *_examples_text(node)]))
     return scenarios, feature.get("language"), None
 
 
@@ -203,12 +229,30 @@ def _load_yaml(tree: Tree, path: str, errors: list[str]) -> dict:
     return loaded
 
 
+def _keep_mappings(path: str, loaded: dict, key: str, errors: list[str]) -> None:
+    """`loaded[key]` の一覧から対応表でない要素を外し、読み込みの誤りとして残す（規則を例外で止めない）。"""
+    items = loaded.get(key)
+    if items is None:
+        return
+    if not isinstance(items, list):
+        errors.append(f"{path} の {key} が一覧でない")
+        loaded[key] = []
+        return
+    bad = [index for index, item in enumerate(items) if not isinstance(item, dict)]
+    if bad:
+        errors.append(f"{path} の {key} の {bad} 番目の要素が対応表でない")
+        loaded[key] = [item for item in items if isinstance(item, dict)]
+
+
 def load_domain(tree: Tree, name: str) -> Domain:
     base = f"{REQUIREMENTS}/{name}"
     errors: list[str] = []
     srs = _load_yaml(tree, f"{base}/srs.yaml", errors)
     ears = _load_yaml(tree, f"{base}/ears.yaml", errors)
     links = _load_yaml(tree, f"{base}/links.yaml", errors)
+    for path, loaded, key in ((f"{base}/srs.yaml", srs, "requirements"), (f"{base}/ears.yaml", ears, "requirements"),
+                              (f"{base}/links.yaml", links, "gaps"), (f"{base}/links.yaml", links, "source_cases")):
+        _keep_mappings(path, loaded, key, errors)
     snapshot_text = tree.read(f"{base}/pekko-snapshot.json")
     try:
         snapshot = json.loads(snapshot_text) if snapshot_text else {}
