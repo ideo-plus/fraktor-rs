@@ -7,7 +7,7 @@
   "replay": "death-watch-drop-external-watchers-on-stop",
   "evidence": {
     "operation": "外部監視者 w が c を watch して deliverWatch で登録した後に c を停止する（DropExternalWatchersOnStop では finishStop が外部監視者への DWN を落とす）",
-    "observation": "修正後の仕様では dropExternalWatchersOnStopTest が not(allWatchersNotifiedOnStop) and not(invariant) で落ち、Rust の負の対照再生は deliverDWN(\"p\") の時点で w への Terminated(\"c\") 配送の差を検出して退ける",
+    "observation": "修正後の仕様では dropExternalWatchersOnStopTest が not(allWatchersNotifiedOnStop) and not(invariant) と deliverDWN(\"w\").fail() で落ち、対照の正の再生 externalWatcherNotifiedOnStopTest が通る一方、Rust の負の対照再生は deliverDWN(\"w\") の時点で w への Terminated(\"c\") 配送の差を検出して退ける",
     "pending": {
       "reach": "death_watch_replay_rejects_the_broken_modes_as_named を手元の cargo test と Spark check_pr で通した。PR マージ後の CI の URL で埋める",
       "quint": "quint test の dropExternalWatchersOnStopTest と quint run の DropExternalWatchersOnStop 変異で invariant 違反を手元で確認した。CI の URL で埋める",

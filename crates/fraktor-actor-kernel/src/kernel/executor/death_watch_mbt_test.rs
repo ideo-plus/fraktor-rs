@@ -42,8 +42,8 @@
 //! `preRestartWitnessTest`, `uidClashRecreatedChildIsWatchedAfreshTest`
 //! (where `p` creates `c` again under its old name after its restart and the
 //! replay drives that as `Executor::spawn_child`, #1542),
-//! `externalDwnIgnoredWhenNotWatchingTest`, and `unwatchRewatchWitnessTest`).
-//! `allActionsWitnessTest` is not replayed: it lets
+//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`, and
+//! `externalWatcherNotifiedOnStopTest`). `allActionsWitnessTest` is not replayed: it lets
 //! an input in between a delivery and the handling of what it queued, which
 //! the executor does in one run.
 //!
@@ -112,6 +112,7 @@ struct Traces {
   uid_clash_recreated_child_is_watched_afresh_test: Vec<Step>,
   external_dwn_ignored_when_not_watching_test: Vec<Step>,
   unwatch_rewatch_witness_test: Vec<Step>,
+  external_watcher_notified_on_stop_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
   drop_external_watchers_on_stop_test: Vec<Step>,
@@ -133,6 +134,7 @@ impl Traces {
       ("uidClashRecreatedChildIsWatchedAfreshTest", self.uid_clash_recreated_child_is_watched_afresh_test),
       ("externalDwnIgnoredWhenNotWatchingTest", self.external_dwn_ignored_when_not_watching_test),
       ("unwatchRewatchWitnessTest", self.unwatch_rewatch_witness_test),
+      ("externalWatcherNotifiedOnStopTest", self.external_watcher_notified_on_stop_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
       ("dropExternalWatchersOnStopTest", self.drop_external_watchers_on_stop_test),
@@ -413,7 +415,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
 #[test]
 fn death_watch_runs_replay_on_the_executor() {
   let runs = Traces::load(include_str!("../../../../fraktor-actor/tests/death_watch_traces.json")).runs();
-  assert_eq!(runs.len(), 8, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 9, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|divergence| panic!("{}", divergence.describe()));
   }
@@ -483,7 +485,7 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
     Control {
       name: "drop_external_watchers_on_stop",
       traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_external_watchers_on_stop_traces.json"),
-      at: r#"deliverDWN("p")"#,
+      at: r#"deliverDWN("w")"#,
       differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
     },
     // Direct external DWN to a non-watching actor must not enqueue Terminated

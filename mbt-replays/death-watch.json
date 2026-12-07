@@ -18,6 +18,7 @@
     "ignoreUidOnDwnTest": "入力を、古い子の知らせが届く前に挟む run。再生は入力のたびに待つものを処理するので、この順を作れない（#1715 で追う）",
     "keepWatchingWhileStoppingTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "noClosedWatchAnswerTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
+    "receiveUnwatchedAfterDoubleWatchTest": "壊れたモードかつ配送と処理のあいだに unwatch を挟む run（quint test が検査する）",
     "receiveUnwatchedTerminatedTest": "壊れたモードかつ配送と処理のあいだに unwatch を挟む run（quint test が検査する）",
     "selfWatchTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "uidClashPreRestartWitnessTest": "入力を、古い子の知らせが届く前に挟む run。再生は入力のたびに待つものを処理するので、この順を作れない（#1715 で追う）",

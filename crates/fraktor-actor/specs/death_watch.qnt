@@ -431,6 +431,7 @@ module death_watch {
         val uidMatches = (faultMode == IgnoreUidOnDWN) or (watchingUid.get((s, d.actor)) == d.uid)
         val isWatching = watching.get(s).contains(d.actor) and uidMatches
         val enqueueTerminated = (isWatching or faultMode == DeliverDwnWhenNotWatching) and phase.get(s) == Open
+        val absorbedWatch = isWatching and (phase.get(s) != Open or terminatedQueued.get(s).contains(d.actor))
         val staleMatch = watching.get(s).contains(d.actor) and (watchingUid.get((s, d.actor)) != d.uid) and (faultMode == IgnoreUidOnDWN)
         val isParentCleanup = s == "p" and d.actor == "c" and d.notifiesParent and d.uid == actorUid.get("c")
         val skipParentCleanup = faultMode == IgnoreDWNIfNotWatching and not(isWatching)
@@ -460,7 +461,9 @@ module death_watch {
           delivered' = delivered,
           deadLetters' = deadLetters,
           closedWatchLog' = closedWatchLog,
-          watchCycles' = watchCycles,
+          watchCycles' =
+            if (absorbedWatch) watchCycles.set((s, d.actor), watchCycles.get((s, d.actor)) - 1)
+            else watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           expectedFinishDwn' = expectedFinishDwn,
@@ -1406,7 +1409,29 @@ module death_watch {
         deadLetters == List(),
       })
 
+  // Witness 10: External watcher "w" receives Terminated("c") when "c" stops,
+  // contrasting directly with dropExternalWatchersOnStopTest
+  // (DeathWatchSpec.scala:153-166, #1789).
+  run externalWatcherNotifiedOnStopTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        not(childHeld),
+        delivered == List(("w", "c", true)),
+        deliveredCount.get(("w", "c")) == 1,
+        deadLetters == List(),
+      })
+
   // 13. DropExternalWatchersOnStop: finishStop omits external watchers (#1789 / #1166).
+  //     Extends to deliverDWN("w").fail() so the trace proves the DWN for "w"
+  //     was omitted (sys["w"] is empty), not merely unprocessed.
   run dropExternalWatchersOnStopTest =
     initWith(DropExternalWatchersOnStop)
       .then(watch("w", "c"))
@@ -1421,6 +1446,8 @@ module death_watch {
         not(childHeld),
         delivered == List(),
       })
+      .then(deliverDWN("w"))
+      .fail()
 
   // 14. DeliverDwnWhenNotWatching after unwatch: delayed DWN after unwatch
   //     erroneously enqueues Terminated (#1790).
@@ -1462,6 +1489,27 @@ module death_watch {
       .then(injectExternalDWN("w", "x"))
       .then(deliverDWN("w"))
       .expect(not(noTerminatedWithoutWatch) and not(invariant))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(invariant),
+        delivered == List(("w", "x", false)),
+      })
+
+  // 17. ReceiveUnwatchedTerminated after two watch/deliverDWN cycles before
+  //     unwatch: the second deliverDWN collapses into the existing
+  //     terminatedQueued entry (DeathWatch.scala:118-120), so unwatch cancels
+  //     all pending cycles and receiveTerminated violates
+  //     noTerminatedWithoutWatch.
+  run receiveUnwatchedAfterDoubleWatchTest =
+    initWith(ReceiveUnwatchedTerminated)
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(unwatch("w", "x"))
       .then(receiveTerminated("w"))
       .expect(and {
         not(noTerminatedWithoutWatch),

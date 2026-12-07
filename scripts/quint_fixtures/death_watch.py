@@ -9,7 +9,7 @@ from quint_fixtures import Mutant, actor_fixture
 FIXTURE = actor_fixture("death_watch",
     runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest",
           "crossSystemWatchWitnessTest", "preRestartWitnessTest", "uidClashRecreatedChildIsWatchedAfreshTest",
-          "externalDwnIgnoredWhenNotWatchingTest", "unwatchRewatchWitnessTest"),
+          "externalDwnIgnoredWhenNotWatchingTest", "unwatchRewatchWitnessTest", "externalWatcherNotifiedOnStopTest"),
     fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),
     mutants=(
         Mutant("ignore_dwn_if_not_watching",
