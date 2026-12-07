@@ -33,7 +33,9 @@ use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 ///
 /// The failure message is the payload of the panic: `&'static str` and `String`
 /// are read as text, which is how a ported test states the cause it expects. A
-/// panic with any other payload reports no message (`None`).
+/// panic with any other payload reports no message (`None`) here; the actor
+/// system that installs this catcher fills in the text and the type name of a
+/// boxed error and of the types its `FailureDescriptions` setup lists.
 pub struct UnwindCatcher;
 
 impl FailureCatcher for UnwindCatcher {
@@ -54,7 +56,8 @@ impl FailureCatcher for UnwindCatcher {
 /// Mirrors the `getClass` of the exception Pekko catches: a `&str` and a
 /// `String` payload name their own type, and any other payload names the
 /// erased box, because Rust offers no way to recover the name of the type
-/// inside a `Box<dyn Any + Send>`.
+/// inside a `Box<dyn Any + Send>`. The actor system replaces that name for the
+/// payloads it can describe.
 fn panic_cause_type(payload: &(dyn Any + Send)) -> &'static str {
   if payload.downcast_ref::<&'static str>().is_some() {
     return core::any::type_name::<&str>();
