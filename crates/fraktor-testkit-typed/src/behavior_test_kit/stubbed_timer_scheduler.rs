@@ -17,7 +17,7 @@
 //! `TimerSchedulerImpl` for `StubbedActorContext` / `BehaviorTestKit`.
 
 use std::{
-  collections::{HashMap, VecDeque},
+  collections::VecDeque,
   mem,
   sync::{Arc, Mutex, PoisonError},
   time::Duration,
@@ -30,8 +30,11 @@ use fraktor_actor_typed::{
 
 use crate::behavior_test_kit::{effect::Effect, timer_scheduled::TimerScheduled};
 
-type ActiveTimerEntry<T> = (Arc<T>, TimerMode);
-type ActiveTimers<T> = Arc<Mutex<HashMap<TimerKey, ActiveTimerEntry<T>>>>;
+type ActiveTimerEntry<T> = (TimerKey, Arc<T>, TimerMode);
+/// The active timers of one actor in the order they were started; a restart of
+/// a key keeps its place, as Pekko's `activeTimers` map does for the few keys
+/// an actor holds (`EffectfulActorContext.scala:164`).
+pub(crate) type ActiveTimers<T> = Arc<Mutex<Vec<ActiveTimerEntry<T>>>>;
 
 /// Records `TimerScheduled` and `TimerCancelled` effects into the owning
 /// `StubbedActorContext`'s shared effect queue.
@@ -44,9 +47,15 @@ pub(crate) struct StubbedTimerScheduler<T: 'static> {
 }
 
 impl<T: Clone + Send + Sync + 'static> StubbedTimerScheduler<T> {
-  /// Creates a new stubbed timer scheduler bound to `self_ref` and `effects`.
-  pub(crate) fn new(self_ref: ActorRef<T>, effects: Arc<Mutex<VecDeque<Effect<T>>>>) -> Self {
-    Self { self_ref, effects, active_timers: Arc::new(Mutex::new(HashMap::new())) }
+  /// Creates a stubbed timer scheduler bound to `self_ref` and `effects`,
+  /// over the actor's `active_timers`, which every scheduler of the actor
+  /// shares.
+  pub(crate) fn new(
+    self_ref: ActorRef<T>,
+    effects: Arc<Mutex<VecDeque<Effect<T>>>>,
+    active_timers: ActiveTimers<T>,
+  ) -> Self {
+    Self { self_ref, effects, active_timers }
   }
 
   fn start_timer(&self, key: TimerKey, msg: T, delay: Duration, mode: TimerMode) {
@@ -57,13 +66,12 @@ impl<T: Clone + Send + Sync + 'static> StubbedTimerScheduler<T> {
     let send_action: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
       let (to_send, removed) = {
         let mut guard = active_timers.lock().unwrap_or_else(PoisonError::into_inner);
-        match guard.get(&send_key) {
-          | Some((entry_msg, TimerMode::SingleMode)) => {
-            let entry_msg = Arc::clone(entry_msg);
-            let removed = guard.remove(&send_key);
-            (Some(entry_msg), removed)
+        match guard.iter().position(|(key, ..)| *key == send_key) {
+          | Some(index) if guard[index].2 == TimerMode::SingleMode => {
+            let removed = guard.remove(index);
+            (Some(Arc::clone(&removed.1)), Some(removed))
           },
-          | Some((entry_msg, _)) => (Some(Arc::clone(entry_msg)), None),
+          | Some(index) => (Some(Arc::clone(&guard[index].1)), None),
           | None => (None, None),
         }
       };
@@ -75,7 +83,14 @@ impl<T: Clone + Send + Sync + 'static> StubbedTimerScheduler<T> {
 
     let (overriding, previous) = {
       let mut guard = self.active_timers.lock().unwrap_or_else(PoisonError::into_inner);
-      let previous = guard.insert(key.clone(), (Arc::clone(&msg_arc), mode));
+      let entry = (key.clone(), Arc::clone(&msg_arc), mode);
+      let previous = match guard.iter().position(|(active, ..)| *active == key) {
+        | Some(index) => Some(mem::replace(&mut guard[index], entry)),
+        | None => {
+          guard.push(entry);
+          None
+        },
+      };
       (previous.is_some(), previous)
     };
     drop(previous);
@@ -110,13 +125,13 @@ impl<T: Clone + Send + Sync + 'static> TimerSchedulerImpl<T> for StubbedTimerSch
 
   fn is_timer_active(&self, key: &TimerKey) -> bool {
     let guard = self.active_timers.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.contains_key(key)
+    guard.iter().any(|(active, ..)| active == key)
   }
 
   fn cancel(&self, key: &TimerKey) {
     let removed = {
       let mut guard = self.active_timers.lock().unwrap_or_else(PoisonError::into_inner);
-      guard.remove(key)
+      guard.iter().position(|(active, ..)| active == key).map(|index| guard.remove(index))
     };
     if removed.is_some() {
       let effect = Effect::TimerCancelled(key.clone());
@@ -131,11 +146,14 @@ impl<T: Clone + Send + Sync + 'static> TimerSchedulerImpl<T> for StubbedTimerSch
       let mut guard = self.active_timers.lock().unwrap_or_else(PoisonError::into_inner);
       mem::take(&mut *guard)
     };
-    for (key, value) in drained {
-      let effect = Effect::TimerCancelled(key);
+    // Records the cancellations in the order the timers started, then drops
+    // the messages after the lock is released.
+    {
       let mut effects = self.effects.lock().unwrap_or_else(PoisonError::into_inner);
-      effects.push_back(effect);
-      drop(value);
+      for (key, ..) in &drained {
+        effects.push_back(Effect::TimerCancelled(key.clone()));
+      }
     }
+    drop(drained);
   }
 }

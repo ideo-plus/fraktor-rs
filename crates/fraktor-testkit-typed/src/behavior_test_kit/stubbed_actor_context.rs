@@ -56,7 +56,7 @@ use crate::behavior_test_kit::{
   stubbed_cancellable::StubbedCancellable,
   stubbed_child::StubbedChild,
   stubbed_logger::StubbedLogger,
-  stubbed_timer_scheduler::StubbedTimerScheduler,
+  stubbed_timer_scheduler::{ActiveTimers, StubbedTimerScheduler},
   test_inbox::{next_uid, TestInbox},
 };
 
@@ -72,6 +72,8 @@ pub struct StubbedActorContext<T: 'static> {
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
   effects: Arc<Mutex<VecDeque<Effect<T>>>>,
+  /// The active timers every `TimerScheduler` of this actor shares.
+  active_timers: ActiveTimers<T>,
   children: BTreeMap<String, StubbedChild>,
   anonymous_children: u64,
   logger: StubbedLogger,
@@ -105,6 +107,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       current: None,
       unhandled: Vec::new(),
       effects: Arc::new(Mutex::new(VecDeque::new())),
+      active_timers: ActiveTimers::default(),
       children: BTreeMap::new(),
       anonymous_children: 0,
       logger: StubbedLogger::new(),
@@ -355,6 +358,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
       effects: Arc::new(Mutex::new(effects)),
+      active_timers: ActiveTimers::default(),
       self_inbox,
       dead_letters,
       current: None,
@@ -470,6 +474,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     TimerScheduler::new(Arc::new(StubbedTimerScheduler::new(
       self.self_inbox.actor_ref().clone(),
       Arc::clone(&self.effects),
+      Arc::clone(&self.active_timers),
     )))
   }
 
