@@ -66,7 +66,7 @@ def domain.count.Count.is_zero (self : domain.count.Count) : Result Bool := do
   | domain.count.Count.Value v => ok (v = 0#i64)
 
 /-- [ledger_domain::domain::node_facts::{ledger_domain::domain::node_facts::NodeFacts}::ignored_green_tests]:
-    Source: 'src/domain/node_facts.rs', lines 22:2-27:3
+    Source: 'src/domain/node_facts.rs', lines 23:2-28:3
     Visibility: public -/
 def domain.node_facts.NodeFacts.ignored_green_tests
   (self : domain.node_facts.NodeFacts) : Result Std.U32 := do
@@ -195,7 +195,7 @@ def domain.count_problems.GreenProblems.clean
 /-- [ledger_domain::domain::count_problems::green_problems]:
     Source: 'src/domain/count_problems.rs', lines 84:0-100:1 -/
 def domain.count_problems.green_problems
-  (cases : domain.case_facts.CaseFacts) (carried_external : Std.U32) :
+  (cases : domain.case_facts.CaseFacts) (carried_cases : Std.U32) :
   Result domain.count_problems.GreenProblems
   := do
   match cases.total with
@@ -231,7 +231,7 @@ def domain.count_problems.green_problems
         let i ← domain.count_problems.or_zero excluded
         let i1 ← domain.count_problems.or_zero not_built
         let b2 ← domain.count_problems.sum_mismatch total ported i i1
-        let i2 ← lift (UScalar.hcast .I64 carried_external)
+        let i2 ← lift (UScalar.hcast .I64 carried_cases)
         ok
           {
             needs_integers := false,
@@ -262,7 +262,7 @@ def domain.count_problems.CountProblems.of
     | domain.status.Status.Green =>
       do
       let green1 ←
-        domain.count_problems.green_problems cases node.carried_external
+        domain.count_problems.green_problems cases node.carried_cases
       ok (domain.status.Status.Green, green1)
     | domain.status.Status.NotBuilt =>
       do

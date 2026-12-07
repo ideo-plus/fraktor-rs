@@ -147,7 +147,7 @@ theorem green_count_facts (n : node_facts.NodeFacts) (c : case_facts.CaseFacts) 
     (unstarted : Bool) (hs : n.status = status.Status.Green) (hc : n.cases = some c)
     (hm : n.cases_malformed = false) :
     count_problems.CountProblems.of n computed unstarted ⦃ p => CountClean p →
-      GreenFacts c n.carried_external ∧ (∀ v, c.ported = count.Count.Value v → computed = some v)
+      GreenFacts c n.carried_cases ∧ (∀ v, c.ported = count.Count.Value v → computed = some v)
       ∧ (∀ v, c.total = count.Count.Value v → 0 ≤ v.val) ∧ n.ignored_counted = 0#u32 ⦄ := by
   obtain ⟨st, triage, cases, carried, malformed, ignored⟩ := n
   simp only at hs hc hm
@@ -172,13 +172,13 @@ theorem green_count_facts (n : node_facts.NodeFacts) (c : case_facts.CaseFacts) 
 def GreenCountsDone (n : node_facts.NodeFacts) (c : case_facts.CaseFacts) (computed : Option I64) : Prop :=
   ∃ total ported excluded notBuilt, c.total = count.Count.Value total
     ∧ c.ported = count.Count.Value ported ∧ c.passing = count.Count.Value ported
-    ∧ computed = some ported ∧ 0 ≤ total.val ∧ n.carried_external.val ≤ ported.val
+    ∧ computed = some ported ∧ 0 ≤ total.val ∧ n.carried_cases.val ≤ ported.val
     ∧ approvedOpt c.excluded = some excluded ∧ approvedOpt c.not_built = some notBuilt
     ∧ total.val = ported.val + excluded.val + notBuilt.val
     ∧ n.ignored_counted = 0#u32
 
 theorem GreenFacts.done {n : node_facts.NodeFacts} {c : case_facts.CaseFacts} {computed : Option I64}
-    (hg : GreenFacts c n.carried_external) (hcomp : ∀ v, c.ported = count.Count.Value v → computed = some v)
+    (hg : GreenFacts c n.carried_cases) (hcomp : ∀ v, c.ported = count.Count.Value v → computed = some v)
     (hneg : ∀ v, c.total = count.Count.Value v → 0 ≤ v.val) (hig : n.ignored_counted = 0#u32) :
     GreenCountsDone n c computed := by
   obtain ⟨hsome, hex, hnb, hall⟩ := hg

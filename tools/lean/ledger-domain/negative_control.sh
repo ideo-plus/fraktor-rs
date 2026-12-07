@@ -23,7 +23,7 @@ trap restore EXIT
 mutants=(
   "mixed-passing|rollup_problems.rs|Some((_, ported, passing)) => ported != passing,|Some((_, ported, passing)) => false,"
   "not-built-excluded|rollup_problems.rs|p.excluded_on_not_built_node = cases.excluded.is_truthy();|p.excluded_on_not_built_node = false;"
-  "green-carried|count_problems.rs|below_carried:\\( *\\)ported < (carried_external as i64),|below_carried:\\1false,"
+  "green-carried|count_problems.rs|below_carried:\\( *\\)ported < (carried_cases as i64),|below_carried:\\1false,"
   "goal-lineage|goal_tally.rs|let pending = if done \\&\\& lineage_ok|let pending = if done"
   "done-ignored|rollup_problems.rs|\\&\\& node.ignored_green_tests() == 0||"
 )

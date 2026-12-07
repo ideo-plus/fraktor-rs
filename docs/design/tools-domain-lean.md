@@ -63,7 +63,7 @@ heavy-queue（別の担当）と syn-check の lock-callback（#1591、別の担
 | `not_built_done` | status が not_built のノードが done なら、cases は mapping で、not_built は空でない配列、その記録は全部有効で名前の重複が無く、total はその件数、ported と passing は整数の 0、excluded は偽、triage は not_built で理由がある |
 | `mixed_done` | not_built を配列で持つ green のノードが done なら、3つの件数は整数で負でなく、ported = passing、total = passing + 除外の記録件数 + 作らない件数、記録は全部有効で、除外と作らないに同じ名前が無く、ignore の付いた数える試験が無い |
 | `green_done_has_no_ignored_tests` | done の green のノードは、ignore の付いた数える試験を持たない（#1609 の2段の数え方） |
-| `green_counts_clean` | green のノードが `_check_counts` と ignore の検査を通るなら、ported = passing = 台帳の式の値、除外と作らないの記録は全部承認済みで重複が無く、total = ported + その件数、ported は引き継いだケースの数以上、ignore の付いた数える試験が無い |
+| `green_counts_clean` | green のノードが `_check_counts` と ignore の検査を通るなら、ported = passing = 台帳の式の値、除外と作らないの記録は全部承認済みで重複が無く、total = ported + その件数、ported は `cases.carried` の名前のある項目の数（`check_node` が `_check_counts` に渡す `carried_count`）以上、ignore の付いた数える試験が無い |
 | `goal_complete_iff` | `GoalTally::start` から始めて、ゴールが完了するのは、メンバーが1件以上あり、全部が done で退役と引き継ぎの記録に不足が無いときだけ。件数の飽和（`u32::MAX`）でも未完了の数は 0 に戻らない |
 
 `goal_complete_iff` は両向きだが、ほかの定理は「done（または検査を通る）ならこう記録している」の片向きである。何でも退ける模型でも片向きの定理は成り立つので、受け入れる向き（正しい記録を done と数えること）は、Python との突き合わせ（受け入れと退けの両方を数千件ずつ通す）と、`Gaps.lean` の2つの具体のノード（done と数えることを示す）が受け持つ。

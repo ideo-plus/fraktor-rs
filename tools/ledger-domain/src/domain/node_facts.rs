@@ -3,17 +3,18 @@ use crate::domain::{CaseFacts, Status, TriageFacts};
 /// One ledger node, reduced to the facts the completion rules read.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeFacts {
-  pub status:           Status,
-  pub triage:           Option<TriageFacts>,
-  pub cases:            Option<CaseFacts>,
-  /// `cases.carried` entries whose `rust_test` is not the main test file.
-  pub carried_external: u32,
+  pub status:          Status,
+  pub triage:          Option<TriageFacts>,
+  pub cases:           Option<CaseFacts>,
+  /// `cases.carried` entries with a non-blank name: the `carried_count` that
+  /// `ledger_node_check.check_node` gives `_check_counts` as the lower bound of ported.
+  pub carried_cases:   u32,
   /// `cases` is present but not a mapping. `ledger_node_check.check_node`
   /// reports that and stops, before any count or `#[ignore]` check.
-  pub cases_malformed:  bool,
+  pub cases_malformed: bool,
   /// Counted Rust tests of the node that carry `#[ignore]`
   /// (`ledger_ignored_cases.ignored_counted_tests`, #1609).
-  pub ignored_counted:  u32,
+  pub ignored_counted: u32,
 }
 
 impl NodeFacts {

@@ -25,7 +25,7 @@ fn main() -> Result<(), String> {
     };
     writeln!(out, "{verdict}").map_err(|e| e.to_string())?;
   }
-  Ok(())
+  out.flush().map_err(|e| e.to_string())
 }
 
 fn node_verdict(rest: &str) -> Result<String, String> {

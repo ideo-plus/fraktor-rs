@@ -83,7 +83,7 @@ pub fn parse(line: &str) -> Result<CaseLine, String> {
       triage,
       cases,
       cases_malformed: cases_kind == "notmap",
-      carried_external: carried,
+      carried_cases: carried,
       ignored_counted: ignored,
     },
     computed,

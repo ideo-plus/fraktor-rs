@@ -96,13 +96,13 @@ structure domain.triage_facts.TriageFacts where
   reason_is_text : Bool
 
 /-- [ledger_domain::domain::node_facts::NodeFacts]
-    Source: 'src/domain/node_facts.rs', lines 5:0-17:1
+    Source: 'src/domain/node_facts.rs', lines 5:0-18:1
     Visibility: public -/
 structure domain.node_facts.NodeFacts where
   status : domain.status.Status
   triage : Option domain.triage_facts.TriageFacts
   cases : Option domain.case_facts.CaseFacts
-  carried_external : Std.U32
+  carried_cases : Std.U32
   cases_malformed : Bool
   ignored_counted : Std.U32
 

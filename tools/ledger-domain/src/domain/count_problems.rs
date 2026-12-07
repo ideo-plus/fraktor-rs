@@ -32,7 +32,7 @@ impl CountProblems {
       | None => CaseFacts::empty(),
     };
     let green = match node.status {
-      | Status::Green => green_problems(cases, node.carried_external),
+      | Status::Green => green_problems(cases, node.carried_cases),
       | _ => GreenProblems::clean(),
     };
     CountProblems {
@@ -81,7 +81,7 @@ impl GreenProblems {
   }
 }
 
-fn green_problems(cases: CaseFacts, carried_external: u32) -> GreenProblems {
+fn green_problems(cases: CaseFacts, carried_cases: u32) -> GreenProblems {
   match (cases.total, cases.ported, cases.passing) {
     | (Count::Value(total), Count::Value(ported), Count::Value(passing)) => {
       let excluded = cases.excluded.strictly_approved_count();
@@ -92,7 +92,7 @@ fn green_problems(cases: CaseFacts, carried_external: u32) -> GreenProblems {
         excluded_unapproved:  excluded.is_none(),
         not_built_unapproved: not_built.is_none(),
         sum_mismatch:         sum_mismatch(total, ported, or_zero(excluded), or_zero(not_built)),
-        below_carried:        ported < (carried_external as i64),
+        below_carried:        ported < (carried_cases as i64),
       }
     },
     | _ => GreenProblems { needs_integers: true, ..GreenProblems::clean() },
