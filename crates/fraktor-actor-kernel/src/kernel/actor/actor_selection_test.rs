@@ -41,6 +41,9 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+// The traces ask, which only the blocking waits' build offers.
+#[cfg(feature = "blocking-api")]
+mod selection_cellless_anchor_mbt_test;
 mod selection_incarnation_mbt_test;
 mod temp_container_mbt_test;
 
