@@ -85,6 +85,11 @@
 | **javadsl Java テスト群**（34 ファイル: `stream-tests` 31・`stream-typed` 3、静的 `@Test` 314 件＋コンパイル専用 5 件＋抽象基底 `StreamTest.java` 1 件） | `scaladsl` と同等のオペレータ意味論が Java API（`CompletionStage`・`Pair`・`japi.function`・`Optional`）からも型安全に呼べることを守る | Rust は単一言語 API（`Future`・タプル・`Fn`・`Option`）であり、`scaladsl` 側 Spec（233 ファイル）を移植すれば観測可能な振る舞いを網羅できる（前例: `docs/goals/issue-145-partial-function-builders.md`、`docs/decisions/ledger-schema-draft.md:116-150`） | `scaladsl` に同一検証が無い edge case だけ 1 件ずつ突き合わせて Rust 統合テストへ取り込む |
 | **Java コンパイル検証専用テスト**（5 ファイル・0 `@Test`: `FlowLogWithMarkerTest.java`, `SourceRunWithTest.java`, `SourceUnfoldTest.java`, `ActorFlowCompileTest.java`, `ActorSourceSinkCompileTest.java`） | Java のジェネリクス変性とオーバーロード解決がキャストなしで通ることを守る | Rust のジェネリクス・トレイト境界は型検査器がコンパイル時に検証する（`crates/fraktor-actor-typed/src/` と同様） | Rust 公開 API 確定後、`trybuild` または `tests/` のコンパイル通過テストで主要トレイト境界の組み合わせを検証する |
 | **`JavaFlowSupportCompileTest.java`**（1 件）および **`IterablePublisherViaJavaFlowPublisherTest.scala`**（TCK） | JDK 9+ `java.util.concurrent.Flow` と Reactive Streams の相互変換が成立することを守る | Rust には `java.util.concurrent.Flow` が無い。非同期ストリーム相互運用は `futures_core::Stream` / `futures_sink::Sink`（または `crates/fraktor-actor-adaptor-tokio/` 相当の拡張）が担う | `futures::Stream` / `Sink` との相互変換テスト（backpressure・cancel・error 伝搬）をアダプタ crate に置く |
+| **`DslConsistencySpec.scala`**（2 件: transforming / materializing operators） | Scala/Java 両 DSL の演算子メソッド網羅一致をリフレクションで守る | Rust は単一 DSL のため二言語間乖離は構造的に生じない（`docs/design/stream-port-plan.md` 段 4〜9 で公開 API を単一型へ実装） | 公開演算子の網羅は段 4〜9 の各演算子 Spec で確認し、`scripts/pub_api_diff.py` は追加された公開項目の一覧確認補助として使う |
+| **`DslFactoriesConsistencySpec.scala`**（1 件: `allows creating the same ${name}s as Scala DSL`） | Scala/Java 両 DSL のファクトリメソッド網羅一致をリフレクションで守る | Rust は単一 DSL であり `Source`/`Flow`/`Sink` のファクトリは 1 系統（`docs/design/stream-port-plan.md` 段 4 で作成） | 段 4 で期待するファクトリ名・型の一覧を明示的に照合する網羅テストを置く（`scripts/pub_api_diff.py` は追加項目の確認補助としてのみ使う） |
+| **`ForComprehensionsCompileSpec.scala`**（7 件: `Source` 4 件・`Flow` 3 件） | Scala の `for` 内包表記（`withFilter`/`map`/`flatMap`/`foreach` 構文糖）が `Source`/`Flow` でコンパイル・実行できることを守る | Rust に Scala `for` 内包表記は無く、メソッドチェーン（`.filter`/`.map`/`.foreach` は段 4、`.flat_map_concat` は `docs/design/stream-port-plan.md:475` の段 7 で作成）で同等の合成を行う | `filter`/`map`/`RunnableGraph`/`Sink` 合成の 4 件相当を段 4、`flat_map_concat` を使う 3 件相当を段 7 の型・動作テストとして置く |
+| **`SourceLocationAttributeSpec.scala`**（1 件: `not throw NPE`） | Scala ラムダ位置属性（`SourceLocation`）取得時に JVM 上で NPE を起こさないことを守る | Rust は `#[track_caller]`＋`core::panic::Location::caller()` が non-null 参照をコンパイル時に保証する（`docs/design/stream-port-plan.md` 段 3 の `Attributes` で作成） | `#[track_caller]` で取得した `Location` が `Attributes` に格納・読出できる単体テストを段 3 に置く |
+| **`StreamAttributeDocSpec.scala`**（1 件: `be shown`） | ドキュメント掲載用の `Attributes` 設定サンプルがコンパイル・実行できることを守る | `Attributes` の実動作は段 3 の `AttributesSpec` 等で検証し、文書サンプルの実行確認は Rust doc-test が担う（`docs/design/stream-port-plan.md` 段 3 で作成） | `RunnableGraph::with_attributes` の rustdoc 例（doc-test）で同等のコンパイル・実行確認を行う |
 | **`SinkAsJavaStreamSpec.scala`**（7 件）および **`StreamConvertersSpec.scala` の Java Stream / Collector 部分**（22 件） | 同期 pull 型 `java.util.stream.Stream`・`Collector` と非同期ストリームの双方向変換・close・並列集約・エラー伝搬を守る | Rust 標準の `Iterator` / `IntoIterator` / `FromIterator` と `std::sync::mpsc` で同じ観測可能な振る舞いを表現できる | `Source::from_iterator` / `Sink::as_iterator` / `Sink::collect` の 29 件相当を Rust テストで検証する |
 | **`InputStream*` / `OutputStream*` Spec 群**（Scala 4 ファイル 47 件＋`StreamConvertersSpec` IO 3 件＋Java 4 ファイル 4 件） | ブロッキング `InputStream` / `OutputStream` との橋渡し（満杯ブロック・二重 close・空配列無視・上流エラー伝搬）を守る | `std::io::Read` / `std::io::Write` と `crates/fraktor-actor-adaptor-std/`・ブロッキング dispatcher（`#256`）で同じ意味論を達成できる（`no_std` 核から分離） | `std::io::Read` / `std::io::Write` アダプタに対する同等の 50 件を std テストで実行する |
 | **Reactive Streams TCK 全 24 ファイル**（`stream-tests-tck`: Publisher 15・SubscriberBlackbox 4・SubscriberWhitebox 1・IdentityProcessor 4） | Reactive Streams 1.0.4 仕様（Rule 1.x〜4.x: demand 積算・overflow・cancel 後非配送・終了性・同期再入上限）への準拠を守る | JVM の `reactive-streams-tck:1.0.4`（TestNG）は Rust で実行できないが、GraphInterpreter の port 状態遷移と需要・キャンセル則は Quint（`crates/fraktor-actor/specs/*.qnt` と同方式）＋ Rust MBT・性質テストで検証できる | Reactive Streams 1.0.4 の規則ごとの Quint 不変条件と Rust 共通検証ハーネスを作り、24 対象の代表 stage を流す |
@@ -102,15 +107,20 @@
 
 ### 5.1 台本の流し方
 
+あらかじめ Apache Pekko のリポジトリ（タグ `v2.0.0` を含む）を手元に用意する。リポジトリ直下の `pekko/` へ自動取得する場合は `bash tools/pekko-source/prepare_pekko_source.sh` を実行する（別の場所へ取得する場合は `git clone https://github.com/apache/pekko.git <取得先>`）。`--pekko` を省略すると既定値 `~/Sources/github.com/j5ik2o/pekko` を参照するため、再現時は用意したパスを `--pekko <取得先>` で明示する。
+
 ```sh
+# 0. Pekko ソースの準備（例: リポジトリ直下の pekko/ へ取得）
+bash tools/pekko-source/prepare_pekko_source.sh
+
 # 1. Spec ノードとケースの一覧・集計
-uv run --with pyyaml python3 ledger/tools/stream_inventory.py specs --ref v2.0.0 --json /tmp/stream_specs.json
+uv run --with pyyaml python3 ledger/tools/stream_inventory.py specs --pekko <取得先> --ref v2.0.0 --json /tmp/stream_specs.json
 
 # 2. ledger/nodes.yaml の stream ブロック照合（--dry-run）
-uv run --with pyyaml python3 ledger/tools/stream_inventory.py draft-ledger --ref v2.0.0 --ledger ledger/nodes.yaml --dry-run
+uv run --with pyyaml python3 ledger/tools/stream_inventory.py draft-ledger --pekko <取得先> --ref v2.0.0 --ledger ledger/nodes.yaml --dry-run
 
 # 3. stream/src/main と stream-typed/src/main の actor 依存抽出
-uv run --with pyyaml python3 ledger/tools/stream_inventory.py deps --ref v2.0.0 --json /tmp/stream_deps.json
+uv run --with pyyaml python3 ledger/tools/stream_inventory.py deps --pekko <取得先> --ref v2.0.0 --json /tmp/stream_deps.json
 ```
 
 ### 5.2 未確認点
