@@ -125,7 +125,8 @@ fn a_stop_answered_by_another_message_unwatches_the_target_at_once() {
   let stop = graceful_stop_on(&target, LONG, Message::new(PoisonPill), CAPTURED);
   let watcher = watcher_of(&seen);
   let before = cancelled();
-  let sender = target.replier("other", |_sender: &ActorRef, _message: Message| {});
+  let root = RootActorPath::new(Address::new("pekko", "GracefulStop"));
+  let sender = next_actor_ref(ActorPath::from_root(root).with_child("other"), Arc::new(ChannelBoundary::new()));
 
   watcher.tell("not a Terminated", sender);
 

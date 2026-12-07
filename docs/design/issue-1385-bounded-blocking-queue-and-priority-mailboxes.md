@@ -155,3 +155,16 @@ Java の `await` は、ロックを離すことと待ち始めることを 1 手
 - `Tagged` どうしの比べ（`PartialEq`・`Ord`）は要素で行います（原典の `equals` と比較器）。番号を見るのは `is_same_as` だけです。
 - そのため `BackingQueue` の問い合わせと取り除きは、`==` で比べる `remove`・`contains` などの代わりに、述語を受ける `remove_first`・`any`・`retain_where` にしました。キューの `remove`・`contains`・`containsAll`・`removeAll`・`retainAll` は要素の `==` を、反復子の `remove` は番号を述語にします。
 - 試験：`bounded_blocking_queue_reentry_test.rs` の 2 件（snapshot のあとに同じ値の要素が入れ直されても、それは消さない。同じ値が 2 つあるとき、`next` が最後に返したほうを消す）。番号でなく `==` で消す版に戻すと、2 件とも落ちます。
+
+## 9. 同じ参照の入れ直し（#1953）
+
+§8 の通し番号は「挿入」を見分ける。原典の `eq` が見分けるのは「オブジェクト」なので、snapshot のあとに同じ参照（`E = Arc<T>` の同じ `Arc` など）を取り出して入れ直すと、原典は反復子の `remove` でそれを消し、通し番号だけで比べるとそれを消さない。安定版の Rust には特殊化が無いので、汎用の `E` について既定で参照の同一性を見ることはできない。
+
+元帥の決めで、比べ方を渡す任意の口 `BoundedBlockingQueue::with_identity(fn(&E, &E) -> bool)` を足した。
+
+- 渡したキューの反復子の `remove` は、渡した関数が「同じオブジェクト」と答える最初の要素を消す（原典と同じ）。`Arc` の要素なら `Arc::ptr_eq` を渡す。
+- 渡さないキューは今までどおり通し番号で比べる。値の型に参照の同一性が無いので、入れ直した同じ参照は別の挿入として残る。この差は、オーナーの承認（2026-12-07、元帥の項目2402）で「環境の違い」として `docs/pekko-differences.md` に載せた。
+- 要素の型への条件は増えない。口を使わない利用者から見て何も変わらない。
+- メールボックスの要素（`PrioritizedEnvelope`）は `Clone` を持たない封筒を値で持ち、反復子も作れないので、メールボックスからはこの差は起こせない（#1953 のコメントに file:line つきで書いた）。
+
+試験：`bounded_blocking_queue_reentry_test.rs` の 3 件（渡したときは入れ直した同じ `Arc` を消す、渡したときも同じ値の別の `Arc` は消さない、渡さないときは入れ直した同じ `Arc` を残す）。Quint は `crates/fraktor-actor/specs/bounded_blocking_queue_iterator.qnt` で、要素を（値・オブジェクト・挿入）で表し、`remove` が同じオブジェクトの最初の要素だけを消すことを不変条件 `removeTakesTheSameObject` にした。負の対照は、挿入だけで探す `by_insert_only`（直す前の振る舞い）と、値で探す `by_value`。`bounded_blocking_queue_iterator_mbt_test.rs` が、`with_identity(Arc::ptr_eq)` を渡した本物のキューで正の run を再生し、二つの変異を `remove` の手の食い違いとして退ける。

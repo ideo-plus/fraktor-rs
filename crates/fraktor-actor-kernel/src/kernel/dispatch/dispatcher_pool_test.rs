@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The table of a [`DispatcherPool`] holds only the executors that run (#1565).
+
+use alloc::boxed::Box;
+
+use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
+use portable_atomic::{AtomicUsize, Ordering};
+
+use super::{DispatcherPool, Ticket};
+use crate::kernel::sync::Arc;
+
+// Replays specs/dispatcher_pool_slots.qnt traces on the pool (#1565).
+mod dispatcher_pool_slots_mbt_test;
+
+/// Counts the tickets it is handed without running them, and refuses them
+/// after shutdown.
+#[derive(Default)]
+struct Counting {
+  executed: AtomicUsize,
+  shut_down: AtomicUsize,
+}
+
+impl DispatcherExecutor for Counting {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    if self.shut_down.load(Ordering::Acquire) > 0 {
+      return Err(RejectedExecution::new(task));
+    }
+    self.executed.fetch_add(1, Ordering::AcqRel);
+    Ok(())
+  }
+
+  fn shutdown(&self) {
+    self.shut_down.fetch_add(1, Ordering::AcqRel);
+  }
+}
+
+fn pool() -> DispatcherPool {
+  let default: Arc<dyn DispatcherExecutor> = Arc::new(Counting::default());
+  let ticket = Box::new(|_slot: usize| -> Ticket { Box::new(|| {}) });
+  DispatcherPool::new(alloc::vec![default], Some(0), ticket, Box::new(|| {}))
+}
+
+#[test]
+fn removed_pinned_executors_leave_the_table() {
+  let pool = pool();
+  for _ in 0..1_000 {
+    let slot = pool.add(Arc::new(Counting::default()));
+    pool.park(slot);
+    pool.remove(slot);
+  }
+  assert_eq!(pool.slots.lock().executors.len(), 1, "only the default executor stays");
+  assert!(pool.slots.lock().parked.is_empty(), "the tickets of removed slots go with them");
+  assert_eq!(pool.parked_total.load(Ordering::Acquire), 0);
+  assert!(pool.parked_slots().is_empty());
+}
+
+#[test]
+fn a_slot_is_never_given_to_a_second_executor() {
+  let pool = pool();
+  let first: Arc<Counting> = Arc::new(Counting::default());
+  let slot = pool.add(first.clone());
+  pool.remove(slot);
+  assert_eq!(first.shut_down.load(Ordering::Acquire), 1, "the removed executor is shut down");
+  let second: Arc<Counting> = Arc::new(Counting::default());
+  let next = pool.add(second.clone());
+  assert_ne!(next, slot, "a new pinned actor gets a new slot");
+  assert!(!pool.dispatch(slot), "a ticket for the removed slot reaches no executor");
+  assert_eq!(second.executed.load(Ordering::Acquire), 0, "nor the executor added after it");
+  assert!(pool.dispatch(next));
+  assert_eq!(second.executed.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn a_ticket_is_not_kept_for_a_removed_slot() {
+  let pool = pool();
+  let slot = pool.add(Arc::new(Counting::default()));
+  pool.remove(slot);
+  pool.park(slot);
+  assert!(pool.parked_slots().is_empty());
+  assert!(!pool.unpark(slot));
+}
+
+/// A ticket parked from a pinned actor's thread while the actor's executor
+/// is removed on another thread is either removed with the slot or not kept:
+/// no slot that left keeps a ticket, whatever the order of the two.
+#[test]
+fn a_ticket_parked_while_its_slot_is_removed_is_not_left_behind() {
+  let pool = Arc::new(pool());
+  for _ in 0..2_000 {
+    let slot = pool.add(Arc::new(Counting::default()));
+    let parking = Arc::clone(&pool);
+    let parker = std::thread::spawn(move || {
+      for _ in 0..8 {
+        parking.park(slot);
+      }
+    });
+    pool.remove(slot);
+    parker.join().expect("the parking thread returns");
+    assert!(pool.parked_slots().is_empty(), "slot {slot} left a ticket behind");
+    assert_eq!(pool.parked_total.load(Ordering::Acquire), 0);
+  }
+}

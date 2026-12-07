@@ -59,6 +59,7 @@ pub struct BoundedBlockingQueue<E, B> {
   backing: ReentrantCell<B>,
   not_empty: Box<dyn QueueCondition>,
   not_full: Box<dyn QueueCondition>,
+  same_reference: Option<fn(&E, &E) -> bool>,
   elements: PhantomData<fn(E) -> E>,
 }
 
@@ -118,8 +119,33 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
       backing: ReentrantCell::new(locks.new_lock(), "BoundedBlockingQueue::backing", backing),
       not_empty,
       not_full,
+      same_reference: None,
       elements: PhantomData,
     }
+  }
+
+  /// Gives the queue the identity of its elements: `same_reference` says
+  /// whether two elements are the same object, as Java's `eq` does (for an
+  /// `Arc` element, `Arc::ptr_eq`). The iterator's `remove` then removes the
+  /// element that is the same object as the one `next` returned, as Pekko's
+  /// does (`BoundedBlockingQueue.scala:265-276`), also when that object was
+  /// taken out and put in again after the iterator was made (#1953).
+  ///
+  /// The iterator's `remove` calls `same_reference` with the element in the
+  /// queue and a copy of the one `next` returned: the iterator holds copies
+  /// (`Clone`). For a type whose copy is the same object (`Arc`, `Rc`), the
+  /// identity finds the object put in again; for a type whose copy is a new
+  /// object (`Box`), it finds nothing more, and `remove` still removes the
+  /// insert `next` returned, by its serial.
+  ///
+  /// Without it, a value has no identity but its insert: the iterator's
+  /// `remove` removes the element `next` returned only while that insert is
+  /// in the queue, and an object put in again is another insert
+  /// (docs/pekko-differences.md).
+  #[must_use]
+  pub fn with_identity(mut self, same_reference: fn(&E, &E) -> bool) -> Self {
+    self.same_reference = Some(same_reference);
+    self
   }
 
   /// Returns the most elements the queue holds.
@@ -496,11 +522,18 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
     taken
   }
 
-  /// Removes `target` itself, by its serial, and wakes a caller waiting for
-  /// room when the queue still held it: the body of the iterator's `remove`.
+  /// Removes `target` itself, by its serial or by the queue's identity,
+  /// and wakes a caller waiting for room when the queue still held it: the
+  /// body of the iterator's `remove`.
   pub(super) fn remove_iterated(&self, target: &Tagged<E>) {
+    let same_reference = self.same_reference;
     let held = self.hold();
-    if held.borrow().remove_first(&mut |tagged| tagged.is_same_as(target)) {
+    // The same insert is the same object; the identity adds the object put
+    // in again, which is another insert.
+    let removed = held.borrow().remove_first(&mut |tagged| {
+      tagged.is_same_as(target) || same_reference.is_some_and(|same| same(tagged.element(), target.element()))
+    });
+    if removed {
       self.not_full.signal();
     }
   }

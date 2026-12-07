@@ -31,6 +31,12 @@ use crate::kernel::sync::Arc;
 /// default dispatcher keeps what `Dispatchers` registers for it, and a
 /// system without either is driven by hand. A system given one needs
 /// `DispatcherPrerequisites` in its setup.
+///
+/// When the default dispatcher is an alias of another dispatcher in the
+/// system's `DispatchSettings`, the context runs the dispatcher the alias
+/// leads to, unless `Dispatchers` registers an executor of its own for that
+/// dispatcher: it keeps that executor, as a Pekko dispatcher configured with
+/// an executor other than the `default-executor` does.
 #[derive(Clone, Default)]
 pub struct BootstrapSetup {
   default_execution_context: Option<Arc<dyn TaskExecutor>>,

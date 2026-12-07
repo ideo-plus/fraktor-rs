@@ -50,6 +50,16 @@ module test_actor_auto_receive {
   var senderFailed: bool
   var lettersBeforeTerminated: int
   var killErrors: int
+  var stoppedByKill: bool
+  var liveIdentifies: int
+  var stoppedIdentifies: int
+  var autoPilotActive: bool
+  var autoPilotHandled: int
+  var expectedAutoPilotHandled: int
+  var spawnedChildren: int
+  var supervisedChildren: int
+  var expectedSupervisedChildren: int
+  var expectedQueued: int
 
   action init = all {
     running' = true,
@@ -63,6 +73,16 @@ module test_actor_auto_receive {
     senderFailed' = false,
     lettersBeforeTerminated' = 0,
     killErrors' = 0,
+    stoppedByKill' = false,
+    liveIdentifies' = 0,
+    stoppedIdentifies' = 0,
+    autoPilotActive' = false,
+    autoPilotHandled' = 0,
+    expectedAutoPilotHandled' = 0,
+    spawnedChildren' = 0,
+    supervisedChildren' = 0,
+    expectedSupervisedChildren' = 0,
+    expectedQueued' = 0,
   }
 
   action watchTarget = all {
@@ -73,17 +93,29 @@ module test_actor_auto_receive {
     identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
     lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
   }
 
   action sendMessage = all {
     sent < 4,
     sent' = sent + 1,
     queued' = if (running) queued + 1 else queued,
+    expectedQueued' = if (running) expectedQueued + 1 else expectedQueued,
     deadLetters' = if (running) deadLetters else deadLetters + 1,
+    autoPilotHandled' = if (running and autoPilotActive) autoPilotHandled + 1 else autoPilotHandled,
+    expectedAutoPilotHandled' = if (running and autoPilotActive) expectedAutoPilotHandled + 1 else expectedAutoPilotHandled,
     running' = running, watched' = watched, terminated' = terminated,
     identified' = identified, unidentified' = unidentified,
     senderFailed' = senderFailed,
     lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren,
   }
 
   action sendIdentify = all {
@@ -91,28 +123,94 @@ module test_actor_auto_receive {
     sent' = sent + 1,
     identified' = if (running) identified + 1 else identified,
     unidentified' = if (running) unidentified else unidentified + 1,
+    liveIdentifies' = if (running) liveIdentifies + 1 else liveIdentifies,
+    stoppedIdentifies' = if (running) stoppedIdentifies else stoppedIdentifies + 1,
     queued' = queued,
     running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
     senderFailed' = senderFailed,
     lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
+  }
+
+  // TestKit.scala:130: SetAutoPilot installs an AutoPilot without entering the queue.
+  action setAutoPilot = all {
+    running,
+    not(autoPilotActive),
+    autoPilotActive' = true,
+    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
+    terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed, lettersBeforeTerminated' = lettersBeforeTerminated,
+    killErrors' = killErrors, stoppedByKill' = stoppedByKill,
+    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotHandled' = autoPilotHandled, expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
+  }
+
+  // TestKit.scala:136-141, TestProbeSpec.scala:126-149: an AutoPilot returns NoAutoPilot
+  // on a stop message, still letting the message enter the queue, and stops handling later ones.
+  action sendAutoPilotStop = all {
+    running,
+    autoPilotActive,
+    sent < 4,
+    sent' = sent + 1,
+    queued' = queued + 1,
+    expectedQueued' = expectedQueued + 1,
+    autoPilotActive' = false,
+    autoPilotHandled' = autoPilotHandled + 1,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled + 1,
+    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
+    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren,
+  }
+
+  // TestKit.scala:131-134,884-916, TestProbeSpec.scala:59-91: childActorOf spawns a child,
+  // optionally registers a supervisor strategy, and consumes the returned child ref.
+  action spawnChild(withStrategy: bool): bool = all {
+    running,
+    sent < 4,
+    sent' = sent + 1,
+    spawnedChildren' = spawnedChildren + 1,
+    supervisedChildren' = if (withStrategy) supervisedChildren + 1 else supervisedChildren,
+    expectedSupervisedChildren' = if (withStrategy) expectedSupervisedChildren + 1 else expectedSupervisedChildren,
+    queued' = queued, expectedQueued' = expectedQueued,
+    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
+    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
   }
 
   // The stop of a running target, which logs `errors` failures on its way.
-  action stopLogging(errors: int): bool = all {
+  action stopLogging(errors: int, byKill: bool): bool = all {
     running,
     running' = false,
     deadLetters' = deadLetters + queued,
     terminated' = if (watched) terminated + 1 else terminated,
     lettersBeforeTerminated' = if (watched) deadLetters + queued else 0,
     killErrors' = killErrors + errors,
+    stoppedByKill' = byKill,
     queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
+    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
   }
 
   // The stop of a running target that does not fail it.
-  action stop = stopLogging(0)
+  action stop = stopLogging(0, false)
 
-  action sendKill = stopLogging(1)
+  action sendKill = stopLogging(1, true)
 
   action sendPoisonPill = stop
 
@@ -120,7 +218,7 @@ module test_actor_auto_receive {
 
   action sendIdentifyFromAnotherThread = sendIdentify
 
-  action sendKillFromAnotherThread = stopLogging(1)
+  action sendKillFromAnotherThread = stopLogging(1, true)
 
   // Every send is spent. Nothing changes from here: the stopped target only
   // leaves later messages to dead letters, which the bound on `sent` cuts off.
@@ -130,6 +228,11 @@ module test_actor_auto_receive {
     terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
     lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
   }
 
   // A message reaches the running target, which stops while it handles it,
@@ -141,11 +244,17 @@ module test_actor_auto_receive {
     sent' = sent + 1,
     running' = false,
     queued' = queued + 1,
+    expectedQueued' = expectedQueued + 1,
     deadLetters' = deadLetters + queued + 2,
     terminated' = if (watched) terminated + 1 else terminated,
     lettersBeforeTerminated' = if (watched) deadLetters + queued + 2 else 0,
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    killErrors' = killErrors,
+    killErrors' = killErrors, stoppedByKill' = false,
+    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren,
   }
 
   // The behavior before #1192: the stopped target keeps its queue from dead
@@ -158,6 +267,11 @@ module test_actor_auto_receive {
     queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
     lettersBeforeTerminated' = if (watched) deadLetters else 0, killErrors' = killErrors,
+    stoppedByKill' = false, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
   }
 
   // The first form of #1192 (#1257): a sender that does not drive the system
@@ -170,6 +284,11 @@ module test_actor_auto_receive {
     running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
     terminated' = terminated, identified' = identified, unidentified' = unidentified,
     lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
   }
 
   // The first form of #1192 (#1257): the message in hand enters the queue
@@ -181,15 +300,81 @@ module test_actor_auto_receive {
     sent' = sent + 1,
     running' = false,
     queued' = queued + 1,
+    expectedQueued' = expectedQueued + 1,
     deadLetters' = queued + deadLetters,
     terminated' = if (watched) terminated + 1 else terminated,
     lettersBeforeTerminated' = if (watched) queued + deadLetters else 0,
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    killErrors' = killErrors,
+    killErrors' = killErrors, stoppedByKill' = false,
+    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren,
+  }
+
+  // #1850: Kill stops without logging Error("Kill").
+  action sendKillBugSilent = stopLogging(0, true)
+
+  // #1850: Identify to a running target does not answer with ActorIdentity.
+  action sendIdentifyBugNoReply = all {
+    sent < 4,
+    sent' = sent + 1,
+    identified' = identified,
+    unidentified' = if (running) unidentified else unidentified + 1,
+    liveIdentifies' = if (running) liveIdentifies + 1 else liveIdentifies,
+    stoppedIdentifies' = if (running) stoppedIdentifies else stoppedIdentifies + 1,
+    queued' = queued,
+    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
+    senderFailed' = senderFailed, lettersBeforeTerminated' = lettersBeforeTerminated,
+    killErrors' = killErrors, stoppedByKill' = stoppedByKill,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
+  }
+
+  // #1851: AutoPilot keeps running even after returning NoAutoPilot.
+  action sendMessageBugAutoPilotContinues = all {
+    running,
+    not(autoPilotActive),
+    sent < 4,
+    sent' = sent + 1,
+    queued' = queued + 1,
+    expectedQueued' = expectedQueued + 1,
+    autoPilotHandled' = autoPilotHandled + 1,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
+    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren,
+  }
+
+  // #1851: Spawn ignores the supplied supervisor strategy.
+  action spawnChildBugIgnoresStrategy = all {
+    running,
+    sent < 4,
+    sent' = sent + 1,
+    queued' = queued,
+    expectedQueued' = expectedQueued,
+    spawnedChildren' = spawnedChildren + 1,
+    supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren + 1,
+    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
+    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
+    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
   }
 
   action step = any {
-    watchTarget, sendMessage, sendIdentify, sendKill, sendPoisonPill, stopTarget,
+    watchTarget, sendMessage, sendIdentify, setAutoPilot, sendAutoPilotStop,
+    spawnChild(true), spawnChild(false),
+    sendKill, sendPoisonPill, stopTarget,
     sendIdentifyFromAnotherThread, sendKillFromAnotherThread, stopWithAMessageInHand, idle,
   }
 
@@ -198,8 +383,16 @@ module test_actor_auto_receive {
   val watcherToldOnce = terminated == (if (watched and not(running)) 1 else 0)
   val senderNeverFails = not(senderFailed)
   val queueBeforeTerminated = terminated > 0 implies lettersBeforeTerminated >= queued
+  val killLogsOneError = killErrors == (if (stoppedByKill) 1 else 0)
+  val identifyAnswered = identified == liveIdentifies and unidentified == stoppedIdentifies
+  val queueMatchesContract = queued == expectedQueued
+  val autoPilotMatchesContract = autoPilotHandled == expectedAutoPilotHandled
+  val supervisedMatchesContract =
+    supervisedChildren == expectedSupervisedChildren and supervisedChildren <= spawnedChildren
   val invariant =
-    lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails and queueBeforeTerminated
+    lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails
+      and queueBeforeTerminated and killLogsOneError and identifyAnswered
+      and queueMatchesContract and autoPilotMatchesContract and supervisedMatchesContract
 
   run identifyIsAnsweredByTheTargetTest =
     init
@@ -258,9 +451,28 @@ module test_actor_auto_receive {
     terminated' = if (watched) terminated + 1 else terminated,
     lettersBeforeTerminated' = if (watched) deadLetters else 0,
     killErrors' = killErrors,
+    stoppedByKill' = false, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
+    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
+    expectedAutoPilotHandled' = expectedAutoPilotHandled,
+    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
+    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
     queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
   }
+
+  run autoPilotChainsUntilNoAutoPilotTest =
+    init
+      .then(setAutoPilot)
+      .then(sendMessage)
+      .then(sendAutoPilotStop)
+      .then(sendMessage)
+      .expect(running and not(autoPilotActive) and autoPilotHandled == 2 and queued == 3 and invariant)
+
+  run spawnChildWithStrategyTest =
+    init
+      .then(spawnChild(true))
+      .then(spawnChild(false))
+      .expect(running and spawnedChildren == 2 and supervisedChildren == 1 and queued == 0 and invariant)
 
   run bugTerminatedFirstTest =
     init
@@ -289,4 +501,28 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .then(stopWithAMessageInHandBugKeepsIt)
       .expect(not(running) and deadLetters == 1 and not(queueLeftToDeadLetters) and not(invariant))
+
+  run bugKillIsSilentTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(sendKillBugSilent)
+      .expect(not(running) and stoppedByKill and killErrors == 0 and not(killLogsOneError) and not(invariant))
+
+  run bugIdentifyNoReplyTest =
+    init
+      .then(sendIdentifyBugNoReply)
+      .expect(running and liveIdentifies == 1 and identified == 0 and not(identifyAnswered) and not(invariant))
+
+  run bugAutoPilotContinuesAfterStopTest =
+    init
+      .then(setAutoPilot)
+      .then(sendAutoPilotStop)
+      .then(sendMessageBugAutoPilotContinues)
+      .expect(running and not(autoPilotActive) and autoPilotHandled == 2 and not(autoPilotMatchesContract) and not(invariant))
+
+  run bugSpawnIgnoresStrategyTest =
+    init
+      .then(spawnChildBugIgnoresStrategy)
+      .expect(running and spawnedChildren == 1 and supervisedChildren == 0 and not(supervisedMatchesContract) and not(invariant))
 }

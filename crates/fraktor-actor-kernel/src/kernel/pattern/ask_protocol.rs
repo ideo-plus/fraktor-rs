@@ -37,11 +37,11 @@ use portable_atomic::{AtomicU64, Ordering};
 
 use crate::kernel::actor::{ActorKilledException, Status};
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
+use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::actor_system::{SignalWaker, WaitDeadline, WaitDrivers};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
-use crate::kernel::executor::{FunctionBoundary, ShardBoundary, SystemBoundDeadline};
+use crate::kernel::executor::{FunctionBoundary, ShardBoundary, SystemBoundDeadline, TempActorRegistration};
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
@@ -135,6 +135,9 @@ struct AskState {
   pending: Vec<PipedRecipient>,
   /// The boundary of the reply address, closed once the ask ends.
   boundary: Option<Weak<FunctionBoundary>>,
+  /// The reply address registered under `/temp`, unregistered once the ask
+  /// ends.
+  temp: Option<TempActorRegistration>,
   deadline_timer: Option<ArmedDeadline>,
   timer: AskTimer,
   wakers: Vec<Waker>,
@@ -195,6 +198,7 @@ impl AskState {
       outcome: None,
       pending: Vec::new(),
       boundary: None,
+      temp: None,
       deadline_timer: None,
       timer,
       wakers: Vec::new(),
@@ -338,7 +342,7 @@ struct AskSink {
 
 impl ReplySink for AskSink {
   fn deliver(&self, outcome: ReplyOutcome, notify: &mut dyn FnMut()) {
-    let (timed_out, (pending, forwarded), boundary, deadline_timer, wakers, settle) = {
+    let (timed_out, (pending, forwarded), boundary, temp, deadline_timer, wakers, settle) = {
       let mut state = self.slot.lock();
       // The deadline is read with the time the outcome is recorded at, under
       // the same lock: a reply or a stop that comes after the deadline ends
@@ -359,15 +363,31 @@ impl ReplySink for AskSink {
         | ReplyOutcome::TimedOut(cause) => state.time_out(cause),
       };
       let settle = state.on_settle.take().zip(state.final_result());
-      (timed_out, completed, state.boundary.take(), state.deadline_timer.take(), state.take_wakers(), settle)
+      (
+        timed_out,
+        completed,
+        state.boundary.take(),
+        state.temp.take(),
+        state.deadline_timer.take(),
+        state.take_wakers(),
+        settle,
+      )
     };
     if let Some(boundary) = boundary.and_then(|boundary| boundary.upgrade()) {
       boundary.close();
     }
-    wake_all(wakers);
+    // `PromiseActorRef.stop` unregisters the address once it has stopped
+    // (`pattern/AskSupport.scala` L670-673).
+    if let Some(temp) = temp {
+      temp.release();
+    }
+    // The armed deadline holds the reply address strongly: stop it before any
+    // user code runs, so that a waker that panics does not leave the closed
+    // address held until the deadline.
     if let Some(armed) = deadline_timer {
       armed.stop();
     }
+    wake_all(wakers);
     notify();
     for PipedRecipient { recipient, sender } in pending {
       if timed_out {
@@ -444,16 +464,21 @@ fn wake_all(wakers: Vec<Waker>) {
   }
 }
 
-/// The ask an armed deadline keeps alive, until the ask ends.
-type ReplyHold = Arc<spin::Mutex<Option<Arc<AskReply>>>>;
+/// The ask an armed deadline keeps alive, with its reply address when the
+/// arming side has it, until the ask ends.
+type ReplyHold = Arc<spin::Mutex<Option<(Arc<AskReply>, Option<ActorRef>)>>>;
 
 /// The armed deadline of an ask that is watched or piped: what stops its
 /// decision, and the hold through which the decision keeps the ask.
 ///
 /// The hold keeps the ask as Pekko's scheduler keeps the `PromiseActorRef`
 /// until its timeout (`AskSupport.scala:727-741`), so an ask whose future was
-/// dropped still fails its piped recipients at the deadline. The end of the
-/// ask empties it, whether or not the timer drops a stopped decision at once.
+/// dropped still fails its piped recipients at the deadline. It keeps the
+/// reply address too, as the `/temp` container keeps the registered
+/// `PromiseActorRef` until the ask ends (`ActorRef.scala:740`), so that a
+/// recipient that kept only the address's path can still reply through a
+/// selection of it. The end of the ask empties it, whether or not the timer
+/// drops a stopped decision at once.
 struct ArmedDeadline {
   cancel: TimerCancel,
   hold: ReplyHold,
@@ -463,38 +488,43 @@ impl ArmedDeadline {
   /// Stops the decision and lets go of the ask.
   fn stop(self) {
     (self.cancel)();
-    let reply = self.hold.lock().take();
-    drop(reply);
+    let held = self.hold.lock().take();
+    drop(held);
   }
 }
 
 /// Arms the deadline of `reply`, unless it is armed, the ask has no deadline,
 /// or the ask has ended.
-fn arm_deadline(reply: &Arc<AskReply>) {
+fn arm_deadline(reply: &Arc<AskReply>, address: Option<&ActorRef>) {
   let mut state = reply.sink().slot.lock();
   if state.outcome.is_none() && state.deadline_timer.is_none() {
     if let Some(deadline) = state.deadline.instant() {
-      state.deadline_timer = Some(schedule_deadline(reply, deadline, state.timer));
+      state.deadline_timer = Some(schedule_deadline(reply, address.cloned(), deadline, state.timer));
     }
   }
 }
 
 /// Arms the deadline of the ask whose reply address is `reply`.
-fn schedule_deadline(reply: &Arc<AskReply>, deadline: Duration, timer: AskTimer) -> ArmedDeadline {
+fn schedule_deadline(
+  reply: &Arc<AskReply>,
+  address: Option<ActorRef>,
+  deadline: Duration,
+  timer: AskTimer,
+) -> ArmedDeadline {
   let delay = deadline.saturating_sub((timer.now)());
-  let hold: ReplyHold = Arc::new(spin::Mutex::new(Some(Arc::clone(reply))));
+  let hold: ReplyHold = Arc::new(spin::Mutex::new(Some((Arc::clone(reply), address))));
   let held = Arc::clone(&hold);
   // The decision runs in the timer's context and calls no user code: it only
   // decides that the deadline has passed, and the expiry, which tells the
   // watchers and the piped recipients, goes back to the timer as the delivery.
   let decide: TimerDecision = Box::new(move || {
-    let reply = held.lock().clone()?;
+    let (reply, address) = held.lock().clone()?;
     let (due, previous) = {
       let mut state = reply.sink().slot.lock();
       let due = state.due().is_some();
       // A deadline the asked actor's system discarded is not armed again.
       let previous = if !due && state.outcome.is_none() && state.deadline.instant().is_some() {
-        state.deadline_timer.replace(schedule_deadline(&reply, deadline, timer))
+        state.deadline_timer.replace(schedule_deadline(&reply, address, deadline, timer))
       } else {
         None
       };
@@ -522,6 +552,13 @@ pub(crate) struct AskHandle {
   /// The contexts whose waits may drive the recipient's system, when the
   /// recipient reaches them.
   wait_drivers: Option<Arc<WaitDrivers>>,
+  /// The reply address itself, kept while the handle lives so that the
+  /// recipient can keep only its path and reply through a selection of it,
+  /// as Pekko's `/temp` container keeps the `PromiseActorRef` it registered
+  /// until the ask ends (`ActorRef.scala:740`, `ActorRefProvider.scala:612`).
+  /// The `/temp` table holds the address weakly; holding it here instead
+  /// leaves no cycle, since nothing the address reaches holds the handle.
+  address: Option<ActorRef>,
 }
 
 impl AskHandle {
@@ -548,7 +585,7 @@ impl AskHandle {
   fn settled(outcome: AskOutcome) -> Self {
     let mut state = AskState::new(AskDeadline::Unspecified, AskTimer::LINKED);
     state.outcome = Some(outcome);
-    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None }
+    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None, address: None }
   }
 
   fn expire_if_due(&self) {
@@ -588,7 +625,14 @@ impl AskHandle {
         // Another thread may be ending the ask as timed out and not have
         // recorded it yet; a deadline before this wait's limit still decides.
         let due = state.due().filter(|_| state.deadline.instant().is_some_and(|deadline| deadline <= outer));
-        return Err(due.map_or(AskFailure::WaitTimedOut, AskFailure::AskTimedOut));
+        drop(state);
+        let Some(cause) = due else {
+          return Err(AskFailure::WaitTimedOut);
+        };
+        // End the ask before answering that it timed out, so that its reply
+        // address leaves `/temp` and its holds now, not at the next look.
+        self.expire_if_due();
+        return self.slot.lock().result_for_wait(outer).unwrap_or(Err(AskFailure::AskTimedOut(cause)));
       }
       state.register(&waker);
       let sleep = WaitDeadline::At(state.wait_deadline(outer));
@@ -617,7 +661,7 @@ impl AskHandle {
       | Some((settle, result)) => settle(result),
       | None => {
         if let Some(reply) = &self.reply {
-          arm_deadline(reply);
+          arm_deadline(reply, self.address.as_ref());
         }
       },
     }
@@ -633,7 +677,7 @@ impl AskHandle {
       | Piped::Settled(message) => recipient.tell(message, sender),
       | Piped::Queued => {
         if let Some(reply) = &self.reply {
-          arm_deadline(reply);
+          arm_deadline(reply, self.address.as_ref());
         }
       },
     }
@@ -696,8 +740,9 @@ impl ActorRef {
       },
       | SystemMessage::Watch { .. } => {
         expire_if_due(&route_reply);
+        let address = recipient.clone();
         TemporaryReply::route_system_message(Some(&*route_reply), message, recipient);
-        arm_deadline(&route_reply);
+        arm_deadline(&route_reply, Some(&address));
       },
       | message => TemporaryReply::route_system_message(Some(&*route_reply), message, recipient),
     });
@@ -714,21 +759,16 @@ impl ActorRef {
       }
     }
     let replier = ActorRef::for_temporary_reply(next_actor_id(), path, fn_boundary, system_route);
+    // Registered under `/temp` of the asked actor's system, so that a
+    // selection of the address reaches it, as `PromiseActorRef` registers with
+    // the provider of the asked actor (`pattern/AskSupport.scala` L598-599).
+    if let Some(tree) = self.actor_tree() {
+      let temp = TempActorRegistration::register(&tree, name, &replier);
+      slot.lock().temp = Some(temp);
+    }
     let wait_drivers = self.wait_drivers();
+    let address = replier.clone();
     let sent = send(replier);
-    (AskHandle { slot, reply: Some(reply), wait_drivers }, Some(sent))
-  }
-
-  /// Returns a temporary handle under this handle's root that hands each
-  /// message to `handler` on the sender's stack.
-  pub(crate) fn replier<H>(&self, tag: &str, handler: H) -> ActorRef
-  where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
-  {
-    let name = alloc::format!("{tag}-${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
-    let root = self.path().root().clone();
-    let path = ActorPath::from_root(root).with_child("temp").with_child(&name);
-    let boundary: Arc<dyn ShardBoundary> = Arc::new(FunctionBoundary::new(Arc::new(handler)));
-    next_actor_ref(path, boundary)
+    (AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }, Some(sent))
   }
 }

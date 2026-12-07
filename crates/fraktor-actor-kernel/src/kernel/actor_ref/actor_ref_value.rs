@@ -30,6 +30,8 @@ use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBou
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+#[cfg(feature = "blocking-api")]
+use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::NoOpBoundary;
@@ -669,7 +671,6 @@ impl ActorRef {
   /// and a handle whose system is gone get a reference that drops whatever it
   /// is sent, which a function reference hands to its function as `None`, as
   /// Pekko's `FunctionRef.!` hands the `null` sender on as it is.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.dead_letters()),
@@ -680,7 +681,8 @@ impl ActorRef {
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     };
     dead_letters.unwrap_or_else(|| {
-      self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}).with_kind(ActorRefKind::NoSender)
+      let path = ActorPath::from_root(self.path().root().clone()).with_child("temp").with_child("no-sender");
+      next_actor_ref(path, Arc::new(NoOpBoundary)).with_kind(ActorRefKind::NoSender)
     })
   }
 
@@ -735,6 +737,17 @@ impl ActorRef {
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.wait_drivers()),
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     }
+  }
+
+  /// Returns the actor tree of the system this handle sends into, where an
+  /// ask to it registers its reply address under `/temp`, as Pekko's
+  /// `PromiseActorRef` registers with the provider of the asked actor
+  /// (`pattern/AskSupport.scala` L598-599). A handle reaches it as it reaches
+  /// [`Self::system_tables`]; a handle to its own boundary, or to a mailbox
+  /// whose system is gone, has none.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
+    self.system_tables().map(|tables| tables.temp_container_tree())
   }
 
   /// Returns the shard key of the system this handle sends into: the

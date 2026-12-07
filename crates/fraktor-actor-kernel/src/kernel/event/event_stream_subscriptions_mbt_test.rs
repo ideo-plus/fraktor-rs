@@ -17,6 +17,7 @@
 //! Replays `specs/event_stream_subscriptions.qnt` through the event stream.
 
 use alloc::{
+  collections::BTreeSet,
   format,
   string::{String, ToString},
   vec::Vec,
@@ -42,6 +43,7 @@ const SPEC: &str = "../../crates/fraktor-actor/specs/event_stream_subscriptions.
 const SEED: &str = "0x888";
 const LATE_HIERARCHY: &str = "lateHierarchyTest";
 const LOWER_LOGGER_RESTART: &str = "lowerLoggerRestartTest";
+const PUBLISH_FROM_NO_SENDER: &str = "publishFromNoSenderTest";
 
 struct Parent;
 struct Child;
@@ -134,6 +136,13 @@ impl TryFrom<LogLevel> for Level {
   }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(tag = "tag")]
+enum Sender {
+  NoSender,
+  Subscriber,
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
 enum LoggerLevel {
@@ -146,6 +155,7 @@ enum LoggerLevel {
 struct Observation {
   log_level: LoggerLevel,
   delivered: Vec<Recipient>,
+  senders: BTreeSet<Sender>,
 }
 
 type Mutant = RunMutant<'static, Observation>;
@@ -154,8 +164,9 @@ struct World {
   system: ActorSystem,
   stream: EventStream,
   recipients: [ActorRef; 3],
-  inbox: mpsc::Receiver<Recipient>,
+  inbox: mpsc::Receiver<(Recipient, Option<ActorRef>)>,
   delivered: Vec<Recipient>,
+  senders: BTreeSet<Sender>,
 }
 
 impl World {
@@ -165,13 +176,13 @@ impl World {
     let (sender, inbox) = mpsc::channel();
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
-      system.function_ref(&format!("{who:?}"), move |_: Option<&ActorRef>, message: Message| {
+      system.function_ref(&format!("{who:?}"), move |from: Option<&ActorRef>, message: Message| {
         if !message.is::<InitializeLogger>() {
-          sender.send(who).expect("the replay is still recording deliveries");
+          sender.send((who, from.cloned())).expect("the replay is still recording deliveries");
         }
       })
     });
-    Self { system, stream, recipients, inbox, delivered: Vec::new() }
+    Self { system, stream, recipients, inbox, delivered: Vec::new(), senders: BTreeSet::new() }
   }
 
   fn step(&mut self, step: &Step) -> Result {
@@ -195,7 +206,16 @@ impl World {
       | other => return Err(std::io::Error::other(format!("unexpected event stream action `{other}`")).into()),
     }
     self.system.run_until_idle();
-    self.delivered = self.inbox.try_iter().collect();
+    self.delivered.clear();
+    self.senders.clear();
+    for (who, from) in self.inbox.try_iter().collect::<Vec<_>>() {
+      self.delivered.push(who);
+      self.senders.insert(match from {
+        | None => Sender::NoSender,
+        | Some(from) if from == self.recipients[who as usize] => Sender::Subscriber,
+        | Some(from) => return Err(std::io::Error::other(format!("{who:?} received an event from {from}")).into()),
+      });
+    }
     self.delivered.sort_unstable();
     Ok(())
   }
@@ -227,7 +247,7 @@ impl State<SubscriptionDriver> for Observation {
       | Some(level) => LoggerLevel::At { level: Level::try_from(level)? },
       | None => LoggerLevel::Unset,
     };
-    Ok(Self { log_level, delivered: world.delivered.clone() })
+    Ok(Self { log_level, delivered: world.delivered.clone(), senders: world.senders.clone() })
   }
 }
 
@@ -265,6 +285,12 @@ fn lower_logger_restart_drops_old_subscriptions() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
+fn publish_reaches_subscribers_from_no_sender() {
+  replay(PUBLISH_FROM_NO_SENDER);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn event_stream_subscriptions_reject_each_mutant() {
   assert_rejects_run_mutants(
     SPEC,
@@ -287,6 +313,16 @@ fn event_stream_subscriptions_reject_each_mutant() {
         run: LOWER_LOGGER_RESTART,
         at: "PublishLog",
         differs: |model, rust| model.delivered == [Recipient::Logger] && rust.delivered.is_empty(),
+      },
+      Mutant {
+        name: "publish-from-the-subscriber",
+        from: "publishFrom(channel, NoSender, Publish({ channel: channel }))",
+        to: "publishFrom(channel, Subscriber, Publish({ channel: channel }))",
+        run: PUBLISH_FROM_NO_SENDER,
+        at: "Publish",
+        differs: |model, rust| {
+          model.senders == BTreeSet::from([Sender::Subscriber]) && rust.senders == BTreeSet::from([Sender::NoSender])
+        },
       },
     ],
     SubscriptionDriver::default,

@@ -51,6 +51,15 @@
 //
 // Broken shape before #1596: the bus dropped only the pairs that name the
 // stopped actor as a subscriber and kept its set as a classifier.
+//
+// `publish` runs `refs.foreach { _ ! event }` in the bus, which is no actor,
+// so each subscriber receives the event from `Actor.noSender`
+// (event/EventBus.scala:395-398, Issue #1810). `lastSenders` holds, for the
+// last `publish`, each running subscriber it reached with the sender it
+// carried. A stopped subscriber the set still holds gets the event as a dead
+// letter.
+//
+// Broken shape before #1810: each subscriber received the event from itself.
 module actor_event_bus_order {
   pure val CLASSIFIERS = Set(1, 2)
   pure val SUBSCRIBERS = Set(0, 1, 2, 3)
@@ -63,6 +72,7 @@ module actor_event_bus_order {
   var watched: Set[int]
   var lastDissociated: Set[int]
   var lastUnsubscribed: Set[int]
+  var lastSenders: Set[(int, str)]
   var lastAction: str
 
   pure def recipients(m: Set[(int, int)], c: int): Set[int] = m.filter(p => p._1 == c).map(p => p._2)
@@ -83,6 +93,7 @@ module actor_event_bus_order {
     watched' = Set(),
     lastDissociated' = Set(),
     lastUnsubscribed' = Set(),
+    lastSenders' = Set(),
     lastAction' = "init",
   }
 
@@ -114,6 +125,7 @@ module actor_event_bus_order {
     },
     stopped' = stopped,
     lastUnsubscribed' = Set(),
+    lastSenders' = Set(),
     lastAction' = "subscribe",
   }
 
@@ -131,6 +143,7 @@ module actor_event_bus_order {
     before' = before.filter(p => not(p._1 == c and (p._2 == s or p._3 == s))),
     stopped' = stopped,
     lastDissociated' = Set(),
+    lastSenders' = Set(),
     lastAction' = label,
   }
 
@@ -156,6 +169,7 @@ module actor_event_bus_order {
       lastDissociated' = Set(),
     },
     lastUnsubscribed' = Set(),
+    lastSenders' = Set(),
     lastAction' = label,
   }
 
@@ -173,13 +187,38 @@ module actor_event_bus_order {
     stopped' = stopped,
     lastDissociated' = Set(),
     lastUnsubscribed' = Set(),
+    lastSenders' = Set(),
     lastAction' = "bugSubscribe",
   }
+
+  // `publish(event)` to classifier `c`: the running subscribers receive it
+  // from `sender`.
+  action publishFrom(c: int, sender: str, label: str): bool = all {
+    members' = members,
+    before' = before,
+    stopped' = stopped,
+    watched' = watched,
+    lastDissociated' = Set(),
+    lastUnsubscribed' = Set(),
+    lastSenders' = recipients(members, c).filter(s => not(stopped.contains(s))).map(s => (s, sender)),
+    lastAction' = label,
+  }
+
+  action publish(c: int): bool = publishFrom(c, "noSender", "publish")
+
+  // The broken shape of #1810: the subscriber is the sender of its event.
+  action bugPublishFromSubscriber(c: int): bool = publishFrom(c, "subscriber", "bugPublishFromSubscriber")
 
   action step = {
     nondet s = SUBSCRIBERS.oneOf()
     nondet c = CLASSIFIERS.oneOf()
-    any { subscribe(s, c), unsubscribe(s, c), stop(s) }
+    any { subscribe(s, c), unsubscribe(s, c), stop(s), publish(c) }
+  }
+
+  action stepBugPublishFromSubscriber = {
+    nondet s = SUBSCRIBERS.oneOf()
+    nondet c = CLASSIFIERS.oneOf()
+    any { subscribe(s, c), bugPublishFromSubscriber(c) }
   }
 
   action stepBugSubscriptionOrder = {
@@ -211,7 +250,10 @@ module actor_event_bus_order {
   // watched.
   val unsubscribeUnwatches = lastUnsubscribed.forall(s => not(watched.contains(s)))
 
-  val invariant = publishFollowsTheOrder and dissociatedOnBothSides and unsubscribeUnwatches
+  // Every subscriber the last `publish` reached got the event from no sender.
+  val publishFromNoSender = lastSenders.forall(p => p._2 == "noSender")
+
+  val invariant = publishFollowsTheOrder and dissociatedOnBothSides and unsubscribeUnwatches and publishFromNoSender
 
   // Reachability witnesses.
   val sawSubscribe = lastAction == "subscribe"
@@ -220,6 +262,7 @@ module actor_event_bus_order {
   val sawStop = lastAction == "stop"
   val sawDissociatedClassifier = lastDissociated.exists(s => classifiersOf(s).size() > 0)
   val sawStoppedSubscriberKept = members.exists(p => stopped.contains(p._2))
+  val sawPublish = lastAction == "publish" and lastSenders.size() > 0
 
   // Positive scenario: subscriptions against the order are delivered in the
   // order, a second subscription adds nothing, and the two classifiers keep
@@ -319,4 +362,22 @@ module actor_event_bus_order {
       .then(subscribe(0, 2))
       .then(bugUnsubscribeKeepsWatch(0, 1))
       .expect(watched == Set(0) and not(unsubscribeUnwatches) and not(invariant))
+
+  // #1810: the subscribers of the classifier receive the event from no sender.
+  run publishFromNoSenderTest =
+    init
+      .then(subscribe(0, 1))
+      .then(subscribe(2, 1))
+      .then(publish(1))
+      .expect(lastSenders == Set((0, "noSender"), (2, "noSender")) and invariant)
+      .then(subscribe(1, 2))
+      .then(publish(2))
+      .expect(lastSenders == Set((1, "noSender")) and invariant)
+
+  // Negative control of #1810: the subscriber as its own sender breaks the invariant.
+  run bugPublishFromSubscriberBreaksTheInvariantTest =
+    init
+      .then(subscribe(0, 1))
+      .then(bugPublishFromSubscriber(1))
+      .expect(lastSenders == Set((0, "subscriber")) and not(publishFromNoSender) and not(invariant))
 }
