@@ -121,3 +121,27 @@ Java の `await` は、ロックを離すことと待ち始めることを 1 手
 | `drain_to_queue_self()` という専用の口 | `&BoundedBlockingQueue` を `DrainTarget` にし、自分を排出先として渡せる形にした | 原典の `drainTo(queue)` をそのまま書けるように |
 | ケースの本文（時間の比べ、記録の順の確かめの欠け、要素・容量の違い） | 原典の本文から書き直した | 原典に合わせる |
 | 優先度つきメールボックスの `enqueue` を `offer_timeout` で待たせる | PR 2 で、`enqueue_classified` は待たずに入れ、待ちは `wait_for_room` で行う | メールボックスは門の中で待ってはならない（`MessageQueue::wait_for_room` の文書） |
+
+## 7. 優先度つきの bounded mailbox（PR 2）
+
+原典の `BoundedPriorityMailbox` と `BoundedStablePriorityMailbox`（`Mailbox.scala:780-846`）は、`BoundedBlockingQueue` で優先度つきのキューを包み、`BoundedQueueBasedMessageQueue` の `enqueue`（`Mailbox.scala:584-592`）で、満杯なら `pushTimeOut` まで `offer` で待ちます。fraktor では、無制限の優先度つきメールボックスの `PriorityQueue`（`stable` の真偽で 2 つを表す）と同じ形にしました。
+
+| 原典 | fraktor |
+|---|---|
+| `BoundedPriorityMailbox(cmp, capacity, pushTimeOut)` | `BoundedPriorityQueue::new(priority, capacity, push_time_out, locks, conditions)` |
+| `BoundedStablePriorityMailbox(cmp, capacity, pushTimeOut)` | `BoundedPriorityQueue::new_stable(…)` |
+| `new PriorityQueue[Envelope](11, cmp)` | `PriorityBackingQueue::new()`（等しい要素の順は決めない） |
+| `new StablePriorityQueue[Envelope](11, cmp)`（`PriorityQueueStabilizer`） | `PriorityBackingQueue::stable()`（等しい要素は来た順） |
+| `PriorityGenerator`（`Comparator[Envelope]`） | 優先度の関数 `Fn(&Message) -> MessagePriority`。`classify` でロックの外で呼ぶ（I16。`PriorityQueue` と同じ） |
+
+利用者は `MessageQueueFactory` を書き、`MailboxKind::Custom` で dispatcher かメールボックスに付けます（`PriorityQueue` と同じ使い方）。
+
+- **待ちの場所。** fraktor のメールボックスは門の中で積み、門の外で待ちます（`MessageQueue::wait_for_room` の文書）。そこで `enqueue_classified` は待たない `offer` にし、原典の `offer(handle, pushTimeOut)` の待ちの部分は `wait_for_room` で行います。中身は `BoundedBlockingQueue` の `pub(crate)` の `wait_for_room`（大きさを見て、満杯なら notFull に `enroll` して待つ）です。push time-out が 0 なら待ちません（原典の 0 の `offer` と同じ）。`Duration::MAX` は `put` と同じく実質的に待ち続けます。
+- **閉じるとき。** `drain` は通知しない `take_all` で取り出し、待っている送り手は門を出たあとの `wake_waiting_senders`（notFull の `signalAll`）で起こします。原典の `cleanUp` の `drainTo` が notFull を `signalAll` するのと同じ結果です。
+- **容量 0。** 原典は `BoundedBlockingQueue` の `require(maxCapacity > 0)` で `IllegalArgumentException` を投げるので、`new` と `new_stable` は panic します。
+
+### 7.1 試験
+
+- `PriorityDispatcherSpec`（2 件）と `StablePriorityDispatcherSpec`（2 件）を `priority_dispatcher_spec.rs`・`stable_priority_dispatcher_spec.rs` に移しました。原典と同じく、子アクターが自分に送った 100 件（stable は 200 件）を、dispatcher に付けた優先度つきメールボックスで並べ替えます。原典の `Random.shuffle` は、失敗を繰り返せるように種を決めた並べ替えにしました。
+- MBT：`bounded_blocking_queue.qnt` の run のうち taker が待たない 7 本を、メールボックスの手順（送り手のスレッドが `enqueue` と `wait_for_room` を繰り返す、`dequeue`、`drain` と `wake_waiting_senders`）で `BoundedPriorityQueue` に再生します（`bounded_priority_queue_replays_the_runs_through_the_mailbox_protocol`）。変異 3 つ（`signal_dropped`・`poll_no_signal`・`no_recheck`）は退けます。メールボックスの受け手はメッセージを待たないので、taker が待つ run は再生できません。
+- 実装の負の対照：`wait_for_room` が待たない、`wake_waiting_senders` が何もしない、優先度の比べを逆にする、待つ前に `enroll` しない、の 4 つは再生が落とし、stable の順を崩す変異は `StablePriorityDispatcherSpec` の bounded のケースが落とします。

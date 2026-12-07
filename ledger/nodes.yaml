@@ -4996,10 +4996,10 @@ nodes:
     module: actor-tests
     class: PriorityDispatcherSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "原典2件を移した。unbounded は PriorityQueue（UnboundedPriorityMailbox）、bounded は #1385 で足した BoundedPriorityQueue（BoundedPriorityMailbox、容量1000・push time-out 10秒）を、子アクターの dispatcher の MailboxKind::Custom で使う。原典の Random.shuffle は種を決めた並べ替えで写した（docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg']
     premise_flags: ['random']
@@ -5007,14 +5007,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/priority_dispatcher_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/PromiseRefSpec.scala
   name: actor-tests:PromiseRefSpec
   kind: test
@@ -5872,10 +5873,10 @@ nodes:
     module: actor-tests
     class: StablePriorityDispatcherSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "原典2件を移した。unbounded は PriorityQueue の stable（UnboundedStablePriorityMailbox）、bounded は #1385 で足した BoundedPriorityQueue::new_stable（BoundedStablePriorityMailbox、容量1000・push time-out 10秒）を使い、同じ優先度のメッセージが送った順に出ることを確かめる。原典の Random.shuffle は種を決めた並べ替えで写した（docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg']
     premise_flags: ['random']
@@ -5883,14 +5884,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/stable_priority_dispatcher_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/StashJavaAPI.java
   name: actor-tests:StashJavaAPI
   # v1.7.1 由来（非 Spec/Test 命名）（#556）。
