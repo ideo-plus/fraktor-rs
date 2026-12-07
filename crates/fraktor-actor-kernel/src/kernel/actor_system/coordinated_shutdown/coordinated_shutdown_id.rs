@@ -23,7 +23,7 @@ use crate::kernel::actor_system::coordinated_shutdown::coordinated_shutdown_valu
 use crate::kernel::actor_system::coordinated_shutdown::{CoordinatedShutdown, CoordinatedShutdownSettings};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::extension::{ExtensionError, ExtensionId};
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, SpinLockFactory};
 
 /// The source the log lines of the coordinated shutdown name.
 const LOG_SOURCE: &str = "CoordinatedShutdown";
@@ -56,7 +56,8 @@ impl ExtensionId for CoordinatedShutdownId {
       | LogLevel::Warning => stream.publish(Warning::new(String::from(LOG_SOURCE), LOG_CLASS, &message)),
       | _ => stream.publish(Info::new(String::from(LOG_SOURCE), LOG_CLASS, &message)),
     });
-    let coordinated = CoordinatedShutdown::new(settings, system.scheduler(), system.default_task_executor(), log);
+    let coordinated =
+      CoordinatedShutdown::new(settings, system.scheduler(), system.default_task_executor(), log, &SpinLockFactory);
     coordinated.init(system.downgrade(), system.when_terminated());
     Ok(coordinated)
   }

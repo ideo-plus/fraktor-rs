@@ -49,7 +49,9 @@ const DEBUG_LOG_CLASS: i32 = 0;
 /// actor that classifies it, and the bus stops watching a subscriber once the
 /// subscriber stops. The classifier actor is not watched, so its end leaves the
 /// subscriptions in place, as Pekko's unsubscriber does by watching only the
-/// subscribers.
+/// subscribers. When a watched subscriber that is also a classifier stops, the
+/// subscriptions to it as a classifier go too, as Pekko's
+/// `dissociate(actor)` removes the actor from both sides.
 ///
 /// As `ActorClassificationUnsubscriber` does, a subscriber that had already
 /// stopped when it subscribed is reported at once: the subscription is removed
@@ -136,7 +138,11 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   /// Subscribes `subscriber` to the events of `to`.
   ///
   /// Mirrors `ManagedActorClassification.subscribe`: a new pair answers `true`
-  /// and one the table already holds answers `false`. A subscriber that had
+  /// and one the table already holds answers `false`. Each new pair registers
+  /// the subscriber with the unsubscriber again (`EventBus.scala:309-330`,
+  /// `:419-422`), so the debug stream reports `registered watch` for every new
+  /// pair, while the watch itself is one watch however many pairs there are
+  /// (`ActorClassificationUnsubscriber.scala:44-50`). A subscriber that had
   /// already stopped is unsubscribed at once, the way
   /// `ActorClassificationUnsubscriber` answers `watch` for a stopped actor.
   pub fn subscribe(&mut self, subscriber: ActorRef, to: ActorRef) -> bool {
@@ -144,17 +150,16 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.add(&to, &subscriber) {
       return false;
     }
-    if borrow(&self.shared, |shared| shared.watch(&subscriber)) {
-      if self.system.is_actor_terminated(&subscriber) {
-        self.subscriptions.remove_all(&subscriber);
-        borrow(&self.shared, |shared| shared.unwatch(&subscriber));
-        if self.debug {
-          publish_detach_debug(|event| self.event_stream.publish(event), &self.name, &subscriber);
-        }
-      } else if self.debug {
-        let registered = format!("registered watch for {} in {}", subscriber.path(), self.name);
-        self.event_stream.publish(Debug::new(self.name.clone(), DEBUG_LOG_CLASS, &registered));
+    let newly_watched = borrow(&self.shared, |shared| shared.watch(&subscriber));
+    if newly_watched && self.system.is_actor_terminated(&subscriber) {
+      self.subscriptions.dissociate(&subscriber);
+      borrow(&self.shared, |shared| shared.unwatch(&subscriber));
+      if self.debug {
+        publish_detach_debug(|event| self.event_stream.publish(event), &self.name, &subscriber);
       }
+    } else if self.debug {
+      let registered = format!("registered watch for {} in {}", subscriber.path(), self.name);
+      self.event_stream.publish(Debug::new(self.name.clone(), DEBUG_LOG_CLASS, &registered));
     }
     true
   }
@@ -162,17 +167,20 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   /// Removes the subscription of `subscriber` from `from`.
   ///
   /// Mirrors `ManagedActorClassification.unsubscribe`: a pair the table holds
-  /// answers `true` and one it does not hold answers `false`. The watch of the
-  /// subscriber ends only with its last subscription, and only that last
-  /// removal reports the end of the watch.
+  /// answers `true` and one it does not hold answers `false`. Each removed pair
+  /// unregisters the subscriber from the unsubscriber whatever pairs it still
+  /// holds (`EventBus.scala:366-383`, `:427-430`), and the unsubscriber then
+  /// stops watching it and reports `unregistered watch`
+  /// (`ActorClassificationUnsubscriber.scala:55-61`). A subscriber that stops
+  /// after such a removal is therefore not dissociated: its other pairs stay,
+  /// and `publish` sends to it as to any stopped actor.
   pub fn unsubscribe(&mut self, subscriber: &ActorRef, from: &ActorRef) -> bool {
     self.apply_pending_removals();
     if !self.subscriptions.remove(from, subscriber) {
       return false;
     }
-    let unwatched = !self.subscriptions.holds_subscription_of(subscriber)
-      && borrow(&self.shared, |shared| shared.unwatch(subscriber));
-    if unwatched && self.debug {
+    borrow(&self.shared, |shared| shared.unwatch(subscriber));
+    if self.debug {
       let unregistered = format!("unregistered watch of {} in {}", subscriber.path(), self.name);
       self.event_stream.publish(Debug::new(self.name.clone(), DEBUG_LOG_CLASS, &unregistered));
     }
@@ -219,7 +227,7 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
       pending
     });
     for target in &pending {
-      self.subscriptions.remove_all(target);
+      self.subscriptions.dissociate(target);
     }
   }
 }
@@ -301,18 +309,19 @@ impl Subscriptions {
     true
   }
 
-  /// Returns whether `subscriber` still holds a subscription.
-  fn holds_subscription_of(&self, subscriber: &ActorRef) -> bool {
-    self
-      .entries
-      .iter()
-      .any(|(_, subscribers)| subscribers.binary_search_by(|existing| existing.compare_to(subscriber)).is_ok())
-  }
-
-  /// Removes every subscription of `subscriber`.
-  fn remove_all(&mut self, subscriber: &ActorRef) {
+  /// Removes every subscription that names `actor`, as a classifier and as a
+  /// subscriber.
+  ///
+  /// Mirrors `ManagedActorClassification.dissociate(actor)`
+  /// (`event/EventBus.scala:332-364`), which the unsubscriber calls when a
+  /// watched subscriber terminates: `dissociateAsMonitored` drops the whole
+  /// set of `actor` as a classifier, then `dissociateAsMonitor` drops `actor`
+  /// from every set. Dropping the classifier's set leaves the watch of its
+  /// subscribers as it is, as the original sends no `Unregister` for them.
+  fn dissociate(&mut self, actor: &ActorRef) {
+    self.entries.retain(|(to, _)| to != actor);
     for (_, subscribers) in &mut self.entries {
-      if let Ok(at) = subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) {
+      if let Ok(at) = subscribers.binary_search_by(|existing| existing.compare_to(actor)) {
         subscribers.remove(at);
       }
     }
