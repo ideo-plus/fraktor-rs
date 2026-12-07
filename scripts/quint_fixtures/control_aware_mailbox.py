@@ -59,5 +59,13 @@ FIXTURE = actor_fixture("control_aware_mailbox",
              "      controlQueue' = controlQueue.slice(0, controlQueue.length() - 1),\n      normalQueue' = normalQueue,\n"
              "      takeOut(Control, controlQueue[controlQueue.length() - 1]),"),
         ), ("controlFifoTest",)),
+        # A control message goes in with the number of the message the full
+        # queue refused just before (bugReusesRejectedIdTest).
+        Mutant("control_reuses_rejected_id", (
+            ("if (not(bounded) or totalQueued(controlQueue, normalQueue) < CAP) all {\n"
+             "      controlQueue' = controlQueue.append(nextId),",
+             "if (not(bounded) or totalQueued(controlQueue, normalQueue) < CAP) all {\n"
+             "      controlQueue' = controlQueue.append(if (deadCount > 0) nextId - 1 else nextId),"),
+        ), ("boundedOverflowToDeadLettersTest",)),
     ),
 )

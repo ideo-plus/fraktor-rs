@@ -178,6 +178,26 @@ module control_aware_mailbox {
     lastAction' = EnqueueControl,
   }
 
+  // Defect 4: a control message goes in with the number of the message sent
+  // just before it, which the full queue refused, so that number is in two
+  // places (the queue and the dead letters) and the new one in none, while
+  // the counts still add up.
+  action enqueueControlBugReusesRejectedId = all {
+    nextId <= MAX_ID,
+    deadCount > 0,
+    not(bounded) or totalQueued(controlQueue, normalQueue) < CAP,
+    bounded' = bounded,
+    nextId' = nextId + 1,
+    controlQueue' = controlQueue.append(nextId - 1),
+    normalQueue' = normalQueue,
+    keepOut,
+    deadCount' = deadCount,
+    hadControlBeforeDequeue' = false,
+    lastDequeued' = NoMsg,
+    lastOverflowed' = false,
+    lastAction' = EnqueueControl,
+  }
+
   // Defect 3: pops controlQueue in LIFO order instead of FIFO.
   action dequeueBugControlLifo = all {
     controlQueue.length() >= 2,
@@ -216,6 +236,15 @@ module control_aware_mailbox {
   // (so none twice) and none from the future, and the counts add up. The
   // queues are checked by index, not through sets, to keep Apalache's full
   // check within its limit.
+  //
+  // The counts alone let a lost message and a duplicated one cancel out, so
+  // each step is checked too (`enqueuedOwnNumber`): an enqueue the queue
+  // takes appends the number it was given, one it refuses goes to the dead
+  // letters (the count), and a dequeue takes the head (the spec's `dequeue`).
+  // Starting from empty queues, these steps put each number in exactly one
+  // place. A per-number record of where each message is would say the same
+  // directly, but it triples Apalache's full check (about 42 s to about
+  // 104 s and more at 9 steps).
   pure def ascendingBelow(xs: List[int], bound: int): bool =
     xs.indices().forall(i => 1 <= xs[i] and xs[i] < bound and (i == 0 or xs[i - 1] < xs[i]))
 
@@ -225,8 +254,15 @@ module control_aware_mailbox {
       and controlQueue.indices().forall(i => normalQueue.indices().forall(j => controlQueue[i] != normalQueue[j]))
       and controlQueue.length() + normalQueue.length() + dequeuedCount + deadCount == nextId - 1
 
+  val enqueuedOwnNumber =
+    (lastAction == EnqueueControl and not(lastOverflowed) implies
+      controlQueue.length() > 0 and controlQueue[controlQueue.length() - 1] == nextId - 1)
+      and (lastAction == EnqueueNormal and not(lastOverflowed) implies
+        normalQueue.length() > 0 and normalQueue[normalQueue.length() - 1] == nextId - 1)
+
   val invariant =
     sizeWithinCapacity
+      and enqueuedOwnNumber
       and controlPriorityRespected
       and controlFifoPreserved
       and normalFifoPreserved
@@ -275,6 +311,8 @@ module control_aware_mailbox {
     .expect(lastDequeued == Got({ kind: Control, id: 2 }) and invariant)
     .then(enqueueControl)
     .expect(not(lastOverflowed) and invariant)
+    .then(dequeue)
+    .expect(lastDequeued == Got({ kind: Control, id: 5 }) and invariant)
 
   run unboundedAcceptsPastCapTest = initUnbounded
     .then(enqueueNormal)
@@ -304,4 +342,15 @@ module control_aware_mailbox {
     .then(dequeueBugControlLifo)
     .then(dequeue)
     .expect(not(controlFifoPreserved) and not(invariant))
+
+  run bugReusesRejectedIdTest = init
+    .then(enqueueNormal)
+    .then(enqueueNormal)
+    .then(enqueueNormal)
+    .then(enqueueControl)
+    .expect(lastOverflowed)
+    .then(dequeue)
+    .then(enqueueControlBugReusesRejectedId)
+    .expect(controlQueue.length() + normalQueue.length() + dequeuedCount + deadCount == nextId - 1
+      and not(enqueuedOwnNumber) and not(invariant))
 }

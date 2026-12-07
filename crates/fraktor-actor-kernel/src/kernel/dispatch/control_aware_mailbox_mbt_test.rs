@@ -31,10 +31,11 @@
 // After each step the replay compares the message `dequeue` handed out, whether
 // the last enqueue was refused, and how many messages the queue holds.
 //
-// The negative control replays runs of three mutants of the spec, each changing
+// The negative control replays runs of four mutants of the spec, each changing
 // the queue's actions the way one of the spec's bug actions does: a normal
 // message leaves while a control message waits, a bounded queue takes a control
-// message past its capacity, and control messages leave newest first. The
+// message past its capacity, control messages leave newest first, and a control
+// message goes in with the number of the message refused just before it. The
 // queue must reject each at a step it compares.
 
 use alloc::boxed::Box;
@@ -213,6 +214,10 @@ fn control_aware_mailbox_rejects_each_mutant() {
       include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_exceeds_capacity_traces.json"),
     ),
     ("control_lifo", include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_lifo_traces.json")),
+    (
+      "control_reuses_rejected_id",
+      include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_reuses_rejected_id_traces.json"),
+    ),
   ] {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
