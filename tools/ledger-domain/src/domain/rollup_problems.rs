@@ -100,7 +100,7 @@ impl RollupProblems {
       | RecordList::List(t) => t,
     };
     RollupProblems {
-      invalid_not_built: records.rollup_invalid,
+      invalid_not_built: records.invalid,
       not_built_duplicate: records.duplicate_names,
       excluded_not_list: excluded_not_list(cases.excluded),
       unapproved_excluded: excluded_invalid(cases.excluded),
@@ -159,7 +159,7 @@ impl RollupProblems {
       | _ => p.total_not_positive = true,
     }
     p.excluded_on_not_built_node = cases.excluded.is_truthy();
-    p.invalid_not_built = records.rollup_invalid;
+    p.invalid_not_built = records.invalid;
     p.not_built_duplicate = records.duplicate_names;
     p
   }
@@ -174,7 +174,7 @@ fn excluded_not_list(excluded: RecordList) -> bool {
 
 fn excluded_invalid(excluded: RecordList) -> u32 {
   match excluded {
-    | RecordList::List(e) => e.rollup_invalid,
+    | RecordList::List(e) => e.invalid,
     | _ => 0,
   }
 }

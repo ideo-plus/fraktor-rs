@@ -23,7 +23,9 @@
 //! depends on how long the others take. Nothing in the replay looks at the
 //! ask itself: looking expires it on the looking thread, which would hide
 //! whether the ask's own deadline fails the recipients piped to it. The
-//! ask's result is read from one more recipient, piped to at the start.
+//! ask's result is read from one more recipient, piped to at the start. The
+//! recipients live in an observer system, so they outlive the termination of
+//! the asked recipient's system (#1452).
 
 use alloc::format;
 use alloc::string::ToString;
@@ -53,7 +55,14 @@ use super::super::AskFuture;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/ask_pipe_timeout.qnt";
 const SEED: &str = "0x1455";
-const RUNS: [&str; 4] = ["pipeThenExpireTest", "expireThenPipeTest", "replyThenExpireTest", "expireThenReplyTest"];
+const RUNS: [&str; 6] = [
+  "pipeThenExpireTest",
+  "expireThenPipeTest",
+  "replyThenExpireTest",
+  "expireThenReplyTest",
+  "terminateThenExpireTest",
+  "expireThenTerminateTest",
+];
 /// The ask's timeout on the manual clock.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -88,7 +97,10 @@ fn is_timed_out_failure(message: &Message) -> bool {
 }
 
 struct Fixture {
+  /// The system of the asked recipient, which `Terminate` ends.
   system: ActorSystem,
+  /// The system of the recipients piped to.
+  observer: ActorSystem,
   replier: Arc<Mutex<Option<ActorRef>>>,
   responder: ActorRef,
   future: AskFuture,
@@ -101,6 +113,7 @@ struct Fixture {
 impl Fixture {
   fn start() -> Self {
     let mut system = ActorSystem::new("AskPipeTimeoutMBT", Arc::new(ChannelBoundary::new()));
+    let mut observer = ActorSystem::new("AskPipeTimeoutMBTObserver", Arc::new(ChannelBoundary::new()));
     let replier = Arc::new(Mutex::new(None));
     let captured = replier.clone();
     let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| {
@@ -113,10 +126,20 @@ impl Fixture {
     let result = Arc::new(Mutex::new(Vec::new()));
     let recorded = result.clone();
     future.pipe_to(
-      system.function_ref("result", move |_sender: &ActorRef, message: Message| recorded.lock().push(message)),
+      observer.function_ref("result", move |_sender: &ActorRef, message: Message| recorded.lock().push(message)),
     );
     system.run_until_idle();
-    Self { system, replier, responder, future, result, first: Recipient::default(), second: Recipient::default() }
+    observer.run_until_idle();
+    Self {
+      system,
+      observer,
+      replier,
+      responder,
+      future,
+      result,
+      first: Recipient::default(),
+      second: Recipient::default(),
+    }
   }
 
   fn pipe(&mut self, second: bool) {
@@ -124,7 +147,7 @@ impl Fixture {
     let received = recipient.received.clone();
     let name = if second { "second" } else { "first" };
     let target =
-      self.system.function_ref(name, move |_sender: &ActorRef, message: Message| received.lock().push(message));
+      self.observer.function_ref(name, move |_sender: &ActorRef, message: Message| received.lock().push(message));
     recipient.piped = true;
     self.future.pipe_to(target);
   }
@@ -144,9 +167,13 @@ impl Fixture {
         advance_manual_clock(TIMEOUT);
         run_due_decisions();
       },
+      | "Terminate" => drop(self.system.terminate()),
       | other => return Err(IllegalStateException::new(format!("unexpected ask action {other}")).into()),
     }
-    self.system.run_until_idle();
+    if !self.system.is_terminated() {
+      self.system.run_until_idle();
+    }
+    self.observer.run_until_idle();
     Ok(())
   }
 
@@ -178,10 +205,12 @@ struct Piped {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 struct PipeState {
   outcome: Outcome,
   first: Piped,
   second: Piped,
+  system_terminated: bool,
 }
 
 #[derive(Default)]
@@ -208,7 +237,7 @@ impl State<PipeDriver> for PipeState {
     let fixture = driver.0.as_ref().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?;
     let first = fixture.first.observed()?;
     let second = fixture.second.observed()?;
-    Ok(Self { outcome: fixture.outcome()?, first, second })
+    Ok(Self { outcome: fixture.outcome()?, first, second, system_terminated: fixture.system.is_terminated() })
   }
 }
 
@@ -236,7 +265,8 @@ fn an_ask_pipes_its_reply_or_its_expiry_once_mbt() {
 
 // Negative controls (#853): each mutant breaks one rule of the model, and the
 // real ask rejects the run it changes, at the first state that differs and on
-// what the rule decides (#979). The first two are the ask before #1455.
+// what the rule decides (#979). The first is the ask before #1452, and the
+// next two are the ask before #1455.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn an_ask_rejects_each_mutant_of_its_pipe() {
@@ -244,7 +274,17 @@ fn an_ask_rejects_each_mutant_of_its_pipe() {
     |model, rust| (model.first.failures, model.second.failures) != (rust.first.failures, rust.second.failures);
   let replies: fn(&PipeState, &PipeState) -> bool =
     |model, rust| (model.first.replies, model.second.replies) != (rust.first.replies, rust.second.replies);
-  let mutants: [RunMutant<'_, PipeState>; 4] = [
+  let mutants: [RunMutant<'_, PipeState>; 5] = [
+    // #1452: the termination of the asked recipient's system leaves the
+    // deadline running, so the pending ask still expires.
+    RunMutant {
+      name: "termination-keeps-deadline",
+      from: "transition(if (s.systemTerminated) s else complete(s, TimedOut), Expire)",
+      to: "transition(complete(s, TimedOut), Expire)",
+      run: "terminateThenExpireTest",
+      at: "Expire",
+      differs: failures,
+    },
     // #1455: the expiry drops the recipients piped to before it.
     RunMutant {
       name: "expiry-drops-the-piped",
@@ -275,8 +315,8 @@ fn an_ask_rejects_each_mutant_of_its_pipe() {
     // The deadline after a reply pipes a failure too.
     RunMutant {
       name: "expiry-after-reply-piped",
-      from: "action expire: bool = all { s.outcome != TimedOut, transition(complete(s, TimedOut), Expire) }",
-      to: "action expire: bool = all { s.outcome != TimedOut, transition(if (s.outcome == Replied) { ...s, first: deliver(s.first, TimedOut) } else complete(s, TimedOut), Expire) }",
+      from: "transition(if (s.systemTerminated) s else complete(s, TimedOut), Expire)",
+      to: "transition(if (s.systemTerminated) s else if (s.outcome == Replied) { ...s, first: deliver(s.first, TimedOut) } else complete(s, TimedOut), Expire)",
       run: "replyThenExpireTest",
       at: "Expire",
       differs: failures,

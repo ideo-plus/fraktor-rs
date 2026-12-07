@@ -169,7 +169,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち12件を behavior_test_kit_spec.rs に書き、withTimers で包まない fixture で回して成功した。spawn・stop・watch の効果を確かめる8件（#1333）は、withTimers が包むだけでは効果を記録しないので数える。効果が無いことを確かめる4件（NoEffects の3件は #1274、return if effects have taken place は #1333）は、fixture を原典どおりに戻せる T3（#1335）まで tests_not_counted に置く。残る23件は typed の口（message adapter・ask は #1334、timers・scheduleOnce は #1335、ログは #1336、Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md と docs/design/issue-1333-actor-context-spawn-stop-watch.md §5）。'
+    reason: '原典35件のうち15件を behavior_test_kit_spec.rs に書き、withTimers で包まない fixture で回して成功した。spawn・stop・watch の効果を確かめる8件（#1333）とログ・signal の3件（#1336）は、withTimers が包むだけでは結果を変えないので数える。効果が無いことを確かめる4件（NoEffects の3件は #1274、return if effects have taken place は #1333）は、fixture を原典どおりに戻せる T3（#1335）まで tests_not_counted に置く。残る20件は typed の口（message adapter・ask は #1334、timers・scheduleOnce は #1335、Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,8 +178,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 8
-    passing: 8
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -467,10 +467,10 @@ nodes:
     module: actor-testkit-typed
     class: LoggingEventFilterSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'LoggingTestKit（#1395）で、原典の12件を logging_test_kit_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が1つ残るので green にしない（docs/pekko-differences.md：trace が無い #1719）。'
   needs:
     testkit: ['actor-test-kit', 'logging-test-kit', 'log-capturing']
     premise_flags: ['current-time-millis']
@@ -478,13 +478,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 12
+    passing: 12
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/logging_test_kit_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/LoggingTestKitTest.java
   name: actor-testkit-typed:LoggingTestKitTest
@@ -704,10 +704,10 @@ nodes:
     module: actor-testkit-typed
     class: TestAppenderSpec
     test_cases_approx: 7
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'LoggingTestKit（#1395）で、原典の7件を test_appender_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が1つ残るので green にしない（docs/pekko-differences.md：trace が無い #1719）。'
   needs:
     testkit: ['actor-test-kit', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -715,13 +715,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/test_appender_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/TestProbeSpec.scala
   name: actor-testkit-typed:TestProbeSpec
@@ -3405,10 +3405,10 @@ nodes:
     module: actor-tests
     class: FSMActorSpec
     test_cases_approx: 8
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典9件のうち8件を移植し8件すべて成功（LoggingFSM の2件は #1658）。残る1件は未移植で総数に含める。allow transforming of state results は transform（#1659）を要する。'
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'test-actor-ref', 'test-fsm-ref']
     premise_flags: []
@@ -3417,13 +3417,14 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 8
-    passing: 8
+    ported: 9
+    passing: 9
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/fsm_actor_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FSMTimingSpec.scala
   name: actor-tests:FSMTimingSpec
   kind: test
@@ -7671,7 +7672,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典9件（DeferredSpec 7件・DeferredStubbedSpec 2件）のうち、今の口で書ける5件を deferred_spec.rs に移した（#1394）。残る4件は、must stop when exception from factory と must not allow setup(same) が LoggingTestKit（#1395）、wrapped by transformMessages が transformMessages（#1311）、wrapped by monitor が Behaviors.monitor（#1394）を待つ。'
+    reason: '原典9件（DeferredSpec 7件・DeferredStubbedSpec 2件）のうち、今の口で書ける5件を deferred_spec.rs に移した（#1394）。must stop when exception from factory と must not allow setup(same) は LoggingTestKit（#1395）で移した（原因は kernel が名前で出す ActorInitializationException で照合する）。残る2件は、wrapped by transformMessages が transformMessages（#1311）、wrapped by monitor が Behaviors.monitor（#1394）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -7680,8 +7681,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 5
-    passing: 5
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -9687,7 +9688,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
+    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけを待っていた1件（signal PostStop to the latest unstashed behavior on failure）は #1395 で書いたが、最後に unstash した振る舞いに PostStop が届かない（#1713）ので ignore を付けて数えない（失敗のログの文面は #1714）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -27425,7 +27426,7 @@ nodes:
   pekko:
     module: stream-tests
     class: ActorGraphInterpreterSpec
-    test_cases_approx: 12
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -27555,7 +27556,7 @@ nodes:
   pekko:
     module: stream-tests
     class: ActorRefSourceSpec
-    test_cases_approx: 14
+    test_cases_approx: 18
   status: unported
   triage:
     kind: pending
@@ -27868,7 +27869,7 @@ nodes:
   pekko:
     module: stream-tests
     class: CompressionSpec
-    test_cases_approx: 2
+    test_cases_approx: 3
   status: unported
   triage:
     kind: pending
@@ -28131,7 +28132,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FileSinkSpec
-    test_cases_approx: 11
+    test_cases_approx: 10
   status: unported
   triage:
     kind: pending
@@ -28599,7 +28600,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowDelaySpec
-    test_cases_approx: 14
+    test_cases_approx: 26
   status: unported
   triage:
     kind: pending
@@ -28989,7 +28990,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowFoldAsyncSpec
-    test_cases_approx: 20
+    test_cases_approx: 21
   status: unported
   triage:
     kind: pending
@@ -29614,7 +29615,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowMapAsyncSpec
-    test_cases_approx: 27
+    test_cases_approx: 30
   status: unported
   triage:
     kind: pending
@@ -29640,7 +29641,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowMapAsyncUnorderedSpec
-    test_cases_approx: 19
+    test_cases_approx: 22
   status: unported
   triage:
     kind: pending
@@ -30683,7 +30684,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowWithContextSpec
-    test_cases_approx: 9
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -30867,7 +30868,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowZipWithSpec
-    test_cases_approx: 7
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -30998,7 +30999,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FusingSpec
-    test_cases_approx: 7
+    test_cases_approx: 24
   status: unported
   triage:
     kind: pending
@@ -31779,7 +31780,7 @@ nodes:
   pekko:
     module: stream-tests
     class: GraphZipWithNSpec
-    test_cases_approx: 8
+    test_cases_approx: 12
   status: unported
   triage:
     kind: pending
@@ -31936,7 +31937,7 @@ nodes:
   pekko:
     module: stream-tests
     class: HubSpec
-    test_cases_approx: 48
+    test_cases_approx: 55
   status: unported
   triage:
     kind: pending
@@ -32016,7 +32017,7 @@ nodes:
   pekko:
     module: stream-tests
     class: InputStreamSourceSpec
-    test_cases_approx: 8
+    test_cases_approx: 9
   status: unported
   triage:
     kind: pending
@@ -33308,7 +33309,7 @@ nodes:
   pekko:
     module: stream-tests
     class: SourceSpec
-    test_cases_approx: 62
+    test_cases_approx: 75
   status: unported
   triage:
     kind: pending
@@ -33389,7 +33390,7 @@ nodes:
   pekko:
     module: stream-tests
     class: SourceWithContextSpec
-    test_cases_approx: 15
+    test_cases_approx: 18
   status: unported
   triage:
     kind: pending
@@ -33891,7 +33892,7 @@ nodes:
   pekko:
     module: stream-tests
     class: TickSourceSpec
-    test_cases_approx: 1
+    test_cases_approx: 8
   status: unported
   triage:
     kind: pending
@@ -33995,7 +33996,7 @@ nodes:
   pekko:
     module: stream-tests
     class: UnfoldResourceAsyncSourceSpec
-    test_cases_approx: 20
+    test_cases_approx: 21
   status: unported
   triage:
     kind: pending
@@ -34021,7 +34022,7 @@ nodes:
   pekko:
     module: stream-tests
     class: UnfoldResourceSourceSpec
-    test_cases_approx: 9
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -34055,6 +34056,396 @@ nodes:
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/SourceWithContextTest.java
+  name: stream-tests:SourceWithContextTest
+  kind: test
+  pekko:
+    module: stream-tests
+    class: SourceWithContextTest
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/MaterializerWithAttributesSpec.scala
+  name: stream-tests:MaterializerWithAttributesSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: MaterializerWithAttributesSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/FanoutPublisherBehaviorSpec.scala
+  name: stream-tests:FanoutPublisherBehaviorSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: FanoutPublisherBehaviorSpec
+    test_cases_approx: 14
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InstrumentationPointsSpec.scala
+  name: stream-tests:InstrumentationPointsSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: InstrumentationPointsSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsGraphStageCancellationSpec.scala
+  name: stream-tests:TlsGraphStageCancellationSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: TlsGraphStageCancellationSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsGraphStageEdgeCasesSpec.scala
+  name: stream-tests:TlsGraphStageEdgeCasesSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: TlsGraphStageEdgeCasesSpec
+    test_cases_approx: 14
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsGraphStageIsolatedSpec.scala
+  name: stream-tests:TlsGraphStageIsolatedSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: TlsGraphStageIsolatedSpec
+    test_cases_approx: 36
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsTransportBackpressureSpec.scala
+  name: stream-tests:TlsTransportBackpressureSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: TlsTransportBackpressureSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsTransportOutputCancelSpec.scala
+  name: stream-tests:TlsTransportOutputCancelSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: TlsTransportOutputCancelSpec
+    test_cases_approx: 16
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CompressionWithoutZstdSpec.scala
+  name: stream-tests:CompressionWithoutZstdSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: CompressionWithoutZstdSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdAutoFlushSpec.scala
+  name: stream-tests:ZstdAutoFlushSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: ZstdAutoFlushSpec
+    test_cases_approx: 0
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  name: stream-tests:ZstdSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: ZstdSpec
+    test_cases_approx: 24
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowAlsoToSpec.scala
+  name: stream-tests:FlowAlsoToSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: FlowAlsoToSpec
+    test_cases_approx: 11
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowMapAsyncPartitionedSpec.scala
+  name: stream-tests:FlowMapAsyncPartitionedSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: FlowMapAsyncPartitionedSpec
+    test_cases_approx: 24
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TlsEngineSelectionSpec.scala
+  name: stream-tests:TlsEngineSelectionSpec
+  kind: test
+  pekko:
+    module: stream-tests
+    class: TlsEngineSelectionSpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: null
+    premise_flags: null
   depends_on_impl:
     modules: []
     coverage: approx

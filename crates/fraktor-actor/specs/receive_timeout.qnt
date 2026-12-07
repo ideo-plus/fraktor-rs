@@ -384,6 +384,36 @@ module receive_timeout {
     }
   }
 
+  // Negative control for I3, after #1803: setting a finite timeout
+  // schedules nothing, so the timeout never fires.
+  action setTimeoutBugSkips(s: Setting): bool = all {
+    alive,
+    setting' = s,
+    task' = Empty,
+    epoch' = epoch,
+    firesThisEpoch' = firesThisEpoch,
+    queued' = queued, delivered' = delivered, dropped' = dropped,
+    fires' = fires, alive' = alive, restarts' = restarts,
+    checkedAndRemember(SetTimeout({ s: s })),
+  }
+
+  // Negative control for I2, after #1802: a message that influences the
+  // timeout is checked with `reschedule = false`, so it neither cancels
+  // nor moves the deadline.
+  action processInfluencingBugKeeps: bool = {
+    val after = checked(setting, task, false)
+    all {
+      alive,
+      task' = after._1,
+      epoch' = epoch + after._2,
+      firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
+      setting' = setting,
+      queued' = queued, delivered' = delivered, dropped' = dropped,
+      fires' = fires, alive' = alive, restarts' = restarts,
+      checkedAndRemember(ProcessInfluencing),
+    }
+  }
+
   // The startup actions each run a fresh actor through one scenario.
   action step = all {
     lastAction != FsmWithZeroTimeouts,
@@ -425,6 +455,23 @@ module receive_timeout {
   val notInfluencingKeepsDeadline =
     (lastAction == ProcessNotInfluencing and prevTask != Empty and setting == Finite)
       implies (task == prevTask and epoch == prevEpoch)
+  // I2: a message that influences the timeout and leaves a finite
+  // setting alone makes a new deadline (`checkReceiveTimeoutIfNeeded`
+  // with `reschedule = true`, ReceiveTimeout.scala:50-78; "reschedule
+  // timeout after regular receive", ReceiveTimeoutSpec.scala:122-142).
+  val influencingReschedules =
+    (lastAction == ProcessInfluencing and setting == Finite)
+      implies (task == Scheduled and epoch == prevEpoch + 1)
+  // I3: setting the timeout changes the version, so the check after the
+  // handler makes a new deadline for a finite setting and cancels any
+  // other (ReceiveTimeout.scala:39-78; "get timeout" and "be able to turn
+  // on timeout in NotInfluenceReceiveTimeout message handler",
+  // ReceiveTimeoutSpec.scala:90-103, 244-258).
+  val setTimeoutMatchesTask = match lastAction {
+    | SetTimeout(a) =>
+      if (a.s == Finite) task == Scheduled and epoch == prevEpoch + 1 else task == Empty
+    | _ => true
+  }
   // A stopped actor has no deadline.
   val stoppedHasNoDeadline = alive or task == Empty
   // I5: a child's stop does not touch the parent's timeout: the hook
@@ -447,6 +494,8 @@ module receive_timeout {
     and liveActorDropsNothing
     and oneMessagePerFiring
     and notInfluencingKeepsDeadline
+    and influencingReschedules
+    and setTimeoutMatchesTask
     and stoppedHasNoDeadline
     and childTerminatedKeepsTask
     and receiveTimeoutHasNoSender
@@ -639,6 +688,34 @@ module receive_timeout {
       .then(deadlineComesBugKeeps)
       .then(deadlineComesBugKeeps)
       .expect(fires == epoch and not(oneMessagePerFiring))
+
+  // Setting a finite timeout schedules it, and turning it off cancels it.
+  run setTimeoutMatchesTheSettingTest =
+    init
+      .then(setTimeout(Finite))
+      .expect(task == Scheduled and epoch == 1 and invariant)
+      .then(setTimeout(Infinite))
+      .expect(task == Empty and invariant)
+
+  // A message that influences the timeout moves the deadline.
+  run influencingReschedulesTest =
+    init
+      .then(setTimeout(Finite))
+      .then(processInfluencing)
+      .expect(task == Scheduled and epoch == 2 and invariant)
+
+  // Negative control for I2 (#1802).
+  run bugInfluencingKeepsTheDeadlineTest =
+    init
+      .then(setTimeout(Finite))
+      .then(processInfluencingBugKeeps)
+      .expect(task == Scheduled and epoch == 1 and not(influencingReschedules) and not(invariant))
+
+  // Negative control for I3 (#1803).
+  run bugSetTimeoutSkipsSchedulingTest =
+    init
+      .then(setTimeoutBugSkips(Finite))
+      .expect(task == Empty and not(setTimeoutMatchesTask) and not(invariant))
 
   // Negative control for I2.
   run bugNotInfluencingCancelsTest =
