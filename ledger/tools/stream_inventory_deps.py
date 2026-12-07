@@ -58,6 +58,7 @@ DEP_CATEGORIES: list[tuple[str, str, list[re.Pattern[str]]]] = [
             re.compile(r"\bProps\b"),
             re.compile(r"\bTerminated\b"),
             re.compile(r"\bActorRefFactory\b"),
+            re.compile(r"\.watch\("),
         ],
     ),
     (
@@ -70,6 +71,7 @@ DEP_CATEGORIES: list[tuple[str, str, list[re.Pattern[str]]]] = [
             re.compile(r"\bdef\s+actorRef(?:WithBackpressure|WithAck)?\b"),
             re.compile(r"\bStatus\.(?:Success|Failure)\b"),
             re.compile(r"\bPoisonPill\b"),
+            re.compile(r"\.watch\("),
         ],
     ),
     (
@@ -79,6 +81,7 @@ DEP_CATEGORIES: list[tuple[str, str, list[re.Pattern[str]]]] = [
             re.compile(r"\bpekko\.pattern\b"),
             re.compile(r"\bAskTimeoutException\b"),
             re.compile(r"\bpipe\("),
+            re.compile(r"\bpipeTo\b"),
             re.compile(r"\bdef\s+ask\b"),
         ],
     ),
@@ -132,6 +135,22 @@ DEP_CATEGORIES: list[tuple[str, str, list[re.Pattern[str]]]] = [
 ]
 
 
+def _record_non_stream_imports(line: str, import_counts: collections.Counter[str]) -> None:
+    m_grp = re.match(r"^\s*import\s+(?:org\.apache\.)?pekko\.\{([^}]+)\}", line)
+    if m_grp:
+        for item in m_grp.group(1).split(","):
+            name = item.split("=>", 1)[0].strip()
+            if name and name != "_" and not name.startswith("stream"):
+                import_counts[f"pekko.{name}"] += 1
+        return
+    m_imp = re.match(r"^\s*import\s+(?:org\.apache\.)?(pekko\.[A-Za-z0-9_.]+)", line)
+    if m_imp:
+        pkg_parts = m_imp.group(1).split(".")
+        pkg = ".".join(pkg_parts[:3]) if len(pkg_parts) >= 3 else m_imp.group(1)
+        if not pkg.startswith("pekko.stream"):
+            import_counts[pkg] += 1
+
+
 def _scan_file_deps(
     path: str,
     text: str,
@@ -139,12 +158,7 @@ def _scan_file_deps(
     import_counts: collections.Counter[str],
 ) -> None:
     for lineno, line in enumerate(text.splitlines(), 1):
-        m_imp = re.match(r"^\s*import\s+(?:org\.apache\.)?(pekko\.[A-Za-z0-9_.]+)", line)
-        if m_imp:
-            pkg_parts = m_imp.group(1).split(".")
-            pkg = ".".join(pkg_parts[:3]) if len(pkg_parts) >= 3 else m_imp.group(1)
-            if not pkg.startswith("pekko.stream"):
-                import_counts[pkg] += 1
+        _record_non_stream_imports(line, import_counts)
         for key, _, patterns in DEP_CATEGORIES:
             if any(rx.search(line) for rx in patterns):
                 entry = cat_hits[key]
@@ -159,7 +173,7 @@ def cmd_deps(args) -> int:
     commit = git_resolve_commit(pekko_repo, args.ref)
     files = sorted(
         p
-        for p in git_ls_tree(pekko_repo, args.ref, ("stream/src/main", "stream-typed/src/main"))
+        for p in git_ls_tree(pekko_repo, commit, ("stream/src/main", "stream-typed/src/main"))
         if p.endswith((".scala", ".java"))
     )
 
@@ -169,7 +183,7 @@ def cmd_deps(args) -> int:
     }
     import_counts: collections.Counter[str] = collections.Counter()
     for path in files:
-        _scan_file_deps(path, git_show_text(pekko_repo, args.ref, path), cat_hits, import_counts)
+        _scan_file_deps(path, git_show_text(pekko_repo, commit, path), cat_hits, import_counts)
 
     summary = {
         key: {

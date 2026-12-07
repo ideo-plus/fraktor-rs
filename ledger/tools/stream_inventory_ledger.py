@@ -73,6 +73,8 @@ def _unverified_reason(info: dict, *, is_new: bool) -> str:
             return "v2.0.0 新規 / Java (JUnit)"
         if info["legacy_verified"]:
             return "v2.0.0 新規（ledger_scala_cases 一致）"
+        if info["legacy_accounted"] is True and info["case_count"] == 0:
+            return "v2.0.0 新規 / 直接宣言 0 件（継承・fixture のため未確認）"
         return "v2.0.0 新規 / ledger_scala_cases accounted=False"
     if info["lang"] == "java":
         return "Java (JUnit)"
@@ -83,6 +85,8 @@ def _unverified_reason(info: dict, *, is_new: bool) -> str:
             f"ledger_scala_cases 不一致 "
             f"(legacy={info['legacy_case_count']} vs stream_inventory={info['case_count']})"
         )
+    if info["legacy_accounted"] is True and info["case_count"] == 0:
+        return "直接宣言 0 件（継承・fixture のため未確認）"
     return "ledger_scala_cases accounted=False"
 
 
@@ -91,6 +95,8 @@ def _apply_surgical_edits(
     approx_updates: dict[str, int],
     added_nodes: list[dict],
 ) -> list[str]:
+    import yaml
+
     node_chunks: list[tuple[str, str, list[str]]] = []
     cur_id = ""
     cur_mod = ""
@@ -99,7 +105,8 @@ def _apply_surgical_edits(
         if line.startswith("- id: "):
             if cur_lines:
                 node_chunks.append((cur_id, cur_mod, cur_lines))
-            cur_id = line[len("- id: ") :].strip().strip('"').strip("'")
+            parsed_id = yaml.safe_load(line[len("- id: ") :])
+            cur_id = str(parsed_id) if parsed_id is not None else ""
             cur_mod = cur_id.split("/", 1)[0]
             cur_lines = [line]
         else:
@@ -201,17 +208,31 @@ def _plan_stream_updates(
     return updated_approx, added_nodes, unverified_list, preserved_non_unported
 
 
+def _paths_refer_to_same_file(first: pathlib.Path, second: pathlib.Path) -> bool:
+    if first.exists() and second.exists():
+        return os.path.samefile(first, second)
+    return first.resolve() == second.resolve()
+
+
 def cmd_draft_ledger(args) -> int:
     import yaml
 
+    ledger_path = pathlib.Path(args.ledger)
+    if args.unverified_json and _paths_refer_to_same_file(
+        ledger_path, pathlib.Path(args.unverified_json)
+    ):
+        sys.stderr.write(
+            "error: --unverified-json must not point to the same file as --ledger\n"
+        )
+        return 2
+
     pekko_repo = os.path.expanduser(args.pekko)
     commit = git_resolve_commit(pekko_repo, args.ref)
-    ledger_path = pathlib.Path(args.ledger)
 
-    all_files = git_ls_tree(pekko_repo, args.ref, STREAM_MODULES)
+    all_files = git_ls_tree(pekko_repo, commit, STREAM_MODULES)
     spec_files = sorted(p for p in all_files if "/src/test/" in p and SPEC_TEST_RE.search(p))
     spec_info = {
-        p: inspect_spec_text(p, git_show_text(pekko_repo, args.ref, p)) for p in spec_files
+        p: inspect_spec_text(p, git_show_text(pekko_repo, commit, p)) for p in spec_files
     }
 
     raw_lines = ledger_path.read_text(encoding="utf-8").splitlines(keepends=True)

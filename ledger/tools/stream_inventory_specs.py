@@ -23,9 +23,9 @@ from stream_inventory_git import (  # noqa: E402
     git_show_text,
 )
 
-_SCALA_BLOCK_HEADING = re.compile(
-    r'^\s*(?:s)?"([^"]*)"\s+(must|should|when|can)\s*\{'
-)
+_SCALA_BLOCK_HEADING = re.compile(r'^\s*(?:s)?"([^"]*)"\s+(must|should|when|can)\s*\{')
+_SCALA_BEHAVIOR_OF = re.compile(r'^\s*behavior(?:\.of|\s+of)\s*\(?\s*"([^"]*)"')
+_SCALA_INTERPOLATED_CASE = re.compile(r'^(?:it\s+(?:should|must)\s+)?s"')
 _SCALA_CASE_IN = re.compile(
     r'^\s*(?:(?:it\s+(?:should|must)\s+)?(?:s)?"([^"]*)"(?:\s+taggedAs\b[^{]*?)?\s+in\b)'
 )
@@ -36,22 +36,16 @@ _SCALA_CLASS_EXTENDS = re.compile(
 )
 _SCALA_ABSTRACT_CLASS = re.compile(r'^\s*abstract\s+class\s+([A-Za-z0-9_]+)')
 _SCALA_TRAIT_DEF = re.compile(r'^\s*(?:sealed\s+)?trait\s+([A-Za-z0-9_]+)')
-
 _JAVA_TEST_ANNOT = re.compile(r'^\s*@(?:Test|ParameterizedTest|RepeatedTest)\b')
 _JAVA_METHOD_SIG = re.compile(
     r'\b(?:public|protected|private)?\s*(?:static\s+)?'
     r'(?:void|[\w<>?\[\]]+)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\('
 )
-
 _TCK_BASES = (
-    "PekkoPublisherVerification",
-    "PekkoSubscriberBlackboxVerification",
-    "PekkoSubscriberWhiteboxVerification",
-    "PekkoIdentityProcessorVerification",
-    "PublisherVerification",
-    "SubscriberBlackboxVerification",
-    "SubscriberWhiteboxVerification",
-    "IdentityProcessorVerification",
+    "PekkoPublisherVerification", "PekkoSubscriberBlackboxVerification",
+    "PekkoSubscriberWhiteboxVerification", "PekkoIdentityProcessorVerification",
+    "PublisherVerification", "SubscriberBlackboxVerification",
+    "SubscriberWhiteboxVerification", "IdentityProcessorVerification",
 )
 
 
@@ -167,6 +161,7 @@ def parse_stream_scala(text: str) -> dict:
     lines = strip_scala_comments_and_triple_quotes(text.splitlines())
     cases: list[str] = []
     heading_stack: list[tuple[str, int]] = []
+    flat_subject: str | None = None
     depth = 0
     dynamic_flags: set[str] = set()
     extends_list: list[tuple[str, str]] = []
@@ -189,18 +184,24 @@ def parse_stream_scala(text: str) -> dict:
                 heading_stack.pop()
             work = work[1:].lstrip()
 
+        m_beh = _SCALA_BEHAVIOR_OF.match(work)
         m_head = _SCALA_BLOCK_HEADING.match(work)
         m_case = _SCALA_CASE_IN.match(work)
         m_fun = _SCALA_FUNSUITE_TEST.match(work)
 
-        if m_head:
+        if m_beh:
+            flat_subject = m_beh.group(1)
+        elif m_head:
             heading_stack.append((f"{m_head.group(1)} {m_head.group(2)}", depth))
             if work.startswith('s"'):
                 dynamic_flags.add("interpolated_heading")
         elif m_case:
-            prefix = " :: ".join(h for h, _ in heading_stack)
+            if heading_stack:
+                prefix = " :: ".join(h for h, _ in heading_stack)
+            else:
+                prefix = flat_subject or ""
             cases.append(f"{prefix} :: {m_case.group(1)}" if prefix else m_case.group(1))
-            if 's"' in work.split(" in", 1)[0]:
+            if _SCALA_INTERPOLATED_CASE.match(work):
                 dynamic_flags.add("interpolated_case")
             if re.search(r"\bin\s+pending\b", work):
                 dynamic_flags.add("pending_case")
@@ -233,7 +234,7 @@ def parse_stream_scala(text: str) -> dict:
 
 def parse_stream_java(text: str) -> dict:
     """Parse Java JUnit 5/4 test file."""
-    lines = text.splitlines()
+    lines = strip_scala_comments_and_triple_quotes(text.splitlines())
     cases: list[str] = []
     junit_style = "unknown"
     if "org.junit.jupiter" in text or "StreamTestJupiter" in text:
@@ -248,7 +249,7 @@ def parse_stream_java(text: str) -> dict:
         found_method = None
         for nxt in lines[i + 1 : i + 8]:
             s = nxt.strip()
-            if not s or s.startswith(("@", "//", "/*")):
+            if not s or s.startswith("@"):
                 continue
             m = _JAVA_METHOD_SIG.search(s)
             if m:
@@ -256,9 +257,7 @@ def parse_stream_java(text: str) -> dict:
                 break
         cases.append(found_method or f"{annot}@L{i + 1}")
 
-    m_cls = re.search(
-        r"\bclass\s+([A-Za-z0-9_]+)(?:\s+extends\s+([A-Za-z0-9_.]+))?", text
-    )
+    m_cls = re.search(r"\bclass\s+([A-Za-z0-9_]+)(?:\s+extends\s+([A-Za-z0-9_.]+))?", text)
     extends_list = [(m_cls.group(1), m_cls.group(2))] if (m_cls and m_cls.group(2)) else []
     return {
         "cases": cases,
@@ -291,6 +290,7 @@ def inspect_spec_text(path: str, text: str) -> dict:
         lang == "scala"
         and not is_tck
         and legacy_acc is True
+        and parsed["case_count"] > 0
         and legacy_count == parsed["case_count"]
     )
     return {
@@ -336,21 +336,14 @@ def _summarize_module(mod: str, entries: list[dict], counts: dict[str, int]) -> 
 def cmd_specs(args) -> int:
     pekko_repo = os.path.expanduser(args.pekko)
     commit = git_resolve_commit(pekko_repo, args.ref)
-    all_files = git_ls_tree(pekko_repo, args.ref, STREAM_MODULES)
+    all_files = git_ls_tree(pekko_repo, commit, STREAM_MODULES)
 
-    test_code = [
-        p for p in all_files if "/src/test/" in p and p.endswith((".scala", ".java"))
-    ]
+    test_code = [p for p in all_files if "/src/test/" in p and p.endswith((".scala", ".java"))]
     spec_files = sorted(p for p in test_code if SPEC_TEST_RE.search(p))
     helper_files = sorted(p for p in test_code if not SPEC_TEST_RE.search(p))
-    resource_files = [
-        p for p in all_files if "/src/test/" in p and not p.endswith((".scala", ".java"))
-    ]
+    resource_files = [p for p in all_files if "/src/test/" in p and not p.endswith((".scala", ".java"))]
     main_files = [p for p in all_files if "/src/main/" in p]
-
-    entries = [
-        inspect_spec_text(p, git_show_text(pekko_repo, args.ref, p)) for p in spec_files
-    ]
+    entries = [inspect_spec_text(p, git_show_text(pekko_repo, commit, p)) for p in spec_files]
     summary_by_mod = {
         mod: _summarize_module(
             mod,
