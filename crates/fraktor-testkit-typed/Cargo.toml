@@ -97,6 +97,11 @@ path = "tests/testkit/behavior_test_kit_spec.rs"
 name = "behavior_test_kit_effect_test"
 path = "tests/testkit/behavior_test_kit_effect_test.rs"
 
+# Contract tests for ActorContext::log and CapturedLogEvent (#1336).
+[[test]]
+name = "behavior_test_kit_log_test"
+path = "tests/testkit/behavior_test_kit_log_test.rs"
+
 [[test]]
 name = "test_probe_spec"
 path = "tests/testkit/test_probe_spec.rs"
