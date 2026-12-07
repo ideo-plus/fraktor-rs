@@ -250,8 +250,10 @@ impl Error {
   }
 
   /// Returns the marker this event carries, if any.
-  pub fn marker(&self) -> Option<LogMarker> {
-    self.marker
+  ///
+  /// Mirrors `Error3.marker`.
+  pub const fn marker(&self) -> Option<&LogMarker> {
+    self.marker.as_ref()
   }
 
   /// Returns the cause's `Display` text, if the event was built with one.
@@ -300,8 +302,8 @@ impl LogEvent for Error {
   fn cause_message(&self) -> Option<&str> {
     self.cause_message.as_deref()
   }
-  fn marker_name(&self) -> Option<&str> {
-    self.marker.map(|m| m.name())
+  fn marker(&self) -> Option<&LogMarker> {
+    Error::marker(self)
   }
 
   fn cause_type_id(&self) -> Option<TypeId> {

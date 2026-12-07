@@ -55,5 +55,38 @@ FIXTURE = Fixture(
             ),
             runs=("clearWhileUnstashingTest", "stashAfterClearInCallTest"),
         ),
+        # A full buffer that drops the message without an overflow (#1805).
+        Mutant(
+            "drops_the_overflow",
+            (
+                (
+                    "{ ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }",
+                    "{ ...store, nextId: store.nextId + 1 }",
+                ),
+            ),
+            runs=("enforceCapacityTest",),
+        ),
+        # A call that takes a message without delivering it (#1805).
+        Mutant(
+            "loses_what_it_takes",
+            (
+                (
+                    "delivered: call.delivered.append(first),",
+                    "delivered: call.delivered,",
+                ),
+            ),
+            runs=("unstashSomeTest",),
+        ),
+        # A call that delivers the next message instead of the head (#1805).
+        Mutant(
+            "delivers_the_next",
+            (
+                (
+                    "delivered: call.delivered.append(first),",
+                    "delivered: call.delivered.append(if (call.store.buffer.length() > 1) call.store.buffer[1] else first),",
+                ),
+            ),
+            runs=("unstashSomeTest",),
+        ),
     ),
 )

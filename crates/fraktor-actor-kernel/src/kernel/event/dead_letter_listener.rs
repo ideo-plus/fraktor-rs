@@ -26,6 +26,9 @@ use alloc::string::ToString;
 use core::time::Duration;
 
 use crate::kernel::actor::logging::Info;
+use crate::kernel::actor::logging::LogMarker;
+use crate::kernel::actor::logging::Mdc;
+use crate::kernel::actor::logging::MdcValue;
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
@@ -224,7 +227,17 @@ fn is_wrapped_suppressed(dead: &DeadLetter, is_suppressed: &dyn Fn(&Message) -> 
 pub(crate) fn dead_letter_info(event: &AnyDeadLetter<'_>, text: &str) -> Info {
   let recipient = event.recipient();
   Info::new(recipient.path().to_string(), recipient.unhandled_log_class(), text)
-    .with_marker_metadata(DEAD_LETTER_MARKER, (MESSAGE_CLASS_PROPERTY, leaf_message_class(event.message())))
+    .with_marker(dead_letter_marker(leaf_message_class(event.message())))
+}
+
+/// Returns the marker of a dead letter log event.
+///
+/// Mirrors `ActorLogMarker.deadLetter(messageClass)`, which names the marker
+/// `pekkoDeadLetter` and carries the message class as `pekkoMessageClass`.
+fn dead_letter_marker(message_class: &str) -> LogMarker {
+  let mut properties = Mdc::new();
+  properties.insert(String::from(MESSAGE_CLASS_PROPERTY), MdcValue::from(message_class));
+  LogMarker::with_properties(DEAD_LETTER_MARKER, properties)
 }
 
 /// Returns the name a log line names for the payload of `message`: a

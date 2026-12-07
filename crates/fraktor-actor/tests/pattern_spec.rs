@@ -42,6 +42,7 @@ use std::thread;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{after, graceful_stop, timeout, AskError};
+use fraktor_actor_kernel::kernel::scheduler::ScheduleError;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 const SPEC_SYSTEM_NAME: &str = "PatternSpec";
@@ -109,6 +110,29 @@ fn graceful_stop_completes_when_actor_already_terminated() {
   let second = graceful_stop(&target, Duration::from_millis(1)).try_await_result(Duration::from_secs(1));
   assert!(!matches!(second, Err(AskError::WaitTimedOut)), "the stop of a terminated actor completes");
   spec.terminate();
+}
+
+// `gracefulStop` builds a `PromiseActorRef` without looking at the target
+// (`GracefulStopSupport.scala` L59-69), so on a terminated system its
+// `scheduleOnce` throws `IllegalStateException("cannot enqueue after timer
+// shutdown")` before the watch or the stop message is sent
+// (`AskSupport.scala` L728, `LightArrayRevolverScheduler.scala` L225-238).
+// The port fails the stop at once with `ScheduleError::SchedulerShutDown`, the
+// form its scheduler returns that exception in (#1646).
+#[test]
+fn graceful_stop_after_system_termination_fails_at_once_as_the_scheduler_has_shut_down() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let target = spec.system_mut().actor_of(Props::new(|| TargetActor));
+  spec.terminate();
+  let result = graceful_stop(&target, Duration::from_secs(5));
+  assert!(result.is_completed(), "the stop fails before it returns");
+  match result.try_await_result(Duration::ZERO) {
+    | Err(AskError::Failed(cause)) => assert_eq!(
+      cause.downcast_ref::<ScheduleError>(),
+      Some(&ScheduleError::SchedulerShutDown("cannot enqueue after timer shutdown".into())),
+    ),
+    | other => panic!("expected the refusal of a stopped scheduler, got {other:?}"),
+  }
 }
 
 // "complete Future with AskTimeoutException when actor not terminated within timeout"
