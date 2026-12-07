@@ -58,6 +58,7 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::ControlMessage;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
@@ -190,7 +191,7 @@ impl Actor for TimerActor {
     self.observed.lock().unwrap().pre_restart.push((active, unwrapped));
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.observed.lock().unwrap().timers = Self::active(context);
   }
 
