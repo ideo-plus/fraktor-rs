@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ledger" / "tools"))
 
+import trace_ledger  # noqa: E402
 import trace_refs  # noqa: E402
 import trace_rules  # noqa: E402
 from spec_port_gaps_guard import ensure_commit, first_parent, git  # noqa: E402
@@ -33,7 +34,7 @@ from trace_model import (Finding, GitTree, Tree, load_domain, load_exclusions, l
 REPO = Path(__file__).resolve().parents[2]
 RULES = (trace_rules.check_load, trace_rules.check_ids, trace_rules.check_ears, trace_rules.check_feature,
          trace_rules.check_scenario_links, trace_rules.check_quint, trace_refs.check_pekko_refs,
-         trace_refs.check_source_cases, trace_refs.check_ears_negative_controls, trace_refs.check_gaps,
+         trace_ledger.check_source_cases, trace_refs.check_ears_negative_controls, trace_refs.check_gaps,
          trace_refs.check_other_domains,
          trace_refs.check_mbt_and_rust, trace_refs.check_review)
 QUEUE_REF = re.compile(r"gh-readonly-queue/[^/]+/pr-(\d+)-")
@@ -97,7 +98,10 @@ def check_all(repo: Path, out) -> int:
     found = findings(Tree(repo))
     for finding in found:
         print(finding.render(), file=out)
-    pending = sorted({d for ctx in contexts(Tree(repo)) for d in trace_refs.pending_domains(ctx)})
+    tree = Tree(repo)
+    for ctx in contexts(tree):
+        print(f"{ctx.domain.name}: {trace_ledger.case_counts(ctx).render()}", file=out)
+    pending = sorted({d for ctx in contexts(tree) for d in trace_refs.pending_domains(ctx)})
     print(f"指摘 {len(found)} 件。置き場待ちの領域: {', '.join(pending) or 'なし'}", file=out)
     return 1 if found else 0
 

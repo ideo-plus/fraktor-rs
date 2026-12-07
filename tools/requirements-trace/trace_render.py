@@ -3,6 +3,7 @@
 """トレーサビリティの表を Markdown で出す（#1826）。生成物で、リポジトリには置かない。"""
 from __future__ import annotations
 
+from trace_ledger import case_counts
 from trace_refs import pending_domains
 from trace_rules import Context
 
@@ -54,13 +55,15 @@ def backward(ctx: Context) -> list[str]:
 
 
 def cases(ctx: Context) -> list[str]:
-    rows = ["| 原典のケース | シナリオ | GAP | ほかの領域・対象外 |", "|---|---|---|---|"]
+    rows = [case_counts(ctx).render(), "", "| 台帳のノード | 原典のケース | シナリオ | GAP | ほかの領域・外した行 |",
+            "|---|---|---|---|---|"]
     for entry in ctx.domain.links.get("source_cases") or []:
         other = entry.get("other_domain") or {}
         aside = other.get("domain", "") if isinstance(other, dict) else str(other)
-        aside = aside or entry.get("out_of_scope") or "—"
+        aside = aside or (entry.get("excluded") or {}).get("reason") or "—"
         gaps = [f"{g}（{(ctx.gaps.get(g) or {}).get('issue')}）" for g in entry.get("gaps") or []]
-        rows.append(f"| `{entry.get('source')}` {entry.get('case')} | {_cell(entry.get('scenarios') or [])} | "
+        node = str(entry.get("node")).rsplit("/", 1)[-1]
+        rows.append(f"| `{node}` | {entry.get('case')} | {_cell(entry.get('scenarios') or [])} | "
                     f"{', '.join(gaps) or '—'} | {aside} |")
     return rows
 

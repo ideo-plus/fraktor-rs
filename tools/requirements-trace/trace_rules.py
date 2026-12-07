@@ -19,7 +19,6 @@ REVIEW_FIELDS = ("status", "reviewed_by", "reviewed_at", "reviewed_hash")
 PEKKO_REF = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 RUST_TEST = re.compile(r"^(?P<path>[^:]+\.rs)::(?P<name>\w+)$")
 ISSUE = re.compile(r"^#\d+$")
-BINDINGS = ("scenarios", "out_of_scope", "gaps", "other_domain")
 
 
 def review_hash(item: dict) -> str:

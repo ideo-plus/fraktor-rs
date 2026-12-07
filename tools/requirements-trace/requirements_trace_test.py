@@ -66,7 +66,8 @@ LINKS = {
     "domain": "mini", "domain_code": "MN",
     "quint": {"spec": "crates/x/specs/mini.qnt", "invariant_root": "invariant", "step_action": "step",
               "model_internal": ["init", "step"]},
-    "pekko": {"ref": "v2.0.0", "commit": None, "coverage_specs": [SPEC_PATH]},
+    "pekko": {"ref": "v2.0.0", "commit": None},
+    "ledger": {"nodes": [SPEC_PATH]},
     "scenarios": {"SCN-MN-001": {
         "quint_runs": ["bumpTest"], "quint_invariants": ["nonNegative"], "quint_actions": ["bump", "reset"],
         "mbt_replays": ["mbt-replays/mini.json"], "rust_tests": ["crates/x/tests/mini_test.rs::bumps"],
@@ -74,12 +75,14 @@ LINKS = {
     "negative_control_runs": {"brokenTest": {"ears_ids": ["EARS-MN-001"], "breaks": ["nonNegative"],
                                              "mbt_excluded_reason": "壊れたモード"}},
     "source_cases": [
-        {"source": f"{SPEC_PATH}:3", "case": "never goes negative", "scenarios": ["SCN-MN-001"]},
-        {"source": f"{SPEC_PATH}:6", "case": "logs the bump", "gaps": ["GAP-MN-001"]}],
+        {"node": SPEC_PATH, "case": "never goes negative", "scenarios": ["SCN-MN-001"]},
+        {"node": SPEC_PATH, "case": "logs the bump", "gaps": ["GAP-MN-001"]}],
     "gaps": [{"id": "GAP-MN-001", "kind": "missing-in-quint", "issue": "#1", "note": "ログは仕様に無い"}],
 }
+LEDGER = {"nodes": [{"id": SPEC_PATH, "kind": "test", "cases": {"total": 3, "excluded": [
+    {"name": "uses the JVM", "reason": "Java 固有", "approved_by": "owner", "approved_at": "2026-12-07"}]}}]}
 PEKKO_SPEC = 'class MiniSpec {\n  "Mini" must {\n    "never goes negative" in {\n    }\n  }\n' \
-             '  "logs the bump" in {\n  }\n}\n'
+             '  "logs the bump" in {\n  }\n  "uses the JVM" in {\n  }\n}\n'
 
 
 def git(repo, *args):
@@ -104,6 +107,7 @@ class Fixture:
         self.links["pekko"]["commit"] = self.commit
         self.srs, self.ears = copy.deepcopy(SRS), copy.deepcopy(EARS)
         self.write("specs/requirements/ears-patterns.yaml", PATTERNS.read_text())
+        self.ledger = copy.deepcopy(LEDGER)
         self.write("crates/x/specs/mini.qnt", QNT)
         self.write("crates/x/tests/mini_test.rs", "#[test]\nfn bumps() {}\n")
         self.write("mbt-replays/mini.json", '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["brokenTest"]}')
@@ -119,6 +123,7 @@ class Fixture:
     def save(self):
         for name, data in (("srs", self.srs), ("ears", self.ears), ("links", self.links)):
             self.write(f"specs/requirements/mini/{name}.yaml", yaml.safe_dump(data, allow_unicode=True))
+        self.write("ledger/nodes.yaml", yaml.safe_dump(self.ledger, allow_unicode=True))
 
     def edit(self, path: str, old: str, new: str):
         target = self.root / path
@@ -188,13 +193,39 @@ class FindingsTests(unittest.TestCase):
         self.fx.save()
         self.assertFails("source-case")
 
-    def test_a_case_outside_the_coverage_specs_must_still_exist(self):
-        self.fx.links["pekko"]["coverage_specs"] = []
-        self.fx.save()
-        self.assertEqual(self.fx.rules(), set())
-        self.fx.links["source_cases"][1]["source"] = f"{SPEC_PATH}:5"
+    def test_a_case_named_off_the_source_fails(self):
+        self.fx.links["source_cases"][1]["case"] = "logs a bump"
         self.fx.save()
         self.assertFails("source-case")
+
+    def test_a_node_missing_from_the_ledger_fails(self):
+        self.fx.ledger["nodes"] = []
+        self.fx.save()
+        self.assertFails("ledger")
+
+    def test_a_ledger_count_off_the_source_fails(self):
+        self.fx.ledger["nodes"][0]["cases"]["total"] = 4
+        self.fx.save()
+        self.assertFails("ledger")
+
+    def test_a_case_the_ledger_did_not_exclude_must_be_bound(self):
+        self.fx.ledger["nodes"][0]["cases"]["excluded"] = []
+        self.fx.save()
+        self.assertFails("source-case")
+
+    def test_an_excluded_row_needs_a_reason_and_an_approval(self):
+        self.fx.ledger["nodes"][0]["cases"]["excluded"] = []
+        self.fx.links["source_cases"].append({"node": SPEC_PATH, "case": "uses the JVM", "excluded": {"reason": "Java"}})
+        self.fx.save()
+        self.assertFails("source-case")
+        self.fx.links["source_cases"][-1]["excluded"]["approval"] = "docs/pekko-differences.md の JVM の行"
+        self.fx.save()
+        self.assertEqual(self.fx.rules(), set())
+
+    def test_counts_split_bound_excluded_other_and_holes(self):
+        out = io.StringIO()
+        rt.check_all(self.fx.root, out)
+        self.assertIn("原典のケース 3：結べた 1、外した 1、ほかの領域 0、穴 1", out.getvalue())
 
     def test_an_ears_without_a_negative_control_or_gap_fails(self):
         self.fx.links["negative_control_runs"]["brokenTest"]["ears_ids"] = []
@@ -260,7 +291,7 @@ class FindingsTests(unittest.TestCase):
         self.assertFails("load")
 
     def test_another_domain_without_a_reason_or_spec_fails(self):
-        self.fx.links["source_cases"][1] = {"source": f"{SPEC_PATH}:6", "case": "logs the bump",
+        self.fx.links["source_cases"][1] = {"node": SPEC_PATH, "case": "logs the bump",
                                             "other_domain": {"domain": "mini_log", "spec": "crates/x/specs/no.qnt"}}
         self.fx.links["gaps"] = []
         self.fx.save()
@@ -270,7 +301,7 @@ class FindingsTests(unittest.TestCase):
 
     def test_a_pending_domain_passes_and_is_listed(self):
         self.fx.links["source_cases"][1] = {
-            "source": f"{SPEC_PATH}:6", "case": "logs the bump",
+            "node": SPEC_PATH, "case": "logs the bump",
             "other_domain": {"domain": "mini_log", "spec": "crates/x/specs/mini.qnt", "reason": "ログは別の仕様"}}
         self.fx.links["gaps"] = []
         self.fx.save()
@@ -294,7 +325,8 @@ class SnapshotTests(unittest.TestCase):
 
     def test_cases_are_read_with_their_lines(self):
         self.assertEqual(trace_snapshot.spec_cases(PEKKO_SPEC),
-                         [{"line": 3, "name": "never goes negative"}, {"line": 6, "name": "logs the bump"}])
+                         [{"line": 3, "name": "never goes negative"}, {"line": 6, "name": "logs the bump"},
+                          {"line": 8, "name": "uses the JVM"}])
 
 
 class ChangedTests(unittest.TestCase):

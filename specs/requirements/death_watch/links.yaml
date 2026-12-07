@@ -13,8 +13,10 @@ quint:
 pekko:
   ref: v2.0.0
   commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
-  # この Spec のケースは全部 source_cases に結ぶ（原典からの向きの網羅）。
-  coverage_specs:
+# この領域が全部のケースを受け持つ台帳（ledger/nodes.yaml）のノード。ケースは全部 source_cases に結ぶか、
+# 台帳の cases.excluded（オーナーの承認つき）にある（原典からの向きの網羅）。
+ledger:
+  nodes:
     - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     - actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala
 
@@ -179,52 +181,52 @@ negative_control_runs:
     breaks: [noStaleUidTerminated]
     mbt_excluded_reason: 壊れたモード。再生は #1715 で追う
 
-# 原典の Spec のケース（意図の出どころからの向き）。coverage_specs のケースは全部ここに結ぶ。
+# 原典のケース。台帳のノードの id とケースの名前で名指しする（台帳を2つに割らない）。
 source_cases:
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:134
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: notify with one Terminated message when an Actor is stopped
     scenarios: [SCN-DW-007]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:144
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: notify with one Terminated message when an Actor is already dead
     scenarios: [SCN-DW-009]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:153
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: notify with all monitors with one Terminated message when an Actor is stopped
     scenarios: [SCN-DW-007]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:168
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: notify with _current_ monitors with one Terminated message when an Actor is stopped
     scenarios: [SCN-DW-003]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:194
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: notify with a Terminated message once when an Actor is stopped but not when restarted
     gaps: [GAP-DW-004]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:215
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: fail a monitor which does not handle Terminated()
     other_domain:
       domain: death_pact_supervision
       spec: crates/fraktor-actor/specs/death_pact_supervision.qnt
       reason: 未処理の Terminated による DeathPactException と監督の Stop は death_pact_supervision.qnt が持つ
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:247
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: be able to watch a child with the same name after the old died
     scenarios: [SCN-DW-014]
     gaps: [GAP-DW-006]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:256
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: only notify when watching
     scenarios: [SCN-DW-006]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:267
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: discard Terminated when unwatched between sysmsg and processing
     scenarios: [SCN-DW-004]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:292
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: watch with custom message
     other_domain:
       domain: watch_with_registration
       spec: crates/fraktor-actor/specs/watch_with_registration.qnt
       reason: watchWith の終了のメッセージの登録は watch_with_registration.qnt が持つ（#1798 に不変条件の穴がある）
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:304
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: stash watchWith termination message correctly
     gaps: [GAP-DW-010]
-  - source: actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala:104
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala
     case: not arrive after restart
     scenarios: [SCN-DW-008, SCN-DW-013, SCN-DW-014]
-  - source: actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala:231
+  - node: actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala
     case: log DeathWatch events if requested
     other_domain:
       domain: death_watch_debug

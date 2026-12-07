@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import Iterator
 
-from trace_rules import (BINDINGS, ISSUE, PEKKO_REF, RUST_TEST, STATUSES, Context, review_hash)
+from trace_rules import (ISSUE, PEKKO_REF, RUST_TEST, STATUSES, Context, review_hash)
 from trace_model import Finding, REQUIREMENTS
 
 
@@ -27,8 +27,12 @@ def _pekko_refs(ctx: Context) -> Iterator[tuple[str, str]]:
     for run, control in ctx.negative_controls.items():
         for ref in control.get("pekko_sources") or []:
             yield f"negative_control_runs.{run}", ref
-    for case in ctx.domain.links.get("source_cases") or []:
-        yield f"source_cases.{case.get('case')}", str(case.get("source", ""))
+
+
+def source_case_files(ctx: Context) -> set[str]:
+    """原典のケースを読むファイル（台帳のノードの id は原典のパス）。"""
+    nodes = set((ctx.domain.links.get("ledger") or {}).get("nodes") or [])
+    return nodes | {str(e.get("node")) for e in ctx.domain.links.get("source_cases") or []}
 
 
 def check_pekko_refs(ctx: Context) -> Iterator[Finding]:
@@ -52,48 +56,9 @@ def check_pekko_refs(ctx: Context) -> Iterator[Finding]:
         elif not 1 <= start <= end <= lines:
             yield ctx.finding("pekko-ref", f"{where}:{ref}", f"行が原典の範囲（1-{lines}）に無い")
     referenced = {PEKKO_REF.match(r)["path"] for _, r in _pekko_refs(ctx) if PEKKO_REF.match(r)}
-    referenced |= set(pekko.get("coverage_specs") or [])
+    referenced |= source_case_files(ctx)
     for path in sorted(set(files) - referenced):
         yield ctx.finding("pekko-ref", f"snapshot.{path}", "どこからも参照されないファイルがスナップショットにある")
-
-
-def check_source_cases(ctx: Context) -> Iterator[Finding]:
-    """原典の Spec のケースを、意図の出どころからの向きで網羅する。"""
-    files = (ctx.domain.snapshot or {}).get("files") or {}
-    entries = ctx.domain.links.get("source_cases") or []
-    listed = {}
-    for entry in entries:
-        parsed = PEKKO_REF.match(str(entry.get("source", "")))
-        if parsed:
-            listed[(parsed["path"], int(parsed["start"]))] = entry
-    for path in (ctx.domain.links.get("pekko") or {}).get("coverage_specs") or []:
-        for case in (files.get(path) or {}).get("cases") or []:
-            entry = listed.get((path, case["line"]))
-            if entry is None:
-                yield ctx.finding("source-case", f"{path}:{case['line']}",
-                                  f"原典のケース「{case['name']}」に結びが無い（source_cases に無い）")
-            elif entry.get("case") != case["name"]:
-                yield ctx.finding("source-case", f"{path}:{case['line']}",
-                                  f"case の名前が原典の「{case['name']}」と違う")
-    coverage = set((ctx.domain.links.get("pekko") or {}).get("coverage_specs") or [])
-    for (path, line), entry in listed.items():
-        cases = {c["line"]: c["name"] for c in (files.get(path) or {}).get("cases") or []}
-        if path not in coverage and cases.get(line) != entry.get("case"):
-            yield ctx.finding("source-case", f"{path}:{line}", "原典のその行にこの名前のケースが無い")
-    for entry in entries:
-        yield from _check_case_binding(ctx, entry)
-
-
-def _check_case_binding(ctx: Context, entry: dict) -> Iterator[Finding]:
-    key = str(entry.get("source"))
-    if not any(entry.get(b) for b in BINDINGS):
-        yield ctx.finding("source-case", key, f"結び（{', '.join(BINDINGS)} のどれか）が無い")
-    for scenario_id in entry.get("scenarios") or []:
-        if scenario_id not in ctx.scenario_links:
-            yield ctx.finding("source-case", key, f"シナリオ {scenario_id} が links.yaml に無い")
-    for gap in entry.get("gaps") or []:
-        if gap not in ctx.gaps:
-            yield ctx.finding("source-case", key, f"GAP {gap} が gaps に無い")
 
 
 def check_ears_negative_controls(ctx: Context) -> Iterator[Finding]:
@@ -122,7 +87,7 @@ def other_domains(ctx: Context) -> Iterator[tuple[str, dict]]:
     for entry in ctx.domain.links.get("source_cases") or []:
         other = entry.get("other_domain")
         if other:
-            yield str(entry.get("source")), other if isinstance(other, dict) else {"domain": other}
+            yield f"{entry.get('node')}::{entry.get('case')}", other if isinstance(other, dict) else {"domain": other}
 
 
 def pending_domains(ctx: Context) -> set[str]:

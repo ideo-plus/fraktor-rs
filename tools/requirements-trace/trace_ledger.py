@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""原典のケースを台帳（ledger/nodes.yaml）の行を親にして結ぶ規則と、領域ごとの数（#1826）。
+
+台帳を2つに割らない（元帥 2026-12-07）。ケースは (台帳のノードの id, ケースの名前) で名指しし、
+requirements の側で別の名前に書き直さない。台帳はノードごとのケースの数と、オーナーが承認して外した
+ケース（cases.excluded）を持つ。ケースの一覧そのものは原典から読むので、領域のスナップショットの
+cases を使う。
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import yaml
+
+from trace_model import Finding, Tree
+from trace_rules import Context
+
+LEDGER = "ledger/nodes.yaml"
+BINDINGS = ("scenarios", "gaps", "other_domain", "excluded")
+APPROVAL_PLACES = ("ledger/nodes.yaml", "docs/pekko-differences.md")
+def ledger_nodes(tree: Tree) -> dict[str, dict]:
+    """台帳のノードを id で引く表。同じ木は1度だけ読む（1300 ノードある）。"""
+    cached = getattr(tree, "ledger_cache", None)
+    if cached is None:
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        loaded = yaml.load(tree.read(LEDGER) or "", Loader=loader) or {}
+        cached = {n["id"]: n for n in loaded.get("nodes") or [] if isinstance(n, dict) and "id" in n}
+        tree.ledger_cache = cached
+    return cached
+
+
+def claimed_nodes(ctx: Context) -> list[str]:
+    return list((ctx.domain.links.get("ledger") or {}).get("nodes") or [])
+
+
+def _snapshot_cases(ctx: Context, node: str) -> list[dict]:
+    return (((ctx.domain.snapshot or {}).get("files") or {}).get(node) or {}).get("cases") or []
+
+
+def _ledger_excluded(node: dict) -> dict[str, dict]:
+    return {e.get("name"): e for e in (node.get("cases") or {}).get("excluded") or [] if e.get("approved_by")}
+
+
+def check_source_cases(ctx: Context) -> Iterator[Finding]:
+    nodes = ledger_nodes(ctx.tree)
+    entries = ctx.domain.links.get("source_cases") or []
+    bound = {(e.get("node"), e.get("case")): e for e in entries}
+    for node_id in claimed_nodes(ctx):
+        node = nodes.get(node_id)
+        if node is None:
+            yield ctx.finding("ledger", node_id, "ledger/nodes.yaml にこのノードが無い")
+            continue
+        cases = _snapshot_cases(ctx, node_id)
+        total = (node.get("cases") or {}).get("total")
+        if isinstance(total, int) and total != len(cases):
+            yield ctx.finding("ledger", node_id, f"台帳のケースの数 {total} が原典のケースの数 {len(cases)} と違う")
+        excluded = _ledger_excluded(node)
+        for case in cases:
+            if (node_id, case["name"]) not in bound and case["name"] not in excluded:
+                yield ctx.finding("source-case", f"{node_id}::{case['name']}",
+                                  f"原典のケース（{case['line']} 行）が EARS にも、外した行にも、GAP にも、ほかの領域にも結ばれていない")
+    for entry in entries:
+        yield from _check_entry(ctx, entry, nodes)
+
+
+def _check_entry(ctx: Context, entry: dict, nodes: dict[str, dict]) -> Iterator[Finding]:
+    node_id, name = entry.get("node"), entry.get("case")
+    key = f"{node_id}::{name}"
+    if node_id not in nodes:
+        yield ctx.finding("source-case", key, "ノードが ledger/nodes.yaml に無い")
+    if name not in {c["name"] for c in _snapshot_cases(ctx, node_id)}:
+        yield ctx.finding("source-case", key, "原典のそのノードにこの名前のケースが無い（スナップショットを見る）")
+    if not any(entry.get(b) for b in BINDINGS):
+        yield ctx.finding("source-case", key, f"結び（{', '.join(BINDINGS)} のどれか）が無い")
+    for scenario_id in entry.get("scenarios") or []:
+        if scenario_id not in ctx.scenario_links:
+            yield ctx.finding("source-case", key, f"シナリオ {scenario_id} が links.yaml に無い")
+    for gap in entry.get("gaps") or []:
+        if gap not in ctx.gaps:
+            yield ctx.finding("source-case", key, f"GAP {gap} が gaps に無い")
+    excluded = entry.get("excluded")
+    if excluded and not (isinstance(excluded, dict) and excluded.get("reason")
+                         and str(excluded.get("approval", "")).startswith(APPROVAL_PLACES)):
+        yield ctx.finding("source-case", key, "外した行に理由と承認の場所（ledger/nodes.yaml か "
+                          "docs/pekko-differences.md）が無い")
+
+
+@dataclass
+class CaseCounts:
+    """領域が受け持つ台帳のノードのケースの数。穴は Quint に結べていない（GAP だけの）ケース。"""
+
+    total: int = 0
+    bound: int = 0
+    excluded: int = 0
+    other_domain: int = 0
+    holes: int = 0
+
+    def render(self) -> str:
+        return (f"原典のケース {self.total}：結べた {self.bound}、外した {self.excluded}、"
+                f"ほかの領域 {self.other_domain}、穴 {self.holes}")
+
+
+def case_counts(ctx: Context) -> CaseCounts:
+    counts = CaseCounts()
+    nodes = ledger_nodes(ctx.tree)
+    bound = {(e.get("node"), e.get("case")): e for e in ctx.domain.links.get("source_cases") or []}
+    for node_id in claimed_nodes(ctx):
+        excluded = _ledger_excluded(nodes.get(node_id) or {})
+        for case in _snapshot_cases(ctx, node_id):
+            counts.total += 1
+            entry = bound.get((node_id, case["name"])) or {}
+            if entry.get("scenarios"):
+                counts.bound += 1
+            elif case["name"] in excluded or entry.get("excluded"):
+                counts.excluded += 1
+            elif entry.get("other_domain"):
+                counts.other_domain += 1
+            else:
+                counts.holes += 1
+    return counts

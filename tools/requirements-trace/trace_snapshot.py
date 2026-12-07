@@ -13,7 +13,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from trace_refs import _pekko_refs
+from trace_refs import _pekko_refs, source_case_files
 from trace_rules import PEKKO_REF, Context
 from trace_model import REQUIREMENTS
 
@@ -36,7 +36,7 @@ def build(ctx: Context, pekko: Path) -> tuple[dict, list[str]]:
     links = ctx.domain.links.get("pekko") or {}
     commit, ref = links.get("commit"), links.get("ref")
     paths = {PEKKO_REF.match(r)["path"] for _, r in _pekko_refs(ctx) if PEKKO_REF.match(r)}
-    paths |= set(links.get("coverage_specs") or [])
+    paths |= source_case_files(ctx)
     files, missing = {}, []
     for path in sorted(paths):
         text = read_pekko(pekko, commit, path)
