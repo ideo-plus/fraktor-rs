@@ -58,7 +58,9 @@ impl World {
     let replies: Arc<Mutex<Vec<_>>> = Arc::default();
     let probe = system.function_ref("probe", {
       let replies = replies.clone();
-      move |sender, message| replies.lock().unwrap().push((sender.clone(), message))
+      move |sender, message| {
+        replies.lock().unwrap().push((sender.cloned().expect("a gathered reply carries its sender"), message))
+      }
     });
     let letters: Arc<Mutex<Vec<_>>> = Arc::default();
     let collector = system.function_ref("dead-letter-collector", {
@@ -419,7 +421,7 @@ fn assert_watch_survives_a_panicking_sender(reply_before_timeout: bool) {
   let mut world = World::new();
   let replies = world.replies.clone();
   world.probe = world.system.function_ref("panicking-sender", move |sender, message| {
-    replies.lock().unwrap().push((sender.clone(), message));
+    replies.lock().unwrap().push((sender.cloned().expect("a gathered reply carries its sender"), message));
     panic!("gather sender failed");
   });
   let notices = Arc::new(Mutex::new(Vec::new()));

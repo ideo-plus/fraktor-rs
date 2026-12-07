@@ -84,8 +84,9 @@ impl Actor for Parent {
         } else {
           (String::from("other"), String::new())
         };
+        let sender = sender.cloned().expect("every message to the reference carries a sender");
         let from = sender.path().to_string();
-        probe.tell((description, from, index, target_path), sender.clone());
+        probe.tell((description, from, index, target_path), sender);
       });
       self.refs.push(reference.clone());
       context.tell(&sender, reference);

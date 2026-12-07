@@ -155,7 +155,7 @@ fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
 
   let dead_letters = Arc::new(Mutex::new(Vec::<String>::new()));
   let dl_sink = Arc::clone(&dead_letters);
-  let listener = system.function_ref("dl-listener", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("dl-listener", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(dl) = message.downcast_ref::<DeadLetter>() {
       if let Some(text) = dl.message().downcast_ref::<&'static str>() {
         dl_sink.lock().unwrap().push((*text).to_string());
@@ -215,7 +215,7 @@ fn builtin_mailbox_inherits_default_bound() {
   let mut system = ActorSystem::with_setup("BuiltinMailboxCapacity", Arc::new(ChannelBoundary::new()), setup);
   let dead_letters = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&dead_letters);
-  let listener = system.function_ref("overflow-listener", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("overflow-listener", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(text) = message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<&str>())
     {
       sink.lock().unwrap().push(*text);
@@ -254,7 +254,7 @@ fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters
 
   let dead_letters = Arc::new(Mutex::new(0usize));
   let dl_count = Arc::clone(&dead_letters);
-  let listener = system.function_ref("dl-count", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("dl-count", move |_sender: Option<&ActorRef>, message: Message| {
     if message.is::<DeadLetter>() {
       *dl_count.lock().unwrap() += 1;
     }
@@ -333,7 +333,7 @@ fn unbounded_mailbox_kind_with_finite_capacity_unstashes_without_dead_letters() 
 
   let dead_letters = Arc::new(Mutex::new(Vec::<String>::new()));
   let dl_sink = Arc::clone(&dead_letters);
-  let listener = system.function_ref("dl-listener", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("dl-listener", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(dl) = message.downcast_ref::<DeadLetter>() {
       if let Some(text) = dl.message().downcast_ref::<&'static str>() {
         dl_sink.lock().unwrap().push((*text).to_string());
@@ -381,7 +381,7 @@ fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_ki
 
   let dead_letters = Arc::new(Mutex::new(Vec::<String>::new()));
   let dl_sink = Arc::clone(&dead_letters);
-  let listener = system.function_ref("dl-listener", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("dl-listener", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(dl) = message.downcast_ref::<DeadLetter>() {
       if let Some(text) = dl.message().downcast_ref::<&'static str>() {
         dl_sink.lock().unwrap().push((*text).to_string());

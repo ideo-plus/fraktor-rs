@@ -66,6 +66,8 @@ use crate::kernel::dispatch::UnstartedQueue;
 use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::{
   actor::{
     deploy::{Deployer, GroupKind},
@@ -626,7 +628,7 @@ struct DeadLetterListenerActor {
   clock: Option<Arc<dyn Clock>>,
   boundary: Arc<dyn ShardBoundary>,
   bus: Option<EventStreamBusWeak>,
-  sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
 }
 
 impl DeadLetterListenerActor {
@@ -653,7 +655,7 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
       if let Some(bus) = self.bus.as_ref() {
         bus.publish(info.clone());
       }
-      let current = self.sink.lock().clone();
+      let current = self.sink.with(|sink| sink.clone());
       if let Some(current) = current {
         current.publish(&info);
       }
@@ -1345,7 +1347,7 @@ pub(crate) struct SharedTables {
   tree: Arc<ActorTree>,
   arrivals: Option<Arc<ArrivalNotice>>,
   root: ActorPath,
-  event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
   control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
@@ -1555,7 +1557,7 @@ impl Executor {
       Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
-    let event_sink = Arc::new(spin::Mutex::new(None));
+    let event_sink = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SharedTables::event_sink", None));
     let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
     let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
     let state = ExecutorState {
@@ -2495,12 +2497,15 @@ impl SharedTables {
 
   pub(crate) fn function_ref<H>(&self, name: &str, handler: H) -> ActorRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let path = self.root.with_child("system").with_child(name);
     let dead_letters = self.dead_letters();
-    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
+    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(
+      FunctionBoundary::function_handler(handler),
+      dead_letters,
+    ));
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
@@ -2535,10 +2540,7 @@ impl SharedTables {
     self.dead_letters_shared.set_event_sink(sink.clone());
     // The replaced sink is dropped after the lock is released, so a sink
     // whose drop reads the system's sink does not spin on this lock.
-    let replaced = {
-      let mut slot = self.event_sink.lock();
-      slot.replace(sink)
-    };
+    let replaced = self.event_sink.with(|slot| slot.replace(sink));
     drop(replaced);
   }
 
@@ -2982,15 +2984,22 @@ impl SharedTables {
     None
   }
 
-  /// Registers `deadline` to end with this system. A system that has
-  /// already terminated keeps nothing, and the deadline runs as it would:
-  /// Pekko throws from `scheduleOnce` on a scheduler that has stopped instead
-  /// (#1646).
+  /// Registers `deadline` to end with this system.
+  ///
+  /// # Errors
+  ///
+  /// A system that has already terminated keeps nothing and refuses the
+  /// deadline with [`ScheduleError::SchedulerShutDown`], as Pekko's
+  /// `scheduleOnce` throws on a scheduler that has stopped
+  /// (`LightArrayRevolverScheduler.scala` L180-186, L225-238).
   #[cfg(feature = "blocking-api")]
-  pub(crate) fn register_system_bound_deadline(&self, deadline: Box<dyn SystemBoundDeadline>) {
-    let forgotten = self.inner.with(|state| {
+  pub(crate) fn register_system_bound_deadline(
+    &self,
+    deadline: Box<dyn SystemBoundDeadline>,
+  ) -> Result<(), ScheduleError> {
+    let registered = self.inner.with(|state| {
       if self.routes_closed.load(Ordering::Acquire) {
-        return alloc::vec![deadline];
+        return Err(deadline);
       }
       let mut forgotten = Vec::new();
       if state.system_bound_deadlines.len() >= state.system_bound_prune_at {
@@ -3001,9 +3010,18 @@ impl SharedTables {
         state.system_bound_prune_at = (state.system_bound_deadlines.len() * 2).max(SYSTEM_BOUND_PRUNE_MIN);
       }
       state.system_bound_deadlines.push(deadline);
-      forgotten
+      Ok(forgotten)
     });
-    drop(forgotten);
+    match registered {
+      | Ok(forgotten) => {
+        drop(forgotten);
+        Ok(())
+      },
+      | Err(refused) => {
+        drop(refused);
+        Err(ScheduleError::SchedulerShutDown(String::from("cannot enqueue after timer shutdown")))
+      },
+    }
   }
 
   /// Ends the deadlines registered to end with this system, outside the
@@ -3207,7 +3225,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(warning.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&warning);
     }
@@ -3220,7 +3238,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -3245,7 +3263,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -3291,7 +3309,7 @@ impl SharedTables {
         | None => stream.publish(event.clone()),
       }
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&event);
     }
@@ -3351,7 +3369,7 @@ impl SharedTables {
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
-    self.event_sink.lock().clone()
+    self.event_sink.with(|sink| sink.clone())
   }
 
   /// Takes the dispatchers of `setup`, with the default dispatcher run on
@@ -3479,7 +3497,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -6947,13 +6965,16 @@ impl SharedTables {
   /// for each message it receives.
   pub(crate) fn add_function_ref<H>(&self, parent: &ActorRef, handler: H) -> FunctionRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let name = self.next_function_ref_name(parent);
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
-    let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
+    let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(
+      FunctionBoundary::function_handler(handler),
+      dead_letters,
+    ));
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
@@ -10251,7 +10272,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(event.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&event);
     }
@@ -10264,7 +10285,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(unhandled);
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       let source = recipient.path().to_string();
       let message_text = match message.downcast_ref::<&'static str>() {

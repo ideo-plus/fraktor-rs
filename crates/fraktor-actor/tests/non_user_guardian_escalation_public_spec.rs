@@ -115,7 +115,7 @@ fn exercise(system_branch: bool, relay: bool, initialize: bool) {
 
   let errors = Arc::new(Mutex::new(Vec::<Error>::new()));
   let errors_in = errors.clone();
-  let listener = system.function_ref("errors", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("errors", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       errors_in.lock().unwrap().push(error.clone());
     }
@@ -284,7 +284,7 @@ fn exercise_post_restart(system_branch: bool) {
   let guardian = system.resolve_actor_ref(&if system_branch { root.with_child("system") } else { root });
   let errors = Arc::new(Mutex::new(Vec::<Error>::new()));
   let captured = errors.clone();
-  let listener = system.function_ref("restartErrors", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("restartErrors", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       captured.lock().unwrap().push(error.clone());
     }

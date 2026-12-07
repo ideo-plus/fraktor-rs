@@ -66,7 +66,7 @@ impl Actor for TreeNode {
     if let Some(req) = message.downcast_ref::<SpawnFunctionRef>() {
       let log = self.log.clone();
       let reply_to = req.reply_to.clone();
-      let fref = context.add_function_ref(move |_: &ActorRef, msg: Message| {
+      let fref = context.add_function_ref(move |_: Option<&ActorRef>, msg: Message| {
         if let Some(ping) = msg.downcast_ref::<Ping>() {
           log.lock().expect("log lock").push((String::from("function_ref"), ping.0));
         }
@@ -110,11 +110,12 @@ fn spawn_child(spec: &mut FraktorSpec, parent: &ActorRef, name: &'static str) ->
 fn collect_dead_letters(spec: &mut FraktorSpec) -> Arc<Mutex<Vec<String>>> {
   let dead = Arc::new(Mutex::new(Vec::<String>::new()));
   let sink = dead.clone();
-  let collector = spec.system_mut().function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
-    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
-      sink.lock().expect("dead letter lock").push(letter.recipient().path().to_string_without_address());
-    }
-  });
+  let collector =
+    spec.system_mut().function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        sink.lock().expect("dead letter lock").push(letter.recipient().path().to_string_without_address());
+      }
+    });
   spec.system().event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
   dead
 }

@@ -36,12 +36,15 @@ module stash_buffer {
   pure val MaxSteps = Capacity
   pure val Reactions = Set("none", "stash", "stashTwice", "clear", "clearThenStash")
 
-  type Buffer = { buffer: List[int], cleared: Set[int], overflows: int, nextId: int }
+  type Buffer = { buffer: List[int], cleared: Set[int], clearedCount: int, overflows: int, nextId: int }
   type Call = { store: Buffer, delivered: List[int], remaining: int, taken: int }
 
   var buffer: List[int]
   var delivered: List[int]
   var cleared: Set[int]
+  // The size of `cleared`, kept as an integer so the conservation
+  // invariant needs no set cardinality.
+  var clearedCount: int
   var overflows: int
   var nextId: int
   // The inputs of the last call, which the replay passes on: its `n`
@@ -62,7 +65,12 @@ module stash_buffer {
       { ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }
 
   pure def empty(store: Buffer): Buffer =
-    { ...store, buffer: [], cleared: store.cleared.union(store.buffer.foldl(Set(), (ids, id) => ids.union(Set(id)))) }
+    {
+      ...store,
+      buffer: [],
+      cleared: store.cleared.union(store.buffer.foldl(Set(), (ids, id) => ids.union(Set(id)))),
+      clearedCount: store.clearedCount + store.buffer.length(),
+    }
 
   pure def react(store: Buffer, reaction: str): Buffer =
     if (reaction == "stash") add(store)
@@ -92,16 +100,18 @@ module stash_buffer {
   action keep(store: Buffer): bool = all {
     buffer' = store.buffer,
     cleared' = store.cleared,
+    clearedCount' = store.clearedCount,
     overflows' = store.overflows,
     nextId' = store.nextId,
   }
 
-  val current: Buffer = { buffer: buffer, cleared: cleared, overflows: overflows, nextId: nextId }
+  val current: Buffer = { buffer: buffer, cleared: cleared, clearedCount: clearedCount, overflows: overflows, nextId: nextId }
 
   action init = all {
     buffer' = [],
     delivered' = [],
     cleared' = Set(),
+    clearedCount' = 0,
     overflows' = 0,
     nextId' = 1,
     requested' = 0,
@@ -141,6 +151,34 @@ module stash_buffer {
 
   action step = any { stash, clear, unstash }
 
+  // Broken buffers the invariant must reject (#1805). They are not steps.
+  // A full buffer that drops the message without the
+  // `StashOverflowException` (StashBufferImpl.scala:74-77).
+  action stashBugDropsOverflow = all {
+    buffer.length() == Capacity,
+    keep({ ...current, nextId: nextId + 1 }),
+    delivered' = delivered,
+    keepCall,
+  }
+
+  // A call that takes the head but hands the next message to the behavior,
+  // so one message is lost and another is both delivered and buffered.
+  action callBugDeliversNext = all {
+    buffer.length() > 1,
+    keep({ ...current, buffer: buffer.tail() }),
+    delivered' = delivered.append(buffer[1]),
+    keepCall,
+  }
+
+  // A call that takes the head without handing it to the behavior
+  // (StashBufferImpl.scala:178-180, 202-208).
+  action callBugLosesTaken = all {
+    buffer.length() > 0,
+    keep({ ...current, buffer: buffer.tail() }),
+    delivered' = delivered,
+    keepCall,
+  }
+
   pure def increasing(ids: List[int]): bool =
     ids.indices().forall(i => i == 0 or ids[i - 1] < ids[i])
 
@@ -148,7 +186,17 @@ module stash_buffer {
   val firstInFirstOut = increasing(delivered) and increasing(buffer)
   val callTakesAtMostItsStartSize = taken <= startSize
   val clearedNeverDelivered = delivered.foldl(true, (ok, id) => ok and not(cleared.contains(id)))
+  // Every id handed out (1 .. nextId - 1) is counted once: in the buffer,
+  // delivered, cleared, or rejected as an overflow.
+  val messagesConserved = buffer.length() + delivered.length() + clearedCount + overflows == nextId - 1
+  // Ids are handed out in increasing order and a call takes the head, so
+  // every delivered id is below every buffered one. With `firstInFirstOut`
+  // no id is both delivered and buffered, and the count above cannot balance
+  // a lost id with a duplicate.
+  val deliveredBeforeBuffered =
+    delivered.length() == 0 or buffer.length() == 0 or delivered[delivered.length() - 1] < buffer.head()
   val invariant = withinCapacity and firstInFirstOut and callTakesAtMostItsStartSize and clearedNeverDelivered
+    and messagesConserved and deliveredBeforeBuffered
 
   // StashBufferSpec "be able to stash while unstashing": the message the
   // behavior stashes again goes to the tail and stays for the next call.
@@ -197,4 +245,26 @@ module stash_buffer {
       .then(call(1, []))
       .then(clear)
       .expect(delivered == [1] and buffer == [] and cleared == Set(2, 3))
+
+  // #1805: a full buffer that drops the message without an overflow loses it.
+  run bugOverflowNotRecordedTest =
+    init
+      .then(stash).then(stash).then(stash)
+      .then(stashBugDropsOverflow)
+      .expect(buffer == [1, 2, 3] and overflows == 0 and not(messagesConserved) and not(invariant))
+
+  // #1805: a call that takes a message without delivering it loses it.
+  run bugUnstashLosesTakenTest =
+    init
+      .then(stash).then(stash)
+      .then(callBugLosesTaken)
+      .expect(buffer == [2] and delivered == [] and not(messagesConserved) and not(invariant))
+
+  // #1805: a call that delivers the next message instead of the head loses
+  // the head and duplicates the next one; the count still balances.
+  run bugUnstashDeliversNextTest =
+    init
+      .then(stash).then(stash)
+      .then(callBugDeliversNext)
+      .expect(buffer == [2] and delivered == [2] and messagesConserved and not(deliveredBeforeBuffered) and not(invariant))
 }

@@ -297,11 +297,15 @@ fn r6_queued_identify_drained_after_poison_pill_replies_none_without_dead_letter
   let dead_letters = system.dead_letters();
   let replies: Arc<Mutex<Vec<(ActorRef, ActorIdentity)>>> = Arc::new(Mutex::new(Vec::new()));
   let replies_inbox = Arc::clone(&replies);
-  let reply_collector = system.function_ref("r6-reply-collector", move |sender: &ActorRef, message: Message| {
-    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
-      replies_inbox.lock().unwrap().push((sender.clone(), identity.clone()));
-    }
-  });
+  let reply_collector =
+    system.function_ref("r6-reply-collector", move |sender: Option<&ActorRef>, message: Message| {
+      if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+        replies_inbox
+          .lock()
+          .unwrap()
+          .push((sender.cloned().expect("an ActorIdentity carries its sender"), identity.clone()));
+      }
+    });
 
   let dead_events: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let dead_inbox = Arc::clone(&dead_events);
@@ -433,11 +437,15 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
   let dead_letters = system.dead_letters();
   let replies: Arc<Mutex<Vec<(ActorRef, ActorIdentity)>>> = Arc::new(Mutex::new(Vec::new()));
   let replies_inbox = Arc::clone(&replies);
-  let reply_collector = witness.function_ref("r9-reply-collector", move |sender: &ActorRef, message: Message| {
-    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
-      replies_inbox.lock().unwrap().push((sender.clone(), identity.clone()));
-    }
-  });
+  let reply_collector =
+    witness.function_ref("r9-reply-collector", move |sender: Option<&ActorRef>, message: Message| {
+      if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+        replies_inbox
+          .lock()
+          .unwrap()
+          .push((sender.cloned().expect("an ActorIdentity carries its sender"), identity.clone()));
+      }
+    });
 
   let dead_events: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let dead_inbox = Arc::clone(&dead_events);
@@ -566,7 +574,7 @@ fn r10_identify_preserves_receive_timeout_and_function_ref_does_not_auto_reply()
   // (b) `FunctionRef` forwards `Identify` straight to its handler without auto-replying.
   let seen_by_fref: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
   let seen_inbox = Arc::clone(&seen_by_fref);
-  let fref = spec.system_mut().function_ref("r10-fref", move |_: &ActorRef, message: Message| {
+  let fref = spec.system_mut().function_ref("r10-fref", move |_: Option<&ActorRef>, message: Message| {
     if let Some(identify) = message.downcast_ref::<Identify>() {
       if let Some(id) = identify.message_id().downcast_ref::<u64>() {
         seen_inbox.lock().unwrap().push(*id);
@@ -609,7 +617,7 @@ fn r11_panicking_function_ref_reply_is_caught_by_supervision_and_guardian_failur
     move || RecordingActor { seen: Arc::clone(&seen) }
   }));
   let sibling = spec.system_mut().actor_of(echo_actor_props());
-  let panicking_sender = spec.system_mut().function_ref("r11-panic-actor", |_: &ActorRef, _: Message| {
+  let panicking_sender = spec.system_mut().function_ref("r11-panic-actor", |_: Option<&ActorRef>, _: Message| {
     panic!("simulated panic in Identify reply FunctionRef");
   });
 
@@ -647,15 +655,20 @@ fn r11_panicking_function_ref_reply_is_caught_by_supervision_and_guardian_failur
   let mut witness = ActorSystem::new("IdentifyR11Witness", Arc::new(ChannelBoundary::new()));
   let user_path = guardian_system.dead_letters().path().parent().with_child("user");
   let user_guardian = guardian_system.resolve_actor_ref(&user_path);
-  let panicking_guardian_sender = guardian_system.function_ref("r11-panic-guardian", |_: &ActorRef, _: Message| {
-    panic!("simulated panic in guardian Identify reply FunctionRef");
-  });
+  let panicking_guardian_sender =
+    guardian_system.function_ref("r11-panic-guardian", |_: Option<&ActorRef>, _: Message| {
+      panic!("simulated panic in guardian Identify reply FunctionRef");
+    });
   let replies = Arc::new(Mutex::new(Vec::new()));
   let reply_sink = Arc::clone(&replies);
-  let after_sender = witness.function_ref("r11-after-guardian", move |sender: &ActorRef, message: Message| {
+  let after_sender = witness.function_ref("r11-after-guardian", move |sender: Option<&ActorRef>, message: Message| {
     if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
       let id = *identity.correlation_id().downcast_ref::<u64>().expect("correlation id is u64");
-      reply_sink.lock().unwrap().push((sender.clone(), id, identity.actor_ref().cloned()));
+      reply_sink.lock().unwrap().push((
+        sender.cloned().expect("an ActorIdentity carries its sender"),
+        id,
+        identity.actor_ref().cloned(),
+      ));
     }
   });
 

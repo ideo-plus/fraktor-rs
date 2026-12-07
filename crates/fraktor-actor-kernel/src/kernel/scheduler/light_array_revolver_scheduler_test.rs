@@ -863,7 +863,7 @@ fn repeating_message_stops_when_receiver_mailbox_is_closed() {
   let dead_letters = Arc::new(AtomicUsize::new(0));
   let probe = system.function_ref("dead-letter-probe", {
     let dead_letters = Arc::clone(&dead_letters);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some() {
         dead_letters.fetch_add(1, Ordering::SeqCst);
       }

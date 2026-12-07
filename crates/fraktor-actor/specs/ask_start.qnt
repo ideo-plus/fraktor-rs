@@ -8,18 +8,25 @@
 // non-positive timeout fails with IllegalArgumentException and sends nothing,
 // and a positive one sends the question and expires with AskTimeoutException
 // when no reply comes (L712-737).
+// An ask through a selection (AskableActorSelection.internalAsk, L455-464)
+// checks the timeout first. A positive one builds a PromiseActorRef, whose
+// scheduleOnce throws IllegalStateException on the stopped scheduler of a
+// terminated system before the question is sent (L728,
+// LightArrayRevolverScheduler.scala L180-186, L225-238). The port refuses the
+// ask with ScheduleError::SchedulerShutDown, as its scheduler does.
 module ask_start {
   type Recipient = Live | Stopped | Empty | DeadLetters
   type Timeout = Zero | Positive
-  type Outcome = NotAsked | Pending | Replied | RecipientTerminated | NotSent | TimedOut
-  type Action = InitLive | InitEmpty | InitDeadLetters | Stop | AskZero | AskPositive | Reply | Expire | Idle
-  type AskState = { recipient: Recipient, outcome: Outcome, delivered: int, deadLetters: int }
+  type Outcome = NotAsked | Pending | Replied | RecipientTerminated | NotSent | TimedOut | Refused
+  type Action = InitLive | InitEmpty | InitDeadLetters | Stop | TerminateSystem | AskZero | AskPositive
+    | SelectZero | SelectPositive | Reply | Expire | Idle
+  type AskState = { recipient: Recipient, systemTerminated: bool, outcome: Outcome, delivered: int, deadLetters: int }
 
   var s: AskState
   var lastAction: Action
 
   action start(recipient: Recipient, label: Action): bool = all {
-    s' = { recipient: recipient, outcome: NotAsked, delivered: 0, deadLetters: 0 },
+    s' = { recipient: recipient, systemTerminated: false, outcome: NotAsked, delivered: 0, deadLetters: 0 },
     lastAction' = label,
   }
 
@@ -38,9 +45,35 @@ module ask_start {
     else if (timeout == Zero) { ...r, outcome: NotSent }
     else { ...r, outcome: Pending, delivered: r.delivered + 1 }
 
+  pure def askSelection(r: AskState, timeout: Timeout): AskState =
+    if (timeout == Zero) { ...r, outcome: NotSent }
+    else if (r.systemTerminated) { ...r, outcome: Refused }
+    else { ...r, outcome: Pending, delivered: r.delivered + 1 }
+
   action stop: bool = all { s.recipient == Live, transition({ ...s, recipient: Stopped }, Stop) }
-  action askZero: bool = all { s.outcome == NotAsked, transition(ask(s, Zero), AskZero) }
-  action askPositive: bool = all { s.outcome == NotAsked, transition(ask(s, Positive), AskPositive) }
+  // The system's termination stops its live recipient. The selection asks
+  // after it name that recipient's path.
+  action terminateSystem: bool = all {
+    s.recipient == Live,
+    s.outcome == NotAsked,
+    transition({ ...s, recipient: Stopped, systemTerminated: true }, TerminateSystem),
+  }
+  action askZero: bool = all { s.outcome == NotAsked, not(s.systemTerminated), transition(ask(s, Zero), AskZero) }
+  action askPositive: bool = all {
+    s.outcome == NotAsked,
+    not(s.systemTerminated),
+    transition(ask(s, Positive), AskPositive),
+  }
+  action selectZero: bool = all {
+    s.outcome == NotAsked,
+    s.recipient == Live or s.systemTerminated,
+    transition(askSelection(s, Zero), SelectZero),
+  }
+  action selectPositive: bool = all {
+    s.outcome == NotAsked,
+    s.recipient == Live or s.systemTerminated,
+    transition(askSelection(s, Positive), SelectPositive),
+  }
   action reply: bool = all { s.outcome == Pending, transition({ ...s, outcome: Replied }, Reply) }
   action expire: bool = all { s.outcome == Pending, transition({ ...s, outcome: TimedOut }, Expire) }
   // A decided ask to a recipient that is no longer live stays as it is.
@@ -49,13 +82,14 @@ module ask_start {
     s.outcome != NotAsked and s.outcome != Pending,
     transition(s, Idle),
   }
-  action step: bool = any { stop, askZero, askPositive, reply, expire, idle }
+  action step: bool = any { stop, terminateSystem, askZero, askPositive, selectZero, selectPositive, reply, expire, idle }
 
   val invariant: bool = all {
     s.delivered + s.deadLetters <= 1,
     s.outcome == NotAsked implies s.delivered + s.deadLetters == 0,
     s.outcome == RecipientTerminated implies s.deadLetters == 1,
     s.outcome == NotSent implies s.delivered + s.deadLetters == 0,
+    s.outcome == Refused implies s.systemTerminated and s.delivered + s.deadLetters == 0,
     Set(Pending, Replied, TimedOut).contains(s.outcome) implies s.delivered == 1,
   }
 
@@ -80,4 +114,16 @@ module ask_start {
   run positiveTimeoutRepliedTest = initLive
     .then(askPositive)
     .then(reply).expect(s.outcome == Replied and s.delivered == 1 and invariant)
+
+  run selectionPositiveRepliedTest = initLive
+    .then(selectPositive).expect(s.outcome == Pending and s.delivered == 1)
+    .then(reply).expect(s.outcome == Replied and invariant)
+
+  run selectionAfterTerminationIsRefusedTest = initLive
+    .then(terminateSystem).expect(s.recipient == Stopped and s.systemTerminated)
+    .then(selectPositive).expect(s.outcome == Refused and s.delivered == 0 and s.deadLetters == 0 and invariant)
+
+  run selectionZeroAfterTerminationIsNotSentTest = initLive
+    .then(terminateSystem)
+    .then(selectZero).expect(s.outcome == NotSent and s.delivered == 0 and s.deadLetters == 0 and invariant)
 }
