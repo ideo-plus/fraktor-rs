@@ -129,3 +129,53 @@ impl ConstArgument {
     *self.braced.lock().unwrap() = value;
   }
 }
+
+pub type Recursive<T = Recursive> = T;
+
+pub struct Looping {
+  looping: Mutex<Recursive>,
+}
+
+impl Looping {
+  pub fn reset(&self, value: Recursive) {
+    *self.looping.lock().unwrap() = value;
+  }
+}
+
+pub type Grow<
+  P0 = u8,
+  P1 = (P0),
+  P2 = (P0, P1),
+  P3 = (P0, P1, P2),
+  P4 = (P0, P1, P2, P3),
+  P5 = (P0, P1, P2, P3, P4),
+  P6 = (P0, P1, P2, P3, P4, P5),
+  P7 = (P0, P1, P2, P3, P4, P5, P6),
+  P8 = (P0, P1, P2, P3, P4, P5, P6, P7),
+  P9 = (P0, P1, P2, P3, P4, P5, P6, P7, P8),
+  P10 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9),
+  P11 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10),
+  P12 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11),
+  P13 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12),
+  P14 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13),
+  P15 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14),
+  P16 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15),
+  P17 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16),
+  P18 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17),
+  P19 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18),
+  P20 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19),
+  P21 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20),
+  P22 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20, P21),
+  P23 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20, P21, P22),
+  P24 = (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20, P21, P22, P23),
+> = P24;
+
+pub struct Grown {
+  grown: Mutex<Grow>,
+}
+
+impl Grown {
+  pub fn reset(&self, value: Grow) {
+    *self.grown.lock().unwrap() = value;
+  }
+}

@@ -113,7 +113,8 @@ fn writes_through_a_method_call_on_a_bound_guard_are_reported() {
 /// 型引数に渡した `dyn`（36）。24 段の別名の連鎖（94）は、別名ごとに一度だけ展開するので時間がかからない。
 /// 107：省いた引数の既定の型 `T = Box<dyn EventSink>`（明示した `Defaulted<u32>` の 111 は報告しない）。
 /// 125・129：const の型引数を先に持つ別名 `Array<const L: usize, T>` の `T` を、裸の `N` と `{ N }` の
-/// どちらでも宣言の位置で引く。
+/// どちらでも宣言の位置で引く。自分を既定の型に持つ別名（141）は既定の型の展開を止め、前の型引数を
+/// すべて並べる既定の型の連鎖（179）は重ねずに読むので、どちらも時間がかからず報告しない。
 #[test]
 fn aliases_are_read_with_their_arguments_in_place() {
   let started = std::time::Instant::now();
