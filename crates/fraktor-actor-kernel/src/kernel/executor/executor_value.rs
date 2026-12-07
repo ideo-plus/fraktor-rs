@@ -2988,7 +2988,9 @@ impl SharedTables {
     loop {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let Some(now) = self.clock_now(clock.as_deref()) else {
-        return false;
+        // Without a clock no armed deadline can be judged, but a discarded
+        // one is cancelled all the same.
+        return self.inner.with(|state| state.discarded_scatter_gather_timeouts.remove(&key));
       };
       let removed = self.inner.with(|state| {
         // Checked in the same section as the armed deadlines, so a

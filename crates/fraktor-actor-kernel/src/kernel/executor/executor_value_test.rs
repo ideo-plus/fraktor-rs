@@ -404,6 +404,53 @@ fn terminating_the_system_drops_an_undue_gather_timeout_and_its_cancel_still_suc
   assert!(!executor.cancel_scatter_gather_timeout(key), "it succeeds once");
 }
 
+/// A boundary that tells the time until it closes, and none after.
+struct ClockUntilClose {
+  transport: ChannelBoundary,
+  closed: AtomicBool,
+}
+
+impl ShardBoundary for ClockUntilClose {
+  fn monotonic_time(&self) -> Option<Duration> {
+    (!self.closed.load(Ordering::Acquire)).then_some(Duration::from_secs(10))
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn close(&self) {
+    self.closed.store(true, Ordering::Release);
+    self.transport.close();
+  }
+}
+
+#[test]
+fn a_discarded_gather_timeout_is_cancelled_without_a_clock() {
+  let boundary = Arc::new(ClockUntilClose { transport: ChannelBoundary::new(), closed: AtomicBool::new(false) });
+  let address = crate::kernel::address::Address::new("pekko", "ClockUntilClose");
+  let root = crate::kernel::actor_path::RootActorPath::new(address);
+  let executor = Executor::new(ActorPath::from_root(root), boundary.clone());
+  let key = executor.arm_scatter_gather_timeout(Duration::from_secs(5), Box::new(|| {})).expect("gather timer starts");
+
+  executor.stop_all();
+  assert!(boundary.monotonic_time().is_none(), "the closed boundary tells no time");
+
+  assert!(executor.cancel_scatter_gather_timeout(key), "cancelling the discarded deadline needs no clock");
+}
+
 #[test]
 fn replying_to_a_gather_cancels_its_timeout_after_the_clock_moves_either_way() {
   use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
