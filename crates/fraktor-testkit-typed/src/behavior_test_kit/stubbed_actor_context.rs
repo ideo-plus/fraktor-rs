@@ -17,7 +17,7 @@
 //! The actor context of a synchronous test.
 
 use std::{
-  any::Any,
+  any::{type_name, Any},
   collections::{BTreeMap, VecDeque},
   convert::Infallible,
 };
@@ -75,7 +75,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Creates the context of the actor whose own inbox is `self_inbox`.
   pub(crate) fn with_inbox(self_inbox: TestInbox<T>) -> Self {
-    let dead_letters = TestInbox::at(Self::system_root().with_child("deadLetters"), next_uid());
+    let dead_letters = TestInbox::at(Self::dead_letters_path(), next_uid());
     Self {
       self_inbox,
       dead_letters,
@@ -90,6 +90,11 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Returns the path of the user guardian of the stubbed system.
   pub(crate) fn user_guardian() -> ActorPath {
     Self::system_root().with_child("user")
+  }
+
+  /// Returns the path of the dead letters of the stubbed system.
+  pub(crate) fn dead_letters_path() -> ActorPath {
+    Self::system_root().with_child("deadLetters")
   }
 
   fn system_root() -> RootActorPath {
@@ -133,8 +138,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Returns the inbox of `child`, a child this context spawned.
   ///
-  /// Mirrors `StubbedActorContext.childInbox(ref)`. The child's behavior
-  /// starts on the first read of the child.
+  /// Mirrors `StubbedActorContext.childInbox(ref)`. The child started when it
+  /// was spawned.
   ///
   /// # Panics
   ///
@@ -147,8 +152,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Returns the inbox of the child named `name`, when this context spawned
   /// one.
   ///
-  /// Mirrors `StubbedActorContext.childInbox(name)`. The child's behavior
-  /// starts on the first read of the child.
+  /// Mirrors `StubbedActorContext.childInbox(name)`. The child started when it
+  /// was spawned.
   ///
   /// # Panics
   ///
@@ -159,8 +164,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Returns the test kit of `child`, a child this context spawned.
   ///
-  /// Mirrors `StubbedActorContext.childTestKit`. The child's behavior starts
-  /// on the first read of the child.
+  /// Mirrors `StubbedActorContext.childTestKit`. The child started when it
+  /// was spawned; its test kit takes over what it did while it started.
   ///
   /// # Panics
   ///
@@ -186,10 +191,47 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     self.children.keys().map(String::as_str).collect()
   }
 
+  /// Records that the behavior watches `other`, to be sent `message`, without
+  /// asking for the message type's equality.
+  ///
+  /// A child that starts records its `watchWith` with the message boxed.
+  pub(crate) fn record_watched_with(&mut self, other: &ActorRef<Infallible>, message: T) {
+    self.effects.push_back(Effect::WatchedWith(other.clone(), message));
+  }
+
   fn next_anonymous_name(&mut self) -> String {
     let name = base64(self.anonymous_children);
     self.anonymous_children += 1;
     name
+  }
+}
+
+impl StubbedActorContext<Box<dyn Any + Send>> {
+  /// Returns this context of a child that started, typed with the child's
+  /// message type `U`, whose own messages and dead letters are read through
+  /// `self_inbox` and `dead_letters`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when a message the child recorded is not of type `U`.
+  pub(crate) fn into_typed<U: Send + 'static>(
+    self,
+    self_inbox: TestInbox<U>,
+    dead_letters: TestInbox<U>,
+  ) -> StubbedActorContext<U> {
+    let typed = |message: Box<dyn Any + Send>| match message.downcast::<U>() {
+      | Ok(message) => *message,
+      | Err(_) => panic!("{:?} does not take messages of {}", self_inbox.actor_ref(), type_name::<U>()),
+    };
+    StubbedActorContext {
+      unhandled: self.unhandled.into_iter().map(&typed).collect(),
+      effects: self.effects.into_iter().map(|effect| effect.map_message(&typed)).collect(),
+      self_inbox,
+      dead_letters,
+      current: None,
+      children: self.children,
+      anonymous_children: self.anonymous_children,
+    }
   }
 }
 

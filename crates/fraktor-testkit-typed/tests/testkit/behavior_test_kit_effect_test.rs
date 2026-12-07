@@ -123,3 +123,34 @@ fn anonymous_children_are_named_as_pekko_names_them() {
   assert_eq!(names.get(63).map(String::as_str), Some("$~"));
   assert_eq!(names.get(64).map(String::as_str), Some("$ab"));
 }
+
+// What a child does while it starts at its spawn (#1361) is what its test kit
+// shows when the test reads it: the messages it sent itself, its own children
+// and their effects, and the messages it left for the dead letters.
+#[test]
+fn the_test_kit_of_a_child_takes_over_what_the_child_did_while_it_started() {
+  let grandchild = child();
+  let starting = Behaviors::setup({
+    let grandchild = grandchild.clone();
+    move |context| {
+      context.self_ref().tell("to myself".to_owned());
+      context.spawn(grandchild.clone(), "grandchild");
+      context.send_to_dead_letters("lost".to_owned());
+      Behaviors::receive_message(|_: String| Behaviors::same())
+    }
+  });
+  let spawned = TestInbox::<ActorRef<String>>::new();
+  let spawned_ref = spawned.actor_ref().clone();
+  let parent = Behaviors::receive(move |context, ()| {
+    spawned_ref.tell(context.spawn(starting.clone(), "starting"));
+    Behaviors::same()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  testkit.run(());
+
+  let child_ref = spawned.receive_message();
+  let kit = testkit.child_test_kit(&child_ref);
+  kit.expect_effect(&Effect::Spawned(Spawned::new(grandchild, "grandchild")));
+  assert_eq!(kit.self_inbox().receive_all(), vec!["to myself".to_owned()]);
+  assert_eq!(kit.context_mut().dead_letters().receive_all(), vec!["lost".to_owned()]);
+}

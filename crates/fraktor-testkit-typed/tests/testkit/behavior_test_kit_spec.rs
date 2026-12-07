@@ -328,8 +328,7 @@ fn stubbed_actor_context_must_propagate_child_start_panic_on_spawn() {
   let result = panic::catch_unwind(AssertUnwindSafe(|| {
     testkit.run(());
   }));
-  let payload = result.expect_err(
-    "child start panic must fail the parent's spawn immediately (StubbedActorContext.scala:121-129)",
-  );
+  let payload =
+    result.expect_err("child start panic must fail the parent's spawn immediately (StubbedActorContext.scala:121-129)");
   assert!(panic_message(payload.as_ref()).contains("child setup boom"));
 }

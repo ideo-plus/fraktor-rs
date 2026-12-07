@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2014-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+//! A context whose messages are erased, for starting a child of an unknown
+//! message type.
+
+use alloc::{boxed::Box, vec::Vec};
+use core::{any::Any, convert::Infallible};
+
+use crate::{actor_ref::ActorRef, context::ChildBehavior};
+
+/// The context of an actor whose message type the context does not know.
+///
+/// A context that spawns a child through
+/// [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
+/// gets the child's behavior with its message type erased. To start the child
+/// at once, as Pekko's `StubbedActorContext.spawn` does
+/// (`StubbedActorContext.scala:115-129`), the context gives the child this
+/// context, and [`ChildBehavior::start`] shows it to the child's behavior as
+/// its typed [`ActorContext`](crate::context::ActorContext).
+///
+/// The operations are those of
+/// [`ActorContext`](crate::context::ActorContext) with the messages of the
+/// actor boxed. The behavior's current behavior is not asked for: a child
+/// that starts runs no behavior yet.
+pub trait ErasedActorContext {
+  /// Returns the reference of the actor, whose messages are boxed.
+  fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Records that the behavior left `message` unhandled.
+  fn on_unhandled(&mut self, message: Box<dyn Any + Send>);
+
+  /// Sends `message` to the dead letters.
+  fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>);
+
+  /// Returns the children of the actor, ordered by name.
+  fn children(&self) -> Vec<ActorRef<Infallible>>;
+
+  /// Returns the child named `name`, if the actor has one.
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>>;
+
+  /// Spawns a child, as
+  /// [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
+  /// does.
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Stops `child`, as
+  /// [`ActorContext::stop_child`](crate::context::ActorContext::stop_child)
+  /// does.
+  fn stop_child(&mut self, child: &ActorRef<Infallible>);
+
+  /// Watches `other`.
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>);
+
+  /// Stops watching `other`.
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>);
+
+  /// Watches `other`, to be sent the boxed `message` when it stops.
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>);
+}
