@@ -19,8 +19,14 @@
 
 use std::{
   panic::{catch_unwind, AssertUnwindSafe},
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+  },
   time::{Duration, Instant},
 };
+
+use fraktor_actor_typed::behavior::Behaviors;
 
 use super::TestProbe;
 use crate::{actor_test_kit::ActorTestKit, test_kit_settings::TestKitSettings, FishingOutcome};
@@ -157,4 +163,55 @@ fn fishing_collects_only_what_the_fisher_keeps() {
   });
 
   assert_eq!(result, vec![1, 3, 4]);
+}
+
+#[test]
+#[should_panic(expected = "required min time")]
+fn a_within_panics_when_the_enclosing_one_has_already_run_out() {
+  let kit = ActorTestKit::new("TestProbeValueWithinExpired");
+  let probe = probe(&kit);
+
+  probe.within_max(Duration::from_millis(10), || {
+    probe.expect_no_message_within(Duration::from_millis(30));
+    probe.within_max(Duration::from_secs(1), || probe.expect_no_message_within(Duration::from_millis(1)));
+  });
+}
+
+#[test]
+fn fishing_times_out_while_an_actor_keeps_sending() {
+  let kit = ActorTestKit::new("TestProbeValueFishEndless");
+  let probe = probe(&kit);
+  let target = probe.actor_ref().clone();
+  let sender = kit.spawn(Behaviors::receive(move |context, n: u32| {
+    target.tell(n);
+    context.self_ref().tell(n.wrapping_add(1));
+    Behaviors::same()
+  }));
+  sender.tell(0);
+  let started = Instant::now();
+
+  let failure = catch_unwind(AssertUnwindSafe(|| {
+    probe.fish_for_message(Duration::from_millis(100), "", |_| FishingOutcome::Continue)
+  }))
+  .expect_err("fishing completed although the fisher never completes");
+
+  assert!(panic_text(failure.as_ref()).contains("during fishForMessage"));
+  assert!(started.elapsed() < Duration::from_secs(3), "fishing ran {:?} past its 100ms", started.elapsed());
+}
+
+#[test]
+fn a_short_await_assert_delivers_the_messages_of_the_system() {
+  let kit = ActorTestKit::new("TestProbeValueAwaitAssertShort");
+  let probe = probe(&kit);
+  let received = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&received);
+  let actor = kit.spawn(Behaviors::receive_message(move |_: u32| {
+    flag.store(true, Ordering::SeqCst);
+    Behaviors::same()
+  }));
+  actor.tell(1);
+
+  probe.await_assert(Duration::from_millis(50), Duration::from_millis(100), || {
+    assert!(received.load(Ordering::SeqCst), "the actor has not run yet");
+  });
 }

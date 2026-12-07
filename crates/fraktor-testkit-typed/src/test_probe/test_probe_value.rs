@@ -365,7 +365,13 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Mirrors `TestProbeImpl.within_internal`, with `max` already dilated.
   fn within_for<T>(&self, min: Duration, max: Duration, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
-    let rem = self.within_end().map(|end| end.saturating_duration_since(start));
+    let end = self.within_end();
+    if let Some(end) = end {
+      // The original's `end - start` goes negative once the enclosing block
+      // has run out, and then fails even a `min` of zero.
+      assert!(end >= start, "required min time {min:?} not possible, only -{:?} left", start - end);
+    }
+    let rem = end.map(|end| end - start);
     if let Some(rem) = rem {
       assert!(rem >= min, "required min time {min:?} not possible, only {rem:?} left");
     }
@@ -438,7 +444,11 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
     let mut seen = Vec::new();
     loop {
       let start = Instant::now();
-      let Some(message) = self.receive_one(timeout) else {
+      // Once the time is up the original only polls what is already queued
+      // (`receiveOne_internal` with a non-positive time), so fishing ends when
+      // the queue runs dry even while actors keep sending.
+      let received = if timeout.is_zero() { self.poll_one() } else { self.receive_one(timeout) };
+      let Some(message) = received else {
         panic!("timeout ({max:?}) during fishForMessage, seen messages {seen:?}, hint: {hint}");
       };
       match fisher(&message, &seen) {
@@ -502,7 +512,11 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
       match catch_unwind(AssertUnwindSafe(&mut assertion)) {
         | Ok(value) => return value,
         | Err(failure) => {
-          if Instant::now() + pause >= stop {
+          // The original gives up before a sleep that would pass `stop`, as its
+          // actors have run on other threads meanwhile. Here they run only
+          // while the probe drives them, so the probe drives them until `stop`
+          // and tries once more before it gives up.
+          if Instant::now() >= stop {
             resume_unwind(failure);
           }
           self.driver.run_until(pause, || false);
@@ -524,6 +538,15 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
       panic!("Received unexpected message {message:?}");
     }
     self.last_was_no_message.store(true, Ordering::Relaxed);
+  }
+
+  /// Takes the next queued message without delivering any.
+  ///
+  /// Mirrors `TestProbeImpl.receiveOne_internal(Duration.Zero)`.
+  fn poll_one(&self) -> Option<M> {
+    let message = lock(&self.queue).pop_front();
+    self.last_was_no_message.store(false, Ordering::Relaxed);
+    message
   }
 
   /// Takes the next message, waiting for at most `max`.
