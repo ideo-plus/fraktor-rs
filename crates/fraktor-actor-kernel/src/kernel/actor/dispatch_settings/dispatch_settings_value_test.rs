@@ -50,6 +50,37 @@ fn undefined_names_resolve_to_none_not_an_error() {
 }
 
 #[test]
+fn bounded_capacity_names_resolve_to_a_bounded_mailbox_of_that_capacity() {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(30, 40));
+  for (name, capacity) in [("bounded-capacity:1", 1), ("bounded-capacity:+7", 7), ("bounded-capacity:5:9", 5)] {
+    assert_eq!(
+      settings.resolve_mailbox(name),
+      Ok(Some(MailboxDefinition::new(Some(limited(capacity)), None))),
+      "{name}"
+    );
+    assert_eq!(settings.mailbox_kind(name).map(MailboxKind::semantics), Some(MailboxSemantics::Bounded), "{name}");
+  }
+}
+
+#[test]
+fn malformed_bounded_capacity_names_are_undefined() {
+  let settings = DispatchSettings::new();
+  for name in [
+    "bounded-capacity:",
+    "bounded-capacity:x",
+    "bounded-capacity: 3",
+    "bounded-capacity:-1",
+    "bounded-capacity:0",
+    "bounded-capacity:2147483648",
+    "bounded",
+  ] {
+    assert_eq!(settings.resolve_mailbox(name), Ok(None), "{name}");
+    assert_eq!(settings.mailbox_kind(name).map(MailboxKind::semantics), None, "{name}");
+  }
+}
+
+#[test]
 fn builtin_mailbox_definitions_include_special_queue_names() {
   let settings = DispatchSettings::new();
   let default_bound = Some(limited(1000));

@@ -1,0 +1,11 @@
+{
+  "spec": "crates/fraktor-actor/specs/restart_window.qnt",
+  "source": "crates/fraktor-actor-kernel/src/kernel/supervision/restart_window_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "kernel-no-std",
+  "step": "kernel unit tests with the blocking waits (#950)",
+  "generator": "scripts/quint_run_fixtures.py",
+  "fixture": "crates/fraktor-actor/tests/restart_window_strict_window_boundary_traces.json",
+  "test": "kernel_crate::kernel::supervision::restart_history::tests::restart_window_mbt_test::restart_window_rejects_each_broken_mode"
+}

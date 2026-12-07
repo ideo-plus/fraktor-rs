@@ -43,6 +43,8 @@ impl<'a, T> LentMessage<'a, T> {
 
 impl<T> Drop for LentMessage<'_, T> {
   fn drop(&mut self) {
-    self.envelope.put_back(self.message.take());
+    if let Some(message) = self.message.take() {
+      self.envelope.put_back(Some(message));
+    }
   }
 }

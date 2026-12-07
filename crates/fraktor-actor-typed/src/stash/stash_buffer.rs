@@ -153,7 +153,7 @@ impl<T: 'static> StashBuffer<T> {
     match taken {
       | Some(message) => {
         let lent = StashLoan { buffer: self, key, message: Some(message) };
-        Some(lent.message().clone())
+        lent.message().cloned()
       },
       | None => panic_lent_out(0),
     }
@@ -189,7 +189,7 @@ impl<T: 'static> StashBuffer<T> {
     keys
       .into_iter()
       .enumerate()
-      .any(|(position, key)| self.lend(key, position).is_some_and(|lent| predicate(lent.message())))
+      .any(|(position, key)| self.lend(key, position).is_some_and(|lent| lent.message().is_some_and(&mut predicate)))
   }
 
   /// Lets `behavior` handle every message the buffer holds now, oldest first,
@@ -229,9 +229,12 @@ impl<T: 'static> StashBuffer<T> {
   /// # Panics
   ///
   /// Panics when `behavior` starts as `unhandled`, and with the panic of a
-  /// behavior that fails. Panics when the head is lent out to a read of the
-  /// buffer, such as a `for_each` that this call runs in; the head then stays
-  /// in the buffer, as [`Self::exists`] says.
+  /// behavior that fails. The actor then keeps the behavior that handled the
+  /// message that failed, or the one an unstash further out kept, and sends
+  /// it `PreRestart` or `PostStop`, as Pekko's `UnstashException` does.
+  /// Panics when the head is lent out to a read of the buffer, such as a
+  /// `for_each` that this call runs in; the head then stays in the buffer, as
+  /// [`Self::exists`] says.
   pub fn unstash(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -288,7 +291,11 @@ impl<T: 'static> StashBuffer<T> {
       };
       remaining -= 1;
       let message = wrap(stashed);
+      let kept = ctx.keep_behavior_on_failure(&started);
       let result = started.interpret_message(ctx, message.clone());
+      if kept {
+        ctx.forget_behavior_on_failure();
+      }
       let next = if result.is_same() {
         started.clone()
       } else if result.is_unhandled() {
@@ -429,11 +436,8 @@ struct StashLoan<'a, T: 'static> {
 }
 
 impl<T: 'static> StashLoan<'_, T> {
-  fn message(&self) -> &T {
-    match &self.message {
-      | Some(message) => message,
-      | None => unreachable!("a loan holds its message until it is dropped"),
-    }
+  fn message(&self) -> Option<&T> {
+    self.message.as_ref()
   }
 }
 

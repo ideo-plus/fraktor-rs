@@ -23,6 +23,21 @@ pub struct CountProblems {
 }
 
 impl CountProblems {
+  /// `rollup.count_problems` is empty (#1610): a green node meets the count
+  /// rules `_check_counts` holds it to, without the ledger equation.
+  pub fn green_counts_clean(node: NodeFacts) -> bool {
+    match node.status {
+      | Status::Green => {
+        let cases = match node.cases {
+          | Some(cases) => cases,
+          | None => CaseFacts::empty(),
+        };
+        green_problems(cases, node.carried_cases).is_clean()
+      },
+      | _ => true,
+    }
+  }
+
   /// `_check_counts(node, cases, computed, None, ..., carried_count, candidate=False, unstarted)`.
   /// `computed` is the ported count the ledger equation gives, `None` when it
   /// cannot be computed.
@@ -69,6 +84,15 @@ struct GreenProblems {
 }
 
 impl GreenProblems {
+  fn is_clean(self) -> bool {
+    !self.needs_integers
+      && !self.passing_differs
+      && !self.excluded_unapproved
+      && !self.not_built_unapproved
+      && !self.sum_mismatch
+      && !self.below_carried
+  }
+
   fn clean() -> GreenProblems {
     GreenProblems {
       needs_integers:       false,
