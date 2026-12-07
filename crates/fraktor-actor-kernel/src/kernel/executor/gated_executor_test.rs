@@ -280,7 +280,7 @@ fn a_driver_keeps_waiting_while_calling_thread_runs_follow_each_other() {
     let stop = Arc::clone(&stop);
     thread::spawn(move || {
       while !stop.load(std::sync::atomic::Ordering::Acquire) {
-        drop(Executor::try_lend_calling_thread(&gate, |_| core::hint::spin_loop()));
+        Executor::try_lend_calling_thread(&gate, |_| core::hint::spin_loop());
       }
     })
   };
