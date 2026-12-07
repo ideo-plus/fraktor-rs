@@ -270,10 +270,8 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
       }
       if completion.won {
         let mapper = Arc::clone(&mapper_for_reply);
-        self_for_reply.tell(
-          AdaptMessage::completing_ask(move || mapper(Ok(payload)), completion.reply),
-          no_sender_reply.clone(),
-        );
+        self_for_reply
+          .tell(AdaptMessage::completing_ask(move || mapper(Ok(payload)), completion.reply), no_sender_reply.clone());
       }
     });
     slot.lock().set_reply(reply_func.clone());

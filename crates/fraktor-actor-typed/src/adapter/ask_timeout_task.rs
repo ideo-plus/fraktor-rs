@@ -36,10 +36,7 @@ pub(crate) struct AskTimeoutTask {
 
 impl AskTimeoutTask {
   /// Creates a timeout task guarded by `slot`.
-  pub(crate) fn new(
-    slot: Arc<Mutex<AskSlot>>,
-    on_timeout: impl FnOnce(Option<FunctionRef>) + Send + 'static,
-  ) -> Self {
+  pub(crate) fn new(slot: Arc<Mutex<AskSlot>>, on_timeout: impl FnOnce(Option<FunctionRef>) + Send + 'static) -> Self {
     Self { slot, on_timeout: Mutex::new(Some(Box::new(on_timeout))) }
   }
 }
