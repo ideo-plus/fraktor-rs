@@ -20,9 +20,11 @@
 mod backing_queue;
 mod blocking_queue;
 mod drain_target;
+mod priority_backing_queue;
 mod snapshot_iterator;
 
 pub use backing_queue::BackingQueue;
 pub use blocking_queue::BoundedBlockingQueue;
 pub use drain_target::DrainTarget;
+pub use priority_backing_queue::PriorityBackingQueue;
 pub use snapshot_iterator::BoundedBlockingQueueIterator;

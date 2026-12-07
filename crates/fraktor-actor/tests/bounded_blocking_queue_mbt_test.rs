@@ -32,12 +32,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-// The bundle defines the execution host the kernel links against.
-use fraktor_actor as _;
+use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::CondvarQueueCondition;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::bounded_blocking_queue::BoundedBlockingQueue;
+use fraktor_actor_kernel::kernel::dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue};
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
-use fraktor_actor_port::{ConditionTicket, QueueCondition};
+use fraktor_actor_port::{ConditionTicket, QueueCondition, QueueConditionFactory};
 use serde::Deserialize;
 
 const CAPACITY: usize = 2;
@@ -301,8 +306,33 @@ impl Drop for World {
   }
 }
 
+// What a replay drives: the queue itself, or a mailbox's queue through the
+// mailbox's protocol.
+trait Replayed {
+  fn apply(&mut self, action: &str);
+  fn settle(&mut self) -> bool;
+  fn observe(&self) -> Observed;
+}
+
+impl Replayed for World {
+  fn apply(&mut self, action: &str) {
+    World::apply(self, action);
+  }
+
+  fn settle(&mut self) -> bool {
+    World::settle(self)
+  }
+
+  fn observe(&self) -> Observed {
+    World::observe(self)
+  }
+}
+
 fn replay(rows: &[Row]) -> Result<(), Departure> {
-  let mut world = World::new();
+  replay_on(rows, World::new())
+}
+
+fn replay_on(rows: &[Row], mut world: impl Replayed) -> Result<(), Departure> {
   for (index, row) in rows.iter().enumerate() {
     world.apply(&row.action);
     if !row.settled() {
@@ -322,6 +352,217 @@ fn replay(rows: &[Row]) -> Result<(), Departure> {
     }
   }
   Ok(())
+}
+
+// --- The same runs through the protocol of a mailbox (#1385) ---
+//
+// `BoundedPriorityQueue` is the queue of `BoundedPriorityMailbox`. A mailbox
+// offers inside its gate with `enqueue`, waits for room outside it with
+// `wait_for_room`, and offers again; it takes with `dequeue`, and closes with
+// `drain` and then `wake_waiting_senders`. The replay drives those calls: a
+// `put` is a sender that offers until the queue takes its envelope, a `take`
+// and a `poll` are a `dequeue`, and a `clear` is a `drain` and a wake. A
+// mailbox's consumer never waits for a message, so the replay takes only the
+// runs in which no taker waits. Each envelope carries its value as its
+// priority: the values rise along a run, so the priority order is the order
+// of arrival, and `classify` reads a value back.
+
+const MAILBOX_RUNS: [&str; 7] = [
+  "putThenTakeTest",
+  "putBlocksUntilTakeTest",
+  "offerRefusesWhenFullTest",
+  "pollWakesPutterTest",
+  "wokenPutterChecksAgainTest",
+  "clearWakesPutterTest",
+  "puttersWakeInEnrolmentOrderTest",
+];
+// Longer than any run waits, so that a sender never gives up.
+const PUSH_TIME_OUT: Duration = Duration::from_secs(30);
+
+// Hands the queue its two conditions, notEmpty first, as the queue asks for
+// them.
+struct HandedConditions(Mutex<VecDeque<Arc<CountingCondition>>>);
+
+impl QueueConditionFactory for HandedConditions {
+  fn new_condition(&self) -> Box<dyn QueueCondition> {
+    Box::new(Shared(self.0.lock().unwrap().pop_front().expect("the queue asks for two conditions")))
+  }
+}
+
+fn value_priority(message: &Message) -> MessagePriority {
+  let value = message.downcast_ref::<i64>().expect("an i64 value");
+  MessagePriority::new(i32::try_from(*value).expect("a small value"))
+}
+
+fn value_of(queue: &BoundedPriorityQueue, envelope: Envelope) -> (i64, Envelope) {
+  let classified = queue.classify(envelope);
+  (i64::from(classified.priority().rank()), classified.into_envelope())
+}
+
+// Envelopes to an actor that does not exist, from a system whose boundary
+// hands them back.
+struct Envelopes {
+  system: ActorSystem,
+  boundary: Arc<ChannelBoundary>,
+  recipient: ActorRef,
+}
+
+impl Envelopes {
+  fn new() -> Self {
+    let boundary = Arc::new(ChannelBoundary::new());
+    let system = ActorSystem::new("BoundedPriorityQueueMbt", boundary.clone());
+    let path = ActorPath::from_string("pekko://BoundedPriorityQueueMbt/user/missing").expect("a local path");
+    let recipient = system.resolve_actor_ref(&path);
+    Self { system, boundary, recipient }
+  }
+
+  fn envelope(&self, value: i64) -> Envelope {
+    self.recipient.tell(value, self.system.dead_letters());
+    self.boundary.poll().expect("tell posted the envelope")
+  }
+}
+
+// A sender of a mailbox: offers, and waits for room while the queue refuses.
+fn send(queue: &BoundedPriorityQueue, mut envelope: Envelope) {
+  let mut spent = Duration::ZERO;
+  loop {
+    match queue.enqueue(envelope) {
+      | Ok(()) => return,
+      | Err(refused) => envelope = refused,
+    }
+    assert!(queue.wait_for_room(&mut spent), "the sender waited out its push time-out");
+  }
+}
+
+struct MailboxWorld {
+  envelopes: Envelopes,
+  queue: Arc<BoundedPriorityQueue>,
+  not_full: Arc<CountingCondition>,
+  putters: Vec<(i64, JoinHandle<()>)>,
+  received: BTreeMap<i64, i64>,
+  next_value: i64,
+  next_taker: i64,
+  last_polled: i64,
+  last_offer_accepted: bool,
+}
+
+impl MailboxWorld {
+  fn new() -> Self {
+    let not_empty = Arc::new(CountingCondition::default());
+    let not_full = Arc::new(CountingCondition::default());
+    let conditions = HandedConditions(Mutex::new(VecDeque::from([not_empty, Arc::clone(&not_full)])));
+    let queue = BoundedPriorityQueue::new(value_priority, CAPACITY, PUSH_TIME_OUT, &SpinLockFactory, &conditions);
+    Self {
+      envelopes: Envelopes::new(),
+      queue: Arc::new(queue),
+      not_full,
+      putters: Vec::new(),
+      received: BTreeMap::new(),
+      next_value: 0,
+      next_taker: 0,
+      last_polled: -1,
+      last_offer_accepted: false,
+    }
+  }
+
+  fn dequeue(&self) -> Option<i64> {
+    self.queue.dequeue().map(|envelope| value_of(&self.queue, envelope).0)
+  }
+
+  fn settled(&mut self) -> bool {
+    let (done, waiting): (Vec<_>, Vec<_>) = self.putters.drain(..).partition(|(_, handle)| handle.is_finished());
+    self.putters = waiting;
+    for (_, handle) in done {
+      handle.join().expect("a sender returned");
+    }
+    self.putters.len() == self.not_full.waiting()
+  }
+}
+
+impl Replayed for MailboxWorld {
+  fn apply(&mut self, action: &str) {
+    match action {
+      | "init" | "wakePutter" => {},
+      | "putElement" => {
+        let value = self.next_value;
+        self.next_value += 1;
+        let envelope = self.envelopes.envelope(value);
+        let queue = Arc::clone(&self.queue);
+        self.putters.push((value, thread::spawn(move || send(&queue, envelope))));
+      },
+      | "takeElement" => {
+        let taker = self.next_taker;
+        self.next_taker += 1;
+        let value = self.dequeue().expect("the mailbox's consumer never waits for a message");
+        self.received.insert(taker, value);
+      },
+      | "offer" => {
+        let value = self.next_value;
+        self.next_value += 1;
+        self.last_offer_accepted = self.queue.enqueue(self.envelopes.envelope(value)).is_ok();
+      },
+      | "pollElement" => self.last_polled = self.dequeue().unwrap_or(-1),
+      | "clear" => {
+        drop(self.queue.drain());
+        self.queue.wake_waiting_senders();
+      },
+      | "signalNotFullFromOutside" => {
+        assert!(self.putters.len() <= 1, "a wake of every sender stands for a signal only with one waiting");
+        self.queue.wake_waiting_senders();
+      },
+      | other => panic!("the mailbox replay has no call for `{other}`"),
+    }
+  }
+
+  fn settle(&mut self) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    while Instant::now() < deadline {
+      if self.settled() {
+        return true;
+      }
+      thread::sleep(Duration::from_millis(1));
+    }
+    false
+  }
+
+  // Reads the queue by draining it and offering the envelopes back, in the
+  // order `dequeue` gives them. No sender waits for room at the moment
+  // unless the queue is full, and the offers fill it as it was.
+  fn observe(&self) -> Observed {
+    let mut queue = Vec::new();
+    for envelope in self.queue.drain() {
+      let (value, envelope) = value_of(&self.queue, envelope);
+      queue.push(value);
+      assert!(self.queue.enqueue(envelope).is_ok(), "the drained envelope fits again");
+    }
+    let mut parked_putters: Vec<i64> = self.putters.iter().map(|(value, _)| *value).collect();
+    parked_putters.sort_unstable();
+    Observed {
+      queue,
+      parked_putters,
+      parked_takers: Vec::new(),
+      received: self.received.clone(),
+      last_polled: self.last_polled,
+      last_offer_accepted: self.last_offer_accepted,
+    }
+  }
+}
+
+impl Drop for MailboxWorld {
+  // Lets every waiting sender return, so that no thread outlives the run.
+  fn drop(&mut self) {
+    let deadline = Instant::now() + SETTLE;
+    while !self.putters.is_empty() && Instant::now() < deadline {
+      drop(self.queue.drain());
+      self.queue.wake_waiting_senders();
+      self.settled();
+      thread::sleep(Duration::from_millis(1));
+    }
+  }
+}
+
+fn mailbox_runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
+  runs(json).into_iter().filter(|(name, _)| MAILBOX_RUNS.contains(name)).collect()
 }
 
 // The runs of a fixture; a mutant keeps only the runs it changes.
@@ -387,6 +628,36 @@ fn bounded_blocking_queue_rejects_each_mutant() {
         | Err(Departure::State { .. }) => {},
         | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure}"),
         | Ok(()) => panic!("{mutant} {run}: the queue follows the mutant"),
+      }
+    }
+  }
+}
+
+#[test]
+fn bounded_priority_queue_replays_the_runs_through_the_mailbox_protocol() {
+  let runs = mailbox_runs(include_str!("bounded_blocking_queue_traces.json"));
+  assert_eq!(runs.len(), MAILBOX_RUNS.len(), "the fixture holds every run the mailbox replays");
+  for (run, rows) in runs {
+    if let Err(departure) = replay_on(&rows, MailboxWorld::new()) {
+      panic!("{run}: {departure}");
+    }
+  }
+}
+
+#[test]
+fn bounded_priority_queue_rejects_each_mutant_through_the_mailbox_protocol() {
+  for (mutant, json) in [
+    ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
+    ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
+    ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
+  ] {
+    let runs = mailbox_runs(json);
+    assert!(!runs.is_empty(), "{mutant}: the fixture holds runs the mailbox replays");
+    for (run, rows) in runs {
+      match replay_on(&rows, MailboxWorld::new()) {
+        | Err(Departure::State { .. }) => {},
+        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure}"),
+        | Ok(()) => panic!("{mutant} {run}: the mailbox's queue follows the mutant"),
       }
     }
   }

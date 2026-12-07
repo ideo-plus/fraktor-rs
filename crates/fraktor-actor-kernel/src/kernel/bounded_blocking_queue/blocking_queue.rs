@@ -453,6 +453,41 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
     BoundedBlockingQueueIterator::new(self, self.to_vec())
   }
 
+  /// Waits for room for at most `timeout` without adding anything, and
+  /// returns what is left of `timeout`; it returns `timeout` at once when the
+  /// queue has room. This is the wait of `offer(e, timeout, unit)` without
+  /// its insert, for a mailbox that offers inside its gate and waits outside
+  /// it (`MessageQueue::wait_for_room`).
+  pub(crate) fn wait_for_room(&self, timeout: Duration) -> Duration {
+    let held = self.hold();
+    if held.get().size() < self.max_capacity || timeout.is_zero() {
+      return timeout;
+    }
+    let ticket = self.not_full.enroll();
+    drop(held);
+    self.not_full.await_signal_for(ticket, timeout)
+  }
+
+  /// Wakes every caller waiting for room (`notFull.signalAll()`), for a
+  /// mailbox that drained the queue inside its gate and wakes the senders
+  /// once it has left it.
+  pub(crate) fn wake_all_waiting_for_room(&self) {
+    let _held = self.hold();
+    self.not_full.signal_all();
+  }
+
+  /// Takes every element, head first, without waking the callers waiting for
+  /// room: a mailbox wakes them by [`wake_all_waiting_for_room`](Self::wake_all_waiting_for_room)
+  /// after it has left its gate.
+  pub(crate) fn take_all(&self) -> Vec<E> {
+    let mut held = self.hold();
+    let mut taken = Vec::with_capacity(held.get().size());
+    while let Some(element) = held.get_mut().poll() {
+      taken.push(element);
+    }
+    taken
+  }
+
   /// Removes the first element equal to `target`, and wakes a caller waiting
   /// for room when it found one: the body of the iterator's `remove`.
   pub(super) fn remove_iterated(&self, target: &E)
