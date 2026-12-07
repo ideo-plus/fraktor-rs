@@ -85,7 +85,17 @@ module stdout_logger {
     phase' = "stopped",
   }
 
+  // The system has shut down: nothing changes any more, so the state stays.
+  action stayStopped: bool = all {
+    phase == "stopped",
+    subs' = subs,
+    level' = level,
+    inLoggers' = inLoggers,
+    phase' = phase,
+  }
+
   action step: bool = any {
+    stayStopped,
     startStdoutLogger,
     endStartupLoggingWith("none"),
     nondet names = Set(true, false).oneOf()
