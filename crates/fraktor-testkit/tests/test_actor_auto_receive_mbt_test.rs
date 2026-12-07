@@ -24,8 +24,10 @@
 // keeps the counts: `deadLetters` counts the dead letters addressed to the
 // target, `terminated` the observer's `Terminated` for the target, and
 // `identified` and `unidentified` the `ActorIdentity` replies that name the
-// target and that name no actor. `running` is whether the system still has the
-// target. The target's own queue is never read, so a stop finds every message
+// target and that name no actor. `lettersBeforeTerminated` is the count of
+// those dead letters when the `Terminated` arrives, and `killErrors` counts the
+// `Error` events ("Kill") the observer receives from the target's path. `running` is whether the
+// system still has the target. The target's own queue is never read, so a stop finds every message
 // that entered it.
 //
 // `sendIdentifyFromAnotherThread` and `sendKillFromAnotherThread` send from a
@@ -41,22 +43,31 @@
 // leaves the target running, and the stopped target keeps its queue from dead
 // letters. Two more replay the first form of #1192 (#1257): the sender on
 // another thread enters the system and fails, and the messages in hand and
-// pending when the target stops stay out of dead letters.
+// pending when the target stops stay out of dead letters. The last two replay
+// the function reference that stood for the test actor before #1213: it told
+// its watchers before it sent its queue to dead letters, and it stopped on
+// `Kill` without logging an `Error`.
 
 use core::time::Duration;
-
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
+use std::{
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+  },
+  thread,
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    logging::{Error, LogEvent},
+    Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
+  },
+  actor_ref::ActorRef,
+  actor_system::{ActorSystem, WeakActorSystem},
+  event::EventClass,
+  message::Message,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
-use fraktor_actor_kernel::kernel::event::EventClass;
-use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
 use serde::Deserialize;
 
@@ -72,6 +83,8 @@ struct Observed {
   identified: u32,
   unidentified: u32,
   sender_failed: bool,
+  letters_before_terminated: u32,
+  kill_errors: u32,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +106,7 @@ enum Seen {
   Terminated,
   Identified,
   Unidentified,
+  KillError,
   Other,
 }
 
@@ -158,6 +172,7 @@ impl Replay {
     let observer = TestProbe::with_name(&mut system, "observer");
     let target = TestProbe::with_name(&mut system, "target");
     system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>());
+    system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
     let sender_failed = Arc::new(AtomicBool::new(false));
     let relay = system.actor_of(Props::new({
       let sender_failed = Arc::clone(&sender_failed);
@@ -173,6 +188,8 @@ impl Replay {
       identified: 0,
       unidentified: 0,
       sender_failed: false,
+      letters_before_terminated: 0,
+      kill_errors: 0,
     };
     Self { system, observer, target, target_ref, relay, sender_failed, observed, sent: 0 }
   }
@@ -219,7 +236,11 @@ impl Replay {
     for kind in seen {
       match kind {
         | Seen::DeadLetter => self.observed.dead_letters += 1,
-        | Seen::Terminated => self.observed.terminated += 1,
+        | Seen::Terminated => {
+          self.observed.terminated += 1;
+          self.observed.letters_before_terminated = self.observed.dead_letters;
+        },
+        | Seen::KillError => self.observed.kill_errors += 1,
         | Seen::Identified => self.observed.identified += 1,
         | Seen::Unidentified => self.observed.unidentified += 1,
         | Seen::Other => {},
@@ -237,6 +258,10 @@ fn classify(message: &Message, target: &ActorRef) -> Seen {
   }
   if let Some(terminated) = message.downcast_ref::<Terminated>() {
     return if terminated.target() == target { Seen::Terminated } else { Seen::Other };
+  }
+  if let Some(error) = message.downcast_ref::<Error>() {
+    let from_target = error.log_source() == target.path().to_string();
+    return if from_target && error.message() == "Kill" { Seen::KillError } else { Seen::Other };
   }
   if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
     return match identity.actor_ref() {
@@ -329,5 +354,23 @@ fn test_actor_auto_receive_rejects_the_kept_message_in_hand() {
     include_str!("test_actor_auto_receive_in_hand_is_kept_traces.json"),
     &["stopWithAMessageInHand"],
     |model, probe| probe.dead_letters == model.dead_letters + 2,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_terminated_before_the_queue() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_terminated_first_traces.json"),
+    &["sendKill", "stopTarget"],
+    |model, probe| probe.letters_before_terminated > model.letters_before_terminated,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_silent_kill() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_kill_is_silent_traces.json"),
+    &["sendKill", "sendKillFromAnotherThread"],
+    |model, probe| probe.kill_errors == model.kill_errors + 1,
   );
 }

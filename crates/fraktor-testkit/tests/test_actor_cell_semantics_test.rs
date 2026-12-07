@@ -14,14 +14,15 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// RED tests for #1213 (docs/pekko-differences.md rows 183 & 184):
-// - Row 183: `TestKit.scala:144-149` (`TestActor.postStop`) +
-//   `FaultHandling.scala:247-269` (`finishTerminate`): when a test actor stops
-//   with unread messages in its queue, `postStop` sends each queued message as
-//   a `DeadLetter` *before* `finishTerminate` notifies watchers with `Terminated`.
-// - Row 184: `ActorCell.scala:587-599` (`Kill` -> `ActorKilledException`) +
-//   `FaultHandling.scala:218-220, 404-422`: sending `Kill` to a test actor logs
-//   an `Error` ("Kill") on the event stream before stopping.
+// The stop and `Kill` of a test actor, as Pekko's mailbox-backed `TestActor`
+// behaves (#1213):
+// - `TestKit.scala:144-149` (`TestActor.postStop`) + `FaultHandling.scala:247-269`
+//   (`finishTerminate`): when a test actor stops with unread messages in its queue, `postStop`
+//   sends each queued message as a `DeadLetter` *before* `finishTerminate` notifies watchers with
+//   `Terminated`.
+// - `ActorCell.scala:587-599` (`Kill` -> `ActorKilledException`) + `FaultHandling.scala:218-220,
+//   404-422`: sending `Kill` to a test actor logs an `Error` ("Kill") on the event stream before
+//   stopping.
 
 use std::time::Duration;
 
