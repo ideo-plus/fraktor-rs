@@ -7,7 +7,9 @@ A merge group whose change has no Quint input leaves those parts out
 failure there means a merged change broke a spec or a fixture without the
 merge group seeing it. The issue names the commit, the PR in its squash
 title, the failed jobs, and the one-line switch that turns the merge group
-back to running every part. Run by .github/workflows/quint-net.yml with
+back to running every part. A push to main runs CI for its newest commit only
+(#1839), so the issue lists every commit from the last green push run up to
+the failed one. Run by .github/workflows/quint-net.yml with
 RUN_ID, RUN_ATTEMPT, RUN_URL and HEAD_SHA.
 """
 
@@ -47,11 +49,19 @@ def switch_line(text: str) -> int | None:
     return None
 
 
+def commit_range(last_green: str | None, commits: list[tuple[str, str]]) -> str:
+    """The commits from the last green push run of main (exclusive) to the failed one."""
+    if not last_green:
+        return "最後に緑だった main の push の run を読めなかったので、範囲は分からない。落ちたコミットの前のコミットも疑う。"
+    lines = "\n".join(f"- {sha[:9]} {subject}" for sha, subject in commits)
+    return f"最後に緑だった main は {last_green[:9]}。そこから落ちたコミットまでの {len(commits)} 本：\n{lines}"
+
+
 def title(sha: str) -> str:
     return f"ci：main への push で Quint の specs・fixtures が落ちた（{sha[:9]}、#1786 の網）"
 
 
-def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | None) -> str:
+def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | None, commits: str) -> str:
     where = f"`{SWITCH_FILE}` の {line} 行目" if line else f"`{SWITCH_FILE}` の `MERGE_GROUP_SELECTIVE` の行"
     origin = f"#{pr}" if pr else "（コミットの題から PR を読めなかった）"
     jobs = "\n".join(f"- {name}" for name in parts)
@@ -67,7 +77,8 @@ main への push の CI（{run_url}）で、次のジョブが落ちた。#1786 
 main の quint (specs)・(fixtures) が通る。
 
 # 実際の動作
-上のジョブが落ちた。元の PR は {origin}（コミット {sha[:9]}）。
+上のジョブが落ちた。落ちたコミット {sha[:9]} の PR は {origin}。main への push の CI は最新のコミットだけを流す（#1839）ので、原因は次の範囲のどれかにある。
+{commits}
 
 # 影響範囲
 merge group は今、Quint の入力が変わらないときに specs・fixtures を流さない。入力の範囲に漏れがあると、同じ形の壊れが merge group を素通りする。
@@ -92,6 +103,24 @@ def gh(*args: str) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
 
+def last_green_sha(repo: str, sha: str) -> str | None:
+    """The newest commit before `sha` whose push run of ci.yml on main passed."""
+    try:
+        runs = json.loads(gh("api", f"repos/{repo}/actions/workflows/ci.yml/runs"
+                                    "?branch=main&event=push&status=success&per_page=50"))["workflow_runs"]
+        for green in dict.fromkeys(run["head_sha"] for run in runs if run["head_sha"] != sha):
+            if gh("api", f"repos/{repo}/compare/{green}...{sha}", "--jq", ".status").strip() == "ahead":
+                return green
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError):
+        return None
+    return None
+
+
+def commits_between(repo: str, base: str, sha: str) -> list[tuple[str, str]]:
+    compared = json.loads(gh("api", f"repos/{repo}/compare/{base}...{sha}"))
+    return [(c["sha"], c["commit"]["message"].splitlines()[0]) for c in compared["commits"]]
+
+
 def main() -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     run_id, run_url, sha = os.environ["RUN_ID"], os.environ["RUN_URL"], os.environ["HEAD_SHA"]
@@ -111,8 +140,10 @@ def main() -> int:
         return 0
     message = gh("api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.message")
     line = switch_line((ROOT / SWITCH_FILE).read_text(encoding="utf-8"))
+    last_green = last_green_sha(repo, sha)
+    commits = commit_range(last_green, commits_between(repo, last_green, sha) if last_green else [])
     args = ["issue", "create", "--repo", repo, "--title", issue_title,
-            "--body", body(sha, run_url, parts, pr_number(message), line), "--milestone", MILESTONE]
+            "--body", body(sha, run_url, parts, pr_number(message), line, commits), "--milestone", MILESTONE]
     for label in LABELS:
         args += ["--label", label]
     print(gh(*args).strip())

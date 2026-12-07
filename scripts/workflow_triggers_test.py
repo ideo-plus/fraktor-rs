@@ -841,13 +841,23 @@ class QuintNetReport(unittest.TestCase):
         self.assertIsNotNone(line)
         self.assertRegex(text.splitlines()[line - 1], quint_net_report.SWITCH)
         self.assertEqual(quint_net_report.switch_line("x = 1\nMERGE_GROUP_SELECTIVE = False\n"), 2)
-        issue = quint_net_report.body("a" * 40, "https://run", ["quint (specs)"], "1790", line)
+        commits = quint_net_report.commit_range("b" * 40, [("c" * 40, "x (#1789)"), ("a" * 40, "y (#1790)")])
+        issue = quint_net_report.body("a" * 40, "https://run", ["quint (specs)"], "1790", line, commits)
         self.assertIn(f"{quint_net_report.SWITCH_FILE}` の {line} 行目", issue)
         self.assertIn("MERGE_GROUP_SELECTIVE = False", issue)
         self.assertIn("#1790", issue)
         for heading in ("起票のきっかけ", "再現手順", "期待される動作", "実際の動作", "影響範囲",
                         "受け入れ条件", "やらないこと", "検証方法・完了の証拠", "制約"):
             self.assertIn(f"# {heading}\n", issue)
+
+    def test_the_issue_lists_the_commits_since_the_last_green_push(self):
+        commits = [("c" * 40, "x (#1789)"), ("a" * 40, "y (#1790)")]
+        issue = quint_net_report.body("a" * 40, "https://run", ["quint (specs)"], "1790", 3,
+                                      quint_net_report.commit_range("b" * 40, commits))
+        self.assertIn("最後に緑だった main は bbbbbbbbb。そこから落ちたコミットまでの 2 本", issue)
+        self.assertIn("- ccccccccc x (#1789)", issue)
+        self.assertIn("- aaaaaaaaa y (#1790)", issue)
+        self.assertIn("範囲は分からない", quint_net_report.commit_range(None, []))
 
     def test_the_net_runs_after_the_push_run_of_ci(self):
         workflow = load("quint-net.yml")
