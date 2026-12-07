@@ -216,13 +216,13 @@ impl World {
   fn apply(&mut self, action: &str) {
     match action {
       | "init" | "wakePutter" | "wakeTaker" => {},
-      | "put" => {
+      | "putElement" => {
         let value = self.next_value;
         self.next_value += 1;
         let queue = Arc::clone(&self.queue);
         self.putters.push((value, thread::spawn(move || queue.put(value))));
       },
-      | "take" => {
+      | "takeElement" => {
         let taker = self.next_taker;
         self.next_taker += 1;
         let queue = Arc::clone(&self.queue);
@@ -233,7 +233,7 @@ impl World {
         self.next_value += 1;
         self.last_offer_accepted = self.queue.offer(value).is_ok();
       },
-      | "poll" => self.last_polled = self.queue.poll().unwrap_or(-1),
+      | "pollElement" => self.last_polled = self.queue.poll().unwrap_or(-1),
       | "clear" => self.queue.clear(),
       | "signalNotFullFromOutside" => self.not_full.signal(),
       | "signalNotEmptyFromOutside" => self.not_empty.signal(),
