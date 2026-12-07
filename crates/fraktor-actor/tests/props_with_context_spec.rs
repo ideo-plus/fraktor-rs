@@ -472,7 +472,7 @@ fn pool_routee_constructor_runs_once_per_routee_and_sees_its_installed_reference
       ctor_seen.lock().unwrap().push(context.self_ref());
       PoolRoutee
     })
-    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 3)),
   );
   let ask = router.ask(GetRoutees);
   system.run_until_idle();

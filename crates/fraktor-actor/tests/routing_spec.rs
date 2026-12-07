@@ -116,7 +116,7 @@ fn use_configured_nr_of_instances_when_from_config() {
 #[test]
 fn use_configured_nr_of_instances_when_router_is_specified() {
   let mut system = system();
-  let pool = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 2, router_dispatcher: None };
+  let pool = RouterConfig::new(PoolKind::RoundRobin, 2);
   let router = system.actor_of_named(test_actor().with_router(pool), "router2").unwrap();
   system.run_until_idle();
   assert_eq!(routee_count(&mut system, &router), 3);
@@ -211,11 +211,7 @@ fn take(received: &Arc<Mutex<Vec<Received>>>) -> Vec<Received> {
 #[test]
 fn evict_terminated_routees() {
   let mut system = system();
-  let router = system.actor_of(Props::new(|| Echo).with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 2,
-    router_dispatcher: None,
-  }));
+  let router = system.actor_of(Props::new(|| Echo).with_router(RouterConfig::new(PoolKind::RoundRobin, 2)));
   system.run_until_idle();
   let (test_actor, received) = probe(&mut system, vec![router.clone()]);
   router.tell("", test_actor.clone());
@@ -303,10 +299,7 @@ fn default_to_all_for_one_always_escalate_strategy() {
     let test_actor = test_actor.clone();
     move || Dies { test_actor: test_actor.clone() }
   });
-  supervisor.tell(
-    routee_props.with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
-    test_actor.clone(),
-  );
+  supervisor.tell(routee_props.with_router(RouterConfig::new(PoolKind::RoundRobin, 3)), test_actor.clone());
   system.run_until_idle();
   let replies = take(&received);
   let [Received::Ref(router)] = replies.as_slice() else {
@@ -334,14 +327,7 @@ impl Actor for StartsRouter {
       return;
     }
     let router = context
-      .actor_of(
-        Props::new(|| Forwarder).with_router(RouterConfig {
-          pool: PoolKind::RoundRobin,
-          nr_of_instances: 2,
-          router_dispatcher: None,
-        }),
-        "router",
-      )
+      .actor_of(Props::new(|| Forwarder).with_router(RouterConfig::new(PoolKind::RoundRobin, 2)), "router")
       .expect("the router starts");
     router.ask("hello").pipe_to(context.sender());
   }

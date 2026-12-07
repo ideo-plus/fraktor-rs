@@ -158,21 +158,15 @@ impl Fixture {
         let other =
           routee_system.as_mut().ok_or_else(|| IllegalStateException::new("routee system is missing".into()))?;
         let routee = other.actor_of(props);
-        let pool = system.actor_of(Props::empty().with_router(RouterConfig {
-          pool: PoolKind::ScatterGatherFirstCompleted { within },
-          nr_of_instances: 0,
-          router_dispatcher: None,
-        }));
+        let pool = system
+          .actor_of(Props::empty().with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within }, 0)));
         pool.tell(AddRoutee::new(Routee::ActorRef(routee)), sender.clone());
         system.run_until_idle();
         pool.tell("question", sender);
       },
       | InitialRoutees::Pool => {
-        let pool = system.actor_of(props.with_router(RouterConfig {
-          pool: PoolKind::ScatterGatherFirstCompleted { within },
-          nr_of_instances: 1,
-          router_dispatcher: None,
-        }));
+        let pool =
+          system.actor_of(props.with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within }, 1)));
         pool.tell("question", sender);
       },
       | InitialRoutees::Several | InitialRoutees::NoRoutee => {

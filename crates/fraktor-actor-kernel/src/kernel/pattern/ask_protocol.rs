@@ -617,10 +617,10 @@ impl AskHandle {
     }
   }
 
-  /// Sends the result to `recipient` once the ask has one, from a no-op
-  /// sender, and arms the deadline that fails a pending one.
+  /// Sends the result to `recipient` once the ask has one, from no sender,
+  /// and arms the deadline that fails a pending one.
   pub(crate) fn pipe_to(&self, recipient: ActorRef) {
-    let sender = recipient.replier("pipe", |_sender: &ActorRef, _message: Message| {});
+    let sender = recipient.no_sender();
     self.expire_if_due();
     let piped = self.slot.lock().pipe(recipient.clone(), sender.clone());
     match piped {
@@ -648,6 +648,18 @@ impl ActorRef {
     timer: AskTimer,
     send: impl FnOnce(ActorRef),
   ) -> AskHandle {
+    self.start_ask_returning(prefix, deadline, timer, send).0
+  }
+
+  /// Does what [`Self::start_ask_with`] does, and also returns what `send`
+  /// returns.
+  pub(crate) fn start_ask_returning<R>(
+    &self,
+    prefix: &str,
+    deadline: AskDeadline,
+    timer: AskTimer,
+    send: impl FnOnce(ActorRef) -> R,
+  ) -> (AskHandle, R) {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = Arc::new(TemporaryReply::new(AskSink { slot: slot.clone() }));
     let handler = {
@@ -685,8 +697,8 @@ impl ActorRef {
     }
     let replier = ActorRef::for_temporary_reply(next_actor_id(), path, fn_boundary, system_route);
     let wait_drivers = self.wait_drivers();
-    send(replier);
-    AskHandle { slot, reply: Some(reply), wait_drivers }
+    let sent = send(replier);
+    (AskHandle { slot, reply: Some(reply), wait_drivers }, sent)
   }
 
   /// Returns a temporary handle under this handle's root that hands each
