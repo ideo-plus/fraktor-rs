@@ -846,7 +846,7 @@ where
     let Some(target) = target else {
       return;
     };
-    let data = request.data.as_ref().and_then(|slot| slot.lock().take());
+    let data = request.data.as_ref().and_then(|slot| slot.with(Option::take));
     if let Some(reason) = request.stop_reason.clone() {
       self.terminate(context, Some(target), data, Termination::Stop(reason));
       let self_ref = context.self_ref();
