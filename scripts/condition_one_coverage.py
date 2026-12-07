@@ -87,12 +87,14 @@ PATH_OF = {
 }
 # What the spec does not model: the kinds of the clones of S1, and the default
 # listener, which queues the refused message's dead letter as another message.
+# The event stream hands the listener that dead letter from no sender, the
+# system's dead letters, as Pekko's `EventStream.publish` does (#1810).
 KIND_COUNTS = {
     PREFIX + "s1_queued_messages_hold_only_their_sender": {"paths": 1, "boundary_endpoints": 1},
     PREFIX + "refused_with_the_default_listener_queues_its_dead_letters": {
         "paths": 4,
-        "mailbox_endpoints": 3,
-        "boundary_endpoints": 1,
+        "mailbox_endpoints": 2,
+        "boundary_endpoints": 2,
         "arc_clones": 8,
     },
 }

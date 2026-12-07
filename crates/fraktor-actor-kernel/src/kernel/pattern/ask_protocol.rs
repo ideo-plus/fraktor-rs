@@ -37,7 +37,7 @@ use portable_atomic::{AtomicU64, Ordering};
 
 use crate::kernel::actor::{ActorKilledException, Status};
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
+use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::actor_system::{SignalWaker, WaitDeadline, WaitDrivers};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
@@ -717,18 +717,5 @@ impl ActorRef {
     let wait_drivers = self.wait_drivers();
     let sent = send(replier);
     (AskHandle { slot, reply: Some(reply), wait_drivers }, Some(sent))
-  }
-
-  /// Returns a temporary handle under this handle's root that hands each
-  /// message to `handler` on the sender's stack.
-  pub(crate) fn replier<H>(&self, tag: &str, handler: H) -> ActorRef
-  where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
-  {
-    let name = alloc::format!("{tag}-${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
-    let root = self.path().root().clone();
-    let path = ActorPath::from_root(root).with_child("temp").with_child(&name);
-    let boundary: Arc<dyn ShardBoundary> = Arc::new(FunctionBoundary::new(Arc::new(handler)));
-    next_actor_ref(path, boundary)
   }
 }

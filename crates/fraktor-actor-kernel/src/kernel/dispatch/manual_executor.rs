@@ -21,7 +21,6 @@ use alloc::vec::Vec;
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
-#[cfg(feature = "blocking-api")]
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
@@ -58,7 +57,6 @@ pub(crate) struct ManualExecutor<C> {
   owner: Option<Arc<spin::Once<Weak<SharedTables>>>>,
   /// The dead letters of the system, which a message sent to one of its actors
   /// without a sender names as its sender.
-  #[cfg(feature = "blocking-api")]
   dead_letters: Weak<ActorRef>,
   /// The executors of the system's dispatchers, when its mailboxes run on
   /// pools (#256). Their tasks stay in this list, in order, and each is run
@@ -81,7 +79,6 @@ impl<C: MailboxCell> ManualExecutor<C> {
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
       owner: None,
-      #[cfg(feature = "blocking-api")]
       dead_letters: Weak::new(),
       pool: spin::Once::new(),
     }
@@ -128,7 +125,6 @@ impl<C: MailboxCell> ManualExecutor<C> {
   }
 
   /// The dispatcher, knowing the dead letters of its system.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
     self.dead_letters = dead_letters;
     self
@@ -136,7 +132,6 @@ impl<C: MailboxCell> ManualExecutor<C> {
 
   /// Returns the dead letters of the dispatcher's system, or `None` once the
   /// system is gone.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
     self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
   }

@@ -669,7 +669,6 @@ impl ActorRef {
   /// and a handle whose system is gone get a reference that drops whatever it
   /// is sent, which a function reference hands to its function as `None`, as
   /// Pekko's `FunctionRef.!` hands the `null` sender on as it is.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.dead_letters()),
@@ -680,7 +679,8 @@ impl ActorRef {
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     };
     dead_letters.unwrap_or_else(|| {
-      self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}).with_kind(ActorRefKind::NoSender)
+      let path = ActorPath::from_root(self.path().root().clone()).with_child("temp").with_child("no-sender");
+      next_actor_ref(path, Arc::new(NoOpBoundary)).with_kind(ActorRefKind::NoSender)
     })
   }
 

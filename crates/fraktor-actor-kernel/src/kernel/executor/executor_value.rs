@@ -1073,7 +1073,7 @@ impl PendingUnsubscriberDebug {
         let Some(recipient) = recipient else {
           break;
         };
-        recipient.tell(work.event.clone(), recipient.clone());
+        recipient.tell(work.event.clone(), recipient.no_sender());
       }
     }
     if let Some(executor) = executor {
@@ -1525,9 +1525,9 @@ impl Executor {
     let routes_closed = Arc::new(AtomicBool::new(false));
     let termination = TerminationFuture::new();
     let gate = BoundaryGate::new(Arc::clone(&routes_closed)).with_owner(Arc::clone(&owner));
+    let gate = gate.with_dead_letters(Arc::downgrade(&dead_letters));
     #[cfg(feature = "blocking-api")]
-    let gate =
-      gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
+    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1545,9 +1545,9 @@ impl Executor {
     let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
     let manual = manual.with_owner(Arc::clone(&owner));
+    let manual = manual.with_dead_letters(Arc::downgrade(&dead_letters));
     #[cfg(feature = "blocking-api")]
-    let manual =
-      manual.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
+    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
     let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
@@ -8971,9 +8971,9 @@ impl SharedTables {
       owner.call_once(|| tables.clone());
     }
     let gate = BoundaryGate::new(Arc::clone(&self.routes_closed)).with_owner(owner);
+    let gate = gate.with_dead_letters(self.dead_letters_weak());
     #[cfg(feature = "blocking-api")]
-    let gate =
-      gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_dead_letters(self.dead_letters_weak());
+    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
     gate
   }
 
