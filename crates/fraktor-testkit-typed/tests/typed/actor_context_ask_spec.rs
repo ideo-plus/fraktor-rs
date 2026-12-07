@@ -17,8 +17,8 @@
 //! Ported from Pekko v2.0.0 (`9fbd2283b1cf701c90a1223bf621942c191db61f`),
 //! `actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorContextAskSpec.scala`.
 //!
-//! Covers the 5 `context.ask` cases. The 3 `askWithStatus` cases are tracked
-//! separately from #1942.
+//! Covers the 5 `context.ask` cases. The 3 `askWithStatus` cases wait for
+//! `ask_with_status` in typed (#1981).
 
 use std::time::Duration;
 

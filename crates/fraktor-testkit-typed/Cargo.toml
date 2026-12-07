@@ -140,6 +140,11 @@ path = "tests/typed/message_adapter_spec.rs"
 name = "actor_context_ask_spec"
 path = "tests/typed/actor_context_ask_spec.rs"
 
+# A reply after the ask completed goes to dead letters (#1942).
+[[test]]
+name = "ask_reply_after_completion_test"
+path = "tests/typed/ask_reply_after_completion_test.rs"
+
 # MBT replay of actor_context_adapter_real_system.qnt (#1942).
 [[test]]
 name = "actor_context_adapter_real_system_mbt_test"

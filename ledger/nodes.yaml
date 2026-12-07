@@ -6754,7 +6754,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典8件のうち、context.ask を見る5件を actor_context_ask_spec.rs に移して成功した（#1942）。残る3件は askWithStatus を待つ（#1942 のスコープ外）。'
+    reason: '原典8件のうち、context.ask を見る5件を actor_context_ask_spec.rs に移して成功した（#1942）。残る3件は typed の askWithStatus を待つ（#1981）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
