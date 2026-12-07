@@ -188,6 +188,14 @@ class FindingsTests(unittest.TestCase):
         self.fx.save()
         self.assertFails("source-case")
 
+    def test_a_case_outside_the_coverage_specs_must_still_exist(self):
+        self.fx.links["pekko"]["coverage_specs"] = []
+        self.fx.save()
+        self.assertEqual(self.fx.rules(), set())
+        self.fx.links["source_cases"][1]["source"] = f"{SPEC_PATH}:5"
+        self.fx.save()
+        self.assertFails("source-case")
+
     def test_an_ears_without_a_negative_control_or_gap_fails(self):
         self.fx.links["negative_control_runs"]["brokenTest"]["ears_ids"] = []
         self.fx.save()

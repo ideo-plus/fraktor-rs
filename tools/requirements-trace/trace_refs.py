@@ -75,6 +75,11 @@ def check_source_cases(ctx: Context) -> Iterator[Finding]:
             elif entry.get("case") != case["name"]:
                 yield ctx.finding("source-case", f"{path}:{case['line']}",
                                   f"case の名前が原典の「{case['name']}」と違う")
+    coverage = set((ctx.domain.links.get("pekko") or {}).get("coverage_specs") or [])
+    for (path, line), entry in listed.items():
+        cases = {c["line"]: c["name"] for c in (files.get(path) or {}).get("cases") or []}
+        if path not in coverage and cases.get(line) != entry.get("case"):
+            yield ctx.finding("source-case", f"{path}:{line}", "原典のその行にこの名前のケースが無い")
     for entry in entries:
         yield from _check_case_binding(ctx, entry)
 
