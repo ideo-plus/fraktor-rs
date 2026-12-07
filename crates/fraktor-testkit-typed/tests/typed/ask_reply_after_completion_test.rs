@@ -21,6 +21,7 @@
 //! finished ask (#1942).
 
 use std::{
+  panic::{self, AssertUnwindSafe},
   sync::{Arc, Mutex},
   time::Duration,
 };
@@ -90,36 +91,29 @@ fn a_reply_after_the_ask_completed_goes_to_dead_letters() {
 
 /// The ask's timeout starts before the request is made, as Pekko's
 /// `PromiseActorRef` schedules it before `createRequest` runs
-/// (`actor/src/main/scala/org/apache/pekko/pattern/AskSupport.scala`): a
-/// request that takes longer to make than the timeout ends in the timeout,
-/// and the reply that follows goes to dead letters.
+/// (`actor/src/main/scala/org/apache/pekko/pattern/AskSupport.scala`): when
+/// making the request panics, the timeout still completes the ask, which
+/// also removes its reply reference.
 #[test]
-fn the_ask_timeout_counts_the_time_to_make_the_request() {
-  let kit = ActorTestKit::new("AskTimeoutCountsRequest");
-  let dead_letters = kit.create_dead_letter_probe();
+fn an_ask_whose_request_panics_still_times_out() {
+  let kit = ActorTestKit::new("AskRequestPanics");
   let probe = kit.create_test_probe::<String>();
   let reply_probe = probe.actor_ref().clone();
-
-  let target = kit.spawn(Behaviors::receive_message(|command: TargetCommand| {
-    if let TargetCommand::Ping(reply_to) = command {
-      reply_to.tell("reply".to_owned());
-    }
-    Behaviors::same()
-  }));
+  let target = kit.spawn(Behaviors::ignore::<TargetCommand>());
 
   let asker = Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
-    context.ask(
-      &target,
-      Duration::from_millis(10),
-      |reply_to| {
-        std::thread::sleep(Duration::from_millis(300));
-        TargetCommand::Ping(reply_to)
-      },
-      |res: Result<String, TimeoutException>| match res {
-        | Ok(reply) => reply,
-        | Err(_) => "timed out".to_owned(),
-      },
-    );
+    let asked = panic::catch_unwind(AssertUnwindSafe(|| {
+      context.ask(
+        &target,
+        Duration::from_millis(10),
+        |_reply_to: ActorRef<String>| -> TargetCommand { panic!("cannot make the request") },
+        |res: Result<String, TimeoutException>| match res {
+          | Ok(reply) => reply,
+          | Err(_) => "timed out".to_owned(),
+        },
+      );
+    }));
+    assert!(asked.is_err());
     let reply_probe = reply_probe.clone();
     Behaviors::receive_message(move |message: String| {
       reply_probe.tell(message);
@@ -129,6 +123,4 @@ fn the_ask_timeout_counts_the_time_to_make_the_request() {
   kit.spawn(asker);
 
   assert_eq!(probe.receive_message(), "timed out");
-  dead_letters.receive_message();
-  probe.expect_no_message();
 }
