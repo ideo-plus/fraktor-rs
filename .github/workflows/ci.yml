@@ -692,11 +692,16 @@ jobs:
             tools/execution-host-link-check/single-definer
             tools/execution-host-link-check/deadline
             tools/execution-host-link-check/real-kernel
+      # On macOS the Intel runner also links every scenario for
+      # aarch64-apple-darwin with the same ld64, link only (#1974): the arm64
+      # link #1971 moved off, without an arm64 runner.
       - name: execution host link check (#946)
+        env:
+          ALSO_LINK: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
         run: |
-          rustup target add thumbv7em-none-eabihf
+          rustup target add thumbv7em-none-eabihf ${ALSO_LINK}
           python3 tools/execution-host-link-check/check_test.py
-          python3 tools/execution-host-link-check/check.py
+          python3 tools/execution-host-link-check/check.py ${ALSO_LINK:+--also-link-target "$ALSO_LINK"}
 
   # Where an embedded binary's `library_extension!` registrations land
   # (#1013, #852). The real fraktor-actor without std is linked for

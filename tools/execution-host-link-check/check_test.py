@@ -2,6 +2,7 @@
 """Tests of check.py's reading of cargo's output and of the binaries' lines."""
 
 import unittest
+from pathlib import Path
 
 import check
 import deadline_rows
@@ -94,6 +95,32 @@ class ReadObservationsTest(unittest.TestCase):
         self.assertEqual(check.host_of({"caught_panic": "false", "reentry": "Refused", "contexts": "unnamed"}), "noop")
         self.assertEqual(check.host_of({"caught_panic": "false", "reentry": "Reused", "contexts": "same"}), "own_host.rs")
         self.assertIsNone(check.host_of({"caught_panic": "true", "reentry": "Refused", "contexts": "unnamed"}))
+
+
+class OtherTargetTest(unittest.TestCase):
+    """The link-only pass for another target of the same system (#1974)."""
+
+    def test_a_row_that_ran_or_ran_wrongly_linked_and_a_link_error_did_not(self):
+        for observed in ("std", "noop", "exit 101", "2 definitions", "unknown {}"):
+            self.assertEqual(check.link_outcome(observed), link_common.LINKED, observed)
+        for observed in (link_common.MISSING, link_common.DUPLICATE, link_common.LINKS_CONFLICT,
+                         link_common.LINK_FAILED, link_common.BUILD_FAILED):
+            self.assertEqual(check.link_outcome(observed), observed)
+
+    def test_the_other_target_is_linked_only(self):
+        scenario = link_common.Scenario("x", (), ("example1",), "std", kind="deadline")
+        other = check.other_target(scenario, "aarch64-apple-darwin")
+        self.assertEqual((other.target, other.kind, other.expect), ("aarch64-apple-darwin", "host", "std"))
+        self.assertIn("--target", link_common.cargo_build(other, "debug"))
+
+    def test_the_macos_row_links_aarch64_apple_darwin_too(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("ALSO_LINK: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}", workflow)
+        self.assertIn('--also-link-target "$ALSO_LINK"', workflow)
+
+    def test_the_duplicate_scenarios_of_999_are_linked_again(self):
+        duplicates = [s for s in check.scenarios() if s.expect == link_common.DUPLICATE and not s.target]
+        self.assertGreaterEqual(len(duplicates), 3)
 
 
 class VerdictTest(unittest.TestCase):
