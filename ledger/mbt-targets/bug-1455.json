@@ -11,7 +11,8 @@
     "pending": {
       "quint": "変異 expiry-drops-the-piped・pipe-after-expiry-silent・reply-after-expiry-piped・expiry-after-reply-piped は Rust の再生の側で仕様を書き換えて作り、仕様の run にはしていない。CI の記録はまだない",
       "rust": "再生 ask-pipe-timeout-mutants が、各変異の run を Expire・PipeFirst・Reply の段で、宛先の受け取った数の食い違いとして退ける。ask の時計と期限のタイマは手で進めるもの（kernel::tests::MANUAL_ASK_TIMER）で、壁時計に頼らない。手元の cargo test で通したが、CI の記録はまだない",
-      "before_fix": "ask_protocol.rs の修正（期限切れで pending を送る・期限後の pipe に送る・pipe でタイマを張る）を外した手元の版で、正の再生の pipeThenExpireTest・expireThenPipeTest・expireThenReplyTest が落ち、変異の試験は修正前の振る舞いを表す expiry-drops-the-piped と pipe-after-expiry-silent を退けられずに落ちることを確かめた。CI の記録はない"
+      "before_fix": "ask_protocol.rs の修正（期限切れで pending を送る・期限後の pipe に送る・pipe でタイマを張る）を外した手元の版で、正の再生の pipeThenExpireTest・expireThenPipeTest・expireThenReplyTest が落ち、変異の試験は修正前の振る舞いを表す expiry-drops-the-piped と pipe-after-expiry-silent を退けられずに落ちることを確かめた。CI の記録はない",
+      "reach": "正の再生（ask-pipe-timeout）の通過はマージ後の CI の URL で埋める（docs/design/qnt-gap-check.md）"
     }
   }
 }

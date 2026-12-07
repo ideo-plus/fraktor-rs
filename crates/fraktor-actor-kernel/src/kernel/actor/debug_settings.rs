@@ -19,7 +19,7 @@
 /// The values under `pekko.actor.debug` that an actor system reads.
 ///
 /// Mirrors the actor debug flags of Pekko's `ActorSystem.Settings`
-/// (`pekko.actor.debug.receive`, `autoreceive`, `lifecycle` and
+/// (`pekko.actor.debug.receive`, `autoreceive`, `lifecycle`, `fsm` and
 /// `pekko.actor.debug.event-stream` in `reference.conf`). The port has no
 /// configuration layer for them, so the values are handed in as a typed
 /// setup value and placed in the system's setup, where
@@ -31,16 +31,17 @@ pub struct DebugSettings {
   autoreceive: bool,
   lifecycle: bool,
   event_stream: bool,
+  fsm: bool,
 }
 
 impl crate::kernel::setup::Setup for DebugSettings {}
 
 impl DebugSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
-  /// `pekko.actor.debug.receive`, `autoreceive`, `lifecycle` and
+  /// `pekko.actor.debug.receive`, `autoreceive`, `lifecycle`, `fsm` and
   /// `event-stream` are `off`.
   pub const fn defaults() -> Self {
-    Self { receive: false, autoreceive: false, lifecycle: false, event_stream: false }
+    Self { receive: false, autoreceive: false, lifecycle: false, event_stream: false, fsm: false }
   }
 
   /// Returns a copy of these settings with `pekko.actor.debug.receive` set to
@@ -107,5 +108,24 @@ impl DebugSettings {
   /// Returns whether `pekko.actor.debug.event-stream` is enabled.
   pub const fn event_stream(&self) -> bool {
     self.event_stream
+  }
+
+  /// Returns a copy of these settings with `pekko.actor.debug.fsm` set to
+  /// `enabled`.
+  ///
+  /// Mirrors `Settings.FsmDebugEvent`, which a `LoggingFSM` reads as its
+  /// `debugEvent`: with the flag on, a machine built with
+  /// [`Fsm::enable_logging_fsm`](crate::kernel::actor::Fsm::enable_logging_fsm)
+  /// logs each event it processes, each transition, and each timer it
+  /// sets or cancels at the debug level. A plain machine logs nothing.
+  #[must_use]
+  pub const fn with_fsm(mut self, enabled: bool) -> Self {
+    self.fsm = enabled;
+    self
+  }
+
+  /// Returns whether `pekko.actor.debug.fsm` is enabled.
+  pub const fn fsm(&self) -> bool {
+    self.fsm
   }
 }

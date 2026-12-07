@@ -148,23 +148,18 @@ fn a_pilot_that_sends_to_its_own_probe_does_not_deadlock() {
   probe.expect_msg(&"reply");
 }
 
-/// Counts every message it is given and, on the first two runs, tells the test
-/// that it started before waiting for the test to let it go.
-///
-/// The test sends the next message and waits until it has been handed to the
-/// mailbox, then lets the current run finish. The second run observes the
-/// outcome; the third is observed through the run count because nothing is sent
-/// after it.
+/// Counts every message it is given and, on the first run, tells the test that
+/// it started before waiting for the test to let it go.
 struct BlockingPilot {
   runs: Arc<AtomicUsize>,
-  started: std::sync::mpsc::Sender<usize>,
-  release: std::sync::mpsc::Receiver<()>,
+  started: mpsc::Sender<usize>,
+  release: mpsc::Receiver<()>,
 }
 
 impl AutoPilot for BlockingPilot {
   fn run(&mut self, _sender: &ActorRef, _message: Message) -> AutoPilotControl {
     let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
-    if run <= 2 {
+    if run == 1 {
       let _ = self.started.send(run);
       let _ = self.release.recv();
     }
@@ -173,64 +168,106 @@ impl AutoPilot for BlockingPilot {
 }
 
 #[test]
-fn a_message_from_another_thread_during_a_pilot_run_is_piloted() {
+fn messages_from_other_threads_during_a_pilot_run_are_piloted_in_order() {
   let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
   let mut probe = TestProbe::new(&mut system);
   let probe_ref = probe.ref_handle();
   let runs = Arc::new(AtomicUsize::new(0));
-  let (started_sender, started_receiver) = std::sync::mpsc::channel();
-  let (release_sender, release_receiver) = std::sync::mpsc::channel();
+  let (started_sender, started_receiver) = mpsc::channel();
+  let (release_sender, release_receiver) = mpsc::channel();
   probe.set_auto_pilot(BlockingPilot { runs: Arc::clone(&runs), started: started_sender, release: release_receiver });
-
   let wait = Duration::from_secs(5);
 
-  // Each message is sent from its own thread, because `tell` runs the handler on
-  // the sending thread: a thread that holds a pilot run cannot also send the
-  // next message. While a run is held, the pilot is not in the mailbox, so a
-  // sender only queues its message and returns; `delivered` then means "the
-  // message is in the mailbox". The test releases the held run only after that,
-  // so the message is certainly queued while the pilot is held. If a sender had
-  // stolen the pilot instead of queueing, it would have piloted the message
-  // itself, `runs` would already have grown, and the held run would never see
-  // it; the `runs` checks below detect exactly that.
-  let mut senders = Vec::new();
-  let (delivered_sender, delivered_receiver) = std::sync::mpsc::channel();
-  let mut send = |text: &'static str| {
-    let reference = probe_ref.clone();
-    let delivered = delivered_sender.clone();
-    senders.push(std::thread::spawn(move || {
-      reference.tell(text, reference.clone());
-      let _ = delivered.send(());
-    }));
-  };
-
-  // The first sender is the thread that holds the pilot, so its `tell` does not
-  // return until the test releases that run; the pilot's own signal is what
-  // shows the message arrived.
-  send("first");
+  // A thread of its own drives the system, so the test thread stays free
+  // while the pilot holds the first run inside the test actor.
+  probe_ref.tell("first", probe_ref.clone());
+  let driven = system.downgrade();
+  let driver = thread::spawn(move || driven.run_until_idle());
   assert_eq!(started_receiver.recv_timeout(wait).expect("the first message never reached the pilot"), 1);
 
-  // "second" is queued while the first run is still held.
-  send("second");
-  delivered_receiver.recv_timeout(wait).expect("the second message was never handed to the mailbox");
-  assert_eq!(runs.load(Ordering::SeqCst), 1, "the sender piloted the message instead of queueing it");
-  release_sender.send(()).expect("the test stopped releasing the pilot");
-  assert_eq!(started_receiver.recv_timeout(wait).expect("the second message was not piloted by the held run"), 2);
-
-  // "third" is queued while the second run is still held.
-  send("third");
-  delivered_receiver.recv_timeout(wait).expect("the third message was never handed to the mailbox");
-  assert_eq!(runs.load(Ordering::SeqCst), 2, "the sender piloted the message instead of queueing it");
-  release_sender.send(()).expect("the test stopped releasing the pilot");
-
-  for sender in senders {
-    sender.join().expect("a sending thread panicked");
+  for text in ["second", "third"] {
+    let reference = probe_ref.clone();
+    thread::spawn(move || reference.tell(text, reference.clone())).join().expect("a sending thread panicked");
   }
-  assert_eq!(runs.load(Ordering::SeqCst), 3, "a message sent while the pilot ran did not reach the pilot");
+  assert_eq!(runs.load(Ordering::SeqCst), 1, "a message sent while the pilot ran was handled beside it");
+  release_sender.send(()).expect("the pilot waits for the release");
+  driver.join().expect("the driving thread panicked");
 
   probe.expect_msg_within(wait, &"first");
   probe.expect_msg_within(wait, &"second");
   probe.expect_msg_within(wait, &"third");
+  assert_eq!(runs.load(Ordering::SeqCst), 3, "a message sent while the pilot ran did not reach the pilot");
+}
+
+/// Fails the test actor on `"boom"`, as a pilot that throws fails Pekko's
+/// `TestActor`.
+struct PanicOnBoom;
+
+impl AutoPilot for PanicOnBoom {
+  fn run(&mut self, _sender: &ActorRef, message: Message) -> AutoPilotControl {
+    assert!(message != *"boom", "the pilot fails on boom");
+    AutoPilotControl::KeepRunning
+  }
+}
+
+#[test]
+fn a_failing_pilot_restarts_the_probe_without_its_pilot_and_filter() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let mut listener = TestProbe::with_name(&mut system, "listener");
+  system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let mut probe = TestProbe::new(&mut system);
+  let probe_ref = probe.ref_handle();
+  probe.ignore_msg(|message| *message == "ignored");
+  probe.set_auto_pilot(PanicOnBoom);
+
+  probe_ref.tell("queued", probe_ref.clone());
+  probe_ref.tell("boom", probe_ref.clone());
+  // The system guardian restarts the failed test actor; the default
+  // `preRestart` runs `postStop`, which leaves the queue to dead letters, and
+  // the new incarnation starts with neither the filter nor the pilot.
+  let letter = listener.expect_msg_type::<DeadLetter>();
+  assert!(*letter.message() == "queued", "the dead letter carries {:?}", letter.message());
+  assert_eq!(*letter.recipient(), probe_ref);
+  listener.expect_no_message(Duration::from_millis(100));
+
+  probe_ref.tell("ignored", probe_ref.clone());
+  probe_ref.tell("boom", probe_ref.clone());
+  probe.expect_msg(&"queued");
+  probe.expect_msg(&"ignored");
+  probe.expect_msg(&"boom");
+  assert!(!system.is_actor_terminated(&probe_ref), "the failure restarts the probe instead of stopping it");
+}
+
+/// Sends `"noise"` to the probe on every tick and ticks itself again.
+struct NoiseSender {
+  probe: ActorRef,
+}
+
+impl Actor for NoiseSender {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<usize>().is_some() {
+      self.probe.tell("noise", context.self_ref());
+      context.self_ref().tell(1usize, context.self_ref());
+    }
+  }
+}
+
+#[test]
+fn fish_for_message_times_out_while_an_actor_keeps_sending_it_noise() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let mut probe = TestProbe::new(&mut system);
+  let probe_ref = probe.ref_handle();
+  let actor = system.actor_of(Props::new(move || NoiseSender { probe: probe_ref.clone() }));
+  actor.tell(1usize, actor.clone());
+  let started = std::time::Instant::now();
+
+  let outcome = catch_unwind(AssertUnwindSafe(|| {
+    probe.fish_for_message(Duration::from_millis(200), |message| *message == "never");
+  }));
+
+  let elapsed = started.elapsed();
+  assert!(outcome.is_err(), "fish_for_message returned although no message matched");
+  assert!(elapsed < Duration::from_secs(4), "fish_for_message kept settling after its deadline for {elapsed:?}");
 }
 
 #[test]

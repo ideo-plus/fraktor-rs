@@ -44,3 +44,16 @@ impl FsmStopReason {
     Self::Failure(Message::new(cause))
   }
 }
+
+impl core::fmt::Display for FsmStopReason {
+  /// Prints the reason as the original's `toString` does: `Normal`,
+  /// `Shutdown`, and `Failure(<cause>)`, the case class form of
+  /// `FSM.Failure`, with the cause's text.
+  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      | Self::Normal => formatter.write_str("Normal"),
+      | Self::Shutdown => formatter.write_str("Shutdown"),
+      | Self::Failure(cause) => write!(formatter, "Failure({})", cause.display_text()),
+    }
+  }
+}

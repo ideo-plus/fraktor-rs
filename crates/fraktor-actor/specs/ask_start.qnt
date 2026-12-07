@@ -12,7 +12,7 @@ module ask_start {
   type Recipient = Live | Stopped | Empty | DeadLetters
   type Timeout = Zero | Positive
   type Outcome = NotAsked | Pending | Replied | RecipientTerminated | NotSent | TimedOut
-  type Action = InitLive | InitEmpty | InitDeadLetters | Stop | AskZero | AskPositive | Reply | Expire
+  type Action = InitLive | InitEmpty | InitDeadLetters | Stop | AskZero | AskPositive | Reply | Expire | Idle
   type AskState = { recipient: Recipient, outcome: Outcome, delivered: int, deadLetters: int }
 
   var s: AskState
@@ -43,7 +43,13 @@ module ask_start {
   action askPositive: bool = all { s.outcome == NotAsked, transition(ask(s, Positive), AskPositive) }
   action reply: bool = all { s.outcome == Pending, transition({ ...s, outcome: Replied }, Reply) }
   action expire: bool = all { s.outcome == Pending, transition({ ...s, outcome: TimedOut }, Expire) }
-  action step: bool = any { stop, askZero, askPositive, reply, expire }
+  // A decided ask to a recipient that is no longer live stays as it is.
+  action idle: bool = all {
+    s.recipient != Live,
+    s.outcome != NotAsked and s.outcome != Pending,
+    transition(s, Idle),
+  }
+  action step: bool = any { stop, askZero, askPositive, reply, expire, idle }
 
   val invariant: bool = all {
     s.delivered + s.deadLetters <= 1,
