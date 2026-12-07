@@ -1882,10 +1882,10 @@ nodes:
     module: actor-tests
     class: BoundedBlockingQueueSpec
     test_cases_approx: 52
-  status: red
+  status: green
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件のうち、BoundedQueue で即時の投入・取得・排出と全件消去を検証する 8 件、BlockingBoundedQueue で満杯時の送り手の待機・起床・期限切れを検証する 11 件、原典の null を dequeue の None に置き換えて空の印と要素を取り違えないことを検証する 2 件の計 21 件を移植した。残る 41 件の前提と区分は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
+    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1894,8 +1894,8 @@ nodes:
     coverage: approx
   cases:
     total: 62
-    ported: 21
-    passing: 21
+    ported: 62
+    passing: 62
     excluded: []
   rust:
     crate: fraktor-actor

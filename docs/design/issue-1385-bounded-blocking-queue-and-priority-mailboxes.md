@@ -1,528 +1,108 @@
-# 設計メモ：#1385 `BoundedBlockingQueue`・`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox`（`BoundedBlockingQueueSpec` 残り 41 件）
+# 設計メモ：#1385 `BoundedBlockingQueue`・`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox`
 
-- **対象 Issue**: [#1385](https://github.com/ideo-plus/fraktor-rs/issues/1385)（解けるケース数：**41 件**、`BoundedBlockingQueueSpec` 21/62 → 62/62 `green`）
+- **対象 Issue**: [#1385](https://github.com/ideo-plus/fraktor-rs/issues/1385)
 - **原典（Pekko `v2.0.0`）**:
-  - `pekko/actor/src/main/scala/org/apache/pekko/util/BoundedBlockingQueue.scala`（全 299 行）
-  - `pekko/actor/src/main/scala/org/apache/pekko/dispatch/Mailbox.scala:780-846`（`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox`）
-  - `pekko/actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala`（残 41 件：区分 B 8 件＋区分 C 33 件）
-- **参照した既存文書**:
-  - `docs/design/issue-189-bounded-queue-test-cases.md`（既移植 21 件と残 41 件の分類表）
-  - `docs/decisions/pekko-semantics-first.md`・`docs/decisions/scala-java-to-rust-correspondence.md`
+  - `actor/src/main/scala/org/apache/pekko/util/BoundedBlockingQueue.scala`（全 299 行）
+  - `actor/src/main/scala/org/apache/pekko/dispatch/Mailbox.scala:780-846`（`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox`）
+  - `actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala`（62 件。既移植 21 件、残り 41 件）
+- **PR の分け方**: PR 1 はキューの本体と Spec の 41 件（Refs #1385）。PR 2 は優先度つきの 2 つのメールボックス（Closes #1385）。
 
----
+最初の版（Neon が原典だけから書いた版）からの変更点は、§6 にまとめた。
 
-## 1. `#1385` の 3 つの設計論点に対する決定（区分 B 8 件を除外せず全件移す）
+## 1. 結論
 
-`#1385` が挙げた 3 つの論点すべてについて、**原典どおりに写せるものは除外・`not_built` にせず写す**（`pekko-semantics-first.md:14`）方針で設計する：
+原典の `BoundedBlockingQueue` を kernel の `kernel::bounded_blocking_queue` に写した。背後のキューを外から受け取る形にしたので、区分 B の 8 件も除外せずに移せた。Spec の 62 件は、すべて `BoundedBlockingQueue` に対して `#[ignore]` なしで通る。既移植の 21 件は、これまでどおりメールボックスのキュー（`BoundedQueue`・`BlockingBoundedQueue`）に対しても流す。
 
-| 論点 | 採用設計 | 救済する区分 B ケース |
+| 論点（#1385） | 決めたこと | 移せるようになったケース |
 |---|---|---|
-| **1. 背後のキューの注入** | `BackingQueue<E>` trait を定義し、`BoundedBlockingQueue::new(max_capacity: usize, backing: Option<B>)` で外から受け取る。`drain_to(target: Option<&mut C>)` も外部コレクションを受け取り、ポインタ同一性（`core::ptr::eq`）で自身・背後キューへの排出を拒否する | `Constructor` L50・L56・L74、`drainTo` L537・L544・L551（計 6 件） |
-| **2. `Iterator::remove`** | `BoundedBlockingQueue::iterator(&self)` はスナップショット配列を持つ `BoundedBlockingQueueIterator<'a, E, B>` を返し、`next(&mut self)` と `remove(&mut self) -> Result<(), IllegalStateException>` を持つ（`last: Option<usize>` が `None` なら拒否、成功後に `None` へ戻し二重削除を拒否して `not_full.signal()`） | `iterator` L652・L663（計 2 件） |
-| **3. `null` の `Option::None` 置換** | `new(cap, None)` は `Err(BoundedBlockingQueueError::NullBackingQueue)`、`drain_to(None)` は `Err(BoundedBlockingQueueError::NullTarget)` で拒否する。要素の `put` / `offer` / `remove` / `contains` は既存の値渡し＋取り出し `Option<E>`（`issue-189-bounded-queue-test-cases.md:42`）を維持する | `Constructor` L50、`drainTo` L537 |
+| 背後のキューを受け取るか | 受け取る。`new(max_capacity, backing: Option<B>, locks, conditions)`。`B: BackingQueue<E>` | `Constructor` L50・L56・L74、`drainTo` L544・L551 |
+| 反復子の取り消し | 型では防がない。`BoundedBlockingQueueIterator::remove` は、直前の `next` が無ければ panic する | `iterator` L652・L663 |
+| `null` の置き換え | 背後のキューと排出先を `Option` で受け、`None` は原典の `null` と同じく拒否（panic）する。要素の `null` は、`E = Option<T>` を入れられることで示す（`poll` は `Option<Option<T>>` を返し、空の印と要素は混ざらない） | `Constructor` L50、`drainTo` L537、`put` L93・`offer` L247 |
 
-これにより、区分 B（8 件）と区分 C（33 件）の **41 件すべてを除外なしで移植**し、`BoundedBlockingQueueSpec` を 62/62 `green` にできる。
+## 2. 型と置き場所
 
----
+| 場所 | 型 | 原典 |
+|---|---|---|
+| `fraktor-actor-port/src/queue_condition.rs` | `QueueCondition`（trait） | `java.util.concurrent.locks.Condition` |
+| `fraktor-actor-port/src/queue_condition_factory.rs` | `QueueConditionFactory`（trait） | `lock.newCondition()` |
+| `fraktor-actor-port/src/condition_ticket.rs` | `ConditionTicket` | （待ち手の名札。下の §3.2） |
+| `fraktor-actor-adaptor-std/src/condvar_queue_condition.rs` | `CondvarQueueCondition` | `ReentrantLock` の condition（`std::sync::Condvar` で実装） |
+| `fraktor-actor-adaptor-std/src/condvar_queue_condition_factory.rs` | `CondvarQueueConditionFactory` | 同上 |
+| `fraktor-actor-kernel/src/kernel/bounded_blocking_queue/blocking_queue.rs` | `BoundedBlockingQueue<E, B>` | `BoundedBlockingQueue` |
+| `…/bounded_blocking_queue/backing_queue.rs` | `BackingQueue<E>`（trait。`VecDeque<E>` に実装） | `backing: java.util.Queue` |
+| `…/bounded_blocking_queue/drain_target.rs` | `DrainTarget<E>`（trait。`Vec`・`VecDeque`・`&BoundedBlockingQueue` に実装） | `drainTo` の `Collection` |
+| `…/bounded_blocking_queue/snapshot_iterator.rs` | `BoundedBlockingQueueIterator` | `iterator()` の無名クラス |
 
-## 2. モジュール構成と型設計（1 ファイル 1 型・`syn-check` 準拠）
+kernel は `QueueCondition` の port にだけ依存し、`Condvar` は adaptor-std に置いた。kernel の `no_std` は崩れない。1 ファイルに公開の型は 1 つで、syn-check の抑制は使っていない。
 
-### 2.1 `BoundedBlockingQueue`（`crates/fraktor-actor-kernel/src/kernel/util/` または `crates/fraktor-actor/src/util/`）
+公開の操作は原典の名前を Rust の書き方に直したもの：`put`・`take`・`offer`（`Result<(), E>`。満杯なら要素を返す。原典の `false`）・`offer_timeout`・`poll`・`poll_timeout`（`None` が原典の `null`）・`remove`・`contains`・`clear`・`remaining_capacity`・`len`・`is_empty`・`peek`・`drain_to`・`drain_to_max`・`contains_all`・`remove_all`・`retain_all`・`to_vec`（`toArray`）・`iterator`。
 
-`fraktor-actor-kernel` は `#![no_std]` のため、待機条件（`notEmpty`・`notFull`）を Port trait `QueueCondition` として切り出すことで、`kernel` の `no_std` 互換と `std`（`Condvar`）およびテスト用モック条件（`signal` 回数観測・spurious wakeup 注入・`manualTimeControl`）を同時に満たす。
+## 3. ロックと待ち
 
-1. `backing_queue.rs` — `pub trait BackingQueue<E>`:
-   - `fn offer(&mut self, element: E) -> bool;`
-   - `fn poll(&mut self) -> Option<E>;`
-   - `fn peek(&self) -> Option<&E>;`
-   - `fn len(&self) -> usize;`
-   - `fn is_empty(&self) -> bool { self.len() == 0 }`
-   - `fn clear(&mut self);`
-   - `fn remove(&mut self, target: &E) -> bool where E: PartialEq;`
-   - `fn contains(&self, target: &E) -> bool where E: PartialEq;`
-   - `fn contains_all(&self, items: &[E]) -> bool where E: PartialEq;`
-   - `fn remove_all(&mut self, items: &[E]) -> bool where E: PartialEq;`
-   - `fn retain_all(&mut self, items: &[E]) -> bool where E: PartialEq;`
-   - `fn snapshot(&self) -> Vec<E> where E: Clone;`
-   - `fn remaining_capacity(&self) -> Option<usize> { None }`（有界な背後キューのみ `Some(rem)` を返し、`BoundedBlockingQueue.scala:36` の `b.remainingCapacity >= maxCapacity` 検査に使う）
-   - `fn identity_ptr(&self) -> *const () { (self as *const Self).cast() }`（`drain_to` の `c eq backing` 検査 `BoundedBlockingQueue.scala:194` 用）
-   - 標準実装：`VecDeque<E>` に `BackingQueue<E>` を実装し、優先度キュー `PriorityBackingQueue<E>`・`StablePriorityBackingQueue<E>` も実装する。
-2. `queue_condition.rs` — `pub trait QueueCondition: Send + Sync`:
-   - 原典 `BoundedBlockingQueue.scala:42-48`（`createNotEmptyCondition` / `createNotFullCondition`）に対応。
-   - `fn signal(&self);`
-   - `fn signal_all(&self);`
-   - `fn wait_unbounded(&self, lock: &mut spin::MutexGuard<'_, ...>)` または `Condvar` ベース（`std` では `std::sync::Mutex` + `std::sync::Condvar` の `StdCondition`、テストでは `signal` / `signal_all` / `await` / `await_nanos` を記録・制御できる `TestCondition` を注入可能にする）。
-   - **ロック保持中のコールバック禁止（`AGENTS.md` `lock-callback`）**: `Condition::signal` / `signal_all` は通知フラグだけを立てて実 wakeup はロック外で行うか、`std::sync::Condvar::notify_one`（OS プリミティブ）に限定し、利用者クロージャをロック内で呼ばない。
-3. `bounded_blocking_queue_error.rs` — `pub enum BoundedBlockingQueueError`:
-   - `NullBackingQueue`（L32: `"Backing Queue may not be null"`）
-   - `NonPositiveCapacity`（L34, L39: `maxCapacity > 0`）
-   - `NonEmptyBackingQueue`（L35, L38: `b.size() == 0`）
-   - `InsufficientBackingCapacity`（L36: `b.remainingCapacity >= maxCapacity`）
-   - `NullTarget`（L192: `drainTo(null)`）
-   - `DrainToSelf`（L193: `c eq this`）
-   - `DrainToBacking`（L194: `c eq backing`）
-   - `IllegalIteratorState`（L262: `next()` 前の `remove()` または連続 `remove()`）
-4. `bounded_blocking_queue.rs` — `pub struct BoundedBlockingQueue<E, B>`:
-   - `new(max_capacity: usize, backing: Option<B>) -> Result<Self, BoundedBlockingQueueError>`
-   - `with_conditions(max_capacity: usize, backing: Option<B>, not_empty: ..., not_full: ...) -> Result<Self, BoundedBlockingQueueError>`（テスト用フック注入口）
-   - `put(&self, e: E)`（L50-66: 満杯なら `not_full.await()` をループ、投入成功で `not_empty.signal()`）
-   - `take(&self) -> E`（L68-84: 空なら `not_empty.await()` をループ、取り出し成功で `not_full.signal()`）
-   - `offer(&self, e: E) -> bool`（L86-97: 満杯なら `false`、成功で `not_empty.signal()`）
-   - `offer_timeout(&self, e: E, timeout: Duration) -> bool`（L99-113: 空きがあれば即時投入＋`not_empty.signal()`、なければ `remaining > 0` の間 `not_full.await_nanos`）
-   - `poll(&self) -> Option<E>`（L132-142: 常に `backing.poll()` を呼び、要素が取れたら `not_full.signal()`）
-   - `poll_timeout(&self, timeout: Duration) -> Option<E>`（L115-130: まず `backing.poll()` を呼び、`None` かつ `remaining > 0` なら `not_empty.await_nanos` でループ、取れたら `not_full.signal()`）
-   - `remove(&self, target: &E) -> bool`（L144-153: `backing.remove(target)` 成功で `not_full.signal()`）
-   - `contains(&self, target: &E) -> bool`（L155-160）
-   - `clear(&self)`（L162-168: `backing.clear()`＋`not_full.signal_all()`）
-   - `remaining_capacity(&self) -> usize`（L170-175: `max_capacity - backing.len()`）
-   - `len(&self) -> usize` / `is_empty(&self) -> bool`（L177-181, L288-292）
-   - `peek(&self) -> Option<E>`（L183-187、`E: Clone`）
-   - `drain_to(&self, target: Option<&mut Vec<E>>) -> Result<usize, BoundedBlockingQueueError>`・`drain_to_max(&self, target: Option<&mut Vec<E>>, max_elements: usize)`（L189-212: `n > 0` で `not_full.signal_all()`。汎用コレクション `DrainTarget<E>` にして自身／背後キューの `identity_ptr()` 検査を行う）
-   - `contains_all(&self, items: &[E]) -> bool`（L214-218）
-   - `remove_all(&self, items: &[E]) -> bool`（L220-230: 変化があれば `len < max_capacity` で `not_full.signal()`、`len > 0` で `not_empty.signal()`）
-   - `retain_all(&self, items: &[E]) -> bool`（L232-242: 同上）
-   - `iterator(&self) -> BoundedBlockingQueueIterator<'_, E, B>`（L244-280: ロック下でスナップショットを作り、`remove()` 時は再ロックして同一要素を削除＋`not_full.signal()`）
+### 3.1 ロックの中で利用者のコードを走らせない（I16）
 
-### 2.2 `BoundedPriorityMailbox` と `BoundedStablePriorityMailbox`（`Mailbox.scala:780-846`）
+原典は、背後のキューの呼び出しと要素の等しさ（`equals`）を、`ReentrantLock` を持ったまま行う。fraktor の kernel では、`LockCell::with` の閉包の中で利用者のコードを走らせない（`docs/design/issue-234-multithread-executor.md` の I16。例外なし）。背後のキュー `B` と要素の `PartialEq` は利用者のコードなので、`with` の中では呼べない。
 
-- `BoundedPriorityMailbox`（`crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_priority_mailbox.rs`）:
-  - 比較器 `Arc<dyn Fn(&Envelope, &Envelope) -> Ordering + Send + Sync>`、`capacity: usize`、`push_time_out: Duration`。
-  - 内部キューは `BoundedBlockingQueue<Envelope, PriorityBackingQueue<Envelope>>`。
-  - `MessageQueue` を実装し、`enqueue` は `offer_timeout(envelope, self.push_time_out)`、`dequeue` は `poll()`、`number_of_messages` は `len()`、`has_messages` は `!is_empty()`、`clean_up` は `drain_to` で dead letters へ流す。
-- `BoundedStablePriorityMailbox`（`crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_stable_priority_mailbox.rs`）:
-  - 同優先度要素の FIFO 順序を保つ `StablePriorityBackingQueue<Envelope>`（単調増加する `u64` シーケンス番号でタイブレーク）を背後に持つ `BoundedBlockingQueue`。
+そこで、背後のキューを「貸し出す」形にした。`LockCell<Option<B>>` の中身を取り出した呼び手だけが、ロックの外で背後のキューを操作し、終わったら戻す（`Holding` の `Drop`。panic で巻き戻るときも戻す）。取り出せなかった呼び手は、戻るまで待つ。この貸し出しがキューのロックに当たる。`with` の中で行うのは値の出し入れだけで、I16 を例外なしで守る。アクターのセルを取り出してから `receive` を回す形（I16 の文書）と同じ考え方である。
 
----
+- 原典と同じく、背後のキュー・要素の等しさ・2 つの condition は、キューを借りている呼び手だけが、原典がロックの下で呼ぶのと同じ順で呼ぶ。Spec が記録する呼び出しの順（`getSize`・`offer`・`poll`・`signal`・`await`）は原典と同じになる。
+- 原典のロックは再入できるが、この貸し出しは再入できない。キューを借りている呼び手が、背後のキュー・要素の等しさ・排出先の中から同じキューを呼ぶと、実行の host が呼び手を見分けられるときは `OwnerRecord` で見分けて panic する（`LockCell` の再入の panic と同じ扱い）。見分けられない host では戻らない（`LockCell` と同じ）。
+- 待っている呼び手は空回りで待つ（`hint::spin_loop`）。借りている呼び手は condition で眠る前に必ず返すので、空回りが続くのは背後のキューの 1 回の操作のあいだだけである。`SpinLockFactory` の `LockCell` と同じ性質である。
 
-## 3. 移植ケース本文（残 41 ケース、すべて `#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]` 付き）
+### 3.2 `Condition.await` を 2 つに分けた理由
 
-対象ファイル: `crates/fraktor-actor/tests/bounded_queue_spec.rs`
+Java の `await` は、ロックを離すことと待ち始めることを 1 手で行う。kernel のロックは閉じた区間を渡す形なので、区間の途中でロックを離せない。そこで `QueueCondition` は待ちを 2 つに分ける。
 
-```rust
-// --- #1385: BoundedBlockingQueueSpec 残 41 ケース（Pekko v2.0.0） ---
+1. キューを借りたまま `enroll` で待ち手に加わり、名札（`ConditionTicket`）を受け取る。
+2. キューを返してから、名札で `await_signal`（`await`）か `await_signal_for`（`awaitNanos`。残り時間を返す）で待つ。
 
-// Constructor: L50 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn constructor_rejects_null_backing_queue() {
-  let err = BoundedBlockingQueue::<String, VecDeque<String>>::new(1, None)
-    .expect_err("null (None) backing queue must be rejected (BoundedBlockingQueue.scala:32)");
-  assert_eq!(err, BoundedBlockingQueueError::NullBackingQueue);
-}
+`signal` と `signal_all` も、キューを借りたまま呼ぶ（原典がロックの下で呼ぶのと同じ）。1 と 2 のあいだに来た通知は、加わっている名札に届き、2 はすぐに戻る。通知は失われない。`CondvarQueueCondition` の単体試験 `a_signal_between_enroll_and_await_is_not_lost` がこれを確かめる。通知は、先に加わった待ち手から届く（Java の `ReentrantLock` の condition と同じ）。期限の切れた待ち手は待ち手から抜け、後の通知は次の待ち手に届く。
 
-// Constructor: L56 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn constructor_rejects_non_empty_backing_queue() {
-  let mut backing = VecDeque::new();
-  backing.push_back(String::from("Hello"));
-  let err = BoundedBlockingQueue::new(2, Some(backing))
-    .expect_err("non-empty backing queue must be rejected (BoundedBlockingQueue.scala:35,38)");
-  assert_eq!(err, BoundedBlockingQueueError::NonEmptyBackingQueue);
-}
+時計は condition が持つ。`await_signal_for` は原典の `awaitNanos` と同じく残り時間を返すので、kernel は時計を読まない。Spec の `manualTimeControl`・`advanceTime` は、試験の condition が自分の時計で答える形で写せた。
 
-// Constructor: L68 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn constructor_rejects_zero_capacity() {
-  let err = BoundedBlockingQueue::<String, VecDeque<String>>::new(0, Some(VecDeque::new()))
-    .expect_err("capacity 0 must be rejected (BoundedBlockingQueue.scala:34,39)");
-  assert_eq!(err, BoundedBlockingQueueError::NonPositiveCapacity);
-}
+## 4. 例外の写し方
 
-// Constructor: L74 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn constructor_rejects_backing_queue_smaller_than_capacity() {
-  let small_backing = BoundedBackingQueue::<String>::new(1);
-  let err = BoundedBlockingQueue::new(2, Some(small_backing))
-    .expect_err("backing remainingCapacity < maxCapacity must be rejected (BoundedBlockingQueue.scala:36)");
-  assert_eq!(err, BoundedBlockingQueueError::InsufficientBackingCapacity);
-}
+共通の決まり（回復できない例外は panic）に従い、原典が `IllegalArgumentException`・`NullPointerException`・`IllegalStateException`・`require` の失敗を投げる所では panic する。試験は `#[should_panic(expected = …)]` で見る。
 
-// remainingCapacity: L83 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remaining_capacity_reflects_backing_queue_size() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  assert_eq!(queue.remaining_capacity(), 3);
-  assert!(queue.offer(String::from("Hello")));
-  assert_eq!(queue.remaining_capacity(), 2);
-  assert_eq!(queue.poll().as_deref(), Some("Hello"));
-  assert_eq!(queue.remaining_capacity(), 3);
-}
+| 原典 | Rust |
+|---|---|
+| `new(_, null)`（L32） | `backing` が `None` で panic「Backing Queue may not be null」 |
+| `require(maxCapacity > 0)`・`require(b.size() == 0)`・`require(b.remainingCapacity >= maxCapacity)`（L34-39。背後が `BlockingQueue` かどうかで順が違うのも写した） | panic（`requirement failed: …`）。`BackingQueue::remaining_capacity` が `Some` なら `BlockingQueue` の側の順 |
+| `drainTo(null)`・`drainTo(this)`・`drainTo(backing)`（L192-194） | panic。自分と背後のキューは、記憶域のアドレス（`storage_address`）で見分ける（原典の `eq`） |
+| 反復子の `remove()` を `next()` の前に、または続けて 2 回（L262） | panic「IllegalStateException: …」 |
+| `put(null)`・`offer(null)` | 型で起こらない。要素は値で受け、`E = Option<T>` なら `None` も要素として入る（§1） |
 
-// put: L107 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn put_signals_not_empty_after_inserting() {
-  let (queue, not_empty, _not_full) = queue_with_recording_conditions::<String>(2);
-  queue.put(String::from("Hello"));
-  assert_eq!(not_empty.signal_count(), 1);
-}
+原典の `offer` の `false` は、満杯で投入しなかったことを伝える回復できる結果なので、`Err(element)` に写した（要素を呼び手に返す）。
 
-// take: L185 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn take_blocks_on_not_empty_when_empty() {
-  let queue = Arc::new(BoundedBlockingQueue::<String, _>::new(1, Some(VecDeque::new())).unwrap());
-  let q = Arc::clone(&queue);
-  let (done_tx, done_rx) = std::sync::mpsc::channel();
-  let handle = std::thread::spawn(move || {
-    let v = q.take();
-    done_tx.send(v).unwrap();
-  });
-  assert!(done_rx.recv_timeout(Duration::from_millis(80)).is_err(), "take must stay blocked while empty");
-  queue.put(String::from("unblock"));
-  assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "unblock");
-  handle.join().unwrap();
-}
+## 5. 試験
 
-// take: L201 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn take_resumes_and_returns_element_when_put_inserts() {
-  let queue = Arc::new(BoundedBlockingQueue::<String, _>::new(1, Some(VecDeque::new())).unwrap());
-  let q = Arc::clone(&queue);
-  let handle = std::thread::spawn(move || q.take());
-  std::thread::sleep(Duration::from_millis(40));
-  queue.put(String::from("Hello"));
-  assert_eq!(handle.join().unwrap(), "Hello");
-}
+### 5.1 Spec の 62 件
 
-// take: L220 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn take_rechecks_empty_after_spurious_not_empty_wakeup() {
-  let (queue, not_empty, _not_full) = queue_with_recording_conditions::<String>(1);
-  let queue = Arc::new(queue);
-  let q = Arc::clone(&queue);
-  let (done_tx, done_rx) = std::sync::mpsc::channel();
-  let handle = std::thread::spawn(move || {
-    done_tx.send(q.take()).unwrap();
-  });
-  std::thread::sleep(Duration::from_millis(30));
-  not_empty.signal(); // spurious wakeup while still empty
-  assert!(done_rx.recv_timeout(Duration::from_millis(60)).is_err(), "take must re-wait when still empty");
-  queue.put(String::from("Hello"));
-  assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "Hello");
-  handle.join().unwrap();
-}
+`crates/fraktor-actor/tests/bounded_queue_spec.rs` の `mod bounded_blocking_queue` に、原典の `QueueSetupHelper` を写した。
 
-// offer: L268 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn offer_signals_not_empty_on_success() {
-  let (queue, not_empty, _not_full) = queue_with_recording_conditions::<String>(2);
-  assert!(queue.offer(String::from("Hello")));
-  assert_eq!(not_empty.signal_count(), 1);
-}
+- `TestBackingQueue`：原典の `TestBackingQueue`。`poll`・`offer`・`size` を記録する。ハンドルは記憶域を共有するので、試験は原典の `backingQueue.offer` のように直接入れられる。`is_empty` は `BackingQueue` の既定のとおり `size` を呼ぶ（Java の `LinkedList.isEmpty` と同じ）ので、`take` の `getSize` も記録される。
+- `TestCondition`：原典の `TestCondition`。`signal` と待ち（`enroll` の時点）を記録し、`signalAll` は記録しない。`manual_time_control` と `advance_time` も原典どおり。
+- `Pending`：原典の `Future`（スレッドを 1 本ずつ起こす `DefaultExecutionContext`）と `mustBlockFor`。
 
-// offer with timeout: L282 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn offer_with_timeout_signals_not_empty_when_not_full() {
-  let (queue, not_empty, _not_full) = queue_with_recording_conditions::<String>(2);
-  assert!(queue.offer_timeout(String::from("Hello"), Duration::from_secs(1)));
-  assert_eq!(not_empty.signal_count(), 1);
-}
+区分 B・C の 41 件と、既移植の 21 件の両方を、原典の本文どおりに書いた（要素・容量・期待値・記録の順の確かめを含む）。
 
-// poll: L374 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_calls_backing_poll_even_when_empty() {
-  let spy = SpyBackingQueue::<String>::new();
-  let poll_calls = spy.poll_calls_counter();
-  let queue = BoundedBlockingQueue::new(1, Some(spy)).unwrap();
-  assert_eq!(queue.poll(), None);
-  assert_eq!(poll_calls.load(Ordering::SeqCst), 1);
-}
+### 5.2 Quint と MBT
 
-// poll: L387 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_signals_not_full_when_removing_an_element() {
-  let (queue, not_empty, not_full) = queue_with_recording_conditions::<String>(2);
-  queue.put(String::from("Hello"));
-  assert_eq!(not_empty.signal_count(), 1);
-  assert_eq!(queue.poll().as_deref(), Some("Hello"));
-  assert_eq!(not_full.signal_count(), 1);
-}
+`crates/fraktor-actor/specs/bounded_blocking_queue.qnt` は、待ち手と 2 つの condition の状態を写す。状態は「どの呼び手も、戻ったか condition で待っている」所で取り、通知で起きた呼び手が確かめ直す手を `wakePutter`・`wakeTaker` として分けた。
 
-// poll with timeout: L396 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_with_timeout_returns_immediately_when_not_empty() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert_eq!(queue.poll_timeout(Duration::from_secs(1)).as_deref(), Some("Hello"));
-}
+- invariant：`bounded`（容量を超えない）、`noLostWakeup`（落ち着いた所で、待っている putter は満杯を、taker は空を見ている）、`oneWokenAtATime`。
+- 負の対照：`bugSignalDroppedTest`（`take` が notFull を通知しない）、`bugPollNoSignalTest`、`bugPutNoSignalTest`、`bugNoRecheckTest`（起きた putter が大きさを確かめ直さない）。
+- 再生：`crates/fraktor-actor/tests/bounded_blocking_queue_mbt_test.rs` が、正の run 10 本を本物のキューとスレッドで再生し、変異 4 つの run を状態の食い違いとして退ける。登録は `mbt-replays/bounded-blocking-queue*.json`、`quint-verify/bounded_blocking_queue.json`、`ledger/mbt-targets/test-1385.json`。
 
-// poll with timeout: L403 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_with_timeout_signals_not_full_when_removing_an_element() {
-  let (queue, _not_empty, not_full) = queue_with_recording_conditions::<String>(2);
-  queue.put(String::from("Hello"));
-  assert_eq!(queue.poll_timeout(Duration::from_secs(1)).as_deref(), Some("Hello"));
-  assert_eq!(not_full.signal_count(), 1);
-}
+`clear` は待っている putter が 1 つ以下のときだけ取る。2 つを同時に起こすと、どちらが先にキューを借りるかはスケジューラが決め、再生の順が決まらないからである。
 
-// poll with timeout: L411 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_with_timeout_waits_at_least_the_timeout_when_empty() {
-  let queue = BoundedBlockingQueue::<String, _>::new(1, Some(VecDeque::new())).unwrap();
-  let start = Instant::now();
-  assert_eq!(queue.poll_timeout(Duration::from_millis(80)), None);
-  assert!(start.elapsed() >= Duration::from_millis(70));
-}
+## 6. 最初の版からの変更
 
-// poll with timeout: L431 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_with_timeout_calls_backing_poll_before_waiting() {
-  let spy = SpyBackingQueue::<String>::new();
-  let poll_calls = spy.poll_calls_counter();
-  let queue = BoundedBlockingQueue::new(1, Some(spy)).unwrap();
-  assert_eq!(queue.poll_timeout(Duration::from_millis(10)), None);
-  assert!(poll_calls.load(Ordering::SeqCst) >= 1);
-}
-
-// poll with timeout: L438 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_with_timeout_returns_none_after_timeout_expires() {
-  let queue = BoundedBlockingQueue::<String, _>::new(1, Some(VecDeque::new())).unwrap();
-  assert_eq!(queue.poll_timeout(Duration::from_millis(30)), None);
-}
-
-// poll with timeout: L444 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn poll_with_timeout_returns_early_when_element_inserted() {
-  let queue = Arc::new(BoundedBlockingQueue::<String, _>::new(1, Some(VecDeque::new())).unwrap());
-  let q = Arc::clone(&queue);
-  let handle = std::thread::spawn(move || q.poll_timeout(Duration::from_secs(3)));
-  std::thread::sleep(Duration::from_millis(30));
-  queue.put(String::from("Hello"));
-  assert_eq!(handle.join().unwrap().as_deref(), Some("Hello"));
-}
-
-// remove: L468 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remove_returns_false_when_empty() {
-  let queue = BoundedBlockingQueue::<String, _>::new(2, Some(VecDeque::new())).unwrap();
-  assert!(!queue.remove(&String::from("Hello")));
-}
-
-// remove: L473 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remove_returns_false_when_element_not_present() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(!queue.remove(&String::from("World")));
-}
-
-// remove: L479 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remove_returns_true_and_removes_present_element() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(queue.remove(&String::from("Hello")));
-  assert!(queue.is_empty());
-}
-
-// remove: L485 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remove_signals_not_full_on_success() {
-  let (queue, _not_empty, not_full) = queue_with_recording_conditions::<String>(2);
-  queue.put(String::from("Hello"));
-  assert!(queue.remove(&String::from("Hello")));
-  assert_eq!(not_full.signal_count(), 1);
-}
-
-// contains: L494 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn contains_returns_false_when_empty() {
-  let queue = BoundedBlockingQueue::<String, _>::new(2, Some(VecDeque::new())).unwrap();
-  assert!(!queue.contains(&String::from("Hello")));
-}
-
-// contains: L499 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn contains_returns_false_when_element_absent() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(!queue.contains(&String::from("World")));
-}
-
-// contains: L505 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn contains_returns_true_when_element_present() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(queue.contains(&String::from("Hello")));
-}
-
-// peek: L522 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn peek_returns_head_element() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert_eq!(queue.peek().as_deref(), Some("Hello"));
-}
-
-// peek: L528 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn peek_does_not_remove_head_element() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert_eq!(queue.peek().as_deref(), Some("Hello"));
-  assert_eq!(queue.len(), 1);
-  assert_eq!(queue.poll().as_deref(), Some("Hello"));
-}
-
-// drainTo: L537 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn drain_to_rejects_null_target() {
-  let queue = BoundedBlockingQueue::<String, _>::new(2, Some(VecDeque::new())).unwrap();
-  let err = queue.drain_to(None::<&mut Vec<String>>).expect_err("None target must be rejected (L192)");
-  assert_eq!(err, BoundedBlockingQueueError::NullTarget);
-}
-
-// drainTo: L544 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn drain_to_rejects_draining_into_self() {
-  let queue = BoundedBlockingQueue::<String, _>::new(2, Some(VecDeque::new())).unwrap();
-  let err = queue.drain_to_queue_self().expect_err("drainTo(this) must be rejected (L193)");
-  assert_eq!(err, BoundedBlockingQueueError::DrainToSelf);
-}
-
-// drainTo: L551 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn drain_to_rejects_draining_into_backing_queue() {
-  let backing = SharedBackingQueue::<String>::new();
-  let mut alias = backing.clone();
-  let queue = BoundedBlockingQueue::new(2, Some(backing)).unwrap();
-  let err = queue.drain_to(Some(&mut alias)).expect_err("drainTo(backing) must be rejected (L194)");
-  assert_eq!(err, BoundedBlockingQueueError::DrainToBacking);
-}
-
-// containsAll: L577 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn contains_all_returns_false_when_missing_elements() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(!queue.contains_all(&[String::from("Hello"), String::from("World")]));
-}
-
-// containsAll: L584 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn contains_all_returns_true_for_exact_match() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  queue.put(String::from("World"));
-  assert!(queue.contains_all(&[String::from("Hello"), String::from("World")]));
-}
-
-// containsAll: L591 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn contains_all_returns_true_when_queue_has_extra_elements() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  queue.put(String::from("World"));
-  queue.put(String::from("Extra"));
-  assert!(queue.contains_all(&[String::from("Hello"), String::from("World")]));
-}
-
-// removeAll: L601 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remove_all_removes_matching_elements_and_restores_capacity() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  queue.put(String::from("World"));
-  assert!(queue.remove_all(&[String::from("Hello")]));
-  assert_eq!(queue.remaining_capacity(), 2);
-  assert_eq!(queue.poll().as_deref(), Some("World"));
-}
-
-// removeAll: L612 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn remove_all_returns_false_when_no_elements_match() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(!queue.remove_all(&[String::from("Missing")]));
-  assert_eq!(queue.len(), 1);
-}
-
-// retainAll: L623 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn retain_all_keeps_only_specified_elements_and_restores_capacity() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  queue.put(String::from("World"));
-  assert!(queue.retain_all(&[String::from("World")]));
-  assert_eq!(queue.remaining_capacity(), 2);
-  assert_eq!(queue.poll().as_deref(), Some("World"));
-}
-
-// retainAll: L635 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn retain_all_returns_false_when_all_elements_retained() {
-  let queue = BoundedBlockingQueue::new(3, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  assert!(!queue.retain_all(&[String::from("Hello"), String::from("Other")]));
-  assert_eq!(queue.len(), 1);
-}
-
-// iterator: L647 (区分 C)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn iterator_on_empty_queue_has_no_next() {
-  let queue = BoundedBlockingQueue::<String, _>::new(2, Some(VecDeque::new())).unwrap();
-  let iter = queue.iterator();
-  assert!(!iter.has_next());
-}
-
-// iterator: L652 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn iterator_rejects_remove_before_next() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  let mut iter = queue.iterator();
-  assert_eq!(iter.remove(), Err(BoundedBlockingQueueError::IllegalIteratorState));
-}
-
-// iterator: L663 (区分 B)
-#[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1385"]
-fn iterator_rejects_second_remove_without_next() {
-  let queue = BoundedBlockingQueue::new(2, Some(VecDeque::new())).unwrap();
-  queue.put(String::from("Hello"));
-  let mut iter = queue.iterator();
-  assert_eq!(iter.next().as_deref(), Some("Hello"));
-  assert_eq!(iter.remove(), Ok(()));
-  assert_eq!(iter.remove(), Err(BoundedBlockingQueueError::IllegalIteratorState));
-}
-```
+| 最初の版 | 変えたこと | 理由 |
+|---|---|---|
+| 失敗を `Result<_, BoundedBlockingQueueError>` で返す | panic にした | 共通の決まり（回復できない例外は panic） |
+| `QueueCondition::wait_unbounded(&mut spin::MutexGuard)` | `enroll` と `await_signal`・`await_signal_for` に分けた | port は依存を持たず、kernel のロックは閉じた区間で、ガードを渡せない（§3.2） |
+| 背後のキューと要素の等しさをロックの中で呼ぶ | 貸し出しの形にした | I16（§3.1） |
+| `drain_to_queue_self()` という専用の口 | `&BoundedBlockingQueue` を `DrainTarget` にし、自分を排出先として渡せる形にした | 原典の `drainTo(queue)` をそのまま書けるように |
+| ケースの本文（時間の比べ、記録の順の確かめの欠け、要素・容量の違い） | 原典の本文から書き直した | 原典に合わせる |
+| 優先度つきメールボックスの `enqueue` を `offer_timeout` で待たせる | PR 2 で、`enqueue_classified` は待たずに入れ、待ちは `wait_for_room` で行う | メールボックスは門の中で待ってはならない（`MessageQueue::wait_for_room` の文書） |

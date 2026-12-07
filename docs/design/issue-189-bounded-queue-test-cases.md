@@ -1,6 +1,6 @@
 # BoundedBlockingQueueSpec の即時操作と全件消去
 
-Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueue` の公開 API で検証できる 21 件を移植した（#189 で 7 件、項目2225 で 14 件）。62 件には `TimingTest` 10 件を含む。原典はコミット `9fbd2283b1cf701c90a1223bf621942c191db61f` の `actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala`。行番号はこの版を指す。 [原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala)
+Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueue` の公開 API で検証できる 21 件を移植した（#189 で 7 件、項目2225 で 14 件）。残る 41 件は #1385 で写した `BoundedBlockingQueue` に移し、62 件すべてが通る（下の「残る 41 ケース」）。62 件には `TimingTest` 10 件を含む。原典はコミット `9fbd2283b1cf701c90a1223bf621942c191db61f` の `actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala`。行番号はこの版を指す。 [原典のテスト](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala)
 
 ## 移植するケース
 
@@ -20,7 +20,7 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueu
 
 ## 送り手の待機で移植するケース（項目2225）
 
-原典の `BoundedBlockingQueue` を使うのは `BoundedPriorityMailbox` と `BoundedStablePriorityMailbox` だけ（`actor/src/main/scala/org/apache/pekko/dispatch/Mailbox.scala` L793、L842）で、fraktor にはどちらも無い。満杯のキューで送り手が待つ振る舞いは、`BoundedMailbox` に当たる `BlockingBoundedQueue` が持つ。原典の `put` と期限付きの `offer` は、`enqueue` が拒否したら `wait_for_room` で待ち、空きができたら投入し直す、メールボックスと同じ手順（試験の `offer_waiting`）に当てる。`put` の期限の無い待機は、試験が待ち切らない 30 秒の push time-out で代える。原典が `Condition` の差し替えで観測する `notFull` の通知は、待っている送り手が起きることで観測する。送り手の待機の時計は実時間に限られ（`ExecutionHost::wait_time`）、原典の `manualTimeControl` に当たる手段は無いので、期限は実時間で待つ。
+原典の `BoundedBlockingQueue` を使うのは `BoundedPriorityMailbox` と `BoundedStablePriorityMailbox` だけ（`actor/src/main/scala/org/apache/pekko/dispatch/Mailbox.scala` L793、L842）で、項目2225 の時点の fraktor にはどちらも無かった（#1385 で `BoundedBlockingQueue` を写した）。満杯のキューで送り手が待つ振る舞いは、`BoundedMailbox` に当たる `BlockingBoundedQueue` が持つ。原典の `put` と期限付きの `offer` は、`enqueue` が拒否したら `wait_for_room` で待ち、空きができたら投入し直す、メールボックスと同じ手順（試験の `offer_waiting`）に当てる。`put` の期限の無い待機は、試験が待ち切らない 30 秒の push time-out で代える。原典が `Condition` の差し替えで観測する `notFull` の通知は、待っている送り手が起きることで観測する。送り手の待機の時計は実時間に限られ（`ExecutionHost::wait_time`）、原典の `manualTimeControl` に当たる手段は無いので、期限は実時間で待つ。
 
 | 原典の節と行 | Rust テスト |
 |---|---|
@@ -43,55 +43,57 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueu
 
 負の対照として、`wait_for_room` を待たずに `false` を返す版に変えると、待機を確かめる 7 件（L113、L124、L144、L178、L288、L317、L341）が落ちた。`dequeue` が待っている送り手を起こさない版に変えると、起床を確かめる 3 件（L124、L178、L317）が落ちた（起こされない送り手は 1 回の待機の区切り 1 秒で戻るので、上限を 900 ミリ秒にしている）。
 
-## 残る 41 ケース
+## 残る 41 ケース（#1385 で移した）
 
-期限付きの `offer` は上の表で移した。残る期限付きの `poll` 6 件は、取り出す側が待つ操作を要する。fraktor のメールボックスでは取り出す側は実行器に予定されて動き、空のキューで待たない。 [待機実装を追跡する #256](https://github.com/ideo-plus/fraktor-rs/issues/256)
+残る 41 ケースは、#1385 で写した `BoundedBlockingQueue`（`fraktor_actor_kernel::kernel::bounded_blocking_queue`）に対して移した。背後のキューと 2 つの condition を、原典の `QueueSetupHelper` と同じく差し込み、記録した呼び出しの順も原典どおりに確かめる。区分 B は原典の API の形（背後のキューの注入、排出先の引数との同一性、`java.util.Iterator.remove`、`null` の引数）に関わるケース、区分 C は `MessageQueue` に無い操作のケースで、どちらも除外せずに移した。設計は `docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md`。
 
-区分 B は原典の API の形（背後のキューの注入、排出先の引数との同一性、`java.util.Iterator.remove`、`null` の引数）に関わり、今の `MessageQueue` には対応する口が無い前提。区分 C は原典の `BoundedBlockingQueue` が持ち、fraktor の `MessageQueue` に無い操作（期限の無い `take`、期限付きの `poll`、`remove`、`contains`、`peek`、集合の操作、`remainingCapacity`、容量 0 の拒否、`notEmpty` の通知）。区分 C は除外の候補にせず、`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox` とそれが使う有界の blocking queue を移す enhancement（起票待ち）で移す。区分 B の 8 件も除外せず、同じ enhancement の設計の論点（背後のキューを受け取るか、反復子の取り消しを型で防ぐか、`null` の引数を `Option` のどの口に置くか）で扱いを決める。
+テストは `crates/fraktor-actor/tests/bounded_queue_spec.rs` の `mod bounded_blocking_queue` にある。同じモジュールで、上の 21 件も `BoundedBlockingQueue` に対して流す（62 件すべてを原典のクラスの写しで確かめる）。
 
-| 原典の節 | 開始行 | 区分 | 移植に足りない前提 |
+| 原典の節 | 開始行 | 区分 | Rust テスト（`bounded_blocking_queue::`） |
 |---|---:|---|---|
-| `Constructor` | 50 | B | 背後のキューを `Option` で受け取り、`None` を拒否する口が要る。今の `new` は背後のキューを受け取らず、自分で記憶域を作る。 |
-| `Constructor` | 56 | B | 要素を入れた背後のキューを渡して拒否を確かめる入口が要る。 |
-| `Constructor` | 68 | C | 原典は容量 0 を拒否する。Rust は容量 0 のキューを作り、全件を拒否する。 |
-| `Constructor` | 74 | B | 要求容量より小さい背後のキューを注入して拒否を確かめる入口が要る。 |
-| `remainingCapacity` | 83 | C | 背後のキューへの直接投入、空き容量の問い合わせ、`getSize` の観測が要る。 |
-| `put` | 107 | C | `put` が要素を入れた直後の `notEmpty` 通知を観測できる必要がある。 |
-| `take` | 185 | C | 空のまま `notEmpty` を待ち、取り出しを試みないことを観測できる必要がある。 |
-| `take` | 201 | C | 要素の投入で待機中の `take` を再開し、その取り出しを観測できる必要がある。 |
-| `take` | 220 | C | 空のまま `notEmpty` を通知し、件数の再確認と再待機を観測する手段が要る。 |
-| `offer` | 268 | C | 投入成功時の `notEmpty` 通知を観測できる必要がある。 |
-| `offer with timeout` | 282 | C | 期限付きの投入が空きのある場合にも `notEmpty` を通知することを観測する手段が要る。 |
-| `poll` | 374 | C | 空のときにも背後のキューの `poll` を呼ぶことを観測できる必要がある。 |
-| `poll` | 387 | C | 準備の `put` も発行する `notEmpty` の観測点が要る。原典の `poll()` 自体の通知は `notFull`。 |
-| `poll with timeout` | 396 | C | 期限を渡した取得が空でない場合に即時成功する操作と、背後への委譲を観測する手段が要る。 |
-| `poll with timeout` | 403 | C | 期限付きの取得で要素を取り出したときの `notFull` 通知を観測する手段が要る。 |
-| `poll with timeout` | 411 | C | 空のときに待機に入り、期限直前まで未完了であることを制御した時刻で確かめる手段が要る。 |
-| `poll with timeout` | 431 | C | 期限付きの取得が待機前に背後の `poll` を呼ぶことを観測できる必要がある。 |
-| `poll with timeout` | 438 | C | 空のまま期限に達したとき、期限付きの取得が空を返す操作が要る。 |
-| `poll with timeout` | 444 | C | 期限より先に要素を入れ、待機中の取得がその要素を返すことを観測できる必要がある。 |
-| `remove` | 468 | C | 空のキューに要素を指定して取消を試み、失敗を受け取る操作が要る。 |
-| `remove` | 473 | C | 別の要素があるキューに取消対象を指定し、失敗を受け取る操作が要る。 |
-| `remove` | 479 | C | 指定した要素をキューから取り消し、成功を受け取る操作が要る。 |
-| `remove` | 485 | C | 要素の取消で空きができたときの `notFull` 通知を観測する手段が要る。 |
-| `contains` | 494 | C | 空のキューに指定した要素が含まれるか問い合わせる操作が要る。 |
-| `contains` | 499 | C | 異なる要素を入れたキューに対して、指定値が含まれるか問い合わせる操作が要る。 |
-| `contains` | 505 | C | 背後のキューへの直接投入と、投入値が含まれるか問い合わせる操作が要る。 |
-| `peek` | 522 | C | 先頭の値を取り出さずに読む操作が要る。 |
-| `peek` | 528 | C | 先頭を参照したあと、同じ要素がキューに残ることを観測できる必要がある。 |
-| `drainTo` | 537 | B | 排出先を `Option` で受け取り、`None` を拒否する口が要る。今の `drain` は排出先を取らず、全件を新しい `Vec` で返す。 |
-| `drainTo` | 544 | B | 排出元自身を排出先として渡し、拒否を受け取る操作が要る。 |
-| `drainTo` | 551 | B | 背後のキューを排出先として渡し、拒否を受け取る操作が要る。 |
-| `containsAll` | 577 | C | 指定した集合の一部がキューに欠けるとき、`false` を返す包含判定が要る。 |
-| `containsAll` | 584 | C | 指定した集合とキューの要素が一致するとき、`true` を返す包含判定が要る。 |
-| `containsAll` | 591 | C | キューに指定外の要素があっても、指定した集合を含むと判定する操作が要る。 |
-| `removeAll` | 601 | C | 指定した集合の要素をまとめて削除し、成功と空き容量を確かめる操作が要る。 |
-| `removeAll` | 612 | C | 指定した値が一つもなければ `false` を返し、内容を保つ削除操作が要る。 |
-| `retainAll` | 623 | C | 指定した集合以外を削除し、成功、空き容量、残る内容を検証する手段が要る。 |
-| `retainAll` | 635 | C | 全件が指定した集合に含まれるときに `false` を返し、内容を保つ操作が要る。 |
-| `iterator` | 647 | C | 空のキューを消費せずにイテレータを作り、次の要素がないことを検証する入口が要る。 |
-| `iterator` | 652 | B | イテレータが最初の `next` より前の `remove` を拒否する契約が要る。 |
-| `iterator` | 663 | B | イテレータが同じ `next` に対する 2 回目の `remove` を拒否する契約が要る。 |
+| `Constructor` | 50 | B | `constructor_does_not_accept_a_none_backing_queue` |
+| `Constructor` | 56 | B | `constructor_does_not_accept_a_non_empty_backing_queue` |
+| `Constructor` | 68 | C | `constructor_gets_a_positive_max_capacity` |
+| `Constructor` | 74 | B | `constructor_does_not_accept_a_backing_queue_with_lower_capacity` |
+| `remainingCapacity` | 83 | C | `remaining_capacity_checks_the_backing_queue_size` |
+| `put` | 107 | C | `put_signals_not_empty_when_an_element_is_inserted` |
+| `take` | 185 | C | `take_blocks_when_the_queue_is_empty` |
+| `take` | 201 | C | `take_blocks_until_the_backing_queue_is_non_empty` |
+| `take` | 220 | C | `take_checks_the_backing_queue_size_before_polling` |
+| `offer` | 268 | C | `offer_signals_not_empty_when_the_call_succeeds` |
+| `offer with timeout` | 282 | C | `offer_with_timeout_signals_not_empty_if_the_queue_is_not_full` |
+| `poll` | 374 | C | `poll_polls_the_backing_queue` |
+| `poll` | 387 | C | `poll_signals_not_empty_when_an_element_is_removed` |
+| `poll with timeout` | 396 | C | `poll_with_timeout_does_not_block_if_the_queue_is_not_empty` |
+| `poll with timeout` | 403 | C | `poll_with_timeout_signals_not_full_when_an_element_is_removed` |
+| `poll with timeout` | 411 | C | `poll_with_timeout_blocks_for_at_least_the_timeout_if_the_queue_is_empty` |
+| `poll with timeout` | 431 | C | `poll_with_timeout_immediately_polls_the_backing_queue` |
+| `poll with timeout` | 438 | C | `poll_with_timeout_returns_none_if_the_timeout_is_exceeded` |
+| `poll with timeout` | 444 | C | `poll_with_timeout_blocks_for_less_than_the_timeout_when_the_queue_becomes_non_empty` |
+| `remove` | 468 | C | `remove_returns_false_when_the_queue_is_empty` |
+| `remove` | 473 | C | `remove_returns_false_when_the_queue_does_not_contain_the_element` |
+| `remove` | 479 | C | `remove_returns_true_if_the_element_was_removed` |
+| `remove` | 485 | C | `remove_signals_not_full_when_an_element_is_removed` |
+| `contains` | 494 | C | `contains_returns_false_when_the_queue_is_empty` |
+| `contains` | 499 | C | `contains_returns_false_when_the_queue_does_not_contain_the_element` |
+| `contains` | 505 | C | `contains_returns_true_if_the_backing_queue_contains_the_element` |
+| `peek` | 522 | C | `peek_returns_the_first_element_in_the_queue` |
+| `peek` | 528 | C | `peek_does_not_remove_from_the_queue` |
+| `drainTo` | 537 | B | `drain_to_does_not_accept_a_none_argument` |
+| `drainTo` | 544 | B | `drain_to_does_not_accept_the_source_queue_as_argument` |
+| `drainTo` | 551 | B | `drain_to_does_not_accept_the_backing_queue_as_argument` |
+| `containsAll` | 577 | C | `contains_all_returns_false_if_the_queue_contains_a_subset` |
+| `containsAll` | 584 | C | `contains_all_returns_true_if_the_queue_contains_exactly_all_elements` |
+| `containsAll` | 591 | C | `contains_all_returns_true_if_the_queue_contains_more_elements` |
+| `removeAll` | 601 | C | `remove_all_removes_all_elements_from_the_argument_collection` |
+| `removeAll` | 612 | C | `remove_all_returns_false_if_no_elements_were_removed` |
+| `retainAll` | 623 | C | `retain_all_removes_all_elements_not_in_the_argument_collection` |
+| `retainAll` | 635 | C | `retain_all_returns_false_if_no_elements_were_removed` |
+| `iterator` | 647 | C | `iterator_has_no_elements_if_the_queue_is_empty` |
+| `iterator` | 652 | B | `iterator_disallows_remove_before_calling_next` |
+| `iterator` | 663 | B | `iterator_disallows_two_subsequent_removes` |
+
+原典が例外を投げるケース（L50・L56・L68・L74・L537・L544・L551・L652・L663）は、共通の決まりに従い panic を `#[should_panic(expected = …)]` か `catch_unwind` で確かめる。原典の `null` は `Option::None` に置き換え、背後のキューと排出先の `None` を拒否する。期限の時計は、原典の `manualTimeControl` と同じく試験の condition が持ち、L411 は 100 ミリ秒の期限のうち 99 ミリ秒を進めても待ちが続くことを見る。
 
 原典の `drainTo` に上限を渡すオーバーロードは実装にあり、Spec の 5 件はすべて上限を渡さない呼び出しを使う。Rust の `drain` は全件を排出する。 [原典の実装](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/util/BoundedBlockingQueue.scala#L189-L211)
 
@@ -106,4 +108,4 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueu
 | `drain` でキューを空にせず空の `Vec` を返す | キューに 2 件が残り、戻り値は 0 件になるため、排出の 2 件が失敗した。 |
 | `drain` でキューを空にしてから、取り出した封筒を `mem::forget` で解放せず空の `Vec` を返す | 件数は 0 になるが、`Hello` への弱参照が有効なままで、消去のテストが失敗した。 |
 
-実装を戻した状態で 7 件すべてが通った。項目2225 の 14 件を足したあと、台帳では `ported` と `passing` が各 21 件で、ノードは部分移植の `red` とする。
+実装を戻した状態で 7 件すべてが通った。項目2225 の 14 件を足したあと、台帳では `ported` と `passing` が各 21 件で、ノードは部分移植の `red` とした。#1385 で残る 41 件を移したあと、`ported` と `passing` は各 62 件で、ノードは `green` とする。
