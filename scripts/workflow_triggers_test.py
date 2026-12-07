@@ -782,7 +782,7 @@ SELF_HOSTED_LABELS = ["self-hosted", "linux", "ARM64", "fraktor"]
 
 
 def ci_context(event: str, run_id: int = 7, attempt: int = 1, ref: str = "refs/heads/main") -> dict:
-    return {"github": {"event_name": event, "run_id": run_id, "run_attempt": attempt, "ref": ref,
+    return {"github": {"event_name": event, "run_id": str(run_id), "run_attempt": str(attempt), "ref": ref,
                        "event": {"pull_request": {"number": PR}, "merge_group": {"head_sha": "abc"}}}}
 
 
@@ -808,6 +808,17 @@ class PushToMainRunsTheNewestCommit(unittest.TestCase):
         before = dict(self.ci)
         del before["concurrency"]
         self.assertFalse(push_runs_take_turns(before))
+
+    def test_a_rerun_of_a_push_run_never_replaces_the_newest_waiting_one(self):
+        self.assertNotEqual(ci_group(self.ci, ci_context("push", 1, attempt=2)), "ci-push-main")
+        self.assertNotEqual(ci_group(self.ci, ci_context("push", 1, attempt=2)),
+                            ci_group(self.ci, ci_context("push", 1, attempt=3)))
+
+    def test_before_a_rerun_joined_the_push_group(self):
+        before = {"concurrency": {"group": self.ci["concurrency"]["group"].replace(" && github.run_attempt == '1'", ""),
+                                  "cancel-in-progress": False}}
+        self.assertNotEqual(before["concurrency"]["group"], self.ci["concurrency"]["group"])
+        self.assertEqual(ci_group(before, ci_context("push", 1, attempt=2)), "ci-push-main")
 
     def test_called_and_other_runs_never_share_a_group(self):
         caller = load("main-pr-ci.yml")

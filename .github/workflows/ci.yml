@@ -42,12 +42,14 @@ on:
 # waiting, so only the newest commit waits (#1839). The running one is not
 # cancelled: PR runs restore the Rust caches the push runs save. A replaced
 # run ends cancelled, which quint-net.yml skips; the newest run covers the
-# older commits, since a push runs every part. Every other event, including a
+# older commits, since a push runs every part. A re-run of a push run keeps
+# its old commit, so it takes a group of its own and never replaces the newest
+# commit's waiting run. Every other event, including a
 # call from main-pr-ci.yml (whose own group would deadlock with a shared
 # name), takes a group of its own.
 concurrency:
   group: >-
-    ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-push-main'
+    ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'ci-push-main'
       || format('ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: false
 
