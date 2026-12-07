@@ -568,6 +568,18 @@ impl<'a> ActorContext<'a> {
     self.shared.publish_error(&source, message);
   }
 
+  /// Returns whether the event stream's log level admits the debug level.
+  ///
+  /// Mirrors `LoggingAdapter.isDebugEnabled`, which a logger reads before it
+  /// formats a debug line, so a line that would not be published is not
+  /// built.
+  pub(crate) fn is_debug_enabled(&self) -> bool {
+    self
+      .event_stream()
+      .and_then(|stream| stream.log_level())
+      .is_some_and(|level| level >= crate::kernel::actor::logging::LogLevel::Debug)
+  }
+
   /// Publishes a debug event that names this actor as its source, when
   /// the event stream's log level admits the debug level.
   ///
@@ -577,10 +589,7 @@ impl<'a> ActorContext<'a> {
   /// the event stream and the event sink, as the executor's other debug
   /// events do, with this actor's class.
   pub(crate) fn log_debug(&self, message: &str) {
-    let Some(stream) = self.event_stream() else {
-      return;
-    };
-    if stream.log_level().is_none_or(|level| level < crate::kernel::actor::logging::LogLevel::Debug) {
+    if !self.is_debug_enabled() {
       return;
     }
     let source = self.self_ref();

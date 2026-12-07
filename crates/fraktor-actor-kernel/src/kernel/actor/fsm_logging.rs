@@ -71,17 +71,19 @@ where
   /// handle. Recording copies the data, and the handle shares the log
   /// with the closures that keep it, which is why this call, and only
   /// this one, needs `D: Clone + Sync`. A machine of depth zero is still
-  /// a `LoggingFSM` and records nothing.
+  /// a `LoggingFSM` and records nothing, without copying anything.
   pub fn with_log_depth(&mut self, depth: usize) -> FsmLogReader<S, D>
   where
     D: Clone + Sync,
   {
     self.logging_fsm = true;
     let reader = FsmLogReader::new(depth);
-    let log = reader.clone();
-    self.rolling_log = Some(Box::new(move |state: &S, data: &D, event: &Message| {
-      log.record(FsmLogEntry::new(state.clone(), data.clone(), event.clone()));
-    }));
+    if depth > 0 {
+      let log = reader.clone();
+      self.rolling_log = Some(Box::new(move |state: &S, data: &D, event: &Message| {
+        log.record(FsmLogEntry::new(state.clone(), data.clone(), event.clone()));
+      }));
+    }
     reader
   }
 
@@ -107,7 +109,15 @@ where
   pub(super) fn resolve_debug_event(&mut self, context: &ActorContext<'_>) {
     let debug_event = self.logging_fsm && context.debug_settings().fsm();
     self.debug_event = debug_event;
-    self.timer_state.with(|state| state.debug_event = debug_event);
+    self.refresh_timer_lines(context);
+  }
+
+  /// Tells the timer table whether to build the timer lines: only while
+  /// `debugEvent` is on and the log level admits the debug level, so a
+  /// line `log.debug` would drop is not built.
+  fn refresh_timer_lines(&self, context: &ActorContext<'_>) {
+    let enabled = self.debug_event && context.is_debug_enabled();
+    self.timer_state.with(|state| state.debug_event = enabled);
   }
 
   /// Runs one event through the state functions as `LoggingFSM`'s
@@ -140,8 +150,12 @@ where
     event: &Message,
     source: impl FnOnce(&ActorContext<'_>) -> String,
   ) -> Option<S> {
+    if self.debug_event {
+      self.refresh_timer_lines(context);
+    }
     let (state, data) = self.current.as_ref()?;
-    let debug_event = self.debug_event;
+    // As `log.debug` does, the line is built only when it is published.
+    let debug_event = self.debug_event && context.is_debug_enabled();
     if debug_event {
       let line = alloc::format!(
         "processing Event({},{}) from {} in state {}",
@@ -166,7 +180,7 @@ where
     let (Some(before), Some((after, _))) = (before, self.current.as_ref()) else {
       return;
     };
-    if &before != after {
+    if &before != after && context.is_debug_enabled() {
       let line = alloc::format!("transition {} -> {}", self.state_text(&before), self.state_text(after));
       context.log_debug(&line);
     }

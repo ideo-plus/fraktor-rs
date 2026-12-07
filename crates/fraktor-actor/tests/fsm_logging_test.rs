@@ -21,10 +21,11 @@
 // and `log.debug` publishes only while the log level admits it.
 
 use core::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::{
-  ActorContext, DebugSettings, Fsm, FsmState, FsmView, LoggingSettings, StateTimeout,
+  ActorContext, DebugSettings, Fsm, FsmState, FsmView, LoggingSettings, Props, StateTimeout,
 };
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -149,5 +150,48 @@ fn a_state_timeout_is_logged_with_its_source() {
     message.downcast_ref::<Debug>().filter(|event| event.log_source() == name).map(|event| event.message().to_string())
   });
   assert_eq!(line, "processing Event(StateTimeout,0) from state timeout in state 1");
+  spec.terminate();
+}
+
+static CLONES: AtomicUsize = AtomicUsize::new(0);
+static DISPLAYS: AtomicUsize = AtomicUsize::new(0);
+
+/// Data that counts its copies and its prints.
+#[derive(Debug)]
+struct Counted;
+
+impl Clone for Counted {
+  fn clone(&self) -> Self {
+    CLONES.fetch_add(1, Ordering::SeqCst);
+    Counted
+  }
+}
+
+impl core::fmt::Display for Counted {
+  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    DISPLAYS.fetch_add(1, Ordering::SeqCst);
+    formatter.write_str("counted")
+  }
+}
+
+#[test]
+fn a_log_of_depth_zero_copies_no_data_and_a_dropped_line_prints_nothing() {
+  let mut spec = spec(LogLevel::Info, true);
+  // A plain actor: a test handle copies the data for its snapshot.
+  let fsm = spec.system_mut().actor_of(Props::new(|| {
+    let mut fsm: Fsm<i32, Counted> = Fsm::new();
+    let _reader = fsm.with_log_depth(0);
+    fsm.with_data_display();
+    fsm.start_with(1, Counted);
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _: &Counted| {
+      Some(FsmState::stay().replying("done"))
+    });
+    fsm
+  }));
+  let (clones, displays) = (CLONES.load(Ordering::SeqCst), DISPLAYS.load(Ordering::SeqCst));
+  fsm.tell("go", spec.test_actor());
+  spec.expect_msg(&"done");
+  assert_eq!(CLONES.load(Ordering::SeqCst), clones, "a log of depth zero copies nothing");
+  assert_eq!(DISPLAYS.load(Ordering::SeqCst), displays, "a line the log level drops is not built");
   spec.terminate();
 }

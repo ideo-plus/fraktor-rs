@@ -106,14 +106,19 @@ fn an_evicted_entry_is_dropped_outside_the_lock() {
   let log = Arc::new(OnceLock::new());
   assert!(log.set(Arc::downgrade(&reader.entries)).is_ok());
   let reads = Arc::new(AtomicUsize::new(0));
-  let data = ReadsOnDrop { log: Arc::clone(&log), reads: Arc::clone(&reads) };
-  reader.record(FsmLogEntry::new(1, data.clone(), Message::new("a")));
-  drop(data);
-  let before = reads.load(Ordering::SeqCst);
-  // The second record evicts the first entry, whose data reads the log
-  // again from its `Drop`: under the lock this would never return.
-  let data = ReadsOnDrop { log: Arc::clone(&log), reads: Arc::clone(&reads) };
-  reader.record(FsmLogEntry::new(1, data.clone(), Message::new("b")));
-  drop(data);
-  assert!(reads.load(Ordering::SeqCst) > before, "the evicted data was dropped and read the log");
+  reader.record(FsmLogEntry::new(
+    1,
+    ReadsOnDrop { log: Arc::clone(&log), reads: Arc::clone(&reads) },
+    Message::new("a"),
+  ));
+  assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing is evicted yet");
+  // The second record evicts the first entry, whose data takes the log's
+  // lock again from its `Drop`: under the lock this would never return.
+  // Only the evicted data is dropped during the call, exactly once.
+  reader.record(FsmLogEntry::new(
+    1,
+    ReadsOnDrop { log: Arc::clone(&log), reads: Arc::clone(&reads) },
+    Message::new("b"),
+  ));
+  assert_eq!(reads.load(Ordering::SeqCst), 1, "the evicted data was dropped once, outside the lock");
 }
