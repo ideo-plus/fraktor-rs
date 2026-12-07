@@ -143,7 +143,7 @@ fn start_test_loggers(spec: &mut FraktorSpec, qualifiers: &[i32], level: LogLeve
   let loggers: Vec<ActorRef> =
     qualifiers.iter().map(|qualifier| spec.system_mut().actor_of(TestLogger::props(*qualifier, out))).collect();
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&loggers, level);
+  stream.start_default_loggers(&loggers, level).expect("the loggers start");
   stream
 }
 
@@ -308,7 +308,7 @@ fn a_normally_configured_actor_system_must_drain_logger_queue_on_system_terminat
     )
     .expect("the system guardian takes a logger");
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&[logger], LogLevel::Error);
+  stream.start_default_loggers(&[logger], LogLevel::Error).expect("the loggers start");
 
   let log = system_log(&stream);
   for text in ["msg1", "msg2", "msg3"] {

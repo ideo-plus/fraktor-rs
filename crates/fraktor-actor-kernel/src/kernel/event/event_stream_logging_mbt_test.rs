@@ -58,7 +58,7 @@ use serde::Deserialize;
 use super::super::{level_changes, EventStream};
 use crate::kernel::{
   actor::{
-    logging::{Debug, Error, Info, LogLevel, Warning},
+    logging::{Debug, Error, Info, InitializeLogger, LogLevel, LoggerInitialized, Warning},
     UnhandledMessage,
   },
   actor_ref::ActorRef,
@@ -124,7 +124,13 @@ impl World {
     let mut system = ActorSystem::new("EventStreamLoggingMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
     let (logged_to, logged) = mpsc::channel();
-    let logger = system.function_ref("logger", move |_: Option<&ActorRef>, message: Message| {
+    let logger = system.function_ref("logger", move |from: Option<&ActorRef>, message: Message| {
+      if message.is::<InitializeLogger>() {
+        if let Some(asker) = from {
+          asker.tell(LoggerInitialized, asker.no_sender());
+        }
+        return;
+      }
       let level = if message.is::<Error>() {
         1
       } else if message.is::<Warning>() {
@@ -146,7 +152,7 @@ impl World {
     });
     let recipient = system.function_ref("unhandledRecipient", |_: Option<&ActorRef>, _: Message| {});
     stream.subscribe(Some(observer), EventClass::of::<Debug>());
-    stream.start_default_loggers(&[logger], start);
+    stream.start_default_loggers(&[logger], start).expect("the loggers start");
     let guard: &'static ReentrantGuard = Box::leak(Box::new(stream.logging_guard.clone()));
     Self { _system: system, stream, guard, logged, debugs, recipient }
   }

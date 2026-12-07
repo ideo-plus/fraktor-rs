@@ -18,7 +18,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{
+  format,
+  string::{String, ToString},
+  vec,
+  vec::Vec,
+};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Barrier};
@@ -26,7 +31,8 @@ use std::time::Duration;
 
 use super::EventStream;
 use crate::kernel::actor::logging::{
-  Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
+  Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitializationException, LoggerInitialized,
+  StandardOutLogger, Warning,
 };
 use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
@@ -152,7 +158,13 @@ fn received_levels(stream: &EventStream, inbox: &mpsc::Receiver<LogLevel>) -> Ve
 /// A default logger that reports the level of each log event it receives.
 fn level_logger(system: &mut ActorSystem) -> (ActorRef, mpsc::Receiver<LogLevel>) {
   let (sender, inbox) = mpsc::channel();
-  let logger = system.function_ref("levelLogger", move |_: Option<&ActorRef>, message: Message| {
+  let logger = system.function_ref("levelLogger", move |from: Option<&ActorRef>, message: Message| {
+    if message.is::<InitializeLogger>() {
+      if let Some(asker) = from {
+        asker.tell(LoggerInitialized, asker.no_sender());
+      }
+      return;
+    }
     let level = if message.is::<Error>() {
       LogLevel::Error
     } else if message.is::<Warning>() {
@@ -185,7 +197,7 @@ fn concurrent_set_log_level_leaves_the_loggers_on_the_saved_level() {
 
   for round in 0..ROUNDS {
     let stream = EventStream::new(system.downgrade(), false);
-    stream.start_default_loggers(core::slice::from_ref(&logger), LEVELS[round % 4]);
+    stream.start_default_loggers(core::slice::from_ref(&logger), LEVELS[round % 4]).expect("the loggers start");
     let barrier = Barrier::new(THREADS);
     std::thread::scope(|scope| {
       for thread in 0..THREADS {
@@ -213,7 +225,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
   let mut system = ActorSystem::new("ReentrantSetLogLevel", Arc::new(ChannelBoundary::new()));
   let (logger, inbox) = level_logger(&mut system);
   let stream = EventStream::new(system.downgrade(), true);
-  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Error);
+  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Error).expect("the loggers start");
 
   // A function reference runs on the caller's stack, so the debug event of
   // the outer call's first subscription calls `set_log_level` again from
@@ -494,7 +506,7 @@ fn start_default_loggers_asks_each_logger_from_a_temporary_reply_address() {
   let logger = system.actor_of(Props::new(move || AnsweringLogger { starts: starts_to.clone() }));
   let stream = system.event_stream();
 
-  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info).expect("the loggers start");
   system.run_until_idle();
 
   let starts: Vec<LoggerStart> = starts.try_iter().collect();
@@ -513,4 +525,195 @@ fn start_default_loggers_asks_each_logger_from_a_temporary_reply_address() {
   assert_ne!(sender, &logger, "the logger is not its own asker");
   let elements = sender.path().elements();
   assert_eq!(elements.first().map(String::as_str), Some("temp"), "the asker {} is below /temp", sender.path());
+}
+
+/// A logger that answers `InitializeLogger` with `answer`, or not at all.
+struct ScriptedLogger {
+  answer: Option<&'static str>,
+}
+
+impl Actor for ScriptedLogger {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<InitializeLogger>() {
+      match self.answer {
+        | Some("LoggerInitialized") => context.tell(&context.sender(), LoggerInitialized),
+        | Some(text) => context.tell(&context.sender(), text),
+        | None => {},
+      }
+    }
+  }
+}
+
+const STARTUP_TIMEOUT: Duration = Duration::from_millis(50);
+
+struct LoggerStartWorld {
+  system: ActorSystem,
+  stream: EventStream,
+  warnings: mpsc::Receiver<(String, String)>,
+}
+
+impl LoggerStartWorld {
+  fn new(name: &str) -> Self {
+    let mut system = ActorSystem::new(name, Arc::new(ChannelBoundary::new()));
+    let stream = system.event_stream();
+    stream.set_logger_startup_timeout(STARTUP_TIMEOUT);
+    let (warnings_to, warnings) = mpsc::channel();
+    let recorder = system.function_ref("warnings", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(warning) = message.downcast_ref::<Warning>() {
+        warnings_to.send((String::from(warning.log_source()), String::from(warning.message()))).ok();
+      }
+    });
+    stream.subscribe(Some(recorder), LogLevel::Warning.event_class());
+    system.run_until_idle();
+    Self { system, stream, warnings }
+  }
+
+  fn logger(&mut self, answer: Option<&'static str>) -> ActorRef {
+    self.system.actor_of(Props::new(move || ScriptedLogger { answer }))
+  }
+
+  fn warnings(&mut self) -> Vec<(String, String)> {
+    self.system.run_until_idle();
+    self.warnings.try_iter().collect()
+  }
+
+  fn subscribed(&self, logger: &ActorRef, level: LogLevel) -> bool {
+    self.stream.bus.recipients(level.event_class()).contains(logger)
+  }
+
+  fn log_source(&self) -> String {
+    format!("EventStream({})", self.system.dead_letters().path().root().address())
+  }
+}
+
+fn not_started(name: &str, response: &str) -> String {
+  format!(
+    "Could not start logger due to [org.apache.pekko.event.Logging$LoggerInitializationException: Logger {name} did not \
+     respond with LoggerInitialized, sent instead {response}]"
+  )
+}
+
+/// Pekko's `addLogger` waits `pekko.logger-startup-timeout` for the answer,
+/// publishes the Warning when none comes and takes `[TIMEOUT]` as the answer,
+/// which is not `LoggerInitialized`, so `startDefaultLoggers` fails with a
+/// `ConfigurationException` and keeps its loggers and level
+/// (event/Logging.scala:123-185, 216-243) (#1925).
+#[test]
+fn start_default_loggers_fails_on_a_logger_that_does_not_answer() {
+  let mut world = LoggerStartWorld::new("SilentLoggerStart");
+  let silent = world.logger(None);
+  let stdout_before = world.subscribed(&StandardOutLogger::actor_ref(), LogLevel::Warning);
+  let level_before = world.stream.log_level();
+  let name = String::from(silent.path().name());
+
+  let failure =
+    world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info).expect_err("the start fails");
+
+  assert_eq!(failure.to_string(), not_started(&name, "[TIMEOUT]"));
+  let cause = failure.with_cause_ref::<LoggerInitializationException, _>(|cause| String::from(cause.message()));
+  assert_eq!(cause, Ok(Some(format!("Logger {name} did not respond with LoggerInitialized, sent instead [TIMEOUT]"))));
+  let source = world.log_source();
+  assert_eq!(
+    world.warnings(),
+    vec![(source, format!("Logger {name} did not respond within Timeout(50 milliseconds) to InitializeLogger(bus)"))]
+  );
+  assert_eq!(world.stream.log_level(), level_before, "the level is kept");
+  assert!(world.stream.setup.with(|setup| setup.loggers.is_empty()), "the loggers are kept");
+  assert!(!world.subscribed(&silent, LogLevel::Info), "the logger is not subscribed");
+  assert_eq!(world.subscribed(&StandardOutLogger::actor_ref(), LogLevel::Warning), stdout_before);
+}
+
+/// A logger that answers something else fails the start at once, with no
+/// Warning (event/Logging.scala:236-238) (#1925).
+#[test]
+fn start_default_loggers_fails_on_a_logger_that_answers_something_else() {
+  let mut world = LoggerStartWorld::new("WrongLoggerStart");
+  let wrong = world.logger(Some("hello"));
+  let name = String::from(wrong.path().name());
+
+  let failure =
+    world.stream.start_default_loggers(core::slice::from_ref(&wrong), LogLevel::Info).expect_err("the start fails");
+
+  assert_eq!(failure.to_string(), not_started(&name, "hello"));
+  assert_eq!(world.warnings(), vec![]);
+  assert!(!world.subscribed(&wrong, LogLevel::Info));
+}
+
+/// `startDefaultLoggers` starts its loggers one after another, so a logger
+/// started before the failing one stays subscribed, and the loggers and the
+/// level are not saved (event/Logging.scala:136-160) (#1925).
+#[test]
+fn start_default_loggers_keeps_the_loggers_started_before_the_failing_one() {
+  let mut world = LoggerStartWorld::new("PartialLoggerStart");
+  let answering = world.logger(Some("LoggerInitialized"));
+  let silent = world.logger(None);
+  let level_before = world.stream.log_level();
+
+  let started = world.stream.start_default_loggers(&[answering.clone(), silent.clone()], LogLevel::Info);
+
+  assert!(started.is_err());
+  assert!(world.subscribed(&answering, LogLevel::Info), "the logger started first stays subscribed");
+  assert!(!world.subscribed(&silent, LogLevel::Info));
+  assert!(world.stream.setup.with(|setup| setup.loggers.is_empty()));
+  assert_eq!(world.stream.log_level(), level_before);
+}
+
+/// A logger that answers `LoggerInitialized` starts (#1925).
+#[test]
+fn start_default_loggers_starts_a_logger_that_answers() {
+  let mut world = LoggerStartWorld::new("AnsweringLoggerStart");
+  let answering = world.logger(Some("LoggerInitialized"));
+
+  world.stream.start_default_loggers(core::slice::from_ref(&answering), LogLevel::Info).expect("the logger starts");
+
+  assert!(world.subscribed(&answering, LogLevel::Info));
+  assert_eq!(world.stream.log_level(), Some(LogLevel::Info));
+  assert_eq!(world.warnings(), vec![]);
+}
+
+/// With a blocking wait, the start waits the whole
+/// `pekko.logger-startup-timeout` for a logger that does not answer, as
+/// Pekko's `Await.result(actor ? InitializeLogger(this), timeout.duration)`
+/// does (event/Logging.scala:224-226) (#1925).
+#[cfg(feature = "blocking-api")]
+#[test]
+fn start_default_loggers_waits_the_startup_timeout_for_a_logger_that_does_not_answer() {
+  let timeout = Duration::from_millis(200);
+  let mut world = LoggerStartWorld::new("WaitingLoggerStart");
+  world.stream.set_logger_startup_timeout(timeout);
+  let silent = world.logger(None);
+  let started_at = std::time::Instant::now();
+
+  let started = world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info);
+
+  assert!(started.is_err(), "the start fails");
+  assert!(started_at.elapsed() >= timeout, "the start gave up after {:?}, before the timeout", started_at.elapsed());
+}
+
+/// Without a blocking wait, the start drives the system until it is idle and
+/// takes no answer by then as the timeout, whatever the timeout is, with
+/// Pekko's Warning: the environment difference the owner approved on
+/// 2026-12-08 (#1925).
+#[cfg(not(feature = "blocking-api"))]
+#[test]
+fn start_default_loggers_times_out_once_the_system_is_idle_without_a_blocking_wait() {
+  let timeout = Duration::from_secs(60);
+  let mut world = LoggerStartWorld::new("IdleLoggerStart");
+  world.stream.set_logger_startup_timeout(timeout);
+  let silent = world.logger(None);
+  let name = String::from(silent.path().name());
+  let started_at = std::time::Instant::now();
+
+  let started = world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info);
+
+  assert!(started.is_err(), "the start fails");
+  assert!(started_at.elapsed() < timeout / 2, "the start waited {:?}", started_at.elapsed());
+  let source = world.log_source();
+  assert_eq!(
+    world.warnings(),
+    vec![(
+      source,
+      format!("Logger {name} did not respond within Timeout(60000 milliseconds) to InitializeLogger(bus)")
+    )]
+  );
 }

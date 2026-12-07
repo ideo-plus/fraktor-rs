@@ -30,7 +30,7 @@ use serde::Deserialize;
 
 use super::{mpsc, EventStream};
 use crate::kernel::{
-  actor::logging::{Debug, Error, Info, InitializeLogger, LogLevel, Warning},
+  actor::logging::{Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning},
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::EventClass,
@@ -45,6 +45,9 @@ const LATE_HIERARCHY: &str = "lateHierarchyTest";
 const LOWER_LOGGER_RESTART: &str = "lowerLoggerRestartTest";
 const PUBLISH_FROM_NO_SENDER: &str = "publishFromNoSenderTest";
 const START_LOGGERS_ASK: &str = "startLoggersAskFromATemporaryReplyTest";
+const SILENT_LOGGER: &str = "silentLoggerIsNotStartedTest";
+const WRONG_LOGGER: &str = "wrongLoggerIsNotStartedTest";
+const ANSWERING_LOGGER: &str = "answeringLoggerStartsTest";
 
 struct Parent;
 struct Child;
@@ -151,6 +154,22 @@ enum Asker {
   LoggerItself,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag")]
+enum Outcome {
+  NoStart,
+  Started,
+  NotStarted,
+}
+
+/// How the replay's logger answers `InitializeLogger`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+  LoggerInitialized,
+  Nothing,
+  SomethingElse,
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
 enum LoggerLevel {
@@ -165,6 +184,8 @@ struct Observation {
   delivered: Vec<Recipient>,
   senders: BTreeSet<Sender>,
   asked_from: BTreeSet<Asker>,
+  start: Outcome,
+  warned: bool,
 }
 
 type Mutant = RunMutant<'static, Observation>;
@@ -175,41 +196,78 @@ struct World {
   recipients: [ActorRef; 3],
   inbox: mpsc::Receiver<(Recipient, Option<ActorRef>)>,
   asks: mpsc::Receiver<Option<ActorRef>>,
+  answer: Arc<spin::Mutex<Answer>>,
+  warnings: mpsc::Receiver<()>,
   delivered: Vec<Recipient>,
   senders: BTreeSet<Sender>,
   asked_from: BTreeSet<Asker>,
+  start: Outcome,
+  warned: bool,
 }
 
 impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("EventStreamSubscriptionsMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
+    stream.set_logger_startup_timeout(core::time::Duration::from_millis(20));
     let (sender, inbox) = mpsc::channel();
     let (ask, asks) = mpsc::channel();
+    let answer = Arc::new(spin::Mutex::new(Answer::LoggerInitialized));
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
       let ask = ask.clone();
+      let answer = Arc::clone(&answer);
       system.function_ref(&format!("{who:?}"), move |from: Option<&ActorRef>, message: Message| {
         if message.is::<InitializeLogger>() {
           ask.send(from.cloned()).expect("the replay is still recording asks");
+          let reply = *answer.lock();
+          if let Some(asker) = from {
+            match reply {
+              | Answer::LoggerInitialized => asker.tell(LoggerInitialized, asker.no_sender()),
+              | Answer::SomethingElse => asker.tell("hello", asker.no_sender()),
+              | Answer::Nothing => {},
+            }
+          }
         } else {
           sender.send((who, from.cloned())).expect("the replay is still recording deliveries");
         }
       })
     });
+    let (warned, warnings) = mpsc::channel();
+    let warning_recorder = system.function_ref("warnings", move |_: Option<&ActorRef>, message: Message| {
+      if message.downcast_ref::<Warning>().is_some_and(|warning| warning.message().contains("did not respond within")) {
+        warned.send(()).expect("the replay is still recording warnings");
+      }
+    });
+    stream.subscribe(Some(warning_recorder), EventClass::of::<Warning>());
     Self {
       system,
       stream,
       recipients,
       inbox,
       asks,
+      answer,
+      warnings,
       delivered: Vec::new(),
       senders: BTreeSet::new(),
       asked_from: BTreeSet::new(),
+      start: Outcome::NoStart,
+      warned: false,
     }
   }
 
+  /// Starts the replay's logger at the step's level, answering as `answer`.
+  fn start_logger(&mut self, step: &Step, answer: Answer) -> Result {
+    let level: Level = pick_enum(step, "level")?;
+    *self.answer.lock() = answer;
+    let logger = &self.recipients[Recipient::Logger as usize];
+    let started = self.stream.start_default_loggers(core::slice::from_ref(logger), level.into());
+    self.start = if started.is_ok() { Outcome::Started } else { Outcome::NotStarted };
+    Ok(())
+  }
+
   fn step(&mut self, step: &Step) -> Result {
+    self.start = Outcome::NoStart;
     match step.action_taken.as_str() {
       | "Subscribe" => {
         let who: Recipient = pick_enum(step, "who")?;
@@ -221,11 +279,9 @@ impl World {
         | Link::LeafToChild => self.stream.declare_subclass::<Leaf, Child>(),
       },
       | "Publish" => pick_enum::<Channel>(step, "channel")?.publish(&self.stream),
-      | "StartLoggers" => {
-        let level: Level = pick_enum(step, "level")?;
-        let logger = &self.recipients[Recipient::Logger as usize];
-        self.stream.start_default_loggers(core::slice::from_ref(logger), level.into());
-      },
+      | "StartLoggers" => self.start_logger(step, Answer::LoggerInitialized)?,
+      | "StartSilentLogger" => self.start_logger(step, Answer::Nothing)?,
+      | "StartWrongLogger" => self.start_logger(step, Answer::SomethingElse)?,
       | "PublishLog" => pick_enum::<Level>(step, "level")?.publish(&self.stream),
       | other => return Err(std::io::Error::other(format!("unexpected event stream action `{other}`")).into()),
     }
@@ -241,6 +297,7 @@ impl World {
       });
     }
     self.delivered.sort_unstable();
+    self.warned = self.warnings.try_iter().count() > 0;
     self.asked_from.clear();
     let logger = &self.recipients[Recipient::Logger as usize];
     for from in self.asks.try_iter().collect::<Vec<_>>() {
@@ -285,6 +342,8 @@ impl State<SubscriptionDriver> for Observation {
       delivered: world.delivered.clone(),
       senders: world.senders.clone(),
       asked_from: world.asked_from.clone(),
+      start: world.start,
+      warned: world.warned,
     })
   }
 }
@@ -335,6 +394,24 @@ fn start_default_loggers_asks_from_a_temporary_reply() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_logger_that_does_not_answer_is_not_started() {
+  replay(SILENT_LOGGER);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_logger_that_answers_something_else_is_not_started() {
+  replay(WRONG_LOGGER);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_logger_that_answers_starts() {
+  replay(ANSWERING_LOGGER);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn event_stream_subscriptions_reject_each_mutant() {
   assert_rejects_run_mutants(
     SPEC,
@@ -378,6 +455,14 @@ fn event_stream_subscriptions_reject_each_mutant() {
           model.asked_from == BTreeSet::from([Asker::LoggerItself])
             && rust.asked_from == BTreeSet::from([Asker::TemporaryReply])
         },
+      },
+      Mutant {
+        name: "start-without-waiting",
+        from: "startFailing(level, true, StartSilentLogger({ level: level }))",
+        to: "startLoggersFrom(level, TemporaryReply, StartSilentLogger({ level: level }))",
+        run: SILENT_LOGGER,
+        at: "StartSilentLogger",
+        differs: |model, rust| model.start == Outcome::Started && rust.start == Outcome::NotStarted,
       },
     ],
     SubscriptionDriver::default,
