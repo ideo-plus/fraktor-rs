@@ -24,7 +24,9 @@ use core::{
   hash::{Hash, Hasher},
 };
 
-use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
+use fraktor_actor_kernel::kernel::{
+  actor::InvalidMessageException, actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef,
+};
 
 use crate::actor_ref::{any_actor_ref::AnyActorRef, nothing_ref::NothingRef, ActorRefImpl};
 
@@ -48,6 +50,23 @@ impl<T> ActorRef<T> {
   /// Mirrors `ActorRef.tell` and `!`.
   pub fn tell(&self, message: T) {
     self.inner.tell(message);
+  }
+
+  /// Sends the message in `message` to the actor, or refuses `None` before
+  /// delivery.
+  ///
+  /// Mirrors the `null` guard of `ActorRefAdapter.tell`
+  /// (`ActorRefAdapter.scala:35-38`), with `None` in place of Pekko's
+  /// `null`: [`tell`](Self::tell) takes a `T`, which cannot be missing.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`InvalidMessageException::null_message`] when `message` is
+  /// `None`, and sends nothing.
+  pub fn try_tell(&self, message: Option<T>) -> Result<(), InvalidMessageException> {
+    let message = message.ok_or_else(InvalidMessageException::null_message)?;
+    self.tell(message);
+    Ok(())
   }
 
   /// Returns the kernel's reference to the actor, when a kernel actor is

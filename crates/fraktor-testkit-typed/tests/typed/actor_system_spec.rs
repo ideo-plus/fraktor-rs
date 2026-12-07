@@ -17,14 +17,15 @@
 //! Port of Pekko v2.0.0
 //! `actor-typed-tests/.../actor/typed/internal/ActorSystemSpec.scala`.
 //!
-//! Six of the 12 cases are ported here (L74, L92, L103, L126, L141, L180).
-//! The remaining six stay unported: L137 (`pending` in Pekko), L147 (`uptime`),
-//! L155 (`threadFactory`), L165 (`executionContext`), L172 (`null` message),
-//! and L187 (`MailboxSelector` for the user guardian).
+//! Seven of the 12 cases are ported here (L74, L92, L103, L126, L141, L172,
+//! L180). The remaining five stay unported: L137 (`pending` in Pekko), L147
+//! (`uptime`), L155 (`threadFactory`), L165 (`executionContext`), and L187
+//! (`MailboxSelector` for the user guardian).
 
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::InvalidMessageException;
 use fraktor_actor_kernel::kernel::address::Address;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
@@ -128,6 +129,22 @@ fn terminates_immediately() {
 fn has_a_name() {
   let mut sys = new_system("name", Behaviors::empty::<String>());
   assert_eq!(sys.name(), "adapter-name");
+  let _termination = sys.terminate();
+  sys.classic().downgrade().run_until_idle();
+}
+
+// internal/ActorSystemSpec.scala L172-178:
+// "not allow null messages"
+//
+// Pekko's `sys ! null` throws before delivery. A Rust message cannot be null,
+// so the port sends `None` through `try_tell`, which refuses it with the same
+// exception.
+#[test]
+fn does_not_allow_null_messages() {
+  let mut sys = new_system("null-messages", Behaviors::empty::<String>());
+  let error = sys.try_tell(None).expect_err("a None message is refused");
+  assert_eq!(error, InvalidMessageException::null_message());
+  assert_eq!(error.to_string(), "[null] is not an allowed message");
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
 }

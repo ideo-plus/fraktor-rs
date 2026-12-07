@@ -67,7 +67,7 @@
 
 22件のうち、compile だけを確かめる "be usable from Behavior.interpretMessage" を `actor_context_spec.rs` に移した。原典は `lazy val` を作るだけで動かさないので、移した試験も behavior を作るだけで動かさない。
 
-"not allow null messages"（`ActorContextSpec.scala:662-669`）は、JVM の null を送ると `InvalidMessageException` になることを確かめる。Rust の参照と値に null は無く、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。
+"not allow null messages"（`ActorContextSpec.scala:662-669`）は、JVM の null を送ると `InvalidMessageException` になることを確かめる。Rust の参照と値に null は無く、確かめる対象が無い。オーナーが 2026-12-06 に外すことを承認し（元帥経由）、台帳の `cases.excluded` に載せた。その後 #1663 で、オーナーの原則（2026-12-06「null の扱いは JVM 固有として外さず、`Option::None` に置き換えて移す」）に従って除外を外し、typed の `ActorRef::try_tell(None)` が同じ文面の `InvalidMessageException` で拒むことを確かめる試験として移した（`an_actor_context_must_not_allow_null_messages`）。
 
 残る20件は、どれも系に actor を spawn して `TestProbe` で確かめる。`BehaviorTestKit` に書き換えると、試すのが本物の `ActorContext` ではなく stub の context になってしまうので、書き換えない。待つ束は次のとおりである（計画 §4.2）。
 
