@@ -174,7 +174,7 @@ impl Replay {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let errors = system.function_ref("initFailures", {
       let seen = Arc::clone(&seen);
-      move |_: &ActorRef, message: Message| {
+      move |_: Option<&ActorRef>, message: Message| {
         if let Some(event) = message.downcast_ref::<Error>() {
           if event.log_source().ends_with(&format!("/{ACTOR_NAME}"))
             && event.cause_name() == Some("ActorInitializationException")
@@ -186,7 +186,7 @@ impl Replay {
     });
     let letters = system.function_ref("deadLetters", {
       let seen = Arc::clone(&seen);
-      move |_: &ActorRef, message: Message| {
+      move |_: Option<&ActorRef>, message: Message| {
         if let Some(letter) = message.downcast_ref::<DeadLetter>() {
           if letter.recipient().path().name() == ACTOR_NAME {
             if let Some(sent) = letter.message().downcast_ref::<i64>() {

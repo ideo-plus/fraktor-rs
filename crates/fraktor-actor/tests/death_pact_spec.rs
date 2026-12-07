@@ -70,7 +70,7 @@ type SeenUnhandled = Arc<Mutex<Vec<UnhandledMessage>>>;
 fn subscribe_errors(system: &mut ActorSystem) -> SeenErrors {
   let seen: SeenErrors = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = system.function_ref("death-pact-errors", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("death-pact-errors", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       sink.lock().unwrap().push(SeenError {
         cause_name: error.cause_name().map(String::from),
@@ -86,7 +86,7 @@ fn subscribe_errors(system: &mut ActorSystem) -> SeenErrors {
 fn subscribe_unhandled(system: &mut ActorSystem) -> SeenUnhandled {
   let seen: SeenUnhandled = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = system.function_ref("death-pact-unhandled", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("death-pact-unhandled", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       sink.lock().unwrap().push(unhandled.clone());
     }

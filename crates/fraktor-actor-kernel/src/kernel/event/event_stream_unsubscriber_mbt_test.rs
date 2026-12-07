@@ -276,7 +276,8 @@ impl World {
       | StreamTarget::Additional => {
         let mut system = ActorSystem::new(SYSTEM_NAME, boundary.clone());
         let stream = EventStream::new(system.downgrade(), false);
-        let [s0, s1] = [0, 1].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: &ActorRef, _: Message| {}));
+        let [s0, s1] =
+          [0, 1].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: Option<&ActorRef>, _: Message| {}));
         (system, stream, s0, s1)
       },
       | StreamTarget::System(limit) => {
@@ -291,7 +292,7 @@ impl World {
       },
     };
     let mut other = ActorSystem::new("EventStreamUnsubscriberMbtOther", Arc::new(ChannelBoundary::new()));
-    let s2 = system.function_ref("subscriber-2", |_: &ActorRef, _: Message| {});
+    let s2 = system.function_ref("subscriber-2", |_: Option<&ActorRef>, _: Message| {});
     let foreign = other.actor_of(Props::empty());
     let mut world = Self { system, other, boundary, stream, subscribers: [s0, s1, s2, foreign] };
     world.settle();

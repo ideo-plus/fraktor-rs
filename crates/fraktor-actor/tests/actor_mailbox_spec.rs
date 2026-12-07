@@ -180,7 +180,7 @@ fn deliver(system: &mut ActorSystem, actor: &ActorRef, received: &Mutex<Vec<&'st
 fn first_dead_letter(system: &mut ActorSystem, actor: &ActorRef, attempts: usize) -> usize {
   let first = Arc::new(Mutex::new(0));
   let observed = Arc::clone(&first);
-  let collector = system.function_ref("mailbox-overflow", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("mailbox-overflow", move |_: Option<&ActorRef>, message: Message| {
     if let Some(probe) =
       message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<MailboxProbe>())
     {

@@ -208,7 +208,7 @@ impl World {
     let timer = system.actor_of(Props::new(move || short_timer(Arc::clone(&deliveries))));
     let receive_rejected = Arc::new(AtomicU64::new(0));
     let rejected = Arc::clone(&receive_rejected);
-    let listener = system.function_ref("reservation-errors", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("reservation-errors", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<LogError>().is_some_and(|error| error.cause_name() == Some("IllegalArgumentException"))
       {
         rejected.fetch_add(1, Ordering::SeqCst);

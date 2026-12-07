@@ -57,6 +57,15 @@ pub(crate) struct FunctionBoundary {
 }
 
 impl FunctionBoundary {
+  /// Wraps the function of a function reference, which takes its sender as
+  /// an `Option` as Pekko's `FunctionRef` takes a sender that may be `null`.
+  pub(crate) fn function_handler<H>(handler: H) -> Handler
+  where
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
+  {
+    Arc::new(move |sender: &ActorRef, message: Message| handler(sender.as_sender(), message))
+  }
+
   pub(crate) fn new(handler: Handler) -> Self {
     Self { handler, open: AtomicBool::new(true), dead_letters: None, name_recipient: false, arrivals: None }
   }
@@ -114,6 +123,9 @@ impl ShardBoundary for FunctionBoundary {
       let Some(dead_letters) = &self.dead_letters else {
         return;
       };
+      // Pekko's `deadLetterMessageHandler` tells `deadLetters` the `null`
+      // sender, and the dead letter then names `deadLetters` as its sender.
+      let sender = if sender.as_sender().is_some() { sender } else { dead_letters.clone() };
       match (self.name_recipient, recipient) {
         | (true, Some(recipient)) => {
           // A top-level function reference names itself, so the letter keeps

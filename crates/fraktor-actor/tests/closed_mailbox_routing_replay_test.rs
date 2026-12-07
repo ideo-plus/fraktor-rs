@@ -144,7 +144,7 @@ impl World {
     let notices = Arc::new(Mutex::new(Vec::new()));
     let (child, held) = (Arc::clone(&slot), Arc::clone(&notices));
     let parent = system.actor_of(Props::new(move || Parent { child: Arc::clone(&child), notices: Arc::clone(&held) }));
-    let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+    let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
     let letters = subscribe(&mut system, &slot);
     parent.tell(Command::Spawn, sender.clone());
     system.run_until_idle();
@@ -176,7 +176,7 @@ fn subscribe(system: &mut ActorSystem, child: &Slot) -> Arc<Mutex<Vec<Letter>>> 
   let sink = Arc::clone(&log);
   let child = Arc::clone(child);
   let dead_letters = system.dead_letters();
-  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
     let who = |actor: &ActorRef| {
       if Some(actor) == child.lock().unwrap().as_ref() {
         Who::Child

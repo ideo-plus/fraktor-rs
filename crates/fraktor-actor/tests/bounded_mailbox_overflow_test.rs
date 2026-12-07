@@ -80,7 +80,7 @@ fn system_with_settings(settings: DispatchSettings) -> ActorSystem {
 fn subscribe_dead_letters(system: &mut ActorSystem) -> Arc<Mutex<Vec<Seen>>> {
   let log: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&log);
-  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
     let seen = if let Some(letter) = message.downcast_ref::<DeadLetter>() {
       let payload = letter
         .message()
@@ -126,7 +126,7 @@ fn bounded_mailbox_via_dispatcher_routes_overflow_tell_to_dead_letters() {
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-d"));
   system.run_until_idle();
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("m1", sender.clone());
   target.tell("m2", sender.clone());
@@ -161,7 +161,7 @@ fn bounded_mailbox_via_mailbox_and_dispatcher_alias_routes_overflow() {
   settings.alias_dispatcher("alias-2", "alias-1");
   let mut system = system_with_settings(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   let received_m = Arc::new(Mutex::new(Vec::new()));
   let via_mailbox = system.actor_of(recording_props(&received_m).with_mailbox("bounded-m"));
@@ -200,7 +200,7 @@ fn bounded_mailbox_recovers_capacity_after_draining() {
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-d"));
   system.run_until_idle();
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("m1", sender.clone());
   target.tell("m2", sender.clone());
@@ -236,7 +236,7 @@ fn unbounded_mailbox_override_on_bounded_dispatcher_does_not_overflow() {
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-d").with_mailbox("unbounded-m"));
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   for text in ["m1", "m2", "m3", "m4", "m5"] {
     target.tell(text, sender.clone());
@@ -261,7 +261,7 @@ fn full_bounded_mailbox_preserves_sender_and_handles_dead_letter_suppression() {
   let received = Arc::new(Mutex::new(Vec::new()));
   let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-1"));
   system.run_until_idle();
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
   let dead_letters_ref = system.dead_letters();
 
   target.tell("fill", sender.clone());
@@ -319,7 +319,7 @@ fn full_bounded_mailbox_still_accepts_stop_system_message_and_cleans_up() {
     )
     .expect("the bounded target is spawned under the parent");
   system.run_until_idle();
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("m1", sender.clone());
   target.tell("m2", sender.clone());
@@ -399,7 +399,7 @@ mod death_watch_retention {
     let rejected = Arc::new(Mutex::new(0));
     let rejection_log = Arc::clone(&rejected);
     let watched = target.clone();
-    let subscriber = system.function_ref("rejections", move |_: &ActorRef, message: Message| {
+    let subscriber = system.function_ref("rejections", move |_: Option<&ActorRef>, message: Message| {
       if message
         .downcast_ref::<SuppressedDeadLetter>()
         .and_then(|letter| letter.message().downcast_ref::<Terminated>())

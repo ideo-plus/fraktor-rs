@@ -20,6 +20,8 @@
 use portable_atomic::{AtomicUsize, Ordering};
 
 use crate::kernel::actor_system::{TerminationFuture, TerminationOutcome};
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "reservation_tracker_test.rs"]
@@ -38,12 +40,15 @@ const COUNT_MASK: usize = !FATAL_ARMED;
 /// most once, strictly outside every lock, after the active count reaches zero.
 pub(crate) struct ReservationTracker {
   state: AtomicUsize,
-  pending: spin::Mutex<Option<(TerminationFuture, TerminationOutcome)>>,
+  pending: LockCell<Option<(TerminationFuture, TerminationOutcome)>>,
 }
 
 impl ReservationTracker {
-  pub(crate) const fn new() -> Self {
-    Self { state: AtomicUsize::new(0), pending: spin::Mutex::new(None) }
+  pub(crate) fn new() -> Self {
+    Self {
+      state: AtomicUsize::new(0),
+      pending: LockCell::new(SpinLockFactory.new_lock(), "ReservationTracker::pending", None),
+    }
   }
 
   /// Acquires one reservation slot while terminal publication has not been
@@ -78,12 +83,14 @@ impl ReservationTracker {
   /// locks) when no reservation is active; otherwise defers publication until
   /// the last active reservation calls [`release`](Self::release).
   pub(crate) fn arm_completion(&self, termination: TerminationFuture, outcome: TerminationOutcome) {
-    {
-      let mut slot = self.pending.lock();
-      if slot.is_none() {
+    let unused = self.pending.with(|slot| match slot {
+      | None => {
         *slot = Some((termination, outcome));
-      }
-    }
+        None
+      },
+      | Some(_) => Some((termination, outcome)),
+    });
+    drop(unused);
     let prev = self.state.fetch_or(FATAL_ARMED, Ordering::AcqRel);
     if prev & COUNT_MASK == 0 {
       self.publish_pending();
@@ -91,7 +98,7 @@ impl ReservationTracker {
   }
 
   fn publish_pending(&self) {
-    let pending = self.pending.lock().take();
+    let pending = self.pending.with(Option::take);
     if let Some((termination, outcome)) = pending {
       let wakers = termination.complete(outcome);
       for waker in wakers {

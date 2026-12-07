@@ -32,7 +32,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::actor_ref::ActorRef;
 
-use crate::behavior_test_kit::{inbox_ref::InboxRef, message_queue::MessageQueue};
+use crate::behavior_test_kit::{adapt_registered::AdaptRegistered, inbox_ref::InboxRef, message_queue::MessageQueue};
 
 /// The uid the next inbox or test kit takes. Zero names no incarnation.
 static NEXT_UID: AtomicI32 = AtomicI32::new(1);
@@ -86,6 +86,12 @@ impl<T: Send + 'static> TestInbox<T> {
     Self { actor_ref, queue, _message: PhantomData }
   }
 
+  /// Creates an inbox that reads the messages of `queue`, which `actor_ref`
+  /// sends to.
+  pub(crate) fn of_ref(actor_ref: ActorRef<T>, queue: MessageQueue) -> Self {
+    Self { actor_ref, queue, _message: PhantomData }
+  }
+
   /// Returns the reference whose messages this inbox collects.
   ///
   /// Mirrors `TestInbox.ref`.
@@ -132,6 +138,28 @@ impl<T: Send + 'static> TestInbox<T> {
     !self.queue.is_empty()
   }
 
+  /// Returns a handle to the underlying erased queue.
+  pub(crate) fn queue(&self) -> MessageQueue {
+    self.queue.clone()
+  }
+
+  /// Takes the oldest raw erased item out of the inbox.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the inbox is empty.
+  pub(crate) fn receive_raw(&self) -> Box<dyn Any + Send> {
+    match self.queue.pop() {
+      | Some(item) => item,
+      | None => panic!("polling on an empty inbox: {}", self.actor_ref.path()),
+    }
+  }
+
+  /// Unboxes a raw item into `T`.
+  pub(crate) fn unbox_raw(message: Box<dyn Any + Send>) -> T {
+    Self::unbox(message)
+  }
+
   fn poll(&self) -> Option<T> {
     self.queue.pop().map(Self::unbox)
   }
@@ -139,6 +167,12 @@ impl<T: Send + 'static> TestInbox<T> {
   fn unbox(message: Box<dyn Any + Send>) -> T {
     match message.downcast::<T>() {
       | Ok(message) => *message,
+      // Pekko's inbox holds the `AdaptWithRegisteredMessageAdapter` a message
+      // adapter sends to `self`, which only running the actor turns into a `T`.
+      | Err(message) if message.is::<AdaptRegistered>() => panic!(
+        "an inbox of {} holds a message for a registered message adapter; run it with `BehaviorTestKit::run_one`",
+        type_name::<T>()
+      ),
       | Err(_) => panic!("an inbox of {} holds a message of another type", type_name::<T>()),
     }
   }

@@ -101,7 +101,7 @@ impl LogListener {
     let state = Arc::new(ListenerState::new());
     let receiving = Arc::clone(&state);
     let name = format!("LoggingTestKit-{}", NEXT_LISTENER.fetch_add(1, Ordering::Relaxed));
-    let listener = weak.function_ref(&name, move |_: &ActorRef, message: Message| receiving.receive(&message));
+    let listener = weak.function_ref(&name, move |_: Option<&ActorRef>, message: Message| receiving.receive(&message));
     let event_stream = system.event_stream();
     for class in
       [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]

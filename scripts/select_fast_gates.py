@@ -95,6 +95,7 @@ PYTHON_TESTS = (
         "ledger/*", ".takt/*", ".github/workflows/*", ".gitignore", "crates/*",
         "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
     )),
+    PythonTest("ledger/tools/ledger_scala_cases_test.py", yaml=True),
     PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
     PythonTest("ledger/tools/rollup_counts_test.py", yaml=True),
     PythonTest("ledger/tools/case_record_rules_test.py", yaml=True),

@@ -376,7 +376,7 @@ impl Shutdown {
     system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     let logs = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&logs);
-    let collector = system.function_ref("coordinatedShutdownLogs", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("coordinatedShutdownLogs", move |_: Option<&ActorRef>, message: Message| {
       if let Some(warning) = message.downcast_ref::<Warning>() {
         recorded.lock().unwrap().push(format!("warning: {}", warning.message()));
       } else if let Some(info) = message.downcast_ref::<Info>() {

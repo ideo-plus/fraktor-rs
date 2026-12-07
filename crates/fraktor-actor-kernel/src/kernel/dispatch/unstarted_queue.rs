@@ -26,7 +26,8 @@ use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::dispatch::UnboundedQueue;
 use crate::kernel::message::Envelope;
-use crate::kernel::sync::{Arc, SpinLockFactory};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::PanicPayload;
 
 /// The queue of an actor that `attachChild` created, until its guardian
@@ -43,7 +44,7 @@ pub(crate) struct UnstartedQueue {
   build: Box<dyn Fn() -> Arc<dyn MessageQueue> + Send + Sync>,
   real: spin::Once<Arc<dyn MessageQueue>>,
   moving: AtomicBool,
-  late: spin::Mutex<Vec<ClassifiedEnvelope>>,
+  late: LockCell<Vec<ClassifiedEnvelope>>,
   failed: AtomicBool,
 }
 
@@ -56,7 +57,7 @@ impl UnstartedQueue {
       build,
       real: spin::Once::new(),
       moving: AtomicBool::new(false),
-      late: spin::Mutex::new(Vec::new()),
+      late: LockCell::new(SpinLockFactory.new_lock(), "UnstartedQueue::late", Vec::new()),
       failed: AtomicBool::new(false),
     }
   }
@@ -129,7 +130,7 @@ impl UnstartedQueue {
       refusals.extend(offer(real.as_ref(), classified));
     }
     in_gate(&mut || {
-      let late = core::mem::take(&mut *self.late.lock());
+      let late = self.late.with(core::mem::take);
       refusals.extend(late.into_iter().filter_map(|classified| real.enqueue_classified(classified).err()));
       self.moving.store(false, Ordering::Release);
     });
@@ -152,7 +153,7 @@ impl MessageQueue for UnstartedQueue {
 
   fn enqueue_classified(&self, envelope: ClassifiedEnvelope) -> Result<(), Envelope> {
     if self.moving.load(Ordering::Acquire) {
-      self.late.lock().push(envelope);
+      self.late.with(|late| late.push(envelope));
       return Ok(());
     }
     self.current().enqueue_classified(envelope)
@@ -171,16 +172,17 @@ impl MessageQueue for UnstartedQueue {
   }
 
   fn has_messages(&self) -> bool {
-    self.current().has_messages() || !self.late.lock().is_empty()
+    self.current().has_messages() || !self.late.with(|late| late.is_empty())
   }
 
   fn number_of_messages(&self) -> usize {
-    self.current().number_of_messages() + self.late.lock().len()
+    self.current().number_of_messages() + self.late.with(|late| late.len())
   }
 
   fn drain(&self) -> Vec<Envelope> {
     let mut drained = self.current().drain();
-    drained.extend(core::mem::take(&mut *self.late.lock()).into_iter().map(ClassifiedEnvelope::into_envelope));
+    let late = self.late.with(core::mem::take);
+    drained.extend(late.into_iter().map(ClassifiedEnvelope::into_envelope));
     drained
   }
 
