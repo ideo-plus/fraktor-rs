@@ -229,9 +229,12 @@ impl<T: 'static> StashBuffer<T> {
   /// # Panics
   ///
   /// Panics when `behavior` starts as `unhandled`, and with the panic of a
-  /// behavior that fails. Panics when the head is lent out to a read of the
-  /// buffer, such as a `for_each` that this call runs in; the head then stays
-  /// in the buffer, as [`Self::exists`] says.
+  /// behavior that fails. The actor then keeps the behavior that handled the
+  /// message that failed, or the one an unstash further out kept, and sends
+  /// it `PreRestart` or `PostStop`, as Pekko's `UnstashException` does.
+  /// Panics when the head is lent out to a read of the buffer, such as a
+  /// `for_each` that this call runs in; the head then stays in the buffer, as
+  /// [`Self::exists`] says.
   pub fn unstash(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -288,7 +291,11 @@ impl<T: 'static> StashBuffer<T> {
       };
       remaining -= 1;
       let message = wrap(stashed);
+      let kept = ctx.keep_behavior_on_failure(&started);
       let result = started.interpret_message(ctx, message.clone());
+      if kept {
+        ctx.forget_behavior_on_failure();
+      }
       let next = if result.is_same() {
         started.clone()
       } else if result.is_unhandled() {

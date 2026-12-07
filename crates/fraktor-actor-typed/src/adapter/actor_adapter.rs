@@ -41,20 +41,24 @@ use crate::{
 /// it ran before, which is sent `PostStop` once the actor has stopped, as
 /// Pekko's `ComposedStoppingBehavior` does. A typed parent stops a child
 /// that fails: a typed behavior restarts or resumes itself, in its own
-/// actor, under `Behaviors.supervise`.
+/// actor, under `Behaviors.supervise`. When the actor fails while a stash
+/// hands its behavior a message, `PreRestart` and `PostStop` go to the
+/// behavior that handled that message, as Pekko's `handleUnstashException`
+/// installs it.
 pub(crate) struct ActorAdapter<T: 'static> {
   behavior: Behavior<T>,
+  on_failure: Option<Behavior<T>>,
 }
 
 impl<T: Send + 'static> ActorAdapter<T> {
   /// Returns the kernel recipe of an actor that runs `behavior`.
   pub(crate) fn props(behavior: Behavior<T>) -> Props {
-    Props::new(move || Self { behavior: behavior.clone() })
+    Props::new(move || Self { behavior: behavior.clone(), on_failure: None })
   }
 
   fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) {
     let current = self.behavior.clone();
-    let mut context = ActorContextAdapter::new(classic, &current);
+    let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure);
     let next = current.interpret_message(&mut context, message);
     if next.is_unhandled() {
       classic.unhandled(CarriedMessage::<T>::empty());
@@ -65,7 +69,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
 
   fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) {
     let current = self.behavior.clone();
-    let mut context = ActorContextAdapter::new(classic, &current);
+    let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure);
     let next = current.interpret_signal(&mut context, signal);
     if next.is_unhandled() {
       return;
@@ -81,8 +85,17 @@ impl<T: Send + 'static> ActorAdapter<T> {
       classic.stop(&classic.self_ref());
       return;
     }
-    let mut context = ActorContextAdapter::new(classic, current);
+    let mut context = ActorContextAdapter::new(classic, current, &mut self.on_failure);
     self.behavior = next.canonicalize(current, &mut context);
+  }
+
+  /// Moves on to the behavior a failed unstash left behind.
+  ///
+  /// Mirrors `ActorAdapter.handleUnstashException`.
+  fn install_behavior_on_failure(&mut self) {
+    if let Some(failed) = self.on_failure.take() {
+      self.behavior = failed;
+    }
   }
 
   fn terminated(classic: &ClassicActorContext<'_>, terminated: &ClassicTerminated) -> Signal {
@@ -96,7 +109,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) {
     if self.behavior.is_alive() {
       let initial = self.behavior.clone();
-      let mut context = ActorContextAdapter::new(classic, &initial);
+      let mut context = ActorContextAdapter::new(classic, &initial, &mut self.on_failure);
       self.behavior = initial.clone().start(&mut context).validate_as_initial();
     }
     if !self.behavior.is_alive() {
@@ -129,16 +142,18 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     _reason: &(dyn Any + Send),
     _message: Option<&Message>,
   ) {
+    self.install_behavior_on_failure();
     let current = self.behavior.clone();
-    let mut context = ActorContextAdapter::new(classic, &current);
+    let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure);
     current.interpret_signal(&mut context, &Signal::PreRestart);
     self.behavior = Behaviors::stopped();
   }
 
   fn post_stop_with_context(&mut self, classic: &mut ClassicActorContext<'_>) {
+    self.install_behavior_on_failure();
     if !self.behavior.is_deferred() {
       let current = self.behavior.clone();
-      let mut context = ActorContextAdapter::new(classic, &current);
+      let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure);
       current.interpret_signal(&mut context, &Signal::PostStop);
     }
     self.behavior = Behaviors::stopped();
