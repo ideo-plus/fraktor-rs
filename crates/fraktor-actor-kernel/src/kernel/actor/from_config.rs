@@ -18,12 +18,7 @@
 
 use alloc::string::String;
 
-use crate::kernel::{
-  actor::RouterConfig,
-  routing::Resizer,
-  supervision::SupervisorStrategy,
-  sync::Arc,
-};
+use crate::kernel::{actor::RouterConfig, routing::Resizer, supervision::SupervisorStrategy, sync::Arc};
 
 /// Marks a recipe as a router whose kind, routees, and size come from
 /// the deployment section of the path it is created at.
