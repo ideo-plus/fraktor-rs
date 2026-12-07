@@ -110,6 +110,16 @@ class OtherTargetTest(unittest.TestCase):
         also = f"{link_common.LINK_FAILED}: also names __fraktor_actor_port_deadline_timer_v0_2_0"
         self.assertEqual(check.link_outcome(also), also)
 
+    def test_a_link_failure_with_a_detail_on_one_target_and_a_link_on_the_other_differ(self):
+        # Cursor Bugbot on #1999: the own link failed naming a present symbol, the other linked.
+        failed = f"{link_common.LINK_FAILED}: also names __fraktor_actor_port_deadline_timer_v0_2_0"
+        self.assertEqual(check.other_target_verdict(failed, link_common.LINKED), "unexpected")
+        self.assertEqual(check.other_target_verdict(link_common.LINKED, failed), "unexpected")
+        self.assertEqual(check.other_target_verdict(failed, failed), "ok")
+        self.assertEqual(check.other_target_verdict("std", link_common.LINKED), "ok")
+        self.assertEqual(check.other_target_verdict(link_common.MISSING, link_common.MISSING), "ok")
+        self.assertEqual(check.other_target_verdict(link_common.MISSING, link_common.LINKED), "unexpected")
+
     def test_the_other_target_is_linked_only(self):
         scenario = link_common.Scenario("x", (), ("example1",), "std", kind="deadline")
         other = check.other_target(scenario, "aarch64-apple-darwin")

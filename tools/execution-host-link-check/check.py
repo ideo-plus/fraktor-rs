@@ -207,6 +207,11 @@ def link_outcome(observed: str) -> str:
     return observed if observed.startswith(NOT_LINKED) else LINKED
 
 
+def other_target_verdict(own_observed: str, other_observed: str) -> str:
+    """Whether the link for the other target came to what the scenario's own link came to."""
+    return "ok" if link_outcome(other_observed) == link_outcome(own_observed) else "unexpected"
+
+
 def other_target(scenario: Scenario, target: str) -> Scenario:
     """The scenario linked for `target`, link only."""
     return replace(scenario, target=target, kind="host")
@@ -231,11 +236,11 @@ def main() -> int:
     ]
     failed = 0
     chosen = deadline_scenarios() if arguments.only == "deadline" else scenarios()
-    linked: dict[tuple[str, str], str] = {}
+    own: dict[tuple[str, str], str] = {}
     for scenario in chosen:
         for profile in profiles:
             observed, detail = check(scenario, profile, symbol)
-            linked[(scenario.name, profile)] = link_outcome(observed)
+            own[(scenario.name, profile)] = observed
             result = verdict(scenario, observed)
             failed += result == "unexpected"
             mark = f"**{result}**" if result == "unexpected" else result
@@ -250,8 +255,8 @@ def main() -> int:
                 continue
             for profile in profiles:
                 observed, detail = check(other_target(scenario, target), profile, symbol)
-                expected = linked[(scenario.name, profile)]
-                result = "ok" if observed == expected else "unexpected"
+                expected = link_outcome(own[(scenario.name, profile)])
+                result = other_target_verdict(own[(scenario.name, profile)], observed)
                 failed += result == "unexpected"
                 mark = f"**{result}**" if result == "unexpected" else result
                 rows.append(
