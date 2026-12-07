@@ -1,0 +1,3 @@
+{
+"restartCancelsActiveTimersTest":[{"action":"init","w":{"delivered":[],"alive":true,"timers":[],"preRestart":[],"postStop":[]}},{"action":"startRepeating(\"T\", Tick(1))","w":{"delivered":[],"alive":true,"timers":["T"],"preRestart":[],"postStop":[]}},{"action":"triggerRestart","w":{"delivered":[],"alive":true,"timers":[],"preRestart":[[true,true]],"postStop":[]}},{"action":"stopActor","w":{"delivered":[],"alive":false,"timers":[],"preRestart":[[true,true]],"postStop":[false]}}]
+}

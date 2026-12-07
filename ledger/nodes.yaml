@@ -197,6 +197,12 @@ nodes:
     - test: behavior_test_kit_must_return_if_effects_have_taken_place
       kind: deferred
       reason: "足りない fixture（withTimers は T3）が揃うまで数えない。前半は効果が記録されていないことを確かめ、原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1333-actor-context-spawn-stop-watch.md §5）。"
+    - test: stubbed_actor_context_must_start_child_setup_immediately_on_spawn
+      kind: auxiliary
+      reason: "#1361 で追加した、子の setup が spawn のときに走ることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
+    - test: stubbed_actor_context_must_propagate_child_start_panic_on_spawn
+      kind: auxiliary
+      reason: "#1361 で追加した、子の start の panic が spawn を呼んだ親の失敗になることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest
@@ -3326,7 +3332,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典9件のうち6件を移植し6件すべて成功。残る3件は未移植で総数に含める。log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM（#1658）、allow transforming of state results は transform（#1659）を要する。'
+    reason: '原典9件のうち8件を移植し8件すべて成功（LoggingFSM の2件は #1658）。残る1件は未移植で総数に含める。allow transforming of state results は transform（#1659）を要する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'test-actor-ref', 'test-fsm-ref']
     premise_flags: []
@@ -3335,8 +3341,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 6
-    passing: 6
+    ported: 8
+    passing: 8
     excluded: []
   rust:
     crate: fraktor-actor
@@ -7011,7 +7017,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典3件のうち L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る2件は未移植のまま総数に含める：L32（typed ActorSystem の settings.toString での username 伏せ字）、L50（typed ActorSystem::close）。'
+    reason: '原典3件のうち L32（typed ActorSystem の settings.toString での username 伏せ字。ActorSystem::with_setup と settings、#1664）と L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る1件 L50（typed ActorSystem::close）は未移植のまま総数に含める。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -7020,8 +7026,8 @@ nodes:
     coverage: approx
   cases:
     total: 3
-    ported: 1
-    passing: 1
+    ported: 2
+    passing: 2
     excluded: []
   rust:
     crate: fraktor-testkit-typed

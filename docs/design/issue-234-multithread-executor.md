@@ -6938,3 +6938,52 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
   時計があれば時計で数え、permit を取り直すのに掛かった時間も待ちに含める
 - permit を待つ系では、到着の通知の 1 回の眠りを 10 ms（`SHARED_ARRIVAL_SLICE`）までにする。通知の旗は 1 つなので、同時に眠る
   呼び手のうち 1 人が旗を取ると、ほかは通知を受けずに眠り続ける。短く眠って仕事があるかを見直す
+
+#### 11.14.8 5a-2b の形（2026-12-06）
+
+| 置き場所 | 型・口 | 中身（原典） |
+|:---|:---|:---|
+| port | trait `DispatcherExecutorFactory`（`create(name) -> Box<dyn DispatcherExecutor>`） | `ExecutorServiceFactoryProvider`。kernel は std のスレッドを作れず、スレッドの名前（`<系の名前>-<dispatcher の id>`）は系を作るときに決まるので、作り方を受け取る |
+| adaptor-std | `ThreadPoolExecutorFactory`（固定の本数） | `ThreadPoolExecutorConfigurator`（`fixed-pool-size`）。本数は `scaled_pool_size` で決めてよい |
+| kernel `dispatch` | `Dispatchers::with_executor(id, factory, throughput)`、`with_pinned(id, factory)` | `registerConfigurator`。`DispatcherConfig` にフィールドは足さない。Pinned は throughput `u32::MAX` で、アクターごとに 1 本の実行器を作り、mailbox が閉じたら shutdown する（`PinnedDispatcher`） |
+| kernel `setup` | `BootstrapSetup`（`with_default_execution_context`） | `BootstrapSetup.defaultExecutionContext`。与えると既定の dispatcher がそれで mailbox を回す（断らない。throughput は `reference.conf` の 5） |
+| kernel `dispatch` | `DispatcherPool`（`ManualExecutor` に入れる） | 下の「切符」 |
+
+**切符で回す**：原典は mailbox そのものを実行器に渡す（`Dispatcher.registerForExecution`）。5a は permit を残すので、仕事は今の
+`ManualExecutor` の列に置いたままにし、列の順序の決まり（`/user` の番、`UserGuardianFailure` の `after_run`、`prioritize_run`、
+閉じた mailbox の `take_runs_of`、終了の `close`、予約された終了の `is_empty`）をそのまま使う。仕事を列に積んだ呼び手は、その
+仕事の dispatcher の実行器に「切符」を 1 枚渡す。切符は系の gate を `Weak` で持ち、permit を待って取り、その dispatcher の
+走れる最初の仕事を 1 つ走らせる。走れる仕事が無い切符は何もしない。列が「走れない」から「走れる」に変わったとき
+（`/user` の番が終わったときなど）は、仕事の残る dispatcher のそれぞれに切符を渡し直す。余った切符は害が無い。
+
+- Run の仕事は mailbox の dispatcher、それ以外（境界から来た封筒など）は既定の dispatcher のもの。既定の dispatcher に実行器が無い系では、それ以外の仕事は今のとおり手で回す
+- 手で回す呼び手（`run_until_idle`、`run_one`、`await_envelope` の「仕事があるか」）は、実行器の無い仕事だけを見る。実行器の仕事を呼び手のスレッドで走らせると、スレッドの名前が変わる。待つ呼び手は `sleep_released` で permit を返して眠る（11.14.7）
+- 終了の途中で回す呼び手（`drive_termination_hooks`、`drive_branch`、`deliver_pending_notices`）は、permit を持ったまま同期で終わらせるので、どの仕事も走らせる（`pop_any`）
+- 系の終了（`close`）で、すべての実行器を shutdown する。積まれた切符は走るが、列は閉じているので何もしない
+- 実行器が切符を断ったら 1 回だけ試し直し、それも断られたら、その mailbox の Run を列から取り出し、取り出せたときだけ scheduled の bit を下ろし、event stream に `Error`（`"registerForExecution was rejected twice!"`、源は `org.apache.pekko.dispatch.Dispatcher`）を出す（I15）。取り出せなかったのは、余った切符がすでに走らせたときで、bit はその run が下ろす
+
+実行器のある系は、permit を待つ gate が要る（11.14.7）。実行器を登録して `DispatcherPrerequisites` を入れない setup は、
+系を作るときに panic で断る（`with_setup` は `Self` を返し、断る口が無い）。
+
+**Quint と MBT**：`mailbox_scheduling.qnt` の `shutdownPool` と、断られた予約（I15）を、`mailbox_scheduling_mbt_test.rs` が
+本物の `Mailbox` と `ManualExecutor` と `DispatcherPool` で再生する。予約が勝った run は本物の列に積まれ、本物の切符の渡しが
+断られると、列から取り出して bit を下ろす本物の道を通る。負の対照は、断られても bit を立てたままにする版
+（`reject-keeps-scheduled`）。
+
+**原典の Spec での確かめ（11.14.3 の条件 3）**：ConsistencySpec（`consistency-dispatcher`、throughput 1、`scaled_pool_size(1, 1.5, 2000)`
+本）と DispatcherActorsSpec（既定の dispatcher、throughput 5）を、直列の実行のまま移して通した。観測できる意味論の差は
+見つからなかった。
+
+5a-2b のレビュー（PR #1508）で足した決まり：
+
+- 切符は仕事 1 つに 1 枚で、原典の `registerForExecution` が仕事ごとに `execute` するのと同じに数える。走れる仕事が無い切符
+  （`/user` の番が走っている間の次の番など）は、その dispatcher の預かりにして、列が変わったとき（番の終わり、run の返却、
+  仕事の追加）に渡し直す。`enqueue_user_failure` で積む仕事にも切符を渡す
+- 境界から届いた宛先のある封筒は、宛先の mailbox が実行器を持つなら、その run を実行器へ渡し、呼び手のスレッドで回さない
+- 容量を指定して作る内部のアクター（既定の dead letter listener）も、既定の dispatcher の実行器で回す
+- `BootstrapSetup` の実行の場所が呼び手のスレッドで仕事を走らせるとき、run が次の run を中から渡すと呼び出しが深くなるので、
+  渡しを 1 つの輪で順に行う（原典の `ExecutionContexts.parasitic` の batching に当たる）
+- 断りの報告の中で同じ断りが起きても、報告は 1 回にする（`DispatcherPool::report_rejection` の再入の印）
+- Pinned の実行器は、作るときに 1 本のスレッドにする（`DispatcherExecutorFactory::create_pinned`。原典の `PinnedDispatcher` が
+  `corePoolSize` と `maxPoolSize` を 1 にするのに当たる）。mailbox ができる前の失敗と、表に載らずに捨てる routee の mailbox でも、
+  その実行器を止める

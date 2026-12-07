@@ -27,8 +27,10 @@ MUTANTS = {
                         "    | Root::Ident(_) => false,\n    | Root::Path => true,\n    | Root::Other => false,"),
     "through-method-call": ("      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {},",
                             "      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren | Step::MethodCall => {},"),
-    "first-field-only": ("        if field_holds_foreign(rule, cx, name) {\n          return Some(name);\n        }",
-                         "        if field_holds_foreign(rule, cx, name) {\n          return Some(name);\n        }\n        return None;"),
+    "first-field-only": ("        if field_holds_foreign(rule, cx, field) {\n          return Some(field.name);\n        }",
+                         "        if field_holds_foreign(rule, cx, field) {\n          return Some(field.name);\n        }\n        return None;"),
+    "data-no-owner": ("  match_owner: true,", "  match_owner: false,"),
+    "owner-ignored": ("    | Some(owner) => !rule.match_owner || owner == declared,", "    | Some(_) => true,"),
     "generic-name-ignored": ("  generic.name == name && bounds_have_closure", "  bounds_have_closure"),
 }
 

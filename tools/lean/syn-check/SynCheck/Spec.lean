@@ -23,9 +23,11 @@ def ForeignNode (cx : Context) : TyNode → Prop
   | .Bound t => ClosureTrait t
   | .Other => False
 
-/-- Some declaration of a field named `f` has a subterm that holds code the caller does not own. -/
-def HoldsForeign (cx : Context) (f : U32) : Prop :=
-  ∃ d ∈ cx.fields.val, d.«name» = f ∧ ∃ node ∈ d.ty.val, ForeignNode cx node
+/-- Some declaration of the field `f` refers to, in its owner when `f` names one, has a subterm
+that holds code the caller does not own. -/
+def HoldsForeign (cx : Context) (f : FieldRef) : Prop :=
+  ∃ d ∈ cx.fields.val, d.«name» = f.«name» ∧ (∀ o, f.owner = some o → d.owner = o) ∧
+    ∃ node ∈ d.ty.val, ForeignNode cx node
 
 /-- The bindings that write through a lock: a guard, a borrow into one, a section's place. -/
 def GuardBinding : BindingKind → Prop
@@ -52,14 +54,14 @@ def WritesThrough (cx : Context) (p : Place) (j : Nat) : Prop :=
     ∃ n, p.root = .Ident n ∧ Innermost cx.bindings.val n j ∧
       ∃ h : j < cx.bindings.length, GuardBinding cx.bindings.val[j].kind
 
-/-- The assignment drops the old value of field `f`, which holds foreign code, under a guard.
-This is the rule's syntactic condition: a field named `f` that some struct of the file declares
-with foreign code is on the way. It does not say that the value dropped at run time is that field's
-(a field of another struct with the same name also counts, #1608). -/
+/-- The assignment drops the old value of a field named `f`, which holds foreign code, under a
+guard. This is the rule's syntactic condition: the field is looked up by name, in its owner when the
+place reads it right on `self` (#1608). It does not say that the value dropped at run time is that
+field's: a field read on another receiver is looked up in every struct of the file. -/
 def Dangerous (cx : Context) (a : Assign) (f : U32) : Prop :=
-  a.live = true ∧ HoldsForeign cx f ∧
-    (Step.Field f ∈ a.place.steps.val ∨
-      ∃ j, WritesThrough cx a.place j ∧ ∃ h : j < cx.bindings.length, f ∈ cx.bindings.val[j].fields.val)
+  a.live = true ∧ ∃ fr : FieldRef, fr.«name» = f ∧ HoldsForeign cx fr ∧
+    (Step.Field fr ∈ a.place.steps.val ∨
+      ∃ j, WritesThrough cx a.place j ∧ ∃ h : j < cx.bindings.length, fr ∈ cx.bindings.val[j].fields.val)
 
 /-! The fixed forms: what the notes tell the author to write instead. -/
 

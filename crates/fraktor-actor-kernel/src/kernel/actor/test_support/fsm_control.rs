@@ -26,7 +26,7 @@ use spin::Mutex;
 use crate::kernel::actor::test_support::FsmTimerKind;
 use crate::kernel::actor::FsmStopReason;
 use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell};
 
 /// One instruction from a test to the machine it watches, delivered in
 /// mailbox order like any other message.
@@ -140,7 +140,7 @@ pub(crate) enum SyncSetStateReply {
 /// to this one call.
 pub(crate) struct SyncSetState<S, D> {
   pub(crate) state: Option<S>,
-  pub(crate) data: Option<Arc<Mutex<Option<D>>>>,
+  pub(crate) data: Option<Arc<LockCell<Option<D>>>>,
   pub(crate) timeout: Option<Duration>,
   pub(crate) stop_reason: Option<FsmStopReason>,
   pub(crate) reply: Arc<Mutex<SyncSetStateReply>>,
