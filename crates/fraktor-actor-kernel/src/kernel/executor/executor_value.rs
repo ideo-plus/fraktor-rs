@@ -105,8 +105,7 @@ use crate::kernel::{
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartLimit, RestartWindow,
-    SupervisorStrategy,
+    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
   },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };

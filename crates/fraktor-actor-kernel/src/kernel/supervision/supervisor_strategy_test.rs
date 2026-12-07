@@ -26,10 +26,10 @@ use crate::kernel::supervision::Directive;
 use crate::kernel::supervision::FailureCause;
 use crate::kernel::supervision::FailureKind;
 use crate::kernel::supervision::RestartLimit;
-use fraktor_actor_kernel_domain::supervision::RestartHistory;
 use crate::kernel::supervision::RestartWindow;
 use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::tests::ChannelBoundary;
+use fraktor_actor_kernel_domain::supervision::RestartHistory;
 
 use core::time::Duration;
 
