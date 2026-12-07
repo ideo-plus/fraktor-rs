@@ -43,7 +43,7 @@ requirements:
     text: もし監視していないアクターに対する終了通知を受け取った場合、アクターは終了通知を通常キューへ積まず配送しないようにしなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-119
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-120
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:256-265
   - id: EARS-DW-006
     parent: SRS-DW-003
@@ -70,7 +70,7 @@ requirements:
     text: 親が子アクターを監視していない状態で子が停止したとき、システムは親へ終了通知を通常配送せずに親の子管理だけを解放しなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-119
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-120
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:327-351
   - id: EARS-DW-009
     parent: SRS-DW-004
@@ -86,7 +86,10 @@ requirements:
     text: 閉じたメールボックス（deadLetters 以外）が監視要求を受けたとき、システムは存在未確認のシステム終了通知を監視者へ返答し、破棄・通常キュー直接投入・DeadLetter 化を行わないようにしなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:643-697
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:651-654
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:665-670
+      - actor/src/main/scala/org/apache/pekko/dispatch/Mailboxes.scala:62-63
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:711-722
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:144-151
   - id: EARS-DW-011
     parent: SRS-DW-005
@@ -94,7 +97,7 @@ requirements:
     text: 閉じたメールボックスまたは deadLetters が監視解除要求を受けたとき、システムは DeadLetter も SuppressedDeadLetter も発行せず無音で破棄しなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:665-672
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:671-671
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:717-724
   - id: EARS-DW-012
     parent: SRS-DW-005
@@ -102,14 +105,16 @@ requirements:
     text: deadLetters が監視要求を受けたとき、システムは終了通知も DeadLetter も発行せず無音で破棄しなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:705-725
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:717-722
   - id: EARS-DW-013
     parent: SRS-DW-005
     pattern: unwanted
     text: もし閉じた監視者へ終了通知が到着した場合、システムは通常の DeadLetter ではなく SuppressedDeadLetter として抑止しなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:688-696
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:688-690
+      - actor/src/main/scala/org/apache/pekko/dispatch/Mailboxes.scala:62-63
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:711-711
   - id: EARS-DW-014
     parent: SRS-DW-006
     pattern: unwanted

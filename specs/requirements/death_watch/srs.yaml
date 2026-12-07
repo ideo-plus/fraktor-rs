@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 domain: death_watch
 domain_code: DW
-pekko_ref: v2.0.0
-pekko_commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
-quint_spec: crates/fraktor-actor/specs/death_watch.qnt
 requirements:
   - id: SRS-DW-000
     parent: null
@@ -60,6 +57,7 @@ requirements:
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:643-728
+      - actor/src/main/scala/org/apache/pekko/dispatch/Mailboxes.scala:62-63
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:144-151
   - id: SRS-DW-006
     parent: SRS-DW-000
@@ -69,12 +67,3 @@ requirements:
     sources:
       - actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala:67-112
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:247-254
-  - id: SRS-DW-007
-    parent: SRS-DW-000
-    title: death_watch.qnt 対象外・別仕様分離の周辺要求（追跡枠）
-    description: death_watch.qnt の対象外または別 .qnt へ分離されている原典 DeathWatchSpec の振る舞い（再起動非通知・DeathPactException・watchWith・stash・debug.lifecycle・到達性）を追跡すること。
-    status: reverse-draft
-    sources:
-      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:194-245
-      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:292-315
-      - actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala:231-251

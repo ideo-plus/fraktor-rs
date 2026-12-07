@@ -1,126 +1,166 @@
-# SRS・EARS・Gherkin のリバース生成とトレーサビリティ設計案（#1826 試行：death_watch）
+# SRS・EARS・Gherkin のリバースとトレーサビリティの検証機（#1826、試行：death_watch）
 
-`docs/design/verification-chain.md`（#1614）が示す「SRS と EARS → Gherkin → Quint → MBT / Lean」の鎖のうち、未整備の上流（SRS・EARS・Gherkin）を既存の Quint 仕様（`.qnt`）と原典 Apache Pekko v2.0.0 からリバースで起こし、双方向にたどれる形にする設計案である。
+`docs/design/verification-chain.md`（#1614）の鎖「SRS と EARS → Gherkin → Quint → MBT」のうち、上流の SRS・EARS・Gherkin はリポジトリに無かった。この設計では、それを既存の Quint の仕様と原典 Apache Pekko v2.0.0 からさかのぼって起こす。起こしたものを ID で双方向にたどれるように結び、結びが切れたら検証機（`tools/requirements-trace/`）が落とす。
 
-本設計は `death_watch` 領域での試行を対象とする。検証機（CI で切れ目を落とすスクリプトと workflow）の設計・実装は別担当が受け持つため、本書では検証機が読むデータ構造と検査要件の境界までを定める。
+試行の領域は `death_watch`。1 領域で形と手間を測ってから広げる。
 
-## 1. 置き場と ID の振り方
+## 1. 置き場と ID
 
-### 1.1 ディレクトリ構成の比較
+`.qnt` ごとに `specs/requirements/<domain>/` を 1 つ持つ。領域の名前は `.qnt` の名前と同じにする。
 
-複数の PR が単一の大きな表（例：`docs/requirements.md` の 1 ファイル）へ行を足す構成は、マージキューでのコンフリクトと差し戻しの原因になる（#1710・#1416 の学び）。そのため、ファイルを領域単位または項目単位に分離する。
-
-| 案 | 配置例 | 利点 | 欠点 | 採否 |
-|---|---|---|---|---|
-| **案 A：領域ごとのディレクトリ** | `specs/requirements/<domain>/{srs.yaml, ears.yaml, scenarios.feature, links.yaml}` | 異なる領域の PR は絶対に衝突しない。1 領域の全体像を 4 ファイルで俯瞰でき、レビュー負荷が低い。 | 同一領域を 2 本の PR が同時に編集すると衝突しうる。 | **採用** |
-| **案 B：1 項目 1 ファイル** | `specs/requirements/<domain>/ears/EARS-DW-001.yaml` | 同一領域内の並列 PR でも別項目なら衝突しない。 | 1 領域で 30〜50 ファイルに増え、一覧性とレビュー性が落ちる。 | 不採用 |
-
-`specs/requirements/<domain>/` の 4 ファイルは手書き（またはリバース生成してコミットする正本）とし、全体のトレーサビリティ表は生成物とする（手編集しない）。
-
-### 1.2 ID 体系
-
-領域間の採番衝突を防ぐため、ID に領域の略称（`domain_code`）を含める。グローバル採番表は置かない。
-
-| 層 | ID 形式 | 例 | 意味 |
-|---|---|---|---|
-| SRS | `SRS-<CODE>-<NNN>` | `SRS-DW-000` | `000` は領域の最上位要求（「Pekko v2.0.0 と観察できる振る舞いが同じ」）。`001` 以降は機能群の要求。 |
-| EARS | `EARS-<CODE>-<NNN>` | `EARS-DW-001` | 定型 5 種のいずれかで書いた単一の要求文。必ず 1 つの `SRS-*` を親に持つ。 |
-| Gherkin シナリオ | `SCN-<CODE>-<NNN>` | `SCN-DW-001` | `.feature` 内の 1 シナリオ。タグ `@SCN-DW-001` と `@EARS-DW-001`（複数可）を持つ。 |
-
-`domain_code` の重複検査は PR ごとではなく日次定時 workflow で全領域を横断して行う。
-
-## 2. 書く言語（日本語既定 vs 英語キーワード案）
-
-既定の記述言語は **日本語** とする。Gherkin は公式の `# language: ja` を使い、EARS は日本語の定型 5 種を機械検査する。識別子（ID・タグ・`.qnt` のシンボル名・ファイルパス）は ASCII に統一する。
-
-### 2.1 日本語 EARS の定型 5 種
-
-各 EARS 項目は `pattern` フィールドに 5 種のいずれかを明示し、`text` が対応する正規表現を満たすことを検証機で検査する。
-
-| `pattern` | 日本語名称 | 定型（語頭と語尾を固定） | 検査用正規表現の骨子 |
-|---|---|---|---|
-| `ubiquitous` | 常時 | `<主語>は、常に<応答>なければならない。` | `^.+は、常に.+なければならない。$` |
-| `event_driven` | 事象 | `<トリガ>とき、<主語>は<応答>なければならない。` | `^.+とき、.+は.+なければならない。$` |
-| `state_driven` | 状態 | `<前提状態>の間、<主語>は<応答>なければならない。` | `^.+の間、.+は.+なければならない。$` |
-| `unwanted` | 望ましくない振る舞い | `もし<異常条件>場合、<主語>は<応答>なければならない。` | `^もし.+場合、.+は.+なければならない。$` |
-| `optional` | 任意の機能 | `<機能条件>がある場合、<主語>は<応答>なければならない。` | `^.+がある場合、.+は.+なければならない。$` |
-
-語頭の目印（`常に` / `〜とき、` / `〜の間、` / `もし〜場合、` / `〜がある場合、`）を排他的にし、語尾を義務表現の `なければならない。` に統一する（サ変動詞以外の「送らなければならない」「完了させなければならない」を自然に書くため）。これにより、どの定型に属するかを文字列から一意に判定できる。
-
-### 2.2 日本語既定案と英語キーワード案の比較
-
-| 観点 | 日本語既定案（採用） | 英語キーワード案（比較対象） |
+| ファイル | 中身 | 書くのは |
 |---|---|---|
-| レビュー負荷 | オーナー・中将・元帥の議論と既存設計文書（`docs/design/`）が日本語であり、意図のズレに気づきやすい。 | 英語の原文を頭の中で訳す手間が増え、微妙なニュアンスの誤認が起きやすい。 |
-| EARS 構文の機械検査 | 定型 5 種の語頭・語尾を固定すれば正規表現で厳密に検査できる。ただし日本語の助詞揺れを抑える規約が必要。 | `When / While / If ... then / Where ... / The <system> shall` の既存テンプレートをそのまま使え、構文規則が単純。 |
-| Gherkin ツール互換 | Cucumber/Gherkin 公式の `# language: ja`（`機能:`・`シナリオ:`・`前提`・`もし`・`ならば`・`かつ`）が使える。 | デフォルトの `# language: en` がそのまま使える。 |
-| 原典 Pekko との対照 | 原典 Spec の英語テスト名・型名はコード表記でそのまま残すため照合できる。 | 原典 Spec の文言を直接引用しやすい。 |
-| 移行コスト | 既存の `docs/design/`・`docs/guides/` の日本語運用と一貫する。 | 上流要求だけ英語になり、設計文書と用語が二重化する。 |
+| `srs.yaml` | SRS の要求（`SRS-<CODE>-NNN`）。`000` が最上位の「Pekko v2.0.0 と観察できる振る舞いが同じ」 | 人（リバースの下書き） |
+| `ears.yaml` | EARS の要求（`EARS-<CODE>-NNN`）。親の SRS と定型を持つ | 人 |
+| `scenarios.feature` | Gherkin のシナリオ（`@SCN-<CODE>-NNN`）。タグで EARS と状態を持つ | 人 |
+| `links.yaml` | シナリオと負の対照から Quint・MBT・Rust の試験・原典への結び、原典のケースの結び、GAP | 人 |
+| `pekko-snapshot.json` | 参照している原典のファイルの行数と Spec のケースの一覧 | `requirements_trace.py snapshot`（生成物） |
 
-## 3. 状態（`reverse-draft`・`reviewed`）と切り替え手順
+全体で共有するのは 2 つだけ。`specs/requirements/ears-patterns.yaml`（EARS の定型の表）と `specs/requirements/trace-exclusions.yaml`（一度きりの除外。無ければ空）である。
 
-リバースで起こした SRS・EARS・Gherkin は、既存の `.qnt` と原典からの推測を含む。そのため、`reverse-draft` 状態の項目を「承認済みの要求」として扱ってはならない。
+複数の PR が 1 つの大きな表に行を足す形にしない（#1710・#1416 の学び）。領域が違えば PR は衝突しない。1 項目 1 ファイルの案は、1 領域で 30〜50 ファイルになり俯瞰できないので採らなかった。
 
-### 3.1 状態の定義
+ID には領域の略称（`domain_code`）を入れ、全体の採番表は置かない。`domain_code` の重複は全体の検査（毎日の定時）が見る。
 
-- `reverse-draft`: Quint 仕様と原典 Pekko v2.0.0 からリバースで起こした初期状態。未承認。
-- `reviewed`: 人間が原典 Pekko v2.0.0 と照合し、要求の粒度・観察可能性・根拠の正確さを承認した状態。
+シナリオから EARS への結びは `scenarios.feature` のタグだけに書き、`links.yaml` には重ねて書かない。2 か所に書くと食い違いの検査が要るからである。
 
-### 3.2 `reverse-draft` から `reviewed` への切り替え手順
+## 2. 書く言語と EARS の定型
 
-1. **実施者**: オーナー、またはオーナーが指名した人間のレビュー担当。エージェント単独では `reviewed` に変更しない。
-2. **確認観点**:
-   - 指している原典 Pekko v2.0.0 の `file:line` が実在し、記述内容が原典の意味論と一致していること（v1.7.1 の行番号の混入が無いこと）。
-   - EARS の文が内部実装の都合ではなく、外部から観察可能な振る舞いまたは契約を述べていること。
-   - `.qnt` に書かれていない原典 Spec の振る舞いが隠されず、`pekko_spec_gaps` または別仕様への参照として記録されていること。
-3. **記録方法**: 対象項目の `status` を `reviewed` に変更し、`reviewed_by`（GitHub ID）と `reviewed_at`（`YYYY-MM-DD` または PR 番号）を追記する。Gherkin の `.feature` 側も対応タグを `@status:reverse-draft` から `@status:reviewed` へ更新する。
+既定は日本語。Gherkin は `# language: ja`（`機能`・`シナリオ`・`前提`・`もし`・`ならば`・`かつ`）を使う。ID・タグ・`.qnt` の名前・パスは ASCII にする。
 
-## 4. Quint・MBT・原典の `file:line` との結び方
+EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を足せば増やせる。検証機は、各 EARS の文が宣言した定型の regex だけに合い、ほかの定型には合わないことを確かめる。
 
-### 4.1 3 案の比較
+| id | 名前 | 定型 |
+|---|---|---|
+| `ubiquitous` | 常時 | `<主語>は、常に<応答>なければならない。` |
+| `event_driven` | 事象 | `<契機>とき、<主語>は<応答>なければならない。` |
+| `state_driven` | 状態 | `<状態>の間、<主語>は<応答>なければならない。` |
+| `unwanted` | 望ましくない振る舞い | `もし<条件>場合、<主語>は<応答>なければならない。` |
+| `optional` | 任意の機能（仮） | `<機能>が有効な場合、<主語>は<応答>なければならない。` |
 
-前提として、`.qnt` ファイル自体は書き換えない（#1826 の「やらないこと」）。
+語尾は「なければならない。」にそろえる。「送らなければならない」のように、サ変動詞でない動詞も自然に書けるからである。1 文に句点は 1 つだけにする。`もし` で始まる文は `unwanted` だけに合う。`optional` は death_watch に該当する要求が無いので仮置きにし、次の領域（`death_watch_debug` の `debug.lifecycle` など）の実物を見て決める（中将 2026-12-07）。
 
-| 案 | 結びの置き場 | 利点 | 欠点 | 採否 |
+| 観点 | 日本語（採用） | 英語のキーワード（`When` / `While` / `If ... then` / `Where` / `shall`） |
+|---|---|---|
+| 読む人 | オーナー・中将・元帥の議論と `docs/design/` が日本語なので、意図のずれに気づきやすい | 頭の中で訳す手間が増える |
+| 機械の検査 | 語頭と語尾を固定すれば regex で検査できる。助詞の揺れは定型で抑える | 既存のテンプレートがそのまま使える |
+| Gherkin | 公式の `# language: ja` が使える | 既定の `en` |
+| 原典との照合 | 原典の試験名・型名はコードの表記のまま残す | 原典の文言を引きやすい |
+
+## 3. 結び（`links.yaml`）
+
+- `quint`：対象の `.qnt`、不変条件の根（`invariant` の `and { ... }`）、遷移の根（`step` の `any { ... }`）、要求に結ばない模型の補助（`model_internal`）。
+- `pekko`：原典のタグと commit。`coverage_specs` に挙げた Spec のケースは全部 `source_cases` に結ぶ。
+- `scenarios`：シナリオごとの `quint_runs`（または `quint_excluded_reason`）、`quint_invariants`、`quint_actions`、`mbt_replays`（または `mbt_excluded_reason`）、`rust_tests`（`<path>.rs::<関数名>`）、`pekko_sources`（`<path>:<行>-<行>`）。
+- `negative_control_runs`：壊した版（`FaultMode`）で不変条件が破れる run。Gherkin のシナリオにはせず、ここで EARS に直接結び、破れる不変条件（`breaks`）を持つ（中将の決定 1）。Gherkin に残すのは受け入れの具体例、つまり正の例と、EARS の「望ましくない振る舞い」の例だけにして、人が読む量を減らす。Quint の run は、シナリオか `negative_control_runs` のどちらかから必ずたどれる。
+- `source_cases`：原典の Spec のケースごとの結び。`scenarios`、`out_of_scope`（理由）、`gaps`、`other_domain` のどれかを持つ。シナリオに結んだケースは、そのケースの期待を破る負の対照（`negative_controls`）か、結べない理由の GAP を持つ（4 節の `case-negative-control`）。
+- `other_domain`：別の `.qnt` に分かれた振る舞い。`domain`・`spec`・`reason` を持つ（中将の決定 2）。その領域の `specs/requirements/<domain>/` がまだ無ければ「置き場待ち」として通し、検査の出力に一覧で出す。
+- `gaps`：原典のケースに今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。
+
+`MBT` の再生の名前は `mbt-replays/*.json` の `test` が正なので、`links.yaml` には再生の登録のパスだけを書く。検証機は、その登録の `spec` が対象の `.qnt` であることと、結んだ run が `excluded_runs` に無いことを見る。
+
+## 4. 検証機の規則
+
+`tools/requirements-trace/requirements_trace.py`。規則は `trace_rules.py` と `trace_refs.py` にあり、領域を読んで指摘（規則、領域、鍵）を返すだけで副作用を持たない。
+
+| 規則 | 落とすもの | #1826 の受け入れ条件 |
+|---|---|---|
+| `ears-pattern` | EARS の文が宣言した定型だけに合うのでない | (a) |
+| `gherkin-syntax` | Gherkin を公式の parser（`gherkin-official`）で読めない、`ja` でない | (b) |
+| `scenario-tags` | シナリオに `@SCN-*` が 1 つでない、`@EARS-*` が無いか存在しない、`@status:*` が 1 つでない | (b) |
+| `srs-parent`・`ears-parent`・`id` | 親の無い EARS・SRS、最上位が 1 つでない、ID が領域の形でない | (c) |
+| `ears-scenario` | シナリオの無い EARS | (c) |
+| `scenario-links`・`scenario-quint` | feature と links のシナリオが 1:1 でない、Quint にも「Quint 対象外（理由）」にも結ばれないシナリオ | (c) |
+| `quint-untraced` | `.qnt` の run・不変条件の項・`step` の action のうち、どのシナリオにも負の対照にも結ばれないもの（意図の無い振る舞い） | (d) |
+| `quint-symbol`・`negative-control` | 名指しした run・不変条件・action が `.qnt` に無い、負の対照に `breaks` や EARS が無い | (e) |
+| `rust-test`・`mbt` | Rust の試験の関数が無い、再生の登録が無いか別の仕様、結んだ run を再生が外している | (e) |
+| `pekko-ref` | 原典の `file:line` がスナップショットに無いか行の範囲の外 | (e) |
+| `source-case` | 原典の Spec のケースに結びが無い、名前が違う | 原典からの向き |
+| `case-negative-control` | シナリオに結んだケースに、負の対照も GAP も無い | 不変条件の強さ（案 A） |
+| `gap` | GAP に issue が無い、どのケースからも指されない | GAP |
+| `other-domain` | ほかの領域への結びに理由か `.qnt` が無い | 中将の決定 2 |
+| `review` | 状態が 2 つのどれでもない、`reviewed` なのに `reviewed_by`・`reviewed_at` が空、`reviewed` の後に中身が変わった | 状態 |
+
+(f)「シナリオに結んだ run が `quint test` で通らない」は、検証機では走らせない。必須の Fraktor CI Gate の `quint (specs)`（`scripts/quint-check-specs.sh`）が、すべての `.qnt` の run を `quint test` で流し、merge group では必ず走る。検証機は結んだ run が `.qnt` に実在することだけを見る（`quint-symbol`）。同じ run を 2 度流す費用を払わずに、(f) を既存の必須の検査に任せる。
+
+### 原典からの向き
+
+リバースは Quint から起こすので、「Quint から要求にさかのぼれない」は作った時点で 0 件になる。漏れは原典からの向きで見つかる。`coverage_specs` に挙げた Spec（death_watch では `DeathWatchSpec.scala` と `UidClashTest.scala`）のケースを、スナップショットから全部挙げる。そのどれもが、シナリオ（EARS）か、理由つきの対象外か、GAP（issue つき）か、ほかの領域に結ばれていることを検査する。
+
+結びがあるだけでは、不変条件が弱い漏れは見つからない（6 節の Fail First）。そこで、シナリオに結んだケースには、そのケースの期待を破る負の対照の run を求める（案 A、`case-negative-control`）。結べなければ GAP にする。元帥の決まり「bug を .qnt に持ち込み不変条件が破れるか確かめる」を、ケースごとの構造で持つ形である。どの負の対照がそのケースの期待を破るのかは人の判断で、reviewed に切り替えるときに見る。
+
+## 5. 状態と reviewed への切り替え
+
+リバースで起こしたものは推測を含む。全部 `reverse-draft` で始め、承認済みの要求として扱わない。
+
+- `reverse-draft`：Quint と原典から起こした初期の状態。
+- `reviewed`：人が原典 Pekko v2.0.0 と照合し、粒度・観察できること・根拠を認めた状態。
+
+`reviewed` に切り替えるのは、オーナーか、オーナーが指名した人だけである。エージェントは切り替えない。切り替える人は次を見る。原典の `file:line` が v2.0.0 の実物で意図と合うか（v1.7.1 の行の混入が無いか）。EARS が内部の都合でなく外から観察できる振る舞いを述べているか。シナリオに結んだ負の対照が本当にそのケースの期待を破るか。漏れが GAP か別の領域として残っているか。
+
+記録は項目に `status: reviewed`、`reviewed_by`（GitHub の ID）、`reviewed_at`（日付か PR）、`reviewed_hash` を書く。シナリオは `@status:reviewed` のタグにし、記録の 3 つは `links.yaml` の結びに書く。`reviewed_hash` は、状態と記録の欄を除いた中身の SHA-256 の先頭 16 桁で、検証機の `review` の指摘が今の値を出す。`reviewed` の後に中身を変えるとハッシュが合わなくなって落ちるので、`reverse-draft` に戻して見直しを受ける。
+
+## 6. CI の形（キューで落ちる形にしない）
+
+検証機のどの検査も必須にしない。必須にするかは、1 日分の報告を照合してから元帥に伺う。必須の検査の名前・workflow の名前・ruleset は変えない。
+
+| 検査 | いつ | 見るもの | 落ちたら |
+|---|---|---|---|
+| `Requirements trace (changed)`（`.github/workflows/requirements-trace.yml`） | `pull_request`（`specs/requirements/**`・`crates/**`・`mbt-replays/**`・検証機を変えたとき）と `merge_group` | base と head の指摘の差。この変更が足した切れ目だけ | その PR の検査が赤 |
+| `Requirements trace daily`（`.github/workflows/requirements-trace-daily.yml`） | 毎日 10:00 JST と手動 | 全領域、スナップショットと原典の実物、除外の消し忘れ、閉じた GAP の issue | 題の決まった issue を 1 件だけ起こすか更新する。0 件になれば閉じる |
+
+- **PR ごとの base**。`pull_request` ではテストのマージコミットの第 1 親、`merge_group` ではこの PR の squash のコミットの第 1 親（前に並んだ PR まで入った木）を使う（`ledger/tools/spec_port_gaps_guard.py` の `first_parent`）。base と head の両方に同じ規則を当て、(規則、領域、鍵) が head にだけあるものを、この変更が足した切れ目とする。main にほかの PR が残した切れ目は base にもあるので、関係の無い PR を落とさない。
+- **必須でなくても赤は止める**。必須でない検査の赤や取り消しも statusCheckRollup を FAILURE にし、auto-merge がキューに入れないことがある（#1139 の記録）。そのため、関係の無い PR では走らせないか（paths）、緑にする（差だけを見る）。待ちの run は workflow の段の concurrency で畳み、取り消しの check run を残さない（#1252）。
+- **一度きりの除外**。検証機は `specs/requirements/trace-exclusions.yaml` に書いた PR の番号を、`pull_request`（`PR_NUMBER`）と `merge_group`（`head_ref` の `pr-<N>-`）の両方で落とさない。毎日の定時の検査は、その PR が閉じていたら消し忘れとして issue に出す。除外を書くのは決まりの例外なので、書く前に中将を通して元帥に伺う（中将 2026-12-07）。この PR では書いていない。#1824（death_watch.qnt に action 1・不変条件 1・run 6 を足す）が先に入れば `links.yaml` をその版に合わせ、後なら 5 ケースは GAP（#1789〜#1792・#1797）のままにして、#1824 のマージの後に負の対照の run に差し替える。
+- **トレーサビリティの表**は生成物で、リポジトリに置かない。`requirements_trace.py render --domain <domain>` で出し、毎日の定時の run の要約にも出す。
+
+### 原典の file:line（中将の決定 4）
+
+PR ごとの検査はネットワークも原典の checkout も使わない。参照している原典のファイルの行数と Spec のケースを、領域ごとの `pekko-snapshot.json` に持つ。PR ごとの検査はそれと突き合わせる。スナップショットは領域を変える PR が手元の原典から作り（`requirements_trace.py snapshot --pekko <dir>`）、毎日の定時の検査が `tools/pekko-source/prepare_pekko_source.sh` で取った原典と比べる（`verify-snapshot`）。death_watch では 9 ファイル、197 行の JSON である。手元の測定（2026-12-07）では、全体の検査は 0.12 秒、スナップショットの確かめは 0.22 秒だった。原典の取得は毎日の 1 回だけで、PR ごとには払わない。
+
+全ファイルの行数を 1 つの表に持つ案は採らなかった。1 つの表に複数の PR が行を足すことになり、衝突するからである。
+
+## 7. リバースの手順
+
+1. 対象の `.qnt` の `step` の action、`invariant` の項、run（正の証人と負の対照）を全部挙げる。
+2. 正の証人の run と不変条件ごとに、受け入れの具体例として Gherkin のシナリオを起こす。負の対照の run は `negative_control_runs` にする。
+3. シナリオが確かめている規則を、外から観察できる振る舞いとして EARS の定型に当てはめる。
+4. EARS を機能のまとまりごとに SRS に束ね、最上位の `SRS-<CODE>-000` にぶら下げる。
+5. 原典の Spec（`coverage_specs`）のケースを全部挙げ、シナリオと負の対照か、GAP（issue を起こす）か、ほかの領域に結ぶ。
+6. `git -C <pekko> show v2.0.0:<path>` で原典の行を確かめ、`requirements_trace.py snapshot --pekko <pekko>` でスナップショットを作る。
+7. `requirements_trace.py check --all` が 0 件になるまで直す。
+
+## 8. 試行の結果（death_watch）
+
+| 項目 | 件数 |
+|---|---:|
+| SRS | 7（最上位 1、機能のまとまり 6） |
+| EARS | 14（常時 1、事象 9、状態 1、望ましくない振る舞い 3） |
+| Gherkin のシナリオ | 14 |
+| 負の対照の run | 12 |
+| `.qnt` の run／不変条件の項／`step` の action | 20／11／11（さかのぼれないもの 0） |
+| 原典のケース（`DeathWatchSpec` 11、`UidClashTest` 1、`LoggingReceiveSpec` 1） | 13（シナリオ 8、GAP だけ 2、ほかの領域 3） |
+| GAP | 8（issue は既存 5、新規 3：#1835・#1836・#1837） |
+| 置き場待ちの領域 | 3（`death_pact_supervision`・`death_watch_debug`・`watch_with_registration`） |
+
+ケースごとの負の対照（案 A）の費用：シナリオに結んだケース 8 件のうち、負の対照で埋まったのは 4 件（`:134`・`:144`・`:247`・`UidClashTest:104`）で、結びは 6 本、異なる run は 5 本。どれも既存の `FaultMode` の run で、新しく書いた run は 0 本だった。残りの 4 件（`:153`・`:168`・`:256`・`:267`）は GAP（#1789〜#1792）で埋めた。`:134` は負の対照と GAP（#1797）の両方を持つ。
+
+Neon の下書き（2026-12-07）からは、次を直した。負の対照 12 本を Gherkin から `negative_control_runs` に移した。追跡枠の `SRS-DW-007` を `source_cases` の `other_domain` と GAP に置き換えた。原典の行の範囲のうち、文の途中で切れていた 4 か所（`DeathWatch.scala:100-119`、`ActorRef.scala:643-697`・`665-672`・`705-725`）を、v2.0.0 の実物の関数の範囲に直した。閉じたアクターへの Watch の経路（`Mailboxes.scala:62-63` から `DeadLetterActorRef`）を足した。MBT の試験名は、#931 の分割で古くなったパスを書く代わりに、再生の登録（`mbt-replays/*.json`）を指す形にした。`issue: null` だった GAP 2 件と、ほかの仕様が実は持っていなかった 1 件（`bounded_stash.qnt` は watchWith を持たない）に issue を起こした。
+
+### Fail First
+
+2026-12-07 に手で見つけた death_watch の漏れ 5 件を、検証機が見つけられるかを、GAP を外した `links.yaml`（Quint からのリバースだけで分かる結び）で確かめた。
+
+| bug | 原典のケース | 結びがあるかだけ（`source-case`） | ケースごとの負の対照（`case-negative-control`） | 見つけられない分を受け持つもの |
 |---|---|---|---|---|
-| **案 1：領域ごとの `links.yaml`** | `specs/requirements/<domain>/links.yaml` | 既存の `.qnt`・`quint-verify/`・`mbt-replays/` のスキーマに手を入れずに済む。`death_watch.qnt` のように `quint-verify/death_watch.json` が存在しない領域でも一貫して置ける。対象外理由や原典ギャップも同居できる。 | `.qnt` 側だけを変更したときに更新漏れが起きうる（検証機の逆方向網羅検査で防ぐ）。 | **採用** |
-| **案 2：既存の `quint-verify/*.json`・`mbt-replays/*.json` に追記** | 既存 JSON に `ears_ids` 等を足す | ファイル数が増えない。 | `death_watch.qnt` は `quint-verify/death_watch.json` が無く `bounded_death_watch.json` のみ。`mbt-replays/` も通常と mutant で 2 ファイルに分かれており、結びが分散する。既存スキーマ検査にも影響する。 | 不採用 |
-| **案 3：`.qnt` 内の構造化コメント** | `// @EARS-DW-001` を `.qnt` に書く | 仕様の直近に置ける。 | `.qnt` の変更は `check_pr.sh` で Rust 変更扱いになり CI 負荷が上がる。`.qnt` を書き換えない制約に反する。 | 不採用 |
+| #1789 全監視者への通知 | `DeathWatchSpec.scala:153` | 見つけない（SCN-DW-007 に結ばれている） | 見つける | — |
+| #1790 unwatch の後の誤通知 | `:168` | 見つけない | 見つける | — |
+| #1791 取り消した Terminated の配送 | `:267` | 見つけない | 見つける | — |
+| #1792 未監視への外からの DWN | `:256` | 見つけない | 見つける | — |
+| #1797 停止したら必ず届く（到達性） | `:134` | 見つけない | 見つけない（`doubleDwnTest` が「1 回まで」を破るので結びがある） | 到達性は不変条件で書けない。負の対照の選び方の review（5 節）と、Quint の仕様の漏れの確かめ（bug を `.qnt` に持ち込む元帥の決まり）が受け持つ |
 
-### 4.2 `links.yaml` のデータ構造
+結びがあるかだけでは 0/5。この試行で同時に見つかったのは、どこにも結べないケース 2 件（`:194`・`:304`、#1835・#1837）だった。ケースごとの負の対照を求める規則で 4/5 になる。この規則は、負の対照を正しいケースに結ぶ人の判断に頼る。たとえば `ignoreDwnIfNotWatchingTest`（親の子の解放だけを見る）を `:256` に結べば #1792 は隠れる。そのため、reviewed への切り替えで負の対照の選び方を見る。
 
-`specs/requirements/<domain>/links.yaml` は次の 5 セクションを持つ。
+## 9. 広げる順
 
-- `domain` / `domain_code` / `pekko_ref`（例：`v2.0.0`、`9fbd2283b1cf701c90a1223bf621942c191db61f`）
-- `quint_spec`: 対象 `.qnt` パス、モジュール名、モデル内部補助アクション（`init`・`initWith`・`failUnchanged` など要求へ直接結ばない定義の明示一覧）、関連 `mbt-replays/*.json` パス
-- `scenario_links`: 各 `SCN-*` から以下への対応
-  - `ears_ids`: 親 EARS ID の配列
-  - `quint_runs`: 対応する `.qnt` の `run` 名（正の証人・負の対照）。対象外の場合は空配列とし `quint_excluded_reason` を必須とする
-  - `quint_invariants`: 対応する `.qnt` の不変条件名
-  - `quint_actions`: 対応する `.qnt` の `action` 名
-  - `mbt_replays`: 対応する `mbt-replays/*.json` パスと Rust MBT テスト名（対象外なら理由を `mbt_excluded_reason` に書く）
-  - `rust_tests`: 対応する Rust Spec テスト（`path::fn_name`）
-  - `pekko_sources`: 原典 Pekko v2.0.0 の `path:start-end` の配列
-- `pekko_spec_gaps`: 原典 Spec にケースがあるが、対象 `.qnt` に対応が無い・または不変条件に漏れがある項目の一覧（`pekko_source`、`rust_test`、`gap_kind`、`other_spec`、`issue`、`note`）
-
-## 5. リバース生成の手順
-
-1. 対象 `.qnt` の `action`・`invariant`・`run`（正の証人と負の対照）を全件棚卸しする。
-2. 各 `run` および `invariant` に対し、受け入れの具体例として Gherkin シナリオ（`SCN-*`）を 1 件以上起こす。
-3. シナリオが検証しているルールを抽出し、観察可能な振る舞いとして日本語 EARS 定型 5 種のいずれかに当てはめる（`EARS-*`）。
-4. EARS を機能群ごとに SRS 要求（`SRS-*`）へ束ね、最上位 `SRS-<CODE>-000` にぶら下げる。
-5. `git -C ~/Sources/github.com/j5ik2o/pekko show v2.0.0:<path>` で原典 Pekko v2.0.0 の実在と行番号を確認し、`links.yaml` に `SCN ⇔ EARS ⇔ Quint ⇔ MBT ⇔ Rust 試験 ⇔ 原典` の結びを書く。
-6. 原典 Spec にあって `.qnt` に対応が無いケースや不変条件の穴を `pekko_spec_gaps` に記録する（`.qnt` は変更しない）。
-7. トレーサビリティ表生成スクリプトを実行し、孤立項目や未接続の Quint 定義が無いことを確認する。
-
-## 6. 検証機（別担当）へ渡す検査要件の案
-
-PR ごとの検査は変更された領域ディレクトリのみを対象とし、全領域の網羅と生成物の鮮度検査は日次定時 workflow に分ける（キューで落ちない運用）。
-
-1. **EARS 定型検査**: 全 `ears.yaml` の項目が、宣言した `pattern` の正規表現に一致すること。
-2. **Gherkin 構文とタグ検査**: `scenarios.feature` が `# language: ja` の Gherkin として解析でき、全シナリオが `@SCN-*`・`@EARS-*`・`@status:*` タグを持つこと。
-3. **参照整合（正方向）**: 親の無い EARS、シナリオの無い EARS、Quint にも `quint_excluded_reason` にも結ばれないシナリオを落とすこと。
-4. **逆方向網羅**: 対象 `.qnt` の `invariant` 構成要素・`step` 内の `action`・`run` のうち、どの `SCN-*`（ひいては `EARS-*`）にもさかのぼれないものを落とすこと（`model_internal_actions` 明示分を除く）。
-5. **実在検査**: 指した `.qnt` のシンボル名、`mbt-replays/*.json` のパス、Rust テスト関数名、原典 Pekko v2.0.0 のファイルと行範囲（`v2.0.0` タグ基準）がすべて実在すること。
-6. **実行検査**: シナリオに結んだ `.qnt` の `run` が `quint test` で通過すること。
-7. **ステータス保護**: `status: reviewed` の項目は `reviewed_by`・`reviewed_at` が空でないこと。
+bug の多い領域から広げる。2026-12-07 の Quint の仕様の漏れの一巡で漏れが出た順は、`death_watch`（試行）、`dead_letter_listener`、`receive_timeout`、`stash_buffer`（`bounded_stash`）、`watch_with_registration` である。置き場待ちの 3 領域のうち `watch_with_registration` は #1798 の穴と #1837 を抱えるので、2 番目に置く。1 領域の手間は、下書き（Neon、約 9 分）と、原典との照合・結びの直し（この PR）を合わせて測り、PR の本文に書く。広げるかどうかは、毎日の定時の検査が 1 週間に出す切れ目の数と、PR ごとの検査が実際に止めた PR の数で判断する。

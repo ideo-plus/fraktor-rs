@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""要求の領域（specs/requirements/<domain>/）を読む（#1826）。
+
+読む先は Tree で包む。作業ツリーとコミット（git show）を同じ形で読めるので、PR ごとの検査は
+base と head の両方で同じ規則を当て、差だけを PR の責任にできる。
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+from gherkin.parser import Parser
+from gherkin.token_scanner import TokenScanner
+
+REQUIREMENTS = "specs/requirements"
+EARS_PATTERNS = f"{REQUIREMENTS}/ears-patterns.yaml"
+EXCLUSIONS = f"{REQUIREMENTS}/trace-exclusions.yaml"
+DOMAIN_FILES = ("srs.yaml", "ears.yaml", "scenarios.feature", "links.yaml", "pekko-snapshot.json")
+
+
+class Tree:
+    """作業ツリーを読む。"""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def read(self, path: str) -> str | None:
+        try:
+            return (self.root / path).read_text(encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def domains(self) -> list[str]:
+        base = self.root / REQUIREMENTS
+        if not base.is_dir():
+            return []
+        return sorted(p.name for p in base.iterdir() if (p / "links.yaml").is_file())
+
+
+class GitTree(Tree):
+    """コミット `rev` の木を読む（PR ごとの検査の base）。"""
+
+    def __init__(self, root: Path, rev: str):
+        super().__init__(root)
+        self.rev = rev
+
+    def read(self, path: str) -> str | None:
+        shown = subprocess.run(["git", "-C", str(self.root), "show", f"{self.rev}:{path}"],
+                               capture_output=True, text=True)
+        return shown.stdout if shown.returncode == 0 else None
+
+    def domains(self) -> list[str]:
+        listed = subprocess.run(["git", "-C", str(self.root), "ls-tree", "-r", "--name-only", self.rev,
+                                 "--", REQUIREMENTS], capture_output=True, text=True).stdout
+        found = {p.split("/")[2] for p in listed.splitlines() if p.endswith("/links.yaml") and p.count("/") == 3}
+        return sorted(found)
+
+
+@dataclass(frozen=True)
+class Finding:
+    """検証機の指摘。(rule, domain, key) が同じものは同じ指摘として base と head で突き合わせる。"""
+
+    rule: str
+    domain: str
+    key: str
+    message: str
+
+    @property
+    def identity(self) -> tuple[str, str, str]:
+        return (self.rule, self.domain, self.key)
+
+    def render(self) -> str:
+        return f"[{self.rule}] {self.domain}: {self.key}: {self.message}"
+
+
+@dataclass
+class QuintSymbols:
+    runs: set[str] = field(default_factory=set)
+    invariants: set[str] = field(default_factory=set)
+    actions: set[str] = field(default_factory=set)
+    definitions: set[str] = field(default_factory=set)
+
+
+_RUN = re.compile(r"^\s*run\s+(\w+)\s*=", re.M)
+_DEFINITION = re.compile(r"^\s*(?:pure\s+)?(?:val|def|action|run|temporal)\s+(\w+)", re.M)
+_CALL = re.compile(r"^\s*(\w+)\s*(?:\(|,|$)")
+
+
+def _block_after(text: str, header: re.Pattern) -> str | None:
+    """`header` の直後の `{ ... }` の中身（入れ子の括弧を数える）。"""
+    found = header.search(text)
+    if not found:
+        return None
+    start = text.index("{", found.end() - 1)
+    depth = 0
+    for index in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[index], 0)
+        if depth == 0:
+            return text[start + 1:index]
+    return None
+
+
+def _strip_comments(text: str) -> str:
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def quint_symbols(text: str, invariant_root: str, step_action: str) -> QuintSymbols:
+    """.qnt から run・`invariant_root` の and の項・`step_action` の any の枝の action を拾う。"""
+    text = _strip_comments(text)
+    symbols = QuintSymbols(runs=set(_RUN.findall(text)), definitions=set(_DEFINITION.findall(text)))
+    invariant = _block_after(text, re.compile(rf"\bval\s+{re.escape(invariant_root)}\s*=\s*and\s*\{{"))
+    if invariant is not None:
+        symbols.invariants = {m.group(1) for line in invariant.splitlines() if (m := _CALL.match(line))}
+    step = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}\s*=\s*any\s*\{{"))
+    if step is not None:
+        for line in step.splitlines():
+            called = re.match(r"^\s*(\w+)\s*(?:\(|,\s*$|$)", line)
+            if called and called.group(1) not in {"nondet", "val"}:
+                symbols.actions.add(called.group(1))
+    return symbols
+
+
+@dataclass
+class Scenario:
+    scenario_id: str | None
+    name: str
+    line: int
+    tags: list[str]
+    steps: list[str]
+
+    def tagged(self, prefix: str) -> list[str]:
+        return [t[1:] for t in self.tags if t.startswith(f"@{prefix}")]
+
+
+def parse_feature(text: str) -> tuple[list[Scenario], str | None, str | None]:
+    """Gherkin を公式の parser で読む。返すのはシナリオ、言語、構文の誤り。"""
+    try:
+        document = Parser().parse(TokenScanner(text))
+    except Exception as error:  # gherkin は誤りの種類ごとに別の例外を投げる
+        return [], None, str(error).splitlines()[0]
+    feature = document.get("feature") or {}
+    scenarios = []
+    for child in feature.get("children", []):
+        node = child.get("scenario")
+        if not node:
+            continue
+        tags = [t["name"] for t in node.get("tags", [])]
+        ids = [t[1:] for t in tags if t.startswith("@SCN-")]
+        scenarios.append(Scenario(ids[0] if len(ids) == 1 else None, node["name"], node["location"]["line"],
+                                  tags, [f"{s['keyword'].strip()} {s['text']}" for s in node.get("steps", [])]))
+    return scenarios, feature.get("language"), None
+
+
+@dataclass
+class Domain:
+    name: str
+    srs: dict
+    ears: dict
+    links: dict
+    feature_text: str | None
+    snapshot: dict
+    load_errors: list[str]
+
+    @property
+    def code(self) -> str:
+        return str(self.links.get("domain_code", ""))
+
+    @property
+    def quint(self) -> dict:
+        return self.links.get("quint") or {}
+
+
+def _load_yaml(tree: Tree, path: str, errors: list[str]) -> dict:
+    text = tree.read(path)
+    if text is None:
+        errors.append(f"{path} が無い")
+        return {}
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        errors.append(f"{path} を YAML として読めない: {error}")
+        return {}
+    if not isinstance(loaded, dict):
+        errors.append(f"{path} の最上位が対応表でない")
+        return {}
+    return loaded
+
+
+def load_domain(tree: Tree, name: str) -> Domain:
+    base = f"{REQUIREMENTS}/{name}"
+    errors: list[str] = []
+    srs = _load_yaml(tree, f"{base}/srs.yaml", errors)
+    ears = _load_yaml(tree, f"{base}/ears.yaml", errors)
+    links = _load_yaml(tree, f"{base}/links.yaml", errors)
+    snapshot_text = tree.read(f"{base}/pekko-snapshot.json")
+    try:
+        snapshot = json.loads(snapshot_text) if snapshot_text else {}
+    except json.JSONDecodeError as error:
+        errors.append(f"{base}/pekko-snapshot.json を JSON として読めない: {error}")
+        snapshot = {}
+    return Domain(name, srs, ears, links, tree.read(f"{base}/scenarios.feature"), snapshot, errors)
+
+
+def load_patterns(tree: Tree) -> dict[str, dict]:
+    text = tree.read(EARS_PATTERNS)
+    loaded = yaml.safe_load(text) if text else None
+    return {p["id"]: p for p in (loaded or {}).get("patterns", [])}
+
+
+def load_exclusions(tree: Tree) -> list[dict]:
+    text = tree.read(EXCLUSIONS)
+    loaded = yaml.safe_load(text) if text else None
+    return list((loaded or {}).get("exclusions") or [])

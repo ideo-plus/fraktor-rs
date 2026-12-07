@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""requirements_trace.py の試験（#1826）。小さな領域 mini を一時のリポジトリに作り、壊して落ちることを見る。
+
+    uv run --with pyyaml --with gherkin-official==43.1.0 python3 tools/requirements-trace/requirements_trace_test.py
+"""
+import copy
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import requirements_trace as rt  # noqa: E402
+import trace_snapshot  # noqa: E402
+from trace_model import Tree  # noqa: E402
+from trace_rules import review_hash  # noqa: E402
+
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+PATTERNS = HERE.parents[1] / "specs" / "requirements" / "ears-patterns.yaml"
+SPEC_PATH = "pekko/MiniSpec.scala"
+QNT = """module mini {
+  var n: int
+  action init = n' = 0
+  action bump = n' = n + 1
+  action reset = n' = 0
+  action step = any {
+    bump,
+    reset,
+  }
+  val nonNegative = n >= 0
+  val invariant = and {
+    nonNegative,
+  }
+  run bumpTest = init.then(bump).expect(invariant)
+  run brokenTest = init.expect(invariant)
+}
+"""
+FEATURE = """# SPDX-License-Identifier: Apache-2.0
+# language: ja
+機能: mini
+
+  @SCN-MN-001 @EARS-MN-001 @status:reverse-draft
+  シナリオ: 増やしても負にならない
+    前提 n が 0 である
+    もし n を増やす
+    ならば n は負でない
+"""
+SRS = {"requirements": [
+    {"id": "SRS-MN-000", "parent": None, "title": "互換", "status": "reverse-draft"},
+    {"id": "SRS-MN-001", "parent": "SRS-MN-000", "title": "数", "status": "reverse-draft",
+     "sources": [f"{SPEC_PATH}:3-5"]}]}
+EARS = {"requirements": [
+    {"id": "EARS-MN-001", "parent": "SRS-MN-001", "pattern": "event_driven", "status": "reverse-draft",
+     "text": "数を増やしたとき、システムは数を負にしないようにしなければならない。",
+     "sources": [f"{SPEC_PATH}:3-5"]}]}
+LINKS = {
+    "domain": "mini", "domain_code": "MN",
+    "quint": {"spec": "crates/x/specs/mini.qnt", "invariant_root": "invariant", "step_action": "step",
+              "model_internal": ["init", "step"]},
+    "pekko": {"ref": "v2.0.0", "commit": None, "coverage_specs": [SPEC_PATH]},
+    "scenarios": {"SCN-MN-001": {
+        "quint_runs": ["bumpTest"], "quint_invariants": ["nonNegative"], "quint_actions": ["bump", "reset"],
+        "mbt_replays": ["mbt-replays/mini.json"], "rust_tests": ["crates/x/tests/mini_test.rs::bumps"],
+        "pekko_sources": [f"{SPEC_PATH}:3-5"]}},
+    "negative_control_runs": {"brokenTest": {"ears_ids": ["EARS-MN-001"], "breaks": ["nonNegative"],
+                                             "mbt_excluded_reason": "壊れたモード"}},
+    "source_cases": [
+        {"source": f"{SPEC_PATH}:3", "case": "never goes negative", "scenarios": ["SCN-MN-001"],
+         "negative_controls": ["brokenTest"]},
+        {"source": f"{SPEC_PATH}:6", "case": "logs the bump", "gaps": ["GAP-MN-001"]}],
+    "gaps": [{"id": "GAP-MN-001", "kind": "missing-in-quint", "issue": "#1", "note": "ログは仕様に無い"}],
+}
+PEKKO_SPEC = 'class MiniSpec {\n  "Mini" must {\n    "never goes negative" in {\n    }\n  }\n' \
+             '  "logs the bump" in {\n  }\n}\n'
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           *args], capture_output=True, text=True, env=GIT_ENV, check=True).stdout
+
+
+class Fixture:
+    """一時のディレクトリに mini の領域と、原典の git リポジトリを作る。"""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.pekko = root / "_pekko"
+        self.pekko.mkdir()
+        git(self.pekko, "init", "-q")
+        (self.pekko / "pekko").mkdir()
+        (self.pekko / SPEC_PATH).write_text(PEKKO_SPEC)
+        git(self.pekko, "add", ".")
+        git(self.pekko, "commit", "-qm", "pekko")
+        self.commit = git(self.pekko, "rev-parse", "HEAD").strip()
+        self.links = copy.deepcopy(LINKS)
+        self.links["pekko"]["commit"] = self.commit
+        self.srs, self.ears = copy.deepcopy(SRS), copy.deepcopy(EARS)
+        self.write("specs/requirements/ears-patterns.yaml", PATTERNS.read_text())
+        self.write("crates/x/specs/mini.qnt", QNT)
+        self.write("crates/x/tests/mini_test.rs", "#[test]\nfn bumps() {}\n")
+        self.write("mbt-replays/mini.json", '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["brokenTest"]}')
+        self.write("specs/requirements/mini/scenarios.feature", FEATURE)
+        self.save()
+        trace_snapshot.write(root, rt.contexts(Tree(root)), self.pekko)
+
+    def write(self, path: str, text: str):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def save(self):
+        for name, data in (("srs", self.srs), ("ears", self.ears), ("links", self.links)):
+            self.write(f"specs/requirements/mini/{name}.yaml", yaml.safe_dump(data, allow_unicode=True))
+
+    def edit(self, path: str, old: str, new: str):
+        target = self.root / path
+        text = target.read_text(encoding="utf-8")
+        assert old in text, old
+        target.write_text(text.replace(old, new), encoding="utf-8")
+
+    def rules(self) -> set[str]:
+        return {f.rule for f in rt.findings(Tree(self.root))}
+
+
+class FindingsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fx = Fixture(Path(self.tmp))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def assertFails(self, rule: str):
+        found = rt.findings(Tree(self.fx.root))
+        self.assertIn(rule, {f.rule for f in found}, [f.render() for f in found])
+
+    def test_the_intact_domain_has_no_findings(self):
+        self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
+
+    def test_dropping_a_scenario_link_fails(self):
+        del self.fx.links["scenarios"]["SCN-MN-001"]
+        self.fx.save()
+        self.assertFails("scenario-links")
+
+    def test_renaming_a_run_fails_on_both_sides(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "run bumpTest", "run bumpRenamedTest")
+        found = {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))}
+        self.assertIn(("quint-symbol", "SCN-MN-001.bumpTest"), found)
+        self.assertIn(("quint-untraced", "run.bumpRenamedTest"), found)
+
+    def test_an_untraced_invariant_or_action_fails(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "    nonNegative,\n", "    nonNegative,\n    small,\n")
+        self.fx.edit("crates/x/specs/mini.qnt", "    reset,\n", "    reset,\n    halve(2),\n")
+        found = {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))}
+        self.assertIn(("quint-untraced", "invariant.small"), found)
+        self.assertIn(("quint-untraced", "action.halve"), found)
+
+    def test_an_ears_text_off_its_pattern_fails(self):
+        self.fx.ears["requirements"][0]["text"] = "数を増やすと、数は負にならない。"
+        self.fx.save()
+        self.assertFails("ears-pattern")
+
+    def test_an_ears_text_matching_another_pattern_fails(self):
+        self.fx.ears["requirements"][0]["text"] = "もし数を増やした場合、システムは数を負にしないようにしなければならない。"
+        self.fx.save()
+        self.assertFails("ears-pattern")
+
+    def test_a_pekko_line_past_the_end_fails(self):
+        self.fx.links["scenarios"]["SCN-MN-001"]["pekko_sources"] = [f"{SPEC_PATH}:3-99"]
+        self.fx.save()
+        self.assertFails("pekko-ref")
+
+    def test_a_pekko_file_missing_from_the_snapshot_fails(self):
+        self.fx.links["scenarios"]["SCN-MN-001"]["pekko_sources"].append("pekko/Other.scala:1")
+        self.fx.save()
+        self.assertFails("pekko-ref")
+
+    def test_dropping_a_source_case_binding_fails(self):
+        self.fx.links["source_cases"].pop(1)
+        self.fx.save()
+        self.assertFails("source-case")
+
+    def test_a_case_without_a_negative_control_or_gap_fails(self):
+        del self.fx.links["source_cases"][0]["negative_controls"]
+        self.fx.save()
+        self.assertFails("case-negative-control")
+
+    def test_reviewed_without_a_reviewer_fails(self):
+        item = self.fx.ears["requirements"][0]
+        item.update(status="reviewed", reviewed_by="", reviewed_at="2026-12-07", reviewed_hash=review_hash(item))
+        self.fx.save()
+        self.assertFails("review")
+
+    def test_a_reviewed_item_that_changed_fails(self):
+        item = self.fx.ears["requirements"][0]
+        item.update(status="reviewed", reviewed_by="owner", reviewed_at="2026-12-07")
+        item["reviewed_hash"] = review_hash(item)
+        self.fx.save()
+        self.assertEqual(self.fx.rules(), set())
+        item["text"] = "数を増やしたとき、システムは数を0以上に保たなければならない。"
+        self.fx.save()
+        self.assertFails("review")
+
+    def test_a_broken_feature_fails(self):
+        self.fx.edit("specs/requirements/mini/scenarios.feature", "    もし n を増やす\n", "  背景:\n")
+        self.assertFails("gherkin-syntax")
+
+    def test_a_scenario_without_ears_fails_and_leaves_the_ears_bare(self):
+        self.fx.edit("specs/requirements/mini/scenarios.feature", " @EARS-MN-001", "")
+        self.assertFails("scenario-tags")
+        self.assertFails("ears-scenario")
+
+    def test_a_gap_without_an_issue_fails(self):
+        self.fx.links["gaps"][0]["issue"] = None
+        self.fx.save()
+        self.assertFails("gap")
+
+    def test_a_missing_rust_test_fails(self):
+        self.fx.edit("crates/x/tests/mini_test.rs", "fn bumps", "fn bumped")
+        self.assertFails("rust-test")
+
+    def test_a_linked_run_the_replay_excludes_fails(self):
+        self.fx.write("mbt-replays/mini.json",
+                      '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["brokenTest", "bumpTest"]}')
+        self.assertFails("mbt")
+
+    def test_an_id_off_the_domain_code_fails(self):
+        self.fx.srs["requirements"][1]["id"] = "SRS-XX-001"
+        self.fx.ears["requirements"][0]["parent"] = "SRS-XX-001"
+        self.fx.save()
+        self.assertFails("id")
+
+    def test_an_srs_with_a_missing_parent_fails(self):
+        self.fx.srs["requirements"][1]["parent"] = "SRS-MN-009"
+        self.fx.save()
+        self.assertFails("srs-parent")
+
+    def test_a_missing_domain_file_fails(self):
+        (self.fx.root / "specs/requirements/mini/srs.yaml").unlink()
+        self.assertFails("load")
+
+    def test_another_domain_without_a_reason_or_spec_fails(self):
+        self.fx.links["source_cases"][1] = {"source": f"{SPEC_PATH}:6", "case": "logs the bump",
+                                            "other_domain": {"domain": "mini_log", "spec": "crates/x/specs/no.qnt"}}
+        self.fx.links["gaps"] = []
+        self.fx.save()
+        keys = {(f.rule, f.message[:8]) for f in rt.findings(Tree(self.fx.root))}
+        self.assertEqual({k for k in keys if k[0] == "other-domain"},
+                         {("other-domain", "ほかの領域に任せ"), ("other-domain", "領域 mini_")})
+
+    def test_a_pending_domain_passes_and_is_listed(self):
+        self.fx.links["source_cases"][1] = {
+            "source": f"{SPEC_PATH}:6", "case": "logs the bump",
+            "other_domain": {"domain": "mini_log", "spec": "crates/x/specs/mini.qnt", "reason": "ログは別の仕様"}}
+        self.fx.links["gaps"] = []
+        self.fx.save()
+        self.assertEqual(self.fx.rules(), set())
+        out = io.StringIO()
+        rt.check_all(self.fx.root, out)
+        self.assertIn("置き場待ちの領域: mini_log", out.getvalue())
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_verify_fails_when_the_source_moved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(Path(tmp))
+            targets = rt.contexts(Tree(fx.root))
+            self.assertEqual(trace_snapshot.verify(fx.root, targets, fx.pekko, io.StringIO()), 0)
+            (fx.pekko / SPEC_PATH).write_text("// moved\n" + PEKKO_SPEC)
+            git(fx.pekko, "commit", "-qam", "move")
+            fx.links["pekko"]["commit"] = git(fx.pekko, "rev-parse", "HEAD").strip()
+            fx.save()
+            self.assertEqual(trace_snapshot.verify(fx.root, rt.contexts(Tree(fx.root)), fx.pekko, io.StringIO()), 1)
+
+    def test_cases_are_read_with_their_lines(self):
+        self.assertEqual(trace_snapshot.spec_cases(PEKKO_SPEC),
+                         [{"line": 3, "name": "never goes negative"}, {"line": 6, "name": "logs the bump"}])
+
+
+class ChangedTests(unittest.TestCase):
+    """PR ごとの検査は base と head の差だけで落とす。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fx = Fixture(Path(self.tmp))
+        shutil.rmtree(self.fx.pekko)
+        git(self.fx.root, "init", "-q")
+        git(self.fx.root, "add", ".")
+        git(self.fx.root, "commit", "-qm", "base")
+        self.base = git(self.fx.root, "rev-parse", "HEAD").strip()
+        self.env = {k: os.environ.pop(k, None) for k in ("PR_NUMBER", "MERGE_GROUP_HEAD_REF")}
+
+    def tearDown(self):
+        for key, value in self.env.items():
+            if value is not None:
+                os.environ[key] = value
+        shutil.rmtree(self.tmp)
+
+    def changed(self) -> int:
+        return rt.check_changed(self.fx.root, self.base, io.StringIO())
+
+    def test_an_untraced_run_this_change_adds_fails(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "  run brokenTest", "  run extraTest = init\n  run brokenTest")
+        self.assertEqual(self.changed(), 1)
+
+    def test_a_finding_already_on_the_base_does_not_fail_a_bystander(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "  run brokenTest", "  run extraTest = init\n  run brokenTest")
+        git(self.fx.root, "commit", "-qam", "main drifts")
+        self.base = git(self.fx.root, "rev-parse", "HEAD").strip()
+        self.fx.write("crates/x/tests/other.rs", "fn unrelated() {}\n")
+        self.assertEqual(self.changed(), 0)
+
+    def test_a_named_exclusion_lets_the_pr_through_in_the_queue_too(self):
+        self.fx.edit("crates/x/specs/mini.qnt", "  run brokenTest", "  run extraTest = init\n  run brokenTest")
+        self.fx.write("specs/requirements/trace-exclusions.yaml",
+                      "exclusions:\n  - pr: 42\n    reason: 先に開いた PR\n")
+        os.environ["MERGE_GROUP_HEAD_REF"] = "refs/heads/gh-readonly-queue/main/pr-42-abc"
+        self.assertEqual(self.changed(), 0)
+        os.environ["MERGE_GROUP_HEAD_REF"] = "refs/heads/gh-readonly-queue/main/pr-43-abc"
+        self.assertEqual(self.changed(), 1)
+
+
+class PatternTableTests(unittest.TestCase):
+    def test_each_example_matches_only_its_own_pattern(self):
+        import re
+        table = yaml.safe_load(PATTERNS.read_text())["patterns"]
+        examples = {
+            "ubiquitous": "アクターは、常に自分自身を監視しないようにしなければならない。",
+            "event_driven": "子が停止したとき、システムは親へ知らせなければならない。",
+            "state_driven": "停止処理中の間、アクターは監視一覧を空に保たなければならない。",
+            "unwanted": "もし監視していない相手の通知を受けた場合、アクターは捨てなければならない。",
+            "optional": "debug.lifecycle が有効な場合、アクターは監視の記録を出さなければならない。",
+        }
+        for pattern_id, text in examples.items():
+            matched = [p["id"] for p in table if re.fullmatch(p["regex"], text)]
+            self.assertEqual(matched, [pattern_id], text)
+
+
+if __name__ == "__main__":
+    unittest.main()

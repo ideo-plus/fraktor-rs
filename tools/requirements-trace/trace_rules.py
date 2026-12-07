@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""要求の領域のトレーサビリティの規則（#1826）。設計は docs/design/srs-ears-gherkin-pilot.md。
+
+各規則は Domain を読んで Finding を返すだけで、副作用を持たない。規則の名前（rule）は
+設計の文書の表と同じ。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterator
+
+from trace_model import Domain, Finding, Tree, parse_feature, quint_symbols
+
+STATUSES = {"reverse-draft", "reviewed"}
+REVIEW_FIELDS = ("status", "reviewed_by", "reviewed_at", "reviewed_hash")
+PEKKO_REF = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
+RUST_TEST = re.compile(r"^(?P<path>[^:]+\.rs)::(?P<name>\w+)$")
+ISSUE = re.compile(r"^#\d+$")
+BINDINGS = ("scenarios", "out_of_scope", "gaps", "other_domain")
+
+
+def review_hash(item: dict) -> str:
+    """reviewed にした項目の中身のハッシュ。状態と記録の欄は含めない。"""
+    body = {k: v for k, v in item.items() if k not in REVIEW_FIELDS}
+    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+class Context:
+    """規則が共有する読みもの。ドメインごとに1つ作る。"""
+
+    def __init__(self, tree: Tree, domain: Domain, patterns: dict[str, dict]):
+        self.tree = tree
+        self.domain = domain
+        self.patterns = patterns
+        self.srs = {r["id"]: r for r in domain.srs.get("requirements") or [] if "id" in r}
+        self.ears = {r["id"]: r for r in domain.ears.get("requirements") or [] if "id" in r}
+        self.scenarios, self.language, self.feature_error = (
+            parse_feature(domain.feature_text) if domain.feature_text is not None
+            else ([], None, "scenarios.feature が無い"))
+        self.scenario_links: dict = domain.links.get("scenarios") or {}
+        self.negative_controls: dict = domain.links.get("negative_control_runs") or {}
+        self.gaps = {g["id"]: g for g in domain.links.get("gaps") or [] if "id" in g}
+        quint = domain.quint
+        qnt = tree.read(quint.get("spec", "")) if quint.get("spec") else None
+        self.qnt_missing = qnt is None
+        self.symbols = quint_symbols(qnt or "", quint.get("invariant_root", "invariant"),
+                                     quint.get("step_action", "step"))
+
+    def finding(self, rule: str, key: str, message: str) -> Finding:
+        return Finding(rule, self.domain.name, key, message)
+
+
+def check_load(ctx: Context) -> Iterator[Finding]:
+    for error in ctx.domain.load_errors:
+        yield ctx.finding("load", error.split(" ")[0], error)
+    if ctx.qnt_missing:
+        yield ctx.finding("quint-symbol", "spec", f"quint.spec {ctx.domain.quint.get('spec')!r} が無い")
+
+
+def check_ids(ctx: Context) -> Iterator[Finding]:
+    code = ctx.domain.code
+    for layer, items in (("SRS", ctx.srs), ("EARS", ctx.ears)):
+        for item_id in items:
+            if not re.fullmatch(rf"{layer}-{re.escape(code)}-\d{{3}}", item_id):
+                yield ctx.finding("id", item_id, f"ID が {layer}-{code}-NNN の形でない")
+    for item_id, item in ctx.srs.items():
+        parent = item.get("parent")
+        if parent is not None and parent not in ctx.srs:
+            yield ctx.finding("srs-parent", item_id, f"親 {parent} が srs.yaml に無い")
+    roots = [i for i, r in ctx.srs.items() if r.get("parent") is None]
+    if len(roots) != 1:
+        yield ctx.finding("srs-parent", "root", f"親の無い SRS（最上位）が1つでない: {roots}")
+
+
+def check_ears(ctx: Context) -> Iterator[Finding]:
+    compiled = {pid: re.compile(p["regex"]) for pid, p in ctx.patterns.items()}
+    covered = {e for s in ctx.scenarios for e in s.tagged("EARS-")}
+    for ears_id, item in ctx.ears.items():
+        declared, text = item.get("pattern"), str(item.get("text", ""))
+        matched = [pid for pid, regex in compiled.items() if regex.fullmatch(text)]
+        if declared not in compiled:
+            yield ctx.finding("ears-pattern", ears_id, f"pattern {declared!r} は ears-patterns.yaml の表に無い")
+        elif matched != [declared]:
+            yield ctx.finding("ears-pattern", ears_id,
+                              f"文が定型 {declared} だけに合うのでない（合う定型: {matched or 'なし'}）")
+        if item.get("parent") not in ctx.srs:
+            yield ctx.finding("ears-parent", ears_id, f"親 {item.get('parent')!r} が srs.yaml に無い")
+        if ears_id not in covered:
+            yield ctx.finding("ears-scenario", ears_id, "この EARS を指すシナリオが無い")
+
+
+def check_feature(ctx: Context) -> Iterator[Finding]:
+    if ctx.feature_error:
+        yield ctx.finding("gherkin-syntax", "scenarios.feature", ctx.feature_error)
+        return
+    if ctx.language != "ja":
+        yield ctx.finding("gherkin-syntax", "language", f"# language: ja でない（{ctx.language}）")
+    seen: set[str] = set()
+    for scenario in ctx.scenarios:
+        key = scenario.scenario_id or f"line {scenario.line}"
+        if scenario.scenario_id is None:
+            yield ctx.finding("scenario-tags", key, "@SCN-<CODE>-NNN のタグがちょうど1つでない")
+        elif scenario.scenario_id in seen:
+            yield ctx.finding("scenario-tags", key, "同じ SCN の ID が2つある")
+        seen.add(scenario.scenario_id or "")
+        ears = scenario.tagged("EARS-")
+        if not ears:
+            yield ctx.finding("scenario-tags", key, "@EARS-* のタグが無い")
+        for ears_id in ears:
+            if ears_id not in ctx.ears:
+                yield ctx.finding("scenario-tags", key, f"@{ears_id} が ears.yaml に無い")
+        statuses = scenario.tagged("status:")
+        if len(statuses) != 1 or statuses[0].removeprefix("status:") not in STATUSES:
+            yield ctx.finding("scenario-tags", key, "@status:reverse-draft か @status:reviewed がちょうど1つでない")
+
+
+def check_scenario_links(ctx: Context) -> Iterator[Finding]:
+    in_feature = {s.scenario_id for s in ctx.scenarios if s.scenario_id}
+    for scenario_id in sorted(in_feature - set(ctx.scenario_links)):
+        yield ctx.finding("scenario-links", scenario_id, "links.yaml の scenarios に結びが無い")
+    for scenario_id in sorted(set(ctx.scenario_links) - in_feature):
+        yield ctx.finding("scenario-links", scenario_id, "scenarios.feature にこのシナリオが無い")
+    for scenario_id, link in ctx.scenario_links.items():
+        if not link.get("quint_runs") and not link.get("quint_excluded_reason"):
+            yield ctx.finding("scenario-quint", scenario_id, "quint_runs も quint_excluded_reason も無い")
+
+
+def _named(ctx: Context) -> Iterator[tuple[str, str, str, set[str]]]:
+    """links.yaml が名指しする Quint の名前（場所、種類、名前、実在する名前の集合）。"""
+    s = ctx.symbols
+    for scenario_id, link in ctx.scenario_links.items():
+        for kind, known in (("quint_runs", s.runs), ("quint_invariants", s.invariants),
+                            ("quint_actions", s.actions)):
+            for name in link.get(kind) or []:
+                yield scenario_id, kind, name, known
+    for run, control in ctx.negative_controls.items():
+        yield f"negative_control_runs.{run}", "run", run, s.runs
+        for name in control.get("breaks") or []:
+            yield f"negative_control_runs.{run}", "breaks", name, s.invariants
+
+
+def check_quint(ctx: Context) -> Iterator[Finding]:
+    if ctx.qnt_missing:
+        return
+    for where, kind, name, known in _named(ctx):
+        if name not in known:
+            yield ctx.finding("quint-symbol", f"{where}.{name}", f"{kind} の {name} が .qnt に無い")
+    internal = set(ctx.domain.quint.get("model_internal") or [])
+    traced = {(kind, name) for _, kind, name, _ in _named(ctx)}
+    for kind, names, sources in (("run", ctx.symbols.runs, ("quint_runs", "run")),
+                                 ("invariant", ctx.symbols.invariants, ("quint_invariants", "breaks")),
+                                 ("action", ctx.symbols.actions, ("quint_actions",))):
+        for name in sorted(names - internal):
+            if not any((source, name) in traced for source in sources):
+                yield ctx.finding("quint-untraced", f"{kind}.{name}",
+                                  f"{kind} {name} がどのシナリオにも負の対照にも結ばれていない（意図の無い振る舞い）")
+    for run, control in ctx.negative_controls.items():
+        if not control.get("breaks"):
+            yield ctx.finding("negative-control", run, "breaks（破れる不変条件）が無い")
+        for ears_id in control.get("ears_ids") or []:
+            if ears_id not in ctx.ears:
+                yield ctx.finding("negative-control", run, f"ears_ids の {ears_id} が ears.yaml に無い")
+        if not control.get("ears_ids"):
+            yield ctx.finding("negative-control", run, "ears_ids が無い")
