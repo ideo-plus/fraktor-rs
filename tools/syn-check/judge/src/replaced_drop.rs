@@ -35,11 +35,15 @@ pub struct Generic {
   pub bounds: Vec<Trait>,
 }
 
-/// A named field of a struct of the file.
+/// A field of a struct of the file. A positional field is named by its index
+/// (`0` in `struct Tuple(Mutex<..>)`).
 pub struct FieldDecl {
   /// The struct that declares the field.
   pub owner: Name,
   pub name: Name,
+  /// The type parameters of the struct and their bounds, from its own list,
+  /// its `where` clause, and the `impl` in scope when it is for this struct.
+  pub generics: Vec<Generic>,
   /// Every subterm of the declared type.
   pub ty: Vec<TyNode>,
 }
@@ -59,7 +63,8 @@ pub struct FieldRef {
 pub enum Step {
   /// `.name`.
   Field(FieldRef),
-  /// `.0`.
+  /// `.0` of a struct the lowering does not know. On `self` in an `impl` of a
+  /// struct of the file, `.0` is `Field` named `0`.
   Unnamed,
   /// The receiver of a method call.
   MethodCall,
@@ -212,7 +217,9 @@ pub fn first_foreign(rule: &Rule, cx: &Context, fields: &[FieldRef]) -> Option<N
 }
 
 /// The index of the guard binding the place writes through: the root of a
-/// chain of fields, indices, `*` and parentheses, when it is not the bare name.
+/// chain of steps that stay in the value the root names, when it is not the
+/// bare name. Every step but `-` and `!` stays there; a method call does by
+/// lifetime elision (`as_mut`, `get_mut`, `unwrap` borrow from the receiver).
 pub fn written_binding(rule: &Rule, cx: &Context, place: &Place) -> Option<usize> {
   if is_bare_path(place) {
     return None;
@@ -220,8 +227,8 @@ pub fn written_binding(rule: &Rule, cx: &Context, place: &Place) -> Option<usize
   let mut i = 0;
   while i < place.steps.len() {
     match place.steps[i] {
-      | Step::Field(_) | Step::Unnamed | Step::Index | Step::Deref | Step::Paren => {},
-      | _ => return None,
+      | Step::OtherUnary => return None,
+      | _ => {},
     }
     i += 1;
   }
@@ -310,7 +317,9 @@ pub fn field_holds_foreign(rule: &Rule, cx: &Context, field: FieldRef) -> bool {
 
 /// Whether `decl` declares `field` and holds foreign code.
 pub fn decl_matches(rule: &Rule, cx: &Context, field: FieldRef, decl: &FieldDecl) -> bool {
-  decl.name == field.name && owner_matches(rule, field.owner, decl.owner) && ty_holds_foreign(rule, cx, &decl.ty)
+  decl.name == field.name
+    && owner_matches(rule, field.owner, decl.owner)
+    && ty_holds_foreign(rule, cx, &decl.generics, &decl.ty)
 }
 
 fn owner_matches(rule: &Rule, owner: Option<Name>, declared: Name) -> bool {
@@ -320,10 +329,12 @@ fn owner_matches(rule: &Rule, owner: Option<Name>, declared: Name) -> bool {
   }
 }
 
-pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &[TyNode]) -> bool {
+/// Whether a subterm of `ty` holds foreign code. `own` are the type
+/// parameters of the struct that declares the field.
+pub fn ty_holds_foreign(rule: &Rule, cx: &Context, own: &[Generic], ty: &[TyNode]) -> bool {
   let mut i = 0;
   while i < ty.len() {
-    if node_is_foreign(rule, cx, ty[i]) {
+    if node_is_foreign(rule, cx, own, ty[i]) {
       return true;
     }
     i += 1;
@@ -331,10 +342,10 @@ pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &[TyNode]) -> bool {
   false
 }
 
-pub fn node_is_foreign(rule: &Rule, cx: &Context, node: TyNode) -> bool {
+pub fn node_is_foreign(rule: &Rule, cx: &Context, own: &[Generic], node: TyNode) -> bool {
   match node {
     | TyNode::TraitObject => rule.trait_objects,
-    | TyNode::Ident(name) => generic_is_closure(rule, &cx.generics, name),
+    | TyNode::Ident(name) => generic_is_closure(rule, &cx.generics, name) || generic_is_closure(rule, own, name),
     | TyNode::Bound(t) => is_closure_trait(rule, t),
     | TyNode::Other => false,
   }

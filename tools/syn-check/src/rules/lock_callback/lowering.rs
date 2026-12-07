@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-  Expr, Member, Type, TypeParamBound, UnOp,
+  Expr, Member, PathArguments, Type, TypeParamBound, UnOp,
   visit::{self, Visit},
 };
 use syn_check_judge::replaced_drop::{
@@ -10,7 +10,9 @@ use syn_check_judge::replaced_drop::{
 };
 
 use super::{
+  Alias,
   fn_context::FnContext,
+  positional_args,
   user_call::{FieldUse, strip_parens},
 };
 
@@ -31,6 +33,7 @@ pub(super) fn replaced_drop(
   cx: &FnContext<'_>,
 ) -> Option<String> {
   let mut names = Names::default();
+  let mut aliases = AliasParts::default();
   let self_struct = cx.self_struct().map(|name| names.id(name));
   let context = Context {
     fields: cx
@@ -39,23 +42,17 @@ pub(super) fn replaced_drop(
       .map(|field| FieldDecl {
         owner: names.id(&field.owner),
         name: names.id(&field.name),
-        ty: type_nodes(&field.ty, &mut names),
+        generics: generics(&cx.struct_generics(&field.owner), cx, &mut names),
+        ty: type_nodes(&field.ty, &field.owner, cx, &mut aliases, &mut names),
       })
       .collect(),
-    generics: cx
-      .generics()
-      .iter()
-      .map(|(name, bounds)| Generic {
-        name: names.id(name),
-        bounds: bounds.iter().map(String::as_str).map(trait_of).collect(),
-      })
-      .collect(),
+    generics: generics(cx.generics(), cx, &mut names),
     bindings: bindings
       .iter()
       .map(|binding| Binding {
         name: binding.name.map(|name| names.id(name)),
         kind: binding.kind,
-        fields: binding.fields.iter().map(|field| field_ref(field, self_struct, &mut names)).collect(),
+        fields: binding.fields.iter().filter_map(|field| field_ref(field, self_struct, &mut names)).collect(),
       })
       .collect(),
   };
@@ -63,8 +60,21 @@ pub(super) fn replaced_drop(
   replaced_drop::judge(&LOCK_CALLBACK, &context, &assign).map(|field| names.name(field).to_string())
 }
 
-fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> FieldRef {
-  FieldRef { name: names.id(&field.name), owner: if field.on_self { self_struct } else { None } }
+fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, cx: &FnContext<'_>, names: &mut Names) -> Vec<Generic> {
+  by_param
+    .iter()
+    .map(|(name, bounds)| Generic { name: names.id(name), bounds: bounds.iter().map(|bound| trait_of(bound, cx)).collect() })
+    .collect()
+}
+
+/// The field a use refers to. A positional field (`.0`) is looked up only in
+/// the struct that owns it, since tuples of every type share the index names.
+fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> Option<FieldRef> {
+  let owner = if field.on_self { self_struct } else { None };
+  if field.positional && owner.is_none() {
+    return None;
+  }
+  Some(FieldRef { name: names.id(&field.name), owner })
 }
 
 #[derive(Default)]
@@ -89,13 +99,24 @@ impl Names {
   }
 }
 
-fn trait_of(name: &str) -> Trait {
-  match name {
-    | "Fn" => Trait::Fn,
-    | "FnMut" => Trait::FnMut,
-    | "FnOnce" => Trait::FnOnce,
-    | _ => Trait::Other,
+/// The closure trait `name` is or has among its supertraits, through the
+/// traits of the file (`trait Callback: Fn()`), or `Other`.
+fn trait_of(name: &str, cx: &FnContext<'_>) -> Trait {
+  let mut seen = BTreeSet::new();
+  let mut pending = vec![name];
+  while let Some(name) = pending.pop() {
+    match name {
+      | "Fn" => return Trait::Fn,
+      | "FnMut" => return Trait::FnMut,
+      | "FnOnce" => return Trait::FnOnce,
+      | _ => {
+        if seen.insert(name) {
+          pending.extend(cx.supertraits(name).iter().map(String::as_str));
+        }
+      },
+    }
   }
+  Trait::Other
 }
 
 /// The steps of a place expression, outermost first, down to the first
@@ -107,12 +128,14 @@ fn place(expr: &Expr, self_struct: Option<Name>, names: &mut Names) -> Place {
   loop {
     current = match current {
       | Expr::Field(field) => {
-        steps.push(match &field.member {
-          | Member::Named(name) => {
-            let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
-            Step::Field(field_ref(&FieldUse { name: name.to_string(), on_self }, self_struct, names))
-          },
-          | Member::Unnamed(_) => Step::Unnamed,
+        let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
+        let field_use = match &field.member {
+          | Member::Named(name) => FieldUse { name: name.to_string(), on_self, positional: false },
+          | Member::Unnamed(index) => FieldUse { name: index.index.to_string(), on_self, positional: true },
+        };
+        steps.push(match field_ref(&field_use, self_struct, names) {
+          | Some(field) => Step::Field(field),
+          | None => Step::Unnamed,
         });
         &field.base
       },
@@ -158,28 +181,215 @@ fn place(expr: &Expr, self_struct: Option<Name>, names: &mut Names) -> Place {
 
 /// The subterms of a declared type that can make it hold foreign code: every
 /// trait object, every trait bound, and every path of one segment outside a
-/// trait object (`F` in `Vec<F>`).
-fn type_nodes(ty: &Type, names: &mut Names) -> Vec<TyNode> {
-  struct Collector<'n> {
+/// trait object (`F` in `Vec<F>`). A same-file alias brings the subterms of the
+/// type it stands for, with each of its type parameters replaced by the
+/// subterms of the argument in its place (`Slot<F>` with
+/// `type Slot<T> = Option<T>` brings `F`, not `T`). A type parameter of the
+/// struct that declares the field hides an alias of the same name.
+fn type_nodes(ty: &Type, owner: &str, cx: &FnContext<'_>, aliases: &mut AliasParts, names: &mut Names) -> Vec<TyNode> {
+  let hidden: BTreeSet<String> = cx.struct_params(owner).into_iter().collect();
+  parts(ty, &[], &hidden, cx, aliases, names)
+    .into_iter()
+    .filter_map(|part| match part {
+      | Part::Node(node) => Some(node),
+      | Part::Param(_) => None,
+    })
+    .collect()
+}
+
+/// A subterm of a type, or the place of an alias's type parameter.
+#[derive(Clone, Copy)]
+enum Part {
+  Node(TyNode),
+  /// The `index`-th type parameter of the alias being expanded.
+  Param(usize),
+}
+
+fn param_names(alias: &Alias) -> Vec<String> {
+  alias.params.iter().map(|param| param.name.clone()).collect()
+}
+
+fn param_set(alias: &Alias) -> BTreeSet<String> {
+  alias.params.iter().map(|param| param.name.clone()).collect()
+}
+
+/// Adds `part` unless an equal part is there. The judge only asks whether any
+/// part holds foreign code, so a repeated part adds nothing, and keeping one of
+/// each keeps an alias used twice per level (`type A2 = (A1, A1)`) from
+/// doubling the parts at every level.
+fn push_unique(parts: &mut Vec<Part>, part: Part) {
+  if !parts.iter().any(|known| same_part(*known, part)) {
+    parts.push(part);
+  }
+}
+
+fn same_part(a: Part, b: Part) -> bool {
+  match (a, b) {
+    | (Part::Param(a), Part::Param(b)) => a == b,
+    | (Part::Node(TyNode::TraitObject), Part::Node(TyNode::TraitObject))
+    | (Part::Node(TyNode::Other), Part::Node(TyNode::Other)) => true,
+    | (Part::Node(TyNode::Ident(a)), Part::Node(TyNode::Ident(b))) => a == b,
+    | (Part::Node(TyNode::Bound(a)), Part::Node(TyNode::Bound(b))) => same_trait(a, b),
+    | _ => false,
+  }
+}
+
+fn same_trait(a: Trait, b: Trait) -> bool {
+  matches!(
+    (a, b),
+    (Trait::Fn, Trait::Fn) | (Trait::FnMut, Trait::FnMut) | (Trait::FnOnce, Trait::FnOnce) | (Trait::Other, Trait::Other)
+  )
+}
+
+/// The parts of every alias of the file met so far, computed once each. An
+/// alias that is being expanded maps to `None`, so that a cycle stops.
+#[derive(Default)]
+struct AliasParts {
+  parts: BTreeMap<String, Option<Vec<Part>>>,
+  /// The parameters, by alias and position, whose omitted arguments are being
+  /// read from their defaults.
+  defaulting: BTreeSet<(String, usize)>,
+  /// The parts of the defaults read so far, by alias and position.
+  defaults: BTreeMap<(String, usize), Vec<Part>>,
+}
+
+/// The parts of `ty`. `params` are the type parameters of the alias whose body
+/// `ty` is, `hidden` the names that are type parameters there and so not
+/// aliases.
+fn parts(
+  ty: &Type,
+  params: &[String],
+  hidden: &BTreeSet<String>,
+  cx: &FnContext<'_>,
+  aliases: &mut AliasParts,
+  names: &mut Names,
+) -> Vec<Part> {
+  struct Collector<'n, 'c, 'p> {
     names: &'n mut Names,
-    nodes: Vec<TyNode>,
+    cx: &'c FnContext<'c>,
+    aliases: &'n mut AliasParts,
+    params: &'p [String],
+    hidden: &'p BTreeSet<String>,
+    parts: Vec<Part>,
     in_trait_object: usize,
   }
-  impl<'ast> Visit<'ast> for Collector<'_> {
+  impl Collector<'_, '_, '_> {
+    /// The parts of the alias `name` with `arguments` in place of its type
+    /// parameters, or `None` when `name` is not an alias to expand here.
+    fn expand(&mut self, name: &str, arguments: &PathArguments) -> Option<Vec<Part>> {
+      if self.hidden.contains(name) {
+        return None;
+      }
+      let alias = self.cx.alias(name)?;
+      let body = match self.aliases.parts.get(name) {
+        | Some(Some(body)) => body.clone(),
+        | Some(None) => Vec::new(),
+        | None => {
+          self.aliases.parts.insert(name.to_string(), None);
+          let body = parts(&alias.ty, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
+          self.aliases.parts.insert(name.to_string(), Some(body.clone()));
+          body
+        },
+      };
+      let given = positional_args(arguments);
+      let mut arguments: Vec<Vec<Part>> = Vec::new();
+      for (index, param) in alias.params.iter().enumerate() {
+        let filled = match (given.get(index), &param.default) {
+          | (Some(Some(argument)), _) => parts(argument, self.params, self.hidden, self.cx, self.aliases, self.names),
+          // A default is written in the alias, where earlier parameters are in
+          // scope; their arguments take their places.
+          | (None, Some(default)) => {
+            let Some(written) = self.default_parts(name, index, alias, default) else {
+              arguments.push(Vec::new());
+              continue;
+            };
+            let mut filled = Vec::new();
+            for part in written {
+              match part {
+                | Part::Param(earlier) => {
+                  for argument in arguments.get(earlier).into_iter().flatten() {
+                    push_unique(&mut filled, *argument);
+                  }
+                },
+                | node => push_unique(&mut filled, node),
+              }
+            }
+            filled
+          },
+          | _ => Vec::new(),
+        };
+        arguments.push(filled);
+      }
+      let mut expanded = Vec::new();
+      for part in body {
+        match part {
+          | Part::Param(index) => {
+            for argument in arguments.get(index).into_iter().flatten() {
+              push_unique(&mut expanded, *argument);
+            }
+          },
+          | node => push_unique(&mut expanded, node),
+        }
+      }
+      Some(expanded)
+    }
+
+    /// The parts of the default of the `index`-th parameter of the alias
+    /// `name`, as written in the alias: they do not depend on the use, so they
+    /// are read once per parameter. A default that leads back to the same
+    /// parameter of the same alias (`type R<T = R> = T`) stops there with
+    /// `None`. Only such a cycle stops: the other parameters still read their
+    /// defaults, so an expansion met inside a default is complete unless it is
+    /// on that cycle, and a type on a cycle of defaults is not a valid type.
+    fn default_parts(&mut self, name: &str, index: usize, alias: &Alias, default: &Type) -> Option<Vec<Part>> {
+      let key = (name.to_string(), index);
+      if let Some(known) = self.aliases.defaults.get(&key) {
+        return Some(known.clone());
+      }
+      if !self.aliases.defaulting.insert(key.clone()) {
+        return None;
+      }
+      let written = parts(default, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
+      self.aliases.defaulting.remove(&key);
+      self.aliases.defaults.insert(key, written.clone());
+      Some(written)
+    }
+
+    fn push(&mut self, part: Part) {
+      push_unique(&mut self.parts, part);
+    }
+  }
+  impl<'ast> Visit<'ast> for Collector<'_, '_, '_> {
     fn visit_type(&mut self, ty: &'ast Type) {
-      if self.in_trait_object == 0
-        && let Type::Path(path) = ty
+      if let Type::Path(path) = ty
         && path.qself.is_none()
-        && let Some(ident) = path.path.get_ident()
+        && let [segment] = path.path.segments.iter().collect::<Vec<_>>().as_slice()
       {
-        let id = self.names.id(&ident.to_string());
-        self.nodes.push(TyNode::Ident(id));
+        let name = segment.ident.to_string();
+        if segment.arguments.is_none()
+          && let Some(index) = self.params.iter().position(|param| param == &name)
+        {
+          if self.in_trait_object == 0 {
+            self.push(Part::Param(index));
+          }
+          return;
+        }
+        if let Some(expanded) = self.expand(&name, &segment.arguments) {
+          for part in expanded {
+            self.push(part);
+          }
+          return;
+        }
+        if self.in_trait_object == 0 && segment.arguments.is_none() {
+          let id = self.names.id(&name);
+          self.push(Part::Node(TyNode::Ident(id)));
+        }
       }
       visit::visit_type(self, ty);
     }
 
     fn visit_type_trait_object(&mut self, object: &'ast syn::TypeTraitObject) {
-      self.nodes.push(TyNode::TraitObject);
+      self.push(Part::Node(TyNode::TraitObject));
       self.in_trait_object += 1;
       visit::visit_type_trait_object(self, object);
       self.in_trait_object -= 1;
@@ -189,12 +399,12 @@ fn type_nodes(ty: &Type, names: &mut Names) -> Vec<TyNode> {
       if let TypeParamBound::Trait(bound) = bound
         && let Some(segment) = bound.path.segments.last()
       {
-        self.nodes.push(TyNode::Bound(trait_of(&segment.ident.to_string())));
+        self.push(Part::Node(TyNode::Bound(trait_of(&segment.ident.to_string(), self.cx))));
       }
       visit::visit_type_param_bound(self, bound);
     }
   }
-  let mut collector = Collector { names, nodes: Vec::new(), in_trait_object: 0 };
+  let mut collector = Collector { names, cx, aliases, params, hidden, parts: Vec::new(), in_trait_object: 0 };
   collector.visit_type(ty);
-  collector.nodes
+  collector.parts
 }
