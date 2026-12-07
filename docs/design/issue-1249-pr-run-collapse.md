@@ -24,4 +24,9 @@
    - ジョブを作らない run を PR の group に入れると、評価すべき待ちを押し出してしまう。だから group を分ける。
    - #1251 で、さらに減らした。RTR は `pull_request_review_comment` を購読しない。ボットによるレビューの編集と、本文の無いボットのレビュー（既存のスレッドへの返信）も、ジョブを作らない。Bug PR MBT は `edited` を購読しない。
 4. merge_group、schedule、workflow_dispatch の run は、それぞれ別の group に入れ、畳まない。
-5. RTR のジョブの段のキュー（`review-thread-writer-pr-N`、`queue: max`）は残す。PR の status に書く event、手動、merge group の評価が順に動く。event の run は1本までしか入らないので、merge group の評価が待つのは、最大で event の評価1本と手動の評価の分になる。
+5. RTR のジョブの段のキュー（`review-thread-writer-pr-N`、`queue: max`）は残す。PR の status に書く event と手動の評価が、順に動く。
+6. merge group の評価は、PR の head に書かない（`publish_status: "false"`）（#1723）。結果はジョブの成否として、`merge-group-status` が merge group の head に出す。PR の head に書かないので、writer のキューに入らず、前に並んだ event や手動の評価を待たない。
+   - 2026-12-07、キューの先頭 #1674 の評価が、手動の評価の後ろで 00:27 から 02:14 UTC まで待った。その手動の評価は、GitHub のランナーを113分取れずにいた。そのあいだマージキュー全体が止まった。
+7. pr_number を付けた手動の run も、group に入れて畳む（#1723）。group は PR と入力（`fix_commit_head`、`wait_for_other_checks`）の組ごとに分け、入力が同じ依頼だけを、実行中1本・待ち1本に畳む。
+   - 手動の run は main の上に作られるので、置き換わった run の跡は PR の head に残らない。
+   - どの group にも `cancel-in-progress` を付けない。取り消した check run が head に残る #1114 の形を作らないため。
