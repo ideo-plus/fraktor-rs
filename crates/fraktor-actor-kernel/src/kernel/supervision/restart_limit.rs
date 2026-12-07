@@ -36,6 +36,11 @@ impl RestartLimit {
     Self(None)
   }
 
+  /// Returns the maximum, or `None` when this allowance omits one.
+  pub(crate) fn maximum(self) -> Option<u32> {
+    self.0
+  }
+
   /// Returns whether this allowance omits a maximum.
   pub(crate) fn is_unlimited(self) -> bool {
     self.0.is_none()

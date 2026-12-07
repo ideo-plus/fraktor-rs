@@ -114,8 +114,7 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
     .downgrade()
     .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
     .unwrap();
-  let router =
-    Props::empty().with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
+  let router = Props::empty().with_router(RouterConfig::new(PoolKind::Broadcast, 2));
   let head = spec.system_mut().actor_of(router);
   let test_ref = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
   for (recipient, class) in [(child, -3), (test_ref, -6)] {

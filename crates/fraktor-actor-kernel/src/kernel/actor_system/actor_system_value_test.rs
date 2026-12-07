@@ -2926,11 +2926,8 @@ fn named_top_level_creation_applies_router_verification_and_head() {
   let setup = ActorSystemSetup::empty().with_setup(dispatchers);
   let mut system = ActorSystem::with_setup("PekkoCustomSpec", Arc::new(ChannelBoundary::new()), setup);
 
-  let bad_router = Props::empty().with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 2,
-    router_dispatcher: Some("balancing-dispatcher".to_string()),
-  });
+  let bad_router = Props::empty()
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 2).with_router_dispatcher("balancing-dispatcher"));
   let named_err = system.actor_of_named(bad_router, "bad-router-a").expect_err("balancing router head must be refused");
   assert!(matches!(named_err, crate::kernel::actor::ActorCreationError::Configuration(_)));
 
@@ -2940,7 +2937,7 @@ fn named_top_level_creation_applies_router_verification_and_head() {
     let seen = Arc::clone(&seen);
     move || Sink { received: Arc::clone(&seen) }
   })
-  .with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
+  .with_router(RouterConfig::new(PoolKind::Broadcast, 2));
   let head = system.actor_of_named(router_props, "router-a").expect("valid router starts");
   head.tell("ping", system.dead_letters());
   system.run_until_idle();
@@ -3338,4 +3335,18 @@ fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
   assert_eq!(logs[0].level(), LogLevel::Info);
   assert_eq!(logs[0].log_source(), "org.apache.pekko.actor.ActorSystemImpl(LogConfiguration)");
   assert_eq!(logs[0].message(), system.settings().to_string());
+}
+
+// `ActorSystem.uid` returns `provider.systemUid`, one random `Long` drawn when
+// the provider is made (`ActorSystem.scala:862-873`,
+// `ActorRefProvider.scala:800-801`): the same value however often it is read,
+// and through a non-owning handle as well.
+#[test]
+fn the_system_uid_is_drawn_once_per_system() {
+  let first = ActorSystem::new("UidFirst", Arc::new(ChannelBoundary::new()));
+  let second = ActorSystem::new("UidSecond", Arc::new(ChannelBoundary::new()));
+
+  assert_eq!(first.uid(), first.uid());
+  assert_eq!(first.downgrade().uid(), first.uid());
+  assert_ne!(first.uid(), second.uid());
 }

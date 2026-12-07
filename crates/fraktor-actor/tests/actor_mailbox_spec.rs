@@ -353,7 +353,7 @@ fn pool_checks_routee_requirements_before_registering_the_router() {
   let mut settings = fixture();
   settings.set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into());
   let mut system = system(settings, Dispatchers::default());
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: Some("head".into()) };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1).with_router_dispatcher("head");
   let rejected = recorder::<UnboundedControl>().0.with_dispatcher("unbounded").with_router(router.clone());
   assert!(matches!(system.actor_of_named(rejected, "pool"), Err(ActorCreationError::Configuration(_))));
 
@@ -372,11 +372,9 @@ fn pool_rejects_an_incompatible_head_mailbox() {
     .set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into())
     .set_dispatcher_mailbox_kind("head", MailboxKind::Unbounded);
   let mut system = system(settings, Dispatchers::default());
-  let props = recorder::<UnboundedControl>().0.with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 1,
-    router_dispatcher: Some("head".into()),
-  });
+  let props = recorder::<UnboundedControl>()
+    .0
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 1).with_router_dispatcher("head"));
   assert!(matches!(system.actor_of_named(props, "pool"), Err(ActorCreationError::Configuration(_))));
 }
 
@@ -829,25 +827,26 @@ fn creates(props: Props, configure: Configure<'_>, name: &str) -> bool {
 /// refusal shows that the configuration fixes the queue, so the first
 /// acceptance is not the deque requirement choosing a queue of its own.
 fn shows(actor: Reporter, configure: Configure<'_>, name: &str, queue_type: QueueType) -> bool {
-  if let QueueType::Deque = queue_type {
-    return if actor.requires_deque {
-      creates((actor.props)(Received::default()), configure, name)
-    } else {
+  match queue_type {
+    | QueueType::Deque if actor.requires_deque => creates((actor.props)(Received::default()), configure, name),
+    | QueueType::Deque => {
       creates(reporting::<Deque>(Received::default()), configure, name)
         && !creates(reporting::<ControlAware>(Received::default()), configure, name)
-    };
+    },
+    | QueueType::Unbounded => delivered_to(actor, configure, name).len() == 3,
+    | QueueType::Bounded => delivered_to(actor, configure, name).len() == SPEC_CAPACITY,
+    | QueueType::ControlAware => delivered_to(actor, configure, name).first() == Some(&"control"),
   }
+}
+
+/// The messages `actor`, configured by `configure` and created under
+/// `name`, receives from [`deliver`], in the order it receives them.
+fn delivered_to(actor: Reporter, configure: Configure<'_>, name: &str) -> Vec<&'static str> {
   let mut system = spec_system();
   let received = Received::default();
   let reporter =
     system.actor_of_named(configure((actor.props)(Arc::clone(&received))), name).expect("the actor is created");
-  let delivered = deliver(&mut system, &reporter, &received);
-  match queue_type {
-    | QueueType::Unbounded => delivered.len() == 3,
-    | QueueType::Bounded => delivered.len() == SPEC_CAPACITY,
-    | QueueType::ControlAware => delivered.first() == Some(&"control"),
-    | QueueType::Deque => unreachable!("observed through the creation"),
-  }
+  deliver(&mut system, &reporter, &received)
 }
 
 /// `checkMailboxQueue` of the original.

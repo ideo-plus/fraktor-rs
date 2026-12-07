@@ -16,6 +16,8 @@
 //! deadline symbol, so the test binary links one, defined here with the host
 //! by `define_execution_host!(KernelTestHost, deadlines)`.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -87,6 +89,12 @@ impl ExecutionHost for KernelTestHost {
 
   fn wait_time(&self) -> Option<Duration> {
     Some(WAIT_CLOCK_ORIGIN.get_or_init(Instant::now).elapsed())
+  }
+
+  /// Draws from the standard library's per-process random keys, as the std
+  /// adaptor does.
+  fn random_u64(&self) -> u64 {
+    RandomState::new().build_hasher().finish()
   }
 
   fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {

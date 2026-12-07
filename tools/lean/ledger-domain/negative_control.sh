@@ -2,12 +2,14 @@
 # Breaks one rule of tools/ledger-domain at a time and shows that the Lean
 # proofs and the differential test against the Python tools both reject it.
 # Each mutant is a copy of the crate; the committed Lean is restored on exit.
-# It runs Charon, Aeneas, cargo and lake build, so run it through heavy-queue:
+# It runs Charon, Aeneas, cargo and lake build, and puts itself in heavy-queue's exclusive queue:
 #
-#   heavy-queue run -- tools/lean/ledger-domain/negative_control.sh            # every mutant
-#   heavy-queue run -- tools/lean/ledger-domain/negative_control.sh mixed-passing
+#   tools/lean/ledger-domain/negative_control.sh            # every mutant
+#   tools/lean/ledger-domain/negative_control.sh mixed-passing
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# This script runs inside an exclusive heavy-queue ticket (#1697).
+"$here/../scripts/build.sh" in-ticket || exec "$here/../scripts/build.sh" run bash "$here/negative_control.sh" "$@"
 lean_root="$(cd "$here/.." && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 aeneas_dir="${AENEAS_DIR:-$lean_root/.aeneas}"
