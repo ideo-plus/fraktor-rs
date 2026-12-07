@@ -188,6 +188,7 @@ fn machine(log: Arc<Mutex<Log>>, probe: Arc<DropProbe>) -> Fsm<i32, Arc<i32>> {
       }
       match *event.downcast_ref::<&'static str>()? {
         | "tick" => Some(FsmState::goto(1 - state).using(Arc::new(1 - **data))),
+        | "same" => Some(FsmState::goto(state).using(Arc::new(1 - **data))),
         | "go" if state == 0 => {
           context.unstash_all();
           Some(FsmState::goto(1).using(Arc::new(1 - **data)))
@@ -296,6 +297,7 @@ enum Action {
   StopListener(i64),
   ProcessNotice,
   Tick,
+  GotoSameState,
   Stay,
   StashWork,
   UnstashAndGoto,
@@ -311,6 +313,7 @@ impl Action {
       | "stopListener" => Self::StopListener(pick_i64(step, "l")?),
       | "processNotice" => Self::ProcessNotice,
       | "tick" => Self::Tick,
+      | "gotoSameState" => Self::GotoSameState,
       | "stay" => Self::Stay,
       | "stashWork" => Self::StashWork,
       | "unstashAndGoto" => Self::UnstashAndGoto,
@@ -454,6 +457,7 @@ impl FsmTransitionDriver {
       | Action::Subscribe(l) => self.world.direct(SubscribeTransitionCallBack(self.world.listener(l)?.clone()), sender),
       | Action::Unsubscribe(l) => {
         self.world.direct(UnsubscribeTransitionCallBack(self.world.listener(l)?.clone()), sender);
+        self.observed.current_sent.remove(&l);
       },
       | Action::StopListener(l) => {
         let listener = self.world.listener(l)?.clone();
@@ -461,6 +465,7 @@ impl FsmTransitionDriver {
       },
       | Action::ProcessNotice => self.world.system.run_until_idle(),
       | Action::Tick => self.world.direct("tick", sender),
+      | Action::GotoSameState => self.world.direct("same", sender),
       | Action::Stay => self.world.direct("stay", sender),
       | Action::StashWork => {
         self.stashed += 1;
@@ -517,7 +522,7 @@ impl FsmTransitionDriver {
       self.observed.delivered_in_old_state = log.work.iter().any(|(_, state)| *state == 0);
     }
     match action {
-      | Action::Tick | Action::Stay | Action::StashWork | Action::UnstashAndGoto => {
+      | Action::Tick | Action::GotoSameState | Action::Stay | Action::StashWork | Action::UnstashAndGoto => {
         self.observed.live_notified = live;
         self.observed.sent_to_stopped = dead;
       },
@@ -547,6 +552,11 @@ impl FsmTransitionDriver {
       .filter(|(_, listener)| self.world.system.is_actor_terminated(listener))
       .map(|(l, _)| *l)
       .collect();
+    if action == Action::ProcessNotice {
+      for l in &self.observed.stopped {
+        self.observed.current_sent.remove(l);
+      }
+    }
     Ok(())
   }
 }
@@ -680,7 +690,11 @@ fn a_resubscribed_stopped_listener_leaves_when_its_notice_is_processed() {
   use Action::*;
   let resubscribed = [Init, Subscribe(1), StopListener(1), ProcessNotice, Subscribe(1)];
   let observed = observe_after(&resubscribed);
-  assert_eq!(observed.current_sent, set(&[1]), "only the first, live subscribe was answered: {observed:?}");
+  assert_eq!(
+    observed.current_sent,
+    set(&[]),
+    "a stopped listener receives no CurrentState on resubscribe: {observed:?}"
+  );
   assert_eq!(observed.stopped, set(&[1]));
   assert_eq!(observed.listener_count, 1, "{observed:?}");
 
@@ -736,6 +750,22 @@ fn fsm_transition_rejects_each_mutant() {
         from: "action unstashAndGoto = all {",
         to: "action unstashAndGoto = unstashBugOldState\n  action unstashAndGotoFixed = all {",
         differs: |model, rust| model.delivered_in_old_state != rust.delivered_in_old_state,
+      },
+      // Re-subscribing after unsubscribe omits CurrentState (#1857).
+      Mutant {
+        name: "resubscribe-omits-current-state",
+        from: "action subscribe(l: int): bool = all {",
+        to: "action subscribe(l: int): bool = subscribeBugNoCurrent(l)\n  action subscribeFixed(l: int): bool = all {",
+        differs: |model, rust| model.current_sent != rust.current_sent,
+      },
+      // goto(currentState) skips notifying listeners (#1856).
+      Mutant {
+        name: "goto-same-state-omits-notice",
+        from: "action gotoSameState = all {",
+        to: "action gotoSameState = gotoSameStateBugOmitsNotice\n  action gotoSameStateFixed = all {",
+        differs: |model, rust| {
+          (&model.live_notified, &model.sent_to_stopped) != (&rust.live_notified, &rust.sent_to_stopped)
+        },
       },
     ],
     FsmTransitionDriver::default,
