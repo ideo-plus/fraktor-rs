@@ -49,10 +49,12 @@ def switch_line(text: str) -> int | None:
     return None
 
 
-def commit_range(last_green: str | None, commits: list[tuple[str, str]]) -> str:
+def commit_range(last_green: str | None, commits: list[tuple[str, str]] | None) -> str:
     """The commits from the last green push run of main (exclusive) to the failed one."""
     if not last_green:
         return "最後に緑だった main の push の run を読めなかったので、範囲は分からない。落ちたコミットの前のコミットも疑う。"
+    if commits is None:
+        return f"最後に緑だった main は {last_green[:9]}。そこからのコミットの一覧は読めなかったので、範囲は分からない。"
     lines = "\n".join(f"- {sha[:9]} {subject}" for sha, subject in commits)
     return f"最後に緑だった main は {last_green[:9]}。そこから落ちたコミットまでの {len(commits)} 本：\n{lines}"
 
@@ -116,9 +118,23 @@ def last_green_sha(repo: str, sha: str) -> str | None:
     return None
 
 
-def commits_between(repo: str, base: str, sha: str) -> list[tuple[str, str]]:
-    compared = json.loads(gh("api", f"repos/{repo}/compare/{base}...{sha}"))
-    return [(c["sha"], c["commit"]["message"].splitlines()[0]) for c in compared["commits"]]
+def commits_between(repo: str, base: str, sha: str) -> list[tuple[str, str]] | None:
+    """The commits after `base` up to `sha`, oldest first, or None when they cannot be read.
+
+    Without a page the compare API returns at most 250 commits and drops the
+    newest; the pages are read until one comes back short.
+    """
+    commits: list[tuple[str, str]] = []
+    page = 1
+    try:
+        while True:
+            listed = json.loads(gh("api", f"repos/{repo}/compare/{base}...{sha}?per_page=100&page={page}"))["commits"]
+            commits += [(c["sha"], c["commit"]["message"].splitlines()[0]) for c in listed]
+            if len(listed) < 100:
+                return commits
+            page += 1
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, IndexError):
+        return None
 
 
 def main() -> int:
@@ -141,7 +157,7 @@ def main() -> int:
     message = gh("api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.message")
     line = switch_line((ROOT / SWITCH_FILE).read_text(encoding="utf-8"))
     last_green = last_green_sha(repo, sha)
-    commits = commit_range(last_green, commits_between(repo, last_green, sha) if last_green else [])
+    commits = commit_range(last_green, commits_between(repo, last_green, sha) if last_green else None)
     args = ["issue", "create", "--repo", repo, "--title", issue_title,
             "--body", body(sha, run_url, parts, pr_number(message), line, commits), "--milestone", MILESTONE]
     for label in LABELS:

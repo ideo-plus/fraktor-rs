@@ -1006,6 +1006,28 @@ class QuintNetReport(unittest.TestCase):
         self.assertIn("- aaaaaaaaa y (#1790)", issue)
         self.assertIn("範囲は分からない", quint_net_report.commit_range(None, []))
 
+    def test_the_range_reads_every_page_and_an_unread_range_is_unknown(self):
+        pages = {1: [{"sha": f"{i:040x}", "commit": {"message": f"c{i} (#{i})\nbody"}} for i in range(100)],
+                 2: [{"sha": f"{i:040x}", "commit": {"message": f"c{i} (#{i})"}} for i in range(100, 130)]}
+
+        def fake_gh(*args):
+            page = int(args[-1].rsplit("page=", 1)[1])
+            return json.dumps({"commits": pages[page]})
+
+        original = quint_net_report.gh
+        self.addCleanup(setattr, quint_net_report, "gh", original)
+        quint_net_report.gh = fake_gh
+        commits = quint_net_report.commits_between("o/r", "b" * 40, "a" * 40)
+        self.assertEqual(len(commits), 130)
+        self.assertEqual(commits[-1], (f"{129:040x}", "c129 (#129)"))
+
+        def failing_gh(*args):
+            raise subprocess.CalledProcessError(1, "gh")
+
+        quint_net_report.gh = failing_gh
+        self.assertIsNone(quint_net_report.commits_between("o/r", "b" * 40, "a" * 40))
+        self.assertIn("一覧は読めなかった", quint_net_report.commit_range("b" * 40, None))
+
     def test_the_net_runs_after_the_push_run_of_ci(self):
         workflow = load("quint-net.yml")
         self.assertEqual(workflow["on"]["workflow_run"], {"workflows": ["CI"], "types": ["completed"],
