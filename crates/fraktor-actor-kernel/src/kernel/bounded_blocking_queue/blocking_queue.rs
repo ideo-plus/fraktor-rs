@@ -248,7 +248,10 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
     let mut remaining = timeout;
     let mut held = self.hold();
     loop {
-      if let Some(element) = held.borrow().poll() {
+      // The poll ends its borrow here, before the signal: a condition may
+      // call the queue again.
+      let polled = held.borrow().poll();
+      if let Some(element) = polled {
         self.not_full.signal();
         return Some(element);
       }
@@ -400,7 +403,8 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
     if !held.borrow().remove_all(items) {
       return false;
     }
-    self.signal_after_bulk_removal(held.borrow().size());
+    let size = held.borrow().size();
+    self.signal_after_bulk_removal(size);
     true
   }
 
@@ -415,7 +419,8 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
     if !held.borrow().retain_all(items) {
       return false;
     }
-    self.signal_after_bulk_removal(held.borrow().size());
+    let size = held.borrow().size();
+    self.signal_after_bulk_removal(size);
     true
   }
 
