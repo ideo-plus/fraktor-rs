@@ -3,6 +3,7 @@
 build.sh runs from a copy in a scratch tools/lean, with fake `lake`, `heavy-queue` and `sysctl`
 first on PATH, so no test builds Lean or reads the machine's load.
 """
+import fcntl
 import os
 import shutil
 import subprocess
@@ -96,7 +97,10 @@ class BuildScriptTest(unittest.TestCase):
         lake, single = self.calls()[:2]
         self.assertEqual(lake, f"lake env lean {self.lean.resolve() / 'Proof.lean'}")
         self.assertEqual(single, f"single={self.lean.resolve() / '.lake' / 'single-file.lock'}")
-        self.assertFalse((self.lean / ".lake" / "single-file.lock").exists())
+
+    def test_single_file_returns_the_exit_of_lean(self):
+        self.fake("lake", "#!/bin/sh\nexit 3\n")
+        self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 3)
 
     def test_single_file_takes_one_file(self):
         result = self.build("single-file", str(self.lean / "Proof.lean"), str(self.lean / "Proof.lean"))
@@ -105,12 +109,21 @@ class BuildScriptTest(unittest.TestCase):
 
     def test_single_file_runs_one_at_a_time(self):
         lock = self.lean / ".lake" / "single-file.lock"
-        lock.mkdir(parents=True)
-        (lock / "pid").write_text(str(os.getpid()))
-        result = self.build("single-file", str(self.lean / "Proof.lean"))
+        lock.parent.mkdir(parents=True)
+        with lock.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            held.write("4242")
+            held.flush()
+            result = self.build("single-file", str(self.lean / "Proof.lean"))
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"pid {os.getpid()}", result.stderr)
+        self.assertIn("pid 4242", result.stderr)
         self.assertEqual(self.calls(), [])
+
+    def test_a_lock_left_by_a_stopped_run_does_not_block(self):
+        lock = self.lean / ".lake" / "single-file.lock"
+        lock.parent.mkdir(parents=True)
+        lock.write_text("4242")
+        self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 0)
 
     def test_in_ticket(self):
         self.assertEqual(self.build("in-ticket").returncode, 1)
@@ -124,11 +137,22 @@ class GuardImportsTest(unittest.TestCase):
         self.assertEqual(check_guard_imports.required_import("import Aeneas\n"), "import HeavyQueueGuard")
         self.assertIsNone(check_guard_imports.required_import(check_guard_imports.GENERATED + "\nmodule\n"))
 
-    def test_a_public_import_of_the_guard_is_not_enough_in_a_module(self):
+    def check(self, text):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Proofs.lean"
-            path.write_text("module\npublic import HeavyQueueGuard\n")
-            self.assertEqual(check_guard_imports.missing(path), "public meta import HeavyQueueGuard")
+            path.write_text(text)
+            return check_guard_imports.missing(path)
+
+    def test_a_public_import_of_the_guard_is_not_enough_in_a_module(self):
+        self.assertEqual(self.check("module\npublic import HeavyQueueGuard\n"), "public meta import HeavyQueueGuard")
+
+    def test_comments_are_not_code(self):
+        self.assertIsNone(self.check("import HeavyQueueGuard -- guard\n"))
+        self.assertIsNone(self.check("module -- x\npublic meta import HeavyQueueGuard -- x\n"))
+        self.assertEqual(self.check("/- import HeavyQueueGuard -/\nimport Aeneas\n"), "import HeavyQueueGuard")
+        self.assertEqual(self.check("/-\nmodule\n-/\nimport Aeneas\n"), "import HeavyQueueGuard")
+        self.assertIsNone(self.check("/- a /- b -/ c -/\nimport HeavyQueueGuard\n"))
+        self.assertEqual(self.check("/- a /- b -/\nimport HeavyQueueGuard\n-/\n"), "import HeavyQueueGuard")
 
     def test_every_hand_written_file_imports_the_guard(self):
         self.assertEqual(check_guard_imports.main(), 0)

@@ -18,10 +18,10 @@ private def heavyQueueMessage : String :=
   "heavy-queue の札の外で Lean を流そうとしました（#1697）。tools/lean/scripts/build.sh lake build …、" ++
   "ファイル1つの検査は tools/lean/scripts/build.sh single-file <ファイル> で流してください。"
 
-/-- The lock of `scripts/build.sh single-file`: its directory and the pid file it writes. -/
+/-- The lock file that `scripts/build.sh single-file` holds. -/
 private def singleFileLock : IO Bool := do
   match ← IO.getEnv "FRAKTOR_LEAN_SINGLE_FILE" with
-  | some lock => pure (lock.endsWith "single-file.lock") <&&> System.FilePath.pathExists (lock ++ "/pid")
+  | some lock => pure (lock.endsWith "single-file.lock") <&&> System.FilePath.pathExists lock
   | none => pure false
 
 initialize heavyQueueGuard : Unit ← do

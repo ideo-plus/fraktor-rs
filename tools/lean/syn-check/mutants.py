@@ -41,6 +41,9 @@ def run(name, old, new):
     for name_ in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "HeavyQueueGuard.lean"):
         shutil.copy(os.path.join(ROOT, name_), root)
     shutil.copytree(LEAN, os.path.join(root, "syn-check"), ignore=shutil.ignore_patterns(".extract"))
+    # extract.sh checks its ticket through scripts/build.sh beside it (#1697).
+    os.makedirs(os.path.join(root, "scripts"))
+    shutil.copy(os.path.join(ROOT, "scripts", "build.sh"), os.path.join(root, "scripts"))
     # Reuse the Aeneas release and the built packages; a copy without the packages would make
     # lake fetch and build Mathlib.
     packages = os.path.realpath(os.path.join(ROOT, ".lake", "packages"))

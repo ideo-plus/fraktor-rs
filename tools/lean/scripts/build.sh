@@ -68,40 +68,51 @@ five_minute_load() {
   fi
 }
 
+# Hold the worktree's single-file lock (an flock, released by the kernel when the run ends, so a
+# stopped run leaves nothing to reclaim) and run `build.sh _single-file-locked <file>` under it.
 single_file() {
   [ $# -eq 1 ] || { echo "error: single-file はファイル1つだけを取ります（#1697）" >&2; exit 2; }
-  local file="$1" load lock
-  [ -f "$file" ] || { echo "error: $file がありません" >&2; exit 2; }
+  [ -f "$1" ] || { echo "error: $1 がありません" >&2; exit 2; }
+  local lock="$lean_dir/.lake/single-file.lock" status=0
+  mkdir -p "$lean_dir/.lake"
+  python3 - "$lock" "$self" _single-file-locked "$1" <<'PY' || status=$?
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(75)
+os.ftruncate(fd, 0)
+os.write(fd, str(os.getpid()).encode())
+os.set_inheritable(fd, True)
+os.execvp("bash", ["bash", *sys.argv[2:]])
+PY
+  if [ "$status" -eq 75 ]; then
+    echo "error: この作業ツリーの single-file は pid $(cat "$lock") が流しています。同時に1本までです（#1697）" >&2
+    exit 1
+  fi
+  exit "$status"
+}
+
+single_file_locked() {
+  local file="$1" load status=0
   load="$(five_minute_load)"
   if awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l >= m) }'; then
     echo "error: 5分の load average が $load で、$max_load 以上です。single-file は流しません。空くのを待つか、$self lake build … で heavy-queue に並んでください（#1697）" >&2
     exit 1
   fi
-  mkdir -p "$lean_dir/.lake"
-  lock="$lean_dir/.lake/single-file.lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    local owner
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-      echo "error: この作業ツリーの single-file は pid $owner が流しています。同時に1本までです（#1697）" >&2
-      exit 1
-    fi
-    rm -rf "$lock"
-    mkdir "$lock"
-  fi
-  echo $$ > "$lock/pid"
-  # lock is local, so the trap takes its value now.
-  trap "rm -rf '$lock'" EXIT
-  export FRAKTOR_LEAN_SINGLE_FILE="$lock"
+  export FRAKTOR_LEAN_SINGLE_FILE="$lean_dir/.lake/single-file.lock"
   echo "single-file: 5分の load average $load（$max_load 未満）。$file を heavy-queue の外で流します" >&2
-  local status=0
   if [ -x /usr/bin/time ] && [ "$(uname)" = Darwin ]; then
     /usr/bin/time -l lake env lean "$file" || status=$?
+  elif [ -x /usr/bin/time ]; then
+    /usr/bin/time -v lake env lean "$file" || status=$?
   else
+    echo "single-file: /usr/bin/time が無いので、時間と最大メモリは測れません" >&2
     lake env lean "$file" || status=$?
   fi
-  echo "single-file: 2分か 4GB（上の real と maximum resident set size）を超えたら、次からは $self lake build … を使ってください" >&2
-  return "$status"
+  echo "single-file: 2分か 4GB（上の時間と最大メモリ）を超えたら、次からは $self lake build … を使ってください" >&2
+  exit "$status"
 }
 
 [ $# -ge 1 ] || usage
@@ -121,6 +132,10 @@ case "$command" in
     ;;
   in-ticket)
     in_ticket
+    ;;
+  _single-file-locked)
+    cd "$lean_dir"
+    single_file_locked "$1"
     ;;
   single-file)
     file="${1:-}"
