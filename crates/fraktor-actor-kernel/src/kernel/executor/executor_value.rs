@@ -2417,13 +2417,12 @@ impl SharedTables {
     let path = self.root.with_child("user");
     // `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
     // `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`),
-    // which throws the lookup's own `ConfigurationException`, unwrapped, for
-    // a mailbox that is not configured, so the system is not created.
-    if let Err(error) = self.verify_configuration(&props, &path) {
-      match core::error::Error::source(&error) {
-        | Some(lookup) => panic!("{lookup}"),
-        | None => panic!("{error}"),
-      }
+    // which throws for a mailbox that is not configured, so the system is not
+    // created. The guardian is built directly, never as a router, so nothing
+    // else of an actor's creation is checked.
+    let mailbox = props.mailbox();
+    if !self.inner.with(|s| Self::has_mailbox_in(s, mailbox)) {
+      panic!("Mailbox Type [{}] not configured", mailbox.unwrap_or_default());
     }
     let (capacities, mailbox) =
       match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), true) {

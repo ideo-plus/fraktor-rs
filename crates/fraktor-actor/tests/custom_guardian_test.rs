@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, PoisonPill, Props, Terminated, UnsupportedOperationException,
+  Actor, ActorContext, ActorCreationError, FromConfig, PoisonPill, Props, Terminated, UnsupportedOperationException,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -394,4 +394,19 @@ fn a_guardian_on_a_configured_mailbox_is_created() {
     let mut system = guardian_on_mailbox(mailbox).unwrap_or_else(|_| panic!("[{mailbox}] was refused"));
     let _terminated = system.terminate();
   }
+}
+
+// The guardian is built directly, never as a router
+// (`ActorRefProvider.scala:565-591`), so props that name a router from the
+// configuration still make a guardian.
+#[test]
+fn a_guardian_on_router_props_is_created() {
+  let props = Props::new(|| Idle).with_from_config(FromConfig::default());
+  let mut system = ActorSystem::with_guardian(
+    "GuardianRouterProps",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty(),
+    props,
+  );
+  let _terminated = system.terminate();
 }
