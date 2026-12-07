@@ -46,6 +46,9 @@ pub mod dispatch_settings;
 mod dropped;
 mod from_config;
 mod fsm;
+mod fsm_log_entry;
+mod fsm_log_reader;
+mod fsm_logging;
 mod fsm_state;
 mod fsm_stop_reason;
 #[cfg(all(test, feature = "test-support"))]
@@ -137,6 +140,8 @@ pub use diagnostic_actor_logging::DiagnosticActorLogging;
 pub use dropped::Dropped;
 pub use from_config::FromConfig;
 pub use fsm::Fsm;
+pub use fsm_log_entry::FsmLogEntry;
+pub use fsm_log_reader::FsmLogReader;
 pub use fsm_state::FsmState;
 pub use fsm_stop_reason::FsmStopReason;
 pub use fsm_timeout::FsmTimeout;

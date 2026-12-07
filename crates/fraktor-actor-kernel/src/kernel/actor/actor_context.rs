@@ -568,6 +568,34 @@ impl<'a> ActorContext<'a> {
     self.shared.publish_error(&source, message);
   }
 
+  /// Returns whether the event stream's log level admits the debug level.
+  ///
+  /// Mirrors `LoggingAdapter.isDebugEnabled`, which a logger reads before it
+  /// formats a debug line, so a line that would not be published is not
+  /// built.
+  pub(crate) fn is_debug_enabled(&self) -> bool {
+    self
+      .event_stream()
+      .and_then(|stream| stream.log_level())
+      .is_some_and(|level| level >= crate::kernel::actor::logging::LogLevel::Debug)
+  }
+
+  /// Publishes a debug event that names this actor as its source, when
+  /// the event stream's log level admits the debug level.
+  ///
+  /// Mirrors `log.debug(...)` of a `LoggingFSM`: the actor's logging
+  /// adapter publishes only while `isDebugEnabled`, so a system whose
+  /// `pekko.loglevel` is above `DEBUG` publishes nothing. The event goes to
+  /// the event stream and the event sink, as the executor's other debug
+  /// events do, with this actor's class.
+  pub(crate) fn log_debug(&self, message: &str) {
+    if !self.is_debug_enabled() {
+      return;
+    }
+    let source = self.self_ref();
+    self.shared.publish_debug(&source, message);
+  }
+
   /// Returns the time source a handler reads to record when it asked
   /// for a timer, so the deadline counts from the call.
   pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {

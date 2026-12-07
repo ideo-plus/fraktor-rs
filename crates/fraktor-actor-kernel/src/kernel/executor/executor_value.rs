@@ -3154,7 +3154,7 @@ impl SharedTables {
 
   /// Publishes a debug event that names `source` as its source, as an actor
   /// cell does.
-  fn publish_debug(&self, source: &ActorRef, message: &str) {
+  pub(crate) fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
     self.publish_as_cell(debug);

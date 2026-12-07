@@ -122,6 +122,20 @@ impl EventFilter {
     }
   }
 
+  /// Creates the filter for debug events.
+  ///
+  /// Mirrors `EventFilter.debug()`.
+  pub fn debug() -> Self {
+    Self {
+      level: LogLevel::Debug,
+      cause_name: None,
+      cause_type: None,
+      source: None,
+      text: EventFilterText::Any,
+      occurrences: usize::MAX,
+    }
+  }
+
   /// Creates the error filter narrowed to the cause whose class name is
   /// `cause_name`.
   ///
