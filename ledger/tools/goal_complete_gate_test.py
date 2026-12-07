@@ -93,8 +93,12 @@ def copy_rollup(root: Path) -> None:
 
 
 def node(node_id: str, status: str, goal: str | None) -> str:
-    """台帳の1ノード分の YAML。rollup.py が読む key だけを持たせる。"""
+    """台帳の1ノード分の YAML。rollup.py が読む key だけを持たせる。
+
+    green のノードには、件数の規則（#1610）を満たす 0 件の cases を持たせる。
+    """
     goal_line = "null" if goal is None else goal
+    cases = ("  cases:\n    total: 0\n    ported: 0\n    passing: 0\n" if status == "green" else "")
     return (
         f"- id: {node_id}\n"
         f"  kind: test\n"
@@ -102,6 +106,7 @@ def node(node_id: str, status: str, goal: str | None) -> str:
         f"    module: stub\n"
         f"  status: {status}\n"
         f"  goal: {goal_line}\n"
+        + cases
     )
 
 
@@ -722,7 +727,7 @@ def test_malformed_lineage_fields_are_diagnosed_and_other_goals_continue():
         assert problems, (nodes, retired)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        ledger = ("nodes:\n- id: a/A.scala\n  kind: test\n  pekko:\n    module: stub\n  status: green\n"
+        ledger = ("nodes:\n- id: a/A.scala\n  kind: test\n  pekko:\n    module: stub\n  status: green\n  cases:\n    total: 0\n    ported: 0\n    passing: 0\n"
                   "  goal: G0k\n- id: new/S.scala\n  kind: test\n  pekko:\n    module: stub\n"
                   "  status: unported\n  cases:\n    carried: 1\n  goal: null\n"
                   "retired:\n- id: old/A.scala\n  kind: test\n  pekko:\n    module: stub\n  goal: G0z\n"
@@ -759,7 +764,7 @@ LINEAGE_LEDGER = ("nodes:\n- id: new/S.scala\n  kind: test\n  pekko:\n    module
                   "  cases:\n    total: 1\n    ported: 1\n    passing: 1\n    carried:\n"
                   "    - name: case\n      from: old/A.scala\n      source: new/S.scala L1\n"
                   "      rust_test: t.rs\n      verified_against: v2.0.0\n      evidence: 1 passed\n"
-                  "  goal: G0s\n- id: a/A.scala\n  kind: test\n  pekko:\n    module: stub\n  status: green\n"
+                  "  goal: G0s\n- id: a/A.scala\n  kind: test\n  pekko:\n    module: stub\n  status: green\n  cases:\n    total: 0\n    ported: 0\n    passing: 0\n"
                   "  goal: G0t\nretired:\n- id: old/A.scala\n  kind: test\n  pekko:\n    module: stub\n"
                   "  cases:\n    ported: 1\n  goal: G0r\n  retired:\n    at: 2026-11-25\n    reason: {reason}\n    successor: new/S.scala\n")
 
@@ -961,7 +966,7 @@ def test_a_goal_with_active_and_retired_members_is_judged_through_the_gate():
     """対象表に現役と退役のノードが並ぶゴールも、関門の照合を通り、現役が完了なら完了になる。"""
     ledger = ("nodes:\n- id: new/S.scala\n  kind: test\n  pekko:\n    module: stub\n  status: unported\n"
               "  cases:\n    total: 2\n    ported: 1\n    passing: 1\n" + CARRIED_YAML +
-              "  goal: null\n- id: a/A.scala\n  kind: test\n  pekko:\n    module: stub\n  status: green\n"
+              "  goal: null\n- id: a/A.scala\n  kind: test\n  pekko:\n    module: stub\n  status: green\n  cases:\n    total: 0\n    ported: 0\n    passing: 0\n"
               "  goal: G0r\n" + RETIRED_YAML)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)

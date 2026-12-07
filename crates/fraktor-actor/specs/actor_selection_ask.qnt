@@ -96,8 +96,20 @@ module actor_selection_ask {
     record(DeliverIdentify, { ...observed, resolution: IdentifiedTarget }),
   }
 
+  // After the clock is replaced, an ask or a resolution that no longer waits stays as it is.
+  action idle = all {
+    actorClock == ReplacementClock,
+    observed.untimed != AwaitingReply,
+    observed.timed != AwaitingReply and observed.timed != WaitLimit,
+    observed.resolution != IdentifyQueued and observed.resolution != WaitLimitWithIdentifyQueued,
+    observed' = observed,
+    command' = command,
+    actorClock' = actorClock,
+  }
+
   action step = any {
     askTimed, askUntimed, resolve, replaceClock, replyUntimed, pollTimed, replyTimed, pollResolve, deliverIdentify,
+    idle,
   }
 
   val invariant = all {

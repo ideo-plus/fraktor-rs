@@ -2,6 +2,7 @@
 
     uv run --with pyyaml python3 tools/license-headers/check_changed_origins_test.py
 """
+import os
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,88 @@ class LostNotice(unittest.TestCase):
         self.assertIn(("A", None, "crates/a/src/new.rs"), o.changed_rust_files(self.repo, self.base))
         self.assertEqual(self.errors(), [])
 
+
+
+class AddedManifestRow(unittest.TestCase):
+    HEADER = "path\t判定\t付けるSPDX\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        git(self.repo, "init", "-q")
+        self.manifest = self.repo / o.MANIFEST
+        self.manifest.parent.mkdir(parents=True)
+        self.manifest.write_text(self.HEADER + "crates/a/src/a.rs\tPekko 由来\tApache-2.0\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "base")
+        self.base = git(self.repo, "rev-parse", "HEAD")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def branch(self, name, path, add_row):
+        git(self.repo, "checkout", "-q", "-b", name, self.base)
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(apply_header("pub fn f() {}\n", "pekko"), encoding="utf-8")
+        if add_row:
+            with self.manifest.open("a", encoding="utf-8") as manifest:
+                manifest.write(f"{path}\tPekko 由来\tApache-2.0\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", name)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def merge_tree(self, add_row):
+        left = self.branch(f"left-{add_row}", "crates/a/src/left.rs", add_row)
+        right = self.branch(f"right-{add_row}", "crates/a/src/right.rs", add_row)
+        return subprocess.run(["git", "-C", str(self.repo), "merge-tree", "--write-tree", left, right],
+                              capture_output=True, text=True)
+
+    def test_an_unchanged_manifest_passes(self):
+        self.assertEqual(o.added_row_errors(self.repo, self.base), [])
+
+    def test_an_added_row_fails(self):
+        with self.manifest.open("a", encoding="utf-8") as manifest:
+            manifest.write("crates/a/src/b.rs\tfraktor 独自\tApache-2.0\n")
+        errors = o.added_row_errors(self.repo, self.base)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("manifest-row-added crates/a/src/b.rs", errors[0])
+
+    def test_a_removed_row_passes(self):
+        self.manifest.write_text(self.HEADER, encoding="utf-8")
+        self.assertEqual(o.added_row_errors(self.repo, self.base), [])
+
+    def test_a_pull_request_is_compared_with_the_first_parent_of_the_test_merge(self):
+        feature = self.branch("feature", "crates/a/src/feature.rs", add_row=False)
+        git(self.repo, "checkout", "-q", "-b", "trunk", self.base)
+        with self.manifest.open("a", encoding="utf-8") as manifest:
+            manifest.write("crates/a/src/main_only.rs\tPekko 由来\tApache-2.0\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "main adds a row")
+        trunk = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "test merge", feature)
+        self.assertEqual(o.first_parent(self.repo), trunk)
+        old = os.environ.get("GITHUB_EVENT_NAME")
+        os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+        try:
+            base = o.resolve_base(self.repo, None)
+        finally:
+            if old is None:
+                del os.environ["GITHUB_EVENT_NAME"]
+            else:
+                os.environ["GITHUB_EVENT_NAME"] = old
+        self.assertEqual(base, trunk)
+        self.assertEqual(o.added_row_errors(self.repo, base), [])
+        self.assertEqual(len(o.added_row_errors(self.repo, self.base)), 1)
+
+    def test_two_branches_adding_files_without_rows_merge_cleanly(self):
+        merged = self.merge_tree(add_row=False)
+        self.assertEqual(merged.returncode, 0, merged.stdout)
+
+    def test_two_branches_adding_rows_conflict(self):
+        merged = self.merge_tree(add_row=True)
+        self.assertEqual(merged.returncode, 1, merged.stdout)
+        self.assertIn(o.MANIFEST, merged.stdout)
 
 if __name__ == "__main__":
     unittest.main()
