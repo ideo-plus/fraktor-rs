@@ -239,6 +239,11 @@ fn carried_traits(
         }
         return carried_traits(&alias.ty, &in_alias, aliases, depth + 1);
       }
+      // An alias left unexpanded at the depth limit is not the container its
+      // name may spell (`type Vec<T> = Arc<T>`).
+      if path.path.segments.len() == 1 && aliases.contains_key(&last.ident.to_string()) {
+        return BTreeSet::new();
+      }
       if !BY_VALUE_CONTAINERS.contains(&last.ident.to_string().as_str()) {
         return BTreeSet::new();
       }

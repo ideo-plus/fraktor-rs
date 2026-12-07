@@ -104,3 +104,16 @@ impl<G: Fn()> FixedClosure<N, G> {
     *self.action.lock().unwrap() = Some(g);
   }
 }
+
+pub type Listed<T, U = Vec<T>> = (Arc<T>, U);
+
+pub struct Listing<T: Clone> {
+  listing: Mutex<Listed<T>>,
+}
+
+impl<T: Clone> Listing<T> {
+  pub fn count(&self) -> usize {
+    let copy = self.listing.lock().unwrap().clone();
+    copy.1.len()
+  }
+}

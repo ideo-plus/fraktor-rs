@@ -127,15 +127,16 @@ fn aliases_are_read_with_their_arguments_in_place() {
 /// `Clone` を持つ trait `Message`。72：別名 `Items<M>` の引数の `M: Clone`（別名の型引数の名前と違う）。
 /// `Arc<T>` を写すだけの欄（54・62）と、別名の型引数と同じ名前の関係の無い `T: Clone` がある
 /// `Items<Arc<U>>`（82）は報告しない。94・104：const の型引数を先に持つ構造体を `impl` が `Fixed<N, U>` と
-/// 書くとき、`U` の境界を宣言の位置の `T`・`F` に渡す。
+/// 書くとき、`U` の境界を宣言の位置の `T`・`F` に渡す。116：別名の既定の型 `U = Vec<T>` は `T` を値で持つ。
 #[test]
 fn the_clone_holes_of_issue_1848_are_reported() {
   let found = violations("clone_holes.rs");
-  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![12, 20, 32, 44, 72, 94, 104]);
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![12, 20, 32, 44, 72, 94, 104, 116]);
   for (_, message) in &found[..6] {
     assert!(message.contains("`cloned`（`Clone` の実装）"), "{message}");
   }
   assert!(found[6].1.contains("`action` の古い値の `Drop`"), "{}", found[6].1);
+  assert!(found[7].1.contains("`clone`（`Clone` の実装）"), "{}", found[7].1);
 }
 
 /// 既定の型の展開を止めるのは、同じ別名の同じ型引数へ戻るときだけ。`Pick` の `T` の既定の型 `Cached` の中の
@@ -155,6 +156,13 @@ fn defaults_are_read_once_per_parameter() {
   let started = std::time::Instant::now();
   assert_eq!(lines("alias_default_blowup.rs"), Vec::<usize>::new());
   assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// 既定の型の中で展開しない別名は、同じ名前の標準のコンテナとみなさない。`type Vec<T> = Arc<T>` の
+/// ファイルの `Slot<T, U = Vec<T>>` は `T` を値で持たないので、`clone`（12）は報告しない。
+#[test]
+fn an_unexpanded_alias_is_not_the_container_it_names() {
+  assert_eq!(lines("alias_container_shadowing.rs"), Vec::<usize>::new());
 }
 
 /// 試験のファイル（`*_test.rs`）は対象外。
