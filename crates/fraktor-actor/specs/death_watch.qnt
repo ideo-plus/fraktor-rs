@@ -1536,6 +1536,33 @@ module death_watch {
         delivered == List(("w", "x", false)),
       })
 
+  // Witness 11: Direct external DWN while a prior Terminated is already in
+  // terminatedQueued is ignored in Ok mode (DeathWatch.scala:100-119):
+  // normal["w"] keeps only 1 Terminated("x"), spuriousTerminatedQueued stays
+  // false, and receiveTerminated delivers exactly once (#1916).
+  run externalDwnIgnoredWhileTerminatedQueuedTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(injectExternalDWN("w", "x"))
+      .then(deliverDWN("w"))
+      .expect(and {
+        invariant,
+        not(spuriousTerminatedQueued),
+        normal.get("w").length() == 1,
+        terminatedQueued.get("w").contains("x"),
+      })
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        not(spuriousTerminatedQueued),
+        normal.get("w") == List(),
+        delivered == List(("w", "x", false)),
+        deliveredCount.get(("w", "x")) == 1,
+        deadLetters == List(),
+      })
+
   // 18. DeliverDwnWhenNotWatching while a prior Terminated is already in
   //     terminatedQueued: a second external DWN while not watching must not
   //     silently enqueue another Terminated into normal (DeathWatch.scala:104-114).

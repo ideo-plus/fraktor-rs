@@ -42,8 +42,9 @@
 //! `preRestartWitnessTest`, `uidClashRecreatedChildIsWatchedAfreshTest`
 //! (where `p` creates `c` again under its old name after its restart and the
 //! replay drives that as `Executor::spawn_child`, #1542),
-//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`, and
-//! `externalWatcherNotifiedOnStopTest`). `allActionsWitnessTest` is not replayed: it lets
+//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`,
+//! `externalWatcherNotifiedOnStopTest`, and
+//! `externalDwnIgnoredWhileTerminatedQueuedTest`). `allActionsWitnessTest` is not replayed: it lets
 //! an input in between a delivery and the handling of what it queued, which
 //! the executor does in one run.
 //!
@@ -113,6 +114,7 @@ struct Traces {
   external_dwn_ignored_when_not_watching_test: Vec<Step>,
   unwatch_rewatch_witness_test: Vec<Step>,
   external_watcher_notified_on_stop_test: Vec<Step>,
+  external_dwn_ignored_while_terminated_queued_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
   drop_external_watchers_on_stop_test: Vec<Step>,
@@ -135,6 +137,7 @@ impl Traces {
       ("externalDwnIgnoredWhenNotWatchingTest", self.external_dwn_ignored_when_not_watching_test),
       ("unwatchRewatchWitnessTest", self.unwatch_rewatch_witness_test),
       ("externalWatcherNotifiedOnStopTest", self.external_watcher_notified_on_stop_test),
+      ("externalDwnIgnoredWhileTerminatedQueuedTest", self.external_dwn_ignored_while_terminated_queued_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
       ("dropExternalWatchersOnStopTest", self.drop_external_watchers_on_stop_test),
@@ -327,8 +330,10 @@ impl World {
   }
 
   /// Drives one input of the model. Returns false for an action the executor
-  /// takes by itself.
-  fn drive(&mut self, action: &str) -> bool {
+  /// takes by itself. When `settle` is false, queues the input without running
+  /// the executors yet so a follow-up system message can arrive before
+  /// `receiveTerminated` drains the normal queue (#1916).
+  fn drive(&mut self, action: &str, settle: bool) -> bool {
     let args = Self::arguments(action);
     match action.split('(').next().unwrap_or(action) {
       | "watch" => self.executor_of(args[0]).watch(self.actor(args[0]), self.actor(args[1])),
@@ -354,7 +359,9 @@ impl World {
       | "routeClosed" => return false,
       | other => panic!("unknown death watch action {other}"),
     }
-    self.settle();
+    if settle {
+      self.settle();
+    }
     true
   }
 
@@ -393,14 +400,32 @@ fn is_input(action: &str) -> bool {
     .any(|input| action.starts_with(input))
 }
 
+/// True when the input at `index` is followed by another input injected while
+/// a `Terminated` is still queued (before `receiveTerminated` runs), so the
+/// replay queues both inputs before settling (#1916).
+fn defers_settle(steps: &[Step], index: usize) -> bool {
+  let Some(next_input) = steps[index + 1..].iter().position(|s| is_input(&s.action)).map(|o| index + 1 + o) else {
+    return false;
+  };
+  let between = &steps[index + 1..next_input];
+  between.iter().any(|s| s.action.starts_with("deliverDWN("))
+    && !between.iter().any(|s| s.action.starts_with("receiveTerminated("))
+    && steps[next_input].action.starts_with("injectExternalDWN(")
+}
+
 /// Replays one run and returns the first point where the executors and the
 /// model differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
   let mut world = World::new();
+  let mut deferred = false;
   for (index, step) in steps.iter().enumerate() {
-    let driven = world.drive(&step.action);
+    let settle_now = !defers_settle(steps, index);
+    let driven = world.drive(&step.action, settle_now);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
-    if steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
+    if driven {
+      deferred = !settle_now;
+    }
+    if deferred || steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
       continue;
     }
     let model = Observed::of_model(step);
@@ -415,7 +440,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
 #[test]
 fn death_watch_runs_replay_on_the_executor() {
   let runs = Traces::load(include_str!("../../../../fraktor-actor/tests/death_watch_traces.json")).runs();
-  assert_eq!(runs.len(), 9, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 10, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|divergence| panic!("{}", divergence.describe()));
   }
