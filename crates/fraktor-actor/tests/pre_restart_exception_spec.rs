@@ -55,6 +55,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -213,7 +214,7 @@ impl Actor for FailsSecondPostRestart {
     self.post_stop_with_context(context);
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.hooks.lock().unwrap().push(RestartHook::AfterRestart(self.instance));
     assert!(self.instance != 2, "post_restart on instance 2");
   }
@@ -478,7 +479,7 @@ impl Actor for Sibling {
     panic!("Don't wanna!");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -560,7 +561,7 @@ impl Actor for KidParent {
     panic!("Don't wanna!");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.probe.tell("post_restart", self.probe.clone());
   }
 }
@@ -615,7 +616,7 @@ impl Actor for PanickingPostStop {
     assert!(self.init != 0, "Don't wanna!");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.lifecycle.lock().unwrap().push("post_restart");
   }
 }

@@ -19,16 +19,14 @@
 //
 // The design is docs/design/issue-202-supervisor-spec.md (#202). Original test
 // names and lines are kept as comments next to each ported case. This file
-// holds cases 1, 2, 3, 4, 17 and 23 (#720 and #747). The waits of the original
-// (1 second, 3 seconds and the 5-second `Timeout`) are kept as they are.
+// holds cases 1 to 17 and 23 to 28 (#720, #747 and #721). The waits of the
+// original (500 milliseconds, 1 second, 3 seconds and the 5-second `Timeout`)
+// are kept as they are.
 //
-// Not here yet: the 17 cases that wait for the message `PingPongActor` sends
-// from `postRestart(reason)` (cases 5 to 16 and 24 to 28), which come with the
-// cause-carrying `post_restart` of #714 (#721); case 18 ("not lose system
-// messages ..."), which needs #256, #714 and a regex event filter
+// Not here yet: case 18 ("not lose system messages ..."), which needs #256
 // (#724); and the four "log pre-creation check failures" cases 19 to 22,
-// which need a mailbox whose creation can fail (#725). The ledger node stays
-// red until they are ported or a human excludes them.
+// which need a mailbox whose creation can fail (#722, #725). The ledger node
+// stays red until they are ported or a human excludes them.
 //
 // Case 2 ("restart properly when same instance is returned", L242-292) is an
 // approximation, which the owner adopted (tracked in #747). The original's `Props(childInstance)`
@@ -55,7 +53,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::supervision::{
-  Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
+  Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -71,11 +69,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const PING_MESSAGE: &str = "ping";
 const PONG_MESSAGE: &str = "pong";
 const EXCEPTION_MESSAGE: &str = "Expected exception; to test fault-tolerance";
-
-// The text the port's `PingPongActor` sends from `post_restart`. The original
-// sends `reason.getMessage` (L68-70). The fixed text is an approximation until
-// #714 gives the decider and `post_restart` the cause; see `PingPongActor`.
-const RESTARTED_MESSAGE: &str = "restarted";
 
 // Original: `org.apache.pekko.Ping`
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +104,14 @@ fn text_of(message: &Message) -> Option<&'static str> {
 fn expect_text(spec: &mut FraktorSpec, expected: &str) {
   let text: String = spec.expect_msg_type();
   assert_eq!(text, expected);
+}
+
+// Original: `expectMsg(Timeout, ExceptionMessage)`, the text `PingPongActor`
+// sends from `postRestart(reason)` as an `Option<String>`.
+fn expect_exception_message(spec: &mut FraktorSpec) {
+  let received = spec.test_kit_mut().receive_n(1, TIMEOUT);
+  let text = received.first().and_then(|message| message.downcast_ref::<Option<String>>());
+  assert_eq!(text.and_then(Option::as_deref), Some(EXCEPTION_MESSAGE));
 }
 
 // Original: `val DilatedTimeout = Timeout.dilated` (L137)
@@ -149,16 +150,12 @@ impl Actor for PingPongActor {
     }
   }
 
-  // Original: `override def postRestart(reason: Throwable): Unit = { sendTo ! reason.getMessage }`
+  // Original: `override def postRestart(reason: Throwable): Unit = { sendTo ! reason.getMessage }` (L68-70)
   //
-  // Approximation until #714: the port's `post_restart` does not receive the
-  // cause yet (#714 adds the cause to the decider and `post_restart`), so it
-  // sends the fixed text `"restarted"`. The cases here only need to see that a
-  // restart happened: cases 3 and 4 end with `expectNoMessage(1.second)`, which
-  // fails on this message if the actor is restarted. With #714 the text becomes
-  // the reason's message, for the cases of #721 that compare it.
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
-    self.send_to.tell(RESTARTED_MESSAGE, context.self_ref());
+  // `getMessage` is `null` for a cause without text; the port sends the
+  // message as an `Option<String>`, `None` for that cause.
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) {
+    self.send_to.tell(reason.message().map(String::from), context.self_ref());
   }
 }
 
@@ -216,6 +213,50 @@ fn temporary_actor_all_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef) {
   (temporary_actor, supervisor)
 }
 
+// The supervisors of `singleActorAllForOne` and `singleActorOneForOne`
+// (L154-170): one `PingPongActor` under `strategy`.
+fn single_actor(spec: &mut FraktorSpec, strategy: SupervisorStrategy) -> (ActorRef, ActorRef) {
+  let test_actor = spec.test_actor();
+  let supervisor = spec.system_mut().actor_of(supervisor_props(strategy));
+  let pingpong = child(spec, &supervisor, ping_pong_props(&test_actor));
+  (pingpong, supervisor)
+}
+
+// Original: `def singleActorAllForOne` (L154-161)
+fn single_actor_all_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef) {
+  let window = RestartWindow::Within(dilated_timeout(spec));
+  single_actor(spec, all_for_one(RestartLimit::new(3), window))
+}
+
+// Original: `def singleActorOneForOne` (L163-170)
+fn single_actor_one_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef) {
+  let window = RestartWindow::Within(dilated_timeout(spec));
+  single_actor(spec, one_for_one(RestartLimit::new(3), window))
+}
+
+// The supervisors of `multipleActorsAllForOne` and `multipleActorsOneForOne`
+// (L172-192): three `PingPongActor`s under `strategy`.
+fn multiple_actors(spec: &mut FraktorSpec, strategy: SupervisorStrategy) -> (ActorRef, ActorRef, ActorRef, ActorRef) {
+  let test_actor = spec.test_actor();
+  let supervisor = spec.system_mut().actor_of(supervisor_props(strategy));
+  let pingpong1 = child(spec, &supervisor, ping_pong_props(&test_actor));
+  let pingpong2 = child(spec, &supervisor, ping_pong_props(&test_actor));
+  let pingpong3 = child(spec, &supervisor, ping_pong_props(&test_actor));
+  (pingpong1, pingpong2, pingpong3, supervisor)
+}
+
+// Original: `def multipleActorsAllForOne` (L172-181)
+fn multiple_actors_all_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef, ActorRef, ActorRef) {
+  let window = RestartWindow::Within(dilated_timeout(spec));
+  multiple_actors(spec, all_for_one(RestartLimit::new(3), window))
+}
+
+// Original: `def multipleActorsOneForOne` (L183-192)
+fn multiple_actors_one_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef, ActorRef, ActorRef) {
+  let window = RestartWindow::Within(dilated_timeout(spec));
+  multiple_actors(spec, one_for_one(RestartLimit::new(3), window))
+}
+
 // Original: `def nestedSupervisorsAllForOne` (L194-207)
 fn nested_supervisors_all_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef, ActorRef, ActorRef) {
   let test_actor = spec.test_actor();
@@ -249,6 +290,22 @@ fn ping(spec: &mut FraktorSpec, ping_pong_actor: &ActorRef) {
   let reply = ping_pong_actor.ask(Ping).await_result(timeout);
   assert_eq!(text_of(&reply), Some(PONG_MESSAGE));
   spec.expect_msg_within(TIMEOUT, &PING_MESSAGE);
+}
+
+// Original: `def kill(pingPongActor: ActorRef)` (L220-224)
+fn kill(spec: &mut FraktorSpec, ping_pong_actor: &ActorRef) {
+  let timeout = dilated_timeout(spec);
+  let result = ping_pong_actor.ask(DieReply);
+  expect_exception_message(spec); // this is sent from PingPongActor's postRestart()
+  expect_failed_with_runtime_exception(result.try_await_result(timeout));
+}
+
+// Original: `def killExpectNoRestart(pingPongActor: ActorRef)` (L226-230)
+fn kill_expect_no_restart(spec: &mut FraktorSpec, ping_pong_actor: &ActorRef) {
+  let timeout = dilated_timeout(spec);
+  let result = ping_pong_actor.ask(DieReply);
+  spec.test_kit_mut().expect_no_message(Duration::from_millis(500));
+  expect_failed_with_runtime_exception(result.try_await_result(timeout));
 }
 
 // Original: `class Master(sendTo: ActorRef)` (L73-85)
@@ -370,7 +427,7 @@ impl Actor for SharedInstance {
 
   // Original: `override def postRestart(reason: Throwable): Unit = {
   //   postRestarts += 1; testActor ! ("postRestart" + postRestarts) }`
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let mut body = self.body();
     body.post_restarts += 1;
     body.test_actor.tell(format!("postRestart{}", body.post_restarts), context.self_ref());
@@ -496,6 +553,169 @@ fn start_server_for_nested_supervisor_hierarchy() {
   let (actor1, _, _, _) = nested_supervisors_all_for_one(&mut spec);
   ping(&mut spec, &actor1);
   spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.terminate();
+}
+
+// "kill single actor OneForOne" in { ... } (L308-311)
+#[test]
+fn kill_single_actor_one_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor, _) = single_actor_one_for_one(&mut spec);
+  kill(&mut spec, &actor);
+  spec.terminate();
+}
+
+// "call-kill-call single actor OneForOne" in { ... } (L313-318)
+#[test]
+fn call_kill_call_single_actor_one_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor, _) = single_actor_one_for_one(&mut spec);
+  ping(&mut spec, &actor);
+  kill(&mut spec, &actor);
+  ping(&mut spec, &actor);
+  spec.terminate();
+}
+
+// "kill single actor AllForOne" in { ... } (L320-323)
+#[test]
+fn kill_single_actor_all_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor, _) = single_actor_all_for_one(&mut spec);
+  kill(&mut spec, &actor);
+  spec.terminate();
+}
+
+// "call-kill-call single actor AllForOne" in { ... } (L325-330)
+#[test]
+fn call_kill_call_single_actor_all_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor, _) = single_actor_all_for_one(&mut spec);
+  ping(&mut spec, &actor);
+  kill(&mut spec, &actor);
+  ping(&mut spec, &actor);
+  spec.terminate();
+}
+
+// "kill multiple actors OneForOne 1" in { ... } (L332-335)
+#[test]
+fn kill_multiple_actors_one_for_one_1() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor1, _, _, _) = multiple_actors_one_for_one(&mut spec);
+  kill(&mut spec, &actor1);
+  spec.terminate();
+}
+
+// "kill multiple actors OneForOne 2" in { ... } (L337-340)
+#[test]
+fn kill_multiple_actors_one_for_one_2() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (_, _, actor3, _) = multiple_actors_one_for_one(&mut spec);
+  kill(&mut spec, &actor3);
+  spec.terminate();
+}
+
+// "call-kill-call multiple actors OneForOne" in { ... } (L342-354)
+#[test]
+fn call_kill_call_multiple_actors_one_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor1, actor2, actor3, _) = multiple_actors_one_for_one(&mut spec);
+
+  ping(&mut spec, &actor1);
+  ping(&mut spec, &actor2);
+  ping(&mut spec, &actor3);
+
+  kill(&mut spec, &actor2);
+
+  ping(&mut spec, &actor1);
+  ping(&mut spec, &actor2);
+  ping(&mut spec, &actor3);
+  spec.terminate();
+}
+
+// "kill multiple actors AllForOne" in { ... } (L356-364)
+#[test]
+fn kill_multiple_actors_all_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (_, actor2, _, _) = multiple_actors_all_for_one(&mut spec);
+
+  kill(&mut spec, &actor2);
+
+  // and two more exception messages
+  expect_exception_message(&mut spec);
+  expect_exception_message(&mut spec);
+  spec.terminate();
+}
+
+// "call-kill-call multiple actors AllForOne" in { ... } (L366-382)
+#[test]
+fn call_kill_call_multiple_actors_all_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor1, actor2, actor3, _) = multiple_actors_all_for_one(&mut spec);
+
+  ping(&mut spec, &actor1);
+  ping(&mut spec, &actor2);
+  ping(&mut spec, &actor3);
+
+  kill(&mut spec, &actor2);
+
+  // and two more exception messages
+  expect_exception_message(&mut spec);
+  expect_exception_message(&mut spec);
+
+  ping(&mut spec, &actor1);
+  ping(&mut spec, &actor2);
+  ping(&mut spec, &actor3);
+  spec.terminate();
+}
+
+// "one-way kill single actor OneForOne" in { ... } (L384-389)
+#[test]
+fn one_way_kill_single_actor_one_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let sender = ImplicitSender::self_actor_ref(&spec);
+  let (actor, _) = single_actor_one_for_one(&mut spec);
+
+  actor.tell(Die, sender);
+  expect_exception_message(&mut spec);
+  spec.terminate();
+}
+
+// "one-way call-kill-call single actor OneForOne" in { ... } (L391-401)
+#[test]
+fn one_way_call_kill_call_single_actor_one_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let sender = ImplicitSender::self_actor_ref(&spec);
+  let (actor, _) = single_actor_one_for_one(&mut spec);
+
+  actor.tell(Ping, sender.clone());
+  actor.tell(Die, sender.clone());
+  actor.tell(Ping, sender);
+
+  spec.expect_msg_within(TIMEOUT, &PING_MESSAGE);
+  expect_exception_message(&mut spec);
+  spec.expect_msg_within(TIMEOUT, &PING_MESSAGE);
+  spec.terminate();
+}
+
+// "restart killed actors in nested supervisor hierarchy" in { ... } (L403-419)
+#[test]
+fn restart_killed_actors_in_nested_supervisor_hierarchy() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor1, actor2, actor3, _) = nested_supervisors_all_for_one(&mut spec);
+
+  ping(&mut spec, &actor1);
+  ping(&mut spec, &actor2);
+  ping(&mut spec, &actor3);
+
+  kill(&mut spec, &actor2);
+
+  // and two more exception messages
+  expect_exception_message(&mut spec);
+  expect_exception_message(&mut spec);
+
+  ping(&mut spec, &actor1);
+  ping(&mut spec, &actor2);
+  ping(&mut spec, &actor3);
   spec.terminate();
 }
 
@@ -654,5 +874,79 @@ fn supervise_exceptions_on_child_actor_initialize() {
   let mut probe = TestProbe::new(spec.system_mut());
   probe.send(&parent, PING_MESSAGE);
   probe.expect_msg(&PONG_MESSAGE);
+  spec.terminate();
+}
+
+// "restarts a child infinitely if maxNrOfRetries = -1 and withinTimeRange = Duration.Inf" in { ... } (L574-589)
+//
+// `maxNrOfRetries = -1` is the omitted maximum, `RestartLimit::unlimited()`.
+#[test]
+fn restarts_a_child_infinitely_if_max_nr_of_retries_is_minus_1_and_within_time_range_is_duration_inf() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (pingpong, _) = single_actor(&mut spec, one_for_one(RestartLimit::unlimited(), RestartWindow::Unbounded));
+
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  ping(&mut spec, &pingpong);
+  spec.terminate();
+}
+
+// "treats maxNrOfRetries = -1 as maxNrOfRetries = 1 if withinTimeRange is non-infinite Duration" in { ... } (L591-601)
+#[test]
+fn treats_max_nr_of_retries_minus_1_as_1_if_within_time_range_is_non_infinite_duration() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let window = RestartWindow::Within(Duration::from_secs(10));
+  let (pingpong, _) = single_actor(&mut spec, one_for_one(RestartLimit::unlimited(), window));
+
+  ping(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  ping(&mut spec, &pingpong);
+  kill_expect_no_restart(&mut spec, &pingpong);
+  spec.terminate();
+}
+
+// "treats withinTimeRange = Duration.Inf as a single infinite restart window" in { ... } (L603-614)
+#[test]
+fn treats_within_time_range_duration_inf_as_a_single_infinite_restart_window() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (pingpong, _) = single_actor(&mut spec, one_for_one(RestartLimit::new(3), RestartWindow::Unbounded));
+
+  // impossible to confirm if the restart window is infinite, so making sure maxNrOfRetries is respected correctly
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill_expect_no_restart(&mut spec, &pingpong);
+  spec.terminate();
+}
+
+// Original: `30.days`, whose `toMillis` (2,592,000,000) exceeds `Int.MaxValue`.
+const THIRTY_DAYS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+// "respects maxNrOfRetries with withinTimeRange whose toMillis exceeds Int.MaxValue (OneForOneStrategy)" in { ... } (L616-627)
+#[test]
+fn respects_max_nr_of_retries_with_within_time_range_whose_to_millis_exceeds_int_max_value_one_for_one_strategy() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (pingpong, _) = single_actor(&mut spec, one_for_one(RestartLimit::new(2), RestartWindow::Within(THIRTY_DAYS)));
+
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill_expect_no_restart(&mut spec, &pingpong);
+  spec.terminate();
+}
+
+// "respects maxNrOfRetries with withinTimeRange whose toMillis exceeds Int.MaxValue (AllForOneStrategy)" in { ... } (L629-640)
+#[test]
+fn respects_max_nr_of_retries_with_within_time_range_whose_to_millis_exceeds_int_max_value_all_for_one_strategy() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (pingpong, _) = single_actor(&mut spec, all_for_one(RestartLimit::new(2), RestartWindow::Within(THIRTY_DAYS)));
+
+  kill(&mut spec, &pingpong);
+  kill(&mut spec, &pingpong);
+  kill_expect_no_restart(&mut spec, &pingpong);
   spec.terminate();
 }

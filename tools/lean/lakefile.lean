@@ -17,3 +17,7 @@ lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where
   root := `RoundUpModel
+
+-- The judge of syn-check's lock-callback (a) (`tools/syn-check/judge`, #1591).
+@[default_target] lean_lib «SynCheck» where
+  srcDir := "syn-check"

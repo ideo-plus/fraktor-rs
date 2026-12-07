@@ -41,6 +41,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, PoisonPill,
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -161,7 +162,7 @@ impl Actor for RestartReportingActor {
     self.inner.report("preRestart");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.inner.report("postRestart");
   }
 }
