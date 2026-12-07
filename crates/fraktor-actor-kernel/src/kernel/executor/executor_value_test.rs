@@ -5875,7 +5875,8 @@ mod stage4a {
 
   // R4. The reply is fraktor's rule (`stop_and_reply`): it reaches the
   // `reply_to`, here dead letters, once `x` has stopped and its watcher has
-  // been told. Its dead letter names `reply_to` as both sender and recipient.
+  // been told. Its dead letter names the stopped actor `x` as sender and
+  // `reply_to` as recipient (#1927).
   #[test]
   fn a_restart_does_not_wait_for_a_child_that_stopped_itself_with_a_reply() {
     let mut family = family("Mark347R4", None, SupervisorStrategy::default_strategy(), false);
@@ -5910,7 +5911,7 @@ mod stage4a {
     assert!(position(&log, "x:post_stop") < position(&log, "watcher:terminated"), "{log:?}");
     assert!(position(&log, "watcher:terminated") < position(&log, "dead:bye"), "{log:?}");
     let reply_to = family.system.dead_letters();
-    assert_eq!(*ends.lock().unwrap(), [(reply_to.clone(), reply_to)], "the sender and the recipient of the reply");
+    assert_eq!(*ends.lock().unwrap(), [(family.x.clone(), reply_to)], "the sender and the recipient of the reply");
   }
 
   // R5: a `PoisonPill` stops `x` from its own queue, which marks nothing
