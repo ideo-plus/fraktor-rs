@@ -18,6 +18,10 @@
 
 mod actor_context;
 mod child_behavior;
+mod erased_actor_context;
+mod erased_context_view;
 
 pub use actor_context::ActorContext;
 pub use child_behavior::ChildBehavior;
+pub use erased_actor_context::ErasedActorContext;
+pub(crate) use erased_context_view::ErasedContextView;

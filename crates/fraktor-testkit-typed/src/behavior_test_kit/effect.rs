@@ -63,3 +63,18 @@ pub enum Effect<T> {
   /// Mirrors `Effect.WatchedWith`.
   WatchedWith(ActorRef<Infallible>, T),
 }
+
+impl<T> Effect<T> {
+  /// Returns this effect with the message it carries mapped by `map`.
+  pub(crate) fn map_message<U>(self, map: impl FnOnce(T) -> U) -> Effect<U> {
+    match self {
+      | Self::NoEffects => Effect::NoEffects,
+      | Self::Spawned(spawned) => Effect::Spawned(spawned),
+      | Self::SpawnedAnonymous(spawned) => Effect::SpawnedAnonymous(spawned),
+      | Self::Stopped(name) => Effect::Stopped(name),
+      | Self::Watched(other) => Effect::Watched(other),
+      | Self::Unwatched(other) => Effect::Unwatched(other),
+      | Self::WatchedWith(other, message) => Effect::WatchedWith(other, map(message)),
+    }
+  }
+}

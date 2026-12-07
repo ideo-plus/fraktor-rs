@@ -230,7 +230,7 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 
 試行の結果を受けて、Lean の検証を main に置き、`.github/workflows/lean-verify.yml`（Lean Verify）で流す。必須の検査（Fraktor CI Gate）には入れない。
 
-- 起動：`bits.rs`、`round_up.rs`、`token_bucket_value.rs`、`fraktor-actor-port` の `time.rs`（`Clock`）、`tools/lean/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
+- 起動：`bits.rs`、`round_up.rs`、`token_bucket_value.rs`、`fraktor-actor-port` の `time.rs`（`Clock`）、選択の値オブジェクト（`actor_ref/` の `actor_uid.rs`・`uid_selector.rs`・`parent_cell.rs`・`single_child.rs`、項目2276）、`tools/lean/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
 - 中身：Charon と Aeneas で Lean を生成し、証明を再生成した Lean に対して `lake build` で確かめる。ブランチに置いた生成物との差分は警告だけにする。続けて、`round_up` の手書きのモデルと Rust の対応の試験を流す。
 
 置く前に決めることの3つは、次のように決めた。

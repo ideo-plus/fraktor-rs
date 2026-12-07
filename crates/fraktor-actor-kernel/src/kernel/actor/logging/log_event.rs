@@ -22,9 +22,9 @@ use crate::kernel::actor::logging::Mdc;
 
 /// The facts that every log event carries.
 ///
-/// Mirrors `org.apache.pekko.event.Logging.LogEvent`. Pekko adds the thread and
-/// the wall-clock time of the creation; the port leaves them out because no
-/// ported test reads them and the kernel does not touch the clock. The kind of
+/// Mirrors `org.apache.pekko.event.Logging.LogEvent`. Like Pekko's, an event
+/// records the wall-clock time and the thread of its creation, which the
+/// execution host gives; a host without them leaves both `None`. The kind of
 /// a cause is reported as its name, which is what
 /// `org.apache.pekko.event.Logging.LogEventWithCause` lets a filter compare.
 pub trait LogEvent {
@@ -59,6 +59,22 @@ pub trait LogEvent {
   /// event's own message. The default is `None`, so an event kind that
   /// carries no cause message answers as it did before.
   fn cause_message(&self) -> Option<&str> {
+    None
+  }
+
+  /// Returns the milliseconds since the Unix epoch this event was made at,
+  /// or `None` when the host has no wall clock.
+  ///
+  /// Mirrors `LogEvent.timestamp`. The default is `None`.
+  fn timestamp(&self) -> Option<i64> {
+    None
+  }
+
+  /// Returns the name of the thread this event was made on, or `None` when
+  /// the host cannot name it.
+  ///
+  /// Mirrors `LogEvent.thread.getName`. The default is `None`.
+  fn thread_name(&self) -> Option<&str> {
     None
   }
   /// Returns the name of the marker this event carries, if any.
