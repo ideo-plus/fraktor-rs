@@ -4289,7 +4289,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典11件のうち7件を移植し、7件とも成功している（#304）。残り4件は未移植で、除外とも作らないとも記録しない。StdOutLogger の3件（log messages to standard output、format timestamp to with system default TimeZone、include the cause message）は、出力の各行が事象の時刻とスレッド名を使うため、壁時計の裁定（項目2132）を待つ。Ticket 3165（LogEvent の直列化）は serialization の移植（#1185）を待つ
+    reason: 原典11件のうち10件を移植し、10件とも成功している（#304）。残り1件の Ticket 3165（LogEvent の直列化）は、serialization の移植（#1185）を待つ。除外とも作らないとも記録しない
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe', 'fish-for-message']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -4298,8 +4298,8 @@ nodes:
     coverage: approx
   cases:
     total: 11
-    ported: 7
-    passing: 7
+    ported: 10
+    passing: 10
     excluded: []
   rust:
     crate: fraktor-actor
