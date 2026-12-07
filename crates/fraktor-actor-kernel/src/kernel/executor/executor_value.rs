@@ -3392,15 +3392,61 @@ impl SharedTables {
 
   /// Takes the dispatchers of `setup`, with the default dispatcher run on
   /// the execution context its `BootstrapSetup` gives, if any (#256).
+  ///
+  /// The default dispatcher is the one an actor that names none runs on: the
+  /// default id, or what an alias of it in the system's `DispatchSettings`
+  /// leads to. The context is registered for that dispatcher (#1630), unless
+  /// it is an alias's target with an executor of its own.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the default dispatcher is a pinned one: the system's own
+  /// actors run on it and do not run pinned yet (#1566), as
+  /// [`Dispatchers::with_pinned`] refuses the default id itself. Panics when
+  /// an alias of the default dispatcher leads to the empty name, which names
+  /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
+  /// `ConfigurationException` when the system starts.
   pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
-    let context =
-      setup.get::<crate::kernel::setup::BootstrapSetup>().and_then(|bootstrap| bootstrap.default_execution_context());
+    let default = self.default_dispatcher_under(&dispatchers);
+    assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
+    let pinned =
+      dispatchers.executor_registrations().iter().any(|registration| registration.pinned && registration.id == default);
+    assert!(!pinned, "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the pinned dispatcher [{default}]");
+    // The dispatcher an alias of the default one leads to keeps an executor
+    // of its own, as Pekko gives the default execution context only to a
+    // dispatcher whose executor is the `default-executor`
+    // (`DefaultExecutorServiceConfigurator`). The default id itself takes the
+    // context over what `Dispatchers` registers for it, as before.
+    let has_executor = default != DEFAULT_DISPATCHER_ID
+      && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
+    let context = setup
+      .get::<crate::kernel::setup::BootstrapSetup>()
+      .and_then(|bootstrap| bootstrap.default_execution_context())
+      .filter(|_| !has_executor);
     if let Some(context) = context {
       let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
-      dispatchers = dispatchers.with_executor(DEFAULT_DISPATCHER_ID, executor, Throughput::new(DEFAULT_THROUGHPUT));
+      dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
     }
     self.set_dispatchers(dispatchers);
+  }
+
+  /// Returns the dispatcher an actor that names none runs on when the system
+  /// has `dispatchers`: the default id, or the dispatcher an alias of it in
+  /// the system's `DispatchSettings` leads to, as
+  /// [`resolve_dispatcher_id_in`](Self::resolve_dispatcher_id_in) resolves
+  /// it once `dispatchers` is installed. An alias that leads nowhere leaves
+  /// the default id, which creation then refuses.
+  fn default_dispatcher_under(&self, dispatchers: &Dispatchers) -> String {
+    self.inner.with(|s| {
+      match s
+        .dispatch_settings
+        .resolve_dispatcher_with_fallback(DEFAULT_DISPATCHER_ID, |target| dispatchers.has_dispatcher(target))
+      {
+        | Ok(Some((resolved, _))) => resolved.to_string(),
+        | Ok(None) | Err(_) => DEFAULT_DISPATCHER_ID.to_string(),
+      }
+    })
   }
 
   /// Returns the dispatcher `id` names, following aliases, with the
@@ -3466,7 +3512,9 @@ impl SharedTables {
       slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
       executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
     }
-    let default_slot = slots.get(DEFAULT_DISPATCHER_ID).map(|(slot, _)| *slot);
+    // The work of no mailbox, such as the user guardian's turns, runs where
+    // an actor that names no dispatcher runs (#1630).
+    let default_slot = slots.get(self.default_dispatcher_under(dispatchers).as_str()).map(|(slot, _)| *slot);
     let ticket_gate = gate.clone();
     let ticket = Box::new(move |slot: usize| -> Ticket {
       let gate = ticket_gate.clone();
