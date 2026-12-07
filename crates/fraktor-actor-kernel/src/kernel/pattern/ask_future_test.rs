@@ -298,14 +298,19 @@ fn a_timeout_beyond_the_clock_range_still_sends_the_question() {
 // when the promise ends (`:663`). These tests hold that behavior whatever runs
 // the deadline.
 
-/// A boundary whose clock may not be read, as `ClocklessBoundary` in
-/// `tests/restart_limit_zero_no_clock.rs`.
+/// A boundary whose clock may not be read once armed, as `ClocklessBoundary`
+/// in `tests/restart_limit_zero_no_clock.rs`. The system's own start reads
+/// the clock once, for its uptime, before the test arms it.
 struct ClocklessBoundary {
   transport: ChannelBoundary,
+  armed: std::sync::atomic::AtomicBool,
 }
 
 impl crate::kernel::executor::ShardBoundary for ClocklessBoundary {
   fn monotonic_time(&self) -> Option<Duration> {
+    if !self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+      return None;
+    }
     panic!("an ask's deadline must not read the boundary's clock");
   }
 
@@ -374,8 +379,10 @@ fn a_watcher_gets_its_notice_at_the_deadline_without_a_drive() {
 
 #[test]
 fn a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock() {
-  let mut system =
-    ActorSystem::new("AskFutureClockless", Arc::new(ClocklessBoundary { transport: ChannelBoundary::new() }));
+  let boundary =
+    Arc::new(ClocklessBoundary { transport: ChannelBoundary::new(), armed: std::sync::atomic::AtomicBool::new(false) });
+  let mut system = ActorSystem::new("AskFutureClockless", boundary.clone());
+  boundary.armed.store(true, std::sync::atomic::Ordering::SeqCst);
   let (_future, _replier, _responder, notices, _started) =
     watched_ask(&mut system, Timeout::new(Duration::from_millis(50)));
 
