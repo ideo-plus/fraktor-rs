@@ -20,10 +20,12 @@ use portable_atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::sync::Arc;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::sync::Weak;
 
 /// Whether a system still hands envelopes to the shard boundary it was
@@ -45,6 +47,7 @@ pub(crate) struct BoundaryGate {
   wait_drivers: Option<Arc<WaitDrivers>>,
   /// The actor tree of the gate's system, where an ask sent through the
   /// gate registers its reply address under `/temp`.
+  #[cfg(feature = "blocking-api")]
   tree: Weak<ActorTree>,
 }
 
@@ -56,17 +59,20 @@ impl BoundaryGate {
       closed,
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      #[cfg(feature = "blocking-api")]
       tree: Weak::new(),
     }
   }
 
   /// The gate, knowing the actor tree of its system.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn with_actor_tree(mut self, tree: Weak<ActorTree>) -> Self {
     self.tree = tree;
     self
   }
 
   /// Returns the actor tree of the gate's system while the system lives.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
     self.tree.upgrade()
   }

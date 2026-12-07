@@ -32,7 +32,12 @@ use crate::kernel::actor_ref::WeakActorRef;
 use crate::kernel::sync::LockCell;
 use fraktor_actor_port::sync::LockFactory;
 
+#[cfg(test)]
+#[path = "live_actors_test.rs"]
+mod tests;
+
 /// The smallest size of the `/temp` table at which a registration sweeps it.
+#[cfg(feature = "blocking-api")]
 const TEMP_SWEEP_MIN: usize = 64;
 
 /// Distinguishes a cell-backed child from a function reference child in the
@@ -181,6 +186,7 @@ struct ActorTreeState {
   /// a reply address that no handle reaches any more can take no reply.
   temp_children: BTreeMap<String, WeakActorRef>,
   /// The size of `temp_children` at which a registration sweeps it next.
+  #[cfg(feature = "blocking-api")]
   temp_sweep_at: usize,
 }
 
@@ -199,6 +205,7 @@ impl ActorTreeState {
   /// Takes out the temporary actors that no handle reaches any more, once
   /// the table has grown to twice its size after the last sweep, so that a
   /// registration costs amortized constant time.
+  #[cfg(feature = "blocking-api")]
   fn release_gone_temp_actors(&mut self) -> Vec<WeakActorRef> {
     if self.temp_children.len() < self.temp_sweep_at {
       return Vec::new();
@@ -303,6 +310,7 @@ impl ActorTree {
   /// only caller.
   ///
   /// [`TempActorRegistration`]: crate::kernel::executor::TempActorRegistration
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn register_temp_actor(&self, name: String, actor: WeakActorRef) {
     let released = self.state.with(|state| {
       let mut released = state.release_gone_temp_actors();
@@ -316,19 +324,13 @@ impl ActorTree {
   ///
   /// Mirrors `LocalActorRefProvider.unregisterTempActor`
   /// (`ActorRefProvider.scala:615-618`).
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn unregister_temp_actor(&self, name: &str, actor: &WeakActorRef) {
     let removed = self.state.with(|state| match state.temp_children.get(name) {
       | Some(registered) if registered.same_actor(actor) => state.temp_children.remove(name),
       | _ => None,
     });
     drop(removed);
-  }
-
-  /// Returns how many temporary actors the table under `/temp` holds,
-  /// reachable or not.
-  #[cfg(test)]
-  pub(crate) fn temp_actor_count(&self) -> usize {
-    self.state.with(|state| state.temp_children.len())
   }
 
   /// Returns the temporary actor `name` under `/temp`, if it is registered

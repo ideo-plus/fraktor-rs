@@ -30,6 +30,7 @@ use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBou
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+#[cfg(feature = "blocking-api")]
 use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
@@ -644,6 +645,7 @@ impl ActorRef {
   /// (`pattern/AskSupport.scala` L598-599). A handle reaches it as it reaches
   /// [`Self::wait_drivers`]; a handle to its own boundary, or to a mailbox
   /// whose system is gone, has none.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.actor_tree()),

@@ -26,9 +26,11 @@ use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::executor::ActorTree;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::LockCell;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::sync::Weak;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::WakeSignal;
@@ -54,6 +56,7 @@ pub(crate) struct ManualExecutor<C> {
   wait_drivers: Option<Arc<WaitDrivers>>,
   /// The actor tree of the system, where an ask to an actor of the system
   /// registers its reply address under `/temp`.
+  #[cfg(feature = "blocking-api")]
   tree: Weak<ActorTree>,
 }
 
@@ -70,11 +73,13 @@ impl<C: MailboxCell> ManualExecutor<C> {
       pending_dwms: AtomicUsize::new(0),
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      #[cfg(feature = "blocking-api")]
       tree: Weak::new(),
     }
   }
 
   /// The dispatcher, knowing the actor tree of its system.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn with_actor_tree(mut self, tree: Weak<ActorTree>) -> Self {
     self.tree = tree;
     self
@@ -82,6 +87,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
 
   /// Returns the actor tree of the dispatcher's system while the system
   /// lives.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
     self.tree.upgrade()
   }

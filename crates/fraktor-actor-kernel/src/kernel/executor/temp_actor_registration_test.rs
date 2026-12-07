@@ -19,7 +19,6 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use super::TempActorRegistration;
 use crate::kernel::actor_path::ActorPath;
@@ -86,25 +85,6 @@ fn the_table_does_not_keep_a_registered_address_alive() {
 
   assert!(boundary.upgrade().is_none(), "the table keeps the address's boundary alive");
   assert_eq!(tree.temp_actor("ask$1"), None);
-}
-
-#[test]
-fn a_registration_sweeps_the_addresses_no_handle_reaches() {
-  let tree = tree();
-  let registrations: Vec<TempActorRegistration> = (0..200)
-    .map(|n| {
-      let name = format!("ask${n}");
-      let (actor, _) = address(&name);
-      TempActorRegistration::register(&tree, name, &actor)
-    })
-    .collect();
-  assert!(tree.temp_actor_count() < 200, "the table keeps {} unreachable addresses", tree.temp_actor_count());
-
-  let (alive, _) = address("alive");
-  let _alive = TempActorRegistration::register(&tree, String::from("alive"), &alive);
-
-  assert_eq!(tree.temp_actor("alive"), Some(alive));
-  drop(registrations);
 }
 
 #[test]

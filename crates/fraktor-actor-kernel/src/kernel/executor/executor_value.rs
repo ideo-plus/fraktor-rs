@@ -1484,9 +1484,9 @@ impl Executor {
     let routes_closed = Arc::new(AtomicBool::new(false));
     let termination = TerminationFuture::new();
     let tree = Arc::new(ActorTree::new(&SpinLockFactory));
-    let gate = BoundaryGate::new(Arc::clone(&routes_closed)).with_actor_tree(Arc::downgrade(&tree));
+    let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_actor_tree(Arc::downgrade(&tree));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1501,10 +1501,11 @@ impl Executor {
       .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
-    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_actor_tree(Arc::downgrade(&tree));
+    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
     #[cfg(feature = "blocking-api")]
-    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let manual =
+      manual.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_actor_tree(Arc::downgrade(&tree));
     let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
@@ -8517,6 +8518,7 @@ impl SharedTables {
   }
 
   /// Returns the actor tree of this system.
+  #[cfg(feature = "blocking-api")]
   pub(crate) fn actor_tree(&self) -> Arc<ActorTree> {
     Arc::clone(&self.tree)
   }
@@ -8524,9 +8526,10 @@ impl SharedTables {
   /// Returns the gate a handle checks before it posts to the boundary the
   /// system was created with.
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
-    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed)).with_actor_tree(Arc::downgrade(&self.tree));
+    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_actor_tree(Arc::downgrade(&self.tree));
     gate
   }
 
