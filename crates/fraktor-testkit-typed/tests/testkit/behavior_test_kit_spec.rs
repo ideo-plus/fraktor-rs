@@ -21,22 +21,25 @@
 use std::{
   convert::Infallible,
   panic::{self, AssertUnwindSafe},
-  sync::OnceLock,
+  sync::{Arc, OnceLock},
+  time::Duration,
 };
 
+use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal, Terminated},
   logging::LogLevel,
+  timer::{TimerKey, TimerMode},
 };
 use fraktor_testkit_typed::behavior_test_kit::{
-  BehaviorTestKit, CapturedLogEvent, Effect, Spawned, SpawnedAnonymous, TestInbox,
+  BehaviorTestKit, CapturedLogEvent, Effect, Scheduled, Spawned, SpawnedAnonymous, TestInbox, TimerScheduled,
 };
 
 /// The commands of the original `Parent` that the typed context supports so
-/// far: spawning, stopping, watching children (#1333) and logging (#1336). The
-/// others come with the context operations they need (#1334, #1335, #1337,
-/// #1338, #1363).
+/// far: spawning, stopping, watching children (#1333), timers and
+/// `schedule_once` (#1335), and logging (#1336). The others come with the
+/// context operations they need (#1334, #1337, #1338, #1363).
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
   SpawnChild,
@@ -51,65 +54,102 @@ enum Command {
   /// The original replies with `Done`; `()` plays its part.
   KillSession(ActorRef<String>, ActorRef<()>),
   Log(String),
+  Schedule {
+    key: TimerKey,
+    delay: Duration,
+    mode: TimerMode,
+    cmd: Box<Command>,
+  },
+  CancelSchedule(TimerKey),
+  IsTimerActive(TimerKey, ActorRef<bool>),
+  ScheduleOnce {
+    delay: Duration,
+    target: ActorRef<String>,
+    message: String,
+    reply_to: ActorRef<Arc<dyn Cancellable>>,
+  },
 }
 
-/// The original `Parent.init` without `Behaviors.withTimers` (#1335), with the
-/// commands of [`Command`] and the `Terminated` signal handler (#1336). The
+/// The original `Parent.init` wrapped in `Behaviors::with_timers` (#1335), with
+/// the commands of [`Command`] and the `Terminated` signal handler (#1336). The
 /// original fails on a command it does not expect, such as spawning no
 /// children.
 fn parent_init() -> Behavior<Command> {
-  Behaviors::receive_with_signal(
-    |context, command: Command| {
-      match command {
-        | Command::SpawnChild => {
-          context.spawn(child_initial(), "child");
-        },
-        | Command::SpawnChildren(number_of_children) if number_of_children > 0 => {
-          for index in 0..number_of_children {
-            context.spawn(child_initial(), &format!("child{index}"));
-          }
-        },
-        | Command::SpawnAnonymous(number_of_children) if number_of_children > 0 => {
-          for _ in 0..number_of_children {
-            context.spawn_anonymous(child_initial());
-          }
-        },
-        | Command::StopChild(child) => context.stop(&child),
-        | Command::SpawnAndWatchUnwatch(name) => {
-          let child = context.spawn(child_initial(), &name);
-          context.watch(&child);
-          context.unwatch(&child);
-        },
-        | Command::SpawnAndWatchWith(ref name) => {
-          let child = context.spawn(child_initial(), name);
-          context.watch_with(&child, command.clone());
-        },
-        | Command::SpawnSession(reply_to, session_handler) => {
-          let session = context.spawn_anonymous(Behaviors::receive_message(move |message: String| {
-            session_handler.tell(message);
-            Behaviors::same()
-          }));
-          reply_to.tell(session);
-        },
-        | Command::KillSession(session, reply_to) => {
-          context.stop(&session);
-          reply_to.tell(());
-        },
-        | Command::Log(what) => {
-          context.log().info(&what);
-        },
-        | unexpected => panic!("Unexpected command: {unexpected:?}"),
-      }
-      Behaviors::same()
-    },
-    |context, signal| match signal {
-      | Signal::Terminated(_) | Signal::ChildFailed(_) => {
-        context.log().debug("Terminated");
+  Behaviors::with_timers(|timers| {
+    Behaviors::receive_with_signal(
+      move |context, command: Command| {
+        match command {
+          | Command::SpawnChild => {
+            context.spawn(child_initial(), "child");
+          },
+          | Command::SpawnChildren(number_of_children) if number_of_children > 0 => {
+            for index in 0..number_of_children {
+              context.spawn(child_initial(), &format!("child{index}"));
+            }
+          },
+          | Command::SpawnAnonymous(number_of_children) if number_of_children > 0 => {
+            for _ in 0..number_of_children {
+              context.spawn_anonymous(child_initial());
+            }
+          },
+          | Command::StopChild(child) => context.stop(&child),
+          | Command::SpawnAndWatchUnwatch(name) => {
+            let child = context.spawn(child_initial(), &name);
+            context.watch(&child);
+            context.unwatch(&child);
+          },
+          | Command::SpawnAndWatchWith(ref name) => {
+            let child = context.spawn(child_initial(), name);
+            context.watch_with(&child, command.clone());
+          },
+          | Command::SpawnSession(reply_to, session_handler) => {
+            let session = context.spawn_anonymous(Behaviors::receive_message(move |message: String| {
+              session_handler.tell(message);
+              Behaviors::same()
+            }));
+            reply_to.tell(session);
+          },
+          | Command::KillSession(session, reply_to) => {
+            context.stop(&session);
+            reply_to.tell(());
+          },
+          | Command::Log(what) => {
+            context.log().info(&what);
+          },
+          | Command::Schedule { key, delay, mode, cmd } => match mode {
+            | TimerMode::SingleMode => timers.start_single_timer(key, *cmd, delay),
+            | TimerMode::FixedDelayMode => timers.start_timer_with_fixed_delay_with_initial(key, *cmd, delay, delay),
+            | TimerMode::FixedDelayModeWithInitialDelay(initial_delay) => {
+              timers.start_timer_with_fixed_delay_with_initial(key, *cmd, initial_delay, delay);
+            },
+            | TimerMode::FixedRateMode => timers.start_timer_at_fixed_rate_with_initial(key, *cmd, delay, delay),
+            | TimerMode::FixedRateModeWithInitialDelay(initial_delay) => {
+              timers.start_timer_at_fixed_rate_with_initial(key, *cmd, initial_delay, delay);
+            },
+          },
+          | Command::CancelSchedule(key) => {
+            timers.cancel(key);
+          },
+          | Command::IsTimerActive(key, reply_to) => {
+            reply_to.tell(timers.is_timer_active(key));
+          },
+          | Command::ScheduleOnce { delay, target, message, reply_to } => {
+            let cancellable = context.schedule_once(delay, &target, message);
+            reply_to.tell(cancellable);
+          },
+          | unexpected => panic!("Unexpected command: {unexpected:?}"),
+        }
         Behaviors::same()
       },
-      | _ => Behaviors::unhandled(),
-    },
-  )
+      |context, signal| match signal {
+        | Signal::Terminated(_) | Signal::ChildFailed(_) => {
+          context.log().debug("Terminated");
+          Behaviors::same()
+        },
+        | _ => Behaviors::unhandled(),
+      },
+    )
+  })
 }
 
 /// The original `Child.Action`, a sealed trait with no case.
@@ -380,4 +420,157 @@ fn stubbed_actor_context_must_propagate_child_start_panic_on_spawn() {
   let payload =
     result.expect_err("child start panic must fail the parent's spawn immediately (StubbedActorContext.scala:121-129)");
   assert!(panic_message(payload.as_ref()).contains("child setup boom"));
+}
+
+// "timer support" must "schedule and cancel timers".
+#[test]
+fn timer_support_must_schedule_and_cancel_timers() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+
+  testkit.run_ask(|reply_to| Command::IsTimerActive(TimerKey::from("abc"), reply_to)).expect_reply(false);
+
+  testkit.run(Command::Schedule {
+    key: TimerKey::from("abc"),
+    delay: Duration::from_secs(42),
+    mode: TimerMode::SingleMode,
+    cmd: Box::new(Command::SpawnChild),
+  });
+  let duration = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(scheduled)
+      if scheduled.key() == &TimerKey::from("abc")
+        && scheduled.msg() == &Command::SpawnChild
+        && scheduled.mode() == TimerMode::SingleMode
+        && !scheduled.overriding() =>
+    {
+      Some(scheduled.delay())
+    },
+    | _ => None,
+  });
+  assert_eq!(duration, Duration::from_secs(42));
+
+  testkit.run_ask(|reply_to| Command::IsTimerActive(TimerKey::from("abc"), reply_to)).expect_reply(true);
+
+  testkit.run(Command::CancelSchedule(TimerKey::from("abc")));
+  let cancelled_key = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerCancelled(key) => Some(key.clone()),
+    | _ => None,
+  });
+  assert_eq!(cancelled_key, TimerKey::from("abc"));
+
+  testkit.run_ask(|reply_to| Command::IsTimerActive(TimerKey::from("abc"), reply_to)).expect_reply(false);
+}
+
+// "timer support" must "schedule and fire timers".
+#[test]
+fn timer_support_must_schedule_and_fire_timers() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::Schedule {
+    key: TimerKey::from("abc"),
+    delay: Duration::from_secs(42),
+    mode: TimerMode::SingleMode,
+    cmd: Box::new(Command::SpawnChild),
+  });
+  let scheduled = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(scheduled)
+      if scheduled.key() == &TimerKey::from("abc")
+        && scheduled.msg() == &Command::SpawnChild
+        && scheduled.mode() == TimerMode::SingleMode
+        && !scheduled.overriding() =>
+    {
+      Some(scheduled.clone())
+    },
+    | _ => None,
+  });
+  assert_eq!(scheduled.delay(), Duration::from_secs(42));
+
+  scheduled.send();
+  testkit.run_one();
+  testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Spawned(spawned) if spawned.child_name() == "child" => Some(()),
+    | _ => None,
+  });
+
+  // no effect since the timer's mode was single, hence removed after fired
+  scheduled.send();
+  assert!(!testkit.self_inbox().has_messages());
+}
+
+// "timer support" must "schedule and fire timers multiple times".
+#[test]
+fn timer_support_must_schedule_and_fire_timers_multiple_times() {
+  let delay = Duration::from_secs(42);
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::Schedule {
+    key: TimerKey::from("abc"),
+    delay,
+    mode: TimerMode::FixedRateMode,
+    cmd: Box::new(Command::SpawnChild),
+  });
+  let scheduled = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(scheduled)
+      if scheduled.key() == &TimerKey::from("abc")
+        && scheduled.msg() == &Command::SpawnChild
+        && scheduled.mode() == TimerMode::FixedRateModeWithInitialDelay(delay)
+        && !scheduled.overriding() =>
+    {
+      Some(scheduled.clone())
+    },
+    | _ => None,
+  });
+  assert_eq!(scheduled.delay(), delay);
+
+  scheduled.send();
+  testkit.run_one();
+  let child = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Spawned(spawned) if spawned.child_name() == "child" => spawned.child_ref().cloned(),
+    | _ => None,
+  });
+
+  testkit.run(Command::StopChild(child));
+  testkit.expect_effect(&Effect::Stopped("child".to_owned()));
+
+  // when scheduling with fixed rate the timer remains scheduled
+  scheduled.send();
+  testkit.run_one();
+  testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Spawned(spawned) if spawned.child_name() == "child" => Some(()),
+    | _ => None,
+  });
+
+  testkit.run(Command::CancelSchedule(TimerKey::from("abc")));
+  testkit.expect_effect(&Effect::TimerCancelled(TimerKey::from("abc")));
+}
+
+// "BehaviorTestKit's scheduleOnce" must "return a Cancellable that follows the Cancellable contract".
+#[test]
+fn behavior_test_kit_schedule_once_must_return_a_cancellable_that_follows_the_cancellable_contract() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  let target = TestInbox::<String>::named("target");
+  let reply_to = TestInbox::<Arc<dyn Cancellable>>::named("cancellable");
+  let delay = Duration::from_secs(42);
+
+  testkit.run(Command::ScheduleOnce {
+    delay,
+    target: target.actor_ref().clone(),
+    message: "hello".to_owned(),
+    reply_to: reply_to.actor_ref().clone(),
+  });
+
+  testkit.expect_effect_matching(|effect| match effect {
+    | Effect::Scheduled(scheduled)
+      if scheduled.delay() == delay && scheduled.message_ref::<String>().map(String::as_str) == Some("hello") =>
+    {
+      Some(())
+    },
+    | _ => None,
+  });
+
+  let cancellable = reply_to.receive_message();
+  assert!(!cancellable.is_cancelled());
+
+  assert!(cancellable.cancel());
+  assert!(cancellable.is_cancelled());
+
+  assert!(!cancellable.cancel());
+  assert!(cancellable.is_cancelled());
 }

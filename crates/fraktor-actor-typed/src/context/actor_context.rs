@@ -16,10 +16,18 @@
 
 //! The context of a typed actor.
 
-use alloc::{boxed::Box, vec::Vec};
-use core::{any::Any, convert::Infallible};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::{any::Any, convert::Infallible, time::Duration};
 
-use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior, logging::ActorLogger};
+use fraktor_actor_kernel::kernel::scheduler::Cancellable;
+
+use crate::{
+  actor_ref::ActorRef,
+  behavior::Behavior,
+  context::ChildBehavior,
+  logging::ActorLogger,
+  timer::TimerScheduler,
+};
 
 /// What a behavior can ask of the actor that runs it.
 ///
@@ -150,6 +158,24 @@ pub trait ActorContext<T: 'static> {
   /// Forgets the behavior [`keep_behavior_on_failure`](Self::keep_behavior_on_failure)
   /// kept.
   fn forget_behavior_on_failure(&mut self) {}
+
+  /// Returns a [`TimerScheduler`] for this actor.
+  ///
+  /// Mirrors `ActorContextImpl.mkTimer`, called by
+  /// [`Behaviors::with_timers`](crate::behavior::Behaviors::with_timers).
+  fn timer_scheduler(&mut self) -> TimerScheduler<T>
+  where
+    T: Clone + Send + Sync;
+
+  /// Schedules `message` to be sent to `target` after `delay`.
+  ///
+  /// Behaviors call [`schedule_once`](#method.schedule_once).
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable>;
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {
@@ -208,5 +234,18 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     T: PartialEq,
   {
     self.watch_ref_with(&other.to_nothing(), message);
+  }
+
+  /// Schedules `message` to be sent to `target` after `delay` and returns a
+  /// [`Cancellable`] handle.
+  ///
+  /// Mirrors `ActorContext.scheduleOnce`.
+  pub fn schedule_once<U: Send + Sync + 'static>(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<U>,
+    message: U,
+  ) -> Arc<dyn Cancellable> {
+    self.schedule_once_erased(delay, &target.to_nothing(), Arc::new(message))
   }
 }

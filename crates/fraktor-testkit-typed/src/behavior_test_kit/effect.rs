@@ -18,9 +18,11 @@
 
 use std::convert::Infallible;
 
-use fraktor_actor_typed::actor_ref::ActorRef;
+use fraktor_actor_typed::{actor_ref::ActorRef, timer::TimerKey};
 
-use crate::behavior_test_kit::{spawned::Spawned, spawned_anonymous::SpawnedAnonymous};
+use crate::behavior_test_kit::{
+  scheduled::Scheduled, spawned::Spawned, spawned_anonymous::SpawnedAnonymous, timer_scheduled::TimerScheduled,
+};
 
 /// Something observable a behavior did through its context, which a
 /// [`BehaviorTestKit`](crate::behavior_test_kit::BehaviorTestKit) records for
@@ -31,7 +33,7 @@ use crate::behavior_test_kit::{spawned::Spawned, spawned_anonymous::SpawnedAnony
 /// message adapters, asks, timers and receive timeouts come with the context
 /// operations that cause them (#1334, #1335).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Effect<T> {
+pub enum Effect<T: 'static> {
   /// The behavior did nothing observable.
   ///
   /// Mirrors `Effect.NoEffects`, which a test expects in place of an effect
@@ -62,11 +64,23 @@ pub enum Effect<T> {
   ///
   /// Mirrors `Effect.WatchedWith`.
   WatchedWith(ActorRef<Infallible>, T),
+  /// The behavior scheduled a one-shot message through `schedule_once`.
+  ///
+  /// Mirrors `Effect.Scheduled`.
+  Scheduled(Scheduled),
+  /// The behavior started a timer through `TimerScheduler`.
+  ///
+  /// Mirrors `Effect.TimerScheduled`.
+  TimerScheduled(TimerScheduled<T>),
+  /// The behavior cancelled an active timer through `TimerScheduler`.
+  ///
+  /// Mirrors `Effect.TimerCancelled`.
+  TimerCancelled(TimerKey),
 }
 
-impl<T> Effect<T> {
+impl<T: 'static> Effect<T> {
   /// Returns this effect with the message it carries mapped by `map`.
-  pub(crate) fn map_message<U>(self, map: impl FnOnce(T) -> U) -> Effect<U> {
+  pub(crate) fn map_message<U: 'static>(self, map: impl FnOnce(T) -> U) -> Effect<U> {
     match self {
       | Self::NoEffects => Effect::NoEffects,
       | Self::Spawned(spawned) => Effect::Spawned(spawned),
@@ -75,6 +89,9 @@ impl<T> Effect<T> {
       | Self::Watched(other) => Effect::Watched(other),
       | Self::Unwatched(other) => Effect::Unwatched(other),
       | Self::WatchedWith(other, message) => Effect::WatchedWith(other, map(message)),
+      | Self::Scheduled(scheduled) => Effect::Scheduled(scheduled),
+      | Self::TimerScheduled(timer) => Effect::TimerScheduled(timer.map_message(map)),
+      | Self::TimerCancelled(key) => Effect::TimerCancelled(key),
     }
   }
 }

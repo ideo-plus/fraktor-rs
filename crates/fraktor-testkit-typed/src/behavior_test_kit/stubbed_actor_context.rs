@@ -22,17 +22,20 @@ use std::{
   convert::Infallible,
   sync::{Arc, Mutex, PoisonError},
   thread::{self, ThreadId},
+  time::Duration,
 };
 
 use fraktor_actor_kernel::kernel::{
   actor_path::{ActorPath, RootActorPath},
   address::Address,
+  scheduler::Cancellable,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{ActorContext, ChildBehavior},
   logging::ActorLogger,
+  timer::TimerScheduler,
 };
 
 use crate::behavior_test_kit::{
@@ -40,10 +43,13 @@ use crate::behavior_test_kit::{
   behavior_test_kit_value::BehaviorTestKit,
   captured_log_event::CapturedLogEvent,
   effect::Effect,
+  scheduled::Scheduled,
   spawned::Spawned,
   spawned_anonymous::SpawnedAnonymous,
+  stubbed_cancellable::StubbedCancellable,
   stubbed_child::StubbedChild,
   stubbed_logger::StubbedLogger,
+  stubbed_timer_scheduler::StubbedTimerScheduler,
   test_inbox::{next_uid, TestInbox},
 };
 
@@ -58,7 +64,7 @@ pub struct StubbedActorContext<T: 'static> {
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
-  effects: VecDeque<Effect<T>>,
+  effects: Arc<Mutex<VecDeque<Effect<T>>>>,
   children: BTreeMap<String, StubbedChild>,
   anonymous_children: u64,
   logger: StubbedLogger,
@@ -89,7 +95,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       dead_letters,
       current: None,
       unhandled: Vec::new(),
-      effects: VecDeque::new(),
+      effects: Arc::new(Mutex::new(VecDeque::new())),
       children: BTreeMap::new(),
       anonymous_children: 0,
       logger: StubbedLogger::new(),
@@ -202,12 +208,16 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Takes the oldest recorded effect out of the record.
   pub(crate) fn poll_effect(&mut self) -> Option<Effect<T>> {
-    self.effects.pop_front()
+    self.effects.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
   }
 
   /// Returns whether an effect is recorded and not taken yet.
   pub(crate) fn has_effects(&self) -> bool {
-    !self.effects.is_empty()
+    !self.effects.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+  }
+
+  fn push_effect(&self, effect: Effect<T>) {
+    self.effects.lock().unwrap_or_else(PoisonError::into_inner).push_back(effect);
   }
 
   /// Returns the inbox of `child`, a child this context spawned.
@@ -265,7 +275,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   ///
   /// A child that starts records its `watchWith` with the message boxed.
   pub(crate) fn record_watched_with(&mut self, other: &ActorRef<Infallible>, message: T) {
-    self.effects.push_back(Effect::WatchedWith(other.clone(), message));
+    self.push_effect(Effect::WatchedWith(other.clone(), message));
   }
 
   fn next_anonymous_name(&mut self) -> String {
@@ -292,9 +302,13 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       | Ok(message) => *message,
       | Err(_) => panic!("{:?} does not take messages of {}", self_inbox.actor_ref(), type_name::<U>()),
     };
+    let effects = {
+      let mut guard = self.effects.lock().unwrap_or_else(PoisonError::into_inner);
+      guard.drain(..).map(|effect| effect.map_message(&typed)).collect()
+    };
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
-      effects: self.effects.into_iter().map(|effect| effect.map_message(typed)).collect(),
+      effects: Arc::new(Mutex::new(effects)),
       self_inbox,
       dead_letters,
       current: None,
@@ -361,12 +375,12 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
       | Some(_) => Effect::Spawned(Spawned::of(behavior, &child_name, actor_ref.to_nothing())),
       | None => Effect::SpawnedAnonymous(SpawnedAnonymous::of(behavior, actor_ref.to_nothing())),
     };
-    self.effects.push_back(effect);
+    self.push_effect(effect);
     actor_ref
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
-    self.effects.push_back(Effect::Stopped(child.path().name().to_owned()));
+    self.push_effect(Effect::Stopped(child.path().name().to_owned()));
     let own = self.self_inbox.actor_ref();
     if child.path().parent() != *own.path() {
       panic!(
@@ -378,18 +392,18 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   }
 
   fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
-    self.effects.push_back(Effect::Watched(other.clone()));
+    self.push_effect(Effect::Watched(other.clone()));
   }
 
   fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
-    self.effects.push_back(Effect::Unwatched(other.clone()));
+    self.push_effect(Effect::Unwatched(other.clone()));
   }
 
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
   where
     T: PartialEq,
   {
-    self.effects.push_back(Effect::WatchedWith(other.clone(), message));
+    self.push_effect(Effect::WatchedWith(other.clone(), message));
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -399,5 +413,25 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn set_logger_name(&mut self, _name: &str) {
     self.check_current_actor_thread();
+  }
+
+  fn timer_scheduler(&mut self) -> TimerScheduler<T>
+  where
+    T: Clone + Send + Sync,
+  {
+    TimerScheduler::new(Arc::new(StubbedTimerScheduler::new(
+      self.self_inbox.actor_ref().clone(),
+      Arc::clone(&self.effects),
+    )))
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable> {
+    self.push_effect(Effect::Scheduled(Scheduled::new(delay, target.clone(), message)));
+    Arc::new(StubbedCancellable::new())
   }
 }

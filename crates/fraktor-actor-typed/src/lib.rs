@@ -33,3 +33,4 @@ pub mod event;
 pub mod logging;
 pub mod stash;
 pub mod system;
+pub mod timer;

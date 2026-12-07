@@ -131,7 +131,6 @@ impl From<String> for TimerKey { ... }
 // 1. BehaviorTestKitSpec.scala:456
 // "timer support" must "schedule and cancel timers"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1335"]
 fn timer_support_must_schedule_and_cancel_timers() {
   let mut testkit = BehaviorTestKit::new(parent_init());
 
@@ -169,7 +168,6 @@ fn timer_support_must_schedule_and_cancel_timers() {
 // 2. BehaviorTestKitSpec.scala:483
 // "timer support" must "schedule and fire timers"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1335"]
 fn timer_support_must_schedule_and_fire_timers() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   testkit.run(Command::ScheduleCommand {
@@ -204,7 +202,6 @@ fn timer_support_must_schedule_and_fire_timers() {
 // 3. BehaviorTestKitSpec.scala:506
 // "timer support" must "schedule and fire timers multiple times"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1335"]
 fn timer_support_must_schedule_and_fire_timers_multiple_times() {
   let delay = Duration::from_secs(42);
   let mut testkit = BehaviorTestKit::new(parent_init());
@@ -250,7 +247,6 @@ fn timer_support_must_schedule_and_fire_timers_multiple_times() {
 // 4. BehaviorTestKitSpec.scala:543
 // "BehaviorTestKit's scheduleOnce" must "return a Cancellable that follows the Cancellable contract"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1335"]
 fn behavior_test_kit_schedule_once_must_return_a_cancellable_that_follows_the_cancellable_contract() {
   let mut testkit = BehaviorTestKit::new(parent_init());
   let target = TestInbox::<String>::named("target");

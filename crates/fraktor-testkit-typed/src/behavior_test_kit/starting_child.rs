@@ -16,9 +16,9 @@
 
 //! A child of a stubbed actor context while its behavior starts.
 
-use std::{any::Any, convert::Infallible};
+use std::{any::Any, convert::Infallible, sync::Arc, time::Duration};
 
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::{actor_path::ActorPath, scheduler::Cancellable};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
@@ -133,5 +133,14 @@ impl ErasedActorContext for StartingChild {
 
   fn set_logger_name(&mut self, name: &str) {
     self.context.set_logger_name(name);
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable> {
+    self.context.schedule_once_erased(delay, target, message)
   }
 }
