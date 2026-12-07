@@ -477,6 +477,27 @@ module execution_permit {
 
   action stepPublicationWithoutReuse = stepPublicationWith(1, false)
 
+  // A system with a pool, for the fixed replay of a calling-thread run that
+  // sleeps. The pick keeps the name the replay reads.
+  action initPooledOne = {
+    nondet pool = Set(Set(1)).oneOf()
+    initWith(pool)
+  }
+
+  // Thread 1's calling-thread run takes the permit of the pooled system 1,
+  // thread 2 waits for it, and thread 1 sleeps: the run holds that one
+  // permit, so the sleep hands it to thread 2 (#259). Random traces rarely
+  // reach this order; the replay of this step fixes it.
+  action stepCallingThreadSleep = {
+    nondet t = Set(if (last == TAKEN) 2 else 1).oneOf()
+    nondet s = Set(1).oneOf()
+    any {
+      all { last == 0, callCallingThread(t, s) },
+      all { last == TAKEN, call(t, s) },
+      all { last == WAITING, sleep(t) },
+    }
+  }
+
   action step = {
     nondet t = threads.oneOf()
     nondet s = systems.oneOf()
@@ -695,6 +716,16 @@ module execution_permit {
       .then(call(1, 1))
       .then(leave(2))
       .expect(owner.get(1) == 1 and ctOwner.get(1) == 0 and last == HANDED and invariant)
+
+  // A calling-thread run on a system with a pool holds one permit, so it
+  // gives it to the waiter when it sleeps (#259).
+  run aCallingThreadRunThatSleepsHandsThePermitOverTest =
+    initPooledOne
+      .then(stepCallingThreadSleep)
+      .then(stepCallingThreadSleep)
+      .expect(last == WAITING and waiting.get(2) == 1)
+      .then(stepCallingThreadSleep)
+      .expect(owner.get(1) == 2 and sleeping.get(1) == 1 and invariant)
 
   // A calling-thread run finds the permit held by another thread: it takes
   // nothing (#1831).

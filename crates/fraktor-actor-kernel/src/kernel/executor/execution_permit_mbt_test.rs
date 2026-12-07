@@ -671,8 +671,15 @@ impl Driver for PermitDriver {
   type State = PermitState;
 
   fn step(&mut self, step: &Step) -> Result {
-    match step.action_taken.as_str() {
-      | "init" => {
+    // Only an initial state picks `pool`. Quint labels it `step` in a trace
+    // that follows one whose last state had no action enabled (a mutant that
+    // keeps a permit owned can end so), so the pick names it here.
+    let action = match step.action_taken.as_str() {
+      | "step" if pick_value::<BTreeSet<i64>>(step, "pool").is_ok() => "init",
+      | action => action,
+    };
+    match action {
+      | "init" | "initPooledOne" => {
         self.stop()?;
         let pool: BTreeSet<i64> = pick_value(step, "pool")?;
         self.gates = new_gates(&pool, &self.pause);
@@ -761,12 +768,16 @@ fn execution_permit_mbt() {
 }
 
 fn publication_replay(step: &str) -> Config<RunConfig> {
+  fixed_replay(None, step)
+}
+
+fn fixed_replay(init: Option<&str>, step: &str) -> Config<RunConfig> {
   Config {
     test_name: step.to_string(),
     gen_config: RunConfig {
       spec: SPEC.to_string(),
       main: None,
-      init: None,
+      init: init.map(str::to_string),
       step: Some(step.to_string()),
       max_samples: Some(1),
       max_steps: Some(3),
@@ -782,6 +793,18 @@ fn publication_second_lend_matches_quint() {
     if let Err(error) = run_test(PermitDriver::default(), publication_replay(step)) {
       panic!("{step}: {error:#}");
     }
+  }
+}
+
+// A calling-thread run that sleeps on a system with a pool hands the permit
+// to the thread that waits for it: random traces rarely reach this order, and
+// a run whose mark counted a second hold kept the permit here (#259).
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn calling_thread_run_sleep_matches_quint() {
+  let step = "stepCallingThreadSleep";
+  if let Err(error) = run_test(PermitDriver::default(), fixed_replay(Some("initPooledOne"), step)) {
+    panic!("{step}: {error:#}");
   }
 }
 
@@ -821,8 +844,9 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // A same-thread call into a held system is refused, as before #688.
       Mutant {
         name: "refuses-reentry",
-        from: "if (held(t, s)) all {\n      push(t, s, false),",
-        to: "if (false) all {\n      push(t, s, false),",
+        // Only `callWith`: `callCallingThread` reuses a held permit too.
+        from: "ctOwner' = ctOwner,\n    if (held(t, s)) all {\n      push(t, s, false),",
+        to: "ctOwner' = ctOwner,\n    if (false) all {\n      push(t, s, false),",
         differs: |model, rust| model.last != rust.last,
       },
       // An unwind gives back no permit.

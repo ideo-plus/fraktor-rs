@@ -235,3 +235,74 @@ fn a_call_that_reuses_the_permit_sleeps_holding_it() {
   wake.send(()).unwrap();
   sleeper.join().unwrap();
 }
+
+#[test]
+fn a_calling_thread_run_that_sleeps_gives_the_permit_to_a_waiter() {
+  // One calling-thread run holds one permit (`ctOwner` in
+  // `execution_permit.qnt`): its mark must not count as a second hold, or
+  // the sleep keeps the permit while another thread waits for it (#259).
+  let gate = waiting_gate();
+  let (asleep, sleeping) = mpsc::channel();
+  let (wake, woken) = mpsc::channel::<()>();
+  let order = Arc::new(Mutex::new(Vec::new()));
+  let sleeper = {
+    let gate = Arc::clone(&gate);
+    let order = Arc::clone(&order);
+    thread::spawn(move || {
+      Executor::try_lend_calling_thread(&gate, |_| {
+        gate.sleep_released(|| {
+          asleep.send(()).unwrap();
+          woken.recv_timeout(WAIT).unwrap();
+        });
+        order.lock().unwrap().push("calling-thread run after its sleep");
+      })
+      .expect("the calling-thread run took the free permit");
+    })
+  };
+  sleeping.recv_timeout(WAIT).unwrap();
+
+  Executor::lend(&gate, |_| order.lock().unwrap().push("another thread while the run sleeps"));
+  wake.send(()).unwrap();
+  sleeper.join().unwrap();
+
+  assert_eq!(*order.lock().unwrap(), vec!["another thread while the run sleeps", "calling-thread run after its sleep"]);
+}
+
+#[test]
+fn a_driver_keeps_waiting_while_calling_thread_runs_follow_each_other() {
+  // A driver that waited for one calling-thread run must keep waiting when
+  // the next run takes the permit before it does, instead of panicking with
+  // "already borrowed" (#259).
+  let gate = Arc::new(GatedExecutor::new(executor()));
+  let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let runner = {
+    let gate = Arc::clone(&gate);
+    let stop = Arc::clone(&stop);
+    thread::spawn(move || {
+      while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        drop(Executor::try_lend_calling_thread(&gate, |_| core::hint::spin_loop()));
+      }
+    })
+  };
+  await_calling_thread_run(&gate);
+
+  let driven = catch_unwind(AssertUnwindSafe(|| {
+    for _ in 0..200_000 {
+      drop(gate.take_permit());
+    }
+  }));
+  stop.store(true, std::sync::atomic::Ordering::Release);
+  runner.join().unwrap();
+
+  assert!(driven.is_ok(), "a driver panicked between two calling-thread runs");
+  assert_eq!(gate.waiter_count(), 0);
+}
+
+/// Waits until a calling-thread run on another thread marks `gate`.
+fn await_calling_thread_run(gate: &GatedExecutor) {
+  let deadline = std::time::Instant::now() + WAIT;
+  while gate.calling_thread_run_count() == 0 {
+    assert!(std::time::Instant::now() < deadline, "no calling-thread run marked the gate");
+    thread::yield_now();
+  }
+}

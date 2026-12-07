@@ -82,6 +82,10 @@ pub(crate) struct GatedExecutor {
   /// refused, as Pekko's `CallingThreadDispatcher` makes a thread wait for
   /// the actor's lock (`CallingThreadDispatcher.scala:310-336`).
   calling_thread_runs: AtomicUsize,
+  /// How many calling-thread runs have ever been marked. A caller that finds
+  /// the permit taken and no run marked tells a run that came and went in
+  /// between, whose count changed, from a holder that is no such run.
+  calling_thread_entries: AtomicUsize,
   /// How many callers wait for a calling-thread run to give the permit back.
   calling_thread_waiters: AtomicUsize,
   /// How many spawns of test actors are in progress. While one is, a run of a
@@ -92,12 +96,14 @@ pub(crate) struct GatedExecutor {
   calling_thread_holds: AtomicUsize,
 }
 
+#[cfg(feature = "test-support")]
 /// Holds back the runs of calling-thread mailboxes on the sender's thread,
 /// while it lives.
 pub(crate) struct CallingThreadHold<'a> {
   gate: &'a GatedExecutor,
 }
 
+#[cfg(feature = "test-support")]
 impl Drop for CallingThreadHold<'_> {
   fn drop(&mut self) {
     self.gate.calling_thread_holds.fetch_sub(1, Ordering::AcqRel);
@@ -110,13 +116,35 @@ impl Drop for CallingThreadHold<'_> {
 /// does.
 pub(crate) struct CallingThreadRun<'a> {
   gate: &'a GatedExecutor,
-  context: Option<usize>,
+  /// The context whose hold the mark took. A system with waiters records
+  /// none here: the permit the run takes records its own hold, and one run
+  /// counts once (`ctOwner` in `execution_permit.qnt`).
+  held: Option<usize>,
 }
 
 impl Drop for CallingThreadRun<'_> {
   fn drop(&mut self) {
-    release_hold(self.context);
-    self.gate.calling_thread_runs.fetch_sub(1, Ordering::AcqRel);
+    release_hold(self.held);
+    self.gate.calling_thread_runs.fetch_sub(1, Ordering::SeqCst);
+  }
+}
+
+/// Counts a caller that waits for a calling-thread run to give the permit
+/// back, while it lives.
+struct CallingThreadWaiter<'a> {
+  gate: &'a GatedExecutor,
+}
+
+impl<'a> CallingThreadWaiter<'a> {
+  fn join(gate: &'a GatedExecutor) -> Self {
+    gate.calling_thread_waiters.fetch_add(1, Ordering::AcqRel);
+    Self { gate }
+  }
+}
+
+impl Drop for CallingThreadWaiter<'_> {
+  fn drop(&mut self) {
+    self.gate.calling_thread_waiters.fetch_sub(1, Ordering::AcqRel);
   }
 }
 
@@ -211,6 +239,7 @@ impl GatedExecutor {
       reuses: AtomicUsize::new(0),
       waiting: None,
       calling_thread_runs: AtomicUsize::new(0),
+      calling_thread_entries: AtomicUsize::new(0),
       calling_thread_waiters: AtomicUsize::new(0),
       calling_thread_holds: AtomicUsize::new(0),
     }
@@ -266,36 +295,48 @@ impl GatedExecutor {
 
   /// Takes the permit of a system without waiters, waiting while a
   /// calling-thread run on another context holds it.
+  ///
+  /// The mark of a run spans the permit it takes, from before the take to
+  /// after the give-back. A caller that read no mark and an unchanged count
+  /// of marks around a failed take therefore met a holder that is no
+  /// calling-thread run, and panics; otherwise it tries again.
   fn take_refusing_permit(&self) -> Permit<'_> {
     let may_wait = self.declared_context().is_some_and(|context| !holds_waiting_permit(context));
-    if may_wait && self.calling_thread_runs.load(Ordering::Acquire) > 0 {
-      self.calling_thread_waiters.fetch_add(1, Ordering::AcqRel);
-      let taken = loop {
-        if let Some(guard) = self.permit.try_lock() {
-          break Some(guard);
-        }
-        if self.calling_thread_runs.load(Ordering::Acquire) == 0 {
-          break None;
-        }
-        core::hint::spin_loop();
-      };
-      self.calling_thread_waiters.fetch_sub(1, Ordering::AcqRel);
-      if let Some(guard) = taken {
+    if !may_wait {
+      return Permit::Refusing { _guard: lock(&self.permit) };
+    }
+    let mut waiting = None;
+    loop {
+      let entries = self.calling_thread_entries.load(Ordering::SeqCst);
+      let runs = self.calling_thread_runs.load(Ordering::SeqCst);
+      if let Some(guard) = self.permit.try_lock() {
+        // Counted until the permit is taken, so that no one finds it free
+        // ahead of this waiter.
+        drop(waiting);
         return Permit::Refusing { _guard: guard };
       }
+      if runs == 0 && self.calling_thread_entries.load(Ordering::SeqCst) == entries {
+        drop(waiting);
+        panic!("already borrowed: re-entrant or concurrent use");
+      }
+      if waiting.is_none() {
+        waiting = Some(CallingThreadWaiter::join(self));
+      }
+      core::hint::spin_loop();
     }
-    Permit::Refusing { _guard: lock(&self.permit) }
   }
 
   /// Marks a calling-thread run that is about to take the permit on the
   /// caller's context, for as long as the returned record lives (#259).
   pub(crate) fn enter_calling_thread_run(&self) -> CallingThreadRun<'_> {
-    let context = self.declared_context();
-    take_hold(context);
-    self.calling_thread_runs.fetch_add(1, Ordering::AcqRel);
-    CallingThreadRun { gate: self, context }
+    let held = self.declared_context().filter(|_| self.waiting.is_none());
+    take_hold(held);
+    self.calling_thread_runs.fetch_add(1, Ordering::SeqCst);
+    self.calling_thread_entries.fetch_add(1, Ordering::SeqCst);
+    CallingThreadRun { gate: self, held }
   }
 
+  #[cfg(feature = "test-support")]
   /// Queues the runs of calling-thread mailboxes instead of running them on
   /// the sender's thread, for as long as the returned record lives.
   pub(crate) fn hold_calling_thread_runs(&self) -> CallingThreadHold<'_> {

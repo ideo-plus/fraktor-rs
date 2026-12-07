@@ -224,6 +224,14 @@ impl<C: MailboxCell> ManualExecutor<C> {
     self.enqueue(task, false);
   }
 
+  /// Puts `task` at the end of the list as [`submit`](Self::submit) does,
+  /// but never runs a calling-thread mailbox on this thread. A run reserved
+  /// while another one unwinds, or one held back while a test actor started,
+  /// goes here: running it at once would run inside the failure it follows.
+  pub(crate) fn submit_queued(&self, task: ManualTask<C>) {
+    self.enqueue(task, false);
+  }
+
   /// Puts `task` at the front of the list, ahead of the work that
   /// already waits. After the system has terminated, the task is
   /// dropped, outside the lock.
