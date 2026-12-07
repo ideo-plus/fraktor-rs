@@ -44,10 +44,22 @@
 // | restart(t)           | dungeon/FaultHandling.scala:92-114 (faultRecreate)           | the supervisor's Restart -> Actor::pre_restart          |
 // |                      | Actor.scala:627-633 (preRestart: unwatch, then stop, each    | (default: unwatch, then stop, each child)               |
 // |                      | child)                                                       |                                                         |
+// | injectExternalDWN    | DeathWatchSpec.scala:256-265 (sendSystemMessage(DWN))        | ActorRef::send_death_watch_notification (#1309, #1792)  |
 // | watching / watchedBy | dungeon/DeathWatch.scala:28-33 (watching, watchedBy,         | ActorCell.death_watch (DeathWatch: watching,            |
 // | / terminatedQueued   | terminatedQueued)                                            | watched_by, terminated_queued)                          |
+// | reachability         | DeathWatchSpec.scala:134-142 (notify with one Terminated     | crates/fraktor-actor/tests/death_watch_spec.rs:312-324  |
+// | (liveness, #1797)    | when an Actor is stopped)                                    | (owned by ported Spec; Apalache skips temporal checks)  |
 //
 // Scope and limitations (what this model intentionally omits):
+// - Liveness / reachability ("停止したら必ず 1 回 Terminated が届く",
+//   Pekko v2.0.0 DeathWatchSpec.scala:134-142): the current Apalache-based
+//   `quint verify` (`quint-verify.yml`) cannot check `temporal` properties
+//   non-interactively, so reachability is owned by the ported Rust Spec
+//   (`crates/fraktor-actor/tests/death_watch_spec.rs:312-324`). The safety
+//   properties (DWN emission to all watchers on `finishStop`, `unwatch`
+//   cancellation in `deliverDWN` and `receiveTerminated`, and rejection of
+//   unwatched external DWN) are enforced by `invariant` (#1789, #1790,
+//   #1791, #1792, #1797).
 // - Locks, worker threads, and Drop / memory-reclamation ordering.
 // - Remote AddressTerminated notifications. A watch across two actor
 //   systems of one process is modelled (#449): Pekko sends the Watch to the
@@ -108,6 +120,9 @@ module death_watch {
     | SelfWatch
     | ForeignWatchAnsweredAsClosed
     | PreRestartKeepsWatch
+    | DropExternalWatchersOnStop
+    | DeliverDwnWhenNotWatching
+    | ReceiveUnwatchedTerminated
 
   // Actors:
   //   "p" - parent cell of "c"
@@ -139,6 +154,7 @@ module death_watch {
   var watchCycles: (str, str) -> int
   var deliveredCount: (str, str) -> int
   var finishDwnLog: List[(str, str)]
+  var expectedFinishDwn: Set[(str, str)]
   var faultMode: FaultMode
   // (parent, child): the parent's preRestart stopped the child, and the
   // parent has not watched it again since.
@@ -171,6 +187,14 @@ module death_watch {
   pure def mkTerminated(a: str, ec: bool, at: bool): Msg =
     Terminated({ actor: a, existenceConfirmed: ec, addressTerminated: at })
 
+  pure def cancelPair(cycles: (str, str) -> int, s: str, t: str, wSet: Set[str], qSet: Set[str]): (str, str) -> int = {
+    val drop = (if (wSet.contains(t)) 1 else 0) + (if (qSet.contains(t)) 1 else 0)
+    if (drop > 0) cycles.set((s, t), cycles.get((s, t)) - drop) else cycles
+  }
+
+  pure def cancelActor(cycles: (str, str) -> int, s: str, wSet: Set[str], qSet: Set[str]): (str, str) -> int =
+    wSet.union(qSet).fold(cycles, (acc, target) => cancelPair(acc, s, target, wSet, qSet))
+
   action initWith(mode: FaultMode): bool = all {
     phase' = initPhase,
     watching' = emptySetMap,
@@ -186,6 +210,7 @@ module death_watch {
     watchCycles' = zeroPairMap,
     deliveredCount' = zeroPairMap,
     finishDwnLog' = List(),
+    expectedFinishDwn' = Set(),
     faultMode' = mode,
     restartUnwatched' = Set(),
   }
@@ -208,6 +233,7 @@ module death_watch {
     watchCycles' = watchCycles,
     deliveredCount' = deliveredCount,
     finishDwnLog' = finishDwnLog,
+    expectedFinishDwn' = expectedFinishDwn,
     faultMode' = faultMode,
     restartUnwatched' = restartUnwatched,
   }
@@ -242,6 +268,7 @@ module death_watch {
     closedWatchLog' = closedWatchLog,
     deliveredCount' = deliveredCount,
     finishDwnLog' = finishDwnLog,
+    expectedFinishDwn' = expectedFinishDwn,
     faultMode' = faultMode,
     restartUnwatched' = restartUnwatched.exclude(Set((s, t))),
   }
@@ -268,9 +295,10 @@ module death_watch {
       delivered' = delivered,
       deadLetters' = deadLetters,
       closedWatchLog' = closedWatchLog,
-      watchCycles' = watchCycles,
+      watchCycles' = cancelPair(watchCycles, s, t, watching.get(s), terminatedQueued.get(s)),
       deliveredCount' = deliveredCount,
       finishDwnLog' = finishDwnLog,
+      expectedFinishDwn' = expectedFinishDwn,
       faultMode' = faultMode,
       restartUnwatched' = restartUnwatched,
     }
@@ -303,6 +331,7 @@ module death_watch {
           watchCycles' = watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -333,6 +362,7 @@ module death_watch {
           watchCycles' = watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -350,6 +380,7 @@ module death_watch {
     match msg {
       | DWN(d) =>
         val isWatching = watching.get(s).contains(d.actor)
+        val enqueueTerminated = (isWatching or faultMode == DeliverDwnWhenNotWatching) and phase.get(s) == Open
         val isParentCleanup = s == "p" and d.actor == "c" and d.notifiesParent
         val skipParentCleanup = faultMode == IgnoreDWNIfNotWatching and not(isWatching)
         all {
@@ -358,12 +389,12 @@ module death_watch {
             if (isWatching) watching.set(s, watching.get(s).exclude(Set(d.actor)))
             else watching,
           normal' =
-            if (isWatching and phase.get(s) == Open)
+            if (enqueueTerminated)
               normal.set(s, normal.get(s).append(mkTerminated(d.actor, d.existenceConfirmed, d.addressTerminated)))
             else
               normal,
           terminatedQueued' =
-            if (isWatching and phase.get(s) == Open)
+            if (enqueueTerminated)
               terminatedQueued.set(s, terminatedQueued.get(s).union(Set(d.actor)))
             else
               terminatedQueued,
@@ -381,6 +412,7 @@ module death_watch {
           watchCycles' = watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -399,7 +431,7 @@ module death_watch {
     match msg {
       | Terminated(term) =>
         val a = term.actor
-        val queued = terminatedQueued.get(s).contains(a)
+        val queued = terminatedQueued.get(s).contains(a) or faultMode == ReceiveUnwatchedTerminated
         all {
           normal' = normal.set(s, normal.get(s).tail()),
           terminatedQueued' =
@@ -421,6 +453,7 @@ module death_watch {
           closedWatchLog' = closedWatchLog,
           watchCycles' = watchCycles,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -448,9 +481,12 @@ module death_watch {
       delivered' = delivered,
       deadLetters' = deadLetters,
       closedWatchLog' = closedWatchLog,
-      watchCycles' = watchCycles,
+      watchCycles' =
+        if (keep) watchCycles
+        else cancelActor(watchCycles, t, watching.get(t), terminatedQueued.get(t)),
       deliveredCount' = deliveredCount,
       finishDwnLog' = finishDwnLog,
+      expectedFinishDwn' = expectedFinishDwn,
       faultMode' = faultMode,
       restartUnwatched' = restartUnwatched,
     }
@@ -477,6 +513,10 @@ module death_watch {
         val sysWithParent = sys.set("p", sys.get("p").append(mkDwn(t, true, false, true)))
         watchers.fold(sysWithParent, (acc, w) =>
           acc.set(w, acc.get(w).append(mkDwn(t, true, false, false))))
+      } else if (faultMode == DropExternalWatchersOnStop) {
+        // Fault (#1789 / #1166): omit DWN to external watchers.
+        if (isChild) sys.set("p", sys.get("p").append(mkDwn(t, true, false, true)))
+        else sys
       } else if (isChild) {
         // Correct T4: one parent DWN (notifiesParent=true), then remaining watchers.
         val sysWithParent = sys.set("p", sys.get("p").append(mkDwn(t, true, false, true)))
@@ -490,17 +530,24 @@ module death_watch {
       if (isChild and (faultMode == WatchersBeforeParent or faultMode == DoubleDWN)) {
         val withParent = finishDwnLog.append(("p", t))
         watchers.fold(withParent, (acc, w) => acc.append((w, t)))
+      } else if (faultMode == DropExternalWatchersOnStop) {
+        if (isChild) finishDwnLog.append(("p", t))
+        else finishDwnLog
       } else if (isChild) {
         val withParent = finishDwnLog.append(("p", t))
         nonParentWatchers.fold(withParent, (acc, w) => acc.append((w, t)))
       } else {
         watchers.fold(finishDwnLog, (acc, w) => acc.append((w, t)))
       }
+    val requiredDwn =
+      if (isChild) watchers.map(w => (w, t)).union(Set(("p", t)))
+      else watchers.map(w => (w, t))
     all {
       phase' = phase.set(t, Closed),
       watchedBy' = watchedBy.set(t, Set()),
       sys' = sysAfter,
       finishDwnLog' = logAfter,
+      expectedFinishDwn' = expectedFinishDwn.union(requiredDwn),
       watching' = watching,
       terminatedQueued' = terminatedQueued,
       normal' = normal,
@@ -554,6 +601,7 @@ module death_watch {
           watchCycles' = watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -574,6 +622,7 @@ module death_watch {
           watchCycles' = watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -594,6 +643,7 @@ module death_watch {
           watchCycles' = watchCycles,
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
+          expectedFinishDwn' = expectedFinishDwn,
           faultMode' = faultMode,
           restartUnwatched' = restartUnwatched,
         }
@@ -621,6 +671,11 @@ module death_watch {
       if (unwatches) watching.set(t, watching.get(t).exclude(Set("c"))) else watching
     val queuedUnwatched =
       if (unwatches) terminatedQueued.set(t, terminatedQueued.get(t).exclude(Set("c"))) else terminatedQueued
+    val cyclesAfterParent =
+      if (unwatches) cancelPair(watchCycles, t, "c", watching.get(t), terminatedQueued.get(t))
+      else watchCycles
+    val cyclesAfterChild =
+      cancelActor(cyclesAfterParent, "c", watching.get("c"), terminatedQueued.get("c"))
     all {
       phase' = phase.set("c", Stopping),
       watching' = watchingUnwatched.set("c", Set()),
@@ -635,11 +690,41 @@ module death_watch {
       delivered' = delivered,
       deadLetters' = deadLetters,
       closedWatchLog' = closedWatchLog,
-      watchCycles' = watchCycles,
+      watchCycles' = cyclesAfterChild,
       deliveredCount' = deliveredCount,
       finishDwnLog' = finishDwnLog,
+      expectedFinishDwn' = expectedFinishDwn,
       faultMode' = faultMode,
     }
+  }
+
+  // Action 11: Direct external DeathWatchNotification injection to an
+  // unwatched live actor (DeathWatchSpec.scala:256-265, #1309, #1792).
+  // Uses notifiesParent = false so it never interferes with parentDwnHandled.
+  action injectExternalDWN(s: str, t: str): bool = all {
+    s.in(Cells),
+    t.in(Cells),
+    s != t,
+    phase.get(s) == Open,
+    phase.get(t) == Closed,
+    not(watching.get(s).contains(t)),
+    sys' = sys.set(s, sys.get(s).append(mkDwn(t, true, false, false))),
+    phase' = phase,
+    watching' = watching,
+    watchedBy' = watchedBy,
+    terminatedQueued' = terminatedQueued,
+    normal' = normal,
+    childHeld' = childHeld,
+    parentDwnHandled' = parentDwnHandled,
+    delivered' = delivered,
+    deadLetters' = deadLetters,
+    closedWatchLog' = closedWatchLog,
+    watchCycles' = watchCycles,
+    deliveredCount' = deliveredCount,
+    finishDwnLog' = finishDwnLog,
+    expectedFinishDwn' = expectedFinishDwn,
+    faultMode' = faultMode,
+    restartUnwatched' = restartUnwatched,
   }
 
   action step = any {
@@ -664,9 +749,12 @@ module death_watch {
     nondet t = oneOf(Actors)
     routeClosed(t),
     restart("p"),
+    nondet s = oneOf(Cells)
+    nondet t = oneOf(Cells)
+    injectExternalDWN(s, t),
   }
 
-  // --- 10 Invariants ---
+  // --- 11 Invariants ---
 
   // 1. No actor ever includes itself in watching or watchedBy.
   val noSelfWatch = Actors.forall(a =>
@@ -697,9 +785,10 @@ module death_watch {
     deadLetters[i] != Dead("DWN")
   )
 
-  // 5. Terminated is only queued or delivered for pairs that initiated a watch
-  //    cycle, and delivered count never exceeds watch cycles (unwatched notices
-  //    removed from terminatedQueued are discarded by receiveTerminated).
+  // 5. Terminated is only queued or delivered for pairs with an active
+  //    (non-cancelled) watch cycle, and delivered + watching + queued count
+  //    never exceeds effective watch cycles (unwatch/stop/restart cancel
+  //    pending cycles; #1790, #1791, #1792).
   val noTerminatedWithoutWatch = and {
     Actors.forall(s => terminatedQueued.get(s).forall(t =>
       watchCycles.get((s, t)) > 0
@@ -708,9 +797,11 @@ module death_watch {
       val entry = delivered[i]
       watchCycles.get((entry._1, entry._2)) > 0
     ),
-    Actors.forall(s => Actors.forall(t =>
-      deliveredCount.get((s, t)) <= watchCycles.get((s, t))
-    )),
+    Actors.forall(s => Actors.forall(t => {
+      val inWatching = if (watching.get(s).contains(t)) 1 else 0
+      val inQueued = if (terminatedQueued.get(s).contains(t)) 1 else 0
+      deliveredCount.get((s, t)) + inWatching + inQueued <= watchCycles.get((s, t))
+    })),
   }
 
   // 6. At most one termination notice per watch cycle and at most one
@@ -756,6 +847,12 @@ module death_watch {
     not(watching.get(pair._1).contains(pair._2)) and not(terminatedQueued.get(pair._1).contains(pair._2))
   )
 
+  // 11. Every watcher registered in watchedBy[t] at finishStop(t) (plus parent
+  //     "p" for child "c") receives a finishStop DWN (DeathWatchSpec.scala:153-166,
+  //     DeathWatch.scala:134-164, #1789 / #1166).
+  val allWatchersNotifiedOnStop =
+    expectedFinishDwn.forall(pair => countPair(finishDwnLog, pair) == 1)
+
   val invariant = and {
     noSelfWatch,
     closedWatchAnswered,
@@ -767,6 +864,7 @@ module death_watch {
     stoppingWatcherUnwatches,
     noticeOnlyAfterStop,
     preRestartUnwatches,
+    allWatchersNotifiedOnStop,
   }
 
   // --- Condition (b): Positive Witnesses ---
@@ -1023,5 +1121,104 @@ module death_watch {
       .expect(and {
         not(childHeld),
         delivered == List(("p", "c", true)),
+      })
+
+  // Witness 7: Direct external DWN to a non-watching actor is ignored
+  // (DeathWatchSpec.scala:256-265, #1309, #1792).
+  run externalDwnIgnoredWhenNotWatchingTest =
+    init
+      .then(injectExternalDWN("w", "x"))
+      .then(deliverDWN("w"))
+      .expect(and {
+        invariant,
+        delivered == List(),
+        normal.get("w") == List(),
+        deadLetters == List(),
+      })
+
+  // Witness 8: Unwatching then re-watching delivers exactly one Terminated
+  // after the watchee stops (DeathWatchSpec.scala:168-192, #1790, #1791).
+  run unwatchRewatchWitnessTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(unwatch("w", "c"))
+      .then(deliverUnwatch("c"))
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        not(childHeld),
+        delivered == List(("w", "c", true)),
+        deliveredCount.get(("w", "c")) == 1,
+        deadLetters == List(),
+      })
+
+  // 12. DropExternalWatchersOnStop: finishStop omits external watchers (#1789 / #1166).
+  run dropExternalWatchersOnStopTest =
+    initWith(DropExternalWatchersOnStop)
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .expect(not(allWatchersNotifiedOnStop) and not(invariant))
+      .then(deliverDWN("p"))
+      .expect(and {
+        not(allWatchersNotifiedOnStop),
+        not(invariant),
+        not(childHeld),
+        delivered == List(),
+      })
+
+  // 13. DeliverDwnWhenNotWatching after unwatch: delayed DWN after unwatch
+  //     erroneously enqueues Terminated (#1790).
+  run deliverDwnAfterUnwatchTest =
+    initWith(DeliverDwnWhenNotWatching)
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(unwatch("w", "c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("w"))
+      .expect(not(noTerminatedWithoutWatch) and not(invariant))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(invariant),
+        delivered == List(("w", "c", false)),
+      })
+
+  // 14. ReceiveUnwatchedTerminated: receiveTerminated ignores terminatedQueued
+  //     cancellation after unwatch (#1791 / #1118).
+  run receiveUnwatchedTerminatedTest =
+    initWith(ReceiveUnwatchedTerminated)
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(unwatch("w", "x"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(invariant),
+        delivered == List(("w", "x", false)),
+      })
+
+  // 15. DeliverDwnWhenNotWatching on external DWN: direct DWN to a non-watching
+  //     actor erroneously enqueues Terminated (#1792 / #1309).
+  run externalDwnWhenNotWatchingTest =
+    initWith(DeliverDwnWhenNotWatching)
+      .then(injectExternalDWN("w", "x"))
+      .then(deliverDWN("w"))
+      .expect(not(noTerminatedWithoutWatch) and not(invariant))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(invariant),
+        delivered == List(("w", "x", false)),
       })
 }
