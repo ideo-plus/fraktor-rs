@@ -30,8 +30,9 @@ job's are, and each script such a job runs with python3 has to be in
 check_pr.sh.
 
 `python3 scripts/check_workflows_check_pr.py --merge-group-only '<command>'`
-exits 0 when the command is in MERGE_GROUP_ONLY; check_pr.sh fails a run that
-ran such a command, so its entry goes once a machine can run it.
+exits 0 when the command is in MERGE_GROUP_ONLY; check_pr.sh emits a
+`::warning::` when a machine runs such a command, so its entry can be removed
+once a machine can run it without failing unrelated PRs.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ MERGE_GROUP_ONLY: dict[str, str] = {
         "Spark の image に qemu-user と armv5te のリンカが無い（j5ik2o/heavy-queue#15、中将の承認 2026-12-08）。"
         "host の試験は 64 bit の atomic がある target で組むので、armv5te だけが組む critical-section の版の"
         "カウンタ（割り込みが区間の中で起きても次の値を区間の後で返すこと）は host では確かめられない。"
-        "image に道具が入ると check_pr.sh が流し、この行が残っていると落ちる"
+        "image に道具が入ると check_pr.sh が流し、この行が残っていると ::warning:: を出す"
     ),
 }
 LOCAL = "local"
