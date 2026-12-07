@@ -1082,6 +1082,11 @@ class ExecutionHostLinkCheckRunners(unittest.TestCase):
         os_list = load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"]
         self.assertEqual(os_list, ["ubuntu-latest", "macos-15-intel"])
 
+    def test_the_macos_row_has_three_times_its_cold_job(self):
+        limit = load("ci.yml")["jobs"]["execution-host-link-check"]["timeout-minutes"]
+        self.assertEqual(evaluate(limit, {"matrix": {"os": "macos-15-intel"}}), 17)
+        self.assertEqual(evaluate(limit, {"matrix": {"os": "ubuntu-latest"}}), 5)
+
     def test_before_the_row_took_the_arm64_pool(self):
         self.assertNotIn("macos-15", load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"])
 

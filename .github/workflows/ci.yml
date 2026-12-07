@@ -672,8 +672,13 @@ jobs:
         os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     # The first three runs took at most 1.0 minute; 5 minutes is a floor
-    # with room for a cold cache (#221).
-    timeout-minutes: 5
+    # with room for a cold cache (#221). The Intel macOS runner is slower: its
+    # check step took 3.7 and 4.7 minutes without a cache on 2026-12-07 (a
+    # merge group has no cache of its own), and saving the cache took up to
+    # 0.4 more, so the job came to about 5.5 minutes and its 5-minute limit
+    # cancelled a merge group (#1971, run 47850391499). The macOS row has
+    # three times that.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 17 || 5 }}
     steps:
       # The scenarios run build scripts; none of them needs the token.
       - uses: actions/checkout@v6
