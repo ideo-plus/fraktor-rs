@@ -90,3 +90,56 @@ fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_waits_for
   assert!(outcome, "the driving thread failed while the sending thread ran the actor");
   spec.terminate();
 }
+
+/// Counts the messages it handles.
+struct Counts {
+  handled: Arc<Mutex<usize>>,
+}
+
+impl Actor for Counts {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    *self.handled.lock().unwrap() += 1;
+  }
+}
+
+#[test]
+fn one_drive_step_runs_one_message_of_a_calling_thread_actor() {
+  // Two messages wait for the system while another thread held its permit.
+  // A `run_one` that then runs the actor handles one of them and leaves the
+  // other for the next step, as it does for any actor (#259).
+  let mut spec = FraktorSpec::new("CallingThreadDriveStepTest");
+  let (entered_sender, entered) = channel();
+  let (release, release_receiver) = channel();
+  let parts = Arc::new(Mutex::new(Some((Mutex::new(entered_sender), Mutex::new(release_receiver)))));
+  let holder = spec.system_mut().actor_of(Props::new(move || {
+    let (entered, release) = parts.lock().unwrap().take().expect("the actor starts once");
+    Holds { entered, release }
+  }));
+  let handled = Arc::new(Mutex::new(0));
+  let target = spec.system_mut().actor_of(
+    Props::new({
+      let handled = Arc::clone(&handled);
+      move || Counts { handled: Arc::clone(&handled) }
+    })
+    .with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
+  );
+  spec.system_mut().run_until_idle();
+
+  holder.tell("hold", holder.clone());
+  let system = spec.system().downgrade();
+  let driver = thread::spawn(move || {
+    system.run_one();
+  });
+  entered.recv_timeout(WAIT).expect("another thread holds the permit");
+  target.tell(1_i32, target.clone());
+  target.tell(2_i32, target.clone());
+  release.send(()).unwrap();
+  driver.join().unwrap();
+  assert_eq!(*handled.lock().unwrap(), 0, "the messages waited for the system");
+
+  spec.system_mut().run_one();
+  assert_eq!(*handled.lock().unwrap(), 1, "one step ran the whole mailbox");
+  spec.system_mut().run_until_idle();
+  assert_eq!(*handled.lock().unwrap(), 2);
+  spec.terminate();
+}

@@ -1054,26 +1054,40 @@ impl Drop for PublicationGuard {
 }
 
 /// Holds back the runs of calling-thread mailboxes on the sender's thread
-/// while a test actor is spawned (#259). A spawn that unwinds queues the
-/// runs it parked instead of running them inside the unwind.
+/// while a calling-thread test actor is spawned (#259), and then runs the
+/// runs it parked. A spawn or a parked run that unwinds queues the runs left
+/// instead of running them inside the unwind, so that none keeps its
+/// mailbox's scheduled bit without a run to clear it.
 #[cfg(feature = "test-support")]
 struct ParkedRunsHold<'a> {
   executor: &'a SharedTables,
   gate: &'a GatedExecutor,
   hold: Option<CallingThreadHold<'a>>,
+  parked: VecDeque<MailboxRun<ActorCell>>,
 }
 
 #[cfg(feature = "test-support")]
 impl<'a> ParkedRunsHold<'a> {
   fn new(executor: &'a SharedTables, gate: &'a GatedExecutor) -> Self {
-    Self { executor, gate, hold: Some(gate.hold_calling_thread_runs()) }
+    Self { executor, gate, hold: Some(gate.hold_calling_thread_runs()), parked: VecDeque::new() }
   }
 
   /// Ends the hold and takes the runs parked under it, unless another spawn
   /// still holds them back.
-  fn release(&mut self) -> Vec<MailboxRun<ActorCell>> {
+  fn release(&mut self) {
     drop(self.hold.take());
-    self.executor.take_parked_calling_thread_runs(self.gate)
+    self.parked.extend(self.executor.take_parked_calling_thread_runs(self.gate));
+  }
+
+  /// Ends the hold and runs the parked runs on this thread, as the sends
+  /// that reserved them would have.
+  fn run_parked(&mut self, weak_gate: &Weak<GatedExecutor>) {
+    self.release();
+    while let Some(run) = self.parked.pop_front() {
+      if let Some(run) = SharedTables::run_on_calling_thread(weak_gate, run) {
+        self.executor.manual.submit_queued(ManualTask::Run(run));
+      }
+    }
   }
 }
 
@@ -1081,9 +1095,10 @@ impl<'a> ParkedRunsHold<'a> {
 impl Drop for ParkedRunsHold<'_> {
   fn drop(&mut self) {
     if self.hold.is_some() {
-      for run in self.release() {
-        self.executor.manual.submit_queued(ManualTask::Run(run));
-      }
+      self.release();
+    }
+    for run in self.parked.drain(..) {
+      self.executor.manual.submit_queued(ManualTask::Run(run));
     }
   }
 }
@@ -5604,19 +5619,20 @@ impl SharedTables {
     // A calling-thread actor starts once it is registered with its handle,
     // on this thread, as `CallingThreadDispatcher.register` runs the queue
     // after `super.register` (`CallingThreadDispatcher.scala:183-191`, #259).
-    let weak_gate = self.inner.with(|s| s.self_handle.clone());
+    // Only a calling-thread test actor holds the runs back: another test
+    // actor's sends run as they would without the spawn.
+    let dispatcher = Self::effective_dispatcher(props.dispatcher()).to_string();
+    let (weak_gate, calling_thread) = self
+      .inner
+      .with(|s| (s.self_handle.clone(), s.dispatchers.kind_of(&dispatcher) == Some(DispatcherKind::CallingThread)));
+    let weak_gate = weak_gate.filter(|_| calling_thread);
     let gate = weak_gate.as_ref().and_then(Weak::upgrade);
     let mut hold = gate.as_deref().map(|gate| ParkedRunsHold::new(self, gate));
     let spawned = self.try_spawn_registered_test_actor(supervisor, props, name, handle);
-    let parked = hold.as_mut().map(ParkedRunsHold::release).unwrap_or_default();
-    drop(hold);
-    if let Some(weak_gate) = weak_gate {
-      for run in parked {
-        if let Some(run) = Self::run_on_calling_thread(&weak_gate, run) {
-          self.manual.submit_queued(ManualTask::Run(run));
-        }
-      }
+    if let (Some(hold), Some(weak_gate)) = (hold.as_mut(), weak_gate.as_ref()) {
+      hold.run_parked(weak_gate);
     }
+    drop(hold);
     spawned
   }
 
@@ -8084,8 +8100,10 @@ impl SharedTables {
   fn run_mailbox(&self, run: MailboxRun<ActorCell>, budget: Option<Throughput>) -> bool {
     let mut env = self.shared_arc();
     let report = run.run(&mut env, budget);
+    // The rest waits for the next drive, also for a calling-thread mailbox:
+    // a run with a budget (`run_one`) stops after it (#259).
     if let MailboxOutcome::Again(again) = report.outcome {
-      self.manual.submit(ManualTask::Run(again));
+      self.manual.submit_queued(ManualTask::Run(again));
     }
     self.finish_run();
     report.delivered > 0

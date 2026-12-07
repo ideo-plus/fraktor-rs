@@ -184,7 +184,10 @@ where
   /// start, as Pekko's creation throws then, and when the machine has not
   /// started within the default timeout, as Pekko's `underlyingActor` times
   /// out then. A caller inside an actor of the same system holds its permit,
-  /// so a machine on a dispatcher's threads cannot start before then.
+  /// so a machine on a dispatcher's threads cannot start before then. The
+  /// timeout is checked between steps of the system: a step that waits for
+  /// the permit while a dispatcher's thread builds the machine waits as
+  /// long as the factory runs.
   pub fn with_dispatcher<F>(system: &mut ActorSystem, factory: F, dispatcher: &str) -> Self
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
@@ -276,8 +279,8 @@ where
     // starting state.
     let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
     while !handle.has_started() && !system.is_actor_terminated(&actor_ref) {
+      assert!(Instant::now() < deadline, "the machine at {} did not start in time", actor_ref.path());
       if !system.run_one() {
-        assert!(Instant::now() < deadline, "the machine at {} did not start in time", actor_ref.path());
         std::thread::sleep(Duration::from_millis(1));
       }
     }
