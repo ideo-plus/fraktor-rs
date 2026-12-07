@@ -414,16 +414,21 @@ fn wake_all(wakers: Vec<Waker>) {
   }
 }
 
-/// The ask an armed deadline keeps alive, until the ask ends.
-type ReplyHold = Arc<spin::Mutex<Option<Arc<AskReply>>>>;
+/// The ask an armed deadline keeps alive, with its reply address when the
+/// arming side has it, until the ask ends.
+type ReplyHold = Arc<spin::Mutex<Option<(Arc<AskReply>, Option<ActorRef>)>>>;
 
 /// The armed deadline of an ask that is watched or piped: what stops its
 /// decision, and the hold through which the decision keeps the ask.
 ///
 /// The hold keeps the ask as Pekko's scheduler keeps the `PromiseActorRef`
 /// until its timeout (`AskSupport.scala:727-741`), so an ask whose future was
-/// dropped still fails its piped recipients at the deadline. The end of the
-/// ask empties it, whether or not the timer drops a stopped decision at once.
+/// dropped still fails its piped recipients at the deadline. It keeps the
+/// reply address too, as the `/temp` container keeps the registered
+/// `PromiseActorRef` until the ask ends (`ActorRef.scala:740`), so that a
+/// recipient that kept only the address's path can still reply through a
+/// selection of it. The end of the ask empties it, whether or not the timer
+/// drops a stopped decision at once.
 struct ArmedDeadline {
   cancel: TimerCancel,
   hold: ReplyHold,
@@ -433,37 +438,42 @@ impl ArmedDeadline {
   /// Stops the decision and lets go of the ask.
   fn stop(self) {
     (self.cancel)();
-    let reply = self.hold.lock().take();
-    drop(reply);
+    let held = self.hold.lock().take();
+    drop(held);
   }
 }
 
 /// Arms the deadline of `reply`, unless it is armed, the ask has no deadline,
 /// or the ask has ended.
-fn arm_deadline(reply: &Arc<AskReply>) {
+fn arm_deadline(reply: &Arc<AskReply>, address: Option<&ActorRef>) {
   let mut state = reply.sink().slot.lock();
   if state.outcome.is_none() && state.deadline_timer.is_none() {
     if let Some(deadline) = state.deadline.instant() {
-      state.deadline_timer = Some(schedule_deadline(reply, deadline, state.timer));
+      state.deadline_timer = Some(schedule_deadline(reply, address.cloned(), deadline, state.timer));
     }
   }
 }
 
 /// Arms the deadline of the ask whose reply address is `reply`.
-fn schedule_deadline(reply: &Arc<AskReply>, deadline: Duration, timer: AskTimer) -> ArmedDeadline {
+fn schedule_deadline(
+  reply: &Arc<AskReply>,
+  address: Option<ActorRef>,
+  deadline: Duration,
+  timer: AskTimer,
+) -> ArmedDeadline {
   let delay = deadline.saturating_sub((timer.now)());
-  let hold: ReplyHold = Arc::new(spin::Mutex::new(Some(Arc::clone(reply))));
+  let hold: ReplyHold = Arc::new(spin::Mutex::new(Some((Arc::clone(reply), address))));
   let held = Arc::clone(&hold);
   // The decision runs in the timer's context and calls no user code: it only
   // decides that the deadline has passed, and the expiry, which tells the
   // watchers and the piped recipients, goes back to the timer as the delivery.
   let decide: TimerDecision = Box::new(move || {
-    let reply = held.lock().clone()?;
+    let (reply, address) = held.lock().clone()?;
     let (due, previous) = {
       let mut state = reply.sink().slot.lock();
       let due = state.due().is_some();
       let previous = if !due && state.outcome.is_none() {
-        state.deadline_timer.replace(schedule_deadline(&reply, deadline, timer))
+        state.deadline_timer.replace(schedule_deadline(&reply, address, deadline, timer))
       } else {
         None
       };
@@ -497,7 +507,7 @@ pub(crate) struct AskHandle {
   /// until the ask ends (`ActorRef.scala:740`, `ActorRefProvider.scala:612`).
   /// The `/temp` table holds the address weakly; holding it here instead
   /// leaves no cycle, since nothing the address reaches holds the handle.
-  _address: Option<ActorRef>,
+  address: Option<ActorRef>,
 }
 
 impl AskHandle {
@@ -518,7 +528,7 @@ impl AskHandle {
   fn settled(outcome: AskOutcome) -> Self {
     let mut state = AskState::new(AskDeadline::Unspecified, AskTimer::LINKED);
     state.outcome = Some(outcome);
-    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None, _address: None }
+    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None, address: None }
   }
 
   fn expire_if_due(&self) {
@@ -588,7 +598,7 @@ impl AskHandle {
       | Some((settle, result)) => settle(result),
       | None => {
         if let Some(reply) = &self.reply {
-          arm_deadline(reply);
+          arm_deadline(reply, self.address.as_ref());
         }
       },
     }
@@ -604,7 +614,7 @@ impl AskHandle {
       | Piped::Settled(message) => recipient.tell(message, sender),
       | Piped::Queued => {
         if let Some(reply) = &self.reply {
-          arm_deadline(reply);
+          arm_deadline(reply, self.address.as_ref());
         }
       },
     }
@@ -646,8 +656,9 @@ impl ActorRef {
       },
       | SystemMessage::Watch { .. } => {
         expire_if_due(&route_reply);
+        let address = recipient.clone();
         TemporaryReply::route_system_message(Some(&*route_reply), message, recipient);
-        arm_deadline(&route_reply);
+        arm_deadline(&route_reply, Some(&address));
       },
       | message => TemporaryReply::route_system_message(Some(&*route_reply), message, recipient),
     });
@@ -663,7 +674,7 @@ impl ActorRef {
     let wait_drivers = self.wait_drivers();
     let address = replier.clone();
     send(replier);
-    AskHandle { slot, reply: Some(reply), wait_drivers, _address: Some(address) }
+    AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }
   }
 
   /// Returns a temporary handle under this handle's root that hands each

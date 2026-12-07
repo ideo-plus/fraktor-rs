@@ -67,3 +67,21 @@ fn a_reply_through_the_kept_path_reaches_the_ask_after_the_address_is_dropped() 
   dead_listener.expect_no_message(Duration::from_millis(200));
   spec.terminate();
 }
+
+#[test]
+fn a_reply_through_the_kept_path_reaches_the_piped_recipient_after_the_future_is_dropped() {
+  let mut spec = FraktorSpec::new("TempSelectionReplyPiped");
+  let mut dead_listener = TestProbe::new(spec.system_mut());
+  assert!(spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>()));
+  let mut recipient = TestProbe::new(spec.system_mut());
+  let keeper = spec.system_mut().actor_of_named(Props::new(PathKeeper::default), "keeper").expect("spawn keeper");
+
+  let future = keeper.ask_with_timeout("ask", Timeout::new(Duration::from_secs(5)));
+  future.pipe_to(recipient.ref_handle());
+  drop(future);
+  keeper.tell("reply", keeper.clone());
+
+  recipient.expect_msg_within(Duration::from_secs(1), &"late");
+  dead_listener.expect_no_message(Duration::from_millis(200));
+  spec.terminate();
+}
