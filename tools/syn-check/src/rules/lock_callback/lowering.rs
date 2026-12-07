@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
   Expr, Member, Type, TypeParamBound, UnOp,
@@ -39,23 +39,17 @@ pub(super) fn replaced_drop(
       .map(|field| FieldDecl {
         owner: names.id(&field.owner),
         name: names.id(&field.name),
-        ty: type_nodes(&field.ty, &mut names),
+        generics: generics(&cx.struct_generics(&field.owner), cx, &mut names),
+        ty: type_nodes(&field.ty, cx, &mut names),
       })
       .collect(),
-    generics: cx
-      .generics()
-      .iter()
-      .map(|(name, bounds)| Generic {
-        name: names.id(name),
-        bounds: bounds.iter().map(String::as_str).map(trait_of).collect(),
-      })
-      .collect(),
+    generics: generics(cx.generics(), cx, &mut names),
     bindings: bindings
       .iter()
       .map(|binding| Binding {
         name: binding.name.map(|name| names.id(name)),
         kind: binding.kind,
-        fields: binding.fields.iter().map(|field| field_ref(field, self_struct, &mut names)).collect(),
+        fields: binding.fields.iter().filter_map(|field| field_ref(field, self_struct, &mut names)).collect(),
       })
       .collect(),
   };
@@ -63,8 +57,21 @@ pub(super) fn replaced_drop(
   replaced_drop::judge(&LOCK_CALLBACK, &context, &assign).map(|field| names.name(field).to_string())
 }
 
-fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> FieldRef {
-  FieldRef { name: names.id(&field.name), owner: if field.on_self { self_struct } else { None } }
+fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, cx: &FnContext<'_>, names: &mut Names) -> Vec<Generic> {
+  by_param
+    .iter()
+    .map(|(name, bounds)| Generic { name: names.id(name), bounds: bounds.iter().map(|bound| trait_of(bound, cx)).collect() })
+    .collect()
+}
+
+/// The field a use refers to. A positional field (`.0`) is looked up only in
+/// the struct that owns it, since tuples of every type share the index names.
+fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> Option<FieldRef> {
+  let owner = if field.on_self { self_struct } else { None };
+  if field.positional && owner.is_none() {
+    return None;
+  }
+  Some(FieldRef { name: names.id(&field.name), owner })
 }
 
 #[derive(Default)]
@@ -89,13 +96,24 @@ impl Names {
   }
 }
 
-fn trait_of(name: &str) -> Trait {
-  match name {
-    | "Fn" => Trait::Fn,
-    | "FnMut" => Trait::FnMut,
-    | "FnOnce" => Trait::FnOnce,
-    | _ => Trait::Other,
+/// The closure trait `name` is or has among its supertraits, through the
+/// traits of the file (`trait Callback: Fn()`), or `Other`.
+fn trait_of(name: &str, cx: &FnContext<'_>) -> Trait {
+  let mut seen = BTreeSet::new();
+  let mut pending = vec![name];
+  while let Some(name) = pending.pop() {
+    match name {
+      | "Fn" => return Trait::Fn,
+      | "FnMut" => return Trait::FnMut,
+      | "FnOnce" => return Trait::FnOnce,
+      | _ => {
+        if seen.insert(name) {
+          pending.extend(cx.supertraits(name).iter().map(String::as_str));
+        }
+      },
+    }
   }
+  Trait::Other
 }
 
 /// The steps of a place expression, outermost first, down to the first
@@ -107,12 +125,14 @@ fn place(expr: &Expr, self_struct: Option<Name>, names: &mut Names) -> Place {
   loop {
     current = match current {
       | Expr::Field(field) => {
-        steps.push(match &field.member {
-          | Member::Named(name) => {
-            let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
-            Step::Field(field_ref(&FieldUse { name: name.to_string(), on_self }, self_struct, names))
-          },
-          | Member::Unnamed(_) => Step::Unnamed,
+        let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
+        let field_use = match &field.member {
+          | Member::Named(name) => FieldUse { name: name.to_string(), on_self, positional: false },
+          | Member::Unnamed(index) => FieldUse { name: index.index.to_string(), on_self, positional: true },
+        };
+        steps.push(match field_ref(&field_use, self_struct, names) {
+          | Some(field) => Step::Field(field),
+          | None => Step::Unnamed,
         });
         &field.base
       },
@@ -158,22 +178,45 @@ fn place(expr: &Expr, self_struct: Option<Name>, names: &mut Names) -> Place {
 
 /// The subterms of a declared type that can make it hold foreign code: every
 /// trait object, every trait bound, and every path of one segment outside a
-/// trait object (`F` in `Vec<F>`).
-fn type_nodes(ty: &Type, names: &mut Names) -> Vec<TyNode> {
-  struct Collector<'n> {
+/// trait object (`F` in `Vec<F>`). A same-file alias brings the subterms of the
+/// type it stands for (`SharedSink` those of `Arc<dyn EventSink>`).
+fn type_nodes(ty: &Type, cx: &FnContext<'_>, names: &mut Names) -> Vec<TyNode> {
+  struct Collector<'n, 'c> {
     names: &'n mut Names,
+    cx: &'c FnContext<'c>,
     nodes: Vec<TyNode>,
     in_trait_object: usize,
+    /// The aliases being expanded, so that a cycle stops, and the type
+    /// parameters of each. Inside an alias, a name of one of its parameters
+    /// is not a generic in scope: the argument in its place is visited at the
+    /// use.
+    expanding: Vec<(String, Vec<String>)>,
   }
-  impl<'ast> Visit<'ast> for Collector<'_> {
+  impl<'ast> Visit<'ast> for Collector<'_, '_> {
     fn visit_type(&mut self, ty: &'ast Type) {
-      if self.in_trait_object == 0
-        && let Type::Path(path) = ty
+      if let Type::Path(path) = ty
         && path.qself.is_none()
-        && let Some(ident) = path.path.get_ident()
       {
-        let id = self.names.id(&ident.to_string());
-        self.nodes.push(TyNode::Ident(id));
+        if self.in_trait_object == 0
+          && let Some(ident) = path.path.get_ident()
+        {
+          let name = ident.to_string();
+          let alias_param = self.expanding.last().is_some_and(|(_, params)| params.contains(&name));
+          if !alias_param {
+            let id = self.names.id(&name);
+            self.nodes.push(TyNode::Ident(id));
+          }
+        }
+        if let [segment] = path.path.segments.iter().collect::<Vec<_>>().as_slice() {
+          let name = segment.ident.to_string();
+          if !self.expanding.iter().any(|(expanding, _)| expanding == &name)
+            && let Some(alias) = self.cx.alias(&name)
+          {
+            self.expanding.push((name, alias.params.clone()));
+            self.visit_type(&alias.ty);
+            self.expanding.pop();
+          }
+        }
       }
       visit::visit_type(self, ty);
     }
@@ -189,12 +232,12 @@ fn type_nodes(ty: &Type, names: &mut Names) -> Vec<TyNode> {
       if let TypeParamBound::Trait(bound) = bound
         && let Some(segment) = bound.path.segments.last()
       {
-        self.nodes.push(TyNode::Bound(trait_of(&segment.ident.to_string())));
+        self.nodes.push(TyNode::Bound(trait_of(&segment.ident.to_string(), self.cx)));
       }
       visit::visit_type_param_bound(self, bound);
     }
   }
-  let mut collector = Collector { names, nodes: Vec::new(), in_trait_object: 0 };
+  let mut collector = Collector { names, cx, nodes: Vec::new(), in_trait_object: 0, expanding: Vec::new() };
   collector.visit_type(ty);
   collector.nodes
 }

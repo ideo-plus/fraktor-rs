@@ -550,16 +550,15 @@ impl AskHandle {
   /// `PromiseActorRef`, whose scheduled timeout is cancelled on completion
   /// (`AskSupport.scala:728-744`, `PromiseActorRef.apply`).
   pub(crate) fn on_settle(&self, settle: AskSettle) {
-    let settled = {
+    let (settled, replaced) = {
       let mut state = self.slot.lock();
       match state.final_result() {
-        | Some(result) => Some((settle, result)),
-        | None => {
-          state.on_settle = Some(settle);
-          None
-        },
+        | Some(result) => (Some((settle, result)), None),
+        | None => (None, state.on_settle.replace(settle)),
       }
     };
+    // A callback registered before is dropped here, after the lock is released.
+    drop(replaced);
     match settled {
       | Some((settle, result)) => settle(result),
       | None => {

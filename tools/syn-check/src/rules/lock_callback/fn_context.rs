@@ -7,7 +7,7 @@ use syn::{
   visit::{self, Visit},
 };
 
-use super::{FileFacts, OwnedField};
+use super::{Alias, FileFacts, ImplTarget, OwnedField, user_call::FieldUse};
 
 /// What the scan of one function body knows besides the body: the trait
 /// bounds of the generics in scope, what the file declares (the functions that
@@ -33,7 +33,7 @@ pub(super) struct FnContext<'a> {
   closure_params: BTreeSet<String>,
   /// The struct of the file that the enclosing `impl` is for, which owns the
   /// fields read right on `self`.
-  self_struct: Option<String>,
+  target: Option<ImplTarget>,
 }
 
 impl<'a> FnContext<'a> {
@@ -42,9 +42,9 @@ impl<'a> FnContext<'a> {
     signature: &Signature,
     body: &Block,
     facts: &'a FileFacts,
-    self_struct: Option<String>,
+    target: Option<ImplTarget>,
   ) -> Self {
-    let by_param = bounds_by_param(generics);
+    let by_param = with_supertraits(bounds_by_param(generics), facts);
     let mut param_traits = BTreeMap::new();
     let mut bindings = Bindings::default();
     let mut closure_params = BTreeSet::new();
@@ -56,17 +56,17 @@ impl<'a> FnContext<'a> {
           if is_closure_type(&typed.ty, &by_param) {
             closure_params.insert(name.clone());
           }
-          param_traits.insert(name, carried_traits(&typed.ty, &by_param));
+          param_traits.insert(name, carried_traits(&typed.ty, &by_param, &facts.aliases, 0));
         }
       }
     }
     let return_traits = match &signature.output {
-      | ReturnType::Type(_, output) => carried_traits(output, &by_param),
+      | ReturnType::Type(_, output) => carried_traits(output, &by_param, &facts.aliases, 0),
       | ReturnType::Default => BTreeSet::new(),
     };
     bindings.visit_block(body);
     let callables = bindings.names;
-    Self { by_param, param_traits, return_traits, facts, callables, closure_params, self_struct }
+    Self { by_param, param_traits, return_traits, facts, callables, closure_params, target }
   }
 
   /// Whether `name` is a parameter whose type holds a generic bounded by
@@ -80,12 +80,30 @@ impl<'a> FnContext<'a> {
     self.return_traits.contains(trait_name)
   }
 
-  /// Whether a field named `name`, declared in a struct of the file, holds a
-  /// generic bounded by `trait_name` by value. `None` when the file declares
-  /// no such field.
-  pub(super) fn field_holds_bound(&self, name: &str, trait_name: &str) -> Option<bool> {
-    let types = self.facts.fields.get(name)?;
-    Some(types.iter().any(|ty| carried_traits(ty, &self.by_param).contains(trait_name)))
+  /// Whether the field `field` refers to holds a generic bounded by
+  /// `trait_name` by value: a generic of the function, the `impl` or the
+  /// struct that declares it, through same-file aliases. A field read on
+  /// `self` is looked up in the struct of the `impl`, any other field in every
+  /// struct of the file with a field of that name; a positional field only on
+  /// `self`. `None` when the file declares no such field.
+  pub(super) fn field_holds_bound(&self, field: &FieldUse, trait_name: &str) -> Option<bool> {
+    let owner = if field.on_self { self.self_struct() } else { None };
+    if field.positional && owner.is_none() {
+      return None;
+    }
+    let mut found = None;
+    for decl in &self.facts.owned_fields {
+      if decl.name != field.name || owner.is_some_and(|owner| owner != decl.owner) {
+        continue;
+      }
+      let mut by_param = self.by_param.clone();
+      for (param, bounds) in self.struct_generics(&decl.owner) {
+        by_param.entry(param).or_default().extend(bounds);
+      }
+      let holds = carried_traits(&decl.ty, &by_param, &self.facts.aliases, 0).contains(trait_name);
+      found = Some(found.unwrap_or(false) || holds);
+    }
+    found
   }
 
   /// The trait bounds of the generics in scope, by parameter.
@@ -93,13 +111,49 @@ impl<'a> FnContext<'a> {
     &self.by_param
   }
 
-  /// The named fields of every struct of the file, with their owners.
+  /// The fields of every struct of the file, with their owners.
   pub(super) fn owned_fields(&self) -> &[OwnedField] {
     &self.facts.owned_fields
   }
 
   pub(super) fn self_struct(&self) -> Option<&str> {
-    self.self_struct.as_deref()
+    self.target.as_ref().map(|target| target.name.as_str())
+  }
+
+  /// The trait bounds of the type parameters of the struct `owner`, by
+  /// parameter: its own, and, when the enclosing `impl` is for `owner`, those
+  /// of the type the `impl` gives each parameter (`F` takes the bounds of `G`
+  /// in `impl<G: Fn()> Renamed<G>`).
+  pub(super) fn struct_generics(&self, owner: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let Some(generics) = self.facts.struct_generics.get(owner) else {
+      return BTreeMap::new();
+    };
+    let mut by_param = with_supertraits(bounds_by_param(&[generics]), self.facts);
+    if let Some(target) = self.target.as_ref().filter(|target| target.name == owner) {
+      let params = generics.params.iter().filter_map(|param| match param {
+        | GenericParam::Type(param) => Some(param.ident.to_string()),
+        | _ => None,
+      });
+      for (param, arg) in params.zip(&target.args) {
+        let Type::Path(path) = arg else {
+          continue;
+        };
+        if let Some(bounds) = path.path.get_ident().and_then(|ident| self.by_param.get(&ident.to_string())) {
+          by_param.entry(param).or_default().extend(bounds.iter().cloned());
+        }
+      }
+    }
+    by_param
+  }
+
+  /// The same-file alias named `name`.
+  pub(super) fn alias(&self, name: &str) -> Option<&Alias> {
+    self.facts.aliases.get(name)
+  }
+
+  /// The supertraits of a same-file trait named `name`.
+  pub(super) fn supertraits(&self, name: &str) -> &[String] {
+    self.facts.supertraits.get(name).map_or(&[], Vec::as_slice)
   }
 
   pub(super) fn is_guard_fn(&self, name: &str) -> bool {
@@ -141,16 +195,48 @@ const BY_VALUE_CONTAINERS: [&str; 16] = [
 
 /// The traits, with the ones they imply, that bound the generics `ty` holds by
 /// value: the generic itself, behind a reference, in a slice, array or tuple,
-/// or in a [`BY_VALUE_CONTAINERS`] type.
-fn carried_traits(ty: &Type, by_param: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+/// or in a [`BY_VALUE_CONTAINERS`] type. A same-file alias stands for its type,
+/// each of its type parameters carrying what the argument in its place carries
+/// (`Items<M>` with `type Items<T> = VecDeque<T>` carries the bounds of `M`).
+fn carried_traits(
+  ty: &Type,
+  by_param: &BTreeMap<String, BTreeSet<String>>,
+  aliases: &BTreeMap<String, Alias>,
+  depth: usize,
+) -> BTreeSet<String> {
   match ty {
     | Type::Path(path) if path.qself.is_none() => {
-      if let Some(ident) = path.path.get_ident() {
-        return by_param.get(&ident.to_string()).cloned().unwrap_or_default();
+      if let Some(ident) = path.path.get_ident()
+        && let Some(bounds) = by_param.get(&ident.to_string())
+      {
+        return bounds.clone();
       }
       let Some(last) = path.path.segments.last() else {
         return BTreeSet::new();
       };
+      if path.path.segments.len() == 1
+        && depth < MAX_ALIAS_DEPTH
+        && let Some(alias) = aliases.get(&last.ident.to_string())
+      {
+        let arguments: Vec<&Type> = match &last.arguments {
+          | PathArguments::AngleBracketed(arguments) => arguments
+            .args
+            .iter()
+            .filter_map(|argument| match argument {
+              | GenericArgument::Type(inner) => Some(inner),
+              | _ => None,
+            })
+            .collect(),
+          | _ => Vec::new(),
+        };
+        let in_alias: BTreeMap<String, BTreeSet<String>> = alias
+          .params
+          .iter()
+          .zip(arguments)
+          .map(|(param, argument)| (param.clone(), carried_traits(argument, by_param, aliases, depth)))
+          .collect();
+        return carried_traits(&alias.ty, &in_alias, aliases, depth + 1);
+      }
       if !BY_VALUE_CONTAINERS.contains(&last.ident.to_string().as_str()) {
         return BTreeSet::new();
       }
@@ -161,20 +247,45 @@ fn carried_traits(ty: &Type, by_param: &BTreeMap<String, BTreeSet<String>>) -> B
         .args
         .iter()
         .filter_map(|argument| match argument {
-          | GenericArgument::Type(inner) => Some(carried_traits(inner, by_param)),
+          | GenericArgument::Type(inner) => Some(carried_traits(inner, by_param, aliases, depth)),
           | _ => None,
         })
         .flatten()
         .collect()
     },
-    | Type::Reference(reference) => carried_traits(&reference.elem, by_param),
-    | Type::Slice(slice) => carried_traits(&slice.elem, by_param),
-    | Type::Array(array) => carried_traits(&array.elem, by_param),
-    | Type::Paren(paren) => carried_traits(&paren.elem, by_param),
-    | Type::Group(group) => carried_traits(&group.elem, by_param),
-    | Type::Tuple(tuple) => tuple.elems.iter().flat_map(|elem| carried_traits(elem, by_param)).collect(),
+    | Type::Reference(reference) => carried_traits(&reference.elem, by_param, aliases, depth),
+    | Type::Slice(slice) => carried_traits(&slice.elem, by_param, aliases, depth),
+    | Type::Array(array) => carried_traits(&array.elem, by_param, aliases, depth),
+    | Type::Paren(paren) => carried_traits(&paren.elem, by_param, aliases, depth),
+    | Type::Group(group) => carried_traits(&group.elem, by_param, aliases, depth),
+    | Type::Tuple(tuple) => tuple.elems.iter().flat_map(|elem| carried_traits(elem, by_param, aliases, depth)).collect(),
     | _ => BTreeSet::new(),
   }
+}
+
+/// How deep aliases of aliases are followed. Rust rejects a cycle of aliases;
+/// this only keeps an invalid file from looping.
+const MAX_ALIAS_DEPTH: usize = 16;
+
+/// `by_param` with, for every bound, the supertraits that same-file traits
+/// declare, and theirs (`T: Callback` with `trait Callback: Fn()` brings `Fn`).
+fn with_supertraits(
+  mut by_param: BTreeMap<String, BTreeSet<String>>,
+  facts: &FileFacts,
+) -> BTreeMap<String, BTreeSet<String>> {
+  for bounds in by_param.values_mut() {
+    let mut pending: Vec<String> = bounds.iter().cloned().collect();
+    while let Some(bound) = pending.pop() {
+      for parent in facts.supertraits.get(&bound).into_iter().flatten() {
+        for implied in implied(parent) {
+          if bounds.insert(implied.clone()) {
+            pending.push(implied);
+          }
+        }
+      }
+    }
+  }
+  by_param
 }
 
 /// The last segment of every trait bound, with the traits it implies, per

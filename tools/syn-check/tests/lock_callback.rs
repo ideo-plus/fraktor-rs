@@ -72,6 +72,52 @@ fn fields_read_on_self_are_looked_up_in_their_struct() {
   assert_eq!(lines("same_name_fields.rs"), vec![11, 31]);
 }
 
+/// #1606：型の情報を同じファイルから引く。11：構造体の型引数 `F: Fn()` を `impl` が `G` と
+/// 書く。25：構造体の `where` 節の `F: FnMut()` と束ねたガード。35：構造体は縛らず `impl` の
+/// `G: FnOnce()` が縛る。43・48：名前の無い欄 `self.0`（一時のガードと束ねたガード）。60：型の
+/// 別名。73：型引数つきの別名の別名。86：親に `Fn()` を持つ trait。96：親の親。142：型引数つきの別名
+/// `Slot<F>` の引数の `F: Fn()`。
+///
+/// 報告しないもの：`Clone` だけで縛った型引数（106）、`u32` の別名と閉包でない trait の欄（117・118）、
+/// 局所のタプルの `pair.0`（124、`Tuple` の `0` と見なさない）、古い値をガードの外で落とす形（129）、
+/// 別名 `Slot<T>` の中の `T` と同じ名前の、関係の無い型引数 `T: Fn()` がある `Slot<u32>`（152）。
+#[test]
+fn the_type_holes_of_issue_1606_are_reported() {
+  let found = violations("type_holes.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![11, 25, 35, 43, 48, 60, 73, 86, 96, 142]);
+  assert!(found[3].1.contains("`0` の古い値の `Drop`"), "{}", found[3].1);
+  assert!(found[5].1.contains("`shared` の古い値の `Drop`"), "{}", found[5].1);
+}
+
+/// #1607：束ねたガードからメソッド呼び出しを経て書く（17、`as_mut().unwrap()`）と、`?` を経て
+/// 書く（22、`get_mut(&key)?`）。#1849：ガードから借りて別の名前に束ねた参照への書き込み（52、
+/// `let inner = slot.as_mut().unwrap()`。58、`entry(key).or_insert(..)`）。`dyn` を持たない欄の同じ形（28）、束ねた名前そのものの付け替え
+/// （33）、古い値をガードの外で落とす形（39）、ガードでない値への `!` の代入（46）、`dyn` を持たない欄から
+/// 借りた参照への代入（64）、ガードから読んだ値（`len()`）を束ねた名前への代入（70）は報告しない。
+#[test]
+fn writes_through_a_method_call_on_a_bound_guard_are_reported() {
+  let found = violations("written_through_method.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![17, 22, 52, 58]);
+  assert!(found[0].1.contains("`sink` の古い値の `Drop`"), "{}", found[0].1);
+  assert!(found[1].1.contains("`sinks` の古い値の `Drop`"), "{}", found[1].1);
+  assert!(found[2].1.contains("`sink` の古い値の `Drop`"), "{}", found[2].1);
+  assert!(found[3].1.contains("`sinks` の古い値の `Drop`"), "{}", found[3].1);
+}
+
+/// #1848：`Clone` の判定も欄の宣言の型を代入の判定と同じ情報で読む。12：構造体の型引数 `T: Clone`
+/// を `impl` が `U` と書く。20：名前の無い欄 `self.0`。32：型引数つきの別名 `Items<T>`。44：親に
+/// `Clone` を持つ trait `Message`。72：別名 `Items<M>` の引数の `M: Clone`（別名の型引数の名前と違う）。
+/// `Arc<T>` を写すだけの欄（54・62）と、別名の型引数と同じ名前の関係の無い `T: Clone` がある
+/// `Items<Arc<U>>`（82）は報告しない。
+#[test]
+fn the_clone_holes_of_issue_1848_are_reported() {
+  let found = violations("clone_holes.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![12, 20, 32, 44, 72]);
+  for (_, message) in &found {
+    assert!(message.contains("`cloned`（`Clone` の実装）"), "{message}");
+  }
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {

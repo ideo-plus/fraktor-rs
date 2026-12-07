@@ -26,6 +26,22 @@ pub(super) const STORING_METHODS: [&str; 7] =
 /// `mutex.lock().unwrap()` still yields the guard.
 const UNWRAPPERS: [&str; 5] = ["unwrap", "expect", "unwrap_or", "unwrap_or_else", "unwrap_or_default"];
 
+/// The methods that return a mutable borrow of their receiver's contents.
+const BORROWING_METHODS: [&str; 12] = [
+  "as_mut",
+  "as_deref_mut",
+  "get_mut",
+  "deref_mut",
+  "borrow_mut",
+  "first_mut",
+  "last_mut",
+  "get_or_insert",
+  "get_or_insert_with",
+  "or_insert",
+  "or_insert_with",
+  "or_default",
+];
+
 /// Walks one function body and reports the calls of foreign code made while a
 /// guard is alive.
 ///
@@ -100,6 +116,13 @@ impl<'c, 's> Scan<'c, 's> {
       }
     } else if matches!(init.expr.as_ref(), Expr::Closure(_)) {
       BindingKind::ClosureLiteral
+    } else if let Some(fields) = self.borrowed_place(&init.expr) {
+      let name = bound_name(&local.pat);
+      if name.is_none() {
+        self.shadow(&local.pat);
+      }
+      self.bindings.push(Binding { name, kind: BindingKind::SectionPlace, fields });
+      return;
     } else {
       BindingKind::Value
     };
@@ -113,6 +136,49 @@ impl<'c, 's> Scan<'c, 's> {
     {
       binding.fields = guard_source_fields(&init.expr);
     }
+  }
+
+  /// The fields of the guard that `expr` borrows a place in, when `expr` is a
+  /// reference into a binding that writes through a lock: `&mut slot.items`,
+  /// or a method that returns a borrow of its receiver
+  /// ([`BORROWING_METHODS`]), maybe unwrapped (`slot.as_mut().unwrap()`).
+  /// The binding of such a `let` is a place under the lock, like the
+  /// parameter of a `with` section: writing through it drops the old value
+  /// under the guard (#1849). It does not keep the guard alive itself; the
+  /// borrow checker ends it before the guard.
+  fn borrowed_place(&self, expr: &Expr) -> Option<Vec<FieldUse>> {
+    let mut current = user_call::strip_parens(expr);
+    loop {
+      current = match current {
+        | Expr::MethodCall(call) if matches!(call.method.to_string().as_str(), "unwrap" | "expect") => {
+          user_call::strip_parens(&call.receiver)
+        },
+        | Expr::Try(expr_try) => user_call::strip_parens(&expr_try.expr),
+        | _ => break,
+      };
+    }
+    let mut place = match current {
+      | Expr::Reference(reference) => reference.expr.as_ref(),
+      | Expr::MethodCall(call) if BORROWING_METHODS.contains(&call.method.to_string().as_str()) => current,
+      | _ => return None,
+    };
+    let root = loop {
+      place = match place {
+        | Expr::Field(field) => &field.base,
+        | Expr::MethodCall(call) => &call.receiver,
+        | Expr::Index(index) => &index.expr,
+        | Expr::Try(expr_try) => &expr_try.expr,
+        | Expr::Reference(reference) => &reference.expr,
+        | Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => &unary.expr,
+        | Expr::Paren(paren) => &paren.expr,
+        | Expr::Group(group) => &group.expr,
+        | Expr::Path(path) => break path.path.get_ident()?.to_string(),
+        | _ => return None,
+      };
+    };
+    let binding = self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(root.as_str()))?;
+    matches!(binding.kind, BindingKind::Guard | BindingKind::BorrowedGuard | BindingKind::SectionPlace)
+      .then(|| binding.fields.clone())
   }
 
   /// Records every name `pat` binds as a plain value, so that it shadows a
