@@ -29,15 +29,22 @@ use std::{
 };
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_kernel::kernel::{
+  actor::{DeadLetter as ClassicDeadLetter, UnhandledMessage as ClassicUnhandledMessage},
+  event::EventClass,
+};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors},
   context::ActorContext,
+  event::{DeadLetter, UnhandledMessage},
   system::ActorSystem,
 };
 
 use crate::{
-  actor_test_kit::TestKitCommand, system_driver::SystemDriver, test_kit_settings::TestKitSettings,
+  actor_test_kit::{EventStreamBridge, TestKitCommand},
+  system_driver::SystemDriver,
+  test_kit_settings::TestKitSettings,
   test_probe::TestProbe,
 };
 
@@ -165,6 +172,54 @@ impl ActorTestKit {
   /// Mirrors `ActorTestKit.createTestProbe(name)`.
   pub fn create_test_probe_named<M: Send + Debug + 'static>(&self, name: &str) -> TestProbe<M> {
     TestProbe::with_settings(&self.system, name, self.settings)
+  }
+
+  /// Creates a probe subscribed to [`UnhandledMessage`] events of the system's
+  /// event stream.
+  ///
+  /// Mirrors `ActorTestKit.createUnhandledMessageProbe`. Subscription to the
+  /// kernel event stream is synchronous, so any unhandled message published
+  /// after this call returns is delivered to the probe.
+  pub fn create_unhandled_message_probe(&self) -> TestProbe<UnhandledMessage> {
+    self.subscribe_event_stream_probe::<ClassicUnhandledMessage, UnhandledMessage>(
+      "unhandledMessageProbe",
+      UnhandledMessage::from_classic,
+    )
+  }
+
+  /// Creates a probe subscribed to [`DeadLetter`] events of the system's event
+  /// stream.
+  ///
+  /// Mirrors `ActorTestKit.createDeadLetterProbe`. Subscription to the kernel
+  /// event stream is synchronous, so any dead letter published after this call
+  /// returns is delivered to the probe.
+  pub fn create_dead_letter_probe(&self) -> TestProbe<DeadLetter> {
+    self.subscribe_event_stream_probe::<ClassicDeadLetter, DeadLetter>("deadLetterProbe", DeadLetter::from_classic)
+  }
+
+  fn subscribe_event_stream_probe<C, M>(
+    &self,
+    name: &str,
+    wrap: impl Fn(C) -> M + Send + Sync + 'static,
+  ) -> TestProbe<M>
+  where
+    C: Clone + Send + Sync + 'static,
+    M: Send + Debug + 'static,
+  {
+    let probe = self.create_test_probe::<M>();
+    let bridge_name = EventStreamBridge::<C, M>::next_name(name);
+    let props = EventStreamBridge::props(probe.actor_ref().clone(), wrap);
+    let bridge = self
+      .system
+      .classic()
+      .downgrade()
+      .system_actor_of(props, &bridge_name)
+      .unwrap_or_else(|error| panic!("failed to start event stream bridge [{bridge_name}]: {error}"));
+    assert!(
+      self.system.classic().event_stream().subscribe(Some(bridge), EventClass::of::<C>()),
+      "event stream subscription for {bridge_name} must succeed while the test kit is running"
+    );
+    probe
   }
 
   /// Terminates the system and waits for it to end.
