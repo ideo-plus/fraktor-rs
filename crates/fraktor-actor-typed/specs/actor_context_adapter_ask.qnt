@@ -16,7 +16,7 @@
 //   `rejectDoubleCompleteAsk`) is exercised by the `run` tests and reachable
 //   from `init`.
 // - What is NOT modeled here: real runtime `ActorContextAdapter` threading /
-//   mailbox scheduling (tracked separately from #1334) and Scala `ClassTag`
+//   mailbox scheduling (#1942) and Scala `ClassTag`
 //   subtype hierarchies (Rust `TypeId` matches exact types).
 module actor_context_adapter_ask {
   pure val Classes = Set("A", "B")

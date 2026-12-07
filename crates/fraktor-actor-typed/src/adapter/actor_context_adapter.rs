@@ -180,7 +180,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     _adapt: ErasedMessageAdapter<T>,
     _name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    panic!("ActorContextAdapter::spawn_message_adapter is tracked separately from #1334")
+    panic!("ActorContextAdapter::spawn_message_adapter is not implemented on the actor system yet (#1942)")
   }
 
   fn message_adapter_erased(
@@ -189,10 +189,10 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     _message_type_name: &'static str,
     _adapt: ErasedMessageAdapter<T>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    panic!("ActorContextAdapter::message_adapter is tracked separately from #1334")
+    panic!("ActorContextAdapter::message_adapter is not implemented on the actor system yet (#1942)")
   }
 
   fn ask_erased(&mut self, _request: AskRequest<T>) {
-    panic!("ActorContextAdapter::ask is tracked separately from #1334")
+    panic!("ActorContextAdapter::ask is not implemented on the actor system yet (#1942)")
   }
 }
