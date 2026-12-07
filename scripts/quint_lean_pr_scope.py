@@ -81,6 +81,11 @@ def _read_at(repo: Path, rev: str | None, rel: str) -> str | None:
     return res.stdout if res.returncode == 0 else None
 
 
+def _load_qv_entry(raw: str, file_path: str) -> tuple[str, dict[str, str]]:
+    data = json.loads(raw)
+    return str(data["spec"]), {"main": str(data["main"]), "invariant": str(data["invariant"]), "_file": file_path}
+
+
 def _qv_map_at(repo: Path, rev: str | None) -> dict[str, dict[str, str]]:
     result: dict[str, dict[str, str]] = {}
     if rev is None:
@@ -88,28 +93,15 @@ def _qv_map_at(repo: Path, rev: str | None) -> dict[str, dict[str, str]]:
         if not qv_dir.is_dir():
             return result
         for cfg in sorted(qv_dir.glob("*.json")):
-            data = json.loads(cfg.read_text(encoding="utf-8"))
-            result[str(data["spec"])] = {
-                "main": str(data["main"]),
-                "invariant": str(data["invariant"]),
-                "_file": f"quint-verify/{cfg.name}",
-            }
+            spec, entry = _load_qv_entry(cfg.read_text(encoding="utf-8"), f"quint-verify/{cfg.name}")
+            result[spec] = entry
         return result
     ls = git(repo, "ls-tree", "--name-only", "-r", rev, "--", "quint-verify", check=False)
-    if ls.returncode != 0:
-        return result
-    for rel in sorted(ls.stdout.splitlines()):
-        if not rel.endswith(".json"):
-            continue
-        raw = _read_at(repo, rev, rel)
-        if raw is None:
-            continue
-        data = json.loads(raw)
-        result[str(data["spec"])] = {
-            "main": str(data["main"]),
-            "invariant": str(data["invariant"]),
-            "_file": rel,
-        }
+    for rel in sorted(ls.stdout.splitlines()) if ls.returncode == 0 else ():
+        raw = _read_at(repo, rev, rel) if rel.endswith(".json") else None
+        if raw is not None:
+            spec, entry = _load_qv_entry(raw, rel)
+            result[spec] = entry
     return result
 
 
@@ -149,15 +141,23 @@ def parse_explicit_directives(text: str) -> ExplicitDirectives:
     issue_claims: list[tuple[int, str]] = []
     exemptions: list[tuple[str, str]] = []
     format_errors: list[str] = []
+    seen_claims: set[tuple[int, str]] = set()
+    seen_exempts: set[tuple[str, str]] = set()
     for raw_line in text.splitlines():
         line = raw_line.strip()
+        # Strip optional bullet marker and outer backticks (e.g. `- `Lean #1704：...``)
+        body_line = re.sub(LIST_MARKER, "", line)
+        if len(body_line) >= 2 and body_line.startswith("`") and body_line.endswith("`"):
+            line = body_line[1:-1].strip()
         if m := LEAN_ISSUE_LINE_RE.match(line):
             issue_num = int(m.group(1))
             names = _split_item_names(m.group(2))
             if not names:
                 format_errors.append(f"`{line}` に項目名が書かれていない")
             for name in names:
-                issue_claims.append((issue_num, name))
+                if (issue_num, name) not in seen_claims:
+                    seen_claims.add((issue_num, name))
+                    issue_claims.append((issue_num, name))
         elif m := LEAN_EXEMPT_LINE_RE.match(line):
             body = m.group(1).strip()
             pm = EXEMPT_PAREN_RE.match(body)
@@ -172,7 +172,9 @@ def parse_explicit_directives(text: str) -> ExplicitDirectives:
                 format_errors.append(f"`{line}` の対象外理由が空")
                 continue
             for name in names:
-                exemptions.append((name, reason))
+                if (name, reason) not in seen_exempts:
+                    seen_exempts.add((name, reason))
+                    exemptions.append((name, reason))
     return ExplicitDirectives(tuple(issue_claims), tuple(exemptions), tuple(format_errors))
 
 
@@ -246,6 +248,25 @@ def _doc_coverage_sets(doc_path: Path) -> CoverageSets:
     return CoverageSets(qv_set, _extract_sec4_lean_refs(text))
 
 
+def _known_decl_names(repo: Path, rev: str | None, paths: set[str]) -> set[str]:
+    """Collect all val/temporal/action names in touched .qnt and theorem/lemma names in .lean."""
+    from quint_qnt_parser import parse_qnt_text
+
+    names: set[str] = set()
+    for rel in paths:
+        if rel.endswith(".qnt"):
+            raw = _read_at(repo, rev, rel)
+            if raw is None:
+                continue
+            for mod in parse_qnt_text(raw):
+                for decl in mod.decls:
+                    if decl.kind in ("val", "temporal", "action") and decl.name:
+                        names.add(decl.name)
+        elif rel.startswith("tools/lean/") and rel.endswith(".lean"):
+            names.update(_lean_theorems_at(repo, rev, rel))
+    return names
+
+
 def _check_unit(
     repo: Path,
     unit: DiffUnit,
@@ -263,10 +284,12 @@ def _check_unit(
     directives = parse_explicit_directives(unit.context_text)
     errors = [f"{unit.label}: {msg}" for msg in directives.format_errors]
     added_names = {name for _kind, _path, name in added}
+    touched_paths = {path for _kind, path, _name in added} | _changed_paths(repo, unit.old_rev, unit.new_rev)
+    known_names = added_names | _known_decl_names(repo, unit.new_rev, touched_paths)
 
     claimed_by_issue: dict[str, list[int]] = {}
     for issue_num, name in directives.issue_claims:
-        if name not in added_names:
+        if name not in known_names:
             errors.append(f"{unit.label}: `Lean #{issue_num}：{name}` の項目名 `{name}` がこの PR の追加項目に一致しない")
             continue
         if issue_state_map is not None:
@@ -277,22 +300,32 @@ def _check_unit(
             if state != "OPEN":
                 errors.append(f"{unit.label}: `Lean #{issue_num}：{name}` の #{issue_num} は閉じている（{state}）")
                 continue
-        claimed_by_issue.setdefault(name, []).append(issue_num)
+        if name in added_names:
+            claimed_by_issue.setdefault(name, []).append(issue_num)
 
     exempt_names: set[str] = set()
     for name, _reason in directives.exemptions:
-        if name not in added_names:
+        if name not in known_names:
             errors.append(f"{unit.label}: `Lean 対象外：{name}` の項目名 `{name}` がこの PR の追加項目に一致しない")
             continue
-        exempt_names.add(name)
+        if name in added_names:
+            exempt_names.add(name)
 
+    missing_names: list[str] = []
     for kind, path, name in added:
         in_doc = (path, name) in (covered.lean if kind == "lean_theorem" else covered.qv)
         if in_doc or name in claimed_by_issue or name in exempt_names:
             continue
+        missing_names.append(name)
         errors.append(
             f"{unit.label}: newly added {kind} `{name}` ({path}) needs a coverage-doc row, "
             f"`Lean #<issue>：{name}`, or `Lean 対象外：{name}（理由）`"
+        )
+    if missing_names:
+        joined = ", ".join(missing_names)
+        errors.append(
+            f"{unit.label}: 不足項目（{len(missing_names)}件）: {joined} — "
+            f"コミット文と PR 本文に `Lean #<open_issue>：{joined}` または `Lean 対象外：{joined}（理由）` を追記する"
         )
     return errors, len(added)
 
@@ -356,11 +389,7 @@ def check_pr_scope(
     total_added = 0
     for unit in units:
         u_errs, u_count = _check_unit(
-            repo,
-            unit,
-            covered,
-            grandfathered=opts.grandfathered,
-            issue_state_map=resolved_states,
+            repo, unit, covered, grandfathered=opts.grandfathered, issue_state_map=resolved_states
         )
         errors.extend(u_errs)
         total_added += u_count

@@ -198,6 +198,41 @@ class QuintLeanPrScopeTest(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(checked, 2)
 
+    def test_allows_extra_bug_and_init_actions_in_touched_qnt_and_backtick_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            qnt_new = (
+                "module mine {\n"
+                "  var y: int\n"
+                "  action init = { y' = 0 }\n"
+                "  action initExtra = { y' = 1 }\n"
+                "  action bump = { y' = y + 1 }\n"
+                "  action bumpBugDrops = { y' = y }\n"
+                "  action step = bump\n"
+                "  val myNewInv = y >= 0\n"
+                "  val invariant = all { myNewInv }\n"
+                "}\n"
+            )
+            qv_new = json.dumps({"spec": "crates/a/specs/mine.qnt", "main": "mine", "invariant": "invariant"})
+            msg = (
+                "feat: add mine with bug mutants\n\n"
+                "- `Lean 対象外：myNewInv, bump, initExtra, bumpBugDrops（実行時ライフサイクルのため MBT 受け持ち）`"
+            )
+            _write_and_commit(repo, {"crates/a/specs/mine.qnt": qnt_new, "quint-verify/mine.json": qv_new}, msg)
+            errors, checked = check_pr_scope(repo, base, repo / COVERAGE_DOC, PrScopeOptions(event="pull_request"))
+            self.assertEqual(errors, [])
+            self.assertEqual(checked, 2)
+
+    def test_missing_error_prints_actionable_summary_with_item_names_and_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self._seed_repo(Path(tmp))
+            self._add_mine_spec(repo, "feat: missing lines")
+            errors, _ = check_pr_scope(repo, base, repo / COVERAGE_DOC, PrScopeOptions(event="pull_request"))
+            self.assertTrue(
+                any("不足項目（2件）: myNewInv, bump" in e and "Lean #<open_issue>：" in e for e in errors),
+                errors,
+            )
+
     def test_api_failure_raises_indeterminate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self._seed_repo(Path(tmp))
