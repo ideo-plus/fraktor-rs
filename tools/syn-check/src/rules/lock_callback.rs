@@ -37,7 +37,7 @@ impl Rule for LockCallback {
     };
     let mut facts = FileFacts::default();
     facts.visit_file(ast);
-    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, sink };
+    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, self_struct: None, sink };
     items.visit_file(ast);
   }
 }
@@ -50,6 +50,15 @@ struct FileFacts {
   guard_fns: BTreeSet<String>,
   /// The declared types of the named fields of every struct, by field name.
   fields: BTreeMap<String, Vec<Type>>,
+  /// The named fields of every struct, with the struct that declares each.
+  owned_fields: Vec<OwnedField>,
+}
+
+/// A named field and the struct that declares it.
+struct OwnedField {
+  owner: String,
+  name: String,
+  ty: Type,
 }
 
 impl<'ast> Visit<'ast> for FileFacts {
@@ -65,6 +74,11 @@ impl<'ast> Visit<'ast> for FileFacts {
     for field in &item.fields {
       if let Some(name) = &field.ident {
         self.fields.entry(name.to_string()).or_default().push(field.ty.clone());
+        self.owned_fields.push(OwnedField {
+          owner: item.ident.to_string(),
+          name: name.to_string(),
+          ty: field.ty.clone(),
+        });
       }
     }
     visit::visit_item_struct(self, item);
@@ -112,6 +126,8 @@ struct Items<'a, 's> {
   outer: Vec<&'a Generics>,
   /// Whether the innermost `impl` implements `RawLock`.
   in_raw_lock_impl: bool,
+  /// The struct of the file that the innermost `impl` is for.
+  self_struct: Option<String>,
   sink: &'s mut Sink,
 }
 
@@ -119,7 +135,7 @@ impl<'a> Items<'a, '_> {
   fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
     let mut generics = self.outer.clone();
     generics.push(&signature.generics);
-    let cx = FnContext::new(&generics, signature, body, self.facts);
+    let cx = FnContext::new(&generics, signature, body, self.facts, self.self_struct.clone());
     Scan::new(&cx, self.sink).block(body, false);
   }
 }
@@ -132,9 +148,16 @@ impl<'a> Visit<'a> for Items<'a, '_> {
       .and_then(|(_, path, _)| path.segments.last())
       .is_some_and(|segment| segment.ident == RAW_LOCK_TRAIT);
     let enclosing = core::mem::replace(&mut self.in_raw_lock_impl, implements_raw_lock);
+    let self_struct = match item.self_ty.as_ref() {
+      | Type::Path(path) => path.path.segments.last().map(|segment| segment.ident.to_string()),
+      | _ => None,
+    }
+    .filter(|name| self.facts.owned_fields.iter().any(|field| &field.owner == name));
+    let enclosing_struct = core::mem::replace(&mut self.self_struct, self_struct);
     self.outer.push(&item.generics);
     visit::visit_item_impl(self, item);
     self.outer.pop();
+    self.self_struct = enclosing_struct;
     self.in_raw_lock_impl = enclosing;
   }
 
