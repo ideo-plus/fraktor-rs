@@ -1,3 +1,4 @@
+import HeavyQueueGuard
 import SynCheck.Refine
 import SynCheck.Spec
 open Aeneas Aeneas.Std Result

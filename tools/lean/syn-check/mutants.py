@@ -1,6 +1,7 @@
 """Break the engine or the rule's data one way at a time and check that the proofs no longer build.
 
-usage: heavy-queue run -- python3 mutants.py [name ...]   (run from tools/lean/syn-check)
+usage: python3 mutants.py [name ...]   (run from tools/lean/syn-check; it enters heavy-queue
+through ../scripts/build.sh, #1697)
 Each mutant is copied to a scratch directory, translated with extract.sh, and its `SynCheck`
 library is built with lake in a copy of the tools/lean project.
 A mutant that still builds is printed as SURVIVED, one whose proofs fail as KILLED, and one whose
@@ -37,7 +38,7 @@ def run(name, old, new):
     shutil.copytree(os.path.join(SYN_CHECK, "judge"), os.path.join(work, "syn-check", "judge"))
     root = os.path.join(work, "lean")
     os.makedirs(root)
-    for name_ in ("lakefile.lean", "lean-toolchain", "lake-manifest.json"):
+    for name_ in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "HeavyQueueGuard.lean"):
         shutil.copy(os.path.join(ROOT, name_), root)
     shutil.copytree(LEAN, os.path.join(root, "syn-check"), ignore=shutil.ignore_patterns(".extract"))
     # Reuse the Aeneas release and the built packages; a copy without the packages would make
@@ -74,6 +75,9 @@ def run(name, old, new):
     return "KILLED " + errors[0]
 
 if __name__ == "__main__":
+    build = os.path.join(ROOT, "scripts", "build.sh")
+    if subprocess.run([build, "in-ticket"]).returncode != 0:
+        os.execv(build, [build, "run", sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
     for name in sys.argv[1:] or list(MUTANTS):
         old, new = MUTANTS[name]
         print(f"{name}: {run(name, old, new)}", flush=True)

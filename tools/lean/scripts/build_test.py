@@ -1,0 +1,138 @@
+"""Tests of tools/lean/scripts/build.sh and check_guard_imports.py (#1697).
+
+build.sh runs from a copy in a scratch tools/lean, with fake `lake`, `heavy-queue` and `sysctl`
+first on PATH, so no test builds Lean or reads the machine's load.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import check_guard_imports  # noqa: E402
+
+RECORDER = """#!/bin/sh
+{{ echo "{name} $*"; echo "single=${{FRAKTOR_LEAN_SINGLE_FILE:-}}"; }} >> "{log}"
+"""
+
+
+class BuildScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.lean = self.root / "lean"
+        (self.lean / "scripts").mkdir(parents=True)
+        shutil.copy(SCRIPTS / "build.sh", self.lean / "scripts" / "build.sh")
+        (self.lean / "Proof.lean").write_text("theorem t : True := trivial\n")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = self.root / "calls.log"
+        for name in ("lake", "heavy-queue"):
+            self.fake(name, RECORDER.format(name=name, log=self.log))
+        self.load(1.0)
+
+    def fake(self, name, body):
+        path = self.bin / name
+        path.write_text(body)
+        path.chmod(0o755)
+
+    def load(self, five_minutes):
+        self.fake("sysctl", f'#!/bin/sh\necho "{{ 1.00 {five_minutes} 3.00 }}"\n')
+
+    def build(self, *args, env=None):
+        environ = {k: v for k, v in os.environ.items()
+                   if k not in ("HEAVY_QUEUE_HELD", "GITHUB_ACTIONS", "FRAKTOR_LEAN_SINGLE_FILE")}
+        environ["PATH"] = f"{self.bin}:{environ['PATH']}"
+        environ.update(env or {})
+        return subprocess.run(["bash", str(self.lean / "scripts" / "build.sh"), *args],
+                              env=environ, capture_output=True, text=True)
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def ticket(self, started=True):
+        ticket = self.root / "1-1.ticket"
+        ticket.write_text("{}")
+        if started:
+            Path(f"{ticket}.started").write_text("")
+        return str(ticket)
+
+    def test_lake_outside_a_ticket_goes_through_heavy_queue(self):
+        self.assertEqual(self.build("lake", "build", "RoundUp").returncode, 0)
+        self.assertEqual(self.calls()[0], "heavy-queue run -- lake build RoundUp")
+
+    def test_lake_inside_a_ticket_runs_as_it_is(self):
+        self.assertEqual(self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket()}).returncode, 0)
+        self.assertEqual(self.calls()[0], "lake build")
+
+    def test_a_ticket_not_started_does_not_count(self):
+        self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(started=False)})
+        self.assertTrue(self.calls()[0].startswith("heavy-queue run --"))
+
+    def test_a_named_ticket_that_does_not_exist_does_not_count(self):
+        self.build("lake", "build", env={"HEAVY_QUEUE_HELD": str(self.root / "gone.ticket")})
+        self.assertTrue(self.calls()[0].startswith("heavy-queue run --"))
+
+    def test_github_actions_runs_as_it_is(self):
+        self.build("lake", "build", env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(self.calls()[0], "lake build")
+
+    def test_single_file_stops_at_a_load_of_35_or_more(self):
+        for load in ("35.00", "54.12"):
+            self.load(load)
+            result = self.build("single-file", str(self.lean / "Proof.lean"))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"load average が {load}", result.stderr)
+            self.assertEqual(self.calls(), [])
+
+    def test_single_file_runs_below_35_without_the_queue(self):
+        self.load("34.99")
+        result = self.build("single-file", str(self.lean / "Proof.lean"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lake, single = self.calls()[:2]
+        self.assertEqual(lake, f"lake env lean {self.lean.resolve() / 'Proof.lean'}")
+        self.assertEqual(single, f"single={self.lean.resolve() / '.lake' / 'single-file.lock'}")
+        self.assertFalse((self.lean / ".lake" / "single-file.lock").exists())
+
+    def test_single_file_takes_one_file(self):
+        result = self.build("single-file", str(self.lean / "Proof.lean"), str(self.lean / "Proof.lean"))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_single_file_runs_one_at_a_time(self):
+        lock = self.lean / ".lake" / "single-file.lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(str(os.getpid()))
+        result = self.build("single-file", str(self.lean / "Proof.lean"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"pid {os.getpid()}", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_in_ticket(self):
+        self.assertEqual(self.build("in-ticket").returncode, 1)
+        self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket()}).returncode, 0)
+
+
+class GuardImportsTest(unittest.TestCase):
+    def test_required_import(self):
+        self.assertEqual(check_guard_imports.required_import("module\npublic import Aeneas\n"),
+                         "public meta import HeavyQueueGuard")
+        self.assertEqual(check_guard_imports.required_import("import Aeneas\n"), "import HeavyQueueGuard")
+        self.assertIsNone(check_guard_imports.required_import(check_guard_imports.GENERATED + "\nmodule\n"))
+
+    def test_a_public_import_of_the_guard_is_not_enough_in_a_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Proofs.lean"
+            path.write_text("module\npublic import HeavyQueueGuard\n")
+            self.assertEqual(check_guard_imports.missing(path), "public meta import HeavyQueueGuard")
+
+    def test_every_hand_written_file_imports_the_guard(self):
+        self.assertEqual(check_guard_imports.main(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
