@@ -131,6 +131,13 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
   /// does (`BoundedBlockingQueue.scala:265-276`), also when that object was
   /// taken out and put in again after the iterator was made (#1953).
   ///
+  /// The iterator's `remove` calls `same_reference` with the element in the
+  /// queue and a copy of the one `next` returned: the iterator holds copies
+  /// (`Clone`). For a type whose copy is the same object (`Arc`, `Rc`), the
+  /// identity finds the object put in again; for a type whose copy is a new
+  /// object (`Box`), it finds nothing more, and `remove` still removes the
+  /// insert `next` returned, by its serial.
+  ///
   /// Without it, a value has no identity but its insert: the iterator's
   /// `remove` removes the element `next` returned only while that insert is
   /// in the queue, and an object put in again is another insert
@@ -515,15 +522,16 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
     taken
   }
 
-  /// Removes `target` itself, by the queue's identity or else by its serial,
+  /// Removes `target` itself, by its serial or by the queue's identity,
   /// and wakes a caller waiting for room when the queue still held it: the
   /// body of the iterator's `remove`.
   pub(super) fn remove_iterated(&self, target: &Tagged<E>) {
     let same_reference = self.same_reference;
     let held = self.hold();
-    let removed = held.borrow().remove_first(&mut |tagged| match same_reference {
-      | Some(same) => same(tagged.element(), target.element()),
-      | None => tagged.is_same_as(target),
+    // The same insert is the same object; the identity adds the object put
+    // in again, which is another insert.
+    let removed = held.borrow().remove_first(&mut |tagged| {
+      tagged.is_same_as(target) || same_reference.is_some_and(|same| same(tagged.element(), target.element()))
     });
     if removed {
       self.not_full.signal();

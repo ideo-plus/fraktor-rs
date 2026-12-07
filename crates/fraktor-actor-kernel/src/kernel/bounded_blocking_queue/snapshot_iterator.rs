@@ -46,10 +46,11 @@ impl<'a, E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueueIterator<'a, E, B> {
   /// Removes from the queue the element that `next` returned last, if the
   /// queue still holds it, and wakes a caller waiting for room when it
   /// removed it (`remove`). As Pekko removes that very object (`eq`), this
-  /// removes that very element: the one the queue's identity
-  /// ([`BoundedBlockingQueue::with_identity`]) says is the same object, or,
-  /// for a queue without one, the insert told by the serial it was tagged
-  /// with ([`Tagged`]). An equal element that is another object is not it.
+  /// removes that very element: the insert told by the serial it was tagged
+  /// with ([`Tagged`]), or the element the queue's identity
+  /// ([`BoundedBlockingQueue::with_identity`]) says is the same object as the
+  /// copy `next` returned. An equal element that is another object is not
+  /// it.
   ///
   /// # Panics
   ///

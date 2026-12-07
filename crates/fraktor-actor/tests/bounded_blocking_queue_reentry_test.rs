@@ -259,3 +259,18 @@ fn iterator_remove_without_identity_leaves_the_same_object_put_in_again() {
   iterator.remove();
   assert_eq!(source.len(), 1, "without the identity, the object put in again is another insert");
 }
+
+// The identity sees the copy `next` returned. A `Box` copy is a new object,
+// so an identity by address finds nothing more, and `remove` still removes
+// the insert `next` returned, by its serial.
+#[test]
+fn iterator_remove_with_an_identity_a_copy_does_not_keep_still_takes_out_the_insert() {
+  let source =
+    queue::<Box<i64>>(2).with_identity(|left, right| core::ptr::eq(left.as_ref() as *const i64, right.as_ref()));
+  source.put(Box::new(1));
+  source.put(Box::new(2));
+  let mut iterator = source.iterator();
+  assert_eq!(iterator.next().as_deref(), Some(&1));
+  iterator.remove();
+  assert_eq!(source.to_vec().iter().map(|boxed| **boxed).collect::<Vec<_>>(), [2]);
+}
