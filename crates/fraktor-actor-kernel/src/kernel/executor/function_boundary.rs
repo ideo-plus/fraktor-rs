@@ -63,7 +63,7 @@ impl FunctionBoundary {
   where
     H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
-    Arc::new(move |sender: &ActorRef, message: Message| handler(Some(sender), message))
+    Arc::new(move |sender: &ActorRef, message: Message| handler(sender.as_sender(), message))
   }
 
   pub(crate) fn new(handler: Handler) -> Self {
@@ -123,6 +123,9 @@ impl ShardBoundary for FunctionBoundary {
       let Some(dead_letters) = &self.dead_letters else {
         return;
       };
+      // Pekko's `deadLetterMessageHandler` tells `deadLetters` the `null`
+      // sender, and the dead letter then names `deadLetters` as its sender.
+      let sender = if sender.as_sender().is_some() { sender } else { dead_letters.clone() };
       match (self.name_recipient, recipient) {
         | (true, Some(recipient)) => {
           // A top-level function reference names itself, so the letter keeps
