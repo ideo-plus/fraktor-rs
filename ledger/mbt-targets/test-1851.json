@@ -7,12 +7,12 @@
   "run": "autoPilotChainsUntilNoAutoPilotTest",
   "replay": "test-actor-auto-receive",
   "evidence": {
-    "operation": "test_actor_auto_receive.qnt で setAutoPilot・sendAutoPilotStop・spawnChild の正の証人と、停止後継続（sendMessageBugAutoPilotContinues）・キュー未投入（spawnChildBugOmitsQueue）の負の対照を実行する",
-    "observation": "正の証人 2 本と quint run（1000 traces）・quint verify（6 秒）が invariant を保ち、負の対照 2 本は autoPilotMatchesContract・queueMatchesContract と invariant を破る",
+    "operation": "test_actor_auto_receive.qnt で setAutoPilot・sendAutoPilotStop・spawnChild(true/false) の正の証人 2 本（autoPilotChainsUntilNoAutoPilotTest・spawnChildWithStrategyTest）を test_actor_auto_receive_mbt_test で本物の TestProbe に再生し、停止後継続・監督戦略無視の 2 変異を Quint（not(invariant)）と Rust MBT の双方で検証する",
+    "observation": "正の証人 2 本が本物の TestProbe で一致し、負の対照 2 本は Quint で autoPilotMatchesContract・supervisedMatchesContract と invariant を破り、Rust MBT も両変異を退ける",
     "pending": {
-      "reach": "autoPilotChainsUntilNoAutoPilotTest と spawnEnqueuesChildWithStrategyTest を quint test で通し、既存の Rust MBT 8 本も通したが、CI の run の記録はまだない",
-      "quint": "bugAutoPilotContinuesAfterStopTest と bugSpawnOmitsQueueTest が not(invariant) で破れることと quint verify（6 秒）を手元で確認した。CI の run の記録はまだない",
-      "rust": "既存の test_actor_auto_receive_mbt_test（8/8）が再生成 fixture で通ることを手元で確認したが、CI の run の記録はまだない",
+      "reach": "test_actor_auto_receive_replays_the_selected_runs が autoPilotChainsUntilNoAutoPilotTest と spawnChildWithStrategyTest を含む正の 8 run を本物の TestProbe で再生し、手元の cargo test（10/10）で通したが、CI の run の記録はまだない",
+      "quint": "bugAutoPilotContinuesAfterStopTest と bugSpawnIgnoresStrategyTest が not(invariant) で破れることと quint verify を手元で確認した。CI の run の記録はまだない",
+      "rust": "test_actor_auto_receive_rejects_auto_pilot_continuing_after_stop と test_actor_auto_receive_rejects_spawn_ignoring_strategy を含む 10 本が手元の cargo test で通ったが、CI の run の記録はまだない",
       "before_fix": "修正前の test_actor_auto_receive.qnt には SetAutoPilot と Spawn の遷移・不変条件が未記述だった。CI の run の記録はまだない"
     }
   }

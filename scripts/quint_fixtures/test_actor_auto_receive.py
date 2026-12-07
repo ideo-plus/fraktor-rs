@@ -21,6 +21,8 @@ FIXTURE = Fixture(
         "identifyFromAnotherThreadIsAnsweredTest",
         "killFromAnotherThreadStopsTheWatchedTargetTest",
         "messageInHandGoesToDeadLettersTest",
+        "autoPilotChainsUntilNoAutoPilotTest",
+        "spawnChildWithStrategyTest",
     ),
     fields=(
         "running",
@@ -32,6 +34,9 @@ FIXTURE = Fixture(
         "senderFailed",
         "lettersBeforeTerminated",
         "killErrors",
+        "autoPilotHandled",
+        "spawnedChildren",
+        "supervisedChildren",
     ),
     project=project,
     mutants=(
@@ -93,7 +98,7 @@ FIXTURE = Fixture(
                     "    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,\n"
                     "    expectedAutoPilotHandled' = expectedAutoPilotHandled,\n"
                     "    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,\n"
-                    "    expectedQueued' = expectedQueued,\n"
+                    "    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,\n"
                     "  }",
                 ),
             ),
@@ -127,6 +132,28 @@ FIXTURE = Fixture(
                 ("action sendKillFromAnotherThread = stopLogging(1, true)", "action sendKillFromAnotherThread = stopLogging(0, true)"),
             ),
             runs=("killStopsTheWatchedTargetTest", "killFromAnotherThreadStopsTheWatchedTargetTest"),
+        ),
+        # #1851: AutoPilot continues handling messages after returning NoAutoPilot.
+        Mutant(
+            "auto_pilot_continues_after_stop",
+            (
+                (
+                    "autoPilotHandled' = if (running and autoPilotActive) autoPilotHandled + 1 else autoPilotHandled,",
+                    "autoPilotHandled' = if (running) autoPilotHandled + 1 else autoPilotHandled,",
+                ),
+            ),
+            runs=("autoPilotChainsUntilNoAutoPilotTest",),
+        ),
+        # #1851: Spawn ignores the supplied supervisor strategy.
+        Mutant(
+            "spawn_ignores_strategy",
+            (
+                (
+                    "supervisedChildren' = if (withStrategy) supervisedChildren + 1 else supervisedChildren,",
+                    "supervisedChildren' = supervisedChildren,",
+                ),
+            ),
+            runs=("spawnChildWithStrategyTest",),
         ),
     ),
 )
