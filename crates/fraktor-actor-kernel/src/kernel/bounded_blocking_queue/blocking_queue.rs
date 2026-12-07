@@ -460,12 +460,13 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
   /// it (`MessageQueue::wait_for_room`).
   pub(crate) fn wait_for_room(&self, timeout: Duration) -> Duration {
     let held = self.hold();
-    if held.get().size() < self.max_capacity || timeout.is_zero() {
+    if held.borrow().size() < self.max_capacity || timeout.is_zero() {
       return timeout;
     }
     let ticket = self.not_full.enroll();
-    drop(held);
-    self.not_full.await_signal_for(ticket, timeout)
+    let suspended = held.suspend();
+    let remaining = self.not_full.await_signal_for(ticket, timeout);
+    Self::hold_again(suspended, remaining).1
   }
 
   /// Wakes every caller waiting for room (`notFull.signalAll()`), for a
@@ -480,9 +481,9 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
   /// room: a mailbox wakes them by [`wake_all_waiting_for_room`](Self::wake_all_waiting_for_room)
   /// after it has left its gate.
   pub(crate) fn take_all(&self) -> Vec<E> {
-    let mut held = self.hold();
-    let mut taken = Vec::with_capacity(held.get().size());
-    while let Some(element) = held.get_mut().poll() {
+    let held = self.hold();
+    let mut taken = Vec::with_capacity(held.borrow().size());
+    while let Some(element) = held.borrow().poll() {
       taken.push(element);
     }
     taken
