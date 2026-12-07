@@ -22,8 +22,8 @@ use fraktor_actor_typed::{actor_ref::ActorRef, timer::TimerKey};
 
 use crate::behavior_test_kit::{
   ask_initiated::AskInitiated, message_adapter::MessageAdapter, scheduled::Scheduled, spawned::Spawned,
-  spawned_adapter::SpawnedAdapter, spawned_anonymous::SpawnedAnonymous, spawned_anonymous_adapter::SpawnedAnonymousAdapter,
-  timer_scheduled::TimerScheduled,
+  spawned_adapter::SpawnedAdapter, spawned_anonymous::SpawnedAnonymous,
+  spawned_anonymous_adapter::SpawnedAnonymousAdapter, timer_scheduled::TimerScheduled,
 };
 
 /// Something observable a behavior did through its context, which a
